@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -25,6 +26,28 @@ pub(crate) struct Runtime {
 }
 
 static RUNTIME: OnceLock<Result<Runtime, String>> = OnceLock::new();
+static GPU_PRESENTATION: AtomicBool = AtomicBool::new(cfg!(target_os = "linux"));
+
+pub(crate) fn apply_config(browser: &paneflow_config::schema::BrowserConfig) {
+    let on = cfg!(target_os = "linux") && browser.presents_on_gpu();
+    GPU_PRESENTATION.store(on, Ordering::SeqCst);
+    if let Some(Ok(runtime)) = RUNTIME.get() {
+        runtime.control.set_gpu_presentation(on);
+        sync_gpu_device(&runtime.client);
+    }
+}
+
+pub(crate) fn sync_gpu_device(client: &BrowserClient) {
+    let device = match crate::browser::gpu_frames::device_support() {
+        crate::browser::gpu_frames::DeviceSupport::Supported(device)
+            if GPU_PRESENTATION.load(Ordering::SeqCst) =>
+        {
+            Some(device)
+        }
+        _ => None,
+    };
+    client.set_gpu_device(device);
+}
 
 pub(crate) fn runtime() -> Result<&'static Runtime, String> {
     RUNTIME
@@ -58,6 +81,8 @@ fn start(home: PathBuf) -> Runtime {
         Arc::new(approvals),
         Limits::default(),
     );
+    control.set_gpu_presentation(GPU_PRESENTATION.load(Ordering::SeqCst));
+    sync_gpu_device(&client);
     Runtime { control, client }
 }
 

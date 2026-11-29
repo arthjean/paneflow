@@ -203,6 +203,20 @@ impl PaneFlowApp {
                 self.browser_clear_row(ink, cx),
             );
         page = page.child(section(ink, "History", history, &mut first));
+        if cfg!(target_os = "linux") {
+            let performance = SearchCard::new().row(
+                &search::BROWSER_GPU_PRESENTATION,
+                self.browser_switch(
+                    "browser-gpu-presentation",
+                    &search::BROWSER_GPU_PRESENTATION,
+                    browser.presents_on_gpu(),
+                    |browser, on| browser.gpu_presentation = Some(on),
+                    ink,
+                    cx,
+                ),
+            );
+            page = page.child(section(ink, "Performance", performance, &mut first));
+        }
         page.into_any_element()
     }
 

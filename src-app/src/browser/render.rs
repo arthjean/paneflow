@@ -1,9 +1,9 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, Context, Corners, Div, HitboxBehavior, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window,
-    canvas, deferred, div, prelude::FluentBuilder, px, size, svg,
+    AnyElement, Context, Div, HitboxBehavior, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window, canvas,
+    deferred, div, prelude::FluentBuilder, px, svg,
 };
 use paneflow_api::methods::browser::TabOwner;
 use paneflow_browser_proto::surface::{DialogKind, HistoryStep};
@@ -348,6 +348,7 @@ impl BrowserView {
             .children(zoom_mark)
             .child(loader);
         let owner = self.render_owner(ink, cx);
+        let compatibility = self.render_compatibility(ink);
         let tabs = kit::icon_button("browser-tabs", "Browser tabs", "icons/list.svg", ink)
             .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(BrowserMenu::Tabs, cx)));
         div()
@@ -364,8 +365,32 @@ impl BrowserView {
             .child(div().w(px(4.)))
             .child(address)
             .children(owner)
+            .children(compatibility)
             .child(tabs)
             .into_any_element()
+    }
+
+    fn render_compatibility(&self, ink: Ink) -> Option<AnyElement> {
+        let reason = self.snapshot.as_ref()?.presentation.fallback_reason()?;
+        let label = super::gpu_frames::indicator_label(reason);
+        Some(
+            div()
+                .id("browser-compatibility-path")
+                .debug_selector(|| "browser-compatibility-path".to_string())
+                .flex_none()
+                .size(px(ADDRESS_ICON_BOX))
+                .flex()
+                .items_center()
+                .justify_center()
+                .accessible_control(gpui::accesskit::Role::Image, label)
+                .child(
+                    svg()
+                        .path("icons/info-circle.svg")
+                        .size(px(ADDRESS_ICON_SIZE))
+                        .text_color(ink.secondary),
+                )
+                .into_any_element(),
+        )
     }
 
     fn render_owner(&self, ink: Ink, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -491,35 +516,32 @@ impl BrowserView {
     ) -> AnyElement {
         let entity = cx.entity();
         let image = self.image.clone();
-        let frame = self.frame_size;
         let cursor = self.cursor;
         let focus = self.focus.clone();
         let painted = state == PageState::Page || matches!(state, PageState::Crashed(_));
+        let corners = self.page_corners();
         let surface = canvas(
             {
                 let entity = entity.clone();
                 move |bounds, window, cx| {
                     let scale = window.scale_factor();
-                    entity.update(cx, |view, _| view.place(bounds, scale));
+                    entity.update(cx, |view, cx| view.place(bounds, scale, window, cx));
                     window.insert_hitbox(bounds, HitboxBehavior::Normal)
                 }
             },
             move |bounds, hitbox, window, cx| {
                 entity.update(cx, |view, _| view.drop_retired(window));
                 if let Some(image) = image.filter(|_| painted) {
-                    let scale = window.scale_factor().max(0.5);
-                    let image_bounds = gpui::Bounds {
-                        origin: bounds.origin,
-                        size: size(px(frame.0 as f32 / scale), px(frame.1 as f32 / scale)),
+                    let (frame, fitted) = {
+                        let view = entity.read(cx);
+                        (view.page_frame_size(), view.fitted_page())
                     };
-                    let _ = window.paint_image(
-                        bounds,
-                        image_bounds,
-                        Corners::default(),
-                        image,
-                        0,
-                        false,
-                    );
+                    let image_bounds = fitted.rect.image_bounds(frame, window.scale_factor());
+                    let _ =
+                        window.paint_image(bounds, image_bounds, fitted.corners, image, 0, false);
+                    if entity.update(cx, |view, _| view.gpu_frame_painted()) {
+                        window.refresh();
+                    }
                 }
                 window.set_cursor_style(cursor, &hitbox);
                 let accepts = {
@@ -544,6 +566,10 @@ impl BrowserView {
             .min_h_0()
             .w_full()
             .overflow_hidden()
+            .rounded_tl(corners.top_left)
+            .rounded_tr(corners.top_right)
+            .rounded_br(corners.bottom_right)
+            .rounded_bl(corners.bottom_left)
             .bg(self
                 .backing
                 .map_or(crate::theme::ui_colors().surface, gpui::Hsla::from))

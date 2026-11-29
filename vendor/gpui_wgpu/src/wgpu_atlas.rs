@@ -20,7 +20,10 @@ fn etagere_point_to_device(point: etagere::Point) -> Point<DevicePixels> {
     }
 }
 
-pub struct WgpuAtlas(Mutex<AtlasState<WgpuAtlasTextures>>);
+pub struct WgpuAtlas(
+    Mutex<AtlasState<WgpuAtlasTextures>>,
+    #[cfg(target_os = "linux")] Mutex<external::Tiles>,
+);
 
 struct PendingUpload {
     id: AtlasTextureId,
@@ -51,15 +54,21 @@ impl WgpuAtlas {
         color_texture_format: wgpu::TextureFormat,
     ) -> Self {
         let max_texture_size = device.limits().max_texture_dimension_2d;
-        WgpuAtlas(Mutex::new(AtlasState::new(WgpuAtlasTextures {
-            device,
-            queue,
-            max_texture_size,
-            color_texture_format,
-            storage: WgpuAtlasStorage::default(),
-            pending_uploads: Vec::new(),
-            next_texture_generation: 0,
-        })))
+        #[cfg(target_os = "linux")]
+        let tiles = external::Tiles::new(device.clone(), queue.clone());
+        WgpuAtlas(
+            Mutex::new(AtlasState::new(WgpuAtlasTextures {
+                device,
+                queue,
+                max_texture_size,
+                color_texture_format,
+                storage: WgpuAtlasStorage::default(),
+                pending_uploads: Vec::new(),
+                next_texture_generation: 0,
+            })),
+            #[cfg(target_os = "linux")]
+            Mutex::new(tiles),
+        )
     }
 
     pub fn from_context(context: &WgpuContext) -> Self {
@@ -73,6 +82,51 @@ impl WgpuAtlas {
     pub fn before_frame(&self) {
         let mut lock = self.0.lock();
         lock.backend.flush_uploads();
+        drop(lock);
+        #[cfg(target_os = "linux")]
+        self.1.lock().before_frame(None);
+    }
+
+    pub fn before_scene(&self, scene: &gpui::Scene, sampled: impl Fn(AtlasTextureId) -> bool) {
+        let mut lock = self.0.lock();
+        lock.backend.flush_uploads();
+        drop(lock);
+        #[cfg(target_os = "linux")]
+        {
+            let drawn: std::collections::HashSet<u32> = scene
+                .polychrome_sprites
+                .iter()
+                .map(|sprite| sprite.tile.texture_id)
+                .filter(|id| external::is_external(*id) && sampled(*id))
+                .map(|id| id.index)
+                .collect();
+            self.1.lock().before_frame(Some(&drawn));
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = (scene, sampled);
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn is_external_texture(&self, id: AtlasTextureId) -> bool {
+        external::is_external(id)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn external_window(&self) -> u64 {
+        self.1.lock().window()
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn external_image(&self, id: AtlasTextureId) -> Option<gpui::ImageId> {
+        if !external::is_external(id) {
+            return None;
+        }
+        self.1.lock().image_of(id)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn external_images_into(&self, images: &mut Vec<gpui::ImageId>) {
+        self.1.lock().images_into(images);
     }
 
     /// Returns the view backing `id`, or `None` once every tile in it has been
@@ -80,6 +134,10 @@ impl WgpuAtlas {
     /// replays a paint from before the image was dropped, so callers must skip
     /// those sprites rather than assume the texture exists.
     pub fn get_texture_info(&self, id: AtlasTextureId) -> Option<WgpuTextureInfo> {
+        #[cfg(target_os = "linux")]
+        if external::is_external(id) {
+            return self.1.lock().texture_info(id);
+        }
         let lock = self.0.lock();
         let texture = lock.backend.storage.get(id)?;
         Some(WgpuTextureInfo {
@@ -95,6 +153,8 @@ impl WgpuAtlas {
             textures.storage = WgpuAtlasStorage::default();
             textures.pending_uploads.clear();
         });
+        #[cfg(target_os = "linux")]
+        self.1.lock().clear();
     }
 
     /// Handles device lost by clearing all textures and cached tiles.
@@ -107,6 +167,10 @@ impl WgpuAtlas {
             textures.storage = WgpuAtlasStorage::default();
             textures.pending_uploads.clear();
         });
+        #[cfg(target_os = "linux")]
+        self.1
+            .lock()
+            .replace_device(context.device.clone(), context.queue.clone());
     }
 }
 
@@ -116,10 +180,22 @@ impl PlatformAtlas for WgpuAtlas {
         key: AtlasKey,
         build: &mut dyn FnMut() -> Result<Option<(Size<DevicePixels>, Cow<'a, [u8]>)>>,
     ) -> Result<Option<AtlasTile>> {
+        #[cfg(target_os = "linux")]
+        if let AtlasKey::Image(params) = &key
+            && let Some(tile) = external::Tiles::tile(&self.1, params.image_id)
+        {
+            return tile.map(Some);
+        }
         self.0.lock().get_or_insert_with(key, build)
     }
 
     fn remove(&self, key: &AtlasKey) {
+        #[cfg(target_os = "linux")]
+        if let AtlasKey::Image(params) = key
+            && self.1.lock().forget(params.image_id)
+        {
+            return;
+        }
         self.0.lock().remove(key);
     }
 }
@@ -388,6 +464,502 @@ fn swizzle_upload_data(bytes: &[u8], format: wgpu::TextureFormat) -> Vec<u8> {
             data
         }
         _ => bytes.to_vec(),
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod external {
+    use std::collections::{HashMap, HashSet};
+    use std::sync::Arc;
+
+    use anyhow::{Result, anyhow};
+    use gpui::{
+        AtlasTextureId, AtlasTextureKind, AtlasTile, Bounds, DevicePixels, ImageId, Point, Size,
+        TileId,
+    };
+    use parking_lot::Mutex;
+
+    use super::WgpuTextureInfo;
+    use crate::external_texture::{self, Imported, Release, Transfer};
+
+    const INDEX_BASE: u32 = 1 << 30;
+
+    pub(super) fn is_external(id: AtlasTextureId) -> bool {
+        id.kind == AtlasTextureKind::Polychrome && id.index >= INDEX_BASE
+    }
+
+    struct Image {
+        index: u32,
+        imports: HashMap<u64, Imported>,
+        sampled: Option<(u64, u64)>,
+        failed: Option<(u64, u64)>,
+    }
+
+    impl Image {
+        fn current(&self) -> Option<&Imported> {
+            self.sampled.and_then(|(key, _)| self.imports.get(&key))
+        }
+    }
+
+    pub(super) struct Tiles {
+        device: Arc<wgpu::Device>,
+        queue: Arc<wgpu::Queue>,
+        images: HashMap<ImageId, Image>,
+        next_index: u32,
+        next_generation: u64,
+        letting_go: Vec<Handover>,
+        window: u64,
+        frame: u64,
+    }
+
+    fn next_window() -> u64 {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    }
+
+    struct Handover {
+        id: ImageId,
+        key: u64,
+        texture: wgpu::Texture,
+        acquire: bool,
+        barrier: bool,
+    }
+
+    fn let_go(id: ImageId, key: u64, imported: &mut Imported, out: &mut Vec<Handover>) {
+        if !imported.acquired {
+            return;
+        }
+        imported.acquired = false;
+        out.push(Handover {
+            id,
+            key,
+            texture: imported.texture.clone(),
+            acquire: false,
+            barrier: imported.needs_ownership_transfer(),
+        });
+    }
+
+    fn take_hold(id: ImageId, key: u64, imported: &mut Imported, out: &mut Vec<Handover>) {
+        if imported.acquired {
+            return;
+        }
+        imported.acquired = true;
+        out.push(Handover {
+            id,
+            key,
+            texture: imported.texture.clone(),
+            acquire: true,
+            barrier: imported.needs_ownership_transfer(),
+        });
+    }
+
+    impl Drop for Tiles {
+        fn drop(&mut self) {
+            for (id, image) in self.images.iter_mut() {
+                for (key, imported) in image.imports.iter_mut() {
+                    let_go(*id, *key, imported, &mut self.letting_go);
+                }
+            }
+            let letting_go = std::mem::take(&mut self.letting_go);
+            let transfers: Vec<Transfer<'_>> = letting_go
+                .iter()
+                .filter(|handover| handover.barrier)
+                .map(|handover| Transfer {
+                    texture: &handover.texture,
+                    acquire: handover.acquire,
+                })
+                .collect();
+            external_texture::transfer_ownership(&self.device, &self.queue, &transfers);
+            let window = self.window;
+            let owed = {
+                let mut registry = external_texture::registry().lock();
+                for handover in &letting_go {
+                    registry.hand_over(handover.id, handover.key, handover.acquire);
+                    #[cfg(any(test, feature = "test-support"))]
+                    external_texture::record_handover(handover.id, handover.key, handover.acquire);
+                }
+                registry.take_payable()
+            };
+            external_texture::forget_scene(window);
+            self.queue.on_submitted_work_done(move || {
+                for release in owed {
+                    release();
+                }
+                external_texture::forget_window(window);
+                let payable = {
+                    let mut registry = external_texture::registry().lock();
+                    registry.fenced(window, u64::MAX);
+                    registry.take_payable()
+                };
+                for release in payable {
+                    release();
+                }
+            });
+        }
+    }
+
+    impl Tiles {
+        pub(super) fn new(device: Arc<wgpu::Device>, queue: Arc<wgpu::Queue>) -> Self {
+            external_texture::record_support(&device);
+            Self {
+                device,
+                queue,
+                images: HashMap::new(),
+                next_index: 0,
+                next_generation: 0,
+                letting_go: Vec::new(),
+                window: next_window(),
+                frame: 0,
+            }
+        }
+
+        pub(super) fn replace_device(&mut self, device: Arc<wgpu::Device>, queue: Arc<wgpu::Queue>) {
+            external_texture::record_support(&device);
+            self.device = device;
+            self.queue = queue;
+            self.drop_holds();
+            external_texture::registry()
+                .lock()
+                .fenced(self.window, u64::MAX);
+            for image in self.images.values_mut() {
+                image.imports.clear();
+                image.sampled = None;
+                image.failed = None;
+            }
+        }
+
+        fn drop_holds(&mut self) {
+            let mut registry = external_texture::registry().lock();
+            for handover in self.letting_go.drain(..) {
+                registry.hand_over(handover.id, handover.key, handover.acquire);
+            }
+            for (id, image) in self.images.iter_mut() {
+                for (key, imported) in image.imports.iter_mut() {
+                    if imported.acquired {
+                        imported.acquired = false;
+                        registry.hand_over(*id, *key, false);
+                    }
+                }
+            }
+        }
+
+        pub(super) fn clear(&mut self) {
+            for (id, image) in self.images.iter_mut() {
+                for (key, mut imported) in image.imports.drain() {
+                    let_go(*id, key, &mut imported, &mut self.letting_go);
+                }
+                image.sampled = None;
+                image.failed = None;
+            }
+        }
+
+        pub(super) fn window(&self) -> u64 {
+            self.window
+        }
+
+        pub(super) fn forget(&mut self, id: ImageId) -> bool {
+            let Some(mut image) = self.images.remove(&id) else {
+                return false;
+            };
+            for (key, imported) in image.imports.iter_mut() {
+                let_go(id, *key, imported, &mut self.letting_go);
+            }
+            true
+        }
+
+        pub(super) fn tile(tiles: &Mutex<Self>, id: ImageId) -> Option<Result<AtlasTile>> {
+            let (shown, underlay) = {
+                let registry = external_texture::registry().lock();
+                let entry = registry.entries.get(&id)?;
+                (
+                    entry
+                        .current_source()
+                        .map(|(key, source)| (key, entry.shown, source)),
+                    entry.underlay && entry.delegated,
+                )
+            };
+            let Some((key, shown, source)) = shown else {
+                if underlay {
+                    return Some(Ok(tiles.lock().punch_tile(id)));
+                }
+                return Some(Err(anyhow!("no frame is shown for this external image yet")));
+            };
+            let mut tiles = tiles.lock();
+            Some(tiles.show(id, key, shown, &source))
+        }
+
+        fn image(&mut self, id: ImageId) -> &mut Image {
+            let next_index = &mut self.next_index;
+            self.images.entry(id).or_insert_with(|| {
+                let index = INDEX_BASE + *next_index;
+                *next_index = next_index.wrapping_add(1) % INDEX_BASE;
+                Image {
+                    index,
+                    imports: HashMap::new(),
+                    sampled: None,
+                    failed: None,
+                }
+            })
+        }
+
+        fn punch_tile(&mut self, id: ImageId) -> AtlasTile {
+            let image = self.image(id);
+            AtlasTile {
+                texture_id: AtlasTextureId {
+                    index: image.index,
+                    kind: AtlasTextureKind::Polychrome,
+                },
+                tile_id: TileId(0),
+                padding: 0,
+                bounds: Bounds {
+                    origin: Point::default(),
+                    size: Size {
+                        width: DevicePixels(1),
+                        height: DevicePixels(1),
+                    },
+                },
+            }
+        }
+
+        fn show(
+            &mut self,
+            id: ImageId,
+            key: u64,
+            shown: u64,
+            source: &Arc<external_texture::Source>,
+        ) -> Result<AtlasTile> {
+            self.import(id, key, shown, source)?;
+            let image = self.image(id);
+            let (width, height) = source.size();
+            Ok(AtlasTile {
+                texture_id: AtlasTextureId {
+                    index: image.index,
+                    kind: AtlasTextureKind::Polychrome,
+                },
+                tile_id: TileId(0),
+                padding: 0,
+                bounds: Bounds {
+                    origin: Point::default(),
+                    size: Size {
+                        width: DevicePixels(i32::try_from(width).unwrap_or(i32::MAX)),
+                        height: DevicePixels(i32::try_from(height).unwrap_or(i32::MAX)),
+                    },
+                },
+            })
+        }
+
+        fn import(
+            &mut self,
+            id: ImageId,
+            key: u64,
+            shown: u64,
+            source: &Arc<external_texture::Source>,
+        ) -> Result<()> {
+            let device = self.device.clone();
+            let generation = self.next_generation;
+            let image = self.image(id);
+            if image
+                .imports
+                .get(&key)
+                .is_some_and(|imported| Arc::ptr_eq(&imported.source, source))
+            {
+                return Ok(());
+            }
+            if image.failed == Some((key, shown)) {
+                return Err(anyhow!("the external texture could not be imported"));
+            }
+            match external_texture::import(&device, source, generation) {
+                Ok(imported) => {
+                    image.imports.insert(key, imported);
+                    self.next_generation = self.next_generation.wrapping_add(1);
+                    Ok(())
+                }
+                Err(error) => {
+                    image.failed = Some((key, shown));
+                    let reason = format!("{error:#}");
+                    if let Some(entry) = external_texture::registry().lock().entries.get_mut(&id) {
+                        entry.failure = Some(reason.clone());
+                    }
+                    Err(anyhow!(reason))
+                }
+            }
+        }
+
+        pub(super) fn images_into(&self, images: &mut Vec<ImageId>) {
+            images.clear();
+            images.extend(self.images.keys().copied());
+        }
+
+        pub(super) fn image_of(&self, id: AtlasTextureId) -> Option<ImageId> {
+            self.images
+                .iter()
+                .find(|(_, image)| image.index == id.index)
+                .map(|(image_id, _)| *image_id)
+        }
+
+        pub(super) fn texture_info(&self, id: AtlasTextureId) -> Option<WgpuTextureInfo> {
+            let image = self.images.values().find(|image| image.index == id.index)?;
+            let imported = image.current()?;
+            Some(WgpuTextureInfo {
+                view: imported.view.clone(),
+                generation: imported.generation,
+            })
+        }
+
+        pub(super) fn before_frame(&mut self, drawn: Option<&HashSet<u32>>) {
+            let _ = self.device.poll(wgpu::PollType::Poll);
+            self.frame = self.frame.wrapping_add(1);
+            let mut pending: Vec<(ImageId, u64, u64, Arc<external_texture::Source>)> = Vec::new();
+            let mut unsampled: Vec<(ImageId, external_texture::Sampling)> = Vec::new();
+            let mut handovers = std::mem::take(&mut self.letting_go);
+            {
+                let registry = external_texture::registry().lock();
+                let gone: Vec<ImageId> = self
+                    .images
+                    .keys()
+                    .filter(|id| !registry.entries.contains_key(id))
+                    .copied()
+                    .collect();
+                for id in gone {
+                    if let Some(mut image) = self.images.remove(&id) {
+                        for (key, imported) in image.imports.iter_mut() {
+                            let_go(id, *key, imported, &mut handovers);
+                        }
+                    }
+                }
+                drop(registry);
+                let mut registry = external_texture::registry().lock();
+                for (id, entry) in registry.entries.iter_mut() {
+                    let Some(image) = self.images.get_mut(id) else {
+                        continue;
+                    };
+                    let stale: Vec<u64> = image
+                        .imports
+                        .iter()
+                        .filter(|(key, imported)| {
+                            !entry
+                                .textures
+                                .get(key)
+                                .is_some_and(|source| Arc::ptr_eq(source, &imported.source))
+                        })
+                        .map(|(key, _)| *key)
+                        .collect();
+                    for key in stale {
+                        if let Some(mut imported) = image.imports.remove(&key) {
+                            let_go(*id, key, &mut imported, &mut handovers);
+                        }
+                        if image.sampled.is_some_and(|(sampled, _)| sampled == key) {
+                            image.sampled = None;
+                        }
+                    }
+                    if drawn.is_some_and(|drawn| !drawn.contains(&image.index)) {
+                        for (key, imported) in image.imports.iter_mut() {
+                            let_go(*id, *key, imported, &mut handovers);
+                        }
+                        if image.sampled.take().is_some()
+                            && let Some(sampling) = entry.sampling.get(&self.window)
+                        {
+                            unsampled.push((*id, *sampling));
+                        }
+                        continue;
+                    }
+                    match entry.current_source() {
+                        Some((key, source)) => {
+                            entry.sampling.insert(
+                                self.window,
+                                external_texture::Sampling {
+                                    shown: entry.shown,
+                                    frame: self.frame,
+                                },
+                            );
+                            pending.push((*id, key, entry.shown, source));
+                        }
+                        None => {
+                            if let Some((key, _)) = image.sampled.take()
+                                && let Some(imported) = image.imports.get_mut(&key)
+                            {
+                                let_go(*id, key, imported, &mut handovers);
+                            }
+                        }
+                    }
+                }
+            }
+            for (id, key, shown, source) in &pending {
+                let _ = self.import(*id, *key, *shown, source);
+            }
+            for (id, key, shown, _) in &pending {
+                let Some(image) = self.images.get_mut(id) else {
+                    continue;
+                };
+                if image.sampled == Some((*key, *shown)) {
+                    continue;
+                }
+                if let Some((previous, _)) = image.sampled
+                    && (previous != *key || !image.imports.contains_key(key))
+                    && let Some(old) = image.imports.get_mut(&previous)
+                {
+                    let_go(*id, previous, old, &mut handovers);
+                }
+                let Some(new) = image.imports.get_mut(key) else {
+                    image.sampled = None;
+                    continue;
+                };
+                take_hold(*id, *key, new, &mut handovers);
+                image.sampled = Some((*key, *shown));
+            }
+            handovers.sort_by_key(|handover| handover.acquire);
+            let owed: Vec<Release> = {
+                let mut registry = external_texture::registry().lock();
+                for handover in &handovers {
+                    registry.hand_over(handover.id, handover.key, handover.acquire);
+                }
+                registry.take_payable()
+            };
+            let waited_on = external_texture::registry().lock().waits_on(self.window);
+            for handover in &handovers {
+                log::trace!(
+                    "external image {:?} slot {}: the window {} its texture",
+                    handover.id,
+                    handover.key,
+                    if handover.acquire { "takes" } else { "lets go of" }
+                );
+                #[cfg(any(test, feature = "test-support"))]
+                external_texture::record_handover(handover.id, handover.key, handover.acquire);
+            }
+            let transfers: Vec<Transfer<'_>> = handovers
+                .iter()
+                .filter(|handover| handover.barrier)
+                .map(|handover| Transfer {
+                    texture: &handover.texture,
+                    acquire: handover.acquire,
+                })
+                .collect();
+            external_texture::transfer_ownership(&self.device, &self.queue, &transfers);
+            if !owed.is_empty() || !unsampled.is_empty() || waited_on {
+                let window = self.window;
+                let drawing = self.frame;
+                self.queue.on_submitted_work_done(move || {
+                    for release in owed {
+                        release();
+                    }
+                    if waited_on {
+                        let payable = {
+                            let mut registry = external_texture::registry().lock();
+                            registry.fenced(window, drawing);
+                            registry.take_payable()
+                        };
+                        for release in payable {
+                            release();
+                        }
+                    }
+                    if !unsampled.is_empty() {
+                        for release in external_texture::stop_sampling(window, &unsampled) {
+                            release();
+                        }
+                    }
+                });
+            }
+        }
     }
 }
 

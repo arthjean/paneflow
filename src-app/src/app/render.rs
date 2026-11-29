@@ -1022,6 +1022,12 @@ impl Render for PaneFlowApp {
             app_content = app_content.child(self.render_file_finder(window, cx));
         }
 
+        #[cfg(target_os = "linux")]
+        let app_backdrop_bg = if crate::window_chrome::linux_backdrop::paints_opaque_base(window) {
+            crate::window_chrome::linux_backdrop::opaque_over_black(app_backdrop_bg)
+        } else {
+            app_backdrop_bg
+        };
         let shell = crate::window_chrome::csd::client_side_window_shell(
             app_content,
             window,

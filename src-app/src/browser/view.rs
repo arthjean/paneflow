@@ -8,6 +8,7 @@ use gpui::{
     Window, point, px, size,
 };
 use paneflow_api::methods::browser::{TabOwner, TabState};
+use paneflow_browser_client::FrameContent;
 use paneflow_browser_control::{PageDialog, SurfaceEvent, TabView};
 use paneflow_browser_proto::surface::{
     Cursor, FileMode, HistoryStep, Input, Modifiers, MouseButton as PageButton, Rect, View,
@@ -90,6 +91,15 @@ pub(crate) struct BrowserView {
     pub(crate) loader: super::loader::Loader,
     pub(crate) page_bounds: Option<Bounds<Pixels>>,
     presented: Option<View>,
+    presented_gpu: bool,
+    presented_modifiers: Vec<u64>,
+    gpu: Option<std::sync::Arc<std::sync::Mutex<super::gpu_frames::GpuFrames>>>,
+    #[cfg(target_os = "linux")]
+    presenter: super::subsurface::WindowBinding,
+    #[cfg(target_os = "linux")]
+    visibility: Option<gpui::Subscription>,
+    corners: gpui::Corners<Pixels>,
+    fitted: FittedPage,
     displayed: bool,
     pub(crate) cursor: CursorStyle,
     composing: Option<String>,
@@ -154,6 +164,15 @@ impl BrowserView {
             loader: super::loader::Loader::default(),
             page_bounds: None,
             presented: None,
+            presented_gpu: false,
+            presented_modifiers: Vec::new(),
+            gpu: None,
+            #[cfg(target_os = "linux")]
+            presenter: super::subsurface::WindowBinding::default(),
+            #[cfg(target_os = "linux")]
+            visibility: None,
+            corners: gpui::Corners::default(),
+            fitted: FittedPage::default(),
             displayed: false,
             cursor: CursorStyle::Arrow,
             composing: None,
@@ -336,12 +355,13 @@ impl BrowserView {
         }
         self.menu = None;
         self.page_bounds = None;
+        self.drop_gpu();
         self.stop_annotating(cx);
         if let Some(tab) = self.tab
             && self.presented.take().is_some()
             && let Ok(runtime) = crate::browser_control::runtime()
         {
-            drop(runtime.client.present(tab, None));
+            drop(runtime.client.present(tab, None, false));
             runtime.control.set_presented(tab, false);
         }
         cx.notify();
@@ -684,12 +704,13 @@ impl BrowserView {
     }
 
     pub(crate) fn release(&mut self, cx: &mut Context<Self>) {
+        self.drop_gpu();
         if let Some(tab) = self.tab.take() {
             router::unregister(tab, &cx.weak_entity(), cx);
             if self.presented.take().is_some()
                 && let Ok(runtime) = crate::browser_control::runtime()
             {
-                drop(runtime.client.present(tab, None));
+                drop(runtime.client.present(tab, None, false));
                 runtime.control.set_presented(tab, false);
             }
         }
@@ -706,6 +727,7 @@ impl BrowserView {
     }
 
     fn close_unless_agent_owned(&mut self) {
+        self.drop_gpu();
         let Some(tab) = self.tab.take() else {
             return;
         };
@@ -713,7 +735,7 @@ impl BrowserView {
             if self.presented.take().is_some()
                 && let Ok(runtime) = crate::browser_control::runtime()
             {
-                drop(runtime.client.present(tab, None));
+                drop(runtime.client.present(tab, None, false));
                 runtime.control.set_presented(tab, false);
             }
             return;
@@ -899,39 +921,323 @@ impl BrowserView {
         let Some(frame) = runtime.client.take_frame(tab) else {
             return;
         };
-        self.backing = corner_color(&frame.pixels);
-        let Some(buffer) = image::RgbaImage::from_raw(frame.width, frame.height, frame.pixels)
-        else {
+        self.show_frame(frame, cx);
+    }
+
+    fn shared_gpu(&mut self) -> std::sync::Arc<std::sync::Mutex<super::gpu_frames::GpuFrames>> {
+        std::sync::Arc::clone(self.gpu.get_or_insert_with(|| {
+            std::sync::Arc::new(std::sync::Mutex::new(super::gpu_frames::GpuFrames::new()))
+        }))
+    }
+
+    fn gpu_lock(
+        frames: &std::sync::Mutex<super::gpu_frames::GpuFrames>,
+    ) -> std::sync::MutexGuard<'_, super::gpu_frames::GpuFrames> {
+        frames
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn drop_gpu(&mut self) {
+        self.gpu = None;
+        #[cfg(target_os = "linux")]
+        if let Some(presenter) = self.presenter.take()
+            && let Some(tab) = self.tab
+        {
+            presenter.detach(tab);
+        }
+    }
+
+    pub(crate) fn show_frame(
+        &mut self,
+        frame: paneflow_browser_client::BrowserFrame,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab) = self.tab else {
             return;
         };
-        let image = Arc::new(RenderImage::new(vec![image::Frame::new(buffer)]));
-        if let Some(old) = self.image.replace(image) {
-            self.retired.push(old);
+        if frame.tab != tab {
+            return;
         }
-        self.frame_size = (frame.width, frame.height);
+        let (width, height) = (frame.width, frame.height);
+        let content = match frame.content {
+            FrameContent::Shared { surface, slot } => {
+                let pixels = surface.pixels(slot);
+                if let Ok(runtime) = crate::browser_control::runtime() {
+                    runtime.client.release_frame(tab, surface.generation, slot);
+                }
+                match pixels {
+                    Some(pixels) => FrameContent::Pixels(pixels),
+                    None => return,
+                }
+            }
+            other => other,
+        };
+        let image = match content {
+            FrameContent::Shared { .. } => return,
+            FrameContent::Pixels(pixels) => {
+                if let Some(frames) = &self.gpu {
+                    Self::gpu_lock(frames).clear_textures();
+                }
+                self.backing = corner_color(&pixels);
+                let Some(buffer) = image::RgbaImage::from_raw(width, height, pixels) else {
+                    return;
+                };
+                Arc::new(RenderImage::new(vec![image::Frame::new(buffer)]))
+            }
+            FrameContent::Texture { pool, slot } => {
+                let generation = pool.generation;
+                let release: super::gpu_frames::Release = Box::new(move || {
+                    if let Ok(runtime) = crate::browser_control::runtime() {
+                        runtime.client.release_frame(tab, generation, slot);
+                    }
+                });
+                let frames = self.shared_gpu();
+                let shown = Self::gpu_lock(&frames).show(&pool, slot, release);
+                if let Err(reason) = shown {
+                    self.leave_gpu(&reason);
+                    cx.notify();
+                    return;
+                }
+                Self::gpu_lock(&frames).image()
+            }
+        };
+        self.adopt_image(image, (width, height));
         cx.notify();
     }
 
-    pub(crate) fn place(&mut self, bounds: Bounds<Pixels>, scale: f32) {
-        self.page_bounds = Some(bounds);
+    fn adopt_image(&mut self, image: Arc<RenderImage>, size: (u32, u32)) {
+        let same = self
+            .image
+            .as_ref()
+            .is_some_and(|current| current.id == image.id);
+        if !same && let Some(old) = self.image.replace(image) {
+            self.retired.push(old);
+        }
+        self.frame_size = size;
+    }
+
+    pub(crate) fn gpu_repaint(&mut self, cx: &mut Context<Self>) {
+        let Some(frames) = self.gpu.clone() else {
+            return;
+        };
+        let (image, size) = {
+            let frames = Self::gpu_lock(&frames);
+            (frames.image(), frames.size())
+        };
+        if size != (0, 0) {
+            self.adopt_image(image, size);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn set_corners(&mut self, corners: gpui::Corners<Pixels>) {
+        self.corners = corners;
+    }
+
+    pub(crate) fn page_corners(&self) -> gpui::Corners<Pixels> {
+        self.corners
+    }
+
+    pub(crate) fn fitted_page(&self) -> FittedPage {
+        self.fitted
+    }
+
+    fn rounded(&self) -> bool {
+        let corners = self.fitted.corners;
+        [
+            corners.top_left,
+            corners.top_right,
+            corners.bottom_right,
+            corners.bottom_left,
+        ]
+        .into_iter()
+        .any(|radius| radius > px(0.))
+    }
+
+    pub(crate) fn represent(&mut self, cx: &mut Context<Self>) {
+        self.presented = None;
+        cx.notify();
+    }
+
+    pub(crate) fn leave_gpu(&mut self, reason: &str) {
+        self.drop_gpu();
+        self.presented = None;
+        if let (Some(tab), Ok(control)) = (self.tab, crate::browser_control::control()) {
+            control.gpu_presentation_failed(tab, reason);
+        }
+    }
+
+    pub(crate) fn gpu_frame_painted(&mut self) -> bool {
+        let Some(reason) = self
+            .gpu
+            .as_ref()
+            .and_then(|frames| Self::gpu_lock(frames).failure())
+        else {
+            return false;
+        };
+        self.leave_gpu(&reason);
+        true
+    }
+
+    pub(crate) fn page_frame_size(&self) -> (u32, u32) {
+        self.gpu
+            .as_ref()
+            .map(|frames| Self::gpu_lock(frames).size())
+            .filter(|size| *size != (0, 0))
+            .unwrap_or(self.frame_size)
+    }
+
+    fn wants_gpu(&self, tab: TabId, runtime: &crate::browser_control::Runtime) -> bool {
+        if !runtime
+            .control
+            .presentation(tab)
+            .is_some_and(|path| path.uses_gpu())
+        {
+            return false;
+        }
+        match super::gpu_frames::device_support() {
+            super::gpu_frames::DeviceSupport::Supported(_) => {
+                crate::browser_control::sync_gpu_device(&runtime.client);
+                true
+            }
+            super::gpu_frames::DeviceSupport::Unknown => false,
+            super::gpu_frames::DeviceSupport::Unsupported(reason) => {
+                runtime.control.gpu_presentation_failed(tab, &reason);
+                false
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn compose(
+        &mut self,
+        tab: TabId,
+        gpu: bool,
+        placement: super::subsurface::Placement,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        runtime: &crate::browser_control::Runtime,
+    ) -> Vec<u64> {
+        use paneflow_browser_control::CompositionState;
+        let stack = super::subsurface::window_stacking(window);
+        let placement = super::subsurface::Placement {
+            stack: match stack {
+                Ok(stack) => stack,
+                Err(reason) => super::subsurface::Stack::Above(reason),
+            },
+            ..placement
+        };
+        if let Some(reason) = super::subsurface::refusal(gpu, self.rounded(), stack) {
+            if let Some(presenter) = self.presenter.take() {
+                presenter.detach(tab);
+            }
+            runtime
+                .control
+                .set_composition(tab, CompositionState::window(reason));
+            return Vec::new();
+        }
+        if self
+            .presenter
+            .follow(window.window_handle().window_id(), tab)
+        {
+            self.visibility = None;
+        }
+        let presenter = match self.presenter.presenter() {
+            Some(presenter) => std::sync::Arc::clone(presenter),
+            None => match super::subsurface::for_window(window, cx) {
+                Ok(presenter) => {
+                    let frames = self.shared_gpu();
+                    let image = Self::gpu_lock(&frames).image();
+                    presenter.attach(tab, image.id, frames);
+                    if let Some(failure) = runtime.control.composition_failure(tab) {
+                        presenter.fail(tab, &failure);
+                    }
+                    self.adopt_image(image, self.frame_size);
+                    self.presenter.bind(std::sync::Arc::clone(&presenter));
+                    if self.visibility.is_none() {
+                        self.visibility = Some(cx.observe_window_visibility(
+                            window,
+                            |view, visibility, _, _| {
+                                if let Some(presenter) = view.presenter.presenter() {
+                                    presenter.set_window_visible(visibility.is_visible());
+                                }
+                            },
+                        ));
+                    }
+                    presenter.set_window_visible(window.is_visible());
+                    presenter
+                }
+                Err(reason) => {
+                    runtime
+                        .control
+                        .set_composition(tab, CompositionState::window(reason));
+                    return Vec::new();
+                }
+            },
+        };
+        presenter.place(tab, placement);
+        presenter.preferred(tab)
+    }
+
+    pub(crate) fn place(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        scale: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.fitted = PageRect::inside(bounds).fit(
+            self.corners,
+            &crate::window_chrome::csd::window_shape(window),
+        );
+        let rect = self.fitted.rect;
+        self.page_bounds = Some(rect.bounds());
         let Some(tab) = self.tab else {
             return;
         };
         if !self.displayed {
             return;
         }
-        let width = f32::from(bounds.size.width).floor().max(1.) as u32;
-        let height = f32::from(bounds.size.height).floor().max(1.) as u32;
-        let view = View::new(width, height, scale);
-        if self.presented == Some(view) {
-            return;
-        }
+        let view = View::new(rect.width, rect.height, scale);
         let Ok(runtime) = crate::browser_control::runtime() else {
             return;
         };
+        let gpu = self.wants_gpu(tab, runtime);
+        if !gpu && let Some(frames) = &self.gpu {
+            Self::gpu_lock(frames).clear_textures();
+        }
+        #[cfg(target_os = "linux")]
+        let modifiers = self.compose(
+            tab,
+            gpu,
+            super::subsurface::Placement {
+                x: rect.x,
+                y: rect.y,
+                view,
+                visible: true,
+                stack: super::subsurface::Stack::Below,
+            },
+            window,
+            cx,
+            runtime,
+        );
+        #[cfg(not(target_os = "linux"))]
+        let modifiers = {
+            let _ = (window, cx);
+            Vec::new()
+        };
+        if self.presented == Some(view)
+            && self.presented_gpu == gpu
+            && self.presented_modifiers == modifiers
+        {
+            return;
+        }
         let first = self.presented.is_none();
         self.presented = Some(view);
-        drop(runtime.client.present(tab, Some(view)));
+        self.presented_gpu = gpu;
+        self.presented_modifiers = modifiers.clone();
+        drop(runtime.client.present_with(tab, Some(view), gpu, modifiers));
         if first {
             runtime.control.set_presented(tab, true);
         }
@@ -1037,7 +1343,7 @@ impl BrowserView {
     }
 
     fn page_point(&self, position: Point<Pixels>) -> (i32, i32) {
-        let origin = self.page_bounds.map_or(Point::default(), |b| b.origin);
+        let origin = self.fitted.rect.bounds().origin;
         (
             f32::from(position.x - origin.x).round() as i32,
             f32::from(position.y - origin.y).round() as i32,
@@ -1265,6 +1571,162 @@ fn is_blank(text: &str) -> bool {
     text.trim() == "about:blank"
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PageRect {
+    pub(crate) x: i32,
+    pub(crate) y: i32,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct FittedPage {
+    pub(crate) rect: PageRect,
+    pub(crate) corners: gpui::Corners<Pixels>,
+}
+
+impl Default for FittedPage {
+    fn default() -> Self {
+        Self {
+            rect: PageRect {
+                x: 0,
+                y: 0,
+                width: 1,
+                height: 1,
+            },
+            corners: gpui::Corners::default(),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum WindowCorner {
+    TopLeft,
+    TopRight,
+    BottomRight,
+    BottomLeft,
+}
+
+impl PageRect {
+    pub(crate) fn bounds(self) -> Bounds<Pixels> {
+        Bounds {
+            origin: point(px(self.x as f32), px(self.y as f32)),
+            size: gpui::size(px(self.width as f32), px(self.height as f32)),
+        }
+    }
+
+    pub(crate) fn fit(
+        self,
+        corners: gpui::Corners<Pixels>,
+        window: &crate::window_chrome::csd::WindowShape,
+    ) -> FittedPage {
+        let left = self.x as f32;
+        let top = self.y as f32;
+        let right = left + self.width as f32;
+        let bottom = top + self.height as f32;
+        let outline = window.bounds;
+        let outline_left = f32::from(outline.origin.x);
+        let outline_top = f32::from(outline.origin.y);
+        let outline_right = f32::from(outline.origin.x + outline.size.width);
+        let outline_bottom = f32::from(outline.origin.y + outline.size.height);
+        let border = f32::from(window.border);
+        let pull = |corner: WindowCorner| -> Option<(f32, f32)> {
+            let (radius, across, down) = match corner {
+                WindowCorner::TopLeft => (
+                    window.radii.top_left,
+                    left - outline_left,
+                    top - outline_top,
+                ),
+                WindowCorner::TopRight => (
+                    window.radii.top_right,
+                    outline_right - right,
+                    top - outline_top,
+                ),
+                WindowCorner::BottomRight => (
+                    window.radii.bottom_right,
+                    outline_right - right,
+                    outline_bottom - bottom,
+                ),
+                WindowCorner::BottomLeft => (
+                    window.radii.bottom_left,
+                    left - outline_left,
+                    outline_bottom - bottom,
+                ),
+            };
+            let radius = f32::from(radius);
+            if radius <= 0. || across >= radius || down >= radius {
+                return None;
+            }
+            let safe = (radius - border).max(0.);
+            let outside = |inset: f32| {
+                let x = (radius - across - inset).max(0.);
+                let y = (radius - down - inset).max(0.);
+                x * x + y * y > safe * safe
+            };
+            let mut inset = 0.;
+            while outside(inset) {
+                inset += 1.;
+            }
+            Some((inset, radius - across.max(down) - inset))
+        };
+        let top_left = pull(WindowCorner::TopLeft);
+        let top_right = pull(WindowCorner::TopRight);
+        let bottom_right = pull(WindowCorner::BottomRight);
+        let bottom_left = pull(WindowCorner::BottomLeft);
+        let inset = |corner: Option<(f32, f32)>| corner.map_or(0., |(inset, _)| inset);
+        let left_inset = inset(top_left).max(inset(bottom_left));
+        let right_inset = inset(top_right).max(inset(bottom_right));
+        let top_inset = inset(top_left).max(inset(top_right));
+        let bottom_inset = inset(bottom_left).max(inset(bottom_right));
+        let width = (right - right_inset - left - left_inset).max(1.);
+        let height = (bottom - bottom_inset - top - top_inset).max(1.);
+        let round = |given: Pixels, corner: Option<(f32, f32)>| {
+            corner.map_or(given, |(_, radius)| given.max(px(radius.max(0.))))
+        };
+        FittedPage {
+            rect: PageRect {
+                x: (left + left_inset) as i32,
+                y: (top + top_inset) as i32,
+                width: width as u32,
+                height: height as u32,
+            },
+            corners: gpui::Corners {
+                top_left: round(corners.top_left, top_left),
+                top_right: round(corners.top_right, top_right),
+                bottom_right: round(corners.bottom_right, bottom_right),
+                bottom_left: round(corners.bottom_left, bottom_left),
+            },
+        }
+    }
+
+    pub(crate) fn inside(bounds: Bounds<Pixels>) -> Self {
+        let left = f32::from(bounds.origin.x).ceil();
+        let top = f32::from(bounds.origin.y).ceil();
+        let right = f32::from(bounds.origin.x + bounds.size.width).floor();
+        let bottom = f32::from(bounds.origin.y + bounds.size.height).floor();
+        Self {
+            x: left as i32,
+            y: top as i32,
+            width: (right - left).max(1.) as u32,
+            height: (bottom - top).max(1.) as u32,
+        }
+    }
+
+    pub(crate) fn image_bounds(self, frame: (u32, u32), scale: f32) -> Bounds<Pixels> {
+        let fits = View::new(self.width, self.height, scale).pixel_size() == frame;
+        let scale = scale.max(0.5);
+        let size = if fits {
+            gpui::size(px(self.width as f32), px(self.height as f32))
+        } else {
+            gpui::size(px(frame.0 as f32 / scale), px(frame.1 as f32 / scale))
+        };
+        Bounds {
+            origin: point(px(self.x as f32), px(self.y as f32)),
+            size,
+        }
+    }
+}
+
 fn corner_color(bgra: &[u8]) -> Option<gpui::Rgba> {
     let [blue, green, red, alpha] = *bgra.first_chunk::<4>()?;
     if alpha != u8::MAX {
@@ -1454,6 +1916,111 @@ mod tests {
     use super::*;
     use paneflow_api::methods::browser::TabState;
 
+    #[test]
+    fn a_page_in_a_rounded_window_corner_stays_inside_the_window_outline() {
+        let window = crate::window_chrome::csd::WindowShape {
+            bounds: Bounds {
+                origin: point(px(10.), px(10.)),
+                size: size(px(1000.), px(800.)),
+            },
+            radii: gpui::Corners {
+                top_left: px(10.),
+                top_right: px(10.),
+                bottom_right: px(10.),
+                bottom_left: px(10.),
+            },
+            border: px(1.),
+        };
+        let page = PageRect {
+            x: 400,
+            y: 60,
+            width: 610,
+            height: 750,
+        };
+        let fitted = page.fit(gpui::Corners::default(), &window);
+        let corner_x = (fitted.rect.x + fitted.rect.width as i32) as f32;
+        let corner_y = (fitted.rect.y + fitted.rect.height as i32) as f32;
+        let (center_x, center_y) = (1000., 800.);
+        let reach = ((corner_x - center_x).powi(2) + (corner_y - center_y).powi(2)).sqrt();
+        assert!(
+            reach <= 9.,
+            "the subsurface's corner leaves the window at {reach}"
+        );
+        assert_eq!((fitted.rect.x, fitted.rect.y), (400, 60));
+        assert!(fitted.rect.width < 610 && fitted.rect.height < 750);
+        let inset = 1010. - corner_x;
+        assert_eq!(810. - corner_y, inset);
+        assert_eq!(fitted.corners.bottom_right, px(10. - inset));
+        assert_eq!(fitted.corners.bottom_left, px(0.));
+        assert_eq!(fitted.corners.top_right, px(0.));
+
+        let away = PageRect {
+            x: 400,
+            y: 60,
+            width: 500,
+            height: 700,
+        };
+        assert_eq!(away.fit(gpui::Corners::default(), &window).rect, away);
+        let square = crate::window_chrome::csd::WindowShape {
+            radii: gpui::Corners::default(),
+            ..window
+        };
+        let edge = page.fit(gpui::Corners::all(px(6.)), &square);
+        assert_eq!(edge.rect, page);
+        assert_eq!(edge.corners, gpui::Corners::all(px(6.)));
+    }
+
+    #[test]
+    fn the_punched_rect_and_the_subsurface_cover_the_same_device_pixels_at_every_scale() {
+        let snap = |logical: f32, scale: f32| {
+            let device = logical * scale;
+            if (device.fract().abs() - 0.5).abs() < f32::EPSILON {
+                device.trunc()
+            } else {
+                device.round()
+            }
+        };
+        for scale in [1.0_f32, 1.25, 1.5, 1.75, 2.0] {
+            for (x, y, width, height) in [
+                (10.0_f32, 20.0_f32, 400.0_f32, 300.0_f32),
+                (10.4, 20.6, 401.7, 299.2),
+                (37.3, 0.5, 333.3, 211.9),
+            ] {
+                let bounds = Bounds {
+                    origin: point(px(x), px(y)),
+                    size: size(px(width), px(height)),
+                };
+                let rect = PageRect::inside(bounds);
+                let view = View::new(rect.width, rect.height, scale);
+                let image = rect.image_bounds(view.pixel_size(), scale);
+                let device = |bounds: Bounds<Pixels>| {
+                    (
+                        snap(f32::from(bounds.origin.x), scale),
+                        snap(f32::from(bounds.origin.y), scale),
+                        snap(f32::from(bounds.origin.x + bounds.size.width), scale),
+                        snap(f32::from(bounds.origin.y + bounds.size.height), scale),
+                    )
+                };
+                let punched = device(image);
+                let subsurface = (
+                    snap(rect.x as f32, scale),
+                    snap(rect.y as f32, scale),
+                    snap((rect.x + view.width as i32) as f32, scale),
+                    snap((rect.y + view.height as i32) as f32, scale),
+                );
+                assert_eq!(punched, subsurface, "scale {scale}, bounds {bounds:?}");
+                let mask = device(bounds);
+                assert!(
+                    punched.0 >= mask.0
+                        && punched.1 >= mask.1
+                        && punched.2 <= mask.2
+                        && punched.3 <= mask.3,
+                    "the page's content mask clips the punch at scale {scale}: {punched:?} in {mask:?}"
+                );
+            }
+        }
+    }
+
     fn snapshot() -> TabView {
         TabView {
             tab: TabId(1),
@@ -1471,6 +2038,7 @@ mod tests {
             failure: None,
             crash: None,
             presentation_failure: None,
+            presentation: paneflow_browser_control::PresentationPath::CpuBySetting,
             taken_over_from: None,
             blocked: Vec::new(),
         }
@@ -1653,6 +2221,92 @@ mod tests {
         assert_eq!(zoom(cx), Some(("vercel.com".to_string(), 100, 100)));
         assert!(cx.update(|_, cx| zoom::snapshot(cx).list().is_empty()));
         assert!(cx.debug_bounds("browser-zoom-100-of-100").is_none());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[gpui::test]
+    fn a_cpu_page_the_presenter_composes_stays_composed_whatever_the_window_does_meanwhile(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use paneflow_browser_client::{BrowserFrame, FrameContent};
+        let tab = TabId(7);
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let mut view = BrowserView::new(1, cx);
+            view.tab = Some(tab);
+            view
+        });
+        let pixels = |width: u32, height: u32| BrowserFrame {
+            tab,
+            sequence: 0,
+            width,
+            height,
+            content: FrameContent::Pixels(vec![255; (width * height * 4) as usize]),
+        };
+        let frames = view.update(cx, |view, _| view.shared_gpu());
+        let shown = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |view, _| {
+                (view.frame_size, view.image.as_ref().map(|image| image.id))
+            })
+        };
+
+        BrowserView::gpu_lock(&frames).cover((0, 0));
+        view.update(cx, |view, cx| view.show_frame(pixels(4, 2), cx));
+        assert_eq!(
+            shown(cx).0,
+            (4, 2),
+            "the window shows the copy it was given"
+        );
+
+        let composed = {
+            let mut frames = BrowserView::gpu_lock(&frames);
+            frames.cover((8, 6));
+            frames.image().id
+        };
+        BrowserView::gpu_lock(&frames).clear_textures();
+        view.update(cx, |view, cx| view.gpu_repaint(cx));
+        assert_eq!(
+            shown(cx),
+            ((8, 6), Some(composed)),
+            "a CPU placement between the presenter's cover and its repaint kept the window on its old copy"
+        );
+
+        BrowserView::gpu_lock(&frames).cover((8, 6));
+        view.update(cx, |view, cx| {
+            view.show_frame(pixels(4, 2), cx);
+            view.gpu_repaint(cx);
+        });
+        assert_eq!(
+            shown(cx),
+            ((8, 6), Some(composed)),
+            "a copy the window applied after the presenter's cover kept the window on it"
+        );
+    }
+
+    #[gpui::test]
+    fn a_tab_on_the_cpu_path_by_failure_shows_why_and_one_by_setting_shows_nothing(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let mut view = BrowserView::new(1, cx);
+            view.snapshot = Some(TabView {
+                presentation: paneflow_browser_control::PresentationPath::CpuByFallback {
+                    reason: "the window cannot import modifier 0x1".to_string(),
+                },
+                ..snapshot()
+            });
+            view
+        });
+        cx.simulate_resize(gpui::size(gpui::px(800.), gpui::px(400.)));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("browser-compatibility-path").is_some());
+        view.update(cx, |view, cx| {
+            if let Some(snapshot) = view.snapshot.as_mut() {
+                snapshot.presentation = paneflow_browser_control::PresentationPath::CpuBySetting;
+            }
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("browser-compatibility-path").is_none());
     }
 
     #[gpui::test]

@@ -10,6 +10,7 @@
 
 mod app;
 mod connection;
+mod gpu;
 mod handlers;
 mod host;
 mod input;
@@ -23,7 +24,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use cef::*;
-use paneflow_browser_proto::{ENDPOINT_ARG, PROFILES_ARG, Refusal};
+use paneflow_browser_proto::{ENDPOINT_ARG, GPU_FRAMES_ARG, GpuSupport, PROFILES_ARG, Refusal};
 
 use crate::connection::Accepted;
 
@@ -60,6 +61,12 @@ fn main() -> ExitCode {
     let is_browser = args
         .as_cmd_line()
         .is_some_and(|line| line.has_switch(Some(&CefString::from("type"))) != 1);
+    let (gpu_support, gpu) = if is_browser {
+        gpu_frames()
+    } else {
+        (GpuSupport::NotRequested, None)
+    };
+    app::use_shared_textures(gpu_support == GpuSupport::Available);
     let mut app = app::host_app();
     let code = execute_process(
         Some(args.as_main_args()),
@@ -69,7 +76,7 @@ fn main() -> ExitCode {
     if !is_browser {
         return ExitCode::from(u8::try_from(code).unwrap_or(1));
     }
-    match browser_main(&args, &mut app) {
+    match browser_main(&args, &mut app, gpu_support, gpu) {
         Ok(()) => ExitCode::SUCCESS,
         Err(failure) => {
             eprintln!("paneflow-browser-host: {}", failure.message);
@@ -92,7 +99,82 @@ impl Failure {
     }
 }
 
-fn browser_main(args: &args::Args, app: &mut App) -> Result<(), Failure> {
+fn gpu_frames() -> (GpuSupport, Option<Box<dyn gpu::FrameDevice>>) {
+    let Some(requested) = option_value(GPU_FRAMES_ARG) else {
+        return (GpuSupport::NotRequested, None);
+    };
+    let unavailable = |reason: String| (GpuSupport::Unavailable { reason }, None);
+    let Some(uuid) = requested.to_str().and_then(gpu::parse_uuid) else {
+        return unavailable("the window named its GPU with a malformed id".to_string());
+    };
+    if let Err(reason) = x_display() {
+        return unavailable(reason);
+    }
+    open_gpu(uuid)
+}
+
+#[cfg(target_os = "linux")]
+fn open_gpu(uuid: [u8; 16]) -> (GpuSupport, Option<Box<dyn gpu::FrameDevice>>) {
+    match gpu::Vulkan::open(uuid) {
+        Ok(device) => (GpuSupport::Available, Some(Box::new(device))),
+        Err(reason) => (GpuSupport::Unavailable { reason }, None),
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn open_gpu(_uuid: [u8; 16]) -> (GpuSupport, Option<Box<dyn gpu::FrameDevice>>) {
+    (
+        GpuSupport::Unavailable {
+            reason: "GPU presentation is not built for this platform yet".to_string(),
+        },
+        None,
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn x_display() -> Result<(), String> {
+    use std::os::linux::net::SocketAddrExt;
+    use std::os::unix::net::{SocketAddr, UnixStream};
+    let display = std::env::var("DISPLAY").unwrap_or_default();
+    let number = display
+        .strip_prefix(':')
+        .or_else(|| display.strip_prefix("unix:"))
+        .and_then(|rest| rest.split('.').next())
+        .filter(|number| !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit()))
+        .ok_or_else(|| {
+            if display.is_empty() {
+                "GPU presentation needs an X display (XWayland), and DISPLAY is not set".to_string()
+            } else {
+                format!("GPU presentation needs a local X display, and DISPLAY is {display}")
+            }
+        })?;
+    let path = format!("/tmp/.X11-unix/X{number}");
+    if UnixStream::connect(&path).is_ok() {
+        return Ok(());
+    }
+    let abstract_reachable = SocketAddr::from_abstract_name(path.as_bytes())
+        .and_then(|address| UnixStream::connect_addr(&address))
+        .is_ok();
+    if abstract_reachable {
+        Ok(())
+    } else {
+        Err(format!(
+            "GPU presentation needs an X display (XWayland), and {display} does not answer"
+        ))
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn x_display() -> Result<(), String> {
+    Ok(())
+}
+
+fn browser_main(
+    args: &args::Args,
+    app: &mut App,
+    gpu_support: GpuSupport,
+    gpu: Option<Box<dyn gpu::FrameDevice>>,
+) -> Result<(), Failure> {
     let options = options().map_err(|message| Failure::new(64, message))?;
     let mut accepted = connection::accept_parent(&options.endpoint)
         .map_err(|message| Failure::new(65, message))?;
@@ -124,9 +206,15 @@ fn browser_main(args: &args::Args, app: &mut App) -> Result<(), Failure> {
     }
 
     let idle_exit = accepted.hello.idle_exit();
-    let running = connection::start(accepted, settings.no_sandbox == 0)
+    let running = connection::start(accepted, settings.no_sandbox == 0, gpu_support.clone())
         .map_err(|message| Failure::new(69, message))?;
-    let mut host = host::Host::new(running.out.clone(), options.profiles.clone(), idle_exit);
+    let mut host = host::Host::with_gpu(
+        running.out.clone(),
+        options.profiles.clone(),
+        idle_exit,
+        gpu.unwrap_or_else(|| Box::new(gpu::Unavailable)),
+        gpu_support,
+    );
     host.schedule_idle();
     ui::install(host);
 

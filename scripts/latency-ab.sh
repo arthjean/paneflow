@@ -5,23 +5,38 @@ cd "$(dirname "$0")/.."
 root=$(pwd -P)
 
 control_runs=9
-cpu_runs=3
+cpu_runs=9
 seed=$(date +%s)
 build=1
+path=cpu
+container=dock
+window=native
 while [ $# -gt 0 ]; do
   case "$1" in
     --control) control_runs=$2; shift 2 ;;
     --cpu) cpu_runs=$2; shift 2 ;;
+    --path) path=$2; shift 2 ;;
+    --container) container=$2; shift 2 ;;
+    --x11) window=x11; shift ;;
     --seed) seed=$2; shift 2 ;;
     --no-build) build=0; shift ;;
     -h | --help)
-      echo "usage: scripts/latency-ab.sh [--control N] [--cpu N] [--seed S] [--no-build]"
-      echo "Runs the TD-17 A/B of terminal latency in a live debug window: N control runs (the host plays the video with its tab not displayed) and N cpu runs (the video displayed in the dock), interleaved by a seeded shuffle; writes rule.json before the first run and verdict.json after the last, under target/latency-ab/<stamp>/."
+      echo "usage: scripts/latency-ab.sh [--path cpu|gpu|redraw] [--container dock|pane] [--x11] [--control N] [--cpu N] [--seed S] [--no-build]"
+      echo "Runs the TD-17 A/B of terminal latency in a live debug window (9 control runs and 9 runs of the path by default): N control runs (the host plays the video with its tab not displayed) and N runs of the path (the video displayed in the dock, drawn through shared memory with --path cpu or through GPU memory with --path gpu; with --path redraw, no browser and the window redrawn at the video's 30 frames per second), interleaved by a seeded shuffle; --container pane shows every run's browser in a pane split beside the terminal instead of the dock (the video tab in the path's runs, an empty browser pane in the control runs); --x11 runs the window as an X11 client instead of a native Wayland one; every run records how its tab was composed and the window's root renders per second; writes rule.json before the first run and verdict.json after the last, under target/latency-ab/<stamp>/."
       exit 0
       ;;
     *) echo "unknown argument $1; see --help" >&2; exit 2 ;;
   esac
 done
+case "$path" in
+  cpu | redraw) gpu_presentation=false ;;
+  gpu) gpu_presentation=true ;;
+  *) echo "--path must be cpu, gpu or redraw, not $path" >&2; exit 2 ;;
+esac
+case "$container" in
+  dock | pane) ;;
+  *) echo "--container must be dock or pane, not $container" >&2; exit 2 ;;
+esac
 if [ "$cpu_runs" -lt 1 ] || [ $((control_runs % cpu_runs)) -ne 0 ]; then
   echo "--control ($control_runs) must be a multiple of --cpu ($cpu_runs), so every block holds the same number of control runs" >&2
   exit 2
@@ -87,27 +102,39 @@ reap() {
 session="${XDG_SESSION_TYPE:-unknown}"
 display_server=x11
 [ -n "${WAYLAND_DISPLAY:-}" ] && display_server=wayland
+window_env=()
+if [ "$window" = x11 ]; then
+  [ -n "${DISPLAY:-}" ] || { echo "--x11 needs an X display, and DISPLAY is not set" >&2; exit 2; }
+  display_server=x11
+  window_env=(-u WAYLAND_DISPLAY)
+fi
 sha=$(git rev-parse --short=12 HEAD)
 dirty=false
 [ -n "$(git status --porcelain --untracked-files=no)" ] && dirty=true
 
-python3 - "$out" "$control_runs" "$cpu_runs" "$seed" "$sha" "$dirty" "$display_server" "$session" <<'PY'
+python3 - "$out" "$control_runs" "$cpu_runs" "$seed" "$sha" "$dirty" "$display_server" "$session" "$path" "$container" <<'PY'
 import json, random, sys, datetime, platform
-out, control, cpu, seed, sha, dirty, display, session = sys.argv[1:]
+out, control, cpu, seed, sha, dirty, display, session, path, container = sys.argv[1:]
 control, cpu, seed = int(control), int(cpu), int(seed)
 rng = random.Random(seed)
 per_block = control // cpu
 schedule = []
 for block in range(cpu):
-    arms = ["control"] * per_block + ["cpu"]
+    arms = ["control"] * per_block + [path]
     rng.shuffle(arms)
     schedule.extend(arms)
 entries = [{"file": f"run-{index + 1:02d}-{arm}.json", "arm": arm} for index, arm in enumerate(schedule)]
 rule = {
     "registered_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-    "rule": "The CPU path regresses when any of its run medians exceeds the largest control run median, or any of its run 99th percentiles exceeds the largest control run 99th percentile. A run with an error, fewer than 300 samples, or a video that did not play invalidates the campaign, and so does a run whose median exceeds 1.5 times the median of its arm's run medians; an invalid campaign is run again in full, and no run is repeated or dropped.",
-    "method": "Debug build, PANEFLOW_LATENCY_PROBE=1; the window types into its own terminal through Window::dispatch_keystroke: 5 warm-up z and backspace pairs, then 3 rounds of 104 letters at 45 ms and ctrl-u; one sample per keystroke from the terminal key handler to the end of its paint. Every run starts from a fresh home whose paneflow.json turns browser.display on, holding a copy of one usage ledger imported before the first run, so the worker's first-start import of the agents' history never runs during a measurement; a run during which it runs is invalid. Control: the host plays the video in a tab that is not displayed while the dock shows the Changes tab of a folder that is not a repository. CPU: the dock shows the video tab.",
+    "rule": f"The {path.upper()} arm passes only when it is shown non-inferior to the control: for the median, the 95th and the 99th percentile of the keystroke latency, the one-sided 95 % upper confidence bound of the ratio {path.upper()} over control, from a hierarchical bootstrap of 2000 resamples (runs drawn with replacement, then keystrokes within each drawn run), stays at or under 1.10, 1.10 and 1.20. On a native Wayland window it also regresses when any of its runs renders the window's root view more than 5 % more often per second than the most frequent control run, or when a CPU or GPU run hands the window any page frame during the recording. A run with an error, fewer than 1000 samples, or a video that did not play invalidates the campaign, and so does a {path.upper()} run whose tab was not drawn on that path, a CPU or GPU run on a native Wayland window whose tab was not composed in the subsurface, a run whose report names another container than {container}, and a run whose median exceeds 1.5 times the median of its arm's run medians; an invalid campaign is run again in full, and no run is repeated or dropped.",
+    "method": f"Debug build, PANEFLOW_LATENCY_PROBE=1; the window types into its own terminal through Window::dispatch_keystroke: 5 warm-up z and backspace pairs, then 10 rounds of 104 letters at 45 ms and ctrl-u; one sample per keystroke from the terminal key handler to the end of its paint. Every run starts from a fresh home whose paneflow.json sets browser.gpu_presentation to {'true' if path == 'gpu' else 'false'}, holding a copy of one usage ledger imported before the first run, so the worker's first-start import of the agents' history never runs during a measurement; a run during which it runs is invalid. " + ("Control: the host plays the video in a tab that is not displayed while the dock shows the Changes tab of a folder that is not a repository. " if container == "dock" else "Every run splits the terminal's pane with a browser pane on its right. Control: the host plays the video in a tab that is not displayed while that pane shows an empty browser tab. ") + ("REDRAW: no browser page; the window redraws itself 30 times per second, the video's frame rate." if path == "redraw" else f"{path.upper()}: the {container} shows the video tab."),
+    "path": path,
+    "container": container,
     "outlier_factor": 1.5,
+    "min_samples": 1000,
+    "noninferiority": {"margins": {"median": 1.10, "p95": 1.10, "p99": 1.20}, "confidence": 0.95, "resamples": 2000},
+    "root_render_margin": 0.05,
+    "page_frames_to_window": 0,
     "seed": seed,
     "commit": sha,
     "dirty": dirty == "true",
@@ -164,13 +191,13 @@ run_one() {
   url="http://127.0.0.1:$port/video.html"
   home=$(mktemp -d "$HOME/.paneflow-dev-latency-ab-XXXXXX")
   cp -a "$out/usage-template" "$home/usage"
-  printf '{"browser": {"display": true}}\n' >"$home/paneflow.json"
+  printf '{"browser": {"gpu_presentation": %s}}\n' "$gpu_presentation" >"$home/paneflow.json"
   work=$(mktemp -d)
   (
     cd "$work"
-    exec env PANEFLOW_HOME="$home" PANEFLOW_NO_TELEMETRY=1 PANEFLOW_LATENCY_PROBE=1 \
+    exec env "${window_env[@]}" PANEFLOW_HOME="$home" PANEFLOW_NO_TELEMETRY=1 PANEFLOW_LATENCY_PROBE=1 \
       PANEFLOW_LATENCY_SELF_TYPE=1 PANEFLOW_LATENCY_ARM="$arm" PANEFLOW_LATENCY_URL="$url" \
-      PANEFLOW_LATENCY_OUT="$out/$file" RUST_LOG=warn "$app"
+      PANEFLOW_LATENCY_OUT="$out/$file" PANEFLOW_LATENCY_CONTAINER="$container" RUST_LOG=warn "$app"
   ) >"$log" 2>&1 &
   pid=$!
   local waited=0

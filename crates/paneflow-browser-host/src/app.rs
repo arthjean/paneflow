@@ -1,4 +1,22 @@
+use std::sync::OnceLock;
+
 use cef::*;
+
+static SHARED_TEXTURES: OnceLock<bool> = OnceLock::new();
+
+pub fn use_shared_textures(on: bool) {
+    let _ = SHARED_TEXTURES.set(on);
+}
+
+pub fn shared_textures() -> bool {
+    SHARED_TEXTURES.get().copied().unwrap_or(false)
+}
+
+pub const GPU_SWITCHES: &[(&str, Option<&str>)] = &[
+    ("ozone-platform", Some("x11")),
+    ("use-angle", Some("vulkan")),
+    ("disable-accelerated-video-decode", None),
+];
 
 pub const DISABLED_FEATURES: &str = "MediaRouter,DialMediaRouteProvider,GlobalMediaControls,OptimizationHints,OptimizationGuideModelDownloading,Translate,AutofillServerCommunication,CertificateTransparencyComponentUpdater,InterestFeedContentSuggestions,PrivacySandboxSettings4,SafeBrowsingEnhancedProtection";
 
@@ -73,10 +91,22 @@ wrap_app! {
                 Some(&"password-store".into()),
                 Some(&"basic".into()),
             );
-            command_line.append_switch_with_value(
-                Some(&"ozone-platform".into()),
-                Some(&"headless".into()),
-            );
+            if shared_textures() {
+                for (switch, value) in GPU_SWITCHES {
+                    match value {
+                        Some(value) => command_line.append_switch_with_value(
+                            Some(&(*switch).into()),
+                            Some(&(*value).into()),
+                        ),
+                        None => command_line.append_switch(Some(&(*switch).into())),
+                    }
+                }
+            } else {
+                command_line.append_switch_with_value(
+                    Some(&"ozone-platform".into()),
+                    Some(&"headless".into()),
+                );
+            }
         }
 
         fn browser_process_handler(&self) -> Option<BrowserProcessHandler> {

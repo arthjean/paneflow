@@ -274,6 +274,14 @@ jobs:
         with:
           tool: cargo-nextest@0.9.146
 
+      # The vendored gpui_wgpu is a patched dependency, not a workspace
+      # member, so `--workspace` never runs the tests of its external-texture
+      # seam (the browser's GPU frames, occlusion report and punch). They draw
+      # on Mesa lavapipe here. They run before the workspace suite so its
+      # JUnit report, read by the steps below, is the one left on disk.
+      - name: Test the vendored renderer's external-texture seam
+        run: cargo nextest run --locked --profile ci -p gpui_wgpu --test external_texture --test occlusion
+
       - name: Test
         run: cargo nextest run --workspace --locked --profile ci
 

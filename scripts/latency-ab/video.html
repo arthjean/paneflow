@@ -5,5 +5,5 @@ const video = document.querySelector("video");
 setInterval(() => {
   const quality = video.getVideoPlaybackQuality();
   document.title = `frames=${quality.totalVideoFrames} dropped=${quality.droppedVideoFrames} paused=${video.paused}`;
-}, 500);
+}, 10000);
 </script></body></html>

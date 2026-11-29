@@ -2,6 +2,8 @@ use paneflow_api::methods::browser::{TabOwner, TabState};
 use paneflow_browser_proto::surface::{Cursor, DialogKind, FileMode, Rect};
 use paneflow_browser_proto::{NavigationRefusal, Permission, ProfileName, TabId};
 
+use crate::presentation::PresentationPath;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PageDialog {
     pub dialog: u64,
@@ -82,6 +84,7 @@ pub struct TabView {
     pub failure: Option<String>,
     pub crash: Option<String>,
     pub presentation_failure: Option<String>,
+    pub presentation: PresentationPath,
     pub taken_over_from: Option<String>,
     pub blocked: Vec<BlockedPermission>,
 }

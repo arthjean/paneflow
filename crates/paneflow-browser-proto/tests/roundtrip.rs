@@ -8,9 +8,9 @@ use paneflow_browser_proto::surface::{
 };
 use paneflow_browser_proto::{Certificate, CertificateName, Connection, SiteSecurity};
 use paneflow_browser_proto::{
-    Command, CommandError, ConsoleLevel, Event, ExitReason, FrameDescriptor, Hello, HostMessage,
-    NavigationRefusal, OriginDecision, Outcome, Permission, PixelFormat, ProfileName, Refusal,
-    RequestId, TabId, Welcome, WindowMessage, decode, encode, read_message,
+    Command, CommandError, ConsoleLevel, Event, ExitReason, FrameDescriptor, GpuSupport, Hello,
+    HostMessage, NavigationRefusal, OriginDecision, Outcome, Permission, PixelFormat, PlaneLayout,
+    ProfileName, Refusal, RequestId, TabId, Welcome, WindowMessage, decode, encode, read_message,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -66,9 +66,11 @@ fn event_kind(event: &Event) -> u8 {
         Event::NewWindowRequested { .. } => 21,
         Event::ImeCaret { .. } => 22,
         Event::LoadProgress { .. } => 23,
+        Event::GpuSurface { .. } => 24,
+        Event::PresentationFallback { .. } => 25,
     }
 }
-const EVENT_KINDS: u8 = 24;
+const EVENT_KINDS: u8 = 26;
 
 fn error_kind(error: &CommandError) -> u8 {
     match error {
@@ -157,10 +159,26 @@ fn commands() -> Vec<Command> {
         Command::Present {
             tab: tab(),
             view: Some(View::new(540, 738, 2.0)),
+            gpu: false,
+            modifiers: Vec::new(),
+        },
+        Command::Present {
+            tab: tab(),
+            view: Some(View::new(540, 738, 2.0)),
+            gpu: true,
+            modifiers: Vec::new(),
+        },
+        Command::Present {
+            tab: tab(),
+            view: Some(View::new(540, 738, 2.0)),
+            gpu: true,
+            modifiers: vec![0, 0x0300_0000_0060_6014],
         },
         Command::Present {
             tab: tab(),
             view: None,
+            gpu: false,
+            modifiers: Vec::new(),
         },
         Command::ReleaseFrame {
             tab: tab(),
@@ -358,10 +376,27 @@ fn events() -> Vec<Event> {
             stride: 4320,
             slots: 3,
         },
+        Event::GpuSurface {
+            tab: tab(),
+            generation: 3,
+            width: 1080,
+            height: 1476,
+            fourcc: u32::from_le_bytes(*b"AR24"),
+            modifier: 0x0300_0000_0060_6014,
+            planes: vec![PlaneLayout {
+                offset: 0,
+                stride: 4352,
+            }],
+            slots: 3,
+        },
         Event::Frame(frames().remove(0)),
         Event::PresentationFailed {
             tab: tab(),
             reason: "memfd_create failed".to_string(),
+        },
+        Event::PresentationFallback {
+            tab: tab(),
+            reason: "the page is painted in software".to_string(),
         },
         Event::Cursor {
             tab: tab(),
@@ -550,6 +585,23 @@ fn every_handshake_answer_survives_a_round_trip() {
         host_pid: 4242,
         engine: "CEF 156.0.31+ge603d97+chromium-156.0.8078.100".to_string(),
         sandbox: true,
+        gpu: GpuSupport::NotRequested,
+    }));
+    assert_round_trip(&HostMessage::Welcome(Welcome {
+        protocol_version: 8,
+        host_pid: 4242,
+        engine: "CEF".to_string(),
+        sandbox: true,
+        gpu: GpuSupport::Unavailable {
+            reason: "no X display".to_string(),
+        },
+    }));
+    assert_round_trip(&HostMessage::Welcome(Welcome {
+        protocol_version: 8,
+        host_pid: 4242,
+        engine: "CEF".to_string(),
+        sandbox: true,
+        gpu: GpuSupport::Available,
     }));
 }
 

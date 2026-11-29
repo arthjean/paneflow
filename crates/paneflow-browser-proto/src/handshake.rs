@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::limits::HOST_IDLE_EXIT;
 
-pub const PROTOCOL_VERSION: u32 = 7;
+pub const PROTOCOL_VERSION: u32 = 9;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Hello {
@@ -38,6 +38,28 @@ pub struct Welcome {
     pub engine: String,
     #[serde(default)]
     pub sandbox: bool,
+    #[serde(default)]
+    pub gpu: GpuSupport,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "gpu", rename_all = "snake_case")]
+pub enum GpuSupport {
+    #[default]
+    NotRequested,
+    Available,
+    Unavailable {
+        reason: String,
+    },
+}
+
+impl GpuSupport {
+    pub fn unavailable_reason(&self) -> Option<&str> {
+        match self {
+            Self::Unavailable { reason } => Some(reason),
+            Self::NotRequested | Self::Available => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]

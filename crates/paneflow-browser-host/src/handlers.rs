@@ -13,6 +13,38 @@ fn frame_url(frame: &Frame) -> String {
     CefString::from(&frame.url()).to_string()
 }
 
+#[cfg(target_os = "linux")]
+fn accelerated_frame(info: &AcceleratedPaintInfo) -> Option<crate::gpu::AcceleratedFrame> {
+    let count = usize::try_from(info.plane_count)
+        .ok()?
+        .min(info.planes.len());
+    let planes = info.planes[..count]
+        .iter()
+        .map(|plane| crate::gpu::FramePlane {
+            fd: plane.fd,
+            offset: plane.offset,
+            stride: plane.stride,
+        })
+        .collect();
+    let fourcc = if info.format == ColorType::RGBA_8888 {
+        crate::gpu::DRM_FORMAT_ABGR8888
+    } else {
+        crate::gpu::DRM_FORMAT_ARGB8888
+    };
+    Some(crate::gpu::AcceleratedFrame {
+        width: u32::try_from(info.extra.coded_size.width).ok()?,
+        height: u32::try_from(info.extra.coded_size.height).ok()?,
+        fourcc,
+        modifier: info.modifier,
+        planes,
+    })
+}
+
+#[cfg(not(target_os = "linux"))]
+fn accelerated_frame(_info: &AcceleratedPaintInfo) -> Option<crate::gpu::AcceleratedFrame> {
+    None
+}
+
 fn emit(event: Event) {
     dispatch(|_| vec![Effect::Emit(event)]);
 }
@@ -111,6 +143,21 @@ wrap_render_handler! {
             let popup = type_ == PaintElementType::POPUP;
             let tab = self.tab;
             with_host(|host| host.painted(tab, popup, pixels, width, height));
+        }
+
+        fn on_accelerated_paint(
+            &self,
+            _browser: Option<&mut Browser>,
+            type_: PaintElementType,
+            _dirty_rects: Option<&[Rect]>,
+            info: Option<&AcceleratedPaintInfo>,
+        ) {
+            let Some(frame) = info.and_then(accelerated_frame) else {
+                return;
+            };
+            let popup = type_ == PaintElementType::POPUP;
+            let tab = self.tab;
+            with_host(|host| host.accelerated(tab, popup, &frame));
         }
 
         fn on_ime_composition_range_changed(

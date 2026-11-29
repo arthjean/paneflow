@@ -125,6 +125,27 @@ impl CardShape {
         }
     }
 
+    pub(crate) fn page_corners(self) -> gpui::Corners<Pixels> {
+        match self {
+            Self::Squircle(radius) => gpui::Corners {
+                top_left: px(0.),
+                top_right: px(0.),
+                bottom_right: radius,
+                bottom_left: radius,
+            },
+            Self::Flush(edges) => gpui::Corners {
+                top_left: px(0.),
+                top_right: px(0.),
+                ..crate::layout::flush_corner_radii(edges)
+            },
+            Self::Morph { radii, .. } => gpui::Corners {
+                top_left: px(0.),
+                top_right: px(0.),
+                ..radii
+            },
+        }
+    }
+
     pub(crate) fn background(self, color: Hsla, border: Option<Hsla>) -> AnyElement {
         let (border_width, border_color) = card_border_edge(border);
         match self {
@@ -2181,10 +2202,13 @@ impl Render for Pane {
         let body = match self.surface() {
             PaneSurface::Terminal(t) => t.clone().cached(cached_surface_style()).into_any_element(),
             PaneSurface::Markdown(m) => m.clone().into_any_element(),
-            PaneSurface::Browser(view) => view
-                .clone()
-                .cached(cached_surface_style())
-                .into_any_element(),
+            PaneSurface::Browser(view) => {
+                let corners = self.card_shape().page_corners();
+                view.update(cx, |view, _| view.set_corners(corners));
+                view.clone()
+                    .cached(cached_surface_style())
+                    .into_any_element()
+            }
         };
         let theme = crate::theme::active_theme();
         let card_background = pane_card_background(&theme, self.backdrop, terminal_selected);

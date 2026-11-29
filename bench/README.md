@@ -657,10 +657,25 @@ compositor and a real GPU, so it runs on a development machine, never in CI,
 and it judges one arm against another rather than against a budget.
 
 ```bash
-scripts/latency-ab.sh                    # 9 control runs and 3 cpu runs, seeded from the clock
+scripts/latency-ab.sh                    # 9 control runs and 9 cpu runs, seeded from the clock
+scripts/latency-ab.sh --path gpu         # 9 control runs and 9 gpu runs
+scripts/latency-ab.sh --path gpu --x11   # the same, with the window as an X11 client
+scripts/latency-ab.sh --path redraw      # 9 control runs and 9 runs that redraw the window at 30 frames per second
+scripts/latency-ab.sh --path cpu --container pane   # every run's browser in a pane beside the terminal
 scripts/latency-ab.sh --seed 20261125    # the same schedule again
 scripts/latency-ab.sh --control 6 --cpu 2 --no-build
 ```
+
+`--cpu N` sets the number of runs of the path, whichever `--path` names.
+`--container` chooses where every run of the campaign shows its browser:
+`dock` (the default) or `pane`, which splits the terminal's pane with a
+browser pane on its right, so the terminal keeps the same size in both arms.
+Each run's report records its `container`, `rule.json` names the campaign's,
+and a run in another container than the campaign's makes it `invalid`.
+Without `--x11` the window is a native client of the session's display
+server (Wayland under GNOME); with it the window runs without
+`WAYLAND_DISPLAY`, so GPUI opens it on the X display, which is XWayland under
+GNOME.
 
 Each run starts the debug build on a fresh `PANEFLOW_HOME`
 (`~/.paneflow-dev-latency-ab-*`, deleted after the run with its host and
@@ -669,30 +684,98 @@ worker stopped) in an empty folder that is not a repository, with
 which exists in debug builds only. The harness opens a shell tab, then the
 arm, and types into its own terminal through `Window::dispatch_keystroke`, so
 no input reaches any other window: five warm-up pairs of `z` and backspace,
-then three rounds of 104 letters at 45 ms intervals and `ctrl-u`. One sample
+then ten rounds of 104 letters at 45 ms intervals and `ctrl-u`, 1050
+keystrokes, so the 99th percentile of a run rests on about ten samples and
+that of an arm on about a hundred. One sample
 per keystroke runs from the terminal's key handler to the end of its paint.
 
 | Arm | What the window shows | What the host does |
 |---|---|---|
-| `control` | the dock on the Changes tab of the empty folder | plays the video in a tab that is not displayed, as for an agent |
-| `cpu` | the dock on the video tab, through the CPU path | plays the video and sends every frame |
+| `control` | the dock on the Changes tab of the empty folder, or with `--container pane` an empty browser pane | plays the video in a tab that is not displayed, as for an agent |
+| `cpu` | the container on the video tab, through the CPU path | plays the video and sends every frame through shared memory |
+| `gpu` | the container on the video tab, through the GPU path | plays the video on Chromium's X11 backend with ANGLE on Vulkan and sends every frame as a dmabuf |
+| `redraw` | no page (the dock, or an empty browser pane); the window redraws itself 30 times per second, the video's frame rate, as EP-001's diagnostic campaign did | nothing: no host runs |
+
+The `redraw` arm tells the window's redraw cost from the transport's: a
+`redraw` campaign that regresses while a `gpu` campaign whose tab sat in the
+subsurface does not names the redraw as the cause.
 
 Both arms open the dock at the same width, so the terminal has the same size,
-and every run's home turns `browser.display` on, which is off by default.
+and every run's home sets `browser.gpu_presentation` to the path's value, so
+the control runs of a gpu campaign start the host the way the gpu runs do.
+A `gpu` run whose tab ends on the CPU path, by fallback, makes the campaign
+`invalid`: the report of each run records the path its tab was drawn on.
+Each report also records how its tab was composed (`composition`:
+`subsurface` when the compositor showed the page in a surface of its own,
+`window` when the window drew it, with `composition_reason`, or none for a
+run without a displayed tab) and the window's root renders per second
+(`root_renders_per_second`). A `cpu` or `gpu` run on a native Wayland window
+whose tab was not composed in the subsurface makes the campaign `invalid`.
+
+While the self-typing harness types, the window renders its root view about
+45 times per second on a native Wayland window with no page displayed on the
+desktop, and about 23 times per second in headless GNOME Shell (the `control`
+arm, measured on 2026-11-26), whichever the container. The expected rate of
+every other arm, on a native Wayland window:
+
+| Arm | Expected root renders per second |
+|---|---|
+| `control` | the reference: the typing alone |
+| `cpu` | the control's rate: the page sits below the window in a `wl_shm` subsurface and its frames never wake the window |
+| `gpu` | the control's rate: the same, with dmabuf buffers |
+| `redraw` | the control's rate plus up to 30, one root render per redraw the arm asks for |
+
+On an X11 window the page is drawn by the window, which adds about one root
+render per page frame in the `cpu` and `gpu` arms (64 to 68 per second on the
+desktop for the 30 frames per second video), so the root-render rule below
+judges native Wayland windows only.
 The video page, `scripts/latency-ab/video.html`, plays
 `crates/paneflow-browser-host/tests/fixtures/clip.webm` from a local server
-and writes the decoded frame count to its title, which every run records.
+and writes the decoded frame count to its title every 10 seconds, which every
+run records; the title changes that rarely so that redrawing the displayed
+tab's title stays out of the root-render count (written every 500 ms, it
+added about half a root render per second to the path's runs until
+2026-11-26).
 
 Before the first run the script writes `rule.json` under
 `target/latency-ab/<stamp>/`: the regression rule, the method, the seed, the
-interleaved schedule (each block shuffles its control runs with one cpu run),
-the commit and whether the tree is dirty. After the last run
-`scripts/latency-ab/verdict.py` writes `verdict.json`. The cpu path regresses
-when any of its run medians exceeds the largest control median, or any of its
-99th percentiles the largest control 99th percentile. A run with an error,
-fewer than 300 samples, or a video that did not play makes the campaign
-`invalid`, and no run is repeated or dropped. A bootstrap 95 % interval of the
-pooled median difference is reported for information and never decides.
+interleaved schedule (each block shuffles its control runs with one run of
+the path), the commit and whether the tree is dirty. After the last run
+`scripts/latency-ab/verdict.py` writes `verdict.json`. The arm (`cpu`, `gpu`
+or `redraw`) passes only when it is shown non-inferior to the control: for
+the median, the 95th and the 99th percentile of the keystroke latency, the
+ratio arm over control must stay at or under its margin (1.10, 1.10 and 1.20,
+`noninferiority.margins` in `rule.json`) at its one-sided 95 % upper
+confidence bound. The bound comes from a hierarchical bootstrap of 2000
+resamples: the runs of each arm are drawn with replacement, then the
+keystrokes within each drawn run, because keystrokes of one run share its
+process and are not independent. The burden of proof is on the arm: a
+campaign too noisy to bound the ratio fails, it does not pass. Margins are
+ratios so that one rule holds on the desktop (a control median about
+3.5 ms, so 1.10 allows about 0.35 ms) and in headless GNOME Shell, where
+frame pacing raises every latency about sevenfold. The verdict also reports
+the shift function, the ratio and its interval at every decile, for
+information.
+
+On a native Wayland window two exact invariants are judged apart. The arm
+regresses when any of its runs renders the root view more than 5 % more
+often per second than the most frequent control run (`root_render_margin`),
+and a `cpu` or `gpu` arm regresses when any of its runs hands the window a
+page frame during the recording (`page_frames_to_window`, counted by the
+frame router; it is 0 whenever the page sits in the subsurface).
+
+Campaigns registered before 2026-11-26 evening (without `noninferiority` in
+their `rule.json`) are judged by their own rule: a run median above the
+largest control median or a 99th percentile above the largest control 99th
+percentile. With three runs of the arm against nine controls, an unchanged
+build holds the largest of twelve values with probability 3/12 per
+statistic, so that rule flagged most campaigns.
+`python3 scripts/latency-ab/test_verdict.py` checks the verdict on synthetic
+campaigns. A run with an error,
+fewer than `min_samples` samples (1000; 300 under the earlier rule), or a
+video that did not play makes the campaign `invalid`, and no run is repeated
+or dropped. Under the earlier rule, a bootstrap 95 % interval of the pooled
+median difference is reported for information and never decides.
 
 ## Persistent session suite
 

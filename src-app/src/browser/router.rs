@@ -1,5 +1,5 @@
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use gpui::{App, Global, Task, WeakEntity};
 use paneflow_browser_control::SurfaceEvent;
@@ -10,6 +10,29 @@ use super::view::BrowserView;
 enum Signal {
     Frame(TabId),
     Surface(SurfaceEvent),
+    Window(TabId, Option<paneflow_browser_client::BrowserFrame>),
+    Represent(TabId),
+    GpuFailed(TabId, String),
+}
+
+static SIGNALS: OnceLock<smol::channel::Sender<Signal>> = OnceLock::new();
+
+fn signal(signal: Signal) {
+    if let Some(sender) = SIGNALS.get() {
+        let _ = sender.try_send(signal);
+    }
+}
+
+pub(crate) fn to_window(tab: TabId, frame: Option<paneflow_browser_client::BrowserFrame>) {
+    signal(Signal::Window(tab, frame));
+}
+
+pub(crate) fn represent(tab: TabId) {
+    signal(Signal::Represent(tab));
+}
+
+pub(crate) fn gpu_failed(tab: TabId, reason: String) {
+    signal(Signal::GpuFailed(tab, reason));
 }
 
 struct Router {
@@ -27,10 +50,15 @@ pub(crate) fn install(cx: &mut App) -> Result<(), String> {
     }
     let runtime = crate::browser_control::runtime()?;
     let (sender, receiver) = smol::channel::unbounded::<Signal>();
+    let _ = SIGNALS.set(sender.clone());
     let pending: Arc<Mutex<HashSet<TabId>>> = Arc::default();
     let frames = sender.clone();
     let waiting = Arc::clone(&pending);
     runtime.client.set_frame_waker(Some(Arc::new(move |tab| {
+        #[cfg(target_os = "linux")]
+        if super::subsurface::offer(tab) {
+            return;
+        }
         let first = waiting
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -112,6 +140,7 @@ fn deliver(signal: Signal, cx: &mut App) {
     }
     match signal {
         Signal::Frame(tab) => {
+            crate::work_counters::count(&crate::work_counters::PAGE_FRAMES_TO_WINDOW);
             if let Some(router) = cx.try_global::<Router>() {
                 router
                     .pending
@@ -121,6 +150,28 @@ fn deliver(signal: Signal, cx: &mut App) {
             }
             if let Some(view) = view_for(tab, cx) {
                 view.update(cx, |view, cx| view.frame_ready(cx));
+            }
+        }
+        Signal::Window(tab, frame) => {
+            crate::work_counters::count(&crate::work_counters::PAGE_FRAMES_TO_WINDOW);
+            if let Some(view) = view_for(tab, cx) {
+                view.update(cx, |view, cx| match frame {
+                    Some(frame) => view.show_frame(frame, cx),
+                    None => view.gpu_repaint(cx),
+                });
+            }
+        }
+        Signal::Represent(tab) => {
+            if let Some(view) = view_for(tab, cx) {
+                view.update(cx, |view, cx| view.represent(cx));
+            }
+        }
+        Signal::GpuFailed(tab, reason) => {
+            if let Some(view) = view_for(tab, cx) {
+                view.update(cx, |view, cx| {
+                    view.leave_gpu(&reason);
+                    cx.notify();
+                });
             }
         }
         Signal::Surface(SurfaceEvent::Host) => {

@@ -6,9 +6,10 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use paneflow_browser_proto::surface::{HistoryStep, Input, View};
 use paneflow_browser_proto::{
-    Command as HostCommand, CommandError, ENDPOINT_ARG, Event, ExitReason, Hello, HostMessage,
-    OriginDecision, PROFILES_ARG, PROTOCOL_VERSION, ProfileName, READY_LINE, Reply, RequestId,
-    TabId, Welcome, WindowMessage, check_version, read_message, write_message,
+    Command as HostCommand, CommandError, ENDPOINT_ARG, Event, ExitReason, GPU_FRAMES_ARG,
+    GpuSupport, Hello, HostMessage, OriginDecision, PROFILES_ARG, PROTOCOL_VERSION, ProfileName,
+    READY_LINE, Reply, RequestId, TabId, Welcome, WindowMessage, check_version, read_message,
+    write_message,
 };
 
 use crate::frames::{BrowserFrame, FrameStats, FrameStore, FrameWaker};
@@ -46,6 +47,7 @@ enum HostState {
         pid: u32,
         engine: String,
         sandbox: bool,
+        gpu: GpuSupport,
         writer: Sender<WindowMessage>,
     },
 }
@@ -57,6 +59,7 @@ struct State {
     next_tab: u64,
     next_request: u64,
     next_generation: u64,
+    gpu_device: Option<[u8; 16]>,
 }
 
 struct Shared {
@@ -95,6 +98,7 @@ impl BrowserClient {
                 next_tab: 1,
                 next_request: 1,
                 next_generation: 1,
+                gpu_device: None,
             }),
             events,
             frames: FrameStore::default(),
@@ -110,16 +114,55 @@ impl BrowserClient {
         self.shared.frames.take(tab)
     }
 
+    pub fn hold_pixels(&self, tab: TabId, held: bool) {
+        self.shared.frames.hold_pixels(tab, held);
+    }
+
     pub fn frame_stats(&self, tab: TabId) -> FrameStats {
         self.shared.frames.stats(tab)
     }
 
-    pub fn present(&self, tab: TabId, view: Option<View>) -> Ticket {
+    pub fn set_gpu_device(&self, device: Option<[u8; 16]>) {
+        self.shared.lock().gpu_device = device;
+    }
+
+    pub fn present(&self, tab: TabId, view: Option<View>, gpu: bool) -> Ticket {
+        self.present_with(tab, view, gpu, Vec::new())
+    }
+
+    pub fn present_with(
+        &self,
+        tab: TabId,
+        view: Option<View>,
+        gpu: bool,
+        modifiers: Vec<u64>,
+    ) -> Ticket {
         if view.is_none() {
             self.shared.frames.drop_surface(tab);
         }
         let mut state = self.shared.lock();
-        self.submit_for_tab(&mut state, tab, HostCommand::Present { tab, view })
+        self.submit_for_tab(
+            &mut state,
+            tab,
+            HostCommand::Present {
+                tab,
+                view,
+                gpu,
+                modifiers,
+            },
+        )
+    }
+
+    pub fn release_frame(&self, tab: TabId, generation: u64, slot: u32) {
+        let mut state = self.shared.lock();
+        send_quietly(
+            &mut state,
+            HostCommand::ReleaseFrame {
+                tab,
+                generation,
+                slot,
+            },
+        );
     }
 
     pub fn input(&self, tab: TabId, input: Input) {
@@ -195,11 +238,13 @@ impl BrowserClient {
                 pid,
                 engine,
                 sandbox,
+                gpu,
                 ..
             } => Some(HostInfo {
                 pid: *pid,
                 engine: engine.clone(),
                 sandbox: *sandbox,
+                gpu: gpu.clone(),
             }),
             _ => None,
         }
@@ -430,7 +475,8 @@ struct Started {
 }
 
 fn start_host(shared: &Arc<Shared>, generation: u64) {
-    match launch(&shared.config, generation) {
+    let gpu_device = shared.lock().gpu_device;
+    match launch(&shared.config, generation, gpu_device) {
         Ok(started) => adopt(shared, generation, started),
         Err(reason) => {
             let mut state = shared.lock();
@@ -469,7 +515,11 @@ fn fail_start(shared: &Shared, state: &mut State, generation: u64, reason: &str)
     });
 }
 
-fn launch(config: &HostConfig, generation: u64) -> Result<Started, String> {
+fn launch(
+    config: &HostConfig,
+    generation: u64,
+    gpu_device: Option<[u8; 16]>,
+) -> Result<Started, String> {
     if !config.binary.is_file() {
         return Err(format!(
             "the browser engine is not installed ({} does not exist)",
@@ -482,7 +532,12 @@ fn launch(config: &HostConfig, generation: u64) -> Result<Started, String> {
     let mut command = Command::new(&config.binary);
     command
         .arg(format!("{ENDPOINT_ARG}={}", endpoint.display()))
-        .arg(format!("{PROFILES_ARG}={}", profiles.display()))
+        .arg(format!("{PROFILES_ARG}={}", profiles.display()));
+    if let Some(device) = gpu_device {
+        let hex: String = device.iter().map(|byte| format!("{byte:02x}")).collect();
+        command.arg(format!("{GPU_FRAMES_ARG}={hex}"));
+    }
+    command
         .env_clear()
         .envs(host_environment(config.window_environment.clone()))
         .stdin(Stdio::null())
@@ -690,6 +745,7 @@ fn adopt(shared: &Arc<Shared>, generation: u64, started: Started) {
                 pid,
                 engine: welcome.engine,
                 sandbox: welcome.sandbox,
+                gpu: welcome.gpu,
                 writer: writer.clone(),
             },
         ) {
@@ -755,16 +811,47 @@ fn present(
                 })),
             }
         }
+        HostMessage::Event(Event::GpuSurface {
+            tab,
+            generation,
+            width,
+            height,
+            fourcc,
+            modifier,
+            planes,
+            slots,
+        }) => {
+            let count = planes.len().saturating_mul(slots as usize);
+            let adopted = reader
+                .take_fds(count)
+                .ok_or_else(|| "the GPU frame slots arrived without their descriptors".to_string())
+                .and_then(|fds| {
+                    shared.frames.adopt_gpu_pool(
+                        tab, generation, width, height, fourcc, modifier, planes, fds, slots,
+                    )
+                });
+            match adopted {
+                Ok(()) => None,
+                Err(reason) => Some(HostMessage::Event(Event::PresentationFallback {
+                    tab,
+                    reason,
+                })),
+            }
+        }
         HostMessage::Event(Event::Frame(frame)) => {
-            if let Some(release) = shared.frames.accept(&frame) {
-                send_quietly(
-                    &mut shared.lock(),
-                    HostCommand::ReleaseFrame {
-                        tab: release.tab,
-                        generation: release.generation,
-                        slot: release.slot,
-                    },
-                );
+            let releases = shared.frames.accept(&frame);
+            if !releases.is_empty() {
+                let mut state = shared.lock();
+                for release in releases {
+                    send_quietly(
+                        &mut state,
+                        HostCommand::ReleaseFrame {
+                            tab: release.tab,
+                            generation: release.generation,
+                            slot: release.slot,
+                        },
+                    );
+                }
             }
             None
         }

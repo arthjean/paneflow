@@ -3,18 +3,22 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
-use gpui::{App, AsyncWindowContext, Context, Keystroke, WeakEntity, Window};
+use gpui::{App, AsyncWindowContext, Context, Entity, Keystroke, WeakEntity, Window};
 use paneflow_api::methods::browser::TabOwner;
 use paneflow_browser_proto::{ProfileName, TabId};
 use serde::Serialize;
 
 use crate::PaneFlowApp;
 use crate::app::diff_dock::DiffDockTab;
+use crate::browser::BrowserView;
+use crate::layout::SplitDirection;
+use crate::pane::PaneSurface;
 
 const SELF_TYPE_ENV: &str = "PANEFLOW_LATENCY_SELF_TYPE";
 const ARM_ENV: &str = "PANEFLOW_LATENCY_ARM";
 const URL_ENV: &str = "PANEFLOW_LATENCY_URL";
 const OUT_ENV: &str = "PANEFLOW_LATENCY_OUT";
+const CONTAINER_ENV: &str = "PANEFLOW_LATENCY_CONTAINER";
 
 const SETTLE: Duration = Duration::from_secs(4);
 const LOAD_DEADLINE: Duration = Duration::from_secs(30);
@@ -22,9 +26,10 @@ const PLAYBACK_WARMUP: Duration = Duration::from_secs(5);
 const KEY_INTERVAL: Duration = Duration::from_millis(45);
 const WARMUP_KEY_INTERVAL: Duration = Duration::from_millis(300);
 const ROUND_PAUSE: Duration = Duration::from_millis(500);
-const ROUNDS: usize = 3;
+const ROUNDS: usize = 10;
 const LETTERS_PER_ROUND: usize = 104;
 const WARMUP_KEYS: usize = 5;
+const VIDEO_FRAMES_PER_SECOND: u32 = 30;
 const LETTERS: [&str; 26] = [
     "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q", "r", "s",
     "t", "u", "v", "w", "x", "y", "z",
@@ -36,6 +41,8 @@ enum Arm {
     None,
     Control,
     Cpu,
+    Gpu,
+    Redraw,
 }
 
 impl Arm {
@@ -44,13 +51,40 @@ impl Arm {
             "none" => Some(Self::None),
             "control" => Some(Self::Control),
             "cpu" => Some(Self::Cpu),
+            "gpu" => Some(Self::Gpu),
+            "redraw" => Some(Self::Redraw),
             _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum Container {
+    Dock,
+    Pane,
+}
+
+impl Container {
+    fn parse(value: &str) -> Option<Self> {
+        match value {
+            "dock" => Some(Self::Dock),
+            "pane" => Some(Self::Pane),
+            _ => None,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Dock => "dock",
+            Self::Pane => "pane",
         }
     }
 }
 
 struct Plan {
     arm: Arm,
+    container: Container,
     url: Option<String>,
     out: PathBuf,
 }
@@ -58,14 +92,20 @@ struct Plan {
 #[derive(Serialize)]
 struct Report {
     arm: Arm,
+    container: Container,
     samples_ms: Vec<f64>,
     keystrokes: usize,
     handled: usize,
     focused: bool,
     root_renders: u64,
     recording_seconds: f64,
+    root_renders_per_second: f64,
+    page_frames_to_window: u64,
     tab_title: Option<String>,
     frames_copied: Option<u64>,
+    presentation: Option<String>,
+    composition: Option<String>,
+    composition_reason: Option<String>,
     window_width: f32,
     window_height: f32,
     scale_factor: f32,
@@ -88,7 +128,16 @@ fn plan() -> Option<&'static Plan> {
             .unwrap_or(Arm::None);
         let out = std::env::var_os(OUT_ENV).map(PathBuf::from)?;
         let url = std::env::var(URL_ENV).ok().filter(|url| !url.is_empty());
-        Some(Plan { arm, url, out })
+        let container = std::env::var(CONTAINER_ENV)
+            .ok()
+            .and_then(|value| Container::parse(&value))
+            .unwrap_or(Container::Dock);
+        Some(Plan {
+            arm,
+            container,
+            url,
+            out,
+        })
     })
     .as_ref()
 }
@@ -117,7 +166,9 @@ pub(crate) fn start(window: &mut Window, cx: &mut Context<PaneFlowApp>) {
         let outcome = run(plan, app.clone(), cx).await;
         let report = cx
             .update(|window, cx| report(plan, outcome, window, cx))
-            .unwrap_or_else(|_| Report::failed(plan.arm, "the window closed".into()));
+            .unwrap_or_else(|_| {
+                Report::failed(plan.arm, plan.container, "the window closed".into())
+            });
         write(&plan.out, &report);
     })
     .detach();
@@ -129,6 +180,7 @@ struct Outcome {
     handled: usize,
     focused: bool,
     root_renders: u64,
+    page_frames_to_window: u64,
     recording_seconds: f64,
     error: Option<String>,
 }
@@ -144,6 +196,7 @@ async fn run(
         handled: 0,
         focused: false,
         root_renders: 0,
+        page_frames_to_window: 0,
         recording_seconds: 0.,
         error: None,
     };
@@ -174,7 +227,7 @@ async fn run(
     if created.unwrap_or(false) {
         pause(cx, SETTLE).await;
     }
-    let opened = app.update(cx, |app, cx| open_arm(plan, app, cx));
+    let opened = app.update_in(cx, |app, window, cx| open_arm(plan, app, window, cx));
     match opened {
         Ok(Ok(tab)) => outcome.tab = tab,
         Ok(Err(error)) => {
@@ -186,10 +239,13 @@ async fn run(
             return outcome;
         }
     }
-    if plan.arm == Arm::Cpu {
-        outcome.tab = wait_for_dock_tab(&app, cx).await;
+    if matches!(plan.arm, Arm::Cpu | Arm::Gpu) {
+        outcome.tab = wait_for_shown_tab(plan.container, &app, cx).await;
         if outcome.tab.is_none() {
-            outcome.error = Some("the dock browser tab never got a host tab".into());
+            outcome.error = Some(format!(
+                "the {} browser tab never got a host tab",
+                plan.container.name()
+            ));
             return outcome;
         }
     }
@@ -201,6 +257,9 @@ async fn run(
     }
     if outcome.tab.is_some() {
         pause(cx, PLAYBACK_WARMUP).await;
+    }
+    if plan.arm == Arm::Redraw {
+        redraw_like_a_video(cx);
     }
     let _ = app.update_in(cx, |app, window, cx| app.focus_active_pane(window, cx));
     pause(cx, Duration::from_secs(1)).await;
@@ -214,6 +273,7 @@ async fn run(
         pause(cx, WARMUP_KEY_INTERVAL).await;
     }
     let renders_before = crate::work_counters::ROOT_RENDERS.get();
+    let page_frames_before = crate::work_counters::PAGE_FRAMES_TO_WINDOW.get();
     let recording_started = std::time::Instant::now();
     RECORDING.store(true, Ordering::Release);
     for _ in 0..ROUNDS {
@@ -230,6 +290,8 @@ async fn run(
     }
     RECORDING.store(false, Ordering::Release);
     outcome.root_renders = crate::work_counters::ROOT_RENDERS.get() - renders_before;
+    outcome.page_frames_to_window =
+        crate::work_counters::PAGE_FRAMES_TO_WINDOW.get() - page_frames_before;
     outcome.recording_seconds = recording_started.elapsed().as_secs_f64();
     outcome
 }
@@ -237,16 +299,26 @@ async fn run(
 fn open_arm(
     plan: &Plan,
     app: &mut PaneFlowApp,
+    window: &mut Window,
     cx: &mut Context<PaneFlowApp>,
 ) -> Result<Option<TabId>, String> {
     let workspace = app.active_workspace().ok_or("no active workspace")?;
     let workspace_id = workspace.id;
     let cwd = workspace.cwd.clone();
+    let beside = match (plan.container, plan.arm) {
+        (Container::Pane, Arm::Control | Arm::Cpu | Arm::Gpu | Arm::Redraw) => {
+            Some(split_browser_pane(app, window, cx)?)
+        }
+        _ => None,
+    };
     match plan.arm {
-        Arm::None => Ok(None),
-        Arm::Cpu => {
-            let url = plan.url.clone().ok_or("the cpu arm needs a URL")?;
-            app.open_diff_browser_url(url, cx);
+        Arm::None | Arm::Redraw => Ok(None),
+        Arm::Cpu | Arm::Gpu => {
+            let url = plan.url.clone().ok_or("a displayed arm needs a URL")?;
+            match beside {
+                Some(view) => view.update(cx, |view, cx| view.open(url, cx)),
+                None => app.open_diff_browser_url(url, cx),
+            }
             Ok(None)
         }
         Arm::Control => {
@@ -258,24 +330,80 @@ fn open_arm(
             let tab = control
                 .open_surface(profile, TabOwner::Unclaimed, url)
                 .map_err(|error| error.to_string())?;
-            app.open_diff_dock_panel(cwd, cx);
+            if plan.container == Container::Dock {
+                app.open_diff_dock_panel(cwd, cx);
+            }
             Ok(Some(tab))
         }
     }
 }
 
-async fn wait_for_dock_tab(
+fn redraw_like_a_video(cx: &mut AsyncWindowContext) {
+    let frame = Duration::from_secs(1) / VIDEO_FRAMES_PER_SECOND;
+    cx.spawn(async move |cx| {
+        loop {
+            cx.background_executor().timer(frame).await;
+            if cx.update(|window, _| window.refresh()).is_err() {
+                return;
+            }
+        }
+    })
+    .detach();
+}
+
+fn split_browser_pane(
+    app: &mut PaneFlowApp,
+    window: &mut Window,
+    cx: &mut Context<PaneFlowApp>,
+) -> Result<Entity<BrowserView>, String> {
+    let ws_idx = app.shown_workspace_idx().ok_or("no shown workspace")?;
+    let terminal = app.workspaces[ws_idx]
+        .active_tab()
+        .root
+        .as_ref()
+        .and_then(|root| root.collect_leaves().into_iter().next())
+        .ok_or("the workspace has no pane to split")?;
+    app.open_tab_with_browser(
+        ws_idx,
+        Some((terminal, SplitDirection::Vertical)),
+        window,
+        cx,
+    )?;
+    pane_browser(app, cx).ok_or_else(|| "the split holds no browser pane".to_string())
+}
+
+fn pane_browser(app: &PaneFlowApp, cx: &App) -> Option<Entity<BrowserView>> {
+    app.active_workspace()?
+        .active_tab()
+        .root
+        .as_ref()?
+        .collect_leaves()
+        .into_iter()
+        .find_map(|pane| {
+            pane.read(cx)
+                .surfaces()
+                .iter()
+                .find_map(|surface| match surface {
+                    PaneSurface::Browser(view) => Some(view.clone()),
+                    _ => None,
+                })
+        })
+}
+
+async fn wait_for_shown_tab(
+    container: Container,
     app: &WeakEntity<PaneFlowApp>,
     cx: &mut AsyncWindowContext,
 ) -> Option<TabId> {
     let deadline = std::time::Instant::now() + LOAD_DEADLINE;
     while std::time::Instant::now() < deadline {
         let tab = app
-            .update(cx, |app, cx| {
-                app.diff_dock.diff_tabs.iter().find_map(|tab| match tab {
+            .update(cx, |app, cx| match container {
+                Container::Dock => app.diff_dock.diff_tabs.iter().find_map(|tab| match tab {
                     DiffDockTab::Browser(view) => view.read(cx).tab,
                     _ => None,
-                })
+                }),
+                Container::Pane => pane_browser(app, cx).and_then(|view| view.read(cx).tab),
             })
             .ok()
             .flatten();
@@ -323,20 +451,48 @@ fn report(plan: &Plan, outcome: Outcome, window: &mut Window, _cx: &mut App) -> 
         .and_then(|(tab, runtime)| runtime.control.view(tab))
         .and_then(|view| view.title);
     let frames_copied = runtime.map(|(tab, runtime)| runtime.client.frame_stats(tab).copied);
+    let composition = runtime
+        .and_then(|(tab, runtime)| runtime.control.composition(tab))
+        .map(|state| match state {
+            paneflow_browser_control::CompositionState::Subsurface => {
+                ("subsurface".to_string(), None)
+            }
+            paneflow_browser_control::CompositionState::Above { reason } => {
+                ("subsurface".to_string(), Some(reason))
+            }
+            paneflow_browser_control::CompositionState::Window { reason } => {
+                ("window".to_string(), Some(reason))
+            }
+        });
+    let presentation = runtime
+        .and_then(|(tab, runtime)| runtime.control.presentation(tab))
+        .map(|path| match path {
+            paneflow_browser_control::PresentationPath::Gpu => "gpu".to_string(),
+            paneflow_browser_control::PresentationPath::CpuBySetting => "cpu".to_string(),
+            paneflow_browser_control::PresentationPath::CpuByFallback { reason } => {
+                format!("cpu by fallback: {reason}")
+            }
+        });
     if let Some((_, runtime)) = runtime {
         drop(runtime.client.shutdown());
     }
     let bounds = window.bounds();
     Report {
         arm: plan.arm,
+        container: plan.container,
         samples_ms,
         keystrokes: outcome.keystrokes,
         handled: outcome.handled,
         focused: outcome.focused,
         root_renders: outcome.root_renders,
         recording_seconds: outcome.recording_seconds,
+        root_renders_per_second: per_second(outcome.root_renders, outcome.recording_seconds),
+        page_frames_to_window: outcome.page_frames_to_window,
         tab_title,
         frames_copied,
+        presentation,
+        composition_reason: composition.as_ref().and_then(|(_, reason)| reason.clone()),
+        composition: composition.map(|(composed, _)| composed),
         window_width: bounds.size.width.as_f32(),
         window_height: bounds.size.height.as_f32(),
         scale_factor: window.scale_factor(),
@@ -345,22 +501,36 @@ fn report(plan: &Plan, outcome: Outcome, window: &mut Window, _cx: &mut App) -> 
 }
 
 impl Report {
-    fn failed(arm: Arm, error: String) -> Self {
+    fn failed(arm: Arm, container: Container, error: String) -> Self {
         Self {
             arm,
+            container,
             samples_ms: Vec::new(),
             keystrokes: 0,
             handled: 0,
             focused: false,
             root_renders: 0,
             recording_seconds: 0.,
+            root_renders_per_second: 0.,
+            page_frames_to_window: 0,
             tab_title: None,
             frames_copied: None,
+            presentation: None,
+            composition: None,
+            composition_reason: None,
             window_width: 0.,
             window_height: 0.,
             scale_factor: 0.,
             error: Some(error),
         }
+    }
+}
+
+fn per_second(count: u64, seconds: f64) -> f64 {
+    if seconds > 0. {
+        count as f64 / seconds
+    } else {
+        0.
     }
 }
 
@@ -384,7 +554,15 @@ mod tests {
         assert_eq!(Arm::parse("none"), Some(Arm::None));
         assert_eq!(Arm::parse("control"), Some(Arm::Control));
         assert_eq!(Arm::parse("cpu"), Some(Arm::Cpu));
-        assert_eq!(Arm::parse("gpu"), None);
+        assert_eq!(Arm::parse("gpu"), Some(Arm::Gpu));
+        assert_eq!(Arm::parse("redraw"), Some(Arm::Redraw));
+        assert_eq!(Arm::parse("both"), None);
+    }
+
+    #[test]
+    fn root_renders_are_reported_per_second_of_recording() {
+        assert_eq!(per_second(450, 10.), 45.);
+        assert_eq!(per_second(12, 0.), 0.);
     }
 
     #[test]

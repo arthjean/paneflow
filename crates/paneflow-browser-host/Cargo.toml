@@ -18,6 +18,7 @@ path = "src/main.rs"
 cef = { version = "=156.7.0", default-features = false, features = ["sandbox"] }
 cef-dll-sys = { version = "=156.7.0", default-features = false, features = ["sandbox"] }
 libc = "0.2"
+ash = "0.38"
 paneflow-browser-proto = { path = "../paneflow-browser-proto" }
 paneflow-peer = { path = "../paneflow-peer" }
 serde_json = "1"

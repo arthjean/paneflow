@@ -1,6 +1,8 @@
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::time::Instant;
 
+use crate::presentation::{CompositionState, PresentationPath};
+
 use paneflow_api::methods::browser::{
     ConsoleEntry, Dialog, DialogKind, NetworkEntry, TabOwner, TabState,
 };
@@ -134,6 +136,9 @@ pub struct TabEntry {
     pub presented: bool,
     pub in_window: bool,
     pub presentation_failure: Option<String>,
+    pub path: PresentationPath,
+    pub composition: CompositionState,
+    pub composition_failure: Option<String>,
     pub taken_over_from: Option<String>,
     pub blocked: Vec<BlockedPermission>,
 }
@@ -184,6 +189,9 @@ impl TabEntry {
             presented: false,
             in_window: false,
             presentation_failure: None,
+            path: PresentationPath::CpuBySetting,
+            composition: CompositionState::default(),
+            composition_failure: None,
             taken_over_from: None,
             blocked: Vec::new(),
         }
@@ -331,8 +339,9 @@ impl TabEntry {
             Event::PresentationFailed { reason, .. } => {
                 self.presentation_failure = Some(reason.clone());
             }
-            Event::Surface { .. } => self.presentation_failure = None,
+            Event::Surface { .. } | Event::GpuSurface { .. } => self.presentation_failure = None,
             Event::Console { .. }
+            | Event::PresentationFallback { .. }
             | Event::Closed { .. }
             | Event::Exiting { .. }
             | Event::Frame(_)

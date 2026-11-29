@@ -244,6 +244,11 @@
           "type": ["boolean", "null"],
           "description": "Keeps the pages you open in browser tabs, for the address field's suggestions. Off, nothing new is kept; pages already kept stay until cleared. Pages agents open are never kept.",
           "default": true
+        },
+        "gpu_presentation": {
+          "type": ["boolean", "null"],
+          "description": "Linux: draws browser pages straight from GPU memory. Off, or when the GPU cannot share a page with the window, pages go through shared memory and a tab on that path by failure says why. Other platforms always use shared memory.",
+          "default": true
         }
       }
     },

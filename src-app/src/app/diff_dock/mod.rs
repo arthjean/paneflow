@@ -475,12 +475,15 @@ impl PaneFlowApp {
         });
         let (toolbar, body) = match tabs.get(active) {
             Some(DiffDockTab::Terminal(terminal)) => (None, terminal.clone().into_any_element()),
-            Some(DiffDockTab::Browser(view)) => (
-                None,
-                view.clone()
-                    .cached(gpui::StyleRefinement::default().size_full())
-                    .into_any_element(),
-            ),
+            Some(DiffDockTab::Browser(view)) => {
+                view.update(cx, |view, _| view.set_corners(gpui::Corners::default()));
+                (
+                    None,
+                    view.clone()
+                        .cached(gpui::StyleRefinement::default().size_full())
+                        .into_any_element(),
+                )
+            }
             Some(DiffDockTab::PendingFile) => (
                 Some(render_diff_file_header(
                     self.render_dock_crumbs(None, ui, cx),

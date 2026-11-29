@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use paneflow_api::methods::browser::{
     ActParams, Acted, Action, BrowserStatus, BrowserTab, Closed, ConsoleHistory, EvaluateParams,
     Evaluated, HistoryParams, InstallResult, NavigateParams, Navigated, NetworkHistory, OpenParams,
-    Presentation, Screenshot, Snapshot, TabList, TabOwner, TabParams, TabState, WaitParams, Waited,
+    Screenshot, Snapshot, TabList, TabOwner, TabParams, TabState, WaitParams, Waited,
 };
 use paneflow_browser_client::ClientEvent;
 use paneflow_browser_proto::limits::{
@@ -22,6 +22,7 @@ use crate::approvals::{Approvals, EvaluateRequest, SiteChoice, SiteRequest};
 use crate::engine::{Engine, TabCommand};
 use crate::error::ControlError;
 use crate::keys::key_event;
+use crate::presentation::{CompositionState, PresentationPath, PresentationPolicy};
 use crate::snapshot;
 use crate::state::{Decide, Marks, TabEntry};
 use crate::surface::{
@@ -121,6 +122,7 @@ struct State {
     inspectors: HashSet<TabId>,
     allowed: HashMap<ProfileName, HashSet<String>>,
     evaluators: HashSet<(ProfileName, String, Option<String>)>,
+    presentation: PresentationPolicy,
 }
 
 struct Inner {
@@ -239,6 +241,80 @@ impl Control {
         validate_url(url)?;
         self.inner.require_installed()?;
         self.inner.open_owned(workspace, owner, url, true)
+    }
+
+    pub fn presentation(&self, tab: TabId) -> Option<PresentationPath> {
+        self.inner
+            .lock()
+            .tabs
+            .get(&tab)
+            .map(|entry| entry.path.clone())
+    }
+
+    pub fn gpu_presentation_failed(&self, tab: TabId, reason: &str) {
+        let changed = {
+            let mut state = self.inner.lock();
+            let State {
+                tabs, presentation, ..
+            } = &mut *state;
+            tabs.get_mut(&tab)
+                .is_some_and(|entry| presentation.fall_back(&mut entry.path, reason))
+        };
+        if changed {
+            self.inner.broadcast(SurfaceEvent::Changed(tab));
+        }
+    }
+
+    pub fn composition(&self, tab: TabId) -> Option<CompositionState> {
+        self.inner
+            .lock()
+            .tabs
+            .get(&tab)
+            .map(|entry| entry.composition.clone())
+    }
+
+    pub fn composition_failure(&self, tab: TabId) -> Option<String> {
+        self.inner
+            .lock()
+            .tabs
+            .get(&tab)
+            .and_then(|entry| entry.composition_failure.clone())
+    }
+
+    pub fn set_composition(&self, tab: TabId, composition: CompositionState) {
+        if let Some(entry) = self.inner.lock().tabs.get_mut(&tab) {
+            entry.composition = match (&entry.composition_failure, composition) {
+                (Some(reason), CompositionState::Subsurface | CompositionState::Above { .. }) => {
+                    CompositionState::window(reason.clone())
+                }
+                (_, composition) => composition,
+            };
+        }
+    }
+
+    pub fn composition_failed(&self, tab: TabId, reason: &str) {
+        if let Some(entry) = self.inner.lock().tabs.get_mut(&tab) {
+            entry.composition_failure = Some(reason.to_string());
+            entry.composition = CompositionState::window(reason);
+        }
+    }
+
+    pub fn set_gpu_presentation(&self, on: bool) {
+        let changed: Vec<TabId> = {
+            let mut state = self.inner.lock();
+            let State {
+                tabs, presentation, ..
+            } = &mut *state;
+            if !presentation.set_gpu_setting(on) {
+                return;
+            }
+            tabs.iter_mut()
+                .filter_map(|(tab, entry)| presentation.reapply(&mut entry.path).then_some(*tab))
+                .collect()
+        };
+        for tab in changed {
+            self.inner.broadcast(SurfaceEvent::Changed(tab));
+        }
     }
 
     pub fn set_presented(&self, tab: TabId, presented: bool) {
@@ -485,6 +561,7 @@ impl Inner {
             failure: entry.last_failure.clone().filter(|_| entry.notice_current),
             crash: entry.crash.clone(),
             presentation_failure: entry.presentation_failure.clone(),
+            presentation: entry.path.clone(),
             taken_over_from: entry.taken_over_from.clone(),
             blocked: entry.blocked.clone(),
         }
@@ -504,6 +581,7 @@ impl Inner {
             let mut state = self.lock();
             let mut entry = TabEntry::new(workspace, owner, url.to_string());
             entry.in_window = in_window;
+            entry.path = state.presentation.initial();
             for event in state.orphans.remove(&tab).unwrap_or_default() {
                 entry.apply(&event);
             }
@@ -694,7 +772,8 @@ impl Inner {
         }
         let closed = matches!(event, Event::Closed { .. });
         let decide = {
-            let mut state = self.lock();
+            let mut guard = self.lock();
+            let state = &mut *guard;
             if let Event::Closed { .. } = event {
                 state.tabs.remove(&tab);
                 state.orphans.remove(&tab);
@@ -703,6 +782,9 @@ impl Inner {
             } else if state.inspectors.contains(&tab) {
                 None
             } else if let Some(entry) = state.tabs.get_mut(&tab) {
+                if let Event::PresentationFallback { reason, .. } = &event {
+                    state.presentation.fall_back(&mut entry.path, reason);
+                }
                 entry.apply(&event).filter(|_| !entry.asking).map(|decide| {
                     entry.asking = true;
                     (decide, entry.workspace.clone(), entry.owner.clone())
@@ -878,11 +960,10 @@ impl Inner {
             state: entry.state,
             owner: entry.owner.clone(),
             drivable: context.identity.owns(&entry.owner),
-            presentation: if entry.presented {
-                Presentation::Cpu
-            } else {
-                Presentation::None
-            },
+            presentation: entry.path.reported(entry.presented),
+            fallback_reason: entry.path.fallback_reason().map(str::to_string),
+            composition: entry.composition.reported(entry.presented).0,
+            composition_reason: entry.composition.reported(entry.presented).1,
         }
     }
 
@@ -899,6 +980,16 @@ impl Inner {
 
     fn status(&self, context: &CallContext) -> BrowserStatus {
         let status = self.engine.status();
+        let (gpu_presentation, last_fallback_reason) = {
+            let state = self.lock();
+            (
+                state.presentation.gpu_setting(),
+                state
+                    .presentation
+                    .last_fallback_reason()
+                    .map(str::to_string),
+            )
+        };
         BrowserStatus {
             running: status.running.is_some(),
             host_pid: status.running.as_ref().map(|running| running.pid),
@@ -913,6 +1004,8 @@ impl Inner {
                 Some(_) => "disabled".to_string(),
                 None => "unknown".to_string(),
             },
+            gpu_presentation,
+            last_fallback_reason,
             tabs: self.visible_tabs(context),
         }
     }
@@ -1095,6 +1188,7 @@ impl Inner {
         {
             let mut state = self.lock();
             let mut entry = TabEntry::new(workspace, owner, String::new());
+            entry.path = state.presentation.initial();
             for event in state.orphans.remove(&tab).unwrap_or_default() {
                 entry.apply(&event);
             }
@@ -2545,5 +2639,159 @@ mod tests {
         }
         let long = format!("http://127.0.0.1/{}", "a".repeat(MAX_URL_CHARS));
         assert!(validate_url(&long).unwrap_err().message.contains("2097152"));
+    }
+
+    fn human_call() -> CallContext {
+        CallContext {
+            identity: Identity::Human,
+            workspace: Some(workspace()),
+            visible: Some(workspace()),
+            live_sessions: None,
+        }
+    }
+
+    fn status_json(control: &Control) -> Value {
+        control
+            .call("browser.status", json!({}), &human_call())
+            .unwrap()
+    }
+
+    fn tab_json(status: &Value, tab: TabId) -> Value {
+        status["tabs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["tab"] == json!(tab.0))
+            .cloned()
+            .unwrap()
+    }
+
+    #[test]
+    fn a_gpu_failure_sends_the_next_tab_of_the_session_to_the_cpu_path_and_status_reports_it() {
+        let (control, _, _, _) = surface_control();
+        let first = control
+            .open_surface(workspace(), TabOwner::Human, "http://127.0.0.1:8000/")
+            .unwrap();
+        control.set_presented(first, true);
+        assert_eq!(control.presentation(first), Some(PresentationPath::Gpu));
+        let status = status_json(&control);
+        assert_eq!(status["gpu_presentation"], json!(true));
+        assert_eq!(tab_json(&status, first)["presentation"], json!("gpu"));
+        assert!(status.get("last_fallback_reason").is_none());
+
+        control.gpu_presentation_failed(first, "the window cannot import modifier 0x1");
+        let second = control
+            .open_surface(workspace(), TabOwner::Human, "http://127.0.0.1:8000/b")
+            .unwrap();
+        control.set_presented(second, true);
+        assert_eq!(
+            control.presentation(second),
+            Some(PresentationPath::CpuByFallback {
+                reason: "the window cannot import modifier 0x1".to_string()
+            })
+        );
+        let status = status_json(&control);
+        for tab in [first, second] {
+            let entry = tab_json(&status, tab);
+            assert_eq!(entry["presentation"], json!("cpu"));
+            assert_eq!(
+                entry["fallback_reason"],
+                json!("the window cannot import modifier 0x1")
+            );
+        }
+        assert_eq!(
+            status["last_fallback_reason"],
+            json!("the window cannot import modifier 0x1")
+        );
+    }
+
+    #[test]
+    fn status_reports_how_each_tab_is_composed_and_a_refused_subsurface_stays_refused() {
+        let (control, _, _, _) = surface_control();
+        let tab = control
+            .open_surface(workspace(), TabOwner::Human, "http://127.0.0.1:8000/")
+            .unwrap();
+        let entry = tab_json(&status_json(&control), tab);
+        assert_eq!(entry["composition"], json!("none"));
+        assert!(entry.get("composition_reason").is_none());
+
+        control.set_presented(tab, true);
+        control.set_composition(tab, CompositionState::Subsurface);
+        let entry = tab_json(&status_json(&control), tab);
+        assert_eq!(entry["composition"], json!("subsurface"));
+        assert!(entry.get("composition_reason").is_none());
+
+        control.composition_failed(tab, "the compositor refused the page's buffer");
+        control.set_composition(tab, CompositionState::Subsurface);
+        let entry = tab_json(&status_json(&control), tab);
+        assert_eq!(entry["composition"], json!("window"));
+        assert_eq!(
+            entry["composition_reason"],
+            json!("the compositor refused the page's buffer")
+        );
+        assert_eq!(
+            control.composition_failure(tab).as_deref(),
+            Some("the compositor refused the page's buffer")
+        );
+        assert_eq!(entry["presentation"], json!("gpu"));
+        assert!(entry.get("fallback_reason").is_none());
+    }
+
+    #[test]
+    fn a_fallback_the_host_reports_moves_its_tab_to_the_cpu_path_with_the_reason() {
+        let (control, _, _, events) = surface_control();
+        let surface = control.subscribe();
+        let tab = control
+            .open_surface(workspace(), TabOwner::Human, "http://127.0.0.1:8000/")
+            .unwrap();
+        events
+            .send(ClientEvent::Browser(Event::PresentationFallback {
+                tab,
+                reason: "Chromium paints this page in software".to_string(),
+            }))
+            .unwrap();
+        settle(&control, "the host fallback", |state| {
+            state.tabs[&tab].path.fallback_reason() == Some("Chromium paints this page in software")
+        });
+        next_event(
+            &surface,
+            "the change signal",
+            |event| matches!(event, SurfaceEvent::Changed(changed) if *changed == tab),
+        );
+        assert_eq!(
+            control.view(tab).map(|view| view.presentation),
+            Some(PresentationPath::CpuByFallback {
+                reason: "Chromium paints this page in software".to_string()
+            })
+        );
+    }
+
+    #[test]
+    fn with_gpu_presentation_off_tabs_use_the_cpu_path_and_report_no_failure() {
+        let (control, _, _, _) = surface_control();
+        let before = control
+            .open_surface(workspace(), TabOwner::Human, "http://127.0.0.1:8000/")
+            .unwrap();
+        control.set_gpu_presentation(false);
+        let after = control
+            .open_surface(workspace(), TabOwner::Human, "http://127.0.0.1:8000/b")
+            .unwrap();
+        for tab in [before, after] {
+            control.set_presented(tab, true);
+            assert_eq!(
+                control.presentation(tab),
+                Some(PresentationPath::CpuBySetting)
+            );
+        }
+        let status = status_json(&control);
+        assert_eq!(status["gpu_presentation"], json!(false));
+        assert!(status.get("last_fallback_reason").is_none());
+        for tab in [before, after] {
+            let entry = tab_json(&status, tab);
+            assert_eq!(entry["presentation"], json!("cpu"));
+            assert!(entry.get("fallback_reason").is_none());
+        }
+        control.set_gpu_presentation(true);
+        assert_eq!(control.presentation(after), Some(PresentationPath::Gpu));
     }
 }

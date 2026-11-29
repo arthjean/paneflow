@@ -8,6 +8,7 @@ pub(crate) struct ConfigSnapshot(Arc<PaneFlowConfig>);
 impl Global for ConfigSnapshot {}
 
 pub(crate) fn publish(config: &PaneFlowConfig, cx: &mut App) {
+    crate::browser_control::apply_config(&config.browser);
     cx.set_global(ConfigSnapshot(Arc::new(config.clone())));
 }
 

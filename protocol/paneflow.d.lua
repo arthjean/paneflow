@@ -444,7 +444,10 @@ paneflow.browser.back = function(params) end
 ---@field tab integer
 
 ---@class paneflow.browser.claim.result
+---@field composition "none"|"subsurface"|"window"
+---@field composition_reason? string
 ---@field drivable boolean
+---@field fallback_reason? string
 ---@field owner table
 ---@field presentation "none"|"cpu"|"gpu"
 ---@field state "starting"|"loading"|"loaded"|"awaiting_decision"|"refused"|"crashed"|"failed"
@@ -676,8 +679,10 @@ paneflow.browser.snapshot = function(params) end
 
 ---@class paneflow.browser.status.result
 ---@field binary string
+---@field gpu_presentation boolean
 ---@field host_pid? integer
 ---@field installed boolean
+---@field last_fallback_reason? string
 ---@field running boolean
 ---@field runtime_version? string
 ---@field sandbox string

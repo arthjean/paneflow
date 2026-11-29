@@ -3125,6 +3125,7 @@
           "params": {},
           "result": {
             "binary": "/home/u/.paneflow/browser/runtime/current/paneflow-browser-host",
+            "gpu_presentation": true,
             "host_pid": 4242,
             "installed": true,
             "running": true,
@@ -3132,6 +3133,7 @@
             "sandbox": "enabled",
             "tabs": [
               {
+                "composition": "none",
                 "drivable": true,
                 "owner": {
                   "kind": "agent",
@@ -3174,9 +3176,28 @@
           "BrowserTab": {
             "additionalProperties": false,
             "properties": {
+              "composition": {
+                "$ref": "#/$defs/Composition",
+                "default": "none",
+                "description": "subsurface when the compositor shows the page in a surface of its own, window when the window draws it, none while it is shown nowhere"
+              },
+              "composition_reason": {
+                "description": "Why the window draws the page instead of the compositor, or, with composition subsurface, why the page sits above the window instead of below it",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "drivable": {
                 "description": "True when the caller owns the tab and may drive it",
                 "type": "boolean"
+              },
+              "fallback_reason": {
+                "description": "Why the tab is drawn through the CPU path when the GPU path failed for it",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "owner": {
                 "$ref": "#/$defs/TabOwner"
@@ -3214,9 +3235,18 @@
               "state",
               "owner",
               "drivable",
-              "presentation"
+              "presentation",
+              "composition"
             ],
             "type": "object"
+          },
+          "Composition": {
+            "enum": [
+              "none",
+              "subsurface",
+              "window"
+            ],
+            "type": "string"
           },
           "Presentation": {
             "enum": [
@@ -3296,6 +3326,10 @@
             "description": "The browser host binary this window starts",
             "type": "string"
           },
+          "gpu_presentation": {
+            "description": "The browser.gpu_presentation setting this window applies",
+            "type": "boolean"
+          },
           "host_pid": {
             "format": "uint32",
             "minimum": 0,
@@ -3306,6 +3340,13 @@
           },
           "installed": {
             "type": "boolean"
+          },
+          "last_fallback_reason": {
+            "description": "The last reason the GPU path failed in this window, which sends new tabs to the CPU path",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "running": {
             "type": "boolean"
@@ -3333,6 +3374,7 @@
           "installed",
           "binary",
           "sandbox",
+          "gpu_presentation",
           "tabs"
         ],
         "title": "BrowserStatus",
@@ -3589,9 +3631,28 @@
           "BrowserTab": {
             "additionalProperties": false,
             "properties": {
+              "composition": {
+                "$ref": "#/$defs/Composition",
+                "default": "none",
+                "description": "subsurface when the compositor shows the page in a surface of its own, window when the window draws it, none while it is shown nowhere"
+              },
+              "composition_reason": {
+                "description": "Why the window draws the page instead of the compositor, or, with composition subsurface, why the page sits above the window instead of below it",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "drivable": {
                 "description": "True when the caller owns the tab and may drive it",
                 "type": "boolean"
+              },
+              "fallback_reason": {
+                "description": "Why the tab is drawn through the CPU path when the GPU path failed for it",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "owner": {
                 "$ref": "#/$defs/TabOwner"
@@ -3629,9 +3690,18 @@
               "state",
               "owner",
               "drivable",
-              "presentation"
+              "presentation",
+              "composition"
             ],
             "type": "object"
+          },
+          "Composition": {
+            "enum": [
+              "none",
+              "subsurface",
+              "window"
+            ],
+            "type": "string"
           },
           "Presentation": {
             "enum": [
@@ -3733,6 +3803,7 @@
             "tab": 1
           },
           "result": {
+            "composition": "none",
             "drivable": true,
             "owner": {
               "kind": "agent",
@@ -3770,6 +3841,14 @@
       "reply": "deferred",
       "result": {
         "$defs": {
+          "Composition": {
+            "enum": [
+              "none",
+              "subsurface",
+              "window"
+            ],
+            "type": "string"
+          },
           "Presentation": {
             "enum": [
               "none",
@@ -3844,9 +3923,28 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "additionalProperties": false,
         "properties": {
+          "composition": {
+            "$ref": "#/$defs/Composition",
+            "default": "none",
+            "description": "subsurface when the compositor shows the page in a surface of its own, window when the window draws it, none while it is shown nowhere"
+          },
+          "composition_reason": {
+            "description": "Why the window draws the page instead of the compositor, or, with composition subsurface, why the page sits above the window instead of below it",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "drivable": {
             "description": "True when the caller owns the tab and may drive it",
             "type": "boolean"
+          },
+          "fallback_reason": {
+            "description": "Why the tab is drawn through the CPU path when the GPU path failed for it",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "owner": {
             "$ref": "#/$defs/TabOwner"
@@ -3884,7 +3982,8 @@
           "state",
           "owner",
           "drivable",
-          "presentation"
+          "presentation",
+          "composition"
         ],
         "title": "BrowserTab",
         "type": "object"

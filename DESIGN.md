@@ -1531,6 +1531,32 @@ the whole sentence as its tooltip. A browser tab in the dock's tab strip
 keeps the start of the page title, cut at 22 characters, with the full title
 as its tooltip, like a browser tab in a pane.
 
+A tab drawn through the compatibility path because the GPU path failed for
+it (`browser.gpu_presentation` on, the import or Chromium's GPU paint
+refused) shows a 24px mark between the owner badge and Browser tabs: the
+16px `info-circle` in the secondary ink, whose accessible label, and so its
+only tooltip, is "Showing this page through the compatibility path:
+<reason>." A tab on that path because the setting is off shows nothing.
+
+On a native Wayland window the compositor shows a page in a surface of its
+own placed below the window's surface, and the window leaves the page area
+transparent. Every browser container takes it, the dock's square tab and a
+pane's rounded card alike, on the GPU path and on the CPU path: everything
+Paneflow draws over the page (a menu, the omnibox suggestions, the site
+information panel, a dialog, a tooltip, a focus ring, the card's corners and
+border) stays in the window above it, so the page never moves back into the
+window while something crosses it. The page area takes the bottom radii of
+the card it sits in, so the card's corners, drawn by the window, cover the
+page's corners. A page that reaches one of the window's own rounded corners
+steps in by the few pixels that keep it inside the window's outline, rounded
+concentrically with that corner, and the window fills the gap with the
+page area's own fill (the page's corner color on the CPU path, the surface
+color otherwise). Where the page cannot sit below the window (a blurred window
+background, or a surface without premultiplied alpha) the dock's page is
+composed above the window while nothing crosses it and drawn by the window
+while something does, and a page in a pane is drawn by the window. Either
+way the page looks the same and no indicator is shown.
+
 Pointer (`mouse-pointer-2`) opens a menu with Annotate for <agent> (a
 submenu of the workspace's agents when there are several, disabled with
 none; Stop annotating while the mode runs, the button then filled with the

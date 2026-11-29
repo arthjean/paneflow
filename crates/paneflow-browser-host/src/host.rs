@@ -8,11 +8,12 @@ use paneflow_browser_proto::limits::DEVTOOLS_METHOD_TIMEOUT;
 use paneflow_browser_proto::navigation::{self, Frame as FrameKind, Verdict};
 use paneflow_browser_proto::surface::{HistoryStep, Input, Rect, View};
 use paneflow_browser_proto::{
-    Command, CommandError, ConsoleLevel, Event, ExitReason, HostMessage, NavigationRefusal,
-    OriginDecision, Outcome, Permission, ProfileName, Reply, RequestId, TabId,
+    Command, CommandError, ConsoleLevel, Event, ExitReason, GpuSupport, HostMessage,
+    NavigationRefusal, OriginDecision, Outcome, Permission, ProfileName, Reply, RequestId, TabId,
 };
 
 use crate::connection::Outbound;
+use crate::gpu::{AcceleratedFrame, FrameDevice, Unavailable};
 use crate::handlers;
 use crate::inspector::{self, Bridge};
 use crate::present::{Out, Presentation};
@@ -174,10 +175,18 @@ pub struct Host {
     idle_generation: u64,
     quitting: bool,
     next_prompt: u64,
+    gpu: Box<dyn FrameDevice>,
+    gpu_support: GpuSupport,
 }
 
 impl Host {
-    pub fn new(out: Sender<Outbound>, root: PathBuf, idle_exit: Duration) -> Self {
+    pub fn with_gpu(
+        out: Sender<Outbound>,
+        root: PathBuf,
+        idle_exit: Duration,
+        gpu: Box<dyn FrameDevice>,
+        gpu_support: GpuSupport,
+    ) -> Self {
         Self {
             out,
             root,
@@ -188,6 +197,18 @@ impl Host {
             idle_generation: 0,
             quitting: false,
             next_prompt: 1,
+            gpu,
+            gpu_support,
+        }
+    }
+
+    fn gpu_refusal(&self) -> Option<String> {
+        match &self.gpu_support {
+            GpuSupport::Available => None,
+            GpuSupport::Unavailable { reason } => Some(reason.clone()),
+            GpuSupport::NotRequested => {
+                Some("the browser engine was started without GPU presentation".to_string())
+            }
         }
     }
 
@@ -238,7 +259,12 @@ impl Host {
                 origin,
                 decision,
             } => self.decide_origin(request, tab, origin, decision),
-            Command::Present { tab, view } => self.present(request, tab, view),
+            Command::Present {
+                tab,
+                view,
+                gpu,
+                modifiers,
+            } => self.present(request, tab, view, gpu, modifiers),
             Command::ReleaseFrame {
                 tab,
                 generation,
@@ -291,14 +317,33 @@ impl Host {
         }
     }
 
-    fn present(&mut self, request: RequestId, tab: TabId, view: Option<View>) -> Vec<Effect> {
+    fn present(
+        &mut self,
+        request: RequestId,
+        tab: TabId,
+        view: Option<View>,
+        gpu: bool,
+        modifiers: Vec<u64>,
+    ) -> Vec<Effect> {
+        let refusal = self.gpu_refusal();
         let Some(entry) = self.tabs.get_mut(&tab) else {
             return vec![Effect::Reply(request, Err(CommandError::TabClosed { tab }))];
         };
         if let Some(view) = view {
             crate::ui::set_view(tab, view);
         }
-        let (resize, out) = entry.presentation.present(view);
+        let mut out = Vec::new();
+        entry
+            .presentation
+            .prefer_modifiers(&mut *self.gpu, modifiers);
+        if gpu && let Some(reason) = &refusal {
+            out.extend(entry.presentation.refuse_gpu(reason));
+        }
+        let (resize, presented) =
+            entry
+                .presentation
+                .present(&mut *self.gpu, view, gpu && refusal.is_none());
+        out.extend(presented);
         let mut effects = vec![Effect::Reply(request, Ok(Reply::Done))];
         if !out.is_empty() {
             effects.push(Effect::Present(out));
@@ -319,7 +364,7 @@ impl Host {
         let Some(entry) = self.tabs.get_mut(&tab) else {
             return vec![Effect::Reply(request, Err(CommandError::TabClosed { tab }))];
         };
-        let out = entry.presentation.release(generation, slot);
+        let out = entry.presentation.release(&mut *self.gpu, generation, slot);
         let mut effects = vec![Effect::Reply(request, Ok(Reply::Done))];
         if !out.is_empty() {
             effects.push(Effect::Present(out));
@@ -423,8 +468,18 @@ impl Host {
         let out = if popup {
             entry.presentation.paint_popup(buffer, width, height)
         } else {
-            entry.presentation.paint_view(buffer, width, height)
+            entry
+                .presentation
+                .paint_view(&mut *self.gpu, buffer, width, height)
         };
+        self.send_out(out);
+    }
+
+    pub fn accelerated(&mut self, tab: TabId, popup: bool, frame: &AcceleratedFrame) {
+        let Some(entry) = self.tabs.get_mut(&tab) else {
+            return;
+        };
+        let out = entry.presentation.accelerated(&mut *self.gpu, popup, frame);
         self.send_out(out);
     }
 
@@ -432,8 +487,13 @@ impl Host {
         let Some(entry) = self.tabs.get_mut(&tab) else {
             return;
         };
-        let out = entry.presentation.popup_shown(shown);
+        let out = entry.presentation.popup_shown(&mut *self.gpu, shown);
         self.send_out(out);
+    }
+
+    #[cfg(test)]
+    pub fn gpu_pools(&self) -> usize {
+        self.gpu.pools()
     }
 
     pub fn popup_moved(&mut self, tab: TabId, rect: Rect) {
@@ -1279,6 +1339,7 @@ impl Host {
                 Effect::Reply(pending.request, Err(CommandError::TabClosed { tab }))
             })
             .collect();
+        self.gpu.forget(tab);
         effects.push(Effect::Emit(Event::Closed { tab }));
         effects.extend(cleanup);
         let profile_still_open = self
@@ -1320,6 +1381,9 @@ impl Host {
             return Vec::new();
         }
         self.quitting = true;
+        if reason == ExitReason::WindowGone {
+            self.gpu = Box::new(Unavailable);
+        }
         let mut effects = vec![Effect::Emit(Event::Exiting { reason })];
         for profile in self.profiles.values() {
             effects.push(Effect::Flush(profile.context.clone()));
@@ -1536,6 +1600,7 @@ fn run_effect(effect: Effect) {
         Effect::CreateBrowser { tab, mut context } => {
             let window_info = WindowInfo {
                 windowless_rendering_enabled: 1,
+                shared_texture_enabled: i32::from(crate::app::shared_textures()),
                 ..Default::default()
             };
             let settings = BrowserSettings {

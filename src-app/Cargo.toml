@@ -428,6 +428,11 @@ winresource = "0.1.31"
 # `test-support` exposes `WgpuHeadlessRenderer`: the sprite tests render a
 # frame through the real wgpu shaders and read its pixels back.
 gpui_wgpu = { git = "https://github.com/zed-industries/zed", rev = "703b5ac3f4ffe1e87a073123ae56e22f72f095c4", features = ["test-support"] }
+# The browser's Wayland subsurface is tested against an in-process compositor
+# (`browser/subsurface/test_compositor.rs`) that records the requests the
+# presenter sends and answers like a compositor, so CI needs no display.
+wayland-server = "0.31"
+wayland-protocols = { version = "0.32.12", features = ["client", "staging", "server"] }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 # The CoreText text system on its own: `MacPlatform::new` asserts the main

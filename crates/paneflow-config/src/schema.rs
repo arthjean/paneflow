@@ -107,6 +107,7 @@ mod tests {
                 custom_search: Some("https://search.example.com/?q=%s".to_string()),
                 default_zoom: Some(125),
                 keep_history: Some(false),
+                gpu_presentation: Some(false),
             },
             language_servers: LanguageServersConfig(BTreeMap::from([(
                 "gopls".to_string(),

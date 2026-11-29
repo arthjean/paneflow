@@ -258,6 +258,11 @@ pub(crate) const BROWSER_CLEAR_HISTORY: SettingCopy = SettingCopy {
     title: "Clear history",
     description: "Forgets the pages last visited in the time range.",
 };
+pub(crate) const BROWSER_GPU_PRESENTATION: SettingCopy = SettingCopy {
+    title: "Draw pages on the GPU",
+    description: "Shows pages straight from GPU memory. Off, pages are copied through \
+                  shared memory, which costs more CPU on video and animation.",
+};
 const BROWSER_COPIES: &[&SettingCopy] = &[
     &BROWSER_LOCAL_LINKS,
     &BROWSER_SEARCH_ENGINE,
@@ -266,7 +271,12 @@ const BROWSER_COPIES: &[&SettingCopy] = &[
     &BROWSER_SITE_ZOOM,
     &BROWSER_KEEP_HISTORY,
     &BROWSER_CLEAR_HISTORY,
+    #[cfg(target_os = "linux")]
+    &BROWSER_GPU_PRESENTATION,
 ];
+#[cfg(target_os = "linux")]
+const BROWSER_HEADERS: &[&str] = &["Links and search", "Zoom", "History", "Performance"];
+#[cfg(not(target_os = "linux"))]
 const BROWSER_HEADERS: &[&str] = &["Links and search", "Zoom", "History"];
 const WORKTREES_COPIES: &[&SettingCopy] =
     &[&WORKTREE_ROOT, &AUTO_REMOVE_WORKTREES, &WORKTREE_KEEP_LIMIT];

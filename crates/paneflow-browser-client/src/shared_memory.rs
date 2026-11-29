@@ -62,6 +62,10 @@ mod imp {
         pub fn bytes(&self) -> &[u8] {
             unsafe { std::slice::from_raw_parts(self.base, self.len) }
         }
+
+        pub fn try_clone_fd(&self) -> io::Result<OwnedFd> {
+            self._fd.try_clone()
+        }
     }
 
     impl Drop for Mapping {

@@ -68,6 +68,10 @@ pub enum Command {
     Present {
         tab: TabId,
         view: Option<View>,
+        #[serde(default)]
+        gpu: bool,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        modifiers: Vec<u64>,
     },
     ReleaseFrame {
         tab: TabId,
@@ -295,8 +299,22 @@ pub enum Event {
         stride: u32,
         slots: u32,
     },
+    GpuSurface {
+        tab: TabId,
+        generation: u64,
+        width: u32,
+        height: u32,
+        fourcc: u32,
+        modifier: u64,
+        planes: Vec<PlaneLayout>,
+        slots: u32,
+    },
     Frame(FrameDescriptor),
     PresentationFailed {
+        tab: TabId,
+        reason: String,
+    },
+    PresentationFallback {
         tab: TabId,
         reason: String,
     },
@@ -366,7 +384,9 @@ impl Event {
             | Self::Crashed { tab, .. }
             | Self::Closed { tab }
             | Self::Surface { tab, .. }
+            | Self::GpuSurface { tab, .. }
             | Self::PresentationFailed { tab, .. }
+            | Self::PresentationFallback { tab, .. }
             | Self::Cursor { tab, .. }
             | Self::TitleChanged { tab, .. }
             | Self::AddressChanged { tab, .. }
@@ -380,6 +400,12 @@ impl Event {
             Self::Exiting { .. } => None,
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlaneLayout {
+    pub offset: u64,
+    pub stride: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

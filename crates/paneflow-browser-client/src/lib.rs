@@ -28,7 +28,7 @@ pub use binary::{
     resolve_host_binary, resolve_host_binary_with,
 };
 pub use environment::host_environment;
-pub use frames::{BrowserFrame, FrameStats, FrameWaker};
+pub use frames::{BrowserFrame, FrameContent, FrameStats, FrameWaker, GpuPool, SharedSurface};
 pub use supervisor::BrowserClient;
 
 pub const HOST_START_DEADLINE: Duration = Duration::from_secs(60);
@@ -65,6 +65,7 @@ pub struct HostInfo {
     pub pid: u32,
     pub engine: String,
     pub sandbox: bool,
+    pub gpu: paneflow_browser_proto::GpuSupport,
 }
 
 #[derive(Debug, Clone, PartialEq)]

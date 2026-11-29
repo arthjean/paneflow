@@ -180,6 +180,8 @@ pub struct BrowserConfig {
     pub default_zoom: Option<u16>,
     #[serde(default, deserialize_with = "lenient_value_or_default")]
     pub keep_history: Option<bool>,
+    #[serde(default, deserialize_with = "lenient_value_or_default")]
+    pub gpu_presentation: Option<bool>,
 }
 
 pub const ZOOM_LEVELS: [u16; 13] = [50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300];
@@ -334,6 +336,10 @@ impl BrowserConfig {
 
     pub fn opens_local_links(&self) -> bool {
         self.open_local_links.unwrap_or(true)
+    }
+
+    pub fn presents_on_gpu(&self) -> bool {
+        self.gpu_presentation.unwrap_or(true)
     }
 }
 

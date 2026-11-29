@@ -19,7 +19,7 @@ use serde_json::Value;
 
 fn present(harness: &Harness, tab: TabId, view: Option<View>) {
     assert_eq!(
-        harness.client.present(tab, view).wait(DEADLINE),
+        harness.client.present(tab, view, false).wait(DEADLINE),
         Ok(Reply::Done)
     );
 }
@@ -108,7 +108,7 @@ fn open_presented(harness: &mut Harness, server: &FixtureServer, path: &str, vie
 
 fn distinct_pixels(frame: &BrowserFrame) -> usize {
     let mut seen = std::collections::BTreeSet::new();
-    for pixel in frame.pixels.as_chunks::<4>().0.iter().step_by(97) {
+    for pixel in frame.pixels().as_chunks::<4>().0.iter().step_by(97) {
         seen.insert([pixel[0], pixel[1], pixel[2]]);
     }
     seen.len()
@@ -127,7 +127,7 @@ fn frames_arrive_through_shared_memory_at_the_view_size_and_device_scale() {
     let frame = frame_where(&harness, tab, "a 540 x 600 frame", |frame| {
         frame.width == 540 && frame.height == 600
     });
-    assert_eq!(frame.pixels.len(), 540 * 600 * 4);
+    assert_eq!(frame.pixels().len(), 540 * 600 * 4);
     assert!(
         distinct_pixels(&frame) > 1,
         "the page painted a single color"
@@ -166,7 +166,7 @@ fn a_page_without_a_background_is_painted_on_opaque_white() {
         frame.width == 320 && frame.height == 240
     });
     assert_eq!(
-        frame.pixels.first_chunk::<4>(),
+        frame.pixels().first_chunk::<4>(),
         Some(&[0xFF, 0xFF, 0xFF, 0xFF]),
         "the corner of a page with no background is not opaque white"
     );
@@ -569,7 +569,7 @@ fn an_open_select_list_is_drawn_below_its_control_inside_the_page_and_answers_ke
         let px = (x + width / 2) as usize;
         let py = (y + height + 12) as usize;
         let offset = (py * frame.width as usize + px) * 4;
-        frame.pixels[offset..offset + 3].to_vec()
+        frame.pixels()[offset..offset + 3].to_vec()
     };
     let background = below(&before);
     click(&harness, tab, center(&harness, tab, "#pick"));
@@ -747,7 +747,7 @@ fn going_back_reloads_the_previous_page_and_never_reaches_the_blank_placeholder(
         Value::from("/app.html")
     );
     frame_where(&harness, tab, "a frame of the previous page", |frame| {
-        frame.pixels != form.pixels
+        frame.pixels() != form.pixels()
     });
 }
 

@@ -89,6 +89,15 @@ pub enum Presentation {
     Gpu,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Composition {
+    #[default]
+    None,
+    Subsurface,
+    Window,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct BrowserTab {
@@ -104,6 +113,21 @@ pub struct BrowserTab {
     pub drivable: bool,
     #[schemars(description = "none while the tab is shown in no pane or dock")]
     pub presentation: Presentation,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Why the tab is drawn through the CPU path when the GPU path failed for it"
+    )]
+    pub fallback_reason: Option<String>,
+    #[serde(default)]
+    #[schemars(
+        description = "subsurface when the compositor shows the page in a surface of its own, window when the window draws it, none while it is shown nowhere"
+    )]
+    pub composition: Composition,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Why the window draws the page instead of the compositor, or, with composition subsurface, why the page sits above the window instead of below it"
+    )]
+    pub composition_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -130,6 +154,13 @@ pub struct BrowserStatus {
         description = "enabled when the running host starts Chromium with its sandbox, unknown when no host runs"
     )]
     pub sandbox: String,
+    #[schemars(description = "The browser.gpu_presentation setting this window applies")]
+    pub gpu_presentation: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "The last reason the GPU path failed in this window, which sends new tabs to the CPU path"
+    )]
+    pub last_fallback_reason: Option<String>,
     pub tabs: Vec<BrowserTab>,
 }
 
@@ -430,6 +461,7 @@ method! {
             "binary": "/home/u/.paneflow/browser/runtime/current/paneflow-browser-host",
             "runtime_version": "CEF 156.0.31, Chromium 156.0.8078.100",
             "sandbox": "enabled",
+            "gpu_presentation": true,
             "tabs": [{
                 "tab": 1,
                 "workspace": "0b6d6713-5706-4af6-8061-06e40f757cb9",
@@ -438,7 +470,8 @@ method! {
                 "state": "loaded",
                 "owner": {"kind": "agent", "session": "a9e52660-0000-4000-8000-000000000001"},
                 "drivable": true,
-                "presentation": "none"
+                "presentation": "none",
+                "composition": "none"
             }]
         })],
     }
@@ -521,7 +554,8 @@ method! {
             "state": "loaded",
             "owner": {"kind": "agent", "session": "a9e52660-0000-4000-8000-000000000001"},
             "drivable": true,
-            "presentation": "none"
+            "presentation": "none",
+            "composition": "none"
         })],
     }
 }
