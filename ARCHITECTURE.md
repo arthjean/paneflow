@@ -1688,6 +1688,94 @@ stopped worker and doubled by a second one. The worker being replaced still
 runs the previous release, which closes its listener without draining, so this
 client side is what covers the first upgrade.
 
+## The browser and its engine
+
+Paneflow shows web pages, in a pane or in the dock, with Chromium through the
+Chromium Embedded Framework (CEF). The engine never runs inside the window:
+it runs in a separate process, the browser host, built from
+`crates/paneflow-browser-host`. That crate is the only one that links CEF, so
+the workspace builds and tests without Chromium, and a renderer crash or a
+hung page cannot take the window down.
+
+**The host process.** `crates/paneflow-browser-client` starts the host on the
+first browser tab, supervises it and restarts it after a crash. The host
+holds one CEF profile per workspace under the Paneflow home and takes a lock
+on it, so two instances never share a profile. Before CEF initializes, the
+host checks that the Chromium sandbox can start (an unprivileged user
+namespace, or a root-owned setuid `chrome-sandbox`); when it cannot, the host
+refuses with `SandboxUnavailable`, which names the reason and the remedy, and
+the tab shows them. No build passes a flag that turns the sandbox off.
+`paneflow browser status` reads `/proc` to report whether every renderer runs
+in a PID namespace of its own under seccomp-bpf.
+
+**The private protocol.** The window and the host talk over a Unix socket
+with the framed messages of `crates/paneflow-browser-proto`. The first
+exchange is a handshake: each side states `PROTOCOL_VERSION`, and the host
+either accepts or refuses with a typed reason (wrong version, profile locked,
+sandbox unavailable). The protocol is private: it changes with the runtime,
+and the public surface is the `browser.*` JSON-RPC methods of
+`crates/paneflow-api`. A guard test in the protocol crate fails if a
+workspace manifest names `cef`.
+
+**Two presentation paths.** The host renders off screen and hands each frame
+to the window in one of two ways, `FrameDescriptor::SharedMemory` or
+`FrameDescriptor::GpuTexture`. The shared memory path, the CPU path, writes
+BGRA pixels into slots the window maps; it works everywhere. The GPU path,
+on Linux, passes a dmabuf with its format modifier, which the window imports
+without a copy. A tab falls back to the CPU path when an import fails, and
+shows that it did. On a native Wayland window, a displayed tab on either
+path is composed by the compositor in a `wl_subsurface` of its own, below
+the window with the page's area punched transparent, so page frames never
+make the window redraw and Paneflow's menus stay above the page
+(`src-app/src/browser/subsurface/`). Elsewhere, on X11 for instance, GPUI
+draws the frame.
+
+**Internal CDP.** Agents drive pages through `browser.snapshot`,
+`browser.act`, `browser.wait_for`, `browser.console`, `browser.network`,
+`browser.screenshot` and `browser.evaluate`. The host serves them with the
+Chrome DevTools Protocol, sent per tab through CEF's
+`send_dev_tools_message` and read back through a DevTools message observer.
+No remote debugging port is opened (`remote_debugging_port` is 0), so no
+other process on the machine can reach that protocol.
+`crates/paneflow-browser-control` checks every call first: an agent needs the
+`browser` right of a grant, its tabs stay in its workspace's profile, and a
+`browser.evaluate` on an origin the human has not allowed waits for their
+answer in the window.
+
+**Runtime delivery.** The host and the CEF distribution ship as a browser
+runtime, released on their own schedule under `browser-runtime-v<semver>`
+tags by `.github/workflows/browser-runtime.yml`. Each Linux target has one
+`.tar.zst` archive with its `.minisig` and `.sha256`, and one signed index
+lists them with their size and hash. The archive holds the host,
+`libcef.so` and its resources, `runtime.json` (runtime version, CEF version,
+the protocol versions the host speaks) and `licenses/`. The build fails
+before signing when the host was not built against the CEF archive pinned by
+`native/cef/manifest.toml`, and the publish job refuses while the CEF license
+audit in `native/cef/license-audit.toml` is not `compatible`.
+
+The application downloads nothing until a human confirms. The first browser
+tab shows a prompt with the download's size and source; `paneflow browser
+install` (`browser.install`) only shows that prompt in the window.
+`crates/paneflow-browser-runtime` then downloads the archive off the render
+thread, verifies the minisign signature with the release keys embedded in
+the application and the SHA-256 from the signed index before anything is
+unpacked, and places it under `<home>/browser/runtime/versions/<version>/`.
+`state.json` names the current version and is replaced atomically. Once a
+day the window looks for a newer runtime that speaks its protocol and stages
+it while the current host keeps running; the next host start uses it as a
+trial, keeps the previous version until the new host completes its
+handshake, and on a failed handshake makes the previous version current
+again, reports the failure once and never retries that version. An
+environment refusal, such as a locked profile or a missing sandbox, never
+rolls back. A debug build uses the host it was built with, unless
+`PANEFLOW_BROWSER_RUNTIME=installed` selects the store.
+
+On Ubuntu 23.10 and later, AppArmor restricts unprivileged user namespaces,
+so the `.deb` installs `/etc/apparmor.d/paneflow-browser-host`, which grants
+`userns` to a host under `~/.paneflow/browser/runtime/versions/`. The
+browser is validated on Linux only: on macOS and Windows the runtime is not
+published yet and the behavior described here is not validated.
+
 ## Git goes through the git CLI
 
 Paneflow has one git implementation: the user's `git` binary. Every read and

@@ -160,7 +160,16 @@ the two you did.
   pin. The window talks to the host only
   through `crates/paneflow-browser-proto` and `crates/paneflow-browser-client`,
   and a guard test in the protocol crate fails if any workspace manifest names
-  `cef`.
+  `cef`. Its gates are the three host lines under "Gates you must not skip",
+  run with `--manifest-path crates/paneflow-browser-host/Cargo.toml`, and a
+  change to the host's dependencies updates its own `Cargo.lock`. The host
+  and CEF ship to users as a separately signed runtime, never inside the
+  application packages: `.github/workflows/browser-runtime.yml` builds it on a
+  `browser-runtime-v<semver>` tag through `scripts/build-browser-runtime.sh`,
+  and `crates/paneflow-browser-runtime` downloads, verifies and swaps it. A
+  CEF bump reruns `scripts/cef-license-audit.py` on the new `CREDITS.html`:
+  the runtime is not published while `native/cef/license-audit.toml` says
+  anything but `compatible`. Browser support is validated on Linux only.
 - **One git implementation: the `git` CLI.** Every git read and write spawns
   the user's `git` through `crates/paneflow-git/src/command.rs`, and a background read
   uses `GitProfile::Probe`. Do not add libgit2, gitoxide (`gix`) or a
