@@ -25,6 +25,8 @@
 | 2.20 | 2026-11-29 | Arthur Jean | EP-005's eighth review (tier deep, fresh agent, no product code changed): two blocking defects, so the epic stays IN_REVIEW. A closed window gives up its sampling records before the GPU is done with its last frame, so the slot that frame samples goes back to the host at once (G1, proven by a probe on NVIDIA, invisible on lavapipe), and the presenter test that proves US-058's root-render criterion is flaky, which fails the required nextest gate (G2, reproduced under load). US-031 criterion 2, US-033 criterion 1 and US-058 criterion 3 are unchecked and the three stories go back to implementation; the ten others are certified DONE. See "EP-005 eighth review". |
 | 2.21 | 2026-11-29 | Arthur Jean | EP-005's eighth rework, for the eighth review's findings: a closed window keeps its sampling records until the GPU is done with its last frame (G1), and the presenter tests wait for the frame they sent (G2, with four sibling tests that shared the defect); US-031 criterion 2, US-033 criterion 1 and US-058 criterion 3 are checked again and the three stories go back to IN_REVIEW; see "EP-005 eighth rework". |
 | 2.22 | 2026-11-29 | Arthur Jean | EP-005's ninth review (tier deep, fresh agent, no product code changed): no blocking defect; the eighth rework's fixes hold, gates green twice, and live drives under CPU load cycled a playing page through four detach and close cycles on each path and quit cleanly. One non-blocking finding: two presenter tests still wait on a condition that held before their frame (N1, proven by an injected stall, never failed under natural load). EP-005 is certified DONE; see "EP-005 ninth review". |
+| 2.23 | 2026-11-30 | Arthur Jean | Arthur chose to build CEF from source rather than license around UnRAR, after a spike run on 2026-11-30 (local evidence `tasks/evidence/agents-browser/cef-own-build/`): CEF's official Linux configuration with `safe_browsing_use_unrar=false`, plus a six-line TFLite patch that drops fft2d, built in 1 h 43 on 16 threads, left no UnRAR or fft2d symbol in `libcef.so`, gave a `compatible` verdict on the build graph, and passed the `runtime_archive` test. New TD-18 and new epic EP-010 (US-066 to US-069) own that build. US-036 and US-040 move to EP-010 with their criteria unchanged, since both depend on where the engine comes from, so EP-006 is reviewed on its four other stories. US-037 keeps its dependency on US-036 for the archive layout and its pinned-hash check (US-036 criteria 2 to 4, met), not for the publication its criterion 1 awaits. |
+| 2.24 | 2026-11-30 | Arthur Jean | EP-006 reviewed (tier deep, fresh session, one independent read-only review): four defects fixed with regression tests (a reinstall over a broken runtime deleted itself, a failed state write launched an unrecorded staged runtime, the release feed read only its first 50 releases, only one waiting tab left the install prompt). US-037, US-038, US-039 and US-041 certified DONE, and EP-006 is DONE; see "EP-006 review". |
 | 2.12 | 2026-11-27 | Arthur Jean | EP-005's third rework, for the third review's findings: a browser view follows the window it is drawn in (R1), a cleared atlas lets go of every page texture it holds (R2), presenters stop before GPUI's connection closes at quit (a crash the rework found), and the five non-blocking findings are fixed; see "EP-005 third rework". |
 | 2.9 | 2026-11-27 | Arthur Jean | EP-005's second review (tier deep, fresh agent, no product code changed): two blocking defects found and proven by probes, so the epic stays IN_REVIEW. The window's atlas hands a slot back to the host without releasing its Vulkan ownership, and samples it again without acquiring it, when a page stops being current with no successor or its image is dropped; and a presenter dropped right after a detach returns held slots to the host before the compositor releases them. US-031, US-033, US-058 and US-063 go back to implementation; the nine other stories are certified DONE. See "EP-005 second review". |
 | 2.7 | 2026-11-27 | Arthur Jean | EP-005 reviewed (tier deep) and certified: two defects that left a page blank after its subsurface went away were fixed in the review, each reproduced live before the fix and proven after it ("EP-005 review"). |
@@ -62,7 +64,7 @@ The work is ordered so that the riskiest beliefs die early and the user-visible 
 2. EP-002 and EP-003 deliver agent control with no pixels at all.
 3. EP-004 adds the visible surface on the CPU path.
 4. EP-005 adds the GPU path on Linux.
-5. EP-006 delivers the runtime.
+5. EP-006 delivers the runtime. EP-010 builds the engine from source and publishes the first runtime release.
 6. EP-007 writes the macOS and Windows code paths. EP-008 proves macOS on hardware. EP-009 proves Windows on hardware.
 
 ## Research Findings
@@ -117,6 +119,7 @@ Not confirmed on a primary page: the exact size of the CEF distribution per targ
 | TD-15 | Every tab has one owner: an agent session, the human, or nobody (unclaimed). Only the owner drives it; human input on an agent's tab takes it over. | No ownership; one tab per agent. | R18: t3code ships this model and pauses agent input while the human acts. |
 | TD-16 | On Windows the host is reached over a named pipe inside the home's endpoint namespace and lives in a kill-on-close Job Object. | A TCP loopback socket. | Paneflow's IPC already uses a per-home pipe (`ARCHITECTURE.md:666`) and Job Objects (`ARCHITECTURE.md:714`); a TCP socket would recreate the exposure of Problem Statement 3. |
 | TD-17 | Latency is judged by an A/B run of `PANEFLOW_LATENCY_PROBE=1` on the same machine: three runs without the browser give three medians, and a with-browser median greater than the largest of them is a regression. Since 2.5 (US-035), a path must instead be shown non-inferior to its control: the one-sided 95 % upper bound of the ratio path over control, from a hierarchical bootstrap (runs, then keystrokes within runs) of nine runs of each arm, stays under a margin fixed before the run (1.10 for the median and the 95th percentile, 1.20 for the 99th). | Comparing `scripts/bench-terminal.sh` with a baseline. | That suite runs in process and does not see a video playing in the dock; only `bench/baselines/linux-x86_64` exists. The number of runs is assumption A15, not a budget. |
+| TD-18 | Since 2.23, the runtime ships a CEF distribution that Paneflow builds from source at the pinned CEF commit: CEF's official Linux configuration plus `safe_browsing_use_unrar=false`, and a patch that removes fft2d from TFLite, built in a container pinned by digest on ephemeral GitHub-hosted runners, with its provenance attested. CEF itself is not modified, so TD-1's rejection of a Chromium fork stands. | The Spotify CDN distribution with a GPL-3.0 section 7 permission for UnRAR; relicensing the host crate. | US-040 found UnRAR (non-free) compiled into the official `libcef.so`, and fft2d's license grants distribution of its original package only. A permission would still ship non-free code, would need every contributor to the host to agree, and would leave fft2d open. The build removes both at the source and lets the verdict be checked on the binary. The cost TD-1 named, continuous Chromium builds, is accepted for this reason and automated (US-069). |
 
 ## Assumptions & Constraints
 
@@ -192,7 +195,7 @@ Tracked fixtures live in `crates/paneflow-browser-host/tests/fixtures/` and are 
 - **Offline or manual runtime install.** The runtime comes from the signed download of US-037 only.
 - **Hardware validation on `aarch64-unknown-linux-gnu`.** The runtime is built for it and shares the Linux code (A14).
 - **Video recording of sessions, viewport emulation presets, tracing.** Not needed to find a defect; t3code and Codex offer them and they can follow.
-- **Proprietary codecs.** The runtime uses the codecs the official CEF builds carry.
+- **Proprietary codecs.** The runtime keeps the codecs of CEF's official build configuration (TD-18).
 - **macOS on Intel and Windows on ARM64.** Neither is a shipping target today.
 - **Changes to the public user docs in this repository.** `docs/user/` is a mirror synced from the site repository.
 
@@ -390,6 +393,8 @@ On Ubuntu 24.04 (`kernel.apparmor_restrict_unprivileged_userns=1`) the host abor
 2. `chrome-sandbox` owned by root with mode 4755: sandbox by the setuid helper and a PID namespace. This needs root on a file in the user's home and fails on a home mounted `nosuid`, so it suits no install format Paneflow ships.
 
 No run used a flag that disables the sandbox. A5 confirmed on five systems, failed on Ubuntu 24.04 without a remedy.
+
+The Ubuntu 24.04 row was re-run on 2026-11-29 for US-039 with the `.deb` and its AppArmor profile: the sandbox started by user namespaces, every renderer sandboxed (see "EP-006 review").
 
 ### What the later stories inherit
 
@@ -1709,21 +1714,9 @@ Written 2026-11-26 at Arthur's request, before any implementation, and approved 
 
 ### EP-006: Runtime delivery
 
-The engine as a separately built, signed, downloaded and updated component, with the Linux sandbox policy applied and the licenses audited.
+The engine as a separately downloaded, verified and updated component, with the Linux sandbox policy applied. Building and publishing the engine, and its license audit, moved to EP-010 in 2.23.
 
-**Definition of Done:** on Linux, a fresh install with no runtime shows the install prompt, downloads the runtime for its target, verifies its minisign signature, starts the host from the Paneflow home, later replaces it with a newer runtime while the application version is unchanged, and rolls back when the new host fails its handshake; a tampered archive is refused; `THIRD_PARTY_NOTICES.md` covers the CEF distribution.
-
-#### US-036: Build and sign the runtime archive for Linux
-**Description:** As a maintainer, I want the release pipeline to produce one signed runtime archive per Linux target so that users download exactly what CI built.
-
-**Priority:** P0
-**Dependencies:** Blocked by US-009, US-040
-
-**Acceptance Criteria:**
-- [ ] Given a runtime release, when the workflow finishes, then one archive per Linux target exists, named with the runtime version and the target, with a `.minisig` and a `.sha256` beside it.
-- [ ] Given the archive, when it is unpacked, then it contains the host binary, the CEF libraries and resources it needs, and a manifest stating the runtime version, the CEF version and the protocol versions it speaks.
-- [ ] Given the workflow, when `scripts/check-workflows.sh` runs, then it passes and `release.yml` stays within its line limit.
-- [ ] Given a build whose host binary does not match the pinned CEF hash, when the workflow runs, then it fails before signing.
+**Definition of Done:** on Linux, a fresh install with no runtime shows the install prompt, downloads the runtime for its target, verifies its minisign signature, starts the host from the Paneflow home, later replaces it with a newer runtime while the application version is unchanged, and rolls back when the new host fails its handshake; a tampered archive is refused.
 
 #### US-037: Install the runtime on first use
 **Description:** As a user, I want one clear prompt that tells me the size and installs the browser engine so that nothing executable is fetched behind my back.
@@ -1732,13 +1725,13 @@ The engine as a separately built, signed, downloaded and updated component, with
 **Dependencies:** Blocked by US-036, US-024, US-021
 
 **Acceptance Criteria:**
-- [ ] Given no runtime installed, when a browser tab is opened, then a prompt states what will be downloaded, its size in megabytes and its source, and nothing is downloaded before the user confirms.
-- [ ] Given confirmation, when the download completes, then the archive is verified with `paneflow-minisign` against the release key before any file is unpacked.
-- [ ] Given a verified archive, when it is unpacked, then it lands in a versioned directory under the Paneflow home and becomes current through an atomic rename.
-- [ ] Given an archive whose signature does not verify, when verification fails, then nothing is unpacked, the partial file is deleted and the prompt shows the failure.
-- [ ] Given the network unavailable or the download cancelled, when the prompt is shown again, then it offers to retry and no partial runtime is used.
-- [ ] Given the download and unpack, when they run, then they run off the GPUI main thread.
-- [ ] Given no runtime installed, when a browser tool is called, then its error names `paneflow browser install`; that command calls `browser.install`, which shows this story's prompt in the window, and nothing is downloaded before the human confirms there.
+- [x] Given no runtime installed, when a browser tab is opened, then a prompt states what will be downloaded, its size in megabytes and its source, and nothing is downloaded before the user confirms.
+- [x] Given confirmation, when the download completes, then the archive is verified with `paneflow-minisign` against the release key before any file is unpacked.
+- [x] Given a verified archive, when it is unpacked, then it lands in a versioned directory under the Paneflow home and becomes current through an atomic rename.
+- [x] Given an archive whose signature does not verify, when verification fails, then nothing is unpacked, the partial file is deleted and the prompt shows the failure.
+- [x] Given the network unavailable or the download cancelled, when the prompt is shown again, then it offers to retry and no partial runtime is used.
+- [x] Given the download and unpack, when they run, then they run off the GPUI main thread.
+- [x] Given no runtime installed, when a browser tool is called, then its error names `paneflow browser install`; that command calls `browser.install`, which shows this story's prompt in the window, and nothing is downloaded before the human confirms there.
 
 #### US-038: Update the runtime independently and roll back
 **Description:** As a user, I want engine security fixes without waiting for an application release, and a working browser if an update is bad.
@@ -1747,12 +1740,12 @@ The engine as a separately built, signed, downloaded and updated component, with
 **Dependencies:** Blocked by US-037
 
 **Acceptance Criteria:**
-- [ ] Given a newer runtime published whose manifest speaks the application's protocol version, when the update check runs, then it is downloaded, verified and staged while the current host keeps running.
-- [ ] Given a staged runtime, when the host next starts, then the new version is used and the previous one is kept until the new host completes a handshake.
-- [ ] Given a new host that fails its handshake, when the failure is observed, then the previous runtime becomes current again and the failure is reported once.
-- [ ] Given a newer runtime whose manifest does not speak the application's protocol version, when the check runs, then it is skipped.
-- [ ] Given an application update that needs a newer runtime, when a browser tab is opened, then the install prompt of US-037 is shown for that runtime.
-- [ ] Given the update check fails or the download is interrupted, when the host next starts, then the current runtime is used unchanged and no partial runtime is staged.
+- [x] Given a newer runtime published whose manifest speaks the application's protocol version, when the update check runs, then it is downloaded, verified and staged while the current host keeps running.
+- [x] Given a staged runtime, when the host next starts, then the new version is used and the previous one is kept until the new host completes a handshake.
+- [x] Given a new host that fails its handshake, when the failure is observed, then the previous runtime becomes current again and the failure is reported once.
+- [x] Given a newer runtime whose manifest does not speak the application's protocol version, when the check runs, then it is skipped.
+- [x] Given an application update that needs a newer runtime, when a browser tab is opened, then the install prompt of US-037 is shown for that runtime.
+- [x] Given the update check fails or the download is interrupted, when the host next starts, then the current runtime is used unchanged and no partial runtime is staged.
 
 #### US-039: Apply the Linux sandbox verdict
 **Description:** As a user, I want the browser to refuse to run unsandboxed and to tell me how to fix it.
@@ -1761,22 +1754,10 @@ The engine as a separately built, signed, downloaded and updated component, with
 **Dependencies:** Blocked by US-037, US-006, US-021
 
 **Acceptance Criteria:**
-- [ ] Given a system where the sandbox starts, when the host starts, then every renderer process is sandboxed and `paneflow browser status` says so.
-- [ ] Given a system where the sandbox cannot start, when a browser tab is opened, then the host does not start and the tab shows the reason and the remedy recorded in the report of US-006.
-- [ ] Given any release build, when the host's command line is inspected in a test, then it carries no flag that disables the sandbox.
-- [ ] Given the `.deb` and `.rpm` packages, when the remedy of US-006 is a file a package can install, then the packages install it and the row of US-006 is re-run and recorded.
-
-#### US-040: Audit licenses and write the notices
-**Description:** As a maintainer, I want the native engine's licenses checked against GPL-3.0-or-later so that the runtime is distributable.
-
-**Priority:** P0
-**Dependencies:** Blocked by US-001
-
-**Acceptance Criteria:**
-- [ ] Given the pinned CEF distribution, when its license files are read, then every component license is listed in `THIRD_PARTY_NOTICES.md` with its compatibility per the FSF license list.
-- [ ] Given a component whose license is not GPL-compatible, when the audit finds it, then the story is `BLOCKED` and names the component.
-- [ ] Given the distribution's build flags, when codec support is checked, then the notices state which media codecs the runtime includes.
-- [ ] Given the runtime archive, when it is unpacked, then it contains the license texts its components require to accompany binaries.
+- [x] Given a system where the sandbox starts, when the host starts, then every renderer process is sandboxed and `paneflow browser status` says so.
+- [x] Given a system where the sandbox cannot start, when a browser tab is opened, then the host does not start and the tab shows the reason and the remedy recorded in the report of US-006.
+- [x] Given any release build, when the host's command line is inspected in a test, then it carries no flag that disables the sandbox.
+- [x] Given the `.deb` and `.rpm` packages, when the remedy of US-006 is a file a package can install, then the packages install it and the row of US-006 is re-run and recorded.
 
 #### US-041: Document the boundary
 **Description:** As a contributor, I want the engine boundary written where agents and humans read it so that nobody links Chromium into the app by accident.
@@ -1785,11 +1766,116 @@ The engine as a separately built, signed, downloaded and updated component, with
 **Dependencies:** Blocked by US-038
 
 **Acceptance Criteria:**
-- [ ] Given `ARCHITECTURE.md`, when it is read, then a section describes the host process, the private protocol, the two presentation paths, internal CDP and the runtime's delivery.
-- [ ] Given `AGENTS.md`, when its boundaries section is read, then it states that the web engine lives only in `crates/paneflow-browser-host`, how to fetch CEF, and the host crate's own gates.
-- [ ] Given `CHANGELOG.md`, when the unreleased section is read, then it describes the browser, the runtime download and the `browser` right in user terms.
-- [ ] Given the documents, when they are searched, then none names a path under `tasks/` as a source without stating it is local evidence.
-- [ ] Given a platform whose validation epic is not `DONE`, when the documents describe the browser there, then they say the behavior is not yet validated on that platform.
+- [x] Given `ARCHITECTURE.md`, when it is read, then a section describes the host process, the private protocol, the two presentation paths, internal CDP and the runtime's delivery.
+- [x] Given `AGENTS.md`, when its boundaries section is read, then it states that the web engine lives only in `crates/paneflow-browser-host`, how to fetch CEF, and the host crate's own gates.
+- [x] Given `CHANGELOG.md`, when the unreleased section is read, then it describes the browser, the runtime download and the `browser` right in user terms.
+- [x] Given the documents, when they are searched, then none names a path under `tasks/` as a source without stating it is local evidence.
+- [x] Given a platform whose validation epic is not `DONE`, when the documents describe the browser there, then they say the behavior is not yet validated on that platform.
+
+#### EP-006 review
+
+Reviewed 2026-11-30, tier deep (signature verification, untrusted downloads, deletion under the Paneflow home), in a fresh session, on the uncommitted tree over `f06d5cff`; US-036 and US-040 files were read only where US-037 depends on them. One independent read-only security and correctness review was run; each of its findings was checked against the code before being kept.
+
+Four defects were found and fixed, each with a regression test that fails on the code before the fix:
+
+- **A reinstall over a broken runtime deleted itself** (`crates/paneflow-browser-runtime/src/store.rs`, `add_version`). When `state.json` named a version whose directory was damaged, the install prompt offered that same version; the fresh copy was renamed into place and then removed as "the version it replaced", so the prompt said Installed while the store named a missing directory, and every retry downloaded the archive again. Fixed: a replaced version equal to the new one is kept, and the previous and staged versions the state drops are deleted too. Test: `reinstalling_the_same_version_over_a_broken_runtime_keeps_the_new_copy`.
+- **A failed state write in `prepare_launch` launched a staged runtime the store did not record** (`store.rs`). The unconfirmed version was deleted before `state.json` was written, and a write error was only logged, so `confirm` and `roll_back`, which re-read the file, did nothing and a failing update was retried on every start. Fixed: the state is written first, a discarded version is deleted only after the write, and a failed write starts the recorded current runtime unchanged. Test: `a_staged_runtime_that_cannot_be_recorded_leaves_the_current_one_starting`.
+- **The release feed read one page of 50 releases** (`feed.rs`). Application releases share the repository (about ten a month since June 2026), so once 50 of them followed the last runtime release, new installs would have read "no browser runtime is published yet" and updates would have stopped without a word. Fixed: 100 releases per page, up to ten pages, stopping at an empty or failing page or once ten candidates are found. Test: `a_runtime_release_past_the_first_page_of_the_feed_is_still_offered`.
+- **Only one waiting tab left the install prompt** (`src-app/src/browser/install.rs`, `browser_runtime.rs`). The first tab to see the installed phase reset it to idle, so every other tab waiting on the prompt (several restored tabs after an application update, a pane and the dock) stopped watching and stayed on "looking up" with no button; a tab that started watching while the offer was shown never noticed the install at all. Fixed: the installed phase stays until a new look-up, and a tab keeps watching while it shows the prompt, redrawing only when the phase changes. Test: `every_tab_waiting_for_the_engine_leaves_the_prompt_once_it_is_installed`; `the_prompt_in_the_tab_offers_install_then_cancel_then_retry` renders the real view and checks the action it draws in each phase.
+
+Criterion evidence, from the entry points:
+
+- **US-037.** A browser tab with no runtime: `BrowserView::open` → `Control::open_surface` → `require_installed` returns `not_installed` → `watch_install` looks up the signed feed off the main thread and the tab renders `render_install` (size in MB, source, CEF version; Install button), proven by the two `install.rs` view tests and `install_copy` tests. Install → `Installer::install`: download, `paneflow-minisign` verification of the archive and the SHA-256 from the signed index, then unpack into a fresh staging directory and an atomic rename into `versions/<version>`, then `state.json` replaced atomically (`the_window_downloads_verifies_and_installs_a_runtime_over_http` through the real `HttpFetch` over loopback; `a_verified_archive_lands_in_a_versioned_directory_and_becomes_current`). A tampered or foreign-key archive is refused, nothing unpacked, the partial deleted, the prompt shows it (`a_tampered_download_is_refused_and_the_prompt_says_so`, `a_tampered_archive_is_refused_before_anything_is_unpacked`, `an_archive_signed_by_another_key_is_refused`). Cancel and network loss are retryable with no partial runtime (`a_cancelled_download_leaves_no_partial_runtime`, `an_interrupted_download_is_retryable_and_uses_no_partial_runtime`, `an_unreachable_feed_offers_a_retry`). The work runs on `browser-runtime-lookup` and `browser-runtime-install` threads and `smol::unblock`. A browser tool's error names `paneflow browser install`, and `browser.install` shows the prompt and downloads nothing (`a_missing_runtime_names_the_install_command_and_install_shows_the_prompt`, `no_installed_runtime_names_the_install_command`).
+- **US-038.** `start_update_checks` runs a daily `check_for_update` from the first browser use; it stages a newer runtime that speaks the protocol while the current one stays (`a_newer_runtime_is_staged_while_the_current_one_keeps_running`), skips one that does not (`a_newer_runtime_that_does_not_speak_this_protocol_is_skipped`) and leaves the current runtime unchanged on a failed check or download (`a_failed_update_check_leaves_the_current_runtime_unchanged`). The supervisor's `start_runtime` launches a staged runtime as a trial and keeps the previous one until the handshake, then confirms or rolls back, reports the failure once (`RuntimeRolledBack` → control broadcast → router → toast) and never stages that version again; proven with real hosts in `a_staged_runtime_that_fails_its_handshake_rolls_back_and_the_previous_one_serves_the_tab` and `a_staged_runtime_that_completes_its_handshake_replaces_the_previous_one`. A runtime that speaks an older protocol reads as needing an update, so the prompt of US-037 offers the newer one (`an_application_that_needs_a_newer_protocol_sees_the_runtime_as_needing_an_update`).
+- **US-039.** `every_renderer_is_sandboxed_and_no_process_carries_a_sandbox_off_switch` (host suite) opens two pages, reads every renderer's seccomp mode and PID namespace from `/proc` and every process's command line; `browser.status` reports `sandbox` and `sandbox_detail` from the same report. The host's preflight refuses with `SandboxUnavailable` before CEF starts, and the tab shows the reason and the remedy once (`a_system_without_the_sandbox_refuses_to_start_the_engine_and_names_the_remedy`). The row of US-006 was re-run on 2026-11-29 in an Ubuntu 24.04.5 virtual machine (kernel 6.8.0-147, `kernel.apparmor_restrict_unprivileged_userns=1`) with a `.deb` carrying the real `postinst`, `postrm` and `packaging/apparmor/paneflow-browser-host`: without the package the host refused with the AppArmor reason and remedy and started no Chromium; after `dpkg -i` the profile was installed and loaded and the `runtime_archive` test passed with every renderer sandboxed; after `dpkg -r` the profile was gone and unloaded (local evidence `tasks/evidence/agents-browser/us039/`, `NOTES.md` "EP-006"). The `.rpm` does not carry the profile: no RPM distribution of the US-006 survey restricts user namespaces, so the remedy does not apply there.
+- **US-041.** `ARCHITECTURE.md` "The browser and its engine" covers the host process, the private protocol, both presentation paths, internal CDP and runtime delivery; `AGENTS.md` names the host crate as the only CEF crate, `scripts/fetch-cef.sh` and the host gates; `CHANGELOG.md` describes the browser, the download and the `browser` right in user terms; no new reference to `tasks/`; macOS and Windows are stated as not validated.
+
+Non-blocking findings left open:
+
+- The client decides whether a failed trial start is the runtime's fault from what the new host reports: a spawn error, a start deadline missed on a loaded machine or an unwritable profile directory (reported as `EngineFailed`) rolls back and rejects a good runtime until a newer one ships, and a new host that wrongly answers `SandboxUnavailable` or `ProfileRootLocked` is never rolled back. Both directions keep a working browser or a stated refusal; a sharper rule (try the previous runtime once on a trial environment refusal) is a design change for a later story.
+- `Engine::status` walks `/proc` for the sandbox report on every `browser.open`, not only for `browser.status`.
+- No minimum runtime version is embedded, so a first install or a repair accepts any signed version the feed lists; exploiting it needs control of the GitHub releases, not the network.
+- The `.deb` AppArmor profile grants `userns` to any binary at `~/.paneflow*/browser/runtime/versions/*/paneflow-browser-host`, a path the user owns. This is remedy 1 of US-006 as recorded and is the price of a runtime under the home.
+
+Gates after the last change: `cargo fmt --check`, workspace clippy with `-D warnings`, `cargo nextest run --workspace --locked --profile ci` (6377 passed), `check-test-wallclock.sh`, `check-helper-sizes.sh`; the host crate's fmt, clippy and nextest (104 passed; its `runtime_archive` test needs a built archive and skips without one, as in CI's host job); `cargo deny check advisories licenses sources`; `check-workflows.sh`; `test-ci-scripts.sh` (226 cases); `zizmor` offline, no finding. Not run: the online zizmor audits (no `GH_TOKEN`). Not observed: the prompt drawn on screen and a person clicking Install in a running window, since GPUI exposes no accessibility tree to drive it here; the view tests render the real view in a GPUI test window instead. All four stories are certified DONE and EP-006 is DONE.
+
+---
+
+### EP-010: The engine built from source and the first runtime release
+
+The CEF distribution the runtime ships, built by Paneflow from the pinned CEF commit without UnRAR or fft2d (TD-18). Its license verdict is checked against what is built, its provenance is attested, its pin follows CEF's stable releases, and the first signed runtime release is published for Linux. The macOS and Windows distributions compile the same components; extending this build to them is an open question to settle before EP-007.
+
+**Definition of Done:** on both Linux targets, the CEF workflow builds the pinned commit in a container pinned by digest on GitHub-hosted runners and publishes a minimal distribution with a provenance attestation; neither `//third_party/unrar` nor `//third_party/fft2d` is in the build graph of `//cef:libcef`, and no symbol of either is in `libcef.so`; `native/cef/manifest.toml` pins that distribution and `native/cef/license-audit.toml` says `compatible`; a runtime release is published with its `.minisig`; a newer CEF stable opens a pull request that bumps the pin.
+
+#### US-066: Build CEF from source for both Linux targets
+**Description:** As a maintainer, I want the CEF distribution built by Paneflow's own workflow so that the runtime ships only components whose licenses allow it.
+
+**Priority:** P0
+**Dependencies:** Blocked by US-001, US-009
+
+**Acceptance Criteria:**
+- [ ] Given the CEF commit pinned in `native/cef/manifest.toml` and the GN arguments and patches tracked under `native/cef/`, when the CEF workflow runs, then it builds a minimal distribution for `x86_64-unknown-linux-gnu` and `aarch64-unknown-linux-gnu` in a container pinned by digest, with CEF's official Linux arguments plus `safe_browsing_use_unrar=false`.
+- [ ] Given a tracked patch that no longer applies, when the workflow runs, then it fails before compiling and names the patch.
+- [ ] Given the built `libcef.so`, when the workflow checks `gn desc //cef:libcef deps --all` and the library's symbol table, then neither `//third_party/unrar` nor `//third_party/fft2d` appears in either, and a build where one does fails before the distribution is published.
+- [ ] Given the published distribution, when `scripts/fetch-cef.sh` runs, then it places that distribution after checking the SHA-256 pinned in the manifest, and the host suite and the `runtime_archive` test pass against it with every renderer sandboxed.
+- [ ] Given the workflow, when it is triggered, then it runs on its tag, on a manual dispatch from the default branch or on a pull request from a branch of this repository, never on a pull request from a fork.
+
+#### US-067: Judge the license verdict by what is built
+**Description:** As a maintainer, I want the audit to flag only the components the engine contains, while the notices keep every component Chromium lists.
+
+**Priority:** P0
+**Dependencies:** Blocked by US-066
+
+**Acceptance Criteria:**
+- [ ] Given a build, when the CEF workflow publishes it, then the list of source directories in the build graph of `//cef:libcef` is published beside the distribution.
+- [ ] Given the distribution's `CREDITS.html` and that list, when `scripts/cef-license-audit.py` runs, then `native/cef/THIRD_PARTY_NOTICES.md` keeps every listed component, and a component the classification flags counts toward the verdict only if its directory is in the list.
+- [ ] Given a fixture where an incompatible component is in the build graph, when the audit runs, then the verdict is `blocked` and names it; given the same component outside the graph, then the verdict ignores it and the notices still list it.
+- [ ] Given a build, when the workflow publishes it, then an SPDX document of the components in the build graph, written by Chromium's `tools/licenses/licenses.py`, is published beside the distribution and copied into the runtime archive's `licenses/`.
+
+#### US-068: Attest the engine build's provenance
+**Description:** As a user, I want the engine I download traceable to the commit and the workflow run that built it.
+
+**Priority:** P0
+**Dependencies:** Blocked by US-066
+
+**Acceptance Criteria:**
+- [ ] Given a published distribution, when the CEF workflow finishes, then a build-provenance attestation binds its SHA-256 to the commit and the workflow run.
+- [ ] Given the runtime workflow, when it fetches the distribution, then it verifies that attestation against this repository's CEF workflow and fails before building the host when it does not verify.
+
+#### US-069: Follow CEF stable releases
+**Description:** As a user, I want Chromium's security fixes in the runtime without a maintainer watching CEF's releases.
+
+**Priority:** P0
+**Dependencies:** Blocked by US-066, US-067, US-068
+
+**Acceptance Criteria:**
+- [ ] Given a CEF stable release newer than the pin, when the scheduled check runs, then it opens one pull request that bumps the pin and names the matching `cef` crate release, or states that none exists yet.
+- [ ] Given that pull request, when its checks run, then the CEF build, the graph and symbol check, the license audit and the `runtime_archive` test run on it, and a failing one blocks the merge.
+- [ ] Given a pull request for that version already open, when the check runs again, then no second one is opened.
+
+#### US-040: Audit licenses and write the notices
+**Description:** As a maintainer, I want the native engine's licenses checked against GPL-3.0-or-later so that the runtime is distributable.
+
+**Priority:** P0
+**Dependencies:** Blocked by US-001, US-066, US-067
+
+**Acceptance Criteria:**
+- [x] Given the pinned CEF distribution, when its license files are read, then every component license is listed in `THIRD_PARTY_NOTICES.md` with its compatibility per the FSF license list.
+- [x] Given a component whose license is not GPL-compatible, when the audit finds it, then the story is `BLOCKED` and names the component.
+- [x] Given the distribution's build flags, when codec support is checked, then the notices state which media codecs the runtime includes.
+- [x] Given the runtime archive, when it is unpacked, then it contains the license texts its components require to accompany binaries.
+
+#### US-036: Build and sign the runtime archive for Linux
+**Description:** As a maintainer, I want the release pipeline to produce one signed runtime archive per Linux target so that users download exactly what CI built.
+
+**Priority:** P0
+**Dependencies:** Blocked by US-009, US-040, US-068
+
+**Acceptance Criteria:**
+- [ ] Given a runtime release, when the workflow finishes, then one archive per Linux target exists, named with the runtime version and the target, with a `.minisig` and a `.sha256` beside it.
+- [x] Given the archive, when it is unpacked, then it contains the host binary, the CEF libraries and resources it needs, and a manifest stating the runtime version, the CEF version and the protocol versions it speaks.
+- [x] Given the workflow, when `scripts/check-workflows.sh` runs, then it passes and `release.yml` stays within its line limit.
+- [x] Given a build whose host binary does not match the pinned CEF hash, when the workflow runs, then it fails before signing.
 
 ---
 
@@ -2041,12 +2127,14 @@ Everything that needs Windows, run in one pass on Windows 11 x64 after EP-008. N
 | The Linux GPU path fails on the development machine or on NVIDIA | Medium | Medium | US-002 and US-003 run first; the CPU path is built before it and stays as fallback (TD-6); EP-005 can be cancelled without touching the rest. |
 | NVIDIA is not covered by the development machine | Medium | Medium | The fallback is automatic (US-033, US-034); the reports name the GPU tested so the gap stays visible. |
 | The Chromium sandbox cannot start on a Linux format or on Windows | Medium | High | Surveyed in US-006 and proven on Windows in US-053; the browser refuses to start there (TD-11); packages install the remedy where one exists (US-039). |
-| Chromium security fixes are not shipped in time | Medium | High | The runtime updates independently of the application (US-038); the pin and its hash live in one manifest (US-001). |
+| Chromium security fixes are not shipped in time | Medium | High | The runtime updates independently of the application (US-038); the pin and its hash live in one manifest (US-001); a newer CEF stable opens a pull request that bumps the pin (US-069). |
 | Prompt injection through page content steers an agent | High | High | Clean profile (US-012), loopback by default with per-site approval (US-013, US-020), fenced page text (US-016), evaluation behind approval (US-019), approvals the agent cannot answer (US-020). The problem is not solved (R20); the embedded browser is scoped to checking what is being built. |
 | The `cef` crate lags CEF or changes its API | Medium | Medium | All use is confined to the host crate (TD-2, TD-3); CEF's C API remains available. |
 | A GPUI bump breaks the vendored seams | High | Medium | Each vendor manifest header names the change (US-031, US-045); the seam is one registration call and one atlas branch. |
 | The atlas seam is not feasible | Low | High | Proven in a spike before product code (US-003); failure becomes an open question before EP-005 (A2). |
-| The CEF distribution carries an incompatible license | Low | High | Audited before any runtime is published (US-040). |
+| The CEF distribution carries an incompatible license | Occurred (US-040) | High | Built from source without UnRAR or fft2d (TD-18); the verdict is judged on the build graph and the binary's symbols (US-066, US-067), and no runtime is published while it is not `compatible` (US-036). |
+| Building Chromium needs more than GitHub's standard runners | High | Medium | Ephemeral larger GitHub-hosted runners (TD-18). The spike measured 1 h 43, a 19.2 GB peak and 54 GB of disk on 16 threads; enabling them is a cost decision (Open Questions). |
+| A Chromium update breaks `safe_browsing_use_unrar=false` or the fft2d patch | Medium | Medium | The workflow fails naming the patch (US-066), and a bump arrives as a pull request whose checks gate it (US-069). Gentoo reported a build failure with the flag on Chromium 137. |
 | The runtime download is refused by users or blocked offline | Medium | Low | The prompt states size and source (US-037); agents receive an explicit error (US-021); the rest of Paneflow is unaffected. |
 
 ## Open Questions
@@ -2055,6 +2143,9 @@ Everything that needs Windows, run in one pass on Windows 11 x64 after EP-008. N
 - **Upstreaming the external-texture seam to Zed.** TD-9 does not depend on it. Whether to propose it, and when, is Arthur's call once US-031 and US-045 exist.
 - **The NO-GO fallback.** If US-007 records NO-GO for the control plane, the alternative is an external Chrome over a pipe (TD-1). That would be a new PRD version, not a story swap.
 - **Link routing default.** US-029 kept the system browser as the default for loopback links; Arthur turned `browser.open_local_links` on by default on 2026-11-25, before any release, so a loopback link from a terminal or the sidebar opens in the dock unless the setting is turned off.
+
+- **Runners for the CEF build (TD-18).** Building Chromium needs larger GitHub-hosted runners for x86_64 and ARM64, a recurring cost Arthur enables in the repository settings before US-066 can run in CI.
+- **CEF on macOS and Windows.** Their official distributions compile UnRAR as well. US-047 should take its CEF from the build of US-066 extended to `aarch64-apple-darwin` and `x86_64-pc-windows-msvc`; that extension is to be written into EP-007 before it starts.
 
 - **The CPU path on a native Wayland window (US-035).** Closed 2026-11-26: Arthur chose to remove the cause on every path and container, through `wl_shm` buffers (US-063) and an underlay (US-064), measured by US-065; no path is disabled.
 

@@ -49,10 +49,20 @@
     {
       "id": "EP-006",
       "title": "Runtime delivery",
-      "status": "TODO",
+      "status": "DONE",
+      "priority": "P0",
+      "stories_total": 4,
+      "stories_done": 4
+    },
+    {
+      "id": "EP-010",
+      "title": "The engine built from source and the first runtime release",
+      "status": "BLOCKED",
       "priority": "P0",
       "stories_total": 6,
-      "stories_done": 0
+      "stories_done": 0,
+      "stories_in_review": 0,
+      "stories_blocked": 2
     },
     {
       "id": "EP-007",
@@ -669,81 +679,141 @@
     {
       "id": "US-036",
       "title": "Build and sign the runtime archive for Linux",
-      "epic": "EP-006",
-      "status": "TODO",
+      "epic": "EP-010",
+      "status": "BLOCKED",
       "priority": "P0",
       "blocked_by": [
         "US-009",
-        "US-040"
+        "US-040",
+        "US-068"
       ],
-      "started_at": null,
+      "started_at": "2026-11-29T16:40:00+01:00",
       "completed_at": null,
-      "reviewed_at": null
+      "reviewed_at": null,
+      "blocked_reason": "Moved to EP-010 in PRD 2.23. Blocked by US-040 and US-068; the .minisig criterion also needs a browser-runtime-v* tag push with MINISIGN_SECRET_KEY."
     },
     {
       "id": "US-037",
       "title": "Install the runtime on first use",
       "epic": "EP-006",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [
         "US-036",
         "US-024",
         "US-021"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-11-29T16:40:00+01:00",
+      "completed_at": "2026-11-30",
+      "reviewed_at": "2026-11-30T15:30:00+01:00"
     },
     {
       "id": "US-038",
       "title": "Update the runtime independently and roll back",
       "epic": "EP-006",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [
         "US-037"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-11-29T16:40:00+01:00",
+      "completed_at": "2026-11-30",
+      "reviewed_at": "2026-11-30T15:30:00+01:00"
     },
     {
       "id": "US-039",
       "title": "Apply the Linux sandbox verdict",
       "epic": "EP-006",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [
         "US-037",
         "US-006",
         "US-021"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-11-29T16:40:00+01:00",
+      "completed_at": "2026-11-30",
+      "reviewed_at": "2026-11-30T15:30:00+01:00"
     },
     {
       "id": "US-040",
       "title": "Audit licenses and write the notices",
+      "epic": "EP-010",
+      "status": "BLOCKED",
+      "priority": "P0",
+      "blocked_by": [
+        "US-001",
+        "US-066",
+        "US-067"
+      ],
+      "started_at": "2026-11-29T16:40:00+01:00",
+      "completed_at": null,
+      "reviewed_at": null,
+      "blocked_reason": "Moved to EP-010 in PRD 2.23. The pinned CEF is still the Spotify CDN distribution, whose libcef.so compiles UnRAR (non-free) and fft2d (original-package-only license); native/cef/license-audit.toml stays blocked until US-066 and US-067 pin Paneflow's own build."
+    },
+    {
+      "id": "US-041",
+      "title": "Document the boundary",
       "epic": "EP-006",
+      "status": "DONE",
+      "priority": "P1",
+      "blocked_by": [
+        "US-038"
+      ],
+      "started_at": "2026-11-29T16:40:00+01:00",
+      "completed_at": "2026-11-30",
+      "reviewed_at": "2026-11-30T15:30:00+01:00"
+    },
+    {
+      "id": "US-066",
+      "title": "Build CEF from source for both Linux targets",
+      "epic": "EP-010",
       "status": "TODO",
       "priority": "P0",
       "blocked_by": [
-        "US-001"
+        "US-001",
+        "US-009"
       ],
       "started_at": null,
       "completed_at": null,
       "reviewed_at": null
     },
     {
-      "id": "US-041",
-      "title": "Document the boundary",
-      "epic": "EP-006",
+      "id": "US-067",
+      "title": "Judge the license verdict by what is built",
+      "epic": "EP-010",
       "status": "TODO",
-      "priority": "P1",
+      "priority": "P0",
       "blocked_by": [
-        "US-038"
+        "US-066"
+      ],
+      "started_at": null,
+      "completed_at": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "US-068",
+      "title": "Attest the engine build's provenance",
+      "epic": "EP-010",
+      "status": "TODO",
+      "priority": "P0",
+      "blocked_by": [
+        "US-066"
+      ],
+      "started_at": null,
+      "completed_at": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "US-069",
+      "title": "Follow CEF stable releases",
+      "epic": "EP-010",
+      "status": "TODO",
+      "priority": "P0",
+      "blocked_by": [
+        "US-066",
+        "US-067",
+        "US-068"
       ],
       "started_at": null,
       "completed_at": null,
