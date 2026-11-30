@@ -27,6 +27,7 @@
 | 2.22 | 2026-11-29 | Arthur Jean | EP-005's ninth review (tier deep, fresh agent, no product code changed): no blocking defect; the eighth rework's fixes hold, gates green twice, and live drives under CPU load cycled a playing page through four detach and close cycles on each path and quit cleanly. One non-blocking finding: two presenter tests still wait on a condition that held before their frame (N1, proven by an injected stall, never failed under natural load). EP-005 is certified DONE; see "EP-005 ninth review". |
 | 2.23 | 2026-11-30 | Arthur Jean | Arthur chose to build CEF from source rather than license around UnRAR, after a spike run on 2026-11-30 (local evidence `tasks/evidence/agents-browser/cef-own-build/`): CEF's official Linux configuration with `safe_browsing_use_unrar=false`, plus a six-line TFLite patch that drops fft2d, built in 1 h 43 on 16 threads, left no UnRAR or fft2d symbol in `libcef.so`, gave a `compatible` verdict on the build graph, and passed the `runtime_archive` test. New TD-18 and new epic EP-010 (US-066 to US-069) own that build. US-036 and US-040 move to EP-010 with their criteria unchanged, since both depend on where the engine comes from, so EP-006 is reviewed on its four other stories. US-037 keeps its dependency on US-036 for the archive layout and its pinned-hash check (US-036 criteria 2 to 4, met), not for the publication its criterion 1 awaits. |
 | 2.24 | 2026-11-30 | Arthur Jean | EP-006 reviewed (tier deep, fresh session, one independent read-only review): four defects fixed with regression tests (a reinstall over a broken runtime deleted itself, a failed state write launched an unrecorded staged runtime, the release feed read only its first 50 releases, only one waiting tab left the install prompt). US-037, US-038, US-039 and US-041 certified DONE, and EP-006 is DONE; see "EP-006 review". |
+| 2.25 | 2026-11-30 | Arthur Jean | After EP-006's review, an automated security review flagged the AppArmor profile the `.deb` installs: it grants user namespaces to any binary at a path under the user's home, which undoes Ubuntu's restriction for every program the user runs. Arthur chose to attach that grant only to files the user cannot change: on a `.deb` or `.rpm` installation the runtime becomes one system package per runtime version, installed through PackageKit with the user's consent, root-owned under `/usr/lib/paneflow/browser-runtime/`, carrying its own AppArmor profile. New TD-19 and new epic EP-011 (US-070 to US-074); the tarball and AppImage keep the runtime in the Paneflow home (TD-10). EP-006 stays certified for its scope; US-073 retires the profile US-039 installed. |
 | 2.12 | 2026-11-27 | Arthur Jean | EP-005's third rework, for the third review's findings: a browser view follows the window it is drawn in (R1), a cleared atlas lets go of every page texture it holds (R2), presenters stop before GPUI's connection closes at quit (a crash the rework found), and the five non-blocking findings are fixed; see "EP-005 third rework". |
 | 2.9 | 2026-11-27 | Arthur Jean | EP-005's second review (tier deep, fresh agent, no product code changed): two blocking defects found and proven by probes, so the epic stays IN_REVIEW. The window's atlas hands a slot back to the host without releasing its Vulkan ownership, and samples it again without acquiring it, when a page stops being current with no successor or its image is dropped; and a presenter dropped right after a detach returns held slots to the host before the compositor releases them. US-031, US-033, US-058 and US-063 go back to implementation; the nine other stories are certified DONE. See "EP-005 second review". |
 | 2.7 | 2026-11-27 | Arthur Jean | EP-005 reviewed (tier deep) and certified: two defects that left a page blank after its subsurface went away were fixed in the review, each reproduced live before the fix and proven after it ("EP-005 review"). |
@@ -64,7 +65,7 @@ The work is ordered so that the riskiest beliefs die early and the user-visible 
 2. EP-002 and EP-003 deliver agent control with no pixels at all.
 3. EP-004 adds the visible surface on the CPU path.
 4. EP-005 adds the GPU path on Linux.
-5. EP-006 delivers the runtime. EP-010 builds the engine from source and publishes the first runtime release.
+5. EP-006 delivers the runtime. EP-010 builds the engine from source and publishes the first runtime release. EP-011 ships the runtime as system packages on `.deb` and `.rpm` installations (TD-19).
 6. EP-007 writes the macOS and Windows code paths. EP-008 proves macOS on hardware. EP-009 proves Windows on hardware.
 
 ## Research Findings
@@ -111,7 +112,7 @@ Not confirmed on a primary page: the exact size of the CEF distribution per targ
 | TD-7 | On Linux and Windows a GPU frame reaches the renderer through the image atlas: the surface paints a `RenderImage` whose id is registered with the platform atlas as externally backed, and the atlas returns a tile over the imported texture. | A cross-platform surface primitive in the `gpui` core crate. | R1, R3: `paint_surface` cannot be called off macOS without patching `gpui` core, which is a pinned git dependency that Paneflow stopped forking. The atlas and renderer of `gpui_wgpu` are already vendored (R4). Feasibility is proven by US-003 before any product code depends on it. |
 | TD-8 | On macOS a GPU frame is an IOSurface wrapped in a `CVPixelBuffer` and painted with the existing `paint_surface`. | The atlas seam of TD-7. | R1: the primitive exists and Metal draws it. No vendored copy of the macOS renderer is needed. Proven in EP-008. |
 | TD-9 | `gpui_windows` becomes a third vendored GPUI crate, carrying only the external-texture seam. | Waiting for an upstream surface API. | R2, R4. The seam is written so that it can be proposed to Zed; Paneflow does not depend on its acceptance. |
-| TD-10 | The runtime (host binary plus the CEF distribution) is one archive per target, signed with the release minisign key, downloaded on first use into the Paneflow home and updated on its own schedule. | Bundled in every installer, as v1.0 required. | R8, R13: bundling multiplies every artifact by several times for users who never open a browser, and ties Chromium's security fixes to application releases. `paneflow-minisign` and `src-app/src/update/verified_download.rs` already verify signed downloads. |
+| TD-10 | The runtime (host binary plus the CEF distribution) is one archive per target, signed with the release minisign key, downloaded on first use into the Paneflow home and updated on its own schedule. Since 2.25 this holds for the tarball and the AppImage; TD-19 replaces it on `.deb` and `.rpm` installations. | Bundled in every installer, as v1.0 required. | R8, R13: bundling multiplies every artifact by several times for users who never open a browser, and ties Chromium's security fixes to application releases. `paneflow-minisign` and `src-app/src/update/verified_download.rs` already verify signed downloads. |
 | TD-11 | The Chromium sandbox is never disabled. Where it cannot start, the browser refuses to start and says why. | `--no-sandbox` on affected systems. | v1.0 constraint, kept. R13 names the systems at risk; US-006 measures them. |
 | TD-12 | One browser profile per workspace, stored under the Paneflow home, never seeded from the user's own browsers. | A global profile; importing cookies as cmux does. | R19: every shipping product that embeds a browser starts clean, and Cursor isolates storage per workspace. |
 | TD-13 | The window process owns the browser methods (`Owner` of each descriptor is the window). | The worker, so that a browser can run with no window. | The surface is a window feature and the host is a child of the window. A browser with no window is a Non-Goal. |
@@ -120,6 +121,7 @@ Not confirmed on a primary page: the exact size of the CEF distribution per targ
 | TD-16 | On Windows the host is reached over a named pipe inside the home's endpoint namespace and lives in a kill-on-close Job Object. | A TCP loopback socket. | Paneflow's IPC already uses a per-home pipe (`ARCHITECTURE.md:666`) and Job Objects (`ARCHITECTURE.md:714`); a TCP socket would recreate the exposure of Problem Statement 3. |
 | TD-17 | Latency is judged by an A/B run of `PANEFLOW_LATENCY_PROBE=1` on the same machine: three runs without the browser give three medians, and a with-browser median greater than the largest of them is a regression. Since 2.5 (US-035), a path must instead be shown non-inferior to its control: the one-sided 95 % upper bound of the ratio path over control, from a hierarchical bootstrap (runs, then keystrokes within runs) of nine runs of each arm, stays under a margin fixed before the run (1.10 for the median and the 95th percentile, 1.20 for the 99th). | Comparing `scripts/bench-terminal.sh` with a baseline. | That suite runs in process and does not see a video playing in the dock; only `bench/baselines/linux-x86_64` exists. The number of runs is assumption A15, not a budget. |
 | TD-18 | Since 2.23, the runtime ships a CEF distribution that Paneflow builds from source at the pinned CEF commit: CEF's official Linux configuration plus `safe_browsing_use_unrar=false`, and a patch that removes fft2d from TFLite, built in a container pinned by digest on ephemeral GitHub-hosted runners, with its provenance attested. CEF itself is not modified, so TD-1's rejection of a Chromium fork stands. | The Spotify CDN distribution with a GPL-3.0 section 7 permission for UnRAR; relicensing the host crate. | US-040 found UnRAR (non-free) compiled into the official `libcef.so`, and fft2d's license grants distribution of its original package only. A permission would still ship non-free code, would need every contributor to the host to agree, and would leave fft2d open. The build removes both at the source and lets the verdict be checked on the binary. The cost TD-1 named, continuous Chromium builds, is accepted for this reason and automated (US-069). |
+| TD-19 | Since 2.25, on a system installed from the `.deb` or `.rpm`, each runtime version is a system package from Paneflow's APT and RPM repository, installed root-owned under `/usr/lib/paneflow/browser-runtime/<version>/` through PackageKit with the user's consent, as a kernel ships one `linux-image-<version>` package per version beside a meta-package. The package carries the AppArmor profile that grants the host user namespaces, attached to that path only. The choice of version (current, previous, trial, rejected) stays per user in the Paneflow home, so US-038's trial and rollback hold. The tarball and the AppImage keep TD-10. | The AppArmor profile on a path under the home (US-039, before 2.25); a setuid-root `chrome-sandbox`; a privileged helper of Paneflow's own that verifies and installs the runtime, after `flatpak-system-helper`. | A grant attached to a path the user can write is a grant to any program the user runs. A setuid helper adds a root binary that must track every CEF release, and Chromium keeps it only as its fallback sandbox. A helper of Paneflow's own rewrites what apt, dnf and PackageKit already do, as new root code. Packages reuse the repository, its signing key and the distribution's audited install path, and keep several versions installed side by side, which the rollback needs. |
 
 ## Assumptions & Constraints
 
@@ -192,7 +194,7 @@ Tracked fixtures live in `crates/paneflow-browser-host/tests/fixtures/` and are 
 - **Element picker to an in-app chat.** Paneflow has no chat surface; agents are terminal programs.
 - **Downloads.** A page-started download is cancelled (US-013); saving files from the browser is not in this version.
 - **DevTools for the agent.** The developer tools docked on F12 (v2.3) are for the human; agents keep the semantic tools (TD-5) and never reach the inspector's session.
-- **Offline or manual runtime install.** The runtime comes from the signed download of US-037 only.
+- **Offline or manual runtime install.** The runtime comes from the signed download of US-037 or, on a `.deb` or `.rpm` installation, from Paneflow's package repository (TD-19); the exact package command shown when PackageKit is missing (US-072) uses that same repository.
 - **Hardware validation on `aarch64-unknown-linux-gnu`.** The runtime is built for it and shares the Linux code (A14).
 - **Video recording of sessions, viewport emulation presets, tracing.** Not needed to find a defect; t3code and Codex offer them and they can follow.
 - **Proprietary codecs.** The runtime keeps the codecs of CEF's official build configuration (TD-18).
@@ -1879,6 +1881,76 @@ The CEF distribution the runtime ships, built by Paneflow from the pinned CEF co
 
 ---
 
+### EP-011: The runtime as system packages on Linux
+
+On a `.deb` or `.rpm` installation, the runtime is installed by the system's package manager into a directory only root can change, and the AppArmor grant of user namespaces attaches there alone (TD-19). The tarball and the AppImage keep the runtime in the Paneflow home (TD-10).
+
+**Definition of Done:** on Ubuntu 24.04 with `kernel.apparmor_restrict_unprivileged_userns=1`, a `.deb` installation with no runtime shows the install prompt, installs the runtime package through PackageKit after the user confirms and authenticates, starts the host from `/usr/lib/paneflow/browser-runtime/<version>/` with every renderer sandboxed, later installs a newer runtime package and rolls back to the previous one when the new host fails its handshake; a host copied anywhere under the home gets no user namespace; the profile US-039 installed is gone.
+
+#### US-070: Package each runtime version for APT and RPM
+**Description:** As a maintainer, I want every runtime release published as system packages so that a `.deb` or `.rpm` installation receives the engine through its own package manager.
+
+**Priority:** P0
+**Dependencies:** Blocked by US-036
+
+**Acceptance Criteria:**
+- [ ] Given a runtime release, when the runtime workflow finishes, then for each Linux target one package per runtime version exists in both formats, named with the runtime version, plus a meta-package that depends on the newest version, published to Paneflow's APT and RPM repository and signed with that repository's key.
+- [ ] Given a runtime package, when it is installed, then its files land root-owned under `/usr/lib/paneflow/browser-runtime/<version>/`, and they are byte for byte the files of the signed runtime archive of the same version and target; a build where one differs fails before publishing.
+- [ ] Given a runtime package, when it is installed on a system with AppArmor, then it installs and loads a profile granting user namespaces to `/usr/lib/paneflow/browser-runtime/*/paneflow-browser-host` only, and removing the package unloads and removes it.
+- [ ] Given two runtime packages of different versions, when both are installed, then neither conflicts with the other.
+- [ ] Given the workflow, when `scripts/check-workflows.sh` and `zizmor` run, then both pass.
+
+#### US-071: Read the runtime from the system location
+**Description:** As a user of the `.deb` or `.rpm`, I want the window to start the packaged engine so that the sandbox needs no grant on my home.
+
+**Priority:** P0
+**Dependencies:** Blocked by US-070, US-038
+
+**Acceptance Criteria:**
+- [ ] Given a Paneflow installed from the `.deb` or `.rpm`, when the window resolves the runtime, then it reads the installed versions from `/usr/lib/paneflow/browser-runtime/` and starts the host from there; given the tarball or the AppImage, then it keeps the store in the Paneflow home.
+- [ ] Given system versions, when the window chooses one, then the current, previous, trial and rejected versions are recorded per user in the Paneflow home, and the window never writes under `/usr/lib/paneflow/`.
+- [ ] Given a system version whose manifest does not speak the window's protocol, or whose files are incomplete, when the window resolves the runtime, then that version is not started and the status says why, as for the home store.
+- [ ] Given `paneflow browser status`, when it runs, then it names the runtime's version and whether it comes from the system or from the Paneflow home.
+
+#### US-072: Install and update the packaged runtime with the user's consent
+**Description:** As a user of the `.deb` or `.rpm`, I want to install and update the engine from the window, confirming each change, without typing a package command.
+
+**Priority:** P0
+**Dependencies:** Blocked by US-071, US-037
+
+**Acceptance Criteria:**
+- [ ] Given no runtime package installed, when a browser tab is opened, then the prompt of US-037 states the package, its size and its source and that the system will ask for an administrator's confirmation, and nothing is installed before the user confirms in the prompt and then in the system's authentication dialog.
+- [ ] Given confirmation, when the install runs, then it goes through PackageKit off the GPUI main thread, the prompt shows its progress, and a refusal, a cancellation or a failure leaves no runtime half-installed and offers to retry.
+- [ ] Given a system without PackageKit, when the prompt is shown, then it names the exact `apt` or `dnf` command that installs the runtime and watches for its installation.
+- [ ] Given a newer runtime package that speaks the window's protocol, when the update check runs, then the window offers the update in a prompt and installs it through PackageKit only after the user confirms; a version that does not speak the protocol is skipped.
+- [ ] Given an installed update, when the host next starts, then it runs the new version as a trial; the previous version stays installed until the new host completes its handshake, and a failed handshake makes the previous version current again, reports the failure once and rejects that version, as in US-038.
+- [ ] Given an `apt autoremove` or `dnf autoremove` run between the update and the next host start, when it runs, then it does not remove the version the trial would fall back to.
+
+#### US-073: Retire the AppArmor grant on the home
+**Description:** As a user on Ubuntu, I want no program in my home to inherit a grant meant for the browser.
+
+**Priority:** P0
+**Dependencies:** Blocked by US-072
+
+**Acceptance Criteria:**
+- [ ] Given the application's `.deb` and `.rpm`, when they are built, then neither installs an AppArmor profile; given an upgrade from a version that installed `/etc/apparmor.d/paneflow-browser-host`, when it completes, then that profile is unloaded and removed.
+- [ ] Given Ubuntu 24.04 with the restriction on and the runtime package installed, when a binary is copied under `~/.paneflow*/browser/runtime/versions/*/paneflow-browser-host` and run, then it cannot create a user namespace; a test proves it in the virtual machine of `scripts/sandbox-matrix.sh`.
+- [ ] Given the same system with the runtime package installed, when a browser tab opens, then every renderer is sandboxed; given a runtime only in the Paneflow home, then the host refuses with a remedy that names the runtime package; the row of US-006 is re-run and recorded.
+- [ ] Given `ARCHITECTURE.md`, `AGENTS.md` and `CHANGELOG.md`, when they are read, then they describe where the runtime lives for each install format and why.
+
+#### US-074: Keep the caller's loader variables out of the packaged host
+**Description:** As a user on Ubuntu, I want the user-namespace grant to reach only the code Paneflow ships, not a library injected when the host is started.
+
+**Priority:** P1
+**Dependencies:** Blocked by US-073
+
+**Acceptance Criteria:**
+- [ ] Given the packaged host started with `LD_PRELOAD` or `LD_LIBRARY_PATH` naming a library outside its runtime directory, when it starts under its profile, then that library is not loaded in the host or any of its children; a probe on Ubuntu 24.04 proves it.
+- [ ] Given the profile that achieves it, when the host suite and the `runtime_archive` test run under it, then they pass with every renderer sandboxed.
+- [ ] Given that AppArmor cannot achieve the first criterion for this host, when that is established, then the story is `BLOCKED` with the reason recorded, and the residual is stated in `ARCHITECTURE.md`.
+
+---
+
 ### EP-007: macOS and Windows code paths
 
 Everything macOS and Windows need, written by inspection and compiled by their CI legs. Every criterion of this epic is proven by reading the source, by a platform-neutral unit test, or by a CI leg building, linting or packaging. No criterion here needs a Mac or a Windows machine in hand: the behaviors are proven in EP-008 and EP-009.
@@ -2136,6 +2208,7 @@ Everything that needs Windows, run in one pass on Windows 11 x64 after EP-008. N
 | Building Chromium needs more than GitHub's standard runners | High | Medium | Ephemeral larger GitHub-hosted runners (TD-18). The spike measured 1 h 43, a 19.2 GB peak and 54 GB of disk on 16 threads; enabling them is a cost decision (Open Questions). |
 | A Chromium update breaks `safe_browsing_use_unrar=false` or the fft2d patch | Medium | Medium | The workflow fails naming the patch (US-066), and a bump arrives as a pull request whose checks gate it (US-069). Gentoo reported a build failure with the flag on Chromium 137. |
 | The runtime download is refused by users or blocked offline | Medium | Low | The prompt states size and source (US-037); agents receive an explicit error (US-021); the rest of Paneflow is unaffected. |
+| A grant of user namespaces reaches code Paneflow does not ship | Occurred (US-039 profile on the home) | High | The grant attaches only to root-owned packaged files (TD-19, US-070, US-073); loader injection into the packaged host is closed or stated (US-074). |
 
 ## Open Questions
 
@@ -2146,6 +2219,9 @@ Everything that needs Windows, run in one pass on Windows 11 x64 after EP-008. N
 
 - **Runners for the CEF build (TD-18).** Building Chromium needs larger GitHub-hosted runners for x86_64 and ARM64, a recurring cost Arthur enables in the repository settings before US-066 can run in CI.
 - **CEF on macOS and Windows.** Their official distributions compile UnRAR as well. US-047 should take its CEF from the build of US-066 extended to `aarch64-apple-darwin` and `x86_64-pc-windows-msvc`; that extension is to be written into EP-007 before it starts.
+
+- **Keeping the fallback version installed (US-072).** The kernel's packages survive `autoremove` through APT's `NeverAutoRemove` rule and the running-kernel check; the runtime needs an equivalent for APT and DNF, chosen during US-072.
+- **PackageKit's authorization for updates.** Whether an update of a package already installed may run without a password for the active user depends on each distribution's polkit defaults; US-072 records them for Ubuntu, Debian, Fedora and openSUSE.
 
 - **The CPU path on a native Wayland window (US-035).** Closed 2026-11-26: Arthur chose to remove the cause on every path and container, through `wl_shm` buffers (US-063) and an underlay (US-064), measured by US-065; no path is disabled.
 
