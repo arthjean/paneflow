@@ -1324,6 +1324,85 @@ EOF
   fi
 }
 
+browser_runtime_host() {
+  local path="$1" sha1="$2"
+  printf '#!/usr/bin/env bash\necho %s\n' "'{\"cef_archive_sha1\":\"$sha1\",\"cef_version\":\"1.0.0+gfixture+chromium-1.0.0.0\",\"protocol_versions\":[10]}'" > "$path"
+  chmod +x "$path"
+  printf '%s' "$path"
+}
+
+browser_runtime_cases() {
+  local dir="$WORK/browser-runtime"
+  local build="$ROOT/scripts/build-browser-runtime.sh"
+  local sha1="0adb813face4ca098f17210fe471b172c2bc1950"
+  local sdk="$dir/sdk"
+  local stem="paneflow-browser-runtime-1.0.0-x86_64-unknown-linux-gnu"
+  mkdir -p "$sdk/locales" "$dir/out"
+  printf '{"sha1":"%s"}\n' "$sha1" > "$sdk/archive.json"
+  for file in libcef.so libvk_swiftshader.so libvulkan.so.1 chrome-sandbox vk_swiftshader_icd.json v8_context_snapshot.bin icudtl.dat resources.pak chrome_100_percent.pak chrome_200_percent.pak CREDITS.html LICENSE.txt locales/en-US.pak; do
+    printf '%s' "$file" > "$sdk/$file"
+  done
+  {
+    echo 'cef_version = "1.0.0+gfixture+chromium-1.0.0.0"'
+    echo 'chromium_version = "1.0.0.0"'
+    echo
+    echo '[targets."x86_64-unknown-linux-gnu"]'
+    echo 'archive_name = "cef_binary_fixture_linux64_minimal.tar.bz2"'
+    echo "archive_sha1 = \"$sha1\""
+    echo "archive_sha256 = \"$(printf 'a%.0s' {1..64})\""
+  } > "$dir/manifest.toml"
+  local good stale
+  good="$(browser_runtime_host "$dir/good-host" "$sha1")"
+  stale="$(browser_runtime_host "$dir/stale-host" "$(printf '0%.0s' {1..40})")"
+
+  expect "a runtime tag names its version" 0 "^RUNTIME_VERSION=1\.2\.3-rc\.1$" \
+    "$ROOT/scripts/browser-runtime-version.sh" browser-runtime-v1.2.3-rc.1
+  expect "an application tag is not a runtime tag" 1 "is not browser-runtime-v" \
+    "$ROOT/scripts/browser-runtime-version.sh" v1.2.3
+
+  if have_tool zstd "scripts/build-browser-runtime.sh"; then
+    expect "a host built against another CEF archive is refused before anything is written" 1 \
+      "does not match the pinned CEF hash $sha1" \
+      "$build" --version 1.0.0 --target x86_64-unknown-linux-gnu --host "$stale" --out "$dir/out" --sdk "$sdk" --manifest "$dir/manifest.toml"
+    cases=$((cases + 1))
+    if [ -n "$(find "$dir/out" -mindepth 1 -print -quit)" ]; then
+      echo "FAIL a refused runtime build left files: $(find "$dir/out" -mindepth 1)"
+      failures=$((failures + 1))
+    else
+      echo "ok   a refused runtime build writes no archive"
+    fi
+    expect "a runtime archive is built with its checksum" 0 \
+      "$stem\.tar\.zst: [0-9]+ bytes, sha256 [0-9a-f]{64}, protocol \[10\]" \
+      "$build" --version 1.0.0 --target x86_64-unknown-linux-gnu --host "$good" --out "$dir/out" --sdk "$sdk" --manifest "$dir/manifest.toml"
+    expect "the archive's runtime.json names its version, its CEF and its protocol" 0 "" \
+      bash -c "tar -I zstd -xOf '$dir/out/$stem.tar.zst' '$stem/runtime.json' \
+        | jq -e '.runtime_version == \"1.0.0\" and .cef_version == \"1.0.0+gfixture+chromium-1.0.0.0\" and .protocol_versions == [10] and .host_binary == \"paneflow-browser-host\"' >/dev/null"
+    expect "the archive carries the host and CEF's license" 0 "" \
+      bash -c "tar -I zstd -tf '$dir/out/$stem.tar.zst' > '$dir/listing' && grep -qx '$stem/paneflow-browser-host' '$dir/listing' && grep -qx '$stem/licenses/CEF-LICENSE.txt' '$dir/listing'"
+    expect "the archive's checksum file verifies" 0 "OK" \
+      bash -c "cd '$dir/out' && sha256sum -c '$stem.tar.zst.sha256'"
+    expect "the index fragments merge into one index" 0 "paneflow-browser-runtime-1\.0\.0\.json: x86_64-unknown-linux-gnu" \
+      "$ROOT/scripts/assemble-browser-runtime-index.sh" 1.0.0 "$dir/out"
+    expect "the merged index lists the archive with its size and hash" 0 "" \
+      jq -e --arg sha "$(awk '{print $1}' "$dir/out/$stem.tar.zst.sha256")" \
+        '.schema == 1 and .assets["x86_64-unknown-linux-gnu"].sha256 == $sha and .assets["x86_64-unknown-linux-gnu"].bytes > 0' \
+        "$dir/out/paneflow-browser-runtime-1.0.0.json"
+  fi
+
+  local audit="$dir/audit.toml"
+  printf 'cef_version = "1.0.0+gfixture+chromium-1.0.0.0"\nverdict = "blocked"\nlinux_incompatible = ["UnRAR"]\n' > "$audit"
+  expect "a blocked CEF license audit refuses the runtime release" 1 "license audit verdict is blocked: \[\"UnRAR\"\]" \
+    "$ROOT/scripts/require-cef-license-audit.sh" "$audit" "$dir/manifest.toml"
+  printf 'cef_version = "0.9.0+gold+chromium-0.9.0.0"\nverdict = "compatible"\n' > "$audit"
+  expect "an audit of another CEF version refuses the runtime release" 1 "covers CEF 0\.9\.0" \
+    "$ROOT/scripts/require-cef-license-audit.sh" "$audit" "$dir/manifest.toml"
+  printf 'cef_version = "1.0.0+gfixture+chromium-1.0.0.0"\nverdict = "compatible"\n' > "$audit"
+  expect "a compatible audit of the pinned CEF allows the runtime release" 0 "verdict compatible" \
+    "$ROOT/scripts/require-cef-license-audit.sh" "$audit" "$dir/manifest.toml"
+  expect "the tracked CEF license audit covers the pinned CEF version" 0 "" \
+    bash -c "[ \"\$(sed -n 's/^cef_version = //p' '$ROOT/native/cef/manifest.toml')\" = \"\$(sed -n 's/^cef_version = //p' '$ROOT/native/cef/license-audit.toml')\" ]"
+}
+
 check_workflows_cases
 action_pin_cases
 release_signature_cases
@@ -1338,6 +1417,7 @@ signing_detection_cases
 release_tag_cases
 libghostty_archive_cases
 fetch_cef_cases
+browser_runtime_cases
 retry_cases
 powershell_retry_cases
 

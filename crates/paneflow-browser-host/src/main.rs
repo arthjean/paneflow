@@ -30,6 +30,8 @@ use paneflow_browser_proto::{ENDPOINT_ARG, GPU_FRAMES_ARG, GpuSupport, PROFILES_
 use crate::connection::Accepted;
 
 const LOCK_FILE_NAME: &str = "paneflow-host.lock";
+const RUNTIME_INFO_ARG: &str = "--paneflow-runtime-info";
+const CEF_ARCHIVE_SHA1: &str = env!("PANEFLOW_CEF_ARCHIVE_SHA1");
 const LOG_FILE_NAME: &str = "host.log";
 
 struct Options {
@@ -56,7 +58,20 @@ fn options() -> Result<Options, String> {
     Ok(Options { endpoint, profiles })
 }
 
+fn runtime_info() -> String {
+    serde_json::json!({
+        "protocol_versions": [paneflow_browser_proto::PROTOCOL_VERSION],
+        "cef_version": app::engine_version().trim_start_matches("CEF ").to_string(),
+        "cef_archive_sha1": CEF_ARCHIVE_SHA1,
+    })
+    .to_string()
+}
+
 fn main() -> ExitCode {
+    if std::env::args_os().any(|argument| argument == RUNTIME_INFO_ARG) {
+        println!("{}", runtime_info());
+        return ExitCode::SUCCESS;
+    }
     let _ = api_hash(sys::CEF_API_VERSION_LAST, 0);
     let args = args::Args::new();
     let is_browser = args
