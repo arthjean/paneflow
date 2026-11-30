@@ -2,6 +2,7 @@ mod address;
 mod annotate;
 pub(crate) mod gpu_frames;
 mod inspector;
+mod install;
 pub(crate) mod kept;
 mod keys;
 mod loader;
@@ -17,7 +18,7 @@ pub(crate) mod zoom;
 pub(crate) use address::is_loopback_url;
 pub(crate) use omnibox::DevServer;
 pub(crate) use router::view_for;
-pub(crate) use view::{AgentChoice, BrowserView, BrowserViewEvent};
+pub(crate) use view::{AgentChoice, BrowserView, BrowserViewEvent, OpenFailure};
 
 pub(crate) const SURFACE_TYPE: &str = "browser";
 

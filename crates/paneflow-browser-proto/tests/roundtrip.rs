@@ -93,9 +93,10 @@ fn refusal_kind(refusal: &Refusal) -> u8 {
         Refusal::VersionMismatch { .. } => 0,
         Refusal::ProfileRootLocked { .. } => 1,
         Refusal::EngineFailed { .. } => 2,
+        Refusal::SandboxUnavailable { .. } => 3,
     }
 }
-const REFUSAL_KINDS: u8 = 3;
+const REFUSAL_KINDS: u8 = 4;
 
 fn frame_kind(frame: &FrameDescriptor) -> u8 {
     match frame {
@@ -461,6 +462,10 @@ fn refusals() -> Vec<Refusal> {
         },
         Refusal::EngineFailed {
             reason: "sandbox".to_string(),
+        },
+        Refusal::SandboxUnavailable {
+            reason: "AppArmor".to_string(),
+            remedy: "install the profile".to_string(),
         },
     ]
 }

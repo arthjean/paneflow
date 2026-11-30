@@ -16,6 +16,7 @@ mod host;
 mod input;
 mod inspector;
 mod present;
+mod sandbox;
 mod security;
 mod shm;
 mod ui;
@@ -184,6 +185,14 @@ fn browser_main(
         paneflow_browser_proto::PROTOCOL_VERSION,
     ) {
         return Err(refuse(&mut accepted, 66, refusal));
+    }
+
+    if let Err(unavailable) = sandbox::preflight() {
+        let refusal = Refusal::SandboxUnavailable {
+            reason: unavailable.reason,
+            remedy: unavailable.remedy,
+        };
+        return Err(refuse(&mut accepted, 70, refusal));
     }
 
     let lock = match lock_profiles(&options.profiles) {

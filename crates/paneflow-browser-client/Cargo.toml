@@ -10,6 +10,7 @@ publish = false
 [dependencies]
 log.workspace = true
 paneflow-browser-proto.workspace = true
+paneflow-browser-runtime.workspace = true
 paneflow-home.workspace = true
 serde_json.workspace = true
 

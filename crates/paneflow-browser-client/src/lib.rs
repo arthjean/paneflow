@@ -11,6 +11,7 @@
 mod binary;
 mod environment;
 mod frames;
+mod sandbox;
 mod shared_memory;
 mod supervisor;
 mod transport;
@@ -24,12 +25,16 @@ use paneflow_browser_proto::limits::HOST_IDLE_EXIT;
 use paneflow_browser_proto::{CommandError, Event, ExitReason, NavigationRefusal, Reply};
 
 pub use binary::{
-    CURRENT_RUNTIME_DIR_NAME, HOST_BINARY_ENV, dev_build_output, installed_runtime_binary,
-    resolve_host_binary, resolve_host_binary_with,
+    HOST_BINARY_ENV, HostSource, RUNTIME_ENV, dev_build_output, resolve_host_source,
+    resolve_host_source_with,
 };
 pub use environment::host_environment;
 pub use frames::{BrowserFrame, FrameContent, FrameStats, FrameWaker, GpuPool, SharedSurface};
-pub use supervisor::BrowserClient;
+pub use paneflow_browser_runtime::RuntimeStatus;
+#[cfg(target_os = "linux")]
+pub use sandbox::descendants;
+pub use sandbox::{SandboxReport, sandbox_report};
+pub use supervisor::{BrowserClient, INSTALL_COMMAND};
 
 pub const HOST_START_DEADLINE: Duration = Duration::from_secs(60);
 
@@ -38,6 +43,7 @@ pub const HOST_STOPPED_MESSAGE: &str = "The browser engine stopped. Reload to re
 #[derive(Debug, Clone)]
 pub struct HostConfig {
     pub binary: PathBuf,
+    pub runtime: Option<paneflow_browser_runtime::Store>,
     pub home: PathBuf,
     pub idle_exit: Duration,
     pub start_deadline: Duration,
@@ -46,8 +52,13 @@ pub struct HostConfig {
 
 impl HostConfig {
     pub fn for_home(home: PathBuf) -> Self {
+        let (binary, runtime) = match resolve_host_source(&home) {
+            HostSource::Binary(binary) => (binary, None),
+            HostSource::Runtime(store) => (store.root().to_path_buf(), Some(store)),
+        };
         Self {
-            binary: resolve_host_binary(&home),
+            binary,
+            runtime,
             home,
             idle_exit: HOST_IDLE_EXIT,
             start_deadline: HOST_START_DEADLINE,
@@ -66,14 +77,28 @@ pub struct HostInfo {
     pub engine: String,
     pub sandbox: bool,
     pub gpu: paneflow_browser_proto::GpuSupport,
+    pub runtime: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ClientEvent {
-    HostStarted { pid: u32 },
-    HostFailed { reason: String },
-    HostExited { reason: ExitReason },
-    HostCrashed { reason: String },
+    HostStarted {
+        pid: u32,
+    },
+    HostFailed {
+        reason: String,
+    },
+    HostExited {
+        reason: ExitReason,
+    },
+    HostCrashed {
+        reason: String,
+    },
+    RuntimeRolledBack {
+        version: String,
+        restored: Option<String>,
+        reason: String,
+    },
     Browser(Event),
 }
 

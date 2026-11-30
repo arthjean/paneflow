@@ -20,6 +20,8 @@ set -e
 KEYRING=/usr/share/keyrings/paneflow-archive.asc
 SOURCES=/etc/apt/sources.list.d/paneflow.list
 REPO_LINE='deb [signed-by=/usr/share/keyrings/paneflow-archive.asc] https://pkg.paneflow.dev/apt stable main'
+APPARMOR_SOURCE=/usr/share/paneflow/apparmor/paneflow-browser-host
+APPARMOR_PROFILE=/etc/apparmor.d/paneflow-browser-host
 
 case "$1" in
 configure)
@@ -47,6 +49,14 @@ configure)
         # require this; systems as old as Debian 11 also accept it.
         echo "$REPO_LINE" > "$SOURCES"
         chmod 644 "$SOURCES"
+    fi
+
+    if [ -f "$APPARMOR_SOURCE" ] && [ -f /etc/apparmor.d/abi/4.0 ]; then
+        install -m 644 "$APPARMOR_SOURCE" "$APPARMOR_PROFILE"
+        if command -v apparmor_parser >/dev/null 2>&1 && [ -d /sys/kernel/security/apparmor ]; then
+            apparmor_parser -r -W "$APPARMOR_PROFILE" >/dev/null 2>&1 \
+                || echo "Paneflow: could not load $APPARMOR_PROFILE; it loads at the next boot" >&2
+        fi
     fi
 
     # --- Icon + desktop cache refresh ----------------------------------

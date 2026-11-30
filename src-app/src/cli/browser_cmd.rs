@@ -46,8 +46,8 @@ pub enum BrowserCommand {
         json: bool,
     },
     #[command(
-        about = "Check that the browser engine is installed",
-        long_about = "Check that the browser engine is installed and say where it is expected.\n\nExamples:\n  paneflow browser install\n  paneflow browser install --json"
+        about = "Install the browser engine through the prompt in the Paneflow window",
+        long_about = "Report whether the browser engine is installed. When it is not, the Paneflow window shows its install prompt, with the download's size and source; nothing is downloaded until a person confirms there. The runtime is verified with Paneflow's release signature before it is unpacked.\n\nExamples:\n  paneflow browser install\n  paneflow browser install --json"
     )]
     Install {
         #[arg(long, help = "Print the browser.install result as JSON")]
@@ -336,6 +336,12 @@ pub(super) fn human(method: &str, value: &Value) -> Vec<String> {
                 ),
                 format!("sandbox: {}", text(value, "sandbox")),
             ];
+            if let Some(release) = value["runtime_release"].as_str() {
+                lines.insert(1, format!("runtime: {release}"));
+            }
+            if let Some(detail) = value["sandbox_detail"].as_str() {
+                lines.push(format!("  {detail}"));
+            }
             lines.extend(entry_lines(&value["tabs"], tab_line));
             lines
         }

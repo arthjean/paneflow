@@ -51,6 +51,9 @@ pub enum SurfaceEvent {
         payload: String,
     },
     Host,
+    RuntimeRolledBack {
+        message: String,
+    },
 }
 
 pub const ANNOTATION_BINDING: &str = "__paneflowAnnotate";

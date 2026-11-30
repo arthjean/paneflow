@@ -48,6 +48,7 @@ enum HostState {
         engine: String,
         sandbox: bool,
         gpu: GpuSupport,
+        runtime: Option<String>,
         writer: Sender<WindowMessage>,
     },
 }
@@ -239,19 +240,46 @@ impl BrowserClient {
                 engine,
                 sandbox,
                 gpu,
+                runtime,
                 ..
             } => Some(HostInfo {
                 pid: *pid,
                 engine: engine.clone(),
                 sandbox: *sandbox,
                 gpu: gpu.clone(),
+                runtime: runtime.clone(),
             }),
             _ => None,
         }
     }
 
-    pub fn binary(&self) -> &std::path::Path {
-        &self.shared.config.binary
+    pub fn binary(&self) -> std::path::PathBuf {
+        match &self.shared.config.runtime {
+            Some(store) => match store.status(PROTOCOL_VERSION) {
+                paneflow_browser_runtime::RuntimeStatus::Installed(runtime) => runtime.binary,
+                _ => store.root().to_path_buf(),
+            },
+            None => self.shared.config.binary.clone(),
+        }
+    }
+
+    pub fn runtime_store(&self) -> Option<&paneflow_browser_runtime::Store> {
+        self.shared.config.runtime.as_ref()
+    }
+
+    pub fn runtime_status(&self) -> Option<paneflow_browser_runtime::RuntimeStatus> {
+        self.shared
+            .config
+            .runtime
+            .as_ref()
+            .map(|store| store.status(PROTOCOL_VERSION))
+    }
+
+    pub fn installed(&self) -> bool {
+        match &self.shared.config.runtime {
+            Some(store) => store.status(PROTOCOL_VERSION).installed().is_some(),
+            None => self.shared.config.binary.is_file(),
+        }
     }
 
     pub fn tab_status(&self, tab: TabId) -> Option<TabStatus> {
@@ -472,17 +500,108 @@ struct Started {
     welcome: Welcome,
     stream: Stream,
     stderr_tail: Arc<Mutex<VecDeque<u8>>>,
+    runtime: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Fault {
+    Runtime,
+    Environment,
+}
+
+struct StartFailure {
+    reason: String,
+    fault: Fault,
+    refused: bool,
+}
+
+impl StartFailure {
+    fn runtime(reason: impl Into<String>) -> Self {
+        Self {
+            reason: reason.into(),
+            fault: Fault::Runtime,
+            refused: false,
+        }
+    }
 }
 
 fn start_host(shared: &Arc<Shared>, generation: u64) {
     let gpu_device = shared.lock().gpu_device;
-    match launch(&shared.config, generation, gpu_device) {
+    match start_runtime(shared, generation, gpu_device) {
         Ok(started) => adopt(shared, generation, started),
         Err(reason) => {
             let mut state = shared.lock();
             fail_start(shared, &mut state, generation, &reason);
         }
     }
+}
+
+fn start_runtime(
+    shared: &Shared,
+    generation: u64,
+    gpu_device: Option<[u8; 16]>,
+) -> Result<Started, String> {
+    let config = &shared.config;
+    let Some(store) = &config.runtime else {
+        return launch(config, &config.binary, generation, gpu_device)
+            .map_err(|failure| failure.reason);
+    };
+    let plan = store
+        .prepare_launch(PROTOCOL_VERSION)
+        .map_err(|status| not_installed(&status))?;
+    match launch(config, &plan.binary, generation, gpu_device) {
+        Ok(mut started) => {
+            if let Err(error) = store.confirm(&plan) {
+                log::warn!(
+                    "browser runtime: cannot record that {} completed its handshake: {error}",
+                    plan.version
+                );
+            }
+            started.runtime = Some(plan.version);
+            Ok(started)
+        }
+        Err(failure) if plan.trial && failure.fault == Fault::Runtime => {
+            let restored = store
+                .roll_back(&plan, PROTOCOL_VERSION)
+                .unwrap_or_else(|error| {
+                    log::warn!(
+                        "browser runtime: cannot roll back {}: {error}",
+                        plan.version
+                    );
+                    None
+                });
+            log::warn!(
+                "browser runtime: {} failed its handshake and was rolled back to {}: {}",
+                plan.version,
+                restored
+                    .as_ref()
+                    .map_or("nothing", |previous| previous.version.as_str()),
+                failure.reason
+            );
+            shared.emit(ClientEvent::RuntimeRolledBack {
+                version: plan.version.clone(),
+                restored: restored.as_ref().map(|previous| previous.version.clone()),
+                reason: failure.reason.clone(),
+            });
+            let Some(previous) = restored else {
+                return Err(failure.reason);
+            };
+            let mut started = launch(config, &previous.binary, generation, gpu_device)
+                .map_err(|failure| failure.reason)?;
+            started.runtime = Some(previous.version);
+            Ok(started)
+        }
+        Err(failure) => Err(failure.reason),
+    }
+}
+
+pub const INSTALL_COMMAND: &str = "paneflow browser install";
+
+fn not_installed(status: &paneflow_browser_runtime::RuntimeStatus) -> String {
+    format!(
+        "the browser engine is not installed ({}); run `{INSTALL_COMMAND}` to show the install prompt in the Paneflow window",
+        status.describe(PROTOCOL_VERSION)
+    )
 }
 
 fn fail_start(shared: &Shared, state: &mut State, generation: u64, reason: &str) {
@@ -517,19 +636,20 @@ fn fail_start(shared: &Shared, state: &mut State, generation: u64, reason: &str)
 
 fn launch(
     config: &HostConfig,
+    binary: &std::path::Path,
     generation: u64,
     gpu_device: Option<[u8; 16]>,
-) -> Result<Started, String> {
-    if !config.binary.is_file() {
-        return Err(format!(
-            "the browser engine is not installed ({} does not exist)",
-            config.binary.display()
-        ));
+) -> Result<Started, StartFailure> {
+    if !binary.is_file() {
+        return Err(StartFailure::runtime(format!(
+            "the browser engine is not installed ({} does not exist); run `{INSTALL_COMMAND}` to show the install prompt in the Paneflow window",
+            binary.display()
+        )));
     }
     let endpoint =
         paneflow_home::browser_endpoint_path(&config.home, std::process::id(), generation);
     let profiles = config.profiles_dir();
-    let mut command = Command::new(&config.binary);
+    let mut command = Command::new(binary);
     command
         .arg(format!("{ENDPOINT_ARG}={}", endpoint.display()))
         .arg(format!("{PROFILES_ARG}={}", profiles.display()));
@@ -545,10 +665,10 @@ fn launch(
         .stderr(Stdio::piped());
     transport::detach(&mut command);
     let mut child = command.spawn().map_err(|error| {
-        format!(
+        StartFailure::runtime(format!(
             "cannot start the browser engine {}: {error}",
-            config.binary.display()
-        )
+            binary.display()
+        ))
     })?;
     let pid = child.id();
     let stderr_tail = Arc::new(Mutex::new(VecDeque::with_capacity(STDERR_TAIL_BYTES)));
@@ -563,11 +683,11 @@ fn launch(
     if ready != Some(true) {
         let _ = child.kill();
         let status = child.wait().ok();
-        return Err(start_failure(
+        return Err(StartFailure::runtime(start_failure(
             "the browser engine did not get ready",
             status,
             &stderr_tail,
-        ));
+        )));
     }
     let handshake = connect_and_greet(&endpoint, config);
     match handshake {
@@ -577,8 +697,9 @@ fn launch(
             welcome,
             stream,
             stderr_tail,
+            runtime: None,
         }),
-        Err(reason) => {
+        Err(failure) => {
             let status = match child.try_wait() {
                 Ok(Some(status)) => Some(status),
                 _ => {
@@ -586,7 +707,16 @@ fn launch(
                     child.wait().ok()
                 }
             };
-            Err(start_failure(&reason, status, &stderr_tail))
+            let reason = if failure.refused {
+                failure.reason
+            } else {
+                start_failure(&failure.reason, status, &stderr_tail)
+            };
+            Err(StartFailure {
+                reason,
+                fault: failure.fault,
+                refused: failure.refused,
+            })
         }
     }
 }
@@ -663,32 +793,43 @@ fn wait_ready(stdout: impl Read + Send + 'static) -> Receiver<bool> {
 fn connect_and_greet(
     endpoint: &std::path::Path,
     config: &HostConfig,
-) -> Result<(Stream, Welcome), String> {
+) -> Result<(Stream, Welcome), StartFailure> {
     let mut stream = transport::connect(endpoint).map_err(|error| {
-        format!(
+        StartFailure::runtime(format!(
             "cannot reach the browser engine at {}: {error}",
             endpoint.display()
-        )
+        ))
     })?;
     write_message(
         &mut stream,
         &WindowMessage::Hello(Hello::with_idle_exit(config.idle_exit)),
     )
-    .map_err(|error| format!("cannot greet the browser engine: {error}"))?;
+    .map_err(|error| StartFailure::runtime(format!("cannot greet the browser engine: {error}")))?;
     let _ = transport::set_read_timeout(&stream, Some(config.start_deadline));
-    let answer = read_message::<HostMessage, _>(&mut stream)
-        .map_err(|error| format!("the browser engine did not answer its handshake: {error}"))?;
+    let answer = read_message::<HostMessage, _>(&mut stream).map_err(|error| {
+        StartFailure::runtime(format!(
+            "the browser engine did not answer its handshake: {error}"
+        ))
+    })?;
     let _ = transport::set_read_timeout(&stream, None);
     match answer {
         HostMessage::Welcome(welcome) => {
             check_version(PROTOCOL_VERSION, welcome.protocol_version)
-                .map_err(|refusal| refusal.to_string())?;
+                .map_err(|refusal| StartFailure::runtime(refusal.to_string()))?;
             Ok((stream, welcome))
         }
-        HostMessage::Refused(refusal) => Err(refusal.to_string()),
-        other => Err(format!(
+        HostMessage::Refused(refusal) => Err(StartFailure {
+            fault: if refusal.is_environment() {
+                Fault::Environment
+            } else {
+                Fault::Runtime
+            },
+            reason: refusal.to_string(),
+            refused: true,
+        }),
+        other => Err(StartFailure::runtime(format!(
             "the browser engine answered its handshake with {other:?}"
-        )),
+        ))),
     }
 }
 
@@ -699,6 +840,7 @@ fn adopt(shared: &Arc<Shared>, generation: u64, started: Started) {
         welcome,
         stream,
         stderr_tail,
+        runtime,
     } = started;
     let (writer, outgoing) = mpsc::channel::<WindowMessage>();
     let write_half = transport::try_clone(&stream);
@@ -746,6 +888,7 @@ fn adopt(shared: &Arc<Shared>, generation: u64, started: Started) {
                 engine: welcome.engine,
                 sandbox: welcome.sandbox,
                 gpu: welcome.gpu,
+                runtime,
                 writer: writer.clone(),
             },
         ) {

@@ -65,7 +65,7 @@ pub(crate) fn control() -> Result<&'static Control, String> {
 }
 
 pub(crate) fn installed() -> bool {
-    runtime().is_ok_and(|runtime| runtime.client.binary().is_file())
+    runtime().is_ok_and(|runtime| runtime.client.installed())
 }
 
 fn start(home: PathBuf) -> Runtime {
@@ -83,6 +83,9 @@ fn start(home: PathBuf) -> Runtime {
     );
     control.set_gpu_presentation(GPU_PRESENTATION.load(Ordering::SeqCst));
     sync_gpu_device(&client);
+    if let Some(store) = client.runtime_store() {
+        crate::browser_runtime::start_update_checks(store.clone());
+    }
     Runtime { control, client }
 }
 
@@ -402,5 +405,56 @@ mod tests {
             "{error}"
         );
         assert_eq!(error["data"]["reason"], "not_installed");
+    }
+
+    #[test]
+    fn a_missing_runtime_names_the_install_command_and_install_shows_the_prompt() {
+        let home = tempfile::tempdir().unwrap();
+        let mut config = HostConfig::for_home(home.path().to_path_buf());
+        config.runtime = Some(paneflow_browser_runtime::Store::for_home(
+            home.path(),
+            paneflow_browser_proto::HOST_BINARY_NAME,
+        ));
+        let (client, events) = BrowserClient::new(config);
+        let control = Control::new(
+            Arc::new(client),
+            events,
+            Arc::new(paneflow_browser_control::Refuse),
+            Limits::default(),
+        );
+        let context = CallContext {
+            identity: Identity::Human,
+            workspace: Some(ProfileName::new("w-1").unwrap()),
+            visible: None,
+            live_sessions: None,
+        };
+        let value = answer(
+            &control,
+            "browser.open",
+            json!({"url": "http://127.0.0.1:5173/"}),
+            &context,
+        );
+        let message = value[crate::app::ipc_handler::JSONRPC_ERROR_KEY]["message"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert!(message.contains("`paneflow browser install`"), "{message}");
+        assert!(
+            message.contains("no browser runtime is installed"),
+            "{message}"
+        );
+
+        let install = answer(&control, "browser.install", json!({}), &context);
+        assert_eq!(install["installed"], false);
+        let message = install["message"].as_str().unwrap();
+        assert!(message.contains("install prompt is now shown"), "{message}");
+        assert!(
+            message.contains("nothing is downloaded until you confirm"),
+            "{message}"
+        );
+        assert!(
+            !home.path().join("browser/runtime/downloads").exists(),
+            "browser.install downloads nothing by itself"
+        );
     }
 }

@@ -23,6 +23,7 @@ mod auto_naming;
 mod bench_harness;
 mod browser;
 mod browser_control;
+mod browser_runtime;
 mod claude_sessions;
 mod cli;
 mod codex_sessions;

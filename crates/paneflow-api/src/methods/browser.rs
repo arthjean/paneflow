@@ -150,10 +150,20 @@ pub struct BrowserStatus {
         description = "The engine the running host reports, such as CEF and Chromium versions"
     )]
     pub runtime_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(
-        description = "enabled when the running host starts Chromium with its sandbox, unknown when no host runs"
+        description = "The version of the downloaded browser runtime the host runs, or the installed one when no host runs"
+    )]
+    pub runtime_release: Option<String>,
+    #[schemars(
+        description = "enabled when the running host starts Chromium with its sandbox and every renderer process it has is sandboxed, disabled otherwise, unknown when no host runs"
     )]
     pub sandbox: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "How many renderer processes of the running host are sandboxed, read from the operating system"
+    )]
+    pub sandbox_detail: Option<String>,
     #[schemars(description = "The browser.gpu_presentation setting this window applies")]
     pub gpu_presentation: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -458,9 +468,11 @@ method! {
             "running": true,
             "host_pid": 4242,
             "installed": true,
-            "binary": "/home/u/.paneflow/browser/runtime/current/paneflow-browser-host",
+            "binary": "/home/u/.paneflow/browser/runtime/versions/1.0.0/paneflow-browser-host",
             "runtime_version": "CEF 156.0.31, Chromium 156.0.8078.100",
+            "runtime_release": "1.0.0",
             "sandbox": "enabled",
+            "sandbox_detail": "2 of 2 renderer processes run in a PID namespace of their own under seccomp-bpf",
             "gpu_presentation": true,
             "tabs": [{
                 "tab": 1,
@@ -480,7 +492,7 @@ method! {
 method! {
     Install {
         name: "browser.install",
-        summary: "Report whether the browser engine is installed where this window looks for it.",
+        summary: "Report whether the browser engine is installed and, when it is not, show the install prompt in the window; nothing is downloaded until a person confirms there.",
         owner: WINDOW,
         fallback: NO_FALLBACK,
         gate: GATE,
@@ -834,6 +846,8 @@ pub fn declarations() -> Vec<crate::descriptor::Descriptor> {
         Descriptor::of::<Evaluate>(),
     ]
 }
+
+pub const INSTALL_METHOD: &str = "browser.install";
 
 pub const METHODS: [&str; 17] = [
     "browser.status",

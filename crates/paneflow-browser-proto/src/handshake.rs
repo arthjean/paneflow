@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::limits::HOST_IDLE_EXIT;
 
-pub const PROTOCOL_VERSION: u32 = 9;
+pub const PROTOCOL_VERSION: u32 = 10;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Hello {
@@ -73,6 +73,17 @@ pub enum Refusal {
     ProfileRootLocked { root: PathBuf, lock: PathBuf },
     #[error("the browser engine could not start: {reason}")]
     EngineFailed { reason: String },
+    #[error("the Chromium sandbox cannot start on this system: {reason}. {remedy}")]
+    SandboxUnavailable { reason: String, remedy: String },
+}
+
+impl Refusal {
+    pub fn is_environment(&self) -> bool {
+        matches!(
+            self,
+            Self::ProfileRootLocked { .. } | Self::SandboxUnavailable { .. }
+        )
+    }
 }
 
 pub fn check_version(window: u32, host: u32) -> Result<(), Refusal> {

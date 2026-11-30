@@ -110,6 +110,21 @@ pub(super) fn browser_context(
 }
 
 impl PaneFlowApp {
+    pub(crate) fn prompt_install_unless_installed(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this: gpui::WeakEntity<Self>, cx| {
+            let missing = smol::unblock(|| {
+                crate::browser_control::runtime().is_ok_and(|runtime| {
+                    runtime.client.runtime_store().is_some() && !runtime.client.installed()
+                })
+            })
+            .await;
+            if missing {
+                let _ = this.update(cx, |app, cx| app.open_browser_install_prompt(cx));
+            }
+        })
+        .detach();
+    }
+
     pub(super) fn browser_reply<M: Method>(
         &mut self,
         call: Call<'_, M::Params>,
@@ -130,6 +145,9 @@ impl PaneFlowApp {
             Ok(control) => control,
             Err(message) => return IpcReply::Ready(JsonRpcError::internal(message).into_value()),
         };
+        if M::SPEC.name == paneflow_api::methods::browser::INSTALL_METHOD {
+            self.prompt_install_unless_installed(cx);
+        }
         let params = call.raw.clone();
         IpcReply::Deferred(Box::new(move || {
             crate::browser_control::answer(control, M::SPEC.name, params, &context)

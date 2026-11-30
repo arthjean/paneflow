@@ -189,6 +189,17 @@ fn deliver(signal: Signal, cx: &mut App) {
                 view.update(cx, |view, cx| view.refresh(cx));
             }
         }
+        Signal::Surface(SurfaceEvent::RuntimeRolledBack { message }) => {
+            let view = cx
+                .try_global::<Router>()
+                .and_then(|router| router.views.values().find_map(WeakEntity::upgrade));
+            match view {
+                Some(view) => view.update(cx, |view, cx| {
+                    view.surface_event(SurfaceEvent::RuntimeRolledBack { message }, cx);
+                }),
+                None => log::warn!("browser runtime: {message}"),
+            }
+        }
         Signal::Surface(event) => {
             let tab = match &event {
                 SurfaceEvent::Changed(tab)
@@ -199,7 +210,7 @@ fn deliver(signal: Signal, cx: &mut App) {
                 | SurfaceEvent::FileChooser { tab, .. }
                 | SurfaceEvent::Annotation { tab, .. } => *tab,
                 SurfaceEvent::Opened { opener, .. } => *opener,
-                SurfaceEvent::Host => return,
+                SurfaceEvent::Host | SurfaceEvent::RuntimeRolledBack { .. } => return,
             };
             if let Some(view) = view_for(tab, cx) {
                 view.update(cx, |view, cx| view.surface_event(event, cx));

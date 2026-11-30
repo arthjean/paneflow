@@ -4,10 +4,13 @@ use std::time::Duration;
 use paneflow_browser_client::BrowserClient;
 use paneflow_browser_proto::{CommandError, OriginDecision, ProfileName, Reply, TabId};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct EngineStatus {
     pub binary: PathBuf,
     pub installed: bool,
+    pub installable: bool,
+    pub runtime_release: Option<String>,
+    pub missing_reason: Option<String>,
     pub running: Option<RunningHost>,
 }
 
@@ -16,6 +19,8 @@ pub struct RunningHost {
     pub pid: u32,
     pub engine: String,
     pub sandbox: bool,
+    pub renderers: Option<paneflow_browser_client::SandboxReport>,
+    pub runtime: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -66,14 +71,38 @@ pub trait Engine: Send + Sync + 'static {
 
 impl Engine for BrowserClient {
     fn status(&self) -> EngineStatus {
-        let binary = self.binary().to_path_buf();
+        let runtime = self.runtime_status();
+        let (installed, runtime_release, missing_reason) = match &runtime {
+            Some(paneflow_browser_client::RuntimeStatus::Installed(installed)) => {
+                (true, Some(installed.version.clone()), None)
+            }
+            Some(status) => (
+                false,
+                None,
+                Some(status.describe(paneflow_browser_proto::PROTOCOL_VERSION)),
+            ),
+            None => {
+                let binary = self.binary();
+                let present = binary.is_file();
+                (
+                    present,
+                    None,
+                    (!present).then(|| format!("{} does not exist", binary.display())),
+                )
+            }
+        };
         EngineStatus {
-            installed: binary.is_file(),
-            binary,
+            binary: self.binary(),
+            installed,
+            installable: runtime.is_some(),
+            runtime_release,
+            missing_reason,
             running: self.host_info().map(|info| RunningHost {
+                renderers: paneflow_browser_client::sandbox_report(info.pid),
                 pid: info.pid,
                 engine: info.engine,
                 sandbox: info.sandbox,
+                runtime: info.runtime,
             }),
         }
     }

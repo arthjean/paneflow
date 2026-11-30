@@ -18,6 +18,17 @@
 set -e
 
 case "$1" in
+remove|purge)
+    if [ -f /etc/apparmor.d/paneflow-browser-host ]; then
+        if command -v apparmor_parser >/dev/null 2>&1 && [ -d /sys/kernel/security/apparmor ]; then
+            apparmor_parser -R /etc/apparmor.d/paneflow-browser-host >/dev/null 2>&1 || true
+        fi
+        rm -f /etc/apparmor.d/paneflow-browser-host
+    fi
+    ;;
+esac
+
+case "$1" in
 purge)
     rm -f /etc/apt/sources.list.d/paneflow.list
     rm -f /usr/share/keyrings/paneflow-archive.asc

@@ -97,6 +97,7 @@ impl PaneFlowApp {
     ) {
         match event {
             BrowserViewEvent::Changed => cx.notify(),
+            BrowserViewEvent::Notice(message) => self.show_toast(message.clone(), cx),
             BrowserViewEvent::Persist => self.save_session(cx),
             BrowserViewEvent::Opened(tab) => self.open_browser_beside(&view, *tab, cx),
             BrowserViewEvent::Show(tab) => self.show_browser_tab(&view, *tab, cx),
@@ -233,6 +234,28 @@ impl PaneFlowApp {
         self.select_diff_tab(self.diff_dock.diff_tabs.len() - 1, cx);
         let focus = view.read(cx).address_focus(cx);
         window.focus(&focus, cx);
+    }
+
+    pub(crate) fn open_browser_install_prompt(&mut self, cx: &mut Context<Self>) {
+        let prompting = self.diff_dock.diff_tabs.iter().position(|tab| {
+            matches!(tab, DiffDockTab::Browser(view)
+                if view.read(cx).failure == Some(crate::browser::OpenFailure::NotInstalled))
+        });
+        let index = match prompting {
+            Some(index) => index,
+            None => {
+                let Some(workspace_id) = self.active_workspace().map(|ws| ws.id) else {
+                    return;
+                };
+                let view = self.new_browser_view(|cx| BrowserView::new(workspace_id, cx), cx);
+                self.diff_dock.diff_tabs.push(DiffDockTab::Browser(view));
+                self.diff_dock.diff_tabs.len() - 1
+            }
+        };
+        if let Some(DiffDockTab::Browser(view)) = self.diff_dock.diff_tabs.get(index) {
+            view.update(cx, |view, cx| view.prompt_install(cx));
+        }
+        self.show_diff_tab(index, cx);
     }
 
     pub(crate) fn open_diff_browser_url(&mut self, url: String, cx: &mut Context<Self>) {

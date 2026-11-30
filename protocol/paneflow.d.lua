@@ -539,7 +539,7 @@ paneflow.browser.forward = function(params) end
 ---@field installed boolean
 ---@field message string
 
----Report whether the browser engine is installed where this window looks for it.
+---Report whether the browser engine is installed and, when it is not, show the install prompt in the window; nothing is downloaded until a person confirms there.
 ---@param params paneflow.browser.install.params?
 ---@return paneflow.browser.install.result? result
 ---@return string? message
@@ -684,8 +684,10 @@ paneflow.browser.snapshot = function(params) end
 ---@field installed boolean
 ---@field last_fallback_reason? string
 ---@field running boolean
+---@field runtime_release? string
 ---@field runtime_version? string
 ---@field sandbox string
+---@field sandbox_detail? string
 ---@field tabs table[]
 
 ---Report whether a browser host runs, its engine, its sandbox and the tabs the caller may see.

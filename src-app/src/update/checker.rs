@@ -43,6 +43,11 @@ fn is_allowed_update_url(url: &str) -> bool {
     is_allowed_update_url_impl(url, cfg!(debug_assertions))
 }
 
+pub(crate) fn is_allowed_download_url(url: &str) -> bool {
+    is_allowed_update_url(url)
+        && !url_authority(url.split_once("://").map_or(url, |(_, rest)| rest)).contains('@')
+}
+
 fn is_allowed_update_url_impl(url: &str, allow_insecure_http: bool) -> bool {
     let Some((scheme, rest)) = url.split_once("://") else {
         return false;

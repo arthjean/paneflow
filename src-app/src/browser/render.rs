@@ -662,11 +662,7 @@ impl BrowserView {
                     self.url()
                 ),
             ),
-            PageState::NotInstalled => message(
-                "The browser engine is not installed".to_string(),
-                "Paneflow needs its browser engine to show pages. No browser process was started."
-                    .to_string(),
-            ),
+            PageState::NotInstalled => self.render_install(ink, cx),
             PageState::Refused(reason) => {
                 message("Paneflow did not open this address".to_string(), reason)
             }

@@ -758,6 +758,21 @@ impl Inner {
     }
 
     fn on_event(self: &Arc<Self>, event: ClientEvent) {
+        if let ClientEvent::RuntimeRolledBack {
+            version,
+            restored,
+            reason,
+        } = &event
+        {
+            let message = match restored {
+                Some(restored) => format!(
+                    "Browser engine update {version} did not start, so Paneflow went back to {restored}: {reason}"
+                ),
+                None => format!("Browser engine update {version} did not start: {reason}"),
+            };
+            self.broadcast(SurfaceEvent::RuntimeRolledBack { message });
+            return;
+        }
         let ClientEvent::Browser(event) = event else {
             self.changed.notify_all();
             self.broadcast(SurfaceEvent::Host);
@@ -999,11 +1014,29 @@ impl Inner {
                 .running
                 .as_ref()
                 .map(|running| running.engine.clone()),
+            runtime_release: status
+                .running
+                .as_ref()
+                .and_then(|running| running.runtime.clone())
+                .or_else(|| status.runtime_release.clone()),
             sandbox: match &status.running {
-                Some(running) if running.sandbox => "enabled".to_string(),
+                Some(running)
+                    if running.sandbox
+                        && running
+                            .renderers
+                            .is_none_or(|report| report.all_sandboxed()) =>
+                {
+                    "enabled".to_string()
+                }
                 Some(_) => "disabled".to_string(),
                 None => "unknown".to_string(),
             },
+            sandbox_detail: status
+                .running
+                .as_ref()
+                .and_then(|running| running.renderers)
+                .filter(|report| report.renderers > 0)
+                .map(|report| report.describe()),
             gpu_presentation,
             last_fallback_reason,
             tabs: self.visible_tabs(context),
@@ -1013,12 +1046,24 @@ impl Inner {
     fn install(&self) -> InstallResult {
         let status = self.engine.status();
         let binary = status.binary.display().to_string();
-        let message = if status.installed {
-            "The browser engine is installed.".to_string()
-        } else {
-            format!(
-                "The browser engine is not installed: {binary} does not exist. A debug build runs the host built from crates/paneflow-browser-host (after scripts/fetch-cef.sh) or the one PANEFLOW_BROWSER_HOST names."
-            )
+        let message = match (
+            &status.runtime_release,
+            status.installed,
+            status.installable,
+        ) {
+            (Some(release), true, _) => {
+                format!("The browser engine is installed (browser runtime {release}).")
+            }
+            (None, true, _) => "The browser engine is installed.".to_string(),
+            (_, false, true) => {
+                format!(
+                    "The browser engine is not installed ({}). The install prompt is now shown in the Paneflow window, with the download's size and source; nothing is downloaded until you confirm there.",
+                    status.missing_reason.as_deref().unwrap_or("no runtime")
+                )
+            }
+            (_, false, false) => format!(
+                "The browser engine is not installed: {binary} does not exist. A debug build runs the host built from crates/paneflow-browser-host (after scripts/fetch-cef.sh), the one PANEFLOW_BROWSER_HOST names, or the downloaded runtime with PANEFLOW_BROWSER_RUNTIME=installed."
+            ),
         };
         InstallResult {
             installed: status.installed,
@@ -1033,8 +1078,11 @@ impl Inner {
             Ok(())
         } else {
             Err(ControlError::not_installed(format!(
-                "The browser engine is not installed: {} does not exist.",
-                status.binary.display()
+                "The browser engine is not installed ({}). Run `{}` to show the install prompt in the Paneflow window; nothing is downloaded until a person confirms there.",
+                status
+                    .missing_reason
+                    .unwrap_or_else(|| format!("{} does not exist", status.binary.display())),
+                paneflow_browser_client::INSTALL_COMMAND
             )))
         }
     }
@@ -2013,7 +2061,7 @@ mod tests {
             EngineStatus {
                 binary: std::path::PathBuf::from("paneflow-browser-host"),
                 installed: true,
-                running: None,
+                ..EngineStatus::default()
             }
         }
 

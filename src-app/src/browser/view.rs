@@ -29,6 +29,7 @@ pub(crate) enum BrowserViewEvent {
     WantsAgents,
     WantsDevServers,
     OpenSettings(gpui::AnyWindowHandle),
+    Notice(String),
     SendAnnotations {
         surface_id: u64,
         text: String,
@@ -122,6 +123,7 @@ pub(crate) struct BrowserView {
     pub(crate) targets: Vec<crate::app::agent_send::AgentTarget>,
     pub(crate) inspects: Option<TabId>,
     pub(crate) docked: Option<super::inspector::Docked>,
+    pub(crate) install_poll: Option<gpui::Task<()>>,
 }
 
 impl EventEmitter<BrowserViewEvent> for BrowserView {}
@@ -195,6 +197,7 @@ impl BrowserView {
             targets: Vec::new(),
             inspects: None,
             docked: None,
+            install_poll: None,
         }
     }
 
@@ -623,6 +626,10 @@ impl BrowserView {
         }
     }
 
+    pub(crate) fn shown_url(&self) -> &str {
+        &self.shown_url
+    }
+
     pub(crate) fn open(&mut self, url: String, cx: &mut Context<Self>) {
         self.failure = None;
         if let Some(tab) = self.tab {
@@ -684,6 +691,7 @@ impl BrowserView {
             Ok(tab) => self.adopt(tab, cx),
             Err(reason) if reason == "not_installed" => {
                 self.failure = Some(OpenFailure::NotInstalled);
+                self.watch_install(cx);
             }
             Err(reason) => match reason.strip_prefix("refused:") {
                 Some(refusal) => self.failure = Some(OpenFailure::Refused(refusal.to_string())),
@@ -841,6 +849,9 @@ impl BrowserView {
                 context, payload, ..
             } => self.annotation_message(context, &payload, cx),
             SurfaceEvent::Host => self.refresh(cx),
+            SurfaceEvent::RuntimeRolledBack { message } => {
+                cx.emit(BrowserViewEvent::Notice(message));
+            }
         }
     }
 
