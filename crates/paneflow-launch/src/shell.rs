@@ -273,19 +273,19 @@ fn expand_home_prefix(path: &str, home: Option<&std::path::Path>) -> Option<std:
 }
 
 fn is_executable_file(candidate: &std::path::Path) -> bool {
-    if !candidate.is_file() {
-        return false;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::ffi::OsStrExt;
-        std::ffi::CString::new(candidate.as_os_str().as_bytes())
-            .is_ok_and(|path| unsafe { libc::access(path.as_ptr(), libc::X_OK) } == 0)
-    }
-    #[cfg(windows)]
-    {
-        true
-    }
+    candidate.is_file() && has_execute_permission(candidate)
+}
+
+#[cfg(unix)]
+fn has_execute_permission(candidate: &std::path::Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    std::ffi::CString::new(candidate.as_os_str().as_bytes())
+        .is_ok_and(|path| unsafe { libc::access(path.as_ptr(), libc::X_OK) } == 0)
+}
+
+#[cfg(windows)]
+fn has_execute_permission(_candidate: &std::path::Path) -> bool {
+    true
 }
 
 fn configured_shell_if_usable(path: &str) -> Option<String> {
