@@ -19,8 +19,8 @@ name: CEF bump
 # job never starts and cancels the run, and deletes both at a deadline past
 # the build timeout; `teardown` deletes whatever is left once every job has
 # ended, whatever the outcome, and fails if anything survives. An instance
-# both missed is deleted by cef-runner-sweep.yml within two hours of passing
-# seven hours of age. Only the schedule and a dispatch from main reach the
+# both missed is deleted when the next run starts, once it is seven hours
+# old. Only the schedule and a dispatch from main reach the
 # instances, never a pull request. Re-run a failed run with "Re-run all jobs":
 # "Re-run failed jobs" keeps the first attempt's instances, which are gone,
 # and `reap` then cancels it.
