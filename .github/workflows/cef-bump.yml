@@ -145,6 +145,11 @@ jobs:
             "$sha7"*) ;;
             *) echo "::error::chromiumembedded/cef resolves $sha7 to '$commit'"; exit 1 ;;
           esac
+          ancestry="$(gh api "repos/chromiumembedded/cef/compare/$commit...$branch" --jq .status)"
+          case "$ancestry" in
+            ahead | identical) ;;
+            *) echo "::error::CEF commit $commit is not on chromiumembedded/cef branch $branch ($ancestry)"; exit 1 ;;
+          esac
           crate_version="$(
             curl --fail --silent --show-error --location --retry 3 --retry-all-errors \
               --user-agent "paneflow-cef-bump (+https://github.com/$GITHUB_REPOSITORY)" \
@@ -187,6 +192,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     environment: cef-build
+    outputs:
+      runner_prefix: ${{ steps.runners.outputs.prefix }}
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
         with:
@@ -203,14 +210,17 @@ jobs:
         run: scripts/cef-runner.sh sweep --older-than-hours 8
 
       - name: Start one just-in-time runner instance per target
+        id: runners
         env:
           GH_TOKEN: ${{ secrets.CEF_RUNNER_TOKEN }}
           SCW_ACCESS_KEY: ${{ secrets.SCW_ACCESS_KEY }}
           SCW_SECRET_KEY: ${{ secrets.SCW_SECRET_KEY }}
           SCW_DEFAULT_PROJECT_ID: ${{ secrets.SCW_DEFAULT_PROJECT_ID }}
         run: |
+          prefix="cef-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$(openssl rand -hex 16)"
+          echo "prefix=$prefix" >> "$GITHUB_OUTPUT"
           for arch in x86_64 aarch64; do
-            label="cef-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$arch"
+            label="$prefix-$arch"
             jit="$RUNNER_TEMP/jit-$arch"
             gh api --method POST "repos/$GITHUB_REPOSITORY/actions/runners/generate-jitconfig" \
               -f "name=$label" -F runner_group_id=1 -f "labels[]=$label" -f work_folder=_work \
@@ -223,11 +233,12 @@ jobs:
       - name: Wait for both runners to come online
         env:
           GH_TOKEN: ${{ secrets.CEF_RUNNER_TOKEN }}
+          RUNNER_PREFIX: ${{ steps.runners.outputs.prefix }}
         run: |
           deadline=$((SECONDS + 900))
           while :; do
             online="$(gh api "repos/$GITHUB_REPOSITORY/actions/runners?per_page=100" \
-              --jq "[.runners[] | select(.name | startswith(\"cef-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-\")) | select(.status == \"online\" or .busy)] | length")"
+              --jq "[.runners[] | select(.name | startswith(\"$RUNNER_PREFIX-\")) | select(.status == \"online\" or .busy)] | length")"
             if [ "$online" -ge 2 ]; then
               echo "both build runners are online"
               break
@@ -242,7 +253,7 @@ jobs:
   build:
     name: Build CEF for ${{ matrix.target }}
     needs: [resolve, provision]
-    runs-on: ${{ format('cef-{0}-{1}-{2}', github.run_id, github.run_attempt, matrix.arch) }}
+    runs-on: ${{ format('{0}-{1}', needs.provision.outputs.runner_prefix, matrix.arch) }}
     container:
       image: ubuntu:22.04@sha256:0e0a0fc6d18feda9db1590da249ac93e8d5abfea8f4c3c0c849ce512b5ef8982
     timeout-minutes: 330
