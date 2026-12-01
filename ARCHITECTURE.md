@@ -1753,6 +1753,31 @@ before signing when the host was not built against the CEF archive pinned by
 `native/cef/manifest.toml`, and the publish job refuses while the CEF license
 audit in `native/cef/license-audit.toml` is not `compatible`.
 
+**Where the engine comes from.** The official CEF builds compile UnRAR, whose
+license is not free, and fft2d, whose license allows distributing only its
+original package. Paneflow therefore builds the Linux engine itself, from
+the CEF commit pinned in `native/cef/manifest.toml` with CEF's official Linux
+GN arguments plus `safe_browsing_use_unrar=false` and a patch that drops fft2d
+from TFLite; CEF itself is not modified. `.github/workflows/cef-bump.yml`
+checks daily for a newer CEF stable release and builds it once: GitHub's
+larger runners are offered to organizations only, so it starts one
+COMPUTE3-X32C-64G Scaleway instance per target, registers it as a
+just-in-time runner for a single job, and deletes it however the job ends.
+`scripts/build-cef.sh` fails before compiling when a patch no longer applies
+or when UnRAR or fft2d is in the build graph of `//cef:libcef`, and again when
+`libcef.so` holds their symbols. The distribution carries `paneflow/`: the
+build graph's source directories, each credited component's directories, an
+SPDX document of the graph written by Chromium's `tools/licenses/licenses.py`
+(copied into the runtime's `licenses/`) and a build record. The license audit
+lists every component of `CREDITS.html` in the notices but counts a flagged
+one toward the verdict only when its directory is in the build graph. The run
+attests both distributions on a GitHub-hosted runner, publishes them as a
+`cef-<version>` pre-release, and opens the pull request that pins them; that
+pull request is checked, not rebuilt, by `browser_runtime_linux` in
+`tests_pass`, and the runtime release verifies the attestation with
+`scripts/verify-cef-attestation.sh` before building the host. The macOS and
+Windows distributions are still the upstream ones and are not shipped.
+
 The application downloads nothing until a human confirms. The first browser
 tab shows a prompt with the download's size and source; `paneflow browser
 install` (`browser.install`) only shows that prompt in the window.

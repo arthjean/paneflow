@@ -166,10 +166,21 @@ the two you did.
   and CEF ship to users as a separately signed runtime, never inside the
   application packages: `.github/workflows/browser-runtime.yml` builds it on a
   `browser-runtime-v<semver>` tag through `scripts/build-browser-runtime.sh`,
-  and `crates/paneflow-browser-runtime` downloads, verifies and swaps it. A
-  CEF bump reruns `scripts/cef-license-audit.py` on the new `CREDITS.html`:
-  the runtime is not published while `native/cef/license-audit.toml` says
-  anything but `compatible`. Browser support is validated on Linux only.
+  and `crates/paneflow-browser-runtime` downloads, verifies and swaps it. The
+  Linux engine is CEF built from source by `.github/workflows/cef-bump.yml`,
+  without UnRAR or fft2d, from the commit, GN arguments
+  (`native/cef/gn-defines/`) and patches (`native/cef/patches/series`) tracked
+  under `native/cef/`: never pin an upstream Linux CEF archive, which the
+  runtime release refuses. That workflow builds each CEF version once, on
+  ephemeral Scaleway instances it deletes afterwards, and opens the pull
+  request that pins it; the pull request's `browser_runtime_linux` job checks
+  the published build instead of building it again. Change the GN arguments
+  or a patch, then dispatch it with `recipe_repin`. Both the build and that
+  job refuse a forbidden component of `native/cef/forbidden-components.tsv` in
+  the build graph or in `libcef.so`, and judge `scripts/cef-license-audit.py`'s
+  verdict on the build graph; the runtime is not published while
+  `native/cef/license-audit.toml` says anything but `compatible`. Browser
+  support is validated on Linux only.
 - **One git implementation: the `git` CLI.** Every git read and write spawns
   the user's `git` through `crates/paneflow-git/src/command.rs`, and a background read
   uses `GitProfile::Probe`. Do not add libgit2, gitoxide (`gix`) or a
