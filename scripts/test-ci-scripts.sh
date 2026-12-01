@@ -1581,27 +1581,6 @@ cef_build_cases() {
   printf 'not a config\n' > "$dir/jit-bad"
   expect "a malformed just-in-time configuration is refused" 1 "does not hold an encoded just-in-time runner configuration" \
     "$ROOT/scripts/cef-runner.sh" cloud-init --jitconfig-file "$dir/jit-bad"
-  local now old
-  now="$(date -u +%Y-%m-%dT%H:%M:%S.000000+00:00)"
-  old="$(date -u -d '-10 hours' +%Y-%m-%dT%H:%M:%S.000000+00:00)"
-  {
-    printf '#!/usr/bin/env bash\n'
-    printf 'if [ "$3" = list ]; then\n'
-    printf "  echo '[{\"id\":\"keep\",\"tags\":[\"paneflow-cef-runner\",\"run-2-1\"],\"creation_date\":\"%s\"},{\"id\":\"mine\",\"tags\":[\"paneflow-cef-runner\",\"run-1-1\"],\"creation_date\":\"%s\"},{\"id\":\"stale\",\"tags\":[\"paneflow-cef-runner\",\"run-0-1\"],\"creation_date\":\"%s\"}]'\n" "$now" "$now" "$old"
-    printf 'else\n  echo "$*" >> "$FAKE_SCW_LOG"\nfi\n'
-  } > "$bin/scw"
-  chmod +x "$bin/scw"
-  : > "$dir/scw.log"
-  expect "a run deletes only its own instances" 0 "deleting instance mine" \
-    env SCW="$bin/scw" FAKE_SCW_LOG="$dir/scw.log" "$ROOT/scripts/cef-runner.sh" delete --run-tag run-1-1
-  expect "the deletion takes the volumes and the IP with the instance" 0 "" \
-    bash -c "grep -q '^instance server delete mine .*with-volumes=all with-ip=true force-shutdown=true' '$dir/scw.log' && ! grep -q 'keep\|stale' '$dir/scw.log'"
-  : > "$dir/scw.log"
-  expect "the next run deletes an instance a previous run left behind" 0 "deleting instance stale" \
-    env SCW="$bin/scw" FAKE_SCW_LOG="$dir/scw.log" "$ROOT/scripts/cef-runner.sh" sweep --older-than-hours 8
-  expect "the sweep spares the instances of a run still in progress" 0 "" \
-    bash -c "! grep -q 'keep\|mine' '$dir/scw.log'"
-
   printf 'cef_version = "1.0.0+g1234567+chromium-1.0.1.0"\ncef_commit = "%s"\ncef_branch = "1"\n\n[targets."x86_64-unknown-linux-gnu"]\ncef_platform = "linux64"\n' \
     "$(printf 'f%.0s' {1..40})" > "$dir/build-manifest.toml"
   expect "a CEF build refuses a version that does not name the pinned commit" 1 "does not name cef_commit" \
@@ -1614,6 +1593,125 @@ cef_build_cases() {
     bash -c "grep -qx 'safe_browsing_use_unrar=false' '$ROOT/native/cef/gn-defines/x86_64-unknown-linux-gnu.txt' && grep -qx 'safe_browsing_use_unrar=false' '$ROOT/native/cef/gn-defines/aarch64-unknown-linux-gnu.txt'"
   expect "the tracked CEF manifest pins a full CEF commit that its version names" 0 "" \
     bash -c "c=\$(sed -n 's/^cef_commit = \"\\([0-9a-f]\\{40\\}\\)\"\$/\\1/p' '$ROOT/native/cef/manifest.toml'); [ -n \"\$c\" ] && grep -q \"^cef_version = \\\".*+g\${c:0:7}+\" '$ROOT/native/cef/manifest.toml'"
+}
+
+cef_runner_cases() {
+  have_tool python3 "scripts/cef-runner.sh against the Scaleway CLI" || return 0
+  local dir="$WORK/cef-runner"
+  local fake="$ROOT/scripts/cef-runner-test/fake_scaleway_api.py"
+  mkdir -p "$dir/home"
+  if ! "$ROOT/scripts/install-scw.sh" "$dir/bin" > "$dir/install.log" 2>&1; then
+    if [ -n "${CI:-}" ]; then
+      echo "FAIL the pinned Scaleway CLI could not be installed to test scripts/cef-runner.sh"
+      sed 's/^/    /' "$dir/install.log"
+      failures=$((failures + 1))
+      cases=$((cases + 1))
+    else
+      echo "skip the scripts/cef-runner.sh cases: the pinned Scaleway CLI could not be downloaded"
+    fi
+    return 0
+  fi
+  local state="$dir/state.json"
+  echo '{}' > "$state"
+  python3 -I "$fake" serve "$state" "$dir/port" &
+  local fake_pid=$!
+  local waited=0
+  while [ ! -s "$dir/port" ] && [ "$waited" -lt 50 ]; do
+    sleep 0.1
+    waited=$((waited + 1))
+  done
+  local scw_env=(
+    env SCW="$dir/bin/scw" HOME="$dir/home" SCW_API_URL="http://127.0.0.1:$(cat "$dir/port")"
+    SCW_ACCESS_KEY=SCWXXXXXXXXXXXXXXXXX SCW_SECRET_KEY=11111111-1111-1111-1111-111111111111
+    SCW_DEFAULT_PROJECT_ID=22222222-2222-2222-2222-222222222222
+    SCW_DEFAULT_ORGANIZATION_ID=44444444-4444-4444-4444-444444444444
+    CEF_RUNNER_RETRY_SECONDS=0 CEF_RUNNER_RETRIES=3
+  )
+  local runner="$ROOT/scripts/cef-runner.sh"
+
+  python3 -I "$fake" seed "$state" server:a,run-1-1,running,1 server:b,run-1-1,running,1 server:c,run-2-1,running,1
+  expect "a run's teardown deletes its instances through the real Scaleway CLI" 0 "no instance or volume of run-1-1 is left" \
+    "${scw_env[@]}" "$runner" delete --run-tag run-1-1
+  expect "the teardown takes each instance's volume and IP and spares another run" 0 "" \
+    bash -c "[ \"\$(python3 -I '$fake' left '$state' run-1-1)\" = none ] && [ \"\$(python3 -I '$fake' left '$state' run-2-1)\" = 'c vol-c ip-c' ]"
+
+  python3 -I "$fake" seed "$state" server:a,run-1-1,running,1 server:b,run-1-1,running,1
+  expect "one target's teardown spares the other target's instance" 0 "no instance or volume of run-1-1-a is left" \
+    "${scw_env[@]}" "$runner" delete --run-tag run-1-1-a
+  expect "the other target's instance is still there" 0 "" \
+    bash -c "[ \"\$(python3 -I '$fake' left '$state' run-1-1)\" = 'b vol-b ip-b' ]"
+
+  python3 -I "$fake" seed "$state" server:a,run-1-1,starting,0 fault:stays_starting=3
+  expect "an instance still starting is deleted once it is running" 0 "no instance or volume of run-1-1 is left" \
+    "${scw_env[@]}" "$runner" delete --run-tag run-1-1
+
+  python3 -I "$fake" seed "$state" server:a,run-1-1,running,1 server:b,run-1-1,running,1 fault:server_delete_error=1
+  expect "a failed deletion is retried and does not stop the others" 0 "no instance or volume of run-1-1 is left" \
+    "${scw_env[@]}" "$runner" delete --run-tag run-1-1
+
+  python3 -I "$fake" seed "$state" orphan:vol-z,1,paneflow-cef-runner,run-1-1 fault:volume_delete_error=1
+  expect "a run's volume left without its instance is deleted" 0 "no instance or volume of run-1-1 is left" \
+    "${scw_env[@]}" "$runner" delete --run-tag run-1-1
+
+  python3 -I "$fake" seed "$state" server:a,run-1-1,running,1 fault:server_delete_error=10
+  expect "a teardown that leaves an instance behind fails and names it" 1 "instances of run-1-1 are still there: a" \
+    "${scw_env[@]}" "$runner" delete --run-tag run-1-1
+
+  python3 -I "$fake" seed "$state" server:old,run-0-1,running,10 server:new,run-1-1,running,1 \
+    orphan:vol-y,10,paneflow-cef-runner,run-0-1 orphan:vol-fresh,1,paneflow-cef-runner,run-1-1
+  expect "the sweep deletes what a previous run left behind" 0 "older than 7 hours is left" \
+    "${scw_env[@]}" "$runner" sweep --older-than-hours 7
+  expect "the sweep spares a build in progress and its fresh volume" 0 "" \
+    bash -c "[ \"\$(python3 -I '$fake' left '$state' run-0-1)\" = none ] && [ \"\$(python3 -I '$fake' left '$state' run-1-1)\" = 'new vol-fresh vol-new ip-new' ]"
+
+  expect "a listing the Scaleway CLI refuses fails the teardown instead of passing it" 1 "cannot list the paneflow-cef-runner instances" \
+    env SCW="$dir/bin/scw" HOME="$dir/home" SCW_API_URL="http://127.0.0.1:$(cat "$dir/port")" \
+      SCW_ACCESS_KEY=SCWXXXXXXXXXXXXXXXXX SCW_SECRET_KEY=11111111-1111-1111-1111-111111111111 \
+      SCW_DEFAULT_PROJECT_ID=22222222-2222-2222-2222-222222222222 \
+      "$runner" delete --run-tag run-1-1
+  kill "$fake_pid"
+  wait "$fake_pid" 2>/dev/null || true
+
+  local reaper="$dir/reaper"
+  mkdir -p "$reaper/jobs"
+  {
+    printf '#!/usr/bin/env bash\n'
+    printf 'case "$*" in\n'
+    printf '  *"/cancel"*) echo cancel >> "$FAKE_REAPER_LOG" ;;\n'
+    printf '  *"/jobs"*) n=$(( $(cat "$FAKE_JOBS_DIR/n" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$FAKE_JOBS_DIR/n"\n'
+    printf '    f="$FAKE_JOBS_DIR/$n"; [ -f "$f" ] || f="$(ls "$FAKE_JOBS_DIR"/[0-9]* | sort -V | tail -1)"; cat "$f" ;;\n'
+    printf 'esac\n'
+  } > "$reaper/gh"
+  printf '#!/usr/bin/env bash\necho "$*" >> "$FAKE_REAPER_LOG"\n' > "$reaper/runner"
+  chmod +x "$reaper/gh" "$reaper/runner"
+  local reaper_env=(
+    env GH="$reaper/gh" CEF_RUNNER="$reaper/runner" CEF_REAPER_POLL_SECONDS=0 FAKE_JOBS_DIR="$reaper/jobs"
+    FAKE_REAPER_LOG="$reaper/log" GITHUB_REPOSITORY=owner/paneflow GITHUB_RUN_ID=7 GITHUB_RUN_ATTEMPT=1
+  )
+  jobs_at() {
+    printf 'Build CEF for x86_64-unknown-linux-gnu\t%s\t%s\nBuild CEF for aarch64-unknown-linux-gnu\t%s\t%s\n' "$2" "$3" "$4" "$5" > "$reaper/jobs/$1"
+  }
+  rm -f "$reaper/jobs/"* "$reaper/log"
+  jobs_at 1 completed success in_progress ""
+  jobs_at 2 completed success in_progress ""
+  jobs_at 3 completed success completed success
+  expect "the reaper deletes each target's instance as soon as its build ends" 0 "both build instances are deleted" \
+    "${reaper_env[@]}" "$ROOT/scripts/cef-reaper.sh" --run-tag run-7-1 --start-minutes 20 --deadline-minutes 345
+  expect "the first target's instance goes before the second build ends, and nothing is cancelled" 0 "" \
+    bash -c "[ \"\$(cat '$reaper/log')\" = \"\$(printf 'delete --run-tag run-7-1-x86_64\ndelete --run-tag run-7-1-aarch64')\" ]"
+  rm -f "$reaper/jobs/"* "$reaper/log"
+  jobs_at 1 in_progress "" queued ""
+  jobs_at 2 completed failure queued ""
+  expect "a build that never reaches its runner gets its instance deleted and the run cancelled" 1 "never reached its runner" \
+    "${reaper_env[@]}" "$ROOT/scripts/cef-reaper.sh" --run-tag run-7-1 --start-minutes 0 --deadline-minutes 345
+  expect "the stranded target is deleted at once and the run is cancelled" 0 "" \
+    bash -c "grep -qx 'delete --run-tag run-7-1-aarch64' '$reaper/log' && grep -qx cancel '$reaper/log' && grep -qx 'delete --run-tag run-7-1-x86_64' '$reaper/log'"
+  rm -f "$reaper/jobs/"* "$reaper/log"
+  jobs_at 1 in_progress "" in_progress ""
+  expect "builds past the deadline lose their instances and the run is cancelled" 1 "passed their 0 minute deadline" \
+    "${reaper_env[@]}" "$ROOT/scripts/cef-reaper.sh" --run-tag run-7-1 --start-minutes 20 --deadline-minutes 0
+  expect "both instances are deleted at the deadline" 0 "" \
+    bash -c "grep -qx 'delete --run-tag run-7-1-x86_64' '$reaper/log' && grep -qx 'delete --run-tag run-7-1-aarch64' '$reaper/log' && grep -qx cancel '$reaper/log'"
 }
 
 check_workflows_cases
@@ -1633,6 +1731,7 @@ libghostty_archive_cases
 fetch_cef_cases
 browser_runtime_cases
 cef_build_cases
+cef_runner_cases
 retry_cases
 powershell_retry_cases
 
