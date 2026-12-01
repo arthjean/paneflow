@@ -1625,7 +1625,7 @@ cef_runner_cases() {
     SCW_ACCESS_KEY=SCWXXXXXXXXXXXXXXXXX SCW_SECRET_KEY=11111111-1111-1111-1111-111111111111
     SCW_DEFAULT_PROJECT_ID=22222222-2222-2222-2222-222222222222
     SCW_DEFAULT_ORGANIZATION_ID=44444444-4444-4444-4444-444444444444
-    CEF_RUNNER_RETRY_SECONDS=0 CEF_RUNNER_RETRIES=3
+    CEF_RUNNER_RETRY_SECONDS=0 CEF_RUNNER_RETRIES=3 CEF_RUNNER_ZONES="fr-par-2 nl-ams-1"
   )
   local runner="$ROOT/scripts/cef-runner.sh"
 
@@ -1659,7 +1659,7 @@ cef_runner_cases() {
     "${scw_env[@]}" "$runner" delete --run-tag run-1-1
 
   python3 -I "$fake" seed "$state" server:a,run-1-1,running,1 fault:server_delete_error=10
-  expect "a teardown that leaves an instance behind fails and names it" 1 "instances of run-1-1 are still there: a" \
+  expect "a teardown that leaves an instance behind fails and names it" 1 "instances of run-1-1 in fr-par-2 are still there: a" \
     "${scw_env[@]}" "$runner" delete --run-tag run-1-1
 
   python3 -I "$fake" seed "$state" server:old,run-0-1,running,10 server:new,run-1-1,running,1 \
@@ -1687,6 +1687,24 @@ sys.exit(0 if ok else 1)"
     "${scw_env[@]}" "$runner" delete --run-tag run-9-1
   expect "nothing of that run is left" 0 "" bash -c "[ \"\$(python3 -I '$fake' left '$state' run-9-1)\" = none ]"
 
+  python3 -I "$fake" seed "$state" fault:out_of_stock=1
+  expect "a zone out of stock is left for the next zone" 0 "runs in nl-ams-1" \
+    "${scw_env[@]}" "$runner" create --name n1 --run-tag run-9-1 --jitconfig-file "$dir/jit"
+  expect "the instance of the zone out of stock and its IPv4 are deleted, and the second one runs" 0 "" \
+    python3 -I -c "
+import json, sys
+s = json.load(open('$state'))
+servers = list(s['servers'].values())
+zones = [c['zone'] for c in s['created']]
+ok = zones == ['fr-par-2', 'nl-ams-1'] and len(servers) == 1 and servers[0]['state'] == 'running'
+ok = ok and len(s['ips']) == 1 and len(s['volumes']) == 1
+sys.exit(0 if ok else 1)"
+
+  python3 -I "$fake" seed "$state" fault:out_of_stock=2
+  expect "no zone in stock fails the creation and leaves nothing" 1 "no zone of fr-par-2 nl-ams-1 has a" \
+    "${scw_env[@]}" "$runner" create --name n1 --run-tag run-9-1 --jitconfig-file "$dir/jit"
+  expect "nothing is left after every zone was out of stock" 0 "" bash -c "[ \"\$(python3 -I '$fake' left '$state' run-9-1)\" = none ]"
+
   python3 -I "$fake" seed "$state" fault:start_error=1
   expect "an instance that does not start fails its creation" 1 "did not start" \
     "${scw_env[@]}" "$runner" create --name n1 --run-tag run-9-1 --jitconfig-file "$dir/jit"
@@ -1700,7 +1718,7 @@ sys.exit(0 if ok else 1)"
     "${scw_env[@]}" "$runner" sweep --older-than-hours 7
   expect "no pool IPv4 is left" 0 "" bash -c "[ \"\$(python3 -I '$fake' left '$state' paneflow-cef-runner)\" = none ]"
 
-  expect "a listing the Scaleway CLI refuses fails the teardown instead of passing it" 1 "cannot list the paneflow-cef-runner instances" \
+  expect "a listing the Scaleway CLI refuses fails the teardown instead of passing it" 1 "cannot list the paneflow-cef-runner resources in fr-par-2" \
     env SCW="$dir/bin/scw" HOME="$dir/home" SCW_API_URL="http://127.0.0.1:$(cat "$dir/port")" \
       SCW_ACCESS_KEY=SCWXXXXXXXXXXXXXXXXX SCW_SECRET_KEY=11111111-1111-1111-1111-111111111111 \
       SCW_DEFAULT_PROJECT_ID=22222222-2222-2222-2222-222222222222 \

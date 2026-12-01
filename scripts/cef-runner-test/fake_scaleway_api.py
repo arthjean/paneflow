@@ -11,7 +11,8 @@ IPs whose states and failures they choose.
       orphan:<volume-id>,<age-hours>,<tag>[,<tag>]  a detached volume
       ip:<ip-id>,<tag>[,<tag>]                    a detached flexible IP
       fault:<name>=<count>                        fail the next <count> calls:
-          server_delete_error, volume_delete_error, stays_starting, start_error
+          server_delete_error, volume_delete_error, stays_starting, start_error,
+          out_of_stock
   fake_scaleway_api.py left <state.json> <tag>
       print what is still tagged <tag>, or "none"
 """
@@ -91,9 +92,10 @@ def route(state, method, path, query, raw):
         found = [server_view(s) for s in servers.values() if all(t in s["tags"] for t in tags)]
         found = found if first_page else []
         return 200, {"servers": found, "total_count": len(found)}
-    if re.fullmatch(r"/instance/v1/zones/[^/]+/servers", path) and method == "POST":
+    match = re.fullmatch(r"/instance/v1/zones/([^/]+)/servers", path)
+    if match and method == "POST":
         body = json.loads(raw or "{}")
-        state.setdefault("created", []).append(body)
+        state.setdefault("created", []).append(dict(body, zone=match.group(1)))
         server_id, volume_id = str(uuid.uuid4()), str(uuid.uuid4())
         public_ips = []
         for ip_id in (body.get("public_ips") or []) + ([body["public_ip"]] if body.get("public_ip") else []):
@@ -154,6 +156,9 @@ def route(state, method, path, query, raw):
         if action in ("poweroff", "stop_in_place"):
             server["state"] = "stopping"
         elif action == "poweron":
+            if fault(state, "out_of_stock"):
+                return 503, {"message": "resource out of stock", "type": "out_of_stock",
+                             "resource": server.get("commercial_type")}
             if not server.get("public_ips") or fault(state, "start_error"):
                 return 400, {"message": "the instance cannot start: it has no public IP or private network",
                              "type": "precondition_failed"}
