@@ -1586,6 +1586,16 @@ cef_build_cases() {
   expect "a CEF build refuses a version that does not name the pinned commit" 1 "does not name cef_commit" \
     "$ROOT/scripts/build-cef.sh" --manifest "$dir/build-manifest.toml" --target x86_64-unknown-linux-gnu \
       --work "$dir/work" --out "$dir/dist" --to fetch
+  printf 'cef_version = "1.0.0+gfffffff+chromium-1.0.1.0"\ncef_commit = "%s"\ncef_branch = "1"\n\n[targets."x86_64-unknown-linux-gnu"]\ncef_platform = "linux64"\n' \
+    "$(printf 'f%.0s' {1..40})" > "$dir/build-manifest-ok.toml"
+  mkdir -p "$dir/depot/.git"
+  printf '#!/usr/bin/env bash\n' > "$dir/depot/ensure_bootstrap"
+  chmod +x "$dir/depot/ensure_bootstrap"
+  mkdir -p "$dir/work-boot"
+  cp -r "$dir/depot" "$dir/work-boot/depot_tools"
+  expect "a CEF fetch stops when depot_tools did not bootstrap its Python" 1 "did not bootstrap its Python" \
+    "$ROOT/scripts/build-cef.sh" --manifest "$dir/build-manifest-ok.toml" --target x86_64-unknown-linux-gnu \
+      --work "$dir/work-boot" --out "$dir/dist" --to fetch
   expect "a CEF build refuses steps out of order" 1 "comes after" \
     "$ROOT/scripts/build-cef.sh" --manifest "$dir/build-manifest.toml" --target x86_64-unknown-linux-gnu \
       --work "$dir/work" --out "$dir/dist" --from compile --to fetch

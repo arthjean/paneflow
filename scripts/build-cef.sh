@@ -3,6 +3,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 MANIFEST="$ROOT/native/cef/manifest.toml"
+DEPOT_TOOLS_URL="${CEF_DEPOT_TOOLS_URL:-https://chromium.googlesource.com/chromium/tools/depot_tools.git}"
 STEPS=(fetch patch configure graph compile check metadata package)
 TARGET=""
 WORK=""
@@ -21,7 +22,8 @@ native/cef/gn-defines/<target>.txt and the patches of native/cef/patches/series.
 It runs inside the Ubuntu 22.04 build container and needs about 200 GB in
 <work>. Steps, in order:
 
-  fetch      CEF and Chromium at the pinned commit (automate-git.py, no build)
+  fetch      depot_tools, bootstrapped without updating it, then CEF and
+             Chromium at the pinned commit (automate-git.py, no build)
   patch      native/cef/patches, all checked before any is applied
   configure  cef_create_projects.sh with the tracked GN arguments
   graph      the source directories of //cef:libcef, checked against
@@ -130,6 +132,12 @@ run_step() {
 
 if run_step fetch; then
   echo "== fetch CEF $CEF_VERSION ($CEF_COMMIT, branch $CEF_BRANCH)"
+  if [[ ! -d "$WORK/depot_tools/.git" ]]; then
+    git clone --quiet "$DEPOT_TOOLS_URL" "$WORK/depot_tools"
+  fi
+  "$WORK/depot_tools/ensure_bootstrap"
+  [[ -s "$WORK/depot_tools/python3_bin_reldir.txt" ]] \
+    || fail "depot_tools did not bootstrap its Python, which gn needs (DEPOT_TOOLS_UPDATE=0 skips it in update_depot_tools)"
   automate="$WORK/automate-git.py"
   curl --fail --silent --show-error --location --retry 5 --retry-all-errors \
     --output "$automate" \
