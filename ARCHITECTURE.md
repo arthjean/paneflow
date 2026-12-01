@@ -2019,8 +2019,8 @@ just-in-time runner for a single job. `scripts/cef-reaper.sh` deletes each
 instance as soon as its build job ends, deletes one whose job never starts
 and cancels the run, and deletes both at a deadline past the build timeout;
 the run's teardown then deletes whatever is left and fails if anything
-survives, and `.github/workflows/cef-runner-sweep.yml` deletes, every two
-hours, any instance or detached volume of the pool older than seven hours.
+survives, and the next run starts by deleting any instance or detached volume
+of the pool older than seven hours.
 `scripts/cef-runner.sh` is tested against the pinned Scaleway CLI talking to
 a fake of the Scaleway API (`scripts/cef-runner-test/`), not against a stub.
 `scripts/build-cef.sh` fails before compiling when a patch no longer applies
