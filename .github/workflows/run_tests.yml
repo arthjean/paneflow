@@ -126,6 +126,11 @@ jobs:
               - 'crates/paneflow-home/**'
               - 'native/cef/**'
               - 'scripts/fetch-cef.sh'
+              - 'scripts/build-browser-runtime.sh'
+              - 'scripts/check-cef-build-graph.sh'
+              - 'scripts/cef-license-audit.py'
+              - 'scripts/verify-cef-attestation.sh'
+              - '.github/workflows/browser-runtime-build.yml'
               - '.cargo/**'
               - 'deny.toml'
               - 'clippy.toml'
@@ -511,6 +516,24 @@ jobs:
           path: crates/paneflow-browser-host/target/nextest/ci/junit.xml
           if-no-files-found: ignore
           retention-days: 14
+
+  # The runtime archive of each Linux target, built exactly as the runtime
+  # release builds it (browser-runtime-build.yml): the engine's attestation is
+  # verified when it is a Paneflow build, its build graph, symbols and license
+  # verdict are checked, and a sandboxed page is started from the archive. A CEF
+  # bump pull request opened by cef-bump.yml is held to it through tests_pass.
+  browser_runtime_linux:
+    name: Browser runtime (Linux)
+    needs: orchestrate
+    if: needs.orchestrate.outputs.browser_host == 'true'
+    permissions:
+      contents: read
+      attestations: read
+    uses: ./.github/workflows/browser-runtime-build.yml
+    with:
+      version: 0.0.0-ci.${{ github.run_number }}
+      require_paneflow: false
+      retention_days: 1
 
   # zizmor audits every workflow and composite action whenever anything
   # under .github/ changes, and fails on a finding of high severity. Its
@@ -1506,6 +1529,7 @@ jobs:
       - windows_render_smoke
       - linux_aarch64_check
       - browser_host_linux
+      - browser_runtime_linux
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -1524,6 +1548,7 @@ jobs:
           RESULT_WINDOWS_RENDER_SMOKE: ${{ needs.windows_render_smoke.result }}
           RESULT_LINUX_AARCH64_CHECK: ${{ needs.linux_aarch64_check.result }}
           RESULT_BROWSER_HOST_LINUX: ${{ needs.browser_host_linux.result }}
+          RESULT_BROWSER_RUNTIME_LINUX: ${{ needs.browser_runtime_linux.result }}
         run: |
           EXIT_CODE=0
 
@@ -1546,5 +1571,6 @@ jobs:
           check_result "windows_render_smoke" "$RESULT_WINDOWS_RENDER_SMOKE"
           check_result "linux_aarch64_check"  "$RESULT_LINUX_AARCH64_CHECK"
           check_result "browser_host_linux"   "$RESULT_BROWSER_HOST_LINUX"
+          check_result "browser_runtime_linux" "$RESULT_BROWSER_RUNTIME_LINUX"
 
           exit $EXIT_CODE

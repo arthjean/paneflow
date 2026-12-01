@@ -1403,6 +1403,181 @@ browser_runtime_cases() {
     bash -c "[ \"\$(sed -n 's/^cef_version = //p' '$ROOT/native/cef/manifest.toml')\" = \"\$(sed -n 's/^cef_version = //p' '$ROOT/native/cef/license-audit.toml')\" ]"
 }
 
+cef_build_cases() {
+  local dir="$WORK/cef-build"
+  local bin="$dir/bin"
+  mkdir -p "$bin"
+
+  local src="$dir/src"
+  mkdir -p "$src/sub"
+  git -C "$src" init -q
+  git -C "$src/sub" init -q
+  printf 'one\n' > "$src/a.txt"
+  printf 'two\n' > "$src/sub/b.txt"
+  mkdir -p "$dir/patches"
+  printf -- '--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-one\n+ONE\n' > "$dir/patches/top.patch"
+  printf -- '--- a/b.txt\n+++ b/b.txt\n@@ -1 +1 @@\n-two\n+TWO\n' > "$dir/patches/nested.patch"
+  printf 'top.patch\t.\nnested.patch\tsub\n' > "$dir/patches/series"
+  expect "every tracked CEF patch applies to its own checkout" 0 "applied nested\.patch to sub" \
+    "$ROOT/scripts/cef-apply-patches.sh" --series "$dir/patches/series" "$src"
+  printf 'one\n' > "$src/sub/b.txt"
+  printf 'nested.patch\tsub\ntop.patch\t.\n' > "$dir/patches/series-stale"
+  printf -- '--- a/b.txt\n+++ b/b.txt\n@@ -1 +1 @@\n-one\n+ONE\n' > "$dir/patches/nested.patch"
+  expect "a CEF patch that no longer applies fails before anything is changed, naming the patch" 1 \
+    "top\.patch no longer applies to \." \
+    "$ROOT/scripts/cef-apply-patches.sh" --series "$dir/patches/series-stale" "$src"
+  if [ "$(cat "$src/sub/b.txt")" = one ]; then
+    echo "ok   a refused patch series leaves the checkout as it was"
+  else
+    echo "FAIL a refused patch series applied the patches before the stale one"
+    failures=$((failures + 1))
+  fi
+  cases=$((cases + 1))
+  mkdir -p "$src/notroot"
+  printf 'top.patch\tnotroot\n' > "$dir/patches/series-notroot"
+  expect "a CEF patch aimed below the root of a checkout is refused" 1 "not the root of a git checkout" \
+    "$ROOT/scripts/cef-apply-patches.sh" --series "$dir/patches/series-notroot" "$src"
+  expect "the tracked CEF patch series names patches that exist" 0 "" \
+    bash -c "while IFS=\$'\\t' read -r patch dir; do [ -f '$ROOT/native/cef/patches/'\"\$patch\" ] && [ -n \"\$dir\" ] || exit 1; done < '$ROOT/native/cef/patches/series'"
+
+  local forbidden="$dir/forbidden.tsv"
+  printf 'third_party/unrar\tthird_party_unrar|ComprDataIO\nthird_party/fft2d\t^(rdft2d|cdft2d)$\n' > "$forbidden"
+  printf 'base\nthird_party/abseil-cpp\nthird_party/unrar/src\n' > "$dir/graph-unrar.txt"
+  printf 'base\nthird_party/abseil-cpp\nthird_party/unrar-like\n' > "$dir/graph-clean.txt"
+  expect "a build graph that holds UnRAR fails, naming it" 1 "third_party/unrar is in the build graph" \
+    "$ROOT/scripts/check-cef-build-graph.sh" --forbidden "$forbidden" --graph "$dir/graph-unrar.txt"
+  expect "a build graph without a forbidden component passes" 0 "graph: no third_party/fft2d" \
+    "$ROOT/scripts/check-cef-build-graph.sh" --forbidden "$forbidden" --graph "$dir/graph-clean.txt"
+  : > "$dir/graph-empty.txt"
+  expect "an empty build graph is refused" 1 "missing or empty" \
+    "$ROOT/scripts/check-cef-build-graph.sh" --forbidden "$forbidden" --graph "$dir/graph-empty.txt"
+  expect "the tracked forbidden components are UnRAR and fft2d" 0 "" \
+    bash -c "cut -f1 '$ROOT/native/cef/forbidden-components.tsv' | sort | tr '\n' ' ' | grep -qx 'third_party/fft2d third_party/unrar '"
+  printf '#!/usr/bin/env bash\nfor i in $(seq 1 1200); do echo "0000000000000000 t _ZN4base7symbol${i}Ev"; done\nif [ -n "${FAKE_NM_EXTRA:-}" ]; then echo "0000000000000000 t $FAKE_NM_EXTRA"; fi\n' > "$bin/nm"
+  chmod +x "$bin/nm"
+  printf '#!/usr/bin/env bash\necho "0000000000000000 T cef_initialize"\n' > "$bin/nm-stripped"
+  chmod +x "$bin/nm-stripped"
+  mkdir -p "$dir/stripped-bin"
+  cp "$bin/nm-stripped" "$dir/stripped-bin/nm"
+  : > "$dir/libcef.so"
+  expect "a libcef.so holding UnRAR symbols fails" 1 "holds 1 symbols of third_party/unrar" \
+    env PATH="$bin:$PATH" FAKE_NM_EXTRA=_ZN17third_party_unrar10FileReader4ReadEv \
+    "$ROOT/scripts/check-cef-build-graph.sh" --forbidden "$forbidden" --library "$dir/libcef.so"
+  expect "a libcef.so holding the fft2d entry point fails" 1 "symbols of third_party/fft2d" \
+    env PATH="$bin:$PATH" FAKE_NM_EXTRA=rdft2d \
+    "$ROOT/scripts/check-cef-build-graph.sh" --forbidden "$forbidden" --library "$dir/libcef.so"
+  expect "a libcef.so without forbidden symbols passes" 0 "symbols: none of third_party/unrar" \
+    env PATH="$bin:$PATH" "$ROOT/scripts/check-cef-build-graph.sh" --forbidden "$forbidden" --library "$dir/libcef.so"
+  expect "a stripped libcef.so cannot pass the symbol check" 1 "keeps its symbol table" \
+    env PATH="$dir/stripped-bin:$PATH" "$ROOT/scripts/check-cef-build-graph.sh" --forbidden "$forbidden" --library "$dir/libcef.so"
+
+  local manifest="$dir/manifest.toml"
+  printf 'schema_version = 1\ncef_version = "1.0.0+gfixture+chromium-1.0.0.0"\n\n[targets."x86_64-unknown-linux-gnu"]\ncef_platform = "linux64"\narchive_bytes = 1\n' > "$manifest"
+  local credits="$dir/CREDITS.html"
+  {
+    printf '<div class="product">\n<span class="title">UnRAR source for decompressing .RAR and other files.</span>\n<div class="license">\n<pre>UnRAR freeware license</pre>\n</div></div>\n'
+    printf '<div class="product">\n<span class="title">Fixture MIT</span>\n<div class="license">\n<pre>Permission is hereby granted, free of charge, to any person</pre>\n</div></div>\n'
+  } > "$credits"
+  printf '{"UnRAR source for decompressing .RAR and other files.": ["third_party/unrar"], "Fixture MIT": ["third_party/fixture"]}\n' > "$dir/credits-dirs.json"
+  printf '{"Fixture MIT": ["third_party/fixture"]}\n' > "$dir/credits-dirs-partial.json"
+  printf 'base\nthird_party/fixture\n' > "$dir/graph-no-unrar.txt"
+  local audit_args=(--manifest "$manifest" --notices "$dir/notices.md" --audit "$dir/audit.toml")
+  expect "an incompatible component in the build graph blocks the verdict and is named" 1 \
+    "verdict blocked by components in the build graph: UnRAR source" \
+    python3 "$ROOT/scripts/cef-license-audit.py" "$credits" --graph "$dir/graph-unrar.txt" \
+      --credits-dirs "$dir/credits-dirs.json" "${audit_args[@]}" --verdict-only
+  expect "the same component outside the build graph leaves the verdict compatible" 0 "verdict compatible" \
+    python3 "$ROOT/scripts/cef-license-audit.py" "$credits" --graph "$dir/graph-no-unrar.txt" \
+      --credits-dirs "$dir/credits-dirs.json" "${audit_args[@]}" --verdict-only
+  expect "a flagged component whose directory is unknown counts as built" 1 "blocked by components in the build graph: UnRAR" \
+    python3 "$ROOT/scripts/cef-license-audit.py" "$credits" --graph "$dir/graph-no-unrar.txt" \
+      --credits-dirs "$dir/credits-dirs-partial.json" "${audit_args[@]}" --verdict-only
+  expect "the notices of a compatible build still list the component outside the graph" 0 "" \
+    bash -c "python3 '$ROOT/scripts/cef-license-audit.py' '$credits' --graph '$dir/graph-no-unrar.txt' --credits-dirs '$dir/credits-dirs.json' --manifest '$manifest' --notices '$dir/notices.md' --audit '$dir/audit.toml' >/dev/null && grep -q '^verdict = \"compatible\"' '$dir/audit.toml' && grep -q '^| UnRAR source for decompressing .RAR and other files. | .* | incompatible | no (\`third_party/unrar\`) |' '$dir/notices.md' && grep -q '^| Fixture MIT | MIT | compatible |' '$dir/notices.md'"
+  expect "a written audit of a graph holding UnRAR says blocked and names it" 0 "" \
+    bash -c "python3 '$ROOT/scripts/cef-license-audit.py' '$credits' --graph '$dir/graph-unrar.txt' --credits-dirs '$dir/credits-dirs.json' --manifest '$manifest' --notices '$dir/notices.md' --audit '$dir/audit.toml' >/dev/null && grep -q '^verdict = \"blocked\"' '$dir/audit.toml' && grep -q 'linux_incompatible = \[\"UnRAR source' '$dir/audit.toml'"
+
+  cp "$manifest" "$dir/repin.toml"
+  expect "a CEF manifest key is re-pinned in place" 0 "" \
+    bash -c "python3 '$ROOT/scripts/repin-cef-manifest.py' --manifest '$dir/repin.toml' --set cef_version=2.0.0+gabcdef0+chromium-2.0.0.0 --set-target 'x86_64-unknown-linux-gnu:archive_bytes=42' --set-target 'x86_64-unknown-linux-gnu:built_by=paneflow' && grep -qx 'cef_version = \"2.0.0+gabcdef0+chromium-2.0.0.0\"' '$dir/repin.toml' && grep -qx 'archive_bytes = 42' '$dir/repin.toml' && [ \"\$(tail -1 '$dir/repin.toml')\" = 'built_by = \"paneflow\"' ]"
+  expect "a re-pin into a missing target section is refused" 1 "no \[targets.\"aarch64-apple-darwin\"\] section" \
+    python3 "$ROOT/scripts/repin-cef-manifest.py" --manifest "$dir/repin.toml" --set-target "aarch64-apple-darwin:built_by=upstream"
+  expect "a whole-number manifest key refuses text" 1 "takes a whole number" \
+    python3 "$ROOT/scripts/repin-cef-manifest.py" --manifest "$dir/repin.toml" --set-target "x86_64-unknown-linux-gnu:archive_bytes=many"
+
+  local attest="$dir/attest"
+  mkdir -p "$attest/source"
+  printf 'engine' > "$attest/source/cef.tar.bz2"
+  local engine_sha
+  engine_sha="$(sha256sum "$attest/source/cef.tar.bz2" | awk '{print $1}')"
+  printf 'cef_version = "1.0.0+gfixture+chromium-1.0.0.0"\n\n[targets."x86_64-unknown-linux-gnu"]\nbuilt_by = "upstream"\narchive_url = "file://%s"\narchive_name = "cef_binary_fixture_linux64_minimal.tar.bz2"\narchive_sha256 = "%s"\n' \
+    "$attest/source/cef.tar.bz2" "$engine_sha" > "$attest/upstream.toml"
+  sed 's/^built_by = "upstream"$/built_by = "paneflow"/' "$attest/upstream.toml" > "$attest/paneflow.toml"
+  printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$@" > "$FAKE_GH_LOG"\nexit "${FAKE_GH_STATUS:-0}"\n' > "$bin/gh"
+  chmod +x "$bin/gh"
+  : > "$attest/output"
+  expect "an upstream engine is reported when the pull request lane checks it" 0 "has no Paneflow attestation" \
+    env GITHUB_OUTPUT="$attest/output" "$ROOT/scripts/verify-cef-attestation.sh" --manifest "$attest/upstream.toml" \
+      --target x86_64-unknown-linux-gnu --repo owner/paneflow
+  expect "the lane records an upstream engine" 0 "" grep -qx 'engine=upstream' "$attest/output"
+  expect "the runtime release refuses an engine Paneflow did not build" 1 "not by Paneflow's CEF workflow" \
+    "$ROOT/scripts/verify-cef-attestation.sh" --manifest "$attest/upstream.toml" --require-paneflow \
+      --target x86_64-unknown-linux-gnu --repo owner/paneflow
+  : > "$attest/output"
+  expect "a Paneflow engine is verified against the CEF workflow on main" 0 "attested by owner/paneflow/\.github/workflows/cef-bump\.yml" \
+    env GH="$bin/gh" FAKE_GH_LOG="$attest/gh.log" GITHUB_OUTPUT="$attest/output" \
+      "$ROOT/scripts/verify-cef-attestation.sh" --manifest "$attest/paneflow.toml" --require-paneflow \
+      --target x86_64-unknown-linux-gnu --repo owner/paneflow
+  expect "the attestation check pins the signer workflow, the ref and a GitHub-hosted signer" 0 "" \
+    bash -c "grep -qx -- '--signer-workflow' '$attest/gh.log' && grep -qx 'owner/paneflow/.github/workflows/cef-bump.yml' '$attest/gh.log' && grep -qx 'refs/heads/main' '$attest/gh.log' && grep -qx -- '--deny-self-hosted-runners' '$attest/gh.log' && grep -qx 'engine=paneflow' '$attest/output'"
+  expect "an engine whose attestation does not verify fails before the host is built" 1 "has no build-provenance attestation" \
+    env GH="$bin/gh" FAKE_GH_LOG="$attest/gh.log" FAKE_GH_STATUS=1 \
+      "$ROOT/scripts/verify-cef-attestation.sh" --manifest "$attest/paneflow.toml" --require-paneflow \
+      --target x86_64-unknown-linux-gnu --repo owner/paneflow
+
+  printf 'QUJDRA==' > "$dir/jit"
+  expect "a build instance runs exactly one just-in-time job with the pinned runner" 0 "run\.sh --jitconfig" \
+    "$ROOT/scripts/cef-runner.sh" cloud-init --jitconfig-file "$dir/jit"
+  expect "the build instance checks the runner against its pinned hash" 0 "sha256sum --check --strict" \
+    "$ROOT/scripts/cef-runner.sh" cloud-init --jitconfig-file "$dir/jit"
+  printf 'not a config\n' > "$dir/jit-bad"
+  expect "a malformed just-in-time configuration is refused" 1 "does not hold an encoded just-in-time runner configuration" \
+    "$ROOT/scripts/cef-runner.sh" cloud-init --jitconfig-file "$dir/jit-bad"
+  local now old
+  now="$(date -u +%Y-%m-%dT%H:%M:%S.000000+00:00)"
+  old="$(date -u -d '-10 hours' +%Y-%m-%dT%H:%M:%S.000000+00:00)"
+  {
+    printf '#!/usr/bin/env bash\n'
+    printf 'if [ "$3" = list ]; then\n'
+    printf "  echo '[{\"id\":\"keep\",\"tags\":[\"paneflow-cef-runner\",\"run-2-1\"],\"creation_date\":\"%s\"},{\"id\":\"mine\",\"tags\":[\"paneflow-cef-runner\",\"run-1-1\"],\"creation_date\":\"%s\"},{\"id\":\"stale\",\"tags\":[\"paneflow-cef-runner\",\"run-0-1\"],\"creation_date\":\"%s\"}]'\n" "$now" "$now" "$old"
+    printf 'else\n  echo "$*" >> "$FAKE_SCW_LOG"\nfi\n'
+  } > "$bin/scw"
+  chmod +x "$bin/scw"
+  : > "$dir/scw.log"
+  expect "a run deletes only its own instances" 0 "deleting instance mine" \
+    env SCW="$bin/scw" FAKE_SCW_LOG="$dir/scw.log" "$ROOT/scripts/cef-runner.sh" delete --run-tag run-1-1
+  expect "the deletion takes the volumes and the IP with the instance" 0 "" \
+    bash -c "grep -q '^instance server delete mine .*with-volumes=all with-ip=true force-shutdown=true' '$dir/scw.log' && ! grep -q 'keep\|stale' '$dir/scw.log'"
+  : > "$dir/scw.log"
+  expect "the next run deletes an instance a previous run left behind" 0 "deleting instance stale" \
+    env SCW="$bin/scw" FAKE_SCW_LOG="$dir/scw.log" "$ROOT/scripts/cef-runner.sh" sweep --older-than-hours 8
+  expect "the sweep spares the instances of a run still in progress" 0 "" \
+    bash -c "! grep -q 'keep\|mine' '$dir/scw.log'"
+
+  printf 'cef_version = "1.0.0+g1234567+chromium-1.0.1.0"\ncef_commit = "%s"\ncef_branch = "1"\n\n[targets."x86_64-unknown-linux-gnu"]\ncef_platform = "linux64"\n' \
+    "$(printf 'f%.0s' {1..40})" > "$dir/build-manifest.toml"
+  expect "a CEF build refuses a version that does not name the pinned commit" 1 "does not name cef_commit" \
+    "$ROOT/scripts/build-cef.sh" --manifest "$dir/build-manifest.toml" --target x86_64-unknown-linux-gnu \
+      --work "$dir/work" --out "$dir/dist" --to fetch
+  expect "a CEF build refuses steps out of order" 1 "comes after" \
+    "$ROOT/scripts/build-cef.sh" --manifest "$dir/build-manifest.toml" --target x86_64-unknown-linux-gnu \
+      --work "$dir/work" --out "$dir/dist" --from compile --to fetch
+  expect "the tracked GN arguments of both Linux targets turn UnRAR off" 0 "" \
+    bash -c "grep -qx 'safe_browsing_use_unrar=false' '$ROOT/native/cef/gn-defines/x86_64-unknown-linux-gnu.txt' && grep -qx 'safe_browsing_use_unrar=false' '$ROOT/native/cef/gn-defines/aarch64-unknown-linux-gnu.txt'"
+  expect "the tracked CEF manifest pins a full CEF commit that its version names" 0 "" \
+    bash -c "c=\$(sed -n 's/^cef_commit = \"\\([0-9a-f]\\{40\\}\\)\"\$/\\1/p' '$ROOT/native/cef/manifest.toml'); [ -n \"\$c\" ] && grep -q \"^cef_version = \\\".*+g\${c:0:7}+\" '$ROOT/native/cef/manifest.toml'"
+}
+
 check_workflows_cases
 action_pin_cases
 release_signature_cases
@@ -1418,6 +1593,7 @@ release_tag_cases
 libghostty_archive_cases
 fetch_cef_cases
 browser_runtime_cases
+cef_build_cases
 retry_cases
 powershell_retry_cases
 

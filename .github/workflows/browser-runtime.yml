@@ -1,10 +1,12 @@
 name: browser-runtime
 
 # The browser runtime ships on its own schedule: a `browser-runtime-v<semver>`
-# tag builds the host and the pinned CEF distribution for each Linux target,
-# proves the archive starts a sandboxed page, and publishes a GitHub release
-# that is never marked latest, so the application's update feed ignores it.
-# A dispatch is a dry-run that builds and tests and publishes nothing.
+# tag builds the host and the pinned CEF distribution for each Linux target
+# through browser-runtime-build.yml, which first refuses an engine that
+# cef-bump.yml did not build and attest, proves the archive starts a sandboxed
+# page, and publishes a GitHub release that is never marked latest, so the
+# application's update feed ignores it. A dispatch is a dry-run that builds and
+# tests and publishes nothing.
 on:
   push:
     tags: ["browser-runtime-v*"]
@@ -33,78 +35,33 @@ env:
   RUNTIME_TAG: ${{ github.event_name == 'workflow_dispatch' && format('browser-runtime-v{0}', inputs.version) || github.ref_name }}
 
 jobs:
-  build:
-    name: Build ${{ matrix.target }}
-    runs-on: ${{ matrix.runs-on }}
-    # Built in Ubuntu 22.04 userland like the application, so the host asks
-    # for glibc 2.35 at most.
-    container:
-      image: ubuntu:22.04@sha256:0e0a0fc6d18feda9db1590da249ac93e8d5abfea8f4c3c0c849ce512b5ef8982
-      options: --security-opt seccomp=unconfined --security-opt apparmor=unconfined
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - target: x86_64-unknown-linux-gnu
-            runs-on: ubuntu-24.04
-          - target: aarch64-unknown-linux-gnu
-            runs-on: ubuntu-24.04-arm
+  version:
+    name: Resolve the runtime version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
-      - name: Prepare the Ubuntu 22.04 build container
-        run: |
-          apt-get -o Acquire::Retries=3 update
-          env DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
-            ca-certificates curl git sudo jq zstd bzip2 binutils build-essential cmake ninja-build pkg-config \
-            libglib2.0-0 libnspr4 libnss3 libatk1.0-0 libatk-bridge2.0-0 libatspi2.0-0 libdbus-1-3 \
-            libcups2 libx11-6 libxcomposite1 libxdamage1 libxext6 libxfixes3 libxrandr2 libgbm1 \
-            libexpat1 libxcb1 libxkbcommon0 libcairo2 libpango-1.0-0 libudev1 libasound2 libdrm2
-
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
         with:
           persist-credentials: false
 
-      - uses: dtolnay/rust-toolchain@fa04a1451ff1842e2626ccb99004d0195b455a88
-        with:
-          toolchain: "1.100.0"
-
       - name: Resolve the runtime version
-        run: scripts/browser-runtime-version.sh "$RUNTIME_TAG" >> "$GITHUB_ENV"
-
-      - name: Fetch and unpack the pinned CEF archive
-        run: scripts/fetch-cef.sh --target "${{ matrix.target }}"
-
-      - name: Build the release host
-        run: cargo build --release --locked --manifest-path crates/paneflow-browser-host/Cargo.toml --bin paneflow-browser-host
-
-      - name: Require glibc 2.35 as the highest symbol version
-        run: scripts/check-glibc-floor.sh 2.35 crates/paneflow-browser-host/target/release/paneflow-browser-host
-
-      - name: Collect the licenses of the host's crates
-        run: scripts/collect-crate-licenses.sh crates/paneflow-browser-host/Cargo.toml "${{ matrix.target }}" "$RUNNER_TEMP/crate-licenses"
-
-      - name: Build the runtime archive
+        id: version
         run: |
-          scripts/build-browser-runtime.sh --version "$RUNTIME_VERSION" --target "${{ matrix.target }}" \
-            --host crates/paneflow-browser-host/target/release/paneflow-browser-host \
-            --crate-licenses "$RUNNER_TEMP/crate-licenses" --out runtime-assets
+          scripts/browser-runtime-version.sh "$RUNTIME_TAG" > "$RUNNER_TEMP/version.env"
+          sed -n 's/^RUNTIME_VERSION=/version=/p' "$RUNNER_TEMP/version.env" >> "$GITHUB_OUTPUT"
 
-      - name: Start a sandboxed page from the built archive
-        env:
-          PANEFLOW_RUNTIME_ARCHIVE: ${{ github.workspace }}/runtime-assets/paneflow-browser-runtime-${{ env.RUNTIME_VERSION }}-${{ matrix.target }}.tar.zst
-        run: |
-          useradd --create-home runtime-test
-          chown -R runtime-test "$GITHUB_WORKSPACE" "${CARGO_HOME:-$HOME/.cargo}" "${RUSTUP_HOME:-$HOME/.rustup}"
-          sudo --preserve-env=PANEFLOW_RUNTIME_ARCHIVE,RUNTIME_VERSION,PATH,CARGO_HOME,RUSTUP_HOME -u runtime-test \
-            env PANEFLOW_RUNTIME_VERSION="$RUNTIME_VERSION" \
-            cargo test --locked --manifest-path crates/paneflow-browser-host/Cargo.toml --test runtime_archive -- --nocapture
-
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: browser-runtime-${{ matrix.target }}
-          path: runtime-assets/
-          if-no-files-found: error
-          retention-days: 7
+  build:
+    name: Build
+    needs: version
+    permissions:
+      contents: read
+      attestations: read
+    uses: ./.github/workflows/browser-runtime-build.yml
+    with:
+      version: ${{ needs.version.outputs.version }}
+      require_paneflow: true
 
   publish:
     name: Publish the runtime release
