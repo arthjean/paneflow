@@ -1,17 +1,19 @@
 use gpui::{
     AnyElement, ClickEvent, Context, Div, InteractiveElement, IntoElement, ParentElement,
-    PathPromptOptions, SharedString, StatefulInteractiveElement, Styled, div, prelude::*, px,
+    PathPromptOptions, SharedString, Styled, div, prelude::*, px,
 };
 use paneflow_config::schema::{WORKTREES_KEEP_LIMIT_MAX, WorktreesConfig};
 
 use crate::PaneFlowApp;
 use crate::settings::kit::{self, Ink, Size, Text, Tone};
 use crate::settings::search::{self, Block, SearchCard};
+use crate::ui_primitives::AccessibleControlExt as _;
 use crate::workspace::worktree::{self, ManagedWorktree, Snapshot};
 
 const WORKTREES_INTRO: &str =
     "Where Paneflow creates worktrees, when it removes them, and the changes it saves first.";
-const MANAGED_HINT: &str = "Removing one asks first, and its branch is never deleted.";
+const MANAGED_HINT: &str =
+    "Removing one asks first while a tab or a terminal uses it. Its branch is never deleted.";
 const SNAPSHOTS_HINT: &str = "Uncommitted changes saved when a worktree was removed.";
 const BRANCH_ICON: &str = "icons/settings/git-branch.svg";
 const SNAPSHOT_ICON: &str = "icons/settings/layers-01.svg";
@@ -67,7 +69,7 @@ impl PaneFlowApp {
                             auto_remove,
                             ink,
                         )
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                        .on_activate(cx.listener(move |this, _: &ClickEvent, _w, cx| {
                             let mut next = this.cached_config.worktrees.clone();
                             next.auto_remove = Some(!auto_remove);
                             this.persist_worktrees(next, cx);
@@ -110,7 +112,7 @@ impl PaneFlowApp {
                 Size::Small,
                 ink,
             )
-            .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+            .on_activate(cx.listener(|this, _: &ClickEvent, _w, cx| {
                 this.choose_worktrees_dir(cx);
             })),
         );
@@ -123,7 +125,7 @@ impl PaneFlowApp {
                     Size::Small,
                     ink,
                 )
-                .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                .on_activate(cx.listener(|this, _: &ClickEvent, _w, cx| {
                     let mut next = this.cached_config.worktrees.clone();
                     next.dir = None;
                     this.persist_worktrees(next, cx);
@@ -149,7 +151,7 @@ impl PaneFlowApp {
             ink,
         )
         .when(can_decrease, |button| {
-            button.on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
+            button.on_activate(cx.listener(move |this, _: &ClickEvent, _w, cx| {
                 let mut next = this.cached_config.worktrees.clone();
                 next.keep_limit = Some(keep_limit.saturating_sub(1));
                 this.persist_worktrees(next, cx);
@@ -163,7 +165,7 @@ impl PaneFlowApp {
             ink,
         )
         .when(can_increase, |button| {
-            button.on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
+            button.on_activate(cx.listener(move |this, _: &ClickEvent, _w, cx| {
                 let mut next = this.cached_config.worktrees.clone();
                 next.keep_limit = Some((keep_limit + 1).min(WORKTREES_KEEP_LIMIT_MAX));
                 this.persist_worktrees(next, cx);
@@ -197,7 +199,7 @@ impl PaneFlowApp {
                 managed
                     .iter()
                     .enumerate()
-                    .map(|(idx, (ws_id, wt))| self.managed_worktree_row(idx, *ws_id, wt, ink, cx)),
+                    .map(|(idx, (_, wt))| self.managed_worktree_row(idx, wt, ink, cx)),
             )
         };
         Block::new("Managed worktrees")
@@ -214,7 +216,6 @@ impl PaneFlowApp {
     fn managed_worktree_row(
         &self,
         idx: usize,
-        ws_id: u64,
         wt: &ManagedWorktree,
         ink: Ink,
         cx: &mut Context<Self>,
@@ -230,8 +231,8 @@ impl PaneFlowApp {
             Size::Small,
             ink,
         )
-        .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
-            this.request_worktree_removal(ws_id, path.clone(), cx);
+        .on_activate(cx.listener(move |this, _: &ClickEvent, _w, cx| {
+            this.request_worktree_removal(path.clone(), cx);
         }));
         kit::row(
             ink,
@@ -305,7 +306,7 @@ impl PaneFlowApp {
                     Size::Small,
                     ink,
                 )
-                .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                .on_activate(cx.listener(move |this, _: &ClickEvent, _w, cx| {
                     this.restore_worktree_snapshot(ws_id, restore_snapshot.clone(), cx);
                 })),
             )
@@ -325,7 +326,7 @@ impl PaneFlowApp {
                         cx.notify();
                     }
                 }))
-                .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                .on_activate(cx.listener(move |this, _: &ClickEvent, _w, cx| {
                     if this.worktree_snapshot_delete_armed.as_deref() == Some(reference.as_str()) {
                         this.worktree_snapshot_delete_armed = None;
                         this.delete_worktree_snapshot(ws_id, delete_snapshot.clone(), cx);

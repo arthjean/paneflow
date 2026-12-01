@@ -149,7 +149,8 @@ impl BrowserView {
         let back = nav("browser-back", "Back", "icons/chevron-left.svg", can_back).when(
             can_back,
             |button| {
-                button.on_click(cx.listener(|this, _, _, cx| this.history(HistoryStep::Back, cx)))
+                button
+                    .on_activate(cx.listener(|this, _, _, cx| this.history(HistoryStep::Back, cx)))
             },
         );
         let forward = nav(
@@ -159,7 +160,7 @@ impl BrowserView {
             can_forward,
         )
         .when(can_forward, |button| {
-            button.on_click(cx.listener(|this, _, _, cx| this.history(HistoryStep::Forward, cx)))
+            button.on_activate(cx.listener(|this, _, _, cx| this.history(HistoryStep::Forward, cx)))
         });
         let (reload_label, reload_icon) = if loading {
             ("Stop loading", "icons/close.svg")
@@ -167,7 +168,7 @@ impl BrowserView {
             ("Reload", "icons/refresh.svg")
         };
         let reload = kit::icon_button("browser-reload", reload_label, reload_icon, ink)
-            .on_click(cx.listener(|this, _, _, cx| this.reload_or_stop(cx)));
+            .on_activate(cx.listener(|this, _, _, cx| this.reload_or_stop(cx)));
         let editing = self.address.read(cx).focus_handle.is_focused(window);
         let shown = (!editing && self.address_error.is_none())
             .then(|| address::display(&self.url()))
@@ -215,7 +216,7 @@ impl BrowserView {
                 .hover(|icon| icon.bg(fill(ADDRESS_FILL_HOVER)))
                 .accessible_control(gpui::accesskit::Role::Button, "View site information")
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(|this, _, window, cx| this.toggle_site_info(window, cx)))
+                .on_activate(cx.listener(|this, _, window, cx| this.toggle_site_info(window, cx)))
                 .child(
                     canvas(
                         move |bounds, _, cx| {
@@ -293,7 +294,7 @@ impl BrowserView {
                             ink,
                         )
                         .debug_selector(move || format!("browser-zoom-{percent}-of-{default}"))
-                        .on_click(cx.listener(|this, _, _, cx| this.zoom_by(0, cx))),
+                        .on_activate(cx.listener(|this, _, _, cx| this.zoom_by(0, cx))),
                     )
                     .into_any_element()
             });
@@ -350,7 +351,7 @@ impl BrowserView {
         let owner = self.render_owner(ink, cx);
         let compatibility = self.render_compatibility(ink);
         let tabs = kit::icon_button("browser-tabs", "Browser tabs", "icons/list.svg", ink)
-            .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(BrowserMenu::Tabs, cx)));
+            .on_activate(cx.listener(|this, _, _, cx| this.toggle_menu(BrowserMenu::Tabs, cx)));
         div()
             .flex_none()
             .h(px(CHROME_HEIGHT))
@@ -423,7 +424,7 @@ impl BrowserView {
             ink,
         )
         .when(annotating, |button| button.bg(ink.accent.opacity(0.22)))
-        .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(BrowserMenu::Pointer, cx)))
+        .on_activate(cx.listener(|this, _, _, cx| this.toggle_menu(BrowserMenu::Pointer, cx)))
         .into_any_element();
         Some(
             div()
@@ -499,7 +500,7 @@ impl BrowserView {
                             Size::Small,
                             ink,
                         )
-                        .on_click(cx.listener(|this, _, _, cx| this.reload_or_stop(cx))),
+                        .on_activate(cx.listener(|this, _, _, cx| this.reload_or_stop(cx))),
                     )
                     .into_any_element(),
             );
@@ -680,7 +681,7 @@ impl BrowserView {
                         Size::Medium,
                         ink,
                     )
-                    .on_click(cx.listener(|this, _, _, cx| this.reload_or_stop(cx))),
+                    .on_activate(cx.listener(|this, _, _, cx| this.reload_or_stop(cx))),
                 ),
             ),
             PageState::PresentationFailed(reason) => message(
@@ -722,11 +723,11 @@ impl BrowserView {
                 Size::Small,
                 ink,
             )
-            .on_click(cx.listener(|this, _, _, cx| this.answer_dialog(false, cx)))
+            .on_activate(cx.listener(|this, _, _, cx| this.answer_dialog(false, cx)))
             .into_any_element()
         });
         let ok = kit::button("browser-dialog-ok", "OK", Tone::Primary, Size::Small, ink)
-            .on_click(cx.listener(|this, _, _, cx| this.answer_dialog(true, cx)))
+            .on_activate(cx.listener(|this, _, _, cx| this.answer_dialog(true, cx)))
             .into_any_element();
         if let Some(text) = &open.text
             && !text.read(cx).focus_handle.contains_focused(window, cx)

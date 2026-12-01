@@ -76,14 +76,37 @@ pub(crate) struct SurfaceMeta {
     pub sandboxed: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReadScopeSource {
+    CallingPane,
+    RequestedWorkspace,
+}
+
+impl ReadScopeSource {
+    fn of(params: &serde_json::Value) -> Self {
+        if params.get("scope_session").is_some() {
+            Self::CallingPane
+        } else {
+            Self::RequestedWorkspace
+        }
+    }
+}
+
 fn authorize_surface_workspace(
     surface_id: u64,
     expected_workspace_id: Option<u64>,
     actual_workspace_id: Option<u64>,
+    source: ReadScopeSource,
 ) -> Result<(), JsonRpcError> {
     match expected_workspace_id {
         None => Ok(()),
         Some(expected) if actual_workspace_id == Some(expected) => Ok(()),
+        Some(_) if source == ReadScopeSource::CallingPane => {
+            Err(JsonRpcError::invalid_params(format!(
+                "surface_id {surface_id} is outside the workspace of the calling pane; {}",
+                paneflow_api::policy::cross_workspace_read_hint()
+            )))
+        }
         Some(expected) => Err(JsonRpcError::invalid_params(format!(
             "surface_id {surface_id} not found in workspace_id {expected}"
         ))),
@@ -227,10 +250,10 @@ fn authorize_write_scope(
         None | Some(Some("workspace")) => {}
         Some(Some("all")) if reach => return Ok(()),
         Some(Some("all")) => {
-            return Err(JsonRpcError::method_not_enabled(
-                "scope all needs orchestration; set PANEFLOW_IPC_ORCHESTRATION=1 or \
-                 PANEFLOW_IPC_SCRIPTING=1 to write across workspaces",
-            ));
+            return Err(JsonRpcError::method_not_enabled(format!(
+                "scope all needs orchestration; {} to write across workspaces",
+                paneflow_api::policy::OPEN_ORCHESTRATION
+            )));
         }
         Some(_) => {
             return Err(JsonRpcError::invalid_params(
@@ -257,8 +280,8 @@ fn authorize_write_scope(
         |(id, title)| format!("workspace \"{title}\" (id {id})"),
     );
     Err(JsonRpcError::invalid_params(format!(
-        "surface {surface_id} belongs to {place}, outside the workspace of the calling pane; \
-         rerun with --scope all (needs PANEFLOW_IPC_ORCHESTRATION=1) to write across workspaces"
+        "surface {surface_id} belongs to {place}, outside the workspace of the calling pane; {}",
+        paneflow_api::policy::cross_workspace_hint()
     )))
 }
 
@@ -377,22 +400,43 @@ pub(super) fn answer_surface_read(
     )
 }
 
+pub(super) struct SurfaceSearchRequest {
+    pub(super) surface_id: u64,
+    pub(super) pattern: String,
+    pub(super) max_matches: usize,
+    pub(super) fenced: bool,
+}
+
 pub(super) fn answer_surface_search(
     backend: &crate::terminal::TerminalSessionBackend,
-    pattern: &str,
-    max_matches: usize,
+    request: &SurfaceSearchRequest,
     timeout: Duration,
 ) -> serde_json::Value {
-    let found = match backend.search_rows(pattern, max_matches, timeout) {
+    let found = match backend.search_rows(&request.pattern, request.max_matches, timeout) {
         Ok(found) => found,
         Err(error) => return JsonRpcError::runtime_query(&error).into_value(),
     };
-    let (matches, clipped) = fit_matches_to_ipc_frame(found.matches);
+    let (matches, clipped, text) = if request.fenced {
+        let fenced = paneflow_ipc_client::scrollback::fence_search_matches(
+            &format!("surface:{}", request.surface_id),
+            &request.pattern,
+            found.matches,
+        );
+        (fenced.matches, fenced.clipped, Some(fenced.text))
+    } else {
+        let (matches, clipped) = fit_matches_to_ipc_frame(found.matches);
+        (matches, clipped, None)
+    };
     let matches: Vec<_> = matches
         .into_iter()
         .map(|(line, text)| serde_json::json!({"line": line, "text": text}))
         .collect();
-    serde_json::json!({"matches": matches, "truncated": found.truncated || clipped})
+    let mut reply =
+        serde_json::json!({"matches": matches, "truncated": found.truncated || clipped});
+    if let Some(text) = text {
+        reply["text"] = serde_json::json!(text);
+    }
+    reply
 }
 
 pub(super) fn surface_read_job(
@@ -418,10 +462,17 @@ pub(super) fn surface_search_job(
     terminal: &Entity<TerminalView>,
     pattern: String,
     max_matches: usize,
+    fenced: bool,
     cx: &App,
 ) -> IpcJob {
     let backend = terminal.read(cx).terminal.session_backend();
-    Box::new(move || answer_surface_search(&backend, &pattern, max_matches, RUNTIME_SEARCH_TIMEOUT))
+    let request = SurfaceSearchRequest {
+        surface_id: terminal.read(cx).surface_id(),
+        pattern,
+        max_matches,
+        fenced,
+    };
+    Box::new(move || answer_surface_search(&backend, &request, RUNTIME_SEARCH_TIMEOUT))
 }
 
 fn input_rejected_error(reason: &str) -> JsonRpcError {
@@ -469,13 +520,13 @@ pub(crate) fn sanitize_pane_name(raw: &str) -> Option<String> {
     (!cleaned.is_empty()).then_some(cleaned)
 }
 
-struct WsFleet<'a> {
-    idx: usize,
-    sessions: &'a HashMap<u32, AgentSession>,
-    detected: &'a HashSet<String>,
+pub(crate) struct WsFleet<'a> {
+    pub(crate) idx: usize,
+    pub(crate) sessions: &'a HashMap<u32, AgentSession>,
+    pub(crate) detected: &'a HashSet<String>,
 }
 
-fn build_fleet_rows(
+pub(crate) fn build_fleet_rows(
     workspaces: &[WsFleet],
     name_by_sid: &HashMap<u64, String>,
     now: std::time::Instant,
@@ -492,7 +543,7 @@ fn build_fleet_rows(
                 s.tool.display_rank(),
                 *pid,
                 serde_json::json!({
-                    "pid": *pid,
+                    "pid": ai_types::process_id_of_session_key(*pid),
                     "tool": s.tool.binary(),
                     "state": s.state.wire_str(),
                     "hooked": session_is_hooked(s),
@@ -543,7 +594,7 @@ fn session_is_hooked(session: &AgentSession) -> bool {
             != paneflow_agent_config::RuntimeHookAdapter::None
 }
 
-fn surface_status_value(
+pub(crate) fn surface_status_value(
     sid: u64,
     session: Option<&AgentSession>,
     output_generation: u64,
@@ -698,6 +749,15 @@ impl PaneFlowApp {
         params: &serde_json::Value,
         cx: &App,
     ) -> Result<gpui::Entity<TerminalView>, JsonRpcError> {
+        self.resolve_surface_within(params, None, cx)
+    }
+
+    fn resolve_surface_within(
+        &self,
+        params: &serde_json::Value,
+        named_in: Option<u64>,
+        cx: &App,
+    ) -> Result<gpui::Entity<TerminalView>, JsonRpcError> {
         let surface_id = opt_u64(params, "surface_id")?;
         let name = opt_str(params, "name")?;
         if let Some(sid) = surface_id {
@@ -706,7 +766,11 @@ impl PaneFlowApp {
             });
         }
         if let Some(name) = name.filter(|n| !n.is_empty()) {
-            let meta = self.collect_surface_meta(cx);
+            let meta: Vec<SurfaceMeta> = self
+                .collect_surface_meta(cx)
+                .into_iter()
+                .filter(|surface| surface_matches_workspace(surface, named_in))
+                .collect();
             let matches: Vec<&SurfaceMeta> = meta.iter().filter(|m| m.name == name).collect();
             match matches.as_slice() {
                 [one] => {
@@ -746,13 +810,20 @@ impl PaneFlowApp {
         params: &serde_json::Value,
         cx: &App,
     ) -> Result<gpui::Entity<TerminalView>, JsonRpcError> {
-        let terminal = self.resolve_surface(params, cx)?;
         let expected_workspace_id = self.scope_workspace_id(params, cx)?;
+        let source = ReadScopeSource::of(params);
+        let named_in = expected_workspace_id.filter(|_| source == ReadScopeSource::CallingPane);
+        let terminal = self.resolve_surface_within(params, named_in, cx)?;
         let surface_id = terminal.read(cx).surface_id();
         let actual_workspace_id = self
             .surface_workspace_idx(surface_id)
             .and_then(|idx| self.workspace_id_for_workspace_idx(idx));
-        authorize_surface_workspace(surface_id, expected_workspace_id, actual_workspace_id)?;
+        authorize_surface_workspace(
+            surface_id,
+            expected_workspace_id,
+            actual_workspace_id,
+            source,
+        )?;
         Ok(terminal)
     }
 
@@ -792,11 +863,18 @@ impl PaneFlowApp {
     }
 
     pub(super) fn surface_search_reply(&self, params: &serde_json::Value, cx: &App) -> IpcReply {
-        let (pattern, max_matches) =
-            match (opt_str(params, "pattern"), opt_usize(params, "max_matches")) {
-                (Ok(pattern), Ok(max_matches)) => (pattern.unwrap_or(""), max_matches),
-                (Err(error), _) | (_, Err(error)) => return IpcReply::Ready(error.into_value()),
-            };
+        let (pattern, max_matches, fenced) = match (
+            opt_str(params, "pattern"),
+            opt_usize(params, "max_matches"),
+            opt_bool(params, "fenced"),
+        ) {
+            (Ok(pattern), Ok(max_matches), Ok(fenced)) => {
+                (pattern.unwrap_or(""), max_matches, fenced)
+            }
+            (Err(error), _, _) | (_, Err(error), _) | (_, _, Err(error)) => {
+                return IpcReply::Ready(error.into_value());
+            }
+        };
         if pattern.is_empty() {
             return IpcReply::Ready(
                 JsonRpcError::invalid_params("missing or empty 'pattern' parameter").into_value(),
@@ -817,23 +895,28 @@ impl PaneFlowApp {
         };
         let max_matches =
             max_matches.map_or(DEFAULT_SEARCH_MATCHES, |n| n.clamp(1, MAX_SEARCH_MATCHES));
+        let fenced = fenced.unwrap_or_else(|| self.cached_config.ai_injection_fence_enabled());
         IpcReply::Deferred(surface_search_job(
             &terminal,
             pattern.to_owned(),
             max_matches,
+            fenced,
             cx,
         ))
     }
 
     pub(crate) fn schedule_deferred_submit(
+        &mut self,
         terminal: &Entity<TerminalView>,
         floor: Duration,
         cx: &mut Context<Self>,
     ) {
         let weak = terminal.downgrade();
+        let surface = terminal.read(cx).surface_id();
         let gen_before = terminal.read(cx).terminal.output_generation;
         let cap = floor + SUBMIT_ECHO_EXTRA;
-        cx.spawn(async move |_, cx: &mut gpui::AsyncApp| {
+        *self.deferred_submits.entry(surface).or_default() += 1;
+        cx.spawn(async move |this, cx: &mut gpui::AsyncApp| {
             smol::Timer::after(floor).await;
             let gen_now = |cx: &mut gpui::AsyncApp| -> Option<u64> {
                 cx.update(|cx| {
@@ -842,23 +925,37 @@ impl PaneFlowApp {
                 })
             };
             let mut waited = floor;
-            loop {
+            let submit = loop {
                 match submit_echo_tick(gen_before, gen_now(cx), waited, cap) {
-                    SubmitTick::Abort => return,
-                    SubmitTick::Submit => break,
+                    SubmitTick::Abort => break false,
+                    SubmitTick::Submit => break true,
                     SubmitTick::Wait => {
                         smol::Timer::after(SUBMIT_ECHO_POLL).await;
                         waited += SUBMIT_ECHO_POLL;
                     }
                 }
-            }
-            cx.update(|cx| {
-                if let Some(t) = weak.upgrade() {
+            };
+            let _ = this.update(cx, |app, cx| {
+                if submit && let Some(t) = weak.upgrade() {
                     t.read(cx).send_text("\r");
                 }
+                app.finish_deferred_submit(surface);
             });
         })
         .detach();
+    }
+
+    fn finish_deferred_submit(&mut self, surface: u64) {
+        if let Some(pending) = self.deferred_submits.get_mut(&surface) {
+            *pending = pending.saturating_sub(1);
+            if *pending == 0 {
+                self.deferred_submits.remove(&surface);
+            }
+        }
+    }
+
+    pub(crate) fn deferred_submit_pending(&self, surface: u64) -> bool {
+        self.deferred_submits.contains_key(&surface)
     }
 
     pub(super) fn surface_list(
@@ -1076,7 +1173,7 @@ impl PaneFlowApp {
                 let floor = std::time::Duration::from_millis(
                     self.cached_config.resolved_submit_paste_delay_ms(),
                 );
-                Self::schedule_deferred_submit(&terminal, floor, cx);
+                self.schedule_deferred_submit(&terminal, floor, cx);
             } else if let Err(reason) = terminal.read(cx).write_program_text("\r") {
                 return input_rejected_error(reason).into_value();
             }
@@ -1169,6 +1266,15 @@ impl PaneFlowApp {
 mod tests {
     use super::*;
 
+    fn unfenced_search(pattern: &str, max_matches: usize) -> SurfaceSearchRequest {
+        SurfaceSearchRequest {
+            surface_id: 0,
+            pattern: pattern.to_string(),
+            max_matches,
+            fenced: false,
+        }
+    }
+
     #[gpui::test]
     fn a_moved_tab_takes_its_session_scope_to_the_destination_workspace(
         cx: &mut gpui::TestAppContext,
@@ -1234,7 +1340,9 @@ mod tests {
             refused.message
         );
         assert!(
-            refused.message.contains("--scope all"),
+            refused.message.contains("--scope all")
+                && refused.message.contains("ipc.orchestration")
+                && !refused.message.contains("PANEFLOW_IPC_"),
             "{}",
             refused.message
         );
@@ -1242,7 +1350,12 @@ mod tests {
         let widened = serde_json::json!({ "scope_session": "0a9e5266", "scope": "all" });
         let ungranted = authorize_write_scope(&widened, false, caller, 18, Some((9, "web")))
             .expect_err("scope all needs orchestration");
-        assert!(ungranted.message.contains("PANEFLOW_IPC_ORCHESTRATION"));
+        assert!(
+            ungranted.message.contains("ipc.orchestration")
+                && !ungranted.message.contains("PANEFLOW_IPC_"),
+            "{}",
+            ungranted.message
+        );
         assert!(authorize_write_scope(&widened, true, caller, 18, Some((9, "web"))).is_ok());
 
         let unknown = serde_json::json!({ "scope_session": "deadbeef" });
@@ -1556,15 +1669,25 @@ mod tests {
 
     #[test]
     fn readable_surface_authorization_rejects_cross_workspace_targets() {
+        use super::ReadScopeSource::{CallingPane, RequestedWorkspace};
         assert_eq!(
-            super::authorize_surface_workspace(7, Some(42), Some(42)),
+            super::authorize_surface_workspace(7, Some(42), Some(42), CallingPane),
             Ok(())
         );
-        let error = super::authorize_surface_workspace(7, Some(42), Some(99))
+        let error = super::authorize_surface_workspace(7, Some(42), Some(99), RequestedWorkspace)
             .expect_err("cross-workspace read/search must fail");
         assert_eq!(error.code, super::JsonRpcError::INVALID_PARAMS);
         assert_eq!(error.message, "surface_id 7 not found in workspace_id 42");
-        assert!(super::authorize_surface_workspace(7, None, Some(99)).is_ok());
+        let refused = super::authorize_surface_workspace(7, Some(42), Some(99), CallingPane)
+            .expect_err("a pane caller cannot read another workspace");
+        assert!(
+            refused
+                .message
+                .ends_with(&paneflow_api::policy::cross_workspace_read_hint()),
+            "{}",
+            refused.message
+        );
+        assert!(super::authorize_surface_workspace(7, None, Some(99), CallingPane).is_ok());
     }
 
     #[test]
@@ -1684,6 +1807,29 @@ mod tests {
         assert_eq!(rows[0]["hooked"], true);
         assert_eq!(rows[0]["surface_id"], 42);
         assert_eq!(rows[0]["surface_name"], "backend");
+    }
+
+    #[test]
+    fn build_fleet_rows_names_no_pid_for_a_session_held_under_its_surface_key() {
+        use crate::agent_launcher::TerminalAgent;
+        use crate::ai_types::{AgentSession, AgentState, surface_session_key};
+        let mut sessions = HashMap::new();
+        let mut s = AgentSession::new(TerminalAgent::ClaudeCode, AgentState::Thinking);
+        s.surface_id = Some(42);
+        sessions.insert(surface_session_key(42), s);
+        let detected = HashSet::new();
+        let fleets = [WsFleet {
+            idx: 0,
+            sessions: &sessions,
+            detected: &detected,
+        }];
+        let rows = build_fleet_rows(&fleets, &HashMap::new(), std::time::Instant::now());
+        assert_eq!(rows[0]["surface_id"], 42);
+        assert_eq!(
+            rows[0]["pid"],
+            serde_json::Value::Null,
+            "a surface key is not a process id"
+        );
     }
 
     #[test]
@@ -2160,7 +2306,7 @@ mod tests {
         let (read_job, search_job) = cx.update(|_, cx| {
             (
                 surface_read_job(&terminal, 10, 0, false, cx),
-                surface_search_job(&terminal, "needle".to_owned(), 10, cx),
+                surface_search_job(&terminal, "needle".to_owned(), 10, false, cx),
             )
         });
         let prepared_in = started.elapsed();
@@ -2201,7 +2347,7 @@ mod tests {
             serde_json::json!(1),
         );
         let search = promote_response(
-            answer_surface_search(&backend, "output", 10, timeout),
+            answer_surface_search(&backend, &unfenced_search("output", 10), timeout),
             serde_json::json!(2),
         );
 
@@ -2228,7 +2374,11 @@ mod tests {
 
         let search = || {
             promote_response(
-                answer_surface_search(&backend, "needle", 10, Duration::from_millis(300)),
+                answer_surface_search(
+                    &backend,
+                    &unfenced_search("needle", 10),
+                    Duration::from_millis(300),
+                ),
                 serde_json::json!(3),
             )
         };
@@ -2285,10 +2435,18 @@ mod tests {
 
         let earlier_backend = backend.clone();
         let earlier = std::thread::spawn(move || {
-            answer_surface_search(&earlier_backend, "needle", 10, Duration::from_secs(5))
+            answer_surface_search(
+                &earlier_backend,
+                &unfenced_search("needle", 10),
+                Duration::from_secs(5),
+            )
         });
         std::thread::sleep(Duration::from_millis(100));
-        let later = answer_surface_search(&backend, "needle", 10, Duration::from_secs(5));
+        let later = answer_surface_search(
+            &backend,
+            &unfenced_search("needle", 10),
+            Duration::from_secs(5),
+        );
         let earlier =
             promote_response(earlier.join().expect("search thread"), serde_json::json!(4));
 
@@ -2317,7 +2475,11 @@ mod tests {
         });
 
         for _ in 0..40 {
-            let found = answer_surface_search(&backend, "needle", 50, Duration::from_secs(5));
+            let found = answer_surface_search(
+                &backend,
+                &unfenced_search("needle", 50),
+                Duration::from_secs(5),
+            );
             for hit in found["matches"].as_array().expect("matches") {
                 assert!(
                     hit["text"]

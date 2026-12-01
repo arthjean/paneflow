@@ -66,6 +66,47 @@ fn row(session: &SessionId, generation: u64, workspace: &WorkspaceId) -> Value {
     })
 }
 
+fn still_running(home: &Path, session: &SessionId, workspace: &WorkspaceId) {
+    use paneflow_config::schema::{HostInstanceToken, SessionGeneration};
+    use paneflow_host::manifest::{MANIFEST_SCHEMA_VERSION, SessionLaunch, SessionManifest};
+    let manifest = SessionManifest {
+        schema: MANIFEST_SCHEMA_VERSION,
+        session: session.clone(),
+        workspace: Some(workspace.clone()),
+        generation: SessionGeneration::FIRST,
+        host_instance: HostInstanceToken::new(),
+        cwd: "/work".to_string(),
+        launch: SessionLaunch {
+            shell: "/bin/sh".to_string(),
+            args: Vec::new(),
+            env: Default::default(),
+            cols: 80,
+            rows: 24,
+            sandbox: false,
+            sandbox_unix_scope: false,
+        },
+        lifecycle: SessionLifecycle::Running,
+        process: None,
+        process_session: None,
+        name: None,
+        title: None,
+        current_cwd: None,
+        last_hook: None,
+        hook_revision: 0,
+        generation_started_at_ms: Some(1),
+        declared_status: None,
+        program_status_capable: false,
+        runtime: None,
+        final_output: None,
+        program_resume: Default::default(),
+        host_protocol_version: paneflow_host::HOST_PROTOCOL_VERSION,
+        host_build_id: "test-build".to_string(),
+        created_at_ms: 1,
+        updated_at_ms: 2,
+    };
+    paneflow_host::manifest::write_manifest(home, &manifest).unwrap();
+}
+
 fn snapshot(worker: &Arc<Worker>, rows: Vec<Value>) {
     crate::worker::apply(worker, CoreFrame::Snapshot(rows), true);
 }
@@ -191,8 +232,10 @@ fn grants_of_live_sessions_survive_a_worker_restart() {
         running.stop();
         created.id
     };
+    still_running(home.path(), &session, &workspace);
     let running = open(home.path(), CLOSED);
     let worker = running.worker();
+    worker.reconcile_pane_grants();
     let ids: Vec<String> = worker
         .pane_grants
         .set()
@@ -534,6 +577,80 @@ fn first_surface(state: &paneflow_layout::State, index: usize) -> (u64, SessionI
             .cloned()
             .expect("the surface names a session"),
     )
+}
+
+fn split_beside(worker: &Arc<Worker>, anchor: u64, child: &SessionId) -> Value {
+    let state = worker.layout.current_state();
+    let target = state
+        .find_surface(paneflow_layout::SurfaceId(anchor))
+        .expect("the anchor is in the layout")
+        .pane;
+    let op = paneflow_layout::Op::Split {
+        target,
+        direction: paneflow_layout::Direction::Vertical,
+        edge: paneflow_layout::Edge::After,
+        pane: paneflow_layout::NewPane {
+            id: paneflow_layout::PaneId(worker.layout.reserve_id()),
+            surfaces: vec![paneflow_layout::NewSurface {
+                id: paneflow_layout::SurfaceId(worker.layout.reserve_id()),
+                definition: paneflow_config::schema::SurfaceDefinition {
+                    surface_type: Some("terminal".to_string()),
+                    session: Some(child.clone()),
+                    ..paneflow_config::schema::SurfaceDefinition::default()
+                },
+            }],
+            active: 0,
+        },
+        focus: false,
+    };
+    serde_json::to_value(op).unwrap()
+}
+
+#[test]
+fn a_split_the_window_makes_for_a_pane_is_recorded_as_spawned_by_that_pane_only_from_the_window() {
+    let home = tempfile::tempdir().unwrap();
+    let running = open_accepting(home.path(), CLOSED);
+    let worker = running.worker();
+    let cwd = tempfile::tempdir().unwrap();
+    call(
+        worker,
+        "workspace.up",
+        json!({"panes": [{"cwd": cwd.path()}]}),
+        &Principal::Window,
+    )
+    .unwrap();
+    let state = worker.layout.current_state();
+    let (anchor, parent) = first_surface(&state, state.workspaces.len() - 1);
+    let workspace = WorkspaceId::new();
+
+    let forged = SessionId::new();
+    for caller in [Principal::External, pane(&parent, &workspace)] {
+        let refused = call(
+            worker,
+            "layout.apply",
+            json!({"op": split_beside(worker, anchor, &forged), "spawned_by": parent}),
+            &caller,
+        );
+        assert!(
+            refused.is_err(),
+            "{caller:?} named the spawner: {refused:?}"
+        );
+    }
+    assert_eq!(worker.pane_grants.spawned_by(forged.as_str()), None);
+
+    let child = SessionId::new();
+    call(
+        worker,
+        "layout.apply",
+        json!({"op": split_beside(worker, anchor, &child), "spawned_by": parent}),
+        &Principal::Window,
+    )
+    .unwrap();
+    assert_eq!(
+        worker.pane_grants.spawned_by(child.as_str()).as_deref(),
+        Some(parent.to_string().as_str())
+    );
+    running.stop();
 }
 
 #[test]

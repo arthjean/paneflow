@@ -13,6 +13,7 @@ use crate::settings::components::{
     floating_shadow, inverse_fill, raised_button, select_menu_surface, surface_edge, with_alpha,
 };
 use crate::theme::UiColors;
+use crate::ui_primitives::AccessibleControlExt as _;
 use crate::ui_primitives::interface_style::{circular, frame_corner};
 use crate::ui_primitives::squircle::squircle_fill;
 use crate::ui_primitives::{ROW_RADIUS, squircle_skin};
@@ -81,6 +82,11 @@ pub(crate) enum ToastAction {
         line: Option<u32>,
         failed: bool,
     },
+    CheckoutInWorktree {
+        ws_id: u64,
+        tab_id: u64,
+        branch: String,
+    },
 }
 
 impl ToastAction {
@@ -88,7 +94,7 @@ impl ToastAction {
         match self {
             Self::OpenConfig { failed, .. } => *failed,
             Self::ReopenTab(_) | Self::OpenReleaseNotes(_) | Self::ShowSpace(_) => false,
-            Self::RetryUpdate | Self::OpenReleasesPage(_) => true,
+            Self::RetryUpdate | Self::OpenReleasesPage(_) | Self::CheckoutInWorktree { .. } => true,
         }
     }
 
@@ -100,6 +106,7 @@ impl ToastAction {
             Self::ReopenTab(_) => "Undo",
             Self::ShowSpace(_) => "Show",
             Self::OpenConfig { .. } => "Open",
+            Self::CheckoutInWorktree { .. } => "Create worktree",
         }
     }
 
@@ -111,6 +118,7 @@ impl ToastAction {
             Self::ReopenTab(_) => "undo",
             Self::ShowSpace(_) => "show-space",
             Self::OpenConfig { .. } => "open-config",
+            Self::CheckoutInWorktree { .. } => "checkout-in-worktree",
         };
         format!("toast-{slug}-{idx}")
     }
@@ -256,7 +264,7 @@ impl PaneFlowApp {
         }
     }
 
-    fn run_toast_action(
+    pub(crate) fn run_toast_action(
         &mut self,
         action: &ToastAction,
         window: &mut gpui::Window,
@@ -293,6 +301,16 @@ impl PaneFlowApp {
                 );
                 self.dismiss_toast(cx);
             }
+            ToastAction::CheckoutInWorktree {
+                ws_id,
+                tab_id,
+                branch,
+            } => {
+                if let Some((ws_idx, tab_idx)) = self.tab_position(*ws_id, *tab_id) {
+                    self.bind_tab_to_branch(ws_idx, tab_idx, branch.clone(), cx);
+                }
+                self.dismiss_toast(cx);
+            }
         }
     }
 
@@ -314,7 +332,7 @@ impl PaneFlowApp {
             return raised_button(button_id, label, fill, ink)
                 .flex_none()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(on_click)
+                .on_activate(on_click)
                 .into_any_element();
         }
         let group = SharedString::from(format!("{button_id}-squircle"));
@@ -337,7 +355,7 @@ impl PaneFlowApp {
         .aria_label(label)
         .child(label)
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_click(on_click)
+        .on_activate(on_click)
         .into_any_element()
     }
 
@@ -516,14 +534,14 @@ pub(crate) fn fire_worker_notification(
     config: &paneflow_config::schema::PaneFlowConfig,
     seen: bool,
     session_key: Option<u64>,
-    executor: gpui::BackgroundExecutor,
+    cx: &gpui::App,
 ) {
     desktop_notifications::fire_desktop_notification_for_session(
         notification,
         config,
         seen,
         session_key,
-        executor,
+        cx,
     );
 }
 
@@ -533,7 +551,7 @@ pub(crate) fn fire_agent_exit_notification(
     exit_code: i32,
     config: &paneflow_config::schema::PaneFlowConfig,
     seen: bool,
-    executor: gpui::BackgroundExecutor,
+    cx: &gpui::App,
 ) {
     desktop_notifications::fire_desktop_notification(
         DesktopNotification::agent_exited(
@@ -544,7 +562,7 @@ pub(crate) fn fire_agent_exit_notification(
         ),
         config,
         seen,
-        executor,
+        cx,
     );
 }
 

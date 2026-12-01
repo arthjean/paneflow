@@ -79,7 +79,7 @@ impl PaneFlowApp {
             Size::Small,
             ink,
         )
-        .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+        .on_activate(cx.listener(|this, _: &ClickEvent, _w, cx| {
             this.reset_theme_selection(cx);
         }));
         let preset = self.current_theme_preset();
@@ -202,7 +202,7 @@ impl PaneFlowApp {
             setting_copy(copy, ink),
             Some(
                 kit::switch(id, copy.title, on, ink)
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                    .on_activate(cx.listener(move |this, _: &ClickEvent, _window, cx| {
                         this.persist_setting(false, config_key, serde_json::Value::Bool(!on), cx);
                     }))
                     .into_any_element(),
@@ -269,7 +269,7 @@ impl PaneFlowApp {
             } else {
                 gpui::accesskit::Toggled::False
             })
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+            .on_activate(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 this.apply_theme_mode(mode, window, cx);
             }))
             .child(mockup);
@@ -353,7 +353,7 @@ impl PaneFlowApp {
             for (idx, preset) in crate::theme::PRESETS.iter().enumerate() {
                 let is_current = preset.name == current_name;
                 menu = menu.option(
-                    select_option(("theme-preset", idx), is_current, ui)
+                    select_option(("theme-preset", idx), preset.name, is_current, ui)
                         .cursor(CursorStyle::Arrow)
                         .child(theme_swatch(preset.variant(is_light)))
                         .child(
@@ -429,16 +429,21 @@ impl PaneFlowApp {
             ));
             for (idx, &style) in InterfaceStyle::ALL.iter().enumerate() {
                 menu = menu.option(
-                    select_option(("interface-style", idx), current == style, ui)
-                        .cursor(CursorStyle::Arrow)
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_color(ui.text)
-                                .child(style.label()),
-                        ),
+                    select_option(
+                        ("interface-style", idx),
+                        style.label(),
+                        current == style,
+                        ui,
+                    )
+                    .cursor(CursorStyle::Arrow)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(ui.text)
+                            .child(style.label()),
+                    ),
                     cx.listener(move |this, _: &(), _window, cx| {
                         this.general_dropdown = None;
                         this.apply_interface_style(style, cx);
@@ -525,7 +530,7 @@ impl PaneFlowApp {
             ));
             for (idx, &icon) in WorkspaceIcon::ALL.iter().enumerate() {
                 menu = menu.option(
-                    select_option(("workspace-icon", idx), current == icon, ui)
+                    select_option(("workspace-icon", idx), icon.label(), current == icon, ui)
                         .cursor(CursorStyle::Arrow)
                         .child(preview(icon))
                         .child(
@@ -623,7 +628,7 @@ impl PaneFlowApp {
                 .gap_y(px(APP_ICON_GRID_ROW_GAP));
             for (idx, &icon) in AppIcon::ALL.iter().enumerate() {
                 let is_active = current == icon;
-                let tile = app_icon_tile(idx, icon, is_active, scale_factor, ink).on_click(
+                let tile = app_icon_tile(idx, icon, is_active, scale_factor, ink).on_activate(
                     cx.listener(move |this, _: &ClickEvent, _window, cx| {
                         this.apply_app_icon(icon, cx);
                     }),
@@ -735,7 +740,7 @@ impl PaneFlowApp {
             for (idx, &style) in BackgroundStyle::ALL.iter().enumerate() {
                 let is_current = current == style;
                 menu = menu.option(
-                    select_option(("background-style", idx), is_current, ui)
+                    select_option(("background-style", idx), style.label(), is_current, ui)
                         .cursor(CursorStyle::Arrow)
                         .child(
                             div()
@@ -786,12 +791,20 @@ impl PaneFlowApp {
         window: &gpui::Window,
         cx: &mut Context<Self>,
     ) {
+        self.sync_system_theme(window.appearance(), cx);
+    }
+
+    pub(crate) fn sync_system_theme(
+        &mut self,
+        appearance: gpui::WindowAppearance,
+        cx: &mut Context<Self>,
+    ) {
         if self.theme_mode != crate::ThemeMode::System {
             return;
         }
         let name = self
             .theme_mode
-            .resolved_theme_name(self.current_theme_preset(), window.appearance());
+            .resolved_theme_name(self.current_theme_preset(), appearance);
         if self.cached_config.theme.as_deref() == Some(name) {
             return;
         }

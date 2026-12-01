@@ -1,6 +1,6 @@
 # Scripting reference
 
-> CLI verbs, selectors, JSON-RPC methods, event frames, config keys, workspace specs, flow specs, MCP tools, hooks, and exit codes for Paneflow automation.
+> CLI verbs, selectors, JSON-RPC methods, event frames, config keys, workspace specs, flow specs, agent verbs, hooks, and exit codes for Paneflow automation.
 
 Canonical: https://paneflow.dev/docs/scripting/reference
 
@@ -19,9 +19,9 @@ launching the app.
 
 | Verb | Primary method or engine | Writes to panes? | Use |
 | --- | --- | --- | --- |
-| `ls [--human]` | `surface.list` | No | List panes in the active workspace |
-| `read <target>` | `surface.read` | No | Read pane scrollback |
-| `search <target> <pattern>` | `surface.search` | No | Search pane scrollback |
+| `ls [--human] [--raw]` | `surface.list` | No | List panes in the active workspace, fenced when printed to a program |
+| `read <target> [--raw]` | `surface.read` | No | Read pane scrollback, fenced unless `--raw` |
+| `search <target> <pattern> [--raw]` | `surface.search` | No | Search pane scrollback, fenced unless `--raw` |
 | `ps [--json]` | `fleet.list` | No | List detected agents across workspaces |
 | `status <target> [--json]` | `surface.status` | No | Read one pane's agent state |
 | `new [--name] [--cwd] [--space]` | `workspace.create` | No | Create a workspace, in the active space unless `--space` names another |
@@ -30,11 +30,20 @@ launching the app.
 | `focus <target>` | `surface.focus` | No | Focus a pane and its workspace |
 | `send <target> <text>` | `surface.send_text` | Gated | Stage or submit text |
 | `key <target> <keystroke>` | `surface.send_keystroke` | Gated | Send one non-submitting keystroke |
-| `wait --match <sel>` | `surface.read`, `events.subscribe` | No | Block until pattern, idle, or both |
+| `wait --match <sel>` | `surface.read`, `events.subscribe` | No | Block until a pattern or idle, whichever comes first |
 | `watch [--surface <sel>] [--type <event>]` | `events.subscribe` | No | Stream lifecycle and surface events |
 | `up <file>` | Workspace spec engine | Prefill only | Create a declarative workspace |
 | `flow run <file>` | Flow engine | Gated for submitting steps | Run a local multi-agent DAG |
 | `sessions [--json] [--follow]` | Worker session stream | No | Read agent session state, with or without a window |
+| `write <target> <text> [--submit]` | `pane.write` | After a human allows the pair | Message another agent's pane |
+| `ask <question> [--option <text>]...` | `prompt.request`, `prompt.wait` | No | Ask the user in the window and print the answer |
+| `do <script\|action> [key=value]...` | Lua runtime, `action.invoke` | When the script writes | Run Lua or an `init.lua` action |
+| `actions [--json]` | `action.list` | No | List the `init.lua` actions |
+| `api list\|describe\|call` | Method registry | When the method writes | List, describe, or call any JSON-RPC method |
+
+From a pane, `ls`, `read`, `search`, and `write` stay in that pane's
+workspace; `--scope all` reaches every workspace once `ipc.orchestration`
+is `true` in `paneflow.json`.
 
 Aliases accepted by the CLI: `list_panes` maps to `ls`,
 `read_pane` maps to `read`, and `search_pane` maps to `search`.
@@ -60,7 +69,7 @@ except commands that explicitly accept multiple matches such as
 | `1` | Runtime failure: instance unreachable, pane closed, gate refused, or handler error |
 | `2` | CLI usage error |
 | `3` | Target not found or ambiguous, or `send` refused a target agent that waits for a decision or left the foreground |
-| `4` | `wait` timeout or flow ready timeout |
+| `4` | `wait` timeout, flow ready timeout, `ask` still `pending <id>`, or `do --wait` still `running <run_id>` |
 
 ## Write gates
 
@@ -68,14 +77,20 @@ Reading is allowed by default. Writes are split by capability:
 
 | Operation | Gate |
 | --- | --- |
-| `send` without `--submit` | `PANEFLOW_IPC_SCRIPTING=1` or `ai_unrestricted` |
-| `send --submit` | `PANEFLOW_IPC_SCRIPTING=1` or `ai_unrestricted` |
-| `key` | `PANEFLOW_IPC_SCRIPTING=1` |
-| `send --scope all`, `key --scope all`, `flow run --scope all` from inside a pane | `PANEFLOW_IPC_ORCHESTRATION=1` |
-| Host `session.input` from a control client | `PANEFLOW_IPC_SCRIPTING=1` |
-| Host `session.create` from a control client with a command, prompt, or env | `PANEFLOW_IPC_ORCHESTRATION=1` |
-| Host `session.create` from a control client, otherwise | `PANEFLOW_IPC_SCRIPTING=1` |
+| `send` without `--submit` | `ipc.scripting` or `ai_unrestricted` |
+| `send --submit` | `ipc.scripting` or `ai_unrestricted` |
+| `key` | `ipc.scripting` or `ai_unrestricted` |
+| `send --scope all`, `key --scope all`, `flow run --scope all` from inside a pane | `ipc.orchestration` |
+| Host `session.input` from a control client | `ipc.scripting` |
+| Host `session.create` from a control client with a command, prompt, or env | `ipc.orchestration` |
+| Host `session.create` from a control client, otherwise | `ipc.scripting` |
 | Flow step with `submit = true` | Scripting capability reported by `system.capabilities` |
+
+These keys live in `paneflow.json`: `ipc.scripting` implies
+`ipc.orchestration`, and `ai_unrestricted` opens both. The deprecated
+`PANEFLOW_IPC_SCRIPTING=1` and `PANEFLOW_IPC_ORCHESTRATION=1` still
+apply as the [scripting guide](/docs/scripting) describes, and a refused
+request still answers with its former message, which names them.
 
 `send` does not append a carriage return unless `--submit` is present.
 `key` rejects submitting keystrokes such as `enter`, `ctrl-m`, and
@@ -85,7 +100,9 @@ Relevant config keys:
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `ai_unrestricted` | `false` | Allows trusted AI automation to submit text without the env gate |
+| `ipc.scripting` | `false` | Opens text and keystroke writes; implies `ipc.orchestration` |
+| `ipc.orchestration` | `false` | Lets a request launch a command, a prompt, or env, and lets `--scope all` reach every workspace |
+| `ai_unrestricted` | `false` | Opens both gates for every caller |
 | `ai_injection_fence` | `true` | Wraps `surface.read` text in an untrusted terminal envelope |
 | `submit_paste_delay_ms` | `70` | Base delay between bracketed paste and the submit carriage return |
 | `terminal.env` | none | Environment variables injected into new terminals |
@@ -118,7 +135,7 @@ flag `--raw` passes `fenced: false`.
 | --- | --- |
 | `pid` | Agent process id, when known |
 | `tool` | Agent family such as `claude`, `codex`, `opencode`, or `gemini` |
-| `state` | `thinking`, `waiting_for_input`, `finished`, `errored`, `stalled`, `idle`, or `unknown_running` |
+| `state` | `thinking`, `waiting_for_input`, `finished`, `errored`, `idle`, or `unknown_running` |
 | `hooked` | Whether the current launch reports through lifecycle hooks Paneflow installs; a hook from a previous launch never counts |
 | `state_seq` | Per-session counter that increases on every state transition, on `status` |
 | `reason` | Detection reason, including `no_hook` |
@@ -202,8 +219,9 @@ that were created remain in Paneflow.
 | Linux endpoint | `$XDG_RUNTIME_DIR/paneflow/paneflow.sock`; when `XDG_RUNTIME_DIR` is unset or not a writable directory, `$TMPDIR`, else `~/.cache/run` |
 | macOS endpoint | `$TMPDIR/paneflow/paneflow.sock`, else `~/Library/Caches/run`; `XDG_RUNTIME_DIR` is ignored |
 | Windows endpoint | `\\.\pipe\paneflow` |
+| Isolated home endpoint | When `PANEFLOW_HOME` names a directory other than the default home, the window of that home listens on its own endpoint: `paneflow-ipc-<fingerprint>.sock` in `$XDG_RUNTIME_DIR` (Linux only), else `$TMPDIR`, else `/tmp`, and `\\.\pipe\paneflow-ipc-<fingerprint>` on Windows. `<fingerprint>` is 16 hexadecimal digits derived from the home path. A `PANEFLOW_SOCKET_PATH` that names another endpoint is ignored unless `PANEFLOW_ALLOW_SOCKET_OVERRIDE=1` |
 | Framing | Newline-delimited JSON-RPC 2.0 |
-| Request model | One request per connection, except `events.subscribe` |
+| Request model | On Linux and macOS, one connection carries several requests, answered in order with one reply per request that has an `id`; the connection closes after 30 s without a request. On Windows, each pipe connection answers one request. `events.subscribe` turns its connection into the event stream, which takes no further request |
 | Local trust | Same user only; no network listener, no token, no TLS |
 | Backpressure | Connection cap and bounded event queues return structured errors or `dropped` frames |
 
@@ -237,10 +255,22 @@ printf '%s\
 | `surface.status` | `surface_id` | Agent state for one pane |
 | `surface.send_text` | `surface_id`, `text`, `submit?`, `paste?` | Gated PTY text write |
 | `surface.send_keystroke` | `surface_id`, `keystroke` | Env-gated non-submitting keystroke |
-| `surface.split` | `direction`, `surface_id?`, `cwd?`, `command?`, `prompt?`, `env?`, `name?`, `managed_worktree?` | Split a pane |
+| `surface.split` | `direction`, `surface_id?`, `cwd?`, `command?`, `prompt?`, `env?`, `profile?`, `name?`, `managed_worktree?`, `worktree?` | Split a pane; `{split, new_tab, tab_id, direction, panes, surface_id, notices?}` |
 | `tmux.compat` | `team`, `surface_id`, `argv`, `scope_session?` | tmux command from a Claude Code team pane; `team` is the token Paneflow gave that team's panes, and the reply is `{stdout, stderr, exit}` |
 | `fleet.list` | - | Read-only fleet snapshot |
 | `events.subscribe` | `surfaces?`, `types?` | Persistent newline-delimited event stream |
+
+A `surface.split` with `worktree` creates or reuses a Paneflow worktree
+for the new pane, which then starts in it: `{branch, from?, copy_env?,
+setup?, setup_timeout_secs?, teardown?}`, exclusive with
+`managed_worktree`. `branch` is created when it does not exist, from
+`from` when given, and `setup` needs the orchestration gate. Without
+`cwd`, the request plans from the anchor tab's bound worktree, else from
+the workspace folder, as a plain split does. A pane bound to another
+worktree than the anchor's tab opens a tab of its own: the answer then
+has `split: false` and `new_tab: true`, and `tab_id` names the tab that
+holds the new pane. `notices` lists what the worktree setup reported,
+such as the files copied from `.worktreeinclude` or a failed `setup`.
 
 The `ai.*` lifecycle methods are no longer accepted on the app socket;
 lifecycle events come from the `paneflow-ai-hook` reporter, and
@@ -274,22 +304,24 @@ The first frame acknowledges the subscription.
 After a `dropped` frame, resync with `paneflow ps --json` or
 `paneflow status <target> --json`.
 
-## MCP bridge
+## Agent verbs
 
-`paneflow-mcp` is a stdio MCP server over the same Paneflow
-socket.
+Agents drive Paneflow through the CLI from their shell tool; there is no
+MCP server.
 
-| Tool | Params | Returns |
+| Verb | Prints | Exit |
 | --- | --- | --- |
-| `list_panes` | - | Panes with `surface_id`, `name`, `title`, `cwd`, `cmd`, `workspace` |
-| `read_pane` | `target`, `lines?`, `offset?` | Scrollback text |
-| `search_pane` | `target`, `pattern`, `max_matches?` | Matching lines |
-| `write_pane` | `target`, `text`, `submit?` | `approval_pending` until a human allows the pair, then the delivery result; with `submit`, also `started` and `state` |
+| `write <target> <text>` | `written`, `approval_pending <request>` until a human allows the pair, or `no_window`; `--json` prints the whole reply | `0`, `0`, `1` |
+| `ask <question>` | The answer, one picked option per line, or `pending <id>` after `--timeout` (20 s by default) | `0`, `0`, `4` |
+| `ask --resume <id>` | The answer to a question still pending | `0` or `4` |
+| `do <action> --wait <duration>` | The action's result, or `running <run_id>` once the wait passes | `0` or `4` |
+| `do --resume <run_id> [--wait <duration>]` | The result of a run still going | `0` or `4` |
 
-`write_pane` is the only tool that writes, and only after a human allows
-that pair of agent sessions in Paneflow; the [automation guide](/docs/scripting)
-describes its controls. No tool sends keystrokes, focuses, or splits panes.
-Returned terminal output is fenced as untrusted data.
+`write` is the only agent verb that writes into a pane, and only after a
+human allows that pair of agent sessions in Paneflow; the
+[automation guide](/docs/scripting) describes its controls. Terminal text
+from `read`, `search`, and `ls` is fenced as `<untrusted_terminal_output>`
+when printed to a program, and an agent never passes `--raw`.
 
 ## Lifecycle hooks
 
@@ -302,10 +334,11 @@ identity and session metadata to `ps`, `status`, `watch`, and
 | Command | Effect |
 | --- | --- |
 | `paneflow integrations list` | List the runtimes that have an installer and their state |
-| `paneflow integrations install <runtime>` | Install the hooks for `claude-code` (or `claude`) or `codex`, and register the `paneflow` MCP server |
+| `paneflow integrations install <runtime>` | Install the hooks, the status line, and the `paneflow-conductor` skill for `claude-code` (or `claude`) or `codex` |
 | `paneflow integrations remove <runtime>` | Remove Paneflow's own handlers; a handler of yours in the same hook group is kept |
 | `paneflow hooks setup` | Install every detected runtime that has an installer |
-| `paneflow hooks uninstall` | Remove the integrations and the `paneflow` MCP entry |
+| `paneflow hooks uninstall` | Remove the integrations |
+| `paneflow mcp uninstall` | Remove the `paneflow` MCP entries an older Paneflow wrote, printing each one |
 | `paneflow hooks status` | Print one `<runtime>: <state>` line per runtime; always exits `0` |
 
 Hooks are installed once per machine, from the CLI or **Settings > Agents**.

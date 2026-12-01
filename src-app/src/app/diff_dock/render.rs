@@ -91,8 +91,7 @@ pub(super) fn render_diff_tab_strip(
     cx: &mut Context<PaneFlowApp>,
 ) -> AnyElement {
     let chip_radius = CardShape::from(frame).tab_chip_radius();
-    let mut chips = div()
-        .id("diff-dock-tab-chips")
+    let mut chips = crate::pane::tab_list(div().id("diff-dock-tab-chips"), DOCK_TABS_LABEL)
         .flex()
         .flex_row()
         .items_center()
@@ -104,8 +103,11 @@ pub(super) fn render_diff_tab_strip(
     for (index, tab) in tabs.iter().enumerate() {
         chips = chips.child(render_diff_tab(
             tab,
-            index,
-            index == active,
+            crate::pane::TabPlace {
+                index,
+                count: tabs.len(),
+                selected: index == active,
+            },
             close_armed == Some(index),
             chip_radius,
             ui,
@@ -159,34 +161,21 @@ pub(super) fn render_diff_tab_strip(
                 )),
         )
         .child(
-            squircle_skin(
-                div()
-                    .id("diff-dock-tab-new")
-                    .flex_none()
-                    .size(px(28.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor(CursorStyle::PointingHand),
-                "diff-dock-tab-new-group",
-                ROW_RADIUS,
-                open.then_some(rail_hover),
-                Some(rail_hover),
-            )
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
-                this.toggle_diff_new_tab_menu(!open, cx);
-            }))
-            .child(
-                svg()
-                    .size(px(14.))
-                    .flex_none()
-                    .path("icons/dock/add-01.svg")
-                    .text_color(ui.muted),
-            )
-            .when(open, |trigger| {
-                trigger.child(render_diff_new_tab_menu(ui, can_reopen, cx))
-            }),
+            new_tab_trigger(open, rail_hover)
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_activate(cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                    this.toggle_diff_new_tab_menu(!open, cx);
+                }))
+                .child(
+                    svg()
+                        .size(px(14.))
+                        .flex_none()
+                        .path("icons/dock/add-01.svg")
+                        .text_color(ui.muted),
+                )
+                .when(open, |trigger| {
+                    trigger.child(render_diff_new_tab_menu(ui, can_reopen, cx))
+                }),
         )
         .child(render_diff_header_icon_button(
             "diff-dock-agent-sessions",
@@ -221,10 +210,55 @@ pub(super) fn render_diff_tab_strip(
         .into_any_element()
 }
 
+pub(super) const NEW_TAB_LABEL: &str = "New dock tab";
+
+fn new_tab_trigger(open: bool, rail_hover: Hsla) -> gpui::Stateful<gpui::Div> {
+    squircle_skin(
+        div()
+            .id("diff-dock-tab-new")
+            .flex_none()
+            .size(px(28.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor(CursorStyle::PointingHand),
+        "diff-dock-tab-new-group",
+        ROW_RADIUS,
+        open.then_some(rail_hover),
+        Some(rail_hover),
+    )
+    .role(gpui::accesskit::Role::Button)
+    .aria_label(NEW_TAB_LABEL)
+    .aria_expanded(open)
+}
+
+pub(super) const DOCK_TABS_LABEL: &str = "Dock tabs";
+
+pub(super) const UNSAVED_TAB_DESCRIPTION: &str = "Unsaved changes";
+
+fn dock_tab_chip(
+    title: &str,
+    place: crate::pane::TabPlace,
+    dirty: bool,
+    group: SharedString,
+    chip_radius: Option<Pixels>,
+) -> gpui::Stateful<gpui::Div> {
+    crate::pane::expose_tab(
+        crate::pane::unified_tab_chip(
+            SharedString::from(format!("diff-dock-tab-{}", place.index)),
+            group,
+            place.selected,
+            chip_radius,
+        ),
+        title.to_string(),
+        place,
+    )
+    .when(dirty, |chip| chip.aria_description(UNSAVED_TAB_DESCRIPTION))
+}
+
 fn render_diff_tab(
     tab: &DiffDockTab,
-    index: usize,
-    active: bool,
+    place: crate::pane::TabPlace,
     close_armed: bool,
     chip_radius: Option<Pixels>,
     ui: crate::theme::UiColors,
@@ -243,6 +277,7 @@ fn render_diff_tab(
                 truncate_tab_label(&name),
                 view.path().display().to_string(),
                 view.is_dirty(),
+                name,
             ))
         }
         _ => None,
@@ -259,15 +294,21 @@ fn render_diff_tab(
             let title = view.read(cx).title();
             ("icons/world.svg", truncate_page_title(&title), Some(title))
         }
-        (_, Some((icon, label, path, _))) => (*icon, label.clone(), Some(path.clone())),
+        (_, Some((icon, label, path, _, _))) => (*icon, label.clone(), Some(path.clone())),
         _ => ("icons/dock/file-code.svg", "File".to_string(), None),
+    };
+    let title = match &file {
+        Some((_, _, _, _, name)) => name.clone(),
+        None => label.clone(),
     };
     let tooltip = tooltip.unwrap_or_else(|| label.clone());
     let closes_on_middle_click = matches!(
         tab,
         DiffDockTab::File(_) | DiffDockTab::PendingFile | DiffDockTab::Browser(_)
     );
-    let dirty = file.is_some_and(|(_, _, _, dirty)| dirty);
+    let dirty = file.as_ref().is_some_and(|(_, _, _, dirty, _)| *dirty);
+    let index = place.index;
+    let active = place.selected;
     let text = if active { ui.text } else { ui.muted };
     let group = SharedString::from(format!("diff-dock-tab-{index}-group"));
     let icon_element = match tab {
@@ -315,54 +356,48 @@ fn render_diff_tab(
             .into_any_element()
     };
 
-    crate::pane::unified_tab_chip(
-        SharedString::from(format!("diff-dock-tab-{index}")),
-        group.clone(),
-        active,
-        chip_radius,
-    )
-    .min_w(px(64.))
-    .max_w(px(208.))
-    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-        this.select_diff_tab(index, cx);
-        this.focus_diff_tab(index, window, cx);
-    }))
-    .on_aux_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-        if event.is_right_click() {
-            if let Some(position) = event.mouse_position() {
-                this.open_diff_tab_menu(Some(index), position, cx);
-            }
-            cx.stop_propagation();
-        } else if event.is_middle_click() && closes_on_middle_click {
-            this.request_close_diff_tab(index, window, cx);
-            cx.stop_propagation();
-        }
-    }))
-    .delayed_tooltip(crate::ui_primitives::text_tooltip(tooltip))
-    .child(icon_element)
-    .child(
-        crate::pane::unified_tab_label(text)
-            .flex_initial()
-            .child(label),
-    )
-    .child(
-        crate::pane::tab_close_button(
-            SharedString::from(format!("diff-dock-tab-close-{index}")),
-            chip_radius.is_none(),
-        )
-        .when(!dirty && !close_armed, |button| {
-            button
-                .invisible()
-                .group_hover(group.clone(), |style| style.visible())
-        })
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-            this.request_close_diff_tab(index, window, cx);
-            cx.stop_propagation();
+    dock_tab_chip(&title, place, dirty, group.clone(), chip_radius)
+        .min_w(px(64.))
+        .max_w(px(208.))
+        .on_activate(cx.listener(move |this, _: &ClickEvent, window, cx| {
+            this.select_diff_tab(index, cx);
+            this.focus_diff_tab(index, window, cx);
         }))
-        .child(mark),
-    )
-    .into_any_element()
+        .on_aux_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+            if event.is_right_click() {
+                if let Some(position) = event.mouse_position() {
+                    this.open_diff_tab_menu(Some(index), position, cx);
+                }
+                cx.stop_propagation();
+            } else if event.is_middle_click() && closes_on_middle_click {
+                this.request_close_diff_tab(index, window, cx);
+                cx.stop_propagation();
+            }
+        }))
+        .delayed_tooltip(crate::ui_primitives::text_tooltip(tooltip))
+        .child(icon_element)
+        .child(
+            crate::pane::unified_tab_label(text)
+                .flex_initial()
+                .child(label),
+        )
+        .child(
+            crate::pane::tab_close_button(
+                SharedString::from(format!("diff-dock-tab-close-{index}")),
+                chip_radius.is_none(),
+                &title,
+            )
+            .when(!dirty && !close_armed, |button| {
+                crate::pane::hide_until_hover(button, &group)
+            })
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_activate(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                this.request_close_diff_tab(index, window, cx);
+                cx.stop_propagation();
+            }))
+            .child(mark),
+        )
+        .into_any_element()
 }
 
 fn icon_is_colored(icon: &str) -> bool {
@@ -453,7 +488,7 @@ pub(crate) fn render_diff_header_icon_button(
     squircle_skin(button, group, ROW_RADIUS, None, Some(hover))
         .accessible_control(gpui::accesskit::Role::Button, label)
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_click(on_click)
+        .on_activate(on_click)
         .child(svg().size(px(14.)).flex_none().path(icon).text_color(color))
 }
 
@@ -468,6 +503,32 @@ const LAYOUT_SPLIT_ICON: &str = icon::LAYOUT;
 const CHANGES_TREE_ICON: &str = "icons/dock/folder-tree.svg";
 
 fn toolbar_toggle(
+    id: &'static str,
+    label: &'static str,
+    icon: &'static str,
+    height: f32,
+    pressed: bool,
+    ui: crate::theme::UiColors,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
+) -> gpui::Stateful<gpui::Div> {
+    toolbar_control(
+        gpui::accesskit::Role::Button,
+        id,
+        label,
+        icon,
+        height,
+        pressed,
+        ui,
+        on_click,
+    )
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the toolbar_toggle arguments plus the accessibility role"
+)]
+fn toolbar_control(
+    role: gpui::accesskit::Role,
     id: &'static str,
     label: &'static str,
     icon: &'static str,
@@ -491,9 +552,9 @@ fn toolbar_toggle(
         pressed.then_some(hover),
         Some(hover),
     )
-    .accessible_control(gpui::accesskit::Role::Button, label)
+    .accessible_control(role, label)
     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-    .on_click(on_click)
+    .on_activate(on_click)
     .child(
         svg()
             .size(px(TOOLBAR_ICON))
@@ -508,24 +569,74 @@ fn render_layout_segments(
     ui: crate::theme::UiColors,
     cx: &mut Context<PaneFlowApp>,
 ) -> gpui::Stateful<gpui::Div> {
-    let unified = toolbar_toggle(
-        "diff-dock-layout-unified",
-        "Unified diff view",
-        LAYOUT_UNIFIED_ICON,
-        TOOLBAR_SEGMENT_HEIGHT,
+    let unified = layout_segment(
+        LayoutSegment::Unified,
         !split,
         ui,
         cx.listener(|this, _: &ClickEvent, _w, cx| this.set_diff_dock_split(false, cx)),
     );
-    let side_by_side = toolbar_toggle(
-        "diff-dock-layout-split",
-        "Split diff view",
-        LAYOUT_SPLIT_ICON,
-        TOOLBAR_SEGMENT_HEIGHT,
+    let side_by_side = layout_segment(
+        LayoutSegment::Split,
         split,
         ui,
         cx.listener(|this, _: &ClickEvent, _w, cx| this.set_diff_dock_split(true, cx)),
     );
+    layout_segment_group(ui).child(unified).child(side_by_side)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LayoutSegment {
+    Unified,
+    Split,
+}
+
+impl LayoutSegment {
+    fn id(self) -> &'static str {
+        match self {
+            Self::Unified => "diff-dock-layout-unified",
+            Self::Split => "diff-dock-layout-split",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Unified => "Unified diff view",
+            Self::Split => "Split diff view",
+        }
+    }
+
+    fn icon(self) -> &'static str {
+        match self {
+            Self::Unified => LAYOUT_UNIFIED_ICON,
+            Self::Split => LAYOUT_SPLIT_ICON,
+        }
+    }
+}
+
+fn layout_segment(
+    segment: LayoutSegment,
+    selected: bool,
+    ui: crate::theme::UiColors,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
+) -> gpui::Stateful<gpui::Div> {
+    toolbar_control(
+        gpui::accesskit::Role::RadioButton,
+        segment.id(),
+        segment.label(),
+        segment.icon(),
+        TOOLBAR_SEGMENT_HEIGHT,
+        selected,
+        ui,
+        on_click,
+    )
+    .aria_toggled(if selected {
+        gpui::accesskit::Toggled::True
+    } else {
+        gpui::accesskit::Toggled::False
+    })
+}
+
+fn layout_segment_group(ui: crate::theme::UiColors) -> gpui::Stateful<gpui::Div> {
     squircle_skin(
         div()
             .id("diff-dock-layout")
@@ -541,8 +652,8 @@ fn render_layout_segments(
         Some(with_alpha(ui.text, 0.05)),
         None,
     )
-    .child(unified)
-    .child(side_by_side)
+    .role(gpui::accesskit::Role::RadioGroup)
+    .aria_label("Diff view")
 }
 
 pub(super) fn render_diff_files_toolbar(
@@ -756,6 +867,44 @@ pub(super) fn diff_panel_centered(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::accesskit::{Action, Node, Role, Toggled};
+
+    fn exposed<E: gpui::Element>(element: &E) -> (Role, Node) {
+        let role = element
+            .a11y_role()
+            .expect("the element exposes an accessibility role");
+        let mut node = Node::new(role);
+        element.write_a11y_info(&mut node);
+        (role, node)
+    }
+
+    #[test]
+    fn the_unified_and_split_buttons_are_a_radio_pair_that_checks_the_active_view() {
+        let ui = crate::theme::ui_colors();
+        let (role, node) = exposed(&layout_segment_group(ui));
+        assert_eq!(role, Role::RadioGroup);
+        assert_eq!(node.label(), Some("Diff view"));
+        for split in [false, true] {
+            for (segment, selected) in [
+                (LayoutSegment::Unified, !split),
+                (LayoutSegment::Split, split),
+            ] {
+                let (role, node) = exposed(&layout_segment(segment, selected, ui, |_, _, _| {}));
+                assert_eq!(role, Role::RadioButton, "{segment:?}");
+                assert_eq!(node.label(), Some(segment.label()));
+                assert_eq!(
+                    node.toggled(),
+                    Some(if selected {
+                        Toggled::True
+                    } else {
+                        Toggled::False
+                    }),
+                    "{segment:?} with split {split}"
+                );
+                assert!(node.supports_action(Action::Click), "{segment:?}");
+            }
+        }
+    }
 
     #[test]
     fn the_dock_card_takes_the_terminal_card_color_under_a_material() {
@@ -777,6 +926,23 @@ mod tests {
                     crate::pane::pane_card_background(&theme, blended, true)
                 );
             }
+        }
+    }
+
+    #[test]
+    fn the_dock_plus_is_a_named_button_that_reports_its_menu() {
+        use crate::ui_primitives::AccessibleControlExt as _;
+        use gpui::accesskit::{Action, Node, Role};
+        for open in [false, true] {
+            let button =
+                new_tab_trigger(open, crate::theme::ui_colors().subtle).on_activate(|_, _, _| {});
+            let role = gpui::Element::a11y_role(&button).expect("a role");
+            let mut node = Node::new(role);
+            gpui::Element::write_a11y_info(&button, &mut node);
+            assert_eq!(role, Role::Button);
+            assert_eq!(node.label(), Some(NEW_TAB_LABEL));
+            assert_eq!(node.is_expanded(), Some(open));
+            assert!(node.supports_action(Action::Click));
         }
     }
 
@@ -826,5 +992,55 @@ mod tests {
         assert!(cut.starts_with("A very long page"), "got {cut}");
         assert!(cut.ends_with('…'));
         assert!(cut.chars().count() <= TAB_LABEL_MAX_CHARS);
+    }
+
+    #[test]
+    fn the_dock_tabs_are_a_tab_list_whose_tabs_select_and_close_by_name() {
+        use crate::ui_primitives::AccessibleControlExt as _;
+        use gpui::accesskit::{Action, Node, Role};
+        fn exposed<E: gpui::Element>(element: &E) -> (Role, Node) {
+            let role = gpui::Element::a11y_role(element).expect("a role");
+            let mut node = Node::new(role);
+            gpui::Element::write_a11y_info(element, &mut node);
+            (role, node)
+        }
+        let (role, node) = exposed(&crate::pane::tab_list(
+            div().id("diff-dock-tab-chips"),
+            DOCK_TABS_LABEL,
+        ));
+        assert_eq!(role, Role::TabList);
+        assert_eq!(node.label(), Some(DOCK_TABS_LABEL));
+        let tabs = [
+            ("Changes", false),
+            ("a_very_long_module_name_here.rs", true),
+        ];
+        for (index, (title, dirty)) in tabs.into_iter().enumerate() {
+            let selected = index == 1;
+            let place = crate::pane::TabPlace {
+                index,
+                count: tabs.len(),
+                selected,
+            };
+            let chip =
+                dock_tab_chip(title, place, dirty, "group".into(), None).on_activate(|_, _, _| {});
+            let (role, node) = exposed(&chip);
+            assert_eq!(role, Role::Tab, "{title}");
+            assert_eq!(node.label(), Some(title));
+            assert_eq!(node.is_selected(), Some(selected), "{title}");
+            assert_eq!(node.position_in_set(), Some(index + 1), "{title}");
+            assert_eq!(node.size_of_set(), Some(tabs.len()), "{title}");
+            assert_eq!(
+                node.description(),
+                dirty.then_some(UNSAVED_TAB_DESCRIPTION),
+                "{title}"
+            );
+            assert!(node.supports_action(Action::Click), "{title}");
+            let close = crate::pane::tab_close_button("close".into(), true, title)
+                .on_activate(|_, _, _| {});
+            let (role, node) = exposed(&close);
+            assert_eq!(role, Role::Button, "{title}");
+            assert_eq!(node.label(), Some(format!("Close {title}").as_str()));
+            assert!(node.supports_action(Action::Click), "{title}");
+        }
     }
 }

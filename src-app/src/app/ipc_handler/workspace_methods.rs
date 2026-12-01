@@ -287,40 +287,10 @@ pub(super) fn parse_managed_worktree(
 }
 
 pub(crate) fn canonicalize_workspace_cwd(raw: &str) -> Result<std::path::PathBuf, JsonRpcError> {
-    let expanded = expand_tilde(raw);
-    let canonical = std::fs::canonicalize(&expanded).map_err(|e| {
-        JsonRpcError::invalid_params(format!("cwd does not exist or is unreadable: {raw} ({e})"))
-    })?;
-    let meta = std::fs::metadata(&canonical).map_err(|e| {
-        JsonRpcError::invalid_params(format!("cwd metadata read failed for {raw}: {e}"))
-    })?;
-    if !meta.is_dir() {
-        return Err(JsonRpcError::invalid_params(format!(
-            "cwd is not a directory: {raw}"
-        )));
-    }
-    let spawn_cwd = crate::runtime_paths::strip_verbatim_prefix(canonical.clone());
-    log::info!(
-        "ipc::workspace.create: canonical cwd resolved {raw:?} -> {canonical:?}; spawn cwd {spawn_cwd:?}"
-    );
+    let spawn_cwd =
+        paneflow_launch::cwd::canonical_dir(raw).map_err(JsonRpcError::invalid_params)?;
+    log::info!("ipc::workspace.create: cwd resolved {raw:?} -> {spawn_cwd:?}");
     Ok(spawn_cwd)
-}
-
-fn expand_tilde(raw: &str) -> PathBuf {
-    expand_tilde_with_home(raw, dirs::home_dir().as_deref())
-}
-
-fn expand_tilde_with_home(raw: &str, home: Option<&std::path::Path>) -> PathBuf {
-    match raw {
-        "~" => home
-            .map(std::path::Path::to_path_buf)
-            .unwrap_or_else(|| PathBuf::from(raw)),
-        _ => raw
-            .strip_prefix("~/")
-            .or_else(|| raw.strip_prefix("~\\"))
-            .and_then(|rest| home.map(|home| home.join(rest)))
-            .unwrap_or_else(|| PathBuf::from(raw)),
-    }
 }
 
 pub(super) fn prompt_input(prompt: &str) -> std::borrow::Cow<'_, str> {
@@ -365,11 +335,43 @@ impl PaneFlowApp {
         params: &serde_json::Value,
         cx: &mut Context<Self>,
     ) -> IpcReply {
-        let request = match workspace_up_request(params, self.ipc_gates) {
-            Ok(request) => request,
-            Err(error) => return IpcReply::Ready(error.into_value()),
-        };
-        IpcReply::Async(cx.spawn(async move |this, cx: &mut gpui::AsyncApp| {
+        match workspace_up_request(params, self.ipc_gates) {
+            Ok(request) => IpcReply::Async(self.spawn_workspace_up(request, cx)),
+            Err(error) => IpcReply::Ready(error.into_value()),
+        }
+    }
+
+    pub(crate) fn launch_workspace_up_for_user(
+        &mut self,
+        params: &serde_json::Value,
+        cx: &mut Context<Self>,
+    ) -> Result<gpui::Task<Result<usize, String>>, String> {
+        let request = workspace_up_request(params, paneflow_api::Gates::OPEN)
+            .map_err(|error| error.message)?;
+        let reply = self.spawn_workspace_up(request, cx);
+        Ok(cx.spawn(async move |_, _| {
+            let reply = reply.await;
+            match reply.get(JSONRPC_ERROR_KEY) {
+                Some(error) => Err(error
+                    .get("message")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("the workspace could not be created")
+                    .to_string()),
+                None => reply
+                    .get("index")
+                    .and_then(serde_json::Value::as_u64)
+                    .and_then(|idx| usize::try_from(idx).ok())
+                    .ok_or_else(|| "the workspace could not be created".to_string()),
+            }
+        }))
+    }
+
+    fn spawn_workspace_up(
+        &mut self,
+        request: WorkspaceUpRequest,
+        cx: &mut Context<Self>,
+    ) -> gpui::Task<serde_json::Value> {
+        cx.spawn(async move |this, cx: &mut gpui::AsyncApp| {
             let (request, prepared) = match smol::unblock(move || request.prepare_worktrees()).await
             {
                 Ok(prepared) => prepared,
@@ -397,7 +399,7 @@ impl PaneFlowApp {
                 reply["notices"] = serde_json::json!(prepared.notices);
             }
             reply
-        }))
+        })
     }
 
     pub(super) fn workspace_create_reply(
@@ -583,10 +585,11 @@ impl PaneFlowApp {
             .or_else(|| planned.iter().find_map(|p| p.cwd.clone()))
             .unwrap_or_else(crate::launch_cwd::implicit_launch_cwd);
         let mut ws = Workspace::restored_with_id(ws_id, &name, ws_cwd, tabs, active_tab);
-        ws.managed_worktrees = managed_worktrees;
+        ws.managed_worktrees = self.not_yet_managed(managed_worktrees);
         Self::spawn_initial_git_stats(ws_id, ws.cwd.clone(), cx);
         let idx = self.add_workspace_in(ws, space, cx);
         self.activate_workspace_without_window(idx, cx);
+        self.enforce_worktree_limit(cx);
         if let Some(pane) = requested_focus.and_then(|i| panes.get(i)) {
             self.pending_pane_focus = Some(pane.clone());
         }
@@ -838,6 +841,7 @@ impl PaneFlowApp {
                 return JsonRpcError::confirmation_required(refusal.message()).into_value();
             }
         }
+        layout.adopt_surface_names();
         match self.apply_layout_from_json(&mut layout, cx) {
             Ok(()) => {
                 let panes = self.active_workspace().map_or(0, |ws| ws.pane_count());
@@ -1102,32 +1106,6 @@ mod tests {
             .expect("real dir must canonicalize");
         assert!(resolved.is_absolute());
         assert!(resolved.is_dir());
-    }
-
-    #[test]
-    fn workspace_cwd_expands_home_prefix_before_canonicalize() {
-        let home = PathBuf::from(if cfg!(windows) {
-            r"C:\Users\Arthur"
-        } else {
-            "/home/arthur"
-        });
-
-        assert_eq!(
-            super::expand_tilde_with_home("~", Some(&home)),
-            home.clone()
-        );
-        assert_eq!(
-            super::expand_tilde_with_home("~/dev/backend", Some(&home)),
-            home.join("dev/backend")
-        );
-        assert_eq!(
-            super::expand_tilde_with_home("~\\dev\\backend", Some(&home)),
-            home.join("dev\\backend")
-        );
-        assert_eq!(
-            super::expand_tilde_with_home("rel/~not-home", Some(&home)),
-            PathBuf::from("rel/~not-home")
-        );
     }
 
     #[cfg(windows)]

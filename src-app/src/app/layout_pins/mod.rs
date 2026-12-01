@@ -1,12 +1,17 @@
+mod accounts;
 mod create_close;
 mod events;
 mod ids;
 mod lua;
 mod parity;
 mod prompts;
+mod read_scope;
 mod rearrange;
 mod sidebar;
+mod team_tokens;
 mod worker;
+mod worktree_flows;
+mod worktrees;
 
 use std::cell::RefCell;
 use std::process::Command;
@@ -52,9 +57,18 @@ pub(crate) fn isolated_child(home: &std::path::Path, args: &[&str]) -> Command {
 #[test]
 fn every_layout_pin_holds_in_an_isolated_home() {
     let home = tempfile::tempdir().expect("a pin home");
-    let output = isolated_child(home.path(), &["--ignored", "--test-threads=1", PIN_FILTER])
-        .output()
-        .expect("the pin runner starts");
+    let output = isolated_child(
+        home.path(),
+        &[
+            "--ignored",
+            "--test-threads=1",
+            PIN_FILTER,
+            "--skip",
+            team_tokens::FILTER,
+        ],
+    )
+    .output()
+    .expect("the pin runner starts");
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
@@ -67,15 +81,19 @@ fn every_layout_pin_holds_in_an_isolated_home() {
         .count();
     assert!(
         passed
-            >= create_close::PINS
+            >= accounts::PINS
+                + create_close::PINS
                 + events::PINS
                 + ids::PINS
                 + lua::PINS
                 + parity::PINS
                 + prompts::PINS
+                + read_scope::PINS
                 + rearrange::PINS
                 + sidebar::PINS
-                + worker::PINS,
+                + worker::PINS
+                + worktree_flows::PINS
+                + worktrees::PINS,
         "only {passed} layout pins ran\n{stdout}"
     );
 }
@@ -89,6 +107,9 @@ pub(super) fn forget_the_previous_pin() {
             "a session write of an earlier pin never finished"
         );
         std::thread::sleep(Duration::from_millis(2));
+    }
+    if let Some(ledger) = paneflow_home::kept_worktrees_path() {
+        let _ = std::fs::remove_file(ledger);
     }
     let Some(session) = paneflow_config::loader::session_path() else {
         return;
@@ -250,16 +271,27 @@ impl<'a> Rig<'a> {
     }
 
     pub(super) fn ipc(&mut self, method: &str, params: Value) -> Value {
-        let reply = self.act(|app, _, cx| {
-            app.handle_ipc(
-                method,
-                &params,
-                None,
-                &paneflow_api::Principal::Window,
-                paneflow_api::Gates::CLOSED,
-                cx,
-            )
-        });
+        self.ipc_with(method, params, paneflow_api::Gates::CLOSED)
+    }
+
+    pub(super) fn ipc_with(
+        &mut self,
+        method: &str,
+        params: Value,
+        gates: paneflow_api::Gates,
+    ) -> Value {
+        self.ipc_as(method, params, gates, &paneflow_api::Principal::Window)
+    }
+
+    pub(super) fn ipc_as(
+        &mut self,
+        method: &str,
+        params: Value,
+        gates: paneflow_api::Gates,
+        caller: &paneflow_api::Principal,
+    ) -> Value {
+        let reply =
+            self.act(|app, _, cx| app.handle_ipc_as(caller, method, &params, None, gates, cx));
         let slot: Rc<RefCell<Option<Value>>> = Rc::default();
         match reply {
             IpcReply::Ready(value) => *slot.borrow_mut() = Some(value),

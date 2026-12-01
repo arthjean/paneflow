@@ -97,6 +97,7 @@ impl TerminalView {
         let ghostty_pending = pending.ghostty;
         let profile = params.profile;
         let config_dirs = self.launch.space_config_dirs(&params.env);
+        let resume = self.pending_resume.take();
         let request = AttachRequest {
             intent,
             session: self.terminal.session_id.clone(),
@@ -110,7 +111,7 @@ impl TerminalView {
                     width: size.cell_width,
                     height: size.cell_height,
                 }),
-            route: (intent == SessionIntent::Create)
+            route: (intent == SessionIntent::Create && resume.is_none())
                 .then(|| self.worker_route.clone())
                 .flatten()
                 .map(|launcher| host_link::WorkerRoute {
@@ -118,6 +119,7 @@ impl TerminalView {
                     surface_id: self.launch.surface_id,
                     user_env: self.launch.user_env.clone(),
                 }),
+            resume,
         };
         let spawn_rule = crate::workspace::SpawnCwd {
             cwd: None,
@@ -132,6 +134,13 @@ impl TerminalView {
         let executor = cx.background_executor().clone();
         cx.spawn(
             async move |this: gpui::WeakEntity<Self>, cx: &mut gpui::AsyncApp| {
+                if request.resume.is_some() {
+                    let now = std::time::Instant::now();
+                    let slot = crate::terminal::program_resume::resume_pacer().reserve(now);
+                    if slot > now {
+                        executor.timer(slot - now).await;
+                    }
+                }
                 let (request, dir_errors) = executor
                     .spawn(async move {
                         let dir_errors = crate::space_env::ensure_config_dirs(&config_dirs);
@@ -144,6 +153,12 @@ impl TerminalView {
                             }
                             .resolve(crate::workspace::CONFINE_TIMEOUT)
                             .unwrap_or(requested);
+                        }
+                        if let Some(resume) = request.resume.as_mut()
+                            && resume.argv.is_some()
+                            && resume.cwd.is_none()
+                        {
+                            resume.cwd = Some(request.params.cwd.display().to_string());
                         }
                         (request, dir_errors)
                     })
@@ -232,11 +247,13 @@ impl TerminalView {
                             view.saved_scrollback = None;
                             view.needs_initial_clear
                                 .store(false, std::sync::atomic::Ordering::Relaxed);
+                            let attempt = hosted.resume_attempt.clone();
+                            view.program_resume_attached(attempt.as_ref(), cx);
                             view.terminal.promote_hosted(*hosted);
                             if let Some(size) = view.recorded_window_size() {
                                 view.terminal.notify_window_size(size);
                             }
-                            view.conversation_host_attached(cx);
+                            view.conversation_host_attached(attempt.as_ref(), cx);
                         }
                         AttachOutcome::Ended(end, final_text) => {
                             match final_text {
@@ -251,6 +268,7 @@ impl TerminalView {
                             view.needs_initial_clear
                                 .store(false, std::sync::atomic::Ordering::Relaxed);
                             let kind = end.kind.clone();
+                            view.plan_program_resume(recover, &end, cx);
                             let recovery = restore_recovery(
                                 recover,
                                 view.conversation_restore_pending(),
@@ -260,6 +278,7 @@ impl TerminalView {
                             view.terminal.mark_host_link(HostLinkState::Ended(end));
                             view.conversation_host_ended(&kind, cx);
                             if let Some((intent, fresh_identity)) = recovery {
+                                view.pending_resume = view.resume_request_for(intent);
                                 view.start_hosted_session(intent, fresh_identity, cx);
                             }
                         }

@@ -468,6 +468,7 @@ impl PaneFlowApp {
                 menu = menu.option(
                     select_option(
                         ("terminal-font-default", 0usize),
+                        default_label.clone(),
                         current_font == default_font,
                         ui,
                     )
@@ -492,7 +493,7 @@ impl PaneFlowApp {
                 let name_owned = (*name).to_string();
                 let is_current = *name == current_font;
                 menu = menu.option(
-                    select_option(("terminal-font", i), is_current, ui)
+                    select_option(("terminal-font", i), name.to_string(), is_current, ui)
                         .cursor(CursorStyle::Arrow)
                         .child(
                             div()
@@ -641,7 +642,7 @@ impl PaneFlowApp {
                     } else {
                         gpui::accesskit::Toggled::False
                     })
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                    .on_activate(cx.listener(move |this, _: &ClickEvent, _window, cx| {
                         this.persist_setting(
                             true,
                             "cursor_color",
@@ -674,7 +675,7 @@ impl PaneFlowApp {
             .hover(move |style| style.bg(ink.well_hover))
             .active(move |style| style.bg(ink.well_pressed))
             .accessible_control(gpui::accesskit::Role::Button, "Use color scheme color")
-            .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+            .on_activate(cx.listener(|this, _: &ClickEvent, _window, cx| {
                 this.persist_setting(true, "cursor_color", Value::Null, cx);
             }))
             .child(
@@ -764,7 +765,7 @@ impl PaneFlowApp {
                         }
                     }));
             for (i, (label, value, selected)) in options.into_iter().enumerate() {
-                let item = select_option((config_key, i), selected, ui)
+                let item = select_option((config_key, i), label.clone(), selected, ui)
                     .cursor(CursorStyle::Arrow)
                     .child(
                         div()
@@ -809,7 +810,7 @@ impl PaneFlowApp {
             setting_copy(copy, ink),
             Some(
                 kit::switch(id, copy.title, current, ink)
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                    .on_activate(cx.listener(move |this, _: &ClickEvent, _window, cx| {
                         this.persist_setting(true, config_key, Value::Bool(!current), cx);
                     }))
                     .into_any_element(),
@@ -847,7 +848,7 @@ impl PaneFlowApp {
             ink,
         )
         .when(can_decrease, |button| {
-            button.on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
+            button.on_activate(cx.listener(move |this, _: &ClickEvent, _w, cx| {
                 this.persist_setting(false, config_key, json!(round(value - step)), cx);
             }))
         });
@@ -859,7 +860,7 @@ impl PaneFlowApp {
             ink,
         )
         .when(can_increase, |button| {
-            button.on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
+            button.on_activate(cx.listener(move |this, _: &ClickEvent, _w, cx| {
                 this.persist_setting(false, config_key, json!(round(value + step)), cx);
             }))
         });
@@ -897,7 +898,7 @@ impl PaneFlowApp {
             ink,
         )
         .when(can_decrease, |button| {
-            button.on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
+            button.on_activate(cx.listener(move |this, _: &ClickEvent, _w, cx| {
                 this.persist_setting(true, "minimum_contrast", previous.clone(), cx);
             }))
         });
@@ -909,7 +910,7 @@ impl PaneFlowApp {
             ink,
         )
         .when(can_increase, |button| {
-            button.on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
+            button.on_activate(cx.listener(move |this, _: &ClickEvent, _w, cx| {
                 this.persist_setting(true, "minimum_contrast", next.clone(), cx);
             }))
         });

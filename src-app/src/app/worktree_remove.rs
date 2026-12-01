@@ -13,6 +13,7 @@ use crate::settings::components::{
     modal_card, modal_footer, modal_header, modal_key, secondary_button,
 };
 use crate::terminal::host_link::{LiveSession, LiveSessionProbe};
+use crate::ui_primitives::AccessibleControlExt as _;
 use crate::ui_primitives::LABEL_SM;
 use crate::workspace::worktree::Snapshot;
 
@@ -254,6 +255,43 @@ fn removal_explanation(blockers: &[WorktreeBlocker]) -> &'static str {
     }
 }
 
+fn removal_dialog_title(dialog: &WorktreeRemoveDialog) -> String {
+    format!("Remove the worktree of {}?", dialog.branch)
+}
+
+fn removal_dialog_card(
+    dialog: &WorktreeRemoveDialog,
+    ui: crate::theme::UiColors,
+    content: gpui::Div,
+) -> gpui::Stateful<gpui::Div> {
+    modal_card(
+        "worktree-remove-dialog",
+        DIALOG_WIDTH,
+        CARD_RADIUS,
+        ui,
+        content,
+    )
+    .role(gpui::accesskit::Role::AlertDialog)
+    .aria_label(removal_dialog_title(dialog))
+    .aria_description(removal_dialog_message(dialog))
+}
+
+fn removal_dialog_message(dialog: &WorktreeRemoveDialog) -> String {
+    let mut parts = vec![
+        format!("{}.", blocker_summary(&dialog.blockers)),
+        dialog.path.display().to_string(),
+    ];
+    if let Some(error) = &dialog.unlisted_sessions {
+        parts.push(unlisted_sessions_warning(error));
+    }
+    parts.push(removal_explanation(&dialog.blockers).to_string());
+    parts.join(" ")
+}
+
+fn unlisted_sessions_warning(error: &str) -> String {
+    format!("Running sessions could not be listed, so this may remove more than it shows: {error}")
+}
+
 impl PaneFlowApp {
     fn worktree_blockers(&self, path: &Path, sessions: &[LiveSession]) -> Vec<WorktreeBlocker> {
         let workspaces: Vec<(u64, String, PathBuf)> = self
@@ -282,27 +320,15 @@ impl PaneFlowApp {
         blockers_for(path, &workspaces, &tabs, sessions)
     }
 
-    pub(crate) fn request_worktree_removal(
-        &mut self,
-        ws_id: u64,
-        path: PathBuf,
-        cx: &mut Context<Self>,
-    ) {
-        let Some((repo_root, branch)) = self
-            .workspaces
-            .iter()
-            .find(|ws| ws.id == ws_id)
-            .and_then(|ws| ws.managed_worktrees.iter().find(|wt| wt.path == path))
-            .map(|wt| (wt.repo_root.clone(), wt.branch.clone()))
-        else {
+    pub(crate) fn request_worktree_removal(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let Some(record) = self.managed_record(&path) else {
             return;
         };
         self.open_worktree_removal(
             RemovalOrigin::Settings,
-            Some(ws_id),
             path,
-            repo_root,
-            branch,
+            record.repo_root,
+            record.branch,
             cx,
         );
     }
@@ -339,13 +365,12 @@ impl PaneFlowApp {
                     .map(|name| name.to_string_lossy().into_owned())
                     .unwrap_or_else(|| path.display().to_string())
             });
-        self.open_worktree_removal(RemovalOrigin::TabMenu, None, path, repo_root, branch, cx);
+        self.open_worktree_removal(RemovalOrigin::TabMenu, path, repo_root, branch, cx);
     }
 
     fn open_worktree_removal(
         &mut self,
         origin: RemovalOrigin,
-        managed_by: Option<u64>,
         path: PathBuf,
         repo_root: PathBuf,
         branch: String,
@@ -371,10 +396,8 @@ impl PaneFlowApp {
                         if origin == RemovalOrigin::TabMenu {
                             blockers.retain(|b| !matches!(b, WorktreeBlocker::Tab { .. }));
                         }
-                        if !needs_confirmation(origin, &blockers, unlisted_sessions.as_deref())
-                            && let Some(ws_id) = managed_by
-                        {
-                            app.remove_managed_worktree(ws_id, path.clone(), cx);
+                        if !needs_confirmation(origin, &blockers, unlisted_sessions.as_deref()) {
+                            app.remove_managed_worktree(path.clone(), cx);
                             return;
                         }
                         app.dismiss_transient_surfaces();
@@ -541,7 +564,7 @@ impl PaneFlowApp {
 
         let header = modal_header(
             ui,
-            format!("Remove the worktree of {}?", dialog.branch),
+            removal_dialog_title(dialog),
             blocker_summary(&dialog.blockers),
         )
         .child(
@@ -555,10 +578,7 @@ impl PaneFlowApp {
                 div()
                     .text_size(LABEL_SM)
                     .text_color(ui.vc_deleted)
-                    .child(format!(
-                        "Running sessions could not be listed, so this may remove more than \
-                         it shows: {error}"
-                    )),
+                    .child(unlisted_sessions_warning(&error)),
             )
         });
 
@@ -586,7 +606,7 @@ impl PaneFlowApp {
                 }),
             ))
             .child(
-                destructive_button("worktree-remove-confirm", "Remove").on_click(cx.listener(
+                destructive_button("worktree-remove-confirm", "Remove").on_activate(cx.listener(
                     |this, _: &ClickEvent, window, cx| {
                         this.confirm_worktree_removal(window, cx);
                         cx.stop_propagation();
@@ -594,10 +614,8 @@ impl PaneFlowApp {
                 )),
             );
 
-        let card = modal_card(
-            "worktree-remove-dialog",
-            DIALOG_WIDTH,
-            CARD_RADIUS,
+        let card = removal_dialog_card(
+            dialog,
             ui,
             div()
                 .child(header)
@@ -621,6 +639,56 @@ impl PaneFlowApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::accesskit::{Action, Node, Role};
+
+    fn exposed<E: gpui::Element>(element: &E) -> (Role, Node) {
+        let role = element
+            .a11y_role()
+            .expect("the element exposes an accessibility role");
+        let mut node = Node::new(role);
+        element.write_a11y_info(&mut node);
+        (role, node)
+    }
+
+    #[test]
+    fn the_removal_confirmation_is_an_alert_dialog_with_its_title_message_and_buttons() {
+        let ui = crate::theme::ui_colors();
+        let dialog = WorktreeRemoveDialog {
+            path: PathBuf::from("/repo.worktrees/feat-solo"),
+            repo_root: PathBuf::from("/repo"),
+            branch: "feat-solo".to_string(),
+            blockers: vec![WorktreeBlocker::Session {
+                session: SessionId::new(),
+                title: "zsh".to_string(),
+            }],
+            unlisted_sessions: None,
+            focused: false,
+        };
+        let (role, node) = exposed(&removal_dialog_card(&dialog, ui, gpui::div()));
+        assert_eq!(role, Role::AlertDialog);
+        assert_eq!(node.label(), Some("Remove the worktree of feat-solo?"));
+        let message = node.description().expect("the dialog reads its message");
+        assert!(
+            message.contains("1 running session is using it"),
+            "{message}"
+        );
+        assert!(message.contains("/repo.worktrees/feat-solo"), "{message}");
+        assert!(message.contains("snapshot"), "{message}");
+
+        let (role, node) = exposed(&secondary_button(
+            "worktree-remove-cancel",
+            "Cancel",
+            ui,
+            |_, _, _| {},
+        ));
+        assert_eq!((role, node.label()), (Role::Button, Some("Cancel")));
+        assert!(node.supports_action(Action::Click));
+        let (role, node) = exposed(
+            &destructive_button("worktree-remove-confirm", "Remove").on_activate(|_, _, _| {}),
+        );
+        assert_eq!((role, node.label()), (Role::Button, Some("Remove")));
+        assert!(node.supports_action(Action::Click));
+    }
 
     fn session(title: &str, cwd: &str) -> LiveSession {
         LiveSession {

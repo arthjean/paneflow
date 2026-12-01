@@ -1,3 +1,4 @@
+use crate::ui_primitives::AccessibleControlExt as _;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -489,7 +490,7 @@ impl BrowserView {
         let bounds = self.omnibox.bounds?;
         let standing = self.standing().unwrap_or(Standing::NotSecure);
         let close = kit::icon_button("browser-site-close", "Close", "icons/close.svg", ink)
-            .on_click(cx.listener(|this, _, window, cx| this.close_site_info(window, cx)));
+            .on_activate(cx.listener(|this, _, window, cx| this.close_site_info(window, cx)));
         let (title, back): (SharedString, Option<AnyElement>) = match info.page {
             SitePage::Main => (info.host.clone().into(), None),
             SitePage::Security => ("Security".into(), Some(self.back_button(ink, cx))),
@@ -561,7 +562,7 @@ impl BrowserView {
 
     fn back_button(&self, ink: Ink, cx: &mut Context<Self>) -> AnyElement {
         kit::icon_button("browser-site-back", "Back", "icons/chevron-left.svg", ink)
-            .on_click(cx.listener(|this, _, _, cx| this.show_site_page(SitePage::Main, cx)))
+            .on_activate(cx.listener(|this, _, _, cx| this.show_site_page(SitePage::Main, cx)))
             .into_any_element()
     }
 
@@ -580,7 +581,7 @@ impl BrowserView {
             None,
             ink,
         )
-        .on_click(cx.listener(|this, _, _, cx| this.show_site_page(SitePage::Security, cx)));
+        .on_activate(cx.listener(|this, _, _, cx| this.show_site_page(SitePage::Security, cx)));
         let data_detail = match &info.data {
             Lookup::Pending => "Reading".to_string(),
             Lookup::Ready(data) => data_summary(data),
@@ -594,7 +595,7 @@ impl BrowserView {
             Some(data_detail),
             ink,
         )
-        .on_click(cx.listener(|this, _, _, cx| this.show_site_page(SitePage::Data, cx)));
+        .on_activate(cx.listener(|this, _, _, cx| this.show_site_page(SitePage::Data, cx)));
         let blocked = match (&self.snapshot, &info.origin) {
             (Some(snapshot), Some(origin)) => blocked_here(&snapshot.blocked, origin),
             _ => Vec::new(),
@@ -637,7 +638,7 @@ impl BrowserView {
             None,
             ink,
         )
-        .on_click(cx.listener(|this, _, window, cx| {
+        .on_activate(cx.listener(|this, _, window, cx| {
             this.close_site_info(window, cx);
             cx.emit(BrowserViewEvent::OpenSettings(window.window_handle()));
         }));
@@ -676,7 +677,7 @@ impl BrowserView {
             ink,
         )
         .when(can_delete, |button| {
-            button.on_click(cx.listener(|this, _, _, cx| this.delete_site_data(cx)))
+            button.on_activate(cx.listener(|this, _, _, cx| this.delete_site_data(cx)))
         });
         div()
             .px(px(ROW_PADDING))

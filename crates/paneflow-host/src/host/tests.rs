@@ -339,6 +339,7 @@ fn finished_manifest(
         program_status_capable: false,
         runtime: None,
         final_output: None,
+        program_resume: Default::default(),
         host_protocol_version: HOST_PROTOCOL_VERSION,
         host_build_id: crate::protocol::host_build_id(),
         created_at_ms: updated_at_ms,
@@ -386,6 +387,7 @@ fn summary_at(workspace: Option<&WorkspaceId>, live: bool, updated_at_ms: u64) -
             program_status_capable: false,
             runtime: None,
             final_output: None,
+            program_resume: Default::default(),
             host_protocol_version: HOST_PROTOCOL_VERSION,
             host_build_id: crate::protocol::host_build_id(),
             created_at_ms: updated_at_ms,
@@ -397,6 +399,8 @@ fn summary_at(workspace: Option<&WorkspaceId>, live: bool, updated_at_ms: u64) -
         launch_operation: None,
         descendants_unresolved: 0,
         durability_error: None,
+        resume_candidate: None,
+        resume_attempt: None,
     }
 }
 
@@ -1274,7 +1278,7 @@ fn launch_env_identifies_the_durable_session_and_drops_forbidden_keys() {
     );
     assert!(
         !env.contains_key("PANEFLOW_WORKSPACE_ID"),
-        "the legacy integer marker is never forged from a UUID; the MCP bridge parses it as u64"
+        "the legacy integer marker is never forged from a UUID; a client reading it parses it as u64"
     );
     assert_eq!(
         env.get("PANEFLOW_WORKSPACE_UUID"),
@@ -1410,6 +1414,7 @@ fn unverified_record(host: &SessionHost, reason: &str) -> SessionId {
         program_status_capable: false,
         runtime: None,
         final_output: None,
+        program_resume: Default::default(),
         host_protocol_version: HOST_PROTOCOL_VERSION,
         host_build_id: crate::protocol::host_build_id(),
         created_at_ms: now_ms(),
@@ -1670,6 +1675,7 @@ fn launch_owner_thread_failure_is_reconciled_by_the_existing_scan() {
         xt_checksum: crate::runtime::XtChecksum::default(),
         session: None,
         sandbox: None,
+        program_resume: None,
     };
     spec.env
         .insert("PANEFLOW_TEST_SPAWN_DELAY_MS".into(), "100".into());
@@ -1737,6 +1743,7 @@ fn unlaunched_record(host: &SessionHost, session: &SessionId) -> SessionRecord {
         program_status_capable: false,
         runtime: None,
         final_output: None,
+        program_resume: Default::default(),
         host_protocol_version: HOST_PROTOCOL_VERSION,
         host_build_id: crate::protocol::host_build_id(),
         created_at_ms: now_ms(),
@@ -3055,6 +3062,7 @@ fn a_program_exit_retires_its_declared_blocker_everywhere_it_is_published() {
         app: String::new(),
         title: String::new(),
         message: message.to_string(),
+        turns: 0,
     };
     host.commit_scan(&target, |record| {
         record.declared_status = Some(declared("blocked", "Apply?"));
@@ -3212,6 +3220,40 @@ fn the_final_text_is_served_while_its_cold_write_is_still_queued() {
     );
     let cold = host.text(&session).unwrap();
     assert!(cold.available && cold.text == text.text);
+}
+
+#[test]
+fn every_read_across_a_session_exit_answers_with_its_text() {
+    let home = tempfile::tempdir().unwrap();
+    let host = SessionHost::open(home.path(), Path::new("read-across-exit")).unwrap();
+    let session = host.create(shell_request(80, 24)).unwrap().manifest.session;
+    let (marker, exit) = if cfg!(windows) {
+        ("echo EXIT_MAR^KER\r\n", "exit\r\n")
+    } else {
+        ("echo EXIT_MAR''KER\n", "exit\n")
+    };
+    host.input(&session, None, marker.as_bytes().to_vec())
+        .unwrap();
+    assert!(wait_until(Duration::from_secs(15), || {
+        host.text(&session)
+            .is_ok_and(|text| text.text.contains("EXIT_MARKER"))
+    }));
+    host.input(&session, None, exit.as_bytes().to_vec())
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let text = host
+            .text(&session)
+            .unwrap_or_else(|error| panic!("a read during the exit failed: {error}"));
+        if !text.live {
+            assert!(
+                text.available && text.text.contains("EXIT_MARKER"),
+                "{text:?}"
+            );
+            break;
+        }
+        assert!(Instant::now() < deadline, "the session never exited");
+    }
 }
 
 #[cfg(target_os = "linux")]

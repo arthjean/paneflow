@@ -113,6 +113,33 @@ are the two `paths_*` cases (now 0), `keystroke_3_7mb_plain` (4.05 back to
 4.0) and `pipeline_corpus_mib_s` (3.83 to 3.54, grapheme clustering since
 `38726003`) ([summary](results/gpui-bump-703b5ac3-2026-11-16.md)).
 
+Since 2026-11-25, `editor`, `tree` and `startup` of `linux-x86_64` point at
+`226032bf`, a clean tree whose code is that of the GPUI upgrade to
+`zed@c016f436` (US-001 to US-004 of `tasks/prd-gpui-c016f436-upgrade.md`), from
+`--set-baseline` runs on the Fedora machine (CPU share 0.99 for the two
+in-process suites). `terminal` stays at `650569c4`: `scripts/bench-terminal.sh
+--set-baseline` refuses every run of the current suite, whose CPU share reads
+0.88 to 0.89 on both pins since `e26aec3d` added the
+`layout_split_request_to_updated_layout` case, so no timing baseline can be
+recorded until that case leaves the CPU-share window or the threshold is
+revisited. The allocation baselines are unchanged: interleaved runs against
+`a3f53dbb`, the commit before the upgrade, give the same allocation columns
+except `shape_cold_60_rows`, 960 bytes more per iteration (0.05 %), and put
+every timing within 3.5 % of the old pin
+([summary](results/gpui-bump-c016f436-2026-11-25.md)).
+
+Since 2026-11-26, `startup` of `linux-x86_64` points at `0cca9fa3`, the commit
+that drops the third embedded helper (US-016 of `tasks/prd-mcp-removal.md`): the
+`bridge_extracted` mark became `helpers_extracted`, which now covers two
+helpers and measures 6.7 to 7.0 ms against 7.3 to 7.5 ms before. The first
+frame of every scenario reads 39 to 51 ms above the `226032bf` baseline, and
+the whole difference sits in two steps the removal does not touch:
+`window_created` (36 to 47 ms, the GPU window from the compositor) and
+`login_shell_env_loaded` (10 ms in the three scenarios that spawn the login
+shell). Two earlier runs that day, under a load average of 6 to 9 from other
+work on the machine, spread wider (p95 up to 619 ms); the recorded run started
+at a load average under 2.
+
 The first three suites share one harness, `src-app/src/bench_harness.rs`: the metric
 type, the timing helpers, the JSON document, the comparison table, and the
 single `#[global_allocator]` the test binary installs. That allocator counts
@@ -1095,8 +1122,8 @@ Nested counters are addressed with dots, for example
 
 `system.counters` sits next to `system.identify` in the IPC server: same
 connection checks, served on the connection thread, listed in
-`system.capabilities`. The helper binaries (`paneflow-shim`,
-`paneflow-ai-hook`, `paneflow-mcp`) do not depend on these crates. The cost
+`system.capabilities`. The helper binaries (`paneflow-shim` and
+`paneflow-ai-hook`) do not depend on these crates. The cost
 bound is the ignored test
 `work_counters::tests::an_increment_costs_less_than_fifty_nanoseconds_in_release`:
 
@@ -1839,8 +1866,11 @@ developer's real session. One untimed warm-up launch per scenario absorbs whatev
 creates on first run; the timed launches that follow
 (`PANEFLOW_BENCH_STARTUP_RUNS`, default 10) therefore measure a second launch.
 The suite refuses a debug binary unless `PANEFLOW_BENCH_ALLOW_DEBUG` is set.
-`PANEFLOW_BENCH_EXE` overrides the binary path, which otherwise resolves to
-`paneflow` next to the test binary's profile directory.
+`PANEFLOW_BENCH_EXE` names the app binary and is required: the scripts set it to
+the `paneflow` executable Cargo reports for the build they just ran. Since Rust
+1.100, Cargo puts test binaries under
+`<build-dir>/<profile>/build/<package>/<hash>/out/`, so the test binary's own
+location no longer tells where the app was built.
 
 | Metric | Unit | What it captures |
 |---|---|---|

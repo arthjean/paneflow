@@ -90,6 +90,11 @@ run_step host-status env PANEFLOW_GATE_HOST_STATUS_OUT="$out/host-status.json" \
   host::tests::host_status_bounds_the_memory_reads_of_sixty_four_silent_sessions \
   -- --exact --nocapture
 
+run_step worker-stop env PANEFLOW_GATE_WORKER_STOP_OUT="$out/worker-stop.json" \
+  cargo test --profile gates --locked -p paneflow-serve --test worker_follow \
+  an_idle_worker_sleeps_until_a_frame_or_deadline_and_ends_promptly_on_shutdown \
+  -- --exact --nocapture
+
 run_step status-line env PANEFLOW_GATE_STATUS_LINE_OUT="$out/status-line.json" \
   cargo test --profile gates --locked -p paneflow-ai-hook --test integration \
   the_status_line_relay_exits_zero_when_the_host_is_down_or_silent \
@@ -104,7 +109,12 @@ if ! PANEFLOW_BENCH_OUT="$out/worker.json" \
 fi
 tail -n 3 "$out/worker.log"
 
-cargo build --profile gates --locked -p paneflow-app -p paneflow-host
+app_exe=$(cargo build --profile gates --locked -p paneflow-app -p paneflow-host --message-format=json-render-diagnostics \
+  | { grep -o '"executable":"[^"]*/paneflow"' || true; } | tail -n 1 | sed 's/^"executable":"//; s/"$//')
+if [ ! -x "$app_exe" ]; then
+  echo "::error::cargo reported no paneflow binary for the gates profile; the startup budgets will fail as missing"
+fi
+export PANEFLOW_BENCH_EXE="$app_exe"
 harness=$(cargo test --profile gates --locked -p paneflow-host --test persistent_baseline --no-run --message-format=json \
   | grep -o '"executable":"[^"]*persistent_baseline-[^"]*"' | tail -n 1 | sed 's/^"executable":"//; s/"$//')
 test -x "$harness"

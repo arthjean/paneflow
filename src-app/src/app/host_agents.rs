@@ -818,7 +818,7 @@ impl PaneFlowApp {
                     self.surfaces_under_user_eye(workspace_id, cx).as_ref(),
                     Some(surface_id),
                 ) || workspace.muted,
-                cx.background_executor().clone(),
+                cx,
             );
         }
         self.sync_attention(cx);
@@ -898,7 +898,7 @@ impl PaneFlowApp {
             &config,
             seen,
             Some(surface_id),
-            executor,
+            cx,
         );
     }
 
@@ -1341,6 +1341,7 @@ mod tests {
                 app: "terraform".to_string(),
                 title: String::new(),
                 message: "Apply the plan?".to_string(),
+                turns: 0,
             },
         });
         worker.apply_core_snapshot(&[host_row]);

@@ -907,6 +907,11 @@ pub mod occlusion {
                             self.cover(surface.bounds.intersect(&surface.content_mask.bounds));
                         }
                     }
+                    PrimitiveBatch::NativeViews(range) => {
+                        for view in &scene.native_views[range] {
+                            self.cover(view.bounds.intersect(&view.content_mask.bounds));
+                        }
+                    }
                 }
             }
             &self.pages

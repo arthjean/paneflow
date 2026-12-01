@@ -10,7 +10,7 @@ use super::Rig;
 use crate::PaneFlowApp;
 use crate::{ClosePane, SplitVertically};
 
-pub(super) const PINS: usize = 13;
+pub(super) const PINS: usize = 17;
 
 const PATIENCE: Duration = Duration::from_secs(60);
 
@@ -297,6 +297,49 @@ fn pin_a_keyboard_split_in_an_attached_window_is_started_by_the_worker(cx: &mut 
     finish(&mut rig, worker, &home);
 }
 
+fn recorded_spawner(home: &Path, child: &str) -> Option<String> {
+    let text = std::fs::read_to_string(paneflow_home::serve_grants_path_in(home)).ok()?;
+    let file: Value = serde_json::from_str(&text).ok()?;
+    file["spawned_by"][child].as_str().map(str::to_string)
+}
+
+#[gpui::test]
+#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
+fn pin_a_split_a_pane_asks_the_attached_window_for_is_recorded_as_spawned_by_that_pane(
+    cx: &mut TestAppContext,
+) {
+    let home = home();
+    let mut rig = Rig::mount(cx);
+    rig.workspace("alpha");
+    let worker = Running::open(&home);
+    attach(&mut rig);
+    assert_converged(&mut rig, &home);
+    let parent = rig.session_of("a").to_string();
+    let caller = paneflow_api::Principal::Pane {
+        session: parent.clone(),
+        workspace: None,
+    };
+    let anchor = rig.surface_id("a");
+    let reply = rig.ipc_as(
+        "surface.split",
+        json!({"surface_id": anchor, "direction": "vertical"}),
+        paneflow_api::Gates::CLOSED,
+        &caller,
+    );
+    assert_eq!(reply["result"]["split"], json!(true), "{reply}");
+    assert_converged(&mut rig, &home);
+    let child = rig.session_of("b").to_string();
+    let deadline = Instant::now() + PATIENCE;
+    while recorded_spawner(&home, &child).as_deref() != Some(parent.as_str()) {
+        assert!(
+            Instant::now() < deadline,
+            "the worker never recorded a as the spawner of b"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    finish(&mut rig, worker, &home);
+}
+
 #[gpui::test]
 #[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_a_focus_sent_to_the_worker_moves_the_keyboard_focus_of_the_attached_window(
@@ -460,6 +503,206 @@ fn pin_a_workspace_another_client_opens_is_drawn_with_its_terminal(cx: &mut Test
     });
     assert_eq!(terminals, [1], "the remote pane shows its terminal");
     assert_converged(&mut rig, &home);
+    finish(&mut rig, worker, &home);
+}
+
+#[gpui::test]
+#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
+fn pin_every_pane_of_a_workspace_another_client_opens_shares_its_durable_id(
+    cx: &mut TestAppContext,
+) {
+    let home = home();
+    let mut rig = Rig::mount(cx);
+    rig.workspace("alpha");
+    let worker = Running::open(&home);
+    attach(&mut rig);
+    control(&home)
+        .request("workspace.create", json!({"name": "remote"}))
+        .expect("the worker opens the workspace");
+    pump(&mut rig, "the window drawing the remote workspace", |app| {
+        app.workspaces.iter().any(|ws| ws.title == "remote")
+    });
+    rig.act(|app, _, cx| app.adopt_layout(cx));
+    assert_converged(&mut rig, &home);
+    let remote_surface = |snapshot: &Snapshot| {
+        snapshot
+            .state
+            .workspaces
+            .iter()
+            .find(|ws| ws.title == "remote")
+            .and_then(|ws| ws.tabs.first())
+            .and_then(|tab| tab.root.as_ref())
+            .and_then(|root| root.first_pane())
+            .and_then(|pane| pane.surfaces.first())
+            .map(|surface| surface.id.0)
+            .expect("the remote workspace holds a surface")
+    };
+    let anchor = remote_surface(&worker_view(&home));
+    let split: Value = control(&home)
+        .request(
+            "surface.split",
+            json!({"surface_id": anchor, "direction": "vertical"}),
+        )
+        .expect("the worker splits the remote pane");
+    assert_eq!(split["split"], true, "{split}");
+    pump(&mut rig, "the window drawing the split", |app| {
+        app.workspaces
+            .iter()
+            .find(|ws| ws.title == "remote")
+            .is_some_and(|ws| crate::workspace::panes_across(std::slice::from_ref(ws)).len() == 2)
+    });
+    assert_converged(&mut rig, &home);
+
+    let window_durable = {
+        let app = rig.app.clone();
+        rig.cx.update(|_, cx| {
+            app.read(cx)
+                .workspaces
+                .iter()
+                .find(|ws| ws.title == "remote")
+                .map(|ws| ws.durable_id.clone())
+                .expect("the remote workspace")
+        })
+    };
+    let registered: Vec<Option<paneflow_config::schema::WorkspaceId>> = worker
+        .created()
+        .into_iter()
+        .map(|request| request.workspace)
+        .collect();
+    assert_eq!(
+        registered,
+        vec![Some(window_durable.clone()), Some(window_durable.clone())],
+        "the host registers both panes under the window's workspace"
+    );
+    let model_durable = worker_view(&home)
+        .state
+        .workspaces
+        .iter()
+        .find(|ws| ws.title == "remote")
+        .and_then(|ws| ws.extras.durable_id.clone());
+    assert_eq!(model_durable, Some(window_durable));
+    finish(&mut rig, worker, &home);
+}
+
+#[gpui::test]
+#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
+fn pin_a_workspace_another_client_opens_in_a_repository_gets_its_git_location(
+    cx: &mut TestAppContext,
+) {
+    let home = home();
+    let repo = tempfile::tempdir().expect("a repository root");
+    crate::git_fixture::committed_repo(repo.path(), &[("README.md", "one\n")]);
+    let expected = repo.path().canonicalize().expect("a canonical repository");
+    let mut rig = Rig::mount(cx);
+    rig.workspace("alpha");
+    let worker = Running::open(&home);
+    attach(&mut rig);
+    control(&home)
+        .request(
+            "workspace.create",
+            json!({"name": "remote", "cwd": repo.path().display().to_string()}),
+        )
+        .expect("the worker opens the workspace");
+    pump(
+        &mut rig,
+        "the window probing the remote repository",
+        |app| {
+            app.workspaces
+                .iter()
+                .find(|ws| ws.title == "remote")
+                .is_some_and(|ws| ws.repo_root.is_some() && ws.is_git_repo)
+        },
+    );
+    let app = rig.app.clone();
+    let (root, branch) = rig.cx.update(|_, cx| {
+        let remote = app
+            .read(cx)
+            .workspaces
+            .iter()
+            .find(|ws| ws.title == "remote")
+            .expect("the remote workspace");
+        (remote.repo_root.clone(), remote.git_branch.clone())
+    });
+    assert_eq!(
+        root.and_then(|root| root.canonicalize().ok()),
+        Some(expected),
+        "the window knows the repository of the workspace"
+    );
+    assert!(
+        !branch.is_empty(),
+        "the window knows the checked out branch"
+    );
+    assert_converged(&mut rig, &home);
+    finish(&mut rig, worker, &home);
+}
+
+#[gpui::test]
+#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
+fn pin_a_worktree_the_worker_creates_is_listed_by_the_window_and_removed_when_it_closes(
+    cx: &mut TestAppContext,
+) {
+    let home = home();
+    let repo_dir = tempfile::tempdir().expect("a repository directory");
+    let repo = repo_dir.path().join("repo");
+    paneflow_git::fixture::committed_repo(&repo, &[("README.md", "init\n")]);
+    let mut rig = Rig::mount(cx);
+    rig.workspace("alpha");
+    let worker = Running::open(&home);
+    attach(&mut rig);
+    control(&home)
+        .request(
+            "workspace.up",
+            json!({"name": "remote", "panes": [{"cwd": repo, "worktree": {"branch": "feat/remote"}}]}),
+        )
+        .expect("the worker creates the worktree");
+    pump(&mut rig, "the window drawing the remote workspace", |app| {
+        app.workspaces.iter().any(|ws| ws.title == "remote")
+    });
+    let listed: Vec<(String, PathBuf)> = rig.cx.update(|_, cx| {
+        let app = rig.app.read(cx);
+        app.managed_worktrees_snapshot()
+            .into_iter()
+            .filter_map(|(ws_id, wt)| {
+                let ws = app.workspaces.iter().find(|ws| Some(ws.id) == ws_id)?;
+                Some((ws.title.clone(), wt.path))
+            })
+            .collect()
+    });
+    let [(owner, path)] = listed.as_slice() else {
+        panic!("the window lists the worker's worktree once: {listed:?}");
+    };
+    assert_eq!(owner, "remote");
+    assert!(path.join("README.md").is_file());
+
+    let path = path.clone();
+    assert_converged(&mut rig, &home);
+    rig.act(|app, window, cx| {
+        let idx = app
+            .workspaces
+            .iter()
+            .position(|ws| ws.title == "remote")
+            .expect("the remote workspace");
+        app.remove_workspace(idx, Some(window), cx);
+    });
+    let deadline = Instant::now() + PATIENCE;
+    while path.exists() {
+        if Instant::now() >= deadline {
+            let toasts = rig.toasts();
+            let titles: Vec<String> = rig.cx.update(|_, cx| {
+                let app = rig.app.read(cx);
+                app.workspaces
+                    .iter()
+                    .map(|ws| format!("{} {:?}", ws.title, ws.managed_worktrees))
+                    .collect()
+            });
+            panic!(
+                "closing the workspace never removed its worktree: {toasts:?} {titles:?} {:?}",
+                worker_view(&home).state.workspaces
+            );
+        }
+        rig.act(|app, _, cx| app.process_layout_client(cx));
+        std::thread::sleep(Duration::from_millis(5));
+    }
     finish(&mut rig, worker, &home);
 }
 

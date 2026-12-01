@@ -1,4 +1,5 @@
 use super::*;
+use crate::ui_primitives::{AccessibleControlExt as _, Press};
 
 pub(crate) const RETRY_LABEL: &str = "Retry";
 
@@ -37,7 +38,7 @@ impl CodeView {
                     .hover(|style| style.bg(ui.subtle))
                     .text_size(crate::ui_primitives::BODY)
                     .text_color(ui.text)
-                    .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                    .on_activate(cx.listener(|this, _: &ClickEvent, _window, cx| {
                         let path = this.path.clone();
                         this.open(path, cx);
                     }))
@@ -64,6 +65,7 @@ impl CodeView {
                 .border_b_1()
                 .border_color(ui.border)
         };
+        let message = |text: SharedString| div().flex_1().min_w_0().child(text);
         if let Some(reason) = self
             .state
             .document()
@@ -78,7 +80,8 @@ impl CodeView {
                         ui.overlay
                     })
                     .text_color(if flashing { ui.text } else { ui.muted })
-                    .child(read_only_text(reason))
+                    .debug_selector(|| READ_ONLY_BANNER.into())
+                    .child(message(read_only_text(reason).into()))
                     .into_any_element(),
             );
         }
@@ -87,29 +90,44 @@ impl CodeView {
                 row()
                     .bg(ui.vc_conflict.opacity(0.16))
                     .text_color(ui.text)
-                    .child(div().flex_1().child(
-                        "This file changed on disk while you were editing it. Nothing has been \
-                         overwritten.",
-                    ))
-                    .child(conflict_button(
-                        "code-conflict-keep",
-                        "Keep mine",
-                        ui,
-                        cx.listener(|this, _: &MouseDownEvent, _w, cx| this.resolve_keep_mine(cx)),
-                    ))
-                    .child(conflict_button(
-                        "code-conflict-reload",
-                        "Reload from disk",
-                        ui,
-                        cx.listener(|this, _: &MouseDownEvent, _w, cx| this.resolve_reload(cx)),
-                    ))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .debug_selector(|| CONFLICT_TEXT.into())
+                            .child(
+                                "This file changed on disk while you were editing it. Nothing \
+                                 has been overwritten.",
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .gap_2()
+                            .debug_selector(|| CONFLICT_BUTTONS.into())
+                            .child(conflict_button(
+                                "code-conflict-keep",
+                                "Keep mine",
+                                ui,
+                                cx.listener(|this, _: &Press, _w, cx| this.resolve_keep_mine(cx)),
+                            ))
+                            .child(conflict_button(
+                                "code-conflict-reload",
+                                "Reload from disk",
+                                ui,
+                                cx.listener(|this, _: &Press, _w, cx| this.resolve_reload(cx)),
+                            )),
+                    )
                     .into_any_element(),
             ),
             DiskState::Deleted => out.push(
                 row()
                     .bg(ui.vc_conflict.opacity(0.16))
                     .text_color(ui.text)
-                    .child("This file was deleted on disk. Saving recreates it.")
+                    .child(message(
+                        "This file was deleted on disk. Saving recreates it.".into(),
+                    ))
                     .into_any_element(),
             ),
             DiskState::InSync => {}
@@ -138,7 +156,7 @@ impl CodeView {
                                 "code-language-server-start",
                                 "Start",
                                 ui,
-                                cx.listener(|this, _: &MouseDownEvent, _w, cx| {
+                                cx.listener(|this, _: &Press, _w, cx| {
                                     this.start_language_server(cx)
                                 }),
                             ))
@@ -146,7 +164,7 @@ impl CodeView {
                                 "code-language-server-not-now",
                                 "Not now",
                                 ui,
-                                cx.listener(|this, _: &MouseDownEvent, _w, cx| {
+                                cx.listener(|this, _: &Press, _w, cx| {
                                     this.decline_language_server(cx)
                                 }),
                             )),
@@ -167,17 +185,19 @@ impl CodeView {
                     "code-language-server-restart",
                     "Restart",
                     ui,
-                    cx.listener(|this, _: &MouseDownEvent, _w, _cx| this.restart_language_server()),
+                    cx.listener(|this, _: &Press, _w, _cx| this.restart_language_server()),
                 ));
             }
             out.push(banner.into_any_element());
         }
-        if let Some(message) = &self.save_error {
+        if let Some(error) = &self.save_error {
             out.push(
                 row()
                     .bg(ui.vc_deleted.opacity(0.16))
                     .text_color(ui.text)
-                    .child(format!("{message} Your edits are still here."))
+                    .child(message(
+                        format!("{error} Your edits are still here.").into(),
+                    ))
                     .into_any_element(),
             );
         }
@@ -190,7 +210,7 @@ impl CodeView {
                 row()
                     .bg(ui.overlay)
                     .text_color(ui.muted)
-                    .child(TOO_COMPLEX_BANNER)
+                    .child(message(TOO_COMPLEX_BANNER.into()))
                     .into_any_element(),
             );
         }
@@ -410,6 +430,9 @@ fn read_only_text(reason: ReadOnlyReason) -> String {
     )
 }
 
+pub(super) const READ_ONLY_BANNER: &str = "code-read-only-banner";
+pub(super) const CONFLICT_TEXT: &str = "code-conflict-text";
+pub(super) const CONFLICT_BUTTONS: &str = "code-conflict-buttons";
 pub(super) const CONSENT_TEXT: &str = "code-language-server-consent-text";
 pub(super) const CONSENT_BUTTONS: &str = "code-language-server-consent-buttons";
 
@@ -490,10 +513,14 @@ pub(super) fn conflict_button(
     id: &'static str,
     label: &'static str,
     ui: crate::theme::UiColors,
-    on_click: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
-) -> AnyElement {
+    on_press: impl Fn(&Press, &mut Window, &mut App) + 'static,
+) -> gpui::Stateful<gpui::Div> {
+    let on_press = Rc::new(on_press);
+    let pointer = on_press.clone();
     div()
         .id(id)
+        .role(gpui::Role::Button)
+        .aria_label(label)
         .debug_selector(move || id.into())
         .flex_none()
         .px_2()
@@ -505,9 +532,13 @@ pub(super) fn conflict_button(
         .text_color(ui.text)
         .cursor_pointer()
         .hover(|style| style.bg(ui.overlay))
-        .on_mouse_down(MouseButton::Left, on_click)
+        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+            pointer(&Press, window, cx)
+        })
+        .on_a11y_action(gpui::accesskit::Action::Click, move |_, window, cx| {
+            on_press(&Press, window, cx)
+        })
         .child(label)
-        .into_any_element()
 }
 
 #[cfg(test)]
@@ -546,6 +577,70 @@ mod tests {
             cx.notify();
         });
         cx.run_until_parked();
+    }
+
+    #[test]
+    fn every_banner_button_is_an_accessible_button_named_after_its_label() {
+        use gpui::Element as _;
+        use gpui::accesskit::{Action, Node, Role};
+
+        let ui = crate::theme::ui_colors();
+        for (id, label) in [
+            ("code-language-server-start", "Start"),
+            ("code-language-server-not-now", "Not now"),
+            ("code-language-server-restart", "Restart"),
+            ("code-conflict-keep", "Keep mine"),
+            ("code-conflict-reload", "Reload from disk"),
+        ] {
+            let button = conflict_button(id, label, ui, |_, _, _| {});
+            let role = button
+                .a11y_role()
+                .unwrap_or_else(|| panic!("{label} exposes an accessibility role"));
+            let mut node = Node::new(role);
+            button.write_a11y_info(&mut node);
+            assert_eq!(node.role(), Role::Button, "{label}");
+            assert_eq!(node.label(), Some(label));
+            assert!(
+                node.supports_action(Action::Click),
+                "{label} answers an accessibility press"
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn in_a_narrow_dock_the_read_only_banner_wraps_its_text_inside_the_view(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui::size;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("ro.rs");
+        std::fs::write(&path, "fn main() {}\n").expect("seed");
+        let seeded = seeded_view_on_disk(path, "fn main() {}\n", true);
+        let (_view, cx) = cx.add_window_view(move |_window, cx| seeded(cx));
+        cx.simulate_resize(size(px(2400.), px(500.)));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let wide = cx
+            .debug_bounds(READ_ONLY_BANNER)
+            .expect("the read-only banner is painted");
+
+        let width = px(280.);
+        cx.simulate_resize(size(width, px(500.)));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let narrow = cx
+            .debug_bounds(READ_ONLY_BANNER)
+            .expect("the read-only banner is painted");
+        assert!(
+            narrow.right() <= width,
+            "the banner ends at {:?}, past the {width:?} view",
+            narrow.right()
+        );
+        assert!(
+            narrow.size.height > wide.size.height,
+            "the message wraps onto several lines instead of being clipped: {:?} at {width:?}, {:?} wide",
+            narrow.size.height,
+            wide.size.height
+        );
     }
 
     #[gpui::test]

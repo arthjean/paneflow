@@ -16,7 +16,9 @@ use serde_json::{Value, json};
 use crate::agent::AgentEvent;
 use crate::agent_write::{METHOD_APPROVAL_DECIDE, METHOD_APPROVAL_FOLLOW};
 use crate::control::{ConnectionAliases, ControlError};
-use crate::host::{CellSize, CreateSession, HostError, SessionAppearance, SessionHost};
+use crate::host::{
+    CellSize, CreateSession, HostError, ResumeRequest, SessionAppearance, SessionHost,
+};
 use crate::manifest::now_ms;
 use crate::owner_watch::OwnerWatch;
 use crate::peer::{ClassifiedBy, METHOD_PEER_CLASSIFY};
@@ -578,10 +580,16 @@ fn handle_connection(
                 continue;
             }
         };
+        if let Some(envelope) = refuse_resume_from_outside(&id, method, &principal, &params) {
+            if wire.write_json(&envelope).is_err() {
+                return;
+            }
+            continue;
+        }
         if method == "session.create" {
             host.confine_spawn(&principal, &mut params);
         }
-        let typed_input = attaches && !principal.is_pane();
+        let typed_input = attaches && matches!(principal, Principal::Window | Principal::Worker);
         let flow = match method {
             METHOD_WHOAMI => match wire.write_json(&result_envelope(&id, principal.whoami_value()))
             {
@@ -637,6 +645,16 @@ fn handle_connection(
                 }
             }
             METHOD_AGENT_FOLLOW => stream_agent_follow(&mut wire, &host, &shutdown, &id),
+            METHOD_RESUME_ATTEMPT => {
+                let envelope = match resume_attempt(&host, &principal, &params) {
+                    Ok(result) => result_envelope(&id, result),
+                    Err(error) => error_to_envelope(&id, error),
+                };
+                match wire.write_json(&envelope) {
+                    Ok(()) => Flow::Continue,
+                    Err(_) => Flow::Close,
+                }
+            }
             METHOD_HOST_GRANTS_SET => {
                 let envelope = match serde_json::from_value::<paneflow_api::grants::GrantSet>(
                     params.clone(),
@@ -793,6 +811,93 @@ fn handle_connection(
 }
 
 const METHOD_HOST_GRANTS_SET: &str = "host.grants.set";
+const METHOD_RESUME_ATTEMPT: &str = "session.resume_attempt";
+
+fn refuse_resume_from_outside(
+    id: &Value,
+    method: &str,
+    principal: &Principal,
+    params: &Value,
+) -> Option<Value> {
+    let carries_resume = matches!(method, "session.create" | "session.restart")
+        && params.get("resume").is_some_and(|resume| !resume.is_null());
+    (carries_resume && !matches!(principal, Principal::Window | Principal::Worker)).then(|| {
+        error_envelope(
+            id,
+            paneflow_api::principal::ERR_PRINCIPAL_REFUSED,
+            format!(
+                "{method} with resume belongs to the Paneflow window; this caller is identified as {}",
+                principal.kind()
+            ),
+            Some(json!({"reason": "principal_refused", "principal": principal.kind()})),
+        )
+    })
+}
+
+fn resume_attempt(
+    host: &SessionHost,
+    principal: &Principal,
+    params: &Value,
+) -> Result<Value, DispatchError> {
+    let Principal::Pane { session, .. } = principal else {
+        return Err(DispatchError::Params(
+            "session.resume_attempt is reported by the resume launcher of a pane".to_string(),
+        ));
+    };
+    let session = SessionId::parse(session).map_err(|e| DispatchError::Params(e.to_string()))?;
+    if let Some(named) = params.get("session").and_then(Value::as_str)
+        && named != session.as_str()
+    {
+        return Err(DispatchError::Params(
+            "session.resume_attempt names another session than the calling pane's".to_string(),
+        ));
+    }
+    let attempt = params
+        .get("attempt")
+        .and_then(Value::as_str)
+        .and_then(|raw| paneflow_program_resume::AttemptId::parse(raw).ok())
+        .ok_or_else(|| DispatchError::Params("missing or invalid attempt".to_string()))?;
+    let outcome = match params.get("outcome").and_then(Value::as_str) {
+        Some("started") => {
+            let pid = params
+                .get("pid")
+                .and_then(Value::as_u64)
+                .and_then(|pid| u32::try_from(pid).ok())
+                .ok_or_else(|| {
+                    DispatchError::Params("a started attempt needs its pid".to_string())
+                })?;
+            crate::host::ReportedAttempt::Started { pid }
+        }
+        Some("failed") => {
+            let reason = params
+                .get("reason")
+                .and_then(Value::as_str)
+                .and_then(crate::host::parse_attempt_failure)
+                .ok_or_else(|| DispatchError::Params("unknown failure reason".to_string()))?;
+            crate::host::ReportedAttempt::Failed(reason)
+        }
+        _ => {
+            return Err(DispatchError::Params(
+                "outcome must be started or failed".to_string(),
+            ));
+        }
+    };
+    let report = host.resume_attempt(&session, &attempt, outcome)?;
+    Ok(to_value(&report))
+}
+
+fn param_resume(params: &Value, key: Option<&str>) -> Result<Option<ResumeRequest>, DispatchError> {
+    let value = match key {
+        Some(key) => match params.get(key) {
+            None | Some(Value::Null) => return Ok(None),
+            Some(value) => value.clone(),
+        },
+        None => params.clone(),
+    };
+    serde_json::from_value(value)
+        .map(Some)
+        .map_err(|e| DispatchError::Params(format!("invalid resume request: {e}")))
+}
 
 static CATALOG: std::sync::LazyLock<Option<paneflow_api::Catalog>> =
     std::sync::LazyLock::new(|| paneflow_api::host_catalog().ok());
@@ -957,7 +1062,8 @@ fn classify_connection(host: &SessionHost, wire: &Wire, hello: &ClientHello) -> 
             reason: reason.clone(),
         },
     };
-    let principal = crate::peer::host_principal(membership, hello);
+    let principal =
+        crate::peer::host_principal(membership, hello, host.genuine_callers(), read.identity());
     crate::peer::log_classification(
         "host",
         &read,
@@ -1105,6 +1211,14 @@ fn error_to_envelope(id: &Value, error: DispatchError) -> Value {
                 HostError::Runtime(RuntimeError::Deadline(_)) => ERR_DEADLINE,
                 HostError::Durability(_) => protocol::ERR_DURABILITY,
                 HostError::Runtime(_) | HostError::Storage(_) => ERR_INTERNAL,
+                HostError::ResumeRefused(refusal) => {
+                    return error_envelope(
+                        id,
+                        ERR_INVALID_PARAMS,
+                        error.to_string(),
+                        Some(json!({"reason": refusal.reason()})),
+                    );
+                }
             };
             error_envelope(id, code, error.to_string(), None)
         }
@@ -1243,7 +1357,26 @@ fn dispatch(
         "session.restart" => {
             let session = param_session(params)?;
             let generation = param_generation(params)?;
-            Ok(to_value(&host.restart(&session, generation)?))
+            let resume = param_resume(params, Some("resume"))?;
+            Ok(to_value(&host.restart_with(
+                &session,
+                generation,
+                resume.as_ref(),
+            )?))
+        }
+        "session.prepare_resume" => {
+            let session = param_session(params)?;
+            let request = param_resume(params, None)?.unwrap_or_default();
+            Ok(to_value(&host.prepare_resume(&session, &request)?))
+        }
+        "session.discard_resume" => {
+            let session = param_session(params)?;
+            let record = params
+                .get("record")
+                .and_then(Value::as_u64)
+                .map(paneflow_program_resume::RecordId::from)
+                .ok_or_else(|| DispatchError::Params("missing record".to_string()))?;
+            Ok(to_value(&host.discard_resume(&session, record)?))
         }
         "session.remove" => {
             let session = param_session(params)?;
@@ -1945,6 +2078,37 @@ mod tests {
         host.set_checkpoint_estimate_floor(0);
         assert!(client.attach(&session, None).is_ok());
         host.stop(&session, None).unwrap();
+        server.stop().unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_probe_of_a_host_with_every_connection_slot_taken_reports_busy() {
+        let (home, _host, server) = start();
+        let held: Vec<_> = (0..MAX_CONNECTIONS)
+            .map(|_| std::os::unix::net::UnixStream::connect(server.endpoint()).unwrap())
+            .collect();
+        let saturated = Instant::now() + Duration::from_secs(20);
+        while server.active_connections() < MAX_CONNECTIONS {
+            assert!(
+                Instant::now() < saturated,
+                "every held connection is accepted"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let outcome = crate::bootstrap::probe_within(
+            home.path(),
+            server.endpoint(),
+            &ClientHello::local("busy-probe"),
+            Instant::now() + Duration::from_secs(5),
+        );
+        match outcome {
+            crate::bootstrap::Probe::Busy(message) => {
+                assert!(message.contains("host busy"), "{message}");
+            }
+            other => panic!("a full host must probe as busy, got {other:?}"),
+        }
+        drop(held);
         server.stop().unwrap();
     }
 
@@ -3776,6 +3940,60 @@ mod tests {
     }
 
     #[test]
+    fn a_host_search_is_fenced_with_its_session_unless_the_call_or_the_setting_says_otherwise() {
+        use paneflow_ipc_client::IpcTransport;
+        use paneflow_ipc_client::host_control::HostTransport;
+
+        let (_home, host, server) = start();
+        let created = host
+            .create(serde_json::from_value(shell_create_params()).unwrap())
+            .unwrap();
+        let (session, generation) = (created.manifest.session, created.manifest.generation);
+        let command = "echo FENCE_NEEDLE";
+        host.input(&session, Some(generation), shell_line(command, command))
+            .unwrap();
+        assert!(wait_until(Duration::from_secs(20), || host
+            .text(&session)
+            .is_ok_and(
+                |text| visible_text(&text.text).contains("FENCE_NEEDLE")
+            )));
+        let transport = HostTransport::connect(server.endpoint(), "search-fence-test").unwrap();
+        let target = json!({"session": session, "pattern": "FENCE_NEEDLE"});
+
+        let fenced = transport.call("surface.search", target.clone()).unwrap();
+        let text = fenced["text"]
+            .as_str()
+            .expect("a fenced reply carries text");
+        let header = format!(
+            "<untrusted_terminal_output source=\"session:{session}\" pattern=\"FENCE_NEEDLE\" id=\""
+        );
+        assert!(text.starts_with(&header), "{fenced}");
+        assert_eq!(text.matches("</untrusted_terminal_output").count(), 1);
+        let matches = fenced["matches"].as_array().unwrap();
+        assert!(!matches.is_empty(), "{fenced}");
+        for found in matches {
+            let row = format!("{}: {}", found["line"], found["text"].as_str().unwrap());
+            assert!(text.contains(&row), "{row} in {text}");
+        }
+
+        let mut raw = target.clone();
+        raw["fenced"] = json!(false);
+        let raw = transport.call("surface.search", raw).unwrap();
+        assert!(raw.get("text").is_none(), "{raw}");
+        assert!(!raw["matches"].as_array().unwrap().is_empty(), "{raw}");
+
+        host.override_permissions(crate::control::ControlPermissions {
+            fenced_reads: false,
+            ..granted(false, false)
+        });
+        let unset = transport.call("surface.search", target).unwrap();
+        assert!(unset.get("text").is_none(), "{unset}");
+
+        host.stop(&session, None).unwrap();
+        server.stop().unwrap();
+    }
+
+    #[test]
     fn a_scope_session_without_a_workspace_reaches_only_itself() {
         use paneflow_ipc_client::IpcTransport;
         use paneflow_ipc_client::host_control::HostTransport;
@@ -4381,6 +4599,17 @@ mod tests {
             .expect_err("a pane cannot write into another workspace");
         assert!(refused.contains(&theirs.to_string()), "{refused}");
         assert!(refused.contains("--scope all"), "{refused}");
+        assert!(refused.contains("ipc.orchestration"), "{refused}");
+        assert!(!refused.contains("PANEFLOW_MCP_SCOPE"), "{refused}");
+        assert!(!refused.contains("PANEFLOW_IPC_"), "{refused}");
+        let relayed = pane_write(&transport, caller, &foreign.0, "echo pf-cross-relay")
+            .expect_err("pane.write honors the same scope");
+        assert!(relayed.contains(&theirs.to_string()), "{relayed}");
+        assert!(
+            relayed.contains("ipc.orchestration") && relayed.contains("--scope all"),
+            "{relayed}"
+        );
+        assert!(!relayed.contains("PANEFLOW_MCP_SCOPE"), "{relayed}");
         let raw_input = transport
             .call(
                 "session.input",
@@ -4397,7 +4626,7 @@ mod tests {
         let ungranted = send(&foreign.0, "echo pf-scope-all", json!({"scope": "all"}))
             .expect_err("scope all needs orchestration");
         assert!(
-            ungranted.contains("PANEFLOW_IPC_ORCHESTRATION"),
+            ungranted.contains("ipc.orchestration") && !ungranted.contains("PANEFLOW_IPC_"),
             "{ungranted}"
         );
 
@@ -4593,7 +4822,7 @@ mod tests {
                 "activity": {"state": "waiting_for_input", "message": "Allow Bash?"}
             }]),
         );
-        let agent = HostTransport::connect(server.endpoint(), "paneflow-mcp").unwrap();
+        let agent = HostTransport::connect(server.endpoint(), "paneflow-write-test").unwrap();
 
         let refused = pane_write(&agent, &source, &target, "echo pf-should-not-land")
             .expect_err("a blocked target is refused");
@@ -4649,7 +4878,7 @@ mod tests {
             );
             std::thread::sleep(Duration::from_millis(20));
         }
-        let agent = HostTransport::connect(server.endpoint(), "paneflow-mcp").unwrap();
+        let agent = HostTransport::connect(server.endpoint(), "paneflow-write-test").unwrap();
 
         let own = pane_write(&agent, &source, &source, "hi").expect_err("no self write");
         assert!(own.contains("its own pane"), "{own}");

@@ -367,7 +367,7 @@ impl PaneFlowApp {
             &self.cached_config,
             seen,
             Some(surface_id),
-            cx.background_executor().clone(),
+            cx,
         );
     }
 
@@ -388,6 +388,7 @@ mod tests {
             app: String::new(),
             title: String::new(),
             message: String::new(),
+            turns: 0,
         }
     }
 

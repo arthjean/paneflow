@@ -10,7 +10,6 @@ pub(crate) enum SettingsSection {
     Browser,
     Agents,
     Usage,
-    McpServers,
     Workspaces,
     Spaces,
     Worktrees,

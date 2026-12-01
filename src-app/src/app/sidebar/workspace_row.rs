@@ -1,5 +1,6 @@
 use super::*;
 
+use crate::ui_primitives::AccessibleControlExt as _;
 use crate::ui_primitives::AnimatedHoverExt;
 
 impl PaneFlowApp {
@@ -40,6 +41,8 @@ impl PaneFlowApp {
             .aria_label(row_name)
             .aria_expanded(is_expanded)
             .aria_selected(self.shown_workspace_idx() == Some(i))
+            .aria_description(SIDEBAR_ROW_MENU_HINT)
+            .aria_keyshortcuts(SIDEBAR_ROW_MENU_SHORTCUT)
             .when_some(title_tooltip, |shell, title| {
                 shell.delayed_tooltip(crate::ui_primitives::text_tooltip(title))
             })
@@ -56,7 +59,7 @@ impl PaneFlowApp {
                     })
                 },
             )
-            .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
+            .on_activate(cx.listener(move |this, e: &ClickEvent, window, cx| {
                 if this.sidebar_selection_click(SidebarRow::Folder(idx), e.modifiers(), window, cx)
                 {
                     return;
@@ -75,20 +78,7 @@ impl PaneFlowApp {
                     && let Some(position) = e.mouse_position()
                 {
                     cx.stop_propagation();
-                    if this.open_sidebar_selection_menu(
-                        SidebarRow::Folder(idx),
-                        position,
-                        window,
-                        cx,
-                    ) {
-                        return;
-                    }
-                    this.commit_rename(cx);
-                    this.dismiss_transient_surfaces();
-                    this.place_sidebar_cursor(SidebarRow::Folder(idx), window, cx);
-                    this.workspace_menu_open = Some(WorkspaceContextMenu::at(idx, position));
-                    cx.stop_propagation();
-                    cx.notify();
+                    this.open_sidebar_row_menu(SidebarRow::Folder(idx), position, window, cx);
                 }
             }));
 
@@ -180,8 +170,8 @@ impl PaneFlowApp {
                     reveal,
                     new_tab_trailing_space,
                     ui,
-                )
-                .on_click(open_new_tab);
+                    open_new_tab,
+                );
                 row.extend([sidebar_title_row(
                     row_content_width,
                     title_main,
@@ -193,7 +183,9 @@ impl PaneFlowApp {
                 row.child(sidebar_selection_fill(ui, shape))
             })
             .when(cursor, |row| {
-                row.children(self.sidebar_cursor_ring_for(shape, ui))
+                row.debug_selector(|| "sidebar-cursor-row".into())
+                    .children(self.sidebar_cursor_ring_for(shape, ui))
+                    .children(self.sidebar_cursor_probe())
             });
 
         div()

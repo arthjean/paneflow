@@ -12,6 +12,8 @@ use crate::pane::PaneSurface;
 use crate::ui_primitives::action_menu::{ActionMenu, MenuHandlers, MenuItem};
 use crate::{PaneContextMenu, PaneFlowApp, TabContextMenu, TabKey, WorkspaceContextMenu};
 
+use super::SidebarRow;
+
 pub(crate) struct EditorMenuEntry {
     pub(crate) label: &'static str,
     pub(crate) command: &'static str,
@@ -175,6 +177,38 @@ impl PaneFlowApp {
             .map(|entry| entry.key.as_str())
     }
 
+    pub(super) fn open_sidebar_row_menu(
+        &mut self,
+        row: SidebarRow,
+        position: gpui::Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.open_sidebar_selection_menu(row, position, window, cx) {
+            return;
+        }
+        self.commit_rename(cx);
+        self.dismiss_transient_surfaces();
+        self.place_sidebar_cursor(row, window, cx);
+        match row {
+            SidebarRow::Folder(idx) => {
+                self.workspace_menu_open = Some(WorkspaceContextMenu::at(idx, position));
+            }
+            SidebarRow::Tab(ws_idx, tab_idx) => {
+                let Some(tab) = self
+                    .workspaces
+                    .get(ws_idx)
+                    .and_then(|ws| TabKey::of(ws, tab_idx))
+                else {
+                    return;
+                };
+                self.tab_menu_open = Some(TabContextMenu { tab, position });
+                self.spawn_worktree_listing(ws_idx, cx);
+            }
+        }
+        cx.notify();
+    }
+
     pub(crate) fn open_workspace_service_url(&mut self, url: &str, cx: &mut Context<Self>) {
         if crate::browser::opens_in_paneflow(&self.cached_config.browser, url) {
             self.open_local_link(url.to_string(), cx);
@@ -317,7 +351,7 @@ impl PaneFlowApp {
         ActionMenu::new().items(targets).separator().item(new_space)
     }
 
-    fn tab_menu(&self, key: TabKey) -> Option<ActionMenu<TabMenuAction>> {
+    pub(crate) fn tab_menu(&self, key: TabKey) -> Option<ActionMenu<TabMenuAction>> {
         let (ws_idx, tab_idx) = key.resolve(&self.workspaces)?;
         let tab = self
             .workspaces
@@ -359,6 +393,10 @@ impl PaneFlowApp {
                         .radio(selected)
                 }),
         );
+        let in_repository = self
+            .workspaces
+            .get(ws_idx)
+            .is_some_and(|ws| ws.repo_root.is_some());
         let show_checkouts = checkouts.len() > 1;
         let detached = self.tab_detached_checkout(ws_idx, tab_idx);
         let mut menu = ActionMenu::new()
@@ -376,16 +414,15 @@ impl PaneFlowApp {
                 MenuItem::new("Close tab (stops its sessions)", TabMenuAction::Close)
                     .icon(icon::CLOSE),
             );
-        if show_checkouts {
-            menu = menu
-                .separator()
-                .heading("Branch")
-                .item(
-                    MenuItem::new("New branch…", TabMenuAction::NewBranch)
-                        .icon(icon::ADD)
-                        .mnemonic('b'),
-                )
-                .items(checkouts);
+        if in_repository {
+            menu = menu.separator().heading("Branch").item(
+                MenuItem::new("New branch…", TabMenuAction::NewBranch)
+                    .icon(icon::ADD)
+                    .mnemonic('b'),
+            );
+            if show_checkouts {
+                menu = menu.items(checkouts);
+            }
         }
         if let Some(path) = detached {
             menu = menu.separator().item(
@@ -448,15 +485,12 @@ impl PaneFlowApp {
             TabMenuAction::Rename => self.begin_tab_rename(ws_idx, tab_idx, cx),
             TabMenuAction::ResetName => self.reset_tab_name(ws_idx, tab_idx, cx),
             TabMenuAction::Close => self.close_workspace_tab(ws_idx, tab_idx, window, cx),
-            TabMenuAction::NewBranch => {
-                self.open_pane_palette(ws_idx, window, cx);
-                self.pane_palette_open_new_branch(window, cx);
-            }
+            TabMenuAction::NewBranch => self.open_new_branch_for_tab(ws_idx, tab_idx, window, cx),
             TabMenuAction::BindBranch(branch) => {
                 self.bind_tab_to_branch(ws_idx, tab_idx, branch.clone(), cx);
             }
             TabMenuAction::BindWorktree(path) => {
-                self.set_tab_worktree(ws_idx, tab_idx, Some(path.clone()), cx);
+                self.bind_tab_to_checkout(ws_idx, tab_idx, path.clone(), cx);
             }
             TabMenuAction::CreateBranchHere(path) => {
                 self.open_branch_prompt(ws_idx, path.clone(), window, cx);

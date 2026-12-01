@@ -25,8 +25,9 @@ use crate::usage::Usage;
 use crate::usage::probe::{self, ProbeSlots};
 use paneflow_agent_config::usage::accounts::UsageAgent;
 use paneflow_api::Principal;
+use paneflow_peer::{PeerIdentity, PeerRead};
 
-const MAX_CONNECTIONS: usize = 128;
+pub const MAX_CONNECTIONS: usize = 128;
 const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 const ACCEPT_WAKE_RETRY: Duration = Duration::from_millis(10);
 const FOLLOW_KEEPALIVE: Duration = Duration::from_secs(2);
@@ -55,6 +56,8 @@ pub struct Worker {
     pub layout: Arc<crate::layout_authority::LayoutAuthority>,
     pub classifier: paneflow_host::peer::PeerClassifier,
     pub principals: Mutex<std::collections::HashMap<ConnectionId, Principal>>,
+    pub outside_callers: Mutex<std::collections::HashMap<ConnectionId, PeerIdentity>>,
+    pub genuine_callers: paneflow_host::genuine::GenuineCallers,
     pub agent_callers:
         Mutex<std::collections::HashMap<ConnectionId, crate::agent_caller::CallerVerdict>>,
     pub policy: paneflow_host::policy::PolicySource,
@@ -117,7 +120,20 @@ impl Worker {
             );
             self.lock_agent_callers().insert(connection, verdict);
         }
+        if principal == Principal::External
+            && let PeerRead::Identified(identity) = read
+        {
+            self.lock_outside_callers().insert(connection, identity);
+        }
         self.lock_principals().insert(connection, principal);
+    }
+
+    fn lock_outside_callers(
+        &self,
+    ) -> std::sync::MutexGuard<'_, std::collections::HashMap<ConnectionId, PeerIdentity>> {
+        self.outside_callers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     pub fn agent_caller(
@@ -140,6 +156,20 @@ impl Worker {
 
     fn attached_as(&self, connection: ConnectionId, client: Option<&str>) {
         if client != Some(WINDOW_LAYOUT_CLIENT) {
+            return;
+        }
+        if self.principal_of(connection) != Principal::External {
+            return;
+        }
+        let genuine = {
+            let callers = self.lock_outside_callers();
+            self.genuine_callers.vouches_for(
+                "worker",
+                Principal::Window.kind(),
+                callers.get(&connection),
+            )
+        };
+        if !genuine {
             return;
         }
         let mut principals = self.lock_principals();
@@ -188,6 +218,7 @@ impl Worker {
 
     fn forget_connection(&self, connection: ConnectionId) {
         self.lock_principals().remove(&connection);
+        self.lock_outside_callers().remove(&connection);
         self.lock_agent_callers().remove(&connection);
     }
 
@@ -989,14 +1020,28 @@ pub(crate) fn register_methods(builder: RegistryBuilder) -> RegistryBuilder {
             worker.layout.lease(call.connection).and_then(to_value)
         })
         .ready::<layout::Apply>(|worker, call| {
+            let spawner = crate::structural::window_spawner(
+                call.params.spawned_by,
+                &call.authority.principal,
+            )?;
+            let op = serde_json::Value::Object(call.params.op.0);
+            let created = match spawner {
+                Some(_) => crate::structural::created_ids(&op),
+                None => Vec::new(),
+            };
             let outcome = worker.layout.apply(
                 call.connection,
-                serde_json::Value::Object(call.params.op.0),
+                op,
                 call.params.ids_from,
                 crate::state::now_ms(),
                 call.authority.may_spawn(),
             )?;
             worker.append_layout_events(outcome.events);
+            if let Some(parent) = spawner.as_deref()
+                && outcome.launch_error.is_none()
+            {
+                crate::structural::record_window_spawns(worker, parent, &created);
+            }
             match outcome.launch_error {
                 Some(error) => Err(error),
                 None => to_value(outcome.applied),

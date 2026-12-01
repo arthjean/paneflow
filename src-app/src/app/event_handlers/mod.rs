@@ -194,24 +194,23 @@ impl PaneFlowApp {
                     );
                     return;
                 }
-                if let Err(message) = preset.ensure_launchable() {
-                    self.show_toast(message, cx);
-                    return;
-                }
                 if preset.is_browser() {
                     self.add_browser_surface_to_pane(&pane, cx);
                     return;
                 }
-                let env = match preset.env(&self.cached_config) {
-                    Ok(env) => env,
+                let crate::app::pane_palette::PresetLaunch {
+                    profile,
+                    command,
+                    env,
+                    ..
+                } = match self.launch_preset(preset) {
+                    Ok(launch) => launch,
                     Err(message) => {
                         self.show_toast(message, cx);
                         return;
                     }
                 };
                 let cwd = self.new_surface_cwd(&pane, ws_id, cx);
-                let command = preset.command(&self.cached_config);
-                let profile = preset.profile();
                 let added = self.add_surface_through_model(
                     &pane,
                     Box::new(move |_, ws_id, cx| {
@@ -516,7 +515,7 @@ impl PaneFlowApp {
                     &self.cached_config,
                     seen,
                     Some(surface_id),
-                    cx.background_executor().clone(),
+                    cx,
                 );
             }
             terminal::TerminalEvent::ShellPromptReady => {

@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -23,6 +23,28 @@ const MAX_SEND_LEN: usize = 64 * 1024;
 
 fn settle_fire(elapsed: Duration, stable: u8, floor: Duration, max: Duration) -> bool {
     elapsed >= max || (stable >= 2 && elapsed >= floor)
+}
+
+fn request_refusal(error: &str) -> Option<&str> {
+    let rest = error.strip_prefix("paneflow error ")?;
+    let (code, message) = rest.split_once(": ")?;
+    code.parse::<i64>().ok()?;
+    Some(message)
+}
+
+fn send_refusal_reason(sid: u64, text: &str, refusal: &str) -> String {
+    if !paneflow_ipc_client::send_text::text_contains_submit_byte(text)
+        || !refusal.contains("bracketed paste")
+    {
+        return format!("pane {sid} refused the text: {refusal}");
+    }
+    let lines = text.lines().count();
+    format!(
+        "pane {sid} refused the text: it spans {lines} lines and the program in that pane has \
+         not turned on bracketed paste, so the lines cannot arrive as one paste and each \
+         newline would submit on its own; target an agent that turns on bracketed paste or \
+         capture a single line ({refusal})"
+    )
 }
 
 pub fn run(
@@ -66,6 +88,8 @@ pub fn run(
         anchor: None,
         caller: super::send_cmd::caller_session(),
         scope_all,
+        created: HashSet::new(),
+        shown: HashSet::new(),
     }
     .execute()
 }
@@ -77,10 +101,10 @@ fn check_orchestration_gate(client: &impl IpcTransport, dry_run: bool) -> Result
             let scripting = caps.get("scripting").and_then(Value::as_bool);
             match (orchestration, scripting) {
                 (Some(true), _) | (_, Some(true)) | (None, _) => Ok(()),
-                (Some(false), _) => Err(CliError::runtime(
-                    "this flow creates panes with commands/prompts: relaunch Paneflow with \
-                     PANEFLOW_IPC_ORCHESTRATION=1",
-                )),
+                (Some(false), _) => Err(CliError::runtime(format!(
+                    "this flow creates panes with commands/prompts: {}",
+                    paneflow_api::policy::OPEN_ORCHESTRATION
+                ))),
             }
         }
         Err(e) if dry_run => {
@@ -98,10 +122,10 @@ fn check_scripting_gate(client: &impl IpcTransport, dry_run: bool) -> Result<(),
     match client.call("system.capabilities", json!({})) {
         Ok(caps) => match caps.get("scripting").and_then(Value::as_bool) {
             Some(true) | None => Ok(()),
-            Some(false) => Err(CliError::runtime(
-                "this flow submits prompts: relaunch Paneflow with PANEFLOW_IPC_SCRIPTING=1 \
-                 (or drop the `submit = true` flags)",
-            )),
+            Some(false) => Err(CliError::runtime(format!(
+                "this flow submits prompts: {} (or drop the `submit = true` flags)",
+                paneflow_api::policy::OPEN_SCRIPTING
+            ))),
         },
         Err(e) if dry_run => {
             eprintln!(
@@ -215,6 +239,7 @@ enum State {
         last_generation: Option<u64>,
         stable: u8,
         since: Instant,
+        appear_within: Duration,
     },
     Polling {
         deadline: Instant,
@@ -285,6 +310,8 @@ struct Engine<'c, T: IpcTransport> {
     anchor: Option<u64>,
     caller: Option<String>,
     scope_all: bool,
+    created: HashSet<u64>,
+    shown: HashSet<u64>,
 }
 
 impl<T: IpcTransport> Engine<'_, T> {
@@ -391,6 +418,7 @@ impl<T: IpcTransport> Engine<'_, T> {
         self.anchor = ids.first().copied();
         let now = Instant::now();
         for (&i, sid) in roots.iter().zip(ids) {
+            self.created.insert(sid);
             self.runs[i].surface_id = Some(sid);
             self.runs[i].started = Some(now);
             self.enter_post_action_state(i);
@@ -409,6 +437,11 @@ impl<T: IpcTransport> Engine<'_, T> {
                 last_generation: None,
                 stable: 0,
                 since: Instant::now(),
+                appear_within: r
+                    .unit
+                    .ready
+                    .as_ref()
+                    .map_or(SETTLE_MAX, |(_, timeout)| Duration::from_secs(*timeout)),
             }
         } else {
             self.barrier_or_ready(i, None)
@@ -441,6 +474,17 @@ impl<T: IpcTransport> Engine<'_, T> {
                     let (deadline, re, baseline) = (*deadline, re.clone(), baseline.clone());
                     let sid = self.runs[i].surface_id.expect("polling has a surface");
                     match self.read_window(sid, READ_WINDOW_LINES)? {
+                        SurfaceRead::Gone if self.not_shown_yet(sid) => {
+                            if Instant::now() >= deadline {
+                                let (_, timeout) =
+                                    self.runs[i].unit.ready.clone().expect("polling has ready");
+                                self.fail(
+                                    i,
+                                    &format!("pane {sid} never appeared within {timeout}s"),
+                                    true,
+                                );
+                            }
+                        }
                         SurfaceRead::Gone => {
                             self.fail(i, "pane closed before the pattern appeared", false);
                         }
@@ -484,9 +528,35 @@ impl<T: IpcTransport> Engine<'_, T> {
                     last_generation,
                     stable,
                     since,
+                    appear_within,
                 } => {
-                    let (last_generation, mut stable, since) = (*last_generation, *stable, *since);
+                    let (last_generation, mut stable, since, appear_within) =
+                        (*last_generation, *stable, *since, *appear_within);
                     let sid = self.runs[i].surface_id.expect("settling has a surface");
+                    if self.not_shown_yet(sid) {
+                        match self.read_window(sid, SETTLE_WINDOW_LINES)? {
+                            SurfaceRead::Snapshot(snapshot) => {
+                                self.runs[i].state = State::Settling {
+                                    last_generation: snapshot.output_generation,
+                                    stable: 0,
+                                    since: Instant::now(),
+                                    appear_within,
+                                };
+                            }
+                            SurfaceRead::Gone if since.elapsed() >= appear_within => {
+                                self.fail(
+                                    i,
+                                    &format!(
+                                        "pane {sid} never appeared within {}s",
+                                        appear_within.as_secs()
+                                    ),
+                                    true,
+                                );
+                            }
+                            SurfaceRead::Gone | SurfaceRead::Skipped => {}
+                        }
+                        continue;
+                    }
                     let elapsed = since.elapsed();
                     let mut fire = elapsed >= SETTLE_MAX;
                     if !fire {
@@ -509,6 +579,7 @@ impl<T: IpcTransport> Engine<'_, T> {
                                         last_generation: output_generation,
                                         stable,
                                         since,
+                                        appear_within,
                                     };
                                 }
                             }
@@ -589,10 +660,17 @@ impl<T: IpcTransport> Engine<'_, T> {
                 Ok(())
             }
             Err(e) if super::send_cmd::is_send_text_disabled_error(&e) => Err(format!(
-                "IPC gate is off on the instance; use PANEFLOW_IPC_ORCHESTRATION=1 for \
-                 pane spawning and PANEFLOW_IPC_SCRIPTING=1 for prompt submission ({e})"
+                "text injection is disabled on the instance: {}",
+                paneflow_api::policy::OPEN_SCRIPTING
             )),
-            Err(e) => Err(format!("instance unreachable: {e}")),
+            Err(e) => match request_refusal(&e) {
+                Some(refusal) => {
+                    let reason = send_refusal_reason(sid, &text, refusal);
+                    self.fail(i, &reason, false);
+                    Ok(())
+                }
+                None => Err(format!("instance unreachable: {e}")),
+            },
         }
     }
 
@@ -684,16 +762,20 @@ impl<T: IpcTransport> Engine<'_, T> {
                             return Ok(());
                         }
                         self.runs[i].surface_id = result.get("surface_id").and_then(Value::as_u64);
-                        if self.runs[i].surface_id.is_none() {
+                        let Some(sid) = self.runs[i].surface_id else {
                             self.rollback_unit_worktree(i, created_worktree);
                             self.fail(i, "surface.split returned no surface_id", false);
                             return Ok(());
-                        }
+                        };
+                        self.created.insert(sid);
                         self.enter_post_action_state(i);
                     }
                     Err(e) => {
                         self.rollback_unit_worktree(i, created_worktree);
-                        return Err(CliError::runtime(e));
+                        let Some(refusal) = request_refusal(&e) else {
+                            return Err(CliError::runtime(e));
+                        };
+                        self.fail(i, &format!("surface.split refused: {refusal}"), false);
                     }
                 }
             }
@@ -703,7 +785,11 @@ impl<T: IpcTransport> Engine<'_, T> {
                     Some(result) => result,
                     None => {
                         self.runs[i].outside_flow = true;
-                        super::selector::resolve_target(self.client, &target)
+                        super::selector::resolve_target_in(
+                            self.client,
+                            &target,
+                            super::selector::Reach::from_scope_all(self.scope_all),
+                        )
                     }
                 };
                 match sid {
@@ -768,8 +854,17 @@ impl<T: IpcTransport> Engine<'_, T> {
         }
     }
 
-    fn read_window(&self, sid: u64, lines: u64) -> Result<SurfaceRead, String> {
-        read_surface(self.client, sid, lines).map_err(|e| format!("instance unreachable: {e}"))
+    fn read_window(&mut self, sid: u64, lines: u64) -> Result<SurfaceRead, String> {
+        let read = read_surface(self.client, sid, lines)
+            .map_err(|e| format!("instance unreachable: {e}"))?;
+        if matches!(read, SurfaceRead::Snapshot(_)) {
+            self.shown.insert(sid);
+        }
+        Ok(read)
+    }
+
+    fn not_shown_yet(&self, sid: u64) -> bool {
+        self.created.contains(&sid) && !self.shown.contains(&sid)
     }
 
     fn fail(&mut self, i: usize, error: &str, timeout: bool) {
@@ -1037,6 +1132,8 @@ mod tests {
             anchor: Some(42),
             caller: Some("0a9e5266".to_string()),
             scope_all: false,
+            created: HashSet::new(),
+            shown: HashSet::new(),
         };
         assert_eq!(
             engine
@@ -1075,7 +1172,8 @@ mod tests {
 
     struct FakeInstance {
         calls: RefCell<Vec<(String, Value)>>,
-        reads: RefCell<HashMap<u64, Vec<String>>>,
+        reads: RefCell<HashMap<u64, Vec<Option<String>>>>,
+        refusals: RefCell<HashMap<&'static str, String>>,
         scripting: bool,
     }
     impl FakeInstance {
@@ -1083,13 +1181,23 @@ mod tests {
             Self {
                 calls: RefCell::new(Vec::new()),
                 reads: RefCell::new(HashMap::new()),
+                refusals: RefCell::new(HashMap::new()),
                 scripting,
             }
+        }
+        fn refuse(&self, method: &'static str, error: &str) {
+            self.refusals.borrow_mut().insert(method, error.to_string());
         }
         fn push_reads(&self, sid: u64, texts: &[&str]) {
             self.reads
                 .borrow_mut()
-                .insert(sid, texts.iter().map(|s| s.to_string()).collect());
+                .insert(sid, texts.iter().map(|s| Some(s.to_string())).collect());
+        }
+        fn push_script(&self, sid: u64, reads: &[Option<&str>]) {
+            self.reads.borrow_mut().insert(
+                sid,
+                reads.iter().map(|read| read.map(str::to_string)).collect(),
+            );
         }
     }
     impl IpcTransport for FakeInstance {
@@ -1097,6 +1205,9 @@ mod tests {
             self.calls
                 .borrow_mut()
                 .push((method.to_string(), params.clone()));
+            if let Some(error) = self.refusals.borrow().get(method) {
+                return Err(error.clone());
+            }
             match method {
                 "system.capabilities" => Ok(json!({
                     "scripting": self.scripting,
@@ -1112,12 +1223,15 @@ mod tests {
                     let sid = params["surface_id"].as_u64().unwrap_or(0);
                     let mut reads = self.reads.borrow_mut();
                     let texts = reads.entry(sid).or_default();
-                    let text = if texts.len() > 1 {
+                    let read = if texts.len() > 1 {
                         texts.remove(0)
                     } else {
-                        texts.first().cloned().unwrap_or_default()
+                        texts.first().cloned().unwrap_or(Some(String::new()))
                     };
-                    Ok(json!({ "text": text }))
+                    match read {
+                        Some(text) => Ok(json!({ "text": text })),
+                        None => Err(format!("paneflow error -32602: surface_id {sid} not found")),
+                    }
                 }
                 "surface.send_text" => Ok(json!({ "sent": true })),
                 other => Err(format!("unexpected method {other}")),
@@ -1138,7 +1252,7 @@ mod tests {
         let fake = FakeInstance::new(false);
         let err = run(&fake, file.to_str().unwrap(), true, false, false).expect_err("refused");
         assert!(
-            err.message.contains("PANEFLOW_IPC_SCRIPTING"),
+            err.message.contains("ipc.scripting") && !err.message.contains("PANEFLOW_IPC_"),
             "got: {}",
             err.message
         );
@@ -1159,7 +1273,7 @@ mod tests {
         let fake = FakeInstance::new(false);
         let err = run(&fake, file.to_str().unwrap(), false, false, false).expect_err("refused");
         assert!(
-            err.message.contains("PANEFLOW_IPC_ORCHESTRATION"),
+            err.message.contains("ipc.orchestration") && !err.message.contains("PANEFLOW_IPC_"),
             "got: {}",
             err.message
         );
@@ -1254,6 +1368,187 @@ mod tests {
                 .iter()
                 .all(|(m, _)| m != "surface.send_text"),
             "skipped dependent must not send"
+        );
+    }
+
+    fn flow_file(dir: &tempfile::TempDir, body: &str) -> std::path::PathBuf {
+        let file = dir.path().join("flow.toml");
+        std::fs::write(&file, body).unwrap();
+        file
+    }
+
+    fn run_flow(fake: &FakeInstance, file: &std::path::Path) -> i32 {
+        run(fake, file.to_str().unwrap(), false, true, false).expect("report")
+    }
+
+    #[test]
+    fn a_refused_split_fails_its_step_with_the_reason_and_the_flow_still_reports() {
+        let dir = tempfile::tempdir().expect("tmp");
+        let _root = crate::workspace::worktree::test_support::scoped_root(dir.path().join("wt"));
+        let file = flow_file(
+            &dir,
+            "[defaults]\ntimeout_secs = 30\n\n[[step]]\nid = \"root\"\npane = { command = \"true\" }\n\n[[step]]\nid = \"fan\"\nneeds = [\"root\"]\nforeach = [\"alpha\"]\npane = { name = \"fan-${item}\" }\n\n[[step]]\nid = \"after\"\nneeds = [\"fan\"]\nsend = { target = \"root\", text = \"x\" }\n",
+        );
+        let fake = FakeInstance::new(true);
+        fake.refuse(
+            "surface.split",
+            "paneflow error -32070: the layout op split was refused: pane_limit",
+        );
+        let plan = flow_spec::load(&std::fs::read_to_string(&file).unwrap()).expect("valid");
+        let runs = prepare_runs(&plan, &PaneFlowConfig::default(), |_| true).expect("runs");
+        let mut engine = Engine {
+            client: &fake,
+            on_failure: plan.on_failure,
+            name: plan.name.clone(),
+            layout: plan.layout.as_ipc(),
+            runs,
+            vars: HashMap::new(),
+            started: Instant::now(),
+            json_out: true,
+            split_count: 0,
+            anchor: None,
+            caller: None,
+            scope_all: false,
+            created: HashSet::new(),
+            shown: HashSet::new(),
+        };
+        engine.bootstrap_wave0().expect("the root spawns");
+        engine.progress().expect("the root settles");
+        engine
+            .propagate_and_schedule()
+            .expect("a refused split is a step failure, not an abort");
+
+        let fan = &engine.runs[1];
+        assert!(matches!(fan.state, State::Failed { timeout: false }));
+        assert_eq!(
+            fan.error.as_deref(),
+            Some("surface.split refused: the layout op split was refused: pane_limit")
+        );
+        let code = run_flow(&fake, &file);
+        assert_eq!(
+            code, EXIT_RUNTIME,
+            "the report is printed and the run fails"
+        );
+    }
+
+    #[test]
+    fn a_refused_multiline_send_fails_its_step_with_the_reason_instead_of_aborting() {
+        let dir = tempfile::tempdir().expect("tmp");
+        let _root = crate::workspace::worktree::test_support::scoped_root(dir.path().join("wt"));
+        let file = flow_file(
+            &dir,
+            "[defaults]\ntimeout_secs = 30\n\n[[step]]\nid = \"impl\"\npane = { command = \"true\" }\nready = { pattern = \"tests passed\" }\ncapture = { var = \"sum\", lines = 3 }\n\n[[step]]\nid = \"review\"\nneeds = [\"impl\"]\nsend = { target = \"impl\", text = \"summary: ${sum}\", submit = true }\n",
+        );
+        let fake = FakeInstance::new(true);
+        fake.push_reads(1, &["edited a\nedited b\ntests passed"]);
+        fake.refuse(
+            "surface.send_text",
+            "paneflow error -32602: text contains CR or LF; multiline surface.send_text requires active bracketed paste",
+        );
+        let plan = flow_spec::load(&std::fs::read_to_string(&file).unwrap()).expect("valid");
+        let runs = prepare_runs(&plan, &PaneFlowConfig::default(), |_| true).expect("runs");
+        let mut engine = Engine {
+            client: &fake,
+            on_failure: plan.on_failure,
+            name: plan.name.clone(),
+            layout: plan.layout.as_ipc(),
+            runs,
+            vars: HashMap::new(),
+            started: Instant::now(),
+            json_out: true,
+            split_count: 0,
+            anchor: None,
+            caller: None,
+            scope_all: false,
+            created: HashSet::new(),
+            shown: HashSet::new(),
+        };
+        engine.bootstrap_wave0().expect("impl spawns");
+        engine.progress().expect("impl reaches its pattern");
+        assert_eq!(engine.vars["sum"], "edited a\nedited b\ntests passed");
+        engine.propagate_and_schedule().expect("review starts");
+
+        engine
+            .fire_feed(1)
+            .expect("a refused write is a step failure, not an unreachable instance");
+
+        let review = &engine.runs[1];
+        assert!(matches!(review.state, State::Failed { timeout: false }));
+        let error = review.error.as_deref().expect("a reason");
+        assert!(
+            error.contains("spans 3 lines") && error.contains("bracketed paste"),
+            "{error}"
+        );
+        assert!(!error.contains("unreachable"), "{error}");
+        assert_eq!(engine.runs[0].state.label(), "READY");
+        let code = run_flow(&fake, &file);
+        assert_eq!(
+            code, EXIT_RUNTIME,
+            "the report is printed and the run fails"
+        );
+    }
+
+    #[test]
+    fn a_ready_barrier_waits_for_a_pane_the_window_has_not_shown_yet() {
+        let dir = tempfile::tempdir().expect("tmp");
+        let _root = crate::workspace::worktree::test_support::scoped_root(dir.path().join("wt"));
+        let file = flow_file(
+            &dir,
+            "[defaults]\ntimeout_secs = 30\n\n[[step]]\nid = \"impl\"\npane = { command = \"true\" }\nready = { pattern = \"tests passed\" }\n",
+        );
+        let fake = FakeInstance::new(true);
+        fake.push_script(1, &[None, None, Some("tests passed")]);
+        let code = run_flow(&fake, &file);
+        assert_eq!(code, EXIT_OK, "a pane not shown yet is not a closed pane");
+    }
+
+    #[test]
+    fn a_send_waits_for_a_flow_pane_the_window_has_not_shown_yet() {
+        let dir = tempfile::tempdir().expect("tmp");
+        let _root = crate::workspace::worktree::test_support::scoped_root(dir.path().join("wt"));
+        let file = flow_file(
+            &dir,
+            "[defaults]\ntimeout_secs = 30\n\n[[step]]\nid = \"root\"\npane = { command = \"true\" }\n\n[[step]]\nid = \"go\"\nneeds = [\"root\"]\nsend = { target = \"root\", text = \"x\" }\n",
+        );
+        let fake = FakeInstance::new(true);
+        fake.push_script(1, &[None, None, Some("$ ")]);
+        let code = run_flow(&fake, &file);
+        assert_eq!(code, EXIT_OK, "the text is fed once the pane shows");
+        let sent = fake
+            .calls
+            .borrow()
+            .iter()
+            .filter(|(method, _)| method == "surface.send_text")
+            .count();
+        assert_eq!(sent, 1);
+    }
+
+    #[test]
+    fn a_pane_seen_then_gone_is_closed_and_one_never_shown_times_out() {
+        let dir = tempfile::tempdir().expect("tmp");
+        let _root = crate::workspace::worktree::test_support::scoped_root(dir.path().join("wt"));
+        let file = flow_file(
+            &dir,
+            "[defaults]\ntimeout_secs = 30\n\n[[step]]\nid = \"impl\"\npane = { command = \"true\" }\nready = { pattern = \"never\" }\n",
+        );
+        let fake = FakeInstance::new(true);
+        fake.push_script(1, &[Some("building"), None]);
+        let code = run_flow(&fake, &file);
+        assert_eq!(
+            code, EXIT_RUNTIME,
+            "a pane that vanished after showing is closed"
+        );
+
+        let file = flow_file(
+            &dir,
+            "[defaults]\ntimeout_secs = 1\n\n[[step]]\nid = \"impl\"\npane = { command = \"true\" }\nready = { pattern = \"never\" }\n",
+        );
+        let fake = FakeInstance::new(true);
+        fake.push_script(1, &[None]);
+        let code = run_flow(&fake, &file);
+        assert_eq!(
+            code, EXIT_TIMEOUT,
+            "a pane that never shows fails on the step's own timeout"
         );
     }
 }

@@ -44,19 +44,23 @@ impl PaneFlowApp {
         if section == SettingsSection::Shortcuts {
             self.rebuild_shortcut_rows(cx);
         }
-        self.refresh_mcp_status(cx);
         if section == SettingsSection::Agents {
             self.probe_agent_versions(cx);
             self.refresh_integration_status(cx);
+            self.refresh_usage_inventory(true, cx);
             self.check_agent_accounts(cx);
         }
         if section == SettingsSection::Spaces {
             self.refresh_space_integration_status(cx);
             self.refresh_integration_status(cx);
+            self.refresh_usage_inventory(true, cx);
             self.check_agent_accounts(cx);
         }
         if section == SettingsSection::Usage {
             self.open_usage_page(cx);
+        }
+        if section == SettingsSection::Worktrees {
+            self.refresh_worktree_listings(cx);
         }
         self.settings_focus.focus(window, cx);
         cx.notify();
@@ -641,6 +645,7 @@ impl PaneFlowApp {
             self.cached_config = config;
             crate::config_snapshot::publish(&self.cached_config, cx);
             self.theme_mode = theme_mode;
+            self.sync_system_theme(cx.window_appearance(), cx);
             crate::ui_primitives::set_reduce_motion(self.cached_config.reduce_motion_enabled(), cx);
             crate::ui_primitives::interface_style::set_interface_style(
                 self.cached_config.resolved_interface_style(),

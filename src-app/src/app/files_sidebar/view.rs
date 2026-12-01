@@ -1,7 +1,6 @@
 use gpui::{
     AnyElement, ClickEvent, Context, CursorStyle, InteractiveElement, IntoElement, KeyDownEvent,
-    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window, div,
-    prelude::FluentBuilder, px, svg,
+    ParentElement, Render, SharedString, Styled, Window, div, prelude::FluentBuilder, px, svg,
 };
 
 use crate::ui_primitives::{AccessibleControlExt, ROW_RADIUS, squircle_skin};
@@ -168,7 +167,7 @@ impl FilesSidebar {
             .text_size(crate::ui_primitives::BODY)
             .text_color(ui.text)
             .accessible_control(gpui::accesskit::Role::Button, "Retry")
-            .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+            .on_activate(cx.listener(|this, _: &ClickEvent, _window, cx| {
                 this.retry(cx);
             }))
             .child("Retry");
@@ -217,24 +216,25 @@ impl FilesSidebar {
             let message = message.debug_selector(|| "files-sidebar-message".into());
             return message.into_any_element();
         }
-        list::files_list(
-            self.row_count(),
-            &self.scroll,
-            cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
-                this.rows_in(range)
-                    .iter()
-                    .map(|row| {
-                        this.files_row(
-                            row,
-                            this.selected.as_deref() == Some(row.node.path.as_path()),
-                            ui,
-                            cx,
-                        )
-                    })
-                    .collect()
-            }),
-        )
-        .into_any_element()
+        list::files_tree()
+            .child(list::files_list(
+                self.row_count(),
+                &self.scroll,
+                cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
+                    this.rows_in(range)
+                        .iter()
+                        .map(|row| {
+                            this.files_row(
+                                row,
+                                this.selected.as_deref() == Some(row.node.path.as_path()),
+                                ui,
+                                cx,
+                            )
+                        })
+                        .collect()
+                }),
+            ))
+            .into_any_element()
     }
 }
 

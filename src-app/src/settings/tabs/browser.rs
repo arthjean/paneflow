@@ -2,7 +2,7 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, ClickEvent, Context, CursorStyle, Div, InteractiveElement, IntoElement,
-    ParentElement, SharedString, StatefulInteractiveElement, Styled, div, px,
+    ParentElement, SharedString, Styled, div, px,
 };
 use paneflow_config::schema::{SearchEngine, ZOOM_LEVELS, search_template_host};
 
@@ -237,7 +237,7 @@ impl PaneFlowApp {
             Some(
                 kit::switch(id, copy.title, on, ink)
                     .debug_selector(move || state.to_string())
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    .on_activate(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.persist_browser(|browser| set(browser, !on), cx);
                     }))
                     .into_any_element(),
@@ -302,7 +302,7 @@ impl PaneFlowApp {
                     }
                 }));
             for (index, choice) in choices.into_iter().enumerate() {
-                let item = select_option((key, index), choice.selected, ui)
+                let item = select_option((key, index), choice.label.clone(), choice.selected, ui)
                     .cursor(CursorStyle::Arrow)
                     .child(
                         div()
@@ -396,7 +396,7 @@ impl PaneFlowApp {
             ink,
         )
         .debug_selector(|| CLEAR_HISTORY_BUTTON.into())
-        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+        .on_activate(cx.listener(move |this, _: &ClickEvent, _, cx| {
             let since = clear_since(CLEAR_SPANS[span].1, crate::browser::omnibox::now());
             crate::browser::omnibox::clear_since(since, cx);
             this.show_toast("History cleared", cx);
@@ -444,7 +444,7 @@ fn site_zooms(ink: Ink, sites: Vec<(String, u16)>, cx: &mut Context<PaneFlowApp>
         ink,
     )
     .debug_selector(|| RESET_ZOOMS_BUTTON.into())
-    .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
+    .on_activate(cx.listener(|_, _: &ClickEvent, _, cx| {
         crate::browser::zoom::reset_all(cx);
         cx.notify();
     }));
@@ -462,7 +462,7 @@ fn site_zooms(ink: Ink, sites: Vec<(String, u16)>, cx: &mut Context<PaneFlowApp>
             "icons/close.svg",
             ink,
         )
-        .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+        .on_activate(cx.listener(move |_, _: &ClickEvent, _, cx| {
             crate::browser::zoom::reset(&host, cx);
             cx.notify();
         }));

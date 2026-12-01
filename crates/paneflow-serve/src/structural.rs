@@ -75,31 +75,8 @@ fn label_of(label: Option<&String>, name: Option<&String>) -> Option<String> {
     label.or(name).and_then(|raw| sanitize_pane_name(raw))
 }
 
-fn expand_tilde(raw: &str) -> PathBuf {
-    let home = paneflow_agent_config::home_dir();
-    match raw {
-        "~" => home.unwrap_or_else(|| PathBuf::from(raw)),
-        _ => raw
-            .strip_prefix("~/")
-            .or_else(|| raw.strip_prefix("~\\"))
-            .and_then(|rest| home.map(|home| home.join(rest)))
-            .unwrap_or_else(|| PathBuf::from(raw)),
-    }
-}
-
 pub fn canonical_cwd(raw: &str) -> Result<PathBuf, ServeError> {
-    let expanded = expand_tilde(raw);
-    let canonical = std::fs::canonicalize(&expanded).map_err(|error| {
-        invalid(format!(
-            "cwd does not exist or is unreadable: {raw} ({error})"
-        ))
-    })?;
-    let meta = std::fs::metadata(&canonical)
-        .map_err(|error| invalid(format!("cwd metadata read failed for {raw}: {error}")))?;
-    if !meta.is_dir() {
-        return Err(invalid(format!("cwd is not a directory: {raw}")));
-    }
-    Ok(paneflow_launch::cwd::strip_verbatim_prefix(canonical))
+    paneflow_launch::cwd::canonical_dir(raw).map_err(invalid)
 }
 
 fn canonical_dir(path: &Path) -> Option<PathBuf> {
@@ -153,6 +130,18 @@ pub enum Target {
 pub struct Decision {
     pub target: Target,
     pub cwd: Option<PathBuf>,
+}
+
+pub fn worktree_request_cwd(
+    explicit: Option<&str>,
+    anchor_worktree: Option<&str>,
+    workspace_cwd: &str,
+) -> Option<String> {
+    explicit
+        .filter(|cwd| !cwd.is_empty())
+        .or(anchor_worktree)
+        .or_else(|| (!workspace_cwd.is_empty()).then_some(workspace_cwd))
+        .map(str::to_owned)
 }
 
 pub fn decide_split(
@@ -459,10 +448,17 @@ pub(crate) fn surface_split(
     if spawning && outside_own_workspace {
         return Err(spawn_outside_workspace("surface.split", call.authority));
     }
-    let request = params
-        .worktree
-        .clone()
-        .map(|request| crate::worktrees::request_of(request, params.cwd.clone()));
+    let request = params.worktree.clone().map(|request| {
+        let anchor_worktree = ws
+            .tabs
+            .iter()
+            .find(|tab| tab.id == anchor_tab)
+            .and_then(|tab| tab.worktree.as_deref());
+        crate::worktrees::request_of(
+            request,
+            worktree_request_cwd(params.cwd.as_deref(), anchor_worktree, &ws.cwd),
+        )
+    });
     let mut prepared = crate::worktrees::prepare(
         &load_config(worker),
         &state,
@@ -514,7 +510,8 @@ pub(crate) fn surface_split(
         }],
         active: 0,
     };
-    let op = match decision.target {
+    let new_tab = matches!(decision.target, Target::NewTab(_));
+    let (placed_tab, op) = match decision.target {
         Target::Tab(tab) => {
             let target = match anchor.filter(|_| tab == anchor_tab) {
                 Some(pane) => pane,
@@ -526,31 +523,41 @@ pub(crate) fn surface_split(
                     })
                     .ok_or_else(|| invalid("the target tab holds no pane"))?,
             };
-            Op::Split {
-                target,
-                direction,
-                edge: Edge::After,
-                pane: new_pane,
-                focus: false,
-            }
+            (
+                tab,
+                Op::Split {
+                    target,
+                    direction,
+                    edge: Edge::After,
+                    pane: new_pane,
+                    focus: false,
+                },
+            )
         }
-        Target::NewTab(path) => Op::OpenTab {
-            workspace: workspace_id,
-            tab: NewTab {
-                id: TabId(worker.layout.reserve_id()),
-                title: worktree
-                    .as_ref()
-                    .map(|worktree| worktree.branch.clone())
-                    .unwrap_or_default(),
-                title_source: TabTitleSource::Preset,
-                worktree: Some(path.display().to_string()),
-                root: Some(NewNode::Pane(new_pane)),
-            },
-            fill_empty_active: false,
-        },
+        Target::NewTab(path) => {
+            let placed_tab = TabId(worker.layout.reserve_id());
+            let op = Op::OpenTab {
+                workspace: workspace_id,
+                tab: NewTab {
+                    id: placed_tab,
+                    title: worktree
+                        .as_ref()
+                        .map(|worktree| worktree.branch.clone())
+                        .unwrap_or_default(),
+                    title_source: TabTitleSource::Preset,
+                    worktree: Some(path.display().to_string()),
+                    root: Some(NewNode::Pane(new_pane)),
+                },
+                fill_empty_active: false,
+            };
+            (placed_tab, op)
+        }
     };
     let mut built = apply(worker, op)?;
     prepared.keep();
+    if let Some(worktree) = &worktree {
+        record_unlisted_worktree(worker, workspace_id, &worktree.record);
+    }
     if let (
         paneflow_api::Principal::Pane {
             session: parent, ..
@@ -567,7 +574,9 @@ pub(crate) fn surface_split(
         .workspace_index(workspace_id)
         .unwrap_or(ws_index);
     let mut done = json!({
-        "split": true,
+        "split": !new_tab,
+        "new_tab": new_tab,
+        "tab_id": placed_tab.get(),
         "direction": direction_name,
         "panes": workspace_pane_count(&built.state, ws_index),
         "surface_id": surface.get(),
@@ -576,6 +585,39 @@ pub(crate) fn surface_split(
         done["notices"] = json!(std::mem::take(&mut prepared.notices));
     }
     answer(launch_error, done)
+}
+
+pub(crate) fn window_spawner(
+    spawned_by: Option<String>,
+    principal: &paneflow_api::Principal,
+) -> Result<Option<String>, ServeError> {
+    let Some(parent) = spawned_by else {
+        return Ok(None);
+    };
+    if *principal != paneflow_api::Principal::Window {
+        return Err(invalid(
+            "spawned_by is accepted only from the attached Paneflow window",
+        ));
+    }
+    parent
+        .parse::<SessionId>()
+        .map(|session| Some(session.to_string()))
+        .map_err(|_| invalid("spawned_by is not a session id"))
+}
+
+pub(crate) fn created_ids(op: &Value) -> Vec<u64> {
+    serde_json::from_value::<Op>(op.clone())
+        .map(|op| op.new_ids())
+        .unwrap_or_default()
+}
+
+pub(crate) fn record_window_spawns(worker: &Worker, parent: &str, created: &[u64]) {
+    let state = worker.layout.current_state();
+    for id in created {
+        if let Some(child) = session_of(&state, SurfaceId(*id)) {
+            worker.pane_grants.record_spawn(parent, child.as_str());
+        }
+    }
 }
 
 fn surface_or_focused(state: &State, surface: Option<u64>) -> Result<SurfaceId, ServeError> {
@@ -699,6 +741,24 @@ pub(crate) fn workspace_close(
         .workspaces
         .get(index)
         .ok_or_else(|| index_out_of_bounds(index, state.workspaces.len()))?;
+    let worktrees: Vec<paneflow_git::worktree::ManagedWorktree> = ws
+        .extras
+        .managed_worktrees
+        .iter()
+        .map(|def| paneflow_git::worktree::ManagedWorktree {
+            path: PathBuf::from(&def.path),
+            repo_root: PathBuf::from(&def.repo_root),
+            branch: def.branch.clone(),
+            teardown: paneflow_git::worktree::TeardownPolicy::from_record(&def.teardown),
+        })
+        .collect();
+    let sessions: Vec<SessionId> = ws
+        .tabs
+        .iter()
+        .filter_map(|tab| tab.root.as_ref())
+        .flat_map(|root| root.panes())
+        .flat_map(|pane| pane.surfaces.iter().filter_map(|s| s.session().cloned()))
+        .collect();
     apply(
         worker,
         Op::CloseWorkspace {
@@ -706,7 +766,145 @@ pub(crate) fn workspace_close(
             focus: true,
         },
     )?;
+    tear_down_closed_worktrees(worker, worktrees, sessions);
     Ok(json!({"closed": index}))
+}
+
+const WORKTREE_HOST_CLIENT: &str = "paneflow-serve-worktrees";
+
+fn live_host_sessions(endpoint: &Path) -> paneflow_git::worktree::SessionListing<SessionId> {
+    let hello = paneflow_host::protocol::ClientHello::control(WORKTREE_HOST_CLIENT);
+    let mut client = match paneflow_host::HostClient::connect(endpoint, &hello) {
+        Ok(client) => client,
+        Err(error) if error.is_endpoint_absent() => return Ok(None),
+        Err(error) => return Err(error.to_string()),
+    };
+    let rows = client.list(None).map_err(|error| error.to_string())?;
+    Ok(Some(
+        rows.into_iter()
+            .filter(|row| row.live)
+            .map(|row| (row.session, PathBuf::from(row.cwd)))
+            .collect(),
+    ))
+}
+
+fn listed_by_a_workspace(state: &State, path: &str) -> bool {
+    state
+        .workspaces
+        .iter()
+        .flat_map(|ws| ws.extras.managed_worktrees.iter())
+        .any(|known| known.path == path)
+}
+
+fn record_unlisted_worktree(
+    worker: &Arc<Worker>,
+    workspace: WorkspaceId,
+    record: &paneflow_config::schema::ManagedWorktreeDef,
+) {
+    if listed_by_a_workspace(&worker.layout.current_state(), &record.path) {
+        return;
+    }
+    if let Err(error) = apply(
+        worker,
+        Op::RecordWorktree {
+            workspace,
+            worktree: record.clone(),
+        },
+    ) {
+        log::warn!(
+            "paneflow-serve: cannot record the worktree {}: {}",
+            record.path,
+            error.message
+        );
+    }
+}
+
+fn checkouts_in_use(state: &State) -> Vec<PathBuf> {
+    state
+        .workspaces
+        .iter()
+        .flat_map(|ws| {
+            ws.tabs
+                .iter()
+                .filter_map(|tab| tab.worktree.clone())
+                .chain(std::iter::once(ws.cwd.clone()))
+        })
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from)
+        .collect()
+}
+
+fn worktree_heir(
+    state: &State,
+    wt: &paneflow_git::worktree::ManagedWorktree,
+) -> Option<WorkspaceId> {
+    let path = wt.path.display().to_string();
+    state
+        .workspaces
+        .iter()
+        .find(|ws| {
+            ws.tabs
+                .iter()
+                .any(|tab| tab.worktree.as_deref() == Some(path.as_str()))
+        })
+        .or_else(|| {
+            state
+                .workspaces
+                .iter()
+                .find(|ws| !ws.cwd.is_empty() && Path::new(&ws.cwd).starts_with(&wt.repo_root))
+        })
+        .or_else(|| state.workspaces.get(state.active_workspace))
+        .or_else(|| state.workspaces.first())
+        .map(|ws| ws.id)
+}
+
+fn tear_down_closed_worktrees(
+    worker: &Arc<Worker>,
+    worktrees: Vec<paneflow_git::worktree::ManagedWorktree>,
+    sessions: Vec<SessionId>,
+) {
+    use paneflow_git::worktree;
+    if worktrees.is_empty() {
+        return;
+    }
+    let worker = Arc::clone(worker);
+    let spawned = std::thread::Builder::new()
+        .name("paneflow-serve-worktree-teardown".into())
+        .spawn(move || {
+            let endpoint = worker.core_endpoint.clone();
+            let seen = worktree::after_sessions_end(
+                &sessions,
+                || live_host_sessions(&endpoint),
+                || std::thread::sleep(worktree::SESSION_END_PAUSE),
+                worktree::SESSION_END_POLLS,
+            );
+            let auto_remove = load_config(&worker).worktrees.auto_remove_enabled();
+            let checkouts = checkouts_in_use(&worker.layout.current_state());
+            let outcome = worktree::close_teardown(worktrees, auto_remove, seen, checkouts);
+            for message in &outcome.messages {
+                log::warn!("paneflow-serve: {message}");
+            }
+            for wt in outcome.kept {
+                let state = worker.layout.current_state();
+                let Some(heir) = worktree_heir(&state, &wt) else {
+                    log::warn!(
+                        "paneflow-serve: worktree kept ({}) but no open workspace can list it",
+                        wt.path.display()
+                    );
+                    continue;
+                };
+                let record = paneflow_config::schema::ManagedWorktreeDef {
+                    path: wt.path.display().to_string(),
+                    repo_root: wt.repo_root.display().to_string(),
+                    branch: wt.branch,
+                    teardown: wt.teardown.as_str().to_string(),
+                };
+                record_unlisted_worktree(&worker, heir, &record);
+            }
+        });
+    if let Err(error) = spawned {
+        log::warn!("paneflow-serve: cannot start the worktree teardown: {error}");
+    }
 }
 
 fn layout_param(
@@ -895,7 +1093,8 @@ pub(crate) fn workspace_restore_layout(
     if layout_needs_orchestration(&layout) && !call.authority.may_spawn() {
         return Err(orchestration_refused("workspace.restore_layout"));
     }
-    let layout = inherit_sandbox_in_layout(worker, &call.authority.principal, layout);
+    let mut layout = inherit_sandbox_in_layout(worker, &call.authority.principal, layout);
+    layout.adopt_surface_names();
     let needed = layout.leaf_count();
     if needed == 0 || needed > paneflow_layout::MAX_PANES {
         return Err(invalid(format!(
@@ -1074,6 +1273,7 @@ pub(crate) fn workspace_up(
     let managed_worktrees: Vec<paneflow_config::schema::ManagedWorktreeDef> = groups
         .iter()
         .filter_map(|(worktree, _)| worktree.as_ref().map(|worktree| worktree.record.clone()))
+        .filter(|record| !listed_by_a_workspace(&state, &record.path))
         .collect();
     let surfaces: Vec<SurfaceId> = planned
         .iter()

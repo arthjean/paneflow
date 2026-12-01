@@ -219,6 +219,7 @@ async fn run(
             crate::app::workspace_ops::SurfaceLaunch {
                 command: None,
                 env: None,
+                cwd: None,
             },
             window,
             cx,

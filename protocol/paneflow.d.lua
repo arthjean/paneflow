@@ -943,6 +943,7 @@ paneflow.layout.adopt = function(params) end
 ---@class paneflow.layout.apply.params
 ---@field ids_from? integer The client's next id when it applied the op; ids the op allocates are taken from the client's leases from here
 ---@field op table One layout operation, named by its op field: split, close_pane, focus_pane, rename_surface, set_ratios, bind_session and the others of paneflow-layout, with the ids it acts on
+---@field spawned_by? string The session of the pane that asked the window for this op; the worker records it as the spawner of the terminals the op creates. Only the attached window may send it
 
 ---@class paneflow.layout.apply.result
 ---@field events table[]
@@ -1183,6 +1184,7 @@ paneflow.surface = {}
 paneflow.surface.focus = function(params) end
 
 ---@class paneflow.surface.list.params
+---@field scope? "workspace"|"all" "all" reads beyond the calling pane's workspace when orchestration is open for it
 ---@field scope_session? string List the workspace that holds this session
 ---@field workspace_id? integer List this workspace instead of the shown one
 
@@ -1204,6 +1206,7 @@ paneflow.surface.list = function(params) end
 ---@field lines? integer Trailing lines to return, clamped to 1..4000
 ---@field name? string Pick the surface by its unique name instead of its id
 ---@field offset? integer Lines to skip back from the end of the buffer
+---@field scope? "workspace"|"all" "all" reads beyond the calling pane's workspace when orchestration is open for it
 ---@field scope_session? string
 ---@field surface_id? integer The surface to read; the first surface of the shown tab when absent
 ---@field workspace_id? integer
@@ -1240,15 +1243,18 @@ paneflow.surface.read = function(params) end
 paneflow.surface.rename = function(params) end
 
 ---@class paneflow.surface.search.params
+---@field fenced? boolean Add a text field holding every match in one untrusted-output fence; the ai_injection_fence setting decides when absent
 ---@field max_matches? integer Matches to return, clamped to 1..1000
 ---@field name? string
 ---@field pattern string Substring or pattern to find, at most 512 bytes
+---@field scope? "workspace"|"all" "all" reads beyond the calling pane's workspace when orchestration is open for it
 ---@field scope_session? string
 ---@field surface_id? integer
 ---@field workspace_id? integer
 
 ---@class paneflow.surface.search.result
 ---@field matches table[]
+---@field text? string
 ---@field truncated boolean
 
 ---Find the scrollback lines of a surface that contain a pattern.
@@ -1315,9 +1321,12 @@ paneflow.surface.send_text = function(params) end
 
 ---@class paneflow.surface.split.result
 ---@field direction string
+---@field new_tab boolean
+---@field notices? string[]
 ---@field panes integer
 ---@field split boolean
 ---@field surface_id integer
+---@field tab_id integer
 
 ---Split the pane holding a surface and start a terminal in the new pane.
 ---@param params paneflow.surface.split.params

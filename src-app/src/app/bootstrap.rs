@@ -147,6 +147,7 @@ impl PaneFlowApp {
         Self::spawn_git_event_refresh(git_events, cx);
         Self::spawn_wake_dispatch(wake_rx, running_config_watcher, cx);
         Self::spawn_git_poll(cx);
+        Self::spawn_kept_worktrees_load(cx);
         Self::spawn_stale_pid_sweep(cx);
         Self::spawn_port_rescans(cx);
 
@@ -386,6 +387,7 @@ impl PaneFlowApp {
             renaming_tab: None,
             sidebar_focus: cx.focus_handle(),
             sidebar_cursor: None,
+            sidebar_cursor_bounds: Default::default(),
             rename_input,
             sidebar_filter_input,
             sidebar_filter_hovered: false,
@@ -403,11 +405,13 @@ impl PaneFlowApp {
             session_save_error_shown: false,
             cached_config,
             ipc_gates: paneflow_api::Gates::CLOSED,
+            ipc_caller: paneflow_api::Principal::Window,
             app_wake,
             ipc_status,
             event_bus,
             last_broadcast_gen: std::collections::HashMap::new(),
             tmux_teams: crate::tmux_compat::teams::TmuxTeams::default(),
+            deferred_submits: std::collections::HashMap::new(),
             title_bar,
             primary_sidebar_visible: true,
             primary_sidebar_animation: None,
@@ -470,9 +474,6 @@ impl PaneFlowApp {
             space_integrations: Default::default(),
             space_avatar_import: Default::default(),
             agent_profile_args_input,
-            mcp_status: None,
-            mcp_install: None,
-            mcp_busy: false,
             sidebar_scroll: gpui::ScrollHandle::new(),
             effective_shortcuts,
             recording_shortcut: None,
@@ -496,6 +497,7 @@ impl PaneFlowApp {
             theme_mode,
             workspace_menu_open: None,
             worktree_states: crate::app::tab_worktree::WorktreeStates::default(),
+            kept_worktrees: Vec::new(),
             branch_checkout_pending: std::collections::HashMap::new(),
             cwd_probes: Default::default(),
             pr_states: crate::app::pull_request::PrStates::default(),

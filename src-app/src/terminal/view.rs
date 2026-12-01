@@ -27,6 +27,7 @@ use super::path_picker::{PathPicker, PathPickerEvent};
 
 pub(crate) mod conversation;
 mod host_attach;
+mod program_resume_banner;
 
 const RENDER_WAKEUP_IMMEDIATELY: bool = true;
 const SEARCH_REGEX_TOGGLE_LABEL: &str = "Regular expression";
@@ -265,6 +266,7 @@ pub(super) struct HoverLinkCache {
     cwd: Option<String>,
     line_text: String,
     zones: Vec<HyperlinkZone>,
+    settled: bool,
 }
 
 pub(super) type HoverLinkResolver =
@@ -306,6 +308,7 @@ pub struct TerminalView {
     pub(super) scrollbar_drag: Option<ScrollbarDrag>,
     pub(super) scrollbar_reveal: super::scrollbar_reveal::ScrollbarReveal,
     pub(super) scrollbar_hide_scheduled: bool,
+    progress_expiry_armed: bool,
     pub(super) scrollbar_seen_offset: usize,
     pub(super) scrollbar_visible: bool,
     pub(super) scrollbar_enabled: bool,
@@ -370,6 +373,8 @@ pub struct TerminalView {
     recover_on_restore: bool,
     worker_route: Option<crate::terminal::host_link::LaunchRoute>,
     conversation: conversation::Conversation,
+    program_resume: crate::terminal::program_resume::ResumeState,
+    pending_resume: Option<paneflow_host::host::ResumeRequest>,
 }
 
 impl TerminalView {
@@ -401,6 +406,33 @@ impl TerminalView {
     pub(crate) fn apply_backend_wakeup(&mut self, cx: &mut Context<Self>) {
         self.terminal.process_backend_wakeup();
         self.process_dirty_terminal(cx);
+    }
+
+    fn arm_progress_expiry(&mut self, cx: &mut Context<Self>) {
+        if self.progress_expiry_armed {
+            return;
+        }
+        let Some(expires_at) = self.terminal.progress_expires_at() else {
+            return;
+        };
+        self.progress_expiry_armed = true;
+        let delay = expires_at.saturating_duration_since(std::time::Instant::now());
+        cx.spawn(
+            async move |this: gpui::WeakEntity<Self>, cx: &mut gpui::AsyncApp| {
+                cx.background_executor().timer(delay).await;
+                let _ = this.update(cx, |view, cx| {
+                    view.progress_expiry_armed = false;
+                    if view
+                        .terminal
+                        .expire_stale_progress(std::time::Instant::now())
+                    {
+                        cx.notify();
+                    }
+                    view.arm_progress_expiry(cx);
+                });
+            },
+        )
+        .detach();
     }
 
     fn process_dirty_terminal(&mut self, cx: &mut Context<Self>) {
@@ -775,6 +807,7 @@ impl TerminalView {
             scrollbar_drag: None,
             scrollbar_reveal: super::scrollbar_reveal::ScrollbarReveal::default(),
             scrollbar_hide_scheduled: false,
+            progress_expiry_armed: false,
             scrollbar_seen_offset: 0,
             scrollbar_visible: false,
             scrollbar_enabled,
@@ -837,6 +870,8 @@ impl TerminalView {
             recover_on_restore: false,
             worker_route: None,
             conversation: conversation::Conversation::default(),
+            program_resume: crate::terminal::program_resume::ResumeState::None,
+            pending_resume: None,
         }
     }
 
@@ -1163,9 +1198,12 @@ impl TerminalView {
             && cache.line_text == line_text
         {
             self.ctrl_hovered_link = link_under(&cache.zones, hover_point);
-            return;
+            if cache.settled {
+                return;
+            }
+        } else {
+            self.ctrl_hovered_link = None;
         }
-        self.ctrl_hovered_link = None;
         let resolver = self.hover_link_resolver;
         let root = super::link_fallback::workspace_root(self.launch_workspace_id(), cx);
         let scope = super::link_fallback::LooseLinkScope {
@@ -1184,28 +1222,28 @@ impl TerminalView {
                     &char_to_col,
                     cwd.as_deref().map(std::path::Path::new),
                 );
-                zones.extend(
-                    super::link_fallback::loose_link_zones(
-                        &line_text,
-                        line,
-                        &char_to_col,
-                        scope,
-                        executor,
-                    )
-                    .await,
-                );
-                zones
+                let loose = super::link_fallback::loose_link_zones(
+                    &line_text,
+                    line,
+                    &char_to_col,
+                    scope,
+                    executor,
+                )
+                .await;
+                zones.extend(loose.zones);
+                (zones, loose.settled)
             }
         });
         cx.spawn(
             async move |this: gpui::WeakEntity<Self>, cx: &mut gpui::AsyncApp| {
-                let zones = resolved.await;
+                let (zones, settled) = resolved.await;
                 let _ = this.update(cx, |view, cx| {
                     view.hover_link_cache = Some(HoverLinkCache {
                         line,
                         cwd,
                         line_text,
                         zones,
+                        settled,
                     });
                     if !view.link_modifier_held || view.hovered_cell != Some(hover_point) {
                         return;
@@ -1671,6 +1709,7 @@ fn spawn_event_pump_task(
                                 cx.emit(TerminalEvent::ShellPromptReady);
                             }
 
+                            view.arm_progress_expiry(cx);
                             view.process_dirty_terminal(cx);
                             view.relaunch_when_ended(cx);
                             true
@@ -1820,7 +1859,7 @@ impl Render for TerminalView {
             self.terminal.session_backend(),
             cursor_visible,
             focused,
-            self.terminal.exited,
+            self.terminal.exit_overlay_code(),
             self.terminal.exit_signal.clone(),
             self.element_origin.clone(),
             search_match_rects,
@@ -2456,6 +2495,84 @@ mod tests {
                 assert_eq!(view.option_as_meta, option_as_meta);
             });
         }
+    }
+
+    fn option_key(key: &str, shift: bool, composed: &str) -> gpui::Keystroke {
+        gpui::Keystroke {
+            modifiers: gpui::Modifiers {
+                alt: true,
+                shift,
+                ..Default::default()
+            },
+            key: key.into(),
+            key_char: Some(composed.into()),
+        }
+    }
+
+    fn type_with_option(
+        option_as_meta: bool,
+        keystroke: gpui::Keystroke,
+        cx: &mut gpui::TestAppContext,
+    ) -> Vec<paneflow_terminal_ghostty::KeyInput> {
+        let (terminal, _host, cx) = hosted_terminal(cx);
+        focus_terminal(&terminal, cx);
+        terminal.update(cx, |view, _| view.set_option_as_meta(option_as_meta));
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        cx.update(|window, cx| window.dispatch_keystroke(keystroke, cx));
+        cx.run_until_parked();
+        terminal.read_with(cx, |view, _| view.terminal.queued_key_input_for_test())
+    }
+
+    fn encoded_presses(
+        keys: &[paneflow_terminal_ghostty::KeyInput],
+        option_as_meta: bool,
+    ) -> Vec<Vec<u8>> {
+        keys.iter()
+            .filter(|key| key.action == paneflow_terminal_ghostty::KeyAction::Press)
+            .map(|key| {
+                crate::terminal::ghostty_session::encode_key_for_test(key, option_as_meta)
+                    .expect("the key encodes")
+            })
+            .collect()
+    }
+
+    #[gpui::test]
+    fn option_as_meta_sends_option_b_as_meta_without_the_composed_character(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let keys = type_with_option(true, option_key("b", false, "\u{222b}"), cx);
+        assert!(
+            keys.iter().any(
+                |key| key.action == paneflow_terminal_ghostty::KeyAction::Press
+                    && key.key == paneflow_terminal_ghostty::Key::Character('b')
+                    && key.modifiers == paneflow_terminal_ghostty::Modifiers::ALT
+                    && key.text.is_empty()
+            ),
+            "Option+B must reach the encoder as Meta-b: {keys:?}"
+        );
+        assert!(
+            keys.iter().all(|key| !key.text.contains('\u{222b}')),
+            "the composed character must not follow the Meta key: {keys:?}"
+        );
+        assert_eq!(encoded_presses(&keys, true), vec![b"\x1bb".to_vec()]);
+    }
+
+    #[gpui::test]
+    fn option_as_meta_sends_option_shift_b_as_meta_capital_b(cx: &mut gpui::TestAppContext) {
+        let keys = type_with_option(true, option_key("b", true, "\u{131}"), cx);
+        assert_eq!(encoded_presses(&keys, true), vec![b"\x1bB".to_vec()]);
+    }
+
+    #[gpui::test]
+    fn without_option_as_meta_option_b_types_the_composed_character(cx: &mut gpui::TestAppContext) {
+        let keys = type_with_option(false, option_key("b", false, "\u{222b}"), cx);
+        assert!(
+            keys.iter().any(|key| key.text == "\u{222b}"),
+            "Option+B must type the composed character: {keys:?}"
+        );
     }
 
     #[gpui::test]

@@ -1,9 +1,7 @@
+use crate::ui_primitives::AccessibleControlExt as _;
 use std::time::Duration;
 
-use gpui::{
-    Context, Div, InteractiveElement, ParentElement, StatefulInteractiveElement, Styled,
-    WeakEntity, div, px,
-};
+use gpui::{Context, Div, InteractiveElement, ParentElement, Styled, WeakEntity, div, px};
 
 use super::view::{BrowserView, OpenFailure};
 use crate::browser_runtime::{self, Phase, megabytes};
@@ -117,7 +115,7 @@ impl BrowserView {
                     Size::Medium,
                     ink,
                 )
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .on_activate(cx.listener(move |this, _, _, cx| {
                     let offer = offer.clone();
                     this.act(move || browser_runtime::install(offer), cx);
                 })),
@@ -130,7 +128,7 @@ impl BrowserView {
                     Size::Medium,
                     ink,
                 )
-                .on_click(cx.listener(|this, _, _, cx| {
+                .on_activate(cx.listener(|this, _, _, cx| {
                     this.act(browser_runtime::cancel, cx);
                 })),
             ),
@@ -142,7 +140,7 @@ impl BrowserView {
                     Size::Medium,
                     ink,
                 )
-                .on_click(cx.listener(|this, _, _, cx| {
+                .on_activate(cx.listener(|this, _, _, cx| {
                     this.act(browser_runtime::retry, cx);
                 })),
             ),

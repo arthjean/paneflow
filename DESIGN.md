@@ -204,6 +204,7 @@ hides the workspace name while Settings is open.
 | File finder | `secondary-p` outside a terminal or a text field, docked like the command palette | The command palette panel of 5.7 at 560 wide: the search field, then up to 200 files with a 14 px language icon and the matched characters in Semibold, each path elided from its start so the file name stays visible, the list never running past the window's bottom edge, or one muted 29 px status row (`No matching files.`, `Indexing files…`, `Showing the first 100,000 files.`); an empty query lists the files of this workspace opened from the dock, by frecency | `src-app/src/app/file_finder.rs` |
 | Path picker | Anchored to the terminal cursor: under it, or above it with the field last when the space below cannot hold ten rows | The command palette panel of 5.7 at 420 wide, ten rows before the list scrolls | `src-app/src/terminal/path_picker/` |
 | Toast | Bottom right, 18 px inset | Squircle 20 on `subtle`, minimum width 220, one header row and an optional action row; a one-line toast is too short for 20, so its corner caps at the height limit and reads as a capsule | `src-app/src/app/notifications.rs` |
+| Pane banner | Bottom right of its pane, 16 px inset, 340 wide at most | The Settings dialog surface (`kit::floating_card`): opaque `ink.dialog`, 1 px `dialog_edge`, shadow 6 down and 20 blur, radius 12, padding 16. A 13 px Medium headline on two lines at most, an optional 12 px secondary line truncated from its start (the directory of a resume offer), then 14 below, the actions aligned to the end with gap 8: 28 px pill buttons, the secondary action first and the primary last in `#339cff` under a white label (`kit::Tone::Accent`). Shared by program resume offers, conversation offers and write requests; a write request keeps Deny and Allow both secondary | `src-app/src/terminal/view/conversation.rs`, `src-app/src/terminal/view/program_resume_banner.rs` |
 | Worktree removal dialog | Centered | The card of the unsaved files dialog: squircle at `PANE_CARD_RADIUS`, 460 wide, padding 20 over a 0.55 black scrim, the blocking workspaces, tabs and sessions on `subtle` at 0.5 on radius 8, one kind word per row at 10 px muted, then `Cancel` and a destructive `Remove` | `src-app/src/app/worktree_remove.rs` |
 | Quit dialog | Centered | The card of the unsaved files dialog at `PANE_CARD_RADIUS`, 460 wide: the question with the session and agent counts, one muted line of consequence, the `Remember my choice` toggle row on `subtle` at 0.5 on radius 8 (after a failed stop, a muted 11 px `Show details` trigger with a 12 px chevron instead, collapsed by default, that unfolds a `menu_panel` of the raw host errors, one per line in Geist Mono 11, scrolling past 160 px), then a footer whose alternative destructive action (`destructive_button`) sits alone on the leading edge, apart from `Cancel` and the default action on the trailing edge. The default action is the one Enter runs: a solid `switch_blue` button, or `Cancel` when every other choice ends sessions. Tab, Shift-Tab, left and right move a 1 px `text` ring at 0.35, drawn 3 px outside the control with a concentric radius, across the toggle row or the details trigger and the buttons; Enter or Space runs the ringed control and Escape cancels | `src-app/src/app/quit_dialog.rs` |
 | System Info dialog | Centered | The card of the unsaved files dialog at squircle 20, 560 wide, padding 20: a 44 px app icon beside a 16 px Semibold title and the build line at 11 px muted, then one 11 px muted eyebrow and one `menu_panel` per report section (`System`, `Rendering`) whose rows set a 116 px muted label column beside the value in Geist Mono 12, then the privacy line at 11 px muted, `Close`, and a solid `Copy` button in the toggle blue `#339cff` with a white label (`solid_button`). Escape closes, Enter copies, and focus returns to where it was | `src-app/src/app/system_info_dialog.rs` |
@@ -1122,6 +1123,9 @@ pane. Zoomed layouts and detached windows do not accept these tab transfers.
 In docked panes, New tab uses the same 22 px button and 14 px icon dimensions
 as the actions. New tab, the divider, and the actions hide on unfocused panes
 while retaining their layout space so tabs do not shift when focus changes.
+The status cluster before them (attention dot, declared status or progress
+chip, search hits) stays visible on every pane: it is what an unfocused pane
+must still say.
 The chips sit in a strip that scrolls horizontally with the wheel,
 without a scrollbar; the active chip scrolls into view when it changes.
 Where chips are hidden past an edge, a 28 px fade to the card background
@@ -1382,6 +1386,11 @@ gets a translucent warm band and the current one a stronger band, both under
 the selection. Enter and Shift+Enter step through matches, Escape closes the
 bar and returns focus to the text. The replace row (Replace and Replace All)
 is absent on a read-only file; Replace All is one undo step.
+
+The banners above the text (read-only, changed or deleted on disk, language
+server, save error, too complex to color) are 12 px rows with a 1 px bottom
+`border`. Their message takes the remaining width and wraps inside the dock at
+any width, never clipped, and their buttons stay on the trailing edge.
 
 Opening a file at a line or a range of lines, `:N` in the find bar for
 instance, centers it and washes it with the same warm hue at 0.14. The
@@ -1853,7 +1862,7 @@ an update is pending, the open sessions it will not reach, then `Update to
 `Installation`, one card holds `Update with` (a 220 px select, only when
 several methods apply, with its errors and second copy warning), `Update
 command`, and `Location`, the last two in the terminal font with a copy
-button. Under `Integration`, `Hooks and MCP` carries its toggle. Under
+button. Under `Integration`, `Hooks` carries its toggle. Under
 `Profiles`, with a soft `New profile` once one exists, inset rows show each
 profile's name over its variables and arguments as chips, and a pencil
 appears on hover; with none, one row offers `New profile`. Clicking a row
@@ -1992,8 +2001,8 @@ size resolves, then cached per color and size, because GPUI scales an image
 without mipmaps and a large plate shrunk to 16 px aliases into hard stripes.
 While a plate loads, the mark shows its ink mixed 45 percent into its ground.
 
-The Usage page (`src-app/src/app/usage/page.rs`), under Integrations between
-Agents and Plugins with the 15 px `chart-bar-line` glyph, has the kit heading
+The Usage page (`src-app/src/app/usage/page.rs`), under Integrations after
+Agents with the 15 px `chart-bar-line` glyph, has the kit heading
 with `Updated {relative time}` at 12 px in the tertiary ink and a `Refresh`
 icon button at its trailing edge, which reprobes the accounts and reloads the
 ledger, over the page description. Under the `Plan limits` eyebrow,
@@ -2033,11 +2042,7 @@ a single card says so over a link row to Settings › Agents; with no activity
 anywhere, the register card is one row behind the chart disc.
 
 The General page holds `Defaults` (the editor, shell and on-quit selects as
-kit rows) and `Notifications` (the native notifications switch). The Plugins
-page holds the `MCP bridge` row, whose button reads `Install MCP bridge`,
-`Repair`, or `Reinstall` (Secondary once every agent has it) and spins while it
-runs, a failure row in `vc_deleted` under it, then an `Agents` card with one
-row per detected agent and its state at the trailing edge.
+kit rows) and `Notifications` (the native notifications switch).
 
 ### 5.6 Menus, selects, tooltips
 
@@ -2251,7 +2256,7 @@ every modal answers Enter and Escape.
 | Focus across the grid | `alt-arrow` |
 | New tab, next, previous | `secondary-shift-t`, `secondary-]`, `secondary-[` |
 | Workspaces 1 to 9 | `secondary-1` to `secondary-9` |
-| Focus the Workspaces sidebar | `secondary-alt-s`; then up, down, home, end move, on into the Agents section rows; enter opens, or focuses an agent's pane; space, left, right fold; F2 renames a tab; delete closes it; alt-up and alt-down reorder; tab focuses the Agents resize handle; escape returns to the pane. Grouped by status, the cursor walks the tab rows in group order and skips the headers; fold and reorder keys do nothing |
+| Focus the Workspaces sidebar | `secondary-alt-s`; then up, down, home, end move, on into the Agents section rows; enter opens, or focuses an agent's pane; space, left, right fold; F2 renames a tab; shift-f10, or the menu key where the keyboard has one, opens the context menu of the row under the cursor, anchored below that row; delete closes it; alt-up and alt-down reorder; tab focuses the Agents resize handle; escape returns to the pane. Grouped by status, the cursor walks the tab rows in group order and skips the headers; fold and reorder keys do nothing |
 | File tree in the dock | `secondary-alt-f` |
 | Jump to next waiting agent | `secondary-shift-j`: agents waiting for input, then errored, then finished and not yet seen, in the Agents section order, active space first |
 | Layout presets | `secondary-alt-1` to `secondary-alt-4` |
@@ -2273,6 +2278,17 @@ reorder the rail, and sessions into panes (`PaneDrag`, `TabDrag`,
 from 4.3, and the drag
 ghost is a 6 px chip with 13 px Medium text, a 12 px icon, and the one
 allowed large shadow.
+
+A control that acts on a click registers it with `on_activate`
+(`AccessibleControlExt` in `ui_primitives`), and one that acts on mouse down
+with `on_pointer_press`: each also answers an accessibility press directly,
+where a bare `on_click` gets GPUI's synthetic click at the control's center,
+which misses a control scrolled out of view. Only pure pointer gestures (a
+double click that zooms the window, a hit test against the pointer, a menu
+anchored at the pointer) keep a bare `on_click`, each listed with its reason
+in `CLICK_ONLY_HANDLERS`, which
+`production_code_answers_an_accessibility_press_without_hit_testing` enforces
+and which may only shrink.
 
 ### 6.3 Focus and attention
 
@@ -2315,7 +2331,7 @@ while the window is unfocused.
 | --- | --- | --- | --- | --- |
 | Windows 11 build 22621 and later | Mica by default (`window_backdrop: auto`), transparent by choice; `blurred` and `acrylic` in `paneflow.json` resolve to `auto`, so blur needs `PANEFLOW_WINDOW_BACKDROP=blurred` for one launch | Reveals the backdrop when `windows_chrome_material` is on; with `windows_material_veil` (the Blended style) the backdrop switches to the Acrylic system backdrop (`DWMSBT_TRANSIENTWINDOW`, a blur of what lies behind the window, not GPUI's `Blurred` accent, which lags on drag) and the sidebar reveals the Linux theme veil over it (0.72 dark, 0.80 light) | Transparent default background when `windows_terminal_material` is on, masked to the panel; the panel inset gutters are repainted opaque only while `windows_chrome_material` is off; with `windows_material_veil` the terminal card takes the Linux 0.35 shade over the veil | Native caption glyphs in light and dark |
 | Windows 10 and older 11 | Opaque | Opaque card | Opaque | Same glyphs |
-| macOS | Transparent window surface, material dropped in fullscreen | AppKit Sidebar material when `macos_chrome_material` is on | Opaque | Traffic lights with 80 px brand padding |
+| macOS | Transparent window surface; under Blended (`background_style`), GPUI's untinted `Blurred` view behind the whole window, dropped to Themed in fullscreen and while the system setting Reduce transparency is on | The theme veil over the blur (0.72 dark, 0.80 light) | The 0.35 shade over the veil under Blended, opaque under Themed | Traffic lights with 80 px brand padding |
 | Linux | Opaque shell by default. `linux_chrome_material` or `linux_terminal_material` makes the surface transparent and paints the shell as a theme veil (0.72 on dark themes, 0.80 on light ones, since a light veil lets a mid-tone wallpaper grey it); Paneflow requests blur only when `window_backdrop` is `blurred`, one of the two materials makes the surface transparent, and the Wayland compositor offers ext-background-effect-v1 or KDE blur, and logs once when it falls back; otherwise any blur comes from the compositor, for instance Blur my Shell on GNOME | Opaque, tinted from the title bar color; reveals the veil when `linux_chrome_material` is on | Opaque; with `linux_terminal_material` the terminal card adds a 0.35 shade over the veil, black on dark themes and white on light ones, so the terminal reads denser than the sidebar | Client-side decorations with GPUI's generic glyphs, or server-side when `window_decorations: server` |
 
 The right dock follows the Terminal column: while the terminal material is
