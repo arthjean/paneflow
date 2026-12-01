@@ -1630,7 +1630,7 @@ cef_runner_cases() {
   local runner="$ROOT/scripts/cef-runner.sh"
 
   python3 -I "$fake" seed "$state" server:a,run-1-1,running,1 server:b,run-1-1,running,1 server:c,run-2-1,running,1
-  expect "a run's teardown deletes its instances through the real Scaleway CLI" 0 "no instance or volume of run-1-1 is left" \
+  expect "a run's teardown deletes its instances through the real Scaleway CLI" 0 "no instance, volume or IP of run-1-1 is left" \
     "${scw_env[@]}" "$runner" delete --run-tag run-1-1
   expect "the teardown takes each instance's volume and IP and spares another run" 0 "" \
     bash -c "[ \"\$(python3 -I '$fake' left '$state' run-1-1)\" = none ] && [ \"\$(python3 -I '$fake' left '$state' run-2-1)\" = 'c vol-c ip-c' ]"
@@ -1641,21 +1641,21 @@ cef_runner_cases() {
     grep -E "survived|attempt 2 of" "$dir/gone.log"
 
   python3 -I "$fake" seed "$state" server:a,run-1-1,running,1 server:b,run-1-1,running,1
-  expect "a teardown spares the instances that do not carry its tag" 0 "no instance or volume of run-1-1-a is left" \
+  expect "a teardown spares the instances that do not carry its tag" 0 "no instance, volume or IP of run-1-1-a is left" \
     "${scw_env[@]}" "$runner" delete --run-tag run-1-1-a
   expect "the instance without that tag is still there" 0 "" \
     bash -c "[ \"\$(python3 -I '$fake' left '$state' run-1-1)\" = 'b vol-b ip-b' ]"
 
   python3 -I "$fake" seed "$state" server:a,run-1-1,starting,0 fault:stays_starting=3
-  expect "an instance still starting is deleted once it is running" 0 "no instance or volume of run-1-1 is left" \
+  expect "an instance still starting is deleted once it is running" 0 "no instance, volume or IP of run-1-1 is left" \
     "${scw_env[@]}" "$runner" delete --run-tag run-1-1
 
   python3 -I "$fake" seed "$state" server:a,run-1-1,running,1 server:b,run-1-1,running,1 fault:server_delete_error=1
-  expect "a failed deletion is retried and does not stop the others" 0 "no instance or volume of run-1-1 is left" \
+  expect "a failed deletion is retried and does not stop the others" 0 "no instance, volume or IP of run-1-1 is left" \
     "${scw_env[@]}" "$runner" delete --run-tag run-1-1
 
   python3 -I "$fake" seed "$state" orphan:vol-z,1,paneflow-cef-runner,run-1-1 fault:volume_delete_error=1
-  expect "a run's volume left without its instance is deleted" 0 "no instance or volume of run-1-1 is left" \
+  expect "a run's volume left without its instance is deleted" 0 "no instance, volume or IP of run-1-1 is left" \
     "${scw_env[@]}" "$runner" delete --run-tag run-1-1
 
   python3 -I "$fake" seed "$state" server:a,run-1-1,running,1 fault:server_delete_error=10
@@ -1668,6 +1668,37 @@ cef_runner_cases() {
     "${scw_env[@]}" "$runner" sweep --older-than-hours 7
   expect "the sweep spares a build in progress and its fresh volume" 0 "" \
     bash -c "[ \"\$(python3 -I '$fake' left '$state' run-0-1)\" = none ] && [ \"\$(python3 -I '$fake' left '$state' run-1-1)\" = 'new vol-fresh vol-new ip-new' ]"
+
+  printf 'QUJD\n' > "$dir/jit"
+  python3 -I "$fake" seed "$state"
+  expect "a build instance is created with a reserved IPv4 and started" 0 "" \
+    "${scw_env[@]}" "$runner" create --name n1 --run-tag run-9-1 --jitconfig-file "$dir/jit"
+  expect "the build instance runs, carries its IPv4, and its volume and IP carry the run tag" 0 "" \
+    python3 -I -c "
+import json, sys
+s = json.load(open('$state'))
+(server,) = s['servers'].values()
+ips = [i for i in s['ips'].values() if 'run-9-1' in i.get('tags', [])]
+vols = [v for v in s['volumes'].values() if 'run-9-1' in v['tags']]
+ok = server['state'] == 'running' and len(ips) == 1 and ips[0]['server'] == {'id': server['id']} and len(vols) == 1
+ok = ok and not s['created'][0].get('dynamic_ip_required')
+sys.exit(0 if ok else 1)"
+  expect "the teardown deletes the instance, its volume and its IPv4" 0 "no instance, volume or IP of run-9-1 is left" \
+    "${scw_env[@]}" "$runner" delete --run-tag run-9-1
+  expect "nothing of that run is left" 0 "" bash -c "[ \"\$(python3 -I '$fake' left '$state' run-9-1)\" = none ]"
+
+  python3 -I "$fake" seed "$state" fault:start_error=1
+  expect "an instance that does not start fails its creation" 1 "did not start" \
+    "${scw_env[@]}" "$runner" create --name n1 --run-tag run-9-1 --jitconfig-file "$dir/jit"
+  expect "the teardown then deletes the stopped instance, its volume and its IPv4" 0 "no instance, volume or IP of run-9-1 is left" \
+    "${scw_env[@]}" "$runner" delete --run-tag run-9-1
+
+  python3 -I "$fake" seed "$state" ip:ip-x,paneflow-cef-runner,run-1-1 ip:ip-y,paneflow-cef-runner,run-0-1
+  expect "an IPv4 a run reserved without its instance is deleted by its teardown" 0 "no instance, volume or IP of run-1-1 is left" \
+    "${scw_env[@]}" "$runner" delete --run-tag run-1-1
+  expect "the sweep deletes a detached IPv4 of the pool" 0 "older than 7 hours is left" \
+    "${scw_env[@]}" "$runner" sweep --older-than-hours 7
+  expect "no pool IPv4 is left" 0 "" bash -c "[ \"\$(python3 -I '$fake' left '$state' paneflow-cef-runner)\" = none ]"
 
   expect "a listing the Scaleway CLI refuses fails the teardown instead of passing it" 1 "cannot list the paneflow-cef-runner instances" \
     env SCW="$dir/bin/scw" HOME="$dir/home" SCW_API_URL="http://127.0.0.1:$(cat "$dir/port")" \
