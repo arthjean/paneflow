@@ -1759,7 +1759,8 @@ original package. Paneflow therefore builds the Linux engine itself, from
 the CEF commit pinned in `native/cef/manifest.toml` with CEF's official Linux
 GN arguments plus `safe_browsing_use_unrar=false` and a patch that drops fft2d
 from TFLite; CEF itself is not modified. `.github/workflows/cef-bump.yml`
-checks daily for a newer CEF stable release and builds it once: GitHub's
+looks for a newer CEF stable release (on dispatch only, until a first dry run
+has built both targets; daily after that) and builds it once: GitHub's
 larger runners are offered to organizations only, so it starts one
 COMPUTE3-X32C-64G Scaleway instance per target, registers it as a
 just-in-time runner for a single job, and deletes it however the job ends.

@@ -19,6 +19,9 @@ name: CEF bump
 # next one. Only the schedule and a dispatch from main reach the instances,
 # never a pull request.
 #
+# The daily schedule stays off until a first dispatch with dry_run has built
+# both targets on Scaleway; restore it with: schedule: - cron: "23 4 * * *".
+#
 # `recipe_repin` rebuilds the version already pinned after a change to
 # native/cef/gn-defines or native/cef/patches, and publishes it under a tag
 # that carries the Paneflow commit holding that recipe.
@@ -30,8 +33,6 @@ name: CEF bump
 # just-in-time runner configurations).
 
 on:
-  schedule:
-    - cron: "23 4 * * *"
   workflow_dispatch:
     inputs:
       cef_version:
