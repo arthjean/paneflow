@@ -171,8 +171,8 @@ the two you did.
   without UnRAR or fft2d, from the commit, GN arguments
   (`native/cef/gn-defines/`) and patches (`native/cef/patches/series`) tracked
   under `native/cef/`: never pin an upstream Linux CEF archive, which the
-  runtime release refuses. That workflow builds each CEF version once, on
-  ephemeral Scaleway instances it deletes afterwards, and opens the pull
+  runtime release refuses. That workflow builds each CEF version once, on one
+  ephemeral Scaleway instance it deletes afterwards, and opens the pull
   request that pins it; the pull request's `browser_runtime_linux` job checks
   the published build instead of building it again. Change the GN arguments
   or a patch, then dispatch it with `recipe_repin`. Both the build and that

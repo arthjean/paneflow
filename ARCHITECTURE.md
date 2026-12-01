@@ -2014,13 +2014,16 @@ from TFLite; CEF itself is not modified. `.github/workflows/cef-bump.yml`
 looks for a newer CEF stable release (on dispatch only, until a first dry run
 has built both targets; daily after that) and builds it once: GitHub's
 larger runners are offered to organizations only, so it starts one
-COMPUTE3-X32C-64G Scaleway instance per target, registers it as a
-just-in-time runner for a single job. `scripts/cef-reaper.sh` deletes each
-instance as soon as its build job ends, deletes one whose job never starts
-and cancels the run, and deletes both at a deadline past the build timeout;
-the run's teardown then deletes whatever is left and fails if anything
-survives, and the next run starts by deleting any instance or detached volume
-of the pool older than seven hours.
+COMPUTE3-X32C-64G Scaleway instance, the only one the organization's quota
+allows, and registers it as a just-in-time runner for a single job that builds
+both targets from one Chromium checkout: x86_64 first, then aarch64
+cross-compiled from the same fetched and patched tree (`build-cef.sh --from
+configure`). `scripts/cef-reaper.sh` deletes the instance as soon as that job
+ends, and deletes it and cancels the run when the job never starts or passes a
+deadline past its timeout; a GitHub-hosted job runs at most six hours, which
+bounds the deadline and so the build. The run's teardown then deletes whatever
+is left and fails if anything survives, and the next run starts by deleting
+any instance or detached volume of the pool older than seven hours.
 `scripts/cef-runner.sh` is tested against the pinned Scaleway CLI talking to
 a fake of the Scaleway API (`scripts/cef-runner-test/`), not against a stub.
 `scripts/build-cef.sh` fails before compiling when a patch no longer applies
