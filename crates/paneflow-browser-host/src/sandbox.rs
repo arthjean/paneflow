@@ -1,0 +1,147 @@
+pub const FORCE_PROBE_ENV: &str = "PANEFLOW_BROWSER_SANDBOX_PROBE";
+
+pub const APPARMOR_REMEDY: &str = "Install Paneflow's .deb package, which adds the AppArmor profile /etc/apparmor.d/paneflow-browser-host granting the browser host user namespaces; with another install format, an administrator can copy packaging/apparmor/paneflow-browser-host from Paneflow's source to /etc/apparmor.d/ and load it with `sudo apparmor_parser -r /etc/apparmor.d/paneflow-browser-host`. Paneflow never starts Chromium without its sandbox.";
+
+pub const USERNS_REMEDY: &str = "Allow unprivileged user namespaces (sysctl user.max_user_namespaces above 0, and kernel.unprivileged_userns_clone=1 where the kernel has it), or make the runtime's chrome-sandbox owned by root with mode 4755. Paneflow never starts Chromium without its sandbox.";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unavailable {
+    pub reason: String,
+    pub remedy: String,
+}
+
+pub fn preflight() -> Result<(), Unavailable> {
+    if cfg!(debug_assertions) && std::env::var(FORCE_PROBE_ENV).as_deref() == Ok("fail") {
+        return Err(diagnose(true));
+    }
+    platform::preflight()
+}
+
+fn diagnose(apparmor_restricts: bool) -> Unavailable {
+    if apparmor_restricts {
+        Unavailable {
+            reason: "AppArmor restricts unprivileged user namespaces (kernel.apparmor_restrict_unprivileged_userns=1) and no profile lets the browser host create one".to_string(),
+            remedy: APPARMOR_REMEDY.to_string(),
+        }
+    } else {
+        Unavailable {
+            reason: "this system does not let the browser host create a user namespace, and the setuid sandbox helper is not installed".to_string(),
+            remedy: USERNS_REMEDY.to_string(),
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod platform {
+    use std::ffi::CString;
+    use std::os::unix::fs::MetadataExt;
+
+    use super::{Unavailable, diagnose};
+
+    const SETUID_HELPER: &str = "chrome-sandbox";
+    const APPARMOR_SWITCH: &str = "/proc/sys/kernel/apparmor_restrict_unprivileged_userns";
+
+    pub fn preflight() -> Result<(), Unavailable> {
+        if user_namespaces_work() || setuid_helper_ready() {
+            return Ok(());
+        }
+        let restricted =
+            std::fs::read_to_string(APPARMOR_SWITCH).is_ok_and(|value| value.trim() == "1");
+        Err(diagnose(restricted))
+    }
+
+    fn setuid_helper_ready() -> bool {
+        std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(|dir| dir.join(SETUID_HELPER)))
+            .and_then(|helper| std::fs::metadata(helper).ok())
+            .is_some_and(|metadata| metadata.uid() == 0 && metadata.mode() & 0o7777 == 0o4755)
+    }
+
+    fn user_namespaces_work() -> bool {
+        let uid = unsafe { libc::geteuid() };
+        let gid = unsafe { libc::getegid() };
+        let (Ok(setgroups), Ok(uid_map), Ok(gid_map)) = (
+            CString::new("/proc/self/setgroups"),
+            CString::new("/proc/self/uid_map"),
+            CString::new("/proc/self/gid_map"),
+        ) else {
+            return false;
+        };
+        let deny = b"deny";
+        let uid_line = format!("0 {uid} 1").into_bytes();
+        let gid_line = format!("0 {gid} 1").into_bytes();
+        let pid = unsafe { libc::fork() };
+        if pid < 0 {
+            return false;
+        }
+        if pid == 0 {
+            let code = unsafe {
+                if libc::unshare(libc::CLONE_NEWUSER) != 0 {
+                    1
+                } else if !write_all(&setgroups, deny)
+                    || !write_all(&uid_map, &uid_line)
+                    || !write_all(&gid_map, &gid_line)
+                {
+                    2
+                } else {
+                    0
+                }
+            };
+            unsafe { libc::_exit(code) };
+        }
+        let mut status = 0;
+        let waited = unsafe { libc::waitpid(pid, &mut status, 0) };
+        waited == pid && libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0
+    }
+
+    unsafe fn write_all(path: &CString, data: &[u8]) -> bool {
+        let fd = unsafe { libc::open(path.as_ptr(), libc::O_WRONLY | libc::O_CLOEXEC) };
+        if fd < 0 {
+            return false;
+        }
+        let written = unsafe { libc::write(fd, data.as_ptr().cast(), data.len()) };
+        unsafe { libc::close(fd) };
+        usize::try_from(written).is_ok_and(|written| written == data.len())
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+mod platform {
+    use super::Unavailable;
+
+    pub fn preflight() -> Result<(), Unavailable> {
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_development_machine_passes_the_preflight() {
+        if std::env::var_os(FORCE_PROBE_ENV).is_some() {
+            return;
+        }
+        assert_eq!(preflight(), Ok(()));
+    }
+
+    #[test]
+    fn an_apparmor_restriction_names_the_profile_the_deb_installs() {
+        let unavailable = diagnose(true);
+        assert!(unavailable.reason.contains("AppArmor"));
+        assert!(
+            unavailable
+                .remedy
+                .contains("/etc/apparmor.d/paneflow-browser-host")
+        );
+        assert!(unavailable.remedy.contains(".deb"));
+    }
+
+    #[test]
+    fn a_kernel_without_user_namespaces_names_the_sysctl() {
+        let unavailable = diagnose(false);
+        assert!(unavailable.remedy.contains("user.max_user_namespaces"));
+    }
+}

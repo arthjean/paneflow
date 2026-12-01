@@ -412,6 +412,13 @@ impl Render for DetachedPaneWindow {
                     .border_color(shell_background)
                     .child(self.pane.clone()),
             );
+        #[cfg(target_os = "linux")]
+        let backdrop_background =
+            if crate::window_chrome::linux_backdrop::paints_opaque_base(window) {
+                crate::window_chrome::linux_backdrop::opaque_over_black(backdrop_background)
+            } else {
+                backdrop_background
+            };
         crate::window_chrome::csd::client_side_window_shell(
             content,
             window,

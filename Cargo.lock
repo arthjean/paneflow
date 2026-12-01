@@ -2545,6 +2545,7 @@ name = "gpui_wgpu"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "ash",
  "bytemuck",
  "collections",
  "cosmic-text",
@@ -4503,6 +4504,10 @@ dependencies = [
  "paneflow-agent-config",
  "paneflow-agent-integrations",
  "paneflow-api",
+ "paneflow-browser-client",
+ "paneflow-browser-control",
+ "paneflow-browser-proto",
+ "paneflow-browser-runtime",
  "paneflow-config",
  "paneflow-dock-tile",
  "paneflow-git",
@@ -4531,6 +4536,7 @@ dependencies = [
  "resvg",
  "ropey",
  "rust-embed",
+ "ruzstd",
  "semver",
  "serde",
  "serde_json",
@@ -4567,6 +4573,7 @@ dependencies = [
  "uuid",
  "wayland-client",
  "wayland-protocols",
+ "wayland-server",
  "which",
  "widestring",
  "win32job",
@@ -4575,6 +4582,61 @@ dependencies = [
  "windows-sys 0.59.0",
  "winresource",
  "zbus",
+]
+
+[[package]]
+name = "paneflow-browser-client"
+version = "0.20.0"
+dependencies = [
+ "libc",
+ "log",
+ "paneflow-browser-proto",
+ "paneflow-browser-runtime",
+ "paneflow-home",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "paneflow-browser-control"
+version = "0.20.0"
+dependencies = [
+ "log",
+ "paneflow-api",
+ "paneflow-browser-client",
+ "paneflow-browser-proto",
+ "serde",
+ "serde_json",
+ "url",
+]
+
+[[package]]
+name = "paneflow-browser-proto"
+version = "0.20.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror 2.0.20",
+ "toml 0.8.23",
+ "url",
+]
+
+[[package]]
+name = "paneflow-browser-runtime"
+version = "0.20.0"
+dependencies = [
+ "log",
+ "minisign",
+ "paneflow-home",
+ "paneflow-minisign",
+ "ruzstd",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tar",
+ "tempfile",
+ "thiserror 2.0.20",
 ]
 
 [[package]]
@@ -5995,6 +6057,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ruzstd"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "69e4ce4a039f42bf25920b95667e4d789e98749ab11bbb8d2c2936f788421bb5"
+dependencies = [
+ "twox-hash",
+]
+
+[[package]]
 name = "ryu"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7262,6 +7333,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "twox-hash"
+version = "2.1.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "86a801b3cea342a06d468c8710662aa29e5e05e4f5c0d62f00bbb7f2ad7941c2"
+
+[[package]]
 name = "typeid"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7703,6 +7780,7 @@ dependencies = [
  "wayland-backend",
  "wayland-client",
  "wayland-scanner",
+ "wayland-server",
 ]
 
 [[package]]
@@ -7740,6 +7818,19 @@ dependencies = [
  "proc-macro2",
  "quick-xml",
  "quote",
+]
+
+[[package]]
+name = "wayland-server"
+version = "0.31.14"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0dde9c29be0f723a573977de51ee455bf3dfa03652730a74f9dd3b337e374d75"
+dependencies = [
+ "bitflags 2.13.1",
+ "downcast-rs",
+ "rustix",
+ "wayland-backend",
+ "wayland-scanner",
 ]
 
 [[package]]

@@ -5,6 +5,8 @@ pub(crate) static ROOT_RENDERS: Counter = Counter::new();
 
 pub(crate) static SIDEBAR_RENDERS: Counter = Counter::new();
 
+pub(crate) static PAGE_FRAMES_TO_WINDOW: Counter = Counter::new();
+
 pub(crate) static HOST_AGENT_SNAPSHOTS_APPLIED: Counter = Counter::new();
 
 pub(crate) static SESSION_LIST_CALLS: Counter = Counter::new();

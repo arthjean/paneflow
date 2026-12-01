@@ -19,6 +19,7 @@ bash scripts/check-workflows.sh                     # when .github/** changes: e
 uvx zizmor@1.32.0 --config .github/zizmor.yml --min-severity high .github   # when .github/** changes: the Workflow audit job; set GH_TOKEN for the online audits
 bash scripts/test-ci-scripts.sh                     # when a CI script changes: runs the scripts against fixtures
 bash scripts/check-test-wallclock.sh                # when a test changes: no new wall-clock budget
+cargo nextest run --manifest-path crates/paneflow-browser-host/Cargo.toml --locked --profile ci   # when the browser host or a crate it depends on changes, after scripts/fetch-cef.sh; fmt --check and clippy --all-targets --locked run against the same manifest
 bash scripts/sandbox-matrix.sh                      # when crates/paneflow-host/src/sandbox/** changes: the sandbox tests on each distribution's own kernel, in throwaway KVM machines (Linux host with /dev/kvm and podman; about 10 minutes)
 bash scripts/sandbox-matrix.sh --suite identity     # when crates/paneflow-peer/** or crates/paneflow-host/src/peer.rs changes: the caller identity tests on Ubuntu 22.04 (5.15, the SO_PEERCRED fallback) and 24.04 (6.8, SO_PEERPIDFD), plain and with /proc hidepid=2
 ```
@@ -147,6 +148,39 @@ the two you did.
   vocabulary. A guard test
   (`terminal/types.rs::alacritty_is_absent_from_the_app_crate`) fails if a
   second engine reappears.
+- **Chromium lives in one crate outside the workspace.** CEF is linked only by
+  `crates/paneflow-browser-host`, which `Cargo.toml` excludes from the
+  workspace: it has its own lockfile, its own `.config/nextest.toml` and its
+  own CI job, `Browser host (Linux x86_64)`. `scripts/fetch-cef.sh` places the
+  archive pinned by `native/cef/manifest.toml` and unpacks it where
+  `.cargo/config.toml` points `CEF_PATH`. The host patches in a vendored
+  `download-cef` (`crates/paneflow-browser-host/vendor/`, see its manifest
+  header) that refuses to download, so a build without the archive fails
+  naming `scripts/fetch-cef.sh` instead of fetching one the manifest does not
+  pin. The window talks to the host only
+  through `crates/paneflow-browser-proto` and `crates/paneflow-browser-client`,
+  and a guard test in the protocol crate fails if any workspace manifest names
+  `cef`. Its gates are the three host lines under "Gates you must not skip",
+  run with `--manifest-path crates/paneflow-browser-host/Cargo.toml`, and a
+  change to the host's dependencies updates its own `Cargo.lock`. The host
+  and CEF ship to users as a separately signed runtime, never inside the
+  application packages: `.github/workflows/browser-runtime.yml` builds it on a
+  `browser-runtime-v<semver>` tag through `scripts/build-browser-runtime.sh`,
+  and `crates/paneflow-browser-runtime` downloads, verifies and swaps it. The
+  Linux engine is CEF built from source by `.github/workflows/cef-bump.yml`,
+  without UnRAR or fft2d, from the commit, GN arguments
+  (`native/cef/gn-defines/`) and patches (`native/cef/patches/series`) tracked
+  under `native/cef/`: never pin an upstream Linux CEF archive, which the
+  runtime release refuses. That workflow builds each CEF version once, on
+  ephemeral Scaleway instances it deletes afterwards, and opens the pull
+  request that pins it; the pull request's `browser_runtime_linux` job checks
+  the published build instead of building it again. Change the GN arguments
+  or a patch, then dispatch it with `recipe_repin`. Both the build and that
+  job refuse a forbidden component of `native/cef/forbidden-components.tsv` in
+  the build graph or in `libcef.so`, and judge `scripts/cef-license-audit.py`'s
+  verdict on the build graph; the runtime is not published while
+  `native/cef/license-audit.toml` says anything but `compatible`. Browser
+  support is validated on Linux only.
 - **One git implementation: the `git` CLI.** Every git read and write spawns
   the user's `git` through `crates/paneflow-git/src/command.rs`, and a background read
   uses `GitProfile::Probe`. Do not add libgit2, gitoxide (`gix`) or a
@@ -189,6 +223,12 @@ the two you did.
   `delayed_tooltip` or `tooltip` on one of them: the page panics with
   "calling tooltip more than once on the same element" the first time it
   draws. Pass the wording you want as the label instead.
+- **A view that swaps a child out must not ask that child whether to.**
+  State a child entity records in its own `render`, such as
+  `TextInput::focused_since`, stays stale while the child is not drawn. A
+  parent that hides the child on that state never draws it again, and GPUI
+  drops the focus of an undrawn handle. Read `focus_handle.is_focused(window)`
+  instead; the browser address field broke this way on 2026-11-25.
 - **A rounded card does not clip its rows to its corners.** GPUI's
   `overflow_hidden` clips to a rectangle, so the hover fill of a row that
   touches a card's edge bleeds past the rounded corners. Build hoverable

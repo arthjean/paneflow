@@ -34,6 +34,20 @@ const WEBGL_SHADERS: &str = concat!(
     include_str!("shaders_webgl.wgsl"),
 );
 
+#[cfg(target_os = "linux")]
+const STORAGE_BUFFER_PUNCH_SHADERS: &str = concat!(
+    include_str!("shaders.wgsl"),
+    include_str!("shaders_storage.wgsl"),
+    include_str!("external_texture_punch.wgsl"),
+);
+
+#[cfg(target_os = "linux")]
+const WEBGL_PUNCH_SHADERS: &str = concat!(
+    include_str!("shaders.wgsl"),
+    include_str!("shaders_webgl.wgsl"),
+    include_str!("external_texture_punch.wgsl"),
+);
+
 /// Subpixel text rendering requires dual-source blending, so it gets its own variants.
 const SUBPIXEL_STORAGE_BUFFER_SHADERS: &str = concat!(
     "enable dual_source_blending;\n",
@@ -277,6 +291,8 @@ struct WgpuPipelines {
     mono_sprites: wgpu::RenderPipeline,
     subpixel_sprites: Option<wgpu::RenderPipeline>,
     poly_sprites: wgpu::RenderPipeline,
+    #[cfg(target_os = "linux")]
+    punch: wgpu::RenderPipeline,
     #[allow(dead_code)]
     surfaces: wgpu::RenderPipeline,
     premultiplied_alpha: bool,
@@ -371,6 +387,8 @@ struct WgpuRendererCore {
     transient_attachments: bool,
     adapter_info: wgpu::AdapterInfo,
     depth_texture: Option<DepthTexture>,
+    #[cfg(target_os = "linux")]
+    pages: crate::external_texture::occlusion::FramePages,
     /// Read by the headless renderer to create its render target.
     #[cfg(all(
         not(target_family = "wasm"),
@@ -626,6 +644,10 @@ impl WgpuRenderer {
             wgpu::CompositeAlphaMode::PreMultiplied,
             wgpu::CompositeAlphaMode::Inherit,
         ])?;
+        #[cfg(target_os = "linux")]
+        crate::external_texture::record_window_alpha(
+            transparent_alpha_mode == wgpu::CompositeAlphaMode::PreMultiplied,
+        );
 
         let opaque_alpha_mode = pick_alpha_mode(&[
             wgpu::CompositeAlphaMode::Opaque,
@@ -1301,6 +1323,45 @@ impl WgpuRendererCore {
             &shader_module,
         );
 
+        #[cfg(target_os = "linux")]
+        let punch = {
+            let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("external_texture_punch"),
+                source: wgpu::ShaderSource::Wgsl(
+                    if uses_texture_instance_data {
+                        WEBGL_PUNCH_SHADERS
+                    } else {
+                        STORAGE_BUFFER_PUNCH_SHADERS
+                    }
+                    .into(),
+                ),
+            });
+            let erase = wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::Zero,
+                dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                operation: wgpu::BlendOperation::Add,
+            };
+            create_pipeline(
+                "external_texture_punch",
+                "vs_external_punch",
+                "fs_external_punch",
+                &layouts.globals,
+                &layouts.instances,
+                None,
+                wgpu::PrimitiveTopology::TriangleStrip,
+                &[Some(wgpu::ColorTargetState {
+                    format: surface_format,
+                    blend: Some(wgpu::BlendState {
+                        color: erase,
+                        alpha: erase,
+                    }),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                false,
+                &module,
+            )
+        };
+
         let surfaces = create_pipeline(
             "surfaces",
             "vs_surface",
@@ -1323,6 +1384,8 @@ impl WgpuRendererCore {
             mono_sprites,
             subpixel_sprites,
             poly_sprites,
+            #[cfg(target_os = "linux")]
+            punch,
             surfaces,
             premultiplied_alpha,
         }
@@ -1630,6 +1693,8 @@ impl WgpuRendererCore {
             transient_attachments: context.supports_transient_attachments(),
             adapter_info: context.adapter.get_info(),
             depth_texture: None,
+            #[cfg(target_os = "linux")]
+            pages: crate::external_texture::occlusion::FramePages::default(),
             #[cfg(all(
                 not(target_family = "wasm"),
                 any(test, feature = "bench-support", feature = "test-support")
@@ -1680,7 +1745,18 @@ impl WgpuRendererCore {
             self.max_texture_size
         );
 
-        self.atlas.before_frame();
+        #[cfg(target_os = "linux")]
+        {
+            let transparent = self.resources().pipelines.premultiplied_alpha;
+            self.pages.set_transparent(transparent);
+            self.pages.begin(scene, &self.atlas);
+            let pages = &self.pages;
+            self.atlas.before_scene(scene, |texture| {
+                !pages.punches(texture) && !pages.skips(texture)
+            });
+        }
+        #[cfg(not(target_os = "linux"))]
+        self.atlas.before_scene(scene, |_| true);
 
         let gamma_params = GammaParams {
             gamma_ratios: self.rendering_params.gamma_ratios,
@@ -1869,6 +1945,20 @@ impl WgpuRendererCore {
                             &mut pass,
                         )?;
                     }
+                    #[cfg(target_os = "linux")]
+                    PrimitiveBatch::PolychromeSprites { texture_id, range }
+                        if self.pages.punches(texture_id) =>
+                    {
+                        self.draw_instances(
+                            &instance_bindings.polychrome_sprites,
+                            &self.resources().pipelines.punch,
+                            instance_range(range),
+                            &mut pass,
+                        )
+                    }
+                    #[cfg(target_os = "linux")]
+                    PrimitiveBatch::PolychromeSprites { texture_id, .. }
+                        if self.pages.skips(texture_id) => {}
                     PrimitiveBatch::PolychromeSprites { texture_id, range } => {
                         self.draw_sprites(
                             &instance_bindings.polychrome_sprites,
@@ -2643,6 +2733,7 @@ pub struct WgpuHeadlessRenderer {
     core: WgpuRendererCore,
     render_target: Option<HeadlessRenderTarget>,
     observed_error_generation: u64,
+    clear: wgpu::Color,
 }
 
 #[cfg(all(
@@ -2650,24 +2741,49 @@ pub struct WgpuHeadlessRenderer {
     any(test, feature = "bench-support", feature = "test-support")
 ))]
 impl WgpuHeadlessRenderer {
+    pub fn atlas(&self) -> &Arc<WgpuAtlas> {
+        &self.core.atlas
+    }
+
+    pub fn device(&self) -> &Arc<wgpu::Device> {
+        &self.core.resources.device
+    }
+
+    pub fn queue(&self) -> &Arc<wgpu::Queue> {
+        &self.core.resources.queue
+    }
+
+    pub fn context(&self) -> &WgpuContext {
+        &self.context
+    }
+
     pub fn new() -> anyhow::Result<Self> {
+        Self::with_alpha_mode(wgpu::CompositeAlphaMode::Opaque)
+    }
+
+    pub fn new_transparent() -> anyhow::Result<Self> {
+        Self::with_alpha_mode(wgpu::CompositeAlphaMode::PreMultiplied)
+    }
+
+    fn with_alpha_mode(alpha_mode: wgpu::CompositeAlphaMode) -> anyhow::Result<Self> {
         let (context, target_format) = WgpuContext::new_headless()?;
         // The device may be shared with earlier renderers; observe only errors raised from
         // here on, including any while this renderer builds its pipelines.
         let observed_error_generation = context.errors().current_generation();
         let atlas = Arc::new(WgpuAtlas::from_context(&context));
-        let core = WgpuRendererCore::new(
-            &context,
-            atlas,
-            target_format,
-            wgpu::CompositeAlphaMode::Opaque,
-        );
+        let core = WgpuRendererCore::new(&context, atlas, target_format, alpha_mode);
+        let clear = if alpha_mode == wgpu::CompositeAlphaMode::PreMultiplied {
+            wgpu::Color::TRANSPARENT
+        } else {
+            wgpu::Color::BLACK
+        };
 
         Ok(Self {
             context,
             core,
             render_target: None,
             observed_error_generation,
+            clear,
         })
     }
 
@@ -2737,8 +2853,7 @@ impl WgpuHeadlessRenderer {
             .ok_or_else(|| anyhow::anyhow!("Headless render target was not created"))?
             .view
             .clone();
-        self.core
-            .render_frame(scene, &view, size, wgpu::Color::BLACK)?;
+        self.core.render_frame(scene, &view, size, self.clear)?;
         Ok(())
     }
 

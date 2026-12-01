@@ -157,6 +157,9 @@ impl Render for PaneFlowApp {
         crate::work_counters::count(&crate::work_counters::ROOT_RENDERS);
         startup_trace::on_app_render(window);
         let sidebar_view = self.sidebar_view(cx);
+        self.sync_browser_display(cx);
+        #[cfg(debug_assertions)]
+        crate::latency_harness::start(window, cx);
         self.acknowledge_seen_declared_errors(cx);
         crate::terminal::link_fallback::sync_workspace_roots(
             self.workspaces
@@ -995,6 +998,10 @@ impl Render for PaneFlowApp {
             app_content = app_content.child(self.render_files_context_menu(menu, ui, window, cx));
         }
 
+        if let Some(menu) = self.terminal_link_menu.clone() {
+            app_content = app_content.child(self.render_terminal_link_menu(menu, window, cx));
+        }
+
         if let Some(offer) = self.comment_offer.clone() {
             app_content = app_content.child(self.render_comment_agent_menu(offer, window, cx));
         }
@@ -1015,6 +1022,12 @@ impl Render for PaneFlowApp {
             app_content = app_content.child(self.render_file_finder(window, cx));
         }
 
+        #[cfg(target_os = "linux")]
+        let app_backdrop_bg = if crate::window_chrome::linux_backdrop::paints_opaque_base(window) {
+            crate::window_chrome::linux_backdrop::opaque_over_black(app_backdrop_bg)
+        } else {
+            app_backdrop_bg
+        };
         let shell = crate::window_chrome::csd::client_side_window_shell(
             app_content,
             window,

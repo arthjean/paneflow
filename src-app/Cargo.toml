@@ -106,6 +106,10 @@ paneflow-lsp = { workspace = true }
 # existing IPC socket and exit before any GPUI init.
 paneflow-ipc-client = { workspace = true }
 paneflow-api.workspace = true
+paneflow-browser-client.workspace = true
+paneflow-browser-control.workspace = true
+paneflow-browser-runtime.workspace = true
+paneflow-browser-proto.workspace = true
 paneflow-script.workspace = true
 # File system watcher (OS-native: inotify/FSEvents/ReadDirectoryChanges)
 notify = "7"
@@ -444,6 +448,11 @@ gpui_wgpu = { git = "https://github.com/zed-industries/zed", rev = "c016f436e60b
 # ones an adapter without dual-source blending never compiles. Upstream's own
 # naga tests live in vendor/gpui_wgpu, which no workspace test run reaches.
 naga = { git = "https://github.com/gfx-rs/wgpu", rev = "cddb2f5d80dc0009b2ef6767635140cacf90a007", features = ["wgsl-in"] }
+# The browser's Wayland subsurface is tested against an in-process compositor
+# (`browser/subsurface/test_compositor.rs`) that records the requests the
+# presenter sends and answers like a compositor, so CI needs no display.
+wayland-server = "0.31"
+wayland-protocols = { version = "0.32.12", features = ["client", "staging", "server"] }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 # The CoreText text system on its own: `MacPlatform::new` asserts the main
@@ -464,6 +473,7 @@ windows-sys = { version = "0.59", features = [
 ] }
 
 [dev-dependencies]
+ruzstd = "0.9.1"
 # The editor's layer-3 tests start this test binary as a fake language server:
 # a constructor that runs before libtest serves LSP on stdin and stdout when
 # the process is spawned with `--paneflow-fake-language-server`, so no libtest
@@ -591,6 +601,7 @@ assets = [
     ["../assets/icons/paneflow-512.png", "usr/share/icons/hicolor/512x512/apps/paneflow.png",   "644"],
     ["../assets/io.github.arthurdev44.paneflow.metainfo.xml", "usr/share/metainfo/io.github.arthurdev44.paneflow.metainfo.xml", "644"],
     ["../packaging/paneflow-release.asc", "usr/share/keyrings/paneflow-archive.asc", "644"],
+    ["../packaging/apparmor/paneflow-browser-host", "usr/share/paneflow/apparmor/paneflow-browser-host", "644"],
 ]
 
 # RPM packaging (US-014) - mirrors the Debian asset list plus an explicit

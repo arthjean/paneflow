@@ -1,0 +1,27 @@
+[package]
+name = "paneflow-browser-runtime"
+version.workspace = true
+edition = "2024"
+rust-version.workspace = true
+license.workspace = true
+description = "The downloaded browser runtime: its signed release feed, its versioned store under the Paneflow home, install, update and roll back"
+publish = false
+
+[dependencies]
+log.workspace = true
+paneflow-home.workspace = true
+paneflow-minisign.workspace = true
+ruzstd = "0.9.1"
+semver = "1"
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.10"
+tar = "0.4"
+thiserror.workspace = true
+
+[dev-dependencies]
+minisign = "0.9.1"
+tempfile.workspace = true
+
+[lints]
+workspace = true

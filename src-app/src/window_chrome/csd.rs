@@ -156,6 +156,37 @@ pub(crate) fn window_outline(decorations: Decorations) -> WindowOutline {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct WindowShape {
+    pub(crate) bounds: Bounds<Pixels>,
+    pub(crate) radii: Corners<Pixels>,
+    pub(crate) border: Pixels,
+}
+
+pub(crate) fn window_shape(window: &Window) -> WindowShape {
+    let outline = window_outline(decorations(window));
+    let viewport = window.viewport_size();
+    let inset = |border: Pixels| {
+        if border > px(0.0) {
+            crate::RESIZE_BORDER
+        } else {
+            px(0.0)
+        }
+    };
+    let left = inset(outline.border.left);
+    let top = inset(outline.border.top);
+    let right = inset(outline.border.right);
+    let bottom = inset(outline.border.bottom);
+    WindowShape {
+        bounds: Bounds::from_corners(
+            point(left, top),
+            point(viewport.width - right, viewport.height - bottom),
+        ),
+        radii: outline.radii,
+        border: crate::app::constants::WINDOW_BORDER_SIZE,
+    }
+}
+
 thread_local! {
     static ACTIVE_WINDOW_OUTLINE: std::cell::Cell<WindowOutline> =
         std::cell::Cell::new(WindowOutline::default());

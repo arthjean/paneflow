@@ -71,6 +71,7 @@ struct KeyDelivery {
     surface: u64,
     scope_session: Option<String>,
     caller_pid: Option<i64>,
+    caller: paneflow_api::Principal,
     gates: paneflow_api::Gates,
 }
 
@@ -113,6 +114,7 @@ impl PaneFlowApp {
         &mut self,
         params: &serde_json::Value,
         caller_pid: Option<i64>,
+        principal: &paneflow_api::Principal,
         cx: &mut Context<Self>,
     ) -> IpcReply {
         let request = match tmux_request(params) {
@@ -157,7 +159,7 @@ impl PaneFlowApp {
                 return IpcReply::Ready(failure(format!("paneflow tmux-compat: {message}")));
             }
         };
-        match self.run_tmux_command(&request, caller, parsed, caller_pid, cx) {
+        match self.run_tmux_command(&request, caller, parsed, (caller_pid, principal), cx) {
             Ok(reply) => reply,
             Err(error) => IpcReply::Ready(failure(error.message())),
         }
@@ -168,7 +170,7 @@ impl PaneFlowApp {
         request: &TmuxRequest,
         caller: u32,
         parsed: TmuxCommand,
-        caller_pid: Option<i64>,
+        (caller_pid, principal): (Option<i64>, &paneflow_api::Principal),
         cx: &mut Context<Self>,
     ) -> Result<IpcReply, TeamError> {
         let ready = |value| Ok(IpcReply::Ready(value));
@@ -282,6 +284,7 @@ impl PaneFlowApp {
                     surface,
                     scope_session: request.scope_session.clone(),
                     caller_pid,
+                    caller: principal.clone(),
                     gates: self.ipc_gates,
                 };
                 let steps = command::key_steps(&keys, literal).into();
@@ -399,7 +402,7 @@ impl PaneFlowApp {
                 self,
                 method,
                 &params,
-                delivery.caller_pid,
+                (delivery.caller_pid, &delivery.caller),
                 delivery.gates,
                 cx,
             ) {

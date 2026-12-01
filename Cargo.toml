@@ -5,6 +5,10 @@ members = [
     "crates/paneflow-agent-integrations",
     "crates/paneflow-ai-hook",
     "crates/paneflow-api",
+    "crates/paneflow-browser-client",
+    "crates/paneflow-browser-control",
+    "crates/paneflow-browser-proto",
+    "crates/paneflow-browser-runtime",
     "crates/paneflow-colrv1",
     "crates/paneflow-config",
     "crates/paneflow-dock-tile",
@@ -35,6 +39,7 @@ members = [
 # The AI-hook callback and shim binaries are helpers built on demand (via
 # `-p` or the release-min profile); including them here would make `cargo
 # run` ambiguous across three binaries.
+exclude = ["crates/paneflow-browser-host"]
 default-members = ["src-app"]
 
 [workspace.package]
@@ -80,6 +85,10 @@ widestring = "1"
 paneflow-agent-config = { path = "crates/paneflow-agent-config", default-features = false }
 paneflow-agent-integrations = { path = "crates/paneflow-agent-integrations" }
 paneflow-api = { path = "crates/paneflow-api" }
+paneflow-browser-client = { path = "crates/paneflow-browser-client" }
+paneflow-browser-control = { path = "crates/paneflow-browser-control" }
+paneflow-browser-proto = { path = "crates/paneflow-browser-proto" }
+paneflow-browser-runtime = { path = "crates/paneflow-browser-runtime" }
 paneflow-config = { path = "crates/paneflow-config" }
 paneflow-highlights = { path = "crates/paneflow-highlights" }
 paneflow-git = { path = "crates/paneflow-git" }

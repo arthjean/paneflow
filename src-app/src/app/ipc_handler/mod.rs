@@ -24,6 +24,7 @@ use crate::workspace::{Tab, Workspace, next_workspace_id_in};
 use crate::{PaneFlowApp, ai_types};
 
 mod agent_frames;
+mod browser_methods;
 #[cfg(test)]
 mod conformance;
 mod gates;
@@ -38,6 +39,7 @@ mod transcript;
 mod workspace_methods;
 mod worktree_requests;
 
+pub(crate) use browser_methods::workspace_agent_sessions;
 use gates::*;
 pub(crate) use jsonrpc::*;
 use params::*;
@@ -191,10 +193,11 @@ impl PaneFlowApp {
         method: &str,
         params: &serde_json::Value,
         caller_pid: Option<i64>,
+        caller: &paneflow_api::Principal,
         gates: paneflow_api::Gates,
         cx: &mut Context<Self>,
     ) -> IpcReply {
-        registry().serve(self, method, params, caller_pid, gates, cx)
+        registry().serve(self, method, params, (caller_pid, caller), gates, cx)
     }
 
     pub(crate) fn handle_ipc_as(
@@ -207,7 +210,7 @@ impl PaneFlowApp {
         cx: &mut Context<Self>,
     ) -> IpcReply {
         let outer = std::mem::replace(&mut self.ipc_caller, caller.clone());
-        let reply = self.handle_ipc(method, params, caller_pid, gates, cx);
+        let reply = self.handle_ipc(method, params, caller_pid, caller, gates, cx);
         self.ipc_caller = outer;
         reply
     }
@@ -229,7 +232,7 @@ fn identity() -> serde_json::Value {
 }
 
 fn register_methods(builder: RegistryBuilder) -> RegistryBuilder {
-    use paneflow_api::methods::{config, events, surface, system, tmux, workspace};
+    use paneflow_api::methods::{browser, config, events, surface, system, tmux, workspace};
 
     builder
         .inline::<system::Ping>(|_| serde_json::json!({"pong": true}))
@@ -257,7 +260,7 @@ fn register_methods(builder: RegistryBuilder) -> RegistryBuilder {
         .ready::<surface::FleetList>(PaneFlowApp::fleet_list)
         .stream::<events::Subscribe>()
         .asynchronous::<tmux::Compat>(|app, call, cx| {
-            app.tmux_compat_reply(call.raw, call.caller_pid, cx)
+            app.tmux_compat_reply(call.raw, call.caller_pid, call.caller, cx)
         })
         .inline::<config::ListBuiltinActions>(
             |_| serde_json::json!({"actions": crate::keybindings::builtin_actions()}),
@@ -267,6 +270,25 @@ fn register_methods(builder: RegistryBuilder) -> RegistryBuilder {
         })
         .inline::<system::Describe>(|call| registry().describe(call.params.method.as_deref()))
         .inline_for_caller::<system::WhoAmI>(paneflow_api::Principal::whoami_value)
+        .deferred::<browser::Status>(PaneFlowApp::browser_reply::<browser::Status>)
+        .deferred::<browser::Install>(PaneFlowApp::browser_reply::<browser::Install>)
+        .deferred::<browser::Open>(PaneFlowApp::browser_reply::<browser::Open>)
+        .deferred::<browser::List>(PaneFlowApp::browser_reply::<browser::List>)
+        .deferred::<browser::Claim>(PaneFlowApp::browser_reply::<browser::Claim>)
+        .deferred::<browser::Close>(PaneFlowApp::browser_reply::<browser::Close>)
+        .deferred::<browser::Navigate>(PaneFlowApp::browser_reply::<browser::Navigate>)
+        .deferred::<browser::Reload>(PaneFlowApp::browser_reply::<browser::Reload>)
+        .deferred::<browser::Back>(PaneFlowApp::browser_reply::<browser::Back>)
+        .deferred::<browser::Forward>(PaneFlowApp::browser_reply::<browser::Forward>)
+        .deferred::<browser::SnapshotMethod>(PaneFlowApp::browser_reply::<browser::SnapshotMethod>)
+        .deferred::<browser::Act>(PaneFlowApp::browser_reply::<browser::Act>)
+        .deferred::<browser::WaitFor>(PaneFlowApp::browser_reply::<browser::WaitFor>)
+        .deferred::<browser::Console>(PaneFlowApp::browser_reply::<browser::Console>)
+        .deferred::<browser::Network>(PaneFlowApp::browser_reply::<browser::Network>)
+        .deferred::<browser::ScreenshotMethod>(
+            PaneFlowApp::browser_reply::<browser::ScreenshotMethod>,
+        )
+        .deferred::<browser::Evaluate>(PaneFlowApp::browser_reply::<browser::Evaluate>)
 }
 
 impl PaneFlowApp {

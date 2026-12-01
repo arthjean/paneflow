@@ -41,17 +41,35 @@
     {
       "id": "EP-005",
       "title": "GPU presentation on Linux",
-      "status": "BLOCKED",
+      "status": "DONE",
       "priority": "P1",
       "stories_total": 13,
-      "stories_done": 0
+      "stories_done": 13
     },
     {
       "id": "EP-006",
       "title": "Runtime delivery",
-      "status": "TODO",
+      "status": "DONE",
+      "priority": "P0",
+      "stories_total": 4,
+      "stories_done": 4
+    },
+    {
+      "id": "EP-010",
+      "title": "The engine built from source and the first runtime release",
+      "status": "BLOCKED",
       "priority": "P0",
       "stories_total": 6,
+      "stories_done": 0,
+      "stories_in_review": 0,
+      "stories_blocked": 6
+    },
+    {
+      "id": "EP-011",
+      "title": "The runtime as system packages on Linux",
+      "status": "TODO",
+      "priority": "P0",
+      "stories_total": 5,
       "stories_done": 0
     },
     {
@@ -485,140 +503,140 @@
       "id": "US-031",
       "title": "Add the external-texture seam to the vendored renderer",
       "epic": "EP-005",
-      "status": "IN_REVIEW",
+      "status": "DONE",
       "priority": "P1",
       "blocked_by": [
         "US-025"
       ],
       "started_at": "2026-11-26T10:59:45+01:00",
-      "completed_at": null,
-      "reviewed_at": null
+      "completed_at": "2026-11-29",
+      "reviewed_at": "2026-11-29T16:55:00+01:00"
     },
     {
       "id": "US-032",
       "title": "Export frames from the host as owned dmabufs",
       "epic": "EP-005",
-      "status": "IN_REVIEW",
+      "status": "DONE",
       "priority": "P1",
       "blocked_by": [
         "US-031"
       ],
       "started_at": "2026-11-26T11:23:32+01:00",
-      "completed_at": null,
-      "reviewed_at": null
+      "completed_at": "2026-11-27",
+      "reviewed_at": "2026-11-29T16:55:00+01:00"
     },
     {
       "id": "US-033",
       "title": "Import and present GPU frames in the window",
       "epic": "EP-005",
-      "status": "IN_REVIEW",
+      "status": "DONE",
       "priority": "P1",
       "blocked_by": [
         "US-032",
         "US-034"
       ],
       "started_at": "2026-11-26T11:46:19+01:00",
-      "completed_at": null,
-      "reviewed_at": null
+      "completed_at": "2026-11-27",
+      "reviewed_at": "2026-11-29T16:55:00+01:00"
     },
     {
       "id": "US-034",
       "title": "Make the fallback explicit",
       "epic": "EP-005",
-      "status": "IN_REVIEW",
+      "status": "DONE",
       "priority": "P1",
       "blocked_by": [
         "US-025",
         "US-021"
       ],
       "started_at": "2026-11-26T11:06:46+01:00",
-      "completed_at": null,
-      "reviewed_at": null
+      "completed_at": "2026-11-27",
+      "reviewed_at": "2026-11-29T16:55:00+01:00"
     },
     {
       "id": "US-058",
       "title": "Compose a displayed tab's frames in a Wayland subsurface",
       "epic": "EP-005",
-      "status": "IN_REVIEW",
+      "status": "DONE",
       "priority": "P1",
       "blocked_by": [
         "US-033"
       ],
       "started_at": "2026-11-26T14:04:09+01:00",
-      "completed_at": null,
-      "reviewed_at": null
+      "completed_at": "2026-11-27",
+      "reviewed_at": "2026-11-29T16:55:00+01:00"
     },
     {
       "id": "US-059",
       "title": "Place, scale and hide the subsurface with the page",
       "epic": "EP-005",
-      "status": "IN_REVIEW",
+      "status": "DONE",
       "priority": "P1",
       "blocked_by": [
         "US-058"
       ],
       "started_at": "2026-11-26T14:04:09+01:00",
-      "completed_at": null,
-      "reviewed_at": null
+      "completed_at": "2026-11-27",
+      "reviewed_at": "2026-11-29T16:55:00+01:00"
     },
     {
       "id": "US-060",
       "title": "Draw Paneflow's own surfaces above a page",
       "epic": "EP-005",
-      "status": "IN_REVIEW",
+      "status": "DONE",
       "priority": "P1",
       "blocked_by": [
         "US-058",
         "US-031"
       ],
       "started_at": "2026-11-26T14:04:09+01:00",
-      "completed_at": null,
-      "reviewed_at": null
+      "completed_at": "2026-11-27",
+      "reviewed_at": "2026-11-29T16:55:00+01:00"
     },
     {
       "id": "US-061",
       "title": "Fall back when the compositor cannot take the page",
       "epic": "EP-005",
-      "status": "IN_REVIEW",
+      "status": "DONE",
       "priority": "P1",
       "blocked_by": [
         "US-058",
         "US-034"
       ],
       "started_at": "2026-11-26T14:04:09+01:00",
-      "completed_at": null,
-      "reviewed_at": null
+      "completed_at": "2026-11-27",
+      "reviewed_at": "2026-11-29T16:55:00+01:00"
     },
     {
       "id": "US-062",
       "title": "Attribute the window's cost in the latency A/B",
       "epic": "EP-005",
-      "status": "IN_REVIEW",
+      "status": "DONE",
       "priority": "P1",
       "blocked_by": [],
       "started_at": "2026-11-26T14:04:09+01:00",
-      "completed_at": null,
-      "reviewed_at": null
+      "completed_at": "2026-11-27",
+      "reviewed_at": "2026-11-29T16:55:00+01:00"
     },
     {
       "id": "US-063",
       "title": "Compose CPU frames in the subsurface through shared memory",
       "epic": "EP-005",
-      "status": "IN_REVIEW",
+      "status": "DONE",
       "priority": "P1",
       "blocked_by": [
         "US-058",
         "US-061"
       ],
       "started_at": "2026-11-26T16:04:57+01:00",
-      "completed_at": null,
-      "reviewed_at": null
+      "completed_at": "2026-11-27",
+      "reviewed_at": "2026-11-29T16:55:00+01:00"
     },
     {
       "id": "US-064",
       "title": "Place the page below the window and punch its area",
       "epic": "EP-005",
-      "status": "IN_REVIEW",
+      "status": "DONE",
       "priority": "P1",
       "blocked_by": [
         "US-058",
@@ -627,14 +645,14 @@
         "US-063"
       ],
       "started_at": "2026-11-26T16:29:55+01:00",
-      "completed_at": null,
-      "reviewed_at": null
+      "completed_at": "2026-11-27",
+      "reviewed_at": "2026-11-29T16:55:00+01:00"
     },
     {
       "id": "US-065",
       "title": "Measure every path and container against the window's root renders",
       "epic": "EP-005",
-      "status": "IN_REVIEW",
+      "status": "DONE",
       "priority": "P1",
       "blocked_by": [
         "US-062",
@@ -642,14 +660,14 @@
         "US-064"
       ],
       "started_at": "2026-11-26T17:08:00+01:00",
-      "completed_at": null,
-      "reviewed_at": null
+      "completed_at": "2026-11-27",
+      "reviewed_at": "2026-11-29T16:55:00+01:00"
     },
     {
       "id": "US-035",
       "title": "Measure both paths against the terminal",
       "epic": "EP-005",
-      "status": "BLOCKED",
+      "status": "DONE",
       "priority": "P1",
       "blocked_by": [
         "US-033",
@@ -663,91 +681,155 @@
         "US-065"
       ],
       "started_at": "2026-11-26T11:57:25+01:00",
-      "completed_at": null,
-      "reviewed_at": null
+      "completed_at": "2026-11-27",
+      "reviewed_at": "2026-11-29T16:55:00+01:00"
     },
     {
       "id": "US-036",
       "title": "Build and sign the runtime archive for Linux",
-      "epic": "EP-006",
-      "status": "TODO",
+      "epic": "EP-010",
+      "status": "BLOCKED",
       "priority": "P0",
       "blocked_by": [
         "US-009",
-        "US-040"
+        "US-040",
+        "US-068"
       ],
-      "started_at": null,
+      "started_at": "2026-11-29T16:40:00+01:00",
       "completed_at": null,
-      "reviewed_at": null
+      "reviewed_at": null,
+      "blocked_reason": "Criterion 1 waits on a browser-runtime-v* tag push with MINISIGN_SECRET_KEY, after the first cef-bump.yml pull request is merged; the runtime release now refuses an engine cef-bump.yml did not attest."
     },
     {
       "id": "US-037",
       "title": "Install the runtime on first use",
       "epic": "EP-006",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [
         "US-036",
         "US-024",
         "US-021"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-11-29T16:40:00+01:00",
+      "completed_at": "2026-11-30",
+      "reviewed_at": "2026-11-30T15:30:00+01:00"
     },
     {
       "id": "US-038",
       "title": "Update the runtime independently and roll back",
       "epic": "EP-006",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [
         "US-037"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-11-29T16:40:00+01:00",
+      "completed_at": "2026-11-30",
+      "reviewed_at": "2026-11-30T15:30:00+01:00"
     },
     {
       "id": "US-039",
       "title": "Apply the Linux sandbox verdict",
       "epic": "EP-006",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [
         "US-037",
         "US-006",
         "US-021"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-11-29T16:40:00+01:00",
+      "completed_at": "2026-11-30",
+      "reviewed_at": "2026-11-30T15:30:00+01:00"
     },
     {
       "id": "US-040",
       "title": "Audit licenses and write the notices",
-      "epic": "EP-006",
-      "status": "TODO",
+      "epic": "EP-010",
+      "status": "BLOCKED",
       "priority": "P0",
       "blocked_by": [
-        "US-001"
+        "US-001",
+        "US-066",
+        "US-067"
       ],
-      "started_at": null,
+      "started_at": "2026-11-29T16:40:00+01:00",
       "completed_at": null,
-      "reviewed_at": null
+      "reviewed_at": null,
+      "blocked_reason": "Waits on the first cef-bump.yml run: native/cef/license-audit.toml stays blocked until the bump pull request pins Paneflow's own build and rewrites the audit on its build graph."
     },
     {
       "id": "US-041",
       "title": "Document the boundary",
       "epic": "EP-006",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P1",
       "blocked_by": [
         "US-038"
       ],
-      "started_at": null,
+      "started_at": "2026-11-29T16:40:00+01:00",
+      "completed_at": "2026-11-30",
+      "reviewed_at": "2026-11-30T15:30:00+01:00"
+    },
+    {
+      "id": "US-066",
+      "title": "Build CEF from source for both Linux targets",
+      "epic": "EP-010",
+      "status": "BLOCKED",
+      "priority": "P0",
+      "blocked_by": [
+        "US-001",
+        "US-009"
+      ],
+      "started_at": "2026-12-01T14:00:00+01:00",
       "completed_at": null,
-      "reviewed_at": null
+      "reviewed_at": null,
+      "blocked_reason": "Implemented 2026-12-01 and proven locally on the spike tree; the remaining proof is the first run of .github/workflows/cef-bump.yml, which needs EP-010 merged to main and the cef-build environment secrets (SCW_ACCESS_KEY, SCW_SECRET_KEY, SCW_DEFAULT_PROJECT_ID, CEF_RUNNER_TOKEN), then a dispatch. Open: criteria 1, 2, 5 and 6 (build on a Scaleway instance, instance deletion, published distribution, triggers)."
+    },
+    {
+      "id": "US-067",
+      "title": "Judge the license verdict by what is built",
+      "epic": "EP-010",
+      "status": "BLOCKED",
+      "priority": "P0",
+      "blocked_by": [
+        "US-066"
+      ],
+      "started_at": "2026-12-01T14:00:00+01:00",
+      "completed_at": null,
+      "reviewed_at": null,
+      "blocked_reason": "Implemented 2026-12-01 and proven locally on the spike tree; the remaining proof is the first run of .github/workflows/cef-bump.yml, which needs EP-010 merged to main and the cef-build environment secrets (SCW_ACCESS_KEY, SCW_SECRET_KEY, SCW_DEFAULT_PROJECT_ID, CEF_RUNNER_TOKEN), then a dispatch. Open: criteria 1 and 4 (graph list and SPDX published beside the distribution)."
+    },
+    {
+      "id": "US-068",
+      "title": "Attest the engine build's provenance",
+      "epic": "EP-010",
+      "status": "BLOCKED",
+      "priority": "P0",
+      "blocked_by": [
+        "US-066"
+      ],
+      "started_at": "2026-12-01T14:00:00+01:00",
+      "completed_at": null,
+      "reviewed_at": null,
+      "blocked_reason": "Implemented 2026-12-01 and proven locally on the spike tree; the remaining proof is the first run of .github/workflows/cef-bump.yml, which needs EP-010 merged to main and the cef-build environment secrets (SCW_ACCESS_KEY, SCW_SECRET_KEY, SCW_DEFAULT_PROJECT_ID, CEF_RUNNER_TOKEN), then a dispatch. Open: both criteria (attestation produced, then verified by the runtime workflow)."
+    },
+    {
+      "id": "US-069",
+      "title": "Follow CEF stable releases",
+      "epic": "EP-010",
+      "status": "BLOCKED",
+      "priority": "P0",
+      "blocked_by": [
+        "US-066",
+        "US-067",
+        "US-068"
+      ],
+      "started_at": "2026-12-01T14:00:00+01:00",
+      "completed_at": null,
+      "reviewed_at": null,
+      "blocked_reason": "Implemented 2026-12-01 and proven locally on the spike tree; the remaining proof is the first run of .github/workflows/cef-bump.yml, which needs EP-010 merged to main and the cef-build environment secrets (SCW_ACCESS_KEY, SCW_SECRET_KEY, SCW_DEFAULT_PROJECT_ID, CEF_RUNNER_TOKEN), then a dispatch. Open: all three criteria (scheduled check, pull request checks, no duplicate pull request)."
     },
     {
       "id": "US-042",
@@ -963,6 +1045,73 @@
       "priority": "P0",
       "blocked_by": [
         "US-053"
+      ],
+      "started_at": null,
+      "completed_at": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "US-070",
+      "title": "Package each runtime version for APT and RPM",
+      "epic": "EP-011",
+      "status": "TODO",
+      "priority": "P0",
+      "blocked_by": [
+        "US-036"
+      ],
+      "started_at": null,
+      "completed_at": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "US-071",
+      "title": "Read the runtime from the system location",
+      "epic": "EP-011",
+      "status": "TODO",
+      "priority": "P0",
+      "blocked_by": [
+        "US-070",
+        "US-038"
+      ],
+      "started_at": null,
+      "completed_at": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "US-072",
+      "title": "Install and update the packaged runtime with the user's consent",
+      "epic": "EP-011",
+      "status": "TODO",
+      "priority": "P0",
+      "blocked_by": [
+        "US-071",
+        "US-037"
+      ],
+      "started_at": null,
+      "completed_at": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "US-073",
+      "title": "Retire the AppArmor grant on the home",
+      "epic": "EP-011",
+      "status": "TODO",
+      "priority": "P0",
+      "blocked_by": [
+        "US-072"
+      ],
+      "started_at": null,
+      "completed_at": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "US-074",
+      "title": "Keep the caller's loader variables out of the packaged host",
+      "epic": "EP-011",
+      "status": "TODO",
+      "priority": "P1",
+      "blocked_by": [
+        "US-073"
       ],
       "started_at": null,
       "completed_at": null,
