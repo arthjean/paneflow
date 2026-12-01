@@ -2015,7 +2015,14 @@ looks for a newer CEF stable release (on dispatch only, until a first dry run
 has built both targets; daily after that) and builds it once: GitHub's
 larger runners are offered to organizations only, so it starts one
 COMPUTE3-X32C-64G Scaleway instance per target, registers it as a
-just-in-time runner for a single job, and deletes it however the job ends.
+just-in-time runner for a single job. `scripts/cef-reaper.sh` deletes each
+instance as soon as its build job ends, deletes one whose job never starts
+and cancels the run, and deletes both at a deadline past the build timeout;
+the run's teardown then deletes whatever is left and fails if anything
+survives, and `.github/workflows/cef-runner-sweep.yml` deletes, every two
+hours, any instance or detached volume of the pool older than seven hours.
+`scripts/cef-runner.sh` is tested against the pinned Scaleway CLI talking to
+a fake of the Scaleway API (`scripts/cef-runner-test/`), not against a stub.
 `scripts/build-cef.sh` fails before compiling when a patch no longer applies
 or when UnRAR or fft2d is in the build graph of `//cef:libcef`, and again when
 `libcef.so` holds their symbols. The distribution carries `paneflow/`: the

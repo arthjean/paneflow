@@ -14,10 +14,16 @@ name: CEF bump
 #
 # GitHub's larger runners are offered to organizations only, so each target
 # builds on an ephemeral Scaleway instance (scripts/cef-runner.sh) that runs
-# one job from a just-in-time runner configuration and is deleted afterwards,
-# whatever the job's outcome; an instance a run leaves behind is deleted by the
-# next one. Only the schedule and a dispatch from main reach the instances,
-# never a pull request.
+# one job from a just-in-time runner configuration. `reap` deletes each
+# target's instance as soon as its build job ends, deletes an instance whose
+# job never starts and cancels the run, and deletes both at a deadline past
+# the build timeout; `teardown` deletes whatever is left once every job has
+# ended, whatever the outcome, and fails if anything survives. An instance
+# both missed is deleted by cef-runner-sweep.yml within two hours of passing
+# seven hours of age. Only the schedule and a dispatch from main reach the
+# instances, never a pull request. Re-run a failed run with "Re-run all jobs":
+# "Re-run failed jobs" keeps the first attempt's instances, which are gone,
+# and `reap` then cancels it.
 #
 # The daily schedule stays off until a first dispatch with dry_run has built
 # both targets on Scaleway; restore it with: schedule: - cron: "23 4 * * *".
@@ -30,7 +36,8 @@ name: CEF bump
 # SCW_DEFAULT_PROJECT_ID (a Scaleway API key of an IAM application limited to
 # Instances and Block Storage in one project), and CEF_RUNNER_TOKEN (a
 # fine-grained token with Administration write on this repository, to create
-# just-in-time runner configurations).
+# just-in-time runner configurations). Variable, in the same environment:
+# SCW_DEFAULT_ORGANIZATION_ID, which the Scaleway CLI requires for every call.
 
 on:
   workflow_dispatch:
@@ -208,7 +215,8 @@ jobs:
           SCW_ACCESS_KEY: ${{ secrets.SCW_ACCESS_KEY }}
           SCW_SECRET_KEY: ${{ secrets.SCW_SECRET_KEY }}
           SCW_DEFAULT_PROJECT_ID: ${{ secrets.SCW_DEFAULT_PROJECT_ID }}
-        run: scripts/cef-runner.sh sweep --older-than-hours 8
+          SCW_DEFAULT_ORGANIZATION_ID: ${{ vars.SCW_DEFAULT_ORGANIZATION_ID }}
+        run: scripts/cef-runner.sh sweep --older-than-hours 7
 
       - name: Start one just-in-time runner instance per target
         id: runners
@@ -217,6 +225,7 @@ jobs:
           SCW_ACCESS_KEY: ${{ secrets.SCW_ACCESS_KEY }}
           SCW_SECRET_KEY: ${{ secrets.SCW_SECRET_KEY }}
           SCW_DEFAULT_PROJECT_ID: ${{ secrets.SCW_DEFAULT_PROJECT_ID }}
+          SCW_DEFAULT_ORGANIZATION_ID: ${{ vars.SCW_DEFAULT_ORGANIZATION_ID }}
         run: |
           prefix="cef-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$(openssl rand -hex 16)"
           echo "prefix=$prefix" >> "$GITHUB_OUTPUT"
@@ -226,7 +235,8 @@ jobs:
             gh api --method POST "repos/$GITHUB_REPOSITORY/actions/runners/generate-jitconfig" \
               -f "name=$label" -F runner_group_id=1 -f "labels[]=$label" -f work_folder=_work \
               --jq .encoded_jit_config > "$jit"
-            id="$(scripts/cef-runner.sh create --name "$label" --run-tag "$RUN_TAG" --jitconfig-file "$jit")"
+            id="$(scripts/cef-runner.sh create --name "$label" --run-tag "$RUN_TAG" --tag "$RUN_TAG-$arch" \
+              --jitconfig-file "$jit")"
             shred -u "$jit"
             echo "$label: instance $id"
           done
@@ -296,12 +306,38 @@ jobs:
           retention-days: 5
           if-no-files-found: error
 
+  reap:
+    name: Delete each build instance as soon as its build ends
+    needs: [resolve, provision]
+    if: needs.provision.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 400
+    environment: cef-build
+    permissions:
+      actions: write
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the Scaleway CLI (pinned digest)
+        run: scripts/install-scw.sh "$RUNNER_TEMP/bin"
+
+      - name: Watch the build jobs and delete their instances
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SCW_ACCESS_KEY: ${{ secrets.SCW_ACCESS_KEY }}
+          SCW_SECRET_KEY: ${{ secrets.SCW_SECRET_KEY }}
+          SCW_DEFAULT_PROJECT_ID: ${{ secrets.SCW_DEFAULT_PROJECT_ID }}
+          SCW_DEFAULT_ORGANIZATION_ID: ${{ vars.SCW_DEFAULT_ORGANIZATION_ID }}
+        run: scripts/cef-reaper.sh --run-tag "$RUN_TAG" --start-minutes 20 --deadline-minutes 345
+
   teardown:
     name: Delete the build instances
-    needs: [resolve, provision, build]
+    needs: [resolve, provision, build, reap]
     if: always() && needs.resolve.outputs.needed == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 45
     environment: cef-build
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
@@ -316,7 +352,21 @@ jobs:
           SCW_ACCESS_KEY: ${{ secrets.SCW_ACCESS_KEY }}
           SCW_SECRET_KEY: ${{ secrets.SCW_SECRET_KEY }}
           SCW_DEFAULT_PROJECT_ID: ${{ secrets.SCW_DEFAULT_PROJECT_ID }}
+          SCW_DEFAULT_ORGANIZATION_ID: ${{ vars.SCW_DEFAULT_ORGANIZATION_ID }}
         run: scripts/cef-runner.sh delete --run-tag "$RUN_TAG"
+
+      - name: Remove this run's runner registrations
+        if: always() && needs.provision.outputs.runner_prefix != ''
+        env:
+          GH_TOKEN: ${{ secrets.CEF_RUNNER_TOKEN }}
+          RUNNER_PREFIX: ${{ needs.provision.outputs.runner_prefix }}
+        run: |
+          ids="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runners" \
+            --jq ".runners[] | select(.name | startswith(\"$RUNNER_PREFIX-\")) | .id")"
+          for id in $ids; do
+            gh api --method DELETE "repos/$GITHUB_REPOSITORY/actions/runners/$id" \
+              || echo "::warning::runner registration $id could not be removed"
+          done
 
   # Every step that reads the built distributions runs here, with the
   # workflow's read-only token. `publish` holds the write permissions and runs
