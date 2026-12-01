@@ -5,7 +5,8 @@ RUNNER_VERSION=2.338.2
 RUNNER_SHA256=baebf204307bac6193480852732f0aba2ae97b6c5597c244f4d5558390147c40
 POOL_TAG=paneflow-cef-runner
 TYPE="${CEF_RUNNER_TYPE:-COMPUTE3-X32C-64G}"
-ZONE="${CEF_RUNNER_ZONE:-fr-par-2}"
+read -r -a ZONES <<<"${CEF_RUNNER_ZONES:-fr-par-2 fr-par-1 nl-ams-1 nl-ams-2 it-mil-1}"
+ZONE="${ZONES[0]}"
 VOLUME_GB="${CEF_RUNNER_VOLUME_GB:-300}"
 RETRIES="${CEF_RUNNER_RETRIES:-8}"
 PAUSE="${CEF_RUNNER_RETRY_SECONDS:-15}"
@@ -31,7 +32,8 @@ commands:
   cloud-init --jitconfig-file <file>
       print the cloud-init user data of an instance
   create --name <name> --run-tag <tag> --jitconfig-file <file>
-      create and start a $TYPE instance in $ZONE with a ${VOLUME_GB} GB block
+      create and start a $TYPE instance in the first zone of ${ZONES[*]}
+      that has one in stock, with a ${VOLUME_GB} GB block
       volume and a routed IPv4; the instance, its volume and its IP are
       tagged $POOL_TAG and the run tag; prints its id once it is running
   delete --run-tag <tag>
@@ -45,8 +47,9 @@ Every deletion is retried $RETRIES times, $PAUSE seconds apart, each attempt
 is cut after $ATTEMPT_SECONDS seconds, and one that fails does not stop the
 others.
 
-CEF_RUNNER_TYPE, CEF_RUNNER_ZONE and CEF_RUNNER_VOLUME_GB override the type,
-zone and volume size; CEF_RUNNER_RETRIES and CEF_RUNNER_RETRY_SECONDS the
+CEF_RUNNER_TYPE, CEF_RUNNER_ZONES (space separated, in order of preference)
+and CEF_RUNNER_VOLUME_GB override the type, zones and volume size; delete and
+sweep cover every zone of the list; CEF_RUNNER_RETRIES and CEF_RUNNER_RETRY_SECONDS the
 retries, and CEF_RUNNER_ATTEMPT_SECONDS the length of one attempt.
 
 examples:
@@ -216,7 +219,57 @@ verify_gone() {
   [[ -z "$left" ]] || fail "volumes of $what are still there: $left"
   left="$(jq -r "[.[] | select($ip_filter) | .id] | join(\" \")" <<<"$ips_json")"
   [[ -z "$left" ]] || fail "IPs of $what are still there: $left"
-  echo "no instance, volume or IP of $what is left"
+}
+
+create_in_zone() {
+  local ip ip_id created id volume out state
+  echo "creating $NAME in $ZONE" >&2
+  ip="$(scw_json instance ip create zone="$ZONE" type=routed_ipv4 tags.0="$POOL_TAG" tags.1="$RUN_TAG")" \
+    || fail "Scaleway refused to reserve an IPv4 for $NAME in $ZONE"
+  ip_id="$(jq -r '.ip.id // .id // empty' <<<"$ip")"
+  [[ -n "$ip_id" ]] || fail "Scaleway did not return the id of the IPv4 of $NAME"
+  created="$(scw_json instance server create type="$TYPE" image="$IMAGE" zone="$ZONE" name="$NAME" \
+    root-volume="sbs:${VOLUME_GB}GB:15000" ip="$ip_id" dynamic-ip-required=false stopped=true \
+    tags.0="$POOL_TAG" tags.1="$RUN_TAG" cloud-init="@$user_data")" \
+    || fail "Scaleway refused to create $NAME in $ZONE"
+  id="$(jq -r '.id // empty' <<<"$created")"
+  [[ -n "$id" ]] || fail "Scaleway did not return the id of $NAME"
+  for volume in $(jq -r '.volumes[]?.id' <<<"$created"); do
+    scw_json block volume update "$volume" zone="$ZONE" \
+      tags.0="$POOL_TAG" tags.1="$RUN_TAG" > /dev/null \
+      || fail "could not tag volume $volume of $NAME; the run's teardown still deletes it with $id"
+  done
+  if ! out="$(timeout "$ATTEMPT_SECONDS" "$SCW" instance server start "$id" zone="$ZONE" --wait 2>&1)"; then
+    printf '%s\n' "$out" >&2
+    grep -qi 'out of stock' <<<"$out" || fail "instance $id ($NAME) did not start in $ZONE"
+    echo "::warning::cef-runner: $ZONE has no $TYPE in stock; deleting $id and its IPv4, then trying the next zone" >&2
+    delete_server "$id" >&2 || fail "could not delete $id in $ZONE; the run's teardown still deletes it"
+    delete_ip "$ip_id" >&2 || fail "could not delete the IPv4 $ip_id in $ZONE; the run's teardown still deletes it"
+    return 3
+  fi
+  state="$(scw_json instance server get "$id" zone="$ZONE")" || fail "cannot read instance $id ($NAME)"
+  [[ "$(jq -r '.state // empty' <<<"$state")" == "running" ]] \
+    || fail "instance $id ($NAME) is $(jq -r '.state // empty' <<<"$state"), not running"
+  jq -e --arg ip "$ip_id" '[.public_ips[]?.id, .public_ip.id?] | index($ip)' <<<"$state" > /dev/null \
+    || fail "instance $id ($NAME) does not carry its IPv4 $ip_id"
+  echo "$id"
+}
+
+sweep_zones() {
+  local server_filter="$1" volume_filter="$2" ip_filter="$3" what="$4" servers_json volumes_json ips_json unlisted=""
+  for ZONE in "${ZONES[@]}"; do
+    if servers_json="$(list_servers)" && volumes_json="$(list_volumes)" && ips_json="$(list_ips)"; then
+      remove "$servers_json" "$volumes_json" "$ips_json" "$server_filter" "$volume_filter" "$ip_filter" \
+        || echo "::warning::cef-runner: a deletion failed in $ZONE; checking what is left"
+    else
+      unlisted+=" $ZONE"
+    fi
+  done
+  [[ -z "$unlisted" ]] || fail "cannot list the $POOL_TAG resources in$unlisted"
+  for ZONE in "${ZONES[@]}"; do
+    verify_gone "$server_filter" "$volume_filter" "$ip_filter" "$what in $ZONE"
+  done
+  echo "no instance, volume or IP of $what is left in ${ZONES[*]}"
 }
 
 command="${1:-}"
@@ -252,53 +305,30 @@ case "$command" in
     user_data="$(mktemp)"
     trap 'rm -f "$user_data"' EXIT
     cloud_init "$JITCONFIG_FILE" > "$user_data"
-    ip="$(scw_json instance ip create zone="$ZONE" type=routed_ipv4 tags.0="$POOL_TAG" tags.1="$RUN_TAG")" \
-      || fail "Scaleway refused to reserve an IPv4 for $NAME"
-    ip_id="$(jq -r '.ip.id // .id // empty' <<<"$ip")"
-    [[ -n "$ip_id" ]] || fail "Scaleway did not return the id of the IPv4 of $NAME"
-    created="$(scw_json instance server create type="$TYPE" image="$IMAGE" zone="$ZONE" name="$NAME" \
-      root-volume="sbs:${VOLUME_GB}GB:15000" ip="$ip_id" dynamic-ip-required=false stopped=true \
-      tags.0="$POOL_TAG" tags.1="$RUN_TAG" cloud-init="@$user_data")" \
-      || fail "Scaleway refused to create $NAME"
-    id="$(jq -r '.id // empty' <<<"$created")"
-    [[ -n "$id" ]] || fail "Scaleway did not return the id of $NAME"
-    for volume in $(jq -r '.volumes[]?.id' <<<"$created"); do
-      scw_json block volume update "$volume" zone="$ZONE" \
-        tags.0="$POOL_TAG" tags.1="$RUN_TAG" > /dev/null \
-        || fail "could not tag volume $volume of $NAME; the run's teardown still deletes it with $id"
+    for ZONE in "${ZONES[@]}"; do
+      status=0
+      id="$(create_in_zone)" || status=$?
+      if ((status == 0)); then
+        echo "$NAME runs in $ZONE" >&2
+        echo "$id"
+        exit 0
+      fi
+      ((status == 3)) || exit "$status"
     done
-    timeout "$ATTEMPT_SECONDS" "$SCW" instance server start "$id" zone="$ZONE" --wait > /dev/null \
-      || fail "instance $id ($NAME) did not start"
-    state="$(scw_json instance server get "$id" zone="$ZONE" | jq -r '.state // empty')"
-    [[ "$state" == "running" ]] || fail "instance $id ($NAME) is $state, not running"
-    jq -e --arg ip "$ip_id" '[.public_ips[]?.id, .public_ip.id?] | index($ip)' \
-      <<<"$(scw_json instance server get "$id" zone="$ZONE")" > /dev/null \
-      || fail "instance $id ($NAME) does not carry its IPv4 $ip_id"
-    echo "$id"
+    fail "no zone of ${ZONES[*]} has a $TYPE in stock for $NAME"
     ;;
   delete)
     [[ -n "$RUN_TAG" ]] || { usage >&2; exit 2; }
     filter="(.tags // []) | index(\"$RUN_TAG\")"
-    servers_json="$(list_servers)" || fail "cannot list the $POOL_TAG instances"
-    volumes_json="$(list_volumes)" || fail "cannot list the $POOL_TAG volumes"
-    ips_json="$(list_ips)" || fail "cannot list the $POOL_TAG IPs"
-    remove "$servers_json" "$volumes_json" "$ips_json" "$filter" "$filter" "$filter" \
-      || echo "::warning::cef-runner: a deletion failed; checking what is left"
-    verify_gone "$filter" "$filter" "$filter" "$RUN_TAG"
+    sweep_zones "$filter" "$filter" "$filter" "$RUN_TAG"
     ;;
   sweep)
     [[ "$OLDER" =~ ^[0-9]+$ ]] || { usage >&2; exit 2; }
     cutoff="$(date -u -d "-$OLDER hours" +%s)"
     age='(sub("\\.[0-9]+"; "") | sub("(\\+00:00|Z)$"; "Z") | fromdateiso8601)'
-    server_filter="(.creation_date | $age) < $cutoff"
-    volume_filter="(.status != \"in_use\") and ((.created_at // .creation_date) | $age) < $cutoff"
-    ip_filter='(.server == null)'
-    servers_json="$(list_servers)" || fail "cannot list the $POOL_TAG instances"
-    volumes_json="$(list_volumes)" || fail "cannot list the $POOL_TAG volumes"
-    ips_json="$(list_ips)" || fail "cannot list the $POOL_TAG IPs"
-    remove "$servers_json" "$volumes_json" "$ips_json" "$server_filter" "$volume_filter" "$ip_filter" \
-      || echo "::warning::cef-runner: a deletion failed; checking what is left"
-    verify_gone "$server_filter" "$volume_filter" "$ip_filter" "the $POOL_TAG resources older than $OLDER hours"
+    sweep_zones "(.creation_date | $age) < $cutoff" \
+      "(.status != \"in_use\") and ((.created_at // .creation_date) | $age) < $cutoff" \
+      '(.server == null)' "the $POOL_TAG resources older than $OLDER hours"
     ;;
   *)
     usage >&2

@@ -2015,7 +2015,8 @@ looks for a newer CEF stable release (on dispatch only, until a first dry run
 has built both targets; daily after that) and builds it once: GitHub's
 larger runners are offered to organizations only, so it starts one
 COMPUTE3-X32C-64G Scaleway instance, the only one the organization's quota
-allows, and registers it as a just-in-time runner for a single job that builds
+allows, in the first zone of a list (Paris, Amsterdam, Milan) that has one in
+stock, and registers it as a just-in-time runner for a single job that builds
 both targets from one Chromium checkout: x86_64 first, then aarch64
 cross-compiled from the same fetched and patched tree (`build-cef.sh --from
 configure`). `scripts/cef-reaper.sh` deletes the instance as soon as that job
