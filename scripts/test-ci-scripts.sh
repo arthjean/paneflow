@@ -1635,10 +1635,15 @@ cef_runner_cases() {
   expect "the teardown takes each instance's volume and IP and spares another run" 0 "" \
     bash -c "[ \"\$(python3 -I '$fake' left '$state' run-1-1)\" = none ] && [ \"\$(python3 -I '$fake' left '$state' run-2-1)\" = 'c vol-c ip-c' ]"
 
+  python3 -I "$fake" seed "$state" server:a,run-1-1,running,1
+  "${scw_env[@]}" "$runner" delete --run-tag run-1-1 > "$dir/gone.log" 2>&1 || true
+  expect "a volume the instance's deletion already took counts as gone at once" 1 "" \
+    grep -E "survived|attempt 2 of" "$dir/gone.log"
+
   python3 -I "$fake" seed "$state" server:a,run-1-1,running,1 server:b,run-1-1,running,1
-  expect "one target's teardown spares the other target's instance" 0 "no instance or volume of run-1-1-a is left" \
+  expect "a teardown spares the instances that do not carry its tag" 0 "no instance or volume of run-1-1-a is left" \
     "${scw_env[@]}" "$runner" delete --run-tag run-1-1-a
-  expect "the other target's instance is still there" 0 "" \
+  expect "the instance without that tag is still there" 0 "" \
     bash -c "[ \"\$(python3 -I '$fake' left '$state' run-1-1)\" = 'b vol-b ip-b' ]"
 
   python3 -I "$fake" seed "$state" server:a,run-1-1,starting,0 fault:stays_starting=3
@@ -1679,39 +1684,58 @@ cef_runner_cases() {
     printf 'case "$*" in\n'
     printf '  *"/cancel"*) echo cancel >> "$FAKE_REAPER_LOG" ;;\n'
     printf '  *"/jobs"*) n=$(( $(cat "$FAKE_JOBS_DIR/n" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$FAKE_JOBS_DIR/n"\n'
-    printf '    f="$FAKE_JOBS_DIR/$n"; [ -f "$f" ] || f="$(ls "$FAKE_JOBS_DIR"/[0-9]* | sort -V | tail -1)"; cat "$f" ;;\n'
+    printf '    f="$FAKE_JOBS_DIR/$n"; [ -f "$f" ] || f="$(ls "$FAKE_JOBS_DIR"/[0-9]* | sort -V | tail -1)"\n'
+    printf '    [ "$(cat "$f")" != error ] || exit 1; cat "$f" ;;\n'
     printf 'esac\n'
   } > "$reaper/gh"
-  printf '#!/usr/bin/env bash\necho "$*" >> "$FAKE_REAPER_LOG"\n' > "$reaper/runner"
+  {
+    printf '#!/usr/bin/env bash\n'
+    printf 'echo "$*" >> "$FAKE_REAPER_LOG"\n'
+    printf 'left=$(cat "$FAKE_JOBS_DIR/delete-fails" 2>/dev/null || echo 0)\n'
+    printf '[ "$left" -eq 0 ] || { echo $((left - 1)) > "$FAKE_JOBS_DIR/delete-fails"; exit 1; }\n'
+  } > "$reaper/runner"
   chmod +x "$reaper/gh" "$reaper/runner"
-  local reaper_env=(
+  local job="Build CEF for both Linux targets"
+  local reaper_run=(
     env GH="$reaper/gh" CEF_RUNNER="$reaper/runner" CEF_REAPER_POLL_SECONDS=0 FAKE_JOBS_DIR="$reaper/jobs"
     FAKE_REAPER_LOG="$reaper/log" GITHUB_REPOSITORY=owner/paneflow GITHUB_RUN_ID=7 GITHUB_RUN_ATTEMPT=1
+    "$ROOT/scripts/cef-reaper.sh" --run-tag run-7-1 --job "$job"
   )
   jobs_at() {
-    printf 'Build CEF for x86_64-unknown-linux-gnu\t%s\t%s\nBuild CEF for aarch64-unknown-linux-gnu\t%s\t%s\n' "$2" "$3" "$4" "$5" > "$reaper/jobs/$1"
+    if [ "$2" = error ]; then
+      echo error > "$reaper/jobs/$1"
+    else
+      printf 'Resolve the CEF version and stage the manifest\tcompleted\tsuccess\n%s\t%s\t%s\n' "$job" "$2" "$3" > "$reaper/jobs/$1"
+    fi
   }
   rm -f "$reaper/jobs/"* "$reaper/log"
-  jobs_at 1 completed success in_progress ""
-  jobs_at 2 completed success in_progress ""
-  jobs_at 3 completed success completed success
-  expect "the reaper deletes each target's instance as soon as its build ends" 0 "both build instances are deleted" \
-    "${reaper_env[@]}" "$ROOT/scripts/cef-reaper.sh" --run-tag run-7-1 --start-minutes 20 --deadline-minutes 345
-  expect "the first target's instance goes before the second build ends, and nothing is cancelled" 0 "" \
-    bash -c "[ \"\$(cat '$reaper/log')\" = \"\$(printf 'delete --run-tag run-7-1-x86_64\ndelete --run-tag run-7-1-aarch64')\" ]"
+  jobs_at 1 queued ""
+  jobs_at 2 in_progress ""
+  jobs_at 3 error
+  jobs_at 4 completed success
+  expect "the reaper deletes the build instance as soon as the build ends" 0 "the build instance is deleted" \
+    "${reaper_run[@]}" --start-minutes 20 --deadline-minutes 345
+  expect "the instance is deleted once, after the build, and nothing is cancelled" 0 "" \
+    bash -c "[ \"\$(cat '$reaper/log')\" = 'delete --run-tag run-7-1' ]"
   rm -f "$reaper/jobs/"* "$reaper/log"
-  jobs_at 1 in_progress "" queued ""
-  jobs_at 2 completed failure queued ""
-  expect "a build that never reaches its runner gets its instance deleted and the run cancelled" 1 "never reached its runner" \
-    "${reaper_env[@]}" "$ROOT/scripts/cef-reaper.sh" --run-tag run-7-1 --start-minutes 0 --deadline-minutes 345
-  expect "the stranded target is deleted at once and the run is cancelled" 0 "" \
-    bash -c "grep -qx 'delete --run-tag run-7-1-aarch64' '$reaper/log' && grep -qx cancel '$reaper/log' && grep -qx 'delete --run-tag run-7-1-x86_64' '$reaper/log'"
+  jobs_at 1 completed failure
+  echo 1 > "$reaper/jobs/delete-fails"
+  expect "a failed build still loses its instance, retried until it is gone, and fails the reaper" 1 "trying again" \
+    "${reaper_run[@]}" --start-minutes 20 --deadline-minutes 345
+  expect "the deletion was tried again" 0 "" \
+    bash -c "[ \"\$(grep -c 'delete --run-tag run-7-1' '$reaper/log')\" = 2 ] && ! grep -qx cancel '$reaper/log'"
   rm -f "$reaper/jobs/"* "$reaper/log"
-  jobs_at 1 in_progress "" in_progress ""
-  expect "builds past the deadline lose their instances and the run is cancelled" 1 "passed their 0 minute deadline" \
-    "${reaper_env[@]}" "$ROOT/scripts/cef-reaper.sh" --run-tag run-7-1 --start-minutes 20 --deadline-minutes 0
-  expect "both instances are deleted at the deadline" 0 "" \
-    bash -c "grep -qx 'delete --run-tag run-7-1-x86_64' '$reaper/log' && grep -qx 'delete --run-tag run-7-1-aarch64' '$reaper/log' && grep -qx cancel '$reaper/log'"
+  jobs_at 1 queued ""
+  expect "a build that never reaches its runner loses its instance and the run is cancelled" 1 "never reached its runner" \
+    "${reaper_run[@]}" --start-minutes 0 --deadline-minutes 345
+  expect "the run is cancelled and the instance deleted" 0 "" \
+    bash -c "[ \"\$(cat '$reaper/log')\" = \"\$(printf 'cancel\ndelete --run-tag run-7-1')\" ]"
+  rm -f "$reaper/jobs/"* "$reaper/log"
+  jobs_at 1 in_progress ""
+  expect "a build past the deadline loses its instance and the run is cancelled" 1 "passed its 0 minute deadline" \
+    "${reaper_run[@]}" --start-minutes 20 --deadline-minutes 0
+  expect "the run is cancelled and the instance deleted at the deadline" 0 "" \
+    bash -c "[ \"\$(cat '$reaper/log')\" = \"\$(printf 'cancel\ndelete --run-tag run-7-1')\" ]"
 }
 
 check_workflows_cases

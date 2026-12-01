@@ -26,6 +26,11 @@ from urllib.parse import parse_qs, urlparse
 LOCK = threading.Lock()
 
 
+def not_found(resource, resource_id):
+    return 404, {"message": "resource is not found", "type": "not_found",
+                 "resource": resource, "resource_id": resource_id}
+
+
 def stamp(hours_ago):
     created = datetime.now(timezone.utc) - timedelta(hours=float(hours_ago))
     return created.strftime("%Y-%m-%dT%H:%M:%S.%f+00:00")
@@ -73,7 +78,7 @@ def route(state, method, path, query, raw):
     if match:
         server = servers.get(match.group(1))
         if server is None:
-            return 404, {"message": "resource is not found", "type": "not_found"}
+            return not_found("instance_server", match.group(1))
         if method == "GET":
             if server["state"] == "stopping":
                 server["state"] = "stopped"
@@ -97,7 +102,7 @@ def route(state, method, path, query, raw):
     if match and method == "POST":
         server = servers.get(match.group(1))
         if server is None:
-            return 404, {"message": "resource is not found", "type": "not_found"}
+            return not_found("instance_server", match.group(1))
         if json.loads(raw or "{}").get("action") in ("poweroff", "stop_in_place"):
             server["state"] = "stopping"
         return 202, {"task": {"id": "task", "status": "success"}}
@@ -110,7 +115,7 @@ def route(state, method, path, query, raw):
     if match:
         volume = volumes.get(match.group(1))
         if volume is None:
-            return 404, {"message": "resource is not found", "type": "not_found"}
+            return not_found("volume", match.group(1))
         if method == "GET":
             return 200, volume_view(volume)
         if method == "PATCH":
@@ -126,7 +131,7 @@ def route(state, method, path, query, raw):
     match = re.fullmatch(r"/instance/v1/zones/[^/]+/ips/([^/]+)", path)
     if match:
         if match.group(1) not in ips:
-            return 404, {"message": "resource is not found", "type": "not_found"}
+            return not_found("instance_ip", match.group(1))
         if method == "DELETE":
             del ips[match.group(1)]
             return 204, {}
