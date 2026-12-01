@@ -17,8 +17,8 @@ usage() {
   cat <<USAGE
 usage: cef-runner.sh <command> [options]
 
-Creates and deletes the ephemeral Scaleway instances that build CEF. Each
-instance boots Ubuntu 24.04, installs Docker and the GitHub Actions runner
+Creates and deletes the ephemeral Scaleway instance that builds CEF for both
+Linux targets. It boots Ubuntu 24.04, installs Docker and the GitHub Actions runner
 $RUNNER_VERSION (checked against a pinned SHA-256), and runs exactly one job from
 a just-in-time runner configuration, so it never holds a token that outlives
 that job. It has a dynamic public IP, so no flexible IP outlives it. The
@@ -28,13 +28,13 @@ SCW_DEFAULT_ORGANIZATION_ID from the environment.
 commands:
   cloud-init --jitconfig-file <file>
       print the cloud-init user data of an instance
-  create --name <name> --run-tag <tag> --tag <tag> --jitconfig-file <file>
+  create --name <name> --run-tag <tag> --jitconfig-file <file>
       create and start a $TYPE instance in $ZONE with a ${VOLUME_GB} GB block
-      volume; the instance and its volume are tagged $POOL_TAG, the run tag
-      and the second tag; prints its id
+      volume; the instance and its volume are tagged $POOL_TAG and the run
+      tag; prints its id
   delete --run-tag <tag>
-      delete every instance and volume tagged <tag> (a run tag or a second
-      tag), each instance's volumes included, then fail if any is left
+      delete every instance and volume tagged <tag>, each instance's volumes
+      included, then fail if any is left
   sweep --older-than-hours <hours>
       delete every $POOL_TAG instance and detached volume created more than
       <hours> ago, then fail if any is left
@@ -48,8 +48,7 @@ zone and volume size; CEF_RUNNER_RETRIES and CEF_RUNNER_RETRY_SECONDS the
 retries, and CEF_RUNNER_ATTEMPT_SECONDS the length of one attempt.
 
 examples:
-  scripts/cef-runner.sh create --name cef-123-x86_64 --run-tag run-123-1 --tag run-123-1-x86_64 --jitconfig-file jit.txt
-  scripts/cef-runner.sh delete --run-tag run-123-1-x86_64
+  scripts/cef-runner.sh create --name cef-123-1 --run-tag run-123-1 --jitconfig-file jit.txt
   scripts/cef-runner.sh delete --run-tag run-123-1
   scripts/cef-runner.sh sweep --older-than-hours 7
 USAGE
@@ -110,7 +109,7 @@ scw_json() {
 }
 
 is_not_found() {
-  grep -qiE 'not[ _]found|is not found|404' <<<"$1"
+  grep -qiE 'not[ _]found|cannot find resource|404' <<<"$1"
 }
 
 list_servers() {
@@ -197,14 +196,12 @@ command="${1:-}"
 shift
 NAME=""
 RUN_TAG=""
-EXTRA_TAG=""
 JITCONFIG_FILE=""
 OLDER=""
 while (($#)); do
   case "$1" in
     --name) [[ $# -ge 2 ]] || { usage >&2; exit 2; }; NAME="$2"; shift 2 ;;
     --run-tag) [[ $# -ge 2 ]] || { usage >&2; exit 2; }; RUN_TAG="$2"; shift 2 ;;
-    --tag) [[ $# -ge 2 ]] || { usage >&2; exit 2; }; EXTRA_TAG="$2"; shift 2 ;;
     --jitconfig-file) [[ $# -ge 2 ]] || { usage >&2; exit 2; }; JITCONFIG_FILE="$2"; shift 2 ;;
     --older-than-hours) [[ $# -ge 2 ]] || { usage >&2; exit 2; }; OLDER="$2"; shift 2 ;;
     -h | --help) usage; exit 0 ;;
@@ -221,22 +218,21 @@ case "$command" in
     cloud_init "$JITCONFIG_FILE"
     ;;
   create)
-    [[ -n "$NAME" && -n "$RUN_TAG" && -n "$EXTRA_TAG" && -n "$JITCONFIG_FILE" ]] || { usage >&2; exit 2; }
+    [[ -n "$NAME" && -n "$RUN_TAG" && -n "$JITCONFIG_FILE" ]] || { usage >&2; exit 2; }
     [[ "$RUN_TAG" =~ ^[A-Za-z0-9-]+$ ]] || fail "run tag $RUN_TAG must be letters, digits and dashes"
-    [[ "$EXTRA_TAG" =~ ^[A-Za-z0-9_-]+$ ]] || fail "tag $EXTRA_TAG must be letters, digits, underscores and dashes"
     [[ "$VOLUME_GB" =~ ^[0-9]+$ ]] || fail "CEF_RUNNER_VOLUME_GB is not a number of gigabytes"
     user_data="$(mktemp)"
     trap 'rm -f "$user_data"' EXIT
     cloud_init "$JITCONFIG_FILE" > "$user_data"
     created="$(scw_json instance server create type="$TYPE" image="$IMAGE" zone="$ZONE" name="$NAME" \
       root-volume="sbs:${VOLUME_GB}GB:15000" ip=dynamic \
-      tags.0="$POOL_TAG" tags.1="$RUN_TAG" tags.2="$EXTRA_TAG" cloud-init="@$user_data")" \
+      tags.0="$POOL_TAG" tags.1="$RUN_TAG" cloud-init="@$user_data")" \
       || fail "Scaleway refused to create $NAME"
     id="$(jq -r '.id // empty' <<<"$created")"
     [[ -n "$id" ]] || fail "Scaleway did not return the id of $NAME"
     for volume in $(jq -r '.volumes[]?.id' <<<"$created"); do
       scw_json block volume update "$volume" zone="$ZONE" \
-        tags.0="$POOL_TAG" tags.1="$RUN_TAG" tags.2="$EXTRA_TAG" > /dev/null \
+        tags.0="$POOL_TAG" tags.1="$RUN_TAG" > /dev/null \
         || fail "could not tag volume $volume of $NAME; the run's teardown still deletes it with $id"
     done
     echo "$id"

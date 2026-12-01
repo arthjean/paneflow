@@ -12,18 +12,21 @@ name: CEF bump
 # the published distributions' attestations, reruns the graph, symbol and
 # license checks on them, and starts a sandboxed page from a runtime archive.
 #
-# GitHub's larger runners are offered to organizations only, so each target
-# builds on an ephemeral Scaleway instance (scripts/cef-runner.sh) that runs
-# one job from a just-in-time runner configuration. `reap` deletes each
-# target's instance as soon as its build job ends, deletes an instance whose
-# job never starts and cancels the run, and deletes both at a deadline past
-# the build timeout; `teardown` deletes whatever is left once every job has
-# ended, whatever the outcome, and fails if anything survives. An instance
-# both missed is deleted when the next run starts, once it is seven hours
-# old. Only the schedule and a dispatch from main reach the
-# instances, never a pull request. Re-run a failed run with "Re-run all jobs":
-# "Re-run failed jobs" keeps the first attempt's instances, which are gone,
-# and `reap` then cancels it.
+# GitHub's larger runners are offered to organizations only, so both targets
+# build on one ephemeral Scaleway instance (scripts/cef-runner.sh) that runs
+# one job from a just-in-time runner configuration: the organization's quota
+# allows a single COMPUTE3-X32C-64G, and one Chromium checkout serves both, the
+# aarch64 build cross-compiling from the tree the x86_64 build fetched and
+# patched. A GitHub-hosted job runs at most six hours, which bounds `reap`, so
+# both builds share the 330 minute job timeout. `reap` deletes the instance as
+# soon as the build job ends, deletes it and cancels the run when the job
+# never starts or passes a deadline past its timeout; `teardown` deletes
+# whatever is left once every job has ended, whatever the outcome, and fails
+# if anything survives. An instance both missed is deleted when the next run
+# starts, once it is seven hours old. Only the schedule and a dispatch from
+# main reach the instance, never a pull request. Re-run a failed run with
+# "Re-run all jobs": "Re-run failed jobs" keeps the first attempt's instance,
+# which is gone, and `reap` then cancels it.
 #
 # The daily schedule stays off until a first dispatch with dry_run has built
 # both targets on Scaleway; restore it with: schedule: - cron: "23 4 * * *".
@@ -194,14 +197,14 @@ jobs:
           if-no-files-found: error
 
   provision:
-    name: Start the build instances
+    name: Start the build instance
     needs: resolve
     if: needs.resolve.outputs.needed == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     environment: cef-build
     outputs:
-      runner_prefix: ${{ steps.runners.outputs.prefix }}
+      runner_label: ${{ steps.runners.outputs.label }}
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
         with:
@@ -218,7 +221,7 @@ jobs:
           SCW_DEFAULT_ORGANIZATION_ID: ${{ vars.SCW_DEFAULT_ORGANIZATION_ID }}
         run: scripts/cef-runner.sh sweep --older-than-hours 7
 
-      - name: Start one just-in-time runner instance per target
+      - name: Start the just-in-time runner instance
         id: runners
         env:
           GH_TOKEN: ${{ secrets.CEF_RUNNER_TOKEN }}
@@ -227,55 +230,43 @@ jobs:
           SCW_DEFAULT_PROJECT_ID: ${{ secrets.SCW_DEFAULT_PROJECT_ID }}
           SCW_DEFAULT_ORGANIZATION_ID: ${{ vars.SCW_DEFAULT_ORGANIZATION_ID }}
         run: |
-          prefix="cef-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$(openssl rand -hex 16)"
-          echo "prefix=$prefix" >> "$GITHUB_OUTPUT"
-          for arch in x86_64 aarch64; do
-            label="$prefix-$arch"
-            jit="$RUNNER_TEMP/jit-$arch"
-            gh api --method POST "repos/$GITHUB_REPOSITORY/actions/runners/generate-jitconfig" \
-              -f "name=$label" -F runner_group_id=1 -f "labels[]=$label" -f work_folder=_work \
-              --jq .encoded_jit_config > "$jit"
-            id="$(scripts/cef-runner.sh create --name "$label" --run-tag "$RUN_TAG" --tag "$RUN_TAG-$arch" \
-              --jitconfig-file "$jit")"
-            shred -u "$jit"
-            echo "$label: instance $id"
-          done
+          label="cef-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$(openssl rand -hex 16)"
+          echo "label=$label" >> "$GITHUB_OUTPUT"
+          jit="$RUNNER_TEMP/jit"
+          gh api --method POST "repos/$GITHUB_REPOSITORY/actions/runners/generate-jitconfig" \
+            -f "name=$label" -F runner_group_id=1 -f "labels[]=$label" -f work_folder=_work \
+            --jq .encoded_jit_config > "$jit"
+          id="$(scripts/cef-runner.sh create --name "$label" --run-tag "$RUN_TAG" --jitconfig-file "$jit")"
+          shred -u "$jit"
+          echo "$label: instance $id"
 
-      - name: Wait for both runners to come online
+      - name: Wait for the runner to come online
         env:
           GH_TOKEN: ${{ secrets.CEF_RUNNER_TOKEN }}
-          RUNNER_PREFIX: ${{ steps.runners.outputs.prefix }}
+          RUNNER_LABEL: ${{ steps.runners.outputs.label }}
         run: |
           deadline=$((SECONDS + 900))
           while :; do
             online="$(gh api "repos/$GITHUB_REPOSITORY/actions/runners?per_page=100" \
-              --jq "[.runners[] | select(.name | startswith(\"$RUNNER_PREFIX-\")) | select(.status == \"online\" or .busy)] | length")"
-            if [ "$online" -ge 2 ]; then
-              echo "both build runners are online"
+              --jq "[.runners[] | select(.name == \"$RUNNER_LABEL\") | select(.status == \"online\" or .busy)] | length")"
+            if [ "$online" -ge 1 ]; then
+              echo "the build runner is online"
               break
             fi
             if [ "$SECONDS" -ge "$deadline" ]; then
-              echo "::error::the build runners did not come online within 15 minutes ($online of 2)"
+              echo "::error::the build runner did not come online within 15 minutes"
               exit 1
             fi
             sleep 20
           done
 
   build:
-    name: Build CEF for ${{ matrix.target }}
+    name: Build CEF for both Linux targets
     needs: [resolve, provision]
-    runs-on: ${{ format('{0}-{1}', needs.provision.outputs.runner_prefix, matrix.arch) }}
+    runs-on: ${{ needs.provision.outputs.runner_label }}
     container:
       image: ubuntu:22.04@sha256:0e0a0fc6d18feda9db1590da249ac93e8d5abfea8f4c3c0c849ce512b5ef8982
     timeout-minutes: 330
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - target: x86_64-unknown-linux-gnu
-            arch: x86_64
-          - target: aarch64-unknown-linux-gnu
-            arch: aarch64
     steps:
       - name: Prepare the Ubuntu 22.04 build container
         run: |
@@ -296,22 +287,27 @@ jobs:
           name: cef-bump-manifest
           path: native/cef
 
-      - name: Build, check and package the distribution
-        run: scripts/build-cef.sh --target "${{ matrix.target }}" --work "$RUNNER_TEMP/cef-work" --out "$GITHUB_WORKSPACE/cef-dist"
+      - name: Build, check and package the x86_64 distribution
+        run: scripts/build-cef.sh --target x86_64-unknown-linux-gnu --work "$RUNNER_TEMP/cef-work" --out "$GITHUB_WORKSPACE/cef-dist"
+
+      - name: Build, check and package the aarch64 distribution from the same checkout
+        run: >-
+          scripts/build-cef.sh --target aarch64-unknown-linux-gnu --work "$RUNNER_TEMP/cef-work"
+          --out "$GITHUB_WORKSPACE/cef-dist" --from configure
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: cef-dist-${{ matrix.target }}
+          name: cef-dist-linux
           path: cef-dist/
           retention-days: 5
           if-no-files-found: error
 
   reap:
-    name: Delete each build instance as soon as its build ends
+    name: Delete the build instance as soon as the build ends
     needs: [resolve, provision]
     if: needs.provision.result == 'success'
     runs-on: ubuntu-24.04
-    timeout-minutes: 400
+    timeout-minutes: 355
     environment: cef-build
     permissions:
       actions: write
@@ -323,17 +319,19 @@ jobs:
       - name: Install the Scaleway CLI (pinned digest)
         run: scripts/install-scw.sh "$RUNNER_TEMP/bin"
 
-      - name: Watch the build jobs and delete their instances
+      - name: Watch the build job and delete its instance
         env:
           GH_TOKEN: ${{ github.token }}
           SCW_ACCESS_KEY: ${{ secrets.SCW_ACCESS_KEY }}
           SCW_SECRET_KEY: ${{ secrets.SCW_SECRET_KEY }}
           SCW_DEFAULT_PROJECT_ID: ${{ secrets.SCW_DEFAULT_PROJECT_ID }}
           SCW_DEFAULT_ORGANIZATION_ID: ${{ vars.SCW_DEFAULT_ORGANIZATION_ID }}
-        run: scripts/cef-reaper.sh --run-tag "$RUN_TAG" --start-minutes 20 --deadline-minutes 345
+        run: >-
+          scripts/cef-reaper.sh --run-tag "$RUN_TAG" --job "Build CEF for both Linux targets"
+          --start-minutes 20 --deadline-minutes 345
 
   teardown:
-    name: Delete the build instances
+    name: Delete the build instance
     needs: [resolve, provision, build, reap]
     if: always() && needs.resolve.outputs.needed == 'true'
     runs-on: ubuntu-24.04
@@ -347,7 +345,7 @@ jobs:
       - name: Install the Scaleway CLI (pinned digest)
         run: scripts/install-scw.sh "$RUNNER_TEMP/bin"
 
-      - name: Delete this run's instances and their volumes
+      - name: Delete this run's instance and its volume
         env:
           SCW_ACCESS_KEY: ${{ secrets.SCW_ACCESS_KEY }}
           SCW_SECRET_KEY: ${{ secrets.SCW_SECRET_KEY }}
@@ -356,13 +354,13 @@ jobs:
         run: scripts/cef-runner.sh delete --run-tag "$RUN_TAG"
 
       - name: Remove this run's runner registrations
-        if: always() && needs.provision.outputs.runner_prefix != ''
+        if: always() && needs.provision.outputs.runner_label != ''
         env:
           GH_TOKEN: ${{ secrets.CEF_RUNNER_TOKEN }}
-          RUNNER_PREFIX: ${{ needs.provision.outputs.runner_prefix }}
+          RUNNER_LABEL: ${{ needs.provision.outputs.runner_label }}
         run: |
           ids="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runners" \
-            --jq ".runners[] | select(.name | startswith(\"$RUNNER_PREFIX-\")) | .id")"
+            --jq ".runners[] | select(.name == \"$RUNNER_LABEL\") | .id")"
           for id in $ids; do
             gh api --method DELETE "repos/$GITHUB_REPOSITORY/actions/runners/$id" \
               || echo "::warning::runner registration $id could not be removed"
@@ -635,7 +633,7 @@ jobs:
               echo "Pins CEF \`$CEF_VERSION\` in place of \`$CURRENT_VERSION\`."
             fi
             echo
-            echo "The run that opened this pull request built both Linux distributions from source on ephemeral Scaleway instances, checked that neither UnRAR nor fft2d is in the build graph of \`//cef:libcef\` or in \`libcef.so\`, judged the license verdict on that graph, attested both, and published them as the pre-release \`$RELEASE_TAG\`: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}."
+            echo "The run that opened this pull request built both Linux distributions from source on an ephemeral Scaleway instance, checked that neither UnRAR nor fft2d is in the build graph of \`//cef:libcef\` or in \`libcef.so\`, judged the license verdict on that graph, attested both, and published them as the pre-release \`$RELEASE_TAG\`: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}."
             echo
             echo "## cef crate"
             echo
