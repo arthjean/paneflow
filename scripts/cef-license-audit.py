@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import argparse
 import html
+import json
 import re
 import sys
 from pathlib import Path
@@ -62,19 +63,6 @@ OVERRIDES = {
     "hyphenation-patterns": ("MIT, LGPL, MPL and others, per pattern file", COMPATIBLE),
     "WebKit": ("BSD-2-Clause, LGPL-2.0-or-later", COMPATIBLE),
 }
-
-LINUX_RUNTIME = {
-    "UnRAR source for decompressing .RAR and other files.": "third_party/unrar",
-    "2-dim General Purpose FFT (Fast Fourier/Cosine/Sine Transform) Package": "third_party/fft2d",
-    "CF": None,
-    "Darwin": None,
-    "Darwin configd": None,
-    "xnu": None,
-    "Windows Template Library (WTL)": None,
-    "Android NDK": None,
-    "ScreenAI Library": None,
-}
-
 
 def classify(text):
     lowered = re.sub(r"\s+", " ", text).lower()
@@ -143,19 +131,75 @@ def manifest_value(manifest, key):
     return match.group(1)
 
 
+def read_graph(paths):
+    graph = set()
+    for path in paths:
+        for line in Path(path).read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if line:
+                graph.add(line)
+    if not graph:
+        sys.exit("the build graph lists no source directory: " + ", ".join(paths))
+    return graph
+
+
+def in_graph(directories, graph):
+    if directories is None:
+        return True
+    return any(
+        entry == directory or entry.startswith(directory + "/")
+        for directory in directories
+        for entry in graph
+    )
+
+
+def presence(title, directories, graph):
+    if directories is None:
+        return "unknown (no directory recorded, counted as present)"
+    shown = ", ".join(f"`{d}`" for d in directories)
+    return f"yes ({shown})" if in_graph(directories, graph) else f"no ({shown})"
+
+
 def main():
     parser = argparse.ArgumentParser(
-        description="Classify every component license of a CEF distribution against GPL-3.0-or-later and write the notices and the audit verdict.",
-        epilog="example: scripts/cef-license-audit.py native/cef/sdk/156.0.31/cef_linux_x86_64/CREDITS.html",
+        description=(
+            "Classify every component license of a CEF distribution against GPL-3.0-or-later, "
+            "write the notices for every component the distribution's CREDITS.html lists, and judge "
+            "the verdict only on the flagged components whose source directory is in the build graph "
+            "of //cef:libcef."
+        ),
+        epilog=(
+            "example: scripts/cef-license-audit.py native/cef/sdk/156.0.31/cef_linux_x86_64/CREDITS.html "
+            "--graph native/cef/sdk/156.0.31/cef_linux_x86_64/paneflow/build-graph.txt "
+            "--credits-dirs native/cef/sdk/156.0.31/cef_linux_x86_64/paneflow/credits-dirs.json"
+        ),
     )
     parser.add_argument("credits", help="CREDITS.html of the unpacked CEF distribution")
+    parser.add_argument(
+        "--graph",
+        action="append",
+        required=True,
+        help="build-graph.txt of a target's distribution (repeat for each target; the union is used)",
+    )
+    parser.add_argument(
+        "--credits-dirs",
+        required=True,
+        help="credits-dirs.json of the distribution: the source directories of each credited component",
+    )
     parser.add_argument("--manifest", default="native/cef/manifest.toml")
     parser.add_argument("--notices", default="native/cef/THIRD_PARTY_NOTICES.md")
     parser.add_argument("--audit", default="native/cef/license-audit.toml")
     parser.add_argument("--check", action="store_true", help="fail when the written files differ from what this run produces")
+    parser.add_argument(
+        "--verdict-only",
+        action="store_true",
+        help="print the verdict and fail when it is not compatible, writing nothing",
+    )
     args = parser.parse_args()
 
     cef_version = manifest_value(args.manifest, "cef_version")
+    graph = read_graph(args.graph)
+    credits_dirs = json.loads(Path(args.credits_dirs).read_text(encoding="utf-8"))
     rows = []
     unclassified = []
     for title, body in components(args.credits):
@@ -172,9 +216,19 @@ def main():
         sys.exit("no license rule matches: " + ", ".join(unclassified))
 
     flagged = [row for row in rows if row[2] != COMPATIBLE]
-    linux_blockers = [title for title, _, verdict in flagged if verdict == INCOMPATIBLE and LINUX_RUNTIME.get(title)]
-    linux_unclear = [title for title, _, verdict in flagged if verdict == UNCLEAR and LINUX_RUNTIME.get(title)]
+    built = [row for row in flagged if in_graph(credits_dirs.get(row[0]), graph)]
+    linux_blockers = [title for title, _, verdict in built if verdict == INCOMPATIBLE]
+    linux_unclear = [title for title, _, verdict in built if verdict == UNCLEAR]
     verdict = "blocked" if linux_blockers or linux_unclear else "compatible"
+
+    if args.verdict_only:
+        if verdict != "compatible":
+            sys.exit(
+                f"CEF {cef_version}: license verdict blocked by components in the build graph: "
+                + ", ".join(linux_blockers + linux_unclear)
+            )
+        print(f"CEF {cef_version}: {len(flagged)} flagged components, none in the build graph; verdict compatible")
+        return
 
     lines = [
         "# CEF runtime third-party notices",
@@ -186,30 +240,34 @@ def main():
         "It is written by `scripts/cef-license-audit.py`; rerun it after a CEF bump.",
         "",
         "The runtime archive carries `CREDITS.html` (the full license text of every",
-        "component), CEF's `LICENSE.txt` and this file under `licenses/`.",
+        "component), CEF's `LICENSE.txt`, the SPDX document of the build graph",
+        "(`libcef.spdx.json`) and this file under `licenses/`.",
         "",
         f"Linux runtime verdict: **{verdict}**.",
         "",
         "## Components that are not GPL-compatible or are unclear",
         "",
-        "Presence in the Linux runtime was read from the source paths compiled into",
-        "`libcef.so` (x86_64), which ships with its debug information.",
+        "`CREDITS.html` lists every component of the Chromium source tree, built or not.",
+        "A flagged component counts toward the verdict only when its source directory is",
+        "in the build graph of `//cef:libcef` (`paneflow/build-graph.txt` of the",
+        "distribution, written by `scripts/build-cef.sh`), and `scripts/check-cef-build-graph.sh`",
+        "also refuses a `libcef.so` that holds the symbols of a forbidden component.",
         "",
-        "| Component | License | Compatibility | In the Linux runtime |",
-        "|-----------|---------|---------------|----------------------|",
+        "| Component | License | Compatibility | In the build graph |",
+        "|-----------|---------|---------------|--------------------|",
     ]
     for title, label, compatibility in flagged:
-        directory = LINUX_RUNTIME.get(title)
-        presence = f"yes (`{directory}`)" if directory else "no"
-        lines.append(f"| {cell(title)} | {cell(label)} | {compatibility} | {presence} |")
+        lines.append(
+            f"| {cell(title)} | {cell(label)} | {compatibility} | {cell(presence(title, credits_dirs.get(title), graph))} |"
+        )
     lines += [
         "",
         "## Media codecs",
         "",
-        "The official CEF builds are built without proprietary codecs. The decoders",
-        "compiled into `libcef.so` (read from its symbols) are: VP8 and VP9 (libvpx),",
-        "AV1 (dav1d), Opus, Vorbis, FLAC, MP3 and PCM (FFmpeg). The containers are",
-        "WebM/Matroska, MP4, Ogg, MP3, FLAC and WAV. H.264, H.265 and AAC are not",
+        "The engine is built with CEF's official Linux arguments, which leave out",
+        "proprietary codecs. The decoders compiled into `libcef.so` are: VP8 and VP9",
+        "(libvpx), AV1 (dav1d), Opus, Vorbis, FLAC, MP3 and PCM (FFmpeg). The containers",
+        "are WebM/Matroska, MP4, Ogg, MP3, FLAC and WAV. H.264, H.265 and AAC are not",
         "included, so MP4 files that use them do not play.",
         "",
         f"## All components ({len(rows)})",
@@ -240,8 +298,7 @@ def main():
         return
     Path(args.notices).write_text(notices, encoding="utf-8")
     Path(args.audit).write_text(audit, encoding="utf-8")
-    print(f"{len(rows)} components, {len(flagged)} flagged, Linux verdict {verdict}")
-
+    print(f"{len(rows)} components, {len(flagged)} flagged, {len(built)} in the build graph, Linux verdict {verdict}")
 
 if __name__ == "__main__":
     main()

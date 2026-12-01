@@ -1,0 +1,42 @@
+diff --git a/tensorflow/lite/core/kernels/register.cc b/tensorflow/lite/core/kernels/register.cc
+index 460146c1..5e4c1591 100644
+--- a/tensorflow/lite/core/kernels/register.cc
++++ b/tensorflow/lite/core/kernels/register.cc
+@@ -336,7 +336,6 @@ BuiltinOpResolver::BuiltinOpResolver() {
+              /* max_version = */ 4);
+   AddBuiltin(BuiltinOperator_CALL_ONCE,
+              tflite::ops::builtin::Register_CALL_ONCE());
+-  AddBuiltin(BuiltinOperator_RFFT2D, Register_RFFT2D());
+   AddBuiltin(BuiltinOperator_CONV_3D, Register_CONV_3D());
+   AddBuiltin(BuiltinOperator_IMAG, Register_IMAG());
+   AddBuiltin(BuiltinOperator_REAL, Register_REAL());
+@@ -400,8 +399,6 @@ BuiltinOpResolver::BuiltinOpResolver() {
+   // TODO(andrewharp, ahentz): Move these somewhere more appropriate so that
+   // custom ops aren't always included by default.
+   AddCustom("Mfcc", tflite::ops::custom::Register_MFCC());
+-  AddCustom("AudioSpectrogram",
+-            tflite::ops::custom::Register_AUDIO_SPECTROGRAM());
+   AddCustom("TFLite_Detection_PostProcess",
+             tflite::ops::custom::Register_DETECTION_POSTPROCESS());
+   AddCustom("aeq.hadamard_rotation",
+diff --git a/tensorflow/lite/kernels/register_ref.cc b/tensorflow/lite/kernels/register_ref.cc
+index d8741169..25160c3f 100644
+--- a/tensorflow/lite/kernels/register_ref.cc
++++ b/tensorflow/lite/kernels/register_ref.cc
+@@ -476,7 +476,6 @@ BuiltinRefOpResolver::BuiltinRefOpResolver() {
+              /* min_version = */ 1,
+              /* max_version = */ 3);
+   AddBuiltin(BuiltinOperator_SQUARE, Register_SQUARE());
+-  AddBuiltin(BuiltinOperator_RFFT2D, Register_RFFT2D());
+   AddBuiltin(BuiltinOperator_ZEROS_LIKE, Register_ZEROS_LIKE());
+   AddBuiltin(BuiltinOperator_FLOOR_MOD, Register_FLOOR_MOD(),
+              /* min_version = */ 1,
+@@ -580,8 +579,6 @@ BuiltinRefOpResolver::BuiltinRefOpResolver() {
+   // TODO(andrewharp, ahentz): Move these somewhere more appropriate so that
+   // custom ops aren't always included by default.
+   AddCustom("Mfcc", tflite::ops::custom::Register_MFCC());
+-  AddCustom("AudioSpectrogram",
+-            tflite::ops::custom::Register_AUDIO_SPECTROGRAM());
+   AddCustom("TFLite_Detection_PostProcess",
+             tflite::ops::custom::Register_DETECTION_POSTPROCESS());
+ }

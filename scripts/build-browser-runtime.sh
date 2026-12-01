@@ -150,6 +150,12 @@ else
   fail "neither $SDK/LICENSE.txt nor the pinned archive $PREBUILT is available for CEF's license"
 fi
 [ -s "$DIR/licenses/CEF-LICENSE.txt" ] || fail "CEF's LICENSE.txt is empty"
+BUILT_BY="$(target_value built_by)"
+if [ -f "$SDK/paneflow/libcef.spdx.json" ]; then
+  install -m 0644 "$SDK/paneflow/libcef.spdx.json" "$DIR/licenses/libcef.spdx.json"
+elif [ "$BUILT_BY" = paneflow ]; then
+  fail "$SDK has no paneflow/libcef.spdx.json, which a Paneflow-built CEF carries"
+fi
 if [ -n "$CRATE_LICENSES" ]; then
   [ -d "$CRATE_LICENSES" ] || fail "$CRATE_LICENSES is not a directory"
   mkdir -p "$DIR/licenses/rust"

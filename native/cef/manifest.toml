@@ -1,6 +1,8 @@
 schema_version = 1
 cef_version = "156.0.31+ge603d97+chromium-156.0.8078.100"
 chromium_version = "156.0.8078.100"
+cef_commit = "e603d97dd5cb8b0e37d8f1daa2bc5c7eab1aa7a5"
+cef_branch = "8078"
 cef_channel = "stable"
 cef_crate = "cef"
 cef_crate_version = "156.7.0+156.0.31"
@@ -11,6 +13,7 @@ archive_type = "minimal"
 
 [targets."x86_64-unknown-linux-gnu"]
 cef_platform = "linux64"
+built_by = "upstream"
 archive_url = "https://cef-builds.spotifycdn.com/cef_binary_156.0.31%2Bge603d97%2Bchromium-156.0.8078.100_linux64_minimal.tar.bz2"
 archive_name = "cef_binary_156.0.31+ge603d97+chromium-156.0.8078.100_linux64_minimal.tar.bz2"
 archive_sha256 = "a6c3452c47f344f9f125c71dfc9d8965149bac7c8df1e23ffd80442a28ce1b62"
@@ -19,6 +22,7 @@ archive_bytes = 333321290
 
 [targets."aarch64-unknown-linux-gnu"]
 cef_platform = "linuxarm64"
+built_by = "upstream"
 archive_url = "https://cef-builds.spotifycdn.com/cef_binary_156.0.31%2Bge603d97%2Bchromium-156.0.8078.100_linuxarm64_minimal.tar.bz2"
 archive_name = "cef_binary_156.0.31+ge603d97+chromium-156.0.8078.100_linuxarm64_minimal.tar.bz2"
 archive_sha256 = "6c6898a58a11733ba097b5b850aff38287d0df17e4d9b9209ceff47eba087cd3"
@@ -27,6 +31,7 @@ archive_bytes = 431212107
 
 [targets."aarch64-apple-darwin"]
 cef_platform = "macosarm64"
+built_by = "upstream"
 archive_url = "https://cef-builds.spotifycdn.com/cef_binary_156.0.31%2Bge603d97%2Bchromium-156.0.8078.100_macosarm64_minimal.tar.bz2"
 archive_name = "cef_binary_156.0.31+ge603d97+chromium-156.0.8078.100_macosarm64_minimal.tar.bz2"
 archive_sha256 = "1bd39ff38db20baa5b52768919d6599aafb4aacbc7fd192458496749a0630ee8"
@@ -35,6 +40,7 @@ archive_bytes = 134916866
 
 [targets."x86_64-pc-windows-msvc"]
 cef_platform = "windows64"
+built_by = "upstream"
 archive_url = "https://cef-builds.spotifycdn.com/cef_binary_156.0.31%2Bge603d97%2Bchromium-156.0.8078.100_windows64_minimal.tar.bz2"
 archive_name = "cef_binary_156.0.31+ge603d97+chromium-156.0.8078.100_windows64_minimal.tar.bz2"
 archive_sha256 = "c691636862b5f6bab05e76d77bd1b57799659552a25a5bc8b7eaa365de6e63fd"

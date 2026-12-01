@@ -117,6 +117,13 @@ unpack_sdk() {
     fi
     mv "$extracted/$entry" "$assembled/$entry"
   done
+  if [[ -d "$extracted/paneflow" ]]; then
+    mv "$extracted/paneflow" "$assembled/paneflow"
+  elif [[ "$(target_manifest_value "$target" built_by 2>/dev/null || true)" == paneflow ]]; then
+    rm -rf "$staging"
+    echo "$target: $name is pinned as a Paneflow build but has no paneflow/ build record" >&2
+    exit 1
+  fi
   printf '{\n  "type": "%s",\n  "name": "%s",\n  "sha1": "%s"\n}\n' \
     "$(manifest_string archive_type)" "$name" "$sha1" > "$assembled/archive.json"
   rm -rf "$destination"

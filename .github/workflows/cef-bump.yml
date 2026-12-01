@@ -1,0 +1,588 @@
+name: CEF bump
+
+# Builds the CEF engine the browser runtime ships, once per CEF version, and
+# opens the pull request that pins it (TD-18). A daily check compares the
+# newest CEF stable release with native/cef/manifest.toml; when it is newer,
+# this run builds it from source for both Linux targets with the GN arguments
+# and patches tracked under native/cef/, checks that no forbidden component is
+# in its build graph or its symbols, judges the license verdict on that graph,
+# attests and publishes the two distributions as a `cef-<version>`
+# pre-release, and opens a pull request that pins them. The pull request does
+# not build again: tests_pass (run_tests.yml, browser_runtime_linux) verifies
+# the published distributions' attestations, reruns the graph, symbol and
+# license checks on them, and starts a sandboxed page from a runtime archive.
+#
+# GitHub's larger runners are offered to organizations only, so each target
+# builds on an ephemeral Scaleway instance (scripts/cef-runner.sh) that runs
+# one job from a just-in-time runner configuration and is deleted afterwards,
+# whatever the job's outcome; an instance a run leaves behind is deleted by the
+# next one. Only the schedule and a dispatch from main reach the instances,
+# never a pull request.
+#
+# `recipe_repin` rebuilds the version already pinned after a change to
+# native/cef/gn-defines or native/cef/patches, and publishes it under a tag
+# that carries the Paneflow commit holding that recipe.
+#
+# Secrets, in the `cef-build` environment: SCW_ACCESS_KEY, SCW_SECRET_KEY and
+# SCW_DEFAULT_PROJECT_ID (a Scaleway API key of an IAM application limited to
+# Instances and Block Storage in one project), and CEF_RUNNER_TOKEN (a
+# fine-grained token with Administration write on this repository, to create
+# just-in-time runner configurations).
+
+on:
+  schedule:
+    - cron: "23 4 * * *"
+  workflow_dispatch:
+    inputs:
+      cef_version:
+        description: "CEF version to pin, as in the CEF index (default: newest stable)"
+        required: false
+        type: string
+      dry_run:
+        description: "Build and check without publishing or opening a pull request"
+        required: false
+        type: boolean
+        default: false
+      recipe_repin:
+        description: "Rebuild and republish the pinned version after a change to its GN arguments or patches"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cef-bump
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash -euo pipefail {0}
+
+env:
+  CEF_INDEX_URL: https://cef-builds.spotifycdn.com/index.json
+  RUN_TAG: run-${{ github.run_id }}-${{ github.run_attempt }}
+
+jobs:
+  resolve:
+    name: Resolve the CEF version and stage the manifest
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      needed: ${{ steps.target.outputs.needed }}
+      cef_version: ${{ steps.target.outputs.cef_version }}
+      current_version: ${{ steps.target.outputs.current_version }}
+      release_tag: ${{ steps.target.outputs.release_tag }}
+      bump_id: ${{ steps.target.outputs.bump_id }}
+      crate_version: ${{ steps.target.outputs.crate_version }}
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          persist-credentials: false
+
+      - name: Resolve the target CEF version
+        id: target
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUESTED: ${{ inputs.cef_version }}
+          RECIPE_REPIN: ${{ inputs.recipe_repin }}
+        run: |
+          current="$(sed -n 's/^cef_version = "\(.*\)"$/\1/p' native/cef/manifest.toml)"
+          echo "current_version=$current" >> "$GITHUB_OUTPUT"
+          if [ "$RECIPE_REPIN" = "true" ]; then
+            target="$current"
+          elif [ -n "$REQUESTED" ]; then
+            target="$REQUESTED"
+          else
+            target="$(
+              curl --fail --silent --show-error --location --retry 5 --retry-all-errors "$CEF_INDEX_URL" \
+                | jq -r '.linux64.versions[] | select(.channel == "stable") | .cef_version' \
+                | awk -F+ '{ print $1 "\t" $0 }' | sort -V -k1,1 | tail -1 | cut -f2
+            )"
+          fi
+          if ! [[ "$target" =~ ^([0-9]+\.[0-9]+\.[0-9]+)\+g([0-9a-f]{7})\+chromium-([0-9]+)\.([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+            echo "::error::'$target' is not a CEF version such as 156.0.31+ge603d97+chromium-156.0.8078.100"
+            exit 1
+          fi
+          short="${BASH_REMATCH[1]}"
+          sha7="${BASH_REMATCH[2]}"
+          branch="${BASH_REMATCH[5]}"
+          chromium="${target##*+chromium-}"
+          current_short="${current%%+*}"
+          if [ "$RECIPE_REPIN" = "true" ]; then
+            bump_id="$short-recipe-$(printf '%s' "$GITHUB_SHA" | cut -c1-8)"
+          elif [ "$target" = "$current" ]; then
+            echo "needed=false" >> "$GITHUB_OUTPUT"
+            echo "CEF $current is already pinned" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          elif [ -z "$REQUESTED" ] && [ "$(printf '%s\n%s\n' "$current_short" "$short" | sort -V | tail -1)" != "$short" ]; then
+            echo "needed=false" >> "$GITHUB_OUTPUT"
+            echo "the newest CEF stable, $target, is older than the pinned $current" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          else
+            bump_id="$short"
+          fi
+          set +e
+          git ls-remote --exit-code --heads "https://github.com/$GITHUB_REPOSITORY.git" "bot/cef-$bump_id" >/dev/null
+          heads=$?
+          set -e
+          if [ "$heads" -eq 0 ]; then
+            echo "needed=false" >> "$GITHUB_OUTPUT"
+            echo "a pull request branch for CEF $bump_id, bot/cef-$bump_id, already exists: no second one is opened" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          elif [ "$heads" -ne 2 ]; then
+            echo "::error::could not list the branches of this repository (git ls-remote exit $heads)"
+            exit 1
+          fi
+          if gh release view "cef-$bump_id" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::error::the release cef-$bump_id exists without its pull request branch. Delete it to build CEF $bump_id again."
+            exit 1
+          fi
+          commit="$(gh api "repos/chromiumembedded/cef/commits/$sha7" --jq .sha)"
+          case "$commit" in
+            "$sha7"*) ;;
+            *) echo "::error::chromiumembedded/cef resolves $sha7 to '$commit'"; exit 1 ;;
+          esac
+          crate_version="$(
+            curl --fail --silent --show-error --location --retry 3 --retry-all-errors \
+              --user-agent "paneflow-cef-bump (+https://github.com/$GITHUB_REPOSITORY)" \
+              "https://crates.io/api/v1/crates/cef/versions?per_page=100" \
+              | jq -r --arg suffix "+$short" '[.versions[] | select(.yanked | not) | .num | select(endswith($suffix))] | first // empty'
+          )"
+          {
+            echo "needed=true"
+            echo "cef_version=$target"
+            echo "release_tag=cef-$bump_id"
+            echo "bump_id=$bump_id"
+            echo "crate_version=$crate_version"
+          } >> "$GITHUB_OUTPUT"
+          set_args=(--set "cef_version=$target" --set "chromium_version=$chromium" --set "cef_commit=$commit" --set "cef_branch=$branch")
+          if [ -n "$crate_version" ]; then
+            set_args+=(--set "cef_crate_version=$crate_version" --set "cef_crate_tag=cef-v$crate_version")
+          fi
+          python3 scripts/repin-cef-manifest.py "${set_args[@]}"
+          git --no-pager diff -- native/cef/manifest.toml
+          {
+            echo "### CEF $target"
+            echo
+            echo "- commit \`$commit\`, branch $branch, release \`cef-$bump_id\`"
+            echo "- cef crate: ${crate_version:-no release for CEF $short yet}"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the staged manifest
+        if: steps.target.outputs.needed == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cef-bump-manifest
+          path: native/cef/manifest.toml
+          retention-days: 5
+          if-no-files-found: error
+
+  provision:
+    name: Start the build instances
+    needs: resolve
+    if: needs.resolve.outputs.needed == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    environment: cef-build
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the Scaleway CLI (pinned digest)
+        run: scripts/install-scw.sh "$RUNNER_TEMP/bin"
+
+      - name: Delete the instances a previous run left behind
+        env:
+          SCW_ACCESS_KEY: ${{ secrets.SCW_ACCESS_KEY }}
+          SCW_SECRET_KEY: ${{ secrets.SCW_SECRET_KEY }}
+          SCW_DEFAULT_PROJECT_ID: ${{ secrets.SCW_DEFAULT_PROJECT_ID }}
+        run: scripts/cef-runner.sh sweep --older-than-hours 8
+
+      - name: Start one just-in-time runner instance per target
+        env:
+          GH_TOKEN: ${{ secrets.CEF_RUNNER_TOKEN }}
+          SCW_ACCESS_KEY: ${{ secrets.SCW_ACCESS_KEY }}
+          SCW_SECRET_KEY: ${{ secrets.SCW_SECRET_KEY }}
+          SCW_DEFAULT_PROJECT_ID: ${{ secrets.SCW_DEFAULT_PROJECT_ID }}
+        run: |
+          for arch in x86_64 aarch64; do
+            label="cef-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$arch"
+            jit="$RUNNER_TEMP/jit-$arch"
+            gh api --method POST "repos/$GITHUB_REPOSITORY/actions/runners/generate-jitconfig" \
+              -f "name=$label" -F runner_group_id=1 -f "labels[]=$label" -f work_folder=_work \
+              --jq .encoded_jit_config > "$jit"
+            id="$(scripts/cef-runner.sh create --name "$label" --run-tag "$RUN_TAG" --jitconfig-file "$jit")"
+            shred -u "$jit"
+            echo "$label: instance $id"
+          done
+
+      - name: Wait for both runners to come online
+        env:
+          GH_TOKEN: ${{ secrets.CEF_RUNNER_TOKEN }}
+        run: |
+          deadline=$((SECONDS + 900))
+          while :; do
+            online="$(gh api "repos/$GITHUB_REPOSITORY/actions/runners?per_page=100" \
+              --jq "[.runners[] | select(.name | startswith(\"cef-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-\")) | select(.status == \"online\" or .busy)] | length")"
+            if [ "$online" -ge 2 ]; then
+              echo "both build runners are online"
+              break
+            fi
+            if [ "$SECONDS" -ge "$deadline" ]; then
+              echo "::error::the build runners did not come online within 15 minutes ($online of 2)"
+              exit 1
+            fi
+            sleep 20
+          done
+
+  build:
+    name: Build CEF for ${{ matrix.target }}
+    needs: [resolve, provision]
+    runs-on: ${{ format('cef-{0}-{1}-{2}', github.run_id, github.run_attempt, matrix.arch) }}
+    container:
+      image: ubuntu:22.04@sha256:0e0a0fc6d18feda9db1590da249ac93e8d5abfea8f4c3c0c849ce512b5ef8982
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            arch: x86_64
+          - target: aarch64-unknown-linux-gnu
+            arch: aarch64
+    steps:
+      - name: Prepare the Ubuntu 22.04 build container
+        run: |
+          apt-get -o Acquire::Retries=3 update
+          env DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
+            git python3 python3-pip python3-setuptools curl ca-certificates xz-utils bzip2 lbzip2 lsb-release file \
+            sudo pkg-config build-essential gperf bison flex ninja-build jq binutils
+          git config --system user.name "Paneflow CEF build"
+          git config --system user.email "cef-build@localhost"
+          git config --system --add safe.directory '*'
+
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: cef-bump-manifest
+          path: native/cef
+
+      - name: Build, check and package the distribution
+        run: scripts/build-cef.sh --target "${{ matrix.target }}" --work "$RUNNER_TEMP/cef-work" --out "$GITHUB_WORKSPACE/cef-dist"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cef-dist-${{ matrix.target }}
+          path: cef-dist/
+          retention-days: 5
+          if-no-files-found: error
+
+  teardown:
+    name: Delete the build instances
+    needs: [resolve, provision, build]
+    if: always() && needs.resolve.outputs.needed == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: cef-build
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the Scaleway CLI (pinned digest)
+        run: scripts/install-scw.sh "$RUNNER_TEMP/bin"
+
+      - name: Delete this run's instances and their volumes
+        env:
+          SCW_ACCESS_KEY: ${{ secrets.SCW_ACCESS_KEY }}
+          SCW_SECRET_KEY: ${{ secrets.SCW_SECRET_KEY }}
+          SCW_DEFAULT_PROJECT_ID: ${{ secrets.SCW_DEFAULT_PROJECT_ID }}
+        run: scripts/cef-runner.sh delete --run-tag "$RUN_TAG"
+
+  # Every step that reads the built distributions runs here, with the
+  # workflow's read-only token. `publish` holds the write permissions and runs
+  # no build script.
+  assemble:
+    name: Pin the distributions and judge their license verdict
+    needs: [resolve, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: cef-bump-manifest
+          path: native/cef
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: cef-dist-*
+          path: ${{ runner.temp }}/dist
+          merge-multiple: true
+
+      - name: Pin the two Linux distributions to the release
+        env:
+          DIST: ${{ runner.temp }}/dist
+          RELEASE_ASSETS: ${{ runner.temp }}/release-assets
+          RELEASE_TAG: ${{ needs.resolve.outputs.release_tag }}
+          CEF_VERSION: ${{ needs.resolve.outputs.cef_version }}
+        run: |
+          mkdir -p "$RELEASE_ASSETS"
+          for pair in x86_64-unknown-linux-gnu:linux64 aarch64-unknown-linux-gnu:linuxarm64; do
+            target="${pair%%:*}"
+            platform="${pair##*:}"
+            name="cef_binary_${CEF_VERSION}_${platform}_minimal.tar.bz2"
+            asset="${name//+/-}"
+            [ -f "$DIST/$asset" ] || { echo "::error::the build of $target produced no $asset"; exit 1; }
+            (cd "$DIST" && sha256sum --check --strict "$asset.sha256")
+            python3 scripts/repin-cef-manifest.py \
+              --set-target "$target:built_by=paneflow" \
+              --set-target "$target:archive_url=https://github.com/$GITHUB_REPOSITORY/releases/download/$RELEASE_TAG/$asset" \
+              --set-target "$target:archive_name=$name" \
+              --set-target "$target:archive_sha256=$(sha256sum "$DIST/$asset" | cut -d' ' -f1)" \
+              --set-target "$target:archive_sha1=$(sha1sum "$DIST/$asset" | cut -d' ' -f1)" \
+              --set-target "$target:archive_bytes=$(stat -c %s "$DIST/$asset")"
+            cp "$DIST/$asset" "$DIST/${asset%.tar.bz2}.build-graph.txt" "$DIST/${asset%.tar.bz2}.spdx.json" "$RELEASE_ASSETS/"
+          done
+          ls -l "$RELEASE_ASSETS"
+
+      - name: Re-pin the upstream macOS and Windows distributions
+        if: ${{ !inputs.recipe_repin }}
+        env:
+          CEF_VERSION: ${{ needs.resolve.outputs.cef_version }}
+        run: |
+          index="$RUNNER_TEMP/cef-index.json"
+          curl --fail --silent --show-error --location --retry 5 --retry-all-errors --output "$index" "$CEF_INDEX_URL"
+          for pair in aarch64-apple-darwin:macosarm64 x86_64-pc-windows-msvc:windows64; do
+            target="${pair%%:*}"
+            platform="${pair##*:}"
+            name="$(jq -r --arg platform "$platform" --arg version "$CEF_VERSION" \
+              '.[$platform].versions[] | select(.cef_version == $version) | .files[] | select(.type == "minimal") | .name' "$index")"
+            [ -n "$name" ] || { echo "::error::the CEF index has no minimal $platform distribution of $CEF_VERSION"; exit 1; }
+            url="https://cef-builds.spotifycdn.com/${name//+/%2B}"
+            file="$RUNNER_TEMP/$name"
+            curl --fail --silent --show-error --location --retry 5 --retry-all-errors --output "$file" "$url"
+            python3 scripts/repin-cef-manifest.py \
+              --set-target "$target:built_by=upstream" \
+              --set-target "$target:archive_url=$url" \
+              --set-target "$target:archive_name=$name" \
+              --set-target "$target:archive_sha256=$(sha256sum "$file" | cut -d' ' -f1)" \
+              --set-target "$target:archive_sha1=$(sha1sum "$file" | cut -d' ' -f1)" \
+              --set-target "$target:archive_bytes=$(stat -c %s "$file")"
+            rm -f "$file"
+          done
+
+      - name: Write the notices and require a compatible license verdict
+        env:
+          DIST: ${{ runner.temp }}/dist
+          CEF_VERSION: ${{ needs.resolve.outputs.cef_version }}
+        run: |
+          stem="cef_binary_${CEF_VERSION}_linux64_minimal"
+          asset="${stem//+/-}"
+          meta="$RUNNER_TEMP/meta"
+          mkdir -p "$meta"
+          tar -xjf "$DIST/$asset.tar.bz2" -C "$meta" "$stem/CREDITS.html" "$stem/paneflow/credits-dirs.json"
+          arm_asset="cef_binary_${CEF_VERSION//+/-}_linuxarm64_minimal"
+          python3 scripts/cef-license-audit.py "$meta/$stem/CREDITS.html" \
+            --graph "$DIST/$asset.build-graph.txt" --graph "$DIST/$arm_asset.build-graph.txt" \
+            --credits-dirs "$meta/$stem/paneflow/credits-dirs.json"
+          scripts/require-cef-license-audit.sh
+
+      - uses: dtolnay/rust-toolchain@fa04a1451ff1842e2626ccb99004d0195b455a88
+        if: needs.resolve.outputs.crate_version != ''
+        with:
+          toolchain: "1.100.0"
+
+      - name: Move the host onto the matching cef crate
+        env:
+          CRATE_VERSION: ${{ needs.resolve.outputs.crate_version }}
+        run: |
+          if [ -z "$CRATE_VERSION" ]; then
+            echo "No release of the \`cef\` crate (tauri-apps/cef-rs) names this CEF version yet, so the host's manifest is unchanged and the runtime checks fail until one exists." > "$RUNNER_TEMP/crate-note.txt"
+            cat "$RUNNER_TEMP/crate-note.txt"
+            exit 0
+          fi
+          version="${CRATE_VERSION%%+*}"
+          sed -i -E "s/^(cef(-dll-sys)? = \{ version = \")=[^\"]+(\")/\1=$version\3/" crates/paneflow-browser-host/Cargo.toml
+          if cargo update --manifest-path crates/paneflow-browser-host/Cargo.toml -p cef -p cef-dll-sys > "$RUNNER_TEMP/cargo-update.log" 2>&1; then
+            echo "cef $CRATE_VERSION: the host's lockfile moved" > "$RUNNER_TEMP/crate-note.txt"
+          else
+            git checkout -- crates/paneflow-browser-host/Cargo.toml crates/paneflow-browser-host/Cargo.lock
+            {
+              echo "cef $CRATE_VERSION exists, but \`cargo update\` could not move the host onto it, so the host's manifest is unchanged:"
+              echo
+              echo '```'
+              tail -n 20 "$RUNNER_TEMP/cargo-update.log"
+              echo '```'
+            } > "$RUNNER_TEMP/crate-note.txt"
+          fi
+          cat "$RUNNER_TEMP/crate-note.txt"
+
+      - name: Upload the re-pinned tree
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cef-repinned-tree
+          path: |
+            native/cef/manifest.toml
+            native/cef/license-audit.toml
+            native/cef/THIRD_PARTY_NOTICES.md
+            crates/paneflow-browser-host/Cargo.toml
+            crates/paneflow-browser-host/Cargo.lock
+          retention-days: 5
+          if-no-files-found: error
+
+      - name: Upload the crate note
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cef-crate-note
+          path: ${{ runner.temp }}/crate-note.txt
+          retention-days: 5
+          if-no-files-found: error
+
+      - name: Upload the release assets
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cef-release-assets
+          path: ${{ runner.temp }}/release-assets
+          retention-days: 5
+          if-no-files-found: error
+
+      - name: Report the dry run
+        if: ${{ inputs.dry_run }}
+        env:
+          CEF_VERSION: ${{ needs.resolve.outputs.cef_version }}
+        run: |
+          {
+            echo "### CEF bump dry run"
+            echo
+            echo "CEF \`$CEF_VERSION\` built, checked and audited for both Linux targets. Nothing was published."
+          } >> "$GITHUB_STEP_SUMMARY"
+          git --no-pager diff --stat
+
+  publish:
+    name: Attest and publish the distributions and open the pull request
+    needs: [resolve, assemble]
+    if: ${{ !inputs.dry_run }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      pull-requests: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+
+      - name: Refuse an existing bump branch or release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ needs.resolve.outputs.release_tag }}
+          BUMP_ID: ${{ needs.resolve.outputs.bump_id }}
+        run: |
+          set +e
+          git ls-remote --exit-code --heads origin "bot/cef-$BUMP_ID" >/dev/null
+          heads=$?
+          set -e
+          case "$heads" in
+            0) echo "::error::bot/cef-$BUMP_ID already exists"; exit 1 ;;
+            2) ;;
+            *) echo "::error::could not list the branches of origin (git ls-remote exit $heads)"; exit 1 ;;
+          esac
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            echo "::error::release $RELEASE_TAG already exists"
+            exit 1
+          fi
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: cef-repinned-tree
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: cef-release-assets
+          path: ${{ runner.temp }}/release-assets
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: cef-crate-note
+          path: ${{ runner.temp }}
+
+      # SLSA build provenance for the distributions, signed with this job's
+      # OIDC identity on a GitHub-hosted runner. The runtime workflow verifies
+      # it with scripts/verify-cef-attestation.sh before building the host.
+      - name: Attest the distributions
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/release-assets/*
+
+      - name: Publish the distributions as a pre-release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CEF_VERSION: ${{ needs.resolve.outputs.cef_version }}
+          RELEASE_TAG: ${{ needs.resolve.outputs.release_tag }}
+          RELEASE_ASSETS: ${{ runner.temp }}/release-assets
+        run: |
+          gh release create "$RELEASE_TAG" \
+            --prerelease \
+            --target "$GITHUB_SHA" \
+            --title "$RELEASE_TAG" \
+            --notes "CEF \`$CEF_VERSION\` minimal distributions for Linux, built from source without UnRAR or fft2d by the CEF bump workflow (run ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}). Not a Paneflow release: \`native/cef/manifest.toml\` pins these assets by SHA-256 and \`scripts/fetch-cef.sh\` downloads them. Verify provenance with \`scripts/verify-cef-attestation.sh\`." \
+            "$RELEASE_ASSETS"/*
+
+      - name: Open the pull request
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CEF_VERSION: ${{ needs.resolve.outputs.cef_version }}
+          CURRENT_VERSION: ${{ needs.resolve.outputs.current_version }}
+          RELEASE_TAG: ${{ needs.resolve.outputs.release_tag }}
+          BUMP_ID: ${{ needs.resolve.outputs.bump_id }}
+          RECIPE_REPIN: ${{ inputs.recipe_repin }}
+        run: |
+          branch="bot/cef-$BUMP_ID"
+          short="${CEF_VERSION%%+*}"
+          if [ "$RECIPE_REPIN" = "true" ]; then
+            title="chore(cef): rebuild CEF $short for the recipe at $(printf '%s' "$GITHUB_SHA" | cut -c1-8)"
+          else
+            title="chore(cef): build and pin CEF $short"
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$branch"
+          git add native/cef/manifest.toml native/cef/license-audit.toml native/cef/THIRD_PARTY_NOTICES.md \
+            crates/paneflow-browser-host/Cargo.toml crates/paneflow-browser-host/Cargo.lock
+          if git diff --cached --quiet; then
+            echo "::error::the bump produced no change to commit"
+            exit 1
+          fi
+          git commit -m "$title"
+          git push origin "$branch"
+          {
+            if [ "$RECIPE_REPIN" = "true" ]; then
+              echo "Rebuilds CEF \`$CEF_VERSION\` after a change to its GN arguments or patches in \`$GITHUB_SHA\`."
+            else
+              echo "Pins CEF \`$CEF_VERSION\` in place of \`$CURRENT_VERSION\`."
+            fi
+            echo
+            echo "The run that opened this pull request built both Linux distributions from source on ephemeral Scaleway instances, checked that neither UnRAR nor fft2d is in the build graph of \`//cef:libcef\` or in \`libcef.so\`, judged the license verdict on that graph, attested both, and published them as the pre-release \`$RELEASE_TAG\`: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}."
+            echo
+            echo "## cef crate"
+            echo
+            cat "$RUNNER_TEMP/crate-note.txt"
+            echo
+            echo "## Before merging"
+            echo
+            echo "- Approve the workflow runs on this pull request. They start held because a \`GITHUB_TOKEN\` opened it."
+            echo "- \`tests_pass\` includes \`browser_runtime_linux\`, which verifies the attestations, reruns the graph, symbol and license checks on the published distributions, and starts a sandboxed page from a runtime archive on both targets."
+            echo "- A closed, unmerged pull request leaves the pre-release behind; delete it by hand."
+          } > "$RUNNER_TEMP/pr-body.md"
+          gh pr create --title "$title" --body-file "$RUNNER_TEMP/pr-body.md" --base main --head "$branch"
