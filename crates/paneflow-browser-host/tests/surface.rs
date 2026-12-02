@@ -124,14 +124,10 @@ fn frames_arrive_through_shared_memory_at_the_view_size_and_device_scale() {
         "/test/surface",
         View::new(540, 600, 1.0),
     );
-    let frame = frame_where(&harness, tab, "a 540 x 600 frame", |frame| {
-        frame.width == 540 && frame.height == 600
+    let frame = frame_where(&harness, tab, "a painted 540 x 600 frame", |frame| {
+        frame.width == 540 && frame.height == 600 && distinct_pixels(frame) > 1
     });
     assert_eq!(frame.pixels().len(), 540 * 600 * 4);
-    assert!(
-        distinct_pixels(&frame) > 1,
-        "the page painted a single color"
-    );
 
     present(&harness, tab, Some(View::new(540, 600, 2.0)));
     let doubled = frame_where(&harness, tab, "a frame at scale 2", |frame| {
@@ -564,7 +560,9 @@ fn an_open_select_list_is_drawn_below_its_control_inside_the_page_and_answers_ke
         View::new(540, 600, 1.0),
     );
     let (x, y, width, height) = rect(&harness, tab, "#pick");
-    let before = frame_where(&harness, tab, "a first frame", |_| true);
+    let before = frame_where(&harness, tab, "a painted frame", |frame| {
+        distinct_pixels(frame) > 1
+    });
     let below = |frame: &BrowserFrame| {
         let px = (x + width / 2) as usize;
         let py = (y + height + 12) as usize;

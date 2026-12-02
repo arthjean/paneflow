@@ -111,10 +111,11 @@ fn a_gpu_tab_receives_textures_from_an_exported_pool_or_reports_why_it_cannot() 
                         if *t == tab && !r.is_empty()
                 )
             });
-            let frame = next_frame(&harness, tab, "a shared memory frame", |frame| {
-                frame.width == 540 && !frame.pixels().is_empty()
+            next_frame(&harness, tab, "a painted shared memory frame", |frame| {
+                frame.width == 540
+                    && !frame.pixels().is_empty()
+                    && pixel(frame, 400, 500) == BACKGROUND_BGRA
             });
-            assert_eq!(pixel(&frame, 400, 500), BACKGROUND_BGRA);
         }
         GpuSupport::NotRequested => panic!("the host ignored the GPU request"),
     }
@@ -126,10 +127,17 @@ fn a_cpu_tab_of_a_gpu_host_reads_its_frames_back_with_the_right_colors() {
     let mut harness = gpu_harness();
     let tab = open(&mut harness, &server);
     present(&harness, tab, View::new(540, 600, 1.0), false);
-    let frame = next_frame(&harness, tab, "a 540 x 600 shared memory frame", |frame| {
-        frame.width == 540 && frame.height == 600 && !frame.pixels().is_empty()
-    });
-    assert_eq!(pixel(&frame, 400, 500), BACKGROUND_BGRA);
+    let frame = next_frame(
+        &harness,
+        tab,
+        "a painted 540 x 600 shared memory frame",
+        |frame| {
+            frame.width == 540
+                && frame.height == 600
+                && !frame.pixels().is_empty()
+                && pixel(frame, 400, 500) == BACKGROUND_BGRA
+        },
+    );
     assert_eq!(pixel(&frame, 100, 50), [250, 250, 250, 255]);
 }
 
@@ -145,13 +153,16 @@ fn switching_a_tab_between_paths_keeps_frames_coming() {
         });
     }
     present(&harness, tab, View::new(320, 240, 1.0), false);
-    let frame = next_frame(
+    next_frame(
         &harness,
         tab,
-        "a shared memory frame after leaving the GPU path",
-        |frame| frame.width == 320 && !frame.pixels().is_empty(),
+        "a painted shared memory frame after leaving the GPU path",
+        |frame| {
+            frame.width == 320
+                && !frame.pixels().is_empty()
+                && pixel(frame, 300, 200) == BACKGROUND_BGRA
+        },
     );
-    assert_eq!(pixel(&frame, 300, 200), BACKGROUND_BGRA);
 }
 
 #[test]
