@@ -1,7 +1,7 @@
 name: CEF bump
 
 # Builds the CEF engine the browser runtime ships, once per CEF version, and
-# opens the pull request that pins it (TD-18). A daily check compares the
+# opens the pull request that pins it (TD-18). A weekly check compares the
 # newest CEF stable release with native/cef/manifest.toml; when it is newer,
 # this run builds it from source for both Linux targets with the GN arguments
 # and patches tracked under native/cef/, checks that no forbidden component is

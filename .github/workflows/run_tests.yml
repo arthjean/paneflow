@@ -129,6 +129,8 @@ jobs:
               - 'scripts/check-cef-build-graph.sh'
               - 'scripts/cef-license-audit.py'
               - 'scripts/verify-cef-attestation.sh'
+              - 'scripts/collect-crate-licenses.sh'
+              - 'scripts/check-glibc-floor.sh'
               - '.github/workflows/browser-runtime-build.yml'
               - '.cargo/**'
               - 'deny.toml'
