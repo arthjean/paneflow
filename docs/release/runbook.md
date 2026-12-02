@@ -34,7 +34,9 @@ path, a docs update, and a release-gate decision in the same change.
 Every signing and publishing secret (`APPLE_*`, `AZURE_*`, `GPG_*`, `R2_*`,
 `CLOUDFLARE_*`, `HOMEBREW_TAP_DEPLOY_KEY`, and `MINISIGN_SECRET_KEY`) belongs
 to the `release` environment, which only the branch `main` and the tags `v*`
-may deploy to. The jobs that consume them declare the environment: `build`
+and `browser-runtime-v*` may deploy to. The jobs that consume them declare the
+environment: `publish` in `browser-runtime.yml`, which signs the browser
+runtime with `MINISIGN_SECRET_KEY` on a `browser-runtime-v*` tag, `build`
 in each of `release-linux.yml`, `release-macos.yml` and
 `release-windows.yml`, `auto-update-e2e` in `release-linux.yml`, `release`
 in `release.yml`, `publish` in `repo_publish.yml`, `update-cask` in
