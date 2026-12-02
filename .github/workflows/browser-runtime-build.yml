@@ -69,10 +69,13 @@ jobs:
     needs: engine
     runs-on: ${{ matrix.runs-on }}
     # Built in Ubuntu 22.04 userland like the application, so the host asks
-    # for glibc 2.35 at most.
+    # for glibc 2.35 at most. The runner image restricts unprivileged user
+    # namespaces through AppArmor, which the Chromium sandbox needs, and a
+    # container cannot lift a kernel sysctl unless it is privileged; the
+    # sandboxed page runs as an unprivileged user all the same.
     container:
       image: ubuntu:22.04@sha256:0e0a0fc6d18feda9db1590da249ac93e8d5abfea8f4c3c0c849ce512b5ef8982
-      options: --security-opt seccomp=unconfined --security-opt apparmor=unconfined
+      options: --privileged
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -132,6 +135,9 @@ jobs:
           scripts/build-browser-runtime.sh --version "$RUNTIME_VERSION" --target "${{ matrix.target }}" \
             --host crates/paneflow-browser-host/target/release/paneflow-browser-host \
             --crate-licenses "$RUNNER_TEMP/crate-licenses" --out runtime-assets
+
+      - name: Allow the Chromium sandbox for this job
+        run: echo 0 > /proc/sys/kernel/apparmor_restrict_unprivileged_userns
 
       - name: Start a sandboxed page from the built archive
         env:
