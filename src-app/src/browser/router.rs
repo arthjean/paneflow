@@ -7,6 +7,10 @@ use paneflow_browser_proto::TabId;
 
 use super::view::BrowserView;
 
+#[cfg_attr(
+    not(target_os = "linux"),
+    allow(dead_code, reason = "browser frames reach the window on Linux only")
+)]
 enum Signal {
     Frame(TabId),
     Surface(SurfaceEvent),
@@ -17,20 +21,36 @@ enum Signal {
 
 static SIGNALS: OnceLock<smol::channel::Sender<Signal>> = OnceLock::new();
 
+#[cfg_attr(
+    not(target_os = "linux"),
+    allow(dead_code, reason = "browser frames reach the window on Linux only")
+)]
 fn signal(signal: Signal) {
     if let Some(sender) = SIGNALS.get() {
         let _ = sender.try_send(signal);
     }
 }
 
+#[cfg_attr(
+    not(target_os = "linux"),
+    allow(dead_code, reason = "browser frames reach the window on Linux only")
+)]
 pub(crate) fn to_window(tab: TabId, frame: Option<paneflow_browser_client::BrowserFrame>) {
     signal(Signal::Window(tab, frame));
 }
 
+#[cfg_attr(
+    not(target_os = "linux"),
+    allow(dead_code, reason = "browser frames reach the window on Linux only")
+)]
 pub(crate) fn represent(tab: TabId) {
     signal(Signal::Represent(tab));
 }
 
+#[cfg_attr(
+    not(target_os = "linux"),
+    allow(dead_code, reason = "browser frames reach the window on Linux only")
+)]
 pub(crate) fn gpu_failed(tab: TabId, reason: String) {
     signal(Signal::GpuFailed(tab, reason));
 }

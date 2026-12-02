@@ -21,6 +21,10 @@ pub(crate) fn key(generation: u64, slot: u32) -> u64 {
     (generation << 8) | u64::from(slot & 0xff)
 }
 
+#[cfg_attr(
+    not(target_os = "linux"),
+    allow(dead_code, reason = "browser frames reach the window on Linux only")
+)]
 pub(crate) enum DeviceSupport {
     Unknown,
     Supported([u8; 16]),
@@ -108,6 +112,10 @@ impl GpuFrames {
         Arc::clone(&self.image)
     }
 
+    #[cfg_attr(
+        not(target_os = "linux"),
+        allow(dead_code, reason = "browser frames reach the window on Linux only")
+    )]
     #[cfg(test)]
     pub(crate) fn generation(&self) -> Option<u64> {
         self.generation

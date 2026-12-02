@@ -1054,6 +1054,10 @@ impl BrowserView {
         self.fitted
     }
 
+    #[cfg_attr(
+        not(target_os = "linux"),
+        allow(dead_code, reason = "browser frames reach the window on Linux only")
+    )]
     fn rounded(&self) -> bool {
         let corners = self.fitted.corners;
         [

@@ -184,6 +184,7 @@ mod imp {
 mod imp {
     use std::io::{self, Read};
 
+    #[derive(Debug)]
     pub struct SharedFd;
 
     pub struct Mapping;
