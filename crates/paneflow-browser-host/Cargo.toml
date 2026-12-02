@@ -15,8 +15,8 @@ name = "paneflow-browser-host"
 path = "src/main.rs"
 
 [dependencies]
-cef = { version = "=156.7.0", default-features = false, features = ["sandbox"] }
-cef-dll-sys = { version = "=156.7.0", default-features = false, features = ["sandbox"] }
+cef = { version = "=158.0.0", default-features = false, features = ["sandbox"] }
+cef-dll-sys = { version = "=158.0.0", default-features = false, features = ["sandbox"] }
 libc = "0.2"
 ash = "0.38"
 paneflow-browser-proto = { path = "../paneflow-browser-proto" }
