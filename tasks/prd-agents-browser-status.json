@@ -57,12 +57,12 @@
     {
       "id": "EP-010",
       "title": "The engine built from source and the first runtime release",
-      "status": "BLOCKED",
+      "status": "IN_REVIEW",
       "priority": "P0",
       "stories_total": 6,
       "stories_done": 0,
-      "stories_in_review": 0,
-      "stories_blocked": 6
+      "stories_in_review": 6,
+      "stories_blocked": 0
     },
     {
       "id": "EP-011",
@@ -688,7 +688,7 @@
       "id": "US-036",
       "title": "Build and sign the runtime archive for Linux",
       "epic": "EP-010",
-      "status": "BLOCKED",
+      "status": "IN_REVIEW",
       "priority": "P0",
       "blocked_by": [
         "US-009",
@@ -697,8 +697,7 @@
       ],
       "started_at": "2026-11-29T16:40:00+01:00",
       "completed_at": null,
-      "reviewed_at": null,
-      "blocked_reason": "Criterion 1 waits on a browser-runtime-v* tag push with MINISIGN_SECRET_KEY, after the first cef-bump.yml pull request is merged; the runtime release now refuses an engine cef-bump.yml did not attest."
+      "reviewed_at": null
     },
     {
       "id": "US-037",
@@ -747,7 +746,7 @@
       "id": "US-040",
       "title": "Audit licenses and write the notices",
       "epic": "EP-010",
-      "status": "BLOCKED",
+      "status": "IN_REVIEW",
       "priority": "P0",
       "blocked_by": [
         "US-001",
@@ -756,8 +755,7 @@
       ],
       "started_at": "2026-11-29T16:40:00+01:00",
       "completed_at": null,
-      "reviewed_at": null,
-      "blocked_reason": "Waits on the first cef-bump.yml run: native/cef/license-audit.toml stays blocked until the bump pull request pins Paneflow's own build and rewrites the audit on its build graph."
+      "reviewed_at": null
     },
     {
       "id": "US-041",
@@ -776,7 +774,7 @@
       "id": "US-066",
       "title": "Build CEF from source for both Linux targets",
       "epic": "EP-010",
-      "status": "BLOCKED",
+      "status": "IN_REVIEW",
       "priority": "P0",
       "blocked_by": [
         "US-001",
@@ -784,42 +782,39 @@
       ],
       "started_at": "2026-12-01T14:00:00+01:00",
       "completed_at": null,
-      "reviewed_at": null,
-      "blocked_reason": "Implemented 2026-12-01 and proven locally on the spike tree; the remaining proof is the first run of .github/workflows/cef-bump.yml, which needs EP-010 merged to main and the cef-build environment secrets (SCW_ACCESS_KEY, SCW_SECRET_KEY, SCW_DEFAULT_PROJECT_ID, CEF_RUNNER_TOKEN), then a dispatch. Open: criteria 1, 2, 5 and 6 (build on a Scaleway instance, instance deletion, published distribution, triggers)."
+      "reviewed_at": null
     },
     {
       "id": "US-067",
       "title": "Judge the license verdict by what is built",
       "epic": "EP-010",
-      "status": "BLOCKED",
+      "status": "IN_REVIEW",
       "priority": "P0",
       "blocked_by": [
         "US-066"
       ],
       "started_at": "2026-12-01T14:00:00+01:00",
       "completed_at": null,
-      "reviewed_at": null,
-      "blocked_reason": "Implemented 2026-12-01 and proven locally on the spike tree; the remaining proof is the first run of .github/workflows/cef-bump.yml, which needs EP-010 merged to main and the cef-build environment secrets (SCW_ACCESS_KEY, SCW_SECRET_KEY, SCW_DEFAULT_PROJECT_ID, CEF_RUNNER_TOKEN), then a dispatch. Open: criteria 1 and 4 (graph list and SPDX published beside the distribution)."
+      "reviewed_at": null
     },
     {
       "id": "US-068",
       "title": "Attest the engine build's provenance",
       "epic": "EP-010",
-      "status": "BLOCKED",
+      "status": "IN_REVIEW",
       "priority": "P0",
       "blocked_by": [
         "US-066"
       ],
       "started_at": "2026-12-01T14:00:00+01:00",
       "completed_at": null,
-      "reviewed_at": null,
-      "blocked_reason": "Implemented 2026-12-01 and proven locally on the spike tree; the remaining proof is the first run of .github/workflows/cef-bump.yml, which needs EP-010 merged to main and the cef-build environment secrets (SCW_ACCESS_KEY, SCW_SECRET_KEY, SCW_DEFAULT_PROJECT_ID, CEF_RUNNER_TOKEN), then a dispatch. Open: both criteria (attestation produced, then verified by the runtime workflow)."
+      "reviewed_at": null
     },
     {
       "id": "US-069",
       "title": "Follow CEF stable releases",
       "epic": "EP-010",
-      "status": "BLOCKED",
+      "status": "IN_REVIEW",
       "priority": "P0",
       "blocked_by": [
         "US-066",
@@ -828,8 +823,7 @@
       ],
       "started_at": "2026-12-01T14:00:00+01:00",
       "completed_at": null,
-      "reviewed_at": null,
-      "blocked_reason": "Implemented 2026-12-01 and proven locally on the spike tree; the remaining proof is the first run of .github/workflows/cef-bump.yml, which needs EP-010 merged to main and the cef-build environment secrets (SCW_ACCESS_KEY, SCW_SECRET_KEY, SCW_DEFAULT_PROJECT_ID, CEF_RUNNER_TOKEN), then a dispatch. Open: all three criteria (scheduled check, pull request checks, no duplicate pull request)."
+      "reviewed_at": null
     },
     {
       "id": "US-042",
