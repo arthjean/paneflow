@@ -14,8 +14,9 @@ name: CEF bump
 #
 # GitHub's larger runners are offered to organizations only, so both targets
 # build on one ephemeral Scaleway instance (scripts/cef-runner.sh) that runs
-# one job from a just-in-time runner configuration: the organization's quota
-# allows a single COMPUTE3-X32C-64G, and one Chromium checkout serves both, the
+# one job from a just-in-time runner configuration: the first 32 vCPU, 64 GB
+# offer of its list that is in stock and within the organization's quota
+# (COMPUTE3-X32C-64G, then POP2-HC-32C-64G), and one Chromium checkout serves both, the
 # aarch64 build cross-compiling from the tree the x86_64 build fetched and
 # patched. A GitHub-hosted job runs at most six hours, which bounds `reap`, so
 # both builds share the 330 minute job timeout. `reap` deletes the instance as

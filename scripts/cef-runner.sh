@@ -4,8 +4,18 @@ set -euo pipefail
 RUNNER_VERSION=2.338.2
 RUNNER_SHA256=baebf204307bac6193480852732f0aba2ae97b6c5597c244f4d5558390147c40
 POOL_TAG=paneflow-cef-runner
-TYPE="${CEF_RUNNER_TYPE:-COMPUTE3-X32C-64G}"
-read -r -a ZONES <<<"${CEF_RUNNER_ZONES:-fr-par-2 fr-par-1 nl-ams-1 nl-ams-2 it-mil-1}"
+DEFAULT_OFFERS="COMPUTE3-X32C-64G@fr-par-2 COMPUTE3-X32C-64G@fr-par-1 COMPUTE3-X32C-64G@nl-ams-1
+COMPUTE3-X32C-64G@nl-ams-2 COMPUTE3-X32C-64G@it-mil-1 COMPUTE3-X32C-64G@it-mil-2 COMPUTE3-X32C-64G@it-mil-3
+POP2-HC-32C-64G@fr-par-2 POP2-HC-32C-64G@fr-par-1 POP2-HC-32C-64G@nl-ams-1 POP2-HC-32C-64G@nl-ams-2
+POP2-HC-32C-64G@nl-ams-3 POP2-HC-32C-64G@it-mil-1 POP2-HC-32C-64G@pl-waw-1 POP2-HC-32C-64G@pl-waw-2
+POP2-HC-32C-64G@pl-waw-3"
+read -r -d '' -a OFFERS <<<"${CEF_RUNNER_OFFERS:-$DEFAULT_OFFERS}" || true
+ZONES=()
+for offer in "${OFFERS[@]}"; do
+  [[ "$offer" =~ ^[A-Z0-9-]+@[a-z]+-[a-z]+-[0-9]+$ ]] || { echo "::error::cef-runner: offer $offer is not <type>@<zone>" >&2; exit 2; }
+  [[ " ${ZONES[*]} " == *" ${offer#*@} "* ]] || ZONES+=("${offer#*@}")
+done
+TYPE="${OFFERS[0]%@*}"
 ZONE="${ZONES[0]}"
 VOLUME_GB="${CEF_RUNNER_VOLUME_GB:-300}"
 RETRIES="${CEF_RUNNER_RETRIES:-8}"
@@ -32,8 +42,8 @@ commands:
   cloud-init --jitconfig-file <file>
       print the cloud-init user data of an instance
   create --name <name> --run-tag <tag> --jitconfig-file <file>
-      create and start a $TYPE instance in the first zone of ${ZONES[*]}
-      that has one in stock, with a ${VOLUME_GB} GB block
+      create and start an instance from the first offer that Scaleway has in
+      stock and the organization's quota allows, with a ${VOLUME_GB} GB block
       volume and a routed IPv4; the instance, its volume and its IP are
       tagged $POOL_TAG and the run tag; prints its id once it is running
   delete --run-tag <tag>
@@ -47,9 +57,12 @@ Every deletion is retried $RETRIES times, $PAUSE seconds apart, each attempt
 is cut after $ATTEMPT_SECONDS seconds, and one that fails does not stop the
 others.
 
-CEF_RUNNER_TYPE, CEF_RUNNER_ZONES (space separated, in order of preference)
-and CEF_RUNNER_VOLUME_GB override the type, zones and volume size; delete and
-sweep cover every zone of the list; CEF_RUNNER_RETRIES and CEF_RUNNER_RETRY_SECONDS the
+Offers, as <type>@<zone> in order of preference: 32 vCPU and 64 GB, the
+COMPUTE3 offers first, then the POP2-HC ones, in every zone that sells them:
+  ${OFFERS[*]}
+CEF_RUNNER_OFFERS (space separated) and CEF_RUNNER_VOLUME_GB override the
+offers and volume size; delete and sweep cover every zone of the offers;
+CEF_RUNNER_RETRIES and CEF_RUNNER_RETRY_SECONDS the
 retries, and CEF_RUNNER_ATTEMPT_SECONDS the length of one attempt.
 
 examples:
@@ -222,16 +235,25 @@ verify_gone() {
 }
 
 create_in_zone() {
-  local ip ip_id created id volume out state
+  local ip ip_id created id volume out state refusal
   echo "creating $NAME in $ZONE" >&2
   ip="$(scw_json instance ip create zone="$ZONE" type=routed_ipv4 tags.0="$POOL_TAG" tags.1="$RUN_TAG")" \
     || fail "Scaleway refused to reserve an IPv4 for $NAME in $ZONE"
   ip_id="$(jq -r '.ip.id // .id // empty' <<<"$ip")"
   [[ -n "$ip_id" ]] || fail "Scaleway did not return the id of the IPv4 of $NAME"
-  created="$(scw_json instance server create type="$TYPE" image="$IMAGE" zone="$ZONE" name="$NAME" \
+  refusal="$(mktemp)"
+  if ! created="$(scw_json instance server create type="$TYPE" image="$IMAGE" zone="$ZONE" name="$NAME" \
     root-volume="sbs:${VOLUME_GB}GB:15000" ip="$ip_id" dynamic-ip-required=false stopped=true \
-    tags.0="$POOL_TAG" tags.1="$RUN_TAG" cloud-init="@$user_data")" \
-    || fail "Scaleway refused to create $NAME in $ZONE"
+    tags.0="$POOL_TAG" tags.1="$RUN_TAG" cloud-init="@$user_data" 2>"$refusal")"; then
+    cat "$refusal" >&2
+    grep -qi 'quota' "$refusal" || { rm -f "$refusal"; fail "Scaleway refused to create $NAME in $ZONE"; }
+    rm -f "$refusal"
+    echo "::warning::cef-runner: the organization's quota allows no more $TYPE; deleting the IPv4 reserved in $ZONE, then trying the next offer" >&2
+    delete_ip "$ip_id" >&2 || fail "could not delete the IPv4 $ip_id in $ZONE; the run's teardown still deletes it"
+    return 3
+  fi
+  cat "$refusal" >&2
+  rm -f "$refusal"
   id="$(jq -r '.id // empty' <<<"$created")"
   [[ -n "$id" ]] || fail "Scaleway did not return the id of $NAME"
   for volume in $(jq -r '.volumes[]?.id' <<<"$created"); do
@@ -242,7 +264,7 @@ create_in_zone() {
   if ! out="$(timeout "$ATTEMPT_SECONDS" "$SCW" instance server start "$id" zone="$ZONE" --wait 2>&1)"; then
     printf '%s\n' "$out" >&2
     grep -qi 'out of stock' <<<"$out" || fail "instance $id ($NAME) did not start in $ZONE"
-    echo "::warning::cef-runner: $ZONE has no $TYPE in stock; deleting $id and its IPv4, then trying the next zone" >&2
+    echo "::warning::cef-runner: $ZONE has no $TYPE in stock; deleting $id and its IPv4, then trying the next offer" >&2
     delete_server "$id" >&2 || fail "could not delete $id in $ZONE; the run's teardown still deletes it"
     delete_ip "$ip_id" >&2 || fail "could not delete the IPv4 $ip_id in $ZONE; the run's teardown still deletes it"
     return 3
@@ -305,17 +327,19 @@ case "$command" in
     user_data="$(mktemp)"
     trap 'rm -f "$user_data"' EXIT
     cloud_init "$JITCONFIG_FILE" > "$user_data"
-    for ZONE in "${ZONES[@]}"; do
+    for offer in "${OFFERS[@]}"; do
+      TYPE="${offer%@*}"
+      ZONE="${offer#*@}"
       status=0
       id="$(create_in_zone)" || status=$?
       if ((status == 0)); then
-        echo "$NAME runs in $ZONE" >&2
+        echo "$NAME runs on a $TYPE in $ZONE" >&2
         echo "$id"
         exit 0
       fi
       ((status == 3)) || exit "$status"
     done
-    fail "no zone of ${ZONES[*]} has a $TYPE in stock for $NAME"
+    fail "no offer of ${OFFERS[*]} is in stock and within the quota for $NAME"
     ;;
   delete)
     [[ -n "$RUN_TAG" ]] || { usage >&2; exit 2; }

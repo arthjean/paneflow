@@ -1635,7 +1635,7 @@ cef_runner_cases() {
     SCW_ACCESS_KEY=SCWXXXXXXXXXXXXXXXXX SCW_SECRET_KEY=11111111-1111-1111-1111-111111111111
     SCW_DEFAULT_PROJECT_ID=22222222-2222-2222-2222-222222222222
     SCW_DEFAULT_ORGANIZATION_ID=44444444-4444-4444-4444-444444444444
-    CEF_RUNNER_RETRY_SECONDS=0 CEF_RUNNER_RETRIES=3 CEF_RUNNER_ZONES="fr-par-2 nl-ams-1"
+    CEF_RUNNER_RETRY_SECONDS=0 CEF_RUNNER_RETRIES=3 CEF_RUNNER_OFFERS="COMPUTE3-X32C-64G@fr-par-2 POP2-HC-32C-64G@nl-ams-1"
   )
   local runner="$ROOT/scripts/cef-runner.sh"
 
@@ -1698,22 +1698,42 @@ sys.exit(0 if ok else 1)"
   expect "nothing of that run is left" 0 "" bash -c "[ \"\$(python3 -I '$fake' left '$state' run-9-1)\" = none ]"
 
   python3 -I "$fake" seed "$state" fault:out_of_stock=1
-  expect "a zone out of stock is left for the next zone" 0 "runs in nl-ams-1" \
+  expect "an offer out of stock is left for the next offer" 0 "runs on a POP2-HC-32C-64G in nl-ams-1" \
     "${scw_env[@]}" "$runner" create --name n1 --run-tag run-9-1 --jitconfig-file "$dir/jit"
   expect "the instance of the zone out of stock and its IPv4 are deleted, and the second one runs" 0 "" \
     python3 -I -c "
 import json, sys
 s = json.load(open('$state'))
 servers = list(s['servers'].values())
-zones = [c['zone'] for c in s['created']]
-ok = zones == ['fr-par-2', 'nl-ams-1'] and len(servers) == 1 and servers[0]['state'] == 'running'
+offers = [(c['commercial_type'], c['zone']) for c in s['created']]
+ok = offers == [('COMPUTE3-X32C-64G', 'fr-par-2'), ('POP2-HC-32C-64G', 'nl-ams-1')]
+ok = ok and len(servers) == 1 and servers[0]['state'] == 'running'
 ok = ok and len(s['ips']) == 1 and len(s['volumes']) == 1
 sys.exit(0 if ok else 1)"
 
   python3 -I "$fake" seed "$state" fault:out_of_stock=2
-  expect "no zone in stock fails the creation and leaves nothing" 1 "no zone of fr-par-2 nl-ams-1 has a" \
+  expect "no offer in stock fails the creation and leaves nothing" 1 "no offer of COMPUTE3-X32C-64G@fr-par-2 POP2-HC-32C-64G@nl-ams-1 is in stock" \
     "${scw_env[@]}" "$runner" create --name n1 --run-tag run-9-1 --jitconfig-file "$dir/jit"
   expect "nothing is left after every zone was out of stock" 0 "" bash -c "[ \"\$(python3 -I '$fake' left '$state' run-9-1)\" = none ]"
+
+  python3 -I "$fake" seed "$state" fault:quota_exceeded=1
+  expect "an offer beyond the organization's quota is left for the next offer" 0 "runs on a POP2-HC-32C-64G in nl-ams-1" \
+    "${scw_env[@]}" "$runner" create --name n1 --run-tag run-9-1 --jitconfig-file "$dir/jit"
+  expect "the IPv4 reserved for the refused offer is deleted, and the second offer runs" 0 "" \
+    python3 -I -c "
+import json, sys
+s = json.load(open('$state'))
+servers = list(s['servers'].values())
+ok = [c['commercial_type'] for c in s['created']] == ['POP2-HC-32C-64G'] and len(servers) == 1
+ok = ok and servers[0]['state'] == 'running' and len(s['ips']) == 1
+sys.exit(0 if ok else 1)"
+  expect "the teardown deletes the instance of the second offer" 0 "no instance, volume or IP of run-9-1 is left" \
+    "${scw_env[@]}" "$runner" delete --run-tag run-9-1
+
+  python3 -I "$fake" seed "$state" fault:quota_exceeded=2
+  expect "no offer within the quota fails the creation" 1 "is in stock and within the quota" \
+    "${scw_env[@]}" "$runner" create --name n1 --run-tag run-9-1 --jitconfig-file "$dir/jit"
+  expect "nothing is left after every offer was beyond the quota" 0 "" bash -c "[ \"\$(python3 -I '$fake' left '$state' run-9-1)\" = none ]"
 
   python3 -I "$fake" seed "$state" fault:start_error=1
   expect "an instance that does not start fails its creation" 1 "did not start" \

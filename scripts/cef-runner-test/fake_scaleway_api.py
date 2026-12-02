@@ -12,7 +12,7 @@ IPs whose states and failures they choose.
       ip:<ip-id>,<tag>[,<tag>]                    a detached flexible IP
       fault:<name>=<count>                        fail the next <count> calls:
           server_delete_error, volume_delete_error, stays_starting, start_error,
-          out_of_stock
+          out_of_stock, quota_exceeded
   fake_scaleway_api.py left <state.json> <tag>
       print what is still tagged <tag>, or "none"
 """
@@ -77,10 +77,11 @@ def route(state, method, path, query, raw):
                  "volumes_constraint": {"min_size": 0, "max_size": 0},
                  "per_volume_constraint": {"l_ssd": {"min_size": 0, "max_size": 0}},
                  "capabilities": {"block_storage": True}, "network": {"sum_internal_bandwidth": 8000000000}}
-        return 200, {"servers": {"COMPUTE3-X32C-64G": offer} if first_page else {}, "total_count": 1}
+        offers = {"COMPUTE3-X32C-64G": offer, "POP2-HC-32C-64G": offer}
+        return 200, {"servers": offers if first_page else {}, "total_count": len(offers)}
     if path == "/marketplace/v2/local-images":
         image = {"id": "img-noble", "label": "ubuntu_noble", "zone": "fr-par-2", "arch": "x86_64",
-                 "type": "instance_sbs", "compatible_commercial_types": ["COMPUTE3-X32C-64G"]}
+                 "type": "instance_sbs", "compatible_commercial_types": ["COMPUTE3-X32C-64G", "POP2-HC-32C-64G"]}
         return 200, {"local_images": [image] if first_page else [], "total_count": 1}
     if re.fullmatch(r"/instance/v1/zones/[^/]+/images/img-noble", path):
         return 200, {"image": {"id": "img-noble", "name": "Ubuntu 24.04 Noble Numbat", "arch": "x86_64",
@@ -95,6 +96,9 @@ def route(state, method, path, query, raw):
     match = re.fullmatch(r"/instance/v1/zones/([^/]+)/servers", path)
     if match and method == "POST":
         body = json.loads(raw or "{}")
+        if fault(state, "quota_exceeded"):
+            return 403, {"message": "quota(s) exceeded for this resource", "type": "quotas_exceeded",
+                         "details": [{"resource": body.get("commercial_type"), "quota": 1, "current": 1}]}
         state.setdefault("created", []).append(dict(body, zone=match.group(1)))
         server_id, volume_id = str(uuid.uuid4()), str(uuid.uuid4())
         public_ips = []
