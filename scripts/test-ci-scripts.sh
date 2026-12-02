@@ -1515,9 +1515,10 @@ cef_build_cases() {
   {
     printf '<div class="product">\n<span class="title">UnRAR source for decompressing .RAR and other files.</span>\n<div class="license">\n<pre>UnRAR freeware license</pre>\n</div></div>\n'
     printf '<div class="product">\n<span class="title">Fixture MIT</span>\n<div class="license">\n<pre>Permission is hereby granted, free of charge, to any person</pre>\n</div></div>\n'
+    printf '<div class="product">\n<span class="title">XNU</span>\n<div class="license">\n<pre>APPLE PUBLIC SOURCE LICENSE\nVersion 2.0 - August 6, 2003\nRedistribution and use in source and binary forms</pre>\n</div></div>\n'
   } > "$credits"
-  printf '{"UnRAR source for decompressing .RAR and other files.": ["third_party/unrar"], "Fixture MIT": ["third_party/fixture"]}\n' > "$dir/credits-dirs.json"
-  printf '{"Fixture MIT": ["third_party/fixture"]}\n' > "$dir/credits-dirs-partial.json"
+  printf '{"UnRAR source for decompressing .RAR and other files.": ["third_party/unrar"], "Fixture MIT": ["third_party/fixture"], "XNU": ["third_party/xnu"]}\n' > "$dir/credits-dirs.json"
+  printf '{"Fixture MIT": ["third_party/fixture"], "XNU": ["third_party/xnu"]}\n' > "$dir/credits-dirs-partial.json"
   printf 'base\nthird_party/fixture\n' > "$dir/graph-no-unrar.txt"
   local audit_args=(--manifest "$manifest" --notices "$dir/notices.md" --audit "$dir/audit.toml")
   expect "an incompatible component in the build graph blocks the verdict and is named" 1 \
@@ -1531,7 +1532,7 @@ cef_build_cases() {
     python3 "$ROOT/scripts/cef-license-audit.py" "$credits" --graph "$dir/graph-no-unrar.txt" \
       --credits-dirs "$dir/credits-dirs-partial.json" "${audit_args[@]}" --verdict-only
   expect "the notices of a compatible build still list the component outside the graph" 0 "" \
-    bash -c "python3 '$ROOT/scripts/cef-license-audit.py' '$credits' --graph '$dir/graph-no-unrar.txt' --credits-dirs '$dir/credits-dirs.json' --manifest '$manifest' --notices '$dir/notices.md' --audit '$dir/audit.toml' >/dev/null && grep -q '^verdict = \"compatible\"' '$dir/audit.toml' && grep -q '^| UnRAR source for decompressing .RAR and other files. | .* | incompatible | no (\`third_party/unrar\`) |' '$dir/notices.md' && grep -q '^| Fixture MIT | MIT | compatible |' '$dir/notices.md'"
+    bash -c "python3 '$ROOT/scripts/cef-license-audit.py' '$credits' --graph '$dir/graph-no-unrar.txt' --credits-dirs '$dir/credits-dirs.json' --manifest '$manifest' --notices '$dir/notices.md' --audit '$dir/audit.toml' >/dev/null && grep -q '^verdict = \"compatible\"' '$dir/audit.toml' && grep -q '^| UnRAR source for decompressing .RAR and other files. | .* | incompatible | no (\`third_party/unrar\`) |' '$dir/notices.md' && grep -q '^| Fixture MIT | MIT | compatible |' '$dir/notices.md' && grep -q '^| XNU | APSL-2.0 | incompatible | no (\`third_party/xnu\`) |' '$dir/notices.md'"
   expect "a written audit of a graph holding UnRAR says blocked and names it" 0 "" \
     bash -c "python3 '$ROOT/scripts/cef-license-audit.py' '$credits' --graph '$dir/graph-unrar.txt' --credits-dirs '$dir/credits-dirs.json' --manifest '$manifest' --notices '$dir/notices.md' --audit '$dir/audit.toml' >/dev/null && grep -q '^verdict = \"blocked\"' '$dir/audit.toml' && grep -q 'linux_incompatible = \[\"UnRAR source' '$dir/audit.toml'"
 

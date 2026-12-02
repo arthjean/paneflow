@@ -20,10 +20,6 @@ OVERRIDES = {
     "Anti-Grain Geometry": ("AGG 2.3 permissive notice", COMPATIBLE),
     "better_any": ("Apache-2.0 OR MIT (the entry points at the crate's LICENCE-Apache)", COMPATIBLE),
     "C++ Big Interger Library": ("Public domain", COMPATIBLE),
-    "CF": ("APSL-2.0", INCOMPATIBLE),
-    "Darwin": ("APSL-2.0", INCOMPATIBLE),
-    "Darwin configd": ("APSL-2.0", INCOMPATIBLE),
-    "xnu": ("APSL-2.0", INCOMPATIBLE),
     "Windows Template Library (WTL)": ("MS-PL", INCOMPATIBLE),
     "UnRAR source for decompressing .RAR and other files.": (
         "UnRAR license (freeware; forbids using the code to re-create the RAR compression algorithm)",
@@ -104,9 +100,11 @@ def classify(text):
         labels.append("CC-BY-4.0")
     if "public domain" in lowered or "cc0" in lowered:
         labels.append("Public domain")
+    if "apple public source license" in lowered:
+        labels = ["APSL-2.0"]
     if not labels:
         return None
-    verdict = INCOMPATIBLE if "BSD-4-Clause" in labels else COMPATIBLE
+    verdict = INCOMPATIBLE if {"BSD-4-Clause", "APSL-2.0"} & set(labels) else COMPATIBLE
     return ", ".join(dict.fromkeys(labels)), verdict
 
 
