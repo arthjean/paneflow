@@ -57,11 +57,11 @@
     {
       "id": "EP-010",
       "title": "The engine built from source and the first runtime release",
-      "status": "IN_REVIEW",
+      "status": "DONE",
       "priority": "P0",
       "stories_total": 6,
-      "stories_done": 0,
-      "stories_in_review": 6,
+      "stories_done": 6,
+      "stories_in_review": 0,
       "stories_blocked": 0
     },
     {
@@ -688,7 +688,7 @@
       "id": "US-036",
       "title": "Build and sign the runtime archive for Linux",
       "epic": "EP-010",
-      "status": "IN_REVIEW",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [
         "US-009",
@@ -696,8 +696,8 @@
         "US-068"
       ],
       "started_at": "2026-11-29T16:40:00+01:00",
-      "completed_at": null,
-      "reviewed_at": null
+      "completed_at": "2026-12-02",
+      "reviewed_at": "2026-12-02T21:30:00+01:00"
     },
     {
       "id": "US-037",
@@ -746,7 +746,7 @@
       "id": "US-040",
       "title": "Audit licenses and write the notices",
       "epic": "EP-010",
-      "status": "IN_REVIEW",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [
         "US-001",
@@ -754,8 +754,8 @@
         "US-067"
       ],
       "started_at": "2026-11-29T16:40:00+01:00",
-      "completed_at": null,
-      "reviewed_at": null
+      "completed_at": "2026-12-02",
+      "reviewed_at": "2026-12-02T21:30:00+01:00"
     },
     {
       "id": "US-041",
@@ -774,47 +774,47 @@
       "id": "US-066",
       "title": "Build CEF from source for both Linux targets",
       "epic": "EP-010",
-      "status": "IN_REVIEW",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [
         "US-001",
         "US-009"
       ],
       "started_at": "2026-12-01T14:00:00+01:00",
-      "completed_at": null,
-      "reviewed_at": null
+      "completed_at": "2026-12-02",
+      "reviewed_at": "2026-12-02T21:30:00+01:00"
     },
     {
       "id": "US-067",
       "title": "Judge the license verdict by what is built",
       "epic": "EP-010",
-      "status": "IN_REVIEW",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [
         "US-066"
       ],
       "started_at": "2026-12-01T14:00:00+01:00",
-      "completed_at": null,
-      "reviewed_at": null
+      "completed_at": "2026-12-02",
+      "reviewed_at": "2026-12-02T21:30:00+01:00"
     },
     {
       "id": "US-068",
       "title": "Attest the engine build's provenance",
       "epic": "EP-010",
-      "status": "IN_REVIEW",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [
         "US-066"
       ],
       "started_at": "2026-12-01T14:00:00+01:00",
-      "completed_at": null,
-      "reviewed_at": null
+      "completed_at": "2026-12-02",
+      "reviewed_at": "2026-12-02T21:30:00+01:00"
     },
     {
       "id": "US-069",
       "title": "Follow CEF stable releases",
       "epic": "EP-010",
-      "status": "IN_REVIEW",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [
         "US-066",
@@ -822,8 +822,8 @@
         "US-068"
       ],
       "started_at": "2026-12-01T14:00:00+01:00",
-      "completed_at": null,
-      "reviewed_at": null
+      "completed_at": "2026-12-02",
+      "reviewed_at": "2026-12-02T21:30:00+01:00"
     },
     {
       "id": "US-042",
