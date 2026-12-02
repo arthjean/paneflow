@@ -500,7 +500,8 @@ jobs:
       - name: cargo deny check advisories licenses sources
         if: ${{ !cancelled() }}
         run: |
-          scripts/ci-retry-network.sh cargo deny fetch db
+          scripts/ci-retry-network.sh cargo fetch --locked --manifest-path crates/paneflow-browser-host/Cargo.toml
+          scripts/ci-retry-network.sh cargo deny --manifest-path crates/paneflow-browser-host/Cargo.toml fetch db
           cargo deny --manifest-path crates/paneflow-browser-host/Cargo.toml --frozen check --config deny.toml --disable-fetch advisories licenses sources
 
       - name: Report failing and flaky tests
