@@ -2011,12 +2011,14 @@ original package. Paneflow therefore builds the Linux engine itself, from
 the CEF commit pinned in `native/cef/manifest.toml` with CEF's official Linux
 GN arguments plus `safe_browsing_use_unrar=false` and a patch that drops fft2d
 from TFLite; CEF itself is not modified. `.github/workflows/cef-bump.yml`
-looks for a newer CEF stable release (on dispatch only, until a first dry run
-has built both targets; daily after that) and builds it once: GitHub's
-larger runners are offered to organizations only, so it starts one
-COMPUTE3-X32C-64G Scaleway instance, the only one the organization's quota
-allows, in the first zone of a list (Paris, Amsterdam, Milan) that has one in
-stock, and registers it as a just-in-time runner for a single job that builds
+looks for a newer CEF stable release every Monday and builds it once:
+GitHub's larger runners are offered to organizations only, so it starts one
+Scaleway instance of 32 vCPU and 64 GB from the first offer of a list that is
+in stock and within the organization's quota, which allows a single
+COMPUTE3-X32C-64G: COMPUTE3-X32C-64G in Paris, Amsterdam and Milan, then
+POP2-HC-32C-64G in those regions and Warsaw, since a COMPUTE3 was out of stock
+in every zone on 2026-12-02. It registers the instance as a just-in-time
+runner for a single job that builds
 both targets from one Chromium checkout: x86_64 first, then aarch64
 cross-compiled from the same fetched and patched tree (`build-cef.sh --from
 configure`). `scripts/cef-reaper.sh` deletes the instance as soon as that job
