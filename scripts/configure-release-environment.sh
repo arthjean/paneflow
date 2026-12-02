@@ -34,7 +34,8 @@ usage: $0 status | policy
   status  read-only: show the deployment policy of the '$ENVIRONMENT' environment and,
           for each signing or publishing secret, whether it lives in the repository,
           in the environment, or both, with the command that completes the move
-  policy  restrict '$ENVIRONMENT' to the branch 'main' and the tags 'v*' (idempotent)
+  policy  restrict '$ENVIRONMENT' to the branch 'main' and the tags 'v*' and
+          'browser-runtime-v*' (idempotent)
 EOF
   exit 2
 }
@@ -54,7 +55,7 @@ JSON
   local existing
   existing="$(policies)"
   local type name
-  for entry in "branch main" "tag v*"; do
+  for entry in "branch main" "tag v*" "tag browser-runtime-v*"; do
     type="${entry%% *}"
     name="${entry#* }"
     if grep -qxF "$entry" <<<"$existing"; then
