@@ -7,36 +7,40 @@ compatibility with GPL-3.0-or-later per the FSF license list (https://www.gnu.or
 It is written by `scripts/cef-license-audit.py`; rerun it after a CEF bump.
 
 The runtime archive carries `CREDITS.html` (the full license text of every
-component), CEF's `LICENSE.txt` and this file under `licenses/`.
+component), CEF's `LICENSE.txt`, the SPDX document of the build graph
+(`libcef.spdx.json`) and this file under `licenses/`.
 
-Linux runtime verdict: **blocked**.
+Linux runtime verdict: **compatible**.
 
 ## Components that are not GPL-compatible or are unclear
 
-Presence in the Linux runtime was read from the source paths compiled into
-`libcef.so` (x86_64), which ships with its debug information.
+`CREDITS.html` lists every component of the Chromium source tree, built or not.
+A flagged component counts toward the verdict only when its source directory is
+in the build graph of `//cef:libcef` (`paneflow/build-graph.txt` of the
+distribution, written by `scripts/build-cef.sh`), and `scripts/check-cef-build-graph.sh`
+also refuses a `libcef.so` that holds the symbols of a forbidden component.
 
-| Component | License | Compatibility | In the Linux runtime |
-|-----------|---------|---------------|----------------------|
-| 2-dim General Purpose FFT (Fast Fourier/Cosine/Sine Transform) Package | Ooura 2-D FFT notice (use, copy and modify for any purpose; distribution granted for the original package only) | unclear | yes (`third_party/fft2d`) |
-| Android NDK | Apache-2.0, BSD-3-Clause, BSD-4-Clause and others | incompatible | no |
-| CF | APSL-2.0 | incompatible | no |
-| Darwin | APSL-2.0 | incompatible | no |
-| Darwin configd | APSL-2.0 | incompatible | no |
-| ScreenAI Library | Apache-2.0, BSD-4-Clause and others (a library downloaded at run time) | incompatible | no |
-| UnRAR source for decompressing .RAR and other files. | UnRAR license (freeware; forbids using the code to re-create the RAR compression algorithm) | incompatible | yes (`third_party/unrar`) |
-| Windows Template Library (WTL) | MS-PL | incompatible | no |
-| xnu | APSL-2.0 | incompatible | no |
+| Component | License | Compatibility | In the build graph |
+|-----------|---------|---------------|--------------------|
+| 2-dim General Purpose FFT (Fast Fourier/Cosine/Sine Transform) Package | Ooura 2-D FFT notice (use, copy and modify for any purpose; distribution granted for the original package only) | unclear | no (`third_party/fft2d`) |
+| Android NDK | Apache-2.0, BSD-3-Clause, BSD-4-Clause and others | incompatible | no (`third_party/android_toolchain`) |
+| CF | APSL-2.0 | incompatible | no (`base/allocator/partition_allocator/src/partition_alloc/third_party/apple_apsl`) |
+| Darwin | APSL-2.0 | incompatible | no (`base/allocator/partition_allocator/src/partition_alloc/third_party/apple_apsl`) |
+| Darwin configd | APSL-2.0 | incompatible | no (`third_party/apple_apsl`) |
+| ScreenAI Library | Apache-2.0, BSD-4-Clause and others (a library downloaded at run time) | incompatible | no (`third_party/screen-ai`) |
+| UnRAR source for decompressing .RAR and other files. | UnRAR license (freeware; forbids using the code to re-create the RAR compression algorithm) | incompatible | no (`third_party/unrar`) |
+| Windows Template Library (WTL) | MS-PL | incompatible | no (`third_party/wtl`) |
+| xnu | APSL-2.0 | incompatible | no (`third_party/crashpad/crashpad/third_party/xnu`) |
 
 ## Media codecs
 
-The official CEF builds are built without proprietary codecs. The decoders
-compiled into `libcef.so` (read from its symbols) are: VP8 and VP9 (libvpx),
-AV1 (dav1d), Opus, Vorbis, FLAC, MP3 and PCM (FFmpeg). The containers are
-WebM/Matroska, MP4, Ogg, MP3, FLAC and WAV. H.264, H.265 and AAC are not
+The engine is built with CEF's official Linux arguments, which leave out
+proprietary codecs. The decoders compiled into `libcef.so` are: VP8 and VP9
+(libvpx), AV1 (dav1d), Opus, Vorbis, FLAC, MP3 and PCM (FFmpeg). The containers
+are WebM/Matroska, MP4, Ogg, MP3, FLAC and WAV. H.264, H.265 and AAC are not
 included, so MP4 files that use them do not play.
 
-## All components (492)
+## All components (494)
 
 | Component | License | Compatibility |
 |-----------|---------|---------------|
@@ -72,6 +76,7 @@ included, so MP4 files that use them do not play.
 | bit-vec | Apache-2.0 | compatible |
 | bitflags | Apache-2.0 | compatible |
 | Blackmagic DeckLink SDK - Mac | MIT | compatible |
+| blink HTMLTokenizer | BSD-2-Clause | compatible |
 | BoringSSL | Apache-2.0, BSD-3-Clause | compatible |
 | BoringSSL | Apache-2.0, BSD-3-Clause | compatible |
 | Braille Translation Library | LGPL-3.0-or-later | compatible |
@@ -183,13 +188,13 @@ included, so MP4 files that use them do not play.
 | harfrust | MIT | compatible |
 | hashbrown | Apache-2.0 | compatible |
 | Headers for DirectX APIs. | MIT | compatible |
-| Headers for the Windows WebAuthn API (webauthn.dll) | MIT | compatible |
 | Headers for WindowsAppsSDK | MIT | compatible |
 | heck | Apache-2.0 | compatible |
 | Highway: C++ library for SIMD | Apache-2.0 | compatible |
 | Highway: C++ library for SIMD | Apache-2.0 | compatible |
 | hmac-sha256 | ISC | compatible |
 | hunspell | MPL-1.1 OR GPL-2.0-or-later OR LGPL-2.1-or-later (upstream tri-license) | compatible |
+| hunspell dictionaries | Apache-2.0, LGPL-3.0-or-later, MPL-2.0, MIT | compatible |
 | hyphenation-patterns | MIT, LGPL, MPL and others, per pattern file | compatible |
 | IAccessible2 COM interfaces for accessibility | BSD-3-Clause | compatible |
 | iamf_tools | Apache-2.0, BSD-3-Clause | compatible |
@@ -291,6 +296,7 @@ included, so MP4 files that use them do not play.
 | lock_api | Apache-2.0 | compatible |
 | log | Apache-2.0 | compatible |
 | Lottie Web | MIT | compatible |
+| lottie_ios | Apache-2.0 | compatible |
 | LZMA SDK | Public domain | compatible |
 | Mann-Whitney U Test | MIT | compatible |
 | Marked | BSD-3-Clause, MIT | compatible |
@@ -316,7 +322,6 @@ included, so MP4 files that use them do not play.
 | moxcms | Apache-2.0 | compatible |
 | Mozilla Personal Security Manager | MPL-1.1 OR GPL-2.0-or-later OR LGPL-2.1-or-later | compatible |
 | Mozilla Windows Cert code | LGPL-3.0-or-later, MPL-2.0 | compatible |
-| Multimedia Redirection API | MIT | compatible |
 | murmur3 | Apache-2.0 | compatible |
 | Nearby Connections Library | Apache-2.0 | compatible |
 | Netscape Portable Runtime (NSPR) | LGPL-3.0-or-later, MPL-2.0 | compatible |
@@ -363,6 +368,7 @@ included, so MP4 files that use them do not play.
 | protodatastore-cpp | Apache-2.0 | compatible |
 | PSM (Private Set Membership) client side | Apache-2.0 | compatible |
 | pthreadpool | BSD-2-Clause | compatible |
+| Public Khronos WebGL Conformance Tests repository | MIT | compatible |
 | Puffin deterministic deflate recompressor | BSD-3-Clause | compatible |
 | Puppeteer Core | Apache-2.0 | compatible |
 | pxfm | Apache-2.0 | compatible |

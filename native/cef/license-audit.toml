@@ -1,4 +1,4 @@
 cef_version = "156.0.31+ge603d97+chromium-156.0.8078.100"
-verdict = "blocked"
-linux_incompatible = ["UnRAR source for decompressing .RAR and other files."]
-linux_unclear = ["2-dim General Purpose FFT (Fast Fourier/Cosine/Sine Transform) Package"]
+verdict = "compatible"
+linux_incompatible = []
+linux_unclear = []
