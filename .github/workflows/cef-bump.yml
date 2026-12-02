@@ -28,8 +28,9 @@ name: CEF bump
 # "Re-run all jobs": "Re-run failed jobs" keeps the first attempt's instance,
 # which is gone, and `reap` then cancels it.
 #
-# The daily schedule stays off until a first dispatch with dry_run has built
-# both targets on Scaleway; restore it with: schedule: - cron: "23 4 * * *".
+# The daily schedule builds the newest CEF stable once it is newer than the
+# pin, and stops at `resolve` while the pin is current or its pull request
+# branch exists.
 #
 # `recipe_repin` rebuilds the version already pinned after a change to
 # native/cef/gn-defines or native/cef/patches, and publishes it under a tag
@@ -43,6 +44,8 @@ name: CEF bump
 # SCW_DEFAULT_ORGANIZATION_ID, which the Scaleway CLI requires for every call.
 
 on:
+  schedule:
+    - cron: "23 4 * * *"
   workflow_dispatch:
     inputs:
       cef_version:
