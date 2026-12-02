@@ -28,9 +28,12 @@ name: CEF bump
 # "Re-run all jobs": "Re-run failed jobs" keeps the first attempt's instance,
 # which is gone, and `reap` then cancels it.
 #
-# The daily schedule builds the newest CEF stable once it is newer than the
-# pin, and stops at `resolve` while the pin is current or its pull request
-# branch exists.
+# The weekly schedule, Mondays at 04:23 UTC, builds the newest CEF stable once
+# it is newer than the pin, and stops at `resolve` while the pin is current or
+# its pull request branch exists. CEF publishes six to eight newer stables a
+# month, mostly Chromium security fixes; building weekly folds them into one
+# build of about 2 h 30 on Scaleway, so a fix waits at most a week. Dispatch
+# the workflow for a fix that cannot wait.
 #
 # `recipe_repin` rebuilds the version already pinned after a change to
 # native/cef/gn-defines or native/cef/patches, and publishes it under a tag
@@ -45,7 +48,7 @@ name: CEF bump
 
 on:
   schedule:
-    - cron: "23 4 * * *"
+    - cron: "23 4 * * 1"
   workflow_dispatch:
     inputs:
       cef_version:
