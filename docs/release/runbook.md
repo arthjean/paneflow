@@ -367,9 +367,7 @@ bash scripts/verify-published-streams.sh --runtime --stream apt --stream rpm "br
 ```
 
 It passes when the signed `InRelease` and `repomd.xml` list
-`paneflow-browser-runtime-$VERSION` for both architectures. The first
-publication is the outstanding proof of US-070's first criterion in
-`tasks/prd-agents-browser.md`: tick it there and record the run.
+`paneflow-browser-runtime-$VERSION` for both architectures.
 
 ## Workflow layout
 

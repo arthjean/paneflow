@@ -67,11 +67,11 @@
     {
       "id": "EP-011",
       "title": "The runtime as system packages on Linux",
-      "status": "IN_REVIEW",
+      "status": "DONE",
       "priority": "P0",
       "stories_total": 5,
-      "stories_done": 4,
-      "stories_in_review": 1,
+      "stories_done": 5,
+      "stories_in_review": 0,
       "stories_blocked": 0
     },
     {
@@ -1050,14 +1050,14 @@
       "id": "US-070",
       "title": "Package each runtime version for APT and RPM",
       "epic": "EP-011",
-      "status": "IN_REVIEW",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [
         "US-036"
       ],
       "started_at": "2026-12-02T19:00:00+01:00",
-      "completed_at": null,
-      "reviewed_at": "2026-12-03T13:43:00+01:00"
+      "completed_at": "2026-12-03",
+      "reviewed_at": "2026-12-03T16:50:00+01:00"
     },
     {
       "id": "US-071",
