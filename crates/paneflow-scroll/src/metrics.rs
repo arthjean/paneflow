@@ -1,0 +1,312 @@
+use serde::{Deserialize, Serialize};
+
+use crate::frame::FrameRecord;
+use crate::trace::InputRecord;
+
+pub const SPIN_WINDOW_US: u64 = 120_000;
+pub const EVENNESS_MAX: f64 = 0.20;
+const POSITION_EPSILON: f64 = 1e-3;
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct InputMark {
+    pub t_us: u64,
+    pub distance: f64,
+}
+
+impl InputMark {
+    pub fn direction(&self) -> f64 {
+        if self.distance > 0.0 {
+            1.0
+        } else if self.distance < 0.0 {
+            -1.0
+        } else {
+            0.0
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Expectation {
+    #[serde(default)]
+    pub start: f64,
+    #[serde(default)]
+    pub inputs: Vec<InputMark>,
+    #[serde(default)]
+    pub surface: Option<String>,
+    #[serde(default)]
+    pub from_us: Option<u64>,
+    #[serde(default)]
+    pub until_us: Option<u64>,
+    #[serde(default)]
+    pub targets: Targets,
+}
+
+impl Expectation {
+    pub fn from_trace(events: &[InputRecord], line_px: f64, sign: f64, multiplier: f64) -> Self {
+        Self {
+            start: 0.0,
+            inputs: marks_from_trace(events, line_px, sign, multiplier),
+            surface: None,
+            from_us: None,
+            until_us: None,
+            targets: Targets::default(),
+        }
+    }
+
+    fn holds(&self, t_us: u64) -> bool {
+        self.from_us.is_none_or(|from| t_us >= from)
+            && self.until_us.is_none_or(|until| t_us < until)
+    }
+}
+
+pub fn marks_from_trace(
+    events: &[InputRecord],
+    line_px: f64,
+    sign: f64,
+    multiplier: f64,
+) -> Vec<InputMark> {
+    events
+        .iter()
+        .filter(|event| event.dy != 0.0)
+        .map(|event| InputMark {
+            t_us: event.t_us,
+            distance: event.vertical_px(line_px) * sign * multiplier,
+        })
+        .collect()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Targets {
+    #[serde(default = "evenness_max")]
+    pub m2_max: f64,
+    #[serde(default = "one_frame")]
+    pub m6_max: usize,
+}
+
+fn evenness_max() -> f64 {
+    EVENNESS_MAX
+}
+
+fn one_frame() -> usize {
+    1
+}
+
+impl Default for Targets {
+    fn default() -> Self {
+        Self {
+            m2_max: EVENNESS_MAX,
+            m6_max: 1,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Verdict {
+    pub frames: usize,
+    pub inputs: usize,
+    pub m1: usize,
+    pub m1_frames: Vec<usize>,
+    pub m2: Option<f64>,
+    pub m2_steady_frames: usize,
+    pub m3: Option<f64>,
+    pub m4: Option<f64>,
+    pub m5: usize,
+    pub m6: Option<usize>,
+    pub m7: usize,
+    pub m8: usize,
+    pub m8_frames: Vec<usize>,
+    pub rest_frame: Option<usize>,
+    pub rest_position: Option<f64>,
+    pub expected_distance: Option<f64>,
+    pub failures: Vec<String>,
+    pub pass: bool,
+}
+
+fn quantum_offset(position: f64, quantum: f64) -> f64 {
+    if quantum <= 0.0 {
+        return 0.0;
+    }
+    let nearest = (position / quantum).round() * quantum;
+    (position - nearest).abs()
+}
+
+fn rest_index(frames: &[&FrameRecord]) -> Option<usize> {
+    let last = frames.last()?;
+    let mut rest = None;
+    for (index, frame) in frames.iter().enumerate().rev() {
+        if (frame.painted - last.painted).abs() > POSITION_EPSILON {
+            break;
+        }
+        if !frame.requested {
+            rest = Some(index);
+        }
+    }
+    rest
+}
+
+pub fn score(log: &[FrameRecord], expectation: &Expectation) -> Verdict {
+    let frames: Vec<&FrameRecord> = log
+        .iter()
+        .filter(|frame| expectation.holds(frame.t_us))
+        .filter(|frame| {
+            expectation
+                .surface
+                .as_deref()
+                .is_none_or(|surface| frame.surface == surface)
+        })
+        .collect();
+    let inputs: Vec<InputMark> = expectation
+        .inputs
+        .iter()
+        .copied()
+        .filter(|input| input.distance != 0.0 && expectation.holds(input.t_us))
+        .collect();
+
+    let previous = |index: usize| {
+        index
+            .checked_sub(1)
+            .map_or(expectation.start, |before| frames[before].painted)
+    };
+    let previous_target = |index: usize| {
+        index
+            .checked_sub(1)
+            .map_or(expectation.start, |before| frames[before].target)
+    };
+    let direction_at = |t_us: u64| {
+        inputs
+            .iter()
+            .rev()
+            .find(|input| input.t_us <= t_us)
+            .map_or(0.0, InputMark::direction)
+    };
+
+    let mut m1_frames = Vec::new();
+    let mut m8_frames = Vec::new();
+    for (index, frame) in frames.iter().enumerate() {
+        let step = frame.painted - previous(index);
+        if step * direction_at(frame.t_us) < -POSITION_EPSILON {
+            m1_frames.push(index);
+        }
+        let model_step = frame.target - previous_target(index);
+        let scale = f64::from(frame.scale.max(1.0));
+        if index > 0 && ((step - model_step).abs() * scale) > 1.0 + POSITION_EPSILON {
+            m8_frames.push(index);
+        }
+    }
+
+    let (m2, m2_steady_frames) = match (inputs.first(), inputs.last()) {
+        (Some(first), Some(last)) => {
+            let from = first.t_us + SPIN_WINDOW_US;
+            let steps: Vec<f64> = frames
+                .iter()
+                .enumerate()
+                .filter(|(_, frame)| frame.t_us >= from && frame.t_us <= last.t_us)
+                .map(|(index, frame)| frame.painted - previous(index))
+                .collect();
+            let mean = steps.iter().sum::<f64>() / steps.len().max(1) as f64;
+            let evenness = if steps.is_empty() {
+                None
+            } else if mean.abs() <= f64::EPSILON {
+                Some(f64::MAX)
+            } else {
+                Some(
+                    steps
+                        .iter()
+                        .map(|step| (step / mean - 1.0).abs())
+                        .fold(0.0, f64::max),
+                )
+            };
+            (evenness, steps.len())
+        }
+        _ => (None, 0),
+    };
+
+    let rest = rest_index(&frames);
+    let rest_position = rest.map(|index| frames[index].painted);
+    let quantum = rest.map_or(0.0, |index| frames[index].quantum);
+    let intent: f64 = inputs.iter().map(|input| input.distance).sum();
+    let expected_distance = rest.map(|_| {
+        if quantum > 0.0 {
+            (intent / quantum).round() * quantum
+        } else {
+            intent
+        }
+    });
+    let m3 = rest_position
+        .zip(expected_distance)
+        .map(|(position, expected)| position - expectation.start - expected);
+    let m4 = rest_position.map(|position| quantum_offset(position, quantum));
+    let m5 = rest.map_or(0, |index| {
+        frames[index + 1..]
+            .iter()
+            .filter(|frame| frame.requested)
+            .count()
+    });
+
+    let m6 = inputs.first().and_then(|first| {
+        let before = frames
+            .iter()
+            .rev()
+            .find(|frame| frame.t_us < first.t_us)
+            .map_or(expectation.start, |frame| frame.painted);
+        frames
+            .iter()
+            .filter(|frame| frame.t_us >= first.t_us)
+            .position(|frame| (frame.painted - before).abs() > POSITION_EPSILON)
+            .map(|position| position + 1)
+    });
+    let m7 = frames.iter().filter(|frame| frame.clamped).count();
+
+    let mut failures = Vec::new();
+    if !m1_frames.is_empty() {
+        failures.push(format!("M1 = {} (frames {:?})", m1_frames.len(), m1_frames));
+    }
+    if let Some(m2) = m2.filter(|m2| *m2 > expectation.targets.m2_max) {
+        failures.push(format!("M2 = {m2:.3} > {}", expectation.targets.m2_max));
+    }
+    match m3 {
+        Some(m3) if m3.abs() > POSITION_EPSILON => failures.push(format!("M3 = {m3:.3}")),
+        None => failures.push("no rest".into()),
+        Some(_) => {}
+    }
+    if let Some(m4) = m4.filter(|m4| *m4 > POSITION_EPSILON) {
+        failures.push(format!("M4 = {m4:.3}"));
+    }
+    if m5 > 0 {
+        failures.push(format!("M5 = {m5}"));
+    }
+    match m6 {
+        Some(m6) if m6 > expectation.targets.m6_max => failures.push(format!("M6 = {m6}")),
+        None if !inputs.is_empty() => failures.push("M6: no frame moved".into()),
+        _ => {}
+    }
+    if m7 > 0 {
+        failures.push(format!("M7 = {m7}"));
+    }
+    if !m8_frames.is_empty() {
+        failures.push(format!("M8 = {} (frames {:?})", m8_frames.len(), m8_frames));
+    }
+
+    Verdict {
+        frames: frames.len(),
+        inputs: inputs.len(),
+        m1: m1_frames.len(),
+        m1_frames,
+        m2,
+        m2_steady_frames,
+        m3,
+        m4,
+        m5,
+        m6,
+        m7,
+        m8: m8_frames.len(),
+        m8_frames,
+        rest_frame: rest,
+        rest_position,
+        expected_distance,
+        pass: failures.is_empty(),
+        failures,
+    }
+}
