@@ -548,7 +548,67 @@ pub(crate) struct TerminalRenderCache {
     rows: RowLayoutCache,
 }
 
+#[cfg(test)]
+impl LayoutCacheKey {
+    pub(crate) fn for_bench(
+        content_generation: u64,
+        dimensions: CellDimensions,
+        base_font: Font,
+        lays_out_the_overscan_row: bool,
+    ) -> Self {
+        Self {
+            content_generation,
+            theme_generation: 0,
+            bounds: Bounds::default(),
+            first_visible_row: 0,
+            last_visible_row: i32::MAX,
+            dimensions,
+            base_font,
+            focused: false,
+            search_highlights: Vec::new(),
+            exited: None,
+            exit_signal: None,
+            default_cursor_shape: CursorShape::Block,
+            cursor_color_override: None,
+            integrated_glyphs_enabled: true,
+            color_emoji_enabled: true,
+            minimum_contrast: 0.0,
+            lays_out_the_overscan_row,
+        }
+    }
+}
+
+#[cfg(test)]
+impl LayoutState {
+    pub(crate) fn with_overscan_above(mut self, above: Option<LayoutState>) -> Self {
+        self.overscan_above = above.map(Box::new);
+        self
+    }
+}
+
+#[cfg(test)]
+pub(crate) static ROW_LAYOUTS_BUILT: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
 impl TerminalRenderCache {
+    pub(crate) fn current_layout(&self, key: &LayoutCacheKey) -> Option<Arc<LayoutState>> {
+        self.layout
+            .as_ref()
+            .filter(|(cached, _)| cached == key)
+            .map(|(_, layout)| layout.clone())
+    }
+
+    pub(crate) fn rebuild_layout(
+        &mut self,
+        key: LayoutCacheKey,
+        build: impl FnOnce(&mut RowLayoutCache) -> LayoutState,
+    ) -> Arc<LayoutState> {
+        self.layout = None;
+        let layout = Arc::new(build(&mut self.rows));
+        self.layout = Some((key, layout.clone()));
+        layout
+    }
+
     #[cfg(test)]
     pub(crate) fn cached_overscan_row(&self) -> Option<bool> {
         self.layout
@@ -766,16 +826,13 @@ impl TerminalElement {
             minimum_contrast: self.minimum_contrast,
             lays_out_the_overscan_row: self.smooth_scroll_offset > px(0.0),
         };
+        if let Some(current) = self
+            .layout_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .current_layout(&key)
         {
-            let cache = self
-                .layout_cache
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some((cached_key, cached_layout)) = cache.layout.as_ref()
-                && *cached_key == key
-            {
-                return cached_layout.clone();
-            }
+            return current;
         }
 
         let cells = content.cells;
@@ -801,37 +858,37 @@ impl TerminalElement {
             .layout_cache
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        cache.layout = None;
-        let mut layout = layout_from_snapshot_cached(
-            LayoutInputs {
-                cells,
-                cursor: cursor_snapshot,
-                selection_range,
-                search_highlights: &self.search_highlights,
-                display_offset,
-                history_size,
-                desired_cols: render_cols,
-                desired_rows: render_rows,
-                first_visible_row,
-                last_visible_row,
-                dims,
-                base_font: self.frame_metrics.base_font.clone(),
-                theme: &theme,
-                palette: &palette,
-                exited: self.exited,
-                exit_signal: self.exit_signal.clone(),
-                integrated_glyphs_enabled: self.integrated_glyphs_enabled,
-                color_emoji_enabled: self.color_emoji_enabled,
-                minimum_contrast: self.minimum_contrast,
-            },
-            &content.row_versions,
-            key.theme_generation,
-            &mut cache.rows,
-        );
-        layout.overscan_above = overscan_above;
-        let layout = Arc::new(layout);
-        cache.layout = Some((key, layout.clone()));
-        layout
+        let theme_generation = key.theme_generation;
+        cache.rebuild_layout(key, |rows| {
+            let mut layout = layout_from_snapshot_cached(
+                LayoutInputs {
+                    cells,
+                    cursor: cursor_snapshot,
+                    selection_range,
+                    search_highlights: &self.search_highlights,
+                    display_offset,
+                    history_size,
+                    desired_cols: render_cols,
+                    desired_rows: render_rows,
+                    first_visible_row,
+                    last_visible_row,
+                    dims,
+                    base_font: self.frame_metrics.base_font.clone(),
+                    theme: &theme,
+                    palette: &palette,
+                    exited: self.exited,
+                    exit_signal: self.exit_signal.clone(),
+                    integrated_glyphs_enabled: self.integrated_glyphs_enabled,
+                    color_emoji_enabled: self.color_emoji_enabled,
+                    minimum_contrast: self.minimum_contrast,
+                },
+                &content.row_versions,
+                theme_generation,
+                rows,
+            );
+            layout.overscan_above = overscan_above;
+            layout
+        })
     }
 }
 
@@ -1351,6 +1408,8 @@ pub(crate) fn layout_from_snapshot_cached(
         let layout = reused.unwrap_or_else(|| {
             let start = cells.partition_point(|cell| cell.point.line.0 < row as i32);
             let end = cells.partition_point(|cell| cell.point.line.0 <= row as i32);
+            #[cfg(test)]
+            ROW_LAYOUTS_BUILT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             Arc::new(build_row(&cells[start..end]))
         });
         let line = row as i32;

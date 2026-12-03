@@ -1,5 +1,6 @@
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
@@ -15,9 +16,10 @@ use crate::bench_harness::{
 
 use super::bench_corpus::{CORPUS_SEED, deterministic_streams};
 use super::element::{
-    CellDimensions, LayoutInputs, RowLayoutCache, base_font, decoration_and_sprite_counts,
-    embedded_mono_cell_metrics, layout_from_snapshot, layout_from_snapshot_cached,
-    overscan_row_layout, paint_decoration_paths, paint_sprite_paths,
+    CellDimensions, LayoutCacheKey, LayoutInputs, LayoutState, ROW_LAYOUTS_BUILT, RowLayoutCache,
+    TerminalRenderCache, base_font, decoration_and_sprite_counts, embedded_mono_cell_metrics,
+    layout_from_snapshot, layout_from_snapshot_cached, overscan_row_layout, paint_decoration_paths,
+    paint_sprite_paths,
 };
 use super::ghostty_session::{
     CellMirror, RUNTIME_LOOP_ATTENTIVE_REASONS, RUNTIME_LOOP_GATE_WAITS, RUNTIME_LOOP_IDLE_WAITS,
@@ -392,6 +394,134 @@ fn shifted_layout_scenario(metrics: &mut Vec<Metric>) -> String {
     shifted_layout_line(p95[0], p95[1])
 }
 
+const USER_SCROLL_DIMS: CellDimensions = CellDimensions {
+    cell_width: px(8.0),
+    line_height: px(16.0),
+};
+const USER_SCROLL_WARMUP: usize = 20;
+const USER_SCROLL_ITERS: usize = 300;
+
+fn user_scroll_frame(
+    cache: &mut TerminalRenderCache,
+    content: &Content,
+    shifted: bool,
+    theme: &crate::theme::TerminalTheme,
+    palette: &ThemePalette,
+) -> Arc<LayoutState> {
+    let key =
+        LayoutCacheKey::for_bench(content.generation, USER_SCROLL_DIMS, bench_font(), shifted);
+    if let Some(current) = cache.current_layout(&key) {
+        return current;
+    }
+    cache.rebuild_layout(key, |rows| {
+        let above = content
+            .overscan_rows
+            .iter()
+            .find(|row| shifted && row.viewport_y == -1)
+            .map(|row| {
+                overscan_row_layout(
+                    &row.cells,
+                    220,
+                    USER_SCROLL_DIMS,
+                    bench_font(),
+                    theme,
+                    palette,
+                    (true, true, 0.0),
+                    0,
+                )
+            });
+        layout_from_snapshot_cached(
+            layout_inputs(content, 220, 60, theme, palette, 0.0),
+            &content.row_versions,
+            0,
+            rows,
+        )
+        .with_overscan_above(above)
+    })
+}
+
+fn scrolled_up_terminal(above: u16, below: u16) -> ghostty::DisplayTerminal {
+    let mut terminal = terminal(220, 60);
+    fill(&mut terminal, 60);
+    for line in 0..=120 {
+        terminal
+            .feed(&scroll_chunk(line))
+            .expect("chunk must parse");
+    }
+    terminal
+        .set_overscan(above, below)
+        .expect("overscan request must apply");
+    terminal
+        .scroll(ghostty::Scroll::Delta(30))
+        .expect("the viewport scrolls into the history");
+    terminal
+}
+
+fn row_layouts_per_frame(before: u64) -> f64 {
+    let built = ROW_LAYOUTS_BUILT.load(Ordering::Relaxed) - before;
+    built as f64 / (USER_SCROLL_WARMUP + USER_SCROLL_ITERS) as f64
+}
+
+fn user_scroll_scenarios(metrics: &mut Vec<Metric>) {
+    let theme = crate::theme::paneflow_dark();
+    let palette = ThemePalette::from_theme(&theme);
+
+    let mut terminal = scrolled_up_terminal(1, 1);
+    let mut publisher = Publisher::default();
+    let content = publisher.publish(&mut terminal).clone();
+    assert!(
+        content.display_offset > 0 && content.overscan_rows.iter().any(|row| row.viewport_y == -1),
+        "the fraction frame sits in the history with a captured row above"
+    );
+    let mut cache = TerminalRenderCache::default();
+    std::hint::black_box(user_scroll_frame(
+        &mut cache, &content, true, &theme, &palette,
+    ));
+    let before = ROW_LAYOUTS_BUILT.load(Ordering::Relaxed);
+    metrics.push(measure(
+        "user_scroll_fraction_220x60",
+        "a 220x60 frame scrolled into the history where only the painted sub-row shift changes: the element's layout cache key holds the content generation and whether the row above is laid out, not the fraction",
+        USER_SCROLL_WARMUP,
+        USER_SCROLL_ITERS,
+        || {
+            std::hint::black_box(user_scroll_frame(&mut cache, &content, true, &theme, &palette));
+        },
+    ));
+    metrics.push(Metric::count(
+        "user_scroll_fraction_220x60_row_layouts_per_frame",
+        "rows",
+        row_layouts_per_frame(before),
+        "row layouts built (cache misses) per user_scroll_fraction_220x60 frame",
+    ));
+
+    let mut terminal = scrolled_up_terminal(3, 3);
+    let mut publisher = Publisher::default();
+    let mut cache = TerminalRenderCache::default();
+    let mut upward = true;
+    let before = ROW_LAYOUTS_BUILT.load(Ordering::Relaxed);
+    metrics.push(measure(
+        "user_scroll_row_cross_220x60_overscan_3x3",
+        "a one-row viewport move of a 220x60 terminal in the history with a {3, 3} overscan request: scroll, publish, then the element's cached layout with the row above laid out",
+        USER_SCROLL_WARMUP,
+        USER_SCROLL_ITERS,
+        || {
+            let delta = if upward { 1 } else { -1 };
+            upward = !upward;
+            terminal
+                .scroll(ghostty::Scroll::Delta(delta))
+                .expect("the viewport moves one row");
+            let content = publisher.publish(&mut terminal);
+            std::hint::black_box(user_scroll_frame(&mut cache, content, true, &theme, &palette));
+        },
+    ));
+    metrics.push(Metric::count(
+        "user_scroll_row_cross_220x60_overscan_3x3_row_layouts_per_frame",
+        "rows",
+        row_layouts_per_frame(before),
+        "row layouts built (cache misses) per user_scroll_row_cross_220x60_overscan_3x3 frame",
+    ));
+}
+
 fn service_tail_scenarios(metrics: &mut Vec<Metric>) {
     for (name, bytes) in [
         (
@@ -746,6 +876,7 @@ fn terminal_pipeline_benchmark() {
     let acc_delta = layout_scenario(&mut metrics, &sample);
     incremental_layout_scenarios(&mut metrics);
     let shifted_layout = shifted_layout_scenario(&mut metrics);
+    user_scroll_scenarios(&mut metrics);
     service_tail_scenarios(&mut metrics);
     line_text_scenario(&mut metrics);
     render_thread_lookups(&mut metrics);
