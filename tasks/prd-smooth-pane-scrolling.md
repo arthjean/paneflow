@@ -1,0 +1,927 @@
+[PRD]
+# PRD: Smooth Pane Scrolling
+
+Status: READY. Created 2026-12-03. Owner: Arthur Jean.
+
+## Problem Statement
+
+Scrolling a Paneflow pane is less fluid and less pleasant than scrolling the chat of Zeron, a desktop agent app Arthur uses daily (Arthur, 2026-12-03). Scrolling back through agent output is how a Paneflow user reads what an agent did, so every user who reads a pane meets this. The code shows why:
+
+- A mouse wheel notch jumps 3 rows (times `terminal.scroll_multiplier`) in a single frame, with no motion in between (`src-app/src/terminal/input.rs:1480-1498`, test `view.rs:2804-2819`).
+- On Linux there is no kinetic scrolling after a touchpad flick: the vendored GPUI Wayland backend ignores `axis_stop` (`vendor/gpui_linux/src/linux/wayland/client.rs:2779`) and marks every scroll event `TouchPhase::Moved` (`:2758,2771`), so the app cannot know when the fingers lift. On X11 a touchpad arrives as wheel lines (`vendor/gpui_linux/src/linux/x11/client.rs:2593`) and never gets the pixel offset.
+- The terminal's touchpad pixel offset can stutter. `scroll_smoothly` applies the new sub-row fraction at once (`input.rs:1507-1521`) while the whole rows travel asynchronously to the engine thread (`terminal/ghostty_session/mod.rs:759-764`). Nothing compensates rows still in flight, so a frame can combine the new fraction with the old rows.
+- Rows can be lost: a `Scroll(Delta)` message is dropped when 256 control messages are pending (`ghostty_session/mailbox.rs:192-193`, `mod.rs:65`), while `scroll_smoothly` has already consumed the remainder (`input.rs:1513-1519`).
+- A touchpad gesture can leave the grid at a fractional row until the next key press (`input.rs:1475`).
+- The markdown viewer, code editor, diff body and file tree scroll with GPUI's default jump. The one smooth path, `src-app/src/widgets/smooth_scroll.rs` (exponential glide, 60 ms), serves only the settings window and the shortcuts list, where Arthur tuned it and likes it.
+
+**Why now:** Arthur asked for it (2026-12-03), and the pieces a rigorous design needs already exist and were verified for this PRD:
+
+- an absolute scroll message, `ScrollToViewportRow`, that is idempotent and can be re-sent safely, and that updates in place when it is the last queued message (`mailbox.rs:166-171`);
+- symmetric engine overscan up to 64 rows (`crates/paneflow-terminal-ghostty/src/snapshot.rs:73-84`, `limits.rs:5`);
+- a pure glide model already liked in Settings;
+- a headless desktop route (Xvfb and Mesa lavapipe) that CI already runs (`.github/workflows/run_tests.yml:325-359`).
+
+## Overview
+
+Build one scroll model designed for Paneflow, prove it with numbers before and after, and plug every scrolling pane into it. No code, constant table or test is copied from Zeron or zgx: their source is read for principles only (see Zeron References), and every Paneflow constant comes from Paneflow's own evidence, another named source, or an assumption the harness validates.
+
+The design has five parts:
+
+1. **A measurement harness first (EP-001).** A pure crate `crates/paneflow-scroll` defines input traces, painted-frame logs, seeded synthetic generators and the smoothness metrics M1 to M8. A debug-only frame probe logs what each frame actually painted, and a debug-only IPC method replays a trace into a pane through the real event path. A script runs the dev build under Xvfb with lavapipe, replays the suite and scores it. agent-desktop takes the screenshots. The first run records today's behavior as the baseline.
+2. **A shared, deterministic model (EP-002).** Time is injected, never read from a clock, so every test is exact and frame-rate independent.
+   - *Notch glide.* A lone notch follows the existing widget's first-order glide (time constant 60 ms), so Settings keeps the feel Arthur tuned. Notches closer than 120 ms keep the current velocity and retarget a critically damped follower, which moves a steadily spun wheel at a steady speed instead of pumping at the notch rate.
+   - *Precise tracking.* Touchpad deltas are buffered and sampled on each frame a few milliseconds behind the input, never stepping back, so irregular event timing becomes even motion.
+   - *Kinetic fling.* Linux only, from the fingers-lifted signal, with GTK's velocity window and decay so it matches GNOME apps.
+   - *Rest alignment.* Every motion lands on a quantum: a whole terminal row, or a whole device pixel elsewhere.
+   - *Platform policy.* A pure table decides per platform, input kind, reduce motion and "the program reads the wheel".
+3. **Linux input fidelity (EP-003).** A pure Wayland axis-frame interpreter in `paneflow-scroll` turns `axis_source`, `axis_value120`, `axis_stop` and `frame` into scroll deltas with real `Started` and `Ended` phases. The vendored `gpui_linux` calls it. A headless sway check injects finger strokes and wheel notches through `zwlr_virtual_pointer_v1`.
+4. **The terminal's row-aware layer (EP-004, EP-005).** This is the part specific to Paneflow.
+   - The terminal view keeps one absolute target position. The asynchronous libghostty runtime follows it through `ScrollToViewportRow`, re-sent on the next frame whenever the queue refuses it.
+   - The painted shift is computed as target minus published position, clamped to the overscan rows captured above and below. That fixes the stutter and the lost rows.
+   - Notches glide and rest on a whole row. Touchpad strokes track per pixel and settle on the nearest row. A Linux fling lands exactly on a row by adjusting its decay target.
+   - Programs that read the wheel (mouse reporting, alternate scroll) keep today's translation untouched.
+5. **The other panes (EP-006), then hardware proof on macOS (EP-007) and Windows (EP-008).** The settings widget moves onto the crate, then the markdown viewer, diff body, code editor and file tree adopt it. Real device traces (EP-009) are optional and wait for Arthur's recording.
+
+Under Paneflow's `reduce_motion` setting every part of this behavior turns off: notches and touchpad move whole rows instantly, nothing glides, resamples or flings, and a toggle takes effect on the next frame without restart.
+
+### Verification policy
+
+Arthur requires automation first:
+
+- **agent-desktop for every visual or manual pass.** Every pass that would otherwise need a human eye runs with agent-desktop. Arthur performs a pass only when no automated route can establish a criterion, and the story names that criterion and why.
+- **Where agent-desktop can act on Paneflow.** agent-desktop sees no accessibility tree in GPUI apps, refuses pointer input to native Wayland windows, and sends wheel input only with `--headed` (agent-desktop 1.4.0 skill, platform guide). Visual passes therefore target a dev instance on an Xvfb display: screenshots there need no portal consent, and `--headed` wheel input there never reaches Arthur's desktop.
+- **Asking before `--headed`.** The agent-desktop rule still applies: the agent asks Arthur once per session before its first `--headed` call.
+- **Arthur's known unavoidable actions:**
+  - booting Windows and starting the agent session (US-033);
+  - granting macOS Accessibility and Screen Recording to the agent's terminal if the rented Mac lacks them (US-031);
+  - recording real device traces, which is optional (US-008).
+- **Evidence location.** All evidence lives under `tasks/evidence/smooth-scroll/`, which is local and untracked (AGENTS.md).
+
+## Goals
+
+| Goal | Baseline | Target | Measured by |
+|---|---|---|---|
+| Wheel notches move smoothly | A notch moves its whole distance in 1 frame (`input.rs:1492-1498`) | Lone notch: M6 = 1 and M1 = 0. Steady spin: M2 at most 0.20 | check script (US-005) on the replay suite |
+| No stutter from the async engine | Unmeasured; the race exists in code | M8 = 0 | probe (US-003) |
+| Panes rest crisp | Touchpad can rest at a fractional row (`input.rs:1475`) | M4 = 0 (terminal: whole row; other panes: whole device pixel) | probe |
+| No lost distance | Rows dropped when the control queue is full | M3 = 0 for every trace, and in the full-queue test | probe and view test |
+| No idle cost | Idle desktop renders 1 to 2 times per 2 s sweep (`bench/README.md:1195-1196`) | M5 = 0 and I1 holds | probe and `system.counters` |
+| Linux kinetic scrolling | None | A Wayland finger stroke released at 40 px/s or more flings and rests on a whole row | replay and probe (US-021); real Wayland phases by the sway E2E (US-015) |
+| Reduce motion honored | Terminal drops the pixel offset only (`DESIGN.md` 4.8) | Zero intermediate frames for any input with `reduce_motion` on | view tests and probe |
+
+Measured baseline (US-005): `tasks/evidence/smooth-scroll/2026-12-03-baseline/report.json` (local, untracked evidence), from `scripts/check-scroll-smoothness.sh --record-only` on `c21ca1a0` plus the uncommitted EP-001 harness, before any EP-004 change. On Xvfb with lavapipe the frame interval median is 32.0 ms (344 samples). 8 of 28 suite traces meet every target. A lone notch moves in 1 frame with M1 = 0; notch-train M2 ranges from 0 to 1.0; touchpad strokes rest up to 11.3 px off a row (M4); M8 reaches 4 and is above 0 on 5 strokes and 1 notch train; M1 is at most 1; M5 = 0 and I1 holds (62 root renders in the 30 s window before the suite, 0 after). The pixel oracle finds 0 differing pixels between two instant routes to the same position.
+
+## Success Metrics
+
+Each metric is computed by `scroll-metrics` (US-002) from a probe log.
+
+- **Painted position:** the published display offset in rows times the line height, plus the painted shift, in logical pixels from the live bottom (terminal), or the scroll offset (other panes).
+- **Steady window:** every frame from P2 (120 ms) after the first input to the last input. The first notch of a spin starts at rest (D2), so evenness is judged once the spin behavior applies.
+- **Rest:** the first frame after which the model requests no frame and the position sits on a quantum.
+
+The metrics:
+
+- **M1 backward steps:** frames whose painted position moves against the input direction of the current run of inputs. Target 0.
+- **M2 evenness:** max over the steady window of `|step / mean_step - 1|`; a zero step counts. Target at most 0.20 (P3) for constant-rate input.
+- **M3 conservation:** rest position minus the expected distance (the sum of input, rounded to the quantum per D15). Target 0.
+- **M4 rest alignment:** distance of the rest position from the nearest quantum. Target 0.
+- **M5 model frames after rest:** probe frame records requested by the scroll model after rest. Target 0.
+- **M6 response:** frames from the input event to the first frame that moves. Target 1.
+- **M7 clamped frames:** frames where the painted shift was clamped to the overscan. Target 0 on the replay suite.
+- **M8 render consistency:** frames where `|painted delta - model delta|` exceeds 1 device pixel. Target 0.
+- **I1 idle renders:** `root_renders` from `system.counters` over a 30 s window after the suite, compared with the same window before it. Target: after at most before plus 1. The idle desktop measured 16 to 17 renders per 30 s window (`bench/README.md:1187`), so one render is the observed spread (A13).
+
+## Research Findings
+
+- **R1 Today's terminal path.** The terminal handler is `input.rs:1412`. The painted shift uses only the row above (`terminal/element/mod.rs:1768-1817,1949`), and a fraction-only frame reuses the cached layout because the cache key holds only a yes/no shift flag (`element/mod.rs:767`). Every scroll message publishes a frame at once (`ghostty_session/commands.rs:110-129`).
+- **R2 Engine primitives.**
+  - Queue handling: `ScrollToViewportRow` updates in place when the last queued message is also a `ScrollToViewportRow`, and otherwise follows the 256-message control limit, which refuses it with `Full` (`mailbox.rs:166-171,192-193`).
+  - Absolute target: `restore_display_offset(target)` computes the viewport row from the history size (`session_backend.rs:152-157`).
+  - Overscan: `set_overscan(above, below)` accepts up to 64 rows each (`snapshot.rs:73-84`). Paneflow sets `(1, 1)` (`ghostty_session/mod.rs:82`). A bottom viewport gets no row below (`crates/paneflow-terminal-ghostty/tests/display_terminal.rs:310-318`).
+- **R3 The existing smooth widget** `smooth_scroll.rs`:
+  - Constants and input kinds: `GLIDE_SECONDS = 0.06`, `SETTLED_PX = 0.5`, `WHEEL_LINE = 20 px` (`:12-14`); kinds `Glide`, `Track` and `Jump` (`:17-33`); a frame-rate independent `1 - exp(-dt / tau)` step (`:81-94`).
+  - Scheduling and input: frames via `window.request_animation_frame()` (`:138-140`); a capture-phase `wheel_layer` (`:179-212`).
+  - Trait: `ScrollableHandle` (`widgets/scrollbar.rs:11-36`) is implemented for `ScrollHandle`, `ListState` and the code editor's `CodeScroll` (`app/diff_dock/code/element.rs:474-490`), not for `UniformListScrollHandle`.
+- **R4 Reduce motion.** It is a Paneflow setting, not the OS setting: `reduce_motion_enabled()` (`crates/paneflow-config/src/schema/config.rs:595`), applied at startup (`app/bootstrap.rs:704`) and live on a Settings change or a config reload (`app/settings.rs:311,649`). GPUI's flag is set only by the app (zed `crates/gpui/src/app.rs:1436-1444` at c016f436). The contract lives in `DESIGN.md` 4.8.
+- **R5 Platform input.**
+  - Wayland and X11: Wayland wheel notches become `Lines` of 3 per detent and touchpad values `Pixels` times 3 (`client.rs:2655-2779`); X11 smooth scrolling is always `Lines` with the default phase (`x11/client.rs:2527-2595`).
+  - macOS: GPUI maps Began to `Started`, Ended to `Ended` and momentum to `Moved` (zed `gpui_macos/events.rs:270-285`).
+  - Windows: notch lines use `SPI_GETWHEELSCROLLLINES` (`gpui_windows/events.rs:570-588`), and precision touchpads go through DirectManipulation with inertia (`direct_manipulation.rs:44,330`).
+- **R6 Wayland protocol** ([wayland.app, wl_pointer](https://wayland.app/protocols/wayland)):
+  - `axis_stop` exists for kinetic scrolling and is always sent for `finger` sources; clients must not rely on it for wheel, tilt or continuous sources.
+  - `axis_value120` (v8) replaces the deprecated `axis_discrete`.
+  - `frame` groups the events of one hardware step.
+- **R7 GTK4 kinetic scrolling.**
+  - Velocity is taken from smooth events only, as the distance of the last 150 ms (`SCROLL_CAPTURE_THRESHOLD_MS`) divided by the time between its first and last event, and the gesture ends on the stop event or a 50 ms hold timeout ([gtkeventcontrollerscroll.c](https://raw.githubusercontent.com/GNOME/gtk/main/gtk/gtkeventcontrollerscroll.c)).
+  - Deceleration is exponential with `DECELERATION_FRICTION = 4` ([gtkscrolledwindow.c](https://raw.githubusercontent.com/GNOME/gtk/main/gtk/gtkscrolledwindow.c), [gtkkineticscrolling.c](https://raw.githubusercontent.com/GNOME/gtk/main/gtk/gtkkineticscrolling.c)).
+  - The rest position is rounded to a whole pixel, and any new scroll event or pointer motion cancels the fling.
+- **R8 Browsers.**
+  - Chromium retargets a running wheel animation from the current position, keeping the current velocity as the new curve's initial slope ([scroll_offset_animation_curve.cc](https://chromium.googlesource.com/chromium/src/+/refs/heads/main/cc/animation/scroll_offset_animation_curve.cc)).
+  - Firefox's spring model treats wheel events closer than `continuousMotionMaxDeltaMS = 120` as continuous motion ([2017 patch](https://reviewboard.mozilla.org/r/182860/diff)).
+- **R9 Terminals.** Ghostty scrolls by whole rows ([discussion #3206](https://github.com/ghostty-org/ghostty/discussions/3206)). kitty 0.46 added `pixel_scroll` for the scrollback only, not for programs that read the mouse ([changelog](https://sw.kovidgoyal.net/kitty/changelog/)).
+- **R10 Reduced motion.**
+  - WCAG 2.3.3 says motion added to scrolling is not essential and must be possible to turn off ([W3C](https://www.w3.org/WAI/WCAG22/Understanding/animation-from-interactions.html)).
+  - Firefox applies the OS reduced-motion setting as `general.smoothScroll=false` ([bug 1753565](https://bugzilla.mozilla.org/show_bug.cgi?id=1753565)).
+- **R11 Wayland test injection.** `zwlr_virtual_pointer_v1` sends `axis`, `axis_source`, `axis_stop`, `axis_discrete` and `frame`, but no `value120`. Sway implements it, Mutter does not ([wayland.app](https://wayland.app/protocols/wlr-virtual-pointer-unstable-v1)).
+- **R12 Headless desktop.**
+  - Both Xvfb and sway headless with lavapipe ran the release desktop; Xvfb was kept for CI because the job was shorter (`bench/README.md:1152-1194`, run 37198169856).
+  - IPC exposes `system.counters` with `root_renders` there, and the CI job installs `xdotool`.
+- **R13 agent-desktop 1.4.0 on Linux.**
+  - GPUI apps expose no AT-SPI tree, so only screenshots work on them.
+  - Wayland per-window capture is unsupported and display capture goes through a consent portal; headed pointer input is refused on native Wayland windows and allowed on X11 clients.
+  - `mouse-wheel` needs `--headed` and sends whole lines (`agent-desktop skills get platform`, `agent-desktop mouse-wheel --help`).
+- **R14 Probe and gate patterns.**
+  - Probes are `#[cfg(debug_assertions)]` helpers reading an env var (`terminal/element/pixel_probe.rs:7-50`, `terminal/view.rs:163-167`, `latency_harness.rs:17-21`).
+  - A unit test writes a gate measurement to `PANEFLOW_GATE_*_OUT` (`crates/paneflow-host/src/host/tests.rs:3016-3027`), which `scripts/perf-gates.sh:88-91` collects against budgets in `crates/paneflow-host/tests/persistent_baseline/gates.rs`.
+  - Allocation budgets are compared with `ALLOCATION_TOLERANCE = 0.01` (`gates.rs:3`), and each budget records its margin rationale (`gates.rs:114-214`).
+- **R15 Vendored crate tests.** `vendor/gpui_linux` is not a workspace member and its dev-dependencies are removed (`vendor/gpui_linux/Cargo.toml` header), so tests written inside it never run in CI.
+
+## Zeron References
+
+These pages are reading material for principles. An implementer reads them to understand the problem a mechanism solves, then designs Paneflow's own mechanism. No code, constant table or test may be copied, translated or paraphrased line by line. zgx is MIT licensed and pinned by Zeron at `95e8d09ea1d50ac2e2a59e2384d5360168998659`. Zeron is at `e0405d4f0dd674c08410084ad70b4c975ff129d6`.
+
+| Principle | Where Zeron/zgx shows it | Used by |
+|---|---|---|
+| Easing the remaining distance makes a spun wheel pump; hand the distance over at a steady rate instead | [scroll_resample.rs#L53-L60](https://github.com/zeronsh/zgx/blob/95e8d09ea1d50ac2e2a59e2384d5360168998659/crates/zgx-desktop/src/scroll_resample.rs#L53-L60), [#L208-L246](https://github.com/zeronsh/zgx/blob/95e8d09ea1d50ac2e2a59e2384d5360168998659/crates/zgx-desktop/src/scroll_resample.rs#L208-L246) | US-009 |
+| Smoothness asserted as step evenness against the mean, under steady and jittered spins | [scroll_resample.rs#L454-L497](https://github.com/zeronsh/zgx/blob/95e8d09ea1d50ac2e2a59e2384d5360168998659/crates/zgx-desktop/src/scroll_resample.rs#L454-L497) | M2, US-002 |
+| Hand-driven event intervals wander by about 25% at the median and 50% to 70% at p75 | [scroll_resample.rs#L28-L34](https://github.com/zeronsh/zgx/blob/95e8d09ea1d50ac2e2a59e2384d5360168998659/crates/zgx-desktop/src/scroll_resample.rs#L28-L34) | P14, US-001 |
+| Steps in whole pixels keep text on the pixel grid | [scroll_resample.rs#L312-L345](https://github.com/zeronsh/zgx/blob/95e8d09ea1d50ac2e2a59e2384d5360168998659/crates/zgx-desktop/src/scroll_resample.rs#L312-L345) | US-009, D3 |
+| Precise input sampled a short delay behind, on display frames, never stepping back; a pause ends a stroke | [scroll_resample.rs#L10-L48](https://github.com/zeronsh/zgx/blob/95e8d09ea1d50ac2e2a59e2384d5360168998659/crates/zgx-desktop/src/scroll_resample.rs#L10-L48), [#L266-L305](https://github.com/zeronsh/zgx/blob/95e8d09ea1d50ac2e2a59e2384d5360168998659/crates/zgx-desktop/src/scroll_resample.rs#L266-L305), [#L412](https://github.com/zeronsh/zgx/blob/95e8d09ea1d50ac2e2a59e2384d5360168998659/crates/zgx-desktop/src/scroll_resample.rs#L412) | US-010 |
+| The app computes its own fling on Linux, where the OS provides none, and rests on a whole device pixel | [touch.rs#L22-L31](https://github.com/zeronsh/zgx/blob/95e8d09ea1d50ac2e2a59e2384d5360168998659/crates/zgx-desktop/src/touch.rs#L22-L31), [#L404-L511](https://github.com/zeronsh/zgx/blob/95e8d09ea1d50ac2e2a59e2384d5360168998659/crates/zgx-desktop/src/touch.rs#L404-L511) | US-011 |
+| Platform policy: no notch easing on macOS, elastic edges on macOS only, Windows precision touchpads detected from non-multiple-of-120 deltas | [application.rs#L2464](https://github.com/zeronsh/zgx/blob/95e8d09ea1d50ac2e2a59e2384d5360168998659/crates/zgx-desktop/src/application.rs#L2464), [#L4665](https://github.com/zeronsh/zgx/blob/95e8d09ea1d50ac2e2a59e2384d5360168998659/crates/zgx-desktop/src/application.rs#L4665), [#L9417](https://github.com/zeronsh/zgx/blob/95e8d09ea1d50ac2e2a59e2384d5360168998659/crates/zgx-desktop/src/application.rs#L9417), [scrollers.rs#L82-L111](https://github.com/zeronsh/zgx/blob/95e8d09ea1d50ac2e2a59e2384d5360168998659/crates/zgx-desktop/src/scrollers.rs#L82-L111) | US-012, D8 |
+| A pinned "follow the end" view moves only on content growth; any user offset decides whether the pin holds | [compose.rs#L8618-L8644](https://github.com/zeronsh/zgx/blob/95e8d09ea1d50ac2e2a59e2384d5360168998659/crates/zgx/src/compose.rs#L8618-L8644) | US-024 |
+| Counterexample: zgx's own terminal scrolls whole rows instantly; Zeron's smoothness is not in its terminal | [zgx-terminal view.rs#L1253-L1297](https://github.com/zeronsh/zgx/blob/95e8d09ea1d50ac2e2a59e2384d5360168998659/crates/zgx-terminal/src/view.rs#L1253-L1297) | Problem framing |
+| Transcript list settings (follow end, overscan, snap) and the delayed "away from end" state | [transcript.luau#L2248-L2264](https://github.com/zeronsh/zeron/blob/e0405d4f0dd674c08410084ad70b4c975ff129d6/apps/zgx/ui/ds/transcript.luau#L2248-L2264), [#L1998-L2008](https://github.com/zeronsh/zeron/blob/e0405d4f0dd674c08410084ad70b4c975ff129d6/apps/zgx/ui/ds/transcript.luau#L1998-L2008) | Non-Goals (indicator) |
+
+Where a Paneflow parameter coincides with a zgx value, the Parameters table names an independent source or lists it as an assumption the harness validates.
+
+## Parameters
+
+| ID | Parameter | Value | Source |
+|---|---|---|---|
+| P1 | Lone-notch glide time constant `tau` | 60 ms | `smooth_scroll.rs:12`, the feel Arthur tuned in Settings |
+| P2 | Spin window (notches closer than this are one motion) | 120 ms | Firefox `continuousMotionMaxDeltaMS = 120` (R8) |
+| P3 | Evenness threshold (M2) | 0.20 | Assumption A5, validated by US-009 and US-010 |
+| P4 | Stroke-end quiet window | 50 ms | GTK `HOLD_TIMEOUT_MS = 50` (R7) |
+| P5 | Precise sampling delay bounds | 4 to 20 ms, tracking the measured event interval | Assumption A5, validated by US-010 |
+| P6 | Fling velocity window | 150 ms | GTK `SCROLL_CAPTURE_THRESHOLD_MS` (R7) |
+| P7 | Fling decay | `v(t) = v0 * exp(-4 t)`, time constant 250 ms | GTK `DECELERATION_FRICTION = 4` (R7) |
+| P8 | Minimum fling speed | 40 px/s | Assumption A7, validated by US-011 |
+| P9 | Initial terminal overscan rows | 3 above, 3 below; raised up to the engine cap of 64 if M7 is not 0 | Assumption A4, validated by US-018 and US-020 |
+| P10 | Rest quantum | Terminal: 1 row. Other panes: 1 device pixel | D3; GTK rounds rest to a whole pixel (R7) |
+| P11 | Settle threshold | 0.5 device pixel, applied to the painted position whatever the quantum | `smooth_scroll.rs:13` |
+| P12 | Lines per notch | Unchanged from the platform layer (3 on Linux, `SPI_GETWHEELSCROLLLINES` on Windows) | R5 |
+| P13 | Settle bound | A settle (P1 glide to the nearest quantum) rests within `60 ms * ln(d / P11)` plus one frame, d being the distance to the quantum | Derived from P1 and P11 |
+| P14 | Generator jitter levels | 0%, 25% and 50% of the event interval | Assumption A11 |
+| P15 | Replay bounds | 60 s and 10,000 events per call | Assumption sized for the suite (longest generated trace 2 s). Technical correction (EP-001): one IPC request is capped at 256 KiB (`paneflow_ipc_client::MAX_FRAME_BYTES`), about 3,300 trace events, so the client cuts a longer trace before the 10,000-event bound; the handler still enforces both bounds, and the count bound is proven by a unit test |
+
+## Technical Decisions
+
+- **D1 A pure crate `crates/paneflow-scroll`.**
+  - *Options:* grow the model inside `src-app/src/widgets`, or a new GPUI-free crate.
+  - *Choice:* a crate with injected time and no GPUI or platform dependency.
+  - *Evidence:* tests must assert outcomes without wall-clock budgets (AGENTS.md, `scripts/check-test-wallclock.sh`); the widget's glide is already pure (R3); `gpui_linux` needs the Wayland interpreter in code that CI tests, which the vendored crate is not (R15).
+- **D2 Notch model.**
+  - *Options:*
+    - keep the first-order glide (pumps during spins);
+    - a fixed-duration eased curve per notch (Chromium style, with a duration table);
+    - first-order at rest plus a velocity-continuous critically damped follower within the spin window.
+  - *Choice:* the third. At rest a notch of distance D starts with velocity D / tau, which makes the critically damped response exactly `D * (1 - exp(-t / tau))`, the widget's current curve. Within P2 of the previous notch, a notch only moves the target and keeps the velocity, so a staircase of targets is tracked by a second-order low-pass with steady speed. A notch against the current motion drops the remaining distance of the old direction and starts at rest.
+  - *Evidence:* R3 (feel to preserve), R8 (velocity kept on retarget, 120 ms continuity), the zgx pumping principle (Zeron References).
+- **D3 Rest quantum** (default pending Q1 for touchpad strokes).
+  - *Choice:* the terminal rests on a whole row; other panes rest on a whole device pixel.
+  - *Evidence:*
+    - Ghostty and zgx's terminal rest on whole rows (R9, Zeron References), and a fractional rest today persists until a key press (`input.rs:1475`).
+    - Selection and hit testing work in cells (`element/mod.rs:1768-1772` moves the grid origin).
+    - GTK rounds rest to a whole pixel (R7).
+- **D4 Absolute target, re-sent until accepted.**
+  - *Choice:* the terminal view keeps one target position in rows. The wheel path sends only `ScrollToViewportRow` (through `restore_display_offset`), never `Scroll(Delta)`. When the queue refuses it with `Full`, the view keeps the target and sends it again on the next frame; it stops on `Disconnected`. The painted shift is `(target - published) * line_height`, clamped to the captured overscan.
+  - *Evidence:* R1, R2, the race and the queue drop in the Problem Statement. The message is absolute, so a repeat cannot add distance.
+- **D5 Symmetric overscan.**
+  - *Choice:* the element lays out and paints rows below as well as above, starting from P9 (an assumption, A4).
+  - *Evidence:* R2; the element paints only the row above today (R1).
+- **D6 Precise input resampled on frames.**
+  - *Choice:* buffer touchpad deltas with arrival time and sample on each frame at a delay that tracks the event interval within P5, never moving backward, applying everything after P4 of silence.
+  - *Evidence:* the zgx principle (Zeron References); acceptance by M2 and M1 on synthetic traces (US-010). GPUI's `ScrollEvent` carries no timestamp, so arrival time is used (A9).
+- **D7 Kinetic fling only on Linux Wayland.**
+  - *Choice:* velocity is computed as GTK does (R7), the distance of the last P6 divided by the time between its first and last event, and decays per P7.
+  - *Evidence:*
+    - the protocol defines `axis_stop` for exactly this (R6) and GTK flings on it (R7);
+    - macOS and Windows deliver OS momentum as `Moved` events (R5), which are tracked;
+    - X11 has no phases (R5), so it gets no fling.
+- **D8 macOS notches stay instant; Linux and Windows notches glide** (default pending Q2).
+  - *Evidence:* zgx disables notch easing on macOS after measuring AppKit, where a notch moves its whole step at once (Zeron References). This is the thinnest evidence in the PRD.
+- **D9 Wayland phases through a pure interpreter.**
+  - *Choice:* the frame-grouping and phase logic lives in `paneflow-scroll::wayland_axis`; `vendor/gpui_linux` depends on it by path and its header records the patch.
+  - *Evidence:* R5, R6, R15.
+- **D10 Keep GPUI's times-3 factor on Wayland pixel deltas** (pending Q3).
+  - *Evidence:* no source establishes a better factor; it matches Zed and today's speed, and `terminal.scroll_multiplier` already tunes speed.
+- **D11 Reduce motion.**
+  - *Choice:* Paneflow's `reduce_motion` setting turns every new behavior off and applies live.
+  - *Evidence:* R4, R10, Arthur's instruction (2026-12-03). Following the OS setting is a separate change (Non-Goals).
+- **D12 Verification stack.**
+  - *Choice:* deterministic crate tests at 60, 120 and 144 Hz, then replay through the real event path with probe metrics on a dev build under Xvfb and lavapipe, agent-desktop screenshots and `--headed` wheel input on that Xvfb display, and sway headless for the Wayland input layer.
+  - *Evidence:* R12, R13, the Verification policy.
+- **D13 Debug-only instruments.**
+  - *Choice:* the probe, the input recorder and the `debug.scroll_replay` IPC method compile only with `debug_assertions`, the replay also requires `PANEFLOW_IPC_SCRIPTING=1`, and release builds expose none of them.
+  - *Evidence:* R14; `surface.send_text` is already gated by `PANEFLOW_IPC_SCRIPTING` (`crates/paneflow-api/src/methods/surface.rs:505,533`).
+- **D14 Other panes adopt the crate through the widget.**
+  - *Choice:* `smooth_scroll.rs` becomes the GPUI adapter over `paneflow-scroll`; `UniformListScrollHandle` gains a `ScrollableHandle` impl.
+  - *Evidence:* R3.
+- **D15 Fractional notch rows.**
+  - *Choice:* the terminal accumulates notch intent exactly in rows. The glide target is the intent rounded half away from zero, and the difference carries to the next notch in the same direction. A direction change drops the carry.
+  - *Evidence:* D3 (whole-row rest) and M3 (no lost distance).
+
+## Assumptions & Constraints
+
+| ID | Assumption | Risk | Validated by |
+|---|---|---|---|
+| A1 | The engine keeps a scrolled-up viewport on the same content when output arrives | High | US-016 |
+| A2 | When the scrollback evicts old lines, a scrolled-up position can be kept stable (or compensated from published history size) | High | US-016 |
+| A3 | agent-desktop can capture a Paneflow dev window on an Xvfb display and deliver `--headed` wheel input to it | High | US-006. Confirmed 2026-12-03 with agent-desktop 2.7: `screenshot --screen 0` captures the Xvfb display and `mouse-wheel --headed` moves the terminal (probe painted 138 to 207 px). Both need `WAYLAND_DISPLAY` unset and `XDG_SESSION_TYPE=x11`; inherited from a Wayland host session, the wheel is refused with `ACTION_NOT_SUPPORTED` (`wayland_session`). `scripts/check-scroll-smoothness.sh` sets both |
+| A4 | 3 overscan rows on each side give zero clamped frames (M7) on the replay suite | Medium | US-018, US-020 |
+| A5 | Evenness at most 0.20 is reachable for notch spins with gaps from 25 to 120 ms and for touchpad strokes at 60, 90 and 125 Hz with P14 jitter, sampled at 60, 120 and 144 Hz, with P5 delays | Medium | US-009, US-010 |
+| A6 | A debug-injected `PlatformInput::Scroll` leaves the pane in the same state as the view's scroll handler; the platform input path itself is exercised separately by real wheel input through agent-desktop (US-006, US-033) and by Wayland protocol traffic (US-015) | Medium | US-004 |
+| A7 | A 40 px/s fling threshold and GTK's decay feel right to Arthur on GNOME | Low | US-011, Q4 |
+| A8 | `Instant::now()` at the start of a frame is close enough to presentation time for sampling | Low | US-010 metrics |
+| A9 | Event arrival time approximates hardware time well enough; `ScrollEvent` has no timestamp and GPUI core is not vendored | Low | US-010 metrics |
+| A10 | The Xvfb run shows integration faults (race, clamping, lost rows, idle frames) even though Xvfb does not run at 120 or 144 Hz; frame-rate claims at 120 and 144 Hz rest on the crate tests only | Medium | US-005 (records the measured frame interval) |
+| A11 | Jitter of 0%, 25% and 50% of the event interval covers real hand-driven input (zgx's measurements of hand input are the reading material behind these levels) | Low | US-008 real traces, when recorded |
+| A12 | `debug.scroll_replay` leaves the pane in the same state as the view's scroll handler on macOS and Windows, as A6 establishes on Linux | Medium | First criterion of US-031 and US-033 |
+| A13 | The idle render spread of one per 30 s, measured on a release build, also holds for the debug build the check runs; both I1 windows come from the same run | Low | US-005 (reports both windows) |
+
+Constraints:
+
+- Linux, macOS and Windows must all work (AGENTS.md).
+  - Windows-gated code is linted only by the Windows CI leg.
+  - A new item never follows a `mod tests` (AGENTS.md, `clippy::items_after_test_module`).
+- The render thread never blocks (AGENTS.md); the model runs in the frame, the engine on its own thread.
+- No comments in Rust source: intent goes into names, tests, `ARCHITECTURE.md` and `DESIGN.md`.
+- Never stop a Paneflow process by name: the check scripts stop their own tagged instance with `serve stop` and `host stop` or by the PID they started (AGENTS.md).
+
+## Non-Goals
+
+- **Reusing Zeron or zgx code, constants or tests.** Principles only, by Arthur's instruction.
+- **Elastic overscroll (rubber band) at the edges.** Terminal edges are hard limits, zgx keeps it macOS-only, and it adds motion that reduce motion would have to remove.
+- **Paneflow's own momentum on macOS or Windows.** The OS supplies it (R5), and replacing macOS momentum would need a fork of the non-vendored `gpui_macos`.
+- **Kinetic scrolling on X11.** XI2 scrolling has no phases (R5).
+- **Animated keyboard scrolling.** Page Up/Down, jump to prompt and search stay instant: they are frequent actions, and zgx keeps them instant too.
+- **A "new output below" or "jump to latest" indicator.** It is new chrome nobody asked for, and Paneflow has removed persistent aggregate chrome before.
+- **Reading the OS reduced-motion setting.** `reduce_motion` is a Paneflow setting today (R4); following the OS is its own change.
+- **Scroll latching across panes beyond GPUI's hitbox dispatch.** A two-finger gesture rarely moves the pointer.
+- **Command palette, file finder, prompts, path picker, sidebars and agents lists.** These are short, keyboard-driven lists. This PRD covers terminal panes, the markdown viewer, the diff body, the code editor, the file tree and the existing settings and shortcuts surfaces.
+- **GPU pixel-copy scrolling in `vendor/gpui_wgpu`.** A fraction-only frame already reuses the cached layout (R1); revisit only if US-026's gate fails.
+- **Any change to the wheel translation for programs that read it** (mouse reporting, alternate scroll).
+- **Changing the control queue's merge rules in `mailbox.rs`.** D4's re-send makes them sufficient.
+- **Scroll prediction (extrapolating ahead of the input).** The harness makes it testable later.
+- **A new user setting.** `terminal.scroll_multiplier` stays the speed knob and `reduce_motion` the off switch.
+- **Making `scroll_multiplier` apply live**, as it is read once per view (`view.rs:776`).
+
+## Quality Gates
+
+These commands must pass for every user story:
+- `cargo fmt --check` - workspace formatting, mandatory before every commit and push
+- `cargo fmt --all --check` - also formats path dependencies; required when `vendor/**` changes (Windows leg)
+- `cargo clippy --workspace --all-targets --locked -- -D warnings` - lints, test modules included
+- `cargo nextest run --workspace --locked --profile ci` - the CI test runner
+- `bash scripts/check-test-wallclock.sh` - no new wall-clock budget in tests
+- `cargo deny check advisories licenses sources` - when a manifest or `Cargo.lock` changes
+- `bash scripts/perf-gates.sh` - when terminal paint, publish, overscan, or the gates change
+- `bash scripts/check-scroll-smoothness.sh` - once US-005 exists, for every story that changes scroll behavior
+
+## Epics & User Stories
+
+### EP-001: Measurement and Automation Harness
+
+Paneflow can replay scroll input into a real pane, record what each frame painted, score it against M1 to M8 and I1, capture it with agent-desktop, and has recorded today's behavior as the baseline.
+
+**Definition of Done:** `scripts/check-scroll-smoothness.sh` runs unattended on Linux and writes a baseline report with M1 to M8 and I1 for every suite trace, the A3 outcome is recorded in this PRD, and the two baseline bench scenarios exist.
+
+#### US-001: Trace and frame-log formats with seeded generators
+**Description:** As a Paneflow developer, I want a pure crate that defines scroll input traces and painted-frame logs and generates reproducible traces, so that every later story tests against the same inputs.
+
+**Priority:** P0
+**Dependencies:** None
+
+**Acceptance Criteria:**
+- [ ] Given the new member `crates/paneflow-scroll`, when `cargo tree -p paneflow-scroll` runs, then it lists no gpui, wayland, x11, windows or objc crate.
+- [ ] Given an input trace, when it is serialized, then each JSONL line holds a relative time in microseconds, the delta kind (lines or pixels), dx, dy, the phase, and the source.
+- [ ] Given a frame log, when it is serialized, then each JSONL line holds a relative time in microseconds, a surface identifier, the model target, the painted position, the quantum, the overscan rows above and below, and a clamped flag.
+- [ ] Given a seeded generator, when it produces a notch train (gap, jitter, count, lines per notch) twice with the same seed, then both traces are byte-identical.
+- [ ] Given the suite, when it is listed, then it contains notch trains with gaps of 25, 40, 60, 80, 100 and 120 ms at each P14 jitter level.
+- [ ] Given the suite, when it is listed, then it contains touchpad strokes at 60, 90 and 125 Hz event rates at each P14 jitter level, each ending with `Ended`.
+- [ ] Given the suite, when it is listed, then it provides frame clocks at 60, 120 and 144 Hz.
+- [ ] Given a trace line that is not valid JSON, when the loader reads it, then it returns an error naming the line number, without panicking.
+
+#### US-002: Smoothness metrics and the scroll-metrics tool
+**Description:** As a Paneflow developer, I want a tool that scores a frame log against M1 to M8, so that smoothness is judged by numbers.
+
+**Priority:** P0
+**Dependencies:** Blocked by US-001
+
+**Acceptance Criteria:**
+- [ ] Given a frame log and an expectation, when `scroll-metrics <log> --expect <spec>` runs, then it prints a JSON verdict with M1 to M8.
+- [ ] Given every target holds, when `scroll-metrics` finishes, then it exits 0.
+- [ ] Given a frame log in which one frame moves against the input direction, when scored, then M1 reports 1 and the verdict names that frame's index.
+- [ ] Given a frame log whose steady window contains a zero step, when scored, then M2 counts that step.
+- [ ] Given a frame log whose rest is 1 px off a quantum, when scored, then M4 reports 1 px.
+- [ ] Given a frame log with a frame record after rest, when scored, then M5 reports 1.
+- [ ] Given a log line that is not valid JSON, when `scroll-metrics` reads it, then it exits non-zero naming the line number.
+
+#### US-003: Debug-only frame probe and input recorder
+**Description:** As a Paneflow developer, I want a debug build to log every painted scroll frame and every received scroll event, so that metrics are computed from what the user actually saw.
+
+**Priority:** P0
+**Dependencies:** Blocked by US-001
+
+**Acceptance Criteria:**
+- [ ] Given a debug build with `PANEFLOW_SCROLL_PROBE_OUT=<path>`, when a terminal pane paints a frame after a scroll event, then one frame-log record is appended.
+- [ ] Given the same build, when a view driven by `widgets/smooth_scroll.rs` paints a frame while its glide moves, then one frame-log record is appended with that view's identifier.
+- [ ] Given a debug build with `PANEFLOW_SCROLL_TRACE_OUT=<path>`, when the pointer scrolls over a pane, then each received `ScrollEvent` is appended as an input-trace record.
+- [ ] Given a recorded input trace, when it is read, then it contains only times, deltas, kinds, phases and sources.
+- [ ] Given neither variable is set, when panes scroll, then no file is created.
+- [ ] Given the probe and recorder modules, when the app is compiled without `debug_assertions`, then they are compiled out, gated like `terminal/element/pixel_probe.rs`.
+- [ ] Given an unwritable path, when the first record is due, then one warning is logged under a `paneflow::scroll_probe` target and scrolling behaves exactly as without the variable.
+
+#### US-004: Debug-only trace replay into a pane
+**Description:** As a Paneflow developer, I want to replay an input trace into a chosen pane through the real input path, so that automated checks drive scrolling without a physical device.
+
+**Priority:** P0
+**Dependencies:** Blocked by US-001
+
+**Acceptance Criteria:**
+- [ ] Given a debug build with `PANEFLOW_IPC_SCRIPTING=1`, when `debug.scroll_replay` is called with a surface and a trace, then each trace event is dispatched as a platform scroll input at the surface's center at the trace's relative time.
+- [ ] Given a replay call, when the last event is dispatched, then the call returns.
+- [ ] Given one replayed notch and one notch delivered by a view test's simulated `ScrollEvent`, when both settle on the same content, then they leave the same display offset (validates A6).
+- [ ] Given a build without `debug_assertions`, when a client calls `debug.scroll_replay`, then the server answers method not found.
+- [ ] Given `PANEFLOW_IPC_SCRIPTING` is unset, when the method is called, then it is refused with the same error as `surface.send_text`.
+- [ ] Given an unknown surface, when the method is called, then it returns an error naming the surface and dispatches nothing.
+- [ ] Given a trace beyond P15, when the method is called, then it is refused before any dispatch.
+
+#### US-005: Automated smoothness check under Xvfb
+**Description:** As a Paneflow developer, I want one script that runs the replay suite against a real dev instance and scores it, so that smoothness is checked without a human.
+
+**Priority:** P0
+**Dependencies:** Blocked by US-002, US-003, US-004
+
+**Acceptance Criteria:**
+- [ ] Given a Linux host with Xvfb and Mesa lavapipe, when `scripts/check-scroll-smoothness.sh` runs, then it starts the debug desktop and host on an Xvfb display with an isolated `PANEFLOW_HOME`.
+- [ ] Given the running instance, when the script prepares a terminal pane, then it prints through `surface.send_text` at least twice as many numbered lines as the suite's largest travel in rows.
+- [ ] Given the prepared pane, when the script replays every suite trace, then it writes `tasks/evidence/smooth-scroll/<date>/report.json` with M1 to M8 per trace.
+- [ ] Given the run, when the report is written, then it records the measured frame interval of the Xvfb session (A10).
+- [ ] Given the instance is idle before and after the suite, when the script reads `system.counters`, then the report holds I1.
+- [ ] Given the script runs against the commit before EP-004, when it finishes, then its report is kept as the baseline and the Goals table cites its path.
+- [ ] Given the run ends, when the script exits, then it stops its own host and worker with `serve stop` and `host stop` on its `PANEFLOW_HOME` and kills only PIDs it started.
+- [ ] Given Xvfb or the Vulkan adapter fails to start, when the script detects it, then it exits non-zero with the desktop log tail and writes no report.
+
+#### US-006: agent-desktop visual route and pixel oracle
+**Description:** As Arthur, I want every visual pass done by agent-desktop on a virtual display, so that I am not asked to look at the screen.
+
+**Priority:** P0
+**Dependencies:** Blocked by US-005
+
+**Acceptance Criteria:**
+- [ ] Given the dev instance on the US-005 Xvfb display, when the agent runs `agent-desktop screenshot` against that display, then a PNG of the Paneflow window is written under the evidence directory.
+- [ ] Given Arthur approved `--headed` for the session, when the agent runs `agent-desktop mouse-wheel --headed` over the terminal pane on that display, then the probe log shows a display offset change in that pane.
+- [ ] Given two screenshots taken at rest after reaching the same scroll position by two different instant routes, when the script compares the pane region, then 0 pixels differ.
+- [ ] Given agent-desktop cannot capture or inject on the Xvfb display, when the story ends, then the exact `error.code` is in the evidence directory.
+- [ ] Given agent-desktop cannot capture or inject on the Xvfb display, when the story ends, then the check script uses `xwd` and `xdotool` for the missing capability.
+- [ ] Given agent-desktop cannot capture or inject on the Xvfb display, when the story ends, then the A3 row of this PRD states the outcome and Arthur is told which agent-desktop capability is missing.
+
+#### US-007: Baseline bench scenarios for user scrolling
+**Description:** As a Paneflow developer, I want the terminal bench to measure user-driven viewport scrolling, so that the cost of smooth scrolling is measured before and after.
+
+**Priority:** P0
+**Dependencies:** None
+
+**Acceptance Criteria:**
+- [ ] Given `src-app/src/terminal/perf_bench.rs`, when the suite runs, then it includes `user_scroll_fraction_220x60`, a frame where only the painted shift changes.
+- [ ] Given `src-app/src/terminal/perf_bench.rs`, when the suite runs, then it includes `user_scroll_row_cross_220x60_overscan_3x3`, a one-row viewport move with 3 overscan rows on each side.
+- [ ] Given `scripts/bench-terminal.sh` on a clean tree, when run with `--set-baseline`, then both scenarios are recorded in `bench/baselines/linux-x86_64/terminal.json`.
+- [ ] Given `user_scroll_fraction_220x60`, when it runs, then it reports 0 uncached row layouts per frame.
+- [ ] Given a dirty tree, when `--set-baseline` is requested, then the script refuses, as it does today.
+
+Technical correction (2026-12-03): `--set-baseline` refused every terminal run with a CPU share of 0.88 since `e26aec3d`, because `layout_split_request_to_updated_layout` waits on a child process inside the CPU-share window. `9aab0c1a` measures the share before that case, and the baseline now points at it (CPU share 0.99).
+
+---
+
+### EP-002: Shared Scroll Model
+
+`paneflow-scroll` provides a deterministic notch glide, precise-input tracker, Linux fling and platform policy, each proven by metrics on synthetic traces at 60, 120 and 144 Hz.
+
+**Definition of Done:** the crate's tests meet the M1 to M6 targets for every generated trace of the suite at all three frame rates, and the crate reads no clock.
+
+#### US-009: Notch glide
+**Description:** As a user scrolling with a mouse wheel, I want each notch to move smoothly and a fast spin to move at a steady speed, so that scrolling feels fluid instead of jumpy or pulsing.
+
+**Priority:** P0
+**Dependencies:** Blocked by US-001, US-002
+
+**Acceptance Criteria:**
+- [ ] Given the glide at rest, when a notch of distance D arrives at time t0, then at every sampled time t the position equals `target - D * exp(-(t - t0) / P1)` within 0.01 px (f32 arithmetic tolerance).
+- [ ] Given a lone notch, when sampled at 60, 120 and 144 Hz, then M6 = 1.
+- [ ] Given steady notch trains with gaps of 25 to 120 ms at each P14 jitter level, when sampled at 60, 120 and 144 Hz, then M2 is at most P3.
+- [ ] Given any notch sequence in one direction, when the glide rests, then M3 = 0.
+- [ ] Given any notch sequence in one direction, when the glide rests, then M4 = 0.
+- [ ] Given a glide moving down, when a notch up arrives, then the next sampled frame moves up.
+- [ ] Given a target beyond the content bounds, when sampled, then no position leaves `[0, max]` and the glide rests on the bound.
+- [ ] Given the same trace sampled at 60 and 144 Hz, when positions are compared at common times, then they differ by at most P11.
+- [ ] Given a sample, when a counting allocator observes it, then it performs no heap allocation.
+- [ ] Given a delta that is NaN or infinite, when it arrives, then the state is unchanged.
+- [ ] Given a sample time earlier than the previous one, when sampled, then the position does not move.
+
+#### US-010: Precise-input tracker
+**Description:** As a user scrolling with a touchpad, I want the content to follow my fingers evenly at any display refresh rate, so that it never judders or snaps back.
+
+**Priority:** P0
+**Dependencies:** Blocked by US-001, US-002
+
+**Acceptance Criteria:**
+- [ ] Given constant-velocity strokes at 60, 90 and 125 Hz event rates at each P14 jitter level, when sampled at 60, 120 and 144 Hz, then M2 is at most P3.
+- [ ] Given the same strokes, when sampled, then M1 = 0.
+- [ ] Given any stroke, when sampled, then the applied position never lags the received position by more than the current velocity times the P5 upper bound plus 1 px.
+- [ ] Given a stroke whose events stop, when P4 passes without an event, then everything received has been applied.
+- [ ] Given a stroke that ends without a fling, when the settle runs, then the position rests on the nearest quantum within P13 (M4 = 0).
+- [ ] Given an event older than the previous one, when it arrives, then it is applied in arrival order and the position does not move backward.
+
+#### US-011: Kinetic fling
+**Description:** As a Linux user flicking a touchpad, I want the content to keep gliding and slow down like other GNOME apps, so that long scrollback is quick to cross.
+
+**Priority:** P0
+**Dependencies:** Blocked by US-010
+
+**Acceptance Criteria:**
+- [ ] Given a stroke, when its `Ended` arrives, then the fling velocity is the distance of its events in the last P6 divided by the time between the first and last of those events.
+- [ ] Given a stroke ending at P8 or more with the fling enabled by policy, when sampled, then the velocity decays per P7.
+- [ ] Given a fling, when it ends, then it rests on the nearest quantum, its natural stopping point moved by at most half a quantum.
+- [ ] Given a stroke with fewer than two events in the last P6, when `Ended` arrives, then no fling starts and the position settles.
+- [ ] Given a stroke ending below P8, when `Ended` arrives, then no fling starts and the position settles on the quantum.
+- [ ] Given a running fling, when a `Started` event arrives, then the next sample does not move past the current position.
+- [ ] Given a running fling, when a key or button cancel arrives, then the position settles on the nearest quantum.
+- [ ] Given a running fling, when it reaches a content bound, then it stops on the bound with no overshoot.
+- [ ] Given the same flick sampled at 60 and 144 Hz, when both rest, then the rest positions are equal.
+
+#### US-012: Motion policy
+**Description:** As a Paneflow developer, I want one pure table to decide how each platform and input kind behaves, so that every pane applies the same rules.
+
+**Priority:** P0
+**Dependencies:** Blocked by US-009, US-010, US-011
+
+**Acceptance Criteria:**
+- [ ] Given Linux Wayland, when the policy is queried, then notches glide, precise input is resampled, and the fling is Paneflow's own.
+- [ ] Given Linux X11, when the policy is queried, then every input glides as notches and there is no fling.
+- [ ] Given macOS (default pending Q2), when the policy is queried, then notches move instantly, precise input is resampled, and the fling is the OS's.
+- [ ] Given Windows, when the policy is queried, then notches glide, precise input is resampled, and the fling is the OS's.
+- [ ] Given `reduce_motion` on, on any platform, when the policy is queried, then notches move instantly, precise input is applied directly, and there is no own fling.
+- [ ] Given a terminal whose program reads the wheel, when the policy is queried, then it answers "forward to the program" and no glide.
+- [ ] Given every combination of platform, input kind, `reduce_motion` and program-reads-wheel, when the test enumerates them, then each returns exactly one defined behavior.
+- [ ] Given an unrecognized platform, when the policy is queried, then it falls back to instant notches, direct precise input and no fling.
+
+---
+
+### EP-003: Linux Input Fidelity
+
+Wayland scroll events reach Paneflow with real gesture phases, so the model knows when fingers lift.
+
+**Definition of Done:** on a Wayland compositor that sends `axis_stop`, a touchpad stroke reaches the terminal handler as `Started`, `Moved`, then `Ended`, proven by unit tests on the interpreter and by the sway E2E.
+
+#### US-013: Pure Wayland axis-frame interpreter
+**Description:** As a Paneflow developer, I want the Wayland scroll grouping and phase logic in tested pure code, so that the vendored backend's change is small and verified in CI.
+
+**Priority:** P0
+**Dependencies:** Blocked by US-001
+
+**Acceptance Criteria:**
+- [ ] Given frames of `axis_value120` events from a wheel source, when interpreted, then each frame yields line deltas of `value120 / 120 * 3` per axis with phase `Moved`.
+- [ ] Given the first frame of `axis` events from a `finger` or `continuous` source after no gesture, when interpreted, then it yields a pixel delta of `value * 3` with phase `Started`.
+- [ ] Given later frames of the same gesture, when interpreted, then they yield phase `Moved`.
+- [ ] Given a frame containing `axis_stop` for a finger gesture, when interpreted, then it yields phase `Ended`.
+- [ ] Given a finger frame after an `Ended`, when interpreted, then it yields `Started`.
+- [ ] Given a frame with vertical and horizontal values, when interpreted, then it yields one event carrying both components.
+- [ ] Given Shift held, when a vertical value is interpreted, then it is emitted horizontally, as today.
+- [ ] Given an `axis_stop` with no gesture under way, when interpreted, then no event is emitted.
+- [ ] Given a frame with no axis data, when interpreted, then no event is emitted.
+- [ ] Given a `value120` of 0, when interpreted, then no event is emitted.
+
+#### US-014: Wire the interpreter into the vendored Wayland backend
+**Description:** As a Linux Wayland user, I want my touchpad gestures to carry their start and end, so that Paneflow can fling and settle them.
+
+**Priority:** P0
+**Dependencies:** Blocked by US-013
+
+**Acceptance Criteria:**
+- [ ] Given `vendor/gpui_linux/src/linux/wayland/client.rs`, when a `wl_pointer` frame closes, then the emitted `ScrollEvent` takes its delta kind and `touch_phase` from the interpreter.
+- [ ] Given the vendored manifest, when the patch lands, then its header lists the scroll change.
+- [ ] Given the vendored manifest, when the patch lands, then it declares the path dependency on `paneflow-scroll` and the header names it.
+- [ ] Given `git diff --stat` of `vendor/gpui_linux` against the commit before this story, when inspected, then it lists only `src/linux/wayland/client.rs` and `Cargo.toml`.
+- [ ] Given the vendored sources, when `cargo fmt --all --check` runs, then it passes.
+- [ ] Given a compositor binding `wl_pointer` below version 5 (no `axis_source`, no `axis_stop`), when the pointer scrolls, then events are identical to today's (`Pixels` or `Lines`, phase `Moved`).
+- [ ] Given the X11 backend, when the pointer scrolls, then its events are unchanged.
+
+#### US-015: Headless sway end-to-end check
+**Description:** As a Paneflow developer, I want an automated check that real Wayland scroll protocol traffic reaches the terminal with the right phases, so that the vendored patch cannot silently regress.
+
+**Priority:** P1
+**Dependencies:** Blocked by US-014, US-003
+
+**Acceptance Criteria:**
+- [ ] Given a Linux host with sway, when `scripts/check-scroll-wayland.sh` runs, then it starts sway headless with lavapipe and launches the debug instance with an isolated `PANEFLOW_HOME`.
+- [ ] Given the instance under sway, when a dev injector sends a finger stroke (`axis_source` finger, axis values, frames, `axis_stop`) through `zwlr_virtual_pointer_v1`, then the recorder trace shows `Started`, at least one `Moved`, and `Ended`.
+- [ ] Given the instance under sway, when the injector sends wheel notches (`axis_discrete`), then the recorder trace shows line deltas with phase `Moved`.
+- [ ] Given the injector, when it is built on macOS or Windows, then its workspace member compiles to a stub.
+- [ ] Given `value120` is not in `zwlr_virtual_pointer_v1`, when the check reports, then it states that `value120` is covered by US-013's unit tests only.
+- [ ] Given sway is not installed, when the script runs, then it exits with status 2 and the message "sway not installed", which is never reported as a pass.
+
+---
+
+### EP-004: Terminal Scrolling Core
+
+Terminal panes follow one absolute target, never stutter or lose rows, glide on wheel notches, track touchpads evenly, fling on Linux, and always rest on a whole row.
+
+**Definition of Done:** on the replay suite through `scripts/check-scroll-smoothness.sh`, the terminal meets M1 to M8 targets, and the agent-desktop pixel oracle passes for a glided notch.
+
+#### US-016: Characterize engine anchoring
+**Description:** As a Paneflow developer, I want tests that pin how the engine moves a scrolled-up viewport when output arrives and when history is evicted, so that the target coordinate is chosen on facts.
+
+**Priority:** P0
+**Dependencies:** None
+
+**Acceptance Criteria:**
+- [ ] Given a terminal scrolled up by K rows, when N lines of output arrive, then a test in `crates/paneflow-terminal-ghostty/tests/` asserts which text sits on the top viewport row.
+- [ ] Given a terminal with a 100-line scrollback limit scrolled up, when output evicts lines but not the top viewport row, then a test asserts the resulting display offset and top-row text.
+- [ ] Given the viewport sits on the oldest line, when output evicts that line, then a test asserts the viewport lands on the new oldest line and not past it.
+- [ ] Given the results, when the story ends, then `ARCHITECTURE.md` records which coordinate the view uses for its target (rows from the top, rows from the bottom, or compensated by the published history size).
+- [ ] Given the results, when the story ends, then A1 and A2 in this PRD are marked confirmed or refuted.
+
+#### US-017: Absolute target re-sent until accepted
+**Description:** As a user scrolling a busy terminal, I want every scroll to land exactly where I sent it, so that no row is ever lost and no frame stutters.
+
+**Priority:** P0
+**Dependencies:** Blocked by US-016, US-004, US-005
+
+**Acceptance Criteria:**
+- [ ] Given wheel or touchpad input, when the view moves, then the wheel path queues only `ScrollToViewportRow` messages and no `Scroll(Delta)`.
+- [ ] Given `scroll_to_viewport_row` and `restore_display_offset`, when a send is refused, then they return the refusal kind (`Full` or `Disconnected`) instead of `false` (today `ghostty_session/mod.rs:766-770`, `session_backend.rs:152-157`).
+- [ ] Given the last queued message is a `ScrollToViewportRow`, when a new target is sent, then that message is updated in place.
+- [ ] Given 256 control messages pending and a non-scroll message last, when a target is refused with `Full`, then the view keeps the target and sends it again on the next frame.
+- [ ] Given a refused target, when the queue drains, then the view rests on the target with M3 = 0.
+- [ ] Given the session's mailbox is closed, when a target is refused with `Disconnected`, then the view stops sending and requests no further frame.
+- [ ] Given a frame before clamping, when it paints, then the painted shift equals `(target - published) * line_height`.
+- [ ] Given the replay suite, when the probe is scored, then M8 = 0.
+- [ ] Given the change, when it lands, then `ARCHITECTURE.md` describes the target, publish and paint path of terminal scrolling.
+
+#### US-018: Symmetric overscan and clamped shift
+**Description:** As a user scrolling fast, I want rows above and below the screen ready to paint, so that a fast scroll never shows an empty band.
+
+**Priority:** P0
+**Dependencies:** Blocked by US-017
+
+**Acceptance Criteria:**
+- [ ] Given the first smooth scroll of a session, when overscan is enabled, then it is set to P9.
+- [ ] Given a negative painted shift, when the frame paints, then the overscan rows below are laid out and painted.
+- [ ] Given a positive painted shift, when the frame paints, then the overscan rows above are laid out and painted.
+- [ ] Given the engine has not yet published a scrolled frame, when the painted shift would exceed the overscan, then it is clamped and the probe marks the frame clamped.
+- [ ] Given a clamped frame, when the layout is inspected in a view test, then the laid-out rows cover the whole pane height.
+- [ ] Given the view at the live bottom, when the shift would be negative, then it is clamped to 0.
+- [ ] Given the replay suite, when the probe is scored, then M7 = 0, or P9 is raised (up to 64) until it is and this PRD records the value.
+- [ ] Given `set_overscan` returns an error, when it happens, then a warning is logged, the previous overscan stays, and the shift is clamped to the rows available.
+
+#### US-019: Notch glide in the terminal
+**Description:** As a user scrolling a terminal with a mouse wheel, I want each notch to glide and land exactly on a row, so that reading scrollback feels fluid and the text stays crisp.
+
+**Priority:** P0
+**Dependencies:** Blocked by US-018, US-009, US-012, US-006
+
+**Acceptance Criteria:**
+- [ ] Given the Linux or Windows policy, when one notch is replayed, then M6 = 1.
+- [ ] Given the Linux or Windows policy, when one notch is replayed, then M1 = 0.
+- [ ] Given the Linux or Windows policy, when one notch is replayed, then M4 = 0 (rest on a whole row).
+- [ ] Given the Linux or Windows policy, when notch trains with gaps of 25 to 120 ms are replayed, then M2 is at most P3.
+- [ ] Given the macOS policy (default pending Q2), when a notch arrives, then the view moves its whole-row distance in one frame.
+- [ ] Given `terminal.scroll_multiplier` 0.5 and two notches of 3 lines in one direction, when both settle, then the view rests exactly 3 rows from its start (D15).
+- [ ] Given a single notch with multiplier 0.5, when it settles, then it rests 2 rows from its start (1.5 rounded half away from zero, D15).
+- [ ] Given a glide toward the top of history, when it reaches the top, then it rests at the top with no bounce.
+- [ ] Given a glide that crosses rows, when each row is crossed, then the scrollbar reveal is touched as today.
+- [ ] Given a glided notch at rest and the same distance reached instantly, when agent-desktop screenshots both, then the pixel oracle reports 0 differing pixels in the pane.
+- [ ] Given a program that reads the wheel, when a notch arrives, then no glide frame is requested.
+
+#### US-020: Touchpad tracking and row rest in the terminal
+**Description:** As a user scrolling a terminal with a touchpad, I want the content to follow my fingers evenly and stop on a whole row, so that it feels native and stays crisp.
+
+**Priority:** P0
+**Dependencies:** Blocked by US-018, US-010, US-012, US-014
+
+**Acceptance Criteria:**
+- [ ] Given replayed touchpad strokes with phases, when scored, then M1 = 0.
+- [ ] Given replayed touchpad strokes with phases, when scored, then M2 is at most P3.
+- [ ] Given replayed touchpad strokes with phases, when scored, then M7 = 0.
+- [ ] Given a stroke ending slowly (default pending Q1), when replayed, then the view rests on the nearest row within P13.
+- [ ] Given a stroke on a platform without `Ended` (X11, or OS momentum on macOS and Windows), when P4 passes without an event, then the view rests on the nearest row within P13.
+- [ ] Given replayed OS momentum (`Moved` events after `Ended`) under the macOS or Windows policy, when applied, then the view tracks each event and starts no fling of its own.
+- [ ] Given a settle under way, when a new `Started` arrives, then the settle stops and the new stroke is tracked.
+
+#### US-021: Linux fling in the terminal
+**Description:** As a Linux user flicking a touchpad in a terminal, I want the scrollback to keep gliding and stop on a whole row, so that crossing long agent output is quick.
+
+**Priority:** P0
+**Dependencies:** Blocked by US-020, US-011
+
+**Acceptance Criteria:**
+- [ ] Given the Linux Wayland policy and a stroke ending at P8 or more, when replayed, then the view flings.
+- [ ] Given a fling, when it ends, then M4 = 0 (rest on a whole row).
+- [ ] Given a running fling, when a new `Started` arrives, then the fling stops within one frame and the new stroke is tracked.
+- [ ] Given a running fling, when a key is pressed, then the fling stops and the view jumps to the live bottom as today.
+- [ ] Given a fling toward the top of history, when it reaches the top, then it stops there with no overshoot.
+- [ ] Given a stroke ending below P8, when replayed, then no fling starts.
+- [ ] Given the X11, macOS or Windows policy, when a stroke ends at any speed, then no Paneflow fling starts.
+
+---
+
+### EP-005: Terminal Interplay and Guarantees
+
+Smooth terminal scrolling never fights another action, survives layout and output changes, turns off fully under reduce motion, and its cost is gated.
+
+**Definition of Done:** the existing terminal input tests pass unchanged, the US-022 to US-025 criteria pass, `DESIGN.md` 4.8 describes the new scrolling, and `scripts/perf-gates.sh` passes with the US-026 budgets.
+
+#### US-022: Navigation and typing around motion
+**Description:** As a terminal user, I want typing, the scrollbar, search, prompt jumps and page keys to behave exactly as before during a glide, so that smooth scrolling never fights another action.
+
+**Priority:** P0
+**Dependencies:** Blocked by US-019, US-020
+
+**Acceptance Criteria:**
+- [ ] Given a glide or fling under way, when a key or an IME commit is delivered, then the view jumps to the live bottom as today.
+- [ ] Given a glide or fling under way, when a key or an IME commit is delivered, then no further glide frame is requested.
+- [ ] Given a glide, when the scrollbar thumb is dragged, then the drag position applies instantly and the glide is cancelled.
+- [ ] Given a glide, when search moves to a match, then the view lands instantly and the target becomes that position.
+- [ ] Given a glide, when a prompt jump runs, then the view lands instantly and the target becomes that position.
+- [ ] Given a glide, when Page Up or Page Down runs, then the view lands instantly and the target becomes that position.
+- [ ] Given a search with no match, when it runs during a glide, then the glide continues to its target.
+
+#### US-023: Programs that read the wheel, and selection drag
+**Description:** As a user of vim, less or htop in a pane, I want the wheel to reach those programs exactly as before, so that smooth scrolling never breaks them.
+
+**Priority:** P0
+**Dependencies:** Blocked by US-019, US-020
+
+**Acceptance Criteria:**
+- [ ] Given a program in mouse-reporting mode, when the wheel turns, then the program receives the same reports as before (existing tests pass).
+- [ ] Given the alternate screen with alternate scroll, when the wheel turns, then the program receives the same arrow sequences as before (existing tests pass).
+- [ ] Given a program in mouse-reporting mode, when Shift is held and the wheel turns, then the scrollback glides.
+- [ ] Given a glide, when the program enables mouse reporting, then the next frame shows the target row with no shift.
+- [ ] Given a glide, when the program enables mouse reporting, then no further glide frame is requested.
+- [ ] Given a program that toggles mouse reporting on and off during a glide, when frames paint, then no frame shows a shift while the mode is on.
+- [ ] Given a selection drag beyond the pane edge, when it scrolls, then it moves whole rows as today and cancels a glide.
+
+#### US-024: Layout and output changes during motion
+**Description:** As a terminal user, I want resizing, zooming, switching panes and new agent output to never make a glide jump or leave a blank band, so that motion stays trustworthy while agents write.
+
+**Priority:** P0
+**Dependencies:** Blocked by US-019, US-020
+
+**Acceptance Criteria:**
+- [ ] Given a glide while scrolled up, when output arrives, then the content under the pointer moves only by the glide (US-016 coordinate rule), proven by the top-row text.
+- [ ] Given the view at the live bottom, when output arrives, then the view stays at the live bottom.
+- [ ] Given a glide, when the pane is resized, then the target is clamped to the new bounds and the view rests on a whole row.
+- [ ] Given a glide during a resize, when frames paint, then M7 = 0.
+- [ ] Given a glide, when the font size changes, then the glide completes in rows and the painted shift uses the new line height.
+- [ ] Given a glide, when the pane is hidden (tab or workspace switch), then the view lands on its target at once.
+- [ ] Given a hidden pane, when time passes, then no frame is requested for it.
+- [ ] Given a glide, when the scrollback is cleared or the terminal resets, then the glide is cancelled and the view sits at the live bottom.
+
+#### US-025: Reduce motion in the terminal
+**Description:** As a user who turned on reduce motion, I want terminal scrolling to move in whole rows with no animation, so that nothing moves that I did not directly move.
+
+**Priority:** P0
+**Dependencies:** Blocked by US-019, US-020, US-021
+
+**Acceptance Criteria:**
+- [ ] Given `reduce_motion` on, when a notch arrives, then the whole-row move appears in one frame with a painted shift of 0.
+- [ ] Given `reduce_motion` on, when a notch has moved, then no further frame is requested.
+- [ ] Given `reduce_motion` on, when a touchpad stroke arrives, then the view moves in whole rows with a painted shift of 0 (`reduce_motion_drops_the_pixel_offset_on_the_next_frame` passes).
+- [ ] Given `reduce_motion` on, when a stroke ends with `Ended` at any speed, then no fling starts.
+- [ ] Given a glide or fling under way, when `reduce_motion` is turned on in Settings, then the next frame shows the target row with a shift of 0.
+- [ ] Given `reduce_motion` just turned on mid-glide, when that frame has painted, then no further animation frame is requested.
+- [ ] Given `reduce_motion` turned off, when the next input arrives, then it glides without restarting the app.
+- [ ] Given `reduce_motion` changed by editing `paneflow.json`, when the reload applies, then the behavior matches a change made in Settings.
+- [ ] Given `paneflow.json` becomes invalid while `reduce_motion` is on, when the reload is rejected, then scrolling keeps the last applied value.
+- [ ] Given the change, when it lands, then `DESIGN.md` 4.8 describes the scroll motion and what reduce motion turns off.
+
+#### US-026: Performance gate for terminal scrolling
+**Description:** As a Paneflow developer, I want smooth scrolling's cost gated in CI, so that a later change cannot make scrolling expensive unnoticed.
+
+**Priority:** P0
+**Dependencies:** Blocked by US-007, US-019, US-020, US-005
+
+**Acceptance Criteria:**
+- [ ] Given `scripts/bench-terminal.sh`, when run after EP-004, then `user_scroll_fraction_220x60` still reports 0 uncached row layouts per frame.
+- [ ] Given both bench scenarios, when compared with the US-007 baseline, then the comparison is written to the evidence directory.
+- [ ] Given the gates, when this story lands, then `crates/paneflow-host/tests/persistent_baseline/gates.rs` holds an allocation budget for each scenario, equal to this story's measured value, compared with `ALLOCATION_TOLERANCE`, with a `margin` string that states the measurement.
+- [ ] Given the new gate's measurement file is missing (its test filtered out), when `scripts/perf-gates.sh` runs, then it fails naming the missing measurement.
+- [ ] Given the check script after EP-004, when it runs, then M5 = 0 for every trace.
+- [ ] Given the check script after EP-004, when it runs, then I1 holds.
+
+---
+
+### EP-006: Other Panes on the Shared Model
+
+The settings window, shortcuts list, markdown viewer, diff body, code editor and file tree scroll with the same model and rest on a whole device pixel.
+
+**Definition of Done:** each listed surface meets the M1, M2, M4 and M6 targets on the replay suite through the probe, reduce motion makes each one jump, and the pixel oracle passes for the markdown viewer and the code editor.
+
+#### US-027: Move the settings widget onto the crate
+**Description:** As Arthur, I want the settings scroll I already like to run on the shared model unchanged, so that every pane inherits that feel.
+
+**Priority:** P1
+**Dependencies:** Blocked by US-009, US-010, US-012, US-003, US-005
+
+**Acceptance Criteria:**
+- [ ] Given `widgets/smooth_scroll.rs` rebuilt on `paneflow-scroll`, when a lone notch is sampled, then its positions match the previous formula within P11 at every sampled frame (comparison test).
+- [ ] Given a steady notch train in Settings, when replayed, then M2 is at most P3.
+- [ ] Given a glide in Settings or the shortcuts list, when it rests at scale factor 1, then it rests on a whole device pixel.
+- [ ] Given a glide in Settings or the shortcuts list, when it rests at scale factor 2, then it rests on a whole device pixel.
+- [ ] Given `reduce_motion` on, when the wheel turns, then the view jumps (existing tests pass).
+- [ ] Given `content_replaced()` during a glide, when the next `ease` runs, then it jumps instead of gliding, as today.
+
+#### US-028: Markdown viewer and diff body
+**Description:** As a user reading a PRD or a diff beside an agent, I want those views to scroll as smoothly as the terminal, so that reading feels the same everywhere.
+
+**Priority:** P1
+**Dependencies:** Blocked by US-027, US-006
+
+**Acceptance Criteria:**
+- [ ] Given the markdown viewer, when a notch train is replayed, then M2 is at most P3.
+- [ ] Given the markdown viewer, when a lone notch is replayed, then M6 = 1.
+- [ ] Given the markdown viewer, when a glide rests, then M4 = 0.
+- [ ] Given the diff body, when a notch train is replayed, then M2 is at most P3.
+- [ ] Given the diff body, when a lone notch is replayed, then M6 = 1.
+- [ ] Given the diff body, when a glide rests, then M4 = 0.
+- [ ] Given the diff body, when horizontal scrolling or Shift with the wheel is used, then it behaves exactly as before.
+- [ ] Given `restrict_scroll_to_axis`, when the diff body scrolls, then the restriction still applies.
+- [ ] Given a glided notch at rest and the same distance reached instantly in the markdown viewer, when agent-desktop screenshots both, then the pixel oracle reports 0 differing pixels.
+- [ ] Given the markdown document reloads during a glide, when it renders, then the view jumps to its new position instead of gliding.
+- [ ] Given `reduce_motion` on, when either view scrolls, then it jumps.
+
+#### US-029: Code editor and file tree
+**Description:** As a user browsing code and files, I want the editor and the file tree to scroll smoothly too, so that no pane feels left behind.
+
+**Priority:** P1
+**Dependencies:** Blocked by US-027, US-006
+
+**Acceptance Criteria:**
+- [ ] Given the code editor, when a notch train is replayed, then its wheel path (`app/diff_dock/code/view/pointer.rs` `apply_wheel`) glides with M2 at most P3.
+- [ ] Given the code editor, when a glide rests, then M4 = 0.
+- [ ] Given the code editor, when the caret or selection forces a reveal, then the view moves instantly.
+- [ ] Given `UniformListScrollHandle` implements `ScrollableHandle`, when a notch is replayed over the file tree, then it glides and rests with M4 = 0.
+- [ ] Given the file tree, when keyboard navigation reveals a row, then the view moves instantly.
+- [ ] Given the file tree shrinks below its current offset during a glide, when it lays out, then the offset is clamped and nothing panics.
+- [ ] Given a glided notch at rest and the same distance reached instantly in the code editor, when agent-desktop screenshots both, then the pixel oracle reports 0 differing pixels.
+- [ ] Given `reduce_motion` on, when either view scrolls, then it jumps.
+
+---
+
+### EP-007: macOS Hardware Proof
+
+On an Apple Silicon Mac, notches stay instant, touchpad input is even, OS momentum is kept and rests on a whole row, and reduce motion holds.
+
+**Definition of Done:** on the rented Scaleway Mac, the check meets M1, M2 (precise strokes), M3, M4, M5, M7, M8 and I1 for the terminal, notches move in one frame, reduce motion paints no intermediate frame, and agent-desktop screenshots are in the evidence directory.
+
+#### US-030: Native-display mode of the check script
+**Description:** As a Paneflow developer, I want the smoothness check to run on a machine's own display, so that the macOS run uses the same harness as Linux.
+
+**Priority:** P1
+**Dependencies:** Blocked by US-005
+
+**Acceptance Criteria:**
+- [ ] Given `scripts/check-scroll-smoothness.sh --native-display` on macOS, when it runs, then it starts the debug desktop and host on the current display with an isolated `PANEFLOW_HOME`, without Xvfb.
+- [ ] Given native-display mode, when the suite finishes, then the report has the same fields as the Xvfb report.
+- [ ] Given native-display mode, when the run ends, then it stops only the host, worker and PIDs it started.
+- [ ] Given native-display mode on a host whose display cannot be opened, when the desktop fails to start, then the script exits non-zero with the desktop log tail and writes no report.
+
+#### US-031: macOS certification run
+**Description:** As Arthur, I want the macOS behavior proven on a real Mac by an agent, so that I do not have to test it myself.
+
+**Priority:** P1
+**Dependencies:** Blocked by US-030, US-006, US-022, US-023, US-024, US-025, US-028, US-029
+
+**Acceptance Criteria:**
+- [ ] Given one replayed notch and one notch delivered by a view test's simulated `ScrollEvent` on the Mac, when both settle on the same content, then they leave the same display offset (validates A12 on macOS).
+- [ ] Given the rented Mac, when the check runs in native-display mode, then it writes a macOS report with M1 to M8 and I1 for the suite.
+- [ ] Given the macOS policy, when a notch is replayed, then the view moves its whole-row distance in one frame.
+- [ ] Given replayed precise strokes with OS momentum, when scored, then M1 = 0.
+- [ ] Given replayed precise strokes with OS momentum, when scored, then M2 is at most P3.
+- [ ] Given replayed OS momentum, when it ends, then the view rests on a whole row.
+- [ ] Given `reduce_motion` on, when the suite replays, then no intermediate frame is painted.
+- [ ] Given agent-desktop with Accessibility and Screen Recording granted, when the pixel oracle runs, then 0 pixels differ.
+- [ ] Given agent-desktop reports a missing permission, when the run starts, then it stops and tells Arthur exactly which permission to grant to which app.
+- [ ] Given the Mac has no physical trackpad, when the report is written, then it states that momentum was verified by replay only.
+
+---
+
+### EP-008: Windows Hardware Proof
+
+On Windows 11, notches glide and rest on a whole row, precision touchpads are even with OS inertia, and reduce motion holds.
+
+**Definition of Done:** on Arthur's Windows 11 machine, the PowerShell check meets M1 to M8 and I1 for the terminal, reduce motion paints no intermediate frame, the `Windows x86_64 libghostty check` CI leg is green, and agent-desktop screenshots are in the evidence directory.
+
+#### US-032: PowerShell port of the check script
+**Description:** As a Paneflow developer, I want the smoothness check available in PowerShell, so that the Windows run uses the same harness as Linux.
+
+**Priority:** P1
+**Dependencies:** Blocked by US-005
+
+**Acceptance Criteria:**
+- [ ] Given `scripts/check-scroll-smoothness.ps1` on Windows, when it runs, then it builds and starts the debug desktop and host on the interactive desktop with an isolated `PANEFLOW_HOME`.
+- [ ] Given the PowerShell check, when the suite finishes, then the report has the same fields as the bash report.
+- [ ] Given the PowerShell check, when the run ends, then it stops only the host, worker and PIDs it started (never by process name).
+- [ ] Given the desktop fails to start, when the script detects it, then it exits non-zero with the desktop log tail and writes no report.
+
+#### US-033: Windows certification run
+**Description:** As Arthur, I want the Windows behavior proven by an agent on my Windows boot, so that my only action is starting the session.
+
+**Priority:** P1
+**Dependencies:** Blocked by US-032, US-006, US-022, US-023, US-024, US-025, US-028, US-029
+
+**Acceptance Criteria:**
+- [ ] Given one replayed notch and one notch delivered by a view test's simulated `ScrollEvent` on Windows, when both settle on the same content, then they leave the same display offset (validates A12 on Windows).
+- [ ] Given `scripts/check-scroll-smoothness.ps1`, when an agent runs it on Arthur's Windows 11 boot, then it writes a Windows report with M1 to M8 and I1 for the suite.
+- [ ] Given the Windows policy, when notch trains (multiples of 120) are replayed, then M2 is at most P3.
+- [ ] Given the Windows policy, when a notch train rests, then M4 = 0.
+- [ ] Given replayed precision-touchpad strokes with OS inertia, when scored, then M1 = 0.
+- [ ] Given replayed OS inertia, when it ends, then the view rests on a whole row.
+- [ ] Given `reduce_motion` on, when the suite replays, then no intermediate frame is painted.
+- [ ] Given agent-desktop on the interactive desktop, when `mouse-wheel --headed` turns one notch over the pane, then the probe shows a glide that rests on a whole row.
+- [ ] Given every `#[cfg(windows)]` item added by this PRD, when the `Windows x86_64 libghostty check` leg runs clippy, then it reports no `items_after_test_module` finding.
+- [ ] Given the machine has no precision touchpad, when the report is written, then it states that touchpad behavior was verified by replay only.
+
+---
+
+### EP-009: Real Device Traces (optional)
+
+The suite also holds a few minutes of Arthur's own mouse and touchpad scrolling, so hardware timing is covered beside the synthetic traces.
+
+**Definition of Done:** Arthur's recorded traces are under `crates/paneflow-scroll/tests/fixtures/real/`, the suite lists them, and A11 is confirmed or corrected from them.
+
+US-008 left EP-001 on 2026-12-03 so the harness could go to review without waiting for a human recording. agent-desktop cannot stand in for it: `mouse-wheel` sends whole wheel lines at times the agent chooses, with no pixel deltas and no touchpad phases, so its output would be a synthetic trace. Q4 stays open.
+
+#### US-008: Real device traces (optional)
+**Description:** As Arthur, I want to record a few minutes of my own mouse and touchpad scrolling once, so that the suite also covers real hardware timing.
+
+**Priority:** P2
+**Dependencies:** Blocked by US-003
+
+**Acceptance Criteria:**
+- [ ] Given a debug build with `PANEFLOW_SCROLL_TRACE_OUT`, when Arthur scrolls with his mouse (slow notches, fast spin) and touchpad (slow, fast, flick) in one session, then the traces are added under `crates/paneflow-scroll/tests/fixtures/real/`.
+- [ ] Given the real traces, when the suite is listed, then it includes them.
+- [ ] Given a recorded trace, when it is committed, then it contains no text, path or identifier.
+- [ ] Given a trace with no scroll event, when it is added, then the suite loader rejects it naming the file.
+
+## Edge Cases & Error States
+
+| Scenario | Trigger | Expected behavior | Story |
+|---|---|---|---|
+| Queue full | 256 control messages pending | Target kept and re-sent next frame; no row lost | US-017 |
+| Session closed | Mailbox `Disconnected` | No re-send loop, no frames | US-017 |
+| Engine slow to publish | Runtime busy | Shift clamped to overscan, frame marked, no blank band | US-018 |
+| Output while scrolled up | Agent streaming | Content under the pointer moves only by the user's motion | US-016, US-024 |
+| Scrollback eviction | Limit reached | Position kept or compensated per US-016 | US-016 |
+| Program takes the mouse mid-glide | App enables mouse mode | Lands on the target at once, shift 0 | US-023 |
+| Reduce motion toggled mid-glide | Settings or config reload | Next frame at the target, no further animation | US-025 |
+| Pane hidden mid-glide | Tab or workspace switch | Lands at once; no frames while hidden | US-024 |
+| Old compositor | `wl_pointer` below v5 | Behaves as today | US-014 |
+| Missing tools | No sway, Xvfb or agent-desktop route | Script exits non-zero (sway: status 2) with the reason; never a pass | US-005, US-006, US-015 |
+
+## Risks & Mitigations
+
+| Risk | Probability | Impact | Mitigation |
+|---|---|---|---|
+| Animation adds frames and CPU | Medium | Battery and fan on laptops | Frames only while moving (M5), I1, the US-026 gate |
+| The async engine round-trip shows a blank band | Medium | Visible tearing | Symmetric overscan, clamp, M7 and M8 on every replay |
+| The vendored `gpui_linux` patch drifts at the next GPUI bump | Medium | Lost phases | Logic in a tested crate, a small call site, the header entry, the sway E2E |
+| Programs that read the wheel receive changed input | Low | vim, less or htop break | Path untouched, existing tests, US-023 |
+| Windows-only code unlinted locally | Medium | Red Windows leg | Item order rule, the US-033 clippy criterion |
+| agent-desktop cannot act on Xvfb | Medium | Visual passes not automated | US-006 validates first and falls back to `xwd` and `xdotool`, reported to Arthur |
+| The feel is right by numbers but not to Arthur | Low | Rework of constants | Constants live in one table (Parameters); US-008 real traces; Q4 |
+
+## Open Questions
+
+- **Q1. Should a terminal touchpad stroke settle on a whole row (D3) or rest where the fingers left it?** Resting on a row keeps the grid crisp and aligned for selection. Leaving it moves nothing the user did not move. The stories encode the default (rest on a row); the other answer changes US-010, US-020 and US-021.
+- **Q2. Should macOS notches glide too (D8)?** The only evidence for instant macOS notches is zgx's measurement of AppKit. The stories encode the default (instant); the other answer changes US-012, US-019 and US-031.
+- **Q3. Should the times-3 factor on Wayland pixel deltas change (D10)?** No measured evidence supports another value today. Affects US-013.
+- **Q4. Is one short real-trace session (US-008) worth Arthur's time, or are synthetic traces enough?** This is the only optional manual step. US-008 moved to EP-009 on 2026-12-03 so EP-001 does not wait on it.
+
+## Files NOT to Modify
+
+- `src-app/Cargo.toml` GPUI `rev` values and the root `Cargo.toml` `[patch]` lines: GPUI is pinned to one Zed revision.
+- `vendor/gpui_wgpu/**`, `vendor/cosmic-text/**`: unrelated vendored copies.
+- `vendor/gpui_linux/**` except the Wayland pointer scroll handling in `src/linux/wayland/client.rs` and the `Cargo.toml` header and dependency: vendored policy.
+- `native/libghostty/**`: the terminal engine pin.
+- `crates/paneflow-terminal-ghostty/src/limits.rs`: the overscan and snapshot caps.
+- `src-app/src/terminal/ghostty_session/mailbox.rs` lines 160-195: the queue merge rules, which D4 works with as they are.
+- `src-app/src/terminal/types.rs` boundary: no engine type leaves the backend (guard test).
+- `crates/paneflow-terminal-ghostty/tests/snapshot_golden.rs`: the overscan-free golden corpus.
+- `crates/paneflow-shim/**`, `crates/paneflow-ai-hook/**`: binary size caps.
+- `docs/user/**`: a mirror synced from the site repository.
+- `.github/workflows/**`: no CI change is needed; gates run through `scripts/perf-gates.sh`.
+- `app_reads_the_wheel` and the mouse-report and arrow encoding in `src-app/src/terminal/input.rs`: the translation for programs that read the wheel must stay identical.
+[/PRD]
