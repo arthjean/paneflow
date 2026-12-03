@@ -1463,6 +1463,9 @@ impl TerminalView {
             return;
         }
 
+        #[cfg(debug_assertions)]
+        self.arm_scroll_probe();
+
         let precise =
             smooth_scroll_applies(&event.delta, pixel_scroll_allowed(mode, cx.reduce_motion()));
         match event.touch_phase {
@@ -1498,10 +1501,33 @@ impl TerminalView {
         if !self.terminal.session_backend().scroll_delta(lines) {
             return;
         }
+        #[cfg(debug_assertions)]
+        self.probe_rows_sent(lines);
         self.terminal.dirty = true;
         self.scrollbar_reveal.touch(std::time::Instant::now());
 
         cx.notify();
+    }
+
+    #[cfg(debug_assertions)]
+    fn arm_scroll_probe(&self) {
+        if crate::scroll_probe::frames_enabled() {
+            let mut track = self.scroll_probe.get();
+            track.arm(
+                self.terminal
+                    .session_backend()
+                    .grid_metrics()
+                    .display_offset,
+            );
+            self.scroll_probe.set(track);
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    fn probe_rows_sent(&self, rows: i32) {
+        let mut track = self.scroll_probe.get();
+        track.rows_sent(rows);
+        self.scroll_probe.set(track);
     }
 
     fn scroll_smoothly(&mut self, cx: &mut Context<Self>) {
@@ -1515,6 +1541,8 @@ impl TerminalView {
         self.smooth_scroll = true;
         self.scroll_remainder = fraction;
         if lines != 0 && backend.scroll_delta(lines) {
+            #[cfg(debug_assertions)]
+            self.probe_rows_sent(lines);
             self.terminal.dirty = true;
             self.scrollbar_reveal.touch(std::time::Instant::now());
         }

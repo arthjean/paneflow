@@ -157,6 +157,8 @@ ureq.workspace = true
 # resolves a single version.
 imara-diff = { version = "0.2", default-features = false }
 paneflow-textdiff.workspace = true
+# Scroll traces, frame logs and smoothness metrics (prd-smooth-pane-scrolling.md).
+paneflow-scroll.workspace = true
 # Layer 1 of the editor's highlighting (prd-layered-syntax-highlighting.md):
 # Pierre's lexers compiled natively, colored before the tree-sitter layer and
 # for the languages it has no grammar for.

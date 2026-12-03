@@ -315,6 +315,8 @@ pub struct TerminalView {
     pub(super) scroll_remainder: f32,
     pub(super) app_scroll_remainder: f32,
     pub(super) smooth_scroll: bool,
+    #[cfg(debug_assertions)]
+    pub(crate) scroll_probe: std::rc::Rc<std::cell::Cell<crate::scroll_probe::TerminalTrack>>,
     pub(super) search_active: bool,
     pub(super) search_input: gpui::Entity<crate::widgets::text_input::TextInput>,
     pub(super) search_query: String,
@@ -814,6 +816,8 @@ impl TerminalView {
             scroll_remainder: 0.0,
             app_scroll_remainder: 0.0,
             smooth_scroll: false,
+            #[cfg(debug_assertions)]
+            scroll_probe: std::rc::Rc::default(),
             search_active: false,
             search_input,
             search_query: String::new(),

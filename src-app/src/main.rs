@@ -73,6 +73,10 @@ mod redraw_guard;
 mod runtime_paths;
 #[cfg(all(test, target_os = "linux"))]
 mod scene_export;
+#[cfg(debug_assertions)]
+mod scroll_probe;
+#[cfg(not(debug_assertions))]
+use paneflow_scroll as _;
 mod search;
 mod settings;
 mod sidebar_title;

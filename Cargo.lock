@@ -4525,6 +4525,7 @@ dependencies = [
  "paneflow-program-resume",
  "paneflow-resume-handoff",
  "paneflow-script",
+ "paneflow-scroll",
  "paneflow-serve",
  "paneflow-telemetry",
  "paneflow-terminal-ghostty",

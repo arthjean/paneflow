@@ -94,10 +94,25 @@ impl Glide {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct State {
     glide: Glide,
     stale: bool,
+    #[cfg(debug_assertions)]
+    probe_id: u64,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        #[cfg(debug_assertions)]
+        static NEXT_PROBE_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        Self {
+            glide: Glide::default(),
+            stale: false,
+            #[cfg(debug_assertions)]
+            probe_id: NEXT_PROBE_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -134,10 +149,39 @@ impl SmoothScroll {
         };
         if let Some(position) = position {
             place(handle, position);
+            #[cfg(debug_assertions)]
+            self.probe_frame(handle, position, moving, window);
         }
         if moving {
             window.request_animation_frame();
         }
+    }
+
+    #[cfg(debug_assertions)]
+    fn probe_frame<H: ScrollableHandle>(
+        &self,
+        handle: &H,
+        position: f32,
+        moving: bool,
+        window: &Window,
+    ) {
+        if !crate::scroll_probe::frames_enabled() {
+            return;
+        }
+        let scale = window.scale_factor().max(1.0);
+        let probe_id = self.0.borrow().probe_id;
+        crate::scroll_probe::record_frame(&paneflow_scroll::FrameRecord {
+            t_us: crate::scroll_probe::since_epoch_us(Instant::now()),
+            surface: format!("smooth:{probe_id}"),
+            target: f64::from(position),
+            painted: f64::from(scrolled(handle)),
+            quantum: 1.0 / f64::from(scale),
+            overscan_above: 0,
+            overscan_below: 0,
+            clamped: false,
+            requested: moving,
+            scale,
+        });
     }
 
     pub(crate) fn ease<H: ScrollableHandle>(&self, handle: &H, jump: impl FnOnce()) {

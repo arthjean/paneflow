@@ -1022,6 +1022,11 @@ impl Render for PaneFlowApp {
             app_content = app_content.child(self.render_file_finder(window, cx));
         }
 
+        #[cfg(debug_assertions)]
+        if crate::scroll_probe::inputs_enabled() {
+            app_content = app_content.child(crate::scroll_probe::input_recorder_layer());
+        }
+
         #[cfg(target_os = "linux")]
         let app_backdrop_bg = if crate::window_chrome::linux_backdrop::paints_opaque_base(window) {
             crate::window_chrome::linux_backdrop::opaque_over_black(app_backdrop_bg)

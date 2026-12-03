@@ -1780,6 +1780,16 @@ impl Element for TerminalElement {
         let cell_width = geom.cell_width;
         let line_height = geom.line_height;
 
+        #[cfg(debug_assertions)]
+        probe_scroll_frame(
+            self,
+            &layout,
+            smooth_scroll_offset,
+            line_height,
+            scale_factor,
+            cx,
+        );
+
         self.track_drag_beyond_the_pane(bounds, origin, cell_width, line_height, window);
 
         let kitty_placements = self.backend.kitty_placements();
@@ -1952,6 +1962,44 @@ fn effective_smooth_scroll_offset(requested: Pixels, layout: &LayoutState) -> Pi
     } else {
         px(0.0)
     }
+}
+
+#[cfg(debug_assertions)]
+fn probe_scroll_frame(
+    element: &TerminalElement,
+    layout: &LayoutState,
+    painted_shift: Pixels,
+    line_height: Pixels,
+    scale_factor: f32,
+    cx: &App,
+) {
+    if !crate::scroll_probe::frames_enabled() {
+        return;
+    }
+    let view = element.terminal_view.read(cx);
+    let mut track = view.scroll_probe.get();
+    if !track.armed() {
+        return;
+    }
+    let row = f64::from(f32::from(line_height));
+    let painted = layout.display_offset as f64 * row + f64::from(f32::from(painted_shift));
+    let target = track.target_rows(layout.history_size) * row
+        + f64::from(f32::from(element.smooth_scroll_offset));
+    let at_us = crate::scroll_probe::since_epoch_us(std::time::Instant::now());
+    crate::scroll_probe::record_frame(&paneflow_scroll::FrameRecord {
+        t_us: at_us,
+        surface: format!("terminal:{}", view.surface_id()),
+        target,
+        painted,
+        quantum: row,
+        overscan_above: u32::from(layout.overscan_above.is_some()),
+        overscan_below: 0,
+        clamped: painted_shift != element.smooth_scroll_offset,
+        requested: false,
+        scale: scale_factor,
+    });
+    track.painted(painted, target, at_us);
+    view.scroll_probe.set(track);
 }
 
 fn paint_overscan_row(
