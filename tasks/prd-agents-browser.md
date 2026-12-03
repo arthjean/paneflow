@@ -38,6 +38,7 @@
 | 2.33 | 2026-12-01 | Arthur Jean | The first dispatch of `cef-bump.yml` (run 46679043221) found that the Scaleway organization allows one COMPUTE3-X32C-64G: the second instance was refused, and the teardown deleted the first. Arthur chose one instance that builds both targets from one Chromium checkout, x86_64 then aarch64 cross-compiled from the same tree, over raising the quota: it fits the quota and fetches Chromium once. Before that run, the teardown was hardened after a local run of the pinned Scaleway CLI against a fake of its API showed that `delete` and `sweep` never found an instance (`tags=` instead of `tags.0=`), passed when listing failed, and lacked `SCW_DEFAULT_ORGANIZATION_ID`; `scripts/cef-reaper.sh` and verify-after-delete were added (PR #170). The single-instance runs 46685963274 and 46689393252 then found the instance powered off and unreachable: the pinned CLI turns `ip=dynamic` into a dynamic IP that routed IPs never assign, and it reports the failed start as a warning while `create` succeeds. `create` now reserves a tagged routed IPv4, creates the instance stopped, starts it and fails unless it runs with that IP; teardown and sweep delete the pool's IPs too, and the fake API serves creation and start so these cases run through the real CLI. Run 46690701011 then named the cause of the failed start: `Resource out of stock 'COMPUTE3-X32C-64G'` in fr-par-2. `create` now tries fr-par-2, fr-par-1, nl-ams-1, nl-ams-2 and it-mil-1 in turn, deleting the attempt of a zone out of stock, and `delete` and `sweep` cover every zone of the list. |
 | 2.34 | 2026-12-02 | Arthur Jean | EP-010 proven on `main` and moved to `IN_REVIEW`. Run 46693415744 stopped on a depot_tools that was never bootstrapped (`ensure_bootstrap` added, PR #175) and run 46696207782 on host executables missing their X11 and GLib libraries in the build container (PR #176); run 46706472398 then built both targets on one COMPUTE3-X32C-64G in fr-par-1 in about 2 h 20, deleted the instance, published the attested pre-release `cef-156.0.31-recipe-6c1541ca` and opened #177. Its checks showed that `runtime_archive` had never passed in CI: the Ubuntu 22.04 container cannot lift the runner image's `kernel.apparmor_restrict_unprivileged_userns`, so the build job's container is privileged and lifts it before the test, still run as an unprivileged user with every renderer sandboxed (PR #179, which also waits for painted frames in five GPU and surface tests and fetches the host's crates before `cargo deny` reads them frozen). #177 merged with `browser_runtime_linux` green, and `browser-runtime-v0.1.0` was published after the `release` environment learned to accept `browser-runtime-v*` tags (PR #181). Arthur chose a weekly schedule, Mondays at 04:23 UTC, over a daily one: CEF published six to eight newer stables a month from June to November 2026, about 4.5 EUR of Scaleway each, and weekly folds them into one build while a fix waits at most a week (PR #182). On 2026-12-02 no COMPUTE3-X32C-64G was in stock in any of the five zones, so `cef-runner.sh` now tries offers: COMPUTE3-X32C-64G in seven zones, then POP2-HC-32C-64G in nine, moving on when an offer is out of stock or beyond the quota (PR #183). Run 46902435708 built CEF 158.0.6 but its audit stopped on "no license rule matches: XNU": Chromium 158 renamed the `xnu` component, and the audit knew the Apple Public Source License by component title. It now classifies APSL-2.0 by the license text (PR #184). Run 46931433925 then built 158.0.6 on both targets, judged it `compatible` (nine flagged components, none in the build graph), deleted the instance, published the pre-release `cef-158.0.6` and opened #185. |
 | 2.35 | 2026-12-02 | Arthur Jean | EP-010 reviewed (tier deep) and certified `DONE` with its six stories. Every criterion traced from its entry point (the `cef-bump.yml` schedule and dispatch, `tests_pass` through `browser_runtime_linux`, the `browser-runtime-v*` tag) and observed in CI: runs 46706472398 and 46931433925, the checks of #185 (attestation verified, graph, symbol and license checks rerun, `runtime_archive` sandboxed), and `browser-runtime-v0.1.0`. No blocking defect. Two small fixes: the `cef-bump.yml` header still said the check was daily, and the `browser_host` path filter of `run_tests.yml` now covers `collect-crate-licenses.sh` and `check-glibc-floor.sh`, which the runtime lane runs. See "EP-010 review". |
+| 2.36 | 2026-12-03 | Arthur Jean | Arthur split the macOS and Windows code paths so each platform is written and proven on its own machine, macOS first: EP-007 now holds only the macOS code (US-042, US-043, US-047), proven in EP-008 on a bare-metal Apple Silicon Mac rented from Scaleway, and the new epic EP-013 holds the Windows code (US-044, US-045, US-046 and the new US-081), placed after EP-008 and before EP-009, which is proven on Arthur's Windows 11 dual boot. US-047 keeps the macOS archive, the Team ID check and the platform-neutral install test; US-081 takes the Windows archive, the `WinVerifyTrust` check and the Windows signing. The two tracks, EP-007 then EP-008 for macOS and EP-013 then EP-009 for Windows, are independent and may run in either order: no Mac was in stock at Scaleway on 2026-12-03, so Windows goes first. US-053 no longer waits for US-052, and the platform-neutral install test is written by whichever of US-047 and US-081 lands first. No criterion was dropped. |
 | 2.12 | 2026-11-27 | Arthur Jean | EP-005's third rework, for the third review's findings: a browser view follows the window it is drawn in (R1), a cleared atlas lets go of every page texture it holds (R2), presenters stop before GPUI's connection closes at quit (a crash the rework found), and the five non-blocking findings are fixed; see "EP-005 third rework". |
 | 2.9 | 2026-11-27 | Arthur Jean | EP-005's second review (tier deep, fresh agent, no product code changed): two blocking defects found and proven by probes, so the epic stays IN_REVIEW. The window's atlas hands a slot back to the host without releasing its Vulkan ownership, and samples it again without acquiring it, when a page stops being current with no successor or its image is dropped; and a presenter dropped right after a detach returns held slots to the host before the compositor releases them. US-031, US-033, US-058 and US-063 go back to implementation; the nine other stories are certified DONE. See "EP-005 second review". |
 | 2.7 | 2026-11-27 | Arthur Jean | EP-005 reviewed (tier deep) and certified: two defects that left a page blank after its subsurface went away were fixed in the review, each reproduced live before the fix and proven after it ("EP-005 review"). |
@@ -76,7 +77,7 @@ The work is ordered so that the riskiest beliefs die early and the user-visible 
 3. EP-004 adds the visible surface on the CPU path.
 4. EP-005 adds the GPU path on Linux.
 5. EP-006 delivers the runtime. EP-010 builds the engine from source and publishes the first runtime release. EP-011 ships the runtime as system packages on `.deb` and `.rpm` installations (TD-19).
-6. EP-007 writes the macOS and Windows code paths. EP-008 proves macOS on hardware. EP-009 proves Windows on hardware.
+6. Two independent tracks, in either order: EP-007 writes the macOS code paths and EP-008 proves them on a Scaleway Apple Silicon Mac; EP-013 writes the Windows code paths and EP-009 proves them on Windows 11 hardware.
 
 ## Research Findings
 
@@ -158,7 +159,7 @@ Not confirmed on a primary page: the exact size of the CEF distribution per targ
 | A9 | The CEF sandbox can run on Windows from a bootstrap executable placed outside the application's install directory. It cannot be tested earlier: Windows validation is last by decision. | High | US-053 | The browser is disabled on Windows (TD-11) until it can. | Open |
 | A10 | An IOSurface can be transferred from the host to the window and painted by `paint_surface` on macOS. | Medium | US-051 | macOS ships the CPU path only. | Open |
 | A11 | The initial limits of the "Limits" table below suit real use. Only the URL length has a source. | Low | US-004, US-022 | A limit changes to the measured need and the table is updated. | Open |
-| A12 | The `cef` crate 156.7.0 builds for all four shipping targets. | Medium | US-009, US-036, EP-007's Definition of Done | The target that fails has no runtime until the binding is fixed or replaced by the C API. | Open |
+| A12 | The `cef` crate 156.7.0 builds for all four shipping targets. | Medium | US-009, US-036, the Definitions of Done of EP-007 and EP-013 | The target that fails has no runtime until the binding is fixed or replaced by the C API. | Open |
 | A13 | The CPU path causes no latency regression on macOS and Windows. It is measured on Linux only before the final epics. | Medium | US-051, US-056 | The CPU path is not the default on that platform; if the GPU path also fails there, the browser is agent-only on it. | Open |
 | A14 | The Linux paths behave on `aarch64-unknown-linux-gnu` as on x86_64. CI builds the aarch64 runtime; no story tests it on aarch64 hardware. | Medium | Not validated in this PRD | The automatic fallback of US-033 and US-034 applies; a defect report opens a follow-up. | Open |
 | A15 | Three no-browser runs bound run-to-run noise well enough for TD-17 to discriminate. | Low | US-003 | If the three medians spread wider than the difference being judged, the report says so and the number of runs is raised and recorded. | Failed: three runs did not discriminate; raised to nine ([Latency A/B](#latency-ab)) |
@@ -1719,7 +1720,7 @@ Written 2026-11-26 at Arthur's request after the second A/B round, and approved 
 - **One invariant.** The window never redraws for a page's frames, whatever the transport (dmabuf or shared memory), the container (dock or pane) or what Paneflow draws above it. The A/B measures that invariant directly, through the window's root renders per second (US-065).
 - **Below, not above.** The page's subsurface is placed below the window's surface and the window punches the page area to transparent pixels, the underlay Android's `SurfaceView` uses by default and Chromium's overlay processor uses for video on ChromeOS. Everything Paneflow draws there, menus, tooltips, focus rings and the pane card's corners, is in the window's surface above the page, so it needs no promotion or demotion and clips the page for free. GPUI already provides what it needs: with a transparent background it declares no opaque region (`vendor/gpui_linux/src/linux/wayland/window.rs`, `update_window`) and presents with premultiplied alpha (`vendor/gpui_wgpu/src/wgpu_renderer.rs`). The Linux shell is opaque by default, so while a page is composed below it the window takes a transparent surface and paints its shell opaque itself, as `linux_chrome_material` already does. The only renderer change is the punch primitive, an extension of the US-031 seam.
 - **Shared memory too.** The CPU path's three shared-memory slots, already released explicitly by the window, become `wl_shm` buffers in the same presenter, as Firefox and Chromium hand software frames to a Wayland compositor.
-- **What stays.** The overlay of US-058 to US-060 remains the fallback where the underlay cannot work (no premultiplied alpha mode, a blur region that cannot exclude the page), and X11 keeps the atlas path. macOS (`CALayer` below a transparent hole) and Windows (a DirectComposition visual below the window's) take the same structure in EP-007.
+- **What stays.** The overlay of US-058 to US-060 remains the fallback where the underlay cannot work (no premultiplied alpha mode, a blur region that cannot exclude the page), and X11 keeps the atlas path. macOS (`CALayer` below a transparent hole) and Windows (a DirectComposition visual below the window's) take the same structure in EP-007 and EP-013.
 - **Risks to prove.** The compositor blends the whole window against the page below, and the shell painted opaque on a transparent surface must look exactly as the opaque shell does; the punched area and the subsurface must cover the same device pixels at fractional scales; a blurred window must not blur the page.
 
 #### Delegated compositing on Wayland
@@ -1731,7 +1732,7 @@ Written 2026-11-26 at Arthur's request, before any implementation, and approved 
 - **Placement.** The page element's prepaint publishes its bounds and visibility; the presenter applies `set_position` (applied on the window's next commit, which a layout change makes anyway) and the viewport destination. A hidden tab attaches no buffer.
 - **What draws above the page.** A subsurface above the window hides GPUI's menus, dialogs, tooltips and site information panel where they cross the page. The seam therefore reports, per frame, whether any primitive drawn after the page's sprite intersects its bounds (an extension of the US-031 seam in `vendor/gpui_wgpu`, which therefore needs Arthur's approval for that file); while one does, the tab is drawn through the atlas as today and the subsurface is unmapped. Overlay promotion as Chromium's overlay processor does it: the subsurface is an optimization the window may decline frame by frame, never a second source of truth for what is visible.
 - **Capability.** The compositor's dmabuf feedback must list the pool's fourcc and modifier, or the host is asked for a modifier from the feedback; without either, the tab stays on the atlas path with that reason, through the presentation state of US-034. Rounded corners of a pane cannot clip a subsurface, so a page in a rounded container keeps the atlas path or the container gives up its corners there (a DESIGN.md decision).
-- **Proof.** The A/B of US-035 on a native Wayland window must show no regression on both paths and root renders while the page plays back at the control arm's rate; a scene test proves a menu over the page demotes the tab and its closing promotes it again; a test with a compositor that refuses the modifier proves the fallback. macOS (`CALayer` with an `IOSurface`, EP-007) and Windows (DirectComposition with a shared D3D11 texture, EP-007) have the same structure, so the presenter's interface is platform-neutral and only its backends differ.
+- **Proof.** The A/B of US-035 on a native Wayland window must show no regression on both paths and root renders while the page plays back at the control arm's rate; a scene test proves a menu over the page demotes the tab and its closing promotes it again; a test with a compositor that refuses the modifier proves the fallback. macOS (`CALayer` with an `IOSurface`, EP-007) and Windows (DirectComposition with a shared D3D11 texture, EP-013) have the same structure, so the presenter's interface is platform-neutral and only its backends differ.
 
 ---
 
@@ -1826,7 +1827,7 @@ Gates after the last change: `cargo fmt --check`, workspace clippy with `-D warn
 
 ### EP-010: The engine built from source and the first runtime release
 
-The CEF distribution the runtime ships, built by Paneflow from the pinned CEF commit without UnRAR or fft2d (TD-18). Its license verdict is checked against what is built, its provenance is attested, its pin follows CEF's stable releases, and the first signed runtime release is published for Linux. The macOS and Windows distributions compile the same components; extending this build to them is an open question to settle before EP-007.
+The CEF distribution the runtime ships, built by Paneflow from the pinned CEF commit without UnRAR or fft2d (TD-18). Its license verdict is checked against what is built, its provenance is attested, its pin follows CEF's stable releases, and the first signed runtime release is published for Linux. The macOS and Windows distributions compile the same components; extending this build to them is an open question to settle before EP-007 for macOS and before EP-013 for Windows.
 
 **Definition of Done:** on both Linux targets, the CEF workflow builds the pinned commit in a container pinned by digest on an ephemeral Scaleway instance that it deletes afterwards, and publishes a minimal distribution with a provenance attestation; neither `//third_party/unrar` nor `//third_party/fft2d` is in the build graph of `//cef:libcef`, and no symbol of either is in `libcef.so`; `native/cef/manifest.toml` pins that distribution and `native/cef/license-audit.toml` says `compatible`; a runtime release is published with its `.minisig`; a newer CEF stable opens a pull request that bumps the pin.
 
@@ -2055,11 +2056,11 @@ Open, not blocking:
 
 ---
 
-### EP-007: macOS and Windows code paths
+### EP-007: macOS code paths
 
-Everything macOS and Windows need, written by inspection and compiled by their CI legs. Every criterion of this epic is proven by reading the source, by a platform-neutral unit test, or by a CI leg building, linting or packaging. No criterion here needs a Mac or a Windows machine in hand: the behaviors are proven in EP-008 and EP-009.
+Everything macOS needs, written by inspection and compiled by the macOS CI leg. Every criterion of this epic is proven by reading the source, by a platform-neutral unit test, or by a CI leg building, linting or packaging. No criterion here needs a Mac in hand: the behaviors are proven in EP-008. Windows code lives in EP-013, an independent track, so each platform is written and proven on its own machine.
 
-**Definition of Done:** the macOS and Windows CI legs of `run_tests.yml` build and lint the window, the protocol crate and the host crate for their targets with `-D warnings`; the runtime workflow produces a signed archive for `aarch64-apple-darwin` and for `x86_64-pc-windows-msvc`; every file with a `mod tests` keeps its platform-gated items before that module; assumption A12 is marked for both targets.
+**Definition of Done:** the macOS CI leg of `run_tests.yml` builds and lints the window, the protocol crate and the host crate for `aarch64-apple-darwin` with `-D warnings`; the runtime workflow produces a signed, notarised archive for `aarch64-apple-darwin`; every file with a `mod tests` keeps its macOS-gated items before that module; assumption A12 is marked for `aarch64-apple-darwin`.
 
 #### US-042: Lay out, sign and notarise the macOS runtime
 **Description:** As a maintainer, I want the macOS runtime built as a signed, notarised bundle with its helper applications so that Gatekeeper and the Chromium sandbox have what they require.
@@ -2085,63 +2086,22 @@ Everything macOS and Windows need, written by inspection and compiled by their C
 - [ ] Given the platform-neutral fallback logic, when its unit test simulates a transfer failure, then the tab state moves to the CPU path with the reason recorded.
 - [ ] Given the macOS CI leg, when it builds the window and the host, then it passes clippy with `-D warnings`.
 
-#### US-044: Write the Windows host bootstrap and transport
-**Description:** As a maintainer, I want the Windows host started the way the CEF sandbox requires and reachable over a named pipe.
+#### US-047: Build the macOS runtime archive and its trust check
+**Description:** As a macOS user, I want the downloaded runtime checked by the platform's own trust mechanism in addition to minisign.
 
 **Priority:** P0
-**Dependencies:** Blocked by US-010
+**Dependencies:** Blocked by US-042, US-043, US-038
 
 **Acceptance Criteria:**
-- [ ] Given the Windows build of the host on the CI leg, when its artifacts are listed, then the client is a DLL exporting the entry point CEF's bootstrap executable calls, and the bootstrap executable is beside it.
-- [ ] Given the window's Windows source, when it is read, then the pipe is created with a security descriptor limited to the current user and the host is assigned to a kill-on-close Job Object (TD-16).
-- [ ] Given the window's Windows source, when it checks the caller of the pipe, then it calls the `paneflow-peer` path Windows already has.
-- [ ] Given the Windows CI leg, when it builds the window and the host for `x86_64-pc-windows-msvc`, then it passes clippy with `-D warnings`.
-- [ ] Given a file that already has a `mod tests`, when a Windows-gated item is added to it, then the item is declared before that module.
-- [ ] Given the bootstrap executable is absent from the runtime directory, when the platform-neutral start logic is unit-tested with a missing path, then it returns an error naming the missing file and starts nothing.
-
-#### US-045: Vendor `gpui_windows` with the external-texture seam
-**Description:** As a maintainer, I want the Windows renderer to draw an externally backed image so that a shared D3D11 texture can be presented without changing the `gpui` core crate.
-
-**Priority:** P0
-**Dependencies:** Blocked by US-025
-
-**Acceptance Criteria:**
-- [ ] Given the root `Cargo.toml`, when its patch section is read, then `gpui_windows` is patched to `vendor/gpui_windows`, vendored at the pinned GPUI revision with a manifest header naming the change and when to drop it.
-- [ ] Given the source of `vendor/gpui_windows`, when it is read, then an image id registered as externally backed makes the DirectX atlas return a tile over the registered texture without calling the build closure, as TD-7 describes, with a registration call of the same shape as the Linux one where US-031 exists.
-- [ ] Given `cargo fmt --all --check`, when it runs, then the vendored copy passes with its upstream `rustfmt.toml`.
-- [ ] Given the Windows CI leg, when it builds with the vendored crate, then it passes clippy with `-D warnings`.
-- [ ] Given `git diff` between the vendored crate and the upstream crate at the pinned revision, when it is read, then it touches only the manifest and the seam.
-
-#### US-046: Write the Windows frame transport
-**Description:** As a maintainer, I want the Windows branches of both presentation paths written so that EP-009 has code to prove.
-
-**Priority:** P0
-**Dependencies:** Blocked by US-044, US-045, US-034
-
-**Acceptance Criteria:**
-- [ ] Given the Windows source of the GPU path, when it is read, then the host copies each frame into a shared D3D11 texture it owns, duplicates its handle into the window process, and the window opens it on GPUI's device and registers it through the seam of US-045.
-- [ ] Given the Windows source of the CPU path, when it is read, then frames travel through a file mapping and are drawn with `paint_image`.
-- [ ] Given the platform-neutral fallback logic, when its unit test simulates a handle that cannot be opened, then the tab state moves to the CPU path with the reason recorded.
-- [ ] Given the Windows CI leg, when it builds the window and the host, then it passes clippy with `-D warnings`.
-
-#### US-047: Build the macOS and Windows runtime archives and their trust checks
-**Description:** As a user on macOS or Windows, I want the downloaded runtime checked by the platform's own trust mechanism in addition to minisign.
-
-**Priority:** P0
-**Dependencies:** Blocked by US-042, US-044, US-046, US-038
-
-**Acceptance Criteria:**
-- [ ] Given a runtime release, when the workflows finish, then a signed archive exists for `aarch64-apple-darwin` and for `x86_64-pc-windows-msvc`, each with its `.minisig`.
+- [ ] Given a runtime release, when the workflows finish, then a signed archive exists for `aarch64-apple-darwin` with its `.minisig`.
 - [ ] Given the macOS source of the install path, when it is read, then the code signature's Team ID is compared with the one the application pins before anything is unpacked.
-- [ ] Given the Windows source of the install path, when it is read, then each executable is passed to `WinVerifyTrust` and its publisher compared with the one the application pins before anything is unpacked.
-- [ ] Given the platform-neutral install logic, when its unit test feeds an archive that passes minisign and a platform check that fails, then nothing is unpacked.
-- [ ] Given the Windows release workflow, when it signs the runtime, then it uses the signing setup of `docs/release/windows-signing.md`.
+- [ ] Given the platform-neutral install logic (written by whichever of US-047 and US-081 lands first), when its unit test feeds an archive that passes minisign and a failing macOS check, then nothing is unpacked.
 
 ---
 
 ### EP-008: macOS tests and validation
 
-Everything that needs a Mac, run in one pass on Apple Silicon hardware. No Linux or Windows check belongs here.
+Everything that needs a Mac, run in one pass on a bare-metal Apple Silicon Mac rented from Scaleway. No Linux or Windows check belongs here.
 
 **Definition of Done:** each story below is proven on an Apple Silicon Mac running a notarised build, and this PRD contains a section "macOS validation report" with one dated entry per story naming the machine, macOS version and build; every defect found is fixed in this epic or recorded as a blocker on the story it belongs to; assumptions A10 and A13 are marked for macOS.
 
@@ -2209,9 +2169,68 @@ Everything that needs a Mac, run in one pass on Apple Silicon hardware. No Linux
 
 ---
 
+### EP-013: Windows code paths
+
+Everything Windows needs, written by inspection and compiled by the Windows CI leg (`Windows x86_64 libghostty check`). It does not depend on EP-007 or EP-008. Every criterion of this epic is proven by reading the source, by a platform-neutral unit test, or by a CI leg building, linting or packaging. No criterion here needs a Windows machine in hand: the behaviors are proven in EP-009.
+
+**Definition of Done:** the Windows CI leg of `run_tests.yml` builds and lints the window, the protocol crate and the host crate for `x86_64-pc-windows-msvc` with `-D warnings`; the runtime workflow produces a signed archive for `x86_64-pc-windows-msvc`; every file with a `mod tests` keeps its Windows-gated items before that module; assumption A12 is marked for `x86_64-pc-windows-msvc`.
+
+#### US-044: Write the Windows host bootstrap and transport
+**Description:** As a maintainer, I want the Windows host started the way the CEF sandbox requires and reachable over a named pipe.
+
+**Priority:** P0
+**Dependencies:** Blocked by US-010
+
+**Acceptance Criteria:**
+- [ ] Given the Windows build of the host on the CI leg, when its artifacts are listed, then the client is a DLL exporting the entry point CEF's bootstrap executable calls, and the bootstrap executable is beside it.
+- [ ] Given the window's Windows source, when it is read, then the pipe is created with a security descriptor limited to the current user and the host is assigned to a kill-on-close Job Object (TD-16).
+- [ ] Given the window's Windows source, when it checks the caller of the pipe, then it calls the `paneflow-peer` path Windows already has.
+- [ ] Given the Windows CI leg, when it builds the window and the host for `x86_64-pc-windows-msvc`, then it passes clippy with `-D warnings`.
+- [ ] Given a file that already has a `mod tests`, when a Windows-gated item is added to it, then the item is declared before that module.
+- [ ] Given the bootstrap executable is absent from the runtime directory, when the platform-neutral start logic is unit-tested with a missing path, then it returns an error naming the missing file and starts nothing.
+
+#### US-045: Vendor `gpui_windows` with the external-texture seam
+**Description:** As a maintainer, I want the Windows renderer to draw an externally backed image so that a shared D3D11 texture can be presented without changing the `gpui` core crate.
+
+**Priority:** P0
+**Dependencies:** Blocked by US-025
+
+**Acceptance Criteria:**
+- [ ] Given the root `Cargo.toml`, when its patch section is read, then `gpui_windows` is patched to `vendor/gpui_windows`, vendored at the pinned GPUI revision with a manifest header naming the change and when to drop it.
+- [ ] Given the source of `vendor/gpui_windows`, when it is read, then an image id registered as externally backed makes the DirectX atlas return a tile over the registered texture without calling the build closure, as TD-7 describes, with a registration call of the same shape as the Linux one where US-031 exists.
+- [ ] Given `cargo fmt --all --check`, when it runs, then the vendored copy passes with its upstream `rustfmt.toml`.
+- [ ] Given the Windows CI leg, when it builds with the vendored crate, then it passes clippy with `-D warnings`.
+- [ ] Given `git diff` between the vendored crate and the upstream crate at the pinned revision, when it is read, then it touches only the manifest and the seam.
+
+#### US-046: Write the Windows frame transport
+**Description:** As a maintainer, I want the Windows branches of both presentation paths written so that EP-009 has code to prove.
+
+**Priority:** P0
+**Dependencies:** Blocked by US-044, US-045, US-034
+
+**Acceptance Criteria:**
+- [ ] Given the Windows source of the GPU path, when it is read, then the host copies each frame into a shared D3D11 texture it owns, duplicates its handle into the window process, and the window opens it on GPUI's device and registers it through the seam of US-045.
+- [ ] Given the Windows source of the CPU path, when it is read, then frames travel through a file mapping and are drawn with `paint_image`.
+- [ ] Given the platform-neutral fallback logic, when its unit test simulates a handle that cannot be opened, then the tab state moves to the CPU path with the reason recorded.
+- [ ] Given the Windows CI leg, when it builds the window and the host, then it passes clippy with `-D warnings`.
+
+#### US-081: Build the Windows runtime archive and its trust check
+**Description:** As a Windows user, I want the downloaded runtime checked by the platform's own trust mechanism in addition to minisign.
+
+**Priority:** P0
+**Dependencies:** Blocked by US-044, US-046, US-038
+
+**Acceptance Criteria:**
+- [ ] Given a runtime release, when the workflows finish, then a signed archive exists for `x86_64-pc-windows-msvc` with its `.minisig`.
+- [ ] Given the Windows source of the install path, when it is read, then each executable is passed to `WinVerifyTrust` and its publisher compared with the one the application pins before anything is unpacked.
+- [ ] Given the platform-neutral install logic (written by whichever of US-047 and US-081 lands first), when its unit test feeds an archive that passes minisign and a failing Windows check, then nothing is unpacked.
+- [ ] Given the Windows release workflow, when it signs the runtime, then it uses the signing setup of `docs/release/windows-signing.md`.
+
+---
+
 ### EP-009: Windows tests and validation
 
-Everything that needs Windows, run in one pass on Windows 11 x64 after EP-008. No Linux or macOS check belongs here.
+Everything that needs Windows, run in one pass on Arthur's Windows 11 x64 dual boot after EP-013. It does not depend on EP-008. No Linux or macOS check belongs here.
 
 **Definition of Done:** each story below is proven on Windows 11 x64 with a signed build, and this PRD contains a section "Windows validation report" with one dated entry per story naming the machine, Windows build and GPU; every defect found is fixed in this epic or recorded as a blocker on the story it belongs to; assumptions A9 and A13 are marked for Windows.
 
@@ -2219,7 +2238,7 @@ Everything that needs Windows, run in one pass on Windows 11 x64 after EP-008. N
 **Description:** As a Windows user, I want the browser engine to install and start sandboxed from a signed download.
 
 **Priority:** P0
-**Dependencies:** Blocked by US-047, US-052
+**Dependencies:** Blocked by US-081
 
 **Acceptance Criteria:**
 - [ ] Given a signed Paneflow build with no runtime, when a browser tab is opened and the prompt confirmed, then the runtime downloads, passes minisign and `WinVerifyTrust`, and the host starts through the bootstrap executable.
@@ -2322,7 +2341,7 @@ Everything that needs Windows, run in one pass on Windows 11 x64 after EP-008. N
 - **Link routing default.** US-029 kept the system browser as the default for loopback links; Arthur turned `browser.open_local_links` on by default on 2026-11-25, before any release, so a loopback link from a terminal or the sidebar opens in the dock unless the setting is turned off.
 
 - **Runners for the CEF build (TD-18).** Closed 2026-12-01: an ephemeral Scaleway instance per build, since larger GitHub-hosted runners are offered to organizations only (2.30).
-- **CEF on macOS and Windows.** Their official distributions compile UnRAR as well. US-047 should take its CEF from the build of US-066 extended to `aarch64-apple-darwin` and `x86_64-pc-windows-msvc`; that extension is to be written into EP-007 before it starts.
+- **CEF on macOS and Windows.** Their official distributions compile UnRAR as well. US-047 should take its CEF from the build of US-066 extended to `aarch64-apple-darwin`, to be written into EP-007 before it starts; US-081 should take it from the same build extended to `x86_64-pc-windows-msvc`, to be written into EP-013 before it starts.
 
 - **Keeping the fallback version installed (US-072).** The kernel's packages survive `autoremove` through APT's `NeverAutoRemove` rule and the running-kernel check; the runtime needs an equivalent for APT and DNF, chosen during US-072.
 - **PackageKit's authorization for updates.** Whether an update of a package already installed may run without a password for the active user depends on each distribution's polkit defaults; US-072 records them for Ubuntu, Debian, Fedora and openSUSE.

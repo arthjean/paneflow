@@ -76,10 +76,10 @@
     },
     {
       "id": "EP-007",
-      "title": "macOS and Windows code paths",
+      "title": "macOS code paths",
       "status": "TODO",
       "priority": "P0",
-      "stories_total": 6,
+      "stories_total": 3,
       "stories_done": 0
     },
     {
@@ -88,6 +88,14 @@
       "status": "TODO",
       "priority": "P0",
       "stories_total": 5,
+      "stories_done": 0
+    },
+    {
+      "id": "EP-013",
+      "title": "Windows code paths",
+      "status": "TODO",
+      "priority": "P0",
+      "stories_total": 4,
       "stories_done": 0
     },
     {
@@ -855,56 +863,14 @@
       "reviewed_at": null
     },
     {
-      "id": "US-044",
-      "title": "Write the Windows host bootstrap and transport",
-      "epic": "EP-007",
-      "status": "TODO",
-      "priority": "P0",
-      "blocked_by": [
-        "US-010"
-      ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
-    },
-    {
-      "id": "US-045",
-      "title": "Vendor `gpui_windows` with the external-texture seam",
-      "epic": "EP-007",
-      "status": "TODO",
-      "priority": "P0",
-      "blocked_by": [
-        "US-025"
-      ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
-    },
-    {
-      "id": "US-046",
-      "title": "Write the Windows frame transport",
-      "epic": "EP-007",
-      "status": "TODO",
-      "priority": "P0",
-      "blocked_by": [
-        "US-044",
-        "US-045",
-        "US-034"
-      ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
-    },
-    {
       "id": "US-047",
-      "title": "Build the macOS and Windows runtime archives and their trust checks",
+      "title": "Build the macOS runtime archive and its trust check",
       "epic": "EP-007",
       "status": "TODO",
       "priority": "P0",
       "blocked_by": [
         "US-042",
-        "US-044",
-        "US-046",
+        "US-043",
         "US-038"
       ],
       "started_at": null,
@@ -979,14 +945,69 @@
       "reviewed_at": null
     },
     {
+      "id": "US-044",
+      "title": "Write the Windows host bootstrap and transport",
+      "epic": "EP-013",
+      "status": "TODO",
+      "priority": "P0",
+      "blocked_by": [
+        "US-010"
+      ],
+      "started_at": null,
+      "completed_at": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "US-045",
+      "title": "Vendor `gpui_windows` with the external-texture seam",
+      "epic": "EP-013",
+      "status": "TODO",
+      "priority": "P0",
+      "blocked_by": [
+        "US-025"
+      ],
+      "started_at": null,
+      "completed_at": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "US-046",
+      "title": "Write the Windows frame transport",
+      "epic": "EP-013",
+      "status": "TODO",
+      "priority": "P0",
+      "blocked_by": [
+        "US-044",
+        "US-045",
+        "US-034"
+      ],
+      "started_at": null,
+      "completed_at": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "US-081",
+      "title": "Build the Windows runtime archive and its trust check",
+      "epic": "EP-013",
+      "status": "TODO",
+      "priority": "P0",
+      "blocked_by": [
+        "US-044",
+        "US-046",
+        "US-038"
+      ],
+      "started_at": null,
+      "completed_at": null,
+      "reviewed_at": null
+    },
+    {
       "id": "US-053",
       "title": "Install and start the runtime on Windows",
       "epic": "EP-009",
       "status": "TODO",
       "priority": "P0",
       "blocked_by": [
-        "US-047",
-        "US-052"
+        "US-081"
       ],
       "started_at": null,
       "completed_at": null,
