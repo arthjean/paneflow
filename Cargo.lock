@@ -4881,6 +4881,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "paneflow-scroll"
+version = "0.20.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "paneflow-serve"
 version = "0.20.0"
 dependencies = [

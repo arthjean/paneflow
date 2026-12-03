@@ -29,6 +29,7 @@ members = [
     "crates/paneflow-program-resume",
     "crates/paneflow-resume-handoff",
     "crates/paneflow-script",
+    "crates/paneflow-scroll",
     "crates/paneflow-serve",
     "crates/paneflow-shim",
     "crates/paneflow-telemetry",
@@ -107,6 +108,7 @@ paneflow-packagekit = { path = "crates/paneflow-packagekit" }
 paneflow-serve = { path = "crates/paneflow-serve" }
 paneflow-process = { path = "crates/paneflow-process" }
 paneflow-script = { path = "crates/paneflow-script" }
+paneflow-scroll = { path = "crates/paneflow-scroll" }
 paneflow-telemetry = { path = "crates/paneflow-telemetry" }
 paneflow-textdiff = { path = "crates/paneflow-textdiff" }
 
