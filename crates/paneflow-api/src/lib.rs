@@ -36,17 +36,40 @@ fn with_sorted_keys(value: serde_json::Value) -> serde_json::Value {
     }
 }
 
+pub fn published_descriptions(catalog: &Catalog) -> Vec<serde_json::Value> {
+    catalog
+        .iter()
+        .filter(|descriptor| descriptor.is_published())
+        .map(Descriptor::describe)
+        .collect()
+}
+
 pub fn snapshot() -> Result<serde_json::Value, DuplicateMethod> {
     let catalog = catalog()?;
     Ok(with_sorted_keys(serde_json::json!({
         "api": SNAPSHOT_VERSION,
         "description": "Every Paneflow method, generated from crates/paneflow-api. A test fails when this file and the declarations differ; regenerate it with PANEFLOW_API_SNAPSHOT=write cargo test -p paneflow-api snapshot.",
-        "methods": catalog.iter().map(Descriptor::describe).collect::<Vec<_>>(),
+        "methods": published_descriptions(&catalog),
     })))
 }
 
 #[cfg(test)]
 mod tests {
+    #[cfg(debug_assertions)]
+    #[test]
+    fn a_debug_only_method_stays_out_of_every_published_description() {
+        let catalog = super::catalog().expect("the catalog builds");
+        assert!(catalog.get("debug.scroll_replay").is_some());
+        let published = super::published_descriptions(&catalog);
+        assert!(!published.is_empty());
+        assert!(published.iter().all(|description| {
+            !description["name"]
+                .as_str()
+                .unwrap_or_default()
+                .starts_with(super::methods::DEBUG_ONLY_PREFIX)
+        }));
+    }
+
     #[test]
     fn the_registry_crate_links_no_ui_no_lua_and_no_app_module() {
         let manifest = include_str!("../Cargo.toml");

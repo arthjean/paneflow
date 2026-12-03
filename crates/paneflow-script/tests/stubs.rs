@@ -5,10 +5,15 @@ use serde_json::Value;
 const STUBS_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../protocol/paneflow.d.lua");
 
 fn descriptions() -> Vec<Value> {
+    paneflow_api::published_descriptions(&paneflow_api::catalog().unwrap())
+}
+
+fn published() -> Vec<paneflow_api::Descriptor> {
     paneflow_api::catalog()
         .unwrap()
         .iter()
-        .map(paneflow_api::Descriptor::describe)
+        .filter(|descriptor| descriptor.is_published())
+        .cloned()
         .collect()
 }
 
@@ -30,7 +35,7 @@ fn the_checked_in_lua_stubs_match_the_registry() {
 fn the_stubs_declare_every_method_and_every_runtime_function() {
     let stubs = paneflow_script::stubs::lua_stubs(&descriptions());
     assert!(stubs.starts_with("---@meta"));
-    for descriptor in paneflow_api::catalog().unwrap().iter() {
+    for descriptor in &published() {
         let name = descriptor.name();
         assert!(
             stubs.contains(&format!("paneflow.{name} = function(params) end")),
@@ -81,7 +86,7 @@ fn the_stub_file_is_valid_lua_that_loads() {
 #[test]
 fn the_markdown_reference_has_a_section_per_method() {
     let reference = paneflow_script::stubs::markdown_reference(&descriptions());
-    for descriptor in paneflow_api::catalog().unwrap().iter() {
+    for descriptor in &published() {
         assert!(
             reference.contains(&format!("\n## `{}`\n", descriptor.name())),
             "{}",

@@ -232,6 +232,10 @@ impl Descriptor {
         description
     }
 
+    pub fn is_published(&self) -> bool {
+        !self.name().starts_with(crate::methods::DEBUG_ONLY_PREFIX)
+    }
+
     pub fn describe(&self) -> Value {
         let spec = &self.spec;
         json!({

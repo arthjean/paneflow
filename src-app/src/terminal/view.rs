@@ -646,6 +646,32 @@ impl TerminalView {
         self.launch.surface_id
     }
 
+    #[cfg(debug_assertions)]
+    pub(crate) fn scroll_replay_point(&self) -> Option<gpui::Point<gpui::Pixels>> {
+        let size = (*self
+            .terminal_window_size
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner))?;
+        let origin = *self
+            .element_origin
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let width = self.cell_width * size.cols as f32;
+        let height = self.line_height * size.rows as f32;
+        Some(gpui::point(origin.x + width / 2.0, origin.y + height / 2.0))
+    }
+
+    #[cfg(debug_assertions)]
+    pub(crate) fn return_to_live_bottom_for_replay(&mut self, cx: &mut Context<Self>) {
+        self.settle_smooth_scroll();
+        self.scroll_probe
+            .set(crate::scroll_probe::TerminalTrack::default());
+        if self.terminal.session_backend().scroll_to_bottom() {
+            self.terminal.dirty = true;
+        }
+        cx.notify();
+    }
+
     fn open(
         mut launch: HostedLaunch,
         intent: SessionIntent,
@@ -4306,5 +4332,52 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn a_replayed_notch_leaves_the_same_display_offset_as_the_view_handler(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use paneflow_api::methods::debug::{
+            ReplayDeltaKind, ReplayEvent, ReplayPhase, ReplaySource,
+        };
+
+        let notch = ReplayEvent {
+            t_us: 0,
+            kind: ReplayDeltaKind::Lines,
+            dx: 0.0,
+            dy: 3.0,
+            phase: ReplayPhase::Moved,
+            source: ReplaySource::Wheel,
+        };
+        let display_offset = |terminal: &Entity<TerminalView>, cx: &mut gpui::VisualTestContext| {
+            terminal.read_with(cx, |view, _| {
+                view.terminal
+                    .session_backend()
+                    .grid_metrics()
+                    .display_offset
+            })
+        };
+
+        let (handled, handled_cx) = scrolled_history_terminal(cx);
+        let center = handled
+            .read_with(handled_cx, |view, _| view.scroll_replay_point())
+            .expect("the hosted terminal has been drawn");
+        let event = crate::scroll_probe::replay_scroll_event(&notch, center);
+        handled_cx.update(|window, cx| {
+            handled.update(cx, |view, cx| view.handle_scroll_wheel(&event, window, cx));
+        });
+        eventually(handled_cx, 3, |cx| display_offset(&handled, cx));
+
+        handled.update(handled_cx, |view, cx| {
+            view.return_to_live_bottom_for_replay(cx)
+        });
+        eventually(handled_cx, 0, |cx| display_offset(&handled, cx));
+        let replayed = crate::scroll_probe::replay_scroll_event(&notch, center);
+        handled_cx.update(|window, cx| {
+            window.dispatch_event(gpui::PlatformInput::Scroll(replayed), cx);
+        });
+        eventually(handled_cx, 3, |cx| display_offset(&handled, cx));
     }
 }

@@ -557,6 +557,47 @@ fn registry_validation_answers_over_the_real_endpoint() {
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }
 
+#[cfg(debug_assertions)]
+#[test]
+fn debug_scroll_replay_is_gated_bounded_and_names_an_unknown_surface() {
+    let notch = json!({"t_us": 0, "kind": "lines", "dx": 0.0, "dy": 3.0, "phase": "moved", "source": "wheel"});
+    let too_long = json!([notch, {"t_us": 60_000_001u64, "kind": "lines", "dx": 0.0, "dy": 3.0, "phase": "moved", "source": "wheel"}]);
+    let cases: Vec<Case> = [
+        json!({
+            "id": "send_text_refusal_for_comparison",
+            "method": "surface.send_text",
+            "params": {"surface_id": SURFACE_PLACEHOLDER, "text": "echo"},
+            "expect": {"error": {"code": -32601, "message": "surface.send_text disabled; set PANEFLOW_IPC_SCRIPTING=1 to enable"}},
+        }),
+        json!({
+            "id": "scroll_replay_gate_closed",
+            "method": "debug.scroll_replay",
+            "params": {"surface_id": SURFACE_PLACEHOLDER, "events": [notch]},
+            "expect": {"error": {"code": -32601, "message": "debug.scroll_replay disabled; set PANEFLOW_IPC_SCRIPTING=1 to enable"}},
+        }),
+        json!({
+            "id": "scroll_replay_unknown_surface",
+            "gates": "open",
+            "method": "debug.scroll_replay",
+            "params": {"surface_id": 987_654, "events": [notch]},
+            "expect": {"error": {"code": -32602, "message": "surface 987654 not found; surface.list names the terminal surfaces"}},
+        }),
+        json!({
+            "id": "scroll_replay_too_long",
+            "gates": "open",
+            "method": "debug.scroll_replay",
+            "params": {"surface_id": SURFACE_PLACEHOLDER, "events": too_long},
+            "expect": {"error": {"code": -32602, "message": "the trace reaches 60000001 us; debug.scroll_replay spans at most 60000000 us"}},
+        }),
+    ]
+    .iter()
+    .map(|raw| parse_case(raw).unwrap_or_else(|error| panic!("{error}")))
+    .collect();
+    let mut failures = run_profile(Gates::Closed, &cases);
+    failures.extend(run_profile(Gates::Open, &cases));
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}
+
 #[test]
 fn system_describe_answers_over_the_real_endpoint() {
     let fixture = FixtureChild::spawn(Gates::Closed);

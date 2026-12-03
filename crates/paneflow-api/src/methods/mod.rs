@@ -65,6 +65,8 @@ macro_rules! method {
 
 pub mod browser;
 pub mod config;
+#[cfg(debug_assertions)]
+pub mod debug;
 pub mod events;
 pub mod grant;
 pub mod host;
@@ -155,6 +157,8 @@ pub struct WorktreeRequestSpec {
 }
 
 pub type EnvMap = BTreeMap<String, String>;
+
+pub const DEBUG_ONLY_PREFIX: &str = "debug.";
 
 pub const WINDOW_ANSWERS_TOO: [&str; 8] = [
     "surface.split",
@@ -250,6 +254,8 @@ pub fn window_declarations() -> Vec<Descriptor> {
         Descriptor::of::<system::WhoAmI>(),
     ];
     descriptors.extend(browser::declarations());
+    #[cfg(debug_assertions)]
+    descriptors.extend(debug::declarations());
     descriptors
 }
 

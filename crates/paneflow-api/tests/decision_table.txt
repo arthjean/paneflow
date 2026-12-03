@@ -219,6 +219,11 @@ browser.evaluate window worker allowed:claimed allowed:claimed allowed:instance 
 browser.evaluate window pane refused:gate_closed allowed:instance refused:gate_closed workspace
 browser.evaluate window external refused:gate_closed allowed:claimed refused:gate_closed workspace
 browser.evaluate window unverified refused:unverified_caller refused:unverified_caller refused:unverified_caller workspace
+debug.scroll_replay window window allowed:claimed allowed:claimed allowed:instance workspace_unless_all
+debug.scroll_replay window worker allowed:claimed allowed:claimed allowed:instance workspace_unless_all
+debug.scroll_replay window pane refused:gate_closed allowed:pane refused:gate_closed workspace_unless_all
+debug.scroll_replay window external refused:gate_closed allowed:claimed refused:gate_closed workspace_unless_all
+debug.scroll_replay window unverified refused:unverified_caller refused:unverified_caller refused:unverified_caller workspace_unless_all
 pane.write host window allowed:claimed allowed:claimed allowed:instance workspace_unless_all
 pane.write host worker allowed:claimed allowed:claimed allowed:instance workspace_unless_all
 pane.write host pane allowed:pane allowed:pane allowed:pane workspace_unless_all

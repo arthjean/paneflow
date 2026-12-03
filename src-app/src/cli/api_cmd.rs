@@ -543,25 +543,20 @@ pub(super) fn run(command: ApiCommand) -> Result<i32, CliError> {
         ApiCommand::Stubs => {
             print!(
                 "{}",
-                paneflow_script::stubs::lua_stubs(&linked_descriptions(&catalog))
+                paneflow_script::stubs::lua_stubs(&paneflow_api::published_descriptions(&catalog))
             );
             Ok(EXIT_OK)
         }
         ApiCommand::Docs => {
             print!(
                 "{}",
-                paneflow_script::stubs::markdown_reference(&linked_descriptions(&catalog))
+                paneflow_script::stubs::markdown_reference(&paneflow_api::published_descriptions(
+                    &catalog
+                ))
             );
             Ok(EXIT_OK)
         }
     }
-}
-
-fn linked_descriptions(catalog: &Catalog) -> Vec<Value> {
-    catalog
-        .iter()
-        .map(paneflow_api::Descriptor::describe)
-        .collect()
 }
 
 #[cfg(test)]

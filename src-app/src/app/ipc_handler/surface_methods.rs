@@ -721,7 +721,7 @@ impl PaneFlowApp {
         })
     }
 
-    fn authorize_surface_write(
+    pub(super) fn authorize_surface_write(
         &self,
         params: &serde_json::Value,
         surface_id: u64,

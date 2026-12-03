@@ -31,6 +31,8 @@ mod gates;
 mod jsonrpc;
 mod params;
 mod registry;
+#[cfg(debug_assertions)]
+mod scroll_replay;
 mod split;
 use split::{PATH_PROBE_TIMEOUT, probe_off_thread, unresolved_path_error};
 mod surface_methods;
@@ -234,7 +236,7 @@ fn identity() -> serde_json::Value {
 fn register_methods(builder: RegistryBuilder) -> RegistryBuilder {
     use paneflow_api::methods::{browser, config, events, surface, system, tmux, workspace};
 
-    builder
+    let builder = builder
         .inline::<system::Ping>(|_| serde_json::json!({"pong": true}))
         .inline::<system::Identify>(|_| identity())
         .inline::<system::Counters>(|_| crate::work_counters::counters())
@@ -288,7 +290,12 @@ fn register_methods(builder: RegistryBuilder) -> RegistryBuilder {
         .deferred::<browser::ScreenshotMethod>(
             PaneFlowApp::browser_reply::<browser::ScreenshotMethod>,
         )
-        .deferred::<browser::Evaluate>(PaneFlowApp::browser_reply::<browser::Evaluate>)
+        .deferred::<browser::Evaluate>(PaneFlowApp::browser_reply::<browser::Evaluate>);
+    #[cfg(debug_assertions)]
+    let builder = builder.asynchronous::<paneflow_api::methods::debug::ScrollReplay>(
+        PaneFlowApp::debug_scroll_replay_reply,
+    );
+    builder
 }
 
 impl PaneFlowApp {

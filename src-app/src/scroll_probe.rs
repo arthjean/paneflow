@@ -5,8 +5,10 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
 use gpui::{
-    DispatchPhase, IntoElement, ScrollDelta, ScrollEvent, ScrollSource, Styled, TouchPhase, canvas,
+    DispatchPhase, IntoElement, Pixels, Point, ScrollDelta, ScrollEvent, ScrollSource, Styled,
+    TouchPhase, canvas, point, px,
 };
+use paneflow_api::methods::debug::{ReplayDeltaKind, ReplayEvent, ReplayPhase, ReplaySource};
 use paneflow_scroll::{DeltaKind, FrameRecord, InputRecord, Phase, Source};
 
 pub(crate) const FRAME_LOG_ENV: &str = "PANEFLOW_SCROLL_PROBE_OUT";
@@ -166,6 +168,47 @@ pub(crate) fn input_recorder_layer() -> impl IntoElement {
     .size_0()
 }
 
+pub(crate) fn replay_scroll_event(event: &ReplayEvent, at: Point<Pixels>) -> ScrollEvent {
+    ScrollEvent {
+        position: at,
+        delta: match event.kind {
+            ReplayDeltaKind::Lines => ScrollDelta::Lines(point(event.dx, event.dy)),
+            ReplayDeltaKind::Pixels => ScrollDelta::Pixels(point(px(event.dx), px(event.dy))),
+        },
+        modifiers: gpui::Modifiers::default(),
+        touch_phase: match event.phase {
+            ReplayPhase::Started => TouchPhase::Started,
+            ReplayPhase::Moved => TouchPhase::Moved,
+            ReplayPhase::Ended => TouchPhase::Ended,
+            ReplayPhase::Cancelled => TouchPhase::Cancelled,
+        },
+        source: match event.source {
+            ReplaySource::Touchscreen => ScrollSource::Touch,
+            ReplaySource::Wheel | ReplaySource::Touchpad => ScrollSource::Pointer,
+        },
+    }
+}
+
+pub(crate) fn replay_bounds(events: &[ReplayEvent]) -> Result<(), String> {
+    use paneflow_api::methods::debug::{SCROLL_REPLAY_MAX_DURATION_US, SCROLL_REPLAY_MAX_EVENTS};
+    if events.len() > SCROLL_REPLAY_MAX_EVENTS {
+        return Err(format!(
+            "the trace holds {} events; debug.scroll_replay takes at most {SCROLL_REPLAY_MAX_EVENTS}",
+            events.len()
+        ));
+    }
+    if let Some(late) = events
+        .iter()
+        .find(|event| event.t_us > SCROLL_REPLAY_MAX_DURATION_US)
+    {
+        return Err(format!(
+            "the trace reaches {} us; debug.scroll_replay spans at most {SCROLL_REPLAY_MAX_DURATION_US} us",
+            late.t_us
+        ));
+    }
+    Ok(())
+}
+
 const POSITION_EPSILON: f64 = 1e-3;
 const STALE_AFTER_US: u64 = 500_000;
 
@@ -229,6 +272,30 @@ mod tests {
         while !sink.failed.load(std::sync::atomic::Ordering::Relaxed) && Instant::now() < deadline {
             std::thread::yield_now();
         }
+    }
+
+    fn notch_at(t_us: u64) -> ReplayEvent {
+        ReplayEvent {
+            t_us,
+            kind: ReplayDeltaKind::Lines,
+            dx: 0.0,
+            dy: 3.0,
+            phase: ReplayPhase::Moved,
+            source: ReplaySource::Wheel,
+        }
+    }
+
+    #[test]
+    fn a_replay_within_the_bounds_is_accepted_and_one_beyond_them_is_refused() {
+        let most: Vec<ReplayEvent> = (0..10_000).map(notch_at).collect();
+        assert_eq!(replay_bounds(&most), Ok(()));
+        let over: Vec<ReplayEvent> = (0..10_001).map(notch_at).collect();
+        assert_eq!(
+            replay_bounds(&over),
+            Err("the trace holds 10001 events; debug.scroll_replay takes at most 10000".into())
+        );
+        assert_eq!(replay_bounds(&[notch_at(60_000_000)]), Ok(()));
+        assert!(replay_bounds(&[notch_at(60_000_001)]).is_err());
     }
 
     #[test]
