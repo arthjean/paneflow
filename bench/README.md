@@ -128,6 +128,16 @@ except `shape_cold_60_rows`, 960 bytes more per iteration (0.05 %), and put
 every timing within 3.5 % of the old pin
 ([summary](results/gpui-bump-c016f436-2026-11-25.md)).
 
+Since 2026-12-03, `terminal` of `linux-x86_64` points at `9aab0c1a`, from a
+`--set-baseline` run on a clean tree on the Fedora machine (CPU share 0.99)
+([result](results/20261203T205328Z-9aab0c1ac4a9.json)). That commit measures
+the CPU share before `layout_split_request_to_updated_layout` starts its child
+process, and adds the user scrolling cases of US-007 of
+`tasks/prd-smooth-pane-scrolling.md`: `user_scroll_fraction_220x60` (30 ns,
+0 row layouts per frame) and `user_scroll_row_cross_220x60_overscan_3x3`
+(576.6 us, 61 row layouts per frame). Against `650569c4`, every other timing
+moved between -11.6 % and +8.7 % with the same allocations.
+
 Since 2026-11-26, `startup` of `linux-x86_64` points at `0cca9fa3`, the commit
 that drops the third embedded helper (US-016 of `tasks/prd-mcp-removal.md`): the
 `bridge_extracted` mark became `helpers_extracted`, which now covers two
