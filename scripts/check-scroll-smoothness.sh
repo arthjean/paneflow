@@ -6,14 +6,18 @@ root=$(pwd -P)
 
 usage() {
   cat >&2 <<'EOF'
-usage: scripts/check-scroll-smoothness.sh [--record-only] [--out <dir>] [--only <regex>] [--idle-seconds <n>] [--keep-running]
+usage: scripts/check-scroll-smoothness.sh [--record-only] [--out <dir>] [--only <regex>] [--idle-seconds <n>] [--keep-running] [--skip-pixels] [--headed-wheel]
 
 Builds the debug desktop, runs it on an Xvfb display with Mesa lavapipe and an
 isolated PANEFLOW_HOME, prints numbered lines into a terminal pane, replays
 every trace of the paneflow-scroll suite through debug.scroll_replay, scores
 the frame probe with scroll-metrics and writes report.json (M1 to M8 per
 trace, the measured frame interval and I1) under
-tasks/evidence/smooth-scroll/<date>/ (local, untracked evidence).
+tasks/evidence/smooth-scroll/<date>/ (local, untracked evidence). The pixel
+oracle then reaches one scroll position by two instant routes (one 6-line wheel
+event, two 3-line events), captures the display at rest after each with
+agent-desktop (ImageMagick import when agent-desktop cannot capture, its error
+code kept as agent-desktop-error.json) and requires 0 differing pixels.
 
   --record-only     exit 0 once the report is written, even when a target fails (baseline runs)
   --out <dir>       write the evidence there instead
@@ -21,6 +25,10 @@ tasks/evidence/smooth-scroll/<date>/ (local, untracked evidence).
   --idle-seconds n  length of each I1 idle window (default 30)
   --keep-running    leave the instance up after the report, for agent-desktop passes; the
                     script prints its home, display and PIDs and the commands that stop it
+  --skip-pixels     do not run the pixel oracle
+  --headed-wheel    also send one physical wheel notch with agent-desktop mouse-wheel --headed
+                    to the Xvfb display (only with the user's approval of --headed) and require
+                    the probe to paint a new terminal position
 
 Exit status: 0 every target holds (or --record-only), 1 a target fails or the
 desktop did not start on Xvfb with the lavapipe Vulkan adapter (no report is
@@ -33,6 +41,8 @@ out=""
 only=""
 idle_seconds=30
 keep_running=false
+skip_pixels=false
+headed_wheel=false
 while [ $# -gt 0 ]; do
   case "$1" in
     --record-only) record_only=true; shift ;;
@@ -40,6 +50,8 @@ while [ $# -gt 0 ]; do
     --only) only=${2:?--only needs a pattern}; shift 2 ;;
     --idle-seconds) idle_seconds=${2:?--idle-seconds needs a number}; shift 2 ;;
     --keep-running) keep_running=true; shift ;;
+    --skip-pixels) skip_pixels=true; shift ;;
+    --headed-wheel) headed_wheel=true; shift ;;
     -h | --help) usage; exit 0 ;;
     *) usage; exit 2 ;;
   esac
@@ -51,6 +63,8 @@ done
 unset WAYLAND_DISPLAY
 
 tools="Xvfb jq"
+[ "$skip_pixels" = false ] && tools="$tools agent-desktop import compare"
+[ "$headed_wheel" = true ] && tools="$tools agent-desktop"
 for tool in $tools; do
   if ! command -v "$tool" >/dev/null 2>&1; then
     echo "::error::$tool is not installed; the smoothness check cannot run" >&2
@@ -285,6 +299,69 @@ for trace in "$work"/suite/*.jsonl; do
     $(jq -r '[.pass, .m1, .m2, .m3, .m4, .m5, .m6, .m7, .m8] | map(tostring) | .[]' <<<"$verdict")
 done
 
+agent_desktop() {
+  env -u WAYLAND_DISPLAY XDG_SESSION_TYPE=x11 DISPLAY=":$display" agent-desktop "$@"
+}
+
+last_painted() {
+  jq -rs --arg surface "terminal:$surface" '[.[] | select(.surface == $surface)] | last | .painted // empty' "$frames"
+}
+
+capture_display() {
+  local target=$1
+  local reply
+  if reply=$(agent_desktop screenshot --screen 0 "$target" 2>&1) && [ -s "$target" ]; then
+    echo agent-desktop
+    return
+  fi
+  jq -cn --arg reply "$reply" '{command: "agent-desktop screenshot --screen 0", reply: ($reply | fromjson? // $reply), code: (($reply | fromjson? | .error.code) // null)}' >"$out/agent-desktop-error.json"
+  DISPLAY=":$display" import -window root "$target"
+  echo import
+}
+
+replay_at_rest() {
+  local events=$1
+  jq -cn --argjson id "$surface" --argjson events "$events" '{surface_id: $id, from_bottom: true, events: $events}' >"$work/pixel-request.json"
+  pf api call debug.scroll_replay --args "@$work/pixel-request.json" >/dev/null
+  sleep 1
+}
+
+pixels='{"ran": false}'
+if [ "$skip_pixels" = false ]; then
+  echo "== pixel oracle: one 6-line event and two 3-line events must rest on identical pixels"
+  replay_at_rest '[{"t_us":0,"kind":"lines","dx":0,"dy":6,"phase":"moved","source":"wheel"}]'
+  route_one=$(capture_display "$out/pixels-one-event.png")
+  replay_at_rest '[{"t_us":0,"kind":"lines","dx":0,"dy":3,"phase":"moved","source":"wheel"},{"t_us":50000,"kind":"lines","dx":0,"dy":3,"phase":"moved","source":"wheel"}]'
+  route_two=$(capture_display "$out/pixels-two-events.png")
+  set +e
+  differing=$(compare -metric AE "$out/pixels-one-event.png" "$out/pixels-two-events.png" "$out/pixels-diff.png" 2>&1 >/dev/null)
+  set -e
+  differing=${differing%% *}
+  if ! [[ "$differing" =~ ^[0-9]+$ ]]; then
+    echo "::error::ImageMagick compare did not report a pixel count ($differing)" >&2
+    exit 1
+  fi
+  pixels=$(jq -cn --argjson differing "$differing" --arg one "$route_one" --arg two "$route_two" \
+    '{ran: true, capture: [$one, $two], differing_pixels: $differing, holds: ($differing == 0)}')
+  echo "pixel oracle: $differing differing pixels (captured by $route_one, $route_two)"
+fi
+
+wheel='{"ran": false}'
+if [ "$headed_wheel" = true ]; then
+  echo "== headed wheel: one physical notch over the terminal pane through agent-desktop"
+  wheel_x=$(( screen_width * 5 / 8 ))
+  wheel_y=$(( screen_height / 2 ))
+  before=$(last_painted)
+  set +e
+  reply=$(agent_desktop mouse-wheel --headed --x "$wheel_x" --y "$wheel_y" --dy 1 2>&1)
+  set -e
+  sleep 1
+  after=$(last_painted)
+  wheel=$(jq -cn --arg reply "$reply" --arg before "$before" --arg after "$after" \
+    '($reply | fromjson? // {raw: $reply}) as $r | {ran: true, delivered: ($r.ok // false), code: ($r.error.code // null), painted_before: ($before | tonumber? // null), painted_after: ($after | tonumber? // null)} | .holds = (.delivered and .painted_after != null and .painted_after != .painted_before)')
+  echo "headed wheel: $(jq -r '"delivered=\(.delivered) code=\(.code) painted \(.painted_before) -> \(.painted_after)"' <<<"$wheel")"
+fi
+
 echo "== idle window after the suite (${idle_seconds} s)"
 sleep "$quiet_after_output"
 idle_after=$(idle_window)
@@ -304,6 +381,8 @@ jq -n \
   --argjson idle_seconds "$idle_seconds" \
   --argjson idle_before "$idle_before" \
   --argjson idle_after "$idle_after" \
+  --argjson pixels "$pixels" \
+  --argjson wheel "$wheel" \
   --slurpfile results "$results" \
   --slurpfile frames "$frames" \
   '
@@ -326,6 +405,8 @@ jq -n \
         holds: ($idle_after <= $idle_before + 1)
       },
       traces: $results,
+      pixels: $pixels,
+      headed_wheel: $wheel,
       passed: ([$results[] | select(.verdict.pass)] | length),
       failed: ([$results[] | select(.verdict.pass | not)] | length)
     }
@@ -349,6 +430,8 @@ holds=$(jq -r '.i1.holds' "$out/report.json")
 if [ "$record_only" = true ]; then
   exit 0
 fi
-if [ "$failed" -gt 0 ] || [ "$holds" != true ]; then
+pixels_hold=$(jq -r '.pixels.holds // true' "$out/report.json")
+wheel_holds=$(jq -r '.headed_wheel.holds // true' "$out/report.json")
+if [ "$failed" -gt 0 ] || [ "$holds" != true ] || [ "$pixels_hold" != true ] || [ "$wheel_holds" != true ]; then
   exit 1
 fi
