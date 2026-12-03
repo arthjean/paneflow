@@ -1,0 +1,354 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+root=$(pwd -P)
+
+usage() {
+  cat >&2 <<'EOF'
+usage: scripts/check-scroll-smoothness.sh [--record-only] [--out <dir>] [--only <regex>] [--idle-seconds <n>] [--keep-running]
+
+Builds the debug desktop, runs it on an Xvfb display with Mesa lavapipe and an
+isolated PANEFLOW_HOME, prints numbered lines into a terminal pane, replays
+every trace of the paneflow-scroll suite through debug.scroll_replay, scores
+the frame probe with scroll-metrics and writes report.json (M1 to M8 per
+trace, the measured frame interval and I1) under
+tasks/evidence/smooth-scroll/<date>/ (local, untracked evidence).
+
+  --record-only     exit 0 once the report is written, even when a target fails (baseline runs)
+  --out <dir>       write the evidence there instead
+  --only <regex>    replay only the suite traces whose name matches
+  --idle-seconds n  length of each I1 idle window (default 30)
+  --keep-running    leave the instance up after the report, for agent-desktop passes; the
+                    script prints its home, display and PIDs and the commands that stop it
+
+Exit status: 0 every target holds (or --record-only), 1 a target fails or the
+desktop did not start on Xvfb with the lavapipe Vulkan adapter (no report is
+written then), 2 a tool is missing.
+EOF
+}
+
+record_only=false
+out=""
+only=""
+idle_seconds=30
+keep_running=false
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --record-only) record_only=true; shift ;;
+    --out) out=${2:?--out needs a directory}; shift 2 ;;
+    --only) only=${2:?--only needs a pattern}; shift 2 ;;
+    --idle-seconds) idle_seconds=${2:?--idle-seconds needs a number}; shift 2 ;;
+    --keep-running) keep_running=true; shift ;;
+    -h | --help) usage; exit 0 ;;
+    *) usage; exit 2 ;;
+  esac
+done
+
+for variable in $(compgen -e | grep '^PANEFLOW_' || true); do
+  unset "$variable"
+done
+unset WAYLAND_DISPLAY
+
+tools="Xvfb jq"
+for tool in $tools; do
+  if ! command -v "$tool" >/dev/null 2>&1; then
+    echo "::error::$tool is not installed; the smoothness check cannot run" >&2
+    exit 2
+  fi
+done
+
+icd=""
+for candidate in /usr/share/vulkan/icd.d/lvp_icd.x86_64.json /usr/share/vulkan/icd.d/lvp_icd.json /usr/share/vulkan/icd.d/lvp_icd.aarch64.json; do
+  if [ -f "$candidate" ]; then
+    icd=$candidate
+    break
+  fi
+done
+if [ -z "$icd" ]; then
+  echo "::error::no Mesa lavapipe Vulkan ICD found (mesa-vulkan-drivers); the smoothness check cannot run" >&2
+  exit 2
+fi
+
+day=$(date -u +%Y-%m-%d)
+out=${out:-$root/tasks/evidence/smooth-scroll/$day}
+mkdir -p "$out"
+rm -f "$out/report.json"
+
+echo "== building the debug desktop, host and scroll-metrics"
+cargo build --locked -p paneflow-app -p paneflow-host -p paneflow-scroll
+target_dir=$(cargo metadata --format-version 1 --no-deps --locked | sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p')
+paneflow="$target_dir/debug/paneflow"
+metrics="$target_dir/debug/scroll-metrics"
+
+work=$(mktemp -d "${TMPDIR:-/tmp}/paneflow-scroll-check.XXXXXX")
+home="$work/home"
+mkdir -p "$home" "$work/suite" "$work/specs"
+printf '%s\n' '{"telemetry":{"enabled":false},"terminal":{"cursor_blink":"off"}}' >"$home/paneflow.json"
+frames="$work/frames.jsonl"
+inputs="$work/inputs.jsonl"
+desktop_log="$work/desktop.log"
+endpoint="$home/desktop.sock"
+
+screen_width=1600
+screen_height=1000
+display=""
+for candidate in $(seq 90 140); do
+  if [ ! -e "/tmp/.X11-unix/X$candidate" ] && [ ! -e "/tmp/.X$candidate-lock" ]; then
+    display=$candidate
+    break
+  fi
+done
+if [ -z "$display" ]; then
+  echo "::error::no free X display number between :90 and :140" >&2
+  exit 1
+fi
+
+xvfb_pid=""
+desktop_pid=""
+
+pf() {
+  env -i HOME="$HOME" PATH="$PATH" LANG="${LANG:-C.UTF-8}" XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-}" \
+    PANEFLOW_HOME="$home" PANEFLOW_SOCKET_PATH="$endpoint" PANEFLOW_ALLOW_SOCKET_OVERRIDE=1 \
+    PANEFLOW_IPC_SCRIPTING=1 "$paneflow" "$@"
+}
+
+stop_instance() {
+  if [ -n "$desktop_pid" ] && kill -0 "$desktop_pid" 2>/dev/null; then
+    kill "$desktop_pid" 2>/dev/null || true
+    for _ in $(seq 1 50); do
+      kill -0 "$desktop_pid" 2>/dev/null || break
+      sleep 0.1
+    done
+    kill -9 "$desktop_pid" 2>/dev/null || true
+  fi
+  if [ -d "$home" ]; then
+    pf serve stop >/dev/null 2>&1 || true
+    pf host stop --force >/dev/null 2>&1 || true
+  fi
+  if [ -n "$xvfb_pid" ]; then
+    kill "$xvfb_pid" 2>/dev/null || true
+  fi
+}
+
+finish() {
+  local status=$?
+  for file in "$frames" "$inputs" "$desktop_log" "$work/xvfb.log"; do
+    [ -f "$file" ] && cp "$file" "$out/" 2>/dev/null || true
+  done
+  if [ "$keep_running" = true ] && [ "$status" -eq 0 ]; then
+    return
+  fi
+  stop_instance
+  rm -rf "$work"
+  exit "$status"
+}
+trap finish EXIT
+
+fail_start() {
+  echo "::error::$1" >&2
+  if [ -f "$desktop_log" ]; then
+    echo "-- desktop log tail ($desktop_log)" >&2
+    tail -n 40 "$desktop_log" >&2 || true
+  fi
+  if [ -f "$work/xvfb.log" ]; then
+    echo "-- Xvfb log" >&2
+    tail -n 20 "$work/xvfb.log" >&2 || true
+  fi
+  rm -f "$out/report.json"
+  exit 1
+}
+
+echo "== starting Xvfb :$display"
+Xvfb ":$display" -screen 0 "${screen_width}x${screen_height}x24" -nolisten tcp >"$work/xvfb.log" 2>&1 &
+xvfb_pid=$!
+for _ in $(seq 1 100); do
+  [ -S "/tmp/.X11-unix/X$display" ] && break
+  kill -0 "$xvfb_pid" 2>/dev/null || break
+  sleep 0.1
+done
+[ -S "/tmp/.X11-unix/X$display" ] || fail_start "the virtual display :$display did not start"
+
+echo "== starting the debug desktop on :$display with home $home"
+env -i HOME="$HOME" PATH="$PATH" LANG="${LANG:-C.UTF-8}" XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-}" \
+  SHELL=/bin/sh DISPLAY=":$display" VK_DRIVER_FILES="$icd" VK_ICD_FILENAMES="$icd" \
+  PANEFLOW_HOME="$home" PANEFLOW_SOCKET_PATH="$endpoint" PANEFLOW_ALLOW_SOCKET_OVERRIDE=1 \
+  PANEFLOW_IPC_SCRIPTING=1 PANEFLOW_SCROLL_PROBE_OUT="$frames" PANEFLOW_SCROLL_TRACE_OUT="$inputs" \
+  PANEFLOW_UPDATE_FEED_URL=http://127.0.0.1:9/fixture.json RUST_LOG=info \
+  "$paneflow" >"$desktop_log" 2>&1 &
+desktop_pid=$!
+
+ready=false
+for _ in $(seq 1 600); do
+  kill -0 "$desktop_pid" 2>/dev/null || fail_start "the desktop exited before it answered (Vulkan adapter or display failure?)"
+  if [ -S "$endpoint" ] && pf api call system.ping >/dev/null 2>&1; then
+    ready=true
+    break
+  fi
+  sleep 0.1
+done
+[ "$ready" = true ] || fail_start "the desktop did not answer system.ping within 60 s"
+adapter=$(grep -o 'Selected GPU adapter: .*' "$desktop_log" | tail -n 1 || true)
+case "$adapter" in
+  *"(Vulkan)") ;;
+  "") fail_start "the desktop log names no selected GPU adapter, so the Vulkan adapter is unproven" ;;
+  *) fail_start "the Vulkan adapter did not start; wgpu fell back to: ${adapter#Selected GPU adapter: }" ;;
+esac
+echo "== ${adapter}"
+
+created=false
+for _ in $(seq 1 300); do
+  if pf api call workspace.create name=scroll "cwd=$work" >"$work/workspace.json" 2>&1; then
+    created=true
+    break
+  fi
+  sleep 0.1
+done
+[ "$created" = true ] || fail_start "workspace.create failed: $(cat "$work/workspace.json")"
+surface=""
+for _ in $(seq 1 100); do
+  surface=$(pf api call surface.list 2>/dev/null | jq -r '.surfaces[0].surface_id // empty')
+  [ -n "$surface" ] && break
+  sleep 0.1
+done
+[ -n "$surface" ] || fail_start "no terminal surface appeared"
+
+"$metrics" suite write "$work/suite"
+travel_px=$("$metrics" suite travel-px --line-px 10)
+travel_rows=$(( (${travel_px%.*} + 9) / 10 ))
+lines=$(( 2 * travel_rows + 100 ))
+echo "== printing $lines numbered lines into surface $surface (largest suite travel: $travel_rows rows or fewer)"
+pf api call surface.send_text --args "$(jq -cn --argjson id "$surface" --arg text "i=1; while [ \$i -le $lines ]; do echo \"scroll line \$i\"; i=\$((i+1)); done" '{surface_id: $id, text: $text, submit: true}')" >/dev/null
+printed=false
+for _ in $(seq 1 300); do
+  if pf api call surface.read --args "{\"surface_id\":$surface,\"lines\":5,\"fenced\":false}" 2>/dev/null | jq -e --arg last "scroll line $lines" '.text | contains($last)' >/dev/null; then
+    printed=true
+    break
+  fi
+  sleep 0.1
+done
+[ "$printed" = true ] || fail_start "the numbered lines never reached surface $surface"
+sleep 1
+
+root_renders() {
+  local value
+  value=$(pf api call system.counters | jq -r '[.. | objects | select(has("root_renders")) | .root_renders][0] | if type == "number" then . else (.value // .count // .total) end')
+  if ! [[ "$value" =~ ^[0-9]+$ ]]; then
+    echo "::error::system.counters returned no root_renders count ($value)" >&2
+    exit 1
+  fi
+  echo "$value"
+}
+
+idle_window() {
+  local before after
+  before=$(root_renders)
+  sleep "$idle_seconds"
+  after=$(root_renders)
+  echo $(( after - before ))
+}
+
+quiet_after_output=5
+echo "== letting the desktop settle for ${quiet_after_output} s, then the idle window before the suite (${idle_seconds} s)"
+sleep "$quiet_after_output"
+idle_before=$(idle_window)
+
+results="$work/results.jsonl"
+: >"$results"
+settle_us=800000
+for trace in "$work"/suite/*.jsonl; do
+  name=$(basename "$trace" .jsonl)
+  if [ -n "$only" ] && ! [[ "$name" =~ $only ]]; then
+    continue
+  fi
+  request="$work/specs/$name.request.json"
+  jq -cs --argjson id "$surface" '{surface_id: $id, from_bottom: true, events: .}' "$trace" >"$request"
+  replay=$(pf api call debug.scroll_replay --args "@$request")
+  sleep "$(awk -v us="$settle_us" 'BEGIN { printf "%.3f", us / 1000000 }')"
+  started=$(jq -r '.started_us' <<<"$replay")
+  finished=$(jq -r '.finished_us' <<<"$replay")
+  spec="$work/specs/$name.spec.json"
+  jq -cn --arg trace "$inputs" --arg surface "terminal:$surface" \
+    --argjson from "$started" --argjson until "$((finished + settle_us))" \
+    '{trace: $trace, surface: $surface, sign: 1, from_us: $from, until_us: $until}' >"$spec"
+  set +e
+  verdict=$("$metrics" "$frames" --expect "@$spec")
+  status=$?
+  set -e
+  if [ "$status" -eq 2 ]; then
+    echo "::error::scroll-metrics could not score $name" >&2
+    exit 1
+  fi
+  jq -cn --arg name "$name" --argjson replay "$replay" --argjson verdict "$verdict" \
+    '{name: $name, replay: $replay, verdict: $verdict}' >>"$results"
+  printf '%-34s pass=%s m1=%s m2=%s m3=%s m4=%s m5=%s m6=%s m7=%s m8=%s\n' "$name" \
+    $(jq -r '[.pass, .m1, .m2, .m3, .m4, .m5, .m6, .m7, .m8] | map(tostring) | .[]' <<<"$verdict")
+done
+
+echo "== idle window after the suite (${idle_seconds} s)"
+sleep "$quiet_after_output"
+idle_after=$(idle_window)
+
+commit=$(git rev-parse --short=12 HEAD)
+dirty=false
+[ -n "$(git status --porcelain --untracked-files=no)" ] && dirty=true
+
+jq -n \
+  --arg date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+  --arg commit "$commit" \
+  --argjson dirty "$dirty" \
+  --arg display "Xvfb :$display ${screen_width}x${screen_height}x24" \
+  --arg icd "$icd" \
+  --argjson surface "$surface" \
+  --argjson lines "$lines" \
+  --argjson idle_seconds "$idle_seconds" \
+  --argjson idle_before "$idle_before" \
+  --argjson idle_after "$idle_after" \
+  --slurpfile results "$results" \
+  --slurpfile frames "$frames" \
+  '
+  def median: sort | if length == 0 then null else .[(length / 2 | floor)] end;
+  ($frames | group_by(.surface) | map(sort_by(.t_us) | [range(1; length) as $i | .[$i].t_us - .[$i - 1].t_us] ) | add // [] | map(select(. > 0 and . < 100000))) as $intervals
+  | {
+      date: $date,
+      commit: $commit,
+      dirty: $dirty,
+      display: $display,
+      vulkan_icd: $icd,
+      surface: ("terminal:" + ($surface | tostring)),
+      printed_lines: $lines,
+      line_px: ($frames | map(select(.surface == ("terminal:" + ($surface | tostring)))) | first | .quantum // null),
+      frame_interval_us: {median: ($intervals | median), samples: ($intervals | length)},
+      i1: {
+        window_s: $idle_seconds,
+        root_renders_before: $idle_before,
+        root_renders_after: $idle_after,
+        holds: ($idle_after <= $idle_before + 1)
+      },
+      traces: $results,
+      passed: ([$results[] | select(.verdict.pass)] | length),
+      failed: ([$results[] | select(.verdict.pass | not)] | length)
+    }
+  ' >"$out/report.json"
+
+echo "== report: $out/report.json"
+jq -r '"frame interval median: \(.frame_interval_us.median) us over \(.frame_interval_us.samples) samples; I1 before=\(.i1.root_renders_before) after=\(.i1.root_renders_after) holds=\(.i1.holds); traces passed \(.passed), failed \(.failed)"' "$out/report.json"
+
+if [ "$keep_running" = true ]; then
+  cat <<EOF
+== the instance keeps running for agent-desktop passes
+DISPLAY=:$display PANEFLOW_HOME=$home desktop_pid=$desktop_pid xvfb_pid=$xvfb_pid surface=$surface
+stop it with:
+  kill $desktop_pid; env -i HOME=\$HOME PATH=\$PATH XDG_RUNTIME_DIR=\$XDG_RUNTIME_DIR PANEFLOW_HOME=$home $paneflow serve stop
+  env -i HOME=\$HOME PATH=\$PATH XDG_RUNTIME_DIR=\$XDG_RUNTIME_DIR PANEFLOW_HOME=$home $paneflow host stop --force; kill $xvfb_pid; rm -rf $work
+EOF
+fi
+
+failed=$(jq -r '.failed' "$out/report.json")
+holds=$(jq -r '.i1.holds' "$out/report.json")
+if [ "$record_only" = true ]; then
+  exit 0
+fi
+if [ "$failed" -gt 0 ] || [ "$holds" != true ]; then
+  exit 1
+fi
