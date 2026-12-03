@@ -29,12 +29,13 @@ pub fn dev_build_output() -> PathBuf {
         .join(executable_name())
 }
 
-pub fn resolve_host_source(home: &Path) -> HostSource {
+pub fn resolve_host_source(home: &Path, system: Option<PathBuf>) -> HostSource {
     resolve_host_source_with(
         home,
         std::env::var_os(HOST_BINARY_ENV),
         std::env::var_os(RUNTIME_ENV),
         cfg!(debug_assertions),
+        system,
     )
 }
 
@@ -43,8 +44,14 @@ pub fn resolve_host_source_with(
     override_path: Option<OsString>,
     runtime: Option<OsString>,
     debug_build: bool,
+    system: Option<PathBuf>,
 ) -> HostSource {
-    let installed = || HostSource::Runtime(Store::for_home(home, HOST_BINARY_NAME));
+    let installed = || {
+        HostSource::Runtime(match system {
+            Some(versions) => Store::system(home, versions, HOST_BINARY_NAME),
+            None => Store::for_home(home, HOST_BINARY_NAME),
+        })
+    };
     if !debug_build {
         return installed();
     }
@@ -75,8 +82,13 @@ mod tests {
     #[test]
     fn a_debug_build_takes_the_override_first() {
         let home = Path::new("/home/u/.paneflow-dev");
-        let resolved =
-            resolve_host_source_with(home, Some(OsString::from("/opt/host/bin")), None, true);
+        let resolved = resolve_host_source_with(
+            home,
+            Some(OsString::from("/opt/host/bin")),
+            None,
+            true,
+            None,
+        );
         assert_eq!(binary(resolved), PathBuf::from("/opt/host/bin"));
     }
 
@@ -84,7 +96,7 @@ mod tests {
     fn a_debug_build_without_override_uses_the_host_crate_build_output() {
         let home = Path::new("/home/u/.paneflow-dev");
         for unset in [None, Some(OsString::new())] {
-            let resolved = binary(resolve_host_source_with(home, unset, None, true));
+            let resolved = binary(resolve_host_source_with(home, unset, None, true, None));
             assert_eq!(resolved, dev_build_output());
             assert!(resolved.ends_with(
                 Path::new("paneflow-browser-host/target/debug").join(executable_name())
@@ -97,24 +109,53 @@ mod tests {
     fn a_debug_build_uses_the_installed_runtime_only_when_asked() {
         let home = Path::new("/home/u/.paneflow-dev-runtime");
         let HostSource::Runtime(store) =
-            resolve_host_source_with(home, None, Some(OsString::from("installed")), true)
+            resolve_host_source_with(home, None, Some(OsString::from("installed")), true, None)
         else {
             panic!("PANEFLOW_BROWSER_RUNTIME=installed selects the runtime store");
         };
         assert_eq!(store.root(), home.join("browser/runtime"));
-        let other = resolve_host_source_with(home, None, Some(OsString::from("yes")), true);
+        let other = resolve_host_source_with(home, None, Some(OsString::from("yes")), true, None);
         assert!(matches!(other, HostSource::Binary(_)));
     }
 
     #[test]
     fn a_release_build_uses_the_installed_runtime_and_ignores_the_override() {
         let home = Path::new("/home/u/.paneflow");
-        let HostSource::Runtime(store) =
-            resolve_host_source_with(home, Some(OsString::from("/tmp/evil-host")), None, false)
-        else {
+        let HostSource::Runtime(store) = resolve_host_source_with(
+            home,
+            Some(OsString::from("/tmp/evil-host")),
+            None,
+            false,
+            None,
+        ) else {
             panic!("a release build always starts the installed runtime");
         };
         assert_eq!(store.root(), home.join("browser/runtime"));
         assert_eq!(store.host_binary_name(), executable_name());
+        assert_eq!(
+            store.source(),
+            paneflow_browser_runtime::RuntimeSource::Home
+        );
+    }
+
+    #[test]
+    fn a_system_package_installation_reads_the_runtime_from_the_system_location() {
+        let home = Path::new("/home/u/.paneflow");
+        let system = PathBuf::from(paneflow_browser_runtime::SYSTEM_RUNTIME_DIR);
+        let HostSource::Runtime(store) =
+            resolve_host_source_with(home, None, None, false, Some(system.clone()))
+        else {
+            panic!("a release build always starts the installed runtime");
+        };
+        assert_eq!(
+            store.source(),
+            paneflow_browser_runtime::RuntimeSource::System
+        );
+        assert_eq!(store.versions_dir(), system);
+        assert_eq!(store.root(), home.join("browser/runtime"));
+        assert_eq!(
+            store.version_dir("0.2.0"),
+            Path::new("/usr/lib/paneflow/browser-runtime/0.2.0")
+        );
     }
 }

@@ -30,6 +30,6 @@ pub use manifest::{
 };
 pub use paneflow_minisign::PublicKey;
 pub use store::{
-    InstalledRuntime, Launch, Placement, RuntimeStatus, STATE_FILE_NAME, Store, StoreState,
-    VERSIONS_DIR_NAME, read_manifest,
+    InstalledRuntime, Launch, Placement, RuntimeSource, RuntimeStatus, STATE_FILE_NAME,
+    SYSTEM_RUNTIME_DIR, Store, StoreState, VERSIONS_DIR_NAME, read_manifest,
 };

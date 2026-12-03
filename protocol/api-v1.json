@@ -3455,6 +3455,13 @@
               "null"
             ]
           },
+          "runtime_source": {
+            "description": "Where the browser runtime comes from: system for the packaged runtime under /usr/lib/paneflow/browser-runtime on a .deb or .rpm installation, home for the downloaded runtime in the Paneflow home",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "runtime_version": {
             "description": "The engine the running host reports, such as CEF and Chromium versions",
             "type": [

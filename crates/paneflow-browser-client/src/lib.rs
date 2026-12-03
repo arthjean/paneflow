@@ -52,7 +52,11 @@ pub struct HostConfig {
 
 impl HostConfig {
     pub fn for_home(home: PathBuf) -> Self {
-        let (binary, runtime) = match resolve_host_source(&home) {
+        Self::for_home_with_system(home, None)
+    }
+
+    pub fn for_home_with_system(home: PathBuf, system: Option<PathBuf>) -> Self {
+        let (binary, runtime) = match resolve_host_source(&home, system) {
             HostSource::Binary(binary) => (binary, None),
             HostSource::Runtime(store) => (store.root().to_path_buf(), Some(store)),
         };

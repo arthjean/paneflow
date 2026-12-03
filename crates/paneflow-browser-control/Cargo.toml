@@ -16,5 +16,9 @@ serde.workspace = true
 serde_json.workspace = true
 url = "2.5"
 
+[dev-dependencies]
+paneflow-browser-runtime.workspace = true
+tempfile.workspace = true
+
 [lints]
 workspace = true
