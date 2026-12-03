@@ -68,6 +68,10 @@ fn runtime_info() -> String {
 }
 
 fn main() -> ExitCode {
+    if let Err(message) = sandbox::leave_launch_profile() {
+        eprintln!("paneflow-browser-host: {message}");
+        return ExitCode::from(1);
+    }
     if std::env::args_os().any(|argument| argument == RUNTIME_INFO_ARG) {
         println!("{}", runtime_info());
         return ExitCode::SUCCESS;

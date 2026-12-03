@@ -1151,8 +1151,8 @@ fake_streams() {
     for arch in amd64 arm64; do
       packages="$root/apt/dists/stable/main/binary-$arch"
       mkdir -p "$packages"
-      printf 'Package: paneflow\nVersion: %s-1\nArchitecture: %s\nFilename: pool/main/p/paneflow/paneflow_%s-1_%s.deb\n\n' \
-        "$version" "$arch" "$version" "$arch" > "$packages/Packages"
+      printf 'Package: paneflow\nVersion: %s-1\nArchitecture: %s\nFilename: pool/main/p/paneflow/paneflow_%s-1_%s.deb\n\nPackage: paneflow-browser-runtime-%s\nVersion: %s\nArchitecture: %s\n\n' \
+        "$version" "$arch" "$version" "$arch" "$version" "$version" "$arch" > "$packages/Packages"
       gzip -n -c "$packages/Packages" > "$packages/Packages.gz"
       sha="$(sha256sum "$packages/Packages.gz" | awk '{print $1}')"
       size="$(wc -c < "$packages/Packages.gz" | tr -d ' ')"
@@ -1167,6 +1167,7 @@ fake_streams() {
       for release in 1.0.0 "$version"; do
         printf '<package type="rpm">\n  <name>paneflow</name>\n  <arch>%s</arch>\n  <version epoch="0" ver="%s" rel="1"/>\n</package>\n' "$arch" "$release"
       done
+      printf '<package type="rpm">\n  <name>paneflow-browser-runtime-%s</name>\n  <arch>%s</arch>\n  <version epoch="0" ver="%s" rel="1"/>\n</package>\n' "$version" "$arch" "$version"
     done
     printf '</metadata>\n'
   } | gzip -n -c > "$root/rpm/primary.xml.gz"
@@ -1240,6 +1241,12 @@ published_stream_cases() {
   expect "repositories signed by another key fail" 1 "rpm stream: repomd\.xml does not carry a valid signature" \
     "${common[@]}" PANEFLOW_PKG_BASE_URL="$base/foreign" "$verify" --stream rpm 1.2.3
   expect "a prerelease version is refused" 2 "is not a stable MAJOR\.MINOR\.PATCH version" "$verify" 1.3.0-rc.1
+  expect "a browser runtime release is checked by its versioned package in apt" 0 "apt: InRelease signature valid; paneflow-browser-runtime-1\.2\.3 amd64 1\.2\.3 arm64 1\.2\.3" \
+    "${common[@]}" PANEFLOW_PKG_BASE_URL="$base/current" PANEFLOW_VERIFY_ATTEMPTS=1 "$verify" --runtime --stream apt browser-runtime-v1.2.3
+  expect "a browser runtime release is checked by its versioned package in rpm" 0 "rpm: repomd\.xml signature valid; paneflow-browser-runtime-1\.2\.3 1\.2\.3 on x86_64 aarch64" \
+    "${common[@]}" PANEFLOW_PKG_BASE_URL="$base/current" PANEFLOW_VERIFY_ATTEMPTS=1 "$verify" --runtime --stream rpm browser-runtime-v1.2.3
+  expect "a browser runtime version missing from the repository is named" 1 "apt stream: main/binary-amd64/Packages\.gz lists no paneflow-browser-runtime-1\.3\.0 package" \
+    "${common[@]}" PANEFLOW_PKG_BASE_URL="$base/current" PANEFLOW_VERIFY_ATTEMPTS=1 "$verify" --runtime --stream apt browser-runtime-v1.3.0
 
   kill "$server" 2>/dev/null || true
   wait "$server" 2>/dev/null || true
@@ -1439,6 +1446,69 @@ browser_runtime_cases() {
     "$ROOT/scripts/require-cef-license-audit.sh" "$audit" "$dir/manifest.toml"
   expect "the tracked CEF license audit covers the pinned CEF version" 0 "" \
     bash -c "[ \"\$(sed -n 's/^cef_version = //p' '$ROOT/native/cef/manifest.toml')\" = \"\$(sed -n 's/^cef_version = //p' '$ROOT/native/cef/license-audit.toml')\" ]"
+}
+
+browser_runtime_package_cases() {
+  local dir="$WORK/browser-runtime-packages"
+  local archive="$WORK/browser-runtime/out/paneflow-browser-runtime-1.0.0-x86_64-unknown-linux-gnu.tar.zst"
+  local package="$ROOT/scripts/package-browser-runtime.sh"
+  local runtime="/usr/lib/paneflow/browser-runtime/1.0.0"
+  mkdir -p "$dir"
+
+  expect "the application's .deb and .rpm install no AppArmor profile" 0 "" \
+    bash -c "! grep -qi apparmor '$ROOT/src-app/Cargo.toml' && ! grep -q 'apparmor_parser -r' '$ROOT/packaging/debian/postinst' && ! grep -rqi apparmor '$ROOT/packaging/rpm'"
+  expect "an upgrade of the application's .deb unloads and removes the profile older versions installed" 0 "" \
+    bash -c "grep -q 'apparmor_parser -R \"\$LEGACY_APPARMOR_PROFILE\"' '$ROOT/packaging/debian/postinst' && grep -q 'rm -f \"\$LEGACY_APPARMOR_PROFILE\"' '$ROOT/packaging/debian/postinst' && grep -q '^LEGACY_APPARMOR_PROFILE=/etc/apparmor.d/paneflow-browser-host$' '$ROOT/packaging/debian/postinst'"
+  [ -f "$archive" ] || { echo "skip the runtime package cases: no fixture runtime archive"; return 0; }
+  expect "an archive of another version is refused" 1 "is not runtime version 2\.0\.0" \
+    "$package" --archive "$archive" --version 2.0.0 --target x86_64-unknown-linux-gnu --out "$dir/wrong"
+
+  if have_tool dpkg-deb "runtime .deb package"; then
+    expect "the runtime .deb and its meta-package are built from the archive" 0 \
+      "paneflow-browser-runtime-1\.0\.0_1\.0\.0_amd64\.deb: [0-9]+ bytes" \
+      "$package" --archive "$archive" --version 1.0.0 --target x86_64-unknown-linux-gnu --out "$dir/deb" --format deb
+    local deb="$dir/deb/paneflow-browser-runtime-1.0.0_1.0.0_amd64.deb"
+    expect "the runtime .deb installs root-owned files under its version's system directory" 0 "" \
+      bash -c "dpkg-deb -c '$deb' | awk '{print \$2, \$6}' > '$dir/deb.list' && grep -qx 'root/root ./usr/lib/paneflow/browser-runtime/1.0.0/paneflow-browser-host' '$dir/deb.list' && ! awk '{print \$1}' '$dir/deb.list' | grep -qv '^root/root\$'"
+    expect "the meta-package depends on exactly this runtime version" 0 "" \
+      bash -c "[ \"\$(dpkg-deb -f '$dir/deb/paneflow-browser-runtime_1.0.0_amd64.deb' Depends)\" = 'paneflow-browser-runtime-1.0.0 (= 1.0.0)' ]"
+    expect "the runtime .deb carries a profile that grants user namespaces to its host only" 0 "" \
+      bash -c "mkdir -p '$dir/deb.x' && dpkg-deb -x '$deb' '$dir/deb.x' && profile='$dir/deb.x/usr/share/paneflow/browser-runtime/1.0.0/apparmor-profile' && grep -q '^profile paneflow-browser-runtime-1.0.0 $runtime/paneflow-browser-host {' \"\$profile\" && grep -q '$runtime/paneflow-browser-host Cx -> sandbox,' \"\$profile\" && [ \"\$(grep -c 'userns,' \"\$profile\")\" = 1 ] && awk '/profile sandbox/{inside=1} inside && /userns,/{found=1} END{exit !found}' \"\$profile\""
+    expect "the runtime .deb loads its profile when installed and unloads it when removed" 0 "" \
+      bash -c "mkdir -p '$dir/deb.ctl' && dpkg-deb -e '$deb' '$dir/deb.ctl' && grep -q 'apparmor_parser -r -W \"\$PROFILE\"' '$dir/deb.ctl/postinst' && grep -q 'PROFILE=/etc/apparmor.d/paneflow-browser-runtime-1.0.0' '$dir/deb.ctl/prerm' && grep -q 'apparmor_parser -R' '$dir/deb.ctl/prerm'"
+    expect "a runtime .deb whose files differ from the archive fails before anything is written" 1 "does not carry the files of .* byte for byte" \
+      env PACKAGE_BROWSER_RUNTIME_TAMPER=paneflow-browser-host "$package" --archive "$archive" --version 1.0.0 --target x86_64-unknown-linux-gnu --out "$dir/deb-tampered" --format deb
+    expect "the refused .deb build left nothing to publish" 0 "" bash -c "[ ! -e '$dir/deb-tampered' ]"
+  fi
+
+  if have_tool rpmbuild "runtime .rpm package"; then
+    expect "the runtime .rpm and its meta-package are built from the archive" 0 \
+      "paneflow-browser-runtime-1\.0\.0-1\.0\.0-1\.x86_64\.rpm: [0-9]+ bytes" \
+      "$package" --archive "$archive" --version 1.0.0 --target x86_64-unknown-linux-gnu --out "$dir/rpm" --format rpm
+    local rpm="$dir/rpm/paneflow-browser-runtime-1.0.0-1.0.0-1.x86_64.rpm"
+    expect "the runtime .rpm installs root-owned files under its version's system directory" 0 "" \
+      bash -c "rpm -qlp '$rpm' | grep -qx '$runtime/paneflow-browser-host' && ! rpm -qp --qf '[%{FILEUSERNAME}\n]' '$rpm' | grep -qv '^root\$'"
+    expect "the meta-package requires exactly this runtime version" 0 "" \
+      bash -c "rpm -qp --requires '$dir/rpm/paneflow-browser-runtime-1.0.0-1.x86_64.rpm' | grep -qx 'paneflow-browser-runtime-1.0.0 = 1.0.0-1'"
+    expect "a runtime .rpm whose files differ from the archive fails before anything is written" 1 "does not carry the files of .* byte for byte" \
+      env PACKAGE_BROWSER_RUNTIME_TAMPER=paneflow-browser-host "$package" --archive "$archive" --version 1.0.0 --target x86_64-unknown-linux-gnu --out "$dir/rpm-tampered" --format rpm
+    if have_tool gpg "runtime .rpm signature" && have_tool rpmsign "runtime .rpm signature"; then
+      local signer="$dir/signer" fingerprint secret
+      mkdir -p "$signer/.gnupg" "$dir/rpm-signed"
+      chmod 700 "$signer/.gnupg"
+      cp "$dir/rpm/"*.rpm "$dir/rpm-signed/"
+      HOME="$signer" gpg --batch --quiet --pinentry-mode loopback --passphrase '' --quick-gen-key "Paneflow CI test <ci@invalid>" rsa2048 sign never 2>/dev/null
+      fingerprint="$(HOME="$signer" gpg --list-secret-keys --with-colons | awk -F: '/^fpr:/ { print $10; exit }')"
+      secret="$(HOME="$signer" gpg --batch --pinentry-mode loopback --passphrase '' --armor --export-secret-keys "$fingerprint")"
+      expect "the runtime .rpm packages are signed with the repository key, which dnf's gpgcheck requires" 0 "--checksig -v .*paneflow-browser-runtime-1\.0\.0-1\.x86_64\.rpm" \
+        env HOME="$signer" GPG_PRIVATE_KEY="$secret" GPG_KEY_ID="$fingerprint" GPG_PASSPHRASE= RELEASE_MODE=release \
+        "$ROOT/scripts/sign-linux-packages.sh" --files "$dir/rpm-signed/"*.rpm
+      expect "a signed runtime .rpm carries an OpenPGP signature" 0 "" \
+        bash -c "rpm -qp --qf '%{RSAHEADER:pgpsig}\n' '$dir/rpm-signed/paneflow-browser-runtime-1.0.0-1.0.0-1.x86_64.rpm' | grep -q 'Key ID'"
+      expect "package signing refuses a file that is not a package" 2 "is neither a \.deb nor a \.rpm" \
+        "$ROOT/scripts/sign-linux-packages.sh" --files "$archive"
+    fi
+  fi
 }
 
 cef_build_cases() {
@@ -1834,6 +1904,7 @@ release_tag_cases
 libghostty_archive_cases
 fetch_cef_cases
 browser_runtime_cases
+browser_runtime_package_cases
 cef_build_cases
 cef_runner_cases
 retry_cases

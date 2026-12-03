@@ -3,7 +3,7 @@ set -euo pipefail
 
 usage() {
   cat >&2 <<'EOF'
-usage: sandbox-matrix.sh [--suite sandbox|identity] [--out <dir>] [--skip-build] [<distribution>...]
+usage: sandbox-matrix.sh [--suite sandbox|identity|runtime-package] [--runtime-deb <file>] [--out <dir>] [--skip-build] [<distribution>...]
 
 Runs Linux tests of paneflow-host on the real kernel of each distribution, in
 a throwaway KVM virtual machine booted from its cloud image, and prints one
@@ -15,6 +15,13 @@ Suites:
   identity  the caller identity tests (caller_identity, linux_kernel_matrix),
             run a second time with /proc remounted hidepid=2; default
             distributions: ubuntu-22.04 ubuntu-24.04
+  runtime-package
+            installs the browser runtime package given by --runtime-deb
+            (built by scripts/package-browser-runtime.sh), checks that its
+            AppArmor profile loads, that a binary copied under
+            ~/.paneflow/browser/runtime/versions/ cannot create a user
+            namespace, and that purging the package unloads the profile;
+            default distribution: ubuntu-24.04
 
 Distributions: ubuntu-22.04 ubuntu-24.04 debian-13 arch opensuse-leap-16
 (the suite's defaults when none is named).
@@ -33,6 +40,7 @@ GUEST_USER="matrix"
 OUT=""
 SKIP_BUILD=0
 SUITE=sandbox
+RUNTIME_DEB=""
 DISTROS=()
 
 while [ "$#" -gt 0 ]; do
@@ -49,9 +57,14 @@ while [ "$#" -gt 0 ]; do
     --suite)
       [ "$#" -ge 2 ] || usage
       case "$2" in
-        sandbox | identity) SUITE="$2" ;;
+        sandbox | identity | runtime-package) SUITE="$2" ;;
         *) usage ;;
       esac
+      shift 2
+      ;;
+    --runtime-deb)
+      [ "$#" -ge 2 ] || usage
+      RUNTIME_DEB="$(cd "$(dirname "$2")" && pwd)/$(basename "$2")"
       shift 2
       ;;
     -h | --help) usage ;;
@@ -65,11 +78,21 @@ done
 if [ "${#DISTROS[@]}" -eq 0 ]; then
   if [ "$SUITE" = identity ]; then
     DISTROS=(ubuntu-22.04 ubuntu-24.04)
+  elif [ "$SUITE" = runtime-package ]; then
+    DISTROS=(ubuntu-24.04)
   else
     DISTROS=(ubuntu-22.04 ubuntu-24.04 debian-13 arch opensuse-leap-16)
   fi
 fi
 TESTS=(sandboxed_pane caller_identity linux_kernel_matrix)
+if [ "$SUITE" = runtime-package ]; then
+  [ -f "$RUNTIME_DEB" ] || {
+    echo "sandbox-matrix: --suite runtime-package needs --runtime-deb <file>" >&2
+    exit 2
+  }
+  SKIP_BUILD=1
+  TESTS=()
+fi
 
 image_url() {
   case "$1" in
@@ -157,7 +180,7 @@ for name in "${TESTS[@]}"; do
     exit 1
   fi
 done
-if [ ! -x "$HOST_BINARY" ] || [ ! -x "$FIXTURE_BINARY" ]; then
+if [ "$SUITE" != runtime-package ] && { [ ! -x "$HOST_BINARY" ] || [ ! -x "$FIXTURE_BINARY" ]; }; then
   echo "sandbox-matrix: the built binaries are missing under $CACHE/target; run without --skip-build" >&2
   exit 1
 fi
@@ -234,6 +257,36 @@ suite hidepid_
 sudo mount -o remount,hidepid=0 /proc
 EOF
 
+cat >"$RUN/probe-runtime-package.sh" <<'EOF'
+#!/bin/sh
+field() {
+  printf '%s=%s\n' "$1" "$(printf '%s' "$2" | tr '\n' ' ' | sed 's/  */ /g; s/ $//')"
+}
+deb="$1"
+. /etc/os-release
+field distribution "$PRETTY_NAME"
+field kernel "$(uname -r)"
+field userns_sysctl "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>/dev/null)"
+package="$(dpkg-deb --field "$deb" Package)"
+version="${package#paneflow-browser-runtime-}"
+sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "$deb" >/dev/null 2>&1
+field install_exit "$?"
+field package_owner "$(stat -c %U:%G "/usr/lib/paneflow/browser-runtime/$version/paneflow-browser-host" 2>&1)"
+sudo grep -q "^$package (enforce)" /sys/kernel/security/apparmor/profiles
+field profile_loaded_exit "$?"
+copy="$HOME/.paneflow/browser/runtime/versions/$version/paneflow-browser-host"
+mkdir -p "$(dirname "$copy")"
+cp "$(command -v unshare)" "$copy"
+out="$("$copy" --user --map-root-user id -u 2>&1)"
+field home_copy_userns_exit "$?"
+field home_copy_userns "$out"
+sudo DEBIAN_FRONTEND=noninteractive apt-get purge -y -qq "$package" >/dev/null 2>&1
+field purge_exit "$?"
+sudo grep -q "^$package " /sys/kernel/security/apparmor/profiles
+field profile_after_purge_exit "$?"
+field profile_file_after_purge "$(ls "/etc/apparmor.d/$package" 2>&1)"
+EOF
+
 value() {
   sed -n "s/^$2=//p" "$1" | head -n 1
 }
@@ -288,14 +341,20 @@ EOF
     sleep 5
   done
   local deps="$GUEST_ROOT/target/debug/deps" name
-  scp -q "${SSH_OPTS[@]}" -P "$PORT" "$HOST_BINARY" "$GUEST_USER@127.0.0.1:$GUEST_ROOT/target/debug/paneflow-host"
-  scp -q "${SSH_OPTS[@]}" -P "$PORT" "$FIXTURE_BINARY" "$GUEST_USER@127.0.0.1:$GUEST_ROOT/target/debug/paneflow-session-fixture"
+  if [ "$SUITE" = runtime-package ]; then
+    scp -q "${SSH_OPTS[@]}" -P "$PORT" "$RUN/probe-runtime-package.sh" "$RUNTIME_DEB" "$GUEST_USER@127.0.0.1:$GUEST_ROOT/"
+  else
+    scp -q "${SSH_OPTS[@]}" -P "$PORT" "$HOST_BINARY" "$GUEST_USER@127.0.0.1:$GUEST_ROOT/target/debug/paneflow-host"
+    scp -q "${SSH_OPTS[@]}" -P "$PORT" "$FIXTURE_BINARY" "$GUEST_USER@127.0.0.1:$GUEST_ROOT/target/debug/paneflow-session-fixture"
+  fi
   for name in "${TESTS[@]}"; do
     scp -q "${SSH_OPTS[@]}" -P "$PORT" "${TEST_BINARIES[$name]}" "$GUEST_USER@127.0.0.1:$deps/$name"
   done
   scp -q "${SSH_OPTS[@]}" -P "$PORT" "$RUN/probe.sh" "$RUN/probe-identity.sh" "$GUEST_USER@127.0.0.1:$GUEST_ROOT/"
   if [ "$SUITE" = identity ]; then
     guest sh "$GUEST_ROOT/probe-identity.sh" "$deps/linux_kernel_matrix" "$deps/caller_identity" >"$report" || true
+  elif [ "$SUITE" = runtime-package ]; then
+    guest sh "$GUEST_ROOT/probe-runtime-package.sh" "$GUEST_ROOT/$(basename "$RUNTIME_DEB")" >"$report" || true
   else
     guest sh "$GUEST_ROOT/probe.sh" "$deps/sandboxed_pane" >"$report" || true
   fi
@@ -333,6 +392,9 @@ status=0
 if [ "$SUITE" = identity ]; then
   echo "| Distribution | Kernel | Expected peer source | Identity tests | Identity tests, \`/proc\` hidepid=2 |"
   echo "|---|---|---|---|---|"
+elif [ "$SUITE" = runtime-package ]; then
+  echo "| Distribution | Kernel, userns restriction | Package profile loaded | Copy under the home creates a user namespace | Profile gone after purge |"
+  echo "|---|---|---|---|---|"
 else
   echo "| Distribution | Kernel, bubblewrap, Landlock ABI | \`bwrap --unshare-all --die-with-parent\` | Paneflow sandbox tests |"
   echo "|---|---|---|---|"
@@ -345,6 +407,24 @@ for distro in "${DISTROS[@]}"; do
     continue
   fi
   report="$OUT/$distro.report"
+  if [ "$SUITE" = runtime-package ]; then
+    loaded="$(passes "$report" install_exit profile_loaded_exit)"
+    if [ "$(value "$report" home_copy_userns_exit)" = "0" ]; then
+      home="Yes"
+    else
+      home="No"
+    fi
+    if [ "$(value "$report" purge_exit)" = "0" ] && [ "$(value "$report" profile_after_purge_exit)" != "0" ]; then
+      purged="Pass"
+    else
+      purged="Fails"
+    fi
+    if [ "$loaded" != "Pass" ] || [ "$home" != "No" ] || [ "$purged" != "Pass" ]; then
+      status=1
+    fi
+    echo "| $(value "$report" distribution) | $(value "$report" kernel), restriction $(value "$report" userns_sysctl) | $loaded | $home | $purged |"
+    continue
+  fi
   if [ "$SUITE" = identity ]; then
     [ "$(passes "$report" matrix_exit identity_exit hidepid_matrix_exit hidepid_identity_exit)" = "Pass" ] || status=1
     echo "| $(value "$report" distribution) | $(value "$report" kernel) | $(value "$report" expected_peer_source) | $(passes "$report" matrix_exit identity_exit) | $(passes "$report" hidepid_matrix_exit hidepid_identity_exit) |"

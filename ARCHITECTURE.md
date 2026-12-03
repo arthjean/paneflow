@@ -2061,11 +2061,57 @@ environment refusal, such as a locked profile or a missing sandbox, never
 rolls back. A debug build uses the host it was built with, unless
 `PANEFLOW_BROWSER_RUNTIME=installed` selects the store.
 
-On Ubuntu 23.10 and later, AppArmor restricts unprivileged user namespaces,
-so the `.deb` installs `/etc/apparmor.d/paneflow-browser-host`, which grants
-`userns` to a host under `~/.paneflow/browser/runtime/versions/`. The
-browser is validated on Linux only: on macOS and Windows the runtime is not
-published yet and the behavior described here is not validated.
+A `.deb` or `.rpm` installation of Paneflow reads the runtime from the
+system instead (TD-19). Each runtime version is also published as the system
+package `paneflow-browser-runtime-<version>`, root-owned under
+`/usr/lib/paneflow/browser-runtime/<version>/`, with the meta-package
+`paneflow-browser-runtime` depending on the newest one; both are built from
+the tested archive by `scripts/package-browser-runtime.sh`, which refuses a
+package whose files differ from the archive; `browser-runtime.yml` signs the
+`.rpm` packages with the repository key, because the RPM repository sets
+`gpgcheck=1`, and `repo_publish.yml` adds them to the APT and RPM
+repositories. `src-app/src/browser_runtime.rs` detects the
+installation method and opens a `Store::system`: the window never writes
+under `/usr/lib`, keeps its choice (current, previous, staged, trial,
+rejected) in `<home>/browser/runtime/state.json`, and treats a newer
+installed version as a staged trial with the same rollback as above. The
+window installs a version through PackageKit (`crates/paneflow-packagekit`,
+over D-Bus, off the render thread) only after the user chooses Install, and
+the system then asks for an administrator's confirmation; without PackageKit
+the prompt names the exact `apt`, `dnf` or `zypper` command and the window
+notices the package once it is installed. An update installs the new
+version beside the one in use, by name, so the package manager keeps it
+manually installed, and removes the versions neither in use nor new.
+
+On Ubuntu 23.10 and later, AppArmor restricts unprivileged user namespaces.
+Each runtime package carries its own profile,
+`paneflow-browser-runtime-<version>`, loaded by its maintainer scripts and
+unloaded when it is removed. The profile attaches to the root-owned host
+under its version's directory and grants nothing itself: the host re-executes
+itself through `/proc/self/exe` (`sandbox::leave_launch_profile`), which moves
+it with `Cx` into the child profile `sandbox` that grants `userns` and keeps
+the host's children (`ix`). That transition makes the kernel run the host in
+secure-execution mode (`AT_SECURE`), so the loader ignores `LD_PRELOAD` and
+`LD_LIBRARY_PATH` and no library the caller names reaches the granted
+process; the launch profile also refuses to map a library from outside the
+runtime directory. A host in the Paneflow home gets no grant and refuses to
+start, naming the system package. The application's `.deb` installs no
+profile any more, and its `postinst` unloads and removes the one older
+versions installed for the home. Residuals: a process that can already run
+`aa-exec` into the child profile is not stopped by this design, and Chromium
+reads other variables from its environment (Vulkan layers, NSS modules) that
+are not loader variables; neither is validated. More generally, a process of
+the same user that starts the host also controls it: it can pass Chromium's
+launcher switches (`--renderer-cmd-prefix`, `--utility-cmd-prefix`,
+`--gpu-launcher`), which the child profile's `file` rule lets run with the
+grant, or trace the host it started, which AppArmor never refuses to an
+unconfined tracer. Every profile that grants user namespaces to a program the
+user can start shares this limit, Ubuntu's own browser profiles included: the
+restriction narrows where user namespaces come from, it does not isolate the
+user from the programs that hold the grant. The tarball and the AppImage
+keep the runtime in the Paneflow home (TD-10). The browser is validated on
+Linux only: on macOS and Windows the runtime is not published yet and the
+behavior described here is not validated.
 
 ## Git goes through the git CLI
 

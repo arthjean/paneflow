@@ -17,6 +17,7 @@ enum Signal {
     Window(TabId, Option<paneflow_browser_client::BrowserFrame>),
     Represent(TabId),
     GpuFailed(TabId, String),
+    RuntimeUpdate,
 }
 
 static SIGNALS: OnceLock<smol::channel::Sender<Signal>> = OnceLock::new();
@@ -53,6 +54,10 @@ pub(crate) fn represent(tab: TabId) {
 )]
 pub(crate) fn gpu_failed(tab: TabId, reason: String) {
     signal(Signal::GpuFailed(tab, reason));
+}
+
+pub(crate) fn runtime_update_changed() {
+    signal(Signal::RuntimeUpdate);
 }
 
 struct Router {
@@ -192,6 +197,21 @@ fn deliver(signal: Signal, cx: &mut App) {
                     view.leave_gpu(&reason);
                     cx.notify();
                 });
+            }
+        }
+        Signal::RuntimeUpdate => {
+            let views: Vec<_> = cx
+                .try_global::<Router>()
+                .map(|router| {
+                    router
+                        .views
+                        .values()
+                        .filter_map(WeakEntity::upgrade)
+                        .collect()
+                })
+                .unwrap_or_default();
+            for view in views {
+                view.update(cx, |_, cx| cx.notify());
             }
         }
         Signal::Surface(SurfaceEvent::Host) => {

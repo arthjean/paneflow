@@ -18,7 +18,7 @@ use paneflow_browser_proto::{
 };
 
 fn hosts_carrying(marker: &str) -> Vec<u32> {
-    let binary = common::host_binary();
+    let binary = std::fs::canonicalize(common::host_binary()).unwrap();
     let entry = format!("PANEFLOW_TEST_MARKER={marker}");
     std::fs::read_dir("/proc")
         .unwrap()

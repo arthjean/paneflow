@@ -2,13 +2,13 @@ mod address;
 mod annotate;
 pub(crate) mod gpu_frames;
 mod inspector;
-mod install;
+pub(crate) mod install;
 pub(crate) mod kept;
 mod keys;
 mod loader;
 pub(crate) mod omnibox;
 mod render;
-mod router;
+pub(crate) mod router;
 mod site_info;
 #[cfg(target_os = "linux")]
 pub(crate) mod subsurface;

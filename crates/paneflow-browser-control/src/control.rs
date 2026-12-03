@@ -1019,6 +1019,7 @@ impl Inner {
                 .as_ref()
                 .and_then(|running| running.runtime.clone())
                 .or_else(|| status.runtime_release.clone()),
+            runtime_source: status.runtime_source.clone(),
             sandbox: match &status.running {
                 Some(running)
                     if running.sandbox

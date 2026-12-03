@@ -685,6 +685,7 @@ paneflow.browser.snapshot = function(params) end
 ---@field last_fallback_reason? string
 ---@field running boolean
 ---@field runtime_release? string
+---@field runtime_source? string
 ---@field runtime_version? string
 ---@field sandbox string
 ---@field sandbox_detail? string

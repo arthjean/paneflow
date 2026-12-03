@@ -68,7 +68,7 @@ jobs:
     needs: build
     if: github.event_name == 'push'
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 30
     environment: release
     permissions:
       contents: write
@@ -99,6 +99,18 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: bash scripts/require-unpublished-release.sh "$RUNTIME_TAG"
+
+      # Paneflow's RPM repository sets gpgcheck=1, so dnf installs only a
+      # package signed with the repository's key. The .deb packages need no
+      # signature of their own: APT trusts them through the signed InRelease.
+      - name: Sign the runtime .rpm packages with the repository key
+        env:
+          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+          GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
+          GPG_KEY_ID: ${{ secrets.GPG_KEY_ID }}
+        run: |
+          sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends rpm
+          scripts/sign-linux-packages.sh --files runtime-assets/*.rpm
 
       - name: Sign the runtime assets (minisign)
         env:

@@ -155,6 +155,11 @@ pub struct BrowserStatus {
         description = "The version of the downloaded browser runtime the host runs, or the installed one when no host runs"
     )]
     pub runtime_release: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Where the browser runtime comes from: system for the packaged runtime under /usr/lib/paneflow/browser-runtime on a .deb or .rpm installation, home for the downloaded runtime in the Paneflow home"
+    )]
+    pub runtime_source: Option<String>,
     #[schemars(
         description = "enabled when the running host starts Chromium with its sandbox and every renderer process it has is sandboxed, disabled otherwise, unknown when no host runs"
     )]

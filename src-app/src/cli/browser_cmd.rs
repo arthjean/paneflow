@@ -337,7 +337,12 @@ pub(super) fn human(method: &str, value: &Value) -> Vec<String> {
                 format!("sandbox: {}", text(value, "sandbox")),
             ];
             if let Some(release) = value["runtime_release"].as_str() {
-                lines.insert(1, format!("runtime: {release}"));
+                let origin = match value["runtime_source"].as_str() {
+                    Some("system") => " (system package)",
+                    Some("home") => " (Paneflow home)",
+                    _ => "",
+                };
+                lines.insert(1, format!("runtime: {release}{origin}"));
             }
             if let Some(detail) = value["sandbox_detail"].as_str() {
                 lines.push(format!("  {detail}"));
@@ -727,5 +732,22 @@ mod tests {
             lines[2],
             "1  loaded  http://127.0.0.1/  agent Claude Code (s-1)  presentation none"
         );
+    }
+
+    #[test]
+    fn status_names_the_runtime_version_and_whether_it_comes_from_the_system() {
+        for (source, origin) in [
+            ("system", "runtime: 0.2.0 (system package)"),
+            ("home", "runtime: 0.2.0 (Paneflow home)"),
+        ] {
+            let lines = human(
+                "browser.status",
+                &json!({
+                    "running": false, "installed": true, "binary": "/b", "sandbox": "unknown",
+                    "runtime_release": "0.2.0", "runtime_source": source, "tabs": []
+                }),
+            );
+            assert_eq!(lines[1], origin);
+        }
     }
 }

@@ -94,10 +94,14 @@ impl BrowserView {
                     .child(body),
             );
         let action = match &phase {
-            Phase::Offered(_) => "install",
-            Phase::Downloading { .. } => "cancel",
+            Phase::Offered(_) | Phase::PackageOffered(_) => "install",
+            Phase::Downloading { .. } | Phase::PackageInstalling { .. } => "cancel",
             Phase::Failed { .. } | Phase::Unavailable(_) => "retry",
-            Phase::Idle | Phase::LookingUp | Phase::Installing(_) | Phase::Installed(_) => "none",
+            Phase::Idle
+            | Phase::LookingUp
+            | Phase::Installing(_)
+            | Phase::Installed(_)
+            | Phase::Command { .. } => "none",
         };
         let actions = div()
             .debug_selector(move || format!("browser-install-action-{action}"))
@@ -120,7 +124,20 @@ impl BrowserView {
                     this.act(move || browser_runtime::install(offer), cx);
                 })),
             ),
-            Phase::Downloading { .. } => Some(
+            Phase::PackageOffered(offer) => Some(
+                kit::button(
+                    "browser-install",
+                    format!("Install ({} MB)", offer.megabytes()),
+                    Tone::Primary,
+                    Size::Medium,
+                    ink,
+                )
+                .on_activate(cx.listener(move |this, _, _, cx| {
+                    let offer = offer.clone();
+                    this.act(move || browser_runtime::install_package(offer), cx);
+                })),
+            ),
+            Phase::Downloading { .. } | Phase::PackageInstalling { .. } => Some(
                 kit::button(
                     "browser-install-cancel",
                     "Cancel",
@@ -144,7 +161,11 @@ impl BrowserView {
                     this.act(browser_runtime::retry, cx);
                 })),
             ),
-            Phase::Idle | Phase::LookingUp | Phase::Installing(_) | Phase::Installed(_) => None,
+            Phase::Idle
+            | Phase::LookingUp
+            | Phase::Installing(_)
+            | Phase::Installed(_)
+            | Phase::Command { .. } => None,
         };
         match button {
             Some(button) => column.child(actions.child(button)),
@@ -194,6 +215,67 @@ pub(crate) fn install_copy(phase: &Phase) -> (String, String) {
             "The browser engine is installed".to_string(),
             format!("Browser runtime {version} is ready."),
         ),
+        Phase::PackageOffered(offer) => (
+            "Install the browser engine".to_string(),
+            format!(
+                "Paneflow shows pages with its own browser engine, Chromium through CEF {}. Installing adds the package {} ({} MB) from Paneflow's package repository, {}, through your system's package manager, and the system then asks for an administrator's confirmation. Nothing is installed until you choose Install and confirm.",
+                offer
+                    .offer
+                    .cef_version
+                    .split('+')
+                    .next()
+                    .unwrap_or(&offer.offer.cef_version),
+                offer.name(),
+                offer.megabytes(),
+                offer.manager.repository()
+            ),
+        ),
+        Phase::PackageInstalling { offer, percent } => (
+            "Installing the browser engine".to_string(),
+            format!(
+                "Your system's package manager is installing {}{}. If the system asks for an administrator's confirmation, nothing is installed until it is given.",
+                offer.name(),
+                percent.map(|percent| format!(", {percent}%")).unwrap_or_default()
+            ),
+        ),
+        Phase::Command {
+            command,
+            repository,
+            ..
+        } => (
+            "Install the browser engine".to_string(),
+            format!(
+                "Paneflow cannot install packages here because PackageKit is not running. Install the browser engine from Paneflow's package repository, {repository}, with `{command}`. Paneflow notices the installation and opens the page."
+            ),
+        ),
+    }
+}
+
+pub(crate) fn update_copy(update: &browser_runtime::Update) -> Option<String> {
+    use browser_runtime::Update;
+    match update {
+        Update::Idle | Update::Dismissed => None,
+        Update::Offered(offer) => Some(format!(
+            "Browser engine {} is available: {} ({} MB) from {}. Installing it asks for an administrator's confirmation.",
+            offer.offer.version,
+            offer.name(),
+            offer.megabytes(),
+            offer.manager.repository()
+        )),
+        Update::Command { version, command } => Some(format!(
+            "Browser engine {version} is available. Install it with `{command}`."
+        )),
+        Update::Installing { offer, percent } => Some(format!(
+            "Installing browser engine {}{}.",
+            offer.offer.version,
+            percent
+                .map(|percent| format!(", {percent}%"))
+                .unwrap_or_default()
+        )),
+        Update::Failed { message, .. } => Some(message.clone()),
+        Update::Installed(version) => Some(format!(
+            "Browser engine {version} is installed. Paneflow tries it the next time the engine starts and keeps the current one until it does."
+        )),
     }
 }
 
@@ -301,6 +383,71 @@ mod tests {
                 "the tab draws the {action} action"
             );
         }
+    }
+
+    #[gpui::test]
+    fn a_newer_packaged_engine_is_offered_in_a_bar_that_installs_only_on_request(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (_view, cx) = cx.add_window_view(|_, cx| BrowserView::new(1, cx));
+        cx.simulate_resize(gpui::size(gpui::px(800.), gpui::px(600.)));
+        let system = browser_runtime::SystemOffer {
+            offer: offer(),
+            package: paneflow_packagekit::PackageOffer {
+                version: "1.0.0".to_string(),
+                package: paneflow_packagekit::Package::from_id(
+                    "paneflow-browser-runtime-1.0.0;1.0.0;amd64;paneflow",
+                    false,
+                )
+                .unwrap(),
+                bytes: Some(137_117_148),
+                unused: Vec::new(),
+            },
+            manager: paneflow_packagekit::Manager::Apt,
+        };
+        for (update, drawn, absent) in [
+            (
+                browser_runtime::Update::Offered(system.clone()),
+                [
+                    "browser-runtime-update-action-install",
+                    "browser-runtime-update-action-dismiss",
+                ],
+                "browser-runtime-update-action-cancel",
+            ),
+            (
+                browser_runtime::Update::Installing {
+                    offer: system.clone(),
+                    percent: Some(40),
+                },
+                [
+                    "browser-runtime-update",
+                    "browser-runtime-update-action-cancel",
+                ],
+                "browser-runtime-update-action-install",
+            ),
+        ] {
+            browser_runtime::set_update(update);
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+            for selector in drawn {
+                assert!(
+                    cx.debug_bounds(selector).is_some(),
+                    "the bar draws {selector}"
+                );
+            }
+            assert!(
+                cx.debug_bounds(absent).is_none(),
+                "the bar does not draw {absent}"
+            );
+        }
+        browser_runtime::set_update(browser_runtime::Update::Dismissed);
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("browser-runtime-update").is_none());
+        assert_eq!(
+            update_copy(&browser_runtime::Update::Offered(system)).unwrap(),
+            "Browser engine 1.0.0 is available: paneflow-browser-runtime-1.0.0 (138 MB) from https://pkg.paneflow.dev/apt. Installing it asks for an administrator's confirmation."
+        );
     }
 
     #[test]

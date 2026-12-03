@@ -1,6 +1,10 @@
 pub const FORCE_PROBE_ENV: &str = "PANEFLOW_BROWSER_SANDBOX_PROBE";
 
-pub const APPARMOR_REMEDY: &str = "Install Paneflow's .deb package, which adds the AppArmor profile /etc/apparmor.d/paneflow-browser-host granting the browser host user namespaces; with another install format, an administrator can copy packaging/apparmor/paneflow-browser-host from Paneflow's source to /etc/apparmor.d/ and load it with `sudo apparmor_parser -r /etc/apparmor.d/paneflow-browser-host`. Paneflow never starts Chromium without its sandbox.";
+pub const APPARMOR_REMEDY: &str = "Install Paneflow from its .deb package: it installs the browser engine as the system package paneflow-browser-runtime under /usr/lib/paneflow/browser-runtime, whose AppArmor profile grants user namespaces to the host there and nowhere else (from Paneflow's APT repository: `sudo apt install paneflow-browser-runtime`). A browser host under your home gets no such grant. Paneflow never starts Chromium without its sandbox.";
+
+pub const LAUNCH_PROFILE_PREFIX: &str = "paneflow-browser-runtime-";
+
+pub const REEXEC_ENV: &str = "PANEFLOW_BROWSER_HOST_REEXEC";
 
 pub const USERNS_REMEDY: &str = "Allow unprivileged user namespaces (sysctl user.max_user_namespaces above 0, and kernel.unprivileged_userns_clone=1 where the kernel has it), or make the runtime's chrome-sandbox owned by root with mode 4755. Paneflow never starts Chromium without its sandbox.";
 
@@ -8,6 +12,15 @@ pub const USERNS_REMEDY: &str = "Allow unprivileged user namespaces (sysctl user
 pub struct Unavailable {
     pub reason: String,
     pub remedy: String,
+}
+
+pub fn in_launch_profile(label: &str) -> bool {
+    let name = label.split(" (").next().unwrap_or(label).trim();
+    name.starts_with(LAUNCH_PROFILE_PREFIX) && !name.contains("//")
+}
+
+pub fn leave_launch_profile() -> Result<(), String> {
+    platform::leave_launch_profile()
 }
 
 pub fn preflight() -> Result<(), Unavailable> {
@@ -36,10 +49,45 @@ mod platform {
     use std::ffi::CString;
     use std::os::unix::fs::MetadataExt;
 
-    use super::{Unavailable, diagnose};
+    use super::{REEXEC_ENV, Unavailable, diagnose, in_launch_profile};
 
     const SETUID_HELPER: &str = "chrome-sandbox";
     const APPARMOR_SWITCH: &str = "/proc/sys/kernel/apparmor_restrict_unprivileged_userns";
+
+    const LABEL_FILES: [&str; 2] = [
+        "/proc/self/attr/apparmor/current",
+        "/proc/self/attr/current",
+    ];
+
+    fn apparmor_label() -> Option<String> {
+        LABEL_FILES.iter().find_map(|path| {
+            std::fs::read_to_string(path)
+                .ok()
+                .map(|label| label.trim_end_matches(['\n', '\0']).to_string())
+        })
+    }
+
+    pub fn leave_launch_profile() -> Result<(), String> {
+        use std::os::unix::process::CommandExt;
+
+        let Some(label) = apparmor_label().filter(|label| in_launch_profile(label)) else {
+            return Ok(());
+        };
+        if std::env::var_os(REEXEC_ENV).is_some() {
+            return Err(format!(
+                "the AppArmor profile {label} did not hand the browser host to its sandbox profile"
+            ));
+        }
+        let mut arguments = std::env::args_os();
+        let mut command = std::process::Command::new("/proc/self/exe");
+        if let Some(name) = arguments.next() {
+            command.arg0(name);
+        }
+        let error = command.args(arguments).env(REEXEC_ENV, "1").exec();
+        Err(format!(
+            "cannot start the browser host again under its sandbox profile: {error}"
+        ))
+    }
 
     pub fn preflight() -> Result<(), Unavailable> {
         if user_namespaces_work() || setuid_helper_ready() {
@@ -110,6 +158,10 @@ mod platform {
 mod platform {
     use super::Unavailable;
 
+    pub fn leave_launch_profile() -> Result<(), String> {
+        Ok(())
+    }
+
     pub fn preflight() -> Result<(), Unavailable> {
         Ok(())
     }
@@ -128,15 +180,38 @@ mod tests {
     }
 
     #[test]
-    fn an_apparmor_restriction_names_the_profile_the_deb_installs() {
+    fn an_apparmor_restriction_names_the_runtime_package() {
         let unavailable = diagnose(true);
         assert!(unavailable.reason.contains("AppArmor"));
+        assert!(unavailable.remedy.contains("paneflow-browser-runtime"));
         assert!(
             unavailable
                 .remedy
-                .contains("/etc/apparmor.d/paneflow-browser-host")
+                .contains("/usr/lib/paneflow/browser-runtime")
         );
         assert!(unavailable.remedy.contains(".deb"));
+        assert!(!unavailable.remedy.contains("apparmor_parser"));
+    }
+
+    #[test]
+    fn only_the_top_profile_of_a_packaged_runtime_is_a_launch_profile() {
+        assert!(in_launch_profile(
+            "paneflow-browser-runtime-0.2.0 (enforce)"
+        ));
+        assert!(in_launch_profile("paneflow-browser-runtime-1.0.0-rc.1"));
+        assert!(!in_launch_profile(
+            "paneflow-browser-runtime-0.2.0//sandbox (enforce)"
+        ));
+        assert!(!in_launch_profile("unconfined"));
+        assert!(!in_launch_profile("paneflow-browser-host (unconfined)"));
+        assert!(!in_launch_profile(
+            "snap.paneflow-browser-runtime-0.2.0 (enforce)"
+        ));
+    }
+
+    #[test]
+    fn an_unconfined_host_starts_without_starting_again() {
+        assert_eq!(leave_launch_profile(), Ok(()));
     }
 
     #[test]
