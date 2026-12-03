@@ -602,7 +602,6 @@ assets = [
     ["../assets/icons/paneflow-512.png", "usr/share/icons/hicolor/512x512/apps/paneflow.png",   "644"],
     ["../assets/io.github.arthurdev44.paneflow.metainfo.xml", "usr/share/metainfo/io.github.arthurdev44.paneflow.metainfo.xml", "644"],
     ["../packaging/paneflow-release.asc", "usr/share/keyrings/paneflow-archive.asc", "644"],
-    ["../packaging/apparmor/paneflow-browser-host", "usr/share/paneflow/apparmor/paneflow-browser-host", "644"],
 ]
 
 # RPM packaging (US-014) - mirrors the Debian asset list plus an explicit

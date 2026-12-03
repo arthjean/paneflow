@@ -1455,6 +1455,10 @@ browser_runtime_package_cases() {
   local runtime="/usr/lib/paneflow/browser-runtime/1.0.0"
   mkdir -p "$dir"
 
+  expect "the application's .deb and .rpm install no AppArmor profile" 0 "" \
+    bash -c "! grep -qi apparmor '$ROOT/src-app/Cargo.toml' && ! grep -q 'apparmor_parser -r' '$ROOT/packaging/debian/postinst' && ! grep -rqi apparmor '$ROOT/packaging/rpm'"
+  expect "an upgrade of the application's .deb unloads and removes the profile older versions installed" 0 "" \
+    bash -c "grep -q 'apparmor_parser -R \"\$LEGACY_APPARMOR_PROFILE\"' '$ROOT/packaging/debian/postinst' && grep -q 'rm -f \"\$LEGACY_APPARMOR_PROFILE\"' '$ROOT/packaging/debian/postinst' && grep -q '^LEGACY_APPARMOR_PROFILE=/etc/apparmor.d/paneflow-browser-host$' '$ROOT/packaging/debian/postinst'"
   [ -f "$archive" ] || { echo "skip the runtime package cases: no fixture runtime archive"; return 0; }
   expect "an archive of another version is refused" 1 "is not runtime version 2\.0\.0" \
     "$package" --archive "$archive" --version 2.0.0 --target x86_64-unknown-linux-gnu --out "$dir/wrong"

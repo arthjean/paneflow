@@ -1,6 +1,6 @@
 pub const FORCE_PROBE_ENV: &str = "PANEFLOW_BROWSER_SANDBOX_PROBE";
 
-pub const APPARMOR_REMEDY: &str = "Install Paneflow's .deb package, which adds the AppArmor profile /etc/apparmor.d/paneflow-browser-host granting the browser host user namespaces; with another install format, an administrator can copy packaging/apparmor/paneflow-browser-host from Paneflow's source to /etc/apparmor.d/ and load it with `sudo apparmor_parser -r /etc/apparmor.d/paneflow-browser-host`. Paneflow never starts Chromium without its sandbox.";
+pub const APPARMOR_REMEDY: &str = "Install Paneflow from its .deb package: it installs the browser engine as the system package paneflow-browser-runtime under /usr/lib/paneflow/browser-runtime, whose AppArmor profile grants user namespaces to the host there and nowhere else (from Paneflow's APT repository: `sudo apt install paneflow-browser-runtime`). A browser host under your home gets no such grant. Paneflow never starts Chromium without its sandbox.";
 
 pub const USERNS_REMEDY: &str = "Allow unprivileged user namespaces (sysctl user.max_user_namespaces above 0, and kernel.unprivileged_userns_clone=1 where the kernel has it), or make the runtime's chrome-sandbox owned by root with mode 4755. Paneflow never starts Chromium without its sandbox.";
 
@@ -128,15 +128,17 @@ mod tests {
     }
 
     #[test]
-    fn an_apparmor_restriction_names_the_profile_the_deb_installs() {
+    fn an_apparmor_restriction_names_the_runtime_package() {
         let unavailable = diagnose(true);
         assert!(unavailable.reason.contains("AppArmor"));
+        assert!(unavailable.remedy.contains("paneflow-browser-runtime"));
         assert!(
             unavailable
                 .remedy
-                .contains("/etc/apparmor.d/paneflow-browser-host")
+                .contains("/usr/lib/paneflow/browser-runtime")
         );
         assert!(unavailable.remedy.contains(".deb"));
+        assert!(!unavailable.remedy.contains("apparmor_parser"));
     }
 
     #[test]

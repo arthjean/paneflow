@@ -22,6 +22,7 @@ bash scripts/check-test-wallclock.sh                # when a test changes: no ne
 cargo nextest run --manifest-path crates/paneflow-browser-host/Cargo.toml --locked --profile ci   # when the browser host or a crate it depends on changes, after scripts/fetch-cef.sh; fmt --check and clippy --all-targets --locked run against the same manifest
 bash scripts/sandbox-matrix.sh                      # when crates/paneflow-host/src/sandbox/** changes: the sandbox tests on each distribution's own kernel, in throwaway KVM machines (Linux host with /dev/kvm and podman; about 10 minutes)
 bash scripts/sandbox-matrix.sh --suite identity     # when crates/paneflow-peer/** or crates/paneflow-host/src/peer.rs changes: the caller identity tests on Ubuntu 22.04 (5.15, the SO_PEERCRED fallback) and 24.04 (6.8, SO_PEERPIDFD), plain and with /proc hidepid=2
+bash scripts/sandbox-matrix.sh --suite runtime-package --runtime-deb <paneflow-browser-runtime-<version>_*.deb>   # when packaging/browser-runtime/** or scripts/package-browser-runtime.sh changes: on Ubuntu 24.04 the package's AppArmor profile loads, a copy under the home gets no user namespace, and purging the package unloads the profile
 ```
 
 **`cargo fmt --check` before every `git commit` and every `git push` that
@@ -166,7 +167,14 @@ the two you did.
   and CEF ship to users as a separately signed runtime, never inside the
   application packages: `.github/workflows/browser-runtime.yml` builds it on a
   `browser-runtime-v<semver>` tag through `scripts/build-browser-runtime.sh`,
-  and `crates/paneflow-browser-runtime` downloads, verifies and swaps it. The
+  and `crates/paneflow-browser-runtime` downloads, verifies and swaps it. A
+`.deb` or `.rpm` installation reads it instead from the root-owned system
+package `paneflow-browser-runtime-<version>` under
+`/usr/lib/paneflow/browser-runtime/`, which `scripts/package-browser-runtime.sh`
+builds from the tested archive and whose AppArmor profile is the only
+user-namespace grant Paneflow ships; the window installs it through
+`crates/paneflow-packagekit` after the user confirms and never writes under
+`/usr/lib` itself. The
   Linux engine is CEF built from source by `.github/workflows/cef-bump.yml`,
   without UnRAR or fft2d, from the commit, GN arguments
   (`native/cef/gn-defines/`) and patches (`native/cef/patches/series`) tracked

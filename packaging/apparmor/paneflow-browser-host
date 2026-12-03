@@ -1,8 +1,0 @@
-abi <abi/4.0>,
-include <tunables/global>
-
-profile paneflow-browser-host @{HOME}/.paneflow{,-dev*}/browser/runtime/versions/*/paneflow-browser-host flags=(unconfined) {
-  userns,
-
-  include if exists <local/paneflow-browser-host>
-}

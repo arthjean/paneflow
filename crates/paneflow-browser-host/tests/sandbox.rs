@@ -63,10 +63,7 @@ fn a_system_without_the_sandbox_refuses_to_start_the_engine_and_names_the_remedy
     };
     assert!(reason.contains("Chromium sandbox cannot start"), "{reason}");
     assert!(reason.contains("AppArmor"), "{reason}");
-    assert!(
-        reason.contains("/etc/apparmor.d/paneflow-browser-host"),
-        "{reason}"
-    );
+    assert!(reason.contains("paneflow-browser-runtime"), "{reason}");
     assert_eq!(
         reason.matches("Chromium sandbox cannot start").count(),
         1,
