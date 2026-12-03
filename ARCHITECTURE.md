@@ -2100,7 +2100,15 @@ profile any more, and its `postinst` unloads and removes the one older
 versions installed for the home. Residuals: a process that can already run
 `aa-exec` into the child profile is not stopped by this design, and Chromium
 reads other variables from its environment (Vulkan layers, NSS modules) that
-are not loader variables; neither is validated. The tarball and the AppImage
+are not loader variables; neither is validated. More generally, a process of
+the same user that starts the host also controls it: it can pass Chromium's
+launcher switches (`--renderer-cmd-prefix`, `--utility-cmd-prefix`,
+`--gpu-launcher`), which the child profile's `file` rule lets run with the
+grant, or trace the host it started, which AppArmor never refuses to an
+unconfined tracer. Every profile that grants user namespaces to a program the
+user can start shares this limit, Ubuntu's own browser profiles included: the
+restriction narrows where user namespaces come from, it does not isolate the
+user from the programs that hold the grant. The tarball and the AppImage
 keep the runtime in the Paneflow home (TD-10). The browser is validated on
 Linux only: on macOS and Windows the runtime is not published yet and the
 behavior described here is not validated.

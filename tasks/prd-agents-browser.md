@@ -2047,6 +2047,7 @@ Open, not blocking:
 - **A visual pass of the prompt and the update bar in a desktop session**, with the real authentication dialog, is still to do; the behavior is proven by component tests and by PackageKit and polkit in the virtual machine.
 - **Three host `runtime` tests fail on a restricted Ubuntu** because they copy the host outside every profile, as US-073 requires; they pass on Fedora.
 - **A runtime downloaded into the home before a `.deb` installation stays on disk**, unused once the window reads the system location.
+- **A process of the same user that starts the host controls it.** An automated security review of the commits flagged that Chromium's launcher switches (`--renderer-cmd-prefix` and the like), passed on the host's command line, run a program of the caller's choice inside the `sandbox` child profile, which grants user namespaces. Not fixed: the same caller can trace the host it started, and AppArmor never refuses an unconfined tracer, so restricting execution in the profile would close one route and leave the other. This is the limit of every profile that grants user namespaces to a program the user can start, Ubuntu's own browser profiles included, and US-074's criteria (loader variables) are met. Stated in `ARCHITECTURE.md` with the `aa-exec` residual; closing it would take a launcher the user cannot start directly, a change to TD-19 that is Arthur's call.
 
 ---
 
