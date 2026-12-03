@@ -1757,7 +1757,9 @@ are deterministic, moved with it.
 The run measures its own CPU share over the timed scenarios (process CPU time
 divided by wall time, recorded as `cpu_share` in the result). The scenarios
 are single-threaded and never sleep, so an uncontended run reports close to
-1.0. A run that prints `PANEFLOW_BENCH_WARNING` got less than 90% of a core:
+1.0. The terminal suite's `layout_split_request_to_updated_layout` case runs
+in a child process whose CPU time the parent does not see, so it runs after
+the window closes. A run that prints `PANEFLOW_BENCH_WARNING` got less than 90% of a core:
 something else was competing, its timings are inflated, and it should not be
 published as a comparison.
 
