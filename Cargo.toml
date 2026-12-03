@@ -23,6 +23,7 @@ members = [
     "crates/paneflow-libghostty-sys",
     "crates/paneflow-lsp",
     "crates/paneflow-minisign",
+    "crates/paneflow-packagekit",
     "crates/paneflow-peer",
     "crates/paneflow-process",
     "crates/paneflow-program-resume",
@@ -102,6 +103,7 @@ paneflow-lsp = { path = "crates/paneflow-lsp" }
 paneflow-launch = { path = "crates/paneflow-launch" }
 paneflow-layout = { path = "crates/paneflow-layout" }
 paneflow-minisign = { path = "crates/paneflow-minisign" }
+paneflow-packagekit = { path = "crates/paneflow-packagekit" }
 paneflow-serve = { path = "crates/paneflow-serve" }
 paneflow-process = { path = "crates/paneflow-process" }
 paneflow-script = { path = "crates/paneflow-script" }

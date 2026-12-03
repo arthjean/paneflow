@@ -153,3 +153,53 @@ fn no_installed_runtime_names_the_install_command() {
         matches!(event, ClientEvent::HostFailed { .. })
     });
 }
+
+#[test]
+fn a_packaged_runtime_that_fails_its_handshake_rolls_back_to_the_previous_package() {
+    let server = FixtureServer::start();
+    let scratch = tempfile::tempdir().unwrap();
+    let packages = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let store = Store::system(home.path(), packages.path().to_path_buf(), HOST_BINARY_NAME);
+    std::fs::rename(
+        unpacked(scratch.path(), "1.0.0", Some(&host_binary())),
+        packages.path().join("1.0.0"),
+    )
+    .unwrap();
+    let first = store.prepare_launch(PROTOCOL_VERSION).unwrap();
+    store.confirm(&first).unwrap();
+    std::fs::rename(
+        unpacked(scratch.path(), "1.1.0", None),
+        packages.path().join("1.1.0"),
+    )
+    .unwrap();
+    let mut config = config(home.path());
+    config.runtime = Some(store.clone());
+    let mut harness = Harness::with_config(home, config);
+
+    let tab = harness.open("workspace-a", &server.url("/app.html"));
+    assert_eq!(harness.wait_loaded(tab, "/app.html"), 200);
+
+    let rolled_back: Vec<ClientEvent> = std::iter::from_fn(|| harness.events.try_recv().ok())
+        .chain(harness.seen.drain(..))
+        .filter(|event| matches!(event, ClientEvent::RuntimeRolledBack { .. }))
+        .collect();
+    assert_eq!(rolled_back.len(), 1, "the failure is reported once");
+    let state = store.state();
+    assert_eq!(state.current.as_deref(), Some("1.0.0"));
+    assert_eq!(state.rejected, ["1.1.0"]);
+    assert!(!state.trial);
+    assert!(
+        packages.path().join("1.1.0").is_dir(),
+        "the window never removes a packaged version"
+    );
+    let info = harness.client.host_info().unwrap();
+    assert_eq!(info.runtime.as_deref(), Some("1.0.0"));
+    let exe = std::fs::read_link(format!("/proc/{}/exe", info.pid)).unwrap();
+    assert!(
+        exe.starts_with(packages.path().join("1.0.0")),
+        "{}",
+        exe.display()
+    );
+    harness.shutdown();
+}

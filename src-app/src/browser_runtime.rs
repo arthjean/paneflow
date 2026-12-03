@@ -1,4 +1,5 @@
 use std::io::Read;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
@@ -6,11 +7,92 @@ use std::time::Duration;
 use paneflow_browser_proto::PROTOCOL_VERSION;
 use paneflow_browser_runtime::{
     CURRENT_TARGET, DEFAULT_FEED_URL, FEED_ENV, Fetch, FetchError, InstallError, Installer, Offer,
-    Progress, PublicKey, Store, UpdateOutcome, discover,
+    Progress, PublicKey, RuntimeSource, SYSTEM_RUNTIME_DIR, Store, UpdateOutcome, discover,
 };
+use paneflow_packagekit::{Manager, PackageKit, PackageManager, PackageOffer};
 
 const FIRST_UPDATE_CHECK: Duration = Duration::from_secs(60);
 const UPDATE_CHECK_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
+const COMMAND_WATCH: Duration = Duration::from_secs(2);
+
+pub(crate) const SYSTEM_RUNTIME_ENV: &str = "PANEFLOW_BROWSER_SYSTEM_RUNTIME";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SystemOffer {
+    pub(crate) offer: Offer,
+    pub(crate) package: PackageOffer,
+    pub(crate) manager: Manager,
+}
+
+impl SystemOffer {
+    pub(crate) fn megabytes(&self) -> u64 {
+        megabytes(self.package.bytes.unwrap_or(self.offer.bytes))
+    }
+
+    pub(crate) fn name(&self) -> &str {
+        &self.package.package.name
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Update {
+    Idle,
+    Offered(SystemOffer),
+    Command {
+        version: String,
+        command: String,
+    },
+    Installing {
+        offer: SystemOffer,
+        percent: Option<u32>,
+    },
+    Failed {
+        offer: SystemOffer,
+        message: String,
+    },
+    Installed(String),
+    Dismissed,
+}
+
+pub(crate) fn package_manager() -> Option<Manager> {
+    use crate::update::install_method::{InstallMethod, PackageManager as Detected};
+    static DETECTED: OnceLock<Option<Manager>> = OnceLock::new();
+    *DETECTED.get_or_init(|| match crate::update::install_method::detect() {
+        InstallMethod::SystemPackage {
+            manager: Detected::Apt,
+        } => Some(Manager::Apt),
+        InstallMethod::SystemPackage {
+            manager: Detected::Dnf,
+        } => Some(Manager::Dnf),
+        InstallMethod::SystemPackage {
+            manager: Detected::Zypper,
+        } => Some(Manager::Zypper),
+        _ => None,
+    })
+}
+
+pub(crate) fn system_runtime_dir() -> Option<PathBuf> {
+    system_runtime_dir_with(
+        package_manager(),
+        std::env::var_os(SYSTEM_RUNTIME_ENV),
+        cfg!(debug_assertions),
+    )
+}
+
+pub(crate) fn system_runtime_dir_with(
+    manager: Option<Manager>,
+    override_dir: Option<std::ffi::OsString>,
+    debug_build: bool,
+) -> Option<PathBuf> {
+    if debug_build && let Some(dir) = override_dir.filter(|dir| !dir.is_empty()) {
+        return Some(PathBuf::from(dir));
+    }
+    manager.map(|_| PathBuf::from(SYSTEM_RUNTIME_DIR))
+}
+
+fn system_manager() -> Manager {
+    package_manager().unwrap_or(Manager::Apt)
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Phase {
@@ -28,19 +110,33 @@ pub(crate) enum Phase {
         message: String,
     },
     Installed(String),
+    PackageOffered(SystemOffer),
+    PackageInstalling {
+        offer: SystemOffer,
+        percent: Option<u32>,
+    },
+    Command {
+        offer: Offer,
+        command: String,
+        repository: String,
+    },
 }
 
 impl Phase {
     pub(crate) fn busy(&self) -> bool {
         matches!(
             self,
-            Self::LookingUp | Self::Downloading { .. } | Self::Installing(_)
+            Self::LookingUp
+                | Self::Downloading { .. }
+                | Self::Installing(_)
+                | Self::PackageInstalling { .. }
         )
     }
 }
 
 struct Shared {
     phase: Mutex<Phase>,
+    update: Mutex<Update>,
     cancel: AtomicBool,
     installing: Mutex<()>,
 }
@@ -49,9 +145,26 @@ fn shared() -> &'static Shared {
     static SHARED: OnceLock<Shared> = OnceLock::new();
     SHARED.get_or_init(|| Shared {
         phase: Mutex::new(Phase::Idle),
+        update: Mutex::new(Update::Idle),
         cancel: AtomicBool::new(false),
         installing: Mutex::new(()),
     })
+}
+
+pub(crate) fn update() -> Update {
+    shared()
+        .update
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
+}
+
+pub(crate) fn set_update(update: Update) {
+    *shared()
+        .update
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = update;
+    crate::browser::router::runtime_update_changed();
 }
 
 pub(crate) fn set(phase: Phase) {
@@ -145,11 +258,180 @@ pub(crate) fn look_up() {
         *phase = Phase::LookingUp;
     }
     spawn("browser-runtime-lookup", || {
-        let rejected = store()
+        let store = store();
+        let rejected = store
+            .as_ref()
             .map(|store| store.state().rejected)
             .unwrap_or_default();
-        set(look_up_now(&HttpFetch, &feed_url(), &keys(), &rejected));
+        let phase = look_up_now(&HttpFetch, &feed_url(), &keys(), &rejected);
+        let phase = match (phase, store.as_ref()) {
+            (Phase::Offered(offer), Some(store)) if store.source() == RuntimeSource::System => {
+                package_phase(offer, connect, store, system_manager())
+            }
+            (phase, _) => phase,
+        };
+        let watch = matches!(phase, Phase::Command { .. });
+        set(phase);
+        if watch && let Some(store) = store {
+            watch_for_package(&store);
+        }
     });
+}
+
+fn connect() -> Result<Box<dyn PackageManager>, paneflow_packagekit::Error> {
+    PackageKit::connect().map(|manager| Box::new(manager) as Box<dyn PackageManager>)
+}
+
+pub(crate) fn package_phase(
+    offer: Offer,
+    connect: impl FnOnce() -> Result<Box<dyn PackageManager>, paneflow_packagekit::Error>,
+    store: &Store,
+    manager: Manager,
+) -> Phase {
+    let packages = match connect() {
+        Ok(packages) => packages,
+        Err(paneflow_packagekit::Error::Unavailable(reason)) => {
+            log::info!("browser runtime: {reason}; showing the install command instead");
+            return Phase::Command {
+                command: manager.install_command(&offer.version),
+                repository: manager.repository().to_string(),
+                offer,
+            };
+        }
+        Err(error) => {
+            return Phase::Failed {
+                offer: None,
+                message: format!("Paneflow could not reach the system's package manager: {error}"),
+            };
+        }
+    };
+    let state = store.effective_state(PROTOCOL_VERSION);
+    let keep: Vec<String> = state.current.into_iter().chain(state.previous).collect();
+    match paneflow_packagekit::find(
+        packages.as_ref(),
+        &offer.version,
+        &store.installed_versions(),
+        &keep,
+    ) {
+        Ok(package) => Phase::PackageOffered(SystemOffer {
+            offer,
+            package,
+            manager,
+        }),
+        Err(paneflow_packagekit::Error::NotFound(name)) => Phase::Unavailable(format!(
+            "{name} is not in Paneflow's package repository yet, {}",
+            manager.repository()
+        )),
+        Err(error) => Phase::Failed {
+            offer: None,
+            message: format!("Paneflow could not look up the browser engine package: {error}"),
+        },
+    }
+}
+
+fn watch_for_package(store: &Store) {
+    loop {
+        std::thread::sleep(COMMAND_WATCH);
+        if !matches!(phase(), Phase::Command { .. }) {
+            return;
+        }
+        if let Some(runtime) = store.status(PROTOCOL_VERSION).installed() {
+            set(Phase::Installed(runtime.version.clone()));
+            return;
+        }
+    }
+}
+
+pub(crate) fn install_package(offer: SystemOffer) {
+    {
+        let mut phase = shared()
+            .phase
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if phase.busy() {
+            return;
+        }
+        *phase = Phase::PackageInstalling {
+            offer: offer.clone(),
+            percent: None,
+        };
+    }
+    shared().cancel.store(false, Ordering::SeqCst);
+    spawn("browser-runtime-package", move || {
+        let _installing = shared()
+            .installing
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let installing = offer.clone();
+        let result = install_package_now(connect, &offer, &shared().cancel, &mut |percent| {
+            set(Phase::PackageInstalling {
+                offer: installing.clone(),
+                percent: Some(percent),
+            });
+        });
+        set(match result {
+            Ok(()) => Phase::Installed(offer.offer.version),
+            Err(message) => Phase::Failed {
+                offer: None,
+                message,
+            },
+        });
+    });
+}
+
+pub(crate) fn install_package_now(
+    connect: impl FnOnce() -> Result<Box<dyn PackageManager>, paneflow_packagekit::Error>,
+    offer: &SystemOffer,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(u32),
+) -> Result<(), String> {
+    let packages = connect().map_err(|error| package_failure(&error))?;
+    paneflow_packagekit::install_runtime(packages.as_ref(), &offer.package, cancel, progress)
+        .map_err(|error| package_failure(&error))
+}
+
+fn package_failure(error: &paneflow_packagekit::Error) -> String {
+    match error {
+        paneflow_packagekit::Error::NotAuthorized => {
+            "The system did not authorize the installation. Nothing was installed.".to_string()
+        }
+        paneflow_packagekit::Error::Cancelled => {
+            "Installation cancelled. Nothing was installed.".to_string()
+        }
+        _ => format!("The browser engine was not installed: {error}"),
+    }
+}
+
+pub(crate) fn install_update(offer: SystemOffer) {
+    if matches!(update(), Update::Installing { .. }) {
+        return;
+    }
+    set_update(Update::Installing {
+        offer: offer.clone(),
+        percent: None,
+    });
+    shared().cancel.store(false, Ordering::SeqCst);
+    spawn("browser-runtime-update", move || {
+        let _installing = shared()
+            .installing
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let installing = offer.clone();
+        let result = install_package_now(connect, &offer, &shared().cancel, &mut |percent| {
+            set_update(Update::Installing {
+                offer: installing.clone(),
+                percent: Some(percent),
+            });
+        });
+        set_update(match result {
+            Ok(()) => Update::Installed(offer.offer.version.clone()),
+            Err(message) => Update::Failed { offer, message },
+        });
+    });
+}
+
+pub(crate) fn dismiss_update() {
+    set_update(Update::Dismissed);
 }
 
 pub(crate) fn look_up_now(
@@ -308,6 +590,22 @@ fn check_once(store: &Store) {
     let Ok(_installing) = shared().installing.try_lock() else {
         return;
     };
+    if store.source() == RuntimeSource::System {
+        if matches!(update(), Update::Idle | Update::Failed { .. }) {
+            let update = check_package_update(
+                &HttpFetch,
+                &feed_url(),
+                &keys(),
+                store,
+                connect,
+                system_manager(),
+            );
+            if update != Update::Idle {
+                set_update(update);
+            }
+        }
+        return;
+    }
     let keys = keys();
     let installer = Installer {
         fetch: &HttpFetch,
@@ -325,6 +623,58 @@ fn check_once(store: &Store) {
             );
         }
         UpdateOutcome::UpToDate { .. } | UpdateOutcome::NotInstalled => {}
+    }
+}
+
+pub(crate) fn check_package_update(
+    fetch: &dyn Fetch,
+    feed: &str,
+    keys: &[PublicKey],
+    store: &Store,
+    connect: impl FnOnce() -> Result<Box<dyn PackageManager>, paneflow_packagekit::Error>,
+    manager: Manager,
+) -> Update {
+    let state = store.effective_state(PROTOCOL_VERSION);
+    let Some(current) = state.current else {
+        return Update::Idle;
+    };
+    let offer = match discover(
+        fetch,
+        feed,
+        keys,
+        PROTOCOL_VERSION,
+        CURRENT_TARGET,
+        &state.rejected,
+    ) {
+        Ok(discovery) => match discovery.offer {
+            Some(offer) => offer,
+            None => return Update::Idle,
+        },
+        Err(error) => {
+            log::info!("browser runtime: the update check failed: {error}");
+            return Update::Idle;
+        }
+    };
+    let newer = matches!(
+        (
+            semver::Version::parse(&offer.version),
+            semver::Version::parse(&current),
+        ),
+        (Ok(offered), Ok(current)) if offered > current
+    );
+    if !newer || store.installed_versions().contains(&offer.version) {
+        return Update::Idle;
+    }
+    match package_phase(offer, connect, store, manager) {
+        Phase::PackageOffered(offer) => Update::Offered(offer),
+        Phase::Command { offer, command, .. } => Update::Command {
+            version: offer.version,
+            command,
+        },
+        other => {
+            log::info!("browser runtime: no update is offered: {other:?}");
+            Update::Idle
+        }
     }
 }
 
@@ -568,5 +918,408 @@ mod tests {
             panic!("an unreachable feed is a failure the prompt can retry");
         };
         assert!(message.contains("could not reach"), "{message}");
+    }
+
+    struct FakePackages {
+        available: Vec<String>,
+        installed: Mutex<Vec<String>>,
+        refuse: bool,
+    }
+
+    impl FakePackages {
+        fn with(available: &[&str]) -> Self {
+            Self {
+                available: available.iter().map(|name| name.to_string()).collect(),
+                installed: Mutex::default(),
+                refuse: false,
+            }
+        }
+
+        fn package(name: &str, installed: bool) -> paneflow_packagekit::Package {
+            let version = name.trim_start_matches("paneflow-browser-runtime-");
+            paneflow_packagekit::Package::from_id(
+                &format!("{name};{version};amd64;paneflow"),
+                installed,
+            )
+            .unwrap()
+        }
+    }
+
+    impl PackageManager for FakePackages {
+        fn refresh(&self) -> Result<(), paneflow_packagekit::Error> {
+            Ok(())
+        }
+
+        fn resolve(
+            &self,
+            names: &[String],
+        ) -> Result<Vec<paneflow_packagekit::Package>, paneflow_packagekit::Error> {
+            let installed = self.installed.lock().unwrap();
+            Ok(names
+                .iter()
+                .filter(|name| self.available.contains(name) || installed.contains(name))
+                .map(|name| Self::package(name, installed.contains(name)))
+                .collect())
+        }
+
+        fn download_size(
+            &self,
+            _package: &paneflow_packagekit::Package,
+        ) -> Result<Option<u64>, paneflow_packagekit::Error> {
+            Ok(Some(137_117_148))
+        }
+
+        fn install(
+            &self,
+            packages: &[paneflow_packagekit::Package],
+            _cancel: &AtomicBool,
+            progress: &mut dyn FnMut(u32),
+        ) -> Result<(), paneflow_packagekit::Error> {
+            if self.refuse {
+                return Err(paneflow_packagekit::Error::NotAuthorized);
+            }
+            progress(100);
+            self.installed
+                .lock()
+                .unwrap()
+                .extend(packages.iter().map(|package| package.name.clone()));
+            Ok(())
+        }
+
+        fn remove(
+            &self,
+            packages: &[paneflow_packagekit::Package],
+        ) -> Result<(), paneflow_packagekit::Error> {
+            self.installed
+                .lock()
+                .unwrap()
+                .retain(|name| !packages.iter().any(|package| &package.name == name));
+            Ok(())
+        }
+    }
+
+    fn connected(
+        packages: FakePackages,
+    ) -> impl FnOnce() -> Result<Box<dyn PackageManager>, paneflow_packagekit::Error> {
+        move || Ok(Box::new(packages) as Box<dyn PackageManager>)
+    }
+
+    fn packaged(versions: &std::path::Path, version: &str) {
+        let dir = versions.join(version);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("runtime.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": 1,
+                "runtime_version": version,
+                "target": CURRENT_TARGET,
+                "cef_version": "156.0.31+ge603d97+chromium-156.0.8078.100",
+                "chromium_version": "156.0.8078.100",
+                "cef_archive_sha256": "a6c3",
+                "protocol_versions": [PROTOCOL_VERSION],
+                "host_binary": "paneflow-browser-host",
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join(format!(
+                "paneflow-browser-host{}",
+                std::env::consts::EXE_SUFFIX
+            )),
+            b"host",
+        )
+        .unwrap();
+    }
+
+    fn offered(
+        served: &Served,
+        pair: &minisign::KeyPair,
+        public: &PublicKey,
+        version: &str,
+    ) -> (Offer, String) {
+        let bytes = archive(version);
+        let feed = publish(served, pair, version, &bytes, &bytes);
+        let Phase::Offered(offer) =
+            look_up_now(&HttpFetch, &feed, std::slice::from_ref(public), &[])
+        else {
+            panic!("the feed offers the published runtime");
+        };
+        (offer, feed)
+    }
+
+    #[test]
+    fn a_system_package_installation_offers_the_runtime_package_and_asks_for_confirmation() {
+        let served = serve();
+        let (pair, public) = keypair();
+        let (offer, _) = offered(&served, &pair, &public, "1.0.0");
+        let home = tempfile::tempdir().unwrap();
+        let packages = tempfile::tempdir().unwrap();
+        let store = Store::system(
+            home.path(),
+            packages.path().to_path_buf(),
+            "paneflow-browser-host",
+        );
+        let phase = package_phase(
+            offer,
+            connected(FakePackages::with(&["paneflow-browser-runtime-1.0.0"])),
+            &store,
+            Manager::Apt,
+        );
+        let Phase::PackageOffered(system) = &phase else {
+            panic!("a reachable PackageKit offers the package: {phase:?}");
+        };
+        assert_eq!(system.name(), "paneflow-browser-runtime-1.0.0");
+        let (title, body) = crate::browser::install::install_copy(&phase);
+        assert_eq!(title, "Install the browser engine");
+        for expected in [
+            "paneflow-browser-runtime-1.0.0",
+            "138 MB",
+            "https://pkg.paneflow.dev/apt",
+            "administrator's confirmation",
+            "Nothing is installed until you choose Install",
+        ] {
+            assert!(body.contains(expected), "{expected}: {body}");
+        }
+
+        let mut seen = Vec::new();
+        install_package_now(
+            connected(FakePackages::with(&["paneflow-browser-runtime-1.0.0"])),
+            system,
+            &AtomicBool::new(false),
+            &mut |percent| seen.push(percent),
+        )
+        .unwrap();
+        assert_eq!(seen, [100]);
+    }
+
+    #[test]
+    fn a_refused_confirmation_installs_nothing_and_the_prompt_says_so() {
+        let served = serve();
+        let (pair, public) = keypair();
+        let (offer, _) = offered(&served, &pair, &public, "1.0.0");
+        let home = tempfile::tempdir().unwrap();
+        let store = Store::system(
+            home.path(),
+            home.path().join("none"),
+            "paneflow-browser-host",
+        );
+        let Phase::PackageOffered(system) = package_phase(
+            offer,
+            connected(FakePackages::with(&["paneflow-browser-runtime-1.0.0"])),
+            &store,
+            Manager::Dnf,
+        ) else {
+            panic!("the package is offered");
+        };
+        let refusing = FakePackages {
+            refuse: true,
+            ..FakePackages::with(&["paneflow-browser-runtime-1.0.0"])
+        };
+        let message = install_package_now(
+            connected(refusing),
+            &system,
+            &AtomicBool::new(false),
+            &mut |_| {},
+        )
+        .unwrap_err();
+        assert_eq!(
+            message,
+            "The system did not authorize the installation. Nothing was installed."
+        );
+    }
+
+    #[test]
+    fn without_packagekit_the_prompt_names_the_exact_package_command() {
+        let served = serve();
+        let (pair, public) = keypair();
+        let (offer, _) = offered(&served, &pair, &public, "1.0.0");
+        let home = tempfile::tempdir().unwrap();
+        let store = Store::system(
+            home.path(),
+            home.path().join("none"),
+            "paneflow-browser-host",
+        );
+        let phase = package_phase(
+            offer,
+            || {
+                Err(paneflow_packagekit::Error::Unavailable(
+                    "no daemon".to_string(),
+                ))
+            },
+            &store,
+            Manager::Zypper,
+        );
+        let Phase::Command { command, .. } = &phase else {
+            panic!("no PackageKit shows the command: {phase:?}");
+        };
+        assert_eq!(
+            command,
+            "sudo zypper install paneflow-browser-runtime-1.0.0"
+        );
+        let (_, body) = crate::browser::install::install_copy(&phase);
+        assert!(
+            body.contains("`sudo zypper install paneflow-browser-runtime-1.0.0`"),
+            "{body}"
+        );
+        assert!(body.contains("Paneflow notices the installation"), "{body}");
+    }
+
+    #[test]
+    fn a_package_missing_from_the_repository_is_named_without_installing_anything() {
+        let served = serve();
+        let (pair, public) = keypair();
+        let (offer, _) = offered(&served, &pair, &public, "1.0.0");
+        let home = tempfile::tempdir().unwrap();
+        let store = Store::system(
+            home.path(),
+            home.path().join("none"),
+            "paneflow-browser-host",
+        );
+        let phase = package_phase(
+            offer,
+            connected(FakePackages::with(&[])),
+            &store,
+            Manager::Apt,
+        );
+        let Phase::Unavailable(message) = phase else {
+            panic!("a missing package is unavailable");
+        };
+        assert!(
+            message
+                .contains("paneflow-browser-runtime-1.0.0 is not in Paneflow's package repository"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn a_newer_packaged_version_is_offered_as_an_update_and_the_current_one_is_kept() {
+        let served = serve();
+        let (pair, public) = keypair();
+        let (_, feed) = offered(&served, &pair, &public, "1.1.0");
+        let home = tempfile::tempdir().unwrap();
+        let packages = tempfile::tempdir().unwrap();
+        let store = Store::system(
+            home.path(),
+            packages.path().to_path_buf(),
+            "paneflow-browser-host",
+        );
+        let keys = [public];
+
+        let none = check_package_update(
+            &HttpFetch,
+            &feed,
+            &keys,
+            &store,
+            connected(FakePackages::with(&["paneflow-browser-runtime-1.1.0"])),
+            Manager::Apt,
+        );
+        assert_eq!(
+            none,
+            Update::Idle,
+            "nothing is offered before a version runs"
+        );
+
+        packaged(packages.path(), "1.0.0");
+        let fake = FakePackages::with(&["paneflow-browser-runtime-1.1.0"]);
+        fake.installed
+            .lock()
+            .unwrap()
+            .push("paneflow-browser-runtime-1.0.0".to_string());
+        let update = check_package_update(
+            &HttpFetch,
+            &feed,
+            &keys,
+            &store,
+            connected(fake),
+            Manager::Apt,
+        );
+        let Update::Offered(system) = &update else {
+            panic!("a newer packaged version is offered: {update:?}");
+        };
+        assert_eq!(system.offer.version, "1.1.0");
+        assert!(
+            system.package.unused.is_empty(),
+            "the version in use is kept"
+        );
+        let text = crate::browser::install::update_copy(&update).unwrap();
+        assert!(text.contains("Browser engine 1.1.0 is available"), "{text}");
+        assert!(text.contains("administrator's confirmation"), "{text}");
+
+        packaged(packages.path(), "1.1.0");
+        let installed = check_package_update(
+            &HttpFetch,
+            &feed,
+            &keys,
+            &store,
+            connected(FakePackages::with(&[])),
+            Manager::Apt,
+        );
+        assert_eq!(
+            installed,
+            Update::Idle,
+            "an installed version is not offered again"
+        );
+    }
+
+    #[test]
+    fn an_update_during_a_packaged_trial_keeps_the_version_the_trial_falls_back_to() {
+        let served = serve();
+        let (pair, public) = keypair();
+        let (_, feed) = offered(&served, &pair, &public, "1.2.0");
+        let home = tempfile::tempdir().unwrap();
+        let packages = tempfile::tempdir().unwrap();
+        let store = Store::system(
+            home.path(),
+            packages.path().to_path_buf(),
+            "paneflow-browser-host",
+        );
+        packaged(packages.path(), "1.0.0");
+        let first = store.prepare_launch(PROTOCOL_VERSION).unwrap();
+        store.confirm(&first).unwrap();
+        packaged(packages.path(), "1.1.0");
+        let trial = store.prepare_launch(PROTOCOL_VERSION).unwrap();
+        assert!(trial.trial, "the newer package runs as a trial");
+        assert_eq!(store.state().previous.as_deref(), Some("1.0.0"));
+
+        let fake = FakePackages::with(&["paneflow-browser-runtime-1.2.0"]);
+        fake.installed.lock().unwrap().extend([
+            "paneflow-browser-runtime-1.0.0".to_string(),
+            "paneflow-browser-runtime-1.1.0".to_string(),
+        ]);
+        let update = check_package_update(
+            &HttpFetch,
+            &feed,
+            &[public],
+            &store,
+            connected(fake),
+            Manager::Apt,
+        );
+        let Update::Offered(system) = &update else {
+            panic!("a newer packaged version is offered during the trial: {update:?}");
+        };
+        assert!(
+            system.package.unused.is_empty(),
+            "neither the trial nor its fallback is removed: {:?}",
+            system.package.unused
+        );
+    }
+
+    #[test]
+    fn the_system_location_is_read_only_for_a_system_package_installation() {
+        assert_eq!(
+            system_runtime_dir_with(Some(Manager::Apt), None, false),
+            Some(PathBuf::from(SYSTEM_RUNTIME_DIR))
+        );
+        assert_eq!(system_runtime_dir_with(None, None, false), None);
+        assert_eq!(
+            system_runtime_dir_with(None, Some("/tmp/packages".into()), false),
+            None,
+            "a release build ignores the override"
+        );
+        assert_eq!(
+            system_runtime_dir_with(None, Some("/tmp/packages".into()), true),
+            Some(PathBuf::from("/tmp/packages"))
+        );
     }
 }

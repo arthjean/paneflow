@@ -459,7 +459,9 @@ impl BrowserView {
         if let Some(reason) = &self.address_error {
             return Some(strip(reason.clone(), ink.danger).into_any_element());
         }
-        let snapshot = self.snapshot.as_ref()?;
+        let Some(snapshot) = self.snapshot.as_ref() else {
+            return self.render_update(ink, &strip, cx);
+        };
         if let Some(refusal) = &snapshot.refusal {
             return Some(
                 strip(
@@ -505,7 +507,98 @@ impl BrowserView {
                     .into_any_element(),
             );
         }
-        None
+        self.render_update(ink, &strip, cx)
+    }
+
+    fn render_update(
+        &self,
+        ink: Ink,
+        strip: &dyn Fn(String, gpui::Hsla) -> gpui::Div,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        use crate::browser_runtime::{self, Update};
+        let update = browser_runtime::update();
+        let text = super::install::update_copy(&update)?;
+        let color = if matches!(update, Update::Failed { .. }) {
+            ink.danger
+        } else {
+            ink.secondary
+        };
+        let action_name = match &update {
+            Update::Offered(_) | Update::Failed { .. } => "install",
+            Update::Installing { .. } => "cancel",
+            Update::Idle | Update::Dismissed | Update::Command { .. } | Update::Installed(_) => {
+                "none"
+            }
+        };
+        let action = match &update {
+            Update::Offered(offer) | Update::Failed { offer, .. } => {
+                let offer = offer.clone();
+                let label = if matches!(update, Update::Failed { .. }) {
+                    "Retry"
+                } else {
+                    "Install update"
+                };
+                Some(
+                    kit::button(
+                        "browser-runtime-update",
+                        label,
+                        Tone::Primary,
+                        Size::Small,
+                        ink,
+                    )
+                    .on_activate(cx.listener(move |_, _, _, cx| {
+                        browser_runtime::install_update(offer.clone());
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+                )
+            }
+            Update::Installing { .. } => Some(
+                kit::button(
+                    "browser-runtime-update-cancel",
+                    "Cancel",
+                    Tone::Secondary,
+                    Size::Small,
+                    ink,
+                )
+                .on_activate(cx.listener(|_, _, _, cx| {
+                    browser_runtime::cancel();
+                    cx.notify();
+                }))
+                .into_any_element(),
+            ),
+            Update::Idle | Update::Dismissed | Update::Command { .. } | Update::Installed(_) => {
+                None
+            }
+        };
+        let dismiss = (!matches!(update, Update::Installing { .. })).then(|| {
+            kit::button(
+                "browser-runtime-update-dismiss",
+                "Not now",
+                Tone::Secondary,
+                Size::Small,
+                ink,
+            )
+            .on_activate(cx.listener(|_, _, _, cx| {
+                browser_runtime::dismiss_update();
+                cx.notify();
+            }))
+            .debug_selector(|| "browser-runtime-update-action-dismiss".to_string())
+            .into_any_element()
+        });
+        Some(
+            strip(text, color)
+                .debug_selector(|| "browser-runtime-update".to_string())
+                .child(
+                    div().debug_selector(move || {
+                        format!("browser-runtime-update-action-{action_name}")
+                    }),
+                )
+                .children(action)
+                .children(dismiss)
+                .into_any_element(),
+        )
     }
 
     fn render_page(

@@ -4519,6 +4519,7 @@ dependencies = [
  "paneflow-layout",
  "paneflow-lsp",
  "paneflow-minisign",
+ "paneflow-packagekit",
  "paneflow-peer",
  "paneflow-process",
  "paneflow-program-resume",
@@ -4821,6 +4822,15 @@ version = "0.1.0"
 dependencies = [
  "minisign",
  "minisign-verify",
+]
+
+[[package]]
+name = "paneflow-packagekit"
+version = "0.20.0"
+dependencies = [
+ "log",
+ "thiserror 2.0.20",
+ "zbus",
 ]
 
 [[package]]

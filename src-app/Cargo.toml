@@ -109,6 +109,7 @@ paneflow-api.workspace = true
 paneflow-browser-client.workspace = true
 paneflow-browser-control.workspace = true
 paneflow-browser-runtime.workspace = true
+paneflow-packagekit.workspace = true
 paneflow-browser-proto.workspace = true
 paneflow-script.workspace = true
 # File system watcher (OS-native: inotify/FSEvents/ReadDirectoryChanges)

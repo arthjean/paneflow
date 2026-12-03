@@ -73,7 +73,10 @@ fn start(home: PathBuf) -> Runtime {
         endpoint: paneflow_home::serve_endpoint_path(&home),
         limits: Limits::default(),
     };
-    let (client, events) = BrowserClient::new(HostConfig::for_home(home));
+    let (client, events) = BrowserClient::new(HostConfig::for_home_with_system(
+        home,
+        crate::browser_runtime::system_runtime_dir(),
+    ));
     let client = Arc::new(client);
     let control = Control::new(
         Arc::clone(&client) as Arc<dyn paneflow_browser_control::Engine>,

@@ -1,0 +1,18 @@
+[package]
+name = "paneflow-packagekit"
+version.workspace = true
+edition = "2024"
+rust-version.workspace = true
+license.workspace = true
+description = "Install and remove system packages through PackageKit on the system bus, with the caller's polkit authorization"
+publish = false
+
+[dependencies]
+log.workspace = true
+thiserror.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = { version = "5.19", default-features = false, features = ["async-io", "blocking-api"] }
+
+[lints]
+workspace = true
