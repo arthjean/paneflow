@@ -4,6 +4,7 @@
 # `**/target/` only matches directories; the fuzz crate's build dir is a
 # symlink out of the tree, which the pattern above lets through.
 /fuzz/target
+/target
 **/*.rs.bk
 
 # Packaging output: scripts/bundle-{macos,tarball,appimage}.sh write here.
@@ -100,3 +101,6 @@ LOG_*.text
 # (scripts/fetch-cef.sh), never tracked.
 /native/cef/prebuilt/
 /native/cef/sdk/
+
+# Python bytecode left by the CI script tests.
+__pycache__/
