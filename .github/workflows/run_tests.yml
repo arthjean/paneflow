@@ -121,11 +121,14 @@ jobs:
               - 'crates/paneflow-browser-host/**'
               - 'crates/paneflow-browser-proto/**'
               - 'crates/paneflow-browser-client/**'
+              - 'crates/paneflow-browser-runtime/**'
               - 'crates/paneflow-peer/**'
               - 'crates/paneflow-home/**'
               - 'native/cef/**'
               - 'scripts/fetch-cef.sh'
               - 'scripts/build-browser-runtime.sh'
+              - 'scripts/package-browser-runtime.sh'
+              - 'packaging/browser-runtime/**'
               - 'scripts/check-cef-build-graph.sh'
               - 'scripts/cef-license-audit.py'
               - 'scripts/verify-cef-attestation.sh'
@@ -226,6 +229,8 @@ jobs:
         run: scripts/check-workflows.sh
       - name: Install minisign for the signature check tests
         run: bash scripts/install-minisign.sh "$RUNNER_TEMP/minisign"
+      - name: Install rpmbuild for the browser runtime package tests
+        run: sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends rpm
       - name: CI script tests
         run: scripts/test-ci-scripts.sh
       - name: Path filter covers every build input

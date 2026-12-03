@@ -28,15 +28,18 @@ on:
   # `workflow_run` events by the declared name, so a typo here produces
   # a silent no-fire (the parent succeeds, this workflow never starts,
   # and there is no error surface). Cross-ref: release.yml line 1.
+  # "browser-runtime" publishes the system packages of a browser runtime
+  # version (paneflow-browser-runtime-<version> and its meta-package) from a
+  # `browser-runtime-v<semver>` release into the same repositories.
   workflow_run:
-    workflows: ["release"]
+    workflows: ["release", "browser-runtime"]
     types: [completed]
   # Manual fallback for re-publishing a previous tag after fixing a
   # bucket issue, or for operator-driven re-publishes from the UI.
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to (re)publish (e.g., v0.2.0)"
+        description: "Release tag to (re)publish (e.g., v0.2.0 or browser-runtime-v0.2.0)"
         required: true
 
 permissions:
@@ -128,8 +131,8 @@ jobs:
           # Semver with optional -qualifier (alpha, beta, rc.N, etc).
           # Anchored `^` / `$` so a malformed-but-longer string like
           # "v1.2.3 && rm -rf /" does not sneak through.
-          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.]+)?$ ]]; then
-            echo "::error::TAG='${TAG}' does not look like a semver tag (expected vX.Y.Z[-qualifier])."
+          if ! [[ "$TAG" =~ ^(browser-runtime-)?v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.]+)?$ ]]; then
+            echo "::error::TAG='${TAG}' does not look like a semver tag (expected [browser-runtime-]vX.Y.Z[-qualifier])."
             exit 1
           fi
 
@@ -344,6 +347,7 @@ jobs:
           # rerun a failed publish.
           for deb in ./assets/paneflow-*.deb; do
             [ -f "$deb" ] || continue
+            package=$(dpkg-deb --field "$deb" Package)
             version=$(dpkg-deb --field "$deb" Version)
             arch=$(dpkg-deb --field "$deb" Architecture)
             # `reprepro list` output format is
@@ -356,10 +360,10 @@ jobs:
             # which arch it was. The symptom in v0.2.0 was a repo with
             # arm64 packages only and an empty `binary-amd64/Packages`
             # file. Match on the full `stable|main|<arch>` prefix instead.
-            existing=$(reprepro -b ./staging/apt list stable paneflow | \
-              grep -E "^stable\\|main\\|${arch}: paneflow ${version}$" || true)
+            existing=$(reprepro -b ./staging/apt list stable "$package" | \
+              grep -Fx "stable|main|${arch}: ${package} ${version}" || true)
             if [ -n "$existing" ]; then
-              echo "→ paneflow $version ($arch) already in stable - skipping"
+              echo "→ $package $version ($arch) already in stable - skipping"
               continue
             fi
             echo "→ reprepro includedeb stable $deb"
@@ -554,8 +558,12 @@ jobs:
       - name: Verify the published apt and rpm streams
         run: |
           set -euo pipefail
-          if [[ "$TAG" == *-* ]]; then
+          if [[ "${TAG#browser-runtime-}" == *-* ]]; then
             echo "::notice::$TAG is a prerelease; its package versions are checked by hand (docs/release/runbook.md, Step 5)"
+            exit 0
+          fi
+          if [[ "$TAG" == browser-runtime-v* ]]; then
+            bash scripts/verify-published-streams.sh --runtime --stream apt --stream rpm "$TAG"
             exit 0
           fi
           bash scripts/verify-published-streams.sh --stream apt --stream rpm "$TAG"
