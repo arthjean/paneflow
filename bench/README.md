@@ -135,6 +135,7 @@ the CPU share before `layout_split_request_to_updated_layout` starts its child
 process, and adds the user scrolling cases of US-007 of
 `tasks/prd-smooth-pane-scrolling.md`: `user_scroll_fraction_220x60` (30 ns,
 0 row layouts per frame) and `user_scroll_row_cross_220x60_overscan_3x3`
+(renamed `..._overscan_10x10` by US-026, see below)
 (576.6 us, 61 row layouts per frame). Against `650569c4`, every other timing
 moved between -11.6 % and +8.7 % with the same allocations.
 
@@ -144,6 +145,18 @@ allocation gates measure the two user scrolling cases of US-007. Every
 allocation column already recorded came back unchanged; the run shared the
 machine with other builds (CPU share 0.67), so its timing columns, which no
 gate reads, are not a comparison.
+
+Since 2026-12-04, `terminal-alloc` of `linux-x86_64` points at `e9dd1530`
+(US-026 of `tasks/prd-smooth-pane-scrolling.md`), from
+`scripts/perf-gates.sh --refresh-alloc-baselines` on a clean tree (CPU share
+0.99). The row-cross case lays out the {10, 10} smooth scroll overscan on both
+sides, as the element does since EP-004, and is renamed
+`user_scroll_row_cross_220x60_overscan_10x10`: 1802 allocations and 1,193,952
+bytes per row crossed, 80 row layouts per frame, against 1259, 382,584 and 61
+with the single row above of US-007. `user_scroll_fraction_220x60` still lays
+out 0 rows and allocates nothing. Every other allocation column came back
+unchanged. Both cases also have their own budgets in
+`crates/paneflow-host/tests/persistent_baseline/gates.rs`.
 
 Since 2026-11-26, `startup` of `linux-x86_64` points at `0cca9fa3`, the commit
 that drops the third embedded helper (US-016 of `tasks/prd-mcp-removal.md`): the
