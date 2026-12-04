@@ -2,6 +2,7 @@ pub mod frame;
 pub mod generate;
 pub mod jsonl;
 pub mod metrics;
+pub mod oracle;
 pub mod suite;
 pub mod trace;
 

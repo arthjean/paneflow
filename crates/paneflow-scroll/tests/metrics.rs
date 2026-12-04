@@ -2,7 +2,8 @@
 
 use std::process::Command;
 
-use paneflow_scroll::metrics::{Expectation, InputMark, Targets};
+use paneflow_scroll::metrics::{Expectation, InputMark, RestRule, Targets};
+use paneflow_scroll::{DeltaKind, InputRecord, Phase, Source};
 use paneflow_scroll::{FrameRecord, score, write_jsonl};
 use serde_json::Value;
 
@@ -37,6 +38,7 @@ fn expect(inputs: &[(u64, f64)]) -> Expectation {
         from_us: None,
         until_us: None,
         targets: Targets::default(),
+        rest: RestRule::Nearest,
     }
 }
 
@@ -71,7 +73,7 @@ fn a_frame_moving_against_the_input_counts_in_m1_with_its_index() {
 }
 
 #[test]
-fn a_zero_step_in_the_steady_window_counts_in_m2() {
+fn a_hitch_in_the_steady_window_costs_regret_and_an_even_ramp_costs_none() {
     let inputs: Vec<(u64, f64)> = (0..10).map(|notch| (notch * 40, 10.0)).collect();
     let mut positions: Vec<f64> = (1..=24).map(|frame| frame as f64 * 4.0).collect();
     positions[10] = positions[9];
@@ -81,15 +83,13 @@ fn a_zero_step_in_the_steady_window_counts_in_m2() {
     let log = glide(&positions);
     let verdict = score(&log, &expect(&inputs));
     assert!(verdict.m2_steady_frames > 0);
-    assert_eq!(
-        verdict.m2,
-        Some(1.0),
-        "a zero step is a full step off the mean"
-    );
+    let regret = verdict.m2.unwrap();
+    assert!(regret > 0.1, "{regret}");
+    assert!(verdict.m2_variation.unwrap() > verdict.m2_oracle.unwrap());
 
     let even: Vec<f64> = (1..=24).map(|frame| frame as f64 * 4.0).collect();
     let verdict = score(&glide(&even), &expect(&inputs));
-    assert_eq!(verdict.m2, Some(0.0));
+    assert!(verdict.m2.unwrap() <= 1e-9, "{:?}", verdict.m2);
 }
 
 #[test]
@@ -242,4 +242,49 @@ fn the_tool_lists_and_writes_the_suite() {
         .parse()
         .unwrap();
     assert!(travel >= 30.0 * 17.0, "{travel}");
+}
+
+#[test]
+fn the_regret_window_opens_at_the_second_input() {
+    let inputs: Vec<(u64, f64)> = (0..6).map(|notch| (notch * 150, 30.0)).collect();
+    let mut positions = vec![10.0, 14.0, 15.0, 15.5, 15.7, 15.8, 15.9, 15.95];
+    let mut at = 16.0;
+    for _ in 0..40 {
+        at += 3.0;
+        positions.push(at);
+    }
+    let log: Vec<FrameRecord> = positions
+        .iter()
+        .enumerate()
+        .map(|(index, &painted)| frame(5 + 20 * index as u64, painted))
+        .collect();
+    let verdict = score(&log, &expect(&inputs));
+    assert!(verdict.m2.unwrap() <= 1e-9, "{:?}", verdict.m2);
+}
+
+fn record(kind: DeltaKind, dy: f32) -> InputRecord {
+    InputRecord {
+        t_us: 0,
+        source: Source::Wheel,
+        kind,
+        phase: Phase::Moved,
+        dx: 0.0,
+        dy,
+    }
+}
+
+#[test]
+fn a_touchpad_trace_rests_onward_and_a_wheel_trace_rests_on_the_nearest_row() {
+    assert_eq!(
+        RestRule::for_trace(&[record(DeltaKind::Pixels, 600.0)]),
+        RestRule::Onward
+    );
+    assert_eq!(
+        RestRule::for_trace(&[record(DeltaKind::Lines, 3.0)]),
+        RestRule::Nearest
+    );
+    assert_eq!(RestRule::Nearest.expected(600.0, ROW), 35.0 * ROW);
+    assert_eq!(RestRule::Onward.expected(600.0, ROW), 36.0 * ROW);
+    assert_eq!(RestRule::Onward.expected(-600.0, ROW), -36.0 * ROW);
+    assert_eq!(RestRule::Onward.expected(35.0 * ROW, ROW), 35.0 * ROW);
 }

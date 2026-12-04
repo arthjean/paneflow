@@ -1,11 +1,12 @@
 use serde::{Deserialize, Serialize};
 
 use crate::frame::FrameRecord;
-use crate::trace::InputRecord;
+use crate::oracle::{Received, Window, assess};
+use crate::trace::{DeltaKind, InputRecord};
 
-pub const SPIN_WINDOW_US: u64 = 120_000;
-pub const EVENNESS_MAX: f64 = 0.20;
+pub const REGRET_MAX: f64 = 0.35;
 const POSITION_EPSILON: f64 = 1e-3;
+const ROW_SLACK: f64 = 1e-9;
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct InputMark {
@@ -25,6 +26,40 @@ impl InputMark {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RestRule {
+    #[default]
+    Nearest,
+    Onward,
+}
+
+impl RestRule {
+    pub fn for_trace(events: &[InputRecord]) -> Self {
+        if events
+            .iter()
+            .any(|event| event.kind == DeltaKind::Pixels && event.dy != 0.0)
+        {
+            Self::Onward
+        } else {
+            Self::Nearest
+        }
+    }
+
+    pub fn expected(self, intent: f64, quantum: f64) -> f64 {
+        if quantum <= 0.0 {
+            return intent;
+        }
+        let rows = intent / quantum;
+        let whole = match self {
+            Self::Nearest => rows.round(),
+            Self::Onward if rows >= 0.0 => (rows - ROW_SLACK).ceil(),
+            Self::Onward => (rows + ROW_SLACK).floor(),
+        };
+        whole * quantum
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Expectation {
@@ -40,6 +75,8 @@ pub struct Expectation {
     pub until_us: Option<u64>,
     #[serde(default)]
     pub targets: Targets,
+    #[serde(default)]
+    pub rest: RestRule,
 }
 
 impl Expectation {
@@ -51,6 +88,7 @@ impl Expectation {
             from_us: None,
             until_us: None,
             targets: Targets::default(),
+            rest: RestRule::for_trace(events),
         }
     }
 
@@ -79,14 +117,14 @@ pub fn marks_from_trace(
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Targets {
-    #[serde(default = "evenness_max")]
+    #[serde(default = "regret_max")]
     pub m2_max: f64,
     #[serde(default = "one_frame")]
     pub m6_max: usize,
 }
 
-fn evenness_max() -> f64 {
-    EVENNESS_MAX
+fn regret_max() -> f64 {
+    REGRET_MAX
 }
 
 fn one_frame() -> usize {
@@ -96,7 +134,7 @@ fn one_frame() -> usize {
 impl Default for Targets {
     fn default() -> Self {
         Self {
-            m2_max: EVENNESS_MAX,
+            m2_max: REGRET_MAX,
             m6_max: 1,
         }
     }
@@ -109,7 +147,11 @@ pub struct Verdict {
     pub m1: usize,
     pub m1_frames: Vec<usize>,
     pub m2: Option<f64>,
+    pub m2_variation: Option<f64>,
+    pub m2_oracle: Option<f64>,
     pub m2_steady_frames: usize,
+    pub lag_p95_us: Option<u64>,
+    pub lag_max_us: Option<u64>,
     pub m3: Option<f64>,
     pub m4: Option<f64>,
     pub m5: usize,
@@ -196,44 +238,16 @@ pub fn score(log: &[FrameRecord], expectation: &Expectation) -> Verdict {
         }
     }
 
-    let (m2, m2_steady_frames) = match (inputs.first(), inputs.last()) {
-        (Some(first), Some(last)) => {
-            let from = first.t_us + SPIN_WINDOW_US;
-            let steps: Vec<f64> = frames
-                .iter()
-                .enumerate()
-                .filter(|(_, frame)| frame.t_us >= from && frame.t_us <= last.t_us)
-                .map(|(index, frame)| frame.painted - previous(index))
-                .collect();
-            let mean = steps.iter().sum::<f64>() / steps.len().max(1) as f64;
-            let evenness = if steps.is_empty() {
-                None
-            } else if mean.abs() <= f64::EPSILON {
-                Some(f64::MAX)
-            } else {
-                Some(
-                    steps
-                        .iter()
-                        .map(|step| (step / mean - 1.0).abs())
-                        .fold(0.0, f64::max),
-                )
-            };
-            (evenness, steps.len())
-        }
-        _ => (None, 0),
-    };
+    let received = Received::from_marks(expectation.start, &inputs);
+    let steady = assess(frames.iter().copied(), &received, Window::Steady);
+    let whole = assess(frames.iter().copied(), &received, Window::Whole);
+    let m2 = steady.map(|steady| steady.regret().max(0.0));
 
     let rest = rest_index(&frames);
     let rest_position = rest.map(|index| frames[index].painted);
     let quantum = rest.map_or(0.0, |index| frames[index].quantum);
     let intent: f64 = inputs.iter().map(|input| input.distance).sum();
-    let expected_distance = rest.map(|_| {
-        if quantum > 0.0 {
-            (intent / quantum).round() * quantum
-        } else {
-            intent
-        }
-    });
+    let expected_distance = rest.map(|_| expectation.rest.expected(intent, quantum));
     let m3 = rest_position
         .zip(expected_distance)
         .map(|(position, expected)| position - expectation.start - expected);
@@ -295,7 +309,11 @@ pub fn score(log: &[FrameRecord], expectation: &Expectation) -> Verdict {
         m1: m1_frames.len(),
         m1_frames,
         m2,
-        m2_steady_frames,
+        m2_variation: steady.map(|steady| steady.variation),
+        m2_oracle: steady.map(|steady| steady.variation_oracle),
+        m2_steady_frames: steady.map_or(0, |steady| steady.frames),
+        lag_p95_us: whole.map(|whole| whole.lag_p95_us),
+        lag_max_us: whole.map(|whole| whole.lag_max_us),
         m3,
         m4,
         m5,

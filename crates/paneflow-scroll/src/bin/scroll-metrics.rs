@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use paneflow_scroll::metrics::{Expectation, InputMark, Targets, marks_from_trace};
+use paneflow_scroll::metrics::{Expectation, InputMark, RestRule, Targets, marks_from_trace};
 use paneflow_scroll::suite::{full_suite, largest_travel_px};
 use paneflow_scroll::{FrameRecord, InputRecord, read_jsonl, score, write_jsonl};
 use serde::Deserialize;
@@ -14,9 +14,12 @@ const USAGE: &str = "usage:
   scroll-metrics suite travel-px --line-px <px>
 
 The spec is an object with `start`, `inputs` ([{t_us, distance}]), `surface`,
-`from_us`, `until_us` and `targets` ({m2_max, m6_max}); or, instead of
-`inputs`, `trace` (an input trace path) with `sign`, `multiplier` and
-`line_px` (default: the quantum of the first frame) to derive them.
+`from_us`, `until_us`, `targets` ({m2_max, m6_max}) and `rest` (`nearest` or
+`onward`, default `nearest`); or, instead of `inputs`, `trace` (an input trace
+path) with `sign`, `multiplier` and `line_px` (default: the quantum of the first
+frame) to derive them, where `rest` defaults to `onward` for a touchpad trace.
+M2 is the regret: the velocity variation of the painted path minus that of the
+smoothest path any model could paint under the same lag.
 Exit status: 0 every target holds, 1 a target fails, 2 the input is invalid.";
 
 #[derive(Debug, Deserialize)]
@@ -42,6 +45,8 @@ struct Spec {
     until_us: Option<u64>,
     #[serde(default)]
     targets: Targets,
+    #[serde(default)]
+    rest: Option<RestRule>,
 }
 
 fn plus() -> f64 {
@@ -59,6 +64,7 @@ fn read(path: &Path) -> Result<String, String> {
 
 fn expectation(spec: Spec, frames: &[FrameRecord]) -> Result<Expectation, String> {
     let mut inputs = spec.inputs;
+    let mut rest = spec.rest.unwrap_or_default();
     if let Some(trace) = &spec.trace {
         let events: Vec<InputRecord> =
             read_jsonl(&read(trace)?).map_err(|error| format!("{}: {error}", trace.display()))?;
@@ -72,6 +78,7 @@ fn expectation(spec: Spec, frames: &[FrameRecord]) -> Result<Expectation, String
             spec.sign,
             spec.multiplier,
         ));
+        rest = spec.rest.unwrap_or_else(|| RestRule::for_trace(&events));
     }
     Ok(Expectation {
         start: spec.start,
@@ -80,6 +87,7 @@ fn expectation(spec: Spec, frames: &[FrameRecord]) -> Result<Expectation, String
         from_us: spec.from_us,
         until_us: spec.until_us,
         targets: spec.targets,
+        rest,
     })
 }
 
