@@ -138,6 +138,13 @@ process, and adds the user scrolling cases of US-007 of
 (576.6 us, 61 row layouts per frame). Against `650569c4`, every other timing
 moved between -11.6 % and +8.7 % with the same allocations.
 
+Since 2026-12-04, `terminal-alloc` of `linux-x86_64` points at `a65de7d6`, from
+`scripts/perf-gates.sh --refresh-alloc-baselines` on a clean tree, so the
+allocation gates measure the two user scrolling cases of US-007. Every
+allocation column already recorded came back unchanged; the run shared the
+machine with other builds (CPU share 0.67), so its timing columns, which no
+gate reads, are not a comparison.
+
 Since 2026-11-26, `startup` of `linux-x86_64` points at `0cca9fa3`, the commit
 that drops the third embedded helper (US-016 of `tasks/prd-mcp-removal.md`): the
 `bridge_extracted` mark became `helpers_extracted`, which now covers two
