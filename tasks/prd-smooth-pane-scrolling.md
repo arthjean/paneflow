@@ -71,6 +71,8 @@ Arthur requires automation first:
 
 Measured baseline (US-005): `tasks/evidence/smooth-scroll/2026-12-03-baseline/report.json` (local, untracked evidence), from `scripts/check-scroll-smoothness.sh --record-only` on `c21ca1a0` plus the uncommitted EP-001 harness, before any EP-004 change. On Xvfb with lavapipe the frame interval median is 32.0 ms (344 samples). 8 of 28 suite traces meet every target. A lone notch moves in 1 frame with M1 = 0; notch-train M2 ranges from 0 to 1.0; touchpad strokes rest up to 11.3 px off a row (M4); M8 reaches 4 and is above 0 on 5 strokes and 1 notch train; M1 is at most 1; M5 = 0 and I1 holds (62 root renders in the 30 s window before the suite, 0 after). The pixel oracle finds 0 differing pixels between two instant routes to the same position.
 
+Review correction (2026-12-04): the baseline's I1 window before the suite was not idle (62 root renders in 30 s, against 16 to 17 for an idle desktop), so its I1 could not fail. The script now waits until the desktop renders at most once in 3 s before that window and records the wait as `quiet_before_s`. The review rerun on `a65de7d6` with that fix, still before any EP-004 change, is `tasks/evidence/smooth-scroll/2026-12-04-review/report.json` (local, untracked evidence): 28 traces, I1 0 before and 0 after once quiet after 96 s, pixel oracle 0. It ran under heavy host load (load average near 80 from other builds), so its frame interval median (52.6 ms) and per-trace metrics are noisier than the baseline's; the baseline above stays the reference for M1 to M8.
+
 ## Success Metrics
 
 Each metric is computed by `scroll-metrics` (US-002) from a probe log.
@@ -304,14 +306,14 @@ Paneflow can replay scroll input into a real pane, record what each frame painte
 **Dependencies:** None
 
 **Acceptance Criteria:**
-- [ ] Given the new member `crates/paneflow-scroll`, when `cargo tree -p paneflow-scroll` runs, then it lists no gpui, wayland, x11, windows or objc crate.
-- [ ] Given an input trace, when it is serialized, then each JSONL line holds a relative time in microseconds, the delta kind (lines or pixels), dx, dy, the phase, and the source.
-- [ ] Given a frame log, when it is serialized, then each JSONL line holds a relative time in microseconds, a surface identifier, the model target, the painted position, the quantum, the overscan rows above and below, and a clamped flag.
-- [ ] Given a seeded generator, when it produces a notch train (gap, jitter, count, lines per notch) twice with the same seed, then both traces are byte-identical.
-- [ ] Given the suite, when it is listed, then it contains notch trains with gaps of 25, 40, 60, 80, 100 and 120 ms at each P14 jitter level.
-- [ ] Given the suite, when it is listed, then it contains touchpad strokes at 60, 90 and 125 Hz event rates at each P14 jitter level, each ending with `Ended`.
-- [ ] Given the suite, when it is listed, then it provides frame clocks at 60, 120 and 144 Hz.
-- [ ] Given a trace line that is not valid JSON, when the loader reads it, then it returns an error naming the line number, without panicking.
+- [x] Given the new member `crates/paneflow-scroll`, when `cargo tree -p paneflow-scroll` runs, then it lists no gpui, wayland, x11, windows or objc crate.
+- [x] Given an input trace, when it is serialized, then each JSONL line holds a relative time in microseconds, the delta kind (lines or pixels), dx, dy, the phase, and the source.
+- [x] Given a frame log, when it is serialized, then each JSONL line holds a relative time in microseconds, a surface identifier, the model target, the painted position, the quantum, the overscan rows above and below, and a clamped flag.
+- [x] Given a seeded generator, when it produces a notch train (gap, jitter, count, lines per notch) twice with the same seed, then both traces are byte-identical.
+- [x] Given the suite, when it is listed, then it contains notch trains with gaps of 25, 40, 60, 80, 100 and 120 ms at each P14 jitter level.
+- [x] Given the suite, when it is listed, then it contains touchpad strokes at 60, 90 and 125 Hz event rates at each P14 jitter level, each ending with `Ended`.
+- [x] Given the suite, when it is listed, then it provides frame clocks at 60, 120 and 144 Hz.
+- [x] Given a trace line that is not valid JSON, when the loader reads it, then it returns an error naming the line number, without panicking.
 
 #### US-002: Smoothness metrics and the scroll-metrics tool
 **Description:** As a Paneflow developer, I want a tool that scores a frame log against M1 to M8, so that smoothness is judged by numbers.
@@ -320,13 +322,13 @@ Paneflow can replay scroll input into a real pane, record what each frame painte
 **Dependencies:** Blocked by US-001
 
 **Acceptance Criteria:**
-- [ ] Given a frame log and an expectation, when `scroll-metrics <log> --expect <spec>` runs, then it prints a JSON verdict with M1 to M8.
-- [ ] Given every target holds, when `scroll-metrics` finishes, then it exits 0.
-- [ ] Given a frame log in which one frame moves against the input direction, when scored, then M1 reports 1 and the verdict names that frame's index.
-- [ ] Given a frame log whose steady window contains a zero step, when scored, then M2 counts that step.
-- [ ] Given a frame log whose rest is 1 px off a quantum, when scored, then M4 reports 1 px.
-- [ ] Given a frame log with a frame record after rest, when scored, then M5 reports 1.
-- [ ] Given a log line that is not valid JSON, when `scroll-metrics` reads it, then it exits non-zero naming the line number.
+- [x] Given a frame log and an expectation, when `scroll-metrics <log> --expect <spec>` runs, then it prints a JSON verdict with M1 to M8.
+- [x] Given every target holds, when `scroll-metrics` finishes, then it exits 0.
+- [x] Given a frame log in which one frame moves against the input direction, when scored, then M1 reports 1 and the verdict names that frame's index.
+- [x] Given a frame log whose steady window contains a zero step, when scored, then M2 counts that step.
+- [x] Given a frame log whose rest is 1 px off a quantum, when scored, then M4 reports 1 px.
+- [x] Given a frame log with a frame record after rest, when scored, then M5 reports 1.
+- [x] Given a log line that is not valid JSON, when `scroll-metrics` reads it, then it exits non-zero naming the line number.
 
 #### US-003: Debug-only frame probe and input recorder
 **Description:** As a Paneflow developer, I want a debug build to log every painted scroll frame and every received scroll event, so that metrics are computed from what the user actually saw.
@@ -335,13 +337,13 @@ Paneflow can replay scroll input into a real pane, record what each frame painte
 **Dependencies:** Blocked by US-001
 
 **Acceptance Criteria:**
-- [ ] Given a debug build with `PANEFLOW_SCROLL_PROBE_OUT=<path>`, when a terminal pane paints a frame after a scroll event, then one frame-log record is appended.
-- [ ] Given the same build, when a view driven by `widgets/smooth_scroll.rs` paints a frame while its glide moves, then one frame-log record is appended with that view's identifier.
-- [ ] Given a debug build with `PANEFLOW_SCROLL_TRACE_OUT=<path>`, when the pointer scrolls over a pane, then each received `ScrollEvent` is appended as an input-trace record.
-- [ ] Given a recorded input trace, when it is read, then it contains only times, deltas, kinds, phases and sources.
-- [ ] Given neither variable is set, when panes scroll, then no file is created.
-- [ ] Given the probe and recorder modules, when the app is compiled without `debug_assertions`, then they are compiled out, gated like `terminal/element/pixel_probe.rs`.
-- [ ] Given an unwritable path, when the first record is due, then one warning is logged under a `paneflow::scroll_probe` target and scrolling behaves exactly as without the variable.
+- [x] Given a debug build with `PANEFLOW_SCROLL_PROBE_OUT=<path>`, when a terminal pane paints a frame after a scroll event, then one frame-log record is appended.
+- [x] Given the same build, when a view driven by `widgets/smooth_scroll.rs` paints a frame while its glide moves, then one frame-log record is appended with that view's identifier.
+- [x] Given a debug build with `PANEFLOW_SCROLL_TRACE_OUT=<path>`, when the pointer scrolls over a pane, then each received `ScrollEvent` is appended as an input-trace record.
+- [x] Given a recorded input trace, when it is read, then it contains only times, deltas, kinds, phases and sources.
+- [x] Given neither variable is set, when panes scroll, then no file is created.
+- [x] Given the probe and recorder modules, when the app is compiled without `debug_assertions`, then they are compiled out, gated like `terminal/element/pixel_probe.rs`.
+- [x] Given an unwritable path, when the first record is due, then one warning is logged under a `paneflow::scroll_probe` target and scrolling behaves exactly as without the variable.
 
 #### US-004: Debug-only trace replay into a pane
 **Description:** As a Paneflow developer, I want to replay an input trace into a chosen pane through the real input path, so that automated checks drive scrolling without a physical device.
@@ -350,13 +352,13 @@ Paneflow can replay scroll input into a real pane, record what each frame painte
 **Dependencies:** Blocked by US-001
 
 **Acceptance Criteria:**
-- [ ] Given a debug build with `PANEFLOW_IPC_SCRIPTING=1`, when `debug.scroll_replay` is called with a surface and a trace, then each trace event is dispatched as a platform scroll input at the surface's center at the trace's relative time.
-- [ ] Given a replay call, when the last event is dispatched, then the call returns.
-- [ ] Given one replayed notch and one notch delivered by a view test's simulated `ScrollEvent`, when both settle on the same content, then they leave the same display offset (validates A6).
-- [ ] Given a build without `debug_assertions`, when a client calls `debug.scroll_replay`, then the server answers method not found.
-- [ ] Given `PANEFLOW_IPC_SCRIPTING` is unset, when the method is called, then it is refused with the same error as `surface.send_text`.
-- [ ] Given an unknown surface, when the method is called, then it returns an error naming the surface and dispatches nothing.
-- [ ] Given a trace beyond P15, when the method is called, then it is refused before any dispatch.
+- [x] Given a debug build with `PANEFLOW_IPC_SCRIPTING=1`, when `debug.scroll_replay` is called with a surface and a trace, then each trace event is dispatched as a platform scroll input at the surface's center at the trace's relative time.
+- [x] Given a replay call, when the last event is dispatched, then the call returns.
+- [x] Given one replayed notch and one notch delivered by a view test's simulated `ScrollEvent`, when both settle on the same content, then they leave the same display offset (validates A6).
+- [x] Given a build without `debug_assertions`, when a client calls `debug.scroll_replay`, then the server answers method not found.
+- [x] Given `PANEFLOW_IPC_SCRIPTING` is unset, when the method is called, then it is refused with the same error as `surface.send_text`.
+- [x] Given an unknown surface, when the method is called, then it returns an error naming the surface and dispatches nothing.
+- [x] Given a trace beyond P15, when the method is called, then it is refused before any dispatch.
 
 #### US-005: Automated smoothness check under Xvfb
 **Description:** As a Paneflow developer, I want one script that runs the replay suite against a real dev instance and scores it, so that smoothness is checked without a human.
@@ -365,14 +367,14 @@ Paneflow can replay scroll input into a real pane, record what each frame painte
 **Dependencies:** Blocked by US-002, US-003, US-004
 
 **Acceptance Criteria:**
-- [ ] Given a Linux host with Xvfb and Mesa lavapipe, when `scripts/check-scroll-smoothness.sh` runs, then it starts the debug desktop and host on an Xvfb display with an isolated `PANEFLOW_HOME`.
-- [ ] Given the running instance, when the script prepares a terminal pane, then it prints through `surface.send_text` at least twice as many numbered lines as the suite's largest travel in rows.
-- [ ] Given the prepared pane, when the script replays every suite trace, then it writes `tasks/evidence/smooth-scroll/<date>/report.json` with M1 to M8 per trace.
-- [ ] Given the run, when the report is written, then it records the measured frame interval of the Xvfb session (A10).
-- [ ] Given the instance is idle before and after the suite, when the script reads `system.counters`, then the report holds I1.
-- [ ] Given the script runs against the commit before EP-004, when it finishes, then its report is kept as the baseline and the Goals table cites its path.
-- [ ] Given the run ends, when the script exits, then it stops its own host and worker with `serve stop` and `host stop` on its `PANEFLOW_HOME` and kills only PIDs it started.
-- [ ] Given Xvfb or the Vulkan adapter fails to start, when the script detects it, then it exits non-zero with the desktop log tail and writes no report.
+- [x] Given a Linux host with Xvfb and Mesa lavapipe, when `scripts/check-scroll-smoothness.sh` runs, then it starts the debug desktop and host on an Xvfb display with an isolated `PANEFLOW_HOME`.
+- [x] Given the running instance, when the script prepares a terminal pane, then it prints through `surface.send_text` at least twice as many numbered lines as the suite's largest travel in rows.
+- [x] Given the prepared pane, when the script replays every suite trace, then it writes `tasks/evidence/smooth-scroll/<date>/report.json` with M1 to M8 per trace.
+- [x] Given the run, when the report is written, then it records the measured frame interval of the Xvfb session (A10).
+- [x] Given the instance is idle before and after the suite, when the script reads `system.counters`, then the report holds I1.
+- [x] Given the script runs against the commit before EP-004, when it finishes, then its report is kept as the baseline and the Goals table cites its path.
+- [x] Given the run ends, when the script exits, then it stops its own host and worker with `serve stop` and `host stop` on its `PANEFLOW_HOME` and kills only PIDs it started.
+- [x] Given Xvfb or the Vulkan adapter fails to start, when the script detects it, then it exits non-zero with the desktop log tail and writes no report.
 
 #### US-006: agent-desktop visual route and pixel oracle
 **Description:** As Arthur, I want every visual pass done by agent-desktop on a virtual display, so that I am not asked to look at the screen.
@@ -381,12 +383,14 @@ Paneflow can replay scroll input into a real pane, record what each frame painte
 **Dependencies:** Blocked by US-005
 
 **Acceptance Criteria:**
-- [ ] Given the dev instance on the US-005 Xvfb display, when the agent runs `agent-desktop screenshot` against that display, then a PNG of the Paneflow window is written under the evidence directory.
-- [ ] Given Arthur approved `--headed` for the session, when the agent runs `agent-desktop mouse-wheel --headed` over the terminal pane on that display, then the probe log shows a display offset change in that pane.
-- [ ] Given two screenshots taken at rest after reaching the same scroll position by two different instant routes, when the script compares the pane region, then 0 pixels differ.
-- [ ] Given agent-desktop cannot capture or inject on the Xvfb display, when the story ends, then the exact `error.code` is in the evidence directory.
-- [ ] Given agent-desktop cannot capture or inject on the Xvfb display, when the story ends, then the check script uses `xwd` and `xdotool` for the missing capability.
-- [ ] Given agent-desktop cannot capture or inject on the Xvfb display, when the story ends, then the A3 row of this PRD states the outcome and Arthur is told which agent-desktop capability is missing.
+- [x] Given the dev instance on the US-005 Xvfb display, when the agent runs `agent-desktop screenshot` against that display, then a PNG of the Paneflow window is written under the evidence directory.
+- [x] Given Arthur approved `--headed` for the session, when the agent runs `agent-desktop mouse-wheel --headed` over the terminal pane on that display, then the probe log shows a display offset change in that pane.
+- [x] Given two screenshots taken at rest after reaching the same scroll position by two different instant routes, when the script compares the pane region, then 0 pixels differ.
+- [x] Given agent-desktop cannot capture or inject on the Xvfb display, when the story ends, then the exact `error.code` is in the evidence directory.
+- [x] Given agent-desktop cannot capture or inject on the Xvfb display, when the story ends, then the check script uses `xwd` and `xdotool` for the missing capability.
+- [x] Given agent-desktop cannot capture or inject on the Xvfb display, when the story ends, then the A3 row of this PRD states the outcome and Arthur is told which agent-desktop capability is missing.
+
+Review correction (2026-12-04, US-006): the oracle captured 1 s after each replay, inside the terminal scrollbar's 1 s hold and 200 ms fade, and the two routes end 50 ms apart, so the thumb's opacity could differ (638 pixels in a review run). It also parsed `compare -metric AE`, which ImageMagick 7.1.2 prints as a fraction (`19.0248`), and then exited without a report. The script now captures 2 s after each replay, once the scrollbar has faded, and counts differing pixels exactly from the per-channel difference.
 
 #### US-007: Baseline bench scenarios for user scrolling
 **Description:** As a Paneflow developer, I want the terminal bench to measure user-driven viewport scrolling, so that the cost of smooth scrolling is measured before and after.
@@ -395,11 +399,11 @@ Paneflow can replay scroll input into a real pane, record what each frame painte
 **Dependencies:** None
 
 **Acceptance Criteria:**
-- [ ] Given `src-app/src/terminal/perf_bench.rs`, when the suite runs, then it includes `user_scroll_fraction_220x60`, a frame where only the painted shift changes.
-- [ ] Given `src-app/src/terminal/perf_bench.rs`, when the suite runs, then it includes `user_scroll_row_cross_220x60_overscan_3x3`, a one-row viewport move with 3 overscan rows on each side.
-- [ ] Given `scripts/bench-terminal.sh` on a clean tree, when run with `--set-baseline`, then both scenarios are recorded in `bench/baselines/linux-x86_64/terminal.json`.
-- [ ] Given `user_scroll_fraction_220x60`, when it runs, then it reports 0 uncached row layouts per frame.
-- [ ] Given a dirty tree, when `--set-baseline` is requested, then the script refuses, as it does today.
+- [x] Given `src-app/src/terminal/perf_bench.rs`, when the suite runs, then it includes `user_scroll_fraction_220x60`, a frame where only the painted shift changes.
+- [x] Given `src-app/src/terminal/perf_bench.rs`, when the suite runs, then it includes `user_scroll_row_cross_220x60_overscan_3x3`, a one-row viewport move with 3 overscan rows on each side.
+- [x] Given `scripts/bench-terminal.sh` on a clean tree, when run with `--set-baseline`, then both scenarios are recorded in `bench/baselines/linux-x86_64/terminal.json`.
+- [x] Given `user_scroll_fraction_220x60`, when it runs, then it reports 0 uncached row layouts per frame.
+- [x] Given a dirty tree, when `--set-baseline` is requested, then the script refuses, as it does today.
 
 Technical correction (2026-12-03): `--set-baseline` refused every terminal run with a CPU share of 0.88 since `e26aec3d`, because `layout_split_request_to_updated_layout` waits on a child process inside the CPU-share window. `9aab0c1a` measures the share before that case, and the baseline now points at it (CPU share 0.99).
 

@@ -9,10 +9,10 @@
     {
       "id": "EP-001",
       "title": "Measurement and Automation Harness",
-      "status": "IN_REVIEW",
+      "status": "DONE",
       "priority": "P0",
       "stories_total": 7,
-      "stories_done": 0
+      "stories_done": 7
     },
     {
       "id": "EP-002",
@@ -84,57 +84,57 @@
       "id": "US-001",
       "title": "Trace and frame-log formats with seeded generators",
       "epic": "EP-001",
-      "status": "IN_REVIEW",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [],
       "started_at": "2026-12-03",
-      "completed_at": null,
-      "reviewed_at": null
+      "completed_at": "2026-12-04",
+      "reviewed_at": "2026-12-04"
     },
     {
       "id": "US-002",
       "title": "Smoothness metrics and the scroll-metrics tool",
       "epic": "EP-001",
-      "status": "IN_REVIEW",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [
         "US-001"
       ],
       "started_at": "2026-12-03",
-      "completed_at": null,
-      "reviewed_at": null
+      "completed_at": "2026-12-04",
+      "reviewed_at": "2026-12-04"
     },
     {
       "id": "US-003",
       "title": "Debug-only frame probe and input recorder",
       "epic": "EP-001",
-      "status": "IN_REVIEW",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [
         "US-001"
       ],
       "started_at": "2026-12-03",
-      "completed_at": null,
-      "reviewed_at": null
+      "completed_at": "2026-12-04",
+      "reviewed_at": "2026-12-04"
     },
     {
       "id": "US-004",
       "title": "Debug-only trace replay into a pane",
       "epic": "EP-001",
-      "status": "IN_REVIEW",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [
         "US-001"
       ],
       "started_at": "2026-12-03",
-      "completed_at": null,
-      "reviewed_at": null
+      "completed_at": "2026-12-04",
+      "reviewed_at": "2026-12-04"
     },
     {
       "id": "US-005",
       "title": "Automated smoothness check under Xvfb",
       "epic": "EP-001",
-      "status": "IN_REVIEW",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [
         "US-002",
@@ -142,32 +142,32 @@
         "US-004"
       ],
       "started_at": "2026-12-03",
-      "completed_at": null,
-      "reviewed_at": null
+      "completed_at": "2026-12-04",
+      "reviewed_at": "2026-12-04"
     },
     {
       "id": "US-006",
       "title": "agent-desktop visual route and pixel oracle",
       "epic": "EP-001",
-      "status": "IN_REVIEW",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [
         "US-005"
       ],
       "started_at": "2026-12-03",
-      "completed_at": null,
-      "reviewed_at": null
+      "completed_at": "2026-12-04",
+      "reviewed_at": "2026-12-04"
     },
     {
       "id": "US-007",
       "title": "Baseline bench scenarios for user scrolling",
       "epic": "EP-001",
-      "status": "IN_REVIEW",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [],
       "started_at": "2026-12-03",
-      "completed_at": null,
-      "reviewed_at": null
+      "completed_at": "2026-12-04",
+      "reviewed_at": "2026-12-04"
     },
     {
       "id": "US-008",
