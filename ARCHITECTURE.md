@@ -42,7 +42,7 @@ focused library crates:
 | `paneflow-colrv1` | `crates/paneflow-colrv1/` | COLRv1 color-glyph rasterizer (skrifa paint graph onto tiny-skia, gradients interpolated in linear light) called by the vendored `vendor/gpui_wgpu` Linux text system, whose swash backend reads only COLRv0 and CBDT emoji |
 | `paneflow-highlights` | `crates/paneflow-highlights/` | Pierre's 152 lexers (`@pierre/highlights`) translated to C by wasm2c, compiled by `cc` with bounds-checked memory and no signal handlers, behind a safe live-tokenizer API with byte ranges; layer 1 of the editor's highlighting |
 | `paneflow-lsp` | `crates/paneflow-lsp/` | Minimal Language Server Protocol client for semantic tokens: `Content-Length` framing with a 64 MiB message cap, one server per (server id, Files dock root) on background threads, one automatic restart, `shutdown` then `exit` then a kill after 5 s, incremental document sync in the negotiated `utf-8` or `utf-16` encoding, semantic token requests (`full` after `didOpen`, `full/delta` from the last `resultId`, `range` for the visible rows on a range-only server, one request in flight per document plus one follow-up, every open document again on `workspace/semanticTokens/refresh`, `$/cancelRequest` on close) decoded off the render thread into per-line byte ranges and never delivered for an older document revision, command resolution from `PATH` or an absolute path only, and the per-root consent store `~/.paneflow/language-server-trust.json` |
-| `paneflow-scroll` | `crates/paneflow-scroll/` | GPU-free scroll model with injected time: the notch glide, the touchpad tracker, the Linux fling, the per-platform motion policy and the `Scroller` that combines them, the Wayland axis-frame interpreter the vendored `gpui_linux` calls, plus the input traces, frame logs, seeded generators and the M1 to M8 metrics (`scroll-metrics`) that score them; see "Scroll model" |
+| `paneflow-scroll` | `crates/paneflow-scroll/` | GPU-free scroll model with injected time: the notch glide, the touchpad tracker, the Linux fling, the per-platform motion policy and the `Scroller` that combines them, the Wayland axis-frame and X11 scroll interpreters the vendored `gpui_linux` calls, plus the input traces, frame logs, seeded generators and the M1 to M8 metrics (`scroll-metrics`) that score them; see "Scroll model" |
 | `paneflow-wayland-inject` | `crates/paneflow-wayland-inject/` | Development injector for `scripts/check-scroll-wayland.sh`: sends a finger stroke or wheel notches through `zwlr_virtual_pointer_v1` to the compositor of `WAYLAND_DISPLAY`; a stub that exits 2 off Linux |
 | `paneflow-telemetry` | `crates/paneflow-telemetry/` | Opt-in telemetry plumbing (no event leaves the machine unless consent resolves to `true`) |
 
@@ -93,8 +93,9 @@ quantum, a whole terminal row or a whole device pixel (`Grid`).
   Every law is a closed form evaluated at the frame time (`follow.rs`, a
   critically damped law that keeps the speed on a retarget), so the frame
   rate cannot change the path. Notch distances accumulate exactly; the target
-  is the intent rounded to the quantum and the remainder carries to the next
-  notch in the same direction. A notch against the motion drops what the old
+  is the intent rounded to the quantum, a half quantum going the way of the
+  motion (`Grid::snap_toward`), and the remainder carries to the next notch in
+  the same direction. A notch against the motion drops what the old
   direction had left, starts from the last painted position and goes at least
   to the next quantum its way, so the next frame always moves the new way.
 - **Touchpads** (`PreciseTracker`). Received deltas are kept as a cumulative
@@ -127,7 +128,17 @@ quantum, a whole terminal row or a whole device pixel (`Grid`).
   `Moved`, touchpad values stay pixels times 3, Shift routes vertical values
   horizontally, and a frame whose values are all 0 emits nothing. A `Started`
   or `Ended` event can carry motion, as a Windows precision-touchpad
-  `Started` does, so every consumer applies its delta. X11 has no phases and is unchanged. `scripts/check-scroll-wayland.sh` proves the path
+  `Started` does, so every consumer applies its delta. On X11 the vendored
+  client classifies each XInput2 slave pointer through
+  `paneflow_scroll::X11ScrollInterpreter` (`x11_scroll.rs`): a device whose
+  "libinput Scroll Methods Available" enables two-finger or edge scrolling
+  and whose "libinput Scrolling Pixel Distance" is set is a finger device. Its
+  valuator steps go back to pixels (steps times the pixel distance times 3, as
+  on Wayland), the first moving motion is `Started`, and the motion whose
+  scroll valuators do not move, which the libinput driver sends when the
+  fingers lift, is `Ended`. Every other device (a wheel, synaptics, evdev,
+  Xwayland) stays line deltas with phase `Moved`. An XI property event
+  re-classifies the device. `scripts/check-scroll-wayland.sh` proves the Wayland path
   end to end: it starts sway headless, runs the debug desktop on it with the
   input recorder, and sends a finger stroke and wheel notches through
   `zwlr_virtual_pointer_v1` (`crates/paneflow-wayland-inject`, a stub off
@@ -145,6 +156,63 @@ more than the painted path did; M2 is how much more the painted steps vary
 than that path's. `scroll-pareto` replays the suite under many seeds for a
 set of tunings and prints lag against regret, the curve the defaults were
 chosen from.
+
+### Terminal scrolling
+
+The terminal is the one pane whose content lives on another thread: the
+libghostty runtime owns the grid and publishes snapshots, and the view only
+asks it to move. `terminal/scroll_motion.rs` (`TerminalScroll`) is the row-aware
+layer between the two.
+
+- **Coordinate.** The view's target is a position in rows from the top of the
+  history, the coordinate `ScrollToViewportRow` takes. The engine keeps a
+  scrolled-up viewport on the same text while output arrives below it: its
+  display offset grows by the new lines and its row from the top stays put
+  (`crates/paneflow-terminal-ghostty/tests/scroll_anchoring.rs`). History is
+  evicted a whole page at a time (about 90 rows at 500 columns, about 2,200 at
+  20): an eviction above the viewport keeps its text and lowers its row from
+  the top by the evicted rows, and an eviction that takes the viewport's own
+  rows lands it on the new oldest row, never past it. A target in rows from the
+  top is therefore stable under output, and when a publish shows the history
+  shrink during a motion the view lowers its target by what the published row
+  lost since the row it last sent, then lands there. The live bottom is sent as
+  `usize::MAX`, so the engine keeps following output.
+- **Target, publish, paint.** Wheel and touchpad input go to the shared
+  `Scroller` (positions in logical pixels from the top, one row per quantum),
+  never to `Scroll(Delta)`. Each frame `TerminalView::scroll_frame` samples it
+  at the frame time and sends the nearest whole row as an absolute
+  `ScrollToViewportRow` (`restore_display_offset` and `scroll_to_viewport_row`
+  return the refusal, `Full` or `Disconnected`). The mailbox updates a queued
+  row in place; a `Full` refusal keeps the target and sends it again on the
+  next frame, which the view requests, and `Disconnected` ends the motion with
+  no further frame. A repeat cannot add distance because the message is
+  absolute. The element reads the target from the frame it is given and
+  computes the shift from the snapshot it actually paints, `(published row
+  from the top - target) * line height`, so a frame whose rows are still in
+  flight shows the model's position and not the old rows with a new fraction.
+- **Overscan and clamp.** The first animated scroll of a session asks the
+  engine for 10 rows above and 10 below the viewport (`SMOOTH_SCROLL_OVERSCAN`):
+  on Xvfb with lavapipe, at 42 ms a frame, a 25 ms notch train ran up to 7.3
+  rows ahead of the last published row, so 3 rows clamped 20 frames of the
+  suite and 10 clamp none.
+  While a motion shifts the grid the element lays out every captured row on
+  both sides and clamps the shift to them; a clamped frame is marked in the
+  probe (M7), and a side with no row (below the live bottom) never shifts. An
+  instant move (macOS notches, `reduce_motion`) never shifts ahead of the
+  engine: the frame waits for the published rows instead of painting a
+  half-way position.
+- **Rest.** A motion ends once the model rests on a whole row, nothing is left
+  to send and the engine publishes that row; only then does the view stop
+  asking for frames. Programs that read the wheel keep their own translation
+  (mouse reports, alternate-scroll arrows) and land a running motion at once.
+  A key that returns to the live bottom, Page Up and Down, jump to prompt and a
+  scrollbar drag drop the motion; focus loss and IME commits land it on its
+  target.
+
+The policy follows the session (`platform_of_this_session`, Wayland when GPUI
+picks it); debug builds read `PANEFLOW_SCROLL_POLICY` (`wayland`, `x11`,
+`macos`, `windows`) so `scripts/check-scroll-smoothness.sh --policy` can replay
+the suite under each platform's behavior on Xvfb.
 
 ## Thread model
 

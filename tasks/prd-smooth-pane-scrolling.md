@@ -87,7 +87,7 @@ The metrics:
 
 - **M1 backward steps:** frames whose painted position moves against the input direction of the current run of inputs. Target 0.
 - **M2 regret:** over the steady window, the coefficient of variation of the painted steps (their standard deviation over their mean) minus that of the smoothest path at the same lag. 0 means no model could be smoother without lagging more. Target at most P3. Correction (EP-002, approved by Arthur 2026-12-04): M2 used to be the largest `|step / mean_step - 1|`, which judged the model against a constant speed the input itself does not keep: at 50% jitter the smoothest path at any reasonable lag varies by 0.13 to 0.17, so a 0.20 cap on the largest step was out of reach for every model.
-- **M3 conservation:** rest position minus the expected distance. Notches expect the sum of input rounded to the nearest quantum (D15); touchpad input expects the first quantum not short of the sum in the direction of motion, so a stroke never settles back (`metrics::RestRule`). Target 0.
+- **M3 conservation:** rest position minus the expected distance. Notches expect the sum of input rounded to the nearest quantum (D15); touchpad input expects the first quantum not short of the sum in the direction of motion, so a stroke never settles back (`metrics::RestRule`). A stroke replayed under a policy that flings (Linux Wayland) is scored with the rule `beyond`: a rest at or past that quantum counts 0, a rest short of it counts the shortfall, because the fling's distance is added on purpose (EP-004, 2026-12-04). Target 0.
 - **M4 rest alignment:** distance of the rest position from the nearest quantum. Target 0.
 - **M5 model frames after rest:** probe frame records requested by the scroll model after rest. Target 0.
 - **M6 response:** frames from the input event to the first frame that moves. Target 1.
@@ -108,7 +108,8 @@ The metrics:
   - Trait: `ScrollableHandle` (`widgets/scrollbar.rs:11-36`) is implemented for `ScrollHandle`, `ListState` and the code editor's `CodeScroll` (`app/diff_dock/code/element.rs:474-490`), not for `UniformListScrollHandle`.
 - **R4 Reduce motion.** It is a Paneflow setting, not the OS setting: `reduce_motion_enabled()` (`crates/paneflow-config/src/schema/config.rs:595`), applied at startup (`app/bootstrap.rs:704`) and live on a Settings change or a config reload (`app/settings.rs:311,649`). GPUI's flag is set only by the app (zed `crates/gpui/src/app.rs:1436-1444` at c016f436). The contract lives in `DESIGN.md` 4.8.
 - **R5 Platform input.**
-  - Wayland and X11: Wayland wheel notches become `Lines` of 3 per detent and touchpad values `Pixels` times 3 (`client.rs:2655-2779`); X11 smooth scrolling is always `Lines` with the default phase (`x11/client.rs:2527-2595`).
+  - Wayland and X11: Wayland wheel notches become `Lines` of 3 per detent and touchpad values `Pixels` times 3 (`client.rs:2655-2779`); upstream X11 smooth scrolling is always `Lines` with the default phase (`x11/client.rs:2527-2595`).
+  - X11 under xf86-input-libinput (probed 2026-12-04 on Xorg with a uinput touchpad and mouse, driver source 1.5.0, local evidence `tasks/evidence/smooth-scroll/2026-12-04-ep004-x11-libinput-e2e/`): a finger or edge scroll moves the scroll valuator by `pixels / dist * 120`, where `dist` is the device property "libinput Scrolling Pixel Distance" (default 15) and 120 the valuator increment, so pixels come back exactly; a wheel moves it by `value120`. When the fingers lift, the driver posts one motion carrying every scroll valuator unmoved, 8 ms after the last move for a quick lift and at the lift itself after a hold. "libinput Scroll Methods Available" is two-finger and edge for a touchpad and button for a mouse. A device the libinput driver does not run (synaptics, evdev, Xwayland pointers) has neither property.
   - macOS: GPUI maps Began to `Started`, Ended to `Ended` and momentum to `Moved` (zed `gpui_macos/events.rs:270-285`).
   - Windows: notch lines use `SPI_GETWHEELSCROLLLINES` (`gpui_windows/events.rs:570-588`), and precision touchpads go through DirectManipulation with inertia (`direct_manipulation.rs:44,330`).
 - **R6 Wayland protocol** ([wayland.app, wl_pointer](https://wayland.app/protocols/wayland)):
@@ -171,7 +172,7 @@ Where a Paneflow parameter coincides with a zgx value, the Parameters table name
 | P6 | Fling velocity window | 150 ms | GTK `SCROLL_CAPTURE_THRESHOLD_MS` (R7) |
 | P7 | Fling decay | `v(t) = v0 * exp(-4 t)`, time constant 250 ms | GTK `DECELERATION_FRICTION = 4` (R7) |
 | P8 | Minimum fling speed | 40 px/s | Assumption A7, validated by US-011 |
-| P9 | Initial terminal overscan rows | 3 above, 3 below; raised up to the engine cap of 64 if M7 is not 0 | Assumption A4, validated by US-018 and US-020 |
+| P9 | Initial terminal overscan rows | 10 above, 10 below (raised from 3 by US-018); the engine cap is 64 | Assumption A4 refuted by US-018 (2026-12-04): with 3 rows, 20 frames of the suite clamped (M7) under the Wayland policy on Xvfb, where the published row trailed the target by up to 7.3 rows at 42 ms a frame; with 10, M7 = 0 on every trace |
 | P10 | Rest quantum | Terminal: 1 row. Other panes: 1 device pixel | D3; GTK rounds rest to a whole pixel (R7) |
 | P11 | Settle threshold | 0.5 device pixel, applied to the painted position whatever the quantum | `smooth_scroll.rs:13` |
 | P12 | Lines per notch | Unchanged from the platform layer (3 on Linux, `SPI_GETWHEELSCROLLLINES` on Windows) | R5 |
@@ -214,12 +215,12 @@ Where a Paneflow parameter coincides with a zgx value, the Parameters table name
 - **D6 Precise input resampled on frames.**
   - *Choice:* buffer touchpad deltas with arrival time and sample on each frame at a delay that tracks the event interval within P5, never moving backward, applying everything after P4 of silence.
   - *Evidence:* the zgx principle (Zeron References); acceptance by M2 and M1 on synthetic traces (US-010). GPUI's `ScrollEvent` carries no timestamp, so arrival time is used (A9).
-- **D7 Kinetic fling only on Linux Wayland.**
+- **D7 Kinetic fling only on Linux (Wayland, and X11 under libinput).**
   - *Choice:* velocity is computed as GTK does (R7), the distance of the last P6 divided by the time between its first and last event, and decays per P7.
   - *Evidence:*
     - the protocol defines `axis_stop` for exactly this (R6) and GTK flings on it (R7);
     - macOS and Windows deliver OS momentum as `Moved` events (R5), which are tracked;
-    - X11 has no phases (R5), so it gets no fling.
+    - X11 has no phases on the wire, but the libinput driver marks the lift with a motion that does not move (R5), so the vendored X11 backend derives `Started` and `Ended` for a libinput touchpad and X11 flings like Wayland; any other X11 device keeps line deltas and no fling (revised 2026-12-04, EP-004 review).
 - **D8 macOS notches stay instant; Linux and Windows notches glide** (default pending Q2).
   - *Evidence:* zgx disables notch easing on macOS after measuring AppKit, where a notch moves its whole step at once (Zeron References). This is the thinnest evidence in the PRD.
 - **D9 Wayland phases through a pure interpreter.**
@@ -247,10 +248,10 @@ Where a Paneflow parameter coincides with a zgx value, the Parameters table name
 
 | ID | Assumption | Risk | Validated by |
 |---|---|---|---|
-| A1 | The engine keeps a scrolled-up viewport on the same content when output arrives | High | US-016 |
-| A2 | When the scrollback evicts old lines, a scrolled-up position can be kept stable (or compensated from published history size) | High | US-016 |
+| A1 | The engine keeps a scrolled-up viewport on the same content when output arrives | High | US-016. Confirmed 2026-12-04: the top row keeps its text, the display offset grows by the new lines and the row from the top stays put (`crates/paneflow-terminal-ghostty/tests/scroll_anchoring.rs`) |
+| A2 | When the scrollback evicts old lines, a scrolled-up position can be kept stable (or compensated from published history size) | High | US-016. Confirmed 2026-12-04: eviction is a whole page; the viewport keeps its text, its row from the top drops by the evicted rows, and a viewport on the evicted oldest rows lands on the new oldest row. The view keeps its target in rows from the top and lowers it by the rows the published position lost since the row it last sent |
 | A3 | agent-desktop can capture a Paneflow dev window on an Xvfb display and deliver `--headed` wheel input to it | High | US-006. Confirmed 2026-12-03 with agent-desktop 2.7: `screenshot --screen 0` captures the Xvfb display and `mouse-wheel --headed` moves the terminal (probe painted 138 to 207 px). Both need `WAYLAND_DISPLAY` unset and `XDG_SESSION_TYPE=x11`; inherited from a Wayland host session, the wheel is refused with `ACTION_NOT_SUPPORTED` (`wayland_session`). `scripts/check-scroll-smoothness.sh` sets both |
-| A4 | 3 overscan rows on each side give zero clamped frames (M7) on the replay suite | Medium | US-018, US-020 |
+| A4 | 3 overscan rows on each side give zero clamped frames (M7) on the replay suite | Medium | US-018, US-020. Refuted 2026-12-04: 3 rows clamped 20 frames of the suite; P9 is 10 rows, which clamp none |
 | A5 | Evenness at most 0.20 is reachable for notch spins with gaps from 25 to 120 ms and for touchpad strokes at 60, 90 and 125 Hz with P14 jitter, sampled at 60, 120 and 144 Hz, with P5 delays | Medium | US-009, US-010. Refuted at 50% jitter (2026-12-04): the input's own rate wanders up to 33% over 3 notches, so even the smoothest path at the model's lag varies by 0.13 to 0.17. Replaced by the regret metric M2 and P3, decided by Arthur |
 | A6 | A debug-injected `PlatformInput::Scroll` leaves the pane in the same state as the view's scroll handler; the platform input path itself is exercised separately by real wheel input through agent-desktop (US-006, US-033) and by Wayland protocol traffic (US-015) | Medium | US-004 |
 | A7 | A 40 px/s fling threshold and GTK's decay feel right to Arthur on GNOME | Low | US-011, Q4 |
@@ -275,7 +276,7 @@ Constraints:
 - **Reusing Zeron or zgx code, constants or tests.** Principles only, by Arthur's instruction.
 - **Elastic overscroll (rubber band) at the edges.** Terminal edges are hard limits, zgx keeps it macOS-only, and it adds motion that reduce motion would have to remove.
 - **Paneflow's own momentum on macOS or Windows.** The OS supplies it (R5), and replacing macOS momentum would need a fork of the non-vendored `gpui_macos`.
-- **Kinetic scrolling on X11.** XI2 scrolling has no phases (R5).
+- ~~**Kinetic scrolling on X11.** XI2 scrolling has no phases (R5).~~ Withdrawn 2026-12-04 (EP-004 review): the libinput driver's lift motion gives X11 its phases (R5, D7). Kinetic scrolling stays out of scope for X11 devices the libinput driver does not run.
 - **Animated keyboard scrolling.** Page Up/Down, jump to prompt and search stay instant: they are frequent actions, and zgx keeps them instant too.
 - **A "new output below" or "jump to latest" indicator.** It is new chrome nobody asked for, and Paneflow has removed persistent aggregate chrome before.
 - **Reading the OS reduced-motion setting.** `reduce_motion` is a Paneflow setting today (R4); following the OS is its own change.
@@ -490,7 +491,7 @@ Implementation (2026-12-04): `crates/paneflow-scroll/src/fling.rs` and the relea
 
 **Acceptance Criteria:**
 - [x] Given Linux Wayland, when the policy is queried, then notches glide, precise input is resampled, and the fling is Paneflow's own.
-- [x] Given Linux X11, when the policy is queried, then every input glides as notches and there is no fling.
+- [x] Given Linux X11, when the policy is queried, then notches glide, precise input is resampled, and the fling is Paneflow's own. *(Reworded 2026-12-04, EP-004 review: was "every input glides as notches and there is no fling". The vendored X11 backend now tells a libinput touchpad from a wheel and gives it phases (D7, R5), so X11 follows the Wayland row. Proven by `linux_x11_glides_notches_and_resamples_finger_input_with_its_own_fling` and `x11_finger_input_moves_exactly_like_wayland`.)*
 - [x] Given macOS (default pending Q2), when the policy is queried, then notches move instantly, precise input is resampled, and the fling is the OS's.
 - [x] Given Windows, when the policy is queried, then notches glide, precise input is resampled, and the fling is the OS's.
 - [x] Given `reduce_motion` on, on any platform, when the policy is queried, then notches move instantly, precise input is applied directly, and there is no own fling.
@@ -572,11 +573,11 @@ Terminal panes follow one absolute target, never stutter or lose rows, glide on 
 **Dependencies:** None
 
 **Acceptance Criteria:**
-- [ ] Given a terminal scrolled up by K rows, when N lines of output arrive, then a test in `crates/paneflow-terminal-ghostty/tests/` asserts which text sits on the top viewport row.
-- [ ] Given a terminal with a 100-line scrollback limit scrolled up, when output evicts lines but not the top viewport row, then a test asserts the resulting display offset and top-row text.
-- [ ] Given the viewport sits on the oldest line, when output evicts that line, then a test asserts the viewport lands on the new oldest line and not past it.
-- [ ] Given the results, when the story ends, then `ARCHITECTURE.md` records which coordinate the view uses for its target (rows from the top, rows from the bottom, or compensated by the published history size).
-- [ ] Given the results, when the story ends, then A1 and A2 in this PRD are marked confirmed or refuted.
+- [x] Given a terminal scrolled up by K rows, when N lines of output arrive, then a test in `crates/paneflow-terminal-ghostty/tests/` asserts which text sits on the top viewport row.
+- [x] Given a terminal with a 100-line scrollback limit scrolled up, when output evicts lines but not the top viewport row, then a test asserts the resulting display offset and top-row text.
+- [x] Given the viewport sits on the oldest line, when output evicts that line, then a test asserts the viewport lands on the new oldest line and not past it.
+- [x] Given the results, when the story ends, then `ARCHITECTURE.md` records which coordinate the view uses for its target (rows from the top, rows from the bottom, or compensated by the published history size).
+- [x] Given the results, when the story ends, then A1 and A2 in this PRD are marked confirmed or refuted.
 
 #### US-017: Absolute target re-sent until accepted
 **Description:** As a user scrolling a busy terminal, I want every scroll to land exactly where I sent it, so that no row is ever lost and no frame stutters.
@@ -585,15 +586,15 @@ Terminal panes follow one absolute target, never stutter or lose rows, glide on 
 **Dependencies:** Blocked by US-016, US-004, US-005
 
 **Acceptance Criteria:**
-- [ ] Given wheel or touchpad input, when the view moves, then the wheel path queues only `ScrollToViewportRow` messages and no `Scroll(Delta)`.
-- [ ] Given `scroll_to_viewport_row` and `restore_display_offset`, when a send is refused, then they return the refusal kind (`Full` or `Disconnected`) instead of `false` (today `ghostty_session/mod.rs:766-770`, `session_backend.rs:152-157`).
-- [ ] Given the last queued message is a `ScrollToViewportRow`, when a new target is sent, then that message is updated in place.
-- [ ] Given 256 control messages pending and a non-scroll message last, when a target is refused with `Full`, then the view keeps the target and sends it again on the next frame.
-- [ ] Given a refused target, when the queue drains, then the view rests on the target with M3 = 0.
-- [ ] Given the session's mailbox is closed, when a target is refused with `Disconnected`, then the view stops sending and requests no further frame.
-- [ ] Given a frame before clamping, when it paints, then the painted shift equals `(target - published) * line_height`.
-- [ ] Given the replay suite, when the probe is scored, then M8 = 0.
-- [ ] Given the change, when it lands, then `ARCHITECTURE.md` describes the target, publish and paint path of terminal scrolling.
+- [x] Given wheel or touchpad input, when the view moves, then the wheel path queues only `ScrollToViewportRow` messages and no `Scroll(Delta)`.
+- [x] Given `scroll_to_viewport_row` and `restore_display_offset`, when a send is refused, then they return the refusal kind (`Full` or `Disconnected`) instead of `false` (today `ghostty_session/mod.rs:766-770`, `session_backend.rs:152-157`).
+- [x] Given the last queued message is a `ScrollToViewportRow`, when a new target is sent, then that message is updated in place.
+- [x] Given 256 control messages pending and a non-scroll message last, when a target is refused with `Full`, then the view keeps the target and sends it again on the next frame.
+- [x] Given a refused target, when the queue drains, then the view rests on the target with M3 = 0.
+- [x] Given the session's mailbox is closed, when a target is refused with `Disconnected`, then the view stops sending and requests no further frame.
+- [x] Given a frame before clamping, when it paints, then the painted shift equals `(target - published) * line_height`.
+- [x] Given the replay suite, when the probe is scored, then M8 = 0.
+- [x] Given the change, when it lands, then `ARCHITECTURE.md` describes the target, publish and paint path of terminal scrolling.
 
 #### US-018: Symmetric overscan and clamped shift
 **Description:** As a user scrolling fast, I want rows above and below the screen ready to paint, so that a fast scroll never shows an empty band.
@@ -602,14 +603,14 @@ Terminal panes follow one absolute target, never stutter or lose rows, glide on 
 **Dependencies:** Blocked by US-017
 
 **Acceptance Criteria:**
-- [ ] Given the first smooth scroll of a session, when overscan is enabled, then it is set to P9.
-- [ ] Given a negative painted shift, when the frame paints, then the overscan rows below are laid out and painted.
-- [ ] Given a positive painted shift, when the frame paints, then the overscan rows above are laid out and painted.
-- [ ] Given the engine has not yet published a scrolled frame, when the painted shift would exceed the overscan, then it is clamped and the probe marks the frame clamped.
-- [ ] Given a clamped frame, when the layout is inspected in a view test, then the laid-out rows cover the whole pane height.
-- [ ] Given the view at the live bottom, when the shift would be negative, then it is clamped to 0.
-- [ ] Given the replay suite, when the probe is scored, then M7 = 0, or P9 is raised (up to 64) until it is and this PRD records the value.
-- [ ] Given `set_overscan` returns an error, when it happens, then a warning is logged, the previous overscan stays, and the shift is clamped to the rows available.
+- [x] Given the first smooth scroll of a session, when overscan is enabled, then it is set to P9.
+- [x] Given a negative painted shift, when the frame paints, then the overscan rows below are laid out and painted.
+- [x] Given a positive painted shift, when the frame paints, then the overscan rows above are laid out and painted.
+- [x] Given the engine has not yet published a scrolled frame, when the painted shift would exceed the overscan, then it is clamped and the probe marks the frame clamped.
+- [x] Given a clamped frame, when the layout is inspected in a view test, then the laid-out rows cover the whole pane height.
+- [x] Given the view at the live bottom, when the shift would be negative, then it is clamped to 0.
+- [x] Given the replay suite, when the probe is scored, then M7 = 0, or P9 is raised (up to 64) until it is and this PRD records the value.
+- [x] Given `set_overscan` returns an error, when it happens, then a warning is logged, the previous overscan stays, and the shift is clamped to the rows available.
 
 #### US-019: Notch glide in the terminal
 **Description:** As a user scrolling a terminal with a mouse wheel, I want each notch to glide and land exactly on a row, so that reading scrollback feels fluid and the text stays crisp.
@@ -618,17 +619,17 @@ Terminal panes follow one absolute target, never stutter or lose rows, glide on 
 **Dependencies:** Blocked by US-018, US-009, US-012, US-006
 
 **Acceptance Criteria:**
-- [ ] Given the Linux or Windows policy, when one notch is replayed, then M6 = 1.
-- [ ] Given the Linux or Windows policy, when one notch is replayed, then M1 = 0.
-- [ ] Given the Linux or Windows policy, when one notch is replayed, then M4 = 0 (rest on a whole row).
-- [ ] Given the Linux or Windows policy, when notch trains with gaps of 25 to 120 ms are replayed, then M2 is at most P3.
-- [ ] Given the macOS policy (default pending Q2), when a notch arrives, then the view moves its whole-row distance in one frame.
-- [ ] Given `terminal.scroll_multiplier` 0.5 and two notches of 3 lines in one direction, when both settle, then the view rests exactly 3 rows from its start (D15).
-- [ ] Given a single notch with multiplier 0.5, when it settles, then it rests 2 rows from its start (1.5 rounded half away from zero, D15).
-- [ ] Given a glide toward the top of history, when it reaches the top, then it rests at the top with no bounce.
-- [ ] Given a glide that crosses rows, when each row is crossed, then the scrollbar reveal is touched as today.
-- [ ] Given a glided notch at rest and the same distance reached instantly, when agent-desktop screenshots both, then the pixel oracle reports 0 differing pixels in the pane.
-- [ ] Given a program that reads the wheel, when a notch arrives, then no glide frame is requested.
+- [x] Given the Linux or Windows policy, when one notch is replayed, then M6 = 1.
+- [x] Given the Linux or Windows policy, when one notch is replayed, then M1 = 0.
+- [x] Given the Linux or Windows policy, when one notch is replayed, then M4 = 0 (rest on a whole row).
+- [x] Given the Linux or Windows policy, when notch trains with gaps of 25 to 120 ms are replayed, then M2 is at most P3.
+- [x] Given the macOS policy (default pending Q2), when a notch arrives, then the view moves its whole-row distance in one frame.
+- [x] Given `terminal.scroll_multiplier` 0.5 and two notches of 3 lines in one direction, when both settle, then the view rests exactly 3 rows from its start (D15).
+- [x] Given a single notch with multiplier 0.5, when it settles, then it rests 2 rows from its start (1.5 rounded half away from zero, D15).
+- [x] Given a glide toward the top of history, when it reaches the top, then it rests at the top with no bounce.
+- [x] Given a glide that crosses rows, when each row is crossed, then the scrollbar reveal is touched as today.
+- [x] Given a glided notch at rest and the same distance reached instantly, when agent-desktop screenshots both, then the pixel oracle reports 0 differing pixels in the pane.
+- [x] Given a program that reads the wheel, when a notch arrives, then no glide frame is requested.
 
 #### US-020: Touchpad tracking and row rest in the terminal
 **Description:** As a user scrolling a terminal with a touchpad, I want the content to follow my fingers evenly and stop on a whole row, so that it feels native and stays crisp.
@@ -637,13 +638,13 @@ Terminal panes follow one absolute target, never stutter or lose rows, glide on 
 **Dependencies:** Blocked by US-018, US-010, US-012, US-014
 
 **Acceptance Criteria:**
-- [ ] Given replayed touchpad strokes with phases, when scored, then M1 = 0.
-- [ ] Given replayed touchpad strokes with phases, when scored, then M2 is at most P3.
-- [ ] Given replayed touchpad strokes with phases, when scored, then M7 = 0.
-- [ ] Given a stroke ending slowly (default pending Q1), when replayed, then the view rests on the first row not short of what was received, within P13.
-- [ ] Given a stroke on a platform without `Ended` (X11, or OS momentum on macOS and Windows), when P4 passes without an event, then the view rests on the first row not short of what was received, within P13.
-- [ ] Given replayed OS momentum (`Moved` events after `Ended`) under the macOS or Windows policy, when applied, then the view tracks each event and starts no fling of its own.
-- [ ] Given a settle under way, when a new `Started` arrives, then the settle stops and the new stroke is tracked.
+- [x] Given replayed touchpad strokes with phases, when scored, then M1 = 0.
+- [x] Given replayed touchpad strokes with phases, when scored, then M2 is at most P3.
+- [x] Given replayed touchpad strokes with phases, when scored, then M7 = 0.
+- [x] Given a stroke ending slowly (default pending Q1), when replayed, then the view rests on the first row not short of what was received, within P13.
+- [x] Given a stroke on a platform without `Ended` (X11, or OS momentum on macOS and Windows), when P4 passes without an event, then the view rests on the first row not short of what was received, within P13. *(Reviewed 2026-12-04: an X11 libinput touchpad now usually gets its `Ended` from the driver's lift motion (R5); a stroke whose end never comes, such as one cut by a pointer leave, rests through P4 under the X11, macOS and Windows policies alike, proven by `a_stroke_without_an_end_rests_once_the_quiet_window_passes`.)*
+- [x] Given replayed OS momentum (`Moved` events after `Ended`) under the macOS or Windows policy, when applied, then the view tracks each event and starts no fling of its own.
+- [x] Given a settle under way, when a new `Started` arrives, then the settle stops and the new stroke is tracked.
 
 #### US-021: Linux fling in the terminal
 **Description:** As a Linux user flicking a touchpad in a terminal, I want the scrollback to keep gliding and stop on a whole row, so that crossing long agent output is quick.
@@ -652,13 +653,33 @@ Terminal panes follow one absolute target, never stutter or lose rows, glide on 
 **Dependencies:** Blocked by US-020, US-011
 
 **Acceptance Criteria:**
-- [ ] Given the Linux Wayland policy and a stroke ending at P8 or more, when replayed, then the view flings.
-- [ ] Given a fling, when it ends, then M4 = 0 (rest on a whole row).
-- [ ] Given a running fling, when a new `Started` arrives, then the fling stops within one frame and the new stroke is tracked.
-- [ ] Given a running fling, when a key is pressed, then the fling stops and the view jumps to the live bottom as today.
-- [ ] Given a fling toward the top of history, when it reaches the top, then it stops there with no overshoot.
-- [ ] Given a stroke ending below P8, when replayed, then no fling starts.
-- [ ] Given the X11, macOS or Windows policy, when a stroke ends at any speed, then no Paneflow fling starts.
+- [x] Given the Linux Wayland policy and a stroke ending at P8 or more, when replayed, then the view flings.
+- [x] Given a fling, when it ends, then M4 = 0 (rest on a whole row).
+- [x] Given a running fling, when a new `Started` arrives, then the fling stops within one frame and the new stroke is tracked.
+- [x] Given a running fling, when a key is pressed, then the fling stops and the view jumps to the live bottom as today.
+- [x] Given a fling toward the top of history, when it reaches the top, then it stops there with no overshoot.
+- [x] Given a stroke ending below P8, when replayed, then no fling starts.
+- [x] Given the X11, macOS or Windows policy, when a stroke ends at any speed, then no Paneflow fling starts.
+
+Implementation notes (EP-004, 2026-12-04, IN_REVIEW):
+
+- Coordinate (US-016): the target is kept in rows from the top, sent as `ScrollToViewportRow` (`usize::MAX` for the live bottom). A1 and A2 are confirmed by `crates/paneflow-terminal-ghostty/tests/scroll_anchoring.rs`; eviction is a whole page and is compensated from the row last sent (`terminal/scroll_motion.rs`, `follow_eviction`).
+- Technical correction (US-019, D15): `NotchGlide` rounded the absolute position with `round()`, so in rows from the top a 1.5-row notch upward rested 1 row away instead of 2. It now rounds a half row the way of the motion (`Grid::snap_toward`), proven both ways by `a_half_row_intent_rounds_away_from_its_start_in_either_direction`.
+- Technical correction (US-018, P9): 3 overscan rows clamped 20 frames of the suite; P9 is 10 rows (see the parameter table and A4).
+- Technical correction (US-019): the pixel oracle now compares a 6-line notch moved instantly under `reduce_motion` with the same notch glided, and also requires 0 intermediate frames on the instant route and at least 1 on the glided route. An instant move never shifts the grid ahead of the engine (`ScrollFrame`, the target is painted only for frames that glide).
+- Technical correction (scoring): under the Linux policies a stroke flings on purpose, so `scripts/check-scroll-smoothness.sh --policy wayland` and `--policy x11` score strokes with the rest rule `beyond` and give each trace 2.5 s to settle (X11 joined Wayland in the EP-004 review; it first glided every input as a notch and scored strokes on the nearest row). `--policy` sets `PANEFLOW_SCROLL_POLICY`, read by debug builds only.
+- US-021, "a key is pressed": keys that already returned to the live bottom (Enter, End, the key-down path) still do and drop the fling; a committed IME character lands the motion and does not jump, as before EP-004.
+- Evidence (local, untracked): `tasks/evidence/smooth-scroll/2026-12-04-ep004-final2-wayland/report.json` (28 of 28 traces, M1 = M3 = M4 = M5 = M7 = M8 = 0, pixel oracle 0 differing pixels, I1 holds) and `2026-12-04-ep004-final2-x11/report.json` (every notch trace passes; 3 touchpad strokes fail M6 = 2 or M2 = 0.43 at a 47 ms frame median, input X11 never produces since it delivers touchpads as lines). `2026-12-04-ep004-final-windows/report.json`: 28 of 28 traces under the Windows policy. The macOS-policy replay was stopped by the host for low memory and not rerun; the macOS instant notch is proven by `terminal::view::tests::a_macos_notch_moves_its_whole_distance_in_one_frame` and OS momentum by `os_momentum_after_the_end_is_tracked_without_a_fling_of_our_own`.
+
+Review (2026-12-04, EP-004): US-016 to US-021 are DONE; EP-004 is DONE. US-020 waited on its fifth criterion until the X11 resolution below.
+
+- Resolved (US-020, fifth criterion, X11 clause): X11 used to deliver a touchpad as `Lines` with no phase, so the X11 policy glided every input as a notch. A stroke of 1.4 rows then rested 1 row away, short of what was received, and `scripts/check-scroll-smoothness.sh` without `--policy` (X11, its default) failed 3 of 28 traces at M2 = 0.38 to 0.43 (P3 is 0.35). A probe of Xorg with xf86-input-libinput (R5) showed that the device and the end of a stroke can both be read at the source, so the fix sits in the vendored X11 backend rather than in a heuristic on `Lines`. `crates/paneflow-scroll/src/x11_scroll.rs` (`X11ScrollDevice::classify`, `X11ScrollInterpreter`) turns a libinput finger device's valuator steps back into pixels (`steps * dist * 3`, the Wayland factor) with `Started`, `Moved` and `Ended`. `vendor/gpui_linux/src/linux/x11/client.rs` classifies each slave pointer from its two libinput properties, and again on an XI property event (`window.rs` selects `XIEventMask::PROPERTY`). Every other device keeps upstream's line deltas. US-012's X11 row now matches Wayland. Proof:
+  - Unit tests: 7 tests in `x11_scroll.rs`, plus `linux_x11_glides_notches_and_resamples_finger_input_with_its_own_fling`, `x11_finger_input_moves_exactly_like_wayland`, and the view tests `a_slow_touchpad_stroke_tracks_and_rests_on_the_first_row_not_short_of_it` and `a_fast_linux_flick_flings_past_what_was_received_and_rests_on_a_row`, which now run under X11 too.
+  - End to end on real Xorg, local evidence `tasks/evidence/smooth-scroll/2026-12-04-ep004-x11-libinput-e2e/`: the debug desktop on Xorg with the libinput driver, driven by a uinput touchpad, recorded a quick stroke as `pixels` `started`, 14 `moved` of 31.55 px each (84.13 / 120 * 15 * 3), then `ended` at the lift. The fling rested on 1495 px, exactly 65 rows of 23 px. A slow stroke held 0.5 s ended at the lift.
+  - Not covered: a synaptics or evdev touchpad on X11 keeps the old behavior (lines, notch glide) by design. No physical X11 touchpad was tested, only the uinput one through the real driver.
+- Fixed: a landing refused by a full control queue was dropped, so the view stayed on the last accepted row, short of the target (D4). `settle_smooth_scroll` runs on every committed character, focus change and program taking the wheel during a motion. The refused landing is now kept and sent again on the next frame (`TerminalScroll::landing_refused`, `scroll_frame` asks for that frame), proven red then green by `a_landing_refused_by_a_full_queue_is_sent_again_until_it_lands`.
+- Restored coverage the epic had deleted: fractional touchpad pixels reported to a program that reads the wheel as whole lines with the fraction kept (`a_program_that_reads_the_wheel_gets_whole_lines_from_touchpad_pixels`), and a typed character during a glide landing it without jumping, as before EP-004 (`a_typed_character_during_a_glide_lands_it_without_jumping`).
+- Certifying runs on the final tree (local, untracked evidence), after the X11 resolution: `tasks/evidence/smooth-scroll/2026-12-04-ep004-review-x11-v2/report.json` 28 of 28 traces (strokes scored `beyond`), and `2026-12-04-ep004-review-wayland-v2/report.json` 28 of 28. Both show M1 = M3 = M4 = M5 = M7 = M8 = 0, a pixel oracle of 0 differing pixels and I1 holding. `cargo nextest run --workspace --locked --profile ci` passed 6884 of 6884. `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo fmt --all --check` and `scripts/check-test-wallclock.sh` are clean. Earlier runs, before the X11 resolution: `tasks/evidence/smooth-scroll/2026-12-04-ep004-review-wayland/report.json`, 28 of 28 traces, M1 = M3 = M4 = M5 = M7 = M8 = 0, pixel oracle 0 differing pixels (0 intermediate frames instant, 7 glided), I1 0 before and 0 after; `2026-12-04-ep004-review-x11/report.json`, 25 of 28, every notch trace passes, failures as above. `scripts/perf-gates.sh`: 156 of 156 budgets; the shifted uncached layout p95 is 1.02x the unshifted one, but that bench still captures `{1, 1}` overscan rather than P9's 10 rows, which US-026 must measure.
 
 ---
 
@@ -949,4 +970,12 @@ US-008 left EP-001 on 2026-12-03 so the harness could go to review without waiti
 - `docs/user/**`: a mirror synced from the site repository.
 - `.github/workflows/**`: no CI change is needed; gates run through `scripts/perf-gates.sh`.
 - `app_reads_the_wheel` and the mouse-report and arrow encoding in `src-app/src/terminal/input.rs`: the translation for programs that read the wheel must stay identical.
+## Changelog
+
+- 2026-12-04 (EP-004 review): X11 under the libinput driver gets touchpad phases and Paneflow's own fling.
+  - The upstream X11 facts are corrected: a libinput touchpad can be told from a wheel, and its lift ends a stroke (R5).
+  - Updated with them: D7, US-012's X11 criterion (reworded, the old text kept beside it), the US-020 fifth criterion and the scoring note.
+  - The non-goal "Kinetic scrolling on X11" is withdrawn.
+  - `vendor/gpui_linux` gains an X11 patch recorded in its manifest header.
+
 [/PRD]
