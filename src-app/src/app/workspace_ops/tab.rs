@@ -188,7 +188,7 @@ impl PaneFlowApp {
         self.acknowledge_visible_completions(cx);
     }
 
-    pub(crate) fn sync_terminal_visibility(&self, cx: &App) {
+    pub(crate) fn sync_terminal_visibility(&self, cx: &mut App) {
         sync_terminal_visibility(&self.workspaces, self.shown_workspace_idx(), cx);
     }
 
@@ -624,8 +624,9 @@ fn move_panes_to_workspace(
 fn sync_terminal_visibility(
     workspaces: &[crate::workspace::Workspace],
     shown: Option<usize>,
-    cx: &App,
+    cx: &mut App,
 ) {
+    let mut hidden_in_motion = Vec::new();
     for (ws_idx, ws) in workspaces.iter().enumerate() {
         let active_tab = ws.active_tab_idx();
         for (tab_idx, tab) in ws.tabs().iter().enumerate() {
@@ -640,12 +641,17 @@ fn sync_terminal_visibility(
                             .is_some_and(|root| root.contains_leaf(&pane_entity)));
                 let active = pane.active_surface_idx();
                 for (idx, surface) in pane.surfaces().iter().enumerate() {
-                    if let Some(terminal) = surface.as_terminal() {
-                        terminal.read(cx).set_shown(pane_shown && idx == active);
+                    if let Some(terminal) = surface.as_terminal()
+                        && terminal.read(cx).set_shown(pane_shown && idx == active)
+                    {
+                        hidden_in_motion.push(terminal.clone());
                     }
                 }
             }
         }
+    }
+    for terminal in hidden_in_motion {
+        terminal.update(cx, |view, _| view.land_hidden_scroll_motion());
     }
 }
 

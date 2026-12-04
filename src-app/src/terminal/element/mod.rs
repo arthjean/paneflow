@@ -2745,6 +2745,19 @@ mod golden_frame_tests {
     }
 
     #[test]
+    fn the_same_row_target_paints_with_the_line_height_of_the_frame() {
+        let layout = scrolled_layout(3, 3);
+        let before = painted_shift(target(58.5), &layout, px(10.0));
+        let after = painted_shift(target(58.5), &layout, px(15.0));
+        assert_eq!(before.painted, px(15.0));
+        assert_eq!(
+            after.painted,
+            px(22.5),
+            "a font change keeps the rows, not the pixels"
+        );
+    }
+
+    #[test]
     fn a_side_with_no_captured_row_never_shifts() {
         let line = px(10.0);
         let at_bottom = scrolled_layout(3, 0);

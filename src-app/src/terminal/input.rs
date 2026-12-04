@@ -694,6 +694,7 @@ impl TerminalView {
     }
 
     fn apply_scrollbar_drag_delta(&mut self, delta_lines: i64) -> bool {
+        self.stop_scroll_motion();
         if delta_lines == 0
             || !self
                 .terminal
@@ -725,6 +726,7 @@ impl TerminalView {
         if event.button == MouseButton::Left
             && let Some(metrics) = self.scrollbar_hit(event.position)
         {
+            self.stop_scroll_motion();
             let mut last_target = metrics.display_offset;
             let anchor_offset = if metrics.y_on_thumb(event.position.y) {
                 metrics.display_offset
@@ -896,6 +898,9 @@ impl TerminalView {
 
         let geometry = self.selection_geometry();
         let position = self.pane_relative(event.position);
+        if (position.1 < 0.0 || position.1 > geometry.height()) && self.stop_scroll_motion() {
+            self.terminal.dirty = true;
+        }
         let cell = geometry.cell_at(position);
         if self.mouse_down_cell.is_some_and(|down| down != cell) {
             self.mouse_down_link = None;
@@ -1437,10 +1442,16 @@ impl TerminalView {
         #[cfg(debug_assertions)]
         self.arm_scroll_probe();
 
-        let delta_y = event.delta.pixel_delta(self.line_height).y;
+        let delta = event.delta.pixel_delta(self.line_height);
+        let delta_y = if event.modifiers.shift && delta.y == gpui::Pixels::ZERO {
+            delta.x
+        } else {
+            delta.y
+        };
         if delta_y == gpui::Pixels::ZERO && event.touch_phase == TouchPhase::Moved {
             return;
         }
+        self.scroll_overrides_program = event.modifiers.shift;
         let kind = match event.delta {
             gpui::ScrollDelta::Lines(_) => paneflow_scroll::InputKind::Notch,
             gpui::ScrollDelta::Pixels(_) => paneflow_scroll::InputKind::Precise,
@@ -1487,7 +1498,9 @@ impl TerminalView {
         if !self.scroll_motion.is_active() {
             return ScrollFrame::default();
         }
-        if app_reads_the_wheel(self.terminal.session_backend().modes()) {
+        if app_reads_the_wheel(self.terminal.session_backend().modes())
+            && !self.scroll_overrides_program
+        {
             self.settle_smooth_scroll();
             return ScrollFrame {
                 target: None,

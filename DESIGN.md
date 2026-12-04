@@ -532,6 +532,9 @@ middle) leads each Settings › Usage tile, and the 44 px size is reserved.
 | Workspaces rows | 180 ms | cubic ease-out | `SidebarRowMotion`: folding or unfolding a workspace folder, or filtering the rail, fades each tab row while its measured height grows or shrinks, the group gap below a folder follows the last row, and the folder glyph crossfades between `folder.svg` and `folder-open.svg`; a new toggle retargets from the current state, and a folder seen for the first time rests |
 | Workspaces selection | 150 ms | cubic ease-out | `SidebarSelectionMotion`: selecting or releasing a row fades its `accent` wash and turns a workspace title to `text`; where it touches a selected row, the wash between them fades in and the shared corners square off at the pace of the slower of the two; a new toggle retargets from the current state. Rows closed from a selection fade and fold over 180 ms, through `SidebarRowMotion` in the folder grouping, and are removed 200 ms after the close is confirmed. Reduced motion applies every state at once and removes the rows immediately |
 | Menu reveal | 140 ms | cubic ease-out | `menu_reveal`: every menu, select popup, context menu, and submenu fades in from 0 while dropping 4 px into place; the pane palette's `New branch` form and the branch row it folds back to use the same reveal. No exit animation |
+| Terminal wheel notch | 60 ms time constant alone; within a spin, each notch reached 1.5 smoothed notch gaps after it arrives (8 to 160 ms) | exponential alone; constant speed with an exponential tail within a spin | `paneflow_scroll::NotchGlide` through `terminal::scroll_motion`: a notch glides on Linux and Windows and rests on a whole row; a half-row intent rounds away from its start (D15). macOS notches move their whole rows in one frame, as AppKit does |
+| Terminal touchpad stroke | sampled 4 to 20 ms behind the input | linear between samples | `paneflow_scroll::PreciseTracker`: the scrollback follows the fingers per pixel and, once they stop, settles on the first row not short of what they sent. OS momentum on macOS and Windows is tracked as it arrives |
+| Terminal fling | `v(t) = v0 * exp(-4 t)` | exponential decay | Linux only (Wayland, and X11 under the libinput driver), from a stroke ending at 40 px/s or faster; the decay target is adjusted so the fling rests on a whole row. A new stroke, a key that returns to the live bottom, a scrollbar drag, a search match, a prompt jump, a page key or hiding the pane stops it |
 | Toast | 180 ms in, 1440 ms hold, 180 ms out | ease-in-out | 8 px lift on entry, 8 px drop on exit |
 | Status spinner | 1 s loop | linear rotate | Empty states (`panel_empty_state`). Static under reduced motion |
 | Comet spinner | 700 ms loop | linear rotate | `comet_spinner` on `icons/comet.svg`: a ring stroked at 0.12 of its size whose opacity ramps linearly from 0 to 1 clockwise from the top, with a round head at the top; every busy state of the title bar update pill. Static under reduced motion |
@@ -558,12 +561,16 @@ snaps onto its default-width detent without the settle,
 the Workspaces rows fold and filter without
 motion, `menu_reveal` mounts menus at rest, toasts and the empty-state and
 comet spinners hold still, and the sidebar thinking matrix holds its first
-frame. The terminal drops its sub-line pixel offset so a trackpad scrolls the
-scrollback by whole lines. The pixel offset only ever exists while Paneflow
+frame. The terminal scrolls in whole rows with no animation: a wheel notch
+moves its rows in one frame, a touchpad stroke moves whole rows with a painted
+shift of 0, nothing glides, resamples or flings, and no frame is requested
+once a move is shown. The painted shift only ever exists while Paneflow
 scrolls its own scrollback: it is 0 whenever the program reads the mouse, the
-alternate screen scrolls alternately, or `reduce_motion` is on, and turning
-`reduce_motion` on drops an offset already shown on the next frame, without
-waiting for a scroll event. The unfocused pane dim does not read the flag and
+alternate screen scrolls alternately, or `reduce_motion` is on. Turning
+`reduce_motion` on, in Settings or by editing `paneflow.json`, lands a glide
+or fling under way on its target row on the next frame and requests no further
+animation frame; turning it off lets the next input glide without a restart,
+and a rejected `paneflow.json` keeps the last applied value. The unfocused pane dim does not read the flag and
 keeps fading. The config description promises a static frame for decorative
 animations; that promise is **Proposed** until every remaining animation reads
 the flag. Feedback is never removed, only its interpolation.

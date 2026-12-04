@@ -204,10 +204,17 @@ layer between the two.
 - **Rest.** A motion ends once the model rests on a whole row, nothing is left
   to send and the engine publishes that row; only then does the view stop
   asking for frames. Programs that read the wheel keep their own translation
-  (mouse reports, alternate-scroll arrows) and land a running motion at once.
-  A key that returns to the live bottom, Page Up and Down, jump to prompt and a
-  scrollbar drag drop the motion; focus loss and IME commits land it on its
-  target.
+  (mouse reports, alternate-scroll arrows) and land a running motion at once,
+  unless Shift started it: Shift reaches the scrollback even when the program
+  reads the wheel, and since the platform turns Shift+wheel into a horizontal
+  delta the view reads that delta as vertical.
+  A key that returns to the live bottom, Page Up and Down, jump to prompt, a
+  search match (regex or native, a query that finds no match leaves the motion
+  alone), a scrollbar press or drag, a selection dragged past the pane edge,
+  clearing the scrollback and a terminal reset drop the motion; focus loss,
+  IME commits and hiding the pane (`sync_terminal_visibility`, through
+  `TerminalView::set_shown`) land it on its target, so a hidden pane never
+  asks for a frame.
 
 The policy follows the session (`platform_of_this_session`, Wayland when GPUI
 picks it); debug builds read `PANEFLOW_SCROLL_POLICY` (`wayland`, `x11`,

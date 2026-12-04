@@ -11,7 +11,7 @@ use crate::{
     SplitHorizontally, SplitVertically, ToggleZoom, UndoClosePane,
 };
 
-pub(super) const PINS: usize = 33;
+pub(super) const PINS: usize = 34;
 
 fn split_v(rig: &mut Rig<'_>) {
     rig.act(|app, window, cx| app.handle_split_v(&SplitVertically, window, cx));
@@ -996,6 +996,46 @@ fn pin_returning_to_a_new_pane_tab_gives_its_launcher_the_keyboard(cx: &mut Test
         launcher_focused(&mut rig),
         "the New pane launcher of the shown tab holds the keyboard"
     );
+}
+
+#[gpui::test]
+#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
+fn pin_reduce_motion_from_settings_and_from_a_config_reload_reaches_every_view(
+    cx: &mut TestAppContext,
+) {
+    let mut rig = Rig::mount(cx);
+    let from_settings = rig.act(|app, _, cx| {
+        app.persist_setting(false, "reduce_motion", serde_json::json!(true), cx);
+        cx.reduce_motion()
+    });
+    assert!(
+        from_settings,
+        "the Settings toggle reaches every view at once"
+    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !rig.act(|app, _, _| app.pending_settings.is_empty()) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the Settings write never landed"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        rig.cx.run_until_parked();
+    }
+    let reloaded = rig.act(|app, _, cx| {
+        let config = paneflow_config::schema::PaneFlowConfig {
+            reduce_motion: Some(false),
+            ..app.cached_config.clone()
+        };
+        *app.pending_config.lock().unwrap_or_else(|e| e.into_inner()) = Some(config);
+        app.process_config_changes(cx);
+        cx.reduce_motion()
+    });
+    assert!(!reloaded, "an edit of paneflow.json applies the same way");
+    let kept = rig.act(|app, _, cx| {
+        app.process_config_changes(cx);
+        cx.reduce_motion()
+    });
+    assert!(!kept, "no accepted reload leaves the last applied value");
 }
 
 #[gpui::test]
