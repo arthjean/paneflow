@@ -1468,18 +1468,20 @@ impl TerminalView {
 
         let precise =
             smooth_scroll_applies(&event.delta, pixel_scroll_allowed(mode, cx.reduce_motion()));
+        let delta_y = event.delta.pixel_delta(self.line_height).y;
         match event.touch_phase {
             TouchPhase::Started => {
                 if !precise {
                     self.scroll_remainder = 0.0;
                 }
-                return;
+                if delta_y == gpui::Pixels::ZERO {
+                    return;
+                }
             }
-            TouchPhase::Ended | TouchPhase::Cancelled => return,
-            TouchPhase::Moved => {}
+            TouchPhase::Ended | TouchPhase::Cancelled if delta_y == gpui::Pixels::ZERO => return,
+            TouchPhase::Ended | TouchPhase::Cancelled | TouchPhase::Moved => {}
         }
 
-        let delta_y = event.delta.pixel_delta(self.line_height).y;
         self.scroll_remainder += (delta_y / self.line_height) * self.scroll_multiplier;
 
         self.scroll_remainder = self.scroll_remainder.clamp(-500.0, 500.0);

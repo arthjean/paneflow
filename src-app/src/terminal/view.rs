@@ -2889,6 +2889,62 @@ mod tests {
         }
     }
 
+    #[gpui::test]
+    fn a_wayland_finger_stroke_moves_by_every_frame_including_its_start_and_end(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use paneflow_scroll::{Axis, AxisInterpreter, AxisSource, DeltaKind, Phase};
+
+        let (terminal, cx) = scrolled_history_terminal(cx);
+        let line_height = terminal.read_with(cx, |view, _| view.line_height);
+        let display_offset = |cx: &mut gpui::VisualTestContext| {
+            terminal.read_with(cx, |view, _| {
+                view.terminal
+                    .session_backend()
+                    .grid_metrics()
+                    .display_offset
+            })
+        };
+        let wayland_vertical_modifier = -1.0;
+        let one_line_of_axis = -f64::from(f32::from(line_height)) / 3.0;
+        let mut interpreter = AxisInterpreter::new(3.0);
+        let mut events = Vec::new();
+        for stop in [false, false, true] {
+            interpreter.axis_source(AxisSource::Finger);
+            interpreter.axis(Axis::Vertical, one_line_of_axis, false);
+            if stop {
+                interpreter.axis_stop();
+            }
+            events.extend(interpreter.frame());
+        }
+        assert_eq!(
+            events.iter().map(|event| event.phase).collect::<Vec<_>>(),
+            [Phase::Started, Phase::Moved, Phase::Ended]
+        );
+        for event in events {
+            assert_eq!(event.kind, DeltaKind::Pixels);
+            let event = gpui::ScrollEvent {
+                position: gpui::point(gpui::px(40.0), gpui::px(40.0)),
+                delta: gpui::ScrollDelta::Pixels(gpui::point(
+                    gpui::px(event.dx * wayland_vertical_modifier),
+                    gpui::px(event.dy * wayland_vertical_modifier),
+                )),
+                touch_phase: match event.phase {
+                    Phase::Started => gpui::TouchPhase::Started,
+                    Phase::Moved => gpui::TouchPhase::Moved,
+                    Phase::Ended => gpui::TouchPhase::Ended,
+                    Phase::Cancelled => gpui::TouchPhase::Cancelled,
+                },
+                ..Default::default()
+            };
+            cx.update(|window, cx| {
+                terminal.update(cx, |view, cx| view.handle_scroll_wheel(&event, window, cx));
+            });
+        }
+        cx.run_until_parked();
+        eventually(cx, 3, display_offset);
+    }
+
     fn scrolled_history_terminal(
         cx: &mut gpui::TestAppContext,
     ) -> (Entity<TerminalView>, &mut gpui::VisualTestContext) {
