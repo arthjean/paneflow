@@ -582,8 +582,13 @@ impl LayoutCacheKey {
 
 #[cfg(test)]
 impl LayoutState {
-    pub(crate) fn with_overscan_above(mut self, above: Option<LayoutState>) -> Self {
-        self.overscan_above = above.into_iter().collect();
+    pub(crate) fn with_overscan(
+        mut self,
+        above: Vec<LayoutState>,
+        below: Vec<LayoutState>,
+    ) -> Self {
+        self.overscan_above = above;
+        self.overscan_below = below;
         self
     }
 }

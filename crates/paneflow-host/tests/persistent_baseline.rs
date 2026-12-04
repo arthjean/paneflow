@@ -1145,6 +1145,7 @@ fn perf_gates() {
     measurements["desktop_startup"] = gate_runs::startup(&inputs, &mut values);
     measurements["terminal_trickle"] = gate_runs::trickle(&inputs, &mut values);
     measurements["editor_layer1"] = gate_runs::editor_layer1(&inputs, &mut values);
+    measurements["terminal_user_scroll"] = gate_runs::terminal_user_scroll(&inputs, &mut values);
     drop(worker);
     let mut decisions = Vec::new();
     let fixtures = shutdown_host(

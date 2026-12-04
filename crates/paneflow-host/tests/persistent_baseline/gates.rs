@@ -308,6 +308,53 @@ pub(super) const BUDGETS: &[Budget] = &[
         margin: "no margin: a simulated clock makes the count exact; measured 250",
     },
     Budget {
+        counter: "terminal.user_scroll_fraction_220x60_allocs_per_frame",
+        limit: Limit::Within {
+            baseline: 0.0,
+            tolerance: ALLOCATION_TOLERANCE,
+        },
+        unit: "allocations per frame",
+        scenario: &TERMINAL_SUITE,
+        margin: "no margin: a frame that only moves the painted sub-row shift reuses the cached layout (US-026 of the smooth scrolling PRD); measured 0 with the {10, 10} overscan",
+    },
+    Budget {
+        counter: "terminal.user_scroll_fraction_220x60_alloc_bytes_per_frame",
+        limit: Limit::Within {
+            baseline: 0.0,
+            tolerance: ALLOCATION_TOLERANCE,
+        },
+        unit: "bytes per frame",
+        scenario: &TERMINAL_SUITE,
+        margin: "no margin: the cached layout allocates nothing (US-026); measured 0",
+    },
+    Budget {
+        counter: "terminal.user_scroll_fraction_220x60_row_layouts_per_frame",
+        limit: Limit::Exactly(0.0),
+        unit: "row layouts per frame",
+        scenario: &TERMINAL_SUITE,
+        margin: "no margin: the layout cache key ignores the fraction (US-026); measured 0",
+    },
+    Budget {
+        counter: "terminal.user_scroll_row_cross_220x60_overscan_10x10_allocs_per_frame",
+        limit: Limit::Within {
+            baseline: 1802.0,
+            tolerance: ALLOCATION_TOLERANCE,
+        },
+        unit: "allocations per frame",
+        scenario: &TERMINAL_SUITE,
+        margin: "the allocation tolerance around US-026's measure: 1802 per row crossed with the 60 viewport rows and the 20 overscan rows laid out (1259 with the 3 rows above of US-007)",
+    },
+    Budget {
+        counter: "terminal.user_scroll_row_cross_220x60_overscan_10x10_alloc_bytes_per_frame",
+        limit: Limit::Within {
+            baseline: 1_193_952.0,
+            tolerance: ALLOCATION_TOLERANCE,
+        },
+        unit: "bytes per frame",
+        scenario: &TERMINAL_SUITE,
+        margin: "the allocation tolerance around US-026's measure: 1,193,952 bytes per row crossed with the {10, 10} overscan (382,584 with the 3 rows above of US-007)",
+    },
+    Budget {
         counter: "editor.open_to_first_color_300kb_p95_ms",
         limit: Limit::AtMost(3.0),
         unit: "ms",
@@ -784,7 +831,7 @@ mod tests {
         let verdicts = verify(BUDGETS, &measurements);
         let report = failure_report(&verdicts).expect("an overrun fails the verifier");
         assert!(
-            report.starts_with("2 of 30 performance budgets failed\ncounter | measured | budget | excess | scenario\n"),
+            report.starts_with("2 of 35 performance budgets failed\ncounter | measured | budget | excess | scenario\n"),
             "{report}"
         );
         assert!(
@@ -805,7 +852,7 @@ mod tests {
         );
         let summary = markdown(&verdicts);
         assert!(
-            summary.contains("30 budgets, 2 failed, 0 not measured."),
+            summary.contains("35 budgets, 2 failed, 0 not measured."),
             "{summary}"
         );
         assert!(
