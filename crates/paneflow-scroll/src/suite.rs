@@ -54,8 +54,12 @@ impl SuiteTrace {
 }
 
 pub fn seed_for(name: &str) -> u64 {
+    seed_in(SUITE_SEED, name)
+}
+
+pub fn seed_in(base: u64, name: &str) -> u64 {
     name.bytes()
-        .fold(SUITE_SEED ^ 0xCBF2_9CE4_8422_2325, |hash, byte| {
+        .fold(base ^ 0xCBF2_9CE4_8422_2325, |hash, byte| {
             (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01B3)
         })
 }
@@ -65,6 +69,11 @@ fn percent(jitter: f64) -> u32 {
 }
 
 pub fn suite() -> Vec<SuiteTrace> {
+    suite_seeded(SUITE_SEED)
+}
+
+pub fn suite_seeded(base: u64) -> Vec<SuiteTrace> {
+    let seed_for = |name: &str| seed_in(base, name);
     let mut traces = Vec::new();
     let lone = NotchTrain {
         gap_ms: 0.0,

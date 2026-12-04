@@ -12,6 +12,10 @@ description = "Scroll input traces, painted-frame logs, seeded generators and sm
 name = "scroll-metrics"
 path = "src/bin/scroll-metrics.rs"
 
+[[bin]]
+name = "scroll-pareto"
+path = "src/bin/scroll-pareto.rs"
+
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
