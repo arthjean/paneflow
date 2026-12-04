@@ -12,7 +12,8 @@ Builds the debug desktop, runs it on an Xvfb display with Mesa lavapipe and an
 isolated PANEFLOW_HOME, prints numbered lines into a terminal pane, replays
 every trace of the paneflow-scroll suite through debug.scroll_replay, scores
 the frame probe with scroll-metrics and writes report.json (M1 to M8 per
-trace, the measured frame interval and I1) under
+trace, the measured frame interval and I1, whose window before the suite
+starts once the desktop renders at most once in 3 s) under
 tasks/evidence/smooth-scroll/<date>/ (local, untracked evidence). The pixel
 oracle then reaches one scroll position by two instant routes (one 6-line wheel
 event, two 3-line events), captures the display at rest after each with
@@ -277,9 +278,28 @@ idle_window() {
   echo $(( after - before ))
 }
 
+quiet_probe_s=3
+quiet_timeout_s=180
+wait_until_quiet() {
+  local waited=0 before after
+  while [ "$waited" -lt "$quiet_timeout_s" ]; do
+    before=$(root_renders)
+    sleep "$quiet_probe_s"
+    after=$(root_renders)
+    waited=$(( waited + quiet_probe_s ))
+    if [ $(( after - before )) -le 1 ]; then
+      echo "$waited"
+      return
+    fi
+  done
+  echo "::error::the desktop kept rendering for ${quiet_timeout_s} s after start, so the idle window before the suite cannot be measured" >&2
+  exit 1
+}
+
 quiet_after_output=5
-echo "== letting the desktop settle for ${quiet_after_output} s, then the idle window before the suite (${idle_seconds} s)"
-sleep "$quiet_after_output"
+echo "== waiting until the desktop renders at most once in ${quiet_probe_s} s, then the idle window before the suite (${idle_seconds} s)"
+settled_after_s=$(wait_until_quiet)
+echo "== quiet after ${settled_after_s} s"
 idle_before=$(idle_window)
 
 results="$work/results.jsonl"
@@ -397,6 +417,7 @@ jq -n \
   --argjson idle_seconds "$idle_seconds" \
   --argjson idle_before "$idle_before" \
   --argjson idle_after "$idle_after" \
+  --argjson settled_after_s "$settled_after_s" \
   --argjson pixels "$pixels" \
   --argjson wheel "$wheel" \
   --slurpfile results "$results" \
@@ -416,6 +437,7 @@ jq -n \
       frame_interval_us: {median: ($intervals | median), samples: ($intervals | length)},
       i1: {
         window_s: $idle_seconds,
+        quiet_before_s: $settled_after_s,
         root_renders_before: $idle_before,
         root_renders_after: $idle_after,
         holds: ($idle_after <= $idle_before + 1)
