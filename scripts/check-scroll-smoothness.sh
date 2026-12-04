@@ -6,7 +6,7 @@ root=$(pwd -P)
 
 usage() {
   cat >&2 <<'EOF'
-usage: scripts/check-scroll-smoothness.sh [--record-only] [--out <dir>] [--only <regex>] [--idle-seconds <n>] [--keep-running] [--skip-pixels] [--headed-wheel]
+usage: scripts/check-scroll-smoothness.sh [--record-only] [--out <dir>] [--only <regex>] [--policy <name>] [--idle-seconds <n>] [--keep-running] [--skip-pixels] [--headed-wheel]
 
 Builds the debug desktop, runs it on an Xvfb display with Mesa lavapipe and an
 isolated PANEFLOW_HOME, prints numbered lines into a terminal pane, replays
@@ -15,8 +15,10 @@ the frame probe with scroll-metrics and writes report.json (M1 to M8 per
 trace, the measured frame interval and I1, whose window before the suite
 starts once the desktop renders at most once in 3 s) under
 tasks/evidence/smooth-scroll/<date>/ (local, untracked evidence). The pixel
-oracle then reaches one scroll position by two instant routes (one 6-line wheel
-event, two 3-line events), captures the display at rest after each with
+oracle then reaches one scroll position by two routes (one 6-line wheel notch
+moved instantly under reduce_motion, the same notch glided with reduce_motion
+off), requires the probe to show no intermediate frame on the instant route and
+at least one on the glided route, captures the display at rest after each with
 agent-desktop (ImageMagick import when agent-desktop cannot capture, its error
 code kept as agent-desktop-error.json), once the terminal scrollbar has held and
 faded out, and requires 0 differing pixels, counted exactly per pixel.
@@ -24,6 +26,11 @@ faded out, and requires 0 differing pixels, counted exactly per pixel.
   --record-only     exit 0 once the report is written, even when a target fails (baseline runs)
   --out <dir>       write the evidence there instead
   --only <regex>    replay only the suite traces whose name matches
+  --policy <name>   scroll policy of the debug instance: x11 (default, what Xvfb is),
+                    wayland, macos or windows (PANEFLOW_SCROLL_POLICY, debug builds only);
+                    under wayland and x11 each trace gets 2.5 s to settle and a touchpad
+                    stroke, which flings, is scored to rest on a whole row at or past what
+                    it received (rest rule "beyond")
   --idle-seconds n  length of each I1 idle window (default 30)
   --keep-running    leave the instance up after the report, for agent-desktop passes; the
                     script prints its home, display and PIDs and the commands that stop it
@@ -34,13 +41,15 @@ faded out, and requires 0 differing pixels, counted exactly per pixel.
 
 Exit status: 0 every target holds (or --record-only), 1 a target fails or the
 desktop did not start on Xvfb with the lavapipe Vulkan adapter (no report is
-written then), 2 a tool is missing.
+written then), 2 a tool is missing or the desktop cannot reload paneflow.json
+for the pixel oracle.
 EOF
 }
 
 record_only=false
 out=""
 only=""
+policy=x11
 idle_seconds=30
 keep_running=false
 skip_pixels=false
@@ -50,6 +59,7 @@ while [ $# -gt 0 ]; do
     --record-only) record_only=true; shift ;;
     --out) out=${2:?--out needs a directory}; shift 2 ;;
     --only) only=${2:?--only needs a pattern}; shift 2 ;;
+    --policy) policy=${2:?--policy needs a name}; shift 2 ;;
     --idle-seconds) idle_seconds=${2:?--idle-seconds needs a number}; shift 2 ;;
     --keep-running) keep_running=true; shift ;;
     --skip-pixels) skip_pixels=true; shift ;;
@@ -58,6 +68,10 @@ while [ $# -gt 0 ]; do
     *) usage; exit 2 ;;
   esac
 done
+case "$policy" in
+  x11 | wayland | macos | windows) ;;
+  *) echo "::error::--policy takes x11, wayland, macos or windows, not $policy" >&2; exit 2 ;;
+esac
 
 for variable in $(compgen -e | grep '^PANEFLOW_' || true); do
   unset "$variable"
@@ -204,7 +218,7 @@ env -i HOME="$HOME" PATH="$PATH" LANG="${LANG:-C.UTF-8}" XDG_RUNTIME_DIR="${XDG_
   SHELL=/bin/sh DISPLAY=":$display" VK_DRIVER_FILES="$icd" VK_ICD_FILENAMES="$icd" \
   PANEFLOW_HOME="$home" PANEFLOW_SOCKET_PATH="$endpoint" PANEFLOW_ALLOW_SOCKET_OVERRIDE=1 \
   PANEFLOW_IPC_SCRIPTING=1 PANEFLOW_SCROLL_PROBE_OUT="$frames" PANEFLOW_SCROLL_TRACE_OUT="$inputs" \
-  PANEFLOW_UPDATE_FEED_URL=http://127.0.0.1:9/fixture.json RUST_LOG=info \
+  PANEFLOW_SCROLL_POLICY="$policy" PANEFLOW_UPDATE_FEED_URL=http://127.0.0.1:9/fixture.json RUST_LOG=info \
   "$paneflow" >"$desktop_log" 2>&1 &
 desktop_pid=$!
 
@@ -305,6 +319,7 @@ idle_before=$(idle_window)
 results="$work/results.jsonl"
 : >"$results"
 settle_us=800000
+case "$policy" in wayland | x11) settle_us=2500000 ;; esac
 for trace in "$work"/suite/*.jsonl; do
   name=$(basename "$trace" .jsonl)
   if [ -n "$only" ] && ! [[ "$name" =~ $only ]]; then
@@ -320,6 +335,15 @@ for trace in "$work"/suite/*.jsonl; do
   jq -cn --arg trace "$inputs" --arg surface "terminal:$surface" \
     --argjson from "$started" --argjson until "$((finished + settle_us))" \
     '{trace: $trace, surface: $surface, sign: 1, from_us: $from, until_us: $until}' >"$spec"
+  if [[ "$name" == stroke-* ]]; then
+    case "$policy" in
+      wayland | x11) stroke_rest=beyond ;;
+      *) stroke_rest="" ;;
+    esac
+    if [ -n "$stroke_rest" ]; then
+      jq --arg rest "$stroke_rest" '. + {rest: $rest}' "$spec" >"$spec.tmp" && mv "$spec.tmp" "$spec"
+    fi
+  fi
   set +e
   verdict=$("$metrics" "$frames" --expect "@$spec")
   status=$?
@@ -357,20 +381,43 @@ capture_display() {
 replay_at_rest() {
   local events=$1
   jq -cn --argjson id "$surface" --argjson events "$events" '{surface_id: $id, from_bottom: true, events: $events}' >"$work/pixel-request.json"
-  pf api call debug.scroll_replay --args "@$work/pixel-request.json" >/dev/null
+  pf api call debug.scroll_replay --args "@$work/pixel-request.json" >"$work/pixel-replay.json"
   sleep "$rest_after_replay_s"
 }
 
+intermediate_frames() {
+  local from until
+  from=$(jq -r '.started_us' "$work/pixel-replay.json")
+  until=$(( $(jq -r '.finished_us' "$work/pixel-replay.json") + 1000000 ))
+  jq -s --arg surface "terminal:$surface" --argjson from "$from" --argjson until "$until" \
+    '[.[] | select(.surface == $surface and .t_us >= $from and .t_us <= $until) | (.painted / .quantum) | select((. - (. | round)) | fabs > 0.001)] | length' "$frames"
+}
+
+set_reduce_motion() {
+  jq -cn --argjson on "$1" '{telemetry: {enabled: false}, terminal: {cursor_blink: "off"}, reduce_motion: $on}' >"$home/paneflow.json"
+  sleep "$config_reload_s"
+}
+
+config_reload_s=3
 scrollbar_hold_and_fade_s=1.2
 rest_after_replay_s=$(awk -v settled="$scrollbar_hold_and_fade_s" 'BEGIN { printf "%.1f", settled + 0.8 }')
+six_lines='[{"t_us":0,"kind":"lines","dx":0,"dy":6,"phase":"moved","source":"wheel"}]'
 pixels='{"ran": false}'
+if [ "$skip_pixels" = false ] && grep -q "config watcher failed to start" "$desktop_log"; then
+  echo "::error::the desktop could not watch paneflow.json ($(grep -m1 -o 'config watcher failed to start: .*' "$desktop_log")), so the pixel oracle cannot switch reduce_motion; free inotify instances (fs.inotify.max_user_instances) and run again" >&2
+  exit 2
+fi
 if [ "$skip_pixels" = false ]; then
-  echo "== pixel oracle: one 6-line event and two 3-line events must rest on identical pixels"
-  replay_at_rest '[{"t_us":0,"kind":"lines","dx":0,"dy":6,"phase":"moved","source":"wheel"}]'
-  route_one=$(capture_display "$out/pixels-one-event.png")
-  replay_at_rest '[{"t_us":0,"kind":"lines","dx":0,"dy":3,"phase":"moved","source":"wheel"},{"t_us":50000,"kind":"lines","dx":0,"dy":3,"phase":"moved","source":"wheel"}]'
-  route_two=$(capture_display "$out/pixels-two-events.png")
-  differing=$("$imagemagick" "$out/pixels-one-event.png" "$out/pixels-two-events.png" -alpha off \
+  echo "== pixel oracle: a 6-line notch moved instantly and the same notch glided must rest on identical pixels"
+  set_reduce_motion true
+  replay_at_rest "$six_lines"
+  instant_intermediate=$(intermediate_frames)
+  route_one=$(capture_display "$out/pixels-instant.png")
+  set_reduce_motion false
+  replay_at_rest "$six_lines"
+  glided_intermediate=$(intermediate_frames)
+  route_two=$(capture_display "$out/pixels-glided.png")
+  differing=$("$imagemagick" "$out/pixels-instant.png" "$out/pixels-glided.png" -alpha off \
     -compose difference -composite -separate -evaluate-sequence max -threshold 0 \
     -write "$out/pixels-diff.png" -format '%[fx:round(mean*w*h)]' info: 2>&1 || true)
   if ! [[ "$differing" =~ ^[0-9]+$ ]]; then
@@ -378,8 +425,9 @@ if [ "$skip_pixels" = false ]; then
     exit 1
   fi
   pixels=$(jq -cn --argjson differing "$differing" --arg one "$route_one" --arg two "$route_two" \
-    '{ran: true, capture: [$one, $two], differing_pixels: $differing, holds: ($differing == 0)}')
-  echo "pixel oracle: $differing differing pixels (captured by $route_one, $route_two)"
+    --argjson instant "$instant_intermediate" --argjson glided "$glided_intermediate" \
+    '{ran: true, capture: [$one, $two], differing_pixels: $differing, instant_intermediate_frames: $instant, glided_intermediate_frames: $glided, holds: ($differing == 0 and $instant == 0 and $glided > 0)}')
+  echo "pixel oracle: $differing differing pixels (captured by $route_one, $route_two); intermediate frames instant=$instant_intermediate glided=$glided_intermediate"
 fi
 
 wheel='{"ran": false}'
@@ -412,6 +460,7 @@ jq -n \
   --argjson dirty "$dirty" \
   --arg display "Xvfb :$display ${screen_width}x${screen_height}x24" \
   --arg icd "$icd" \
+  --arg policy "$policy" \
   --argjson surface "$surface" \
   --argjson lines "$lines" \
   --argjson idle_seconds "$idle_seconds" \
@@ -431,6 +480,7 @@ jq -n \
       dirty: $dirty,
       display: $display,
       vulkan_icd: $icd,
+      policy: $policy,
       surface: ("terminal:" + ($surface | tostring)),
       printed_lines: $lines,
       line_px: ($frames | map(select(.surface == ("terminal:" + ($surface | tostring)))) | first | .quantum // null),
@@ -468,8 +518,8 @@ holds=$(jq -r '.i1.holds' "$out/report.json")
 if [ "$record_only" = true ]; then
   exit 0
 fi
-pixels_hold=$(jq -r '.pixels.holds // true' "$out/report.json")
-wheel_holds=$(jq -r '.headed_wheel.holds // true' "$out/report.json")
+pixels_hold=$(jq -r 'if .pixels.holds == false then false else true end' "$out/report.json")
+wheel_holds=$(jq -r 'if .headed_wheel.holds == false then false else true end' "$out/report.json")
 if [ "$failed" -gt 0 ] || [ "$holds" != true ] || [ "$pixels_hold" != true ] || [ "$wheel_holds" != true ]; then
   exit 1
 fi

@@ -638,6 +638,33 @@ mod tests {
     }
 
     #[test]
+    fn a_new_target_replaces_the_queued_target_even_when_the_queue_is_full() {
+        let (mut state, pending) = TerminalState::new_pending(80, 24);
+        let runtime_pending = pending.ghostty;
+        state.promote_ghostty(SpawnedGhostty {
+            child_pid: 0,
+            cwd: std::env::current_dir().unwrap(),
+        });
+        let backend = state.session_backend();
+        while backend.set_default_cursor(ghostty::CursorShape::Block, true) {}
+        assert_eq!(
+            backend.scroll_to_viewport_row(5),
+            Err(crate::terminal::scroll_motion::ScrollRefusal::Full)
+        );
+        let _ = runtime_pending.mailbox.try_recv();
+        assert_eq!(backend.scroll_to_viewport_row(5), Ok(()));
+        assert_eq!(backend.scroll_to_viewport_row(7), Ok(()));
+        assert_eq!(backend.scroll_to_viewport_row(9), Ok(()));
+
+        let queued = runtime_pending.mailbox.drain();
+        assert_eq!(queued.len(), CONTROL_CAPACITY);
+        assert!(matches!(
+            queued.last(),
+            Some(RuntimeMessage::ScrollToViewportRow(9))
+        ));
+    }
+
+    #[test]
     fn queued_row_jump_does_not_reject_a_relative_drag_step() {
         let (mut state, pending) = TerminalState::new_pending(80, 24);
         let runtime_pending = pending.ghostty;
@@ -647,7 +674,7 @@ mod tests {
         });
 
         let backend = state.session_backend();
-        assert!(backend.scroll_to_viewport_row(0));
+        assert!(backend.scroll_to_viewport_row(0).is_ok());
         assert!(backend.scroll_delta(-1));
 
         let queued = runtime_pending.mailbox.drain();

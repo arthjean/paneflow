@@ -251,3 +251,17 @@ fn a_sample_earlier_than_the_previous_one_does_not_move() {
     assert_eq!(glide.sample(16_000, ROOMY).position, at);
     assert_eq!(glide.sample(0, ROOMY).position, at);
 }
+
+#[test]
+fn a_half_row_intent_rounds_away_from_its_start_in_either_direction() {
+    for direction in [1.0, -1.0] {
+        let start = 100.0 * ROW;
+        let mut glide = NotchGlide::new(Grid::rows(ROW, 1.0), start);
+        glide.notch(0, direction * 1.5 * ROW, ROOMY);
+        let lone = glide.sample(2_000_000, ROOMY).position;
+        assert_eq!(lone, start + direction * 2.0 * ROW, "direction {direction}");
+        glide.notch(3_000_000, direction * 1.5 * ROW, ROOMY);
+        let pair = glide.sample(5_000_000, ROOMY).position;
+        assert_eq!(pair, start + direction * 3.0 * ROW, "direction {direction}");
+    }
+}

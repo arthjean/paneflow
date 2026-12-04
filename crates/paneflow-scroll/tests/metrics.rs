@@ -288,3 +288,23 @@ fn a_touchpad_trace_rests_onward_and_a_wheel_trace_rests_on_the_nearest_row() {
     assert_eq!(RestRule::Onward.expected(-600.0, ROW), -36.0 * ROW);
     assert_eq!(RestRule::Onward.expected(35.0 * ROW, ROW), 35.0 * ROW);
 }
+
+#[test]
+fn a_fling_rest_past_the_received_distance_loses_nothing_but_a_rest_short_of_it_does() {
+    let mut beyond = expect(&[(0, 3.0 * ROW)]);
+    beyond.rest = RestRule::Beyond;
+    let flung = score(&glide(&[30.0, 60.0, 80.0, 6.0 * ROW]), &beyond);
+    assert_eq!(flung.m3, Some(0.0), "{:?}", flung.failures);
+    let short = score(&glide(&[20.0, 2.0 * ROW]), &beyond);
+    assert_eq!(short.m3, Some(-ROW));
+    let mut onward = expect(&[(0, 3.0 * ROW)]);
+    onward.rest = RestRule::Onward;
+    let overshoot = score(&glide(&[30.0, 60.0, 80.0, 6.0 * ROW]), &onward);
+    assert_eq!(overshoot.m3, Some(3.0 * ROW));
+    assert_eq!(RestRule::Beyond.expected(-600.0, ROW), -36.0 * ROW);
+    assert_eq!(RestRule::Beyond.shortfall(-40.0 * ROW, -36.0 * ROW), 0.0);
+    assert_eq!(
+        RestRule::Beyond.shortfall(-30.0 * ROW, -36.0 * ROW),
+        6.0 * ROW
+    );
+}

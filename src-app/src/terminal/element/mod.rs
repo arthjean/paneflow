@@ -42,6 +42,7 @@ pub use hyperlink::{
 };
 use sprites::{Sprite, is_private_use, sprite_for};
 
+use crate::terminal::scroll_motion::ScrollTarget;
 use crate::terminal::scrollbar_reveal::ScrollbarPresence;
 #[cfg(test)]
 pub(crate) use color::apca_contrast;
@@ -477,7 +478,8 @@ pub struct LayoutState {
     ime_background: Hsla,
     ime_cursor_bounds: Option<Bounds<Pixels>>,
     color_emoji_enabled: bool,
-    overscan_above: Option<Box<LayoutState>>,
+    overscan_above: Vec<LayoutState>,
+    overscan_below: Vec<LayoutState>,
 }
 
 impl LayoutState {
@@ -538,7 +540,7 @@ pub(crate) struct LayoutCacheKey {
     integrated_glyphs_enabled: bool,
     color_emoji_enabled: bool,
     minimum_contrast: f32,
-    lays_out_the_overscan_row: bool,
+    lays_out_the_overscan_rows: bool,
 }
 
 #[derive(Default)]
@@ -554,7 +556,7 @@ impl LayoutCacheKey {
         content_generation: u64,
         dimensions: CellDimensions,
         base_font: Font,
-        lays_out_the_overscan_row: bool,
+        lays_out_the_overscan_rows: bool,
     ) -> Self {
         Self {
             content_generation,
@@ -573,7 +575,7 @@ impl LayoutCacheKey {
             integrated_glyphs_enabled: true,
             color_emoji_enabled: true,
             minimum_contrast: 0.0,
-            lays_out_the_overscan_row,
+            lays_out_the_overscan_rows,
         }
     }
 }
@@ -581,7 +583,7 @@ impl LayoutCacheKey {
 #[cfg(test)]
 impl LayoutState {
     pub(crate) fn with_overscan_above(mut self, above: Option<LayoutState>) -> Self {
-        self.overscan_above = above.map(Box::new);
+        self.overscan_above = above.into_iter().collect();
         self
     }
 }
@@ -610,19 +612,40 @@ impl TerminalRenderCache {
     }
 
     #[cfg(test)]
-    pub(crate) fn cached_overscan_row(&self) -> Option<bool> {
+    pub(crate) fn cached_overscan_rows(&self) -> Option<(usize, usize)> {
         self.layout
             .as_ref()
-            .map(|(_, layout)| layout.overscan_above.is_some())
+            .map(|(_, layout)| (layout.overscan_above.len(), layout.overscan_below.len()))
     }
 }
 
-fn overscan_row_above(rows: &[OverscanRow], smooth_scroll_offset: Pixels) -> Option<&OverscanRow> {
-    if smooth_scroll_offset > px(0.0) {
-        rows.iter().find(|row| row.viewport_y == -1)
-    } else {
-        None
+fn contiguous_overscan_rows(
+    rows: &[OverscanRow],
+    first_viewport_y: i32,
+    step: i32,
+) -> Vec<&OverscanRow> {
+    let mut picked = Vec::new();
+    let mut wanted = first_viewport_y;
+    while let Some(row) = rows.iter().find(|row| row.viewport_y == wanted) {
+        picked.push(row);
+        wanted += step;
     }
+    picked
+}
+
+pub(crate) fn overscan_rows_to_lay_out(
+    rows: &[OverscanRow],
+    viewport_rows: usize,
+    scrolling: bool,
+) -> (Vec<&OverscanRow>, Vec<&OverscanRow>) {
+    if !scrolling {
+        return (Vec::new(), Vec::new());
+    }
+    let below_first = i32::try_from(viewport_rows).unwrap_or(i32::MAX);
+    (
+        contiguous_overscan_rows(rows, -1, -1),
+        contiguous_overscan_rows(rows, below_first, 1),
+    )
 }
 
 pub(crate) type SharedLayoutCache = Arc<Mutex<TerminalRenderCache>>;
@@ -654,7 +677,7 @@ pub struct TerminalElement {
     #[cfg(debug_assertions)]
     last_keystroke_at: Option<std::time::Instant>,
     layout_cache: SharedLayoutCache,
-    smooth_scroll_offset: Pixels,
+    scroll_target: Option<ScrollTarget>,
 }
 
 impl TerminalElement {
@@ -684,7 +707,7 @@ impl TerminalElement {
         frame_metrics: TerminalFrameMetrics,
         alt_screen: bool,
         layout_cache: SharedLayoutCache,
-        smooth_scroll_offset: Pixels,
+        scroll_target: Option<ScrollTarget>,
         #[cfg(debug_assertions)] last_keystroke_at: Option<std::time::Instant>,
     ) -> Self {
         Self {
@@ -712,7 +735,7 @@ impl TerminalElement {
             frame_metrics,
             alt_screen,
             layout_cache,
-            smooth_scroll_offset,
+            scroll_target,
             #[cfg(debug_assertions)]
             last_keystroke_at,
         }
@@ -824,7 +847,7 @@ impl TerminalElement {
             integrated_glyphs_enabled: self.integrated_glyphs_enabled,
             color_emoji_enabled: self.color_emoji_enabled,
             minimum_contrast: self.minimum_contrast,
-            lays_out_the_overscan_row: self.smooth_scroll_offset > px(0.0),
+            lays_out_the_overscan_rows: self.scroll_target.is_some(),
         };
         if let Some(current) = self
             .layout_cache
@@ -836,23 +859,29 @@ impl TerminalElement {
         }
 
         let cells = content.cells;
-        let overscan_above = overscan_row_above(&content.overscan_rows, self.smooth_scroll_offset)
-            .map(|row| {
-                Box::new(overscan_row_layout(
-                    &row.cells,
-                    render_cols,
-                    dims,
-                    self.frame_metrics.base_font.clone(),
-                    &theme,
-                    &palette,
-                    (
-                        self.integrated_glyphs_enabled,
-                        self.color_emoji_enabled,
-                        self.minimum_contrast,
-                    ),
-                    key.theme_generation,
-                ))
-            });
+        let (rows_above, rows_below) = overscan_rows_to_lay_out(
+            &content.overscan_rows,
+            render_rows,
+            self.scroll_target.is_some(),
+        );
+        let lay_out_row = |row: &OverscanRow| {
+            overscan_row_layout(
+                &row.cells,
+                render_cols,
+                dims,
+                self.frame_metrics.base_font.clone(),
+                &theme,
+                &palette,
+                (
+                    self.integrated_glyphs_enabled,
+                    self.color_emoji_enabled,
+                    self.minimum_contrast,
+                ),
+                key.theme_generation,
+            )
+        };
+        let overscan_above: Vec<LayoutState> = rows_above.into_iter().map(&lay_out_row).collect();
+        let overscan_below: Vec<LayoutState> = rows_below.into_iter().map(&lay_out_row).collect();
 
         let mut cache = self
             .layout_cache
@@ -887,6 +916,7 @@ impl TerminalElement {
                 rows,
             );
             layout.overscan_above = overscan_above;
+            layout.overscan_below = overscan_below;
             layout
         })
     }
@@ -1533,7 +1563,8 @@ pub(crate) fn layout_from_snapshot_cached(
         },
         ime_cursor_bounds,
         color_emoji_enabled,
-        overscan_above: None,
+        overscan_above: Vec::new(),
+        overscan_below: Vec::new(),
     }
 }
 
@@ -1825,10 +1856,13 @@ impl Element for TerminalElement {
         };
         let scale_factor = window.scale_factor().max(1.0);
         let snap_px = |v: Pixels| px((f32::from(v) * scale_factor).floor() / scale_factor);
-        let smooth_scroll_offset =
-            effective_smooth_scroll_offset(self.smooth_scroll_offset, &layout);
+        let shift = painted_shift(
+            self.scroll_target,
+            &layout,
+            self.frame_metrics.metrics.cell_height_px(),
+        );
         origin.x = snap_px(origin.x);
-        origin.y = snap_px(origin.y + smooth_scroll_offset);
+        origin.y = snap_px(origin.y + shift.painted);
         *self
             .element_origin
             .lock()
@@ -1840,14 +1874,7 @@ impl Element for TerminalElement {
         let line_height = geom.line_height;
 
         #[cfg(debug_assertions)]
-        probe_scroll_frame(
-            self,
-            &layout,
-            smooth_scroll_offset,
-            line_height,
-            scale_factor,
-            cx,
-        );
+        probe_scroll_frame(self, &layout, shift, line_height, scale_factor, cx);
 
         self.track_drag_beyond_the_pane(bounds, origin, cell_width, line_height, window);
 
@@ -1873,17 +1900,17 @@ impl Element for TerminalElement {
                 paint::record_step(paint::PaintStep::BackgroundLayer);
                 paint::background::paint_base_fill(&layout, bounds, window);
 
-                if let Some(above) = layout.overscan_above.as_deref()
-                    && smooth_scroll_offset > px(0.0)
-                {
-                    let above_geom = CellGeometry::new(
-                        Point {
-                            x: origin.x,
-                            y: origin.y - line_height,
-                        },
-                        self.frame_metrics.metrics,
-                    );
-                    paint_overscan_row(above, &above_geom, base_font, font_size, window, cx);
+                if shift.painted != px(0.0) {
+                    for (row, offset) in overscan_row_offsets(&layout) {
+                        let row_geom = CellGeometry::new(
+                            Point {
+                                x: origin.x,
+                                y: origin.y + line_height * offset as f32,
+                            },
+                            self.frame_metrics.metrics,
+                        );
+                        paint_overscan_row(row, &row_geom, base_font, font_size, window, cx);
+                    }
                 }
 
                 paint::background::paint_cell_backgrounds(
@@ -2015,19 +2042,55 @@ impl Element for TerminalElement {
     }
 }
 
-fn effective_smooth_scroll_offset(requested: Pixels, layout: &LayoutState) -> Pixels {
-    if layout.overscan_above.is_some() {
-        requested.max(px(0.0))
-    } else {
-        px(0.0)
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct PaintedShift {
+    pub(crate) requested: Pixels,
+    pub(crate) painted: Pixels,
+}
+
+impl PaintedShift {
+    pub(crate) fn clamped(self) -> bool {
+        self.requested != self.painted
     }
+}
+
+fn painted_shift(
+    target: Option<ScrollTarget>,
+    layout: &LayoutState,
+    line_height: Pixels,
+) -> PaintedShift {
+    let Some(target) = target else {
+        return PaintedShift {
+            requested: px(0.0),
+            painted: px(0.0),
+        };
+    };
+    let rows = target.shift_rows(layout.history_size, layout.display_offset);
+    let requested = line_height * rows as f32;
+    let above = line_height * layout.overscan_above.len() as f32;
+    let below = line_height * layout.overscan_below.len() as f32;
+    PaintedShift {
+        requested,
+        painted: requested.clamp(-below, above),
+    }
+}
+
+fn overscan_row_offsets(layout: &LayoutState) -> impl Iterator<Item = (&LayoutState, i32)> {
+    let below_first = i32::try_from(layout.desired_rows).unwrap_or(i32::MAX);
+    let above = layout
+        .overscan_above
+        .iter()
+        .zip(1..)
+        .map(|(row, k): (&LayoutState, i32)| (row, -k));
+    let below = layout.overscan_below.iter().zip(below_first..);
+    above.chain(below)
 }
 
 #[cfg(debug_assertions)]
 fn probe_scroll_frame(
     element: &TerminalElement,
     layout: &LayoutState,
-    painted_shift: Pixels,
+    shift: PaintedShift,
     line_height: Pixels,
     scale_factor: f32,
     cx: &App,
@@ -2041,9 +2104,11 @@ fn probe_scroll_frame(
         return;
     }
     let row = f64::from(f32::from(line_height));
-    let painted = layout.display_offset as f64 * row + f64::from(f32::from(painted_shift));
-    let target = track.target_rows(layout.history_size) * row
-        + f64::from(f32::from(element.smooth_scroll_offset));
+    let painted = layout.display_offset as f64 * row + f64::from(f32::from(shift.painted));
+    let target = match element.scroll_target {
+        Some(target) => (layout.history_size as f64 - target.rows_from_top) * row,
+        None => layout.display_offset as f64 * row,
+    };
     let at_us = crate::scroll_probe::since_epoch_us(std::time::Instant::now());
     crate::scroll_probe::record_frame(&paneflow_scroll::FrameRecord {
         t_us: at_us,
@@ -2051,10 +2116,10 @@ fn probe_scroll_frame(
         target,
         painted,
         quantum: row,
-        overscan_above: u32::from(layout.overscan_above.is_some()),
-        overscan_below: 0,
-        clamped: painted_shift != element.smooth_scroll_offset,
-        requested: false,
+        overscan_above: u32::try_from(layout.overscan_above.len()).unwrap_or(u32::MAX),
+        overscan_below: u32::try_from(layout.overscan_below.len()).unwrap_or(u32::MAX),
+        clamped: shift.clamped(),
+        requested: element.scroll_target.is_some_and(|target| target.requested),
         scale: scale_factor,
     });
     track.painted(painted, target, at_us);
@@ -2593,7 +2658,7 @@ mod golden_frame_tests {
     }
 
     #[test]
-    fn the_overscan_row_is_laid_out_alone_and_gates_the_pixel_offset() {
+    fn an_overscan_row_is_laid_out_alone() {
         let theme = crate::theme::paneflow_dark();
         let palette = ThemePalette::from_theme(&theme);
         let foreground = Color::Named(NamedColor::Foreground);
@@ -2611,41 +2676,129 @@ mod golden_frame_tests {
         assert_eq!(above.desired_rows, 1);
         assert!(above.cursor.is_none());
         assert!(above.batched_runs().next().is_some());
+    }
 
+    fn scrolled_layout(above: usize, below: usize) -> LayoutState {
+        let theme = crate::theme::paneflow_dark();
+        let palette = ThemePalette::from_theme(&theme);
+        let foreground = Color::Named(NamedColor::Foreground);
+        let row = |y: i32| {
+            overscan_row_layout(
+                &text_row(y, "overscan", foreground, CellFlags::empty()),
+                COLS,
+                test_dims(),
+                test_font(),
+                &theme,
+                &palette,
+                (true, true, 0.0),
+                0,
+            )
+        };
         let mut viewport = run(
             text_row(0, "viewport", foreground, CellFlags::empty()),
             None,
             None,
         );
-        assert_eq!(
-            effective_smooth_scroll_offset(px(6.0), &viewport),
-            px(0.0),
-            "never shift toward a side where nothing was captured"
-        );
-        viewport.overscan_above = Some(Box::new(above));
-        assert_eq!(effective_smooth_scroll_offset(px(6.0), &viewport), px(6.0));
+        viewport.history_size = 100;
+        viewport.display_offset = 40;
+        viewport.overscan_above = (1..=above).map(|k| row(-(k as i32))).collect();
+        viewport.overscan_below = (0..below).map(|k| row(k as i32)).collect();
+        viewport
+    }
+
+    fn target(rows_from_top: f64) -> Option<ScrollTarget> {
+        Some(ScrollTarget {
+            rows_from_top,
+            requested: true,
+        })
     }
 
     #[test]
-    fn only_a_shifted_frame_picks_the_overscan_row_to_lay_out() {
-        let foreground = Color::Named(NamedColor::Foreground);
-        let rows = [
-            OverscanRow {
-                viewport_y: -1,
-                cells: text_row(-1, "above", foreground, CellFlags::empty()).into(),
-            },
-            OverscanRow {
-                viewport_y: ROWS as i32,
-                cells: text_row(ROWS as i32, "below", foreground, CellFlags::empty()).into(),
-            },
-        ];
-        assert!(overscan_row_above(&rows, px(0.0)).is_none());
-        assert!(overscan_row_above(&rows, px(-3.0)).is_none());
+    fn the_painted_shift_is_the_target_minus_the_published_row_within_the_overscan() {
+        let line = px(10.0);
+        let layout = scrolled_layout(3, 3);
+        let rest = painted_shift(None, &layout, line);
+        assert_eq!(rest.painted, px(0.0));
+        assert!(!rest.clamped());
+
+        let up = painted_shift(target(58.25), &layout, line);
+        assert_eq!(up.requested, px(17.5));
+        assert_eq!(up.painted, px(17.5));
+        assert!(!up.clamped());
+
+        let down = painted_shift(target(61.5), &layout, line);
+        assert_eq!(down.painted, px(-15.0));
+        assert!(!down.clamped());
+
+        let far = painted_shift(target(50.0), &layout, line);
+        assert_eq!(far.requested, px(100.0));
         assert_eq!(
-            overscan_row_above(&rows, px(6.0)).map(|row| row.viewport_y),
-            Some(-1)
+            far.painted,
+            px(30.0),
+            "clamped to the three rows captured above"
         );
-        assert!(overscan_row_above(&rows[1..], px(6.0)).is_none());
+        assert!(far.clamped());
+
+        let far_down = painted_shift(target(70.0), &layout, line);
+        assert_eq!(far_down.painted, px(-30.0));
+        assert!(far_down.clamped());
+    }
+
+    #[test]
+    fn a_side_with_no_captured_row_never_shifts() {
+        let line = px(10.0);
+        let at_bottom = scrolled_layout(3, 0);
+        let shift = painted_shift(target(60.5), &at_bottom, line);
+        assert_eq!(shift.painted, px(0.0), "nothing below the live bottom");
+        assert!(shift.clamped());
+        let nothing_captured = scrolled_layout(0, 0);
+        assert_eq!(
+            painted_shift(target(59.5), &nothing_captured, line).painted,
+            px(0.0)
+        );
+    }
+
+    #[test]
+    fn a_clamped_frame_still_covers_the_whole_grid_height() {
+        let line = px(10.0);
+        for (above, below, rows_from_top) in [(3, 3, 40.0), (3, 3, 80.0), (5, 2, 52.3)] {
+            let layout = scrolled_layout(above, below);
+            let shift = painted_shift(target(rows_from_top), &layout, line);
+            let offsets: Vec<i32> = overscan_row_offsets(&layout).map(|(_, y)| y).collect();
+            let top = offsets.iter().copied().min().unwrap_or(0).min(0);
+            let bottom = offsets
+                .iter()
+                .copied()
+                .max()
+                .map_or(layout.desired_rows as i32, |y| {
+                    (y + 1).max(layout.desired_rows as i32)
+                });
+            let painted_top = line * top as f32 + shift.painted;
+            let painted_bottom = line * bottom as f32 + shift.painted;
+            assert!(painted_top <= px(0.0), "{above} {below} {rows_from_top}");
+            assert!(
+                painted_bottom >= line * layout.desired_rows as f32,
+                "{above} {below} {rows_from_top}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_a_scrolling_frame_picks_the_contiguous_overscan_rows_on_each_side() {
+        let foreground = Color::Named(NamedColor::Foreground);
+        let row = |y: i32| OverscanRow {
+            viewport_y: y,
+            cells: text_row(y, "row", foreground, CellFlags::empty()).into(),
+        };
+        let rows = [row(-1), row(-2), row(-3), row(-5), row(5), row(6), row(8)];
+        let ids = |picked: &[&OverscanRow]| -> Vec<i32> {
+            picked.iter().map(|row| row.viewport_y).collect()
+        };
+        let (above, below) = overscan_rows_to_lay_out(&rows, 5, false);
+        assert!(above.is_empty() && below.is_empty());
+        let (above, below) = overscan_rows_to_lay_out(&rows, 5, true);
+        assert_eq!(ids(&above), vec![-1, -2, -3]);
+        assert_eq!(ids(&below), vec![5, 6]);
     }
 
     fn cached_inputs<'a>(

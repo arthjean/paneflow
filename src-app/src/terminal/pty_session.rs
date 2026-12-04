@@ -14,6 +14,7 @@ use super::ghostty_session::{
 };
 use super::host_link::{HostLinkState, HostedAttachment, HostedSession};
 use super::marks::SharedMarkRing;
+use super::scroll_motion::ScrollRefusal;
 use super::service_detector::{ServiceInfo, detect_framework, parse_service_line};
 use super::types::{
     Content, GridLineText, GridMetrics, HyperlinkZone, Line, Modes, MouseShape, Point,

@@ -1,4 +1,5 @@
 pub const MICROS_PER_SECOND: f64 = 1_000_000.0;
+const HALF_TIE_SLACK: f64 = 1e-9;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Grid {
@@ -24,6 +25,21 @@ impl Grid {
             quantum: row,
             settle: Self::device_pixels(scale).settle,
         }
+    }
+
+    pub fn snap_toward(&self, position: f64, direction: f64) -> f64 {
+        if self.quantum <= 0.0 {
+            return position;
+        }
+        let quanta = position / self.quantum;
+        let below = quanta.floor();
+        let tie = (quanta - below - 0.5).abs() <= HALF_TIE_SLACK;
+        let snapped = match (tie, direction < 0.0) {
+            (true, true) => below,
+            (true, false) => below + 1.0,
+            (false, _) => quanta.round(),
+        };
+        snapped * self.quantum
     }
 
     pub fn snap(&self, position: f64) -> f64 {

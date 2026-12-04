@@ -24,6 +24,7 @@ use super::marks::{CommandMark, Osc133Scanner, RawMark, SharedMarkRing};
 use super::pty_session::SelectionCopy;
 #[cfg(test)]
 use super::pty_session::SpawnParams;
+use super::scroll_motion::ScrollRefusal;
 use super::service_detector::ServiceOutputTail;
 use super::types::{
     Cell, CellFlags, Color, Content, CursorShape, GridLineText, GridMetrics, HyperlinkSource,
@@ -79,7 +80,7 @@ const HIDDEN_PUBLISH_INTERVAL: Duration = Duration::from_secs(1);
 const INTERACTIVE_OUTPUT_WINDOW: Duration = Duration::from_millis(100);
 const WHOLE_BUFFER_TIMEOUT: Duration = Duration::from_secs(10);
 const SYNC_OUTPUT_MAX_HOLD: Duration = Duration::from_millis(150);
-const SMOOTH_SCROLL_OVERSCAN: (u16, u16) = (1, 1);
+pub(crate) const SMOOTH_SCROLL_OVERSCAN: (u16, u16) = (10, 10);
 const RUNTIME_IDLE_TICK: Duration = Duration::from_millis(10);
 const RUNTIME_QUIET_AFTER: Duration = Duration::from_secs(1);
 const DISPLAY_RUNTIME_TICK: Duration = Duration::from_secs(1);
@@ -230,6 +231,8 @@ struct SessionInner {
     smooth_scroll_overscan: AtomicBool,
     visible: AtomicBool,
     #[cfg(test)]
+    scroll_sends: [AtomicUsize; 2],
+    #[cfg(test)]
     processed_output_bytes: AtomicUsize,
     #[cfg(test)]
     published_frames: AtomicUsize,
@@ -307,6 +310,8 @@ impl GhosttySession {
                 option_as_alt: AtomicBool::new(false),
                 smooth_scroll_overscan: AtomicBool::new(false),
                 visible: AtomicBool::new(true),
+                #[cfg(test)]
+                scroll_sends: [AtomicUsize::new(0), AtomicUsize::new(0)],
                 #[cfg(test)]
                 processed_output_bytes: AtomicUsize::new(0),
                 #[cfg(test)]
@@ -757,17 +762,26 @@ impl GhosttySession {
     }
 
     pub(super) fn scroll(&self, scroll: ghostty::Scroll) -> bool {
+        #[cfg(test)]
+        self.inner.scroll_sends[0].fetch_add(1, Ordering::Relaxed);
         self.inner
             .mailbox
             .try_send_control(RuntimeMessage::Scroll(scroll))
             .is_ok()
     }
 
-    pub(super) fn scroll_to_viewport_row(&self, row: usize) -> bool {
-        self.inner
+    pub(super) fn scroll_to_viewport_row(&self, row: usize) -> Result<(), ScrollRefusal> {
+        #[cfg(test)]
+        self.inner.scroll_sends[1].fetch_add(1, Ordering::Relaxed);
+        match self
+            .inner
             .mailbox
             .try_send_control(RuntimeMessage::ScrollToViewportRow(row))
-            .is_ok()
+        {
+            Ok(()) => Ok(()),
+            Err(TrySendError::Full(_)) => Err(ScrollRefusal::Full),
+            Err(TrySendError::Disconnected(_)) => Err(ScrollRefusal::Disconnected),
+        }
     }
 
     pub(super) fn press_selection(&self, kind: SelectionKind, point: Point, position: (f32, f32)) {
@@ -1174,6 +1188,14 @@ impl GhosttySession {
     }
 
     #[cfg(test)]
+    pub(super) fn scroll_sends_for_test(&self) -> (usize, usize) {
+        (
+            self.inner.scroll_sends[0].load(Ordering::Relaxed),
+            self.inner.scroll_sends[1].load(Ordering::Relaxed),
+        )
+    }
+
+    #[cfg(test)]
     pub(super) fn stall_runtime_for_test(&self, duration: Duration) {
         let _ = self
             .inner
@@ -1278,12 +1300,19 @@ fn apply_smooth_scroll_overscan(inner: &SessionInner, terminal: &mut ghostty::Di
     if !inner.smooth_scroll_overscan.load(Ordering::Acquire) {
         return;
     }
-    let (above, below) = SMOOTH_SCROLL_OVERSCAN;
-    if let Err(error) = terminal.set_overscan(above, below) {
-        log::warn!(
-            target: "paneflow::terminal::ghostty",
-            "Ghostty smooth-scroll overscan could not be requested: {error}"
-        );
+    request_overscan(terminal, SMOOTH_SCROLL_OVERSCAN);
+}
+
+fn request_overscan(terminal: &mut ghostty::DisplayTerminal, (above, below): (u16, u16)) -> bool {
+    match terminal.set_overscan(above, below) {
+        Ok(()) => true,
+        Err(error) => {
+            log::warn!(
+                target: "paneflow::terminal::ghostty",
+                "Ghostty smooth-scroll overscan could not be requested: {error}"
+            );
+            false
+        }
     }
 }
 
@@ -1480,6 +1509,19 @@ mod tests {
             runtime_pending.mailbox.try_recv(),
             Err(std::sync::mpsc::TryRecvError::Empty)
         ));
+    }
+
+    #[test]
+    fn a_refused_overscan_request_keeps_the_previous_overscan() {
+        let size = window_size(TerminalWindowSize::new(20, 4, 8, 16)).unwrap();
+        let mut terminal =
+            ghostty::DisplayTerminal::new(size, 100, ghostty::TerminalAppearance::default())
+                .unwrap();
+        assert!(request_overscan(&mut terminal, SMOOTH_SCROLL_OVERSCAN));
+        let accepted = terminal.overscan_request().unwrap();
+        assert_eq!((accepted.above, accepted.below), (10, 10));
+        assert!(!request_overscan(&mut terminal, (u16::MAX, 3)));
+        assert_eq!(terminal.overscan_request().unwrap(), accepted);
     }
 
     #[test]

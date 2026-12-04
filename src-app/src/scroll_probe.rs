@@ -215,35 +215,22 @@ const STALE_AFTER_US: u64 = 500_000;
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub(crate) struct TerminalTrack {
     armed: bool,
-    base_rows: f64,
-    sent_rows: i64,
     last_painted: Option<f64>,
     still_since_us: u64,
 }
 
 impl TerminalTrack {
-    pub(crate) fn arm(&mut self, published_rows: usize) {
+    pub(crate) fn arm(&mut self) {
         if !self.armed {
             *self = Self {
                 armed: true,
-                base_rows: published_rows as f64,
                 ..Self::default()
             };
         }
     }
 
-    pub(crate) fn rows_sent(&mut self, rows: i32) {
-        if self.armed {
-            self.sent_rows += i64::from(rows);
-        }
-    }
-
     pub(crate) fn armed(&self) -> bool {
         self.armed
-    }
-
-    pub(crate) fn target_rows(&self, history: usize) -> f64 {
-        (self.base_rows + self.sent_rows as f64).clamp(0.0, history as f64)
     }
 
     pub(crate) fn painted(&mut self, painted: f64, target: f64, at_us: u64) {
@@ -367,9 +354,7 @@ mod tests {
     #[test]
     fn the_track_disarms_once_two_frames_rest_on_the_target() {
         let mut track = TerminalTrack::default();
-        track.arm(4);
-        track.rows_sent(3);
-        assert_eq!(track.target_rows(100), 7.0);
+        track.arm();
         track.painted(68.0, 119.0, 16_000);
         assert!(track.armed());
         track.painted(119.0, 119.0, 32_000);
@@ -381,8 +366,7 @@ mod tests {
     #[test]
     fn a_view_held_off_its_target_disarms_once_it_has_been_still_for_a_while() {
         let mut track = TerminalTrack::default();
-        track.arm(0);
-        track.rows_sent(3);
+        track.arm();
         track.painted(0.0, 51.0, 0);
         track.painted(0.0, 51.0, 100_000);
         assert!(
@@ -391,15 +375,5 @@ mod tests {
         );
         track.painted(0.0, 51.0, 600_000);
         assert!(!track.armed());
-    }
-
-    #[test]
-    fn the_target_stays_within_the_history() {
-        let mut track = TerminalTrack::default();
-        track.arm(2);
-        track.rows_sent(-5);
-        assert_eq!(track.target_rows(100), 0.0);
-        track.rows_sent(500);
-        assert_eq!(track.target_rows(100), 100.0);
     }
 }

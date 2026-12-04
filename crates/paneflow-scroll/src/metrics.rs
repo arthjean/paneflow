@@ -32,6 +32,7 @@ pub enum RestRule {
     #[default]
     Nearest,
     Onward,
+    Beyond,
 }
 
 impl RestRule {
@@ -53,10 +54,18 @@ impl RestRule {
         let rows = intent / quantum;
         let whole = match self {
             Self::Nearest => rows.round(),
-            Self::Onward if rows >= 0.0 => (rows - ROW_SLACK).ceil(),
-            Self::Onward => (rows + ROW_SLACK).floor(),
+            Self::Onward | Self::Beyond if rows >= 0.0 => (rows - ROW_SLACK).ceil(),
+            Self::Onward | Self::Beyond => (rows + ROW_SLACK).floor(),
         };
         whole * quantum
+    }
+
+    pub fn shortfall(self, rest: f64, expected: f64) -> f64 {
+        let off = rest - expected;
+        match self {
+            Self::Beyond if off * expected.signum() >= 0.0 => 0.0,
+            _ => off,
+        }
     }
 }
 
@@ -250,7 +259,11 @@ pub fn score(log: &[FrameRecord], expectation: &Expectation) -> Verdict {
     let expected_distance = rest.map(|_| expectation.rest.expected(intent, quantum));
     let m3 = rest_position
         .zip(expected_distance)
-        .map(|(position, expected)| position - expectation.start - expected);
+        .map(|(position, expected)| {
+            expectation
+                .rest
+                .shortfall(position - expectation.start, expected)
+        });
     let m4 = rest_position.map(|position| quantum_offset(position, quantum));
     let m5 = rest.map_or(0, |index| {
         frames[index + 1..]

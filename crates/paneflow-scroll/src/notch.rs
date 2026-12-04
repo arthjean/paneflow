@@ -124,7 +124,7 @@ impl NotchGlide {
             self.carry = 0.0;
         }
         let base = if onward { self.target() } else { self.position };
-        let mut target = self.retarget(base + self.carry + distance, max);
+        let mut target = self.retarget(base + self.carry + distance, direction, max);
         if reversing && (target - self.position) * direction <= 0.0 {
             target = self.next_quantum(direction, max);
             self.carry = 0.0;
@@ -187,8 +187,8 @@ impl NotchGlide {
         self.rest_at(target);
     }
 
-    fn retarget(&mut self, intent: f64, max: f64) -> f64 {
-        let snapped = self.grid.snap(intent);
+    fn retarget(&mut self, intent: f64, direction: f64, max: f64) -> f64 {
+        let snapped = self.grid.snap_toward(intent, direction);
         let bounded = clamp_to(snapped, max);
         self.carry = if bounded == snapped {
             intent - snapped
