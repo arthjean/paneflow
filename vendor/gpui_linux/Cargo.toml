@@ -37,6 +37,16 @@
 #   Upstream only updated the geometry on a configure, so a window that got
 #   no later configure (a second window on sway) kept a geometry covering the
 #   whole surface and showed its transparent inset as an opaque black frame.
+# - src/linux/wayland/client.rs: the wl_pointer axis handling (axis_source,
+#   axis, axis_discrete, axis_value120, axis_stop, frame, and a reset on
+#   leave) feeds `paneflow_scroll::AxisInterpreter`, the tested pure
+#   frame-grouping and phase logic of the path dependency `paneflow-scroll`
+#   (crates/paneflow-scroll/src/wayland_axis.rs). A finger or continuous
+#   stroke now reaches the app as Started, Moved, then Ended on axis_stop;
+#   upstream marked every scroll event Moved and ignored axis_stop, so the
+#   app could not tell when the fingers lifted. Wheel deltas, the times-3
+#   pixel factor, Shift routing and the axis inversion are unchanged; a frame
+#   whose values are all 0 no longer emits an empty event.
 # - rustfmt.toml is a copy of the Zed root rustfmt.toml (edition and style
 #   edition 2024). The Windows CI leg runs `cargo fmt --all --check`, which
 #   also formats this path dependency, so the copy keeps upstream's rules
@@ -114,6 +124,7 @@ smol = "2.0"
 strum = { version = "0.28", features = ["derive"] }
 url = "2.2"
 uuid = { version = "1.1", features = ["serde"] }
+paneflow-scroll = { path = "../../crates/paneflow-scroll" }
 
 # Always used
 oo7 = { git = "https://github.com/zed-industries/oo7", rev = "731c1215edb6905876c6137ab300428c7b8d7c13", version = "0.6", default-features = false, features = [

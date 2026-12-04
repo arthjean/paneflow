@@ -2405,6 +2405,7 @@ dependencies = [
  "notify-rust",
  "oo7",
  "open",
+ "paneflow-scroll",
  "parking_lot",
  "raw-window-handle",
  "smallvec",
