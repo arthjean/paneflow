@@ -35,6 +35,7 @@ members = [
     "crates/paneflow-telemetry",
     "crates/paneflow-terminal-ghostty",
     "crates/paneflow-textdiff",
+    "crates/paneflow-wayland-inject",
     "src-app",
 ]
 # Scope bare `cargo run` / `cargo build` / `cargo test` to the desktop app.

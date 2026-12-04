@@ -4965,6 +4965,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "paneflow-wayland-inject"
+version = "0.20.0"
+dependencies = [
+ "anyhow",
+ "wayland-client",
+ "wayland-protocols-wlr",
+]
+
+[[package]]
 name = "parking"
 version = "2.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
