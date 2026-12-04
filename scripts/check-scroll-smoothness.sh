@@ -17,7 +17,8 @@ tasks/evidence/smooth-scroll/<date>/ (local, untracked evidence). The pixel
 oracle then reaches one scroll position by two instant routes (one 6-line wheel
 event, two 3-line events), captures the display at rest after each with
 agent-desktop (ImageMagick import when agent-desktop cannot capture, its error
-code kept as agent-desktop-error.json) and requires 0 differing pixels.
+code kept as agent-desktop-error.json), once the terminal scrollbar has held and
+faded out, and requires 0 differing pixels, counted exactly per pixel.
 
   --record-only     exit 0 once the report is written, even when a target fails (baseline runs)
   --out <dir>       write the evidence there instead
@@ -63,7 +64,7 @@ done
 unset WAYLAND_DISPLAY
 
 tools="Xvfb jq"
-[ "$skip_pixels" = false ] && tools="$tools agent-desktop import compare"
+[ "$skip_pixels" = false ] && tools="$tools agent-desktop import"
 [ "$headed_wheel" = true ] && tools="$tools agent-desktop"
 for tool in $tools; do
   if ! command -v "$tool" >/dev/null 2>&1; then
@@ -79,6 +80,20 @@ for candidate in /usr/share/vulkan/icd.d/lvp_icd.x86_64.json /usr/share/vulkan/i
     break
   fi
 done
+imagemagick=""
+if [ "$skip_pixels" = false ]; then
+  for candidate in magick convert; do
+    if command -v "$candidate" >/dev/null 2>&1; then
+      imagemagick=$candidate
+      break
+    fi
+  done
+  if [ -z "$imagemagick" ]; then
+    echo "::error::ImageMagick (magick or convert) is not installed; the pixel oracle cannot run" >&2
+    exit 2
+  fi
+fi
+
 if [ -z "$icd" ]; then
   echo "::error::no Mesa lavapipe Vulkan ICD found (mesa-vulkan-drivers); the smoothness check cannot run" >&2
   exit 2
@@ -323,9 +338,11 @@ replay_at_rest() {
   local events=$1
   jq -cn --argjson id "$surface" --argjson events "$events" '{surface_id: $id, from_bottom: true, events: $events}' >"$work/pixel-request.json"
   pf api call debug.scroll_replay --args "@$work/pixel-request.json" >/dev/null
-  sleep 1
+  sleep "$rest_after_replay_s"
 }
 
+scrollbar_hold_and_fade_s=1.2
+rest_after_replay_s=$(awk -v settled="$scrollbar_hold_and_fade_s" 'BEGIN { printf "%.1f", settled + 0.8 }')
 pixels='{"ran": false}'
 if [ "$skip_pixels" = false ]; then
   echo "== pixel oracle: one 6-line event and two 3-line events must rest on identical pixels"
@@ -333,12 +350,11 @@ if [ "$skip_pixels" = false ]; then
   route_one=$(capture_display "$out/pixels-one-event.png")
   replay_at_rest '[{"t_us":0,"kind":"lines","dx":0,"dy":3,"phase":"moved","source":"wheel"},{"t_us":50000,"kind":"lines","dx":0,"dy":3,"phase":"moved","source":"wheel"}]'
   route_two=$(capture_display "$out/pixels-two-events.png")
-  set +e
-  differing=$(compare -metric AE "$out/pixels-one-event.png" "$out/pixels-two-events.png" "$out/pixels-diff.png" 2>&1 >/dev/null)
-  set -e
-  differing=${differing%% *}
+  differing=$("$imagemagick" "$out/pixels-one-event.png" "$out/pixels-two-events.png" -alpha off \
+    -compose difference -composite -separate -evaluate-sequence max -threshold 0 \
+    -write "$out/pixels-diff.png" -format '%[fx:round(mean*w*h)]' info: 2>&1 || true)
   if ! [[ "$differing" =~ ^[0-9]+$ ]]; then
-    echo "::error::ImageMagick compare did not report a pixel count ($differing)" >&2
+    echo "::error::ImageMagick did not count the differing pixels ($differing)" >&2
     exit 1
   fi
   pixels=$(jq -cn --argjson differing "$differing" --arg one "$route_one" --arg two "$route_two" \
