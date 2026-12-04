@@ -42,7 +42,8 @@ focused library crates:
 | `paneflow-colrv1` | `crates/paneflow-colrv1/` | COLRv1 color-glyph rasterizer (skrifa paint graph onto tiny-skia, gradients interpolated in linear light) called by the vendored `vendor/gpui_wgpu` Linux text system, whose swash backend reads only COLRv0 and CBDT emoji |
 | `paneflow-highlights` | `crates/paneflow-highlights/` | Pierre's 152 lexers (`@pierre/highlights`) translated to C by wasm2c, compiled by `cc` with bounds-checked memory and no signal handlers, behind a safe live-tokenizer API with byte ranges; layer 1 of the editor's highlighting |
 | `paneflow-lsp` | `crates/paneflow-lsp/` | Minimal Language Server Protocol client for semantic tokens: `Content-Length` framing with a 64 MiB message cap, one server per (server id, Files dock root) on background threads, one automatic restart, `shutdown` then `exit` then a kill after 5 s, incremental document sync in the negotiated `utf-8` or `utf-16` encoding, semantic token requests (`full` after `didOpen`, `full/delta` from the last `resultId`, `range` for the visible rows on a range-only server, one request in flight per document plus one follow-up, every open document again on `workspace/semanticTokens/refresh`, `$/cancelRequest` on close) decoded off the render thread into per-line byte ranges and never delivered for an older document revision, command resolution from `PATH` or an absolute path only, and the per-root consent store `~/.paneflow/language-server-trust.json` |
-| `paneflow-scroll` | `crates/paneflow-scroll/` | GPU-free scroll model with injected time: the notch glide, the touchpad tracker, the Linux fling, the per-platform motion policy and the `Scroller` that combines them, plus the input traces, frame logs, seeded generators and the M1 to M8 metrics (`scroll-metrics`) that score them; see "Scroll model" |
+| `paneflow-scroll` | `crates/paneflow-scroll/` | GPU-free scroll model with injected time: the notch glide, the touchpad tracker, the Linux fling, the per-platform motion policy and the `Scroller` that combines them, the Wayland axis-frame interpreter the vendored `gpui_linux` calls, plus the input traces, frame logs, seeded generators and the M1 to M8 metrics (`scroll-metrics`) that score them; see "Scroll model" |
+| `paneflow-wayland-inject` | `crates/paneflow-wayland-inject/` | Development injector for `scripts/check-scroll-wayland.sh`: sends a finger stroke or wheel notches through `zwlr_virtual_pointer_v1` to the compositor of `WAYLAND_DISPLAY`; a stub that exits 2 off Linux |
 | `paneflow-telemetry` | `crates/paneflow-telemetry/` | Opt-in telemetry plumbing (no event leaves the machine unless consent resolves to `true`) |
 
 `src-app` is the default workspace member, so bare `cargo run` starts the
@@ -115,6 +116,23 @@ quantum, a whole terminal row or a whole device pixel (`Grid`).
   forwarding, instant notches, a glide, resampling (with Paneflow's own fling,
   the system's, or none) and direct application. `Scroller` applies it and
   hands the position between the glide and the tracker.
+
+- **Wayland phases** (`wayland_axis::AxisInterpreter`). The vendored
+  `gpui_linux` Wayland client hands every `wl_pointer` axis event to this pure
+  interpreter and emits what it returns when the `frame` closes. A frame from
+  a `finger` or `continuous` source starts a gesture (`Started`), later frames
+  move it, and the frame carrying `axis_stop` ends it (`Ended`); a pointer
+  `leave` drops a gesture whose stop will never come. Wheel frames stay line
+  deltas (`value120 / 120` or `axis_discrete` times 3 lines) with phase
+  `Moved`, touchpad values stay pixels times 3, Shift routes vertical values
+  horizontally, and a frame whose values are all 0 emits nothing. A `Started`
+  or `Ended` event can carry motion, as a Windows precision-touchpad
+  `Started` does, so every consumer applies its delta. X11 has no phases and is unchanged. `scripts/check-scroll-wayland.sh` proves the path
+  end to end: it starts sway headless, runs the debug desktop on it with the
+  input recorder, and sends a finger stroke and wheel notches through
+  `zwlr_virtual_pointer_v1` (`crates/paneflow-wayland-inject`, a stub off
+  Linux). That protocol cannot send `axis_value120`, so its arithmetic rests
+  on the interpreter's unit tests.
 
 `simulate::replay` drives a `Scroller` with a suite trace on a frame clock
 whose ticks sit 1 ms after the frame boundary, the order in which a real event

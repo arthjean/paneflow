@@ -25,10 +25,10 @@
     {
       "id": "EP-003",
       "title": "Linux Input Fidelity",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "stories_total": 3,
-      "stories_done": 0
+      "stories_done": 3
     },
     {
       "id": "EP-004",
@@ -242,41 +242,41 @@
       "id": "US-013",
       "title": "Pure Wayland axis-frame interpreter",
       "epic": "EP-003",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [
         "US-001"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-04",
+      "completed_at": "2026-12-04",
+      "reviewed_at": "2026-12-04"
     },
     {
       "id": "US-014",
       "title": "Wire the interpreter into the vendored Wayland backend",
       "epic": "EP-003",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [
         "US-013"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-04",
+      "completed_at": "2026-12-04",
+      "reviewed_at": "2026-12-04"
     },
     {
       "id": "US-015",
       "title": "Headless sway end-to-end check",
       "epic": "EP-003",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P1",
       "blocked_by": [
         "US-014",
         "US-003"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-04",
+      "completed_at": "2026-12-04",
+      "reviewed_at": "2026-12-04"
     },
     {
       "id": "US-016",

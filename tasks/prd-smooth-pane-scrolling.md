@@ -515,16 +515,16 @@ Wayland scroll events reach Paneflow with real gesture phases, so the model know
 **Dependencies:** Blocked by US-001
 
 **Acceptance Criteria:**
-- [ ] Given frames of `axis_value120` events from a wheel source, when interpreted, then each frame yields line deltas of `value120 / 120 * 3` per axis with phase `Moved`.
-- [ ] Given the first frame of `axis` events from a `finger` or `continuous` source after no gesture, when interpreted, then it yields a pixel delta of `value * 3` with phase `Started`.
-- [ ] Given later frames of the same gesture, when interpreted, then they yield phase `Moved`.
-- [ ] Given a frame containing `axis_stop` for a finger gesture, when interpreted, then it yields phase `Ended`.
-- [ ] Given a finger frame after an `Ended`, when interpreted, then it yields `Started`.
-- [ ] Given a frame with vertical and horizontal values, when interpreted, then it yields one event carrying both components.
-- [ ] Given Shift held, when a vertical value is interpreted, then it is emitted horizontally, as today.
-- [ ] Given an `axis_stop` with no gesture under way, when interpreted, then no event is emitted.
-- [ ] Given a frame with no axis data, when interpreted, then no event is emitted.
-- [ ] Given a `value120` of 0, when interpreted, then no event is emitted.
+- [x] Given frames of `axis_value120` events from a wheel source, when interpreted, then each frame yields line deltas of `value120 / 120 * 3` per axis with phase `Moved`.
+- [x] Given the first frame of `axis` events from a `finger` or `continuous` source after no gesture, when interpreted, then it yields a pixel delta of `value * 3` with phase `Started`.
+- [x] Given later frames of the same gesture, when interpreted, then they yield phase `Moved`.
+- [x] Given a frame containing `axis_stop` for a finger gesture, when interpreted, then it yields phase `Ended`.
+- [x] Given a finger frame after an `Ended`, when interpreted, then it yields `Started`.
+- [x] Given a frame with vertical and horizontal values, when interpreted, then it yields one event carrying both components.
+- [x] Given Shift held, when a vertical value is interpreted, then it is emitted horizontally, as today.
+- [x] Given an `axis_stop` with no gesture under way, when interpreted, then no event is emitted.
+- [x] Given a frame with no axis data, when interpreted, then no event is emitted.
+- [x] Given a `value120` of 0, when interpreted, then no event is emitted.
 
 #### US-014: Wire the interpreter into the vendored Wayland backend
 **Description:** As a Linux Wayland user, I want my touchpad gestures to carry their start and end, so that Paneflow can fling and settle them.
@@ -533,13 +533,15 @@ Wayland scroll events reach Paneflow with real gesture phases, so the model know
 **Dependencies:** Blocked by US-013
 
 **Acceptance Criteria:**
-- [ ] Given `vendor/gpui_linux/src/linux/wayland/client.rs`, when a `wl_pointer` frame closes, then the emitted `ScrollEvent` takes its delta kind and `touch_phase` from the interpreter.
-- [ ] Given the vendored manifest, when the patch lands, then its header lists the scroll change.
-- [ ] Given the vendored manifest, when the patch lands, then it declares the path dependency on `paneflow-scroll` and the header names it.
-- [ ] Given `git diff --stat` of `vendor/gpui_linux` against the commit before this story, when inspected, then it lists only `src/linux/wayland/client.rs` and `Cargo.toml`.
-- [ ] Given the vendored sources, when `cargo fmt --all --check` runs, then it passes.
-- [ ] Given a compositor binding `wl_pointer` below version 5 (no `axis_source`, no `axis_stop`), when the pointer scrolls, then events are identical to today's (`Pixels` or `Lines`, phase `Moved`).
-- [ ] Given the X11 backend, when the pointer scrolls, then its events are unchanged.
+- [x] Given `vendor/gpui_linux/src/linux/wayland/client.rs`, when a `wl_pointer` frame closes, then the emitted `ScrollEvent` takes its delta kind and `touch_phase` from the interpreter.
+- [x] Given the vendored manifest, when the patch lands, then its header lists the scroll change.
+- [x] Given the vendored manifest, when the patch lands, then it declares the path dependency on `paneflow-scroll` and the header names it.
+- [x] Given `git diff --stat` of `vendor/gpui_linux` against the commit before this story, when inspected, then it lists only `src/linux/wayland/client.rs` and `Cargo.toml`.
+- [x] Given the vendored sources, when `cargo fmt --all --check` runs, then it passes.
+- [x] Given a compositor binding `wl_pointer` below version 5 (no `axis_source`, no `axis_stop`), when the pointer scrolls, then events are identical to today's (`Pixels` or `Lines`, phase `Moved`). Technical correction (EP-003, 2026-12-04): the vendored client refuses a `wl_seat` below version 5 (`wl_seat_version`, `client.rs:940-951`, it relies on `wl_pointer.frame`), so no pointer exists there and the case cannot occur. The reachable analogue, a v5+ compositor that never sends `axis_source`, keeps today's behavior (the source stays `Wheel`, so `axis` values are ignored and discrete notches give `Lines` with phase `Moved`), proven by `wayland_axis::tests::without_any_axis_source_the_source_stays_wheel_as_upstream`.
+- [x] Given the X11 backend, when the pointer scrolls, then its events are unchanged.
+
+Review correction (2026-12-04, US-014): the terminal's scroll handler (`src-app/src/terminal/input.rs`, `handle_scroll_wheel`) returned on every `Started`, `Ended` and `Cancelled` event and kept only `Moved` deltas. Upstream marked every Wayland event `Moved`, so nothing was lost; with the interpreter the first frame of each stroke arrives as `Started` and a stop frame that still moves arrives as `Ended`, and the terminal dropped both (a three-frame stroke moved 1 row instead of 3). The same drop already affected Windows precision-touchpad strokes, whose first event is `Started` with motion (`gpui_windows` `direct_manipulation.rs`), and any macOS `Began` event with motion, which GPUI maps to `Started`; neither was observed on hardware in this review. The handler now applies the delta of any phase and returns early only on an empty `Started`, `Ended` or `Cancelled`, proven through the interpreter by `terminal::view::tests::a_wayland_finger_stroke_moves_by_every_frame_including_its_start_and_end`. EP-004 replaces this handler with the shared model, which already applies `Started` and `Ended` deltas (`Scroller::track`).
 
 #### US-015: Headless sway end-to-end check
 **Description:** As a Paneflow developer, I want an automated check that real Wayland scroll protocol traffic reaches the terminal with the right phases, so that the vendored patch cannot silently regress.
@@ -548,12 +550,12 @@ Wayland scroll events reach Paneflow with real gesture phases, so the model know
 **Dependencies:** Blocked by US-014, US-003
 
 **Acceptance Criteria:**
-- [ ] Given a Linux host with sway, when `scripts/check-scroll-wayland.sh` runs, then it starts sway headless with lavapipe and launches the debug instance with an isolated `PANEFLOW_HOME`.
-- [ ] Given the instance under sway, when a dev injector sends a finger stroke (`axis_source` finger, axis values, frames, `axis_stop`) through `zwlr_virtual_pointer_v1`, then the recorder trace shows `Started`, at least one `Moved`, and `Ended`.
-- [ ] Given the instance under sway, when the injector sends wheel notches (`axis_discrete`), then the recorder trace shows line deltas with phase `Moved`.
-- [ ] Given the injector, when it is built on macOS or Windows, then its workspace member compiles to a stub.
-- [ ] Given `value120` is not in `zwlr_virtual_pointer_v1`, when the check reports, then it states that `value120` is covered by US-013's unit tests only.
-- [ ] Given sway is not installed, when the script runs, then it exits with status 2 and the message "sway not installed", which is never reported as a pass.
+- [x] Given a Linux host with sway, when `scripts/check-scroll-wayland.sh` runs, then it starts sway headless with lavapipe and launches the debug instance with an isolated `PANEFLOW_HOME`.
+- [x] Given the instance under sway, when a dev injector sends a finger stroke (`axis_source` finger, axis values, frames, `axis_stop`) through `zwlr_virtual_pointer_v1`, then the recorder trace shows `Started`, at least one `Moved`, and `Ended`.
+- [x] Given the instance under sway, when the injector sends wheel notches (`axis_discrete`), then the recorder trace shows line deltas with phase `Moved`.
+- [x] Given the injector, when it is built on macOS or Windows, then its workspace member compiles to a stub.
+- [x] Given `value120` is not in `zwlr_virtual_pointer_v1`, when the check reports, then it states that `value120` is covered by US-013's unit tests only.
+- [x] Given sway is not installed, when the script runs, then it exits with status 2 and the message "sway not installed", which is never reported as a pass.
 
 ---
 
