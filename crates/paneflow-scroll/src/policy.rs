@@ -82,11 +82,10 @@ pub fn behavior(situation: Situation) -> Behavior {
     match (reduce_motion, platform, kind) {
         (true, _, InputKind::Notch) => Behavior::Instant,
         (true, _, InputKind::Precise) => Behavior::Direct,
-        (false, Platform::LinuxWayland, InputKind::Notch) => Behavior::Glide,
-        (false, Platform::LinuxWayland, InputKind::Precise) => {
+        (false, Platform::LinuxWayland | Platform::LinuxX11, InputKind::Notch) => Behavior::Glide,
+        (false, Platform::LinuxWayland | Platform::LinuxX11, InputKind::Precise) => {
             Behavior::Resample(FlingSource::Paneflow)
         }
-        (false, Platform::LinuxX11, _) => Behavior::Glide,
         (false, Platform::MacOs, InputKind::Notch) => Behavior::Instant,
         (false, Platform::MacOs, InputKind::Precise) => Behavior::Resample(FlingSource::System),
         (false, Platform::Windows, InputKind::Notch) => Behavior::Glide,

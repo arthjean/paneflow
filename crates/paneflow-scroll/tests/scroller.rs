@@ -67,21 +67,24 @@ fn turning_reduce_motion_on_mid_glide_lands_on_the_target_at_once() {
 }
 
 #[test]
-fn x11_touchpad_input_glides_like_notches() {
+fn x11_finger_input_moves_exactly_like_wayland() {
     let stroke = suite()
         .into_iter()
         .find(|trace| trace.family == Family::Stroke)
         .unwrap();
-    let mut scroller = Scroller::new(Grid::rows(ROW, 1.0), Platform::LinuxX11, 0.0);
-    let behavior = scroller.input(input(0, 12.0, InputKind::Precise, Phase::Moved), ROOMY);
-    assert_eq!(behavior, Behavior::Glide);
-    let log = replay(
-        &mut scroller,
-        &stroke.events,
-        FrameClock { hz: 60.0 },
-        &setup(),
-    );
-    let rest = log.last().unwrap().painted;
+    let log = |platform| {
+        let mut scroller = Scroller::new(Grid::rows(ROW, 1.0), platform, 0.0);
+        replay(
+            &mut scroller,
+            &stroke.events,
+            FrameClock { hz: 60.0 },
+            &setup(),
+        )
+    };
+    let x11 = log(Platform::LinuxX11);
+    assert!(!x11.is_empty());
+    assert_eq!(x11, log(Platform::LinuxWayland));
+    let rest = x11.last().unwrap().painted;
     assert_eq!(rest, (rest / ROW).round() * ROW);
 }
 

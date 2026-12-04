@@ -8,6 +8,7 @@ use collections::HashMap;
 use core::str;
 use gpui::{Capslock, GraphicalEnvironment};
 use gpui_util::ResultExt as _;
+use paneflow_scroll::{AxisEvent, DeltaKind, Phase, X11ScrollDevice, X11ScrollInterpreter};
 use http_client::Url;
 use log::Level;
 use smallvec::SmallVec;
@@ -163,6 +164,7 @@ pub struct Xdnd {
 struct PointerDeviceState {
     horizontal: ScrollAxisState,
     vertical: ScrollAxisState,
+    scroll: X11ScrollInterpreter,
 }
 
 #[derive(Debug, Default)]
@@ -1386,13 +1388,11 @@ impl X11Client {
 
                 state = self.0.borrow_mut();
                 if let Some(pointer) = state.pointer_device_states.get_mut(&event.sourceid) {
-                    let scroll_delta = get_scroll_delta_and_update_state(pointer, &event);
+                    let scroll = get_scroll_delta_and_update_state(pointer, &event);
                     drop(state);
-                    if let Some(scroll_delta) = scroll_delta {
-                        window.handle_input(PlatformInput::Scroll(make_scroll_wheel_event(
-                            position,
-                            scroll_delta,
-                            modifiers,
+                    if let Some(scroll) = scroll {
+                        window.handle_input(PlatformInput::Scroll(make_axis_scroll_event(
+                            position, scroll, modifiers,
                         )));
                     }
                 }
@@ -1447,6 +1447,15 @@ impl X11Client {
                 let mut state = self.0.borrow_mut();
                 if let Some(pointer) = state.pointer_device_states.get_mut(&event.sourceid) {
                     reset_pointer_device_scroll_positions(pointer);
+                }
+            }
+            Event::XinputProperty(event) => {
+                let mut state = self.0.borrow_mut();
+                let device = scroll_device_of(&state.xcb_connection, event.deviceid);
+                if let Some(pointer) = state.pointer_device_states.get_mut(&event.deviceid)
+                    && pointer.scroll.device() != device
+                {
+                    pointer.scroll = X11ScrollInterpreter::new(device, SCROLL_LINES);
                 }
             }
             Event::XinputGesturePinchBegin(event) => {
@@ -2502,6 +2511,10 @@ fn current_pointer_device_states(
                         PointerDeviceState {
                             horizontal: horizontal.unwrap_or_else(Default::default),
                             vertical: vertical.unwrap_or_else(Default::default),
+                            scroll: X11ScrollInterpreter::new(
+                                scroll_device_of(xcb_connection, info.deviceid),
+                                SCROLL_LINES,
+                            ),
                         },
                     ))
                 }
@@ -2538,6 +2551,7 @@ fn reset_all_pointer_device_scroll_positions(
 }
 
 fn reset_pointer_device_scroll_positions(pointer: &mut PointerDeviceState) {
+    pointer.scroll.reset();
     pointer.horizontal.scroll_value = None;
     pointer.vertical.scroll_value = None;
 }
@@ -2546,13 +2560,83 @@ fn reset_pointer_device_scroll_positions(pointer: &mut PointerDeviceState) {
 fn get_scroll_delta_and_update_state(
     pointer: &mut PointerDeviceState,
     event: &xinput::MotionEvent,
-) -> Option<Point<f32>> {
+) -> Option<AxisEvent> {
     let delta_x = get_axis_scroll_delta_and_update_state(event, &mut pointer.horizontal);
     let delta_y = get_axis_scroll_delta_and_update_state(event, &mut pointer.vertical);
-    if delta_x.is_some() || delta_y.is_some() {
-        Some(Point::new(delta_x.unwrap_or(0.0), delta_y.unwrap_or(0.0)))
+    pointer.scroll.motion(
+        delta_x.map(|lines| lines / SCROLL_LINES),
+        delta_y.map(|lines| lines / SCROLL_LINES),
+    )
+}
+
+fn scroll_device_of(xcb_connection: &XCBConnection, device: xinput::DeviceId) -> X11ScrollDevice {
+    let methods = device_property(
+        xcb_connection,
+        device,
+        paneflow_scroll::x11_scroll::SCROLL_METHODS_AVAILABLE,
+    )
+    .and_then(|items| match items {
+        xinput::XIGetPropertyItems::Data8(methods) => Some(methods),
+        _ => None,
+    });
+    let pixel_distance = device_property(
+        xcb_connection,
+        device,
+        paneflow_scroll::x11_scroll::SCROLL_PIXEL_DISTANCE,
+    )
+    .and_then(|items| match items {
+        xinput::XIGetPropertyItems::Data32(distance) => distance.first().copied(),
+        _ => None,
+    });
+    X11ScrollDevice::classify(methods.as_deref(), pixel_distance)
+}
+
+fn device_property(
+    xcb_connection: &XCBConnection,
+    device: xinput::DeviceId,
+    name: &str,
+) -> Option<xinput::XIGetPropertyItems> {
+    let atom = xcb_connection
+        .intern_atom(true, name.as_bytes())
+        .ok()?
+        .reply()
+        .ok()?
+        .atom;
+    if atom == x11rb::NONE {
+        return None;
+    }
+    let property = xcb_connection
+        .xinput_xi_get_property(device, false, atom, x11rb::NONE, 0, 16)
+        .ok()?
+        .reply()
+        .ok()?;
+    Some(property.items)
+}
+
+fn make_axis_scroll_event(
+    position: Point<Pixels>,
+    scroll: AxisEvent,
+    modifiers: Modifiers,
+) -> gpui::ScrollEvent {
+    let (dx, dy) = if modifiers.shift {
+        (scroll.dy, 0.0)
     } else {
-        None
+        (scroll.dx, scroll.dy)
+    };
+    gpui::ScrollEvent {
+        position,
+        delta: match scroll.kind {
+            DeltaKind::Pixels => ScrollDelta::Pixels(point(px(dx), px(dy))),
+            DeltaKind::Lines => ScrollDelta::Lines(Point::new(dx, dy)),
+        },
+        modifiers,
+        touch_phase: match scroll.phase {
+            Phase::Started => TouchPhase::Started,
+            Phase::Moved => TouchPhase::Moved,
+            Phase::Ended => TouchPhase::Ended,
+            Phase::Cancelled => TouchPhase::Cancelled,
+        },
+        source: gpui::ScrollSource::Pointer,
     }
 }
 

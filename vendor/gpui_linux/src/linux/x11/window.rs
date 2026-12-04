@@ -772,7 +772,9 @@ impl X11WindowState {
                     &[xinput::EventMask {
                         deviceid: XINPUT_ALL_DEVICES,
                         mask: vec![
-                            xinput::XIEventMask::HIERARCHY | xinput::XIEventMask::DEVICE_CHANGED,
+                            xinput::XIEventMask::HIERARCHY
+                                | xinput::XIEventMask::DEVICE_CHANGED
+                                | xinput::XIEventMask::PROPERTY,
                         ],
                     }],
                 ),

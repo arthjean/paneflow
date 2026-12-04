@@ -24,9 +24,12 @@ fn linux_wayland_glides_notches_resamples_precise_input_and_flings_itself() {
 }
 
 #[test]
-fn linux_x11_glides_every_input_as_notches_without_a_fling() {
+fn linux_x11_glides_notches_and_resamples_finger_input_with_its_own_fling() {
     assert_eq!(ask(Platform::LinuxX11, InputKind::Notch), Behavior::Glide);
-    assert_eq!(ask(Platform::LinuxX11, InputKind::Precise), Behavior::Glide);
+    assert_eq!(
+        ask(Platform::LinuxX11, InputKind::Precise),
+        Behavior::Resample(FlingSource::Paneflow)
+    );
 }
 
 #[test]

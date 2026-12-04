@@ -15,6 +15,7 @@ pub mod simulate;
 pub mod suite;
 pub mod trace;
 pub mod wayland_axis;
+pub mod x11_scroll;
 
 pub use fling::{Fling, FlingTuning};
 pub use frame::FrameRecord;
@@ -30,3 +31,4 @@ pub use simulate::{Replay, replay};
 pub use suite::{Family, SuiteTrace, suite};
 pub use trace::{DeltaKind, InputRecord, Phase, Source};
 pub use wayland_axis::{Axis, AxisEvent, AxisInterpreter, AxisSource};
+pub use x11_scroll::{X11ScrollDevice, X11ScrollInterpreter};

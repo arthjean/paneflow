@@ -47,6 +47,20 @@
 #   app could not tell when the fingers lifted. Wheel deltas, the times-3
 #   pixel factor, Shift routing and the axis inversion are unchanged; a frame
 #   whose values are all 0 no longer emits an empty event.
+# - src/linux/x11/client.rs and src/linux/x11/window.rs: each XInput2 slave
+#   pointer is classified when it is listed, and again on an XI property
+#   event (the root window now selects XIEventMask::PROPERTY), from its
+#   "libinput Scroll Methods Available" and "libinput Scrolling Pixel
+#   Distance" properties, through `paneflow_scroll::X11ScrollInterpreter`
+#   (crates/paneflow-scroll/src/x11_scroll.rs). A device that scrolls with
+#   two fingers or the edge reaches the app as pixel deltas (valuator steps
+#   times the pixel distance times 3, the Wayland factor) with Started, Moved,
+#   then Ended on the motion whose scroll valuators do not move, which the
+#   libinput driver sends when the fingers lift. Upstream turned every scroll
+#   valuator into line deltas marked Moved, so a touchpad scrolled like a
+#   wheel and its end was never seen. Any other device, including synaptics,
+#   evdev and Xwayland pointers, keeps the upstream line deltas. Leave, focus
+#   out and device change reset the stroke without an Ended.
 # - rustfmt.toml is a copy of the Zed root rustfmt.toml (edition and style
 #   edition 2024). The Windows CI leg runs `cargo fmt --all --check`, which
 #   also formats this path dependency, so the copy keeps upstream's rules
