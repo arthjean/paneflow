@@ -38,7 +38,7 @@ The design has five parts:
 4. **The terminal's row-aware layer (EP-004, EP-005).** This is the part specific to Paneflow.
    - The terminal view keeps one absolute target position. The asynchronous libghostty runtime follows it through `ScrollToViewportRow`, re-sent on the next frame whenever the queue refuses it.
    - The painted shift is computed as target minus published position, clamped to the overscan rows captured above and below. That fixes the stutter and the lost rows.
-   - Notches glide and rest on a whole row. Touchpad strokes track per pixel and settle on the nearest row. A Linux fling lands exactly on a row by adjusting its decay target.
+   - Notches glide and rest on a whole row. Touchpad strokes track per pixel and settle on the first row not short of what the fingers sent, in the direction of motion. A Linux fling lands exactly on a row by adjusting its decay target.
    - Programs that read the wheel (mouse reporting, alternate scroll) keep today's translation untouched.
 5. **The other panes (EP-006), then hardware proof on macOS (EP-007) and Windows (EP-008).** The settings widget moves onto the crate, then the markdown viewer, diff body, code editor and file tree adopt it. Real device traces (EP-009) are optional and wait for Arthur's recording.
 
@@ -61,7 +61,7 @@ Arthur requires automation first:
 
 | Goal | Baseline | Target | Measured by |
 |---|---|---|---|
-| Wheel notches move smoothly | A notch moves its whole distance in 1 frame (`input.rs:1492-1498`) | Lone notch: M6 = 1 and M1 = 0. Steady spin: M2 at most 0.20 | check script (US-005) on the replay suite |
+| Wheel notches move smoothly | A notch moves its whole distance in 1 frame (`input.rs:1492-1498`) | Lone notch: M6 = 1 and M1 = 0. Spin: M2 at most P3 | check script (US-005) on the replay suite |
 | No stutter from the async engine | Unmeasured; the race exists in code | M8 = 0 | probe (US-003) |
 | Panes rest crisp | Touchpad can rest at a fractional row (`input.rs:1475`) | M4 = 0 (terminal: whole row; other panes: whole device pixel) | probe |
 | No lost distance | Rows dropped when the control queue is full | M3 = 0 for every trace, and in the full-queue test | probe and view test |
@@ -78,14 +78,16 @@ Review correction (2026-12-04): the baseline's I1 window before the suite was no
 Each metric is computed by `scroll-metrics` (US-002) from a probe log.
 
 - **Painted position:** the published display offset in rows times the line height, plus the painted shift, in logical pixels from the live bottom (terminal), or the scroll offset (other panes).
-- **Steady window:** every frame from P2 (120 ms) after the first input to the last input. The first notch of a spin starts at rest (D2), so evenness is judged once the spin behavior applies.
+- **Steady window:** every frame after the second input up to the last input. The first input starts from rest (D2), so smoothness is judged once a second input shows the rate. Correction (EP-002, approved by Arthur 2026-12-04): the window used to open at P2 after the first input.
+- **Lag:** at a frame, the age of the oldest input whose cumulative distance the painted position has not reached yet; 0 when everything received is painted. It is measured over every frame from the first input to the last, and reported as the p95 and the maximum of a run.
+- **Smoothest path (oracle):** over the steady window, the path whose frame-to-frame steps have the least variation among every path that starts and ends where the painted path does, never shows an input before it arrives, and never lags more than the painted path's own maximum lag. It is the taut string through that corridor (`crates/paneflow-scroll/src/oracle.rs`), so it bounds what any model, even one knowing the future, can achieve at that lag.
 - **Rest:** the first frame after which the model requests no frame and the position sits on a quantum.
 
 The metrics:
 
 - **M1 backward steps:** frames whose painted position moves against the input direction of the current run of inputs. Target 0.
-- **M2 evenness:** max over the steady window of `|step / mean_step - 1|`; a zero step counts. Target at most 0.20 (P3) for constant-rate input.
-- **M3 conservation:** rest position minus the expected distance (the sum of input, rounded to the quantum per D15). Target 0.
+- **M2 regret:** over the steady window, the coefficient of variation of the painted steps (their standard deviation over their mean) minus that of the smoothest path at the same lag. 0 means no model could be smoother without lagging more. Target at most P3. Correction (EP-002, approved by Arthur 2026-12-04): M2 used to be the largest `|step / mean_step - 1|`, which judged the model against a constant speed the input itself does not keep: at 50% jitter the smoothest path at any reasonable lag varies by 0.13 to 0.17, so a 0.20 cap on the largest step was out of reach for every model.
+- **M3 conservation:** rest position minus the expected distance. Notches expect the sum of input rounded to the nearest quantum (D15); touchpad input expects the first quantum not short of the sum in the direction of motion, so a stroke never settles back (`metrics::RestRule`). Target 0.
 - **M4 rest alignment:** distance of the rest position from the nearest quantum. Target 0.
 - **M5 model frames after rest:** probe frame records requested by the scroll model after rest. Target 0.
 - **M6 response:** frames from the input event to the first frame that moves. Target 1.
@@ -163,9 +165,9 @@ Where a Paneflow parameter coincides with a zgx value, the Parameters table name
 |---|---|---|---|
 | P1 | Lone-notch glide time constant `tau` | 60 ms | `smooth_scroll.rs:12`, the feel Arthur tuned in Settings |
 | P2 | Spin window (notches closer than this are one motion) | 120 ms | Firefox `continuousMotionMaxDeltaMS = 120` (R8) |
-| P3 | Evenness threshold (M2) | 0.20 | Assumption A5, validated by US-009 and US-010 |
+| P3 | Regret threshold (M2) | 0.35 for one run. Model tests, mean over 100 seeds per jitter level: notch trains 0.05, 0.15 and 0.25 at 0%, 25% and 50% jitter; strokes 0.05 | Measured on the suite (EP-002, 2026-12-04): the worst run of the fixed-seed suite is 0.27, the 99th percentile over 100 seeds 0.32; chosen by Arthur |
 | P4 | Stroke-end quiet window | 50 ms | GTK `HOLD_TIMEOUT_MS = 50` (R7) |
-| P5 | Precise sampling delay bounds | 4 to 20 ms, tracking the measured event interval | Assumption A5, validated by US-010 |
+| P5 | Precise sampling delay bounds | 4 to 20 ms, tracking the measured event interval; a stroke's lag never exceeds the upper bound | Validated by US-010 on the suite: lag p95 18 to 19 ms over 100 seeds |
 | P6 | Fling velocity window | 150 ms | GTK `SCROLL_CAPTURE_THRESHOLD_MS` (R7) |
 | P7 | Fling decay | `v(t) = v0 * exp(-4 t)`, time constant 250 ms | GTK `DECELERATION_FRICTION = 4` (R7) |
 | P8 | Minimum fling speed | 40 px/s | Assumption A7, validated by US-011 |
@@ -173,9 +175,16 @@ Where a Paneflow parameter coincides with a zgx value, the Parameters table name
 | P10 | Rest quantum | Terminal: 1 row. Other panes: 1 device pixel | D3; GTK rounds rest to a whole pixel (R7) |
 | P11 | Settle threshold | 0.5 device pixel, applied to the painted position whatever the quantum | `smooth_scroll.rs:13` |
 | P12 | Lines per notch | Unchanged from the platform layer (3 on Linux, `SPI_GETWHEELSCROLLLINES` on Windows) | R5 |
-| P13 | Settle bound | A settle (P1 glide to the nearest quantum) rests within `60 ms * ln(d / P11)` plus one frame, d being the distance to the quantum | Derived from P1 and P11 |
+| P13 | Settle bound | A settle (an exponential to its rest quantum with a time constant of at most P1) rests within `60 ms * ln(d / P11)` plus one frame, d being the distance to the quantum | Derived from P1 and P11 |
 | P14 | Generator jitter levels | 0%, 25% and 50% of the event interval | Assumption A11 |
 | P15 | Replay bounds | 60 s and 10,000 events per call | Assumption sized for the suite (longest generated trace 2 s). Technical correction (EP-001): one IPC request is capped at 256 KiB (`paneflow_ipc_client::MAX_FRAME_BYTES`), about 3,300 trace events, so the client cuts a longer trace before the 10,000-event bound; the handler still enforces both bounds, and the count bound is proven by a unit test |
+| P16 | Spin gap limit | A notch continues a spin when the glide still moves its way and the notch comes within 200 ms of the previous one; later, it starts a P1 glide from the current speed | Measured on the suite (US-009) |
+| P17 | Spin delay | Each notch of a spin is reached 1.5 times the smoothed notch gap after it arrives, within 8 to 160 ms, at a constant speed | Chosen by Arthur from the latency against smoothness sweep (EP-002, 2026-12-04): lag p95 151 to 162 ms against 234 to 277 ms for the previous drain |
+| P18 | Spin gap smoothing | The first gap, then 0.3 of each new gap | Swept on the suite (US-009) |
+| P19 | Spin tail | The last 30% of each notch's delay is an exponential that starts at the cruise speed, so a spin ends without a jump in speed | Swept on the suite (US-009) |
+| P20 | Precise sampling delay | 1.1 times the longest of the last 8 event gaps, within P5 | Swept on the suite (US-010) |
+| P21 | Delay change rate | Grows at 0.5 of elapsed time from 0 at a stroke's start until it first reaches its value, then moves by at most 0.1 of elapsed time | Swept on the suite (US-010) |
+| P22 | Notch lag bound | Lag p95 at most the P17 upper bound plus one 60 Hz frame (176.7 ms) | Derived from P17 |
 
 ## Technical Decisions
 
@@ -242,7 +251,7 @@ Where a Paneflow parameter coincides with a zgx value, the Parameters table name
 | A2 | When the scrollback evicts old lines, a scrolled-up position can be kept stable (or compensated from published history size) | High | US-016 |
 | A3 | agent-desktop can capture a Paneflow dev window on an Xvfb display and deliver `--headed` wheel input to it | High | US-006. Confirmed 2026-12-03 with agent-desktop 2.7: `screenshot --screen 0` captures the Xvfb display and `mouse-wheel --headed` moves the terminal (probe painted 138 to 207 px). Both need `WAYLAND_DISPLAY` unset and `XDG_SESSION_TYPE=x11`; inherited from a Wayland host session, the wheel is refused with `ACTION_NOT_SUPPORTED` (`wayland_session`). `scripts/check-scroll-smoothness.sh` sets both |
 | A4 | 3 overscan rows on each side give zero clamped frames (M7) on the replay suite | Medium | US-018, US-020 |
-| A5 | Evenness at most 0.20 is reachable for notch spins with gaps from 25 to 120 ms and for touchpad strokes at 60, 90 and 125 Hz with P14 jitter, sampled at 60, 120 and 144 Hz, with P5 delays | Medium | US-009, US-010 |
+| A5 | Evenness at most 0.20 is reachable for notch spins with gaps from 25 to 120 ms and for touchpad strokes at 60, 90 and 125 Hz with P14 jitter, sampled at 60, 120 and 144 Hz, with P5 delays | Medium | US-009, US-010. Refuted at 50% jitter (2026-12-04): the input's own rate wanders up to 33% over 3 notches, so even the smoothest path at the model's lag varies by 0.13 to 0.17. Replaced by the regret metric M2 and P3, decided by Arthur |
 | A6 | A debug-injected `PlatformInput::Scroll` leaves the pane in the same state as the view's scroll handler; the platform input path itself is exercised separately by real wheel input through agent-desktop (US-006, US-033) and by Wayland protocol traffic (US-015) | Medium | US-004 |
 | A7 | A 40 px/s fling threshold and GTK's decay feel right to Arthur on GNOME | Low | US-011, Q4 |
 | A8 | `Instant::now()` at the start of a frame is close enough to presentation time for sampling | Low | US-010 metrics |
@@ -422,17 +431,21 @@ Technical correction (2026-12-03): `--set-baseline` refused every terminal run w
 **Dependencies:** Blocked by US-001, US-002
 
 **Acceptance Criteria:**
-- [ ] Given the glide at rest, when a notch of distance D arrives at time t0, then at every sampled time t the position equals `target - D * exp(-(t - t0) / P1)` within 0.01 px (f32 arithmetic tolerance).
-- [ ] Given a lone notch, when sampled at 60, 120 and 144 Hz, then M6 = 1.
-- [ ] Given steady notch trains with gaps of 25 to 120 ms at each P14 jitter level, when sampled at 60, 120 and 144 Hz, then M2 is at most P3.
-- [ ] Given any notch sequence in one direction, when the glide rests, then M3 = 0.
-- [ ] Given any notch sequence in one direction, when the glide rests, then M4 = 0.
-- [ ] Given a glide moving down, when a notch up arrives, then the next sampled frame moves up.
-- [ ] Given a target beyond the content bounds, when sampled, then no position leaves `[0, max]` and the glide rests on the bound.
-- [ ] Given the same trace sampled at 60 and 144 Hz, when positions are compared at common times, then they differ by at most P11.
-- [ ] Given a sample, when a counting allocator observes it, then it performs no heap allocation.
-- [ ] Given a delta that is NaN or infinite, when it arrives, then the state is unchanged.
-- [ ] Given a sample time earlier than the previous one, when sampled, then the position does not move.
+- [x] Given the glide at rest, when a notch of distance D arrives at time t0, then at every sampled time t the position equals `target - D * exp(-(t - t0) / P1)` within 0.01 px (f32 arithmetic tolerance).
+- [x] Given a lone notch, when sampled at 60, 120 and 144 Hz, then M6 = 1.
+- [x] Given notch trains with gaps of 25 to 120 ms at each P14 jitter level over 100 seeds, when sampled at 60, 120 and 144 Hz, then the mean M2 is at most P3 for that jitter level and the lag p95 is at most P22.
+- [x] Given any notch sequence in one direction, when the glide rests, then M3 = 0.
+- [x] Given any notch sequence in one direction, when the glide rests, then M4 = 0.
+- [x] Given a glide moving down, when a notch up arrives, then the next sampled frame moves up.
+- [x] Given a target beyond the content bounds, when sampled, then no position leaves `[0, max]` and the glide rests on the bound.
+- [x] Given the same trace sampled at 60 and 144 Hz, when positions are compared at common times, then they differ by at most P11.
+- [x] Given a sample, when a counting allocator observes it, then it performs no heap allocation.
+- [x] Given a delta that is NaN or infinite, when it arrives, then the state is unchanged.
+- [x] Given a sample time earlier than the previous one, when sampled, then the position does not move.
+
+Implementation (2026-12-04): `crates/paneflow-scroll/src/notch.rs`, driven through `Scroller` and `simulate::replay`; tests in `tests/notch_glide.rs`, `tests/notch_allocation.rs`, `tests/no_clock.rs` and `tests/oracle.rs`. A lone notch is the P1 exponential (`follow.rs`, a closed-form critically damped law that reduces to that exponential from rest). From the second notch of a spin (P16), each notch is reached at a constant speed P17 after it arrives, ending in the P19 exponential tail, so a steady spin moves at a constant speed with a lag of P17. Decision (Arthur, 2026-12-04): the point on the latency against smoothness curve measured by `scroll-pareto` over 100 seeds (`tasks/evidence/smooth-scroll/2026-12-04-pareto/`, local, untracked evidence). Mean regret 0.04, 0.11 and 0.21 at 0%, 25% and 50% jitter, lag p95 151 to 162 ms, and no backward step, off-row rest or lost distance over 5,400 runs. A critically damped follower with an adaptive time constant was measured and rejected: its speed rises and falls on every notch (regret 0.15 to 0.24 at a lag of 230 to 243 ms).
+
+Review (2026-12-04): a notch shorter than about half a row against a running glide rounded back the old way, so the next frame kept moving against the new input (US-009, sixth criterion). A reversal now drops the old direction's remaining distance from the last painted position and targets at least the next row its way; test `a_notch_shorter_than_a_row_against_the_glide_moves_the_next_frame_its_way`. The 100-seed proofs now bound the worst run, not a percentile of runs: the notch-train lag p95 of every run is at most P22 (worst 174.1 ms) and no stroke run waits longer than P5 (worst 20.0 ms, `evaluate::Row::lag_p95_worst_ms` and `lag_max_ms`). The Definition of Done is proven by `every_generated_suite_trace_meets_every_target_at_every_frame_rate` (`tests/scroller.rs`). Across 100 seeds the worst single-run regret is 0.51, above the 0.35 one-run threshold of P3, while the fixed-seed suite stays within it; the seed means meet P3.
 
 #### US-010: Precise-input tracker
 **Description:** As a user scrolling with a touchpad, I want the content to follow my fingers evenly at any display refresh rate, so that it never judders or snaps back.
@@ -441,12 +454,14 @@ Technical correction (2026-12-03): `--set-baseline` refused every terminal run w
 **Dependencies:** Blocked by US-001, US-002
 
 **Acceptance Criteria:**
-- [ ] Given constant-velocity strokes at 60, 90 and 125 Hz event rates at each P14 jitter level, when sampled at 60, 120 and 144 Hz, then M2 is at most P3.
-- [ ] Given the same strokes, when sampled, then M1 = 0.
-- [ ] Given any stroke, when sampled, then the applied position never lags the received position by more than the current velocity times the P5 upper bound plus 1 px.
-- [ ] Given a stroke whose events stop, when P4 passes without an event, then everything received has been applied.
-- [ ] Given a stroke that ends without a fling, when the settle runs, then the position rests on the nearest quantum within P13 (M4 = 0).
-- [ ] Given an event older than the previous one, when it arrives, then it is applied in arrival order and the position does not move backward.
+- [x] Given constant-velocity strokes at 60, 90 and 125 Hz event rates at each P14 jitter level over 100 seeds, when sampled at 60, 120 and 144 Hz, then the mean M2 is at most P3 and no run waits longer than the P5 upper bound.
+- [x] Given the same strokes, when sampled, then M1 = 0.
+- [x] Given any stroke, when sampled, then the applied position never lags the received position by more than the current velocity times the P5 upper bound plus 1 px.
+- [x] Given a stroke whose events stop, when P4 passes without an event, then everything received has been applied.
+- [x] Given a stroke that ends without a fling, when the settle runs, then the position rests on the first quantum not short of the received total in the direction of motion, within P13 (M3 = M4 = 0).
+- [x] Given an event older than the previous one, when it arrives, then it is applied in arrival order and the position does not move backward.
+
+Implementation (2026-12-04): `crates/paneflow-scroll/src/precise.rs`; tests in `tests/precise_tracker.rs`. The tracker paints the received path interpolated at a delay of 1.1 times the longest of the last 8 event gaps (P20), within P5, changing slowly (P21) because a jump in the delay is a jump in the painted step; the delay starts at zero with each stroke so the first frame moves (M6 = 1). The settle is an exponential whose time constant matches the release speed within 30 to 60 ms, toward the first row not short of the received total. Decisions (Arthur, 2026-12-04): the P5 upper bound stays 20 ms, since the regret metric no longer charges the 60 Hz stroke for gaps the input itself leaves (mean regret 0.005, 0.025 and 0.04, lag p95 18 to 19 ms over 100 seeds); and the settle goes forward, never back (Q1 keeps the row, D3), which removed the backward frames of 186 of 2,700 runs. A critically damped follower of the received total was measured and rejected: more lag (25 to 33 ms) and more regret at every jitter level.
 
 #### US-011: Kinetic fling
 **Description:** As a Linux user flicking a touchpad, I want the content to keep gliding and slow down like other GNOME apps, so that long scrollback is quick to cross.
@@ -455,15 +470,17 @@ Technical correction (2026-12-03): `--set-baseline` refused every terminal run w
 **Dependencies:** Blocked by US-010
 
 **Acceptance Criteria:**
-- [ ] Given a stroke, when its `Ended` arrives, then the fling velocity is the distance of its events in the last P6 divided by the time between the first and last of those events.
-- [ ] Given a stroke ending at P8 or more with the fling enabled by policy, when sampled, then the velocity decays per P7.
-- [ ] Given a fling, when it ends, then it rests on the nearest quantum, its natural stopping point moved by at most half a quantum.
-- [ ] Given a stroke with fewer than two events in the last P6, when `Ended` arrives, then no fling starts and the position settles.
-- [ ] Given a stroke ending below P8, when `Ended` arrives, then no fling starts and the position settles on the quantum.
-- [ ] Given a running fling, when a `Started` event arrives, then the next sample does not move past the current position.
-- [ ] Given a running fling, when a key or button cancel arrives, then the position settles on the nearest quantum.
-- [ ] Given a running fling, when it reaches a content bound, then it stops on the bound with no overshoot.
-- [ ] Given the same flick sampled at 60 and 144 Hz, when both rest, then the rest positions are equal.
+- [x] Given a stroke, when its `Ended` arrives, then the fling velocity is the distance of its events in the last P6 divided by the time between the first and last of those events.
+- [x] Given a stroke ending at P8 or more with the fling enabled by policy, when sampled, then the velocity decays per P7.
+- [x] Given a fling, when it ends, then it rests on the nearest quantum, its natural stopping point moved by at most half a quantum.
+- [x] Given a stroke with fewer than two events in the last P6, when `Ended` arrives, then no fling starts and the position settles.
+- [x] Given a stroke ending below P8, when `Ended` arrives, then no fling starts and the position settles on the quantum.
+- [x] Given a running fling, when a `Started` event arrives, then the next sample does not move past the current position.
+- [x] Given a running fling, when a key or button cancel arrives, then the position settles on the first quantum not behind where it stopped, without stepping back.
+- [x] Given a running fling, when it reaches a content bound, then it stops on the bound with no overshoot.
+- [x] Given the same flick sampled at 60 and 144 Hz, when both rest, then the rest positions are equal.
+
+Implementation (2026-12-04): `crates/paneflow-scroll/src/fling.rs` and the release path of `precise.rs`; tests in `tests/fling.rs`, driven through `Scroller` on Linux Wayland. The fling keeps the P7 decay and lands on the row nearest its natural stop by adjusting its start velocity, never its decay.
 
 #### US-012: Motion policy
 **Description:** As a Paneflow developer, I want one pure table to decide how each platform and input kind behaves, so that every pane applies the same rules.
@@ -472,14 +489,16 @@ Technical correction (2026-12-03): `--set-baseline` refused every terminal run w
 **Dependencies:** Blocked by US-009, US-010, US-011
 
 **Acceptance Criteria:**
-- [ ] Given Linux Wayland, when the policy is queried, then notches glide, precise input is resampled, and the fling is Paneflow's own.
-- [ ] Given Linux X11, when the policy is queried, then every input glides as notches and there is no fling.
-- [ ] Given macOS (default pending Q2), when the policy is queried, then notches move instantly, precise input is resampled, and the fling is the OS's.
-- [ ] Given Windows, when the policy is queried, then notches glide, precise input is resampled, and the fling is the OS's.
-- [ ] Given `reduce_motion` on, on any platform, when the policy is queried, then notches move instantly, precise input is applied directly, and there is no own fling.
-- [ ] Given a terminal whose program reads the wheel, when the policy is queried, then it answers "forward to the program" and no glide.
-- [ ] Given every combination of platform, input kind, `reduce_motion` and program-reads-wheel, when the test enumerates them, then each returns exactly one defined behavior.
-- [ ] Given an unrecognized platform, when the policy is queried, then it falls back to instant notches, direct precise input and no fling.
+- [x] Given Linux Wayland, when the policy is queried, then notches glide, precise input is resampled, and the fling is Paneflow's own.
+- [x] Given Linux X11, when the policy is queried, then every input glides as notches and there is no fling.
+- [x] Given macOS (default pending Q2), when the policy is queried, then notches move instantly, precise input is resampled, and the fling is the OS's.
+- [x] Given Windows, when the policy is queried, then notches glide, precise input is resampled, and the fling is the OS's.
+- [x] Given `reduce_motion` on, on any platform, when the policy is queried, then notches move instantly, precise input is applied directly, and there is no own fling.
+- [x] Given a terminal whose program reads the wheel, when the policy is queried, then it answers "forward to the program" and no glide.
+- [x] Given every combination of platform, input kind, `reduce_motion` and program-reads-wheel, when the test enumerates them, then each returns exactly one defined behavior.
+- [x] Given an unrecognized platform, when the policy is queried, then it falls back to instant notches, direct precise input and no fling.
+
+Implementation (2026-12-04): `crates/paneflow-scroll/src/policy.rs` (one exhaustive match, `Platform::detect` from the OS name and the session), applied by `Scroller::input`; tests in `tests/policy.rs` and `tests/scroller.rs`. Under `reduce_motion`, "direct" precise input moves whole quanta at once with the notch carry, so no frame is ever intermediate. Review (2026-12-04): turning `reduce_motion` on mid-stroke landed on the nearest row of the received total, which could step back (3 px received landed on 0); it now lands on the first row not short of it (`PreciseTracker::land`, test `turning_reduce_motion_on_mid_stroke_lands_on_a_row_without_stepping_back`). The unused `Fling::position`, `velocity` and `natural_stop` were removed: the tracker draws the fling through `Follow::glide`.
 
 ---
 
@@ -619,8 +638,8 @@ Terminal panes follow one absolute target, never stutter or lose rows, glide on 
 - [ ] Given replayed touchpad strokes with phases, when scored, then M1 = 0.
 - [ ] Given replayed touchpad strokes with phases, when scored, then M2 is at most P3.
 - [ ] Given replayed touchpad strokes with phases, when scored, then M7 = 0.
-- [ ] Given a stroke ending slowly (default pending Q1), when replayed, then the view rests on the nearest row within P13.
-- [ ] Given a stroke on a platform without `Ended` (X11, or OS momentum on macOS and Windows), when P4 passes without an event, then the view rests on the nearest row within P13.
+- [ ] Given a stroke ending slowly (default pending Q1), when replayed, then the view rests on the first row not short of what was received, within P13.
+- [ ] Given a stroke on a platform without `Ended` (X11, or OS momentum on macOS and Windows), when P4 passes without an event, then the view rests on the first row not short of what was received, within P13.
 - [ ] Given replayed OS momentum (`Moved` events after `Ended`) under the macOS or Windows policy, when applied, then the view tracks each event and starts no fling of its own.
 - [ ] Given a settle under way, when a new `Started` arrives, then the settle stops and the new stroke is tracked.
 

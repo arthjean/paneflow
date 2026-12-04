@@ -42,6 +42,7 @@ focused library crates:
 | `paneflow-colrv1` | `crates/paneflow-colrv1/` | COLRv1 color-glyph rasterizer (skrifa paint graph onto tiny-skia, gradients interpolated in linear light) called by the vendored `vendor/gpui_wgpu` Linux text system, whose swash backend reads only COLRv0 and CBDT emoji |
 | `paneflow-highlights` | `crates/paneflow-highlights/` | Pierre's 152 lexers (`@pierre/highlights`) translated to C by wasm2c, compiled by `cc` with bounds-checked memory and no signal handlers, behind a safe live-tokenizer API with byte ranges; layer 1 of the editor's highlighting |
 | `paneflow-lsp` | `crates/paneflow-lsp/` | Minimal Language Server Protocol client for semantic tokens: `Content-Length` framing with a 64 MiB message cap, one server per (server id, Files dock root) on background threads, one automatic restart, `shutdown` then `exit` then a kill after 5 s, incremental document sync in the negotiated `utf-8` or `utf-16` encoding, semantic token requests (`full` after `didOpen`, `full/delta` from the last `resultId`, `range` for the visible rows on a range-only server, one request in flight per document plus one follow-up, every open document again on `workspace/semanticTokens/refresh`, `$/cancelRequest` on close) decoded off the render thread into per-line byte ranges and never delivered for an older document revision, command resolution from `PATH` or an absolute path only, and the per-root consent store `~/.paneflow/language-server-trust.json` |
+| `paneflow-scroll` | `crates/paneflow-scroll/` | GPU-free scroll model with injected time: the notch glide, the touchpad tracker, the Linux fling, the per-platform motion policy and the `Scroller` that combines them, plus the input traces, frame logs, seeded generators and the M1 to M8 metrics (`scroll-metrics`) that score them; see "Scroll model" |
 | `paneflow-telemetry` | `crates/paneflow-telemetry/` | Opt-in telemetry plumbing (no event leaves the machine unless consent resolves to `true`) |
 
 `src-app` is the default workspace member, so bare `cargo run` starts the
@@ -72,6 +73,60 @@ Closing a child returns its pane; closing the main window still quits the app.
 Detachment is exposed through pane controls, the pane context menu, and
 `toggle_detached_pane` (`Cmd/Ctrl+Alt+Shift+D`). Native cross-window drag is not
 implemented. It requires portable native drag support beyond the pinned GPUI API.
+
+## Scroll model
+
+`crates/paneflow-scroll` decides where a scrolled pane is at each frame. It
+reads no clock (a test greps its sources): every call carries the time in
+microseconds, so a test replays a trace at 60, 120 and 144 Hz and gets the
+same path at the frames those rates share. Positions are logical pixels from
+one end of the content, bounded by `[0, max]`, and every motion rests on a
+quantum, a whole terminal row or a whole device pixel (`Grid`).
+
+- **Notches** (`NotchGlide`). A notch at rest follows `target - D *
+  exp(-t / 60 ms)`, the glide tuned in Settings. A notch that arrives within
+  200 ms while the glide still moves its way continues a spin: it is reached
+  at a constant speed 1.5 smoothed notch gaps after it arrives (8 to 160 ms),
+  the last 30% of that time being an exponential that starts at the cruise
+  speed. A steady spin thus moves at a constant speed and lags by that delay.
+  Every law is a closed form evaluated at the frame time (`follow.rs`, a
+  critically damped law that keeps the speed on a retarget), so the frame
+  rate cannot change the path. Notch distances accumulate exactly; the target
+  is the intent rounded to the quantum and the remainder carries to the next
+  notch in the same direction. A notch against the motion drops what the old
+  direction had left, starts from the last painted position and goes at least
+  to the next quantum its way, so the next frame always moves the new way.
+- **Touchpads** (`PreciseTracker`). Received deltas are kept as a cumulative
+  curve and painted interpolated behind the present by a delay of 1.1 times
+  the longest of the last 8 event gaps, between 4 and 20 ms. The delay starts
+  at zero with each stroke, grows at half the speed of time, then moves by at
+  most a tenth of the elapsed time, because a jump in the delay is a jump in
+  the painted step. The tracker never steps back, applies everything after
+  50 ms without an event, and settles forward, on the first quantum not short
+  of what was received, with an exponential matched to the release speed.
+  Landing at once (`reduce_motion` turned on) follows the same forward rule.
+- **Fling** (`Fling`). On release the velocity is the distance of the events
+  in the last 150 ms over the time between the first and last of them; at
+  40 px/s or more the content decays as `exp(-t / 250 ms)` and lands on the
+  quantum nearest its natural stop by adjusting the start velocity, never the
+  decay. A new stroke stops it where it is; a cancel settles it forward.
+- **Policy** (`policy::behavior`). One exhaustive match decides, per platform,
+  input kind, `reduce_motion` and whether the program reads the wheel, among
+  forwarding, instant notches, a glide, resampling (with Paneflow's own fling,
+  the system's, or none) and direct application. `Scroller` applies it and
+  hands the position between the glide and the tracker.
+
+`simulate::replay` drives a `Scroller` with a suite trace on a frame clock
+whose ticks sit 1 ms after the frame boundary, the order in which a real event
+reaches a frame, and writes the frame log `scroll-metrics` scores.
+
+Smoothness is judged against what is achievable, not against a constant
+speed the input itself does not keep. `oracle::taut_string` computes the
+smoothest path that never shows an input before it arrives and never lags
+more than the painted path did; M2 is how much more the painted steps vary
+than that path's. `scroll-pareto` replays the suite under many seeds for a
+set of tunings and prints lag against regret, the curve the defaults were
+chosen from.
 
 ## Thread model
 
