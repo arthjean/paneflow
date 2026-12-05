@@ -29,6 +29,15 @@ codesign --force --sign - "$HELPER"
 codesign --force --sign - "$APP"
 "$VERIFY" "$APP" >/dev/null || { echo "FAIL: a fully signed bundle was refused" >&2; exit 1; }
 
+if "$VERIFY" --team-id "" "$APP" 2>/dev/null; then
+  echo "FAIL: an empty team passed, which drops the team requirement" >&2
+  exit 1
+fi
+if "$VERIFY" --team-id 228F9H5P95 "$APP" 2>/dev/null; then
+  echo "FAIL: an ad hoc signature passed the team requirement" >&2
+  exit 1
+fi
+
 codesign --remove-signature "$HELPER/Contents/MacOS/Fixture Helper"
 if "$VERIFY" "$APP" 2>"$WORK/refused.log"; then
   echo "FAIL: a bundle with an unsigned helper passed the verification" >&2
@@ -45,4 +54,4 @@ if "$VERIFY" "$APP" 2>/dev/null; then
   exit 1
 fi
 
-echo "test-macos-signature-check: an unsigned helper or library fails the verification"
+echo "test-macos-signature-check: an unsigned helper or library, or another team, fails the verification"

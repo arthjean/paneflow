@@ -20,7 +20,10 @@ TEAM_ID=""
 BUNDLE=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    --team-id) TEAM_ID="${2:-}"; shift 2 ;;
+    --team-id)
+      TEAM_ID="${2:-}"
+      [ -n "$TEAM_ID" ] || { echo "verify-macos-signatures: --team-id needs a team" >&2; exit 2; }
+      shift 2 ;;
     -h|--help) usage; exit 0 ;;
     -*) usage >&2; exit 2 ;;
     *) [ -z "$BUNDLE" ] || { usage >&2; exit 2; }; BUNDLE="$1"; shift ;;
