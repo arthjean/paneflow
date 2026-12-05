@@ -621,7 +621,7 @@ fn move_panes_to_workspace(
     sessions
 }
 
-fn sync_terminal_visibility(
+pub(crate) fn sync_terminal_visibility(
     workspaces: &[crate::workspace::Workspace],
     shown: Option<usize>,
     cx: &mut App,

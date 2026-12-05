@@ -176,7 +176,12 @@ layer between the two.
   top is therefore stable under output, and when a publish shows the history
   shrink during a motion the view lowers its target by what the published row
   lost since the row it last sent, then lands there. The live bottom is sent as
-  `usize::MAX`, so the engine keeps following output.
+  `usize::MAX`, so the engine keeps following output. A motion whose
+  destination is the live bottom is the one exception: it is bound to the
+  bottom rather than to the text, so when output, a resize or an eviction moves
+  the bottom during the motion, its position moves by the same rows and it
+  still lands on the live bottom and follows output from there. Only the frame
+  where the bottom moved by more than the overscan clamps.
 - **Target, publish, paint.** Wheel and touchpad input go to the shared
   `Scroller` (positions in logical pixels from the top, one row per quantum),
   never to `Scroll(Delta)`. Each frame `TerminalView::scroll_frame` samples it

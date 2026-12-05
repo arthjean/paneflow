@@ -5,6 +5,9 @@ mod tab;
 mod template_launch;
 pub(crate) mod templates;
 
+#[cfg(test)]
+pub(crate) use tab::sync_terminal_visibility;
+
 use gpui::{App, AppContext, ClipboardItem, Context, Entity, Focusable, PathPromptOptions, Window};
 use paneflow_config::schema::{TabTitleSource, TerminalSurfaceProfile};
 

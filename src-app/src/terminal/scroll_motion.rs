@@ -90,6 +90,8 @@ pub(crate) struct TerminalScroll {
     refused_full: bool,
     disconnected: bool,
     last_published: Option<Published>,
+    bound_to_live_bottom: bool,
+    live_bottom_drift_rows: f64,
 }
 
 impl TerminalScroll {
@@ -105,6 +107,8 @@ impl TerminalScroll {
             refused_full: false,
             disconnected: false,
             last_published: None,
+            bound_to_live_bottom: false,
+            live_bottom_drift_rows: 0.0,
         }
     }
 
@@ -149,6 +153,7 @@ impl TerminalScroll {
             return Behavior::Instant;
         }
         if !self.active {
+            self.unbind_live_bottom();
             let at = self.published_px(published);
             if (self.scroller.position() - at).abs() > ROW_SLACK * self.row_px {
                 self.scroller.place(at);
@@ -168,6 +173,8 @@ impl TerminalScroll {
             self.max(published),
         );
         self.active = true;
+        self.bound_to_live_bottom =
+            self.scroller.target() >= self.max(published) - ROW_SLACK * self.row_px;
         behavior
     }
 
@@ -175,10 +182,14 @@ impl TerminalScroll {
         if !self.active {
             return None;
         }
-        self.follow_eviction(published);
+        if self.bound_to_live_bottom {
+            self.follow_live_bottom(published);
+        } else {
+            self.follow_eviction(published);
+        }
         let max = self.max(published);
         let sample = self.scroller.sample(t_us, max);
-        let rows_from_top = sample.position / self.row_px;
+        let rows_from_top = self.rows_from_top(sample.position);
         let row = self.row_to_send(rows_from_top, published);
         let send = (self.refused_full || self.accepted_row != Some(row)).then_some(row);
         let reached = if row == LIVE_BOTTOM_ROW {
@@ -241,7 +252,7 @@ impl TerminalScroll {
         self.scroller.land(max);
         self.active = false;
         self.shifting = false;
-        let rows_from_top = self.scroller.position() / self.row_px;
+        let rows_from_top = self.rows_from_top(self.scroller.position());
         Some(self.row_to_send(rows_from_top, published))
     }
 
@@ -250,6 +261,22 @@ impl TerminalScroll {
         self.shifting = false;
         self.refused_full = false;
         self.accepted_row = None;
+        self.unbind_live_bottom();
+    }
+
+    fn unbind_live_bottom(&mut self) {
+        self.bound_to_live_bottom = false;
+        self.live_bottom_drift_rows = 0.0;
+    }
+
+    fn follow_live_bottom(&mut self, published: Published) {
+        if let Some(last) = self.last_published.replace(published) {
+            self.live_bottom_drift_rows += published.history as f64 - last.history as f64;
+        }
+    }
+
+    fn rows_from_top(&self, position: f64) -> f64 {
+        position / self.row_px + self.live_bottom_drift_rows
     }
 
     fn rebuild(&mut self, platform: Platform) {
@@ -294,7 +321,7 @@ impl TerminalScroll {
     }
 
     fn max(&self, published: Published) -> f64 {
-        published.history as f64 * self.row_px
+        (published.history as f64 - self.live_bottom_drift_rows) * self.row_px
     }
 
     fn published_px(&self, published: Published) -> f64 {

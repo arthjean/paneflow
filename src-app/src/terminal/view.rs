@@ -4186,15 +4186,54 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_resize_during_a_glide_clamps_the_target_and_rests_on_a_row_without_a_clamped_frame(
-        cx: &mut gpui::TestAppContext,
-    ) {
+    fn a_glide_to_the_live_bottom_reaches_it_while_output_arrives(cx: &mut gpui::TestAppContext) {
+        let (terminal, cx) = scrolled_history_terminal(cx);
+        use_policy(&terminal, cx, paneflow_scroll::Platform::LinuxX11);
+        notch_at(&terminal, cx, 0, 6.0);
+        frames_until_rest(&terminal, cx, FRAME_US);
+        assert_eq!(published(&terminal, cx).display_offset, 6);
+        notch_at(&terminal, cx, 10_000_000, -9.0);
+        frame_at(&terminal, cx, 10_000_000 + FRAME_US);
+        assert!(is_moving(&terminal, cx));
+        let history = published(&terminal, cx).history;
+        terminal.update(cx, |view, _| {
+            view.terminal.write_output("fresh\r\n".repeat(5).as_bytes());
+        });
+        eventually(cx, true, |cx| {
+            published(&terminal, cx).history >= history + 5
+        });
+        let positions = frames_until_rest(&terminal, cx, 10_000_000 + 2 * FRAME_US);
+        let toward_the_bottom: Vec<f64> = positions.iter().map(|row| -row).collect();
+        assert!(never_moves_down(&toward_the_bottom), "{positions:?}");
+        assert_eq!(
+            published(&terminal, cx).display_offset,
+            0,
+            "the glide follows the live bottom the output moved"
+        );
+        let history = published(&terminal, cx).history;
+        terminal.update(cx, |view, _| {
+            view.terminal.write_output("more\r\n".repeat(5).as_bytes());
+        });
+        eventually(cx, true, |cx| {
+            published(&terminal, cx).history >= history + 5
+        });
+        assert_eq!(
+            published(&terminal, cx).display_offset,
+            0,
+            "and keeps following it"
+        );
+    }
+
+    #[gpui::test]
+    fn a_resize_during_a_glide_clamps_the_target_and_rests_on_a_row(cx: &mut gpui::TestAppContext) {
         let (terminal, cx) = scrolled_history_terminal(cx);
         let (above, below) = crate::terminal::ghostty_session::SMOOTH_SCROLL_OVERSCAN;
         let (above, below) = (f64::from(above), f64::from(below));
         let mut t_us = 0;
-        for (cols, rows, lines) in [(80, 40, 30.0), (60, 12, 30.0), (80, 24, -500.0)] {
+        for (cols, rows, up) in [(80, 40, Some(20.0)), (80, 24, None), (60, 12, Some(30.0))] {
             use_policy(&terminal, cx, paneflow_scroll::Platform::LinuxX11);
+            let lines =
+                up.unwrap_or_else(|| -(published(&terminal, cx).display_offset as f32 + 3.0));
             notch_at(&terminal, cx, t_us, lines);
             frame_at(&terminal, cx, t_us + FRAME_US);
             terminal.update(cx, |view, cx| {
@@ -4208,27 +4247,45 @@ mod tests {
                 })
             });
             let mut frame = 2;
+            let mut clamped = Vec::new();
             while is_moving(&terminal, cx) {
                 let now = t_us + frame * FRAME_US;
+                let shown = published(&terminal, cx);
                 if let Some(target) = frame_at(&terminal, cx, now) {
-                    let shown = published(&terminal, cx);
                     let shift = target.shift_rows(shown.history, shown.display_offset);
-                    assert!(
-                        (-below..=above).contains(&shift),
-                        "{rows} rows: a clamped frame, shift {shift}"
-                    );
+                    if !(-below..=above).contains(&shift) {
+                        clamped.push((frame, shift));
+                    }
                 }
                 frame += 1;
                 assert!(frame < 400, "the glide never rested");
+            }
+            if up.is_some() {
+                assert!(
+                    clamped.is_empty(),
+                    "{rows} rows: clamped frames {clamped:?}"
+                );
+            } else {
+                assert!(
+                    clamped.iter().all(|&(frame, _)| frame == 2) && clamped.len() <= 1,
+                    "{rows} rows: only the frame where the resize moved the live bottom by more than the overscan may clamp, {clamped:?}"
+                );
             }
             let rest = published(&terminal, cx);
             assert!(
                 rest.display_offset <= rest.history,
                 "{rows} rows: within bounds"
             );
+            if up.is_none() {
+                assert_eq!(
+                    rest.display_offset, 0,
+                    "{rows} rows: clamped to the live bottom"
+                );
+            } else {
+                assert!(rest.display_offset > 0, "{rows} rows: in the history");
+            }
             t_us += 10_000_000;
         }
-        assert_eq!(published(&terminal, cx).display_offset, 0);
     }
 
     #[gpui::test]
@@ -4247,15 +4304,20 @@ mod tests {
     #[gpui::test]
     fn hiding_a_pane_during_a_glide_lands_it_and_requests_no_frame(cx: &mut gpui::TestAppContext) {
         let (terminal, cx) = scrolled_history_terminal(cx);
+        let pane = cx.new(|cx| crate::pane::Pane::new(terminal.clone(), 1, cx));
+        let workspaces = vec![crate::workspace::Workspace::with_id(1, "only", pane)];
         for motion in ["glide", "fling"] {
-            terminal.update(cx, |view, _| view.set_shown(true));
+            cx.update(|_, cx| {
+                crate::app::workspace_ops::sync_terminal_visibility(&workspaces, Some(0), cx);
+            });
+            assert!(terminal.read_with(cx, |view, _| view.is_shown()));
             let t_us = glide_then_fling(&terminal, cx, motion);
             assert!(is_moving(&terminal, cx));
-            let landing = terminal.update(cx, |view, _| view.set_shown(false));
-            assert!(landing, "{motion}: hiding a moving pane asks for a landing");
-            terminal.update(cx, |view, _| view.land_hidden_scroll_motion());
+            cx.update(|_, cx| {
+                crate::app::workspace_ops::sync_terminal_visibility(&workspaces, None, cx);
+            });
+            assert!(!terminal.read_with(cx, |view, _| view.is_shown()));
             assert!(!is_moving(&terminal, cx), "{motion}: landed at once");
-            assert!(!terminal.update(cx, |view, _| view.set_shown(false)));
             for frame in 1..=30 {
                 assert!(!requests_a_frame(&terminal, cx, t_us + frame * FRAME_US));
             }
