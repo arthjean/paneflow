@@ -217,7 +217,6 @@ fn refused(result: Result<impl std::fmt::Debug, HostError>) -> ResumeRefusal {
     }
 }
 
-#[cfg(unix)]
 #[test]
 fn a_restart_with_a_record_writes_a_private_handoff_and_spawns_the_shell_in_the_record_directory() {
     use std::os::unix::fs::PermissionsExt;
@@ -286,7 +285,6 @@ fn a_restart_with_a_record_writes_a_private_handoff_and_spawns_the_shell_in_the_
     assert!(!on_disk.program_resume.records()[0].settled());
 }
 
-#[cfg(unix)]
 #[test]
 fn a_restart_refused_for_its_record_still_starts_a_plain_shell_and_names_the_reason() {
     let bench = Bench::new();
@@ -375,7 +373,6 @@ fn a_restart_refused_for_its_record_still_starts_a_plain_shell_and_names_the_rea
     );
 }
 
-#[cfg(unix)]
 #[test]
 fn an_unsettled_record_is_resumed_only_when_the_restart_confirms_it() {
     let bench = Bench::new();
@@ -423,7 +420,6 @@ fn an_unsettled_record_is_resumed_only_when_the_restart_confirms_it() {
     assert_eq!(bench.handoffs(&session).len(), 1);
 }
 
-#[cfg(unix)]
 #[test]
 fn a_live_session_prepares_a_handoff_for_its_record_or_for_a_catalog_command() {
     let bench = Bench::new();
@@ -498,7 +494,6 @@ fn a_live_session_prepares_a_handoff_for_its_record_or_for_a_catalog_command() {
     );
 }
 
-#[cfg(unix)]
 #[test]
 fn a_create_with_a_catalog_resume_starts_its_shell_with_that_handoff() {
     let bench = Bench::new();
@@ -537,7 +532,6 @@ fn a_create_with_a_catalog_resume_starts_its_shell_with_that_handoff() {
     );
 }
 
-#[cfg(unix)]
 #[test]
 fn attempt_reports_move_settle_drop_or_block_the_record_and_unknown_ids_are_refused() {
     let bench = Bench::new();
@@ -617,7 +611,6 @@ fn attempt_reports_move_settle_drop_or_block_the_record_and_unknown_ids_are_refu
     assert_eq!(candidate.blocked, Some(ResumeRefusal::CwdMissing));
 }
 
-#[cfg(unix)]
 #[test]
 fn discarding_a_record_removes_it_from_the_store_and_the_manifest_and_an_unknown_id_changes_nothing()
  {
