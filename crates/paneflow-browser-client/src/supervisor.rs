@@ -20,6 +20,7 @@ use crate::{
 };
 
 const STDERR_TAIL_BYTES: usize = 8 * 1024;
+const STDERR_SETTLE: std::time::Duration = std::time::Duration::from_secs(1);
 
 type Answer = Sender<Result<Reply, CommandError>>;
 
@@ -683,9 +684,10 @@ fn launch(
     })?;
     let pid = child.id();
     let stderr_tail = Arc::new(Mutex::new(VecDeque::with_capacity(STDERR_TAIL_BYTES)));
-    if let Some(stderr) = child.stderr.take() {
-        drain_stderr(stderr, Arc::clone(&stderr_tail));
-    }
+    let stderr_closed = match child.stderr.take() {
+        Some(stderr) => drain_stderr(stderr, Arc::clone(&stderr_tail)),
+        None => mpsc::channel().1,
+    };
     let ready = child.stdout.take().map(wait_ready);
     let ready = match ready {
         Some(receiver) => receiver.recv_timeout(config.start_deadline).ok(),
@@ -694,6 +696,7 @@ fn launch(
     if ready != Some(true) {
         let _ = child.kill();
         let status = child.wait().ok();
+        let _ = stderr_closed.recv_timeout(STDERR_SETTLE);
         return Err(StartFailure::runtime(start_failure(
             "the browser engine did not get ready",
             status,
@@ -721,6 +724,7 @@ fn launch(
             let reason = if failure.refused {
                 failure.reason
             } else {
+                let _ = stderr_closed.recv_timeout(STDERR_SETTLE);
                 start_failure(&failure.reason, status, &stderr_tail)
             };
             Err(StartFailure {
@@ -757,10 +761,15 @@ fn stderr_text(stderr_tail: &Mutex<VecDeque<u8>>) -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
-fn drain_stderr(mut stderr: impl Read + Send + 'static, tail: Arc<Mutex<VecDeque<u8>>>) {
+fn drain_stderr(
+    mut stderr: impl Read + Send + 'static,
+    tail: Arc<Mutex<VecDeque<u8>>>,
+) -> Receiver<()> {
+    let (closed, receiver) = mpsc::channel::<()>();
     let _ = std::thread::Builder::new()
         .name("browser-host-stderr".into())
         .spawn(move || {
+            let _closed = closed;
             let mut buffer = [0u8; 4096];
             while let Ok(read) = stderr.read(&mut buffer) {
                 if read == 0 {
@@ -778,6 +787,7 @@ fn drain_stderr(mut stderr: impl Read + Send + 'static, tail: Arc<Mutex<VecDeque
                 }
             }
         });
+    receiver
 }
 
 fn wait_ready(stdout: impl Read + Send + 'static) -> Receiver<bool> {
