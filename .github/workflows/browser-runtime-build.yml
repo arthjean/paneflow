@@ -1,7 +1,8 @@
 name: browser-runtime-build
 
 # Builds and tests the browser runtime archive of each Linux target from the
-# CEF engine native/cef/manifest.toml pins. The runtime release
+# CEF engine native/cef/manifest.toml pins, and the macOS host bundle that
+# browser-runtime.yml signs, notarizes and archives (build_macos). The runtime release
 # (browser-runtime.yml) calls it with require_paneflow, so a release refuses an
 # engine that Paneflow's CEF workflow (cef-bump.yml) did not build and attest.
 # The pull request lane of run_tests.yml calls it without, so a pull request
@@ -20,6 +21,11 @@ on:
         description: "Fail unless every Linux engine is an attested Paneflow build"
         required: true
         type: boolean
+      require_paneflow_macos:
+        description: "Refuse a macOS engine Paneflow did not build; a dry-run of browser-runtime.yml turns it off, since it publishes nothing"
+        type: boolean
+        required: false
+        default: true
       retention_days:
         description: "Days the runtime archive artifacts are kept"
         required: false
@@ -164,5 +170,87 @@ jobs:
         with:
           name: browser-runtime-${{ matrix.target }}
           path: runtime-assets/
+          if-no-files-found: error
+          retention-days: ${{ inputs.retention_days }}
+
+  # macOS: the host and its helper are built into the bundle CEF requires
+  # (scripts/bundle-browser-host-macos.sh), and an archive of the unsigned
+  # bundle starts a page from the runtime store. browser-runtime.yml signs the
+  # bundle uploaded here, notarizes it and builds the published archive; a
+  # Developer ID signature needs the release environment, which a pull
+  # request never reaches. A release refuses an engine that Paneflow did not
+  # build from source (TD-18).
+  build_macos:
+    name: Build aarch64-apple-darwin
+    needs: engine
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@fa04a1451ff1842e2626ccb99004d0195b455a88
+        with:
+          toolchain: "1.100.0"
+
+      - name: Install Ninja and zstd
+        run: brew install --quiet ninja zstd
+
+      - name: Fetch and unpack the pinned CEF archive
+        run: scripts/fetch-cef.sh --target aarch64-apple-darwin
+
+      - name: Require a Paneflow-built macOS engine and check its build graph and license verdict
+        id: engine
+        env:
+          REQUIRE_PANEFLOW: ${{ inputs.require_paneflow && inputs.require_paneflow_macos }}
+        run: |
+          built_by="$(awk '$0 == "[targets.\"aarch64-apple-darwin\"]" { t = 1; next } t && /^\[/ { exit } t && /^built_by = / { gsub(/"/, "", $3); print $3; exit }' native/cef/manifest.toml)"
+          sdk="native/cef/sdk/$(sed -n 's/^cef_version = "\([^+]*\)+.*"$/\1/p' native/cef/manifest.toml)/cef_macos_aarch64"
+          if [ "$built_by" != paneflow ]; then
+            if [ "$REQUIRE_PANEFLOW" = "true" ]; then
+              echo "::error::the pinned macOS CEF engine is built_by=$built_by; a runtime release ships only an engine Paneflow built from source (TD-18)"
+              exit 1
+            fi
+            echo "::warning::the pinned macOS CEF engine is built_by=$built_by: its build graph and license verdict are not checked"
+            exit 0
+          fi
+          scripts/check-cef-build-graph.sh --graph "$sdk/paneflow/build-graph.txt"
+          python3 scripts/cef-license-audit.py "$sdk/CREDITS.html" --verdict-only \
+            --graph "$sdk/paneflow/build-graph.txt" --credits-dirs "$sdk/paneflow/credits-dirs.json"
+
+      - name: Build the release host and its helper
+        run: cargo build --release --locked --manifest-path crates/paneflow-browser-host/Cargo.toml --bins
+
+      - name: Collect the licenses of the host's crates
+        run: scripts/collect-crate-licenses.sh crates/paneflow-browser-host/Cargo.toml aarch64-apple-darwin "$RUNNER_TEMP/crate-licenses"
+
+      - name: Assemble the host bundle
+        run: |
+          sdk="native/cef/sdk/$(sed -n 's/^cef_version = "\([^+]*\)+.*"$/\1/p' native/cef/manifest.toml)/cef_macos_aarch64"
+          scripts/bundle-browser-host-macos.sh --version "$RUNTIME_VERSION" \
+            --host crates/paneflow-browser-host/target/release/paneflow-browser-host \
+            --helper crates/paneflow-browser-host/target/release/paneflow-browser-helper \
+            --sdk "$sdk" --out "$RUNNER_TEMP/bundle"
+
+      - name: Start a page from an archive of the unsigned bundle
+        run: |
+          scripts/build-browser-runtime.sh --version "$RUNTIME_VERSION" --target aarch64-apple-darwin \
+            --bundle "$RUNNER_TEMP/bundle/paneflow-browser-host.app" \
+            --crate-licenses "$RUNNER_TEMP/crate-licenses" --out "$RUNNER_TEMP/unsigned"
+          PANEFLOW_RUNTIME_ARCHIVE="$RUNNER_TEMP/unsigned/paneflow-browser-runtime-$RUNTIME_VERSION-aarch64-apple-darwin.tar.zst" \
+          PANEFLOW_RUNTIME_VERSION="$RUNTIME_VERSION" \
+            cargo test --locked --manifest-path crates/paneflow-browser-host/Cargo.toml --test runtime_archive -- --nocapture
+
+      - name: Pack the unsigned bundle for signing
+        run: |
+          mkdir -p macos-host
+          tar -C "$RUNNER_TEMP/bundle" -cf macos-host/paneflow-browser-host.app.tar paneflow-browser-host.app
+          tar -C "$RUNNER_TEMP" -cf macos-host/crate-licenses.tar crate-licenses
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-host-bundle-unsigned
+          path: macos-host/
           if-no-files-found: error
           retention-days: ${{ inputs.retention_days }}

@@ -116,7 +116,10 @@ pub fn unpack(
     let dir = staging.join(&stem);
     let manifest = read_manifest(&dir).map_err(InstallError::Manifest)?;
     validate(&manifest, version, target, host_binary)?;
-    let binary = dir.join(format!("{host_binary}{}", std::env::consts::EXE_SUFFIX));
+    let binary = dir.join(crate::manifest::host_executable_path_for(
+        host_binary,
+        target,
+    ));
     if !binary.is_file() {
         return Err(InstallError::Manifest(format!(
             "the runtime has no {}",

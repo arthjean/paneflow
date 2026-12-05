@@ -40,6 +40,32 @@ dist/PaneFlow.app/Contents/
 waits, staples the ticket, and runs `spctl --assess --type exec --verbose`
 as a Gatekeeper smoke test.
 
+### The browser runtime
+
+The browser runtime ships apart from the app (`browser-runtime.yml`, on a
+`browser-runtime-v<semver>` tag) and is signed with the same Developer ID.
+`scripts/bundle-browser-host-macos.sh` builds `paneflow-browser-host.app`:
+the host, the Chromium Embedded Framework under `Contents/Frameworks`, and
+five helper applications (`paneflow-browser-host Helper`, `Helper (Alerts)`,
+`Helper (GPU)`, `Helper (Plugin)`, `Helper (Renderer)`).
+`scripts/sign-browser-runtime-macos.sh` signs it inside-out with the hardened
+runtime and a secure timestamp: the framework's dylibs, the framework, each
+helper with its entitlements from `packaging/browser-runtime/macos/`, then the
+host with `host.entitlements`. It ends with
+`scripts/verify-macos-signatures.sh`, which fails on any Mach-O without a
+valid signature; the workflow runs it again with `--team-id` after
+`scripts/notarize-macos.sh` has notarized and stapled the bundle. The app
+installs a runtime only when `codesign` finds a valid signature whose leaf
+names Team ID `228F9H5P95` (`crates/paneflow-browser-runtime/src/trust.rs`).
+Sign a local bundle ad hoc with `--identity -`; it never passes that check.
+A dispatch of `browser-runtime.yml` (Actions, "Run workflow", with a
+version) is a dry-run: it signs and notarizes the macOS bundle with the
+Developer ID, minisigns the archive with a key generated in the job and
+discarded (never the release key, so no application installs it), and keeps
+it for one day as the workflow artifact `browser-runtime-aarch64-apple-darwin`,
+without publishing anything. It runs in the `release` environment, so that
+environment must allow the branch dispatched from.
+
 ## 2. Entitlements files
 
 Two entitlements plists live under `packaging/macos/`. Only the release
@@ -188,3 +214,6 @@ Once signed with the dev entitlements you can `lldb -- dist/PaneFlow.app/Content
 - `packaging/macos/paneflow.entitlements` (shipped) and
   `paneflow.dev.entitlements` (local only) - the two entitlements variants.
 - `assets/Info.plist` - release bundle ID `io.github.arthurdev44.paneflow`.
+- `scripts/sign-browser-runtime-macos.sh`, `scripts/verify-macos-signatures.sh`,
+  `scripts/test-macos-signature-check.sh` and `packaging/browser-runtime/macos/` -
+  the browser runtime's signing, its per-Mach-O check and that check's self-test.

@@ -2,11 +2,17 @@ name: browser-runtime
 
 # The browser runtime ships on its own schedule: a `browser-runtime-v<semver>`
 # tag builds the host and the pinned CEF distribution for each Linux target
-# through browser-runtime-build.yml, which first refuses an engine that
+# and the macOS host bundle through browser-runtime-build.yml, signs the macOS
+# bundle inside-out with the Developer ID, notarizes it and archives it
+# (sign_macos), which first refuses an engine that
 # cef-bump.yml did not build and attest, proves the archive starts a sandboxed
 # page, and publishes a GitHub release that is never marked latest, so the
 # application's update feed ignores it. A dispatch is a dry-run that builds and
-# tests and publishes nothing.
+# tests and publishes nothing; on macOS it still signs and notarizes the bundle
+# with the Developer ID, but minisigns the archive with a key generated in the
+# job and discarded, which no application trusts, so the artifact it keeps for
+# a day can never be installed. That is why it may accept the upstream macOS
+# engine.
 on:
   push:
     tags: ["browser-runtime-v*"]
@@ -62,10 +68,95 @@ jobs:
     with:
       version: ${{ needs.version.outputs.version }}
       require_paneflow: true
+      require_paneflow_macos: ${{ github.event_name == 'push' }}
+
+  sign_macos:
+    name: Sign and notarize the macOS runtime
+    needs: [version, build]
+    runs-on: macos-15
+    timeout-minutes: 120
+    environment: release
+    permissions:
+      contents: read
+    env:
+      RUNTIME_VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install zstd
+        run: brew install --quiet zstd
+
+      - name: Download the unsigned host bundle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: macos-host-bundle-unsigned
+          path: macos-host
+
+      - name: Unpack the bundle
+        run: |
+          mkdir -p "$RUNNER_TEMP/bundle"
+          tar -C "$RUNNER_TEMP/bundle" -xf macos-host/paneflow-browser-host.app.tar
+          tar -C "$RUNNER_TEMP" -xf macos-host/crate-licenses.tar
+
+      # Inside-out, with the hardened runtime and a secure timestamp: the
+      # framework's dylibs, the framework, each helper with its entitlements,
+      # the host. The script ends by checking every Mach-O of the bundle
+      # (scripts/verify-macos-signatures.sh), so one unsigned file fails here.
+      - name: Sign the bundle with the Developer ID
+        env:
+          APPLE_DEVELOPER_CERT_P12: ${{ secrets.APPLE_DEVELOPER_CERT_P12 }}
+          APPLE_DEVELOPER_CERT_PASSWORD: ${{ secrets.APPLE_DEVELOPER_CERT_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: scripts/sign-browser-runtime-macos.sh "$RUNNER_TEMP/bundle/paneflow-browser-host.app"
+
+      - name: Notarize the bundle (submit and poll) and staple the ticket
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: scripts/notarize-macos.sh "$RUNNER_TEMP/bundle/paneflow-browser-host.app"
+
+      - name: Verify every Mach-O carries the team's signature after stapling
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: scripts/verify-macos-signatures.sh --team-id "$APPLE_TEAM_ID" "$RUNNER_TEMP/bundle/paneflow-browser-host.app"
+
+      - name: Fetch the pinned CEF archive for its licenses
+        run: scripts/fetch-cef.sh --target aarch64-apple-darwin
+
+      - name: Build the runtime archive from the notarized bundle
+        run: |
+          scripts/build-browser-runtime.sh --version "$RUNTIME_VERSION" --target aarch64-apple-darwin \
+            --bundle "$RUNNER_TEMP/bundle/paneflow-browser-host.app" \
+            --crate-licenses "$RUNNER_TEMP/crate-licenses" --out runtime-assets
+
+      # On a release, publish signs every asset with the release key. A dry-run
+      # never touches that key: it proves the minisign step with a throwaway
+      # key, so its archive is refused by every installed application.
+      - name: Minisign the dry-run archive with a throwaway key and verify it
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          bash scripts/install-minisign.sh "$RUNNER_TEMP/minisign"
+          export PATH="$RUNNER_TEMP/minisign:$PATH"
+          key_dir="$(mktemp -d)"
+          trap 'rm -rf "$key_dir"' EXIT
+          minisign -G -W -p "$key_dir/dry-run.pub" -s "$key_dir/dry-run.key" >/dev/null
+          MINISIGN_SECRET_KEY="$(cat "$key_dir/dry-run.key")" scripts/sign-release-assets.sh runtime-assets
+          PANEFLOW_MINISIGN_PUBKEY="$(tail -n 1 "$key_dir/dry-run.pub")" \
+            bash scripts/verify-release-signatures.sh runtime-assets/*.tar.zst
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: browser-runtime-aarch64-apple-darwin
+          path: runtime-assets/
+          if-no-files-found: error
+          retention-days: ${{ github.event_name == 'push' && 7 || 1 }}
 
   publish:
     name: Publish the runtime release
-    needs: build
+    needs: [build, sign_macos]
     if: github.event_name == 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 30

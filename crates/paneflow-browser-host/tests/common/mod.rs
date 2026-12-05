@@ -277,8 +277,61 @@ pub fn lan_address() -> Option<IpAddr> {
     (!address.is_loopback() && !address.is_unspecified()).then_some(address)
 }
 
+#[cfg(not(target_os = "macos"))]
 pub fn host_binary() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_paneflow-browser-host"))
+}
+
+#[cfg(target_os = "macos")]
+pub fn host_binary() -> PathBuf {
+    let host = Path::new(env!("CARGO_BIN_EXE_paneflow-browser-host"));
+    let helper = Path::new(env!("CARGO_BIN_EXE_paneflow-browser-helper"));
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let out = host.parent().unwrap().join("browser-host-bundle");
+    let bundled = out.join("paneflow-browser-host.app/Contents/MacOS/paneflow-browser-host");
+    std::fs::create_dir_all(&out).unwrap();
+    let lock = std::fs::File::create(out.join(".lock")).unwrap();
+    lock.lock().unwrap();
+    let modified = |path: &Path| {
+        std::fs::metadata(path)
+            .and_then(|meta| meta.modified())
+            .ok()
+    };
+    let stale = match modified(&bundled) {
+        Some(bundle) => [host, helper]
+            .iter()
+            .any(|binary| modified(binary).is_none_or(|built| built > bundle)),
+        None => true,
+    };
+    if stale {
+        let manifest = std::fs::read_to_string(root.join("native/cef/manifest.toml")).unwrap();
+        let version = manifest
+            .lines()
+            .find_map(|line| line.strip_prefix("cef_version = \""))
+            .and_then(|rest| rest.split('+').next())
+            .unwrap();
+        let sdk = root
+            .join("native/cef/sdk")
+            .join(version)
+            .join("cef_macos_aarch64");
+        let status = std::process::Command::new(root.join("scripts/bundle-browser-host-macos.sh"))
+            .arg("--host")
+            .arg(host)
+            .arg("--helper")
+            .arg(helper)
+            .arg("--sdk")
+            .arg(&sdk)
+            .arg("--out")
+            .arg(&out)
+            .stdout(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(
+            status.success(),
+            "the browser host bundle could not be assembled"
+        );
+    }
+    bundled
 }
 
 pub struct Harness {

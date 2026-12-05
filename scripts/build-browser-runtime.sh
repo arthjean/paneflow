@@ -14,22 +14,30 @@ OUT=""
 SDK=""
 PREBUILT=""
 CRATE_LICENSES=""
+BUNDLE=""
 
 usage() {
   cat <<'USAGE'
-usage: build-browser-runtime.sh --version <semver> --target <triple> --host <binary> --out <dir>
+usage: build-browser-runtime.sh --version <semver> --target <triple> --out <dir>
+                                (--host <binary> | --bundle <paneflow-browser-host.app>)
                                 [--sdk <dir>] [--prebuilt <archive>] [--crate-licenses <dir>]
                                 [--manifest <path>]
 
-Builds the browser runtime archive of one Linux target from a release build of
-crates/paneflow-browser-host and the CEF SDK that scripts/fetch-cef.sh unpacked:
+Builds the browser runtime archive of one target from a release build of
+crates/paneflow-browser-host and the CEF SDK that scripts/fetch-cef.sh unpacked.
+A Linux target takes the host binary (--host) and copies the CEF libraries
+beside it. aarch64-apple-darwin takes the host bundle (--bundle) that
+scripts/bundle-browser-host-macos.sh assembled and
+scripts/sign-browser-runtime-macos.sh signed, and copies it unchanged, so its
+signatures survive:
 
   <out>/paneflow-browser-runtime-<version>-<target>.tar.zst
   <out>/paneflow-browser-runtime-<version>-<target>.tar.zst.sha256
   <out>/paneflow-browser-runtime-<version>-<target>.index.json
 
-The archive holds one directory with the host, the CEF libraries and resources,
-runtime.json (runtime version, CEF version, protocol versions) and licenses/.
+The archive holds one directory with the host and the CEF libraries and
+resources (or the host bundle on macOS), runtime.json (runtime version, CEF
+version, protocol versions) and licenses/.
 It fails before anything is written when the host was not built against the
 CEF archive the manifest pins. Signing is the caller's job.
 
@@ -50,6 +58,7 @@ while [ "$#" -gt 0 ]; do
     --version) VERSION="${2:-}"; shift 2 ;;
     --target) TARGET="${2:-}"; shift 2 ;;
     --host) HOST="${2:-}"; shift 2 ;;
+    --bundle) BUNDLE="${2:-}"; shift 2 ;;
     --out) OUT="${2:-}"; shift 2 ;;
     --sdk) SDK="${2:-}"; shift 2 ;;
     --prebuilt) PREBUILT="${2:-}"; shift 2 ;;
@@ -60,14 +69,24 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
-[ -n "$VERSION" ] && [ -n "$TARGET" ] && [ -n "$HOST" ] && [ -n "$OUT" ] || { usage >&2; exit 2; }
+[ -n "$VERSION" ] && [ -n "$TARGET" ] && [ -n "$OUT" ] || { usage >&2; exit 2; }
 [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || fail "$VERSION is not a runtime version (major.minor.patch)"
 case "$TARGET" in
-  x86_64-unknown-linux-gnu) LAYOUT=cef_linux_x86_64 ;;
-  aarch64-unknown-linux-gnu) LAYOUT=cef_linux_aarch64 ;;
-  *) fail "$TARGET is not a Linux runtime target" ;;
+  x86_64-unknown-linux-gnu) LAYOUT=cef_linux_x86_64; OS=linux ;;
+  aarch64-unknown-linux-gnu) LAYOUT=cef_linux_aarch64; OS=linux ;;
+  aarch64-apple-darwin) LAYOUT=cef_macos_aarch64; OS=macos ;;
+  *) fail "$TARGET is not a runtime target" ;;
 esac
-for tool in jq zstd tar sha256sum strip; do
+if [ "$OS" = macos ]; then
+  [ -n "$BUNDLE" ] && [ -z "$HOST" ] || fail "aarch64-apple-darwin takes --bundle <paneflow-browser-host.app>, not --host"
+  [ -d "$BUNDLE/Contents/Frameworks" ] || fail "$BUNDLE is not a browser host bundle"
+  HOST="$BUNDLE/Contents/MacOS/$HOST_NAME"
+  TOOLS=(jq zstd tar ditto)
+else
+  [ -n "$HOST" ] && [ -z "$BUNDLE" ] || fail "$TARGET takes --host <binary>, not --bundle"
+  TOOLS=(jq zstd tar sha256sum strip)
+fi
+for tool in "${TOOLS[@]}"; do
   command -v "$tool" >/dev/null || fail "$tool is required"
 done
 [ -x "$HOST" ] || fail "$HOST is not an executable host binary"
@@ -120,22 +139,27 @@ DIR="$STAGE/$STEM"
 mkdir -p "$DIR/licenses"
 trap 'rm -rf "$STAGE"' EXIT
 
-install -m 0755 "$HOST" "$DIR/$HOST_NAME"
-strip --strip-unneeded "$DIR/$HOST_NAME" 2>/dev/null || true
-for file in libcef.so libvk_swiftshader.so libvulkan.so.1; do
-  [ -f "$SDK/$file" ] || fail "$SDK has no $file"
-  install -m 0755 "$SDK/$file" "$DIR/$file"
-done
-strip --strip-debug "$DIR/libcef.so" 2>/dev/null || true
-install -m 0755 "$SDK/chrome-sandbox" "$DIR/chrome-sandbox"
-for file in vk_swiftshader_icd.json v8_context_snapshot.bin icudtl.dat resources.pak chrome_100_percent.pak chrome_200_percent.pak; do
-  [ -f "$SDK/$file" ] || fail "$SDK has no $file"
-  install -m 0644 "$SDK/$file" "$DIR/$file"
-done
-[ -d "$SDK/locales" ] || fail "$SDK has no locales"
-mkdir -p "$DIR/locales"
-cp -L "$SDK"/locales/*.pak "$DIR/locales/"
-chmod 0644 "$DIR"/locales/*.pak
+if [ "$OS" = macos ]; then
+  [ -z "$(find "$BUNDLE" -type l -print -quit)" ] || fail "$BUNDLE holds a symbolic link, which the runtime unpacker refuses"
+  ditto --norsrc --noextattr "$BUNDLE" "$DIR/$HOST_NAME.app"
+else
+  install -m 0755 "$HOST" "$DIR/$HOST_NAME"
+  strip --strip-unneeded "$DIR/$HOST_NAME" 2>/dev/null || true
+  for file in libcef.so libvk_swiftshader.so libvulkan.so.1; do
+    [ -f "$SDK/$file" ] || fail "$SDK has no $file"
+    install -m 0755 "$SDK/$file" "$DIR/$file"
+  done
+  strip --strip-debug "$DIR/libcef.so" 2>/dev/null || true
+  install -m 0755 "$SDK/chrome-sandbox" "$DIR/chrome-sandbox"
+  for file in vk_swiftshader_icd.json v8_context_snapshot.bin icudtl.dat resources.pak chrome_100_percent.pak chrome_200_percent.pak; do
+    [ -f "$SDK/$file" ] || fail "$SDK has no $file"
+    install -m 0644 "$SDK/$file" "$DIR/$file"
+  done
+  [ -d "$SDK/locales" ] || fail "$SDK has no locales"
+  mkdir -p "$DIR/locales"
+  cp -L "$SDK"/locales/*.pak "$DIR/locales/"
+  chmod 0644 "$DIR"/locales/*.pak
+fi
 
 install -m 0644 "$LICENSE_FILE" "$DIR/licenses/LICENSE"
 install -m 0644 "$SDK/CREDITS.html" "$DIR/licenses/CREDITS.html"
@@ -144,7 +168,9 @@ install -m 0644 "$APP_NOTICES" "$DIR/licenses/PANEFLOW_THIRD_PARTY_NOTICES.md"
 if [ -f "$SDK/LICENSE.txt" ]; then
   install -m 0644 "$SDK/LICENSE.txt" "$DIR/licenses/CEF-LICENSE.txt"
 elif [ -f "$PREBUILT" ]; then
-  tar -xjOf "$PREBUILT" --wildcards '*/LICENSE.txt' > "$DIR/licenses/CEF-LICENSE.txt" \
+  wildcards=()
+  tar --version 2>/dev/null | grep -q 'GNU tar' && wildcards=(--wildcards)
+  tar -xjOf "$PREBUILT" ${wildcards[@]+"${wildcards[@]}"} '*/LICENSE.txt' > "$DIR/licenses/CEF-LICENSE.txt" \
     || fail "$PREBUILT has no LICENSE.txt"
 else
   fail "neither $SDK/LICENSE.txt nor the pinned archive $PREBUILT is available for CEF's license"
@@ -175,10 +201,20 @@ jq -n \
 
 ARCHIVE="$OUT/$STEM.tar.zst"
 rm -f "$ARCHIVE" "$ARCHIVE.sha256"
-tar --sort=name --owner=0 --group=0 --numeric-owner --mtime="@${SOURCE_DATE_EPOCH:-0}" \
-  -C "$STAGE" -cf - "$STEM" | zstd -q -12 -T0 -o "$ARCHIVE"
-BYTES="$(stat -c %s "$ARCHIVE")"
-SHA256="$(sha256sum "$ARCHIVE" | awk '{print $1}')"
+if tar --version 2>/dev/null | grep -q 'GNU tar'; then
+  tar --sort=name --owner=0 --group=0 --numeric-owner --mtime="@${SOURCE_DATE_EPOCH:-0}" \
+    -C "$STAGE" -cf - "$STEM" | zstd -q -12 -T0 -o "$ARCHIVE"
+else
+  (cd "$STAGE" && find "$STEM" | LC_ALL=C sort \
+    | COPYFILE_DISABLE=1 tar --uid 0 --gid 0 --numeric-owner --no-mac-metadata -n -cf - -T - \
+    | zstd -q -12 -T0 -o "$ARCHIVE")
+fi
+BYTES="$(wc -c < "$ARCHIVE" | tr -d ' ')"
+if command -v sha256sum >/dev/null; then
+  SHA256="$(sha256sum "$ARCHIVE" | awk '{print $1}')"
+else
+  SHA256="$(shasum -a 256 "$ARCHIVE" | awk '{print $1}')"
+fi
 printf '%s  %s\n' "$SHA256" "$STEM.tar.zst" > "$ARCHIVE.sha256"
 jq -n \
   --arg target "$TARGET" \

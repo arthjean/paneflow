@@ -181,14 +181,11 @@ mod tests {
             ),
         )
         .unwrap();
-        std::fs::write(
-            dir.join(format!(
-                "paneflow-browser-host{}",
-                std::env::consts::EXE_SUFFIX
-            )),
-            b"host",
-        )
-        .unwrap();
+        let host = dir.join(paneflow_browser_runtime::host_executable_path(
+            "paneflow-browser-host",
+        ));
+        std::fs::create_dir_all(host.parent().unwrap()).unwrap();
+        std::fs::write(host, b"host").unwrap();
     }
 
     #[test]

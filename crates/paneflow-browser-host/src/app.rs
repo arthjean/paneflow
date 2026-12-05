@@ -12,6 +12,10 @@ pub fn shared_textures() -> bool {
     SHARED_TEXTURES.get().copied().unwrap_or(false)
 }
 
+#[cfg(target_os = "macos")]
+pub const GPU_SWITCHES: &[(&str, Option<&str>)] = &[];
+
+#[cfg(not(target_os = "macos"))]
 pub const GPU_SWITCHES: &[(&str, Option<&str>)] = &[
     ("ozone-platform", Some("x11")),
     ("use-angle", Some("vulkan")),

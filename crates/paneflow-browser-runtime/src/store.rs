@@ -119,7 +119,7 @@ impl Store {
             root,
             source: RuntimeSource::Home,
             host: host_binary.to_string(),
-            host_binary: format!("{host_binary}{}", std::env::consts::EXE_SUFFIX),
+            host_binary: crate::manifest::host_executable_path(host_binary),
         }
     }
 
@@ -301,7 +301,10 @@ impl Store {
                 protocols: manifest.protocol_versions,
             });
         }
-        let binary = dir.join(&self.host_binary);
+        let binary = dir.join(crate::manifest::host_executable_path_for(
+            &self.host,
+            &manifest.target,
+        ));
         if !binary.is_file() {
             return Err(broken(format!("{} is missing", binary.display())));
         }

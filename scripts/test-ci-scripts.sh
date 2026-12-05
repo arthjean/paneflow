@@ -1420,12 +1420,18 @@ browser_runtime_cases() {
       "$stem\.tar\.zst: [0-9]+ bytes, sha256 [0-9a-f]{64}, protocol \[10\]" \
       "$build" --version 1.0.0 --target x86_64-unknown-linux-gnu --host "$good" --out "$dir/out" --sdk "$sdk" --manifest "$dir/manifest.toml"
     expect "the archive's runtime.json names its version, its CEF and its protocol" 0 "" \
-      bash -c "tar -I zstd -xOf '$dir/out/$stem.tar.zst' '$stem/runtime.json' \
+      bash -c "zstd -dc '$dir/out/$stem.tar.zst' | tar -xOf - '$stem/runtime.json' \
         | jq -e '.runtime_version == \"1.0.0\" and .cef_version == \"1.0.0+gfixture+chromium-1.0.0.0\" and .protocol_versions == [10] and .host_binary == \"paneflow-browser-host\"' >/dev/null"
     expect "the archive carries the host and CEF's license" 0 "" \
-      bash -c "tar -I zstd -tf '$dir/out/$stem.tar.zst' > '$dir/listing' && grep -qx '$stem/paneflow-browser-host' '$dir/listing' && grep -qx '$stem/licenses/CEF-LICENSE.txt' '$dir/listing'"
+      bash -c "zstd -dc '$dir/out/$stem.tar.zst' | tar -tf - > '$dir/listing' && grep -qx '$stem/paneflow-browser-host' '$dir/listing' && grep -qx '$stem/licenses/CEF-LICENSE.txt' '$dir/listing'"
     expect "the archive's checksum file verifies" 0 "OK" \
-      bash -c "cd '$dir/out' && sha256sum -c '$stem.tar.zst.sha256'"
+      bash -c "cd '$dir/out' && if command -v sha256sum >/dev/null; then sha256sum -c '$stem.tar.zst.sha256'; else shasum -a 256 -c '$stem.tar.zst.sha256'; fi"
+    expect "a macOS runtime takes the host bundle, not a bare host" 1 \
+      "aarch64-apple-darwin takes --bundle" \
+      "$build" --version 1.0.0 --target aarch64-apple-darwin --host "$good" --out "$dir/mac-out" --sdk "$sdk" --manifest "$dir/manifest.toml"
+    expect "a Linux runtime takes a bare host, not a bundle" 1 \
+      "x86_64-unknown-linux-gnu takes --host" \
+      "$build" --version 1.0.0 --target x86_64-unknown-linux-gnu --bundle "$dir" --out "$dir/mac-out" --sdk "$sdk" --manifest "$dir/manifest.toml"
     expect "the index fragments merge into one index" 0 "paneflow-browser-runtime-1\.0\.0\.json: x86_64-unknown-linux-gnu" \
       "$ROOT/scripts/assemble-browser-runtime-index.sh" 1.0.0 "$dir/out"
     expect "the merged index lists the archive with its size and hash" 0 "" \
