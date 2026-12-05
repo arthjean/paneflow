@@ -16,6 +16,8 @@ pub mod navigation;
 pub mod profile;
 pub mod site;
 pub mod surface;
+#[cfg(target_os = "macos")]
+pub mod surface_port;
 
 pub use frame::{FrameError, decode, encode, read_message, write_message};
 pub use handshake::{GpuSupport, Hello, PROTOCOL_VERSION, Refusal, Welcome, check_version};
@@ -38,5 +40,7 @@ pub const ENDPOINT_ARG: &str = "--paneflow-endpoint";
 pub const PROFILES_ARG: &str = "--paneflow-profiles";
 
 pub const GPU_FRAMES_ARG: &str = "--paneflow-gpu-frames";
+
+pub const SURFACE_PORT_ARG: &str = "--paneflow-surface-port";
 
 pub const READY_LINE: &str = "paneflow-browser-host ready";

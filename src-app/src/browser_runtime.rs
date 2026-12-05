@@ -498,6 +498,7 @@ pub(crate) fn install(offer: Offer) {
             keys: &keys,
             store: &store,
             protocol: PROTOCOL_VERSION,
+            trust: paneflow_browser_runtime::platform_trust(),
         };
         let _installing = shared()
             .installing
@@ -612,6 +613,7 @@ fn check_once(store: &Store) {
         keys: &keys,
         store,
         protocol: PROTOCOL_VERSION,
+        trust: paneflow_browser_runtime::platform_trust(),
     };
     match installer.check_for_update(&feed_url(), CURRENT_TARGET) {
         UpdateOutcome::Staged(version) => log::info!(
@@ -773,8 +775,8 @@ mod tests {
             ),
             (
                 format!(
-                    "{stem}/paneflow-browser-host{}",
-                    std::env::consts::EXE_SUFFIX
+                    "{stem}/{}",
+                    paneflow_browser_runtime::host_executable_path("paneflow-browser-host")
                 ),
                 b"host".to_vec(),
             ),
@@ -856,10 +858,43 @@ mod tests {
             keys: &keys,
             store: &store,
             protocol: PROTOCOL_VERSION,
+            trust: &paneflow_browser_runtime::MinisignOnly,
         };
         let phase = install_now(&installer, offer, &AtomicBool::new(false));
         assert_eq!(phase, Phase::Installed("1.0.0".to_string()));
         assert!(store.status(PROTOCOL_VERSION).installed().is_some());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn on_macos_a_signed_download_without_paneflow_s_code_signature_is_refused_and_nothing_is_placed()
+     {
+        let served = serve();
+        let (pair, public) = keypair();
+        let bytes = archive("1.0.0");
+        let feed = publish(&served, &pair, "1.0.0", &bytes, &bytes);
+        let Phase::Offered(offer) =
+            look_up_now(&HttpFetch, &feed, std::slice::from_ref(&public), &[])
+        else {
+            panic!("the feed offers the published runtime");
+        };
+        let home = tempfile::tempdir().unwrap();
+        let store = Store::for_home(home.path(), "paneflow-browser-host");
+        let keys = [public];
+        let installer = Installer {
+            fetch: &HttpFetch,
+            keys: &keys,
+            store: &store,
+            protocol: PROTOCOL_VERSION,
+            trust: paneflow_browser_runtime::platform_trust(),
+        };
+        let Phase::Failed { message, .. } = install_now(&installer, offer, &AtomicBool::new(false))
+        else {
+            panic!("an archive without Paneflow's code signature was installed");
+        };
+        assert!(message.contains("trust check"), "{message}");
+        assert!(store.status(PROTOCOL_VERSION).installed().is_none());
+        assert!(store.installed_versions().is_empty());
     }
 
     #[test]
@@ -884,6 +919,7 @@ mod tests {
             keys: &keys,
             store: &store,
             protocol: PROTOCOL_VERSION,
+            trust: paneflow_browser_runtime::platform_trust(),
         };
         let Phase::Failed { message, offer } =
             install_now(&installer, offer, &AtomicBool::new(false))
@@ -1022,14 +1058,11 @@ mod tests {
             .unwrap(),
         )
         .unwrap();
-        std::fs::write(
-            dir.join(format!(
-                "paneflow-browser-host{}",
-                std::env::consts::EXE_SUFFIX
-            )),
-            b"host",
-        )
-        .unwrap();
+        let binary = dir.join(paneflow_browser_runtime::host_executable_path(
+            "paneflow-browser-host",
+        ));
+        std::fs::create_dir_all(binary.parent().unwrap()).unwrap();
+        std::fs::write(binary, b"host").unwrap();
     }
 
     fn offered(

@@ -18,8 +18,10 @@ the CEF engine. Each line of that file is "<source directory>\t<symbol ERE>".
               per line, as scripts/build-cef.sh writes them from
               `gn desc <out> //cef:libcef deps --all --as=buildfile`; a
               forbidden directory or any directory under it fails the check
-  --library   a libcef.so that still has its symbol table; a symbol matching a
-              forbidden component's expression fails the check
+  --library   a libcef.so, or the DWARF file of the macOS framework's dSYM,
+              that still has its symbol table; a symbol matching a forbidden
+              component's expression fails the check (a Mach-O symbol is read
+              without the leading underscore the C ABI adds)
 
 examples:
   scripts/check-cef-build-graph.sh --graph out/build-graph.txt
@@ -70,7 +72,15 @@ if [[ -n "$LIBRARY" ]]; then
   command -v nm >/dev/null || { echo "check-cef-build-graph: nm is required" >&2; exit 1; }
   symbols="$(mktemp)"
   trap 'rm -f "$symbols"' EXIT
-  nm "$LIBRARY" 2>/dev/null | awk 'NF >= 2 { print $NF }' > "$symbols" || true
+  strip_prefix=""
+  if [[ "$(head -c 4 "$LIBRARY" | od -An -tx1 | tr -d ' \n')" == "cffaedfe" ]]; then
+    strip_prefix="_"
+  fi
+  nm "$LIBRARY" 2>/dev/null | awk -v prefix="$strip_prefix" 'NF >= 2 {
+    name = $NF
+    if (prefix != "" && index(name, prefix) == 1) name = substr(name, 2)
+    print name
+  }' > "$symbols" || true
   count="$(wc -l < "$symbols")"
   if ((count < 1000)); then
     echo "::error::$LIBRARY has $count symbols: the check needs a library that keeps its symbol table" >&2

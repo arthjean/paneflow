@@ -11,6 +11,7 @@ use crate::error::InstallError;
 use crate::feed::{Discovery, Fetch, Offer, discover, read_bounded};
 use crate::manifest::{MAX_ARCHIVE_BYTES, MAX_INDEX_BYTES};
 use crate::store::{Placement, RuntimeStatus, Store};
+use crate::trust::PlatformTrust;
 
 const CHUNK_BYTES: usize = 256 * 1024;
 
@@ -25,6 +26,7 @@ pub struct Installer<'a> {
     pub keys: &'a [PublicKey],
     pub store: &'a Store,
     pub protocol: u32,
+    pub trust: &'a dyn PlatformTrust,
 }
 
 impl Installer<'_> {
@@ -66,6 +68,9 @@ impl Installer<'_> {
                         unpacked.manifest.protocol_versions, self.protocol
                     )));
                 }
+                self.trust
+                    .check(&unpacked.dir, &unpacked.manifest)
+                    .map_err(InstallError::Untrusted)?;
                 self.store
                     .add_version(&unpacked.dir, self.protocol)
                     .map_err(io_error)

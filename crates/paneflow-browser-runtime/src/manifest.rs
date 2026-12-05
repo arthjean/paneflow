@@ -96,6 +96,20 @@ pub fn index_name(version: &str) -> String {
     format!("{ASSET_PREFIX}{version}.json")
 }
 
+pub fn host_executable_path(host: &str) -> String {
+    host_executable_path_for(host, CURRENT_TARGET)
+}
+
+pub fn host_executable_path_for(host: &str, target: &str) -> String {
+    if target.ends_with("-apple-darwin") {
+        format!("{host}.app/Contents/MacOS/{host}")
+    } else if target.ends_with("-windows-msvc") {
+        format!("{host}.exe")
+    } else {
+        host.to_string()
+    }
+}
+
 pub fn is_valid_version(version: &str) -> bool {
     Version::parse(version).is_ok_and(|parsed| parsed.build.is_empty())
 }
@@ -121,6 +135,22 @@ mod tests {
         assert!(!is_valid_version("1.0"));
         assert!(!is_valid_version("../1.0.0"));
         assert!(!is_valid_version("1.0.0+build"));
+    }
+
+    #[test]
+    fn the_macos_host_runs_from_inside_its_application_bundle() {
+        assert_eq!(
+            host_executable_path_for("paneflow-browser-host", "aarch64-apple-darwin"),
+            "paneflow-browser-host.app/Contents/MacOS/paneflow-browser-host"
+        );
+        assert_eq!(
+            host_executable_path_for("paneflow-browser-host", "x86_64-unknown-linux-gnu"),
+            "paneflow-browser-host"
+        );
+        assert_eq!(
+            host_executable_path_for("paneflow-browser-host", "x86_64-pc-windows-msvc"),
+            "paneflow-browser-host.exe"
+        );
     }
 
     #[test]

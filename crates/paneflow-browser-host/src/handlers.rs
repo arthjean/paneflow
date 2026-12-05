@@ -5,6 +5,12 @@ use paneflow_browser_proto::{Event, ProfileName, Rect as ViewRect, TabId};
 use crate::host::{Effect, console_level, media_permissions, origin_or_url, prompt_permissions};
 use crate::ui::{dispatch, view_of, with_host};
 
+#[cfg(target_os = "macos")]
+type CursorHandle = *mut u8;
+
+#[cfg(not(target_os = "macos"))]
+type CursorHandle = ::std::os::raw::c_ulong;
+
 fn text(value: Option<&CefString>) -> String {
     value.map(|value| value.to_string()).unwrap_or_default()
 }
@@ -40,7 +46,22 @@ fn accelerated_frame(info: &AcceleratedPaintInfo) -> Option<crate::gpu::Accelera
     })
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
+fn accelerated_frame(info: &AcceleratedPaintInfo) -> Option<crate::gpu::AcceleratedFrame> {
+    if info.shared_texture_io_surface.is_null() {
+        return None;
+    }
+    Some(crate::gpu::AcceleratedFrame {
+        width: u32::try_from(info.extra.coded_size.width).ok()?,
+        height: u32::try_from(info.extra.coded_size.height).ok()?,
+        fourcc: 0,
+        modifier: 0,
+        planes: Vec::new(),
+        io_surface: info.shared_texture_io_surface as usize,
+    })
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn accelerated_frame(_info: &AcceleratedPaintInfo) -> Option<crate::gpu::AcceleratedFrame> {
     None
 }
@@ -290,7 +311,7 @@ wrap_display_handler! {
         fn on_cursor_change(
             &self,
             _browser: Option<&mut Browser>,
-            _cursor: ::std::os::raw::c_ulong,
+            _cursor: CursorHandle,
             type_: CursorType,
             _custom_cursor_info: Option<&CursorInfo>,
         ) -> ::std::os::raw::c_int {

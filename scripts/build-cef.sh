@@ -16,10 +16,11 @@ usage() {
 usage: build-cef.sh --target <triple> --work <dir> --out <dir>
                     [--from <step>] [--to <step>] [--manifest <path>]
 
-Builds the minimal CEF distribution of one Linux target from the CEF commit
-pinned by native/cef/manifest.toml, with the GN arguments of
+Builds the minimal CEF distribution of one target from the CEF commit pinned
+by native/cef/manifest.toml, with the GN arguments of
 native/cef/gn-defines/<target>.txt and the patches of native/cef/patches/series.
-It runs inside the Ubuntu 22.04 build container and needs about 200 GB in
+A Linux target builds inside the Ubuntu 22.04 build container; the macOS
+target builds on an Apple silicon Mac with Xcode. Either needs about 200 GB in
 <work>. Steps, in order:
 
   fetch      depot_tools, bootstrapped without updating it, then CEF and
@@ -28,8 +29,10 @@ It runs inside the Ubuntu 22.04 build container and needs about 200 GB in
   configure  cef_create_projects.sh with the tracked GN arguments
   graph      the source directories of //cef:libcef, checked against
              native/cef/forbidden-components.tsv before anything compiles
-  compile    libcef and chrome_sandbox
-  check      libcef.so's symbols against the same forbidden components
+  compile    libcef and chrome_sandbox (Linux), cefclient and with it the
+             framework and libcef_sandbox.dylib (macOS)
+  check      the engine's symbols (libcef.so, or the framework's dSYM on
+             macOS) against the same forbidden components
   metadata   paneflow/: the build graph, the credits' directories, the SPDX
              document of the build graph and build-info.json
   package    make_distrib.py --minimal, then <out>/<asset>.tar.bz2 and .sha256
@@ -93,10 +96,12 @@ target_value() {
   ' "$MANIFEST"
 }
 
+OS=linux
 case "$TARGET" in
   x86_64-unknown-linux-gnu) ARCH=x64; ARCH_FLAG=--x64-build; PGO=(--with-pgo-profiles); SYSROOT="" ;;
   aarch64-unknown-linux-gnu) ARCH=arm64; ARCH_FLAG=--arm64-build; PGO=(); SYSROOT=arm64 ;;
-  *) fail "$TARGET is not a Linux target this build knows" ;;
+  aarch64-apple-darwin) OS=mac; ARCH=arm64; ARCH_FLAG=--arm64-build; PGO=(--with-pgo-profiles); SYSROOT="" ;;
+  *) fail "$TARGET is not a target this build knows" ;;
 esac
 
 CEF_VERSION="$(manifest_string cef_version)"
@@ -119,6 +124,18 @@ DOWNLOAD="$WORK/chromium_git"
 SRC="$DOWNLOAD/chromium/src"
 OUT_DIR="out/Release_GN_$ARCH"
 META="$WORK/paneflow-$TARGET"
+if [[ "$OS" == mac ]]; then
+  COMPILE_TARGETS=(cefclient)
+  GRAPH_TARGET=//cef:cef_framework
+  ENGINE_SYMBOLS="$SRC/$OUT_DIR/Chromium Embedded Framework.dSYM/Contents/Resources/DWARF/Chromium Embedded Framework"
+  STAGED_ENGINE="Release/Chromium Embedded Framework.framework/Chromium Embedded Framework"
+  export DEVELOPER_DIR="${DEVELOPER_DIR:-$(xcode-select -p)}"
+else
+  COMPILE_TARGETS=(cefsimple chrome_sandbox)
+  GRAPH_TARGET=//cef:libcef
+  ENGINE_SYMBOLS="$SRC/$OUT_DIR/libcef.so"
+  STAGED_ENGINE="Release/libcef.so"
+fi
 mkdir -p "$WORK" "$OUT"
 OUT="$(cd "$OUT" && pwd -P)"
 export PATH="$WORK/depot_tools:$PATH" DEPOT_TOOLS_UPDATE=0 GN_DEFINES
@@ -163,9 +180,9 @@ if run_step configure; then
 fi
 
 if run_step graph; then
-  echo "== graph of //cef:libcef"
+  echo "== graph of $GRAPH_TARGET"
   mkdir -p "$META"
-  (cd "$SRC" && gn desc "$OUT_DIR" //cef:libcef deps --all --as=buildfile) > "$META/deps.txt"
+  (cd "$SRC" && gn desc "$OUT_DIR" "$GRAPH_TARGET" deps --all --as=buildfile) > "$META/deps.txt"
   awk -v root="$SRC/" '
     index($0, root) == 1 && $0 ~ /\/BUILD\.gn$/ {
       path = substr($0, length(root) + 1)
@@ -173,18 +190,18 @@ if run_step graph; then
       print path
     }
   ' "$META/deps.txt" | LC_ALL=C sort -u > "$META/build-graph.txt"
-  [[ -s "$META/build-graph.txt" ]] || fail "gn desc listed no source directory for //cef:libcef"
+  [[ -s "$META/build-graph.txt" ]] || fail "gn desc listed no source directory for $GRAPH_TARGET"
   "$ROOT/scripts/check-cef-build-graph.sh" --graph "$META/build-graph.txt"
 fi
 
 if run_step compile; then
   echo "== compile"
-  (cd "$SRC" && autoninja -C "$OUT_DIR" cefsimple chrome_sandbox)
+  (cd "$SRC" && autoninja -C "$OUT_DIR" "${COMPILE_TARGETS[@]}")
 fi
 
 if run_step check; then
-  echo "== symbols of libcef.so"
-  "$ROOT/scripts/check-cef-build-graph.sh" --library "$SRC/$OUT_DIR/libcef.so"
+  echo "== symbols of $(basename "$ENGINE_SYMBOLS")"
+  "$ROOT/scripts/check-cef-build-graph.sh" --library "$ENGINE_SYMBOLS"
 fi
 
 if run_step metadata; then
@@ -193,7 +210,7 @@ if run_step metadata; then
   [[ -s "$META/build-graph.txt" ]] || fail "$META/build-graph.txt is missing: run the graph step first"
   python3 "$ROOT/scripts/cef-credits-dirs.py" --chromium-src "$SRC" "$META/credits-dirs.json"
   (cd "$SRC" && python3 tools/licenses/licenses.py license_file --format spdx \
-    --target-os=linux --gn-out-dir "$OUT_DIR" --gn-target //cef:libcef \
+    --target-os="$OS" --gn-out-dir "$OUT_DIR" --gn-target "$GRAPH_TARGET" \
     --spdx-doc-name "CEF $CEF_VERSION libcef $TARGET" "$META/libcef.spdx.json")
   jq -e '.packages | length > 0' "$META/libcef.spdx.json" >/dev/null || fail "the SPDX document lists no package"
   jq -n \
@@ -217,18 +234,24 @@ if run_step package; then
     "$ARCH_FLAG" --allow-partial --no-archive --no-docs)
   staged="$distrib/$DIST_NAME"
   [[ -d "$staged" ]] || fail "make_distrib.py produced no $DIST_NAME in $distrib"
-  [[ -f "$staged/Release/libcef.so" && -f "$staged/CREDITS.html" ]] || fail "$staged has no Release/libcef.so or CREDITS.html"
-  "$ROOT/scripts/check-cef-build-graph.sh" --library "$staged/Release/libcef.so"
+  [[ -f "$staged/$STAGED_ENGINE" && -f "$staged/CREDITS.html" ]] || fail "$staged has no $STAGED_ENGINE or CREDITS.html"
+  "$ROOT/scripts/check-cef-build-graph.sh" --library "$ENGINE_SYMBOLS"
   mkdir -p "$staged/paneflow"
   cp "$META/build-graph.txt" "$META/credits-dirs.json" "$META/libcef.spdx.json" "$META/build-info.json" "$staged/paneflow/"
   archive="$OUT/$ASSET_STEM.tar.bz2"
   rm -f "$archive" "$archive.sha256"
   compressor=bzip2
   command -v lbzip2 >/dev/null && compressor=lbzip2
-  tar --sort=name --owner=0 --group=0 --numeric-owner --mtime="@${SOURCE_DATE_EPOCH:-0}" \
-    -I "$compressor" -C "$distrib" -cf "$archive" "$DIST_NAME"
+  if tar --version 2>/dev/null | grep -q 'GNU tar'; then
+    tar --sort=name --owner=0 --group=0 --numeric-owner --mtime="@${SOURCE_DATE_EPOCH:-0}" \
+      -I "$compressor" -C "$distrib" -cf "$archive" "$DIST_NAME"
+  else
+    find "$distrib/$DIST_NAME" -exec touch -h -t 197001010000.00 {} +
+    (cd "$distrib" && find "$DIST_NAME" | LC_ALL=C sort \
+      | tar --uid 0 --gid 0 --numeric-owner -n -cf - -T - | "$compressor" -c > "$archive")
+  fi
   (cd "$OUT" && sha256sum "$ASSET_STEM.tar.bz2" > "$ASSET_STEM.tar.bz2.sha256")
   cp "$META/build-graph.txt" "$OUT/$ASSET_STEM.build-graph.txt"
   cp "$META/libcef.spdx.json" "$OUT/$ASSET_STEM.spdx.json"
-  echo "$ASSET_STEM.tar.bz2: $(stat -c %s "$archive") bytes, sha256 $(cut -d' ' -f1 "$archive.sha256")"
+  echo "$ASSET_STEM.tar.bz2: $(wc -c < "$archive" | tr -d ' ') bytes, sha256 $(cut -d' ' -f1 "$archive.sha256")"
 fi

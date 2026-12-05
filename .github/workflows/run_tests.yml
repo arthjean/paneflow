@@ -127,6 +127,10 @@ jobs:
               - 'native/cef/**'
               - 'scripts/fetch-cef.sh'
               - 'scripts/build-browser-runtime.sh'
+              - 'scripts/bundle-browser-host-macos.sh'
+              - 'scripts/sign-browser-runtime-macos.sh'
+              - 'scripts/verify-macos-signatures.sh'
+              - 'scripts/test-macos-signature-check.sh'
               - 'scripts/package-browser-runtime.sh'
               - 'packaging/browser-runtime/**'
               - 'scripts/check-cef-build-graph.sh'
@@ -681,6 +685,33 @@ jobs:
         run: >-
           cargo clippy --workspace --all-targets --locked
           --target aarch64-apple-darwin -- -D warnings
+
+      # The browser host is not a workspace member, so the clippy above never
+      # reaches its macOS code (the framework loader, the helper's sandbox
+      # entry, the IOSurface frame device). It builds against the pinned macOS
+      # CEF archive; its bundle is then signed ad hoc through the release
+      # signing script, whose final check must refuse an unsigned Mach-O.
+      - name: Fetch the pinned CEF archive and Ninja for the browser host
+        if: needs.orchestrate.outputs.browser_host == 'true'
+        run: |
+          brew install --quiet ninja
+          scripts/fetch-cef.sh --target aarch64-apple-darwin
+
+      - name: Browser host clippy (aarch64-apple-darwin)
+        if: needs.orchestrate.outputs.browser_host == 'true'
+        run: cargo clippy --manifest-path crates/paneflow-browser-host/Cargo.toml --all-targets --locked -- -D warnings
+
+      - name: Browser host bundle, signed inside-out, and the unsigned Mach-O refusal
+        if: needs.orchestrate.outputs.browser_host == 'true'
+        run: |
+          cargo build --manifest-path crates/paneflow-browser-host/Cargo.toml --locked --bins
+          sdk="native/cef/sdk/$(sed -n 's/^cef_version = "\([^+]*\)+.*"$/\1/p' native/cef/manifest.toml)/cef_macos_aarch64"
+          scripts/bundle-browser-host-macos.sh \
+            --host crates/paneflow-browser-host/target/debug/paneflow-browser-host \
+            --helper crates/paneflow-browser-host/target/debug/paneflow-browser-helper \
+            --sdk "$sdk" --out "$RUNNER_TEMP/browser-host"
+          scripts/sign-browser-runtime-macos.sh --identity - "$RUNNER_TEMP/browser-host/paneflow-browser-host.app"
+          bash scripts/test-macos-signature-check.sh
 
       # The release build and its artifact come before the unit tests, so a
       # failing test still leaves macos_render_smoke a binary to render.

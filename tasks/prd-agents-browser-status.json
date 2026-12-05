@@ -77,10 +77,10 @@
     {
       "id": "EP-007",
       "title": "macOS code paths",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "stories_total": 3,
-      "stories_done": 0
+      "stories_done": 3
     },
     {
       "id": "EP-008",
@@ -839,43 +839,43 @@
       "id": "US-042",
       "title": "Lay out, sign and notarise the macOS runtime",
       "epic": "EP-007",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [
         "US-036"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-05T10:00:00+01:00",
+      "completed_at": "2026-12-06",
+      "reviewed_at": "2026-12-06"
     },
     {
       "id": "US-043",
       "title": "Write the macOS frame transport",
       "epic": "EP-007",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [
         "US-025",
         "US-034"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-05T10:00:00+01:00",
+      "completed_at": "2026-12-06",
+      "reviewed_at": "2026-12-06"
     },
     {
       "id": "US-047",
       "title": "Build the macOS runtime archive and its trust check",
       "epic": "EP-007",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [
         "US-042",
         "US-043",
         "US-038"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-05T10:00:00+01:00",
+      "completed_at": "2026-12-06",
+      "reviewed_at": "2026-12-06"
     },
     {
       "id": "US-048",

@@ -16,17 +16,23 @@ pub enum HostSource {
     Runtime(Store),
 }
 
+pub const DEV_BUNDLE_DIR: &str = "browser-host-bundle";
+
 fn executable_name() -> String {
-    format!("{HOST_BINARY_NAME}{}", std::env::consts::EXE_SUFFIX)
+    paneflow_browser_runtime::host_executable_path(HOST_BINARY_NAME)
 }
 
 pub fn dev_build_output() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
+    let debug = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("..")
         .join(HOST_BINARY_NAME)
         .join("target")
-        .join("debug")
-        .join(executable_name())
+        .join("debug");
+    if cfg!(target_os = "macos") {
+        debug.join(DEV_BUNDLE_DIR).join(executable_name())
+    } else {
+        debug.join(executable_name())
+    }
 }
 
 pub fn resolve_host_source(home: &Path, system: Option<PathBuf>) -> HostSource {
@@ -98,9 +104,13 @@ mod tests {
         for unset in [None, Some(OsString::new())] {
             let resolved = binary(resolve_host_source_with(home, unset, None, true, None));
             assert_eq!(resolved, dev_build_output());
-            assert!(resolved.ends_with(
-                Path::new("paneflow-browser-host/target/debug").join(executable_name())
-            ));
+            let debug = Path::new("paneflow-browser-host/target/debug");
+            let built = if cfg!(target_os = "macos") {
+                debug.join(DEV_BUNDLE_DIR).join(executable_name())
+            } else {
+                debug.join(executable_name())
+            };
+            assert!(resolved.ends_with(built));
             assert!(!resolved.starts_with(home));
         }
     }

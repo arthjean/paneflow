@@ -220,6 +220,12 @@ fn send(stream: &mut UnixStream, message: HostMessage) -> Result<(), FrameError>
     }
 }
 
+#[cfg(target_os = "linux")]
+const SEND_FLAGS: libc::c_int = libc::MSG_NOSIGNAL;
+
+#[cfg(not(target_os = "linux"))]
+const SEND_FLAGS: libc::c_int = 0;
+
 fn send_with_fds(
     stream: &mut UnixStream,
     message: &HostMessage,
@@ -252,7 +258,7 @@ fn send_with_fds(
         std::ptr::copy_nonoverlapping(raw.as_ptr().cast::<u8>(), libc::CMSG_DATA(cmsg), payload);
     }
     let sent = loop {
-        let sent = unsafe { libc::sendmsg(stream.as_raw_fd(), &header, libc::MSG_NOSIGNAL) };
+        let sent = unsafe { libc::sendmsg(stream.as_raw_fd(), &header, SEND_FLAGS) };
         if sent >= 0 {
             break sent as usize;
         }

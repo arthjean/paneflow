@@ -5,6 +5,7 @@ mod common;
 use std::path::PathBuf;
 
 use common::{FixtureServer, Harness, config};
+#[cfg(target_os = "linux")]
 use paneflow_browser_client::sandbox_report;
 use paneflow_browser_proto::{HOST_BINARY_NAME, PROTOCOL_VERSION};
 use paneflow_browser_runtime::{CURRENT_TARGET, Placement, Store, unpack};
@@ -13,9 +14,12 @@ const ARCHIVE_ENV: &str = "PANEFLOW_RUNTIME_ARCHIVE";
 const VERSION_ENV: &str = "PANEFLOW_RUNTIME_VERSION";
 const STORE_HOME_ENV: &str = "PANEFLOW_RUNTIME_STORE_HOME";
 const SYSTEM_DIR_ENV: &str = "PANEFLOW_RUNTIME_SYSTEM_DIR";
+#[cfg(target_os = "linux")]
 const FORBIDDEN_LIBRARY_ENV: &str = "PANEFLOW_RUNTIME_FORBIDDEN_LIBRARY";
+#[cfg(target_os = "linux")]
 const AT_SECURE: u64 = 23;
 
+#[cfg(target_os = "linux")]
 fn descendants(root: u32) -> Vec<u32> {
     let parents: Vec<(u32, u32)> = std::fs::read_dir("/proc")
         .unwrap()
@@ -107,13 +111,15 @@ fn a_built_runtime_archive_unpacks_into_the_store_and_its_host_serves_a_sandboxe
 
     let info = harness.client.host_info().unwrap();
     assert_eq!(info.runtime.as_deref(), Some(version.as_str()));
-    let exe = std::fs::read_link(format!("/proc/{}/exe", info.pid)).unwrap();
-    assert!(
-        exe.starts_with(store.version_dir(&version)),
-        "{}",
-        exe.display()
-    );
-    let tree = descendants(info.pid);
+    inspect_host(info.pid, &store.version_dir(&version));
+    harness.shutdown();
+}
+
+#[cfg(target_os = "linux")]
+fn inspect_host(info_pid: u32, version_dir: &std::path::Path) {
+    let exe = std::fs::read_link(format!("/proc/{}/exe", info_pid)).unwrap();
+    assert!(exe.starts_with(version_dir), "{}", exe.display());
+    let tree = descendants(info_pid);
     for pid in &tree {
         let label =
             std::fs::read_to_string(format!("/proc/{pid}/attr/current")).unwrap_or_default();
@@ -121,7 +127,7 @@ fn a_built_runtime_archive_unpacks_into_the_store_and_its_host_serves_a_sandboxe
     }
     if let Some(library) = std::env::var_os(FORBIDDEN_LIBRARY_ENV) {
         let library = library.to_string_lossy().into_owned();
-        let auxv = std::fs::read(format!("/proc/{}/auxv", info.pid)).unwrap();
+        let auxv = std::fs::read(format!("/proc/{}/auxv", info_pid)).unwrap();
         let (pairs, _) = auxv.as_chunks::<16>();
         let secure = pairs
             .iter()
@@ -134,7 +140,7 @@ fn a_built_runtime_archive_unpacks_into_the_store_and_its_host_serves_a_sandboxe
             })
             .find(|(key, _)| *key == AT_SECURE)
             .map(|(_, value)| value);
-        eprintln!("host {}: AT_SECURE={secure:?}", info.pid);
+        eprintln!("host {}: AT_SECURE={secure:?}", info_pid);
         let mut checked = 0;
         for pid in &tree {
             let Ok(maps) = std::fs::read_to_string(format!("/proc/{pid}/maps")) else {
@@ -149,7 +155,7 @@ fn a_built_runtime_archive_unpacks_into_the_store_and_its_host_serves_a_sandboxe
                 !maps.contains(&library),
                 "process {pid} of the host maps {library}"
             );
-            if *pid != info.pid {
+            if *pid != info_pid {
                 let environ = std::fs::read(format!("/proc/{pid}/environ")).unwrap_or_default();
                 assert!(
                     !environ.split(|byte| *byte == 0).any(|entry| {
@@ -166,11 +172,45 @@ fn a_built_runtime_archive_unpacks_into_the_store_and_its_host_serves_a_sandboxe
         );
         eprintln!("{checked} processes of the host checked: none maps {library}");
     }
-    let report = sandbox_report(info.pid).unwrap();
+    let report = sandbox_report(info_pid).unwrap();
     assert!(
         report.renderers >= 1 && report.all_sandboxed(),
         "{}",
         report.describe()
     );
-    harness.shutdown();
+}
+
+#[cfg(target_os = "macos")]
+fn inspect_host(host: u32, version_dir: &std::path::Path) {
+    let mut buffer = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+    let length = unsafe {
+        libc::proc_pidpath(
+            i32::try_from(host).unwrap(),
+            buffer.as_mut_ptr().cast(),
+            u32::try_from(buffer.len()).unwrap(),
+        )
+    };
+    assert!(length > 0, "the host's executable path cannot be read");
+    buffer.truncate(usize::try_from(length).unwrap());
+    let exe = PathBuf::from(String::from_utf8(buffer).unwrap());
+    let version_dir = version_dir.canonicalize().unwrap();
+    let bundle = version_dir.join("paneflow-browser-host.app");
+    let sealed = std::process::Command::new("/usr/bin/codesign")
+        .args(["--verify", "--deep", "--strict"])
+        .arg(&bundle)
+        .status()
+        .is_ok_and(|status| status.success());
+    let cloned = exe
+        .to_string_lossy()
+        .contains("paneflow.browser-host.code_sign_clone");
+    assert!(
+        exe.starts_with(&bundle) || (!sealed && cloned),
+        "the host runs from {}, outside {}",
+        exe.display(),
+        bundle.display()
+    );
+    assert_eq!(
+        exe.file_name(),
+        Some(std::ffi::OsStr::new("paneflow-browser-host"))
+    );
 }

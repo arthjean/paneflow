@@ -139,7 +139,14 @@ pub struct GpuPool {
     pub fourcc: u32,
     pub modifier: u64,
     pub planes: Vec<PlaneLayout>,
-    pub slots: Vec<Vec<SharedFd>>,
+    pub slots: Vec<Vec<GpuHandle>>,
+}
+
+#[derive(Debug)]
+pub enum GpuHandle {
+    Fd(SharedFd),
+    #[cfg(target_os = "macos")]
+    Surface(crate::surfaces::SurfaceHandle),
 }
 
 impl PartialEq for GpuPool {
@@ -157,11 +164,28 @@ impl GpuPool {
 
     #[cfg(unix)]
     pub fn slot_fds(&self, slot: u32) -> std::io::Result<Vec<SharedFd>> {
-        let fds = self
+        let handles = self
             .slots
             .get(slot as usize)
             .ok_or_else(|| std::io::Error::other(format!("the pool has no slot {slot}")))?;
-        fds.iter().map(|fd| fd.try_clone()).collect()
+        handles
+            .iter()
+            .map(|handle| match handle {
+                GpuHandle::Fd(fd) => fd.try_clone(),
+                #[cfg(target_os = "macos")]
+                GpuHandle::Surface(_) => Err(std::io::Error::other(
+                    "a page surface is shared by Mach port, not by descriptor",
+                )),
+            })
+            .collect()
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn slot_surface(&self, slot: u32) -> Option<&crate::surfaces::SurfaceHandle> {
+        match self.slots.get(slot as usize)?.first()? {
+            GpuHandle::Surface(surface) => Some(surface),
+            GpuHandle::Fd(_) => None,
+        }
     }
 }
 
@@ -257,7 +281,7 @@ impl FrameStore {
         fourcc: u32,
         modifier: u64,
         planes: Vec<PlaneLayout>,
-        mut fds: Vec<SharedFd>,
+        mut fds: Vec<GpuHandle>,
         slot_count: u32,
     ) -> Result<(), String> {
         if planes.is_empty() {
@@ -585,7 +609,9 @@ mod tests {
     }
 
     fn gpu_pool(store: &FrameStore, generation: u64) {
-        let fds = (0..3).map(|_| anonymous_for_test(&[0u8; 16])).collect();
+        let fds = (0..3)
+            .map(|_| GpuHandle::Fd(anonymous_for_test(&[0u8; 16])))
+            .collect();
         store
             .adopt_gpu_pool(
                 TabId(1),
@@ -632,7 +658,9 @@ mod tests {
     #[test]
     fn a_pool_with_the_wrong_number_of_descriptors_is_refused() {
         let store = FrameStore::default();
-        let fds = (0..2).map(|_| anonymous_for_test(&[0u8; 16])).collect();
+        let fds = (0..2)
+            .map(|_| GpuHandle::Fd(anonymous_for_test(&[0u8; 16])))
+            .collect();
         let refused = store.adopt_gpu_pool(
             TabId(1),
             1,

@@ -351,11 +351,11 @@ fn pool(generation: u64, (width, height): (u32, u32), modifier: u64) -> Arc<GpuP
         }],
         slots: (0..3)
             .map(|_| {
-                vec![
+                vec![paneflow_browser_client::GpuHandle::Fd(
                     std::fs::File::open("/dev/null")
                         .expect("a descriptor")
                         .into(),
-                ]
+                )]
             })
             .collect(),
     })

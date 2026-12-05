@@ -2,8 +2,10 @@ pub const FORCE_PROBE_ENV: &str = "PANEFLOW_BROWSER_SANDBOX_PROBE";
 
 pub const APPARMOR_REMEDY: &str = "Install Paneflow from its .deb package: it installs the browser engine as the system package paneflow-browser-runtime under /usr/lib/paneflow/browser-runtime, whose AppArmor profile grants user namespaces to the host there and nowhere else (from Paneflow's APT repository: `sudo apt install paneflow-browser-runtime`). A browser host under your home gets no such grant. Paneflow never starts Chromium without its sandbox.";
 
+#[cfg(any(target_os = "linux", test))]
 pub const LAUNCH_PROFILE_PREFIX: &str = "paneflow-browser-runtime-";
 
+#[cfg(target_os = "linux")]
 pub const REEXEC_ENV: &str = "PANEFLOW_BROWSER_HOST_REEXEC";
 
 pub const USERNS_REMEDY: &str = "Allow unprivileged user namespaces (sysctl user.max_user_namespaces above 0, and kernel.unprivileged_userns_clone=1 where the kernel has it), or make the runtime's chrome-sandbox owned by root with mode 4755. Paneflow never starts Chromium without its sandbox.";
@@ -14,6 +16,7 @@ pub struct Unavailable {
     pub remedy: String,
 }
 
+#[cfg(any(target_os = "linux", test))]
 pub fn in_launch_profile(label: &str) -> bool {
     let name = label.split(" (").next().unwrap_or(label).trim();
     name.starts_with(LAUNCH_PROFILE_PREFIX) && !name.contains("//")

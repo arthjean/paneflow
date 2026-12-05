@@ -10,6 +10,9 @@
 
 mod app;
 mod connection;
+#[cfg(target_os = "macos")]
+#[allow(dead_code, reason = "the sandbox entry belongs to the helper binary")]
+mod engine_macos;
 mod gpu;
 mod handlers;
 mod host;
@@ -76,6 +79,14 @@ fn main() -> ExitCode {
         println!("{}", runtime_info());
         return ExitCode::SUCCESS;
     }
+    #[cfg(target_os = "macos")]
+    let _engine = match engine_macos::Engine::load(engine_macos::Role::Browser) {
+        Ok(engine) => engine,
+        Err(message) => {
+            eprintln!("paneflow-browser-host: {message}");
+            return ExitCode::from(1);
+        }
+    };
     let _ = api_hash(sys::CEF_API_VERSION_LAST, 0);
     let args = args::Args::new();
     let is_browser = args
@@ -86,6 +97,11 @@ fn main() -> ExitCode {
     } else {
         (GpuSupport::NotRequested, None)
     };
+    #[cfg(target_os = "macos")]
+    if is_browser && let Err(message) = engine_macos::application::install() {
+        eprintln!("paneflow-browser-host: {message}");
+        return ExitCode::from(1);
+    }
     app::use_shared_textures(gpu_support == GpuSupport::Available);
     let mut app = app::host_app();
     let code = execute_process(
@@ -141,7 +157,23 @@ fn open_gpu(uuid: [u8; 16]) -> (GpuSupport, Option<Box<dyn gpu::FrameDevice>>) {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
+fn open_gpu(_uuid: [u8; 16]) -> (GpuSupport, Option<Box<dyn gpu::FrameDevice>>) {
+    let Some(service) = option_value(paneflow_browser_proto::SURFACE_PORT_ARG) else {
+        return (
+            GpuSupport::Unavailable {
+                reason: "the window named no surface service for GPU frames".to_string(),
+            },
+            None,
+        );
+    };
+    match gpu::IoSurfaces::open(&service.to_string_lossy()) {
+        Ok(device) => (GpuSupport::Available, Some(Box::new(device))),
+        Err(reason) => (GpuSupport::Unavailable { reason }, None),
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn open_gpu(_uuid: [u8; 16]) -> (GpuSupport, Option<Box<dyn gpu::FrameDevice>>) {
     (
         GpuSupport::Unavailable {
@@ -297,6 +329,7 @@ fn restrict_to_owner(directory: &Path) {
 #[cfg(not(unix))]
 fn restrict_to_owner(_directory: &Path) {}
 
+#[cfg(not(target_os = "macos"))]
 fn resources_dir() -> PathBuf {
     let beside = std::env::current_exe()
         .ok()
@@ -306,20 +339,32 @@ fn resources_dir() -> PathBuf {
 }
 
 fn settings(profiles: &Path) -> Settings {
-    let resources = resources_dir();
     let log_file = profiles.parent().unwrap_or(profiles).join(LOG_FILE_NAME);
-    let subprocess = std::env::current_exe().unwrap_or_default();
     Settings {
         windowless_rendering_enabled: 1,
         no_sandbox: 0,
         root_cache_path: profiles.to_string_lossy().as_ref().into(),
         persist_session_cookies: 1,
-        browser_subprocess_path: subprocess.to_string_lossy().as_ref().into(),
-        resources_dir_path: resources.to_string_lossy().as_ref().into(),
-        locales_dir_path: resources.join("locales").to_string_lossy().as_ref().into(),
         log_file: log_file.to_string_lossy().as_ref().into(),
         log_severity: LogSeverity::WARNING,
         remote_debugging_port: 0,
+        ..engine_paths()
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn engine_paths() -> Settings {
+    Settings::default()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn engine_paths() -> Settings {
+    let resources = resources_dir();
+    let subprocess = std::env::current_exe().unwrap_or_default();
+    Settings {
+        browser_subprocess_path: subprocess.to_string_lossy().as_ref().into(),
+        resources_dir_path: resources.to_string_lossy().as_ref().into(),
+        locales_dir_path: resources.join("locales").to_string_lossy().as_ref().into(),
         ..Default::default()
     }
 }

@@ -31,11 +31,12 @@ fn unpacked(dir: &Path, version: &str, host: Option<&Path>) -> std::path::PathBu
         serde_json::to_vec(&manifest).unwrap(),
     )
     .unwrap();
-    let binary = root.join(HOST_BINARY_NAME);
+    let binary = root.join(paneflow_browser_runtime::host_executable_path(
+        HOST_BINARY_NAME,
+    ));
+    std::fs::create_dir_all(binary.parent().unwrap()).unwrap();
     match host {
-        Some(source) => {
-            std::fs::copy(source, &binary).unwrap();
-        }
+        Some(source) => install_host(source, &root, &binary),
         None => {
             std::fs::write(
                 &binary,
@@ -46,6 +47,22 @@ fn unpacked(dir: &Path, version: &str, host: Option<&Path>) -> std::path::PathBu
         }
     }
     root
+}
+
+#[cfg(target_os = "macos")]
+fn install_host(source: &Path, root: &Path, _binary: &Path) {
+    let bundle = source.ancestors().nth(3).unwrap();
+    let status = std::process::Command::new("ditto")
+        .arg(bundle)
+        .arg(root.join(bundle.file_name().unwrap()))
+        .status()
+        .unwrap();
+    assert!(status.success());
+}
+
+#[cfg(not(target_os = "macos"))]
+fn install_host(source: &Path, _root: &Path, binary: &Path) {
+    std::fs::copy(source, binary).unwrap();
 }
 
 fn runtime_harness(working: bool) -> (Harness, Store, tempfile::TempDir) {
@@ -154,6 +171,7 @@ fn no_installed_runtime_names_the_install_command() {
     });
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_packaged_runtime_that_fails_its_handshake_rolls_back_to_the_previous_package() {
     let server = FixtureServer::start();

@@ -6,8 +6,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use common::{Entry, FEED, HOST, Keys, MemoryFetch, TARGET, archive, archive_of, publish};
 use paneflow_browser_runtime::{
-    InstallError, Installer, Placement, RuntimeStatus, STATE_FILE_NAME, Store, UpdateOutcome,
-    archive_stem, discover,
+    InstallError, Installer, MinisignOnly, Placement, PlatformTrust, RuntimeManifest,
+    RuntimeStatus, STATE_FILE_NAME, Store, UpdateOutcome, archive_stem, discover,
 };
 
 const PROTOCOL: u32 = 10;
@@ -51,6 +51,7 @@ impl Fixture {
             keys: std::slice::from_ref(&self.keys.public),
             store: &self.store,
             protocol: PROTOCOL,
+            trust: &MinisignOnly,
         }
     }
 
@@ -138,6 +139,45 @@ fn a_tampered_archive_is_refused_before_anything_is_unpacked() {
     let error = fixture.install().unwrap_err();
 
     assert!(matches!(error, InstallError::Signature(_)), "{error}");
+    assert_eq!(fixture.store.status(PROTOCOL), RuntimeStatus::Missing);
+    assert!(fixture.versions().is_empty());
+    assert!(fixture.leftovers().is_empty(), "{:?}", fixture.leftovers());
+}
+
+struct RefusingTrust;
+
+impl PlatformTrust for RefusingTrust {
+    fn check(
+        &self,
+        _runtime_dir: &std::path::Path,
+        _manifest: &RuntimeManifest,
+    ) -> Result<(), String> {
+        Err("its code signature is not Paneflow's (team 228F9H5P95)".to_string())
+    }
+}
+
+#[test]
+fn an_archive_minisign_accepts_and_the_platform_check_refuses_places_nothing() {
+    let mut fixture = Fixture::new();
+    fixture.publish("1.0.0", &[PROTOCOL]);
+    let offer = fixture.offer();
+    let installer = Installer {
+        trust: &RefusingTrust,
+        ..fixture.installer()
+    };
+
+    let error = installer
+        .install(&offer, &AtomicBool::new(false), &mut |_| {})
+        .unwrap_err();
+
+    assert!(matches!(error, InstallError::Untrusted(_)), "{error}");
+    assert!(error.to_string().contains("228F9H5P95"), "{error}");
+    assert!(
+        fixture
+            .fetch
+            .fetched()
+            .contains(&format!("{}.minisig", offer.archive_url))
+    );
     assert_eq!(fixture.store.status(PROTOCOL), RuntimeStatus::Missing);
     assert!(fixture.versions().is_empty());
     assert!(fixture.leftovers().is_empty(), "{:?}", fixture.leftovers());
