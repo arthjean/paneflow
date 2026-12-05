@@ -141,13 +141,16 @@ impl Render for BrowserView {
 fn paint_gpu_surface(
     entity: &gpui::Entity<BrowserView>,
     bounds: gpui::Bounds<gpui::Pixels>,
+    image_bounds: gpui::Bounds<gpui::Pixels>,
     window: &mut Window,
     cx: &mut gpui::App,
 ) -> bool {
     let surface = entity.update(cx, |view, _| view.gpu_surface_to_paint());
     match surface {
         Some(buffer) => {
-            window.paint_surface(bounds, buffer);
+            window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
+                window.paint_surface(image_bounds, buffer);
+            });
             true
         }
         None => false,
@@ -158,6 +161,7 @@ fn paint_gpu_surface(
 fn paint_gpu_surface(
     _entity: &gpui::Entity<BrowserView>,
     _bounds: gpui::Bounds<gpui::Pixels>,
+    _image_bounds: gpui::Bounds<gpui::Pixels>,
     _window: &mut Window,
     _cx: &mut gpui::App,
 ) -> bool {
@@ -658,7 +662,7 @@ impl BrowserView {
                         (view.page_frame_size(), view.fitted_page())
                     };
                     let image_bounds = fitted.rect.image_bounds(frame, window.scale_factor());
-                    if !paint_gpu_surface(&entity, bounds, window, cx) {
+                    if !paint_gpu_surface(&entity, bounds, image_bounds, window, cx) {
                         let _ = window.paint_image(
                             bounds,
                             image_bounds,
