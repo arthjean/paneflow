@@ -4,10 +4,11 @@ use mach2::bootstrap::{bootstrap_check_in, bootstrap_look_up, bootstrap_port};
 use mach2::kern_return::KERN_SUCCESS;
 use mach2::mach_port::{mach_port_deallocate, mach_port_mod_refs};
 use mach2::message::{
-    MACH_MSG_PORT_DESCRIPTOR, MACH_MSG_SUCCESS, MACH_MSG_TYPE_COPY_SEND, MACH_MSGH_BITS,
-    MACH_MSGH_BITS_COMPLEX, MACH_RCV_MSG, MACH_RCV_TIMED_OUT, MACH_RCV_TIMEOUT,
+    MACH_MSG_PORT_DESCRIPTOR, MACH_MSG_SUCCESS, MACH_MSG_TYPE_COPY_SEND, MACH_MSG_TYPE_MOVE_SEND,
+    MACH_MSGH_BITS, MACH_MSGH_BITS_COMPLEX, MACH_RCV_MSG, MACH_RCV_TIMED_OUT, MACH_RCV_TIMEOUT,
     MACH_RCV_TRAILER_AUDIT, MACH_SEND_MSG, MACH_SEND_TIMEOUT, mach_msg, mach_msg_audit_trailer_t,
-    mach_msg_body_t, mach_msg_header_t, mach_msg_port_descriptor_t, mach_msg_size_t,
+    mach_msg_body_t, mach_msg_destroy, mach_msg_header_t, mach_msg_port_descriptor_t,
+    mach_msg_size_t,
 };
 use mach2::port::{MACH_PORT_NULL, MACH_PORT_RIGHT_RECEIVE, mach_port_t};
 use mach2::traps::mach_task_self;
@@ -77,6 +78,12 @@ fn c_name(name: &str) -> Result<CString, String> {
     CString::new(name).map_err(|_| format!("{name} contains a NUL byte"))
 }
 
+fn carries_a_send_right(descriptor: &mach_msg_port_descriptor_t) -> bool {
+    descriptor.type_ == MACH_MSG_PORT_DESCRIPTOR as u8
+        && (descriptor.name == MACH_PORT_NULL
+            || descriptor.disposition == MACH_MSG_TYPE_MOVE_SEND as u8)
+}
+
 pub fn release_port(port: mach_port_t) {
     if port != MACH_PORT_NULL {
         unsafe { mach_port_deallocate(mach_task_self(), port) };
@@ -133,34 +140,33 @@ impl Receiver {
             ));
         }
         let header = buffer.message.header;
-        let descriptors = buffer.message.body.msgh_descriptor_count as usize;
-        let ports: Vec<mach_port_t> = {
-            let all = buffer.message.ports;
-            all.iter()
-                .take(descriptors.min(MAX_SURFACES))
-                .filter(|descriptor| descriptor.type_ == MACH_MSG_PORT_DESCRIPTOR as u8)
-                .map(|descriptor| descriptor.name)
-                .collect()
-        };
+        let complex = header.msgh_bits & MACH_MSGH_BITS_COMPLEX != 0;
+        let mut all = buffer.message.ports;
         let expected = std::mem::size_of::<PoolMessage>();
         let wellformed = header.msgh_id == MESSAGE_ID
-            && header.msgh_bits & MACH_MSGH_BITS_COMPLEX != 0
+            && complex
             && header.msgh_size as usize == expected
-            && descriptors == MAX_SURFACES;
+            && buffer.message.body.msgh_descriptor_count as usize == MAX_SURFACES
+            && all.iter().all(carries_a_send_right);
         if !wellformed {
-            ports.iter().copied().for_each(release_port);
+            unsafe { mach_msg_destroy(std::ptr::addr_of_mut!(buffer.message.header)) };
             return Err("a process sent a malformed browser surface pool".to_string());
         }
         let data = buffer.message.data;
         let surfaces = (data.surfaces as usize).min(MAX_SURFACES);
-        let (kept, extra) = ports.split_at(surfaces.min(ports.len()));
-        extra.iter().copied().for_each(release_port);
+        let mut kept = Vec::with_capacity(surfaces);
+        for descriptor in all.iter_mut().take(surfaces) {
+            kept.push(descriptor.name);
+            descriptor.name = MACH_PORT_NULL;
+        }
+        buffer.message.ports = all;
+        unsafe { mach_msg_destroy(std::ptr::addr_of_mut!(buffer.message.header)) };
         let audit = buffer.trailer.msgh_audit;
         Ok(Some(ReceivedPool {
             tab: TabId(data.tab),
             generation: data.generation,
             sender_pid: audit.val[AUDIT_PID_INDEX],
-            ports: kept.to_vec(),
+            ports: kept,
         }))
     }
 }
@@ -260,11 +266,13 @@ mod tests {
     use super::*;
 
     fn unique_name() -> String {
-        let nonce = std::time::SystemTime::now()
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let micros = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .map(|elapsed| elapsed.as_nanos() as u64)
+            .map(|elapsed| elapsed.as_micros() as u64)
             .unwrap_or(0);
-        service_name(std::process::id(), nonce)
+        let sequence = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        service_name(std::process::id(), (micros << 8) | (sequence & 0xff))
     }
 
     #[test]
@@ -310,6 +318,95 @@ mod tests {
         assert!(received.ports.iter().all(|received| *received == port));
         received.ports.into_iter().for_each(release_port);
         assert_eq!(receiver.receive(10).unwrap(), None);
+    }
+
+    fn send_right_port() -> mach_port_t {
+        let mut port = MACH_PORT_NULL;
+        let allocated = unsafe {
+            mach2::mach_port::mach_port_allocate(
+                mach_task_self(),
+                MACH_PORT_RIGHT_RECEIVE,
+                &mut port,
+            )
+        };
+        assert_eq!(allocated, KERN_SUCCESS);
+        let inserted = unsafe {
+            mach2::mach_port::mach_port_insert_right(
+                mach_task_self(),
+                port,
+                port,
+                mach2::message::MACH_MSG_TYPE_MAKE_SEND,
+            )
+        };
+        assert_eq!(inserted, KERN_SUCCESS);
+        port
+    }
+
+    unsafe extern "C" {
+        fn mach_port_get_refs(
+            task: mach_port_t,
+            name: mach_port_t,
+            right: mach2::port::mach_port_right_t,
+            refs: *mut u32,
+        ) -> mach2::kern_return::kern_return_t;
+    }
+
+    fn send_refs(port: mach_port_t) -> u32 {
+        let mut refs = 0;
+        let read = unsafe {
+            mach_port_get_refs(
+                mach_task_self(),
+                port,
+                mach2::port::MACH_PORT_RIGHT_SEND,
+                &mut refs,
+            )
+        };
+        assert_eq!(read, KERN_SUCCESS);
+        refs
+    }
+
+    #[test]
+    fn a_plain_message_that_imitates_port_descriptors_releases_none_of_the_window_s_rights() {
+        let name = unique_name();
+        let receiver = Receiver::check_in(&name).unwrap();
+        let sender = Sender::look_up(&name).unwrap();
+        let own = send_right_port();
+        assert_eq!(send_refs(own), 1);
+        let size = mach_msg_size_t::try_from(std::mem::size_of::<PoolMessage>()).unwrap();
+        let mut forged = PoolMessage {
+            header: mach_msg_header_t {
+                msgh_bits: MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND, 0),
+                msgh_size: size,
+                msgh_remote_port: sender.port,
+                msgh_local_port: MACH_PORT_NULL,
+                msgh_voucher_port: MACH_PORT_NULL,
+                msgh_id: MESSAGE_ID,
+            },
+            body: mach_msg_body_t {
+                msgh_descriptor_count: MAX_SURFACES as mach_msg_size_t,
+            },
+            ports: [mach_msg_port_descriptor_t::new(own, MACH_MSG_TYPE_COPY_SEND); MAX_SURFACES],
+            data: PoolData {
+                tab: 1,
+                generation: 1,
+                surfaces: MAX_SURFACES as u32,
+            },
+        };
+        let sent = unsafe {
+            mach_msg(
+                std::ptr::addr_of_mut!(forged.header),
+                MACH_SEND_MSG | MACH_SEND_TIMEOUT,
+                size,
+                0,
+                MACH_PORT_NULL,
+                SEND_TIMEOUT_MS,
+                MACH_PORT_NULL,
+            )
+        };
+        assert_eq!(sent, MACH_MSG_SUCCESS);
+        assert!(receiver.receive(5_000).is_err());
+        assert_eq!(send_refs(own), 1);
+        release_port(own);
     }
 
     #[test]
