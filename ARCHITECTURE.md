@@ -2150,8 +2150,15 @@ to the window in one of two ways, `FrameDescriptor::SharedMemory` or
 `FrameDescriptor::GpuTexture`. The shared memory path, the CPU path, writes
 BGRA pixels into slots the window maps; it works everywhere. The GPU path,
 on Linux, passes a dmabuf with its format modifier, which the window imports
-without a copy. A tab falls back to the CPU path when an import fails, and
-shows that it did. On a native Wayland window, a displayed tab on either
+without a copy. On macOS the host converts each frame into a pool of three
+NV12 IOSurfaces it owns (VideoToolbox, BT.601 full range, the only format
+GPUI's `paint_surface` draws), sends their Mach ports to a bootstrap service
+the window checks in and names on the host's command line
+(`crates/paneflow-browser-proto/src/surface_port.rs`), and the window wraps
+each slot in a `CVPixelBuffer` it paints with `paint_surface`; the window
+accepts a pool only from the host's process ID, read from the message's audit
+trailer. A tab falls back to the CPU path when an import or a transfer
+fails, and shows that it did. On a native Wayland window, a displayed tab on either
 path is composed by the compositor in a `wl_subsurface` of its own, below
 the window with the page's area punched transparent, so page frames never
 make the window redraw and Paneflow's menus stay above the page
@@ -2174,8 +2181,16 @@ answer in the window.
 runtime, released on their own schedule under `browser-runtime-v<semver>`
 tags by `.github/workflows/browser-runtime.yml`. Each Linux target has one
 `.tar.zst` archive with its `.minisig` and `.sha256`, and one signed index
-lists them with their size and hash. The archive holds the host,
-`libcef.so` and its resources, `runtime.json` (runtime version, CEF version,
+lists them with their size and hash. The Linux archive holds the host,
+`libcef.so` and its resources; the macOS archive holds
+`paneflow-browser-host.app`, with the CEF framework and the five helper
+applications CEF requires (`scripts/bundle-browser-host-macos.sh`), each
+helper entering the CEF sandbox library before anything else
+(`crates/paneflow-browser-host/src/helper.rs`). The macOS bundle is signed
+inside-out with the hardened runtime
+(`scripts/sign-browser-runtime-macos.sh`), notarized and stapled, and
+`scripts/verify-macos-signatures.sh` fails the release on any Mach-O without
+a valid signature. Both hold `runtime.json` (runtime version, CEF version,
 the protocol versions the host speaks) and `licenses/`. The build fails
 before signing when the host was not built against the CEF archive pinned by
 `native/cef/manifest.toml`, and the publish job refuses while the CEF license
@@ -2217,8 +2232,12 @@ attests both distributions on a GitHub-hosted runner, publishes them as a
 `cef-<version>` pre-release, and opens the pull request that pins them; that
 pull request is checked, not rebuilt, by `browser_runtime_linux` in
 `tests_pass`, and the runtime release verifies the attestation with
-`scripts/verify-cef-attestation.sh` before building the host. The macOS and
-Windows distributions are still the upstream ones and are not shipped.
+`scripts/verify-cef-attestation.sh` before building the host. `scripts/build-cef.sh
+--target aarch64-apple-darwin` builds the macOS engine from the same commit
+with `native/cef/gn-defines/aarch64-apple-darwin.txt`, natively on an Apple
+Silicon Mac; until such a build is pinned with `built_by = "paneflow"`, the
+macOS runtime release refuses the upstream archive. The Windows distribution
+is still the upstream one and is not shipped.
 
 The application downloads nothing until a human confirms. The first browser
 tab shows a prompt with the download's size and source; `paneflow browser
@@ -2226,7 +2245,11 @@ install` (`browser.install`) only shows that prompt in the window.
 `crates/paneflow-browser-runtime` then downloads the archive off the render
 thread, verifies the minisign signature with the release keys embedded in
 the application and the SHA-256 from the signed index before anything is
-unpacked, and places it under `<home>/browser/runtime/versions/<version>/`.
+unpacked. On macOS it then checks the unpacked bundle in the staging
+directory with `codesign`: a valid deep signature whose leaf certificate names
+the Team ID the application pins (`PlatformTrust` in
+`crates/paneflow-browser-runtime/src/trust.rs`); a bundle that fails is
+removed with its staging directory and never reaches the store. It places it under `<home>/browser/runtime/versions/<version>/`.
 `state.json` names the current version and is replaced atomically. Once a
 day the window looks for a newer runtime that speaks its protocol and stages
 it while the current host keeps running; the next host start uses it as a
