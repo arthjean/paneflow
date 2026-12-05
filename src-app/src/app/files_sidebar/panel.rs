@@ -42,6 +42,7 @@ pub(crate) struct FilesSidebar {
     pub(super) search: TreeSearch,
     pub(super) focus: FocusHandle,
     pub(super) scroll: UniformListScrollHandle,
+    pub(super) smooth: crate::widgets::smooth_scroll::SmoothScroll,
     pub(super) active: bool,
     pub(super) revision: u64,
     pub(super) epoch: u64,
@@ -77,6 +78,16 @@ impl Focusable for FilesSidebar {
 }
 
 impl FilesSidebar {
+    #[cfg(debug_assertions)]
+    pub(crate) fn replay_scroll(
+        &self,
+    ) -> (
+        UniformListScrollHandle,
+        crate::widgets::smooth_scroll::SmoothScroll,
+    ) {
+        (self.scroll.clone(), self.smooth.clone())
+    }
+
     pub(crate) fn new(cx: &mut Context<Self>) -> Self {
         let filter_input = cx.new(|cx| TextInput::new("", "Search files", cx));
         cx.observe(&filter_input, |this, input, cx| {
@@ -106,6 +117,7 @@ impl FilesSidebar {
             search: TreeSearch::default(),
             focus: cx.focus_handle(),
             scroll: UniformListScrollHandle::new(),
+            smooth: crate::widgets::smooth_scroll::SmoothScroll::named("files").with_layout_line(),
             active: false,
             revision: 0,
             epoch: 0,
@@ -147,6 +159,7 @@ impl FilesSidebar {
         self.all_expanded = false;
         self.walk_cancelled = Arc::new(AtomicBool::new(false));
         self.scroll = UniformListScrollHandle::new();
+        self.smooth.content_replaced();
         self.filter_input.update(cx, |input, cx| input.clear(cx));
         self.start_worker(root, expanded, cx);
         cx.notify();

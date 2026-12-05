@@ -546,7 +546,7 @@ impl PaneFlowApp {
         }
     }
 
-    fn open_markdown_in_pane(
+    pub(crate) fn open_markdown_in_pane(
         &mut self,
         source_terminal: &Entity<TerminalView>,
         path: std::path::PathBuf,

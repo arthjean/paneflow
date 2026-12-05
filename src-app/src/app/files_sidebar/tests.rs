@@ -1130,3 +1130,134 @@ fn a_burst_of_disk_changes_applies_only_the_changed_entries_and_builds_only_the_
         assert_eq!(panel.row_index(&big.join("new_0000.rs")), Some(1 + 1_500));
     });
 }
+
+fn tree_offset(panel: &Entity<FilesSidebar>, cx: &mut VisualTestContext) -> f32 {
+    panel.read_with(cx, |panel, _| {
+        -f32::from(panel.scroll.0.borrow().base_handle.offset().y)
+    })
+}
+
+fn advance_tree(panel: &Entity<FilesSidebar>, cx: &mut VisualTestContext, wait_ms: u64) {
+    cx.update(|window, cx| {
+        let panel = panel.read(cx);
+        panel.smooth.advance_at(
+            &panel.scroll,
+            std::time::Instant::now() + std::time::Duration::from_millis(wait_ms),
+            window.scale_factor(),
+        );
+    });
+}
+
+fn draw(cx: &mut VisualTestContext) {
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+}
+
+fn gliding_tree(
+    cx: &mut TestAppContext,
+    rows: usize,
+) -> (Entity<FilesSidebar>, &mut VisualTestContext) {
+    let (panel, _, cx) = harness(cx, tree(rows));
+    panel.read_with(cx, |panel, _| {
+        panel
+            .smooth
+            .clone()
+            .on_platform(paneflow_scroll::Platform::LinuxX11);
+        panel.smooth.force_reduce_motion(false);
+    });
+    (panel, cx)
+}
+
+fn three_tree_lines(cx: &mut VisualTestContext) -> f32 {
+    cx.update(|window, _| {
+        let scale = window.scale_factor();
+        (3. * f32::from(window.line_height()) * scale).round() / scale
+    })
+}
+
+fn wheel_over_tree(cx: &mut VisualTestContext, lines: f32) {
+    cx.simulate_event(gpui::ScrollEvent {
+        position: point(px(150.), px(200.)),
+        delta: gpui::ScrollDelta::Lines(point(0., lines)),
+        ..Default::default()
+    });
+}
+
+#[gpui::test]
+fn a_notch_over_the_tree_glides_and_rests_on_a_device_pixel(cx: &mut TestAppContext) {
+    let (panel, cx) = gliding_tree(cx, 2_000);
+    let notch = three_tree_lines(cx);
+    assert!(
+        notch > 60.,
+        "a notch moves three lines of the tree: {notch}"
+    );
+    wheel_over_tree(cx, -3.);
+    let first = tree_offset(&panel, cx);
+    assert!(
+        first < notch,
+        "the notch glides instead of jumping: {first}"
+    );
+    assert!(panel.read_with(cx, |panel, _| panel.smooth.is_moving()));
+    advance_tree(&panel, cx, 30);
+    let mid = tree_offset(&panel, cx);
+    assert!(mid > first && mid < notch, "{first} then {mid}");
+    advance_tree(&panel, cx, 5_000);
+    let rest = tree_offset(&panel, cx);
+    assert_eq!(rest, notch);
+    let scale = cx.update(|window, _| window.scale_factor());
+    assert_eq!(rest * scale, (rest * scale).round());
+}
+
+#[gpui::test]
+fn a_keyboard_reveal_during_a_glide_moves_the_tree_at_once(cx: &mut TestAppContext) {
+    let (panel, cx) = gliding_tree(cx, 2_000);
+    cx.update(|window, cx| panel.update(cx, |panel, cx| panel.focus.focus(window, cx)));
+    wheel_over_tree(cx, -30.);
+    advance_tree(&panel, cx, 16);
+    assert!(panel.read_with(cx, |panel, _| panel.smooth.is_moving()));
+    cx.simulate_keystrokes("end");
+    cx.run_until_parked();
+    draw(cx);
+    draw(cx);
+    let revealed = tree_offset(&panel, cx);
+    assert!(
+        revealed > 10_000.,
+        "the last row is revealed at once: {revealed}"
+    );
+    assert!(!panel.read_with(cx, |panel, _| panel.smooth.is_moving()));
+    advance_tree(&panel, cx, 5_000);
+    assert_eq!(tree_offset(&panel, cx), revealed);
+}
+
+#[gpui::test]
+fn a_tree_that_shrinks_under_a_glide_clamps_without_panicking(cx: &mut TestAppContext) {
+    let (panel, cx) = gliding_tree(cx, 2_000);
+    wheel_over_tree(cx, -30.);
+    advance_tree(&panel, cx, 16);
+    panel.update(cx, |panel, cx| {
+        install(panel, tree(3));
+        cx.notify();
+    });
+    draw(cx);
+    advance_tree(&panel, cx, 32);
+    draw(cx);
+    advance_tree(&panel, cx, 5_000);
+    draw(cx);
+    let max = panel.read_with(cx, |panel, _| {
+        f32::from(panel.scroll.0.borrow().base_handle.max_offset().y)
+    });
+    assert!(tree_offset(&panel, cx) <= max.max(0.));
+    assert!(!panel.read_with(cx, |panel, _| panel.smooth.is_moving()));
+}
+
+#[gpui::test]
+fn reduce_motion_makes_the_tree_jump(cx: &mut TestAppContext) {
+    let (panel, cx) = gliding_tree(cx, 2_000);
+    panel.read_with(cx, |panel, _| panel.smooth.force_reduce_motion(true));
+    let notch = three_tree_lines(cx);
+    wheel_over_tree(cx, -3.);
+    assert_eq!(tree_offset(&panel, cx), notch);
+    assert!(!panel.read_with(cx, |panel, _| panel.smooth.is_moving()));
+}

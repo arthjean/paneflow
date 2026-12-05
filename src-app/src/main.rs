@@ -168,6 +168,7 @@ struct DiffDockState {
     pub(crate) split: bool,
     pub(crate) generation: u64,
     pub(crate) scroll: gpui::ScrollHandle,
+    pub(crate) smooth: crate::widgets::smooth_scroll::SmoothScroll,
     pub(crate) tab_scroll: gpui::ScrollHandle,
     pub(crate) tab_strip_width: std::rc::Rc<std::cell::Cell<f32>>,
     pub(crate) diff_options_menu_open: bool,

@@ -49,6 +49,7 @@ pub struct MarkdownView {
     element_id: SharedString,
     _watcher: Option<RecommendedWatcher>,
     scroll_handle: ScrollHandle,
+    smooth: crate::widgets::smooth_scroll::SmoothScroll,
     pending_restore_y: Option<f32>,
     search_active: bool,
     search_query: String,
@@ -64,6 +65,13 @@ pub struct MarkdownView {
 }
 
 impl MarkdownView {
+    #[cfg(debug_assertions)]
+    pub(crate) fn replay_scroll(
+        &self,
+    ) -> (ScrollHandle, crate::widgets::smooth_scroll::SmoothScroll) {
+        (self.scroll_handle.clone(), self.smooth.clone())
+    }
+
     pub(crate) fn search_active(&self) -> bool {
         self.search_active
     }
@@ -123,6 +131,8 @@ impl MarkdownView {
             element_id,
             _watcher: None,
             scroll_handle: ScrollHandle::new(),
+            smooth: crate::widgets::smooth_scroll::SmoothScroll::named("markdown")
+                .with_layout_line(),
             pending_restore_y: None,
             search_active: false,
             search_query: String::new(),
@@ -160,6 +170,7 @@ impl MarkdownView {
     }
 
     fn apply_loaded(&mut self, ast: Option<Vec<MdNode>>, error: Option<SharedString>) {
+        self.smooth.content_replaced();
         self.ast = ast;
         self.error = error;
         if self.search_active {
@@ -546,7 +557,8 @@ impl Focusable for MarkdownView {
 }
 
 impl Render for MarkdownView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.smooth.settle(&self.scroll_handle, window);
         let palette = MarkdownPalette::from_active();
 
         let blocks: Vec<AnyElement> = if let Some(msg) = &self.error {
@@ -647,7 +659,15 @@ impl Render for MarkdownView {
                     }
                 }),
             );
-        root = root.child(scroll_root);
+        root = root.child(scroll_root).child(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .text_size(BODY_TEXT_SIZE)
+                .child(self.smooth.wheel_layer(self.scroll_handle.clone())),
+        );
         if let Some(bar) = bar {
             root = root.child(bar);
         }
@@ -1692,5 +1712,130 @@ mod tests {
                     .into_any_element()
             },
         );
+    }
+
+    fn loaded_long_markdown(
+        cx: &mut gpui::TestAppContext,
+    ) -> (
+        gpui::Entity<MarkdownView>,
+        &mut gpui::VisualTestContext,
+        tempfile::TempDir,
+    ) {
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("long.md");
+        let source: String = (1..=300)
+            .map(|n| format!("Paragraph {n} of a long document.\n\n"))
+            .collect();
+        fs::write(&path, source).expect("markdown file");
+        let (view, cx) = cx.add_window_view(|_window, cx| MarkdownView::open(path, cx));
+        cx.simulate_resize(gpui::size(px(600.), px(400.)));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while view.read_with(cx, |view, _| view.ast.is_none()) {
+            assert!(Instant::now() < deadline, "the markdown never loaded");
+            cx.run_until_parked();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        view.read_with(cx, |view, _| {
+            view.smooth
+                .clone()
+                .on_platform(paneflow_scroll::Platform::LinuxX11);
+            view.smooth.force_reduce_motion(false);
+        });
+        (view, cx, dir)
+    }
+
+    fn three_body_lines(cx: &mut gpui::VisualTestContext) -> f32 {
+        cx.update(|window, _| {
+            let body = gpui::TextStyle {
+                font_size: BODY_TEXT_SIZE.into(),
+                ..Default::default()
+            };
+            let lines = 3. * f32::from(body.line_height_in_pixels(window.rem_size()));
+            let scale = window.scale_factor();
+            (lines * scale).round() / scale
+        })
+    }
+
+    fn markdown_offset(view: &gpui::Entity<MarkdownView>, cx: &mut gpui::VisualTestContext) -> f32 {
+        view.read_with(cx, |view, _| -f32::from(view.scroll_handle.offset().y))
+    }
+
+    fn wheel_over_markdown(cx: &mut gpui::VisualTestContext, lines: f32) {
+        cx.simulate_event(gpui::ScrollEvent {
+            position: gpui::point(px(300.), px(200.)),
+            delta: gpui::ScrollDelta::Lines(gpui::point(0., lines)),
+            ..Default::default()
+        });
+    }
+
+    #[gpui::test]
+    fn a_notch_glides_the_markdown_view_and_rests_on_a_device_pixel(cx: &mut gpui::TestAppContext) {
+        let (view, cx, _dir) = loaded_long_markdown(cx);
+        let notch = three_body_lines(cx);
+        assert!(notch > 60., "a notch moves three body lines: {notch}");
+        wheel_over_markdown(cx, -3.);
+        let first = markdown_offset(&view, cx);
+        assert!(first < notch, "a notch glides instead of jumping: {first}");
+        assert!(view.read_with(cx, |view, _| view.smooth.is_moving()));
+        cx.update(|window, cx| {
+            let view = view.read(cx);
+            view.smooth.advance_at(
+                &view.scroll_handle,
+                std::time::Instant::now() + Duration::from_secs(5),
+                window.scale_factor(),
+            );
+        });
+        let rest = markdown_offset(&view, cx);
+        assert_eq!(rest, notch);
+    }
+
+    #[gpui::test]
+    fn a_reload_during_a_glide_jumps_instead_of_gliding(cx: &mut gpui::TestAppContext) {
+        let (view, cx, _dir) = loaded_long_markdown(cx);
+        wheel_over_markdown(cx, -30.);
+        cx.update(|window, cx| {
+            let view = view.read(cx);
+            view.smooth.advance_at(
+                &view.scroll_handle,
+                std::time::Instant::now() + Duration::from_millis(16),
+                window.scale_factor(),
+            );
+        });
+        assert!(view.read_with(cx, |view, _| view.smooth.is_moving()));
+        let before = markdown_offset(&view, cx);
+        view.update(cx, |view, cx| {
+            let ast = view.ast.clone();
+            view.apply_loaded(ast, None);
+            cx.notify();
+        });
+        assert!(!view.read_with(cx, |view, _| view.smooth.is_moving()));
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        cx.update(|window, cx| {
+            let view = view.read(cx);
+            view.smooth.advance_at(
+                &view.scroll_handle,
+                std::time::Instant::now() + Duration::from_secs(5),
+                window.scale_factor(),
+            );
+        });
+        assert_eq!(markdown_offset(&view, cx), before);
+    }
+
+    #[gpui::test]
+    fn reduce_motion_makes_the_markdown_view_jump(cx: &mut gpui::TestAppContext) {
+        let (view, cx, _dir) = loaded_long_markdown(cx);
+        view.read_with(cx, |view, _| view.smooth.force_reduce_motion(true));
+        let notch = three_body_lines(cx);
+        wheel_over_markdown(cx, -3.);
+        assert_eq!(markdown_offset(&view, cx), notch);
+        assert!(!view.read_with(cx, |view, _| view.smooth.is_moving()));
     }
 }

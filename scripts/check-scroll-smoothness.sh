@@ -6,7 +6,7 @@ root=$(pwd -P)
 
 usage() {
   cat >&2 <<'EOF'
-usage: scripts/check-scroll-smoothness.sh [--record-only] [--out <dir>] [--only <regex>] [--policy <name>] [--idle-seconds <n>] [--keep-running] [--skip-pixels] [--headed-wheel]
+usage: scripts/check-scroll-smoothness.sh [--record-only] [--out <dir>] [--only <regex>] [--policy <name>] [--view <name>] [--idle-seconds <n>] [--keep-running] [--skip-pixels] [--headed-wheel]
 
 Builds the debug desktop, runs it on an Xvfb display with Mesa lavapipe and an
 isolated PANEFLOW_HOME, prints numbered lines into a terminal pane, replays
@@ -31,6 +31,12 @@ faded out, and requires 0 differing pixels, counted exactly per pixel.
                     under wayland and x11 each trace gets 2.5 s to settle and a touchpad
                     stroke, which flings, is scored to rest on a whole row at or past what
                     it received (rest rule "beyond")
+  --view <name>     the view under the replay: terminal (default), markdown, diff, code,
+                    files, settings or shortcuts. Another view than the terminal is opened on
+                    a generated git repository (a long markdown file, a 2000-line file whose
+                    every line is changed for the diff, 400 files for the tree), starts each
+                    trace at its last line and is scored in logical pixels on a whole device
+                    pixel
   --idle-seconds n  length of each I1 idle window (default 30)
   --keep-running    leave the instance up after the report, for agent-desktop passes; the
                     script prints its home, display and PIDs and the commands that stop it
@@ -50,6 +56,7 @@ record_only=false
 out=""
 only=""
 policy=x11
+view=terminal
 idle_seconds=30
 keep_running=false
 skip_pixels=false
@@ -60,6 +67,7 @@ while [ $# -gt 0 ]; do
     --out) out=${2:?--out needs a directory}; shift 2 ;;
     --only) only=${2:?--only needs a pattern}; shift 2 ;;
     --policy) policy=${2:?--policy needs a name}; shift 2 ;;
+    --view) view=${2:?--view needs a name}; shift 2 ;;
     --idle-seconds) idle_seconds=${2:?--idle-seconds needs a number}; shift 2 ;;
     --keep-running) keep_running=true; shift ;;
     --skip-pixels) skip_pixels=true; shift ;;
@@ -72,6 +80,14 @@ case "$policy" in
   x11 | wayland | macos | windows) ;;
   *) echo "::error::--policy takes x11, wayland, macos or windows, not $policy" >&2; exit 2 ;;
 esac
+case "$view" in
+  terminal | markdown | diff | code | files | settings | shortcuts) ;;
+  *) echo "::error::--view takes terminal, markdown, diff, code, files, settings or shortcuts, not $view" >&2; exit 2 ;;
+esac
+if [ "$view" != terminal ] && [ "$headed_wheel" = true ]; then
+  echo "::error::--headed-wheel checks the terminal pane only; run it without --view" >&2
+  exit 2
+fi
 
 for variable in $(compgen -e | grep '^PANEFLOW_' || true); do
   unset "$variable"
@@ -79,6 +95,7 @@ done
 unset WAYLAND_DISPLAY
 
 tools="Xvfb jq"
+[ "$view" != terminal ] && tools="$tools git"
 [ "$skip_pixels" = false ] && tools="$tools agent-desktop import"
 [ "$headed_wheel" = true ] && tools="$tools agent-desktop"
 for tool in $tools; do
@@ -240,9 +257,36 @@ case "$adapter" in
 esac
 echo "== ${adapter}"
 
+fixture="$work/fixture"
+make_fixture() {
+  mkdir -p "$fixture"
+  awk 'BEGIN { print "# Scroll fixture"; for (i = 1; i <= 400; i++) printf "\nParagraph %d of the scroll fixture.\n", i }' >"$fixture/doc.md"
+  awk 'BEGIN { for (i = 1; i <= 2000; i++) printf "fixture line %d\n", i }' >"$fixture/code.txt"
+  cp "$fixture/code.txt" "$fixture/diffed.txt"
+  for i in $(seq -w 1 400); do
+    : >"$fixture/file-$i.txt"
+  done
+  git -C "$fixture" init -q
+  git -C "$fixture" add -A
+  git -C "$fixture" -c user.name=fixture -c user.email=fixture@example.invalid commit -q -m fixture
+  awk '{ print $0 " changed" }' "$fixture/code.txt" >"$fixture/diffed.txt"
+}
+workspace_cwd=$work
+view_open=""
+if [ "$view" != terminal ]; then
+  make_fixture
+  workspace_cwd=$fixture
+  case "$view" in
+    markdown) view_open="$fixture/doc.md" ;;
+    code) view_open="$fixture/code.txt" ;;
+    diff) view_open="$fixture" ;;
+    settings) view_open=agents ;;
+  esac
+fi
+
 created=false
 for _ in $(seq 1 300); do
-  if pf api call workspace.create name=scroll "cwd=$work" >"$work/workspace.json" 2>&1; then
+  if pf api call workspace.create name=scroll "cwd=$workspace_cwd" >"$work/workspace.json" 2>&1; then
     created=true
     break
   fi
@@ -258,9 +302,29 @@ done
 [ -n "$surface" ] || fail_start "no terminal surface appeared"
 
 "$metrics" suite write "$work/suite"
+replay_request() {
+  jq -c --argjson id "$surface" --arg view "$view" --arg open "$view_open" \
+    '{surface_id: $id, from_bottom: true, events: ., view: $view} + (if $open == "" then {} else {open: $open} end)'
+}
+probe_surface="terminal:$surface"
+if [ "$view" != terminal ]; then
+  echo "== opening the $view view${view_open:+ on $view_open}"
+  replay_request <<<'[]' >"$work/open-request.json"
+  opened=$(pf api call debug.scroll_replay --args "@$work/open-request.json" 2>&1) || fail_start "the $view view did not open: $opened"
+  probe_surface=$(jq -r '.probe_surface' <<<"$opened")
+  view_line_px=$(jq -r '.line_px' <<<"$opened")
+  view_travel_px=$("$metrics" suite travel-px --line-px "$view_line_px")
+  view_start_px=$(jq -r '.start_px' <<<"$opened")
+  if awk -v start="$view_start_px" -v travel="$view_travel_px" 'BEGIN { exit !(start < travel) }'; then
+    fail_start "the $view view scrolls ${view_start_px} px, less than the suite's largest travel of ${view_travel_px} px"
+  fi
+  echo "== $view view: probe surface $probe_surface, ${view_line_px} px a line, ${view_start_px} px of travel"
+fi
 travel_px=$("$metrics" suite travel-px --line-px 10)
 travel_rows=$(( (${travel_px%.*} + 9) / 10 ))
 lines=$(( 2 * travel_rows + 100 ))
+[ "$view" != terminal ] && lines=0
+if [ "$view" = terminal ]; then
 echo "== printing $lines numbered lines into surface $surface (largest suite travel: $travel_rows rows or fewer)"
 pf api call surface.send_text --args "$(jq -cn --argjson id "$surface" --arg text "i=1; while [ \$i -le $lines ]; do echo \"scroll line \$i\"; i=\$((i+1)); done" '{surface_id: $id, text: $text, submit: true}')" >/dev/null
 printed=false
@@ -272,6 +336,7 @@ for _ in $(seq 1 300); do
   sleep 0.1
 done
 [ "$printed" = true ] || fail_start "the numbered lines never reached surface $surface"
+fi
 sleep 1
 
 root_renders() {
@@ -326,15 +391,18 @@ for trace in "$work"/suite/*.jsonl; do
     continue
   fi
   request="$work/specs/$name.request.json"
-  jq -cs --argjson id "$surface" '{surface_id: $id, from_bottom: true, events: .}' "$trace" >"$request"
+  jq -cs . "$trace" | replay_request >"$request"
   replay=$(pf api call debug.scroll_replay --args "@$request")
   sleep "$(awk -v us="$settle_us" 'BEGIN { printf "%.3f", us / 1000000 }')"
   started=$(jq -r '.started_us' <<<"$replay")
   finished=$(jq -r '.finished_us' <<<"$replay")
   spec="$work/specs/$name.spec.json"
-  jq -cn --arg trace "$inputs" --arg surface "terminal:$surface" \
+  jq -cn --arg trace "$inputs" --arg surface "$probe_surface" \
     --argjson from "$started" --argjson until "$((finished + settle_us))" \
     '{trace: $trace, surface: $surface, sign: 1, from_us: $from, until_us: $until}' >"$spec"
+  if [ "$view" != terminal ]; then
+    jq --argjson replay "$replay" '. + {sign: -1, start: $replay.start_px, line_px: $replay.line_px}' "$spec" >"$spec.tmp" && mv "$spec.tmp" "$spec"
+  fi
   if [[ "$name" == stroke-* ]]; then
     case "$policy" in
       wayland | x11) stroke_rest=beyond ;;
@@ -380,7 +448,7 @@ capture_display() {
 
 replay_at_rest() {
   local events=$1
-  jq -cn --argjson id "$surface" --argjson events "$events" '{surface_id: $id, from_bottom: true, events: $events}' >"$work/pixel-request.json"
+  replay_request <<<"$events" >"$work/pixel-request.json"
   pf api call debug.scroll_replay --args "@$work/pixel-request.json" >"$work/pixel-replay.json"
   sleep "$rest_after_replay_s"
 }
@@ -389,7 +457,7 @@ intermediate_frames() {
   local from until
   from=$(jq -r '.started_us' "$work/pixel-replay.json")
   until=$(( $(jq -r '.finished_us' "$work/pixel-replay.json") + 1000000 ))
-  jq -s --arg surface "terminal:$surface" --argjson from "$from" --argjson until "$until" \
+  jq -s --arg surface "$probe_surface" --argjson from "$from" --argjson until "$until" \
     '[.[] | select(.surface == $surface and .t_us >= $from and .t_us <= $until) | (.painted / .quantum) | select((. - (. | round)) | fabs > 0.001)] | length' "$frames"
 }
 
@@ -461,6 +529,8 @@ jq -n \
   --arg display "Xvfb :$display ${screen_width}x${screen_height}x24" \
   --arg icd "$icd" \
   --arg policy "$policy" \
+  --arg view "$view" \
+  --arg probe_surface "$probe_surface" \
   --argjson surface "$surface" \
   --argjson lines "$lines" \
   --argjson idle_seconds "$idle_seconds" \
@@ -481,9 +551,10 @@ jq -n \
       display: $display,
       vulkan_icd: $icd,
       policy: $policy,
-      surface: ("terminal:" + ($surface | tostring)),
+      view: $view,
+      surface: $probe_surface,
       printed_lines: $lines,
-      line_px: ($frames | map(select(.surface == ("terminal:" + ($surface | tostring)))) | first | .quantum // null),
+      line_px: (if $view == "terminal" then ($frames | map(select(.surface == $probe_surface)) | first | .quantum // null) else ($results | first | .replay.line_px // null) end),
       frame_interval_us: {median: ($intervals | median), samples: ($intervals | length)},
       i1: {
         window_s: $idle_seconds,

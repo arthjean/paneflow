@@ -26,7 +26,7 @@ impl CodeView {
         let delta = wheel_pixels(&ev.delta, geometry.char_w);
         self.sync_scroll_line_count();
         self.dismiss_reveal();
-        let mut moved = self.scroll.scroll_by_pixels(-delta.y);
+        let mut moved = self.smooth.wheel(&self.scroll, ev);
         if delta.x != 0.0 {
             let next = (self.h_offset - delta.x).clamp(0.0, geometry.max_h_offset);
             if next != self.h_offset {

@@ -170,6 +170,35 @@ impl NotchGlide {
         self.settle_if_close();
     }
 
+    pub fn head_for(&mut self, now_us: u64, destination: f64, max: f64) {
+        if !destination.is_finite() || !max.is_finite() {
+            return;
+        }
+        let now_us = now_us.max(self.clock_us);
+        let velocity = self.advance(now_us, max);
+        self.clock_us = now_us;
+        let target = clamp_to(self.grid.snap(destination), max);
+        let direction = sign_of(target - self.position);
+        self.carry = 0.0;
+        self.cruise = None;
+        self.gap_us = None;
+        self.last_notch_us = None;
+        self.follow = if self.moving && direction != 0.0 && direction == sign_of(velocity) {
+            Follow::new(
+                now_us,
+                self.position,
+                velocity,
+                target,
+                self.tuning.lone_tau_us,
+            )
+        } else {
+            Follow::glide(now_us, self.position, target, self.tuning.lone_tau_us)
+        };
+        self.direction = direction;
+        self.moving = true;
+        self.settle_if_close();
+    }
+
     pub fn sample(&mut self, now_us: u64, max: f64) -> Sample {
         if now_us >= self.clock_us {
             self.advance(now_us, max);

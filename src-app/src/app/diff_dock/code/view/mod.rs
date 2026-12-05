@@ -18,6 +18,8 @@ mod render;
 #[cfg(test)]
 mod reveal_tests;
 #[cfg(test)]
+mod smooth_tests;
+#[cfg(test)]
 mod wrap_tests;
 
 use std::cell::{Cell, RefCell};
@@ -146,6 +148,11 @@ pub(crate) struct FilePosition {
     pub(crate) column: usize,
 }
 
+fn code_smooth_scroll() -> crate::widgets::smooth_scroll::SmoothScroll {
+    crate::widgets::smooth_scroll::SmoothScroll::named("code")
+        .with_line(gpui::px(super::rows::CODE_ROW_HEIGHT))
+}
+
 pub(crate) fn reveal_color() -> Hsla {
     gpui::hsla(0.14, 0.9, 0.55, 0.14)
 }
@@ -203,6 +210,7 @@ pub(crate) struct CodeView {
     slot: CodeLoadSlot,
     focus: FocusHandle,
     scroll: CodeScroll,
+    smooth: crate::widgets::smooth_scroll::SmoothScroll,
     h_offset: f32,
     selection: CodeSelection,
     goal_column: usize,
@@ -335,6 +343,7 @@ impl CodeView {
             slot: CodeLoadSlot::new(),
             focus,
             scroll: CodeScroll::new(),
+            smooth: code_smooth_scroll(),
             h_offset: 0.0,
             selection: CodeSelection::default(),
             goal_column: 0,
@@ -423,6 +432,7 @@ impl CodeView {
             slot: CodeLoadSlot::new(),
             focus,
             scroll: CodeScroll::new(),
+            smooth: code_smooth_scroll(),
             h_offset: 0.0,
             selection: CodeSelection::default(),
             goal_column: 0,
@@ -900,6 +910,13 @@ impl CodeView {
                 });
             },
         ));
+    }
+
+    #[cfg(debug_assertions)]
+    pub(crate) fn replay_scroll(
+        &self,
+    ) -> (CodeScroll, crate::widgets::smooth_scroll::SmoothScroll) {
+        (self.scroll.clone(), self.smooth.clone())
     }
 
     pub(crate) fn path(&self) -> &Path {

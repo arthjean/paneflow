@@ -169,3 +169,47 @@ fn turning_reduce_motion_on_mid_stroke_lands_on_a_row_without_stepping_back() {
         assert_eq!(sample.position, (sample.position / ROW).round() * ROW);
     }
 }
+
+#[test]
+fn a_glide_to_a_destination_from_rest_follows_the_lone_notch_exponential() {
+    let mut scroller = Scroller::new(Grid::device_pixels(1.0), Platform::LinuxX11, 100.0);
+    scroller.glide_to(0, 400.0, ROOMY);
+    for ms in [8_u64, 16, 33, 50, 100] {
+        let sample = scroller.sample(ms * 1_000, ROOMY);
+        let expected = 400.0 - 300.0 * (-(ms as f64) / 60.0).exp();
+        assert!(
+            (sample.position - expected).abs() <= 0.5,
+            "{ms} ms: {} against {expected}",
+            sample.position
+        );
+    }
+    let rest = scroller.sample(2_000_000, ROOMY);
+    assert_eq!((rest.position, rest.moving), (400.0, false));
+}
+
+#[test]
+fn a_glide_to_rests_on_a_whole_device_pixel_within_the_content() {
+    let mut scroller = Scroller::new(Grid::device_pixels(2.0), Platform::Windows, 0.0);
+    scroller.glide_to(0, 123.37, 500.0);
+    assert_eq!(scroller.sample(2_000_000, 500.0).position, 123.5);
+    scroller.glide_to(2_000_000, 9_999.0, 500.0);
+    assert_eq!(scroller.sample(4_000_000, 500.0).position, 500.0);
+}
+
+#[test]
+fn a_glide_to_under_reduce_motion_lands_at_once() {
+    let mut scroller = Scroller::new(Grid::device_pixels(1.0), Platform::LinuxWayland, 0.0);
+    scroller.set_reduce_motion(true, ROOMY);
+    scroller.glide_to(0, 250.0, ROOMY);
+    assert_eq!((scroller.position(), scroller.is_moving()), (250.0, false));
+}
+
+#[test]
+fn a_glide_to_mid_glide_keeps_moving_its_way_without_a_backward_frame() {
+    let mut scroller = Scroller::new(Grid::device_pixels(1.0), Platform::LinuxX11, 0.0);
+    scroller.glide_to(0, 300.0, ROOMY);
+    let before = scroller.sample(16_000, ROOMY).position;
+    scroller.glide_to(20_000, 600.0, ROOMY);
+    let after = scroller.sample(33_000, ROOMY).position;
+    assert!(after > before, "{before} then {after}");
+}

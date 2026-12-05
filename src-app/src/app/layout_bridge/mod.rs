@@ -502,6 +502,19 @@ impl PaneFlowApp {
         })
     }
 
+    #[cfg(debug_assertions)]
+    pub(crate) fn markdown_surfaces(
+        &self,
+    ) -> impl Iterator<Item = &Entity<crate::markdown::MarkdownView>> + '_ {
+        self.layout
+            .surfaces
+            .values()
+            .filter_map(|surface| match surface {
+                PaneSurface::Markdown(view) => Some(view),
+                PaneSurface::Terminal(_) | PaneSurface::Browser(_) => None,
+            })
+    }
+
     pub(crate) fn terminal_for_surface(
         &self,
         surface_id: u64,

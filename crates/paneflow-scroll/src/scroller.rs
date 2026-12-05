@@ -146,6 +146,14 @@ impl Scroller {
         behavior
     }
 
+    pub fn glide_to(&mut self, now_us: u64, destination: f64, max: f64) {
+        self.hand_to(Active::Glide);
+        self.glide.head_for(now_us, destination, max);
+        if self.reduce_motion {
+            self.glide.land(max);
+        }
+    }
+
     pub fn sample(&mut self, now_us: u64, max: f64) -> Sample {
         match self.active {
             Active::Glide => self.glide.sample(now_us, max),

@@ -3,165 +3,301 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use gpui::{
-    App, DispatchPhase, HitboxBehavior, IntoElement, Pixels, ScrollEvent, Styled, Window, canvas,
-    point, px,
+    App, DispatchPhase, HitboxBehavior, IntoElement, OngoingScroll, Pixels, ScrollDelta,
+    ScrollEvent, Styled, TouchPhase, Window, canvas, point, px,
 };
+use paneflow_scroll::{Grid, InputKind, Phase, Platform, ScrollInput, Scroller};
 
 use super::scrollbar::ScrollableHandle;
 
-const GLIDE_SECONDS: f32 = 0.06;
-const SETTLED_PX: f32 = 0.5;
-const WHEEL_LINE: Pixels = px(20.);
+type SidewaysWheel = dyn Fn(&ScrollEvent, &mut Window, &mut App);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Input {
-    Glide,
-    Track,
-    Jump,
-}
-
-impl Input {
-    fn of(event: &ScrollEvent, reduce_motion: bool) -> Self {
-        if reduce_motion {
-            Self::Jump
-        } else if event.delta.precise() {
-            Self::Track
-        } else {
-            Self::Glide
-        }
-    }
-}
-
-#[derive(Debug, Default)]
-struct Glide {
-    position: f32,
-    target: f32,
-    clock: Option<Instant>,
-}
-
-impl Glide {
-    fn is_moving(&self) -> bool {
-        self.clock.is_some()
-    }
-
-    fn take_hold(&mut self, current: f32) {
-        if !self.is_moving() {
-            self.position = current;
-            self.target = current;
-        }
-    }
-
-    fn nudge(&mut self, current: f32, delta: f32, max: f32, now: Instant, input: Input) -> f32 {
-        self.take_hold(current);
-        self.target = (self.target + delta).clamp(0., max);
-        match input {
-            Input::Glide => {
-                self.clock.get_or_insert(now);
-            }
-            Input::Track => self.position = (self.position + delta).clamp(0., max),
-            Input::Jump => {
-                self.position = self.target;
-                self.clock = None;
-            }
-        }
-        self.position
-    }
-
-    fn head_for(&mut self, current: f32, destination: f32, max: f32, now: Instant, smooth: bool) {
-        self.take_hold(current);
-        self.target = destination.clamp(0., max);
-        if smooth {
-            self.clock.get_or_insert(now);
-        } else {
-            self.position = self.target;
-            self.clock = None;
-        }
-    }
-
-    fn advance(&mut self, now: Instant, max: f32) -> Option<f32> {
-        let last = self.clock?;
-        let elapsed = now.saturating_duration_since(last).as_secs_f32();
-        self.clock = Some(now);
-        self.target = self.target.clamp(0., max);
-        self.position = self.position.clamp(0., max);
-        let pull = 1. - (-elapsed / GLIDE_SECONDS).exp();
-        self.position += (self.target - self.position) * pull;
-        if (self.target - self.position).abs() <= SETTLED_PX {
-            self.position = self.target;
-            self.clock = None;
-        }
-        Some(self.position)
-    }
-}
+pub(crate) const WHEEL_LINE: Pixels = px(20.);
+const MOVED_ELSEWHERE_PX: f64 = 0.5;
 
 #[derive(Debug)]
 struct State {
-    glide: Glide,
+    scroller: Option<Scroller>,
+    platform: Option<Platform>,
+    epoch: Instant,
+    scale: f32,
+    line: Pixels,
+    line_from_layout: bool,
+    placed: Option<f64>,
     stale: bool,
+    probe_pending: bool,
+    #[cfg(test)]
+    forced_reduce_motion: Option<bool>,
     #[cfg(debug_assertions)]
-    probe_id: u64,
+    probe_surface: String,
 }
 
-impl Default for State {
-    fn default() -> Self {
+impl State {
+    fn named(kind: &str) -> Self {
         #[cfg(debug_assertions)]
         static NEXT_PROBE_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        #[cfg(not(debug_assertions))]
+        let _ = kind;
         Self {
-            glide: Glide::default(),
+            scroller: None,
+            platform: cfg!(test).then_some(Platform::Other),
+            epoch: Instant::now(),
+            scale: 1.0,
+            line: WHEEL_LINE,
+            line_from_layout: false,
+            placed: None,
             stale: false,
+            probe_pending: false,
+            #[cfg(test)]
+            forced_reduce_motion: None,
             #[cfg(debug_assertions)]
-            probe_id: NEXT_PROBE_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            probe_surface: format!(
+                "{kind}:{}",
+                NEXT_PROBE_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            ),
         }
+    }
+
+    fn reduce_motion(&self) -> bool {
+        #[cfg(test)]
+        if let Some(forced) = self.forced_reduce_motion {
+            return forced;
+        }
+        crate::ui_primitives::reduce_motion()
+    }
+
+    fn now_us(&self, at: Instant) -> u64 {
+        u64::try_from(at.saturating_duration_since(self.epoch).as_micros()).unwrap_or(u64::MAX)
+    }
+
+    fn grid(&self) -> Grid {
+        Grid::device_pixels(f64::from(self.scale))
+    }
+
+    fn reach<H: ScrollableHandle + ?Sized>(&self, handle: &H) -> f64 {
+        let scale = if self.scale > 0.0 {
+            f64::from(self.scale)
+        } else {
+            1.0
+        };
+        (f64::from(furthest(handle)) * scale).floor() / scale
+    }
+
+    fn scroller_at(&mut self, current: f64) -> &mut Scroller {
+        let grid = self.grid();
+        let platform = *self
+            .platform
+            .get_or_insert_with(crate::terminal::platform_of_this_session);
+        if self
+            .scroller
+            .as_ref()
+            .is_some_and(|scroller| scroller.grid() != grid)
+        {
+            self.scroller = None;
+        }
+        let placed = self.placed;
+        let scroller = self
+            .scroller
+            .get_or_insert_with(|| Scroller::new(grid, platform, current));
+        let last = if scroller.is_moving() {
+            placed.unwrap_or(current)
+        } else {
+            scroller.position()
+        };
+        if (last - current).abs() > MOVED_ELSEWHERE_PX {
+            scroller.place(current);
+        }
+        self.placed = Some(current);
+        scroller
     }
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Step {
+    position: f64,
+    moving: bool,
+}
+
+#[derive(Clone, Debug)]
 pub(crate) struct SmoothScroll(Rc<RefCell<State>>);
 
-fn scrolled<H: ScrollableHandle>(handle: &H) -> f32 {
+impl Default for SmoothScroll {
+    fn default() -> Self {
+        Self::named("smooth")
+    }
+}
+
+fn scrolled<H: ScrollableHandle + ?Sized>(handle: &H) -> f32 {
     -f32::from(handle.offset().y)
 }
 
-fn furthest<H: ScrollableHandle>(handle: &H) -> f32 {
+fn furthest<H: ScrollableHandle + ?Sized>(handle: &H) -> f32 {
     f32::from(handle.max_offset().y).max(0.)
 }
 
-fn place<H: ScrollableHandle>(handle: &H, position: f32) {
-    handle.set_offset(point(px(0.), px(-position)));
+fn place<H: ScrollableHandle + ?Sized>(handle: &H, position: f64) {
+    handle.set_offset(point(handle.offset().x, px(-(position as f32))));
+}
+
+fn takes_the_wheel(event: &ScrollEvent, line: Pixels) -> bool {
+    event.delta.pixel_delta(line).y != px(0.)
+        || (event.delta.precise() && event.touch_phase != TouchPhase::Moved)
+}
+
+fn phase_of(phase: TouchPhase) -> Phase {
+    match phase {
+        TouchPhase::Started => Phase::Started,
+        TouchPhase::Moved => Phase::Moved,
+        TouchPhase::Ended => Phase::Ended,
+        TouchPhase::Cancelled => Phase::Cancelled,
+    }
 }
 
 impl SmoothScroll {
+    pub(crate) fn named(kind: &str) -> Self {
+        Self(Rc::new(RefCell::new(State::named(kind))))
+    }
+
+    pub(crate) fn with_line(self, line: Pixels) -> Self {
+        self.0.borrow_mut().line = line;
+        self
+    }
+
+    pub(crate) fn with_layout_line(self) -> Self {
+        self.0.borrow_mut().line_from_layout = true;
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn on_platform(self, platform: Platform) -> Self {
+        self.0.borrow_mut().platform = Some(platform);
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn force_reduce_motion(&self, reduce_motion: bool) {
+        self.0.borrow_mut().forced_reduce_motion = Some(reduce_motion);
+    }
+
+    #[cfg(debug_assertions)]
+    pub(crate) fn probe_surface(&self) -> String {
+        self.0.borrow().probe_surface.clone()
+    }
+
+    #[cfg(debug_assertions)]
+    pub(crate) fn rest_at_end(&self, handle: &dyn ScrollableHandle) {
+        let mut state = self.0.borrow_mut();
+        let end = state.reach(handle);
+        state.scroller = None;
+        state.placed = Some(end);
+        drop(state);
+        place(handle, end);
+    }
+
+    #[cfg(debug_assertions)]
+    pub(crate) fn line_px(&self) -> f64 {
+        f64::from(f32::from(self.0.borrow().line))
+    }
+
+    #[cfg(debug_assertions)]
+    pub(crate) fn position(handle: &dyn ScrollableHandle) -> f64 {
+        f64::from(scrolled(handle))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_moving(&self) -> bool {
+        self.0
+            .borrow()
+            .scroller
+            .as_ref()
+            .is_some_and(Scroller::is_moving)
+    }
+
     pub(crate) fn content_replaced(&self) {
         let mut state = self.0.borrow_mut();
-        state.glide.clock = None;
+        state.scroller = None;
         state.stale = true;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn painted(&self) {
+        self.0.borrow_mut().stale = false;
+    }
+
+    fn painted_in(&self, window: &Window) {
+        let mut state = self.0.borrow_mut();
+        state.stale = false;
+        if state.line_from_layout {
+            state.line = window.line_height();
+        }
     }
 
     pub(crate) fn settle<H: ScrollableHandle>(&self, handle: &H, window: &Window) {
         self.settle_at(handle, Instant::now(), window);
     }
 
-    fn settle_at<H: ScrollableHandle>(&self, handle: &H, now: Instant, window: &Window) {
-        let (position, moving) = {
-            let mut state = self.0.borrow_mut();
-            let position = state.glide.advance(now, furthest(handle));
-            (position, state.glide.is_moving())
+    pub(crate) fn settle_at<H: ScrollableHandle>(&self, handle: &H, now: Instant, window: &Window) {
+        let Some(step) = self.step(handle, now, window.scale_factor()) else {
+            return;
         };
-        if let Some(position) = position {
-            place(handle, position);
-            #[cfg(debug_assertions)]
-            self.probe_frame(handle, position, moving, window);
-        }
-        if moving {
+        #[cfg(debug_assertions)]
+        self.probe_frame(handle, step.position, step.moving, window);
+        if step.moving {
             window.request_animation_frame();
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn advance_at<H: ScrollableHandle>(&self, handle: &H, now: Instant, scale: f32) {
+        self.step(handle, now, scale);
+    }
+
+    fn step<H: ScrollableHandle>(&self, handle: &H, now: Instant, scale: f32) -> Option<Step> {
+        let step = {
+            let mut guard = self.0.borrow_mut();
+            let state = &mut *guard;
+            state.scale = scale;
+            let max = state.reach(handle);
+            let now_us = state.now_us(now);
+            let probe_pending = std::mem::take(&mut state.probe_pending);
+            let reduce_motion = state.reduce_motion();
+            let current = f64::from(scrolled(handle));
+            let placed = state
+                .placed
+                .map(|placed| placed.clamp(0.0, f64::from(furthest(handle))));
+            let scroller = state.scroller.as_mut()?;
+            let step = if scroller.is_moving() {
+                if placed.is_some_and(|placed| (placed - current).abs() > MOVED_ELSEWHERE_PX) {
+                    scroller.place(current);
+                    state.placed = Some(current);
+                    return None;
+                }
+                scroller.set_reduce_motion(reduce_motion, max);
+                let sample = scroller.sample(now_us, max);
+                Step {
+                    position: sample.position,
+                    moving: sample.moving,
+                }
+            } else if probe_pending {
+                Step {
+                    position: scroller.position(),
+                    moving: false,
+                }
+            } else {
+                return None;
+            };
+            state.placed = Some(step.position);
+            step
+        };
+        place(handle, step.position);
+        Some(step)
     }
 
     #[cfg(debug_assertions)]
     fn probe_frame<H: ScrollableHandle>(
         &self,
         handle: &H,
-        position: f32,
+        model: f64,
         moving: bool,
         window: &Window,
     ) {
@@ -169,11 +305,11 @@ impl SmoothScroll {
             return;
         }
         let scale = window.scale_factor().max(1.0);
-        let probe_id = self.0.borrow().probe_id;
+        let surface = self.0.borrow().probe_surface.clone();
         crate::scroll_probe::record_frame(&paneflow_scroll::FrameRecord {
             t_us: crate::scroll_probe::since_epoch_us(Instant::now()),
-            surface: format!("smooth:{probe_id}"),
-            target: f64::from(position),
+            surface,
+            target: model,
             painted: f64::from(scrolled(handle)),
             quantum: 1.0 / f64::from(scale),
             overscan_above: 0,
@@ -184,20 +320,67 @@ impl SmoothScroll {
         });
     }
 
+    pub(crate) fn wheel<H: ScrollableHandle>(&self, handle: &H, event: &ScrollEvent) -> bool {
+        self.wheel_at(handle, event, Instant::now())
+    }
+
+    fn wheel_at<H: ScrollableHandle>(&self, handle: &H, event: &ScrollEvent, now: Instant) -> bool {
+        let mut state = self.0.borrow_mut();
+        let delta = event.delta.pixel_delta(state.line).y;
+        let phase = phase_of(event.touch_phase);
+        let kind = match event.delta {
+            ScrollDelta::Lines(_) => InputKind::Notch,
+            ScrollDelta::Pixels(_) => InputKind::Precise,
+        };
+        if !takes_the_wheel(event, state.line) || state.stale {
+            return false;
+        }
+        let max = state.reach(handle);
+        let now_us = state.now_us(now);
+        let reduce_motion = state.reduce_motion();
+        let scroller = state.scroller_at(f64::from(scrolled(handle)));
+        scroller.set_reduce_motion(reduce_motion, max);
+        let behavior = scroller.input(
+            ScrollInput {
+                t_us: now_us,
+                distance: -f64::from(f32::from(delta)),
+                kind,
+                phase,
+                program_reads_wheel: false,
+            },
+            max,
+        );
+        let position = scroller.position();
+        let moving = scroller.is_moving();
+        let before = f64::from(scrolled(handle));
+        if !behavior.animates() {
+            state.probe_pending = true;
+            state.placed = Some(position);
+            drop(state);
+            place(handle, position);
+        }
+        moving || (position - before).abs() > f64::EPSILON
+    }
+
+    pub(crate) fn line(&self) -> Pixels {
+        self.0.borrow().line
+    }
+
     pub(crate) fn ease<H: ScrollableHandle>(&self, handle: &H, jump: impl FnOnce()) {
         let (stale, flight) = {
             let state = self.0.borrow();
             let flight = state
-                .glide
-                .is_moving()
-                .then_some((state.glide.position, state.glide.target));
+                .scroller
+                .as_ref()
+                .filter(|scroller| scroller.is_moving())
+                .map(|scroller| (scroller.position(), scroller.target()));
             (state.stale, flight)
         };
         if stale {
             jump();
             return;
         }
-        let current = flight.map_or_else(|| scrolled(handle), |(position, _)| position);
+        let current = flight.map_or_else(|| f64::from(scrolled(handle)), |(position, _)| position);
         if let Some((_, aim)) = flight {
             place(handle, aim);
         }
@@ -210,50 +393,77 @@ impl SmoothScroll {
             }
             return;
         }
-        let smooth = !crate::ui_primitives::reduce_motion();
+        let mut state = self.0.borrow_mut();
+        let max = state.reach(handle);
+        let now_us = state.now_us(Instant::now());
+        let smooth = !state.reduce_motion();
+        let scroller = state.scroller_at(current);
+        scroller.set_reduce_motion(!smooth, max);
         if smooth {
-            place(handle, current);
+            scroller.glide_to(now_us, f64::from(to), max);
+            let position = scroller.position();
+            state.placed = Some(position);
+            drop(state);
+            place(handle, position);
+        } else {
+            scroller.place(f64::from(to));
+            state.placed = Some(f64::from(to));
         }
-        self.0
-            .borrow_mut()
-            .glide
-            .head_for(current, to, furthest(handle), Instant::now(), smooth);
     }
 
     pub(crate) fn wheel_layer<H: ScrollableHandle + 'static>(&self, handle: H) -> impl IntoElement {
+        self.layer(handle, None)
+    }
+
+    pub(crate) fn wheel_layer_restricted<H: ScrollableHandle + 'static>(
+        &self,
+        handle: H,
+        sideways: impl Fn(&ScrollEvent, &mut Window, &mut App) + 'static,
+    ) -> impl IntoElement {
+        self.layer(handle, Some(Rc::new(sideways)))
+    }
+
+    fn layer<H: ScrollableHandle + 'static>(
+        &self,
+        handle: H,
+        sideways: Option<Rc<SidewaysWheel>>,
+    ) -> impl IntoElement {
         let this = self.clone();
+        let gesture = Rc::new(RefCell::new(OngoingScroll::default()));
         canvas(
             |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
             move |_, hitbox, window, _| {
-                this.0.borrow_mut().stale = false;
+                this.painted_in(window);
                 let view = window.current_view();
+                let this = this.clone();
+                let sideways = sideways.clone();
+                let gesture = gesture.clone();
                 window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx: &mut App| {
                     if phase != DispatchPhase::Capture || !hitbox.should_handle_scroll(window) {
                         return;
                     }
-                    let delta = event.delta.pixel_delta(WHEEL_LINE).y;
-                    if delta == px(0.) {
+                    let Some(sideways) = &sideways else {
+                        if takes_the_wheel(event, this.line()) {
+                            cx.stop_propagation();
+                        }
+                        if this.wheel(&handle, event) {
+                            cx.notify(view);
+                        }
                         return;
+                    };
+                    let mut vertical = event.clone();
+                    if event.delta.precise() {
+                        let mut delta = event.delta.pixel_delta(WHEEL_LINE);
+                        gesture.borrow_mut().filter(&mut delta, event.touch_phase);
+                        vertical.delta = ScrollDelta::Pixels(point(px(0.), delta.y));
+                    } else if let ScrollDelta::Lines(lines) = event.delta {
+                        vertical.delta = ScrollDelta::Lines(point(0., lines.y));
                     }
                     cx.stop_propagation();
-                    let input = Input::of(event, crate::ui_primitives::reduce_motion());
-                    let position = {
-                        let mut state = this.0.borrow_mut();
-                        if state.stale {
-                            return;
-                        }
-                        state.glide.nudge(
-                            scrolled(&handle),
-                            -f32::from(delta),
-                            furthest(&handle),
-                            Instant::now(),
-                            input,
-                        )
-                    };
-                    if input != Input::Glide {
-                        place(&handle, position);
+                    if this.wheel(&handle, &vertical) {
+                        cx.notify(view);
                     }
-                    cx.notify(view);
+                    sideways(event, window, cx);
                 });
             },
         )
@@ -266,184 +476,4 @@ impl SmoothScroll {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use gpui::AppContext as _;
-    use std::time::Duration;
-
-    const NOTCH: f32 = 60.;
-    const MAX: f32 = 1_000.;
-
-    fn after(start: Instant, ms: u64) -> Instant {
-        start + Duration::from_millis(ms)
-    }
-
-    #[test]
-    fn a_wheel_notch_glides_to_its_target_and_settles() {
-        let start = Instant::now();
-        let mut glide = Glide::default();
-        assert_eq!(glide.nudge(0., NOTCH, MAX, start, Input::Glide), 0.);
-        let first = glide.advance(after(start, 16), MAX).expect("gliding");
-        assert!(first > 0. && first < NOTCH / 2., "{first}");
-        let second = glide.advance(after(start, 32), MAX).expect("gliding");
-        assert!(second > first && second < NOTCH);
-        assert_eq!(glide.advance(after(start, 2_000), MAX), Some(NOTCH));
-        assert!(!glide.is_moving());
-        assert_eq!(glide.advance(after(start, 2_016), MAX), None);
-    }
-
-    #[test]
-    fn notches_pile_up_on_the_target_while_the_view_catches_up() {
-        let start = Instant::now();
-        let mut glide = Glide::default();
-        glide.nudge(0., NOTCH, MAX, start, Input::Glide);
-        glide.advance(after(start, 16), MAX);
-        let lagging = glide.position;
-        glide.nudge(123., NOTCH, MAX, after(start, 20), Input::Glide);
-        assert_eq!(glide.target, NOTCH * 2.);
-        assert_eq!(
-            glide.position, lagging,
-            "a notch mid-glide continues from the glide, not from the list"
-        );
-    }
-
-    #[test]
-    fn the_glide_is_the_same_at_any_frame_rate() {
-        let start = Instant::now();
-        let mut coarse = Glide::default();
-        let mut fine = Glide::default();
-        coarse.nudge(0., NOTCH, MAX, start, Input::Glide);
-        fine.nudge(0., NOTCH, MAX, start, Input::Glide);
-        coarse.advance(after(start, 32), MAX);
-        fine.advance(after(start, 8), MAX);
-        fine.advance(after(start, 16), MAX);
-        fine.advance(after(start, 24), MAX);
-        fine.advance(after(start, 32), MAX);
-        assert!((coarse.position - fine.position).abs() < 0.01);
-    }
-
-    #[test]
-    fn the_target_stays_within_the_content() {
-        let start = Instant::now();
-        let mut glide = Glide::default();
-        glide.nudge(0., -NOTCH, MAX, start, Input::Glide);
-        assert_eq!(glide.target, 0.);
-        glide.nudge(0., MAX * 3., MAX, start, Input::Glide);
-        assert_eq!(glide.target, MAX);
-        glide.advance(after(start, 16), MAX / 2.);
-        assert_eq!(
-            glide.target,
-            MAX / 2.,
-            "content that shrinks pulls the glide in"
-        );
-    }
-
-    #[test]
-    fn a_touchpad_moves_the_view_at_once_and_keeps_a_glide_in_flight() {
-        let start = Instant::now();
-        let mut glide = Glide::default();
-        assert_eq!(glide.nudge(40., 7., MAX, start, Input::Track), 47.);
-        assert!(!glide.is_moving());
-        glide.nudge(47., NOTCH, MAX, start, Input::Glide);
-        glide.advance(after(start, 16), MAX);
-        let remaining = glide.target - glide.position;
-        glide.nudge(0., 5., MAX, after(start, 20), Input::Track);
-        assert!((glide.target - glide.position - remaining).abs() < 1e-3);
-    }
-
-    #[test]
-    fn reduced_motion_lands_at_once() {
-        let start = Instant::now();
-        let mut glide = Glide::default();
-        assert_eq!(
-            glide.nudge(10., NOTCH, MAX, start, Input::Jump),
-            10. + NOTCH
-        );
-        assert!(!glide.is_moving());
-        glide.head_for(70., 300., MAX, start, false);
-        assert_eq!((glide.position, glide.is_moving()), (300., false));
-    }
-
-    #[test]
-    fn a_reveal_glides_from_where_the_view_stands() {
-        let start = Instant::now();
-        let mut glide = Glide::default();
-        glide.head_for(100., 400., MAX, start, true);
-        assert_eq!(glide.position, 100.);
-        assert_eq!(glide.advance(after(start, 2_000), MAX), Some(400.));
-    }
-
-    struct Wheeled {
-        list: gpui::ListState,
-        scroll: SmoothScroll,
-    }
-
-    impl gpui::Render for Wheeled {
-        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
-            use gpui::ParentElement as _;
-            gpui::div()
-                .relative()
-                .size_full()
-                .child(
-                    gpui::list(self.list.clone(), |_, _, _| {
-                        gpui::div().h(px(100.)).w_full().into_any_element()
-                    })
-                    .size_full(),
-                )
-                .child(self.scroll.wheel_layer(self.list.clone()))
-        }
-    }
-
-    fn wheeled(
-        cx: &mut gpui::TestAppContext,
-    ) -> (gpui::ListState, SmoothScroll, &mut gpui::VisualTestContext) {
-        let cx = cx.add_empty_window();
-        let list = gpui::ListState::new(10, gpui::ListAlignment::Top, px(0.)).measure_all();
-        let scroll = SmoothScroll::default();
-        let (state, glide) = (list.clone(), scroll.clone());
-        cx.draw(
-            point(px(0.), px(0.)),
-            gpui::size(px(200.), px(200.)),
-            |_, cx| {
-                cx.new(|_| Wheeled {
-                    list: state,
-                    scroll: glide,
-                })
-                .into_any_element()
-            },
-        );
-        (list, scroll, cx)
-    }
-
-    fn wheel(cx: &mut gpui::VisualTestContext, delta: gpui::ScrollDelta) {
-        cx.simulate_event(ScrollEvent {
-            position: point(px(50.), px(50.)),
-            delta,
-            ..Default::default()
-        });
-    }
-
-    #[gpui::test]
-    fn the_layer_takes_the_wheel_from_the_list(cx: &mut gpui::TestAppContext) {
-        let (list, scroll, cx) = wheeled(cx);
-        wheel(cx, gpui::ScrollDelta::Lines(point(0., -3.)));
-        assert_eq!(
-            scrolled(&list),
-            0.,
-            "a notch must not jump: the list's own handler never sees it"
-        );
-        cx.update(|window, _| {
-            scroll.settle_at(&list, Instant::now() + Duration::from_secs(5), window)
-        });
-        assert_eq!(scrolled(&list), 3. * f32::from(WHEEL_LINE));
-    }
-
-    #[gpui::test]
-    fn a_touchpad_scrolls_once_and_at_once(cx: &mut gpui::TestAppContext) {
-        let (list, _scroll, cx) = wheeled(cx);
-        wheel(cx, gpui::ScrollDelta::Pixels(point(px(0.), px(-30.))));
-        assert_eq!(scrolled(&list), 30.);
-        wheel(cx, gpui::ScrollDelta::Pixels(point(px(0.), px(-5_000.))));
-        assert_eq!(scrolled(&list), furthest(&list));
-    }
-}
+mod tests;

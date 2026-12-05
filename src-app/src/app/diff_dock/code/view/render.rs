@@ -220,6 +220,7 @@ impl CodeView {
 
 impl Render for CodeView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.smooth.settle(&self.scroll, window);
         self.start_deferred_load(cx);
         self.ensure_focus_observers(window, cx);
         self.sync_theme();

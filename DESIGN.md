@@ -1828,11 +1828,16 @@ notch glides
 instead of jumping: it moves the list's destination by GPUI's 60 px (three
 20 px lines), and the list closes on it exponentially with a 60 ms time
 constant, so successive notches pile up on the destination and the list
-settles within a pixel about 250 ms after the last one. A touchpad or a
-touchscreen moves the list with the fingers at once, and the keyboard cursor
-glides its row into view the same way. Every other Settings page scrolls
-the same way, without a scrollbar or its gutter. With Reduce motion every one
-of them lands at once (`src-app/src/widgets/smooth_scroll.rs`).
+settles on a whole device pixel about 250 ms after the last one. A
+touchpad or a touchscreen follows the fingers, one position per frame, and on
+Linux a lifted stroke coasts to a stop; on macOS a notch lands at once, as
+the system does. The keyboard cursor glides its row into view the same way.
+Every other Settings page scrolls the same way, without a scrollbar or its
+gutter, and so do the markdown viewer, the diff body, the code editor and the
+file tree, all on the terminal's model (`crates/paneflow-scroll`); each of
+those four keeps its own notch distance, three lines of its own text. With
+Reduce motion every one of them lands at once
+(`src-app/src/widgets/smooth_scroll.rs`).
 
 The Agents page (`src-app/src/settings/tabs/agents/`) follows the same list
 and drill-in grammar for the agents found on PATH. The heading is followed by

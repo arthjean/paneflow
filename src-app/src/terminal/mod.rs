@@ -21,6 +21,7 @@ pub(crate) mod program_resume;
 mod pty_session;
 pub(crate) use pty_session::INHERITED_AGENT_SESSION_ENV;
 mod scroll_motion;
+pub(crate) use scroll_motion::platform_of_this_session;
 mod scrollbar_reveal;
 mod search;
 mod service_detector;

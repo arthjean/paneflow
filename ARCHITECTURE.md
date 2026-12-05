@@ -226,6 +226,29 @@ picks it); debug builds read `PANEFLOW_SCROLL_POLICY` (`wayland`, `x11`,
 `macos`, `windows`) so `scripts/check-scroll-smoothness.sh --policy` can replay
 the suite under each platform's behavior on Xvfb.
 
+### Other scrolling panes
+
+Settings, the shortcuts list, the markdown viewer, the diff body, the code
+editor and the file tree share one widget, `SmoothScroll`
+(`src-app/src/widgets/smooth_scroll.rs`), over the same `Scroller` and the
+same per-platform policy, with a device-pixel grid instead of rows. A
+capture-phase layer over each view (`wheel_layer`) takes vertical wheel input
+before GPUI's own overflow handler; the diff body uses
+`wheel_layer_restricted`, which applies the gesture axis lock itself and hands
+the raw event to the dock's horizontal handler, so Shift and sideways
+scrolling behave as before. The code editor drives the widget from its own
+`apply_wheel`. A notch keeps each view's distance from before the widget:
+Settings and the shortcuts list keep its 20 px line, the code editor its 18 px
+row, and the markdown viewer, the diff body and the file tree take the line
+height of the text style around them at paint (`with_layout_line`), the
+distance GPUI's own overflow handler gave them. A position the widget did
+not place (a reveal, a caret move, a scrollbar drag, keyboard navigation in
+the tree) ends the glide where the view put it, `content_replaced` makes the
+next move jump, and a view that shrinks under a glide clamps to its new end. Debug builds name each surface
+in the probe (`settings`, `shortcuts`, `markdown`, `diff`, `code`, `files`),
+and `debug.scroll_replay` with `view` opens one and replays the suite on it
+(`scripts/check-scroll-smoothness.sh --view`).
+
 ## Thread model
 
 ```

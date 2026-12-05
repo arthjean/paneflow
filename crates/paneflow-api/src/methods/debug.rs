@@ -31,6 +31,19 @@ pub enum ReplaySource {
     Touchscreen,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ReplayView {
+    #[default]
+    Terminal,
+    Markdown,
+    Diff,
+    Code,
+    Files,
+    Settings,
+    Shortcuts,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ReplayEvent {
@@ -49,16 +62,25 @@ pub struct ScrollReplayParams {
     #[schemars(description = "An input trace: at most 10,000 events spanning at most 60 s")]
     pub events: Vec<ReplayEvent>,
     #[schemars(
-        description = "Return the surface to its live bottom before the first event",
+        description = "Return the view to its end before the first event: the live bottom of a terminal, the last line elsewhere",
         extend("default" = false)
     )]
     pub from_bottom: Option<bool>,
+    #[schemars(
+        description = "The view under the replay, in the surface's window: the surface's terminal by default",
+        extend("default" = "terminal")
+    )]
+    pub view: Option<ReplayView>,
+    #[schemars(
+        description = "What the view shows, opened before the replay when it is not shown: a markdown file, a file for the code editor, a repository for the diff, a settings section for settings"
+    )]
+    pub open: Option<String>,
     pub scope: Option<WriteScope>,
     #[schemars(description = "The calling pane's session; replays stay in its workspace")]
     pub scope_session: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ScrollReplayed {
     pub surface_id: u64,
@@ -71,12 +93,25 @@ pub struct ScrollReplayed {
         description = "Microseconds on the scroll probe clock when the last event was dispatched"
     )]
     pub finished_us: u64,
+    #[schemars(description = "The surface name of the view's frames in the scroll probe log")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub probe_surface: Option<String>,
+    #[schemars(
+        description = "The view's scroll offset in logical pixels when the first event was dispatched; absent for a terminal"
+    )]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_px: Option<f64>,
+    #[schemars(
+        description = "The distance of one wheel line in the view, in logical pixels; absent for a terminal"
+    )]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line_px: Option<f64>,
 }
 
 method! {
     ScrollReplay {
         name: "debug.scroll_replay",
-        summary: "Debug builds only: dispatch an input trace of scroll events at the center of a terminal surface, at the trace's times.",
+        summary: "Debug builds only: dispatch an input trace of scroll events at the center of a terminal surface, or of another scrolling view in its window, at the trace's times.",
         owner: WINDOW,
         fallback: NO_FALLBACK,
         gate: Gate::Scripting {

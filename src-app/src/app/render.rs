@@ -12,6 +12,17 @@ pub(crate) struct SidebarWidthAnimation {
     pub(crate) started_at: std::time::Instant,
 }
 
+#[cfg(debug_assertions)]
+fn scroll_input_recorder() -> Option<gpui::AnyElement> {
+    crate::scroll_probe::inputs_enabled()
+        .then(|| crate::scroll_probe::input_recorder_layer().into_any_element())
+}
+
+#[cfg(not(debug_assertions))]
+fn scroll_input_recorder() -> Option<gpui::AnyElement> {
+    None
+}
+
 impl SidebarWidthAnimation {
     pub(crate) fn width_at(self, now: std::time::Instant) -> f32 {
         let duration = std::time::Duration::from_millis(PRIMARY_SIDEBAR_ANIMATION_MS);
@@ -602,6 +613,7 @@ impl Render for PaneFlowApp {
                 }
             }))
             .on_mouse_move(|_e, _, cx| cx.stop_propagation())
+            .children(scroll_input_recorder())
             .when(flush_shell, |content| {
                 content.child(
                     div()
@@ -1020,11 +1032,6 @@ impl Render for PaneFlowApp {
 
         if self.file_finder.is_some() {
             app_content = app_content.child(self.render_file_finder(window, cx));
-        }
-
-        #[cfg(debug_assertions)]
-        if crate::scroll_probe::inputs_enabled() {
-            app_content = app_content.child(crate::scroll_probe::input_recorder_layer());
         }
 
         #[cfg(target_os = "linux")]

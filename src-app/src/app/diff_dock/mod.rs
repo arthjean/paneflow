@@ -246,6 +246,7 @@ impl PaneFlowApp {
         self.diff_dock.collapsed.clear();
         self.diff_dock.expanded_folds.clear();
         self.diff_dock.scroll = ScrollHandle::new();
+        self.diff_dock.smooth.content_replaced();
         self.diff_dock.vertical_scrollbar.cancel_drag();
         self.diff_dock.h_offsets = std::rc::Rc::new(Vec::new());
         self.diff_dock.hover = None;
@@ -558,7 +559,7 @@ impl PaneFlowApp {
             }
             Some(DiffDockTab::Changes) => {
                 let toolbar = self.render_diff_toolbar(&cwd, &data, width, ui, cx);
-                let diff = self.render_diff_dock_body(&data, ui, cx);
+                let diff = self.render_diff_dock_body(&data, ui, window, cx);
                 let tree = self.render_diff_changes_tree(&data, width, ui, cx);
                 (
                     Some(toolbar),
@@ -782,6 +783,7 @@ impl PaneFlowApp {
         &mut self,
         data: &Option<DiffDockData>,
         ui: crate::theme::UiColors,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let Some(data) = data else {
@@ -843,6 +845,7 @@ impl PaneFlowApp {
         };
         let pal = palette(ui).on_material(self.backdrop.is_blended());
         let scroll = self.diff_dock.scroll.clone();
+        self.diff_dock.smooth.settle(&scroll, window);
         let chip_row = self
             .diff_dock
             .hover
@@ -870,9 +873,6 @@ impl PaneFlowApp {
                     }
                 }),
             )
-            .on_scroll(cx.listener(|this, ev: &ScrollEvent, window, cx| {
-                this.apply_diff_dock_wheel(ev, window, cx);
-            }))
             .child(
                 DiffElement::new(body, pal)
                     .with_file_toggle(diff_file_toggle(cx.entity().downgrade()))
@@ -885,6 +885,14 @@ impl PaneFlowApp {
                     .with_hovered_header(self.diff_dock.header_hover),
             );
         element.style().restrict_scroll_to_axis = Some(true);
+        let dock = cx.entity().downgrade();
+        let wheel = self.diff_dock.smooth.wheel_layer_restricted(
+            scroll.clone(),
+            move |ev: &ScrollEvent, window: &mut Window, cx: &mut gpui::App| {
+                dock.update(cx, |this, cx| this.apply_diff_dock_wheel(ev, window, cx))
+                    .ok();
+            },
+        );
 
         div()
             .id("diff-dock-body")
@@ -899,7 +907,16 @@ impl PaneFlowApp {
                     .flex_1()
                     .min_h_0()
                     .flex()
-                    .child(element)
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_w_0()
+                            .min_h_0()
+                            .flex()
+                            .child(element)
+                            .child(wheel),
+                    )
                     .child(self.diff_dock.vertical_scrollbar.render(&scroll, cx)),
             )
             .into_any_element()

@@ -217,6 +217,7 @@ impl FilesSidebar {
             return message.into_any_element();
         }
         list::files_tree()
+            .relative()
             .child(list::files_list(
                 self.row_count(),
                 &self.scroll,
@@ -234,16 +235,18 @@ impl FilesSidebar {
                         .collect()
                 }),
             ))
+            .child(self.smooth.wheel_layer(self.scroll.clone()))
             .into_any_element()
     }
 }
 
 impl Render for FilesSidebar {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(test)]
         {
             self.render_count += 1;
         }
+        self.smooth.settle(&self.scroll, window);
         let ui = crate::theme::ui_colors();
         let notice = self.files_notice(ui);
         div()
