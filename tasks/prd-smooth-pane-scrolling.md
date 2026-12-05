@@ -696,13 +696,13 @@ Smooth terminal scrolling never fights another action, survives layout and outpu
 **Dependencies:** Blocked by US-019, US-020
 
 **Acceptance Criteria:**
-- [ ] Given a glide or fling under way, when a key or an IME commit is delivered, then the view jumps to the live bottom as today.
-- [ ] Given a glide or fling under way, when a key or an IME commit is delivered, then no further glide frame is requested.
-- [ ] Given a glide, when the scrollbar thumb is dragged, then the drag position applies instantly and the glide is cancelled.
-- [ ] Given a glide, when search moves to a match, then the view lands instantly and the target becomes that position.
-- [ ] Given a glide, when a prompt jump runs, then the view lands instantly and the target becomes that position.
-- [ ] Given a glide, when Page Up or Page Down runs, then the view lands instantly and the target becomes that position.
-- [ ] Given a search with no match, when it runs during a glide, then the glide continues to its target.
+- [x] Given a glide or fling under way, when a key or an IME commit is delivered, then the view jumps to the live bottom as today. *(Reworded 2026-12-04, EP-005: "as today" governs. A key that returns to the live bottom today (Enter, End, any key-down sequence) still does; a committed character lands the motion on its row without jumping, as it did before EP-004 and as the EP-004 review kept it.)*
+- [x] Given a glide or fling under way, when a key or an IME commit is delivered, then no further glide frame is requested.
+- [x] Given a glide, when the scrollbar thumb is dragged, then the drag position applies instantly and the glide is cancelled.
+- [x] Given a glide, when search moves to a match, then the view lands instantly and the target becomes that position.
+- [x] Given a glide, when a prompt jump runs, then the view lands instantly and the target becomes that position.
+- [x] Given a glide, when Page Up or Page Down runs, then the view lands instantly and the target becomes that position.
+- [x] Given a search with no match, when it runs during a glide, then the glide continues to its target.
 
 #### US-023: Programs that read the wheel, and selection drag
 **Description:** As a user of vim, less or htop in a pane, I want the wheel to reach those programs exactly as before, so that smooth scrolling never breaks them.
@@ -711,13 +711,13 @@ Smooth terminal scrolling never fights another action, survives layout and outpu
 **Dependencies:** Blocked by US-019, US-020
 
 **Acceptance Criteria:**
-- [ ] Given a program in mouse-reporting mode, when the wheel turns, then the program receives the same reports as before (existing tests pass).
-- [ ] Given the alternate screen with alternate scroll, when the wheel turns, then the program receives the same arrow sequences as before (existing tests pass).
-- [ ] Given a program in mouse-reporting mode, when Shift is held and the wheel turns, then the scrollback glides.
-- [ ] Given a glide, when the program enables mouse reporting, then the next frame shows the target row with no shift.
-- [ ] Given a glide, when the program enables mouse reporting, then no further glide frame is requested.
-- [ ] Given a program that toggles mouse reporting on and off during a glide, when frames paint, then no frame shows a shift while the mode is on.
-- [ ] Given a selection drag beyond the pane edge, when it scrolls, then it moves whole rows as today and cancels a glide.
+- [x] Given a program in mouse-reporting mode, when the wheel turns, then the program receives the same reports as before (existing tests pass).
+- [x] Given the alternate screen with alternate scroll, when the wheel turns, then the program receives the same arrow sequences as before (existing tests pass).
+- [x] Given a program in mouse-reporting mode, when Shift is held and the wheel turns, then the scrollback glides.
+- [x] Given a glide, when the program enables mouse reporting, then the next frame shows the target row with no shift.
+- [x] Given a glide, when the program enables mouse reporting, then no further glide frame is requested.
+- [x] Given a program that toggles mouse reporting on and off during a glide, when frames paint, then no frame shows a shift while the mode is on.
+- [x] Given a selection drag beyond the pane edge, when it scrolls, then it moves whole rows as today and cancels a glide. *(The engine's selection autoscroll is unchanged and runs in the PTY and attached runtimes only; the view test proves the cancel and that no shifted frame follows, on a display-only terminal that has no autoscroll.)*
 
 #### US-024: Layout and output changes during motion
 **Description:** As a terminal user, I want resizing, zooming, switching panes and new agent output to never make a glide jump or leave a blank band, so that motion stays trustworthy while agents write.
@@ -726,14 +726,14 @@ Smooth terminal scrolling never fights another action, survives layout and outpu
 **Dependencies:** Blocked by US-019, US-020
 
 **Acceptance Criteria:**
-- [ ] Given a glide while scrolled up, when output arrives, then the content under the pointer moves only by the glide (US-016 coordinate rule), proven by the top-row text.
-- [ ] Given the view at the live bottom, when output arrives, then the view stays at the live bottom.
-- [ ] Given a glide, when the pane is resized, then the target is clamped to the new bounds and the view rests on a whole row.
-- [ ] Given a glide during a resize, when frames paint, then M7 = 0.
-- [ ] Given a glide, when the font size changes, then the glide completes in rows and the painted shift uses the new line height.
-- [ ] Given a glide, when the pane is hidden (tab or workspace switch), then the view lands on its target at once.
-- [ ] Given a hidden pane, when time passes, then no frame is requested for it.
-- [ ] Given a glide, when the scrollback is cleared or the terminal resets, then the glide is cancelled and the view sits at the live bottom.
+- [x] Given a glide while scrolled up, when output arrives, then the content under the pointer moves only by the glide (US-016 coordinate rule), proven by the top-row text.
+- [x] Given the view at the live bottom, when output arrives, then the view stays at the live bottom.
+- [x] Given a glide, when the pane is resized, then the target is clamped to the new bounds and the view rests on a whole row. *(Review 2026-12-04: a glide headed for the live bottom used to rest above it when the resize or new output moved the bottom during the glide; it now lands on the live bottom, see the EP-005 review.)*
+- [x] Given a glide during a resize, when frames paint, then M7 = 0. *(Technical correction, EP-005 review 2026-12-04: holds for a glide whose target is in the history. A glide bound to the live bottom follows the bottom the resize moved, as the live view does, so the one frame where the bottom moved by more than the overscan (16 rows in the test) is clamped. The test used to read the published row after the engine caught up, which made this criterion unable to fail.)*
+- [x] Given a glide, when the font size changes, then the glide completes in rows and the painted shift uses the new line height.
+- [x] Given a glide, when the pane is hidden (tab or workspace switch), then the view lands on its target at once.
+- [x] Given a hidden pane, when time passes, then no frame is requested for it.
+- [x] Given a glide, when the scrollback is cleared or the terminal resets, then the glide is cancelled and the view sits at the live bottom.
 
 #### US-025: Reduce motion in the terminal
 **Description:** As a user who turned on reduce motion, I want terminal scrolling to move in whole rows with no animation, so that nothing moves that I did not directly move.
@@ -742,16 +742,16 @@ Smooth terminal scrolling never fights another action, survives layout and outpu
 **Dependencies:** Blocked by US-019, US-020, US-021
 
 **Acceptance Criteria:**
-- [ ] Given `reduce_motion` on, when a notch arrives, then the whole-row move appears in one frame with a painted shift of 0.
-- [ ] Given `reduce_motion` on, when a notch has moved, then no further frame is requested.
-- [ ] Given `reduce_motion` on, when a touchpad stroke arrives, then the view moves in whole rows with a painted shift of 0 (`reduce_motion_drops_the_pixel_offset_on_the_next_frame` passes).
-- [ ] Given `reduce_motion` on, when a stroke ends with `Ended` at any speed, then no fling starts.
-- [ ] Given a glide or fling under way, when `reduce_motion` is turned on in Settings, then the next frame shows the target row with a shift of 0.
-- [ ] Given `reduce_motion` just turned on mid-glide, when that frame has painted, then no further animation frame is requested.
-- [ ] Given `reduce_motion` turned off, when the next input arrives, then it glides without restarting the app.
-- [ ] Given `reduce_motion` changed by editing `paneflow.json`, when the reload applies, then the behavior matches a change made in Settings.
-- [ ] Given `paneflow.json` becomes invalid while `reduce_motion` is on, when the reload is rejected, then scrolling keeps the last applied value.
-- [ ] Given the change, when it lands, then `DESIGN.md` 4.8 describes the scroll motion and what reduce motion turns off.
+- [x] Given `reduce_motion` on, when a notch arrives, then the whole-row move appears in one frame with a painted shift of 0.
+- [x] Given `reduce_motion` on, when a notch has moved, then no further frame is requested.
+- [x] Given `reduce_motion` on, when a touchpad stroke arrives, then the view moves in whole rows with a painted shift of 0 (`reduce_motion_drops_the_pixel_offset_on_the_next_frame` passes).
+- [x] Given `reduce_motion` on, when a stroke ends with `Ended` at any speed, then no fling starts.
+- [x] Given a glide or fling under way, when `reduce_motion` is turned on in Settings, then the next frame shows the target row with a shift of 0.
+- [x] Given `reduce_motion` just turned on mid-glide, when that frame has painted, then no further animation frame is requested.
+- [x] Given `reduce_motion` turned off, when the next input arrives, then it glides without restarting the app.
+- [x] Given `reduce_motion` changed by editing `paneflow.json`, when the reload applies, then the behavior matches a change made in Settings.
+- [x] Given `paneflow.json` becomes invalid while `reduce_motion` is on, when the reload is rejected, then scrolling keeps the last applied value.
+- [x] Given the change, when it lands, then `DESIGN.md` 4.8 describes the scroll motion and what reduce motion turns off.
 
 #### US-026: Performance gate for terminal scrolling
 **Description:** As a Paneflow developer, I want smooth scrolling's cost gated in CI, so that a later change cannot make scrolling expensive unnoticed.
@@ -760,12 +760,38 @@ Smooth terminal scrolling never fights another action, survives layout and outpu
 **Dependencies:** Blocked by US-007, US-019, US-020, US-005
 
 **Acceptance Criteria:**
-- [ ] Given `scripts/bench-terminal.sh`, when run after EP-004, then `user_scroll_fraction_220x60` still reports 0 uncached row layouts per frame.
-- [ ] Given both bench scenarios, when compared with the US-007 baseline, then the comparison is written to the evidence directory.
-- [ ] Given the gates, when this story lands, then `crates/paneflow-host/tests/persistent_baseline/gates.rs` holds an allocation budget for each scenario, equal to this story's measured value, compared with `ALLOCATION_TOLERANCE`, with a `margin` string that states the measurement.
-- [ ] Given the new gate's measurement file is missing (its test filtered out), when `scripts/perf-gates.sh` runs, then it fails naming the missing measurement.
-- [ ] Given the check script after EP-004, when it runs, then M5 = 0 for every trace.
-- [ ] Given the check script after EP-004, when it runs, then I1 holds.
+- [x] Given `scripts/bench-terminal.sh`, when run after EP-004, then `user_scroll_fraction_220x60` still reports 0 uncached row layouts per frame.
+- [x] Given both bench scenarios, when compared with the US-007 baseline, then the comparison is written to the evidence directory.
+- [x] Given the gates, when this story lands, then `crates/paneflow-host/tests/persistent_baseline/gates.rs` holds an allocation budget for each scenario, equal to this story's measured value, compared with `ALLOCATION_TOLERANCE`, with a `margin` string that states the measurement.
+- [x] Given the new gate's measurement file is missing (its test filtered out), when `scripts/perf-gates.sh` runs, then it fails naming the missing measurement.
+- [x] Given the check script after EP-004, when it runs, then M5 = 0 for every trace.
+- [x] Given the check script after EP-004, when it runs, then I1 holds.
+
+Implementation notes (EP-005, 2026-12-04, IN_REVIEW):
+
+- Technical correction (US-022, first criterion): "as today" governs the reworded criterion. Keys that return to the live bottom still do and drop the motion; a committed character lands it without jumping, as before EP-004 (`a_key_or_a_commit_during_a_glide_or_fling_requests_no_further_glide_frame`).
+- Wiring added by EP-005, each with a view test from its entry point in `src-app/src/terminal/view.rs`:
+  - a scrollbar press or drag cancels the motion (`input.rs`, `handle_mouse_down`, `apply_scrollbar_drag_delta`): `dragging_the_scrollbar_thumb_cancels_a_glide_and_applies_the_drag_at_once`;
+  - a regex match (`search.rs`, `scroll_to_current_match`), a native navigation (`dispatch_native_search_navigation`) and a native query whose selected match changes (`sync_search_with_terminal`, which re-sends the match if a glide target overtook it) drop the motion, and a search with no match leaves it alone: `moving_to_a_search_match_during_a_glide_lands_there_and_a_missing_match_lets_it_glide`, `native_search_navigation_during_a_glide_lands_on_the_match`;
+  - prompt jumps and page keys already dropped the motion; `a_prompt_jump_or_a_page_key_during_a_glide_lands_on_its_own_position` proves the next notch starts from the landed row;
+  - Shift+wheel under mouse reporting: the platform turns Shift+wheel into a horizontal delta (X11 and Wayland in `gpui_linux`, Windows in `gpui_windows`), so the terminal read 0 rows and Shift never reached the scrollback. The view now reads the horizontal delta under Shift, and `scroll_overrides_program` keeps the program's mouse mode from landing a glide Shift started: `shift_wheel_glides_the_scrollback_under_mouse_reporting`;
+  - a selection dragged past the pane edge cancels the motion (`handle_mouse_move`); the engine's autoscroll is unchanged: `a_selection_dragged_past_the_pane_edge_cancels_a_glide_and_scrolls_whole_rows`;
+  - hiding a pane lands its motion: `sync_terminal_visibility` (`app/workspace_ops/tab.rs`) now takes `&mut App` and updates each terminal whose `set_shown(false)` reports a motion under way: `hiding_a_pane_during_a_glide_lands_it_and_requests_no_frame`;
+  - clearing the scrollback and resetting the terminal, by action or by output (`ESC [3J`, `ESC c`), cancel the motion at the live bottom: `clearing_the_scrollback_or_resetting_during_a_glide_cancels_it_at_the_live_bottom`.
+- Layout and output: `output_during_a_glide_moves_the_content_only_by_the_glide` (top-row text), `output_at_the_live_bottom_keeps_the_view_there`, `a_resize_during_a_glide_clamps_the_target_and_rests_on_a_row` (renamed in the review; every shifted frame of a glide in the history within the {10, 10} overscan, so M7 = 0), `a_font_change_during_a_glide_completes_it_in_rows` and the element test `the_same_row_target_paints_with_the_line_height_of_the_frame`.
+- Reduce motion: `reduce_motion_drops_the_pixel_offset_on_the_next_frame` is rewritten on the EP-004 model (the EP-004 commit had deleted it), with `under_reduce_motion_a_stroke_moves_whole_rows_and_never_flings` and `turning_reduce_motion_off_glides_the_next_notch_without_a_restart`, all through `ui_primitives::set_reduce_motion`, the call Settings and the reload share. The layout pin `pin_reduce_motion_from_settings_and_from_a_config_reload_reaches_every_view` drives `persist_setting` and `process_config_changes`; `an_invalid_reload_keeps_reduce_motion_on_and_a_valid_one_turns_it_off` proves a rejected `paneflow.json` keeps the last value.
+- Technical correction (US-026): the row-cross bench scenario laid out only the row above a {3, 3} capture. It now lays out the {10, 10} overscan on both sides as the element does, and is renamed `user_scroll_row_cross_220x60_overscan_10x10`. The gates read five counters from the terminal suite (`gate_runs::terminal_user_scroll`): `user_scroll_fraction_220x60` 0 allocations, 0 bytes and exactly 0 row layouts per frame; the row cross 1802 allocations and 1,193,952 bytes per frame within `ALLOCATION_TOLERANCE`. A row cross lays out 80 rows (60 + 20 overscan) against 61 before; timing 745 us against 577 us at US-007, measured, not gated. `terminal-alloc.json` was refreshed at `e9dd1530`.
+- Evidence (local, untracked): `tasks/evidence/smooth-scroll/2026-12-04-ep005-us026/` (`comparison.md` against the US-007 baseline, the bench result, `perf-gates.log`), `2026-12-04-ep005-x11/report.json` and `2026-12-04-ep005-wayland/report.json`: 28 of 28 traces each, M5 = 0 on every trace, M1 = M3 = M4 = M7 = M8 = 0, pixel oracle 0 differing pixels, I1 0 before and 0 after.
+
+Review (2026-12-04, EP-005): US-022 to US-026 are DONE; EP-005 is DONE.
+
+- Fixed (US-024, blocking): a glide whose destination was the live bottom rested short of it when the bottom moved during the glide. From 6 rows up, a 9-row notch down while 5 lines of output arrived rested 5 rows above the live bottom, detached from the output, where the same notch before EP-004 returned to the live bottom and kept following it; a resize that grew the history did the same. The target was in rows from the top (US-016) and had been clamped to the old bottom. `TerminalScroll` (`src-app/src/terminal/scroll_motion.rs`) now binds a motion whose target is the live bottom to the bottom: while bound, a change of the published history moves its position by the same rows instead of holding the text, so it lands on the live bottom and follows output from there; any other motion keeps the US-016 rule. Proven red then green by `a_glide_to_the_live_bottom_reaches_it_while_output_arrives` and by the live-bottom case of `a_resize_during_a_glide_clamps_the_target_and_rests_on_a_row`. Recorded in `ARCHITECTURE.md`, Terminal scrolling, Coordinate.
+- Fixed (US-024, proof): the resize test computed the painted shift from the published row read after `frame_at` had waited for the engine, so the shift could never exceed half a row and M7 could not fail. It now reads the published row the frame paints over. Measured that way, its 500-row notch clamped (a glide of more than about 41 rows moves more than 10 rows in its first 60 Hz frame, resize or not), so the case past the live bottom now starts 3 rows past it from where the previous case rested.
+- Fixed (US-024, proof): the hidden-pane test called `set_shown` and `land_hidden_scroll_motion` itself, so nothing exercised the landing in `sync_terminal_visibility`. It now hides the pane through `sync_terminal_visibility` on a real `Workspace` (re-exported to tests from `app::workspace_ops`); removing the landing loop turns it red.
+- Accepted as is: during a motion bound to the live bottom, a mode change or a reduce-motion toggle behaves as for any motion. Under `reduce_motion` a frame can still paint a whole-row shift for one frame while the engine catches up with a row it was just sent; it shows the target rows exactly, so no sub-row offset is ever painted.
+- Not covered (NON_BLOCKING): a Linux fling whose received distance stops short of the live bottom but whose decay reaches it is not bound to the bottom (the tracker exposes its received distance, not its fling target), so output arriving during such a fling still rests it above the bottom. Notch glides and strokes that reach the bottom are bound.
+- US-026: the perf gates were not rerun after the review's fix, which changes only `TerminalScroll`'s coordinate and no paint, publish, overscan or gate code; the implementer's run on `694fee5d` (`2026-12-04-ep005-us026/perf-gates.json`) passed every budget.
+- Certifying runs on the final tree (local, untracked evidence): `tasks/evidence/smooth-scroll/2026-12-04-ep005-review-x11/report.json` and `2026-12-04-ep005-review-wayland/report.json`, 28 of 28 traces each, M1 = M3 = M4 = M5 = M7 = M8 = 0, M2 at most 0.29 (X11) and 0.26 (Wayland), pixel oracle 0 differing pixels (8 and 7 glided intermediate frames, 0 instant), I1 0 before and 0 after. `cargo nextest run --workspace --locked --profile ci` passed 6905 of 6905; `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo fmt --check`, `cargo fmt --all --check` and `scripts/check-test-wallclock.sh` are clean.
 
 ---
 
@@ -972,6 +998,13 @@ US-008 left EP-001 on 2026-12-03 so the harness could go to review without waiti
 - `app_reads_the_wheel` and the mouse-report and arrow encoding in `src-app/src/terminal/input.rs`: the translation for programs that read the wheel must stay identical.
 ## Changelog
 
+- 2026-12-04 (EP-005 review): US-022 to US-026 DONE, EP-005 DONE.
+  - A glide headed for the live bottom now lands on it when output, a resize or an eviction moves the bottom during the glide (`ARCHITECTURE.md`, Terminal scrolling).
+  - US-024's fourth criterion carries a technical correction: M7 = 0 holds for a glide in the history; a glide bound to the live bottom may clamp the one frame where the bottom moved by more than the overscan.
+- 2026-12-04 (EP-005): terminal interplay and guarantees implemented, US-022 to US-026 IN_REVIEW.
+  - US-022's first criterion is reworded beside it: a committed character lands the motion without jumping, as today.
+  - The US-026 row-cross bench scenario follows P9 (10 rows on each side) and is renamed `user_scroll_row_cross_220x60_overscan_10x10`.
+  - Shift+wheel now reaches the scrollback under mouse reporting (the platform delivers it as a horizontal delta).
 - 2026-12-04 (EP-004 review): X11 under the libinput driver gets touchpad phases and Paneflow's own fling.
   - The upstream X11 facts are corrected: a libinput touchpad can be told from a wheel, and its lift ends a stroke (R5).
   - Updated with them: D7, US-012's X11 criterion (reworded, the old text kept beside it), the US-020 fifth criterion and the scoring note.
