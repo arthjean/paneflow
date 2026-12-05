@@ -49,10 +49,10 @@
     {
       "id": "EP-006",
       "title": "Other Panes on the Shared Model",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P1",
       "stories_total": 3,
-      "stories_done": 0
+      "stories_done": 3
     },
     {
       "id": "EP-007",
@@ -440,7 +440,7 @@
       "id": "US-027",
       "title": "Move the settings widget onto the crate",
       "epic": "EP-006",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P1",
       "blocked_by": [
         "US-009",
@@ -449,37 +449,37 @@
         "US-003",
         "US-005"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-05",
+      "completed_at": "2026-12-05",
+      "reviewed_at": "2026-12-05"
     },
     {
       "id": "US-028",
       "title": "Markdown viewer and diff body",
       "epic": "EP-006",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P1",
       "blocked_by": [
         "US-027",
         "US-006"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-05",
+      "completed_at": "2026-12-05",
+      "reviewed_at": "2026-12-05"
     },
     {
       "id": "US-029",
       "title": "Code editor and file tree",
       "epic": "EP-006",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P1",
       "blocked_by": [
         "US-027",
         "US-006"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-05",
+      "completed_at": "2026-12-05",
+      "reviewed_at": "2026-12-05"
     },
     {
       "id": "US-030",

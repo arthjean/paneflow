@@ -808,12 +808,12 @@ The settings window, shortcuts list, markdown viewer, diff body, code editor and
 **Dependencies:** Blocked by US-009, US-010, US-012, US-003, US-005
 
 **Acceptance Criteria:**
-- [ ] Given `widgets/smooth_scroll.rs` rebuilt on `paneflow-scroll`, when a lone notch is sampled, then its positions match the previous formula within P11 at every sampled frame (comparison test).
-- [ ] Given a steady notch train in Settings, when replayed, then M2 is at most P3.
-- [ ] Given a glide in Settings or the shortcuts list, when it rests at scale factor 1, then it rests on a whole device pixel.
-- [ ] Given a glide in Settings or the shortcuts list, when it rests at scale factor 2, then it rests on a whole device pixel.
-- [ ] Given `reduce_motion` on, when the wheel turns, then the view jumps (existing tests pass).
-- [ ] Given `content_replaced()` during a glide, when the next `ease` runs, then it jumps instead of gliding, as today.
+- [x] Given `widgets/smooth_scroll.rs` rebuilt on `paneflow-scroll`, when a lone notch is sampled, then its positions match the previous formula within P11 at every sampled frame (comparison test). Proof: `src-app/src/widgets/smooth_scroll/tests.rs` `a_lone_notch_follows_the_previous_settings_glide_within_half_a_pixel` (60, 120 and 144 Hz at scale 1 and 2).
+- [x] Given a steady notch train in Settings, when replayed, then M2 is at most P3. Proof: `check-scroll-smoothness.sh --view settings`, 28/28 traces, M2 = 0 on every notch train (`tasks/evidence/smooth-scroll/ep006/settings/report.json`, local evidence). Measured on the Agents section: Appearance scrolls 422 px, under the suite's 600 px.
+- [x] Given a glide in Settings or the shortcuts list, when it rests at scale factor 1, then it rests on a whole device pixel. Proof: `src-app/src/widgets/smooth_scroll/tests.rs` `a_glide_rests_on_a_whole_device_pixel_at_scale_one_and_two`; M4 = 0 on `--view settings` and `--view shortcuts`.
+- [x] Given a glide in Settings or the shortcuts list, when it rests at scale factor 2, then it rests on a whole device pixel. Proof: `src-app/src/widgets/smooth_scroll/tests.rs` `a_glide_rests_on_a_whole_device_pixel_at_scale_one_and_two` and `every_suite_notch_train_glides_evenly_and_rests_on_a_device_pixel_through_the_widget` (144 Hz, scale 2).
+- [x] Given `reduce_motion` on, when the wheel turns, then the view jumps (existing tests pass). Proof: `src-app/src/widgets/smooth_scroll/tests.rs` `reduce_motion_moves_a_notch_and_a_stroke_at_once`, `reduce_motion_makes_the_layer_jump`, `turning_reduce_motion_on_mid_glide_lands_on_the_next_frame`; the existing settings tests pass in the workspace run.
+- [x] Given `content_replaced()` during a glide, when the next `ease` runs, then it jumps instead of gliding, as today. Proof: `src-app/src/widgets/smooth_scroll/tests.rs` `content_replaced_during_a_glide_makes_the_next_ease_jump`.
 
 #### US-028: Markdown viewer and diff body
 **Description:** As a user reading a PRD or a diff beside an agent, I want those views to scroll as smoothly as the terminal, so that reading feels the same everywhere.
@@ -822,17 +822,17 @@ The settings window, shortcuts list, markdown viewer, diff body, code editor and
 **Dependencies:** Blocked by US-027, US-006
 
 **Acceptance Criteria:**
-- [ ] Given the markdown viewer, when a notch train is replayed, then M2 is at most P3.
-- [ ] Given the markdown viewer, when a lone notch is replayed, then M6 = 1.
-- [ ] Given the markdown viewer, when a glide rests, then M4 = 0.
-- [ ] Given the diff body, when a notch train is replayed, then M2 is at most P3.
-- [ ] Given the diff body, when a lone notch is replayed, then M6 = 1.
-- [ ] Given the diff body, when a glide rests, then M4 = 0.
-- [ ] Given the diff body, when horizontal scrolling or Shift with the wheel is used, then it behaves exactly as before.
-- [ ] Given `restrict_scroll_to_axis`, when the diff body scrolls, then the restriction still applies.
-- [ ] Given a glided notch at rest and the same distance reached instantly in the markdown viewer, when agent-desktop screenshots both, then the pixel oracle reports 0 differing pixels.
-- [ ] Given the markdown document reloads during a glide, when it renders, then the view jumps to its new position instead of gliding.
-- [ ] Given `reduce_motion` on, when either view scrolls, then it jumps.
+- [x] Given the markdown viewer, when a notch train is replayed, then M2 is at most P3. Proof: `--view markdown`, 28/28 traces, M2 = 0 (`tasks/evidence/smooth-scroll/ep006/markdown/report.json`, local evidence). Review rerun with the restored 23 px line: 28/28, M2 at most 6e-7 (`tasks/evidence/smooth-scroll/ep006-review/markdown/report.json`, local evidence).
+- [x] Given the markdown viewer, when a lone notch is replayed, then M6 = 1. Proof: `--view markdown`, `notch-lone` M6 = 1.
+- [x] Given the markdown viewer, when a glide rests, then M4 = 0. Proof: `--view markdown`, M4 = 0 on every trace; `src-app/src/markdown/view.rs` `a_notch_glides_the_markdown_view_and_rests_on_a_device_pixel`.
+- [x] Given the diff body, when a notch train is replayed, then M2 is at most P3. Proof: `--view diff`, 28/28 traces, M2 = 0 (`tasks/evidence/smooth-scroll/ep006/diff/report.json`, local evidence). Review rerun with the restored 26 px line: 28/28, M2 = 0 (`tasks/evidence/smooth-scroll/ep006-review/diff/report.json`, local evidence).
+- [x] Given the diff body, when a lone notch is replayed, then M6 = 1. Proof: `--view diff`, `notch-lone` M6 = 1.
+- [x] Given the diff body, when a glide rests, then M4 = 0. Proof: `--view diff`, M4 = 0 on every trace.
+- [x] Given the diff body, when horizontal scrolling or Shift with the wheel is used, then it behaves exactly as before. Proof: `src-app/src/widgets/smooth_scroll/tests.rs` `a_horizontal_or_shifted_wheel_goes_to_the_sideways_handler_untouched` and `a_vertical_notch_scrolls_once_and_still_reaches_the_sideways_handler`: `wheel_layer_restricted` hands the raw event to the dock's unchanged `apply_diff_dock_wheel`.
+- [x] Given `restrict_scroll_to_axis`, when the diff body scrolls, then the restriction still applies. Proof: `src-app/src/widgets/smooth_scroll/tests.rs` `a_gesture_locked_sideways_does_not_scroll_the_body` (the layer applies GPUI's `OngoingScroll` lock itself).
+- [x] Given a glided notch at rest and the same distance reached instantly in the markdown viewer, when agent-desktop screenshots both, then the pixel oracle reports 0 differing pixels. Proof: `--view markdown` pixel oracle, 0 differing pixels (instant 0 intermediate frames, glided 6); review rerun: 0 differing pixels (instant 0, glided 7).
+- [x] Given the markdown document reloads during a glide, when it renders, then the view jumps to its new position instead of gliding. Proof: `src-app/src/markdown/view.rs` `a_reload_during_a_glide_jumps_instead_of_gliding` (through `apply_loaded`).
+- [x] Given `reduce_motion` on, when either view scrolls, then it jumps. Proof: `markdown/view.rs` `reduce_motion_makes_the_markdown_view_jump`; the diff body through the shared layer (`smooth_scroll/tests.rs` `reduce_motion_makes_the_layer_jump`); the instant half of the `--view markdown` pixel oracle paints 0 intermediate frames.
 
 #### US-029: Code editor and file tree
 **Description:** As a user browsing code and files, I want the editor and the file tree to scroll smoothly too, so that no pane feels left behind.
@@ -841,14 +841,20 @@ The settings window, shortcuts list, markdown viewer, diff body, code editor and
 **Dependencies:** Blocked by US-027, US-006
 
 **Acceptance Criteria:**
-- [ ] Given the code editor, when a notch train is replayed, then its wheel path (`app/diff_dock/code/view/pointer.rs` `apply_wheel`) glides with M2 at most P3.
-- [ ] Given the code editor, when a glide rests, then M4 = 0.
-- [ ] Given the code editor, when the caret or selection forces a reveal, then the view moves instantly.
-- [ ] Given `UniformListScrollHandle` implements `ScrollableHandle`, when a notch is replayed over the file tree, then it glides and rests with M4 = 0.
-- [ ] Given the file tree, when keyboard navigation reveals a row, then the view moves instantly.
-- [ ] Given the file tree shrinks below its current offset during a glide, when it lays out, then the offset is clamped and nothing panics.
-- [ ] Given a glided notch at rest and the same distance reached instantly in the code editor, when agent-desktop screenshots both, then the pixel oracle reports 0 differing pixels.
-- [ ] Given `reduce_motion` on, when either view scrolls, then it jumps.
+- [x] Given the code editor, when a notch train is replayed, then its wheel path (`app/diff_dock/code/view/pointer.rs` `apply_wheel`) glides with M2 at most P3. Proof: `--view code`, 28/28 traces, M2 = 0 (`tasks/evidence/smooth-scroll/ep006/code/report.json`, local evidence); `src-app/src/app/diff_dock/code/view/smooth_tests.rs` `a_notch_through_apply_wheel_glides_and_rests_on_a_device_pixel`.
+- [x] Given the code editor, when a glide rests, then M4 = 0. Proof: `--view code`, M4 = 0 on every trace.
+- [x] Given the code editor, when the caret or selection forces a reveal, then the view moves instantly. Proof: `smooth_tests.rs` `a_caret_move_during_a_glide_moves_the_view_at_once` and `a_reveal_during_a_glide_moves_the_view_at_once`.
+- [x] Given `UniformListScrollHandle` implements `ScrollableHandle`, when a notch is replayed over the file tree, then it glides and rests with M4 = 0. Proof: `--view files`, 28/28 traces, M4 = 0 (`tasks/evidence/smooth-scroll/ep006/files/report.json`, local evidence); review rerun with the restored 26 px line: 28/28, M4 = 0 (`tasks/evidence/smooth-scroll/ep006-review/files/report.json`, local evidence); `src-app/src/app/files_sidebar/tests.rs` `a_notch_over_the_tree_glides_and_rests_on_a_device_pixel`.
+- [x] Given the file tree, when keyboard navigation reveals a row, then the view moves instantly. Proof: `files_sidebar/tests.rs` `a_keyboard_reveal_during_a_glide_moves_the_tree_at_once`.
+- [x] Given the file tree shrinks below its current offset during a glide, when it lays out, then the offset is clamped and nothing panics. Proof: `files_sidebar/tests.rs` `a_tree_that_shrinks_under_a_glide_clamps_without_panicking`.
+- [x] Given a glided notch at rest and the same distance reached instantly in the code editor, when agent-desktop screenshots both, then the pixel oracle reports 0 differing pixels. Proof: `--view code` pixel oracle, 0 differing pixels (instant 0 intermediate frames, glided 7).
+- [x] Given `reduce_motion` on, when either view scrolls, then it jumps. Proof: `smooth_tests.rs` `reduce_motion_makes_the_editor_jump`, `files_sidebar/tests.rs` `reduce_motion_makes_the_tree_jump`; the instant half of the `--view code` pixel oracle paints 0 intermediate frames.
+
+Review (2026-12-05, EP-006): US-027 to US-029 are DONE; EP-006 is DONE.
+
+- Fixed (US-028, US-029, blocking regression): a wheel notch moved the markdown viewer, the diff body and the file tree by 60 px (three of the widget's 20 px lines), where GPUI's own overflow handler had moved them by three lines of the text style around them: 3 x 23 px in the markdown viewer (14 px body text) and 3 x 26 px in the diff body and the file tree, so the epic slowed the wheel by 13% and 23% there without recording it. P12 keeps the lines per notch; the epic set out to change the motion, not the distance. `SmoothScroll::with_layout_line` makes the layer read `window.line_height()` when it paints, in the same text style as the scroll container (the markdown layer sits in a wrapper with the body text size), and those three views use it; Settings and the shortcuts list keep the 20 px Arthur tuned and the code editor its 18 px row. Proven red then green (5 of 5 failing without the fix) by `widgets::smooth_scroll::tests::a_layout_line_moves_a_notch_as_far_as_the_view_scrolled_before_the_layer`, which compares the layer with GPUI's own handler in a 13 px view, and by the markdown and tree tests, which now expect three lines of their text style. The `--view markdown`, `diff` and `files` checks were rerun with the fix (above). Recorded in `ARCHITECTURE.md`, Other scrolling panes, and `DESIGN.md`.
+- Checked without finding: `debug.scroll_replay` with `open` compiles only with `debug_assertions`, stays behind `PANEFLOW_IPC_SCRIPTING=1` and the surface write authorization, so a release build cannot open a file through it (D13); every new symbol has a referent outside tests (`glide_to` through `ease`, the replay accessors through `debug.scroll_replay`, `UniformListScrollHandle` through the tree's layer); the diff dock's horizontal handler reads only the horizontal delta, so the raw event it now receives after the layer cannot scroll the body twice.
+- Not verified on hardware: macOS and Windows behavior of these panes belongs to EP-007 and EP-008.
 
 ---
 
@@ -998,6 +1004,15 @@ US-008 left EP-001 on 2026-12-03 so the harness could go to review without waiti
 - `app_reads_the_wheel` and the mouse-report and arrow encoding in `src-app/src/terminal/input.rs`: the translation for programs that read the wheel must stay identical.
 ## Changelog
 
+- 2026-12-05 (EP-006 review): US-027 to US-029 DONE, EP-006 DONE.
+  - A notch in the markdown viewer, the diff body and the file tree moves three lines of their own text again (23 px and 26 px lines), as before the epic, instead of three 20 px lines (`SmoothScroll::with_layout_line`).
+
+- 2026-12-05 (EP-006): the other panes run on the shared model, US-027 to US-029 IN_REVIEW.
+  - Settings and the shortcuts list follow the shared per-platform policy: a macOS notch now lands at once there too, and a touchpad stroke follows the fingers one position per frame with Paneflow's fling on Linux, where the old widget moved with the fingers at once.
+  - A position the widget did not place (a reveal, a caret move, a scrollbar drag, keyboard navigation) ends the glide where the view put it (`ARCHITECTURE.md`, Other scrolling panes).
+  - `debug.scroll_replay` gains `view` and `open` and replies with `probe_surface`, `start_px` and `line_px`; `scripts/check-scroll-smoothness.sh` gains `--view`. The debug input recorder now sits first in the window so a view's capture-phase layer cannot hide the wheel from it.
+  - The Settings replay is measured on the Agents section: Appearance scrolls 422 px, less than the suite's 600 px.
+  - The diff body's wheel goes through `wheel_layer_restricted`, which applies the gesture axis lock itself and forwards the raw event to the unchanged horizontal handler.
 - 2026-12-04 (EP-005 review): US-022 to US-026 DONE, EP-005 DONE.
   - A glide headed for the live bottom now lands on it when output, a resize or an eviction moves the bottom during the glide (`ARCHITECTURE.md`, Terminal scrolling).
   - US-024's fourth criterion carries a technical correction: M7 = 0 holds for a glide in the history; a glide bound to the live bottom may clamp the one frame where the bottom moved by more than the overscan.
