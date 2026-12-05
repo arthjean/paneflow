@@ -4201,6 +4201,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "180788110936d59bab6bd83b6060ffdfffb3b922ba1396b312ae795e1de9d81d"
 dependencies = [
  "bitflags 2.13.1",
+ "libc",
  "objc2 0.6.4",
  "objc2-core-foundation",
 ]
@@ -4500,6 +4501,8 @@ dependencies = [
  "notify",
  "notify-rust",
  "objc",
+ "objc2-core-foundation",
+ "objc2-core-video",
  "objc2-metal 0.3.2",
  "open",
  "paneflow-agent-config",
@@ -4593,6 +4596,8 @@ version = "0.20.0"
 dependencies = [
  "libc",
  "log",
+ "objc2-core-foundation",
+ "objc2-io-surface",
  "paneflow-browser-proto",
  "paneflow-browser-runtime",
  "paneflow-home",
@@ -4619,6 +4624,7 @@ dependencies = [
 name = "paneflow-browser-proto"
 version = "0.20.0"
 dependencies = [
+ "mach2",
  "serde",
  "serde_json",
  "thiserror 2.0.20",

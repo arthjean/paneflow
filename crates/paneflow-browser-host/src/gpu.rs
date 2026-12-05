@@ -1,10 +1,11 @@
-use std::collections::HashMap;
 use std::os::fd::{OwnedFd, RawFd};
 
 use paneflow_browser_proto::surface::Rect;
 use paneflow_browser_proto::{PlaneLayout, TabId};
 
+#[cfg(any(target_os = "linux", test))]
 pub const DRM_FORMAT_ARGB8888: u32 = u32::from_le_bytes(*b"AR24");
+#[cfg(target_os = "linux")]
 pub const DRM_FORMAT_ABGR8888: u32 = u32::from_le_bytes(*b"AB24");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -21,6 +22,8 @@ pub struct AcceleratedFrame {
     pub fourcc: u32,
     pub modifier: u64,
     pub planes: Vec<FramePlane>,
+    #[cfg(target_os = "macos")]
+    pub io_surface: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -65,6 +68,7 @@ pub trait FrameDevice {
     fn pools(&self) -> usize;
 }
 
+#[cfg(any(target_os = "linux", test))]
 pub fn prefer(exportable: Vec<u64>, preferred: &[u64]) -> Vec<u64> {
     let shared: Vec<u64> = exportable
         .iter()
@@ -130,6 +134,13 @@ impl FrameDevice for Unavailable {
 #[cfg(target_os = "linux")]
 pub use vulkan::Vulkan;
 
+#[cfg(target_os = "macos")]
+#[path = "gpu_macos.rs"]
+mod iosurface;
+
+#[cfg(target_os = "macos")]
+pub use iosurface::IoSurfaces;
+
 #[cfg(target_os = "linux")]
 mod vulkan {
     use std::ffi::CStr;
@@ -137,9 +148,11 @@ mod vulkan {
 
     use ash::vk;
 
+    use std::collections::HashMap;
+
     use super::{
         AcceleratedFrame, DRM_FORMAT_ABGR8888, DRM_FORMAT_ARGB8888, ExportedPool, FrameDevice,
-        HashMap, Layer, PlaneLayout, Rect, TabId,
+        Layer, PlaneLayout, Rect, TabId,
     };
 
     const EXTENSIONS: [&CStr; 3] = [

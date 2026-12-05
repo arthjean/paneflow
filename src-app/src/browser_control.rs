@@ -26,10 +26,11 @@ pub(crate) struct Runtime {
 }
 
 static RUNTIME: OnceLock<Result<Runtime, String>> = OnceLock::new();
-static GPU_PRESENTATION: AtomicBool = AtomicBool::new(cfg!(target_os = "linux"));
+static GPU_PRESENTATION: AtomicBool =
+    AtomicBool::new(cfg!(any(target_os = "linux", target_os = "macos")));
 
 pub(crate) fn apply_config(browser: &paneflow_config::schema::BrowserConfig) {
-    let on = cfg!(target_os = "linux") && browser.presents_on_gpu();
+    let on = cfg!(any(target_os = "linux", target_os = "macos")) && browser.presents_on_gpu();
     GPU_PRESENTATION.store(on, Ordering::SeqCst);
     if let Some(Ok(runtime)) = RUNTIME.get() {
         runtime.control.set_gpu_presentation(on);

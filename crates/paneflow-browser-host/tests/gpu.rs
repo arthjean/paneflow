@@ -50,6 +50,56 @@ fn next_frame(
     }
 }
 
+#[cfg(not(target_os = "macos"))]
+fn assert_slots_are_shared(pool: &paneflow_browser_client::GpuPool) {
+    assert!(pool.planes[0].stride >= pool.width * 4);
+    for index in 0..pool.slot_count() {
+        assert_eq!(pool.slot_fds(index).unwrap().len(), 1);
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn assert_slots_are_shared(pool: &paneflow_browser_client::GpuPool) {
+    assert_eq!(
+        pool.fourcc,
+        u32::from_be_bytes(*b"420f"),
+        "GPUI draws only full-range NV12 surfaces"
+    );
+    assert!(pool.planes[0].stride >= pool.width);
+    for index in 0..pool.slot_count() {
+        let surface = pool
+            .slot_surface(index)
+            .expect("every slot carries its IOSurface");
+        assert_eq!(surface.surface().width(), pool.width as usize);
+        assert_eq!(surface.surface().height(), pool.height as usize);
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn shows_green(_frame: &BrowserFrame) -> bool {
+    true
+}
+
+#[cfg(target_os = "macos")]
+fn shows_green(frame: &BrowserFrame) -> bool {
+    use objc2_io_surface::IOSurfaceLockOptions;
+    const GREEN_LUMA: i32 = 124;
+    let FrameContent::Texture { pool, slot } = &frame.content else {
+        return false;
+    };
+    let Some(handle) = pool.slot_surface(*slot) else {
+        return false;
+    };
+    let surface = handle.surface();
+    unsafe { surface.lock(IOSurfaceLockOptions::ReadOnly, std::ptr::null_mut()) };
+    let base = surface.base_address_of_plane(0).as_ptr().cast::<u8>();
+    let stride = surface.bytes_per_row_of_plane(0);
+    let luma = unsafe { *base.add(500 * stride + 400) };
+    unsafe { surface.unlock(IOSurfaceLockOptions::ReadOnly, std::ptr::null_mut()) };
+    eprintln!("luma {luma} slot {slot} gen {}", pool.generation);
+    (i32::from(luma) - GREEN_LUMA).abs() <= 4
+}
+
 fn pixel(frame: &BrowserFrame, x: u32, y: u32) -> [u8; 4] {
     let offset = ((y * frame.width + x) * 4) as usize;
     frame.pixels()[offset..offset + 4].try_into().unwrap()
@@ -90,15 +140,12 @@ fn a_gpu_tab_receives_textures_from_an_exported_pool_or_reports_why_it_cannot() 
             assert_eq!((pool.width, pool.height), (540, 600));
             assert_eq!(pool.slot_count(), 3);
             assert_eq!(pool.planes.len(), 1);
-            assert!(pool.planes[0].stride >= 540 * 4);
-            for index in 0..pool.slot_count() {
-                assert_eq!(pool.slot_fds(index).unwrap().len(), 1);
-            }
+            assert_slots_are_shared(pool);
             let held = *slot;
             harness.client.release_frame(tab, pool.generation, held);
             harness.evaluate(tab, "document.body.style.background = 'rgb(10, 200, 30)'");
             let again = next_frame(&harness, tab, "a second texture after a release", |frame| {
-                matches!(frame.content, FrameContent::Texture { .. })
+                matches!(frame.content, FrameContent::Texture { .. }) && shows_green(frame)
             });
             assert!(again.sequence > frame.sequence);
         }

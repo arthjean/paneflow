@@ -137,6 +137,33 @@ impl Render for BrowserView {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn paint_gpu_surface(
+    entity: &gpui::Entity<BrowserView>,
+    bounds: gpui::Bounds<gpui::Pixels>,
+    window: &mut Window,
+    cx: &mut gpui::App,
+) -> bool {
+    let surface = entity.update(cx, |view, _| view.gpu_surface_to_paint());
+    match surface {
+        Some(buffer) => {
+            window.paint_surface(bounds, buffer);
+            true
+        }
+        None => false,
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn paint_gpu_surface(
+    _entity: &gpui::Entity<BrowserView>,
+    _bounds: gpui::Bounds<gpui::Pixels>,
+    _window: &mut Window,
+    _cx: &mut gpui::App,
+) -> bool {
+    false
+}
+
 impl BrowserView {
     fn render_chrome(&mut self, ink: Ink, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let snapshot = self.snapshot.clone();
@@ -631,8 +658,16 @@ impl BrowserView {
                         (view.page_frame_size(), view.fitted_page())
                     };
                     let image_bounds = fitted.rect.image_bounds(frame, window.scale_factor());
-                    let _ =
-                        window.paint_image(bounds, image_bounds, fitted.corners, image, 0, false);
+                    if !paint_gpu_surface(&entity, bounds, window, cx) {
+                        let _ = window.paint_image(
+                            bounds,
+                            image_bounds,
+                            fitted.corners,
+                            image,
+                            0,
+                            false,
+                        );
+                    }
                     if entity.update(cx, |view, _| view.gpu_frame_painted()) {
                         window.refresh();
                     }

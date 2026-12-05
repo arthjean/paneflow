@@ -13,6 +13,9 @@ serde_json.workspace = true
 thiserror.workspace = true
 url = "2.5"
 
+[target.'cfg(target_os = "macos")'.dependencies]
+mach2 = "0.6"
+
 [dev-dependencies]
 toml = "0.8"
 

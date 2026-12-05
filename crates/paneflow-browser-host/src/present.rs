@@ -872,6 +872,8 @@ mod tests {
                     offset: 0,
                     stride: width * 4,
                 }],
+                #[cfg(target_os = "macos")]
+                io_surface: 0,
             }
         }
 

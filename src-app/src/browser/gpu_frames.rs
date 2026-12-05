@@ -23,7 +23,10 @@ pub(crate) fn key(generation: u64, slot: u32) -> u64 {
 
 #[cfg_attr(
     not(target_os = "linux"),
-    allow(dead_code, reason = "browser frames reach the window on Linux only")
+    allow(
+        dead_code,
+        reason = "only Linux reports an unknown or unsupported device"
+    )
 )]
 pub(crate) enum DeviceSupport {
     Unknown,
@@ -41,7 +44,12 @@ pub(crate) fn device_support() -> DeviceSupport {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
+pub(crate) fn device_support() -> DeviceSupport {
+    DeviceSupport::Supported([0; 16])
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub(crate) fn device_support() -> DeviceSupport {
     DeviceSupport::Unsupported("GPU presentation is not built for this platform yet".to_string())
 }
@@ -52,6 +60,8 @@ pub(crate) struct GpuFrames {
     size: (u32, u32),
     #[cfg(target_os = "linux")]
     external: gpui_wgpu::external_texture::ExternalImage,
+    #[cfg(target_os = "macos")]
+    surfaces: macos::Surfaces,
 }
 
 impl GpuFrames {
@@ -60,6 +70,8 @@ impl GpuFrames {
         Self {
             #[cfg(target_os = "linux")]
             external: gpui_wgpu::external_texture::ExternalImage::register(image.id),
+            #[cfg(target_os = "macos")]
+            surfaces: macos::Surfaces::default(),
             image,
             generation: None,
             size: (0, 0),
@@ -98,6 +110,8 @@ impl GpuFrames {
         for stale in self.external.keys() {
             self.external.remove(stale);
         }
+        #[cfg(target_os = "macos")]
+        self.surfaces.clear();
         if self.generation.take().is_some() {
             self.size = (0, 0);
         }
@@ -173,7 +187,33 @@ impl GpuFrames {
             })
     }
 
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    pub(crate) fn show(
+        &mut self,
+        pool: &GpuPool,
+        slot: u32,
+        release: Release,
+    ) -> Result<(), String> {
+        if self.generation != Some(pool.generation) {
+            self.surfaces.clear();
+            if let Err(reason) = self.surfaces.adopt(pool) {
+                release();
+                return Err(reason);
+            }
+            self.generation = Some(pool.generation);
+        }
+        self.size = (pool.width, pool.height);
+        self.surfaces.show(slot, release)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn surface_to_paint(
+        &mut self,
+    ) -> Option<objc2_core_foundation::CFRetained<objc2_core_video::CVPixelBuffer>> {
+        self.surfaces.next_paint()
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     pub(crate) fn show(
         &mut self,
         _pool: &GpuPool,
@@ -199,6 +239,104 @@ impl GpuFrames {
         let mut keys = self.external.keys();
         keys.sort_unstable();
         keys
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod macos {
+    use std::ptr::NonNull;
+
+    use objc2_core_foundation::CFRetained;
+    use objc2_core_video::{CVPixelBuffer, CVPixelBufferCreateWithIOSurface, kCVReturnSuccess};
+    use paneflow_browser_client::GpuPool;
+
+    use super::Release;
+
+    struct Buffer(CFRetained<CVPixelBuffer>);
+
+    unsafe impl Send for Buffer {}
+    unsafe impl Sync for Buffer {}
+
+    #[derive(Default)]
+    pub(super) struct Surfaces {
+        buffers: Vec<Buffer>,
+        shown: Option<(u32, Option<Release>)>,
+        painted: bool,
+        retiring: Vec<Release>,
+    }
+
+    impl Surfaces {
+        pub(super) fn adopt(&mut self, pool: &GpuPool) -> Result<(), String> {
+            let mut buffers = Vec::with_capacity(pool.slot_count() as usize);
+            for slot in 0..pool.slot_count() {
+                let surface = pool.slot_surface(slot).ok_or_else(|| {
+                    format!("the page surface pool has no surface for slot {slot}")
+                })?;
+                let mut buffer: *mut CVPixelBuffer = std::ptr::null_mut();
+                let status = unsafe {
+                    CVPixelBufferCreateWithIOSurface(
+                        None,
+                        surface.surface(),
+                        None,
+                        NonNull::from(&mut buffer),
+                    )
+                };
+                let buffer = NonNull::new(buffer)
+                    .filter(|_| status == kCVReturnSuccess)
+                    .ok_or_else(|| {
+                        format!("cannot draw the shared page surface (CoreVideo error {status})")
+                    })?;
+                buffers.push(Buffer(unsafe { CFRetained::from_raw(buffer) }));
+            }
+            self.buffers = buffers;
+            Ok(())
+        }
+
+        pub(super) fn show(&mut self, slot: u32, release: Release) -> Result<(), String> {
+            if self.buffers.get(slot as usize).is_none() {
+                release();
+                return Err(format!(
+                    "the browser engine sent slot {slot}, which its pool does not have"
+                ));
+            }
+            if let Some((_, Some(previous))) = self.shown.take() {
+                if self.painted {
+                    self.retiring.push(previous);
+                } else {
+                    previous();
+                }
+            }
+            self.shown = Some((slot, Some(release)));
+            self.painted = false;
+            Ok(())
+        }
+
+        pub(super) fn next_paint(&mut self) -> Option<CFRetained<CVPixelBuffer>> {
+            let (slot, _) = self.shown.as_ref()?;
+            let buffer = self.buffers.get(*slot as usize)?.0.clone();
+            self.painted = true;
+            for release in self.retiring.drain(..) {
+                release();
+            }
+            Some(buffer)
+        }
+
+        pub(super) fn clear(&mut self) {
+            if let Some((_, Some(release))) = self.shown.take() {
+                release();
+            }
+            for release in self.retiring.drain(..) {
+                release();
+            }
+            self.buffers.clear();
+            self.painted = false;
+        }
+    }
+
+    impl Drop for Surfaces {
+        fn drop(&mut self) {
+            self.clear();
+        }
     }
 }
 

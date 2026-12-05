@@ -1083,6 +1083,14 @@ impl BrowserView {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    pub(crate) fn gpu_surface_to_paint(
+        &mut self,
+    ) -> Option<objc2_core_foundation::CFRetained<objc2_core_video::CVPixelBuffer>> {
+        let frames = self.gpu.as_ref()?;
+        Self::gpu_lock(frames).surface_to_paint()
+    }
+
     pub(crate) fn gpu_frame_painted(&mut self) -> bool {
         let Some(reason) = self
             .gpu

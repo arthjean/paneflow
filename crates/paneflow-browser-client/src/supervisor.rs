@@ -12,7 +12,7 @@ use paneflow_browser_proto::{
     write_message,
 };
 
-use crate::frames::{BrowserFrame, FrameStats, FrameStore, FrameWaker};
+use crate::frames::{BrowserFrame, FrameStats, FrameStore, FrameWaker, GpuHandle};
 use crate::shared_memory::{FdReader, StreamReader};
 use crate::transport::{self, Stream};
 use crate::{
@@ -656,6 +656,17 @@ fn launch(
     if let Some(device) = gpu_device {
         let hex: String = device.iter().map(|byte| format!("{byte:02x}")).collect();
         command.arg(format!("{GPU_FRAMES_ARG}={hex}"));
+        #[cfg(target_os = "macos")]
+        match crate::surfaces::inbox() {
+            Ok(inbox) => {
+                command.arg(format!(
+                    "{}={}",
+                    paneflow_browser_proto::SURFACE_PORT_ARG,
+                    inbox.name()
+                ));
+            }
+            Err(reason) => log::warn!("browser host: GPU frames stay off: {reason}"),
+        }
     }
     command
         .env_clear()
@@ -911,7 +922,7 @@ fn adopt(shared: &Arc<Shared>, generation: u64, started: Started) {
                 if let HostMessage::Event(Event::Exiting { reason }) = &message {
                     exiting = Some(*reason);
                 }
-                if let Some(message) = present(&reader_shared, &mut reader, message) {
+                if let Some(message) = present(&reader_shared, &mut reader, pid, message) {
                     deliver(&reader_shared, message);
                 }
             }
@@ -924,9 +935,43 @@ fn adopt(shared: &Arc<Shared>, generation: u64, started: Started) {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn gpu_handles(
+    _reader: &mut StreamReader,
+    tab: TabId,
+    generation: u64,
+    count: usize,
+    host_pid: u32,
+) -> Result<Vec<GpuHandle>, String> {
+    let surfaces =
+        crate::surfaces::inbox()?.take(tab, generation, host_pid, crate::surfaces::POOL_ARRIVAL)?;
+    if surfaces.len() != count {
+        return Err(format!(
+            "the GPU frame pool sent {} surfaces for {count}",
+            surfaces.len()
+        ));
+    }
+    Ok(surfaces.into_iter().map(GpuHandle::Surface).collect())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn gpu_handles(
+    reader: &mut StreamReader,
+    _tab: TabId,
+    _generation: u64,
+    count: usize,
+    _host_pid: u32,
+) -> Result<Vec<GpuHandle>, String> {
+    reader
+        .take_fds(count)
+        .map(|fds| fds.into_iter().map(GpuHandle::Fd).collect())
+        .ok_or_else(|| "the GPU frame slots arrived without their descriptors".to_string())
+}
+
 fn present(
     shared: &Shared,
     reader: &mut StreamReader,
+    host_pid: u32,
     message: HostMessage,
 ) -> Option<HostMessage> {
     match message {
@@ -965,14 +1010,11 @@ fn present(
             slots,
         }) => {
             let count = planes.len().saturating_mul(slots as usize);
-            let adopted = reader
-                .take_fds(count)
-                .ok_or_else(|| "the GPU frame slots arrived without their descriptors".to_string())
-                .and_then(|fds| {
-                    shared.frames.adopt_gpu_pool(
-                        tab, generation, width, height, fourcc, modifier, planes, fds, slots,
-                    )
-                });
+            let adopted = gpu_handles(reader, tab, generation, count, host_pid).and_then(|fds| {
+                shared.frames.adopt_gpu_pool(
+                    tab, generation, width, height, fourcc, modifier, planes, fds, slots,
+                )
+            });
             match adopted {
                 Ok(()) => None,
                 Err(reason) => Some(HostMessage::Event(Event::PresentationFallback {
@@ -1122,5 +1164,41 @@ fn host_gone(
     match exiting {
         Some(reason) => shared.emit(ClientEvent::HostExited { reason }),
         None => shared.emit(ClientEvent::HostCrashed { reason }),
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_gpu_pool_that_never_reaches_the_window_moves_its_tab_to_the_cpu_path_with_the_reason() {
+        let home = std::env::temp_dir().join(format!("paneflow-fallback-{}", std::process::id()));
+        let (client, _events) = BrowserClient::new(HostConfig::for_home(home));
+        let (window_end, _host_end) = std::os::unix::net::UnixStream::pair().unwrap();
+        let mut reader = StreamReader::new(window_end);
+        let tab = TabId(7);
+        let pool = HostMessage::Event(Event::GpuSurface {
+            tab,
+            generation: 1,
+            width: 64,
+            height: 32,
+            fourcc: u32::from_le_bytes(*b"AR24"),
+            modifier: 0,
+            planes: vec![paneflow_browser_proto::PlaneLayout {
+                offset: 0,
+                stride: 256,
+            }],
+            slots: 3,
+        });
+        let unrelated_host = std::process::id().wrapping_add(1);
+        let Some(HostMessage::Event(Event::PresentationFallback { tab: fell, reason })) =
+            present(&client.shared, &mut reader, unrelated_host, pool)
+        else {
+            panic!("a pool whose transfer failed did not produce a presentation fallback");
+        };
+        assert_eq!(fell, tab);
+        assert!(!reason.is_empty());
+        assert!(client.take_frame(tab).is_none());
     }
 }
