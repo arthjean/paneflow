@@ -8,6 +8,8 @@ pub enum InstallError {
     TooLarge { limit: u64 },
     #[error("the runtime archive is not signed by Paneflow: {0}")]
     Signature(String),
+    #[error("the runtime failed this system's trust check: {0}")]
+    Untrusted(String),
     #[error("the runtime archive does not match its checksum (expected {expected}, got {actual})")]
     Checksum { expected: String, actual: String },
     #[error("the runtime archive is malformed: {0}")]

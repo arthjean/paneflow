@@ -14,6 +14,8 @@ mod frames;
 mod sandbox;
 mod shared_memory;
 mod supervisor;
+#[cfg(target_os = "macos")]
+mod surfaces;
 mod transport;
 
 use std::ffi::OsString;
@@ -29,12 +31,16 @@ pub use binary::{
     resolve_host_source_with,
 };
 pub use environment::host_environment;
-pub use frames::{BrowserFrame, FrameContent, FrameStats, FrameWaker, GpuPool, SharedSurface};
+pub use frames::{
+    BrowserFrame, FrameContent, FrameStats, FrameWaker, GpuHandle, GpuPool, SharedSurface,
+};
 pub use paneflow_browser_runtime::RuntimeStatus;
 #[cfg(target_os = "linux")]
 pub use sandbox::descendants;
 pub use sandbox::{SandboxReport, sandbox_report};
 pub use supervisor::{BrowserClient, INSTALL_COMMAND};
+#[cfg(target_os = "macos")]
+pub use surfaces::SurfaceHandle;
 
 pub const HOST_START_DEADLINE: Duration = Duration::from_secs(60);
 
