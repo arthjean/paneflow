@@ -364,7 +364,11 @@ mod tests {
                 stride: width * 4,
             }],
             slots: (0..3)
-                .map(|_| vec![std::fs::File::open("/dev/null").unwrap().into()])
+                .map(|_| {
+                    vec![paneflow_browser_client::GpuHandle::Fd(
+                        std::fs::File::open("/dev/null").unwrap().into(),
+                    )]
+                })
                 .collect(),
         }
     }
