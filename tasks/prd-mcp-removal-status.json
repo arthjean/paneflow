@@ -65,10 +65,10 @@
     {
       "id": "EP-008",
       "title": "macOS hardware proofs",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P1",
       "stories_total": 1,
-      "stories_done": 0
+      "stories_done": 1
     }
   ],
   "stories": [
@@ -410,15 +410,15 @@
       "id": "US-026",
       "title": "macOS build, upgrade and purge",
       "epic": "EP-008",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P1",
       "blocked_by": [
         "US-015",
         "US-022"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-06",
+      "completed_at": "2026-12-06",
+      "reviewed_at": "2026-12-06"
     }
   ]
 }
