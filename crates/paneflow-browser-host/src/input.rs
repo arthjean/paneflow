@@ -51,6 +51,21 @@ pub fn deliver(host: &BrowserHost, input: Input) {
             unmodified_character,
             modifiers,
         } => {
+            let native = if cfg!(target_os = "macos") {
+                crate::mac_keys::native_key(
+                    kind,
+                    windows_key_code,
+                    native_key_code,
+                    character,
+                    unmodified_character,
+                )
+            } else {
+                crate::mac_keys::NativeKey {
+                    native_key_code,
+                    character,
+                    unmodified_character,
+                }
+            };
             let event = KeyEvent {
                 size: std::mem::size_of::<KeyEvent>(),
                 type_: match kind {
@@ -60,10 +75,10 @@ pub fn deliver(host: &BrowserHost, input: Input) {
                 },
                 modifiers: modifiers.0,
                 windows_key_code,
-                native_key_code,
+                native_key_code: native.native_key_code,
                 is_system_key: 0,
-                character,
-                unmodified_character,
+                character: native.character,
+                unmodified_character: native.unmodified_character,
                 focus_on_editable_field: 0,
             };
             host.send_key_event(Some(&event));
