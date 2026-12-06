@@ -940,7 +940,7 @@ jobs:
           fixture_ready=false
           launched_at=$SECONDS
           while [ $((SECONDS - launched_at)) -lt 90 ]; do
-            if "$APP/Contents/MacOS/paneflow" ls > surfaces.json 2>fixture-read.err.log; then
+            if "$APP/Contents/MacOS/paneflow" ls --raw > surfaces.json 2>fixture-read.err.log; then
               surface_id=$(python3 -c 'import json; s=json.load(open("surfaces.json"))["surfaces"]; print(s[0]["surface_id"] if len(s) == 1 else "")')
               if [ -n "$surface_id" ] && "$APP/Contents/MacOS/paneflow" read "$surface_id" --raw > fixture-output.txt 2>>fixture-read.err.log && grep -q 'fixture idle' fixture-output.txt; then
                 fixture_ready=true
@@ -1356,7 +1356,7 @@ jobs:
             $fixtureReady = $false
             $deadline = (Get-Date).AddSeconds(90)
             while ((Get-Date) -lt $deadline) {
-              $listed = & $exe ls 2>fixture-read.err.log
+              $listed = & $exe ls --raw 2>fixture-read.err.log
               if ($LASTEXITCODE -eq 0) {
                 $listed | Set-Content surfaces.json
                 $surfaces = @(($listed | ConvertFrom-Json).surfaces)

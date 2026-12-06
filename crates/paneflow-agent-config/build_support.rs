@@ -1474,7 +1474,15 @@ command = "{alias}"
             let error = resume_error(&format!(
                 "session_argv = [\"alpha\", \"{{session_id}}\"]\nsession_id_pattern = \".*\"\nfailure_markers = []\nnative_argv = [[\"{program}\", \"{{session_id}}\"]]\n"
             ));
-            assert!(error.contains("alpha/runtime.toml"), "{error}");
+            assert!(
+                error.contains(
+                    &std::path::Path::new("alpha")
+                        .join("runtime.toml")
+                        .display()
+                        .to_string()
+                ),
+                "{error}"
+            );
             assert!(
                 error.contains(&format!(
                     "resume.native_argv[0] must not put {program} in program position"
@@ -1493,7 +1501,15 @@ command = "{alias}"
         );
         write_runtime(temp.path(), "alpha", &text);
         let error = discover_and_validate(temp.path()).unwrap_err();
-        assert!(error.contains("alpha/runtime.toml"), "{error}");
+        assert!(
+            error.contains(
+                &std::path::Path::new("alpha")
+                    .join("runtime.toml")
+                    .display()
+                    .to_string()
+            ),
+            "{error}"
+        );
         assert!(
             error.contains("integration.program_resume 'always' is not a reporting mode"),
             "{error}"

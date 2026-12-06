@@ -354,15 +354,14 @@ fn the_banner_types_only_the_quoted_launcher_and_handoff_then_enter() {
 
 #[test]
 fn a_pi_record_in_a_declared_shape_resumes_without_a_banner_in_ask_mode() {
+    let sessions = if cfg!(windows) {
+        r"C:\Users\user\.pi\sessions"
+    } else {
+        "/home/user/.pi/sessions"
+    };
     for record in [
         candidate(&["pi", "--session", "abc_1"]),
-        candidate(&[
-            "pi",
-            "--session-dir",
-            "/home/user/.pi/sessions",
-            "--session",
-            "abc_1",
-        ]),
+        candidate(&["pi", "--session-dir", sessions, "--session", "abc_1"]),
     ] {
         let state = restore_state(&ask(), &lost_with(record));
         assert_eq!(

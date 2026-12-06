@@ -629,6 +629,7 @@ mod tests {
         let pid = child.id();
         let started_at = paneflow_peer::process_start_time(pid).unwrap_or(1);
         child.wait().unwrap();
+        drop(child);
         let exit = OwnerExit::arm(ProcessStamp { pid, started_at });
         assert!(!exit.is_watched());
         assert_eq!(exit.wait(), ExitObservation::AlreadyGone);

@@ -342,7 +342,7 @@ fn a_prompt_open_in_one_action_lets_another_action_and_a_timer_run() {
                 b"local ticks = 0\n\
                   paneflow.every(0.01, function() ticks = ticks + 1 end)\n\
                   paneflow.action{ name = 'ask', title = 'Ask', run = function() return paneflow.ui.input{ title = 'Wait' } end }\n\
-                  paneflow.action{ name = 'other', title = 'Other', run = function() paneflow.sleep(0.05) return ticks end }",
+                  paneflow.action{ name = 'other', title = 'Other', run = function() local waited = 0 while ticks == 0 and waited < 3000 do paneflow.sleep(0.01) waited = waited + 1 end return ticks end }",
                 "@init.lua",
             )
             .unwrap();
