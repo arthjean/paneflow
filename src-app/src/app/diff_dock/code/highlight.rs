@@ -926,6 +926,25 @@ impl CodeHighlighter {
         self.lexical.is_some()
     }
 
+    pub(crate) fn settle_deferred_parse_for_test(&mut self, doc: &CodeDocument) {
+        if self.deferred_cancel.is_none() || !self.has_tree() {
+            return;
+        }
+        let parse = DeferredParse {
+            generation: self.generation,
+            rope: doc.text().clone(),
+            passes: self
+                .passes
+                .iter()
+                .map(|pass| (pass.grammar, pass.tree.clone()))
+                .collect(),
+            cancel: Arc::new(AtomicBool::new(false)),
+            timeout: None,
+        };
+        let parsed = parse.run();
+        self.apply_parsed(doc, parsed);
+    }
+
     pub(crate) fn settle_lexical_for_test(&mut self, doc: &CodeDocument) {
         while self.lexical_has_pending_scan() {
             self.lexical_idle_slice(doc, Duration::from_secs(60));
