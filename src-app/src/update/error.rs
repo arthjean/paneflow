@@ -169,15 +169,16 @@ impl std::fmt::Display for IntegrityMismatch {
 impl std::error::Error for IntegrityMismatch {}
 
 pub fn is_disk_full(err: &std::io::Error) -> bool {
-    if matches!(err.kind(), std::io::ErrorKind::StorageFull) {
-        return true;
-    }
-    #[cfg(unix)]
-    {
-        if err.raw_os_error() == Some(libc::ENOSPC) {
-            return true;
-        }
-    }
+    matches!(err.kind(), std::io::ErrorKind::StorageFull) || is_unix_disk_full(err)
+}
+
+#[cfg(unix)]
+fn is_unix_disk_full(err: &std::io::Error) -> bool {
+    err.raw_os_error() == Some(libc::ENOSPC)
+}
+
+#[cfg(not(unix))]
+fn is_unix_disk_full(_err: &std::io::Error) -> bool {
     false
 }
 

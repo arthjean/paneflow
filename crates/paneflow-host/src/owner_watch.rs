@@ -71,6 +71,11 @@ mod imp {
             Ok(Self(handle))
         }
 
+        pub fn has_exited(&self) -> bool {
+            let state = unsafe { WaitForSingleObject(self.0, 0) };
+            state == WAIT_OBJECT_0
+        }
+
         pub fn wait(&self) -> io::Result<()> {
             if unsafe { WaitForSingleObject(self.0, INFINITE) } == WAIT_OBJECT_0 {
                 Ok(())

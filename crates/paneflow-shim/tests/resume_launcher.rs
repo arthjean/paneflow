@@ -73,6 +73,88 @@ fn stderr(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
+#[cfg(target_os = "linux")]
+fn process_arguments(pid: u32) -> Vec<u8> {
+    std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default()
+}
+
+#[cfg(target_os = "linux")]
+fn process_executable(pid: u32) -> PathBuf {
+    PathBuf::from(format!("/proc/{pid}/exe"))
+}
+
+#[cfg(target_os = "macos")]
+fn process_arguments(pid: u32) -> Vec<u8> {
+    let Ok(pid) = libc::c_int::try_from(pid) else {
+        return Vec::new();
+    };
+    let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
+    let mut size: libc::size_t = 0;
+    let probed = unsafe {
+        libc::sysctl(
+            mib.as_mut_ptr(),
+            3,
+            std::ptr::null_mut(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if probed != 0 || size == 0 {
+        return Vec::new();
+    }
+    let mut buffer = vec![0u8; size];
+    let read = unsafe {
+        libc::sysctl(
+            mib.as_mut_ptr(),
+            3,
+            buffer.as_mut_ptr().cast(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if read != 0 || size < 4 {
+        return Vec::new();
+    }
+    buffer.truncate(size);
+    let count = usize::try_from(i32::from_ne_bytes([
+        buffer[0], buffer[1], buffer[2], buffer[3],
+    ]))
+    .unwrap_or(0);
+    let rest = &buffer[4..];
+    let Some(after_path) = rest.iter().position(|byte| *byte == 0) else {
+        return Vec::new();
+    };
+    let Some(start) = rest[after_path..]
+        .iter()
+        .position(|byte| *byte != 0)
+        .map(|offset| after_path + offset)
+    else {
+        return Vec::new();
+    };
+    let mut arguments = Vec::new();
+    for field in rest[start..].split(|byte| *byte == 0).take(count) {
+        arguments.extend_from_slice(field);
+        arguments.push(0);
+    }
+    arguments
+}
+
+#[cfg(target_os = "macos")]
+fn process_executable(pid: u32) -> PathBuf {
+    let mut buffer = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+    let written = unsafe {
+        libc::proc_pidpath(
+            libc::c_int::try_from(pid).unwrap(),
+            buffer.as_mut_ptr().cast(),
+            u32::try_from(buffer.len()).unwrap(),
+        )
+    };
+    buffer.truncate(usize::try_from(written).unwrap_or(0));
+    PathBuf::from(String::from_utf8(buffer).unwrap())
+}
+
 fn wait_for(mut done: impl FnMut() -> bool) {
     let deadline = Instant::now() + DEADLINE;
     while !done() {
@@ -117,11 +199,11 @@ fn the_program_keeps_the_launcher_pid_and_receives_argv0_as_written() {
     launcher.arg(&handoff).env("PATH", &dir);
     let mut child = launcher.spawn().unwrap();
     let pid = child.id();
-    let cmdline = || std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+    let cmdline = || process_arguments(pid);
     wait_for(|| cmdline().starts_with(b"sleep\0"));
     assert_eq!(cmdline(), b"sleep\x0030\0");
     assert_eq!(
-        std::fs::canonicalize(format!("/proc/{pid}/exe")).unwrap(),
+        std::fs::canonicalize(process_executable(pid)).unwrap(),
         std::fs::canonicalize(sleep).unwrap()
     );
     child.kill().unwrap();

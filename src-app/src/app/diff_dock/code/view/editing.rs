@@ -759,6 +759,7 @@ mod tests {
 
     fn assert_layers_match_a_fresh_open(view: &mut CodeView) {
         let (doc, live) = view.state.editable().expect("document and highlighter");
+        live.settle_deferred_parse_for_test(doc);
         let mut oracle =
             CodeHighlighter::new(doc, DiffSyntax::from_theme(&crate::theme::paneflow_dark()));
         oracle.settle_lexical_for_test(doc);

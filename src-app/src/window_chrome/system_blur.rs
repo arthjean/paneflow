@@ -130,6 +130,9 @@ mod tests {
     fn a_fullscreen_window_drops_the_blur_and_gets_it_back_on_leaving(
         cx: &mut gpui::TestAppContext,
     ) {
+        if crate::window_chrome::system_reduces_transparency() {
+            return;
+        }
         let (_, cx) = cx.add_window_view(|_, _| Probe);
         let mut applied = AppliedAppearance::default();
         let mut sync = |cx: &mut gpui::VisualTestContext| {

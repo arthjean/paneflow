@@ -510,7 +510,8 @@ fn do_wait_hands_back_a_run_id_and_resume_prints_the_result() {
         return;
     }
     let mut instance = Instance::open(true);
-    let body = "paneflow do quick --wait 10s\necho \"rc_quick=$?\"\n\
+    let body = "for _ in $(seq 1 200); do paneflow actions 2>/dev/null | grep -q quick && break; sleep 0.1; done\n\
+                paneflow do quick --wait 10s\necho \"rc_quick=$?\"\n\
                 sleep 1.2\n\
                 out=$(paneflow do slow --wait 1s); rc=$?\necho \"left:$out rc_running=$rc\"\n\
                 paneflow do --resume \"${out#running }\"\necho \"rc_resume=$?\"\n\

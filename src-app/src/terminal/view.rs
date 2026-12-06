@@ -3927,7 +3927,7 @@ mod tests {
         terminal.update(cx, |view, _| {
             view.terminal.write_output(b"needle\r\n");
             view.terminal
-                .write_output("after\r\n".repeat(150).as_bytes());
+                .write_output("after\r\n".repeat(400).as_bytes());
         });
         eventually(cx, true, |cx| published(&terminal, cx).history > 250);
         terminal.update(cx, |view, cx| {
@@ -4342,7 +4342,7 @@ mod tests {
         ] {
             terminal.update(cx, |view, _| {
                 view.terminal
-                    .write_output("refill\r\n".repeat(150).as_bytes());
+                    .write_output("refill\r\n".repeat(400).as_bytes());
             });
             eventually(cx, true, |cx| published(&terminal, cx).history > 100);
             use_policy(&terminal, cx, paneflow_scroll::Platform::LinuxX11);

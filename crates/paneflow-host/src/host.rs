@@ -3607,7 +3607,7 @@ fn launch_operations(sessions: &BTreeMap<SessionId, SessionRecord>) -> Vec<Opera
         .collect()
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod resume_launch_tests;
 #[cfg(test)]
 mod resume_tests;

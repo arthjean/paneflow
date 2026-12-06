@@ -2054,6 +2054,7 @@ pub(crate) struct PaintedShift {
 }
 
 impl PaintedShift {
+    #[cfg(any(debug_assertions, test))]
     pub(crate) fn clamped(self) -> bool {
         self.requested != self.painted
     }

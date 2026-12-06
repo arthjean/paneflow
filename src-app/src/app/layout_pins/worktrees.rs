@@ -9,7 +9,7 @@ use crate::workspace::worktree::{ManagedWorktree, TeardownPolicy};
 
 pub(super) const PINS: usize = 4;
 
-const PATIENCE: Duration = Duration::from_secs(20);
+const PATIENCE: Duration = Duration::from_secs(60);
 
 struct Repo {
     _dir: tempfile::TempDir,

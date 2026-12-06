@@ -557,6 +557,10 @@ fn a_session_file_rewritten_behind_the_worker_is_read_again_before_a_window_atta
     client.ok("layout.apply", json!({"op": rename_op(13, "moved")}));
     client.ok("layout.apply", json!({"op": rename_op(13, "again")}));
     assert_eq!(client.ok("layout.view", json!({}))["revision"], 5);
+    wait_for("the worker's own write of revision 5", || {
+        let layout = &client.ok("worker.status", json!({}))["layout"];
+        layout["written_revision"] == 5 && layout["pending_write"] == false
+    });
     std::thread::sleep(std::time::Duration::from_millis(20));
     write_session(home.path(), &session_file("rewritten", 1));
 
