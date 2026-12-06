@@ -15,6 +15,15 @@ use crate::settings::kit::{self, Ink, Size, Tone};
 use crate::ui_primitives::action_menu::{ActionMenu, MenuHandlers, MenuItem};
 use crate::ui_primitives::{AccessibleControlExt, TooltipDelayExt};
 
+pub(super) fn crash_text(reason: &str) -> String {
+    let reason = reason.trim_end_matches('.');
+    if reason.starts_with(paneflow_browser_client::HOST_STOPPED_MESSAGE.trim_end_matches('.')) {
+        format!("{reason}.")
+    } else {
+        format!("{reason}. Reload to start the page again.")
+    }
+}
+
 pub(crate) const CHROME_HEIGHT: f32 = 40.;
 pub(crate) const CHROME_PADDING: f32 = 6.;
 pub(crate) const CHROME_GAP: f32 = 2.;
@@ -800,22 +809,20 @@ impl BrowserView {
                 message("Paneflow did not open this address".to_string(), reason)
             }
             PageState::Failed(reason) => message("The page could not open".to_string(), reason),
-            PageState::Crashed(reason) => message(
-                "The page crashed".to_string(),
-                format!("{reason}. Reload to start the page again."),
-            )
-            .child(
-                actions().child(
-                    kit::button(
-                        "browser-crash-reload",
-                        "Reload",
-                        Tone::Primary,
-                        Size::Medium,
-                        ink,
-                    )
-                    .on_activate(cx.listener(|this, _, _, cx| this.reload_or_stop(cx))),
-                ),
-            ),
+            PageState::Crashed(reason) => {
+                message("The page crashed".to_string(), crash_text(&reason)).child(
+                    actions().child(
+                        kit::button(
+                            "browser-crash-reload",
+                            "Reload",
+                            Tone::Primary,
+                            Size::Medium,
+                            ink,
+                        )
+                        .on_activate(cx.listener(|this, _, _, cx| this.reload_or_stop(cx))),
+                    ),
+                )
+            }
             PageState::PresentationFailed(reason) => message(
                 "Paneflow cannot show this page".to_string(),
                 format!("{reason}. Agents can still drive this tab."),

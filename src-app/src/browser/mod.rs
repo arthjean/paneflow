@@ -120,6 +120,20 @@ mod tests {
     }
 
     #[test]
+    fn a_crash_page_offers_the_reload_once_and_never_doubles_a_period() {
+        use super::render::crash_text;
+        use paneflow_browser_client::HOST_STOPPED_MESSAGE;
+        assert_eq!(crash_text(HOST_STOPPED_MESSAGE), HOST_STOPPED_MESSAGE);
+        let stopped = format!("{HOST_STOPPED_MESSAGE} (exit status: 0)");
+        assert_eq!(crash_text(&stopped), format!("{stopped}."));
+        assert_eq!(crash_text(&stopped).matches("Reload").count(), 1);
+        assert_eq!(
+            crash_text("the page's renderer process ended (ProcessCrashed, code 1)"),
+            "the page's renderer process ended (ProcessCrashed, code 1). Reload to start the page again."
+        );
+    }
+
+    #[test]
     fn only_a_displayed_page_takes_pointer_and_key_input() {
         use super::view::PageState;
         assert!(PageState::Page.takes_input());
