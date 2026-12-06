@@ -830,6 +830,7 @@ impl InterfaceStyle {
 #[serde(rename_all = "kebab-case")]
 pub enum AppIcon {
     #[default]
+    Duo,
     Glass,
     Black,
     White,
@@ -855,6 +856,7 @@ pub enum AppIcon {
 
 impl AppIcon {
     pub const ALL: &'static [Self] = &[
+        Self::Duo,
         Self::Glass,
         Self::Black,
         Self::White,
@@ -880,6 +882,7 @@ impl AppIcon {
 
     pub fn label(self) -> &'static str {
         match self {
+            Self::Duo => "Duo",
             Self::Glass => "Glass",
             Self::Black => "Black",
             Self::White => "White",
@@ -906,6 +909,7 @@ impl AppIcon {
 
     pub fn wire_str(self) -> &'static str {
         match self {
+            Self::Duo => "duo",
             Self::Glass => "glass",
             Self::Black => "black",
             Self::White => "white",
@@ -1194,8 +1198,10 @@ mod tests {
     }
 
     #[test]
-    fn app_icon_defaults_to_glass_and_tolerates_garbage() {
+    fn app_icon_defaults_to_duo_and_tolerates_garbage() {
         let config: PaneFlowConfig = serde_json::from_str("{}").unwrap();
+        assert_eq!(config.resolved_app_icon(), AppIcon::Duo);
+        let config: PaneFlowConfig = serde_json::from_str(r#"{"app_icon": "glass"}"#).unwrap();
         assert_eq!(config.resolved_app_icon(), AppIcon::Glass);
         let config: PaneFlowConfig = serde_json::from_str(r#"{"app_icon": "black"}"#).unwrap();
         assert_eq!(config.resolved_app_icon(), AppIcon::Black);
@@ -1206,9 +1212,9 @@ mod tests {
             serde_json::from_str(r#"{"app_icon": "midnight-matte"}"#).unwrap();
         assert_eq!(config.resolved_app_icon(), AppIcon::MidnightMatte);
         let config: PaneFlowConfig = serde_json::from_str(r#"{"app_icon": "plaid"}"#).unwrap();
-        assert_eq!(config.resolved_app_icon(), AppIcon::Glass);
+        assert_eq!(config.resolved_app_icon(), AppIcon::Duo);
         let config: PaneFlowConfig = serde_json::from_str(r#"{"app_icon": 2}"#).unwrap();
-        assert_eq!(config.resolved_app_icon(), AppIcon::Glass);
+        assert_eq!(config.resolved_app_icon(), AppIcon::Duo);
     }
 
     #[test]

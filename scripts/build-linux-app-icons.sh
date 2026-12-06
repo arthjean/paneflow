@@ -15,7 +15,7 @@ BODY=$(( SIZE * LINUX_BODY_PCT / 10000 ))
 
 SKINS=(
     aubergine paper midnight-matte polar melon honeydew berry rainbow
-    solarwave neon phosphor holo amethyst blueprint chip nostalgia
+    solarwave neon phosphor holo amethyst blueprint chip nostalgia glass
 )
 DRAWINGS=(
     "black:bars/paneflow-icon-bars-black.svg"

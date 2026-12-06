@@ -96,13 +96,14 @@ it to unfold a gallery of every icon, and pick one to apply it at once.
 
 | Icon | What it draws |
 | --- | --- |
-| Glass (default) | The installed icon: three glass panes on a violet tile. |
-| Black | The Paneflow mark in off-white horizontal bars on a black tile. |
+| Duo (default) | The installed icon: a screen in a brushed aluminum frame, split into a lit pane with a shell prompt and an empty one. |
+| Glass | The earlier Paneflow icon: three glass panes on a violet tile. |
+| Black | The earlier Paneflow mark in off-white horizontal bars on a black tile. |
 | White | The same bars in dark ink on a white tile. |
 | Black solid | The three panes as solid off-white shapes on a black tile. |
 | White solid | The same solid panes in dark ink on a white tile. |
 
-Sixteen illustrated icons follow. Each one shows the same mark in another
+Sixteen illustrated icons follow. Each one shows the earlier mark in another
 material.
 
 | Icon | `app_icon` | What it draws |

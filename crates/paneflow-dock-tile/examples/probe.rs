@@ -92,7 +92,7 @@ mod probe {
         wait_for(mtm, &tile, true, "the chosen icon on attach")?;
 
         publish_to(&defaults, &host_id, None);
-        wait_for(mtm, &tile, false, "the installed icon after Glass")?;
+        wait_for(mtm, &tile, false, "the installed icon after Duo")?;
 
         publish_to(&defaults, &host_id, Some(SAMPLE_ICON));
         wait_for(mtm, &tile, true, "the chosen icon after a change")?;

@@ -419,7 +419,7 @@ to new terminals.
 the tabs of the top panes and of the Changes dock in the title bar.
 **Rounded** keeps the floating pane cards of earlier releases. The setting
 that picks Themed, Mica, or Blended is now named **Background style** and
-keeps its values. The same page sets the **App icon**, from twenty-one
+keeps its values. The same page sets the **App icon**, from twenty-two
 icons, and the **Workspace icon**, the glyph in front of each workspace in
 the sidebar. See [appearance settings](/docs/settings).
 
