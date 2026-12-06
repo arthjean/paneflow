@@ -221,10 +221,9 @@ enum Commands {
     )]
     Config(config_cmd::ConfigCommand),
     #[command(
-        subcommand,
-        about = "Open, read and drive the browser tabs of the Paneflow window"
+        about = "Open, read and drive the browser tabs of the Paneflow window; page text is framed as untrusted output when printed to a program (--raw for plain output)"
     )]
-    Browser(browser_cmd::BrowserCommand),
+    Browser(browser_cmd::BrowserArgs),
     #[command(
         subcommand,
         about = "List or revoke the grants agents in panes hold over Paneflow"
