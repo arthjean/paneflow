@@ -65,10 +65,10 @@
     {
       "id": "EP-008",
       "title": "macOS hardware proofs",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P1",
       "stories_total": 2,
-      "stories_done": 0
+      "stories_done": 2
     }
   ],
   "stories": [
@@ -455,28 +455,28 @@
       "id": "US-030",
       "title": "macOS owner validation, kqueue exit and private files",
       "epic": "EP-008",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P1",
       "blocked_by": [
         "US-009"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-06",
+      "completed_at": "2026-12-06",
+      "reviewed_at": "2026-12-06"
     },
     {
       "id": "US-031",
       "title": "zsh handoff, launcher exec and Pi resume on macOS",
       "epic": "EP-008",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P1",
       "blocked_by": [
         "US-013",
         "US-019"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-06",
+      "completed_at": "2026-12-06",
+      "reviewed_at": "2026-12-06"
     }
   ]
 }
