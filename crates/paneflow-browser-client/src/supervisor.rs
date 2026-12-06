@@ -746,11 +746,36 @@ fn start_failure(
     if let Some(status) = status {
         message.push_str(&format!(" ({status})"));
     }
-    if let Some(line) = tail.lines().rev().find(|line| !line.trim().is_empty()) {
+    if let Some(line) = tail
+        .lines()
+        .rev()
+        .find(|line| !line.trim().is_empty() && !is_engine_log_line(line))
+    {
         message.push_str(": ");
         message.push_str(line.trim());
     }
     message
+}
+
+fn is_engine_log_line(line: &str) -> bool {
+    let Some(header) = line
+        .trim_start()
+        .strip_prefix('[')
+        .and_then(|rest| rest.split_once(']'))
+        .map(|(header, _)| header)
+    else {
+        return false;
+    };
+    let level = header.split(':').any(|field| {
+        matches!(
+            field,
+            "VERBOSE1" | "VERBOSE2" | "INFO" | "WARNING" | "ERROR" | "FATAL"
+        )
+    });
+    let source = [".cc", ".mm", ".h"]
+        .iter()
+        .any(|extension| header.contains(extension));
+    level && source
 }
 
 fn stderr_text(stderr_tail: &Mutex<VecDeque<u8>>) -> String {
@@ -1180,6 +1205,34 @@ fn host_gone(
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_crash_reason_names_the_host_s_own_last_line_and_skips_chromium_s_logs() {
+        let tail = Mutex::new(VecDeque::from(
+            b"paneflow-browser-host: the profile directory is locked\n\
+              [22666:1260166:1206/010000.037495:ERROR:services/on_device_model/ml/gpu_blocklist.cc:120] Unable to get gpu adapter\n\
+              [1206/010000.1:WARNING:x.cc(1)] y\n"
+                .to_vec(),
+        ));
+        let reason = start_failure(HOST_STOPPED_MESSAGE, None, &tail);
+        assert_eq!(
+            reason,
+            format!(
+                "{HOST_STOPPED_MESSAGE}: paneflow-browser-host: the profile directory is locked"
+            )
+        );
+        let only_logs = Mutex::new(VecDeque::from(
+            b"[22666:1260166:1206/010000.037495:ERROR:gpu_blocklist.cc:120] Unable to get gpu adapter\n"
+                .to_vec(),
+        ));
+        assert_eq!(
+            start_failure(HOST_STOPPED_MESSAGE, None, &only_logs),
+            HOST_STOPPED_MESSAGE
+        );
+        assert!(!is_engine_log_line(
+            "[sandbox] the Chromium sandbox cannot start"
+        ));
+    }
 
     #[test]
     fn a_gpu_pool_that_never_reaches_the_window_moves_its_tab_to_the_cpu_path_with_the_reason() {
