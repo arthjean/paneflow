@@ -5,7 +5,7 @@ mod common;
 use std::path::PathBuf;
 
 use common::{FixtureServer, Harness, config};
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use paneflow_browser_client::sandbox_report;
 use paneflow_browser_proto::{HOST_BINARY_NAME, PROTOCOL_VERSION};
 use paneflow_browser_runtime::{CURRENT_TARGET, Placement, Store, unpack};
@@ -212,5 +212,11 @@ fn inspect_host(host: u32, version_dir: &std::path::Path) {
     assert_eq!(
         exe.file_name(),
         Some(std::ffi::OsStr::new("paneflow-browser-host"))
+    );
+    let report = sandbox_report(host).unwrap();
+    assert!(
+        report.renderers >= 1 && report.all_sandboxed(),
+        "{}",
+        report.describe()
     );
 }

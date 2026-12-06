@@ -1,12 +1,18 @@
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", target_os = "macos"))]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod common;
 
+#[cfg(target_os = "linux")]
 use std::ffi::OsString;
 
-use common::{FixtureServer, Harness, command_line, config};
-use paneflow_browser_client::{ClientEvent, descendants, sandbox_report};
+#[cfg(target_os = "linux")]
+use common::config;
+use common::{FixtureServer, Harness, command_line};
+#[cfg(target_os = "linux")]
+use paneflow_browser_client::ClientEvent;
+use paneflow_browser_client::{descendants, sandbox_report};
+#[cfg(target_os = "linux")]
 use paneflow_browser_proto::CommandError;
 
 const SANDBOX_OFF_SWITCHES: [&str; 5] = [
@@ -46,6 +52,7 @@ fn every_renderer_is_sandboxed_and_no_process_carries_a_sandbox_off_switch() {
     harness.shutdown();
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_system_without_the_sandbox_refuses_to_start_the_engine_and_names_the_remedy() {
     let home = tempfile::tempdir().unwrap();

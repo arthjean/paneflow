@@ -2134,7 +2134,9 @@ namespace, or a root-owned setuid `chrome-sandbox`); when it cannot, the host
 refuses with `SandboxUnavailable`, which names the reason and the remedy, and
 the tab shows them. No build passes a flag that turns the sandbox off.
 `paneflow browser status` reads `/proc` to report whether every renderer runs
-in a PID namespace of its own under seccomp-bpf.
+in a PID namespace of its own under seccomp-bpf. On macOS it lists the host's
+renderer descendants through `proc_listallpids` and `KERN_PROCARGS2`, and asks
+`sandbox_check` whether each runs under Seatbelt.
 
 **The private protocol.** The window and the host talk over a Unix socket
 with the framed messages of `crates/paneflow-browser-proto`. The first
@@ -2175,7 +2177,11 @@ other process on the machine can reach that protocol.
 `crates/paneflow-browser-control` checks every call first: an agent needs the
 `browser` right of a grant, its tabs stay in its workspace's profile, and a
 `browser.evaluate` on an origin the human has not allowed waits for their
-answer in the window.
+answer in the window. `paneflow browser` prints what a page produced (its
+tree, console, requests, titles, evaluation results) inside one
+`<untrusted_terminal_output>` fence whenever standard output is not a
+terminal, as `paneflow ls` does, so an agent reading it from its shell tool
+gets page text as untrusted data; `--raw` drops the fence for scripts.
 
 **Runtime delivery.** The host and the CEF distribution ship as a browser
 runtime, released on their own schedule under `browser-runtime-v<semver>`

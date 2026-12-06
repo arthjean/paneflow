@@ -470,6 +470,7 @@ impl Drop for Harness {
     }
 }
 
+#[cfg(target_os = "linux")]
 pub fn process_tree(root: u32) -> BTreeSet<u32> {
     let mut tree = BTreeSet::new();
     let mut stack = vec![root];
@@ -493,12 +494,28 @@ pub fn process_tree(root: u32) -> BTreeSet<u32> {
     tree
 }
 
+#[cfg(target_os = "macos")]
+pub fn process_tree(root: u32) -> BTreeSet<u32> {
+    std::iter::once(root)
+        .chain(paneflow_browser_client::descendants(root))
+        .collect()
+}
+
+#[cfg(target_os = "linux")]
 pub fn command_line(pid: u32) -> String {
     std::fs::read(format!("/proc/{pid}/cmdline"))
         .map(|bytes| String::from_utf8_lossy(&bytes).replace('\0', " "))
         .unwrap_or_default()
 }
 
+#[cfg(target_os = "macos")]
+pub fn command_line(pid: u32) -> String {
+    paneflow_browser_client::command_arguments(pid)
+        .map(|arguments| arguments.join(" "))
+        .unwrap_or_default()
+}
+
+#[cfg(target_os = "linux")]
 pub fn environment(pid: u32) -> Vec<String> {
     std::fs::read(format!("/proc/{pid}/environ"))
         .map(|bytes| {
@@ -511,42 +528,96 @@ pub fn environment(pid: u32) -> Vec<String> {
         .unwrap_or_default()
 }
 
-pub fn listening_tcp_inodes() -> BTreeSet<u64> {
-    let mut inodes = BTreeSet::new();
+#[cfg(target_os = "macos")]
+pub fn environment(pid: u32) -> Vec<String> {
+    paneflow_browser_client::command_environment(pid).unwrap_or_default()
+}
+
+#[cfg(target_os = "linux")]
+pub fn processes_of(binary: &Path) -> Vec<u32> {
+    std::fs::read_dir("/proc")
+        .unwrap()
+        .flatten()
+        .filter_map(|dir| dir.file_name().to_str()?.parse::<u32>().ok())
+        .filter(|pid| std::fs::read_link(format!("/proc/{pid}/exe")).is_ok_and(|exe| exe == binary))
+        .collect()
+}
+
+#[cfg(target_os = "macos")]
+pub fn processes_of(binary: &Path) -> Vec<u32> {
+    let output = std::process::Command::new("/bin/ps")
+        .args(["-A", "-o", "pid="])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "ps failed");
+    String::from_utf8_lossy(&output.stdout)
+        .split_whitespace()
+        .filter_map(|pid| pid.parse::<u32>().ok())
+        .filter(|pid| executable(*pid).is_some_and(|exe| exe == binary))
+        .collect()
+}
+
+#[cfg(target_os = "macos")]
+fn executable(pid: u32) -> Option<PathBuf> {
+    let mut buffer = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+    let length = unsafe {
+        libc::proc_pidpath(
+            i32::try_from(pid).ok()?,
+            buffer.as_mut_ptr().cast(),
+            u32::try_from(buffer.len()).ok()?,
+        )
+    };
+    let length = usize::try_from(length).ok().filter(|length| *length > 0)?;
+    buffer.truncate(length);
+    std::fs::canonicalize(String::from_utf8(buffer).ok()?).ok()
+}
+
+#[cfg(target_os = "linux")]
+pub fn listens_on_tcp(pid: u32) -> bool {
+    let mut listening = BTreeSet::new();
     for table in ["/proc/net/tcp", "/proc/net/tcp6"] {
         let text = std::fs::read_to_string(table).unwrap_or_default();
         for line in text.lines().skip(1) {
             let fields: Vec<&str> = line.split_whitespace().collect();
             if fields.get(3) == Some(&"0A")
-                && let Some(inode) = fields.get(9).and_then(|inode| inode.parse().ok())
+                && let Some(inode) = fields.get(9).and_then(|inode| inode.parse::<u64>().ok())
             {
-                inodes.insert(inode);
+                listening.insert(inode);
             }
         }
     }
-    inodes
-}
-
-pub fn socket_inodes(pid: u32) -> BTreeSet<u64> {
-    let mut inodes = BTreeSet::new();
     let Ok(fds) = std::fs::read_dir(format!("/proc/{pid}/fd")) else {
-        return inodes;
+        return false;
     };
-    for fd in fds.flatten() {
-        if let Ok(target) = std::fs::read_link(fd.path()) {
-            let target = target.to_string_lossy().to_string();
-            if let Some(inode) = target
+    fds.flatten().any(|fd| {
+        std::fs::read_link(fd.path()).is_ok_and(|target| {
+            target
+                .to_string_lossy()
                 .strip_prefix("socket:[")
                 .and_then(|rest| rest.strip_suffix(']'))
-                && let Ok(inode) = inode.parse()
-            {
-                inodes.insert(inode);
-            }
-        }
-    }
-    inodes
+                .and_then(|inode| inode.parse::<u64>().ok())
+                .is_some_and(|inode| listening.contains(&inode))
+        })
+    })
 }
 
+#[cfg(target_os = "macos")]
+pub fn listens_on_tcp(pid: u32) -> bool {
+    let output = std::process::Command::new("/usr/sbin/lsof")
+        .args(["-nP", "-a", "-iTCP", "-sTCP:LISTEN", "-Fp", "-p"])
+        .arg(pid.to_string())
+        .output()
+        .unwrap();
+    let listed = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() || output.stderr.is_empty(),
+        "lsof failed for {pid}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    listed.lines().any(|line| line == format!("p{pid}"))
+}
+
+#[cfg(target_os = "linux")]
 pub fn is_alive(pid: u32) -> bool {
     std::fs::read_to_string(format!("/proc/{pid}/stat"))
         .map(|stat| {
@@ -556,4 +627,17 @@ pub fn is_alive(pid: u32) -> bool {
                 .is_some_and(|state| state != "Z" && state != "X")
         })
         .unwrap_or(false)
+}
+
+#[cfg(target_os = "macos")]
+pub fn is_alive(pid: u32) -> bool {
+    let Ok(pid) = i32::try_from(pid) else {
+        return false;
+    };
+    const SZOMB: u32 = 5;
+    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of::<libc::proc_bsdinfo>() as i32;
+    let written =
+        unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, (&raw mut info).cast(), size) };
+    written == size && info.pbi_status != SZOMB
 }

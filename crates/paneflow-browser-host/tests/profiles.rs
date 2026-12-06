@@ -2,13 +2,11 @@
 
 mod common;
 
-use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
-
 use common::{DEADLINE, FixtureServer, Harness, config};
 use paneflow_browser_client::{ClientEvent, TabStatus};
 use paneflow_browser_proto::{CommandError, Reply};
 use serde_json::json;
+use std::os::unix::fs::PermissionsExt;
 
 fn cookies(harness: &Harness, tab: paneflow_browser_proto::TabId) -> String {
     harness
@@ -113,95 +111,102 @@ fn a_second_host_on_a_locked_profile_directory_is_refused_naming_the_lock() {
     first.shutdown();
 }
 
-const INSTALLED_BROWSER_PATHS: &[&str] = &[
-    ".config/google-chrome",
-    ".config/chromium",
-    ".config/BraveSoftware",
-    ".config/microsoft-edge",
-    ".mozilla",
-];
+#[cfg(target_os = "linux")]
+mod installed_browser {
+    use std::path::Path;
 
-const SYSTEM_BROWSER_PATHS: &[&str] = &[
-    "/usr/share/chromium",
-    "/usr/share/google-chrome",
-    "/opt/google/chrome",
-    "/etc/opt/chrome",
-    "/etc/chromium",
-];
+    use super::*;
 
-fn plant_installed_browser(user_home: &Path) {
-    for relative in INSTALLED_BROWSER_PATHS {
-        let profile = user_home.join(relative).join("Default");
-        std::fs::create_dir_all(&profile).unwrap();
-        std::fs::write(profile.join("Cookies"), b"planted").unwrap();
+    const INSTALLED_BROWSER_PATHS: &[&str] = &[
+        ".config/google-chrome",
+        ".config/chromium",
+        ".config/BraveSoftware",
+        ".config/microsoft-edge",
+        ".mozilla",
+    ];
+
+    const SYSTEM_BROWSER_PATHS: &[&str] = &[
+        "/usr/share/chromium",
+        "/usr/share/google-chrome",
+        "/opt/google/chrome",
+        "/etc/opt/chrome",
+        "/etc/chromium",
+    ];
+
+    fn plant_installed_browser(user_home: &Path) {
+        for relative in INSTALLED_BROWSER_PATHS {
+            let profile = user_home.join(relative).join("Default");
+            std::fs::create_dir_all(&profile).unwrap();
+            std::fs::write(profile.join("Cookies"), b"planted").unwrap();
+        }
     }
-}
 
-#[test]
-fn a_fresh_profile_is_empty_and_reads_no_installed_browser() {
-    let server = FixtureServer::start();
-    let home = tempfile::tempdir().unwrap();
-    let mut config = config(home.path());
-    let user_home = home.path().join("user");
-    plant_installed_browser(&user_home);
+    #[test]
+    fn a_fresh_profile_is_empty_and_reads_no_installed_browser() {
+        let server = FixtureServer::start();
+        let home = tempfile::tempdir().unwrap();
+        let mut config = config(home.path());
+        let user_home = home.path().join("user");
+        plant_installed_browser(&user_home);
 
-    let trace = home.path().join("trace.log");
-    let wrapper = home.path().join("traced-host.sh");
-    std::fs::write(
-        &wrapper,
-        format!(
-            "#!/bin/sh\nexec strace -D -f -qq -e trace=%file -o '{}' '{}' \"$@\"\n",
-            trace.display(),
-            common::host_binary().display()
-        ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
-    config.binary = wrapper;
-
-    let mut harness = Harness::sharing(config);
-    let tab = harness.open("fresh", &server.url("/form.html"));
-    harness.wait_loaded(tab, "/form.html");
-    let reply = harness
-        .client
-        .devtools(
-            tab,
-            "Network.getCookies",
-            json!({"urls": [server.url("/")]}),
+        let trace = home.path().join("trace.log");
+        let wrapper = home.path().join("traced-host.sh");
+        std::fs::write(
+            &wrapper,
+            format!(
+                "#!/bin/sh\nexec strace -D -f -qq -e trace=%file -o '{}' '{}' \"$@\"\n",
+                trace.display(),
+                common::host_binary().display()
+            ),
         )
-        .wait(DEADLINE);
-    let Ok(Reply::DevTools(result)) = reply else {
-        panic!("{reply:?}");
-    };
-    assert_eq!(result["cookies"], json!([]));
-    assert_eq!(cookies(&harness, tab), "");
-    harness.shutdown();
+        .unwrap();
+        std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+        config.binary = wrapper;
 
-    let log = std::fs::read_to_string(&trace).unwrap();
-    assert!(
-        log.contains("paneflow-browser-host"),
-        "the trace recorded nothing"
-    );
-    let profile_dir = paneflow_home::browser_profiles_dir_in(home.path()).join("fresh");
-    assert!(
-        log.contains(&format!("\"{}", profile_dir.display())),
-        "the trace does not show the engine creating the profile"
-    );
-    assert!(
-        log.contains("--type=renderer") || log.contains("icudtl.dat"),
-        "the trace missed the engine's own reads"
-    );
-    let mut forbidden: Vec<String> = INSTALLED_BROWSER_PATHS
-        .iter()
-        .map(|relative| user_home.join(relative).display().to_string())
-        .collect();
-    forbidden.extend(SYSTEM_BROWSER_PATHS.iter().map(|path| path.to_string()));
-    for line in log.lines() {
-        for path in &forbidden {
-            assert!(
-                !line.contains(&format!("\"{path}")),
-                "the host touched {path}: {line}"
-            );
+        let mut harness = Harness::sharing(config);
+        let tab = harness.open("fresh", &server.url("/form.html"));
+        harness.wait_loaded(tab, "/form.html");
+        let reply = harness
+            .client
+            .devtools(
+                tab,
+                "Network.getCookies",
+                json!({"urls": [server.url("/")]}),
+            )
+            .wait(DEADLINE);
+        let Ok(Reply::DevTools(result)) = reply else {
+            panic!("{reply:?}");
+        };
+        assert_eq!(result["cookies"], json!([]));
+        assert_eq!(cookies(&harness, tab), "");
+        harness.shutdown();
+
+        let log = std::fs::read_to_string(&trace).unwrap();
+        assert!(
+            log.contains("paneflow-browser-host"),
+            "the trace recorded nothing"
+        );
+        let profile_dir = paneflow_home::browser_profiles_dir_in(home.path()).join("fresh");
+        assert!(
+            log.contains(&format!("\"{}", profile_dir.display())),
+            "the trace does not show the engine creating the profile"
+        );
+        assert!(
+            log.contains("--type=renderer") || log.contains("icudtl.dat"),
+            "the trace missed the engine's own reads"
+        );
+        let mut forbidden: Vec<String> = INSTALLED_BROWSER_PATHS
+            .iter()
+            .map(|relative| user_home.join(relative).display().to_string())
+            .collect();
+        forbidden.extend(SYSTEM_BROWSER_PATHS.iter().map(|path| path.to_string()));
+        for line in log.lines() {
+            for path in &forbidden {
+                assert!(
+                    !line.contains(&format!("\"{path}")),
+                    "the host touched {path}: {line}"
+                );
+            }
         }
     }
 }
