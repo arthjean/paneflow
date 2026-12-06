@@ -217,6 +217,8 @@ struct Shared {
     closing: bool,
     next_epoch: u64,
     retiring: HashMap<ObjectId, Retiring>,
+    #[cfg(test)]
+    presented: u64,
 }
 
 struct Inner {
@@ -560,6 +562,8 @@ impl Presenter {
                 closing: false,
                 next_epoch: 0,
                 retiring: HashMap::new(),
+                #[cfg(test)]
+                presented: 0,
             }),
             wake,
             sink,
@@ -794,6 +798,11 @@ impl Presenter {
             }
         }
         self.inner.deliver(outbox);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn presented(&self) -> u64 {
+        self.inner.lock().presented
     }
 
     #[cfg(test)]
@@ -1416,6 +1425,16 @@ fn present_frame(inner: &Arc<Inner>, tab: TabId, outbox: &mut Vec<Outbox>) {
     let Some(frame) = inner.sink.take(tab) else {
         return;
     };
+    #[cfg(test)]
+    let sequence = frame.sequence;
+    present_taken(inner, tab, frame, outbox);
+    #[cfg(test)]
+    {
+        inner.lock().presented = sequence;
+    }
+}
+
+fn present_taken(inner: &Arc<Inner>, tab: TabId, frame: BrowserFrame, outbox: &mut Vec<Outbox>) {
     let (source, slot, generation) = match frame.content {
         FrameContent::Pixels(_) => {
             outbox.push(Outbox::Window(tab, Some(frame)));

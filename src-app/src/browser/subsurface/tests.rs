@@ -248,6 +248,8 @@ impl Harness {
                 .get(&TAB)
                 .is_none_or(VecDeque::is_empty)
         });
+        let sequence = self.sequence;
+        self.wait_for(|presenter| presenter.presented() >= sequence);
     }
 
     fn shared(&mut self, surface: &Arc<SharedSurface>, slot: u32) {
@@ -271,6 +273,8 @@ impl Harness {
                 .get(&TAB)
                 .is_none_or(VecDeque::is_empty)
         });
+        let sequence = self.sequence;
+        self.wait_for(|presenter| presenter.presented() >= sequence);
     }
 
     fn window_commit(&self) {
