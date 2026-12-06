@@ -39,7 +39,7 @@ pub use paneflow_browser_runtime::RuntimeStatus;
 pub use sandbox::descendants;
 pub use sandbox::{SandboxReport, sandbox_report};
 #[cfg(target_os = "macos")]
-pub use sandbox::{command_arguments, command_environment, is_sandboxed};
+pub use sandbox::{command_arguments, command_environment};
 pub use supervisor::{BrowserClient, INSTALL_COMMAND};
 #[cfg(target_os = "macos")]
 pub use surfaces::SurfaceHandle;
