@@ -56,6 +56,8 @@ notes are available on the [GitHub Releases](https://github.com/arthjean/paneflo
 
 ### Fixed
 
+- **`paneflow host status` answers on a host that keeps many finished sessions.** `host.status` listed every session record, so past about 520 finished sessions its reply outgrew the 64 KiB control frame and the call failed (`reply exceeds the 64 KiB control frame limit`). Sessions with a runtime or a process are all still listed; finished ones follow the five-per-workspace window `session.list` already uses, and `resources.sessions_omitted` counts the others.
+
 - **Renaming a tab in the sidebar shows what you type.** The rename field opened a few pixels wide, so the text typed into it was hidden. It now spans the row.
 
 - **An IPC call can target a surface behind another one.** `surface.split` and `surface.focus` used to answer `Surface not found` for a surface that was not the shown one of its pane. They now find it and act on its pane.

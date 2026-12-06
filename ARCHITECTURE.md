@@ -1896,11 +1896,14 @@ streaming follower is refused with `ERR_BUSY` while `session.inspect` and
 `resources` (queued and peak persistence bytes, pending final revisions,
 rejected metadata, staged checkpoints, live runtimes, pending launches,
 connection counts, and per-session tail and input usage), and
-`paneflow host status` prints them. `resources.sessions` lists every session,
-with or without a runtime, and carries each one's terminal memory (resident,
-virtual, compressed and image bytes, and whether compression is supported).
-A session without a runtime reports `runtime` and `memory` as null with
-`memory_unavailable` set to `not_started` or `exited`; a runtime that does
+`paneflow host status` prints them. `resources.sessions` lists every session
+that holds a runtime or a process, and carries each one's terminal memory
+(resident, virtual, compressed and image bytes, and whether compression is
+supported). Finished records follow the window `session.list` uses, the five
+most recent per workspace, and `resources.sessions_omitted` counts the rest,
+so the reply fits one control frame however many finished records the host
+retains. A session without a runtime reports `runtime` and `memory` as null
+with `memory_unavailable` set to `not_started` or `exited`; a runtime that does
 not answer reports `timeout`. The memory reads go out to every runtime
 before any reply is awaited, under one shared 500 ms deadline
 (`MEMORY_USAGE_BUDGET`), so the reply stays bounded however many sessions

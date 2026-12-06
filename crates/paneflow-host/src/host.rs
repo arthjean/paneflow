@@ -295,18 +295,44 @@ pub fn inactive_window(
     mut summaries: Vec<SessionSummary>,
     inactive_per_workspace: usize,
 ) -> Vec<SessionSummary> {
-    summaries.sort_unstable_by_key(|summary| std::cmp::Reverse(summary.manifest.updated_at_ms));
-    let mut seen: HashMap<Option<WorkspaceId>, usize> = HashMap::new();
-    summaries.retain(|summary| {
-        if summary.owns_process() {
-            return true;
+    retain_recent_inactive(&mut summaries, inactive_per_workspace, |summary| {
+        WindowKey {
+            active: summary.owns_process(),
+            workspace: summary.manifest.workspace.clone(),
+            updated_at_ms: summary.manifest.updated_at_ms,
         }
-        let counted = seen.entry(summary.manifest.workspace.clone()).or_default();
-        let keep = *counted < inactive_per_workspace;
-        *counted += 1;
-        keep
     });
     summaries
+}
+
+#[derive(Clone)]
+struct WindowKey {
+    active: bool,
+    workspace: Option<WorkspaceId>,
+    updated_at_ms: u64,
+}
+
+fn retain_recent_inactive<T>(
+    items: &mut Vec<T>,
+    inactive_per_workspace: usize,
+    key: impl Fn(&T) -> WindowKey,
+) -> usize {
+    let mut keyed: Vec<(WindowKey, T)> = items.drain(..).map(|item| (key(&item), item)).collect();
+    keyed.sort_unstable_by_key(|(key, _)| std::cmp::Reverse(key.updated_at_ms));
+    let mut seen: HashMap<Option<WorkspaceId>, usize> = HashMap::new();
+    let mut omitted = 0;
+    for (key, item) in keyed {
+        if !key.active {
+            let counted = seen.entry(key.workspace).or_default();
+            *counted += 1;
+            if *counted > inactive_per_workspace {
+                omitted += 1;
+                continue;
+            }
+        }
+        items.push(item);
+    }
+    omitted
 }
 
 fn without_launch_environment(mut summary: SessionSummary) -> SessionSummary {
@@ -500,9 +526,21 @@ impl SessionHost {
             .values()
             .filter(|record| record.launch.is_some())
             .count();
-        let rows: Vec<(SessionId, ResourceSource)> = sessions
+        let mut rows: Vec<(SessionId, ResourceSource, WindowKey)> = sessions
             .iter()
             .map(|(session, record)| {
+                let (workspace, updated_at_ms) = {
+                    let manifest = record
+                        .manifest
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    (manifest.workspace.clone(), manifest.updated_at_ms)
+                };
+                let key = WindowKey {
+                    active: record.runtime.is_some() || record.owns_process(),
+                    workspace,
+                    updated_at_ms,
+                };
                 let source = match (&record.runtime, &record.completed) {
                     (Some(runtime), _) => ResourceSource::Runtime(runtime.clone()),
                     (None, Some(completed)) => {
@@ -517,13 +555,17 @@ impl SessionHost {
                         MemoryUnavailable::NotStarted,
                     ),
                 };
-                (session.clone(), source)
+                (session.clone(), source, key)
             })
             .collect();
         drop(sessions);
+        let sessions_omitted =
+            retain_recent_inactive(&mut rows, INACTIVE_ROWS_PER_WORKSPACE, |(_, _, key)| {
+                key.clone()
+            });
         let requested: Vec<_> = rows
             .into_iter()
-            .map(|(session, source)| match source {
+            .map(|(session, source, _)| match source {
                 ResourceSource::Runtime(runtime) => {
                     let pending = runtime.request_memory_usage(deadline);
                     (session, Ok((runtime, pending)))
@@ -566,6 +608,7 @@ impl SessionHost {
             live_runtimes,
             pending_launches,
             sessions: per_session,
+            sessions_omitted,
         }
     }
 

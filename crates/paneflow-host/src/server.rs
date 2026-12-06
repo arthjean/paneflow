@@ -1322,6 +1322,7 @@ fn dispatch(
                         "reserved_control": RESERVED_CONTROL_CONNECTIONS,
                     },
                     "sessions": resources.sessions,
+                    "sessions_omitted": resources.sessions_omitted,
                 },
                 "counters": host.work_counters(),
             }))
@@ -4967,5 +4968,62 @@ mod tests {
             let envelope = classify_for(&host, &caller, &json!(1), &params);
             assert_eq!(envelope["result"]["stale"], true, "{caller:?}: {envelope}");
         }
+    }
+
+    #[test]
+    fn host_status_answers_once_its_exited_sessions_outgrow_one_control_frame() {
+        let (_home, host, server) = start();
+        let hello = ClientHello::local("paneflow-host-test");
+        let mut client = HostClient::connect(server.endpoint(), &hello).unwrap();
+        #[cfg(windows)]
+        let (shell, args) = ("cmd.exe", vec!["/Q", "/D", "/C", "exit"]);
+        #[cfg(unix)]
+        let (shell, args) = ("/bin/sh", vec!["-c", "exit 0"]);
+        let params = json!({
+            "shell": shell,
+            "args": args,
+            "cwd": std::env::temp_dir().display().to_string(),
+            "cols": 80,
+            "rows": 24,
+        });
+        const THREADS: usize = 8;
+        const PER_THREAD: usize = 80;
+        std::thread::scope(|scope| {
+            for _ in 0..THREADS {
+                scope.spawn(|| {
+                    for _ in 0..PER_THREAD {
+                        host.create(serde_json::from_value(params.clone()).unwrap())
+                            .unwrap();
+                    }
+                });
+            }
+        });
+        let report_rows = |host: &SessionHost| {
+            let report = host.resource_report();
+            (
+                report.live_runtimes,
+                report.sessions.len() + report.sessions_omitted,
+            )
+        };
+        let deadline = std::time::Instant::now() + Duration::from_secs(120);
+        while report_rows(&host).0 > 0 {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the sessions never exited"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!(report_rows(&host).1, THREADS * PER_THREAD);
+
+        let status = client.call("host.status", json!({})).unwrap();
+
+        let listed = status["resources"]["sessions"].as_array().unwrap().len() as u64;
+        let omitted = status["resources"]["sessions_omitted"].as_u64().unwrap();
+        assert_eq!(listed + omitted, (THREADS * PER_THREAD) as u64);
+        assert!(
+            listed <= crate::host::INACTIVE_ROWS_PER_WORKSPACE as u64,
+            "{listed} rows"
+        );
+        server.stop().unwrap();
     }
 }

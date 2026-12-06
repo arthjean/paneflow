@@ -29,6 +29,7 @@ pub struct ResourceReport {
     pub live_runtimes: usize,
     pub pending_launches: usize,
     pub sessions: Vec<SessionResources>,
+    pub sessions_omitted: usize,
 }
 
 pub fn validate_dimensions(cols: u16, rows: u16) -> Result<(), HostError> {
