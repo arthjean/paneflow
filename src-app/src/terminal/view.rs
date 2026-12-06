@@ -3006,6 +3006,36 @@ mod tests {
     }
 
     #[gpui::test]
+    fn an_instant_notch_reaches_the_engine_with_its_event_not_on_the_next_frame(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (terminal, cx) = scrolled_history_terminal(cx);
+        use_policy(&terminal, cx, paneflow_scroll::Platform::MacOs);
+        let start = published(&terminal, cx);
+        let event = gpui::ScrollEvent {
+            position: gpui::point(gpui::px(40.0), gpui::px(40.0)),
+            delta: gpui::ScrollDelta::Lines(gpui::point(0.0, 3.0)),
+            ..Default::default()
+        };
+        let queued = cx.update(|window, cx| {
+            terminal.update(cx, |view, cx| {
+                view.handle_scroll_wheel(&event, window, cx);
+                view.scroll_motion.accepted_row()
+            })
+        });
+        assert_eq!(
+            queued,
+            Some(start.rows_from_top() - 3),
+            "the handler queues the new row itself, before any frame is drawn"
+        );
+        wait_for_engine(&terminal, cx);
+        assert_eq!(
+            published(&terminal, cx).display_offset,
+            start.display_offset + 3
+        );
+    }
+
+    #[gpui::test]
     fn a_half_multiplier_rests_two_notches_three_rows_away_and_one_notch_two_rows_away(
         cx: &mut gpui::TestAppContext,
     ) {

@@ -208,8 +208,9 @@ layer between the two.
   both sides and clamps the shift to them; a clamped frame is marked in the
   probe (M7), and a side with no row (below the live bottom) never shifts. An
   instant move (macOS notches, `reduce_motion`) never shifts ahead of the
-  engine: the frame waits for the published rows instead of painting a
-  half-way position.
+  engine: the scroll handler sends its row with the event, so the engine has
+  usually published it by the next frame, and a frame that comes first waits
+  for the published rows instead of painting a half-way position.
 - **Rest.** A motion ends once the model rests on a whole row, nothing is left
   to send and the engine publishes that row; only then does the view stop
   asking for frames. Programs that read the wheel keep their own translation

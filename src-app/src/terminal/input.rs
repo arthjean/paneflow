@@ -1473,10 +1473,16 @@ impl TerminalView {
         let behavior =
             self.scroll_motion
                 .input(self.scroll_clock.now_us(), rows_up, kind, phase, published);
-        if behavior.animates() {
-            self.terminal
-                .session_backend()
-                .enable_smooth_scroll_overscan();
+        match behavior {
+            paneflow_scroll::Behavior::Glide | paneflow_scroll::Behavior::Resample(_) => {
+                self.terminal
+                    .session_backend()
+                    .enable_smooth_scroll_overscan();
+            }
+            paneflow_scroll::Behavior::Instant | paneflow_scroll::Behavior::Direct => {
+                self.scroll_frame(cx);
+            }
+            paneflow_scroll::Behavior::ForwardToProgram => {}
         }
         cx.notify();
     }
