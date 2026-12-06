@@ -2,8 +2,8 @@
 
 use paneflow_scroll::generate::{Direction, NotchTrain, Stroke};
 use paneflow_scroll::suite::{
-    FRAME_RATES_HZ, Family, JITTER_LEVELS, NOTCH_GAPS_MS, STROKE_RATES_HZ, frame_clocks,
-    real_trace, suite,
+    FRAME_RATES_HZ, Family, JITTER_LEVELS, NOTCH_GAPS_MS, OS_MOMENTUM, STROKE_RATES_HZ,
+    STROKE_VELOCITY_PX_S, frame_clocks, os_momentum_strokes, real_trace, suite,
 };
 use paneflow_scroll::{
     DeltaKind, FrameRecord, InputRecord, Phase, Source, read_jsonl, write_jsonl,
@@ -171,6 +171,65 @@ fn the_suite_holds_touchpad_strokes_for_every_rate_and_jitter_level_ending_with_
             assert_eq!(trace.events.last().unwrap().phase, Phase::Ended);
         }
     }
+}
+
+#[test]
+fn os_momentum_strokes_decay_after_the_end_for_every_rate_and_jitter_level() {
+    let traces = os_momentum_strokes();
+    assert_eq!(traces.len(), STROKE_RATES_HZ.len() * JITTER_LEVELS.len());
+    assert!(
+        suite()
+            .iter()
+            .all(|trace| trace.family != Family::StrokeMomentum),
+        "Linux never sends an OS momentum tail, so the default suite holds none"
+    );
+    let tail_interval_us = (1_000_000.0 / OS_MOMENTUM.rate_hz).round() as u64;
+    for trace in &traces {
+        assert_eq!(trace.family, Family::StrokeMomentum);
+        assert!(trace.name.starts_with("stroke-momentum-"), "{}", trace.name);
+        assert_eq!(trace.events.first().unwrap().phase, Phase::Started);
+        let ended = trace
+            .events
+            .iter()
+            .position(|event| event.phase == Phase::Ended)
+            .unwrap_or_else(|| panic!("{} has no end", trace.name));
+        let tail = &trace.events[ended + 1..];
+        assert!(
+            tail.len() > 10,
+            "{}: {} momentum events",
+            trace.name,
+            tail.len()
+        );
+        for pair in tail.windows(2) {
+            assert_eq!(pair[0].phase, Phase::Moved);
+            assert!(pair[1].dy <= pair[0].dy + 0.01, "{}", trace.name);
+            let gap = pair[1].t_us - pair[0].t_us;
+            assert!(
+                gap.abs_diff(tail_interval_us) <= 1,
+                "{}: gap {gap}",
+                trace.name
+            );
+        }
+        let last_step_px_s = f64::from(tail.last().unwrap().dy) * OS_MOMENTUM.rate_hz;
+        assert!(
+            last_step_px_s < 2.0 * OS_MOMENTUM.stop_px_s,
+            "{}",
+            trace.name
+        );
+        let first_step_px_s = f64::from(tail[0].dy) * OS_MOMENTUM.rate_hz;
+        assert!(
+            first_step_px_s > 0.9 * STROKE_VELOCITY_PX_S && first_step_px_s <= STROKE_VELOCITY_PX_S,
+            "{}: the tail starts at the stroke's speed, not {first_step_px_s}",
+            trace.name
+        );
+        assert!(trace.duration_us() <= 3_000_000, "{}", trace.name);
+        assert!(trace.events.len() <= 3_000, "{}", trace.name);
+    }
+    let again = os_momentum_strokes();
+    assert_eq!(
+        write_jsonl(&traces[4].events),
+        write_jsonl(&again[4].events)
+    );
 }
 
 #[test]

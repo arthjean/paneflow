@@ -2,16 +2,16 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use paneflow_scroll::metrics::{Expectation, InputMark, RestRule, Targets, marks_from_trace};
-use paneflow_scroll::suite::{full_suite, largest_travel_px};
+use paneflow_scroll::suite::{full_suite, largest_travel_px, os_momentum_strokes};
 use paneflow_scroll::{FrameRecord, InputRecord, read_jsonl, score, write_jsonl};
 use serde::Deserialize;
 use serde_json::json;
 
 const USAGE: &str = "usage:
   scroll-metrics <frame-log.jsonl> --expect <json | @spec.json>
-  scroll-metrics suite list [--json]
-  scroll-metrics suite write <directory>
-  scroll-metrics suite travel-px --line-px <px>
+  scroll-metrics suite list [--json] [--os-momentum]
+  scroll-metrics suite write <directory> [--os-momentum]
+  scroll-metrics suite travel-px --line-px <px> [--os-momentum]
 
 The spec is an object with `start`, `inputs` ([{t_us, distance}]), `surface`,
 `from_us`, `until_us`, `targets` ({m2_max, m6_max}) and `rest` (`nearest` or
@@ -20,6 +20,8 @@ path) with `sign`, `multiplier` and `line_px` (default: the quantum of the first
 frame) to derive them, where `rest` defaults to `onward` for a touchpad trace.
 M2 is the regret: the velocity variation of the painted path minus that of the
 smoothest path any model could paint under the same lag.
+`--os-momentum` adds the strokes followed by an operating system's momentum
+tail (macOS and Windows), which Linux never sends.
 Exit status: 0 every target holds, 1 a target fails, 2 the input is invalid.";
 
 #[derive(Debug, Deserialize)]
@@ -128,11 +130,20 @@ fn score_log(log: &Path, raw_spec: &str) -> ExitCode {
 }
 
 fn suite_command(args: &[String]) -> ExitCode {
-    let traces = match full_suite() {
+    let os_momentum = args.iter().any(|arg| arg == "--os-momentum");
+    let args: Vec<String> = args
+        .iter()
+        .filter(|arg| *arg != "--os-momentum")
+        .cloned()
+        .collect();
+    let mut traces = match full_suite() {
         Ok(traces) => traces,
         Err(error) => return fail(error),
     };
-    match args {
+    if os_momentum {
+        traces.extend(os_momentum_strokes());
+    }
+    match args.as_slice() {
         [command] if command == "list" => {
             for trace in &traces {
                 println!("{}", trace.name);

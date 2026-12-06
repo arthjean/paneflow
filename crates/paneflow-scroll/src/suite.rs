@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use crate::generate::{Direction, FrameClock, NotchTrain, Stroke};
+use crate::generate::{Direction, FrameClock, MomentumStroke, NotchTrain, OsMomentum, Stroke};
 use crate::jsonl::read_jsonl;
 use crate::trace::InputRecord;
 
@@ -13,12 +13,18 @@ pub const NOTCHES_PER_TRAIN: u32 = 10;
 pub const STROKE_DURATION_MS: f64 = 500.0;
 pub const STROKE_VELOCITY_PX_S: f64 = 1_200.0;
 pub const SUITE_SEED: u64 = 0x5C20_11D0_2026_1203;
+pub const OS_MOMENTUM: OsMomentum = OsMomentum {
+    rate_hz: 60.0,
+    decay_per_ms: 0.998,
+    stop_px_s: 20.0,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Family {
     LoneNotch,
     NotchTrain,
     Stroke,
+    StrokeMomentum,
     Real,
 }
 
@@ -28,6 +34,7 @@ impl Family {
             Self::LoneNotch => "lone_notch",
             Self::NotchTrain => "notch_train",
             Self::Stroke => "stroke",
+            Self::StrokeMomentum => "stroke_momentum",
             Self::Real => "real",
         }
     }
@@ -123,6 +130,35 @@ pub fn suite_seeded(base: u64) -> Vec<SuiteTrace> {
                 events: stroke.generate(seed_for(&name)),
                 name,
                 family: Family::Stroke,
+            });
+        }
+    }
+    traces
+}
+
+pub fn os_momentum_strokes() -> Vec<SuiteTrace> {
+    let mut traces = Vec::new();
+    for rate_hz in STROKE_RATES_HZ {
+        for jitter in JITTER_LEVELS {
+            let name = format!(
+                "stroke-momentum-{}hz-jitter{}",
+                rate_hz as u32,
+                percent(jitter)
+            );
+            let stroke = MomentumStroke {
+                stroke: Stroke {
+                    rate_hz,
+                    jitter,
+                    duration_ms: STROKE_DURATION_MS,
+                    velocity_px_s: STROKE_VELOCITY_PX_S,
+                    direction: Direction::IntoHistory,
+                },
+                momentum: OS_MOMENTUM,
+            };
+            traces.push(SuiteTrace {
+                events: stroke.generate(seed_for(&name)),
+                name,
+                family: Family::StrokeMomentum,
             });
         }
     }

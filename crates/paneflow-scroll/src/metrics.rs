@@ -168,6 +168,8 @@ pub struct Verdict {
     pub m7: usize,
     pub m8: usize,
     pub m8_frames: Vec<usize>,
+    pub moving_frames: usize,
+    pub off_quantum_frames: usize,
     pub rest_frame: Option<usize>,
     pub rest_position: Option<f64>,
     pub expected_distance: Option<f64>,
@@ -285,6 +287,13 @@ pub fn score(log: &[FrameRecord], expectation: &Expectation) -> Verdict {
             .map(|position| position + 1)
     });
     let m7 = frames.iter().filter(|frame| frame.clamped).count();
+    let moving_frames = (0..frames.len())
+        .filter(|&index| (frames[index].painted - previous(index)).abs() > POSITION_EPSILON)
+        .count();
+    let off_quantum_frames = frames
+        .iter()
+        .filter(|frame| quantum_offset(frame.painted, frame.quantum) > POSITION_EPSILON)
+        .count();
 
     let mut failures = Vec::new();
     if !m1_frames.is_empty() {
@@ -334,6 +343,8 @@ pub fn score(log: &[FrameRecord], expectation: &Expectation) -> Verdict {
         m7,
         m8: m8_frames.len(),
         m8_frames,
+        moving_frames,
+        off_quantum_frames,
         rest_frame: rest,
         rest_position,
         expected_distance,

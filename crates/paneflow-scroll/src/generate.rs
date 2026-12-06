@@ -131,6 +131,51 @@ impl Stroke {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OsMomentum {
+    pub rate_hz: f64,
+    pub decay_per_ms: f64,
+    pub stop_px_s: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MomentumStroke {
+    pub stroke: Stroke,
+    pub momentum: OsMomentum,
+}
+
+impl MomentumStroke {
+    pub fn generate(&self, seed: u64) -> Vec<InputRecord> {
+        let mut records = self.stroke.generate(seed);
+        let lifted_us = records.last().map_or(0, |record| record.t_us) as f64;
+        let sign = self.stroke.direction.sign();
+        let interval_us = 1_000_000.0 / self.momentum.rate_hz;
+        let decay_per_us = self.momentum.decay_per_ms.ln() / 1_000.0;
+        let velocity_at =
+            |elapsed_us: f64| self.stroke.velocity_px_s * (decay_per_us * elapsed_us).exp();
+        let travelled_at = |elapsed_us: f64| {
+            self.stroke.velocity_px_s * ((decay_per_us * elapsed_us).exp() - 1.0)
+                / (decay_per_us * 1_000_000.0)
+        };
+        let mut elapsed_us = 0.0_f64;
+        let mut emitted_px = 0.0_f64;
+        while velocity_at(elapsed_us) >= self.momentum.stop_px_s {
+            elapsed_us += interval_us;
+            let step = (travelled_at(elapsed_us) - emitted_px) as f32;
+            emitted_px += f64::from(step);
+            records.push(InputRecord {
+                t_us: (lifted_us + elapsed_us).round() as u64,
+                kind: DeltaKind::Pixels,
+                dx: 0.0,
+                dy: step * sign,
+                phase: Phase::Moved,
+                source: Source::Touchpad,
+            });
+        }
+        records
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FrameClock {
     pub hz: f64,
 }

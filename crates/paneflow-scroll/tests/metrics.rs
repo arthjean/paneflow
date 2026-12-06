@@ -215,6 +215,48 @@ fn the_tool_names_the_line_that_is_not_json() {
 }
 
 #[test]
+fn frames_that_move_and_frames_off_a_row_are_counted() {
+    let log = glide(&[17.0, 17.0, 25.5, 51.0]);
+    let verdict = score(&log, &expect(&[(0, 3.0 * ROW)]));
+    assert_eq!(verdict.moving_frames, 3);
+    assert_eq!(verdict.off_quantum_frames, 1);
+    let instant = score(&glide(&[51.0, 51.0]), &expect(&[(0, 3.0 * ROW)]));
+    assert_eq!(instant.moving_frames, 1);
+    assert_eq!(instant.off_quantum_frames, 0);
+}
+
+#[test]
+fn the_tool_adds_the_os_momentum_strokes_only_when_asked() {
+    let names = |extra: &[&str]| {
+        let listed = tool().args(["suite", "list"]).args(extra).output().unwrap();
+        assert!(listed.status.success());
+        String::from_utf8_lossy(&listed.stdout).into_owned()
+    };
+    let plain = names(&[]);
+    assert!(!plain.contains("stroke-momentum-"), "{plain}");
+    let with_momentum = names(&["--os-momentum"]);
+    assert!(
+        with_momentum
+            .lines()
+            .any(|name| name == "stroke-momentum-125hz-jitter50"),
+        "{with_momentum}"
+    );
+    assert!(with_momentum.lines().any(|name| name == "notch-lone"));
+    let travel = |extra: &[&str]| -> f64 {
+        let output = tool()
+            .args(["suite", "travel-px", "--line-px", "17"])
+            .args(extra)
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&output.stdout)
+            .trim()
+            .parse()
+            .unwrap()
+    };
+    assert!(travel(&["--os-momentum"]) > travel(&[]));
+}
+
+#[test]
 fn the_tool_lists_and_writes_the_suite() {
     let listed = tool().args(["suite", "list"]).output().unwrap();
     assert!(listed.status.success());

@@ -19,7 +19,7 @@ pub mod x11_scroll;
 
 pub use fling::{Fling, FlingTuning};
 pub use frame::FrameRecord;
-pub use generate::{Direction, FrameClock, NotchTrain, Rng, Stroke};
+pub use generate::{Direction, FrameClock, MomentumStroke, NotchTrain, OsMomentum, Rng, Stroke};
 pub use jsonl::{LoadError, read_jsonl, write_jsonl};
 pub use metrics::{Expectation, InputMark, Targets, Verdict, score};
 pub use motion::{Grid, Sample};
