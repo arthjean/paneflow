@@ -134,6 +134,7 @@ pub struct TabEntry {
     pub engine_loading: bool,
     pub load_progress: u16,
     pub presented: bool,
+    pub device_scale_factor: Option<f32>,
     pub in_window: bool,
     pub presentation_failure: Option<String>,
     pub path: PresentationPath,
@@ -187,6 +188,7 @@ impl TabEntry {
             engine_loading: false,
             load_progress: 0,
             presented: false,
+            device_scale_factor: None,
             in_window: false,
             presentation_failure: None,
             path: PresentationPath::CpuBySetting,
@@ -225,6 +227,7 @@ impl TabEntry {
         match event {
             Event::LoadStarted { url, .. } => {
                 self.state = TabState::Loading;
+                self.crash = None;
                 self.load_progress = 0;
                 self.notice_current = false;
                 self.pending = None;
@@ -820,6 +823,28 @@ mod tests {
         assert_eq!(page.entries[0].line, Some(14));
         assert_eq!(page.entries[0].column, Some(23));
         assert!(page.entries[0].text.starts_with("TypeError"));
+    }
+
+    #[test]
+    fn a_page_reloaded_after_its_engine_stopped_is_no_longer_reported_crashed() {
+        let mut tab = entry();
+        tab.apply(&Event::Crashed {
+            tab: TabId(1),
+            reason: "The browser engine stopped. Reload to restart it.".into(),
+        });
+        assert_eq!(tab.state, TabState::Crashed);
+        assert!(tab.crash.is_some());
+        tab.apply(&Event::LoadStarted {
+            tab: TabId(1),
+            url: "http://127.0.0.1:8765/video.html".into(),
+        });
+        tab.apply(&Event::Loaded {
+            tab: TabId(1),
+            url: "http://127.0.0.1:8765/video.html".into(),
+            http_status: 200,
+        });
+        assert_eq!(tab.state, TabState::Loaded);
+        assert_eq!(tab.crash, None);
     }
 
     #[test]

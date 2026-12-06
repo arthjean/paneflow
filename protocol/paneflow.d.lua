@@ -446,6 +446,7 @@ paneflow.browser.back = function(params) end
 ---@class paneflow.browser.claim.result
 ---@field composition "none"|"subsurface"|"window"
 ---@field composition_reason? string
+---@field device_scale_factor? number
 ---@field drivable boolean
 ---@field fallback_reason? string
 ---@field owner table

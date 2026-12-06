@@ -3285,6 +3285,14 @@
                   "null"
                 ]
               },
+              "device_scale_factor": {
+                "description": "The device scale factor the page is rendered at, while the tab is shown in a pane or the dock",
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
               "drivable": {
                 "description": "True when the caller owns the tab and may drive it",
                 "type": "boolean"
@@ -3761,6 +3769,14 @@
                   "null"
                 ]
               },
+              "device_scale_factor": {
+                "description": "The device scale factor the page is rendered at, while the tab is shown in a pane or the dock",
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
               "drivable": {
                 "description": "True when the caller owns the tab and may drive it",
                 "type": "boolean"
@@ -4050,6 +4066,14 @@
             "description": "Why the window draws the page instead of the compositor, or, with composition subsurface, why the page sits above the window instead of below it",
             "type": [
               "string",
+              "null"
+            ]
+          },
+          "device_scale_factor": {
+            "description": "The device scale factor the page is rendered at, while the tab is shown in a pane or the dock",
+            "format": "double",
+            "type": [
+              "number",
               "null"
             ]
           },
