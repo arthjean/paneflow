@@ -102,6 +102,7 @@ reap() {
 session="${XDG_SESSION_TYPE:-unknown}"
 display_server=x11
 [ -n "${WAYLAND_DISPLAY:-}" ] && display_server=wayland
+[ "$(uname -s)" = Darwin ] && display_server=quartz
 window_env=()
 if [ "$window" = x11 ]; then
   [ -n "${DISPLAY:-}" ] || { echo "--x11 needs an X display, and DISPLAY is not set" >&2; exit 2; }
@@ -195,7 +196,7 @@ run_one() {
   work=$(mktemp -d)
   (
     cd "$work"
-    exec env "${window_env[@]}" PANEFLOW_HOME="$home" PANEFLOW_NO_TELEMETRY=1 PANEFLOW_LATENCY_PROBE=1 \
+    exec env ${window_env[@]+"${window_env[@]}"} PANEFLOW_HOME="$home" PANEFLOW_NO_TELEMETRY=1 PANEFLOW_LATENCY_PROBE=1 \
       PANEFLOW_LATENCY_SELF_TYPE=1 PANEFLOW_LATENCY_ARM="$arm" PANEFLOW_LATENCY_URL="$url" \
       PANEFLOW_LATENCY_OUT="$out/$file" PANEFLOW_LATENCY_CONTAINER="$container" RUST_LOG=warn "$app"
   ) >"$log" 2>&1 &
