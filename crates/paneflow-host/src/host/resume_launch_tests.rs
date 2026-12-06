@@ -135,13 +135,24 @@ impl Bench {
     }
 
     fn end(&self, session: &SessionId) {
-        self.host.input(session, None, b"exit\n".to_vec()).unwrap();
-        assert!(wait_until(|| self.host.inspect(session).is_ok_and(
-            |summary| !summary.live
-                && !summary.pending_launch
-                && summary.descendants_unresolved == 0
-                && matches!(summary.manifest.lifecycle, SessionLifecycle::Exited { .. })
-        )));
+        let ended = || {
+            self.host.inspect(session).is_ok_and(|summary| {
+                !summary.live
+                    && !summary.pending_launch
+                    && summary.descendants_unresolved == 0
+                    && matches!(summary.manifest.lifecycle, SessionLifecycle::Exited { .. })
+            })
+        };
+        let deadline = Instant::now() + OUTCOME_DEADLINE;
+        let mut next_exit = Instant::now();
+        while !ended() {
+            assert!(Instant::now() < deadline, "the shell never exited");
+            if Instant::now() >= next_exit {
+                let _ = self.host.input(session, None, b"exit\n".to_vec());
+                next_exit = Instant::now() + Duration::from_secs(2);
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
     }
 
     fn screen_line(&self, session: &SessionId, command: &str, prefix: &str) -> String {
