@@ -203,7 +203,7 @@ impl PaneFlowApp {
                 self.browser_clear_row(ink, cx),
             );
         page = page.child(section(ink, "History", history, &mut first));
-        if cfg!(target_os = "linux") {
+        if cfg!(any(target_os = "linux", target_os = "macos")) {
             let performance = SearchCard::new().row(
                 &search::BROWSER_GPU_PRESENTATION,
                 self.browser_switch(
