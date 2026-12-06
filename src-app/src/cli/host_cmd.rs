@@ -225,11 +225,10 @@ fn stop(home: &Path, force: bool) -> Result<i32, CliError> {
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
-    #[cfg(unix)]
     #[test]
     fn status_reports_a_host_with_every_connection_slot_taken_as_busy() {
         let home = tempfile::tempdir().expect("home");

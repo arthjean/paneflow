@@ -521,7 +521,14 @@ fn reporter_path(command: &str) -> Option<PathBuf> {
         Some(quote) => &prefix[quote + 1..],
         None => prefix.trim_start(),
     };
-    Some(PathBuf::from(format!("{directory}{HOOK_HELPER}")))
+    let extension = if command[at + HOOK_HELPER.len()..].starts_with(".exe") {
+        ".exe"
+    } else {
+        ""
+    };
+    Some(PathBuf::from(format!(
+        "{directory}{HOOK_HELPER}{extension}"
+    )))
 }
 
 fn install_integration_at(
@@ -1568,6 +1575,20 @@ mod tests {
             serde_json::from_slice(&std::fs::read(&paths.codex_hooks).expect("hooks"))
                 .expect("hooks JSON");
         assert!(hooks["hooks"]["Stop"].is_array(), "{hooks}");
+    }
+
+    #[test]
+    fn a_reporter_path_keeps_the_windows_executable_suffix_of_the_hook_command() {
+        assert_eq!(
+            reporter_path(r#""C:\Users\a\.paneflow\bin\paneflow-ai-hook.exe" claude stop"#),
+            Some(PathBuf::from(
+                r"C:\Users\a\.paneflow\bin\paneflow-ai-hook.exe"
+            ))
+        );
+        assert_eq!(
+            reporter_path("'/home/a/.paneflow/bin/paneflow-ai-hook' claude stop"),
+            Some(PathBuf::from("/home/a/.paneflow/bin/paneflow-ai-hook"))
+        );
     }
 
     #[test]

@@ -334,7 +334,7 @@ fn a_killed_host_resumes_the_program_in_bash_with_its_exact_argv_and_hands_it_th
 
     let (dump, pid) = bench.dump();
     assert_eq!(dump, exact_argv());
-    let cmdline = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+    let cmdline = process_arguments(pid);
     assert!(cmdline.starts_with(b"paneflow-session-fixture\0argv-dump\0"));
 
     let summary = bench.summary_until(
@@ -569,7 +569,7 @@ fn fish_delivers_the_same_exact_argv_after_a_config_that_never_sees_the_handoff(
         checked.lines().all(|line| line == "checked"),
         "config.fish saw a resume variable: {checked}"
     );
-    let environ = std::fs::read(format!("/proc/{pid}/environ")).unwrap_or_default();
+    let environ = process_environment(pid);
     let path = environ
         .split(|byte| *byte == 0)
         .find_map(|entry| entry.strip_prefix(b"PATH="))
@@ -691,8 +691,83 @@ fn self_reporting_argv(work: &str) -> [String; 4] {
     ]
 }
 
+#[cfg(target_os = "linux")]
+fn process_arguments(pid: u32) -> Vec<u8> {
+    std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default()
+}
+
+#[cfg(target_os = "linux")]
+fn process_environment(pid: u32) -> Vec<u8> {
+    std::fs::read(format!("/proc/{pid}/environ")).unwrap_or_default()
+}
+
+#[cfg(target_os = "macos")]
+fn process_arguments(pid: u32) -> Vec<u8> {
+    procargs(pid)
+        .map(|(arguments, _)| arguments)
+        .unwrap_or_default()
+}
+
+#[cfg(target_os = "macos")]
+fn process_environment(pid: u32) -> Vec<u8> {
+    procargs(pid)
+        .map(|(_, environment)| environment)
+        .unwrap_or_default()
+}
+
+#[cfg(target_os = "macos")]
+fn procargs(pid: u32) -> Option<(Vec<u8>, Vec<u8>)> {
+    let pid = libc::c_int::try_from(pid).ok()?;
+    let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
+    let mut size: libc::size_t = 0;
+    let probed = unsafe {
+        libc::sysctl(
+            mib.as_mut_ptr(),
+            3,
+            std::ptr::null_mut(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if probed != 0 || size == 0 {
+        return None;
+    }
+    let mut buffer = vec![0u8; size];
+    let read = unsafe {
+        libc::sysctl(
+            mib.as_mut_ptr(),
+            3,
+            buffer.as_mut_ptr().cast(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if read != 0 {
+        return None;
+    }
+    buffer.truncate(size);
+    let count = usize::try_from(i32::from_ne_bytes(buffer.get(..4)?.try_into().ok()?)).ok()?;
+    let rest = buffer.get(4..)?;
+    let after_path = rest.iter().position(|byte| *byte == 0)?;
+    let start = after_path + rest[after_path..].iter().position(|byte| *byte != 0)?;
+    let mut fields = rest[start..].split(|byte| *byte == 0);
+    let mut arguments = Vec::new();
+    for _ in 0..count {
+        arguments.extend_from_slice(fields.next()?);
+        arguments.push(0);
+    }
+    let mut environment = Vec::new();
+    for field in fields.take_while(|field| !field.is_empty()) {
+        environment.extend_from_slice(field);
+        environment.push(0);
+    }
+    Some((arguments, environment))
+}
+
 fn cmdline_of(pid: u32) -> Vec<String> {
-    let raw = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+    let raw = process_arguments(pid);
     let mut elements: Vec<String> = raw
         .split(|byte| *byte == 0)
         .map(|element| String::from_utf8_lossy(element).into_owned())

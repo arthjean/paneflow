@@ -392,8 +392,12 @@ pub enum OwnerExit {
 impl OwnerExit {
     pub fn arm(owner: ProcessStamp) -> Self {
         let still_owner = || paneflow_peer::process_start_time(owner.pid) == Some(owner.started_at);
+        #[cfg(windows)]
+        let running = |signal: &ExitSignal| !signal.has_exited();
+        #[cfg(not(windows))]
+        let running = |_: &ExitSignal| true;
         match ExitSignal::open(owner.pid) {
-            Ok(signal) if still_owner() => Self::Watch(signal, owner),
+            Ok(signal) if still_owner() && running(&signal) => Self::Watch(signal, owner),
             Ok(_) => Self::Gone,
             Err(_) if !still_owner() => Self::Gone,
             Err(error) => {
@@ -629,6 +633,7 @@ mod tests {
         let pid = child.id();
         let started_at = paneflow_peer::process_start_time(pid).unwrap_or(1);
         child.wait().unwrap();
+        drop(child);
         let exit = OwnerExit::arm(ProcessStamp { pid, started_at });
         assert!(!exit.is_watched());
         assert_eq!(exit.wait(), ExitObservation::AlreadyGone);
