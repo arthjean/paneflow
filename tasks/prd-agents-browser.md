@@ -44,6 +44,7 @@
 | 2.39 | 2026-12-05 | Arthur Jean | EP-007 proven in CI: PR #189 and the dry-run of `browser-runtime.yml` (signed, notarised, stapled, minisigned with a throwaway key). US-042, US-043 and US-047 `IN_REVIEW`. |
 | 2.40 | 2026-12-06 | Arthur Jean | EP-007 reviewed (tier deep) and certified `DONE` with US-042, US-043 and US-047. Three defects fixed with the review: the window's Mach receiver released port names a forged plain message chose, the macOS GPU path stretched a frame of the previous size over the page, and `verify-macos-signatures.sh` dropped the team requirement on an empty `--team-id`. See "EP-007 review". |
 | 2.41 | 2026-12-06 | Arthur Jean | EP-008 run on the Scaleway Mac against a debug build: US-049, US-050 and US-051 proven, and A10 and A13 marked for macOS (see "macOS validation report"). Departures: a HiDPI virtual display stands in for the Retina panel and the external monitor; the agent drives tabs through `paneflow browser`, since the MCP server is gone; the live GPU fallback is a host started without GPU frames, the transfer failure staying a unit test. Fixed on the way: `paneflow browser` printed page text to agents without the untrusted fence, keys reached macOS pages without their macOS key code, a reload from the toolbar kept the crash page, the crash text quoted an unrelated Chromium log line, and the GPU setting was hidden on macOS; `device_scale_factor` joins `browser.status`, and the host's test helpers read processes and sockets on macOS too. Then US-048 and US-052 on the notarised dry-run build from `main`, once PR #190 had made `main` green (16 tests it had never run on Windows, macOS and aarch64), with `browser-runtime-v0.3.0` to `v0.3.2`: install, Gatekeeper and code signature, an altered archive refused, update, rollback and a `.dmg` update. Departures: the altered archive comes through a loopback feed, the rollback through a staged host replaced by a failing script, and the `.dmg` update between two builds that both report 0.20.0. PR #192 fixes the release dry run's auto-update e2e, which took a browser runtime release for the previous application release. EP-008 is IN_REVIEW. |
+| 2.42 | 2026-12-06 | Arthur Jean | EP-008 reviewed (tier deep) and certified `DONE` with US-048 to US-052. Arthur accepted that US-049 to US-051 were proven on a debug build rather than the notarised one, noted beside the Definition of Done. Fixed with the review: the crash page said "Reload" twice with a doubled period, and an unused macOS re-export of `is_sandboxed`. |
 | 2.12 | 2026-11-27 | Arthur Jean | EP-005's third rework, for the third review's findings: a browser view follows the window it is drawn in (R1), a cleared atlas lets go of every page texture it holds (R2), presenters stop before GPUI's connection closes at quit (a crash the rework found), and the five non-blocking findings are fixed; see "EP-005 third rework". |
 | 2.9 | 2026-11-27 | Arthur Jean | EP-005's second review (tier deep, fresh agent, no product code changed): two blocking defects found and proven by probes, so the epic stays IN_REVIEW. The window's atlas hands a slot back to the host without releasing its Vulkan ownership, and samples it again without acquiring it, when a page stops being current with no successor or its image is dropped; and a presenter dropped right after a detach returns held slots to the host before the compositor releases them. US-031, US-033, US-058 and US-063 go back to implementation; the nine other stories are certified DONE. See "EP-005 second review". |
 | 2.7 | 2026-11-27 | Arthur Jean | EP-005 reviewed (tier deep) and certified: two defects that left a page blank after its subsurface went away were fixed in the review, each reproduced live before the fix and proven after it ("EP-005 review"). |
@@ -2156,7 +2157,7 @@ Gates after the last change, on the Mac: `cargo fmt --check` (workspace and host
 
 Everything that needs a Mac, run in one pass on a bare-metal Apple Silicon Mac rented from Scaleway. No Linux or Windows check belongs here.
 
-**Definition of Done:** each story below is proven on an Apple Silicon Mac running a notarised build, and this PRD contains a section "macOS validation report" with one dated entry per story naming the machine, macOS version and build; every defect found is fixed in this epic or recorded as a blocker on the story it belongs to; assumptions A10 and A13 are marked for macOS.
+**Definition of Done:** each story below is proven on an Apple Silicon Mac running a notarised build, and this PRD contains a section "macOS validation report" with one dated entry per story naming the machine, macOS version and build; every defect found is fixed in this epic or recorded as a blocker on the story it belongs to; assumptions A10 and A13 are marked for macOS. (Departure accepted by Arthur on 2026-12-06 at the EP-008 review: US-049, US-050 and US-051 were proven on a debug build of the same changes; the notarised build from `e6d22896`, which contains them, was observed for US-048 and US-052, its GPU path, Seatbelt sandbox, code signature and page load included.)
 
 #### US-048: Install and start the runtime on macOS
 **Description:** As a macOS user, I want the browser engine to install and start sandboxed from a notarised download.
@@ -2294,10 +2295,42 @@ Local evidence: `tasks/evidence/agents-browser/ep008/` (screenshots, the agent t
 Open after this pass, not blocking a criterion:
 
 - **Turning GPU presentation off and on in one session keeps that session on the CPU path.** A host started while the setting was off has no GPU frames; when the setting comes back on, its refusal counts as a session fallback (US-034), so every later tab of the session falls back until Paneflow restarts. The reason is shown and the page still displays.
-- **The crash text says "Reload" twice** ("The browser engine stopped. Reload to restart it. (exit status: 0). Reload to start the page again."): `HOST_STOPPED_MESSAGE` carries the hint that the crash page appends.
+- ~~**The crash text says "Reload" twice**~~ ("The browser engine stopped. Reload to restart it. (exit status: 0). Reload to start the page again."): fixed at the EP-008 review, see below.
 - **The `paneflow-conductor` skill does not mention `paneflow browser`**, so an agent finds it only through `--help`.
 - **A runtime update rolled back leaves no notice in the window.** The rollback is logged and the tab loads on the previous runtime, but nothing tells the user an update was refused.
 - **A loopback feed keeps the release page as the prompt's source.** With `PANEFLOW_BROWSER_RUNTIME_FEED` on loopback, the install prompt still names the GitHub release page the feed declares, not the address the archive comes from.
+
+#### EP-008 review
+
+Reviewed 2026-12-06 (tier deep: page text reaching agents, the sandbox report, key input crossing into the sandboxed host, signed runtime install and rollback) in a fresh session on the same Scaleway Mac (Mac16,10, Apple M4, macOS 27.2.1 26B131), against `main` at `78a6e31b`. The epic's code is PR #191 (`1e8148db..e6d22896`, nine commits on `feat/macos-browser-validation`), PR #193 (this report) and PR #192 (the previous-release fix and a host test); PR #190, which made `main` green first, is a prerequisite outside the epic. The fixes below are uncommitted.
+
+**Verdict: EP-008 is DONE.** US-048 to US-052 are certified `DONE`: every criterion is `MANUAL_PROVEN` by the dated entry of the "macOS validation report", and the code fixes found on the way are `PASS` through their entry points; the Definition of Done holds with the departure Arthur accepted (US-049 to US-051 on a debug build, noted beside it); no blocking finding remains.
+
+Reachability of the epic's code, from the real roots:
+
+- `mac_keys::native_key`: `input::deliver`, the host's handler for every `Input::Key` from the window, under `cfg!(target_os = "macos")`; unit tests in `mac_keys.rs`, and the `surface` select and Escape tests that failed in EP-007's review now pass in the host suite.
+- `device_scale_factor`: `BrowserView` calls `Control::set_device_scale_factor` with each new `View` it presents; `Inner::describe` reports it only while the tab is presented, in `browser.status`, `browser.list` and `browser.claim` (`protocol/api-v1.json`), and `tab_line` prints it in `paneflow browser status`.
+- The crash cleared on a new load: `TabEntry::apply` on `Event::LoadStarted`.
+- `is_engine_log_line`: `start_failure`, reached from `host_gone` when the host exits on its own.
+- The macOS sandbox report: `Engine::status` → `sandbox_report`, served off the GPUI thread through `IpcReply::Deferred`.
+- The fenced CLI output: `Commands::Browser(BrowserArgs)` → `browser_cmd::run` → `rendered`, the same rule as `paneflow ls` (`read_cmds.rs`).
+- The GPU presentation setting on macOS: `settings/tabs/browser.rs` and the search index under `cfg(any(linux, macos))`.
+
+Findings fixed at this review:
+
+- **The crash page said "Reload" twice, with a doubled period after a graceful stop** (`src-app/src/browser/render.rs`). The host-stopped reason already ends with `HOST_STOPPED_MESSAGE`'s "Reload to restart it.", and the page appended ". Reload to start the page again." to every reason ("...restart it.. Reload to start the page again."). Non-blocking, found by the epic and listed open by its report; fixed: `crash_text` appends the hint only to a reason that does not already carry `HOST_STOPPED_MESSAGE`, and never doubles a period. Test: `browser::tests::a_crash_page_offers_the_reload_once_and_never_doubles_a_period`. Not observed on screen.
+- **`paneflow_browser_client` re-exported `is_sandboxed` on macOS with no caller outside its crate** (`crates/paneflow-browser-client/src/lib.rs`). Removed from the re-export; `sandbox_report` still uses it.
+
+Non-blocking findings left open:
+
+- **`mac_keys` maps F21 to F24 to key code 0, which is the A key on macOS** (`FUNCTION_KEY_CODES` has 20 entries, the range check allows 24). No Mac keyboard has those keys.
+- **A page-controlled error text reaches standard error unfenced.** `paneflow browser` fences what it prints on standard output; an error such as an `evaluate` exception message goes to standard error as plain text.
+
+Outside the epic, left as recorded by the report: a GPU setting turned off then on keeps the session on the CPU path (US-034's session fallback); a refused runtime update is only logged (US-038's "reported once" is met by the log); the `paneflow-conductor` skill does not name `paneflow browser`; a loopback feed's prompt names the feed's release page.
+
+Evidence read for this review: the local evidence under `tasks/evidence/agents-browser/ep008/` (status, code signature, altered-archive directory, `lsof`, refusal, the fenced agent transcript, the state files of the update and rollback, the resize series and its report, the crash capture before the fix). Pull requests #191 and #192 are green on every required job, the Linux and Windows legs included.
+
+Gates after the last change, on the Mac: `cargo fmt --check` (workspace and host); `cargo clippy --workspace --all-targets --locked -- -D warnings` and the host's clippy; `cargo nextest run --workspace --locked --profile ci`: 6704 passed, 1 failed outside the epic (`validates_the_reviewed_linux_bundle_as_one_unit`, which needs the Linux libghostty archive this Mac does not fetch); a first run also failed ten source-reading tests on binaries built in a deleted worktree, fixed by `cargo clean -p` of their six crates; the host suite with `PANEFLOW_EXPECT_GPU_FRAMES=1`: 118 of 118 passed, `lifecycle::the_host_accepts_only_its_parent_process` (open since EP-007's review), the `/proc` and `strace` tests now ported to macOS, and the select and Escape `surface` tests included; `scripts/check-test-wallclock.sh`. `scripts/test-ci-scripts.sh` (changed by PR #192) needs bash 4 and was not run on the Mac; it passed in PR #192's `Tests (Linux x86_64)`. Windows and Linux code of the epic were verified by CI, not on hardware.
 
 ---
 
