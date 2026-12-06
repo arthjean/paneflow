@@ -2128,7 +2128,13 @@ fn probe_scroll_frame(
         requested: element.scroll_target.is_some_and(|target| target.requested),
         scale: scale_factor,
     });
-    track.painted(painted, target, at_us);
+    track.painted(
+        painted,
+        target,
+        element.scroll_target.is_some_and(|target| target.requested)
+            || view.scroll_motion.is_active(),
+        at_us,
+    );
     view.scroll_probe.set(track);
 }
 

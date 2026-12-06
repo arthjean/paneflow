@@ -233,7 +233,7 @@ impl TerminalTrack {
         self.armed
     }
 
-    pub(crate) fn painted(&mut self, painted: f64, target: f64, at_us: u64) {
+    pub(crate) fn painted(&mut self, painted: f64, target: f64, in_motion: bool, at_us: u64) {
         let still = self
             .last_painted
             .is_some_and(|last| (last - painted).abs() <= POSITION_EPSILON);
@@ -242,7 +242,7 @@ impl TerminalTrack {
         }
         let on_target = (painted - target).abs() <= POSITION_EPSILON;
         let stale = at_us.saturating_sub(self.still_since_us) >= STALE_AFTER_US;
-        if still && (on_target || stale) {
+        if still && ((on_target && !in_motion) || stale) {
             self.armed = false;
         }
         self.last_painted = Some(painted);
@@ -355,11 +355,11 @@ mod tests {
     fn the_track_disarms_once_two_frames_rest_on_the_target() {
         let mut track = TerminalTrack::default();
         track.arm();
-        track.painted(68.0, 119.0, 16_000);
+        track.painted(68.0, 119.0, false, 16_000);
         assert!(track.armed());
-        track.painted(119.0, 119.0, 32_000);
+        track.painted(119.0, 119.0, false, 32_000);
         assert!(track.armed(), "the rest frame is recorded before disarming");
-        track.painted(119.0, 119.0, 48_000);
+        track.painted(119.0, 119.0, false, 48_000);
         assert!(!track.armed());
     }
 
@@ -367,13 +367,28 @@ mod tests {
     fn a_view_held_off_its_target_disarms_once_it_has_been_still_for_a_while() {
         let mut track = TerminalTrack::default();
         track.arm();
-        track.painted(0.0, 51.0, 0);
-        track.painted(0.0, 51.0, 100_000);
+        track.painted(0.0, 51.0, false, 0);
+        track.painted(0.0, 51.0, false, 100_000);
         assert!(
             track.armed(),
             "an engine that has not published yet is still observed"
         );
-        track.painted(0.0, 51.0, 600_000);
+        track.painted(0.0, 51.0, false, 600_000);
+        assert!(!track.armed());
+    }
+
+    #[test]
+    fn a_view_still_on_its_target_stays_armed_while_its_motion_is_in_flight() {
+        let mut track = TerminalTrack::default();
+        track.arm();
+        track.painted(119.5, 119.5, true, 16_000);
+        track.painted(119.5, 119.5, true, 32_000);
+        assert!(
+            track.armed(),
+            "a stroke waiting out its quiet window, or a row the engine has not published, still owes its rest frame"
+        );
+        track.painted(119.0, 119.0, false, 48_000);
+        track.painted(119.0, 119.0, false, 64_000);
         assert!(!track.armed());
     }
 }
