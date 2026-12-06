@@ -6,28 +6,45 @@ root=$(pwd -P)
 
 usage() {
   cat >&2 <<'EOF'
-usage: scripts/check-scroll-smoothness.sh [--record-only] [--out <dir>] [--only <regex>] [--policy <name>] [--view <name>] [--idle-seconds <n>] [--keep-running] [--skip-pixels] [--headed-wheel]
+usage: scripts/check-scroll-smoothness.sh [--native-display] [--reduce-motion] [--record-only] [--out <dir>] [--only <regex>] [--policy <name>] [--view <name>] [--idle-seconds <n>] [--keep-running] [--skip-pixels] [--headed-wheel]
 
-Builds the debug desktop, runs it on an Xvfb display with Mesa lavapipe and an
-isolated PANEFLOW_HOME, prints numbered lines into a terminal pane, replays
+Builds the debug desktop, runs it on an Xvfb display with Mesa lavapipe (or on
+the machine's own display with --native-display) and an isolated PANEFLOW_HOME,
+prints numbered lines into a terminal pane, replays
 every trace of the paneflow-scroll suite through debug.scroll_replay, scores
 the frame probe with scroll-metrics and writes report.json (M1 to M8 per
-trace, the measured frame interval and I1, whose window before the suite
+trace, with the frames that moved and the frames painted off a whole quantum, the measured frame interval and I1, whose window before the suite
 starts once the desktop renders at most once in 3 s) under
 tasks/evidence/smooth-scroll/<date>/ (local, untracked evidence). The pixel
 oracle then reaches one scroll position by two routes (one 6-line wheel notch
 moved instantly under reduce_motion, the same notch glided with reduce_motion
-off), requires the probe to show no intermediate frame on the instant route and
-at least one on the glided route, captures the display at rest after each with
-agent-desktop (ImageMagick import when agent-desktop cannot capture, its error
-code kept as agent-desktop-error.json), once the terminal scrollbar has held and
-faded out, and requires 0 differing pixels, counted exactly per pixel.
+off; under the macos policy, whose notches never glide, a 6-line touchpad stroke
+resampled instead), requires the probe to show no intermediate frame on the
+instant route and at least one on the glided route, captures the display (the
+desktop's window with --native-display) at rest after each with agent-desktop
+(ImageMagick import, or screencapture on macOS, when agent-desktop cannot
+capture, its error code kept as agent-desktop-error.json), once the terminal
+scrollbar has held and faded out, and requires 0 differing pixels, counted
+exactly per pixel (ImageMagick, or sips and cmp on macOS).
 
+  --native-display  run on the current display instead of Xvfb: macOS, or a Linux
+                    X11 or Wayland session. The policy defaults to the platform's own
+                    (macos, wayland or x11). On macOS agent-desktop must hold the
+                    Accessibility and Screen Recording permissions, or the run stops
+                    before it builds and names the app to grant them to
+  --reduce-motion   replay the suite with reduce_motion on: every trace must paint no
+                    frame off a whole quantum, and a notch moves in one frame as under
+                    macos (touchpad strokes are not scored on M2, M3 and M6 then: a
+                    whole-row move cannot answer a sub-row delta or follow its rate)
   --record-only     exit 0 once the report is written, even when a target fails (baseline runs)
   --out <dir>       write the evidence there instead
   --only <regex>    replay only the suite traces whose name matches
-  --policy <name>   scroll policy of the debug instance: x11 (default, what Xvfb is),
-                    wayland, macos or windows (PANEFLOW_SCROLL_POLICY, debug builds only);
+  --policy <name>   scroll policy of the debug instance: x11 (default on Xvfb, what Xvfb
+                    is), wayland, macos or windows (PANEFLOW_SCROLL_POLICY, debug builds
+                    only). Under macos and windows the suite also replays strokes followed
+                    by an OS momentum tail; under macos a notch must move in one frame
+                    (no frame off a whole row, at most one moving frame per notch) and
+                    notches are not scored on M2; each trace lists what it leaves unscored;
                     under wayland and x11 each trace gets 2.5 s to settle and a touchpad
                     stroke, which flings, is scored to rest on a whole row at or past what
                     it received (rest rule "beyond")
@@ -43,19 +60,21 @@ faded out, and requires 0 differing pixels, counted exactly per pixel.
   --skip-pixels     do not run the pixel oracle
   --headed-wheel    also send one physical wheel notch with agent-desktop mouse-wheel --headed
                     to the Xvfb display (only with the user's approval of --headed) and require
-                    the probe to paint a new terminal position
+                    the probe to paint a new terminal position (Xvfb only)
 
 Exit status: 0 every target holds (or --record-only), 1 a target fails or the
-desktop did not start on Xvfb with the lavapipe Vulkan adapter (no report is
-written then), 2 a tool is missing or the desktop cannot reload paneflow.json
-for the pixel oracle.
+desktop did not start on Xvfb with the lavapipe Vulkan adapter or on the native
+display (no report is written then), 2 a tool or an agent-desktop permission is
+missing or the desktop cannot reload paneflow.json for the pixel oracle.
 EOF
 }
 
+native_display=false
+reduce_motion=false
 record_only=false
 out=""
 only=""
-policy=x11
+policy=""
 view=terminal
 idle_seconds=30
 keep_running=false
@@ -63,6 +82,8 @@ skip_pixels=false
 headed_wheel=false
 while [ $# -gt 0 ]; do
   case "$1" in
+    --native-display) native_display=true; shift ;;
+    --reduce-motion) reduce_motion=true; shift ;;
     --record-only) record_only=true; shift ;;
     --out) out=${2:?--out needs a directory}; shift 2 ;;
     --only) only=${2:?--only needs a pattern}; shift 2 ;;
@@ -76,6 +97,29 @@ while [ $# -gt 0 ]; do
     *) usage; exit 2 ;;
   esac
 done
+os_name=$(uname -s)
+host_display=${DISPLAY:-}
+host_wayland_display=${WAYLAND_DISPLAY:-}
+host_session_type=${XDG_SESSION_TYPE:-}
+if [ -z "$policy" ]; then
+  if [ "$native_display" = false ]; then
+    policy=x11
+  elif [ "$os_name" = Darwin ]; then
+    policy=macos
+  elif [ -n "$host_wayland_display" ]; then
+    policy=wayland
+  else
+    policy=x11
+  fi
+fi
+if [ "$native_display" = true ] && [ "$headed_wheel" = true ]; then
+  echo "::error::--headed-wheel sends a physical notch to the Xvfb display only; run it without --native-display" >&2
+  exit 2
+fi
+if [ "$native_display" = true ] && [ "$os_name" != Darwin ] && [ -z "$host_display" ] && [ -z "$host_wayland_display" ]; then
+  echo "::error::--native-display found neither DISPLAY nor WAYLAND_DISPLAY; there is no display to run on" >&2
+  exit 1
+fi
 case "$policy" in
   x11 | wayland | macos | windows) ;;
   *) echo "::error::--policy takes x11, wayland, macos or windows, not $policy" >&2; exit 2 ;;
@@ -94,9 +138,12 @@ for variable in $(compgen -e | grep '^PANEFLOW_' || true); do
 done
 unset WAYLAND_DISPLAY
 
-tools="Xvfb jq"
+tools="jq"
+[ "$native_display" = false ] && tools="$tools Xvfb"
 [ "$view" != terminal ] && tools="$tools git"
-[ "$skip_pixels" = false ] && tools="$tools agent-desktop import"
+[ "$skip_pixels" = false ] && tools="$tools agent-desktop"
+[ "$skip_pixels" = false ] && [ "$native_display" = false ] && tools="$tools import"
+[ "$skip_pixels" = false ] && [ "$os_name" = Darwin ] && tools="$tools sips cmp screencapture"
 [ "$headed_wheel" = true ] && tools="$tools agent-desktop"
 for tool in $tools; do
   if ! command -v "$tool" >/dev/null 2>&1; then
@@ -105,13 +152,51 @@ for tool in $tools; do
   fi
 done
 
-icd=""
-for candidate in /usr/share/vulkan/icd.d/lvp_icd.x86_64.json /usr/share/vulkan/icd.d/lvp_icd.json /usr/share/vulkan/icd.d/lvp_icd.aarch64.json; do
-  if [ -f "$candidate" ]; then
-    icd=$candidate
-    break
+launching_app() {
+  local pid=$$ command parent
+  while [ -n "$pid" ] && [ "$pid" -gt 1 ]; do
+    command=$(ps -o comm= -p "$pid" 2>/dev/null) || break
+    case "$command" in
+      *.app/Contents/*)
+        basename "${command%%.app/Contents/*}.app"
+        return
+        ;;
+    esac
+    parent=$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')
+    [ "$parent" = "$pid" ] && break
+    pid=$parent
+  done
+  command -v agent-desktop
+}
+
+if [ "$skip_pixels" = false ] && [ "$os_name" = Darwin ]; then
+  granted=$(agent-desktop permissions 2>&1 || true)
+  missing=""
+  for permission in accessibility screen_recording; do
+    state=$(jq -r --arg permission "$permission" '.data[$permission].state // "unknown"' <<<"$granted" 2>/dev/null || echo unknown)
+    if [ "$state" != granted ]; then
+      case "$permission" in
+        accessibility) missing="$missing Accessibility" ;;
+        screen_recording) missing="$missing Screen Recording" ;;
+      esac
+    fi
+  done
+  if [ -n "$missing" ]; then
+    app=$(launching_app)
+    echo "::error::agent-desktop lacks the macOS permission(s):$missing. Grant each to \"$app\" in System Settings > Privacy & Security (the section of the same name), then run the check again; agent-desktop permissions answered: $granted" >&2
+    exit 2
   fi
-done
+fi
+
+icd=""
+if [ "$native_display" = false ]; then
+  for candidate in /usr/share/vulkan/icd.d/lvp_icd.x86_64.json /usr/share/vulkan/icd.d/lvp_icd.json /usr/share/vulkan/icd.d/lvp_icd.aarch64.json; do
+    if [ -f "$candidate" ]; then
+      icd=$candidate
+      break
+    fi
+  done
+fi
 imagemagick=""
 if [ "$skip_pixels" = false ]; then
   for candidate in magick convert; do
@@ -120,13 +205,13 @@ if [ "$skip_pixels" = false ]; then
       break
     fi
   done
-  if [ -z "$imagemagick" ]; then
+  if [ -z "$imagemagick" ] && [ "$os_name" != Darwin ]; then
     echo "::error::ImageMagick (magick or convert) is not installed; the pixel oracle cannot run" >&2
     exit 2
   fi
 fi
 
-if [ -z "$icd" ]; then
+if [ "$native_display" = false ] && [ -z "$icd" ]; then
   echo "::error::no Mesa lavapipe Vulkan ICD found (mesa-vulkan-drivers); the smoothness check cannot run" >&2
   exit 2
 fi
@@ -145,7 +230,7 @@ metrics="$target_dir/debug/scroll-metrics"
 work=$(mktemp -d "${TMPDIR:-/tmp}/paneflow-scroll-check.XXXXXX")
 home="$work/home"
 mkdir -p "$home" "$work/suite" "$work/specs"
-printf '%s\n' '{"telemetry":{"enabled":false},"terminal":{"cursor_blink":"off"}}' >"$home/paneflow.json"
+jq -cn --argjson on "$reduce_motion" '{telemetry: {enabled: false}, terminal: {cursor_blink: "off"}, reduce_motion: $on}' >"$home/paneflow.json"
 frames="$work/frames.jsonl"
 inputs="$work/inputs.jsonl"
 desktop_log="$work/desktop.log"
@@ -154,22 +239,28 @@ endpoint="$home/desktop.sock"
 screen_width=1600
 screen_height=1000
 display=""
-for candidate in $(seq 90 140); do
-  if [ ! -e "/tmp/.X11-unix/X$candidate" ] && [ ! -e "/tmp/.X$candidate-lock" ]; then
-    display=$candidate
-    break
+if [ "$native_display" = false ]; then
+  for candidate in $(seq 90 140); do
+    if [ ! -e "/tmp/.X11-unix/X$candidate" ] && [ ! -e "/tmp/.X$candidate-lock" ]; then
+      display=$candidate
+      break
+    fi
+  done
+  if [ -z "$display" ]; then
+    echo "::error::no free X display number between :90 and :140" >&2
+    exit 1
   fi
-done
-if [ -z "$display" ]; then
-  echo "::error::no free X display number between :90 and :140" >&2
-  exit 1
 fi
 
 xvfb_pid=""
 desktop_pid=""
 
+base_env=(HOME="$HOME" PATH="$PATH" LANG="${LANG:-C.UTF-8}" XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-}")
+[ -n "${TMPDIR:-}" ] && base_env+=(TMPDIR="$TMPDIR")
+[ -n "${USER:-}" ] && base_env+=(USER="$USER")
+
 pf() {
-  env -i HOME="$HOME" PATH="$PATH" LANG="${LANG:-C.UTF-8}" XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-}" \
+  env -i "${base_env[@]}" \
     PANEFLOW_HOME="$home" PANEFLOW_SOCKET_PATH="$endpoint" PANEFLOW_ALLOW_SOCKET_OVERRIDE=1 \
     PANEFLOW_IPC_SCRIPTING=1 "$paneflow" "$@"
 }
@@ -220,19 +311,28 @@ fail_start() {
   exit 1
 }
 
-echo "== starting Xvfb :$display"
-Xvfb ":$display" -screen 0 "${screen_width}x${screen_height}x24" -nolisten tcp >"$work/xvfb.log" 2>&1 &
-xvfb_pid=$!
-for _ in $(seq 1 100); do
-  [ -S "/tmp/.X11-unix/X$display" ] && break
-  kill -0 "$xvfb_pid" 2>/dev/null || break
-  sleep 0.1
-done
-[ -S "/tmp/.X11-unix/X$display" ] || fail_start "the virtual display :$display did not start"
+display_env=()
+if [ "$native_display" = false ]; then
+  echo "== starting Xvfb :$display"
+  Xvfb ":$display" -screen 0 "${screen_width}x${screen_height}x24" -nolisten tcp >"$work/xvfb.log" 2>&1 &
+  xvfb_pid=$!
+  for _ in $(seq 1 100); do
+    [ -S "/tmp/.X11-unix/X$display" ] && break
+    kill -0 "$xvfb_pid" 2>/dev/null || break
+    sleep 0.1
+  done
+  [ -S "/tmp/.X11-unix/X$display" ] || fail_start "the virtual display :$display did not start"
+  display_env=(DISPLAY=":$display" VK_DRIVER_FILES="$icd" VK_ICD_FILENAMES="$icd")
+  display_name="Xvfb :$display ${screen_width}x${screen_height}x24"
+else
+  [ -n "$host_display" ] && display_env+=(DISPLAY="$host_display")
+  [ -n "$host_wayland_display" ] && display_env+=(WAYLAND_DISPLAY="$host_wayland_display")
+  [ -n "$host_session_type" ] && display_env+=(XDG_SESSION_TYPE="$host_session_type")
+  display_name="native $os_name display${host_wayland_display:+ $host_wayland_display}${host_display:+ $host_display}"
+fi
 
-echo "== starting the debug desktop on :$display with home $home"
-env -i HOME="$HOME" PATH="$PATH" LANG="${LANG:-C.UTF-8}" XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-}" \
-  SHELL=/bin/sh DISPLAY=":$display" VK_DRIVER_FILES="$icd" VK_ICD_FILENAMES="$icd" \
+echo "== starting the debug desktop on the $display_name with home $home"
+env -i "${base_env[@]}" SHELL=/bin/sh ${display_env[@]+"${display_env[@]}"} \
   PANEFLOW_HOME="$home" PANEFLOW_SOCKET_PATH="$endpoint" PANEFLOW_ALLOW_SOCKET_OVERRIDE=1 \
   PANEFLOW_IPC_SCRIPTING=1 PANEFLOW_SCROLL_PROBE_OUT="$frames" PANEFLOW_SCROLL_TRACE_OUT="$inputs" \
   PANEFLOW_SCROLL_POLICY="$policy" PANEFLOW_UPDATE_FEED_URL=http://127.0.0.1:9/fixture.json RUST_LOG=info \
@@ -241,7 +341,7 @@ desktop_pid=$!
 
 ready=false
 for _ in $(seq 1 600); do
-  kill -0 "$desktop_pid" 2>/dev/null || fail_start "the desktop exited before it answered (Vulkan adapter or display failure?)"
+  kill -0 "$desktop_pid" 2>/dev/null || fail_start "the desktop exited before it answered (display or GPU adapter failure?)"
   if [ -S "$endpoint" ] && pf api call system.ping >/dev/null 2>&1; then
     ready=true
     break
@@ -249,13 +349,39 @@ for _ in $(seq 1 600); do
   sleep 0.1
 done
 [ "$ready" = true ] || fail_start "the desktop did not answer system.ping within 60 s"
-adapter=$(grep -o 'Selected GPU adapter: .*' "$desktop_log" | tail -n 1 || true)
-case "$adapter" in
-  *"(Vulkan)") ;;
-  "") fail_start "the desktop log names no selected GPU adapter, so the Vulkan adapter is unproven" ;;
-  *) fail_start "the Vulkan adapter did not start; wgpu fell back to: ${adapter#Selected GPU adapter: }" ;;
-esac
-echo "== ${adapter}"
+
+root_renders() {
+  local value
+  value=$(pf api call system.counters | jq -r '[.. | objects | select(has("root_renders")) | .root_renders][0] | if type == "number" then . else (.value // .count // .total) end')
+  if ! [[ "$value" =~ ^[0-9]+$ ]]; then
+    echo "::error::system.counters returned no root_renders count ($value)" >&2
+    exit 1
+  fi
+  echo "$value"
+}
+
+if [ "$native_display" = false ]; then
+  adapter=$(grep -o 'Selected GPU adapter: .*' "$desktop_log" | tail -n 1 || true)
+  case "$adapter" in
+    *"(Vulkan)") ;;
+    "") fail_start "the desktop log names no selected GPU adapter, so the Vulkan adapter is unproven" ;;
+    *) fail_start "the Vulkan adapter did not start; wgpu fell back to: ${adapter#Selected GPU adapter: }" ;;
+  esac
+  echo "== ${adapter}"
+else
+  painted=false
+  for _ in $(seq 1 300); do
+    kill -0 "$desktop_pid" 2>/dev/null || fail_start "the desktop exited before it painted on the $display_name"
+    if [ "$(root_renders 2>/dev/null || echo 0)" -gt 0 ]; then
+      painted=true
+      break
+    fi
+    sleep 0.1
+  done
+  [ "$painted" = true ] || fail_start "the desktop answered IPC but painted no frame on the $display_name within 30 s; the display cannot be opened"
+  adapter="native display: the desktop painted on the $display_name"
+  echo "== ${adapter}"
+fi
 
 fixture="$work/fixture"
 make_fixture() {
@@ -301,7 +427,9 @@ for _ in $(seq 1 100); do
 done
 [ -n "$surface" ] || fail_start "no terminal surface appeared"
 
-"$metrics" suite write "$work/suite"
+suite_flags=()
+case "$policy" in macos | windows) suite_flags=(--os-momentum) ;; esac
+"$metrics" suite write "$work/suite" ${suite_flags[@]+"${suite_flags[@]}"}
 replay_request() {
   jq -c --argjson id "$surface" --arg view "$view" --arg open "$view_open" \
     '{surface_id: $id, from_bottom: true, events: ., view: $view} + (if $open == "" then {} else {open: $open} end)'
@@ -313,14 +441,14 @@ if [ "$view" != terminal ]; then
   opened=$(pf api call debug.scroll_replay --args "@$work/open-request.json" 2>&1) || fail_start "the $view view did not open: $opened"
   probe_surface=$(jq -r '.probe_surface' <<<"$opened")
   view_line_px=$(jq -r '.line_px' <<<"$opened")
-  view_travel_px=$("$metrics" suite travel-px --line-px "$view_line_px")
+  view_travel_px=$("$metrics" suite travel-px --line-px "$view_line_px" ${suite_flags[@]+"${suite_flags[@]}"})
   view_start_px=$(jq -r '.start_px' <<<"$opened")
   if awk -v start="$view_start_px" -v travel="$view_travel_px" 'BEGIN { exit !(start < travel) }'; then
     fail_start "the $view view scrolls ${view_start_px} px, less than the suite's largest travel of ${view_travel_px} px"
   fi
   echo "== $view view: probe surface $probe_surface, ${view_line_px} px a line, ${view_start_px} px of travel"
 fi
-travel_px=$("$metrics" suite travel-px --line-px 10)
+travel_px=$("$metrics" suite travel-px --line-px 10 ${suite_flags[@]+"${suite_flags[@]}"})
 travel_rows=$(( (${travel_px%.*} + 9) / 10 ))
 lines=$(( 2 * travel_rows + 100 ))
 [ "$view" != terminal ] && lines=0
@@ -338,16 +466,6 @@ done
 [ "$printed" = true ] || fail_start "the numbered lines never reached surface $surface"
 fi
 sleep 1
-
-root_renders() {
-  local value
-  value=$(pf api call system.counters | jq -r '[.. | objects | select(has("root_renders")) | .root_renders][0] | if type == "number" then . else (.value // .count // .total) end')
-  if ! [[ "$value" =~ ^[0-9]+$ ]]; then
-    echo "::error::system.counters returned no root_renders count ($value)" >&2
-    exit 1
-  fi
-  echo "$value"
-}
 
 idle_window() {
   local before after
@@ -403,6 +521,16 @@ for trace in "$work"/suite/*.jsonl; do
   if [ "$view" != terminal ]; then
     jq --argjson replay "$replay" '. + {sign: -1, start: $replay.start_px, line_px: $replay.line_px}' "$spec" >"$spec.tmp" && mv "$spec.tmp" "$spec"
   fi
+  instant_notch=false
+  if [[ "$name" == notch-* ]] && { [ "$policy" = macos ] || [ "$reduce_motion" = true ]; }; then
+    instant_notch=true
+  fi
+  unscored='[]'
+  if [ "$instant_notch" = true ]; then
+    unscored='["M2"]'
+  elif [ "$reduce_motion" = true ]; then
+    unscored='["M2", "M3", "M6"]'
+  fi
   if [[ "$name" == stroke-* ]]; then
     case "$policy" in
       wayland | x11) stroke_rest=beyond ;;
@@ -421,13 +549,27 @@ for trace in "$work"/suite/*.jsonl; do
     exit 1
   fi
   jq -cn --arg name "$name" --argjson replay "$replay" --argjson verdict "$verdict" \
-    '{name: $name, replay: $replay, verdict: $verdict}' >>"$results"
-  printf '%-34s pass=%s m1=%s m2=%s m3=%s m4=%s m5=%s m6=%s m7=%s m8=%s\n' "$name" \
-    $(jq -r '[.pass, .m1, .m2, .m3, .m4, .m5, .m6, .m7, .m8] | map(tostring) | .[]' <<<"$verdict")
+    --argjson unscored "$unscored" --argjson instant_notch "$instant_notch" --argjson reduce_motion "$reduce_motion" \
+    '{name: $name, replay: $replay, verdict: $verdict, unscored: $unscored, checks: ({}
+      + (if $instant_notch then {notch_in_one_frame: ($verdict.off_quantum_frames == 0 and $verdict.moving_frames <= $verdict.inputs)} else {} end)
+      + (if $reduce_motion then {no_intermediate_frame: ($verdict.off_quantum_frames == 0)} else {} end))}
+     | .failures = [$verdict.failures[] | select(. as $failure | $unscored | any(. as $metric | $failure | startswith($metric + " ")) | not)]
+     | .pass = ((.failures | length) == 0 and ([.checks[]] | all))' >>"$results"
+  printf '%-34s pass=%s m1=%s m2=%s m3=%s m4=%s m5=%s m6=%s m7=%s m8=%s moving=%s off_quantum=%s\n' "$name" \
+    $(tail -n 1 "$results" | jq -r '[.pass, .verdict.m1, .verdict.m2, .verdict.m3, .verdict.m4, .verdict.m5, .verdict.m6, .verdict.m7, .verdict.m8, .verdict.moving_frames, .verdict.off_quantum_frames] | map(tostring) | .[]')
 done
 
 agent_desktop() {
-  env -u WAYLAND_DISPLAY XDG_SESSION_TYPE=x11 DISPLAY=":$display" agent-desktop "$@"
+  if [ "$native_display" = true ]; then
+    agent-desktop "$@"
+  else
+    env -u WAYLAND_DISPLAY XDG_SESSION_TYPE=x11 DISPLAY=":$display" agent-desktop "$@"
+  fi
+}
+
+desktop_window_id() {
+  agent_desktop list-windows 2>/dev/null | jq -r --argjson pid "$desktop_pid" \
+    '[.data[]? | select(.pid == $pid and .visible)] | max_by(.bounds.width * .bounds.height) | .id // empty' 2>/dev/null || true
 }
 
 last_painted() {
@@ -436,14 +578,87 @@ last_painted() {
 
 capture_display() {
   local target=$1
-  local reply
-  if reply=$(agent_desktop screenshot --screen 0 "$target" 2>&1) && [ -s "$target" ]; then
-    echo agent-desktop
+  local reply command window=""
+  if [ "$native_display" = true ]; then
+    window=$(desktop_window_id)
+    command="agent-desktop screenshot --window-id ${window:-<no window of pid $desktop_pid>}"
+    if [ -n "$window" ] && reply=$(agent_desktop screenshot --window-id "$window" "$target" 2>&1) && [ -s "$target" ]; then
+      echo agent-desktop
+      return
+    fi
+  else
+    command="agent-desktop screenshot --screen 0"
+    if reply=$(agent_desktop screenshot --screen 0 "$target" 2>&1) && [ -s "$target" ]; then
+      echo agent-desktop
+      return
+    fi
+  fi
+  jq -cn --arg command "$command" --arg reply "${reply:-}" '{command: $command, reply: ($reply | fromjson? // $reply), code: (($reply | fromjson? | .error.code) // null)}' >"$out/agent-desktop-error.json"
+  if [ "$native_display" = false ]; then
+    DISPLAY=":$display" import -window root "$target"
+    echo import
+  elif [ "$os_name" = Darwin ] && [ -n "$window" ] && screencapture -x -o -l "${window#w-}" "$target" && [ -s "$target" ]; then
+    echo screencapture
+  else
+    echo "::error::neither agent-desktop nor a fallback could capture the desktop's window ($command)" >&2
+    exit 1
+  fi
+}
+
+count_differing_pixels() {
+  local one=$1 two=$2 diff=$3
+  if [ -n "$imagemagick" ]; then
+    "$imagemagick" "$one" "$two" -alpha off \
+      -compose difference -composite -separate -evaluate-sequence max -threshold 0 \
+      -write "$diff" -format '%[fx:round(mean*w*h)]' info: 2>&1 || true
     return
   fi
-  jq -cn --arg reply "$reply" '{command: "agent-desktop screenshot --screen 0", reply: ($reply | fromjson? // $reply), code: (($reply | fromjson? | .error.code) // null)}' >"$out/agent-desktop-error.json"
-  DISPLAY=":$display" import -window root "$target"
-  echo import
+  local first="$work/compare-one.bmp" second="$work/compare-two.bmp" offset width bpp
+  if ! sips -s format bmp "$one" --out "$first" >/dev/null 2>&1 || ! sips -s format bmp "$two" --out "$second" >/dev/null 2>&1; then
+    echo "sips could not convert the captures"
+    return
+  fi
+  if [ "$(wc -c <"$first")" -ne "$(wc -c <"$second")" ]; then
+    echo "the captures differ in size"
+    return
+  fi
+  offset=$(od -An -t u4 -j 10 -N 4 "$first" | tr -d ' ')
+  width=$(od -An -t d4 -j 18 -N 4 "$first" | tr -d ' ')
+  bpp=$(od -An -t u2 -j 28 -N 2 "$first" | tr -d ' ')
+  { cmp -l "$first" "$second" || true; } | awk -v offset="$offset" -v width="$width" -v bytes="$((bpp / 8))" '
+    BEGIN { stride = int((width * bytes + 3) / 4) * 4 }
+    {
+      relative = $1 - 1 - offset
+      if (relative < 0) { header = 1; next }
+      column = int((relative % stride) / bytes)
+      if (column >= width) next
+      seen[int(relative / stride) * width + column] = 1
+    }
+    END {
+      if (header) { print "the captures differ in their headers"; exit }
+      count = 0
+      for (pixel in seen) count++
+      print count
+    }'
+}
+
+oracle_line_px() {
+  if [ "$view" != terminal ]; then
+    echo "$view_line_px"
+  else
+    jq -rs --arg surface "$probe_surface" '[.[] | select(.surface == $surface)] | last | .quantum // empty' "$frames"
+  fi
+}
+
+glided_route() {
+  if [ "$policy" != macos ]; then
+    echo "$six_lines"
+    return
+  fi
+  jq -cn --argjson line "$(oracle_line_px)" '
+    [{t_us: 0, kind: "pixels", dx: 0, dy: 0, phase: "started", source: "touchpad"}]
+    + [range(1; 7) | {t_us: (. * 8000), kind: "pixels", dx: 0, dy: $line, phase: "moved", source: "touchpad"}]
+    + [{t_us: 56000, kind: "pixels", dx: 0, dy: 0, phase: "ended", source: "touchpad"}]'
 }
 
 replay_at_rest() {
@@ -476,25 +691,29 @@ if [ "$skip_pixels" = false ] && grep -q "config watcher failed to start" "$desk
   exit 2
 fi
 if [ "$skip_pixels" = false ]; then
-  echo "== pixel oracle: a 6-line notch moved instantly and the same notch glided must rest on identical pixels"
+  if [ "$policy" = macos ]; then
+    echo "== pixel oracle: a 6-line notch moved instantly and a 6-line touchpad stroke resampled must rest on identical pixels"
+  else
+    echo "== pixel oracle: a 6-line notch moved instantly and the same notch glided must rest on identical pixels"
+  fi
   set_reduce_motion true
   replay_at_rest "$six_lines"
   instant_intermediate=$(intermediate_frames)
   route_one=$(capture_display "$out/pixels-instant.png")
   set_reduce_motion false
-  replay_at_rest "$six_lines"
+  glided_events=$(glided_route)
+  replay_at_rest "$glided_events"
   glided_intermediate=$(intermediate_frames)
   route_two=$(capture_display "$out/pixels-glided.png")
-  differing=$("$imagemagick" "$out/pixels-instant.png" "$out/pixels-glided.png" -alpha off \
-    -compose difference -composite -separate -evaluate-sequence max -threshold 0 \
-    -write "$out/pixels-diff.png" -format '%[fx:round(mean*w*h)]' info: 2>&1 || true)
+  differing=$(count_differing_pixels "$out/pixels-instant.png" "$out/pixels-glided.png" "$out/pixels-diff.png" || true)
   if ! [[ "$differing" =~ ^[0-9]+$ ]]; then
-    echo "::error::ImageMagick did not count the differing pixels ($differing)" >&2
+    echo "::error::the differing pixels could not be counted ($differing)" >&2
     exit 1
   fi
   pixels=$(jq -cn --argjson differing "$differing" --arg one "$route_one" --arg two "$route_two" \
     --argjson instant "$instant_intermediate" --argjson glided "$glided_intermediate" \
-    '{ran: true, capture: [$one, $two], differing_pixels: $differing, instant_intermediate_frames: $instant, glided_intermediate_frames: $glided, holds: ($differing == 0 and $instant == 0 and $glided > 0)}')
+    --argjson glided_route "$glided_events" \
+    '{ran: true, capture: [$one, $two], glided_route: $glided_route, differing_pixels: $differing, instant_intermediate_frames: $instant, glided_intermediate_frames: $glided, holds: ($differing == 0 and $instant == 0 and $glided > 0)}')
   echo "pixel oracle: $differing differing pixels (captured by $route_one, $route_two); intermediate frames instant=$instant_intermediate glided=$glided_intermediate"
 fi
 
@@ -518,6 +737,21 @@ echo "== idle window after the suite (${idle_seconds} s)"
 sleep "$quiet_after_output"
 idle_after=$(idle_window)
 
+physical_touchpad=null
+if [ "$os_name" = Darwin ]; then
+  physical_touchpad=false
+  if [ -n "$(ioreg -r -c AppleMultitouchDevice -d 1 2>/dev/null)" ] || ioreg -r -c IOHIDDevice -d 1 2>/dev/null | grep -q '"Product" = ".*Trackpad'; then
+    physical_touchpad=true
+  fi
+fi
+os_momentum=false
+[ ${#suite_flags[@]} -gt 0 ] && os_momentum=true
+displays=null
+if [ "$native_display" = true ] && command -v agent-desktop >/dev/null 2>&1; then
+  displays=$(agent-desktop list-displays 2>/dev/null | jq -c '.data // null' 2>/dev/null || echo null)
+  [ -n "$displays" ] || displays=null
+fi
+
 commit=$(git rev-parse --short=12 HEAD)
 dirty=false
 [ -n "$(git status --porcelain --untracked-files=no)" ] && dirty=true
@@ -526,7 +760,14 @@ jq -n \
   --arg date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
   --arg commit "$commit" \
   --argjson dirty "$dirty" \
-  --arg display "Xvfb :$display ${screen_width}x${screen_height}x24" \
+  --arg display "$display_name" \
+  --arg mode "$([ "$native_display" = true ] && echo native || echo xvfb)" \
+  --arg os "$os_name" \
+  --arg adapter "$adapter" \
+  --argjson displays "$displays" \
+  --argjson reduce_motion "$reduce_motion" \
+  --argjson os_momentum "$os_momentum" \
+  --argjson physical_touchpad "$physical_touchpad" \
   --arg icd "$icd" \
   --arg policy "$policy" \
   --arg view "$view" \
@@ -548,9 +789,21 @@ jq -n \
       date: $date,
       commit: $commit,
       dirty: $dirty,
+      mode: $mode,
+      os: $os,
       display: $display,
-      vulkan_icd: $icd,
+      displays: $displays,
+      adapter: $adapter,
+      vulkan_icd: (if $icd == "" then null else $icd end),
       policy: $policy,
+      reduce_motion: $reduce_motion,
+      os_momentum: {
+        replayed: $os_momentum,
+        physical_touchpad: $physical_touchpad,
+        verified_by: (if ($os_momentum | not) then "not replayed: this policy has no OS momentum"
+          elif $physical_touchpad == false then "replay only: this machine has no physical trackpad"
+          else "replay only: the check does not drive a physical trackpad" end)
+      },
       view: $view,
       surface: $probe_surface,
       printed_lines: $lines,
@@ -566,8 +819,8 @@ jq -n \
       traces: $results,
       pixels: $pixels,
       headed_wheel: $wheel,
-      passed: ([$results[] | select(.verdict.pass)] | length),
-      failed: ([$results[] | select(.verdict.pass | not)] | length)
+      passed: ([$results[] | select(.pass)] | length),
+      failed: ([$results[] | select(.pass | not)] | length)
     }
   ' >"$out/report.json"
 
@@ -577,10 +830,10 @@ jq -r '"frame interval median: \(.frame_interval_us.median) us over \(.frame_int
 if [ "$keep_running" = true ]; then
   cat <<EOF
 == the instance keeps running for agent-desktop passes
-DISPLAY=:$display PANEFLOW_HOME=$home desktop_pid=$desktop_pid xvfb_pid=$xvfb_pid surface=$surface
+display=$display_name PANEFLOW_HOME=$home desktop_pid=$desktop_pid xvfb_pid=$xvfb_pid surface=$surface
 stop it with:
   kill $desktop_pid; env -i HOME=\$HOME PATH=\$PATH XDG_RUNTIME_DIR=\$XDG_RUNTIME_DIR PANEFLOW_HOME=$home $paneflow serve stop
-  env -i HOME=\$HOME PATH=\$PATH XDG_RUNTIME_DIR=\$XDG_RUNTIME_DIR PANEFLOW_HOME=$home $paneflow host stop --force; kill $xvfb_pid; rm -rf $work
+  env -i HOME=\$HOME PATH=\$PATH XDG_RUNTIME_DIR=\$XDG_RUNTIME_DIR PANEFLOW_HOME=$home $paneflow host stop --force; ${xvfb_pid:+kill $xvfb_pid; }rm -rf $work
 EOF
 fi
 

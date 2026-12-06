@@ -229,7 +229,10 @@ layer between the two.
 The policy follows the session (`platform_of_this_session`, Wayland when GPUI
 picks it); debug builds read `PANEFLOW_SCROLL_POLICY` (`wayland`, `x11`,
 `macos`, `windows`) so `scripts/check-scroll-smoothness.sh --policy` can replay
-the suite under each platform's behavior on Xvfb.
+the suite under each platform's behavior on Xvfb. With `--native-display` the
+same script runs the desktop on the machine's own display (the macOS
+certification), and under the `macos` and `windows` policies it adds the
+`stroke-momentum-*` traces, strokes followed by an OS momentum tail.
 
 ### Other scrolling panes
 
