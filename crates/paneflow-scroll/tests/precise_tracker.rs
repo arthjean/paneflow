@@ -197,6 +197,48 @@ fn a_stroke_released_without_a_fling_rests_on_the_first_row_not_short_of_what_wa
     }
 }
 
+fn rest_of(tracker: &mut PreciseTracker, from_us: u64) -> f64 {
+    let mut now_us = from_us;
+    while tracker.is_moving() {
+        now_us += 8_000;
+        tracker.sample(now_us, ROOMY);
+    }
+    tracker.position()
+}
+
+#[test]
+fn momentum_after_a_settled_release_continues_from_what_was_received_not_from_the_rounded_row() {
+    let mut tracker = PreciseTracker::new(Grid::rows(ROW, 1.0), 0.0);
+    tracker.begin(0, ROOMY);
+    for step in 1..=5 {
+        tracker.moved(step * 8_000, 0.3 * ROW, ROOMY);
+    }
+    tracker.release(48_000, Release::Settle, ROOMY);
+    assert_eq!(rest_of(&mut tracker, 48_000), 2.0 * ROW);
+    for step in 0..4 {
+        tracker.moved(400_000 + step * 16_000, 0.3 * ROW, ROOMY);
+    }
+    assert_eq!(
+        rest_of(&mut tracker, 464_000),
+        3.0 * ROW,
+        "2.7 rows received in all rest on row 3, not on the settled row 2 plus 1.2 rounded up again"
+    );
+
+    let mut fresh = PreciseTracker::new(Grid::rows(ROW, 1.0), 0.0);
+    fresh.begin(0, ROOMY);
+    fresh.moved(8_000, 0.3 * ROW, ROOMY);
+    fresh.release(16_000, Release::Settle, ROOMY);
+    assert_eq!(rest_of(&mut fresh, 16_000), ROW);
+    fresh.begin(1_000_000, ROOMY);
+    fresh.moved(1_008_000, 0.3 * ROW, ROOMY);
+    fresh.release(1_016_000, Release::Settle, ROOMY);
+    assert_eq!(
+        rest_of(&mut fresh, 1_016_000),
+        2.0 * ROW,
+        "a new gesture with its own start moves a row of its own"
+    );
+}
+
 #[test]
 fn an_event_older_than_the_previous_one_applies_in_arrival_order_without_stepping_back() {
     let mut scroller = windows();

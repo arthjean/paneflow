@@ -79,6 +79,7 @@ pub struct PreciseTracker {
     head: usize,
     len: usize,
     received: f64,
+    settled_intent: Option<f64>,
     position: f64,
     direction: f64,
     follow: Follow,
@@ -102,6 +103,7 @@ impl PreciseTracker {
             head: 0,
             len: 0,
             received: position,
+            settled_intent: None,
             position,
             direction: 0.0,
             follow: Follow::resting(0, position),
@@ -136,6 +138,7 @@ impl PreciseTracker {
         if position.is_finite() {
             self.position = position;
             self.received = position;
+            self.settled_intent = None;
             self.len = 0;
             self.follow = Follow::resting(self.clock_us, position);
             self.phase = Phase::Rest;
@@ -161,6 +164,7 @@ impl PreciseTracker {
         let now_us = now_us.max(self.clock_us);
         self.sample(now_us, max);
         self.received = self.position;
+        self.settled_intent = None;
         self.len = 0;
         self.last_event_us = None;
         self.follow = Follow::resting(now_us, self.position);
@@ -178,8 +182,14 @@ impl PreciseTracker {
             return;
         }
         if self.phase != Phase::Tracking {
+            let continued = self
+                .settled_intent
+                .filter(|_| self.direction != 0.0 && sign_of(delta) == self.direction);
             let lead = self.tuning.delay_min_us as u64;
             self.begin(now_us.saturating_sub(lead), max);
+            if let Some(intent) = continued {
+                self.received = intent;
+            }
         }
         let now_us = now_us
             .max(self.clock_us)
@@ -239,6 +249,7 @@ impl PreciseTracker {
         self.clock_us = now_us;
         self.received = self.position;
         self.settle(now_us, self.position, velocity, max);
+        self.settled_intent = None;
     }
 
     pub fn release_velocity(&self, now_us: u64) -> Option<f64> {
@@ -312,6 +323,7 @@ impl PreciseTracker {
             self.position
         };
         let rest = self.rest_ahead(goal, floor, direction, max);
+        self.settled_intent = Some(goal);
         let span = (rest - self.position).abs();
         let tau_us = if speed > 0.0 && sign_of(rest - self.position) == direction {
             (span / speed).clamp(self.tuning.settle_tau_min_us, self.tuning.settle_tau_us)

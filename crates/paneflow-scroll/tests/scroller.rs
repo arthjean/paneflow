@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use paneflow_scroll::suite::FRAME_RATES_HZ;
+use paneflow_scroll::suite::{FRAME_RATES_HZ, os_momentum_strokes};
 use paneflow_scroll::{
     Behavior, Expectation, Family, FrameClock, Grid, InputKind, Phase, Platform, Replay,
     ScrollInput, Scroller, replay, score, suite,
@@ -139,6 +139,33 @@ fn every_generated_suite_trace_meets_every_target_at_every_frame_rate() {
                 trace.name, verdict.failures
             );
             assert_eq!(verdict.m6, Some(1), "{} at {hz} Hz", trace.name);
+        }
+    }
+}
+
+#[test]
+fn os_momentum_strokes_meet_every_target_and_rest_on_a_row_under_the_macos_and_windows_policies() {
+    for platform in [Platform::MacOs, Platform::Windows] {
+        for trace in os_momentum_strokes() {
+            for hz in FRAME_RATES_HZ {
+                let mut scroller = Scroller::new(Grid::rows(ROW, 1.0), platform, 0.0);
+                let log = replay(&mut scroller, &trace.events, FrameClock { hz }, &setup());
+                let verdict = score(&log, &Expectation::from_trace(&trace.events, ROW, 1.0, 1.0));
+                assert!(
+                    verdict.pass,
+                    "{platform:?} {} at {hz} Hz: {:?}",
+                    trace.name, verdict.failures
+                );
+                assert_eq!(verdict.m1, 0);
+                assert_eq!(verdict.m4, Some(0.0));
+                let received: f64 = trace.events.iter().map(|event| f64::from(event.dy)).sum();
+                let rest = verdict.rest_position.unwrap();
+                assert!(
+                    rest >= received - 0.01 && rest < received + ROW,
+                    "{platform:?} {} at {hz} Hz: rest {rest} for {received} received, no own fling",
+                    trace.name
+                );
+            }
         }
     }
 }

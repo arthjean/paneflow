@@ -107,6 +107,10 @@ quantum, a whole terminal row or a whole device pixel (`Grid`).
   50 ms without an event, and settles forward, on the first quantum not short
   of what was received, with an exponential matched to the release speed.
   Landing at once (`reduce_motion` turned on) follows the same forward rule.
+  Deltas that continue a settled stroke without a new start, the momentum
+  macOS and Windows send after the fingers lift, resume from what was
+  received rather than from the row the release settled on, so a gesture and
+  its momentum round to a row once.
 - **Fling** (`Fling`). On release the velocity is the distance of the events
   in the last 150 ms over the time between the first and last of them; at
   40 px/s or more the content decays as `exp(-t / 250 ms)` and lands on the

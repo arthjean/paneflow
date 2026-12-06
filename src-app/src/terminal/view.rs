@@ -3442,6 +3442,42 @@ mod tests {
         }
     }
 
+    #[gpui::test]
+    fn os_momentum_after_a_settled_fractional_stroke_rests_on_the_row_the_whole_gesture_reached(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::TouchPhase::{Ended, Moved, Started};
+        use paneflow_scroll::Platform;
+
+        let (terminal, cx) = scrolled_history_terminal(cx);
+        for platform in [Platform::MacOs, Platform::Windows] {
+            use_policy(&terminal, cx, platform);
+            let start = published(&terminal, cx).display_offset;
+            pixels_at(&terminal, cx, 0, 0.0, Started);
+            let mut t_us = 0;
+            for _ in 0..5 {
+                t_us += 8_000;
+                pixels_at(&terminal, cx, t_us, 0.3, Moved);
+            }
+            t_us += 8_000;
+            pixels_at(&terminal, cx, t_us, 0.0, Ended);
+            frames_until_rest(&terminal, cx, t_us + FRAME_US);
+            assert_eq!(published(&terminal, cx).display_offset, start + 2);
+            t_us += 400_000;
+            for _ in 0..4 {
+                t_us += 16_000;
+                pixels_at(&terminal, cx, t_us, 0.3, Moved);
+                frame_at(&terminal, cx, t_us + 1_000);
+            }
+            frames_until_rest(&terminal, cx, t_us + FRAME_US);
+            assert_eq!(
+                published(&terminal, cx).display_offset,
+                start + 3,
+                "{platform:?}: 2.7 rows received across the stroke and its momentum rest on row 3"
+            );
+        }
+    }
+
     fn flick(
         terminal: &Entity<TerminalView>,
         cx: &mut gpui::VisualTestContext,
