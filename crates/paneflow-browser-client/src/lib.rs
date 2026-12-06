@@ -35,9 +35,11 @@ pub use frames::{
     BrowserFrame, FrameContent, FrameStats, FrameWaker, GpuHandle, GpuPool, SharedSurface,
 };
 pub use paneflow_browser_runtime::RuntimeStatus;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub use sandbox::descendants;
 pub use sandbox::{SandboxReport, sandbox_report};
+#[cfg(target_os = "macos")]
+pub use sandbox::{command_arguments, command_environment, is_sandboxed};
 pub use supervisor::{BrowserClient, INSTALL_COMMAND};
 #[cfg(target_os = "macos")]
 pub use surfaces::SurfaceHandle;

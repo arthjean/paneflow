@@ -317,6 +317,12 @@ impl Control {
         }
     }
 
+    pub fn set_device_scale_factor(&self, tab: TabId, scale: f32) {
+        if let Some(entry) = self.inner.lock().tabs.get_mut(&tab) {
+            entry.device_scale_factor = Some(scale);
+        }
+    }
+
     pub fn set_presented(&self, tab: TabId, presented: bool) {
         if let Some(entry) = self.inner.lock().tabs.get_mut(&tab) {
             entry.presented = presented;
@@ -979,6 +985,10 @@ impl Inner {
             fallback_reason: entry.path.fallback_reason().map(str::to_string),
             composition: entry.composition.reported(entry.presented).0,
             composition_reason: entry.composition.reported(entry.presented).1,
+            device_scale_factor: entry
+                .device_scale_factor
+                .filter(|_| entry.presented)
+                .map(|scale| (f64::from(scale) * 100.0).round() / 100.0),
         }
     }
 
@@ -2784,6 +2794,41 @@ mod tests {
         );
         assert_eq!(entry["presentation"], json!("gpu"));
         assert!(entry.get("fallback_reason").is_none());
+    }
+
+    #[test]
+    fn status_reports_the_device_scale_factor_of_a_shown_tab_and_follows_a_move_between_displays() {
+        let (control, _, _, _) = surface_control();
+        let tab = control
+            .open_surface(workspace(), TabOwner::Human, "http://127.0.0.1:8000/")
+            .unwrap();
+        control.set_device_scale_factor(tab, 2.0);
+        assert!(
+            tab_json(&status_json(&control), tab)
+                .get("device_scale_factor")
+                .is_none()
+        );
+        control.set_presented(tab, true);
+        assert_eq!(
+            tab_json(&status_json(&control), tab)["device_scale_factor"],
+            json!(2.0)
+        );
+        control.set_device_scale_factor(tab, 1.0);
+        assert_eq!(
+            tab_json(&status_json(&control), tab)["device_scale_factor"],
+            json!(1.0)
+        );
+        control.set_device_scale_factor(tab, 1.5);
+        assert_eq!(
+            tab_json(&status_json(&control), tab)["device_scale_factor"],
+            json!(1.5)
+        );
+        control.set_presented(tab, false);
+        assert!(
+            tab_json(&status_json(&control), tab)
+                .get("device_scale_factor")
+                .is_none()
+        );
     }
 
     #[test]

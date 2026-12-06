@@ -85,7 +85,7 @@
     {
       "id": "EP-008",
       "title": "macOS tests and validation",
-      "status": "TODO",
+      "status": "IN_PROGRESS",
       "priority": "P0",
       "stories_total": 5,
       "stories_done": 0
@@ -881,12 +881,12 @@
       "id": "US-048",
       "title": "Install and start the runtime on macOS",
       "epic": "EP-008",
-      "status": "TODO",
+      "status": "IN_PROGRESS",
       "priority": "P0",
       "blocked_by": [
         "US-047"
       ],
-      "started_at": null,
+      "started_at": "2026-12-06T00:35:00+01:00",
       "completed_at": null,
       "reviewed_at": null
     },
@@ -894,12 +894,12 @@
       "id": "US-049",
       "title": "Drive the browser from an agent on macOS",
       "epic": "EP-008",
-      "status": "TODO",
+      "status": "IN_PROGRESS",
       "priority": "P0",
       "blocked_by": [
         "US-048"
       ],
-      "started_at": null,
+      "started_at": "2026-12-06T00:35:00+01:00",
       "completed_at": null,
       "reviewed_at": null
     },
@@ -907,13 +907,13 @@
       "id": "US-050",
       "title": "Use the surface on macOS",
       "epic": "EP-008",
-      "status": "TODO",
+      "status": "IN_PROGRESS",
       "priority": "P0",
       "blocked_by": [
         "US-048",
         "US-043"
       ],
-      "started_at": null,
+      "started_at": "2026-12-06T00:35:00+01:00",
       "completed_at": null,
       "reviewed_at": null
     },
@@ -921,13 +921,13 @@
       "id": "US-051",
       "title": "Present through IOSurface on macOS",
       "epic": "EP-008",
-      "status": "TODO",
+      "status": "IN_PROGRESS",
       "priority": "P1",
       "blocked_by": [
         "US-050",
         "US-034"
       ],
-      "started_at": null,
+      "started_at": "2026-12-06T00:35:00+01:00",
       "completed_at": null,
       "reviewed_at": null
     },
@@ -935,12 +935,12 @@
       "id": "US-052",
       "title": "Update and roll back the runtime on macOS",
       "epic": "EP-008",
-      "status": "TODO",
+      "status": "IN_PROGRESS",
       "priority": "P0",
       "blocked_by": [
         "US-048"
       ],
-      "started_at": null,
+      "started_at": "2026-12-06T00:35:00+01:00",
       "completed_at": null,
       "reviewed_at": null
     },

@@ -98,7 +98,7 @@ pub enum Composition {
     Window,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct BrowserTab {
     pub tab: u64,
@@ -128,6 +128,11 @@ pub struct BrowserTab {
         description = "Why the window draws the page instead of the compositor, or, with composition subsurface, why the page sits above the window instead of below it"
     )]
     pub composition_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "The device scale factor the page is rendered at, while the tab is shown in a pane or the dock"
+    )]
+    pub device_scale_factor: Option<f64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -136,7 +141,7 @@ pub struct StatusParams {
     pub scope: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct BrowserStatus {
     pub running: bool,
@@ -236,7 +241,7 @@ pub struct Closed {
     pub closed: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TabList {
     pub tabs: Vec<BrowserTab>,

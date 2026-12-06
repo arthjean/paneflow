@@ -285,10 +285,11 @@ fn an_agent_finds_the_planted_console_error_and_failing_request_with_no_port_ope
     assert!(again["network"].as_array().unwrap().is_empty());
 
     let pid = rig.client.host_pid().unwrap();
-    let inodes = common::listening_tcp_inodes();
-    for process in common::process_tree(pid) {
+    let tree = common::process_tree(pid);
+    assert!(tree.len() > 2, "{tree:?}");
+    for process in tree {
         assert!(!common::command_line(process).contains("remote-debugging"));
-        assert!(common::socket_inodes(process).is_disjoint(&inodes));
+        assert!(!common::listens_on_tcp(process));
     }
 }
 

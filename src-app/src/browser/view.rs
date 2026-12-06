@@ -1261,6 +1261,7 @@ impl BrowserView {
         self.presented_gpu = gpu;
         self.presented_modifiers = modifiers.clone();
         drop(runtime.client.present_with(tab, Some(view), gpu, modifiers));
+        runtime.control.set_device_scale_factor(tab, view.scale);
         if first {
             runtime.control.set_presented(tab, true);
         }

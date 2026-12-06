@@ -20,11 +20,8 @@ use paneflow_browser_proto::{
 fn hosts_carrying(marker: &str) -> Vec<u32> {
     let binary = std::fs::canonicalize(common::host_binary()).unwrap();
     let entry = format!("PANEFLOW_TEST_MARKER={marker}");
-    std::fs::read_dir("/proc")
-        .unwrap()
-        .flatten()
-        .filter_map(|dir| dir.file_name().to_str()?.parse::<u32>().ok())
-        .filter(|pid| std::fs::read_link(format!("/proc/{pid}/exe")).is_ok_and(|exe| exe == binary))
+    common::processes_of(&binary)
+        .into_iter()
         .filter(|pid| common::environment(*pid).contains(&entry))
         .filter(|pid| !common::command_line(*pid).contains("--type="))
         .collect()
@@ -33,6 +30,7 @@ fn hosts_carrying(marker: &str) -> Vec<u32> {
 #[test]
 fn the_host_loads_a_fixture_reports_its_console_and_a_kill_marks_every_tab_crashed() {
     let server = FixtureServer::start();
+    assert!(common::listens_on_tcp(std::process::id()));
     let home = tempfile::tempdir().unwrap();
     let marker = home.path().display().to_string();
     let mut config = config(home.path());
@@ -73,11 +71,10 @@ fn the_host_loads_a_fixture_reports_its_console_and_a_kill_marks_every_tab_crash
             common::command_line(*pid)
         );
     }
-    let listening = common::listening_tcp_inodes();
+    assert!(tree.len() > 2, "{tree:?}");
     for pid in &tree {
-        let open = common::socket_inodes(*pid);
         assert!(
-            open.is_disjoint(&listening),
+            !common::listens_on_tcp(*pid),
             "process {pid} of the host tree listens on TCP"
         );
     }
