@@ -856,6 +856,10 @@ release_tag_cases() {
   printf 'v1.2.3\nv1.2.2\nv1.2.1\n' > "$WORK/release-list.txt"
   expect "the previous release is the newest one that is not the current tag" 0 "^old_tag=v1\.2\.2$" env PATH="$gh_bin:$PATH" CANNED_GH_LOG="$WORK/gh.log" CANNED_GH_OUTPUT="$WORK/release-list.txt" GITHUB_OUTPUT=/dev/stdout "$previous" v1.2.3
   expect "the previous version drops the v prefix" 0 "^old_version=1\.2\.2$" env PATH="$gh_bin:$PATH" CANNED_GH_LOG="$WORK/gh.log" CANNED_GH_OUTPUT="$WORK/release-list.txt" GITHUB_OUTPUT=/dev/stdout "$previous" v1.2.3
+  printf 'browser-runtime-v0.3.0\nv1.2.3\nbrowser-runtime-v0.2.0\nv1.2.2\n' > "$WORK/release-list-runtime.txt"
+  expect "a newer browser runtime release is never the previous application release" 0 "^old_tag=v1\.2\.2$" env PATH="$gh_bin:$PATH" CANNED_GH_LOG="$WORK/gh.log" CANNED_GH_OUTPUT="$WORK/release-list-runtime.txt" GITHUB_OUTPUT=/dev/stdout "$previous" v1.2.3
+  printf 'browser-runtime-v0.3.0\n' > "$WORK/release-list-only-runtime.txt"
+  expect "only browser runtime releases leave no previous application release" 0 "No previous stable release found" env PATH="$gh_bin:$PATH" CANNED_GH_LOG="$WORK/gh.log" CANNED_GH_OUTPUT="$WORK/release-list-only-runtime.txt" GITHUB_OUTPUT=/dev/stdout "$previous" v1.2.3
 
   expect "the package smoke refuses an unknown distribution" 2 "unknown distribution 'gentoo'" "$smoke" gentoo 1.2.3 "$WORK"
   expect "the package smoke without its arguments is a usage error" 2 "usage: smoke-linux-package\.sh" "$smoke" ubuntu
