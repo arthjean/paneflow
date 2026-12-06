@@ -221,6 +221,9 @@ fn pin_init_lua_actions_join_the_palette_and_run_from_it(cx: &mut TestAppContext
             .any(|message| message.starts_with("Needs a file: missing argument \"file\""))
     });
 
+    pump_until(&app, cx, "the bound action reachable", |app, _| {
+        app.lua_config_reachable() && !app.lua_config.actions.is_empty()
+    });
     cx.update(|window, cx| app.update(cx, |app, cx| app.focus_active_pane(window, cx)));
     cx.simulate_keystrokes("ctrl-alt-shift-k");
     wait_for("the key run of record", cx, || seen(&home)["calls"] == 2);
