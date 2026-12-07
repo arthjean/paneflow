@@ -40,6 +40,13 @@ name: CEF bump
 # native/cef/gn-defines or native/cef/patches, and publishes it under a tag
 # that carries the Paneflow commit holding that recipe.
 #
+# This run builds only the Linux targets. The manifest pins one CEF version for
+# every target, so a bump re-pins macOS and Windows to their upstream
+# distributions. When one of them was pinned to an engine Paneflow built from
+# source on its own platform, as macOS is since US-048, the pull request names
+# it and opens as a draft: merged as is, main would pin an engine the runtime
+# release refuses for that target.
+#
 # Secrets, in the `cef-build` environment: SCW_ACCESS_KEY, SCW_SECRET_KEY and
 # SCW_DEFAULT_PROJECT_ID (a Scaleway API key of an IAM application limited to
 # Instances and Block Storage in one project), and CEF_RUNNER_TOKEN (a
@@ -435,11 +442,22 @@ jobs:
         env:
           CEF_VERSION: ${{ needs.resolve.outputs.cef_version }}
         run: |
+          pinned() {
+            awk -v section="[targets.\"$1\"]" -v key="$2" '
+              $0 == section { in_target = 1; next }
+              in_target && /^\[/ { exit }
+              in_target && index($0, key " = ") == 1 { value = substr($0, length(key) + 4); gsub(/^"|"$/, "", value); print value; exit }
+            ' native/cef/manifest.toml
+          }
           index="$RUNNER_TEMP/cef-index.json"
+          note="$RUNNER_TEMP/engine-note.txt"
+          : > "$note"
           curl --fail --silent --show-error --location --retry 5 --retry-all-errors --output "$index" "$CEF_INDEX_URL"
           for pair in aarch64-apple-darwin:macosarm64 x86_64-pc-windows-msvc:windows64; do
             target="${pair%%:*}"
             platform="${pair##*:}"
+            previous_builder="$(pinned "$target" built_by)"
+            previous_url="$(pinned "$target" archive_url)"
             name="$(jq -r --arg platform "$platform" --arg version "$CEF_VERSION" \
               '.[$platform].versions[] | select(.cef_version == $version) | .files[] | select(.type == "minimal") | .name' "$index")"
             [ -n "$name" ] || { echo "::error::the CEF index has no minimal $platform distribution of $CEF_VERSION"; exit 1; }
@@ -454,6 +472,10 @@ jobs:
               --set-target "$target:archive_sha1=$(sha1sum "$file" | cut -d' ' -f1)" \
               --set-target "$target:archive_bytes=$(stat -c %s "$file")"
             rm -f "$file"
+            if [ "$previous_builder" = paneflow ]; then
+              echo "::warning::$target was pinned to an engine Paneflow built from source and now pins the upstream $name"
+              echo "- \`$target\`: the engine Paneflow built from source ($previous_url) is replaced by the upstream \`$name\`." >> "$note"
+            fi
           done
 
       - name: Write the notices and require a compatible license verdict
@@ -515,11 +537,13 @@ jobs:
           retention-days: 5
           if-no-files-found: error
 
-      - name: Upload the crate note
+      - name: Upload the pull request notes
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: cef-crate-note
-          path: ${{ runner.temp }}/crate-note.txt
+          name: cef-pr-notes
+          path: |
+            ${{ runner.temp }}/crate-note.txt
+            ${{ runner.temp }}/engine-note.txt
           retention-days: 5
           if-no-files-found: error
 
@@ -588,7 +612,7 @@ jobs:
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: cef-crate-note
+          name: cef-pr-notes
           path: ${{ runner.temp }}
 
       # SLSA build provenance for the distributions, signed with this job's
@@ -653,10 +677,24 @@ jobs:
             echo
             cat "$RUNNER_TEMP/crate-note.txt"
             echo
+            if [ -s "$RUNNER_TEMP/engine-note.txt" ]; then
+              echo "## Engines that fall back to upstream"
+              echo
+              echo "This run builds only the Linux targets, and the manifest pins one CEF version for every target, so these targets lost the engine Paneflow built from source:"
+              echo
+              cat "$RUNNER_TEMP/engine-note.txt"
+              echo
+              echo "The runtime release refuses an upstream engine for them, so this pull request opens as a draft. For each target, build \`$CEF_VERSION\` on its platform with \`scripts/build-cef.sh --target <target>\`, publish the archive with its build graph and SPDX file as a \`cef-$short-<platform>-<commit>\` pre-release, and pin it on this branch with \`scripts/repin-cef-manifest.py --set-target\` (\`built_by=paneflow\` and the archive keys), as US-048 did for macOS. Mark the pull request ready once every target is rebuilt, or to ship the Linux engine first knowing that the runtime release refuses these targets until then."
+              echo
+            fi
             echo "## Before merging"
             echo
             echo "- Approve the workflow runs on this pull request. They start held because a \`GITHUB_TOKEN\` opened it."
             echo "- \`tests_pass\` includes \`browser_runtime_linux\`, which verifies the attestations, reruns the graph, symbol and license checks on the published distributions, and starts a sandboxed page from a runtime archive on both targets."
             echo "- A closed, unmerged pull request leaves the pre-release behind; delete it by hand."
           } > "$RUNNER_TEMP/pr-body.md"
-          gh pr create --title "$title" --body-file "$RUNNER_TEMP/pr-body.md" --base main --head "$branch"
+          draft=()
+          if [ -s "$RUNNER_TEMP/engine-note.txt" ]; then
+            draft=(--draft)
+          fi
+          gh pr create "${draft[@]}" --title "$title" --body-file "$RUNNER_TEMP/pr-body.md" --base main --head "$branch"
