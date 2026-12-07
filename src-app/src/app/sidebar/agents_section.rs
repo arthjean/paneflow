@@ -1829,6 +1829,10 @@ mod tests {
             "No OSC 7501 status received. Claude Code reports it from version 2.1.295."
         );
         assert_eq!(
+            no_status_tooltip(TerminalAgent::from_binary("agy").expect("antigravity runtime")),
+            "No OSC 7501 status received. Antigravity reports it from version 1.5.25."
+        );
+        assert_eq!(
             no_status_tooltip(codex()),
             format!(
                 "No OSC 7501 status received from {}.",
@@ -3460,6 +3464,18 @@ mod tests {
             silent.description(),
             Some(no_status_tooltip(TerminalAgent::ClaudeCode).as_str()),
             "the reason behind No status reaches assistive technology without a hover"
+        );
+        let mut silent_agy = row(3, AgentRank::NoStatus, AgentRowStatus::NoStatus);
+        silent_agy.tool = TerminalAgent::from_binary("agy").expect("antigravity runtime");
+        let silent_agy = a11y_node(&render_agent_row(
+            &silent_agy,
+            false,
+            ui,
+            Rc::new(|_, _, _| {}),
+        ));
+        assert_eq!(
+            silent_agy.description(),
+            Some("No OSC 7501 status received. Antigravity reports it from version 1.5.25.")
         );
         assert_eq!(silent.is_selected(), Some(true));
 

@@ -9,6 +9,7 @@ order = 19
 icon_asset_path = "agents/antigravity.svg"
 icon_multicolor = false
 visibility_config_key = "antigravity_button_visible"
+status_since = "1.5.25"
 
 [detection]
 command_aliases = ["agy"]
@@ -19,7 +20,7 @@ script_path_signatures = []
 strip_inherited = []
 
 [integration]
-summary = "Paneflow detects Antigravity when its agy command runs in a pane."
+summary = "Paneflow shows Antigravity's turn status from the OSC 7501 reports agy sends."
 hook_adapter = "none"
 
 [[suggested_presets]]

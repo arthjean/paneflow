@@ -1368,6 +1368,19 @@ mod tests {
     }
 
     #[test]
+    fn the_antigravity_status_names_its_osc_7501_turn_status() {
+        let (_directory, paths, _binaries) = fixture();
+        let antigravity = list_integrations_in(&paths)
+            .into_iter()
+            .find(|status| status.slug == "antigravity")
+            .expect("antigravity is listed");
+        assert_eq!(
+            antigravity.summary,
+            "Paneflow shows Antigravity's turn status from the OSC 7501 reports agy sends."
+        );
+    }
+
+    #[test]
     fn claude_install_is_idempotent_and_preserves_foreign_entries() {
         let (_directory, paths, binaries) = fixture();
         std::fs::create_dir_all(paths.claude_settings.parent().expect("parent"))

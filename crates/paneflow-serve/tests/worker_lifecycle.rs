@@ -157,10 +157,20 @@ fn stable_session_identities(list: &Value) -> Vec<Value> {
     sessions
 }
 
+static PROCESS_HOME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn claim_process_home(home: &std::path::Path) -> std::sync::MutexGuard<'static, ()> {
+    let claimed = PROCESS_HOME
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    unsafe { std::env::set_var(paneflow_home::HOME_ENV, home) };
+    claimed
+}
+
 #[test]
 fn the_worker_owns_the_home_reduces_for_controllers_and_rebuilds_after_a_restart() {
     let home = tempfile::tempdir().unwrap();
-    unsafe { std::env::set_var(paneflow_home::HOME_ENV, home.path()) };
+    let _process_home = claim_process_home(home.path());
 
     let endpoint = core_endpoint(home.path());
     let core = paneflow_host::SessionHost::open(home.path(), &endpoint).expect("a core opens");
@@ -539,5 +549,142 @@ fn the_worker_owns_the_home_reduces_for_controllers_and_rebuilds_after_a_restart
     );
     drop(owner);
     let _ = core_server.stop();
+    unsafe { std::env::remove_var(paneflow_home::HOME_ENV) };
+}
+
+fn interactive_shell_params() -> Value {
+    let params = shell_params();
+    #[cfg(unix)]
+    let params = {
+        let mut interactive = params;
+        interactive["args"] = json!([]);
+        interactive
+    };
+    params
+}
+
+#[cfg(unix)]
+fn start_status_reporting_agy(dir: &std::path::Path) -> String {
+    let script = dir.join("agy-status.sh");
+    std::fs::write(
+        &script,
+        "while read -r state; do printf '\\033]7501;state=%s\\033\\\\' \"$state\"; done\n",
+    )
+    .unwrap();
+    format!("bash -c 'exec -a agy bash {}'\n", script.display())
+}
+
+#[cfg(unix)]
+fn agy_reports(state: &str) -> String {
+    format!("{state}\n")
+}
+
+#[cfg(windows)]
+fn start_status_reporting_agy(dir: &std::path::Path) -> String {
+    let system_root = std::env::var_os("SystemRoot").unwrap();
+    let agy = dir.join("agy.exe");
+    std::fs::copy(
+        std::path::Path::new(&system_root)
+            .join("System32")
+            .join("PING.EXE"),
+        &agy,
+    )
+    .unwrap();
+    format!(
+        "start /b \"\" \"{}\" -n 120 127.0.0.1 >NUL\r\n",
+        agy.display()
+    )
+}
+
+#[cfg(windows)]
+fn agy_reports(state: &str) -> String {
+    format!(
+        "powershell -NoProfile -Command \"[Console]::Write([char]27 + ']7501;state={state}' + [char]27 + [char]92)\"\r\n"
+    )
+}
+
+#[test]
+fn an_agy_process_drives_the_antigravity_row_from_its_osc_7501_reports() {
+    let home = tempfile::tempdir().unwrap();
+    let _process_home = claim_process_home(home.path());
+
+    let endpoint = core_endpoint(home.path());
+    let core = paneflow_host::SessionHost::open(home.path(), &endpoint).expect("a core opens");
+    let _core_server = paneflow_host::ServerHandle::spawn(Arc::clone(&core), endpoint.clone())
+        .expect("the core serves its endpoint");
+    let hello = ClientHello::local("worker-lifecycle-agy");
+    let mut owner = HostClient::connect(&endpoint, &hello).expect("the core accepts a controller");
+    let created: SessionSummary = serde_json::from_value(
+        owner
+            .call("session.create", interactive_shell_params())
+            .expect("a session starts"),
+    )
+    .unwrap();
+    let session = created.manifest.session.clone();
+    let generation = created.manifest.generation;
+
+    let _worker = paneflow_serve::open(home.path()).expect("the worker takes the home");
+    let worker_endpoint = paneflow_home::serve_endpoint_path(home.path());
+    let mut follower = controller(&worker_endpoint);
+    follower
+        .request(METHOD_AGENT_FOLLOW, json!({}))
+        .expect("agent.follow");
+
+    let bin = tempfile::tempdir().unwrap();
+    owner
+        .input(
+            &session,
+            generation,
+            start_status_reporting_agy(bin.path()).as_bytes(),
+        )
+        .expect("the agy launch reaches the PTY");
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let observed = owner
+            .inspect(&session)
+            .expect("the session is inspectable")
+            .manifest
+            .runtime
+            .and_then(|runtime| runtime.current_observation)
+            .map(|observation| observation.id);
+        if observed.as_deref() == Some("com.google.antigravity") {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "a process named agy is observed as Antigravity: {observed:?}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    owner
+        .input(&session, generation, agy_reports("working").as_bytes())
+        .expect("the working report reaches the PTY");
+    let working = next_projected_status(&mut follower, &session, "busy");
+    assert_eq!(working["runtime_id"], "com.google.antigravity", "{working}");
+    assert_eq!(working["activity_source"], "declared");
+    assert_eq!(working["agent"]["state"], "thinking");
+    assert!(working["notify"].is_null(), "{working}");
+
+    owner
+        .input(&session, generation, agy_reports("done").as_bytes())
+        .expect("the done report reaches the PTY");
+    let finished = next_projected_status(&mut follower, &session, "idle");
+    assert_eq!(finished["notify"]["kind"], "finished", "{finished}");
+    assert_eq!(finished["notify"]["runtime_label"], "Antigravity");
+
+    owner
+        .input(
+            &session,
+            generation,
+            agy_reports("blocked:kind=permission").as_bytes(),
+        )
+        .expect("the blocked report reaches the PTY");
+    let blocked = next_projected_status(&mut follower, &session, "attention");
+    assert_eq!(blocked["notify"]["kind"], "needs_input", "{blocked}");
+    assert_eq!(blocked["notify"]["runtime_label"], "Antigravity");
+    assert_eq!(blocked["agent"]["state"], "waiting_for_input");
+
+    owner.stop(&session, None).ok();
     unsafe { std::env::remove_var(paneflow_home::HOME_ENV) };
 }
