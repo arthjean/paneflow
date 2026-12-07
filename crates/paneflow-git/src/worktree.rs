@@ -181,8 +181,8 @@ fn in_paneflow_path_form(repo_root: &Path, path: PathBuf) -> PathBuf {
         repo_root.to_path_buf(),
     ];
     for root in roots {
-        if path.starts_with(&root) {
-            return path;
+        if let Ok(rest) = path.strip_prefix(&root) {
+            return root.join(rest);
         }
         let Ok(resolved) = std::fs::canonicalize(&root) else {
             continue;
@@ -1675,6 +1675,14 @@ mod tests {
             in_paneflow_path_form(&repo_root, dir.clone()),
             dir,
             "a path already in Paneflow form is untouched"
+        );
+        let with_forward_slashes = PathBuf::from(dir.to_string_lossy().replace('\\', "/"));
+        assert_eq!(
+            in_paneflow_path_form(&repo_root, with_forward_slashes)
+                .to_string_lossy()
+                .into_owned(),
+            dir.to_string_lossy().into_owned(),
+            "the path text matches the one Paneflow records, separators included"
         );
     }
 
