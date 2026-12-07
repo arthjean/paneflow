@@ -1,12 +1,16 @@
 # Windows code signing runbook (US-024)
 
 One-time setup, secret rotation, and ACME auto-renewal tracking for the
-PaneFlow Windows release pipeline. When the six `AZURE_*` GitHub Secrets are
-populated, `release.yml` signs the `x86_64-pc-windows-msvc` `paneflow.exe`
-before WiX packages it, then signs the final `.msi` produced by `cargo wix`.
-If any secret is missing, the Windows leg still builds and tests the app but
-skips MSI packaging, signing, staging, and release publication. We do not ship
-unsigned Windows installers.
+PaneFlow Windows release pipeline, which signs with Azure Artifact Signing
+(formerly Trusted Signing). The Windows leg (`release-windows.yml`, called by
+`release.yml`) reads the six `AZURE_*` secrets of the `release` environment.
+With them, it signs the embedded helpers, `paneflow.exe`, and
+`paneflow-host.exe` before WiX packages them, then signs the final `.msi`
+produced by `cargo wix`. When a secret is missing, the leg still builds the
+app but skips MSI packaging, signing, and staging. A tag-push release then
+fails at `Verify release artifacts staged`, so the whole release stops; only
+a `workflow_dispatch` dry-run continues without a Windows installer. We do
+not ship unsigned Windows installers.
 
 This document is operator-only. Application code never reads from any of
 the secrets described here.
@@ -15,20 +19,26 @@ the secrets described here.
 
 ## 1. What gets signed
 
-The Windows leg signs two artifacts in order:
+The Windows leg signs five artifacts, in this order:
 
-1. `target/x86_64-pc-windows-msvc/release/paneflow.exe` after the release
-   build and before WiX packaging. This is the binary installed to
-   `%ProgramFiles%\PaneFlow\paneflow.exe`, and Smart App Control evaluates it
-   directly when users launch the app.
-2. `target/wix/paneflow-<version>-x86_64.msi` after `cargo wix` packages the
-   signed executable into the installer.
+1. The embedded helpers `paneflow-shim.exe` and `paneflow-ai-hook.exe`
+   (`Sign and stage Windows embedded helpers`, through
+   `scripts/stage-windows-helpers.ps1`), before the app build embeds them.
+   Smart App Control evaluates the helper that runs from the terminal `PATH`,
+   and the outer `paneflow.exe` signature does not cover helper bytes after
+   extraction.
+2. `target/x86_64-pc-windows-msvc/release/paneflow.exe` and `paneflow-host.exe`
+   (`Sign Windows executable`, through `scripts/sign-windows-executables.ps1`),
+   after the release build and before WiX packaging. They are installed to
+   `%ProgramFiles%\PaneFlow\`, and Smart App Control evaluates them directly.
+3. `target/wix/paneflow-<version>-x86_64.msi` (`Sign MSI`) after `cargo wix`
+   packages the signed executables into the installer.
 
 ```
 target/wix/paneflow-<version>-x86_64.msi
 ```
 
-`scripts/sign-windows.ps1` is used for both the `.exe` and the `.msi`. It:
+`scripts/sign-windows.ps1` signs every one of these files. It:
 
 1. **Fetches the Microsoft.ArtifactSigning.Client NuGet** from
    `https://api.nuget.org/v3/index.json` (pinned to `1.0.128`) into a
@@ -54,7 +64,14 @@ target/wix/paneflow-<version>-x86_64.msi
 The CI `Verify MSI signature` step then re-runs the bare `signtool
 verify /pa /v` at the workflow level, greps for the AC-6 sentinel
 `"Successfully verified"`, and fails if absent - making verification
-unambiguously visible in the run log.
+unambiguously visible in the run log. `Verify Windows Authenticode
+signatures` (`scripts/verify-windows-authenticode.ps1`) then checks
+`paneflow.exe`, `paneflow-host.exe`, both helpers, every packaged helper
+copy, and the MSI.
+
+The same secrets and `sign-windows.ps1` also sign every `.exe` and `.dll`
+of the Windows browser runtime (`browser-runtime.yml`, through
+`scripts/sign-browser-runtime-windows.ps1`).
 
 ## 2. Why a script and not the official action
 
@@ -75,10 +92,9 @@ with the action.
 
 ## 3. One-time onboarding
 
-`memory/project_windows_signing.md` is the single source of truth for
-the Strivex Azure subscription, account name, certificate profile name,
-and rotation calendar. Update it whenever any of the values below
-change.
+Keep the Strivex Azure subscription, account name, certificate profile
+name, and rotation calendar in the maintainer's private notes, outside this
+repository. Update them whenever any of the values below change.
 
 1. **Azure subscription.** Decided 2026-04-18: Azure Trusted Signing
    under the Strivex (France SAS) Azure subscription, owner
@@ -105,8 +121,11 @@ change.
    - Trusted Signing account → Access control (IAM) → Add role
      assignment → **Trusted Signing Certificate Profile Signer** →
      assign to the service principal.
-5. **Populate the six GitHub Secrets** in the repo Settings → Secrets and
-   variables → Actions:
+5. **Populate the six secrets of the `release` environment**, with
+   `gh secret set <NAME> --env release` or under Settings → Environments →
+   `release`. The signing jobs run in that environment, and an environment
+   secret overrides a repository secret of the same name, so a value set at
+   the repository level is never used:
 
    | Secret | Value source |
    |---|---|
@@ -123,12 +142,18 @@ change.
    > (matches Microsoft's `metadata.json` field
    > `CertificateProfileName`). Keep the longer name when populating the
    > secret.
-6. **Dry-run on a test tag.** Push `vX.Y.Z-rc1`, watch the Windows leg in
-   `release.yml`. The `Sign Windows executable` step must complete before
-   `Produce MSI`, and the `Verify MSI signature` step must emit the literal
-   string `Successfully verified` - that is AC-6. Download the resulting
-   `paneflow-X.Y.Z-x86_64-pc-windows-msvc.msi` artifact and on a clean
-   Windows 11 VM confirm both the installed
+6. **Dry-run from `main`.** Do not push a test tag: `release-preflight.sh`
+   refuses a tag that differs from the `Cargo.toml` version, and a tag that
+   matches publishes a release. Dispatch `release.yml` from `main` instead
+   (Actions → `release` → "Run workflow", building `main`), with a `version`
+   or `msi_upgrade_version` above the latest published release, which a
+   signed dispatch requires. Only a dispatch from `main` that builds `main`
+   receives the `release` environment secrets. Watch the Windows leg: the
+   `Sign Windows executable` step must complete before `Produce MSI`, and the
+   `Verify MSI signature` step must emit the literal string
+   `Successfully verified` - that is AC-6. Download the resulting
+   `paneflow-X.Y.Z-x86_64-pc-windows-msvc.msi` from the run's artifacts and
+   on a clean Windows 11 VM confirm both the installed
    `%ProgramFiles%\PaneFlow\paneflow.exe` and the MSI report a valid
    Authenticode signature for `O=Strivex`. New publishers build SmartScreen
    reputation over ~3,000 unique downloads or 6-8 weeks; an initial
@@ -145,14 +170,16 @@ expiry**. The rotation procedure:
 
 1. Azure AD → App registrations → `GitHub-ActionsSigning` → Certificates
    & secrets → New client secret. Copy the value immediately.
-2. GitHub repo → Settings → Secrets and variables → Actions →
-   `AZURE_CLIENT_SECRET` → **Update**.
-3. Trigger a `workflow_dispatch` run (or push a test tag) to confirm CI
+2. Update `AZURE_CLIENT_SECRET` in the `release` environment:
+   `gh secret set AZURE_CLIENT_SECRET --env release`, or Settings →
+   Environments → `release`.
+3. Dispatch `release.yml` from `main`, building `main`, with a `version`
+   above the latest published release (see §3 step 6), to confirm CI
    succeeds with the new secret.
 4. Once green, delete the old secret in Azure AD → Certificates &
    secrets → `Delete`. Leaving both active until the green run is the
    safety net.
-5. Update the rotation date in `memory/project_windows_signing.md`.
+5. Update the rotation date in the maintainer's private notes.
 
 ### Signing certificate (automatic - ACME)
 
@@ -166,13 +193,13 @@ This is the principal reason Azure Trusted Signing was chosen over a
 
 | Failure | Symptom | Recovery |
 |---|---|---|
-| **Timestamp server outage (Azure)** | `signtool sign` exits non-zero against `acs.microsoft.com`. | `sign-windows.ps1` automatically retries against `digicert.com` then `sectigo.com` (5 s backoff between attempts). If all 3 fail, the Windows leg fails and the release blocks before a Windows installer is published. Re-run via `workflow_dispatch` after the outage clears. |
-| **Service principal secret expired** | `AADSTS7000215 Invalid client secret`. | Rotate per §4 above; re-run the workflow via `workflow_dispatch`. |
+| **Timestamp server outage (Azure)** | `signtool sign` exits non-zero against `acs.microsoft.com`. | `sign-windows.ps1` automatically retries against `digicert.com` then `sectigo.com` (5 s backoff between attempts). If all 3 fail, the Windows leg fails and the release blocks before a Windows installer is published. After the outage clears, use "Re-run failed jobs" on the tag's run: a `workflow_dispatch` run is a dry-run that publishes nothing. |
+| **Service principal secret expired** | `AADSTS7000215 Invalid client secret`. | Rotate per §4 above, then use "Re-run failed jobs" on the tag's run. |
 | **Cert profile deleted** | `CertificateProfile not found`. | Recreate the profile with the same name (`PaneFlow-Release`) in Azure Portal → Trusted Signing. The next sign picks up a fresh leaf via ACME. |
-| **Azure subscription suspended / billing issue** | Sign step fails before the MSI is staged as a release asset. | Resolve billing in Azure Portal -> Cost Management. Re-run via `workflow_dispatch`. |
+| **Azure subscription suspended / billing issue** | Sign step fails before the MSI is staged as a release asset. | Resolve billing in Azure Portal → Cost Management, then use "Re-run failed jobs" on the tag's run. |
 | **SmartScreen still flags "Unknown Publisher" after onboarding** | Users report SmartScreen warning even on signed builds. | Reputation builds over time. Per Microsoft, trust propagates after ~3,000 unique verified downloads OR within 6-8 weeks of consistent signing. **No action needed** - expected for the first month of a new publisher identity. |
 | **Smart App Control blocks `%ProgramFiles%\PaneFlow\paneflow.exe` with "publisher could not be verified"** | The MSI may be signed, but the installed EXE is unsigned or was signed after WiX packaged it. | Check the `Sign Windows executable` step ran before `Produce MSI`. Re-run the release workflow and verify `Get-AuthenticodeSignature 'C:\Program Files\PaneFlow\paneflow.exe'` returns `Valid` on a clean VM. |
-| **Runner image dropped Windows SDK** | `signtool.exe not found`. | Add an explicit `microsoft/setup-msbuild@v2` or Windows 11 SDK install step to the Windows leg, mirroring the `Preflight WiX v3 toolchain` pattern. Pin the SDK version. |
+| **Runner image dropped Windows SDK** | `signtool.exe not found`. | Add an explicit Windows 11 SDK install step to the Windows leg, mirroring the `Preflight WiX v3 toolchain` pattern. Pin the SDK version, and pin any action to a full commit SHA: `scripts/check-workflows.sh` rejects a tag such as `@v2`. |
 
 ## 6. OV-cert fallback (decoupled - local script ready)
 
@@ -184,7 +211,8 @@ SmartScreen change, OV and EV are now equal on reputation build-time**
 
 The fallback is **not implemented in CI** - only a local-only signing
 script (`scripts/sign-windows-ov.ps1`) and the operator runbook below.
-Wiring CI for OV is a fork of the Sign MSI step that swaps
+Three steps call `sign-windows.ps1` (the helpers, the executables, and the
+MSI), so wiring CI for OV means a branch inside `sign-windows.ps1` that swaps
 `/dlib ... /dmdf ...` for `/f <p12> /p $env:OV_CERT_PASSWORD`.
 
 ### Procurement
@@ -200,10 +228,22 @@ Wiring CI for OV is a fork of the Sign MSI step that swaps
 # GitHub Secret if/when CI wiring is added.
 $env:OV_CERT_PATH = 'C:\path\to\paneflow-ov.p12'
 $env:OV_CERT_PASSWORD = '<password from password manager>'
-pwsh -NoProfile -File scripts/sign-windows-ov.ps1 `
-    -InputFile target/x86_64-pc-windows-msvc/release/paneflow.exe
-pwsh -NoProfile -File scripts/sign-windows-ov.ps1 `
-    -InputFile target/wix/paneflow-X.Y.Z-x86_64.msi
+```
+
+Sign in build order, because each step embeds the files signed before it:
+
+1. Build the helpers (`scripts/build-windows-helpers.ps1 -Target
+   x86_64-pc-windows-msvc`) and sign `paneflow-shim.exe` and
+   `paneflow-ai-hook.exe` before the app build embeds them.
+2. Build the app, then sign
+   `target/x86_64-pc-windows-msvc/release/paneflow.exe` and
+   `target/x86_64-pc-windows-msvc/release/paneflow-host.exe`.
+3. Package with `cargo wix`, then sign `target/wix/paneflow-X.Y.Z-x86_64.msi`.
+
+Each file is one call:
+
+```powershell
+pwsh -NoProfile -File scripts/sign-windows-ov.ps1 -InputFile <file>
 ```
 
 ### Future CI wiring (if Azure path stays unavailable)
@@ -236,12 +276,13 @@ The output must contain:
   use `CN=Strivex-Evil-Clone`).
 
 Alternatively, right-click the `.msi` → Properties → Digital Signatures.
-The "Name of signer" should display `Strivex`.
+The "Name of signer" should display `StriveX`.
 
 Operator check after installing the MSI:
 
 ```powershell
 Get-AuthenticodeSignature 'C:\Program Files\PaneFlow\paneflow.exe',
+    'C:\Program Files\PaneFlow\paneflow-host.exe',
     'C:\Program Files\PaneFlow\bin\claude.exe',
     'C:\Program Files\PaneFlow\bin\paneflow-ai-hook.exe' |
     Format-List Status,StatusMessage,SignerCertificate
@@ -260,8 +301,9 @@ implemented:
 2. `nuget install` is pinned to `https://api.nuget.org/v3/index.json`, so a
    runner-level `nuget.config` cannot redirect package resolution to a private
    feed.
-3. `release.yml` supports `workflow_dispatch`, so transient timestamp-server
-   failures can be retried without creating a new tag.
+3. `sign-windows.ps1` retries three timestamp servers, so a transient
+   timestamp-server failure rarely fails a run. When one does, "Re-run failed
+   jobs" on the tag's run retries it without creating a new tag.
 
 ## 9. References
 
@@ -269,8 +311,9 @@ implemented:
 - `scripts/sign-windows-ov.ps1` - local OV-cert fallback (not in CI).
 - `.github/workflows/release-windows.yml` - CI orchestration of the Windows
   leg and of the two MSI smokes.
-- `memory/project_windows_signing.md` - Strivex-specific metadata
-  (account names, expiration dates, rotation reminders).
+- `scripts/sign-windows-executables.ps1`, `scripts/stage-windows-helpers.ps1`,
+  and `scripts/verify-windows-authenticode.ps1` - the signing and
+  verification of the executables and helpers.
 - Microsoft Learn - Trusted Signing:
   <https://learn.microsoft.com/en-us/azure/trusted-signing/>
 - Microsoft Learn - `signtool sign`:

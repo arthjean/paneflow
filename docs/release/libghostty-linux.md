@@ -33,13 +33,29 @@ manifest pins the reviewed archive hash for each target.
 
 ## CI and release
 
-The libghostty Linux workflow regenerates the static archive from the pinned
-Ghostty SHA (`108cacb1`, the `vt-1.0.1` tag) with Zig 0.17.0, exports its directory through
-`PANEFLOW_LIBGHOSTTY_DIR`, and runs the native ABI, test, corpus, fuzz, stress,
-package, notice, and static-link checks. These are normal regression and
-supply-chain checks, not a separate product approval process.
-The notice check compares the packaged third-party notice with the manifest's
-reviewed SHA-256 and requires every statically bundled component marker.
+The `libghostty Linux` workflow splits the engine from its consumers:
+
+- The `recipe` job calls `libghostty-recipe.yml`, which rebuilds the archive
+  twice from the Ghostty commit and Zig version the manifest pins and compares
+  it with `archive_sha256` and with the published release asset. It runs when
+  an engine input changes, every night, and on dispatch.
+- The `bindings` job regenerates `bindings.rs` from the pinned header and
+  compares it with the committed copy, then runs the native tests. The `fuzz`
+  job runs the bounded `parser` and `snapshot` fuzz targets. Both run under the
+  same conditions as `recipe`.
+- The `native` job builds the release binaries, the package smoke binary and
+  the four package formats for x86_64 and ARM64, checks static linkage and the
+  shipped notices with `scripts/verify-libghostty-package.sh`, and runs the PTY
+  resilience stress test on x86_64 for pull requests, the nightly, and
+  dispatches. `distro-smoke` installs those packages on each distribution.
+
+Every job except `recipe` links the published archive that
+`.github/actions/fetch-libghostty` places, with `PANEFLOW_LIBGHOSTTY_DIR`
+unset; `recipe` is what proves that archive is the one the recipe produces.
+These are normal regression and supply-chain checks, not a separate product
+approval process. The notice check compares the packaged third-party notice
+with the manifest's reviewed SHA-256 and requires every statically bundled
+component marker.
 
 ### Reproducibility
 
@@ -70,32 +86,40 @@ the threaded build while emitting the same machine code, so the switch
 re-pins `archive_sha256` for every Zig-built target once and republishes
 the release assets.
 
-The release workflow follows the same rule for Linux x86_64 and ARM64: it
-generates the pinned archive, selects it explicitly, builds Paneflow, verifies
-static linkage, then packages it. macOS and Windows do the same with their own
-verified archives, without requiring a local Ghostty checkout.
+No release leg rebuilds the archive. The Linux x86_64 and ARM64 legs of
+`release-linux.yml`, like the macOS and Windows legs, fetch the published
+archive for their target through `.github/actions/fetch-libghostty`, which
+checks it against `archive_sha256`, then build Paneflow, verify static
+linkage, and package it. None of them needs a Ghostty checkout.
 
 ## Updating the pinned native input
 
-Update `source_sha` in `native/libghostty/manifest.toml`; it is the only copy.
-Every workflow reads it, with `zig_version` and the LLVM and Rust toolchains
-of the engine build, through `.github/actions/libghostty-manifest`
-(`scripts/libghostty-manifest.sh <key>`), and `scripts/check-workflows.sh`
-rejects a literal `GHOSTTY_SHA:` in a workflow. Regenerate bindings and both
-native target directories, review ABI and behavioral differences, then replace
-the matching files under `native/libghostty/prebuilt/<target>`.
+Move the pin by dispatching the `libghostty bump` workflow
+(`.github/workflows/libghostty-bump.yml`), not by editing the manifest by hand.
+The Ghostty commit is not stored in one place: `source_sha` is repeated in
+`archive_release_tag`, `ghostty_app_version`, both canonical source paths and
+the `libghostty-vt` license version, and every prebuilt `build-info.txt`
+records it next to `header_sha256` and `bindings_sha256`.
+`paneflow-libghostty-sys` checks that each tree matches the manifest, so all
+four trees (both Linux targets, macOS, and Windows) move in the same commit.
+The bump workflow stages every one of those keys, regenerates the bindings,
+rebuilds the four archives, re-pins their hashes, publishes them as a
+`libghostty-vt-<sha>` pre-release, and opens a pull request;
+[macos-libghostty.md](macos-libghostty.md#re-pinning-the-archive) describes
+its steps. Review the ABI and behavioral differences in that pull request.
 
-The prebuilt directory for each target must contain (the `lib/` entry is
+Workflows read the pins through `.github/actions/libghostty-manifest`
+(`scripts/libghostty-manifest.sh <key>`); the Windows toolchain action reads
+its own through `scripts/libghostty-manifest.ps1`. `scripts/check-workflows.sh`
+rejects a literal `GHOSTTY_SHA:` in a workflow.
+
+The prebuilt directory for each Linux target contains (the `lib/` entry is
 fetched, the rest is committed):
 
 - `bindings.rs`
 - `build-info.txt`
 - `include/ghostty/vt.h`
 - `lib/libghostty-vt.a`
-
-The CI-generated archive overrides these committed files, ensuring that a
-release validates the source pin it just built instead of silently reusing the
-checkout fallback.
 
 ## Optional display runbook
 

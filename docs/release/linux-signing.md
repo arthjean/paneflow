@@ -15,11 +15,11 @@ The Paneflow release key (`paneflow-release@paneflow.dev`) is published
 in **two places**, by design:
 
 1. **Repo-committed copy** - [`keys/paneflow-release.asc`](../../keys/paneflow-release.asc)
-   inside this repository. Because it is part of the git history, it is
-   covered by the maintainer's signed commit chain and cannot be
-   silently swapped without a force-push to `main`.
+   inside this repository. Because it is part of the public git history,
+   any change to it shows up as a commit on `main`.
 2. **Server-served copy** - `https://pkg.paneflow.dev/gpg`, served from
-   the Cloudflare R2 bucket alongside the apt and dnf repositories.
+   the Cloudflare R2 bucket alongside the apt and dnf repositories. The
+   repository publish workflow exports it from the signing key itself.
 
 > **The repo-committed copy is the authoritative source.** Prefer it
 > for first import. Then cross-check the fingerprint against the
@@ -68,11 +68,13 @@ curl -fsSL https://pkg.paneflow.dev/gpg \
 # explained.
 ```
 
-> **Note on key locations.** A second copy of the public key lives at
-> `packaging/paneflow-release.asc` for historical reasons - it is the
-> path the `pkg.paneflow.dev` repo-publish workflow operates against. Both
-> files are byte-identical and must stay in sync; users should prefer
-> `keys/paneflow-release.asc` for clarity, but either works.
+> **Note on key locations.** A byte-identical copy of the public key
+> lives at `packaging/paneflow-release.asc`. The `.deb` installs it as
+> `/usr/share/keyrings/paneflow-archive.asc`, the APT keyring its source
+> line trusts; the `audit` workflow checks its expiry date; and
+> `scripts/verify-published-streams.sh` verifies the published apt and rpm
+> repositories against it. Both files must stay in sync; users should
+> prefer `keys/paneflow-release.asc`, but either works.
 
 ## 2. Import the public key (one-time per workstation)
 
@@ -84,8 +86,11 @@ curl -fsSL https://pkg.paneflow.dev/gpg \
 > later artifact verifications will report `Good signature` against
 > the malicious key.
 
-Pick the path matching your distro's package manager. All three are
-equivalent (same key, same fingerprint).
+All three paths import the same key, but into different keyrings, and
+each verifier reads only its own. The APT keyring serves `apt`, the RPM
+import serves `rpm --checksig`, and `dpkg-sig` and `gpg --verify` read your
+GnuPG keyring. To verify a `.deb` file (§3), run the bare-GPG import even
+on a Debian or Ubuntu system.
 
 ### APT (Debian / Ubuntu)
 
@@ -110,7 +115,7 @@ sudo rpm --import \
 
 `rpm --import` deduplicates, so re-running it across releases is safe.
 
-### Bare GPG (for `.tar.gz` / `.AppImage` verification)
+### Bare GPG (for `.deb` verification)
 
 ```bash
 gpg --import keys/paneflow-release.asc
@@ -120,29 +125,35 @@ gpg --list-keys paneflow-release@paneflow.dev
 
 ## 3. Verify a `.deb` signature
 
-The release pipeline signs every `.deb` with `dpkg-sig` (US-017). The
-matching verifier is the same tool:
+The release pipeline signs every `paneflow` `.deb` with `dpkg-sig`
+(US-017). The browser runtime package (`paneflow-browser-runtime`) is not
+`dpkg-sig` signed. The matching verifier is the same tool:
 
 ```bash
 sudo apt-get install -y dpkg-sig
-dpkg-sig --verify paneflow-vX.Y.Z-x86_64.deb
+dpkg-sig --verify paneflow-X.Y.Z-x86_64.deb
 ```
 
 > **Ubuntu 24.04 (Noble) and later.** `dpkg-sig` is unmaintained
 > upstream (last upstream release 2014) and was dropped from the
 > Ubuntu archive entirely - `apt-cache policy dpkg-sig` resolves to
 > nothing on 24.04 even with universe enabled (verified on a fresh
-> noble container, 2026-06). Use the bare-GPG fallback: extract the
-> `_gpgbuilder` member with `ar x` and verify it directly:
+> noble container, 2026-06). Use the bare-GPG fallback, which takes two
+> checks. The `_gpgbuilder` member is a signed manifest: a `Files:` list
+> with the MD5, SHA-1, size, and name of each other member of the
+> package. `gpg --verify` proves only that this manifest is genuine, so
+> also compare its hashes with the members you extract:
 >
 > ```bash
-> ar x paneflow-vX.Y.Z-x86_64.deb _gpgbuilder
+> ar x paneflow-X.Y.Z-x86_64.deb
 > gpg --verify _gpgbuilder
-> # Expected: gpg: Good signature from "PaneFlow Release …"
+> # Expected: gpg: Good signature from "PaneFlow Release <paneflow-release@paneflow.dev>"
+> gpg --decrypt _gpgbuilder 2>/dev/null
+> # Prints the manifest: one "<md5> <sha1> <size> <name>" line per member
+> md5sum debian-binary control.tar.* data.tar.*
+> sha1sum debian-binary control.tar.* data.tar.*
+> # Each hash must equal the one the manifest lists for that member.
 > ```
->
-> Both verifiers consume the same signature blob; the bare-GPG path
-> is what `dpkg-sig --verify` does internally.
 
 Expected output:
 
@@ -154,117 +165,99 @@ Any other status (`BADSIG`, `NOSIG`, missing fingerprint) means the
 file was tampered with or is unsigned. Do **not** install it - discard
 and re-download.
 
-`apt install ./paneflow-*.deb` will additionally check the signature
-against the system trust store as part of normal install validation
-once the keyring has been imported per §2. The `dpkg-sig` invocation
-above is the explicit pre-install gate.
+`apt install ./paneflow-*.deb` does not check `dpkg-sig` signatures, so
+the verification above is the only signature check on a downloaded
+`.deb`. Run it before you install.
 
 ## 4. Verify a `.rpm` signature
 
-`rpm --checksig` validates against any key imported via §2 above:
+`rpm --checksig` validates against the key imported via the §2 RPM
+import:
 
 ```bash
-rpm --checksig -v paneflow-vX.Y.Z-x86_64.rpm
+rpm --checksig -v paneflow-X.Y.Z-x86_64.rpm
 ```
 
-Expected output (modern RPM ≥ 4.14, Fedora 39+ / RHEL 9+):
+The packages are built by `cargo-generate-rpm` and signed with
+`rpmsign --addsign`, which adds one signature over the header; the
+header's payload digest then covers the payload. Expected output, as RPM
+6.0.1 prints it for `paneflow-0.20.0-x86_64.rpm`:
 
 ```
-Header V4 RSA/SHA256 Signature, key ID <8-char-shortid>: OK
-Header SHA256 digest: OK
-Payload SHA256 digest: OK
-V4 RSA/SHA256 Signature, key ID <8-char-shortid>: OK
+paneflow-0.20.0-x86_64.rpm:
+    Header OpenPGP V4 RSA/SHA512 signature, key fingerprint: 9809948f4433cf93dd1329449a252f0c183f2711: OK
+    Header SHA3-256 digest: OK
+    Header SHA256 digest: OK
+    Payload SHA256 digest: OK
 ```
 
-Older RPM 4.13 and earlier emits a `pgp md5 OK` line and a `MD5
-digest: OK` line in addition to the above - both also valid. Modern
-`rpmbuild` defaults omit MD5, so its absence on packages built
-post-2024 is expected, not a failure.
+Other RPM versions word these lines differently and may list fewer
+digests. What matters: the signature line names the release key and ends
+in `OK`, and every digest line ends in `OK`. A signature line ending in
+`NOKEY` means the key is not imported: re-run the §2 RPM import. Any line
+ending in `BAD` or `NOTOK` means the file was tampered with: do **not**
+install the package.
 
-If any line reports `NOTOK` or `MISSING KEY`, stop and re-run the §2
-import; do **not** install the package.
+## 5. Verify a `.tar.gz` or `.AppImage` artifact
 
-## 5. Verify a `.tar.gz` artifact
+The release publishes no detached GPG signature for these files. Every
+release asset, `.deb` and `.rpm` included, instead comes with:
 
-The canonical end-user verification recipe for a Paneflow `.tar.gz` is a
-detached GPG signature against the same release key used for `.deb` and
-`.rpm`:
+- a SHA-256 sidecar (`<asset>.sha256`);
+- a minisign signature (`<asset>.minisig`);
+- a GitHub build provenance attestation, signed through Sigstore by the
+  `release.yml` workflow and recorded in a public transparency log.
+
+The attestation is the check that proves origin. Verify it with the
+GitHub CLI:
 
 ```bash
-# Download the artifact and its detached signature sidecar from the
-# release page, then verify with the public key imported in §2.
-gpg --verify paneflow-vX.Y.Z-x86_64.tar.gz.sig \
-            paneflow-vX.Y.Z-x86_64.tar.gz
-# Expected:
-#   gpg: Good signature from "PaneFlow Release <paneflow-release@paneflow.dev>"
-#   Primary key fingerprint: 9809 948F 4433 CF93 DD13  2944 9A25 2F0C 183F 2711
+gh attestation verify paneflow-X.Y.Z-x86_64.tar.gz \
+  --repo arthjean/paneflow \
+  --signer-workflow arthjean/paneflow/.github/workflows/release.yml
 ```
 
-`gpg: Good signature` plus a fingerprint that matches the value in §1
-is the trust gate. Any other status (`BAD signature`, `gpg: WARNING:
-This key is not certified with a trusted signature!` without a
-preceding good signature line) means the artifact was tampered with or
-the key was never imported correctly - discard and re-download.
+A zero exit status means the file is byte-for-byte what the release
+workflow of `arthjean/paneflow` built. Any failure means the file was not
+produced by that workflow: discard it and re-download from the GitHub
+Release.
 
-> **Current state (US-025).** The release workflow ships `.tar.gz`
-> artifacts with a SHA-256 sidecar (`paneflow-*.tar.gz.sha256`) but
-> does **not** yet emit the detached `.tar.gz.sig` referenced above.
-> Until the deferred follow-up lands, `.tar.gz` integrity is verified
-> only via:
->
-> ```bash
-> sha256sum --check paneflow-vX.Y.Z-x86_64.tar.gz.sha256
-> # Expected: paneflow-vX.Y.Z-x86_64.tar.gz: OK
-> ```
->
-> The in-app updater does not read the `.sha256` sidecar: it verifies
-> the detached minisign signature (`<asset>.minisig`) against the key
-> embedded at build time (`src-app/src/update/signature.rs`, called from
-> `update/verified_download.rs`) before swapping `~/.local/paneflow.app/`.
-> Producing the detached `.tar.gz.sig` closes the residual gap for
-> manual downloads (an attacker with R2-bucket
-> write access can regenerate the SHA-256 sidecar to match a
-> tampered `.tar.gz` - the GPG signature is what defeats that
-> scenario) and is tracked as the next hardening story after US-025.
+The SHA-256 sidecar only detects corruption in transit:
+
+```bash
+sha256sum --check paneflow-X.Y.Z-x86_64.tar.gz.sha256
+# Expected: paneflow-X.Y.Z-x86_64.tar.gz: OK
+```
+
+It is published next to the asset in the same GitHub Release, so anyone
+able to replace the asset there can replace the sidecar too. The
+attestation does not have that weakness.
+
+The in-app updater does not read the `.sha256` sidecar: it verifies the
+`.minisig` signature against a public key embedded at build time (the
+`PANEFLOW_MINISIGN_PUBKEY` repository variable, read in
+`src-app/src/update/signature.rs`) before it installs an update. That
+public key is not published in this repository or on `paneflow.dev` yet,
+so you cannot run `minisign -Vm` yourself; use the attestation.
 
 ## 6. AppImage signatures
 
-**Decision (US-025):** the project will use **detached GPG signatures**
-for `.AppImage` artifacts when the in-AppImage signature pipeline is
-added, mirroring the existing `.deb`/`.rpm` paths and using the same
-release key. Sigstore (cosign + Fulcio + Rekor) was evaluated and
-rejected for two reasons:
-
-1. **Operational asymmetry.** Adding cosign would introduce a second
-   signing toolchain, two trust stores for end users (GPG for
-   deb/rpm/tar.gz + cosign for AppImage), and a runtime dependency on
-   Sigstore's Fulcio CA + Rekor transparency-log uptime for verify-time
-   lookups. The release-day blast radius would grow.
-2. **No reputation gain.** Unlike SmartScreen on Windows or Gatekeeper
-   on macOS, no Linux end-user trust system today gives cosign-signed
-   AppImages an automatic green-check experience. Both GPG and cosign
-   are explicit-verify only.
-
-Today, integrity for `.AppImage` is **SHA-256 only**, identical to the
-`.tar.gz` path:
+US-025 planned detached GPG signatures for `.AppImage` artifacts and
+rejected Sigstore. Neither part of that decision holds today: the release
+produces no `.AppImage.sig`, and the build provenance attestation of §5 is
+signed through Sigstore. Verify an AppImage exactly like a `.tar.gz`:
 
 ```bash
-sha256sum --check paneflow-vX.Y.Z-x86_64.AppImage.sha256
+gh attestation verify paneflow-X.Y.Z-x86_64.AppImage \
+  --repo arthjean/paneflow \
+  --signer-workflow arthjean/paneflow/.github/workflows/release.yml
+sha256sum --check paneflow-X.Y.Z-x86_64.AppImage.sha256
 ```
 
 The `.zsync` sidecar (`paneflow-*.AppImage.zsync`) provides delta-
 update integrity for `appimageupdatetool` but is **not** a signature -
 it only catches transport corruption between an old and new AppImage,
 not malicious tampering.
-
-> **Hardening backlog.** Producing `paneflow-*.AppImage.sig` (detached
-> GPG armor) in the release workflow is the deferred follow-up. The
-> verification recipe will be:
-> ```bash
-> gpg --verify paneflow-vX.Y.Z-x86_64.AppImage.sig \
->             paneflow-vX.Y.Z-x86_64.AppImage
-> ```
-> Tracked outside this PRD.
 
 ## 7. Verifying the verification - end-to-end smoke test
 
@@ -288,10 +281,10 @@ gpg --with-fingerprint --with-colons /tmp/paneflow-release.asc \
 gpg --import /tmp/paneflow-release.asc
 
 # 3. Download a release artifact
-curl -fsSLO https://github.com/arthjean/paneflow/releases/download/vX.Y.Z/paneflow-vX.Y.Z-x86_64.deb
+curl -fsSLO https://github.com/arthjean/paneflow/releases/download/vX.Y.Z/paneflow-X.Y.Z-x86_64.deb
 
 # 4. Verify
-dpkg-sig --verify paneflow-vX.Y.Z-x86_64.deb
+dpkg-sig --verify paneflow-X.Y.Z-x86_64.deb
 # Expected: GOODSIG _gpgbuilder <fingerprint> <timestamp>
 ```
 
@@ -306,7 +299,8 @@ do not install the package.
 |---|---|---|
 | `dpkg-sig --verify` reports `BADSIG` | File modified in transit, or attacker substituted artifact | Discard, re-download from the GitHub Release (not from a mirror), re-verify. |
 | `rpm --checksig` reports `NOKEY` | Public key not imported on this host | Re-run §2 RPM import. |
-| `gpg --verify` reports `BAD signature` on `.AppImage.sig` | (Future: when AppImage signing lands) tampered AppImage or wrong matching `.sig` file | Discard, re-download both files from the same release. |
+| `rpm --checksig` reports `BAD` or `NOTOK` | File modified in transit, or attacker substituted artifact | Discard, re-download from the GitHub Release, re-verify. |
+| `gh attestation verify` fails | The file was not built by the `release.yml` workflow of `arthjean/paneflow`, or was modified afterwards | Discard, re-download from the GitHub Release, re-verify. |
 | Repo-committed and server-served fingerprints disagree | Package repo is compromised | **Stop.** File a security issue and do not install any artifact from `pkg.paneflow.dev` until the maintainer confirms the rotation. |
 | `apt update` complains "key is stored in legacy trusted.gpg keyring" | Old keyring imported via deprecated `apt-key add` | Remove the legacy entry: `sudo apt-key del <8-char-shortid>`, then re-import per §2 (`signed-by=` keyring path). |
 
@@ -315,7 +309,8 @@ do not install the package.
 - [`docs/release/macos-signing.md`](macos-signing.md) - equivalent
   runbook for macOS signing & notarization.
 - [`docs/release/windows-signing.md`](windows-signing.md) - equivalent
-  runbook for Windows Azure Trusted Signing.
+  runbook for Windows signing with Azure Artifact Signing.
 - `dpkg-sig(1)` - `man dpkg-sig` for the underlying signing tool.
+- `gh attestation verify --help` - the GitHub CLI's attestation verifier.
 - `rpm(8)` `--checksig` - `man rpm` and Fedora docs at
   <https://docs.fedoraproject.org/en-US/quick-docs/installing-plugins-for-playing-movies-and-music/#proc_signing>.

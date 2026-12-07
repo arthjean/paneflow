@@ -21,8 +21,8 @@ Each line gives the gesture and the result it must give. A difference from
 - [ ] Split in a tab that already holds the pane limit: nothing opens and a
   toast names the limit.
 - [ ] Split while a pane is zoomed: refused, the zoom stays.
-- [ ] `paneflow surface split` (IPC) aimed at a pane: the new pane opens next to
-  it and focus stays where it was.
+- [ ] `paneflow split vertical --target <surface>` (IPC `surface.split`) aimed
+  at a pane: the new pane opens next to it and focus stays where it was.
 - [ ] IPC split aimed at a surface that is not the shown tab of its pane: the
   pane splits. Changed on purpose: 0.20.0 answered `Surface not found`.
 - [ ] Drop an agent session from the sessions sidebar on a pane edge: a pane
@@ -30,19 +30,21 @@ Each line gives the gesture and the result it must give. A difference from
 
 ## Close
 
-- [ ] `close_pane`: the pane closes, its neighbor grows over the space, focus
-  goes to the previous sibling, and the session is held for undo.
+- [ ] `close_pane`: the pane closes, the panes left in its split share the
+  freed space equally, focus goes to the previous sibling (the next one when
+  the first pane closes), the shown session is held for undo, and the other
+  surfaces of the pane stop.
 - [ ] Close the last pane of a tab: the tab keeps one fresh shell.
 - [ ] Close a zoomed pane: zoom ends and the first pane takes focus.
 - [ ] The close button of a pane header: the session stops, no undo record.
 - [ ] The close button of a surface tab in a pane: that surface stops, its
   neighbor is shown.
-- [ ] `close_tab`, then choose to keep the sessions: each pane's surfaces are
-  held and the next tab is shown.
-- [ ] `close_tab`, then choose to stop them: the sessions stop and nothing is
-  held.
+- [ ] `close_tab`: the tab closes with no prompt, the shown surface of each
+  pane is held for undo, the other surfaces stop, and the next tab is shown
+  (the previous one when the closed tab was the last).
 - [ ] `close_workspace`: its sessions stop and the next workspace is shown.
-- [ ] `paneflow workspace close` on the last workspace: refused.
+- [ ] `paneflow api call workspace.close index=0` on the last workspace:
+  refused.
 
 ## Undo
 
@@ -77,8 +79,8 @@ Each line gives the gesture and the result it must give. A difference from
 - [ ] `toggle_zoom`: the focused pane fills the tab, and again restores the
   layout with its sizes.
 - [ ] Switch to another tab and back: the zoom is per tab and comes back.
-- [ ] `paneflow surface focus` on a pane hidden by the zoom: zoom ends and that
-  pane takes focus.
+- [ ] `paneflow focus <surface>` on a pane hidden by the zoom: zoom ends and
+  that pane takes focus.
 - [ ] Focus the zoomed pane itself through IPC: the zoom stays.
 
 ## Presets
@@ -106,7 +108,8 @@ Each line gives the gesture and the result it must give. A difference from
 
 - [ ] Rename a tab from its context menu: the title holds, and an agent title
   no longer overrides it.
-- [ ] `paneflow surface rename`: the surface title changes and is saved.
+- [ ] `paneflow api call surface.rename surface_id=<id> name=<title>`: the
+  surface title changes and is saved.
 - [ ] Reorder workspaces in the sidebar: the order holds after a restart.
 - [ ] Switch workspaces and spaces with the sidebar and the shortcuts: the
   first pane of the shown tab takes focus.
@@ -115,7 +118,7 @@ Each line gives the gesture and the result it must give. A difference from
 
 - [ ] Quit and restart: every workspace, tab, layout, size, title and detached
   window comes back.
-- [ ] `paneflow surface list` before and after the restart: every surviving
+- [ ] `paneflow api call surface.list` before and after the restart: every surviving
   terminal keeps its `surface_id`, and `echo $PANEFLOW_SURFACE_ID` in it prints
   the same value.
 - [ ] After the first restart that follows the update from 0.20.0: a terminal

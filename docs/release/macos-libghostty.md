@@ -1,8 +1,11 @@
 # macOS libghostty engine
 
-Status: the `aarch64-apple-darwin` archive is produced, reproducible, committed
-under `native/libghostty/prebuilt/aarch64-apple-darwin/`, and declared in
-`native/libghostty/manifest.toml` as a `platform = "macos"` target. Ghostty is
+Status: the `aarch64-apple-darwin` archive is produced, reproducible,
+published as an asset of the `libghostty-vt-<sha>` pre-release that
+`archive_release_tag` names, and declared in `native/libghostty/manifest.toml`
+as a `platform = "macos"` target. Its bindings, header, and `build-info.txt`
+are committed under `native/libghostty/prebuilt/aarch64-apple-darwin/`, and
+`scripts/fetch-libghostty.sh` places the archive next to them. Ghostty is
 the only terminal engine, so an `aarch64-apple-darwin` build links it
 unconditionally. `x86_64-apple-darwin` has no declared archive and is therefore
 not a shipping target. This document records the cross-build spike so the
@@ -123,7 +126,8 @@ on success and on failure alike. The recipe token becomes
 `fixed-zig-source-cache-prefix`, and no host layout can shift a single address.
 
 **Manifest hash gate.** The Windows script compares the produced archive hash
-against the manifest before publishing (`build-libghostty-windows.ps1:854`).
+against the manifest before publishing (`scripts/build-libghostty-windows.ps1`,
+right after its first `Invoke-NativeBuild`).
 The macOS script now does the same: a hash that differs from
 `archive_sha256` aborts the build. `--allow-hash-drift` downgrades that to a
 warning and exists only to mint a new reviewed archive when the recipe changes
@@ -153,20 +157,15 @@ CPUs gave two across two. The recipe therefore runs `zig build` under
 `taskset` on one CPU, recorded as `zig-build-seed0-j1-cpu1`. Single-threaded
 analysis numbers Zig's anonymous local symbols (`__anon_N`) differently from
 the threaded build while emitting the same machine code, so the switch
-re-pins `archive_sha256` once and republishes the release asset. The digest
-of the current pin is:
+re-pins `archive_sha256` once and republishes the release asset. The current
+digest is the `archive_sha256` of the `[targets."aarch64-apple-darwin"]` entry
+in `native/libghostty/manifest.toml`, and the committed `build-info.txt`
+repeats it; this document does not copy it, because every re-pin moves it.
 
-```
-archive_sha256  7861b063981ed1070964e99ebc7dd54992ba76141d074776b3471deb1dcb623a
-```
-
-That value is pinned as `archive_sha256` on the
-`[targets."aarch64-apple-darwin"]` entry, and it is the same value the committed
-`build-info.txt` records.
-
-Normalization drops the archive from 7,842,128 to **1,803,544 bytes**, well
-under the 3.0 MB prebuilt-tree cap. `ar tv` on the normalized archive reports
-`0/0` uid and gid and `Jan 1 1970` timestamps for every member.
+On the spike's Ghostty pin (2026-08-26), normalization dropped the archive
+from 7,842,128 to 1,803,544 bytes; later Ghostty pins produce larger archives.
+`ar tv` on the normalized archive reports `0/0` uid and gid and `Jan 1 1970`
+timestamps for every member.
 
 ### macos-14 runner fallback
 
@@ -211,11 +210,16 @@ does.
 
 Because of that cost the two pins are decoupled: bumping
 `rust-toolchain.toml` does **not** move `macos_llvm_version`. The `llvm-tools`
-step in `.github/workflows/libghostty-recipe.yml` stays on the toolchain that
-normalized the committed archive and sets `RUSTUP_TOOLCHAIN` so the root
-`rust-toolchain.toml` cannot outrank it in `rustc --print sysroot`. Re-normalize
-on purpose, as its own change: bump `macos_llvm_version`, the workflow pin, and
-`archive_sha256` together, and let the reproducibility job verify them.
+step in `.github/workflows/libghostty-recipe.yml` installs the toolchain that
+`scripts/libghostty-manifest.sh macos_rust_toolchain` derives from
+`macos_llvm_version` (the `1.96.1` in `22.1.2-rust-1.96.1-stable`), so the
+manifest key is the only pin, and it sets `RUSTUP_TOOLCHAIN` so the root
+`rust-toolchain.toml` cannot outrank it in `rustc --print sysroot`.
+Re-normalize on purpose, as its own change: move `macos_llvm_version`, then
+re-pin the archives with `recipe_repin` (see
+[Re-pinning the archive](#re-pinning-the-archive)). The macOS reproducibility
+job of `libghostty-macos.yml` runs only nightly and on dispatch, so a pull
+request does not rebuild the macOS archive.
 
 ## Pinned inputs and required tools
 
@@ -227,6 +231,7 @@ table is stale.
 | Input | Manifest key | Value |
 |---|---|---|
 | Ghostty source revision | `source_sha` | `108cacb17ed8990840cd14abfce43d8ed8503ca1` (`vt-1.0.1`) |
+| Library version | `lib_version` | `1.0.1`, passed as `-Dlib-version-string` |
 | Zig | `zig_version` | `0.17.0` |
 | LLVM binutils | `macos_llvm_version` | `22.1.2-rust-1.96.1-stable` |
 | Rust target | `[targets."aarch64-apple-darwin"]` | `aarch64-apple-darwin` |
@@ -238,9 +243,9 @@ table is stale.
 | Canonical source path | `macos_canonical_source_path` | `/tmp/paneflow-libghostty-108cacb1` |
 | Canonical Zig path | `macos_canonical_zig_path` | `/tmp/paneflow-libghostty-zig-0.17.0` |
 | Archive path in the bundle | `archive_path` | `lib/libghostty-vt.a` |
-| Archive digest | `archive_sha256` | `816da087126fd024107e9a7b4202ff9b68b768f7e416926119ba6ee4649d2ce3` |
-| Header digest | `header_sha256` | `014813d7dba136ae6faecb515d23e7d7dc675672094174f91e2d84ab2bb55732` |
-| Bindings digest | `bindings_sha256` | `1a4e44af5d9d647b12ec1cc5f680b0955560c820ccd34b7ea406a7f670a0f85a` |
+| Archive digest | `archive_sha256` | read it from the manifest |
+| Header digest | `header_sha256` | read it from the manifest |
+| Bindings digest | `bindings_sha256` | read it from the manifest |
 | Link name | `link_name` | `ghostty-vt` |
 | System libraries | `system_libraries` | none |
 | Build-info symbol | `build_info_symbol` | `ghostty_build_info` |
@@ -250,26 +255,32 @@ Required on the build host, all checked by preflight:
 | Tool | Required version | Source |
 |---|---|---|
 | `zig` | exactly `0.17.0` | ziglang.org release tarball, or any pinned install on `PATH` |
-| `llvm-strip`, `llvm-ar`, `llvm-nm`, `llvm-objdump` | exactly `22.1.2-rust-1.96.1-stable` | `rustup component add llvm-tools`, or `PANEFLOW_LLVM_BIN` |
+| `llvm-strip`, `llvm-ar`, `llvm-nm`, `llvm-objdump` | exactly `22.1.2-rust-1.96.1-stable` | `rustup toolchain install 1.96.1 --component llvm-tools`, or `PANEFLOW_LLVM_BIN` |
+| `taskset` | any | util-linux; pins the Zig compiler to one CPU |
 | `git` | any | the Ghostty checkout must be a clean tree at `source_sha` |
 | `sha256sum`, `file`, `tar` | any | coreutils, file, tar |
 
 No Xcode, no Apple `libtool`, and no macOS host are required: the archive
-cross-builds from Linux, which is the whole point of the spike above.
+cross-builds from Linux, which is the whole point of the spike above. The
+build host must be Linux, because `taskset` is a util-linux tool.
 
 ## Building the archive
 
 ```bash
-rustup component add llvm-tools
+rustup toolchain install 1.96.1 --component llvm-tools
 export PANEFLOW_GHOSTTY_SOURCE_DIR=/path/to/ghostty   # clean checkout at source_sha
-scripts/build-libghostty-macos.sh --verify-reproducible
+RUSTUP_TOOLCHAIN=1.96.1 scripts/build-libghostty-macos.sh --verify-reproducible
 ```
+
+`RUSTUP_TOOLCHAIN` is required: inside the repository, `rust-toolchain.toml`
+otherwise selects the workspace toolchain, whose LLVM the preflight rejects.
 
 Every pinned input is read from `native/libghostty/manifest.toml`. The script
 hardcodes no SHA, version, or target. Preflight exits non-zero, naming the tool
-and the expected version, when Zig is not exactly `zig_version`, when
-`llvm-strip`, `llvm-ar`, `llvm-nm`, or `llvm-objdump` is absent or not
-`macos_llvm_version`, when `sha256sum`, `file`, or `tar` is missing, when the
+and the expected version, when `taskset` is missing, when Zig is not exactly
+`zig_version`, when `llvm-strip`, `llvm-ar`, `llvm-nm`, or `llvm-objdump` is
+absent or not `macos_llvm_version`, when `sha256sum`, `file`, or `tar` is
+missing, when the
 Ghostty checkout is not a clean tree at `source_sha`, or when the header or
 bindings checksums do not match.
 
@@ -299,8 +310,8 @@ read in application order:
    <canonical>/.paneflow-zig-output`, and `ZIG_LIB_DIR` at
    `<canonical-zig>/lib`. Every path that reaches debug info is therefore a
    constant, including the toolchain's own.
-2. `zig build -Demit-lib-vt=true -Dtarget=aarch64-macos -Doptimize=ReleaseFast --seed=0 -j1`,
-   from `macos_build_seed` and `macos_build_jobs`, with the whole `zig build`
+2. `zig build -Demit-lib-vt=true -Dtarget=aarch64-macos -Doptimize=ReleaseFast -Dlib-version-string=<lib_version> --seed=0 -j1`,
+   from `lib_version`, `macos_build_seed` and `macos_build_jobs`, with the whole `zig build`
    pinned to one CPU by `taskset` so the `zig build-lib` child compiles
    single-threaded (`cpu1`).
 3. `llvm-strip -S` on each member, `-S` being `--strip-debug`. Each member is
@@ -328,38 +339,66 @@ exits non-zero, prints the first differing byte offset, and dumps
 `llvm-objdump --macho --all-headers` for both copies of every member that
 differs.
 
-## Re-pinning the recipe
+## Re-pinning the archive
 
-A Ghostty bump, a Zig bump, or a Rust toolchain bump that moves
-`llvm-tools` all invalidate `archive_sha256`. The procedure is the same in all
-three cases:
+A Ghostty bump, a Zig bump, or a change to `macos_llvm_version` or to the
+build recipe invalidates `archive_sha256`. A `rust-toolchain.toml` bump does
+not: the macOS LLVM follows `macos_llvm_version` alone. Every case goes
+through the `libghostty bump` workflow
+(`.github/workflows/libghostty-bump.yml`), which re-pins all four targets
+together, because the Linux, macOS, and Windows trees share `source_sha`,
+`header_sha256`, and `bindings_sha256`.
 
-1. Update the moved key in `native/libghostty/manifest.toml`: `source_sha`,
-   `zig_version`, or `macos_llvm_version`. A `source_sha` bump also moves
-   `macos_canonical_source_path`, and a `zig_version` bump moves
-   `macos_canonical_zig_path`, because both embed the pin.
-2. Rebuild with `--allow-hash-drift` so the expected-hash check warns instead
-   of aborting:
+1. **Choose the dispatch.**
+   - A Ghostty bump: dispatch it on `main` with `source_sha` set to the full
+     Ghostty commit, or empty for upstream `main`. The `resolve` job refuses
+     a commit whose `build.zig.zon` needs another Zig version.
+   - A Zig bump: re-pin Zig on a branch first, as `native/libghostty/README.md`
+     describes under "Bumping Zig", then dispatch the bump from that branch.
+   - A recipe change at the same Ghostty commit (a build script, the
+     normalization, or `macos_llvm_version`): commit it on a branch and
+     dispatch from that branch with `recipe_repin` set. The release tag then
+     carries that Paneflow commit
+     (`libghostty-vt-<sha>-recipe-<commit>`).
+   - `dry_run` builds and verifies everything without publishing or opening a
+     pull request.
+2. **Stage the manifest.** For a Ghostty bump, `resolve` writes `source_sha`,
+   `ghostty_app_version`, `header_sha256`, `windows_source_date_epoch`, both
+   canonical source paths, `archive_release_tag`, `api_version`, `lib_version`,
+   and the `libghostty-vt` license version through
+   `scripts/repin-libghostty-manifest.sh`. The `bindings` job regenerates
+   `bindings.rs` with `scripts/generate-libghostty-bindings.sh --write` and
+   writes `bindings_sha256`. This order matters: the build scripts refuse a
+   header or bindings file that does not match the manifest, so the hashes
+   must be staged before any build.
+3. **Rebuild.** The `recipe` job calls `libghostty-recipe.yml` with
+   `allow_hash_drift`, which builds each Linux target and the macOS target
+   twice from clean caches and requires the two builds to match. The
+   `windows` job builds the Windows archive once.
+4. **Assemble.** The `assemble` job copies the reviewed files into each
+   `native/libghostty/prebuilt/<target>/`, writes each target's
+   `archive_sha256` (and, for Windows, its normalization and metadata
+   hashes), and builds `paneflow-libghostty-sys` against the result.
+5. **Publish.** The `publish` job attests the four archives, publishes them as
+   the `libghostty-vt-<sha>` pre-release, and opens a pull request against
+   `main` with the re-pinned tree. That pull request goes through the
+   ordinary `libghostty-*` gates.
 
-   ```bash
-   scripts/build-libghostty-macos.sh --allow-hash-drift --verify-reproducible
-   ```
+The workflow does not touch `native/libghostty/THIRD_PARTY_NOTICES.md`, which
+lists every target's archive fingerprint, or `notice_sha256`. Update both in
+the bump pull request by hand.
 
-3. Copy the new `archive_sha256` from the emitted `build-info.txt` into the
-   `[targets."aarch64-apple-darwin"]` block, along with `header_sha256` and
-   `bindings_sha256` if the header or the bindings moved. Those two are global
-   keys shared with the Linux trees, so a change there means every tree is
-   re-pinned in the same commit.
-4. Copy the three reviewed text files into
-   `native/libghostty/prebuilt/aarch64-apple-darwin/`, publish the archive
-   through `libghostty-bump.yml` (or place it under `lib/` locally), and rerun
-   `scripts/verify-libghostty-macos.sh` plus
-   `cargo test -p paneflow-libghostty-sys`.
-5. Rerun the build once more without `--allow-hash-drift`. It must now pass the
-   expected-hash check against the manifest value you just wrote.
+To reproduce the macOS archive locally before or after a bump, stage
+`header_sha256` and the regenerated bindings first, then build with
+`--allow-hash-drift`, which turns the expected-hash check into a warning:
 
-`THIRD_PARTY_NOTICES.md` carries the archive fingerprint, so a re-pin also
-moves `notice_sha256`.
+```bash
+RUSTUP_TOOLCHAIN=1.96.1 scripts/build-libghostty-macos.sh --allow-hash-drift --verify-reproducible
+```
+
+Once the manifest carries the new `archive_sha256`, the same build without
+`--allow-hash-drift` must pass. `cargo test -p paneflow-libghostty-sys` then
+validates the tree against the manifest.
 
 ## Observing the engine on macOS
 
@@ -372,7 +411,8 @@ error; no second engine takes over.
 
 ## Emitted build-info.txt
 
-Ten keys, the same set the Linux and Windows scripts emit:
+Ten keys, the same set the Linux script emits (the Windows `build-info.txt`
+carries a longer set of its own and no `build_info_symbol`):
 
 ```
 source_sha, zig_version, header_sha256, bindings_sha256, rust_target,
@@ -399,12 +439,9 @@ lib/libghostty-vt.a
 
 The script's output directory is the full Zig install prefix, so it also holds
 the `libghostty-vt` dylibs, `share/`, and the rest of the installed headers.
-Copy exactly those four paths into the committed tree; the extra install output
-is not reviewed and would break both the four-file inventory and the 3.0 MB
-per-tree cap.
-
-It is 1.85 MiB, under the 3.0 MB per-tree cap, and brings `native/libghostty/`
-to 9.49 MiB, under the 11.0 MB total cap. `bindings.rs` and
+Only those four paths belong in the tree, and the `assemble` job of
+`libghostty-bump.yml` copies exactly them; the extra install output is not
+reviewed. `bindings.rs` and
 `include/ghostty/vt.h` are byte-identical to the Linux trees' copies, which is
 why the manifest keeps `header_sha256` and `bindings_sha256` as global keys
 rather than per-target ones.
@@ -416,8 +453,9 @@ committed tree against the manifest on every host, not only on Darwin, because
 or a manifest digest that drifts from the committed bytes fails
 `cargo test -p paneflow-libghostty-sys` on Linux.
 
-`THIRD_PARTY_NOTICES.md` gained the macOS archive fingerprint and now names
-macOS arm64 alongside Linux and Windows, so `notice_sha256` moved with it.
+`THIRD_PARTY_NOTICES.md` carries the macOS archive fingerprint and names
+macOS arm64 alongside Linux and Windows, so `notice_sha256` moves whenever a
+fingerprint does.
 `sbom.cdx.json` is unchanged: it is scoped to the Windows integration
 (`bom-ref: paneflow-libghostty-windows`), and the macOS archive is built from
 the same pinned Ghostty source, the same Zig version, and the same bundled

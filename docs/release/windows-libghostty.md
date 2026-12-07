@@ -27,39 +27,51 @@ attested there; `paneflow-libghostty-sys` asserts that published archive
 against `manifest.archive_sha256` on every cargo invocation, and
 `gh attestation verify` proves which workflow run built it.
 
-Run the same consumer gates locally from an x64 MSVC developer shell:
+Run the same consumer gates locally from an x64 MSVC developer shell, after
+`scripts/fetch-libghostty.ps1` has placed the archive, on a clean worktree
+(the script refuses a dirty one so the evidence stays tied to one commit):
 
 ```powershell
 pwsh -NoProfile -File .\scripts\qualify-libghostty-windows.ps1
 ```
 
 Evidence is written below
-`target/libghostty-windows-qualification/<commit>/`. Performance failures get
-one bounded rerun only when every failed measurement remains inside its 5
-percent band: host-creation P95 at most 525 ms and frame P95 at most 17.535 ms
-for the 16.7 ms budget. A regression outside that band fails immediately, and a
+`target/libghostty-windows-qualification/<commit>/`. A failed gate gets at most
+one bounded rerun, and only in two cases. A performance gate reruns when every
+failed measurement remains inside its 5 percent band: host-creation P95 at
+most 525 ms and frame P95 at most 17.535 ms for the 16.7 ms budget. The two
+stress gates (`stress-cycles` and `stress-panes`) rerun when the failure log
+reports the ConPTY descendant teardown deadline (`phase=cleanup`). Any other
+failure, including a regression outside the band, fails immediately, and a
 second failure is final. The eight-pane frame gate applies output and resize
 pressure to the GPUI renderer; ConPTY host behavior is covered by the separate
 lifecycle gates. Do not raise a budget without a versioned rationale and
 review.
 
-A release is publishable only when the automated artifacts and both desktop
-result files identify the same full candidate commit. A missing or failing gate
-blocks publication. No environment flag or unversioned exception bypasses this
-rule.
+Publication is gated automatically by the `run_tests` verdict on the release
+commit (`ci-verdict` in `release.yml`) and by the three platform legs, which
+include the MSI smoke below. The desktop matrix is a manual review: no
+workflow reads its result files. Do not publish until the automated artifacts
+and both desktop result files identify the same full candidate commit.
 
 The signed release workflow first records a static candidate from the release
 PE and its imports, then binds the exact binary hash to a hosted-desktop
 Ghostty launch before calling the linkage runtime-verified. It also verifies
-the installed MSI inventory. The package must contain `LICENSE.txt`,
+the installed MSI inventory. The package must contain `paneflow.exe`,
+`CRATE_LICENSES.md` (generated for `x86_64-pc-windows-msvc`), and the
+compliance files `scripts/smoke-msi.ps1` compares byte for byte with their
+sources: `LICENSE.txt`, `APP_THIRD_PARTY_NOTICES.md`,
 `THIRD_PARTY_NOTICES.md`, `libghostty-sbom.cdx.json`,
-`libghostty-manifest.toml` and `libghostty-build-info.txt`. It must not contain
-or import a Ghostty DLL.
+`libghostty-manifest.toml`, and `libghostty-build-info.txt`. It must not
+contain or import a Ghostty DLL.
 
-When the checked-out source and the pinned upgrade baseline are both `0.8.0`,
-dispatch the dry-run with `version=0.8.0` and
-`msi_upgrade_version=0.8.1`. The override changes only the non-published MSI
-ProductVersion so Windows performs a real major upgrade; the binary and every
+A dry-run's MSI ProductVersion must be greater than both the pinned upgrade
+baseline (`MSI_SMOKE_BASELINE` in `scripts/release-preflight.sh`) and the
+latest published release, or the preflight refuses it. When the checked-out
+source still reports the latest released version, dispatch the dry-run with
+`version` set to that version and `msi_upgrade_version` set to the next patch
+version. The override changes only the non-published MSI ProductVersion so
+Windows performs a real major upgrade; the binary and every
 other dry-run artifact continue to report the checked-out source version. A
 tag-triggered release rejects any MSI ProductVersion that differs from its tag.
 
