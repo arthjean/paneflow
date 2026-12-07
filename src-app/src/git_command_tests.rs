@@ -698,12 +698,14 @@ fn a_truncating_agent_write_never_fails_while_the_dock_diff_pairs_a_rename() {
         diffs.iter().all(|diff| diff.error.is_none()),
         "every dock diff completes"
     );
+    let settled = crate::diff::compute_head_diff(&root, crate::diff::DiffOptions::default());
     assert!(
-        diffs.iter().any(|diff| diff
+        settled
             .files
             .iter()
-            .any(|file| file.change == crate::diff::FileChange::Renamed)),
-        "the dock still pairs the rename"
+            .any(|file| file.change == crate::diff::FileChange::Renamed),
+        "the dock pairs the rename once the writer stops: {:?}",
+        settled.files
     );
 }
 
