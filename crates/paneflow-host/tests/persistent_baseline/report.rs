@@ -15,7 +15,7 @@ pub(super) fn output_path() -> PathBuf {
         .map(PathBuf::from)
         .unwrap_or_else(|| {
             Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../bench/results")
+                .join("../../benchmarks/results")
                 .join(format!("persistent-{}-local.json", stamp()))
         })
 }

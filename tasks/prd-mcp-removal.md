@@ -111,7 +111,7 @@ The host protocol does not change: `HOST_PROTOCOL_VERSION` stays 1 and every cha
   - **Additive changes:** the `fenced` parameter and the `text` field of `surface.search` are additions. For scoping, `authorize` decides and binds the caller's own session as `scope_session` (`authorize.rs:239-254`); the stores keep their existing scope checks, which refuse an out-of-scope target, and only gain the read hint in their refusal message (TD-02). No store gains a new parameter.
   - **An older host:** a host started by an older version, which can outlive an update, answers `surface.search` without `text`. The CLI then prints the matches as today, unfenced until that host restarts.
   - **Snapshots:** `protocol/api-v1.json`, `protocol/paneflow.d.lua` and `crates/paneflow-api/tests/decision_table.txt` are regenerated.
-- **TD-15. The startup trace mark is renamed.** `startup_trace::mark("bridge_extracted")` (`src-app/src/launch.rs:380`) marks the end of all helper extraction, so it becomes `helpers_extracted`. `bench/baselines/linux-x86_64/startup.json` is regenerated with `scripts/bench-startup.sh --set-baseline` on a clean tree.
+- **TD-15. The startup trace mark is renamed.** `startup_trace::mark("bridge_extracted")` (`src-app/src/launch.rs:380`) marks the end of all helper extraction, so it becomes `helpers_extracted`. `benchmarks/startup.linux-x86_64.json` is regenerated with `benchmarks/startup.sh --set-baseline` on a clean tree.
 
 ## Assumptions & Constraints
 
@@ -461,7 +461,7 @@ The bridge crate, its manifests, its embedding, its UI and its verb are deleted,
 **Acceptance Criteria:**
 - [x] Given `.github/workflows/release-linux.yml`, when the glibc-floor step runs, then it checks the two helpers
 - [x] Given `.github/workflows/run_tests.yml`, when its `rust` path filter is read, then it has no `mcps/**` line
-- [x] Given `bench/baselines/linux-x86_64/startup.json`, when it is read, then it has `helpers_extracted` metrics produced by `scripts/bench-startup.sh --set-baseline` on a clean tree and no `bridge_extracted` metric
+- [x] Given `benchmarks/startup.linux-x86_64.json`, when it is read, then it has `helpers_extracted` metrics produced by `benchmarks/startup.sh --set-baseline` on a clean tree and no `bridge_extracted` metric
 - [x] Given `src-app/tests/dependency_source_policy.rs`, when it runs, then its helper list has two entries
 - [x] Given a helper added to the embed list without a policy entry, when `dependency_source_policy` runs, then it fails naming the helper
 
@@ -486,7 +486,7 @@ Every document, guide and listing describes the CLI and Lua path, the public sit
 - [x] Given `AGENTS.md`, when its helper bullet is read, then it lists two embedded helpers with their caps, and its `toml_edit` remark names `paneflow-agent-integrations`
 - [x] Given `CLAUDE.md`, when it is read, then it points to the CLI and the conductor skill instead of `paneflow mcp install`
 - [x] Given `.github/SECURITY.md`, when its scope is read, then it names the server-side fencing, the read and write scoping and the pair approval, not an MCP bridge
-- [x] Given `llms.txt`, `context7.json`, `runtimes/README.md`, `bench/README.md` and `docs/release/persistent-qualification.md`, when they are read, then none describes the bridge or a `helper.paneflow-mcp` key
+- [x] Given `llms.txt`, `context7.json`, `runtimes/README.md`, `AGENTS.md` and `docs/release/persistent-qualification.md`, when they are read, then none describes the bridge or a `helper.paneflow-mcp` key
 - [x] Given the repository root, when it is listed, then `glama.json` does not exist
 - [x] Given a user who still has a Paneflow MCP entry from an older version, when they read the agent section of `README.md`, then it tells them that upgrading removes it and that `paneflow mcp uninstall` removes it by hand
 - [x] Given `runtimes/README.md`, when its integration section is read, then it states that an agent the catalog does not know is treated as the user by the worker, and that a descriptor fixes it (TD-04)

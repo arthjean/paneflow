@@ -240,7 +240,7 @@ gh run watch --exit-status "$(gh run list --workflow run_tests.yml --commit "$(g
 Before tagging a minor version (`X.Y.0`), when the version changes rendering
 (GPUI elements, animations, the sidebar, tabs, the terminal painter), the real
 hardware protocol of
-[bench/README.md](../../bench/README.md#real-hardware-protocol) must also have
+[AGENTS.md](../../AGENTS.md#real-hardware-protocol) must also have
 been run on this commit under Linux against the previous minor version, with
 its results and summary committed. No CI gate covers it.
 

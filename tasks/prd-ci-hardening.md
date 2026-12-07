@@ -223,7 +223,7 @@ Phase 1. Ce que la CI valide correspond à ce que le build lit et à ce que la r
 **Dependencies:** None
 
 **Acceptance Criteria:**
-- [ ] Le filtre `rust` de `run_tests.yml` matche par répertoire : `src-app/**`, `crates/**`, `native/**`, `skills/**`, `bench/baselines/**`, `protocol/**`, `schemas/**`, `examples/**`, `runtimes/**`, `mcps/**`, `fuzz/**`, `**/Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `clippy.toml`. L'output `libghostty` disparaît de `run_tests.yml`.
+- [ ] Le filtre `rust` de `run_tests.yml` matche par répertoire : `src-app/**`, `crates/**`, `native/**`, `skills/**`, `benchmarks/**`, `protocol/**`, `schemas/**`, `examples/**`, `runtimes/**`, `mcps/**`, `fuzz/**`, `**/Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `clippy.toml`. L'output `libghostty` disparaît de `run_tests.yml`.
 - [ ] Given un commit qui ne modifie que `native/libghostty/manifest.toml`, when `run_tests` s'exécute, then `check_style`, `run_tests_linux`, `macos_check` et `windows_check` tournent.
 - [ ] `scripts/check-ci-filter-coverage.sh` extrait tout chemin cité par `include_str!`, `include_bytes!`, `include!`, `#[folder = ...]` et `cargo:rerun-if-changed` dans le workspace, puis échoue si un chemin n'est pas couvert par le filtre `rust`. Le job `check_style` le lance.
 - [ ] Given une PR qui ajoute `include_str!("../../docs/notes.md")`, when le script s'exécute, then il échoue en nommant le chemin et le fichier source.
@@ -342,7 +342,7 @@ Phase 1. Un job vert ne cache plus aucun échec. Un flaky hors quarantaine fait 
 **Dependencies:** None
 
 **Acceptance Criteria:**
-- [ ] `host_status_bounds_the_memory_reads_of_sixty_four_silent_sessions` (`crates/paneflow-host/src/host/tests.rs:2940`) vérifie `elapsed < MEMORY_USAGE_BUDGET + 1 s`. Le SLA de 600 ms rejoint les perf gates (`scripts/perf-gates.sh`, `crates/paneflow-host/tests/persistent_baseline/gates.rs`), sur la classe de machine calibrée de `perf_gates`.
+- [ ] `host_status_bounds_the_memory_reads_of_sixty_four_silent_sessions` (`crates/paneflow-host/src/host/tests.rs:2940`) vérifie `elapsed < MEMORY_USAGE_BUDGET + 1 s`. Le SLA de 600 ms rejoint les perf gates (`benchmarks/gates.sh`, `crates/paneflow-host/tests/persistent_baseline/gates.rs`), sur la classe de machine calibrée de `perf_gates`.
 - [ ] Chaque assertion wall-clock qui a échoué en CI entre le 2026-09-28 et le 2026-11-02 (liste de `flaky-forensics.md` §3) est convertie en assertion de résultat ou déplacée dans les perf gates.
 - [ ] AGENTS.md énonce la règle : un test unitaire vérifie un résultat sous un délai généreux, et un budget de latence vit dans les perf gates.
 - [ ] `scripts/check-test-wallclock.sh` échoue quand une nouvelle assertion qui compare `elapsed()` à une `Duration` apparaît dans du code de test hors de `scripts/wallclock-allowlist.txt`. L'allowlist part des 46 occurrences actuelles, moins celles qui sont converties. Le job `check_style` le lance.
@@ -537,8 +537,8 @@ Phase 2. La CI quitte les images Ubuntu 22.04 avant leurs brownouts, sans perdre
 **Dependencies:** None
 
 **Acceptance Criteria:**
-- [ ] `gungraun-spike.yml` et `scripts/gungraun-spike.sh`, dont la logique a été absorbée par `scripts/perf-ab.sh:203-296`, sont supprimés, ainsi que `perf-desktop-spike.yml` et `scripts/perf-desktop-spike.sh`, dont la configuration a été promue dans `perf_gates`.
-- [ ] `bench/README.md` cite les run IDs historiques (37369490241, 37198169856) à la place des workflows. La raison du `#[ignore]` de `desktop_headless_spike` (`crates/paneflow-host/tests/persistent_baseline.rs:858`) pointe vers `bench/README.md`.
+- [ ] `gungraun-spike.yml` et `scripts/gungraun-spike.sh`, dont la logique a été absorbée par `benchmarks/ab.sh:203-296`, sont supprimés, ainsi que `perf-desktop-spike.yml` et `scripts/perf-desktop-spike.sh`, dont la configuration a été promue dans `perf_gates`.
+- [ ] `AGENTS.md` cite les run IDs historiques (37369490241, 37198169856) à la place des workflows. La raison du `#[ignore]` de `desktop_headless_spike` (`crates/paneflow-host/tests/persistent_baseline.rs:858`) pointe vers `AGENTS.md`.
 - [ ] Les étapes signtool mortes et le `cargo check` redondant après clippy (T-11) sont retirés de `run_tests.yml`.
 - [ ] Given un `grep -r "gungraun-spike\|perf-desktop-spike"` sur le dépôt, then il ne renvoie aucun résultat hors de `CHANGELOG.md`.
 - [ ] `scripts/check-workflows.sh` vérifie que chaque `scripts/*` cité par un workflow ou une action composite existe. Given un workflow qui appelle encore un script supprimé, then il échoue en nommant le workflow et le script absent.

@@ -100,9 +100,8 @@ pub(super) fn platform() -> String {
 pub(super) fn baseline_path(name: &str) -> PathBuf {
     std::env::var_os("PANEFLOW_BENCH_BASELINE_DIR")
         .map(PathBuf::from)
-        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../bench/baselines"))
-        .join(platform())
-        .join(format!("{name}.json"))
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../benchmarks"))
+        .join(format!("{name}.{}.json", platform()))
 }
 
 pub(super) fn baseline_violations(path: &Path, directory: &str, document: &Value) -> Vec<String> {

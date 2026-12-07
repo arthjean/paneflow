@@ -756,7 +756,7 @@ pub fn workload_throughput(
         "loaded_echo_ms": stats(&loaded_latencies, protocol.echo_samples),
         "streams": {"count": W03_STREAMS, "rate_bytes_per_s": W03_RATE_BYTES_PER_SECOND, "seconds": protocol.stream_seconds, "expected_bytes_each": expected, "per_stream": per_stream, "fairness_min_over_max": fairness},
         "timestamp_boundary": "local monotonic clock from session.input acceptance to follower receipt of the published bytes; no display time",
-        "graphics_long_line_corpus": {"status": "pending", "reason": "the bounded graphics and long-line corpus is exercised by scripts/bench-terminal, not by this host-path run"},
+        "graphics_long_line_corpus": {"status": "pending", "reason": "the bounded graphics and long-line corpus is exercised by benchmarks/terminal, not by this host-path run"},
     })
 }
 

@@ -100,7 +100,7 @@ jobs:
           AB_HEAD: ${{ steps.commits.outputs.head }}
         run: |
           set +e
-          scripts/perf-ab.sh "$AB_BASE" "$AB_HEAD"
+          benchmarks/ab.sh "$AB_BASE" "$AB_HEAD"
           status=$?
           set -e
           if [ -f target/perf-ab/summary.md ]; then

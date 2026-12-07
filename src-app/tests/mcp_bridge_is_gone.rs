@@ -12,13 +12,12 @@ const PATTERNS: [&str; 4] = [
     "mcp_config",
 ];
 
-const UNBOUNDED: [&str; 7] = [
+const UNBOUNDED: [&str; 6] = [
     "CHANGELOG.md",
     "assets/io.github.arthurdev44.paneflow.metainfo.xml",
     "tasks/",
     "docs/release/qualification/",
     "docs/user/blog/",
-    "bench/results/",
     "src-app/tests/mcp_bridge_is_gone.rs",
 ];
 

@@ -11,13 +11,13 @@ pub(super) struct Scenario {
 pub(super) const HOST_IDLE: Scenario = Scenario {
     id: "host_worker_idle",
     description: "8 idle fixture sessions, host and worker without a desktop, 30 s window",
-    reproduce: "scripts/perf-gates.sh",
+    reproduce: "benchmarks/gates.sh",
 };
 
 pub(super) const HOST_ACTIVE: Scenario = Scenario {
     id: "host_worker_active",
     description: "8 `stream 16384 60` fixture sessions, host and worker without a desktop, 30 s window",
-    reproduce: "scripts/perf-gates.sh",
+    reproduce: "benchmarks/gates.sh",
 };
 
 pub(super) const HOOK_BURST: Scenario = Scenario {
@@ -47,55 +47,55 @@ pub(super) const STATUS_LINE_RELAY: Scenario = Scenario {
 pub(super) const DESKTOP_IDLE: Scenario = Scenario {
     id: "desktop_idle",
     description: "release desktop under Xvfb with Mesa lavapipe, 4 idle panes, 30 s window",
-    reproduce: "scripts/perf-gates.sh",
+    reproduce: "benchmarks/gates.sh",
 };
 
 pub(super) const DESKTOP_FOCUSED_IDLE: Scenario = Scenario {
     id: "desktop_focused_idle",
     description: "the same desktop once xdotool gives its window the X input focus, so the focused terminal blinks, 30 s window",
-    reproduce: "scripts/perf-gates.sh",
+    reproduce: "benchmarks/gates.sh",
 };
 
 pub(super) const DESKTOP_THINKING: Scenario = Scenario {
     id: "desktop_thinking",
     description: "the same focused desktop with one agent thinking (sidebar spinner running, cursor blinking), 30 s window",
-    reproduce: "scripts/perf-gates.sh",
+    reproduce: "benchmarks/gates.sh",
 };
 
 pub(super) const DESKTOP_DIFF_STAT: Scenario = Scenario {
     id: "desktop_diff_stat",
     description: "desktop on one workspace whose git repository and config do not change, window focused so the git poll runs, 35 s window covering a 30 s poll",
-    reproduce: "scripts/perf-gates.sh",
+    reproduce: "benchmarks/gates.sh",
 };
 
 pub(super) const DESKTOP_TUI_30_WORKSPACES: Scenario = Scenario {
     id: "desktop_tui_30_workspaces",
-    description: "release desktop on 30 workspaces, each on a git repository that does not change, the active pane running bench/fixtures/tui-agent.sh, window focused, two 30 s windows",
-    reproduce: "scripts/perf-gates.sh",
+    description: "release desktop on 30 workspaces, each on a git repository that does not change, the active pane running benchmarks/tui-agent.sh, window focused, two 30 s windows",
+    reproduce: "benchmarks/gates.sh",
 };
 
 pub(super) const DESKTOP_TUI_30_WORKSPACES_INACTIVE: Scenario = Scenario {
     id: "desktop_tui_30_workspaces_inactive",
     description: "the same desktop before xdotool focuses it, so no window is active, 60 s window",
-    reproduce: "scripts/perf-gates.sh",
+    reproduce: "benchmarks/gates.sh",
 };
 
 pub(super) const DESKTOP_STARTUP: Scenario = Scenario {
     id: "desktop_startup",
     description: "startup suite, 10 timed launches each on a stale desktop IPC socket",
-    reproduce: "scripts/bench-startup.sh",
+    reproduce: "benchmarks/startup.sh",
 };
 
 pub(super) const TERMINAL_SUITE: Scenario = Scenario {
     id: "terminal_suite",
-    description: "terminal_pipeline_benchmark against bench/baselines/linux-x86_64/terminal-alloc.json",
-    reproduce: "scripts/perf-gates.sh",
+    description: "terminal_pipeline_benchmark against benchmarks/terminal-alloc.linux-x86_64.json",
+    reproduce: "benchmarks/gates.sh",
 };
 
 pub(super) const EDITOR_SUITE: Scenario = Scenario {
     id: "editor_suite",
-    description: "editor_pipeline_benchmark against bench/baselines/linux-x86_64/editor-alloc.json",
-    reproduce: "scripts/perf-gates.sh",
+    description: "editor_pipeline_benchmark against benchmarks/editor-alloc.linux-x86_64.json",
+    reproduce: "benchmarks/gates.sh",
 };
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -607,7 +607,7 @@ pub(super) fn allocation_verdicts(
                 Some(metric) => match (metric[column].as_f64(), before) {
                     (None, _) => Measurement::Missing(format!("{name} reports no {column}")),
                     (Some(_), None) => Measurement::Missing(format!(
-                        "{name} has no baseline value: refresh the baseline in this PR with scripts/perf-gates.sh --refresh-alloc-baselines"
+                        "{name} has no baseline value: refresh the baseline in this PR with benchmarks/gates.sh --refresh-alloc-baselines"
                     )),
                     (Some(value), Some(_)) => Measurement::Value(value),
                 },
@@ -626,7 +626,7 @@ pub(super) fn allocation_verdicts(
                 && excess.ends_with(BELOW_BASELINE)
             {
                 excess.push_str(
-                    ", refresh it in this PR with scripts/perf-gates.sh --refresh-alloc-baselines",
+                    ", refresh it in this PR with benchmarks/gates.sh --refresh-alloc-baselines",
                 );
             }
             verdicts.push(judged);
@@ -847,7 +847,7 @@ mod tests {
             "{report}"
         );
         assert!(
-            report.ends_with("reproduce locally: scripts/perf-gates.sh\n"),
+            report.ends_with("reproduce locally: benchmarks/gates.sh\n"),
             "{report}"
         );
         let summary = markdown(&verdicts);
@@ -1020,7 +1020,7 @@ mod tests {
             job.contains("uses: ./.github/actions/fetch-libghostty"),
             "{job}"
         );
-        assert!(job.contains("scripts/perf-gates.sh"), "{job}");
+        assert!(job.contains("benchmarks/gates.sh"), "{job}");
         assert!(job.contains("retention-days: 14"), "{job}");
         for name in [
             "release.yml",

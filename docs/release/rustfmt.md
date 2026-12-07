@@ -66,8 +66,7 @@ forces a sooner bump).
    - a `CHANGELOG.md` entry under `[Unreleased]`
 
    Records keep the version that produced them: released `CHANGELOG.md`
-   entries, `docs/release/qualification/` reports, `bench/` results and
-   baselines, and `tasks/` PRDs still name the previous toolchain after a
+   entries, `docs/release/qualification/` reports, `benchmarks/` baselines, and `tasks/` PRDs still name the previous toolchain after a
    bump.
 5. Open the PR titled `chore(rust): bump pinned toolchain to <new-version>`
    and let CI run. Both fmt and clippy must be green; if not, fix in the

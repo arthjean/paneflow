@@ -105,12 +105,12 @@ fn active_metrics(scenario: &Value) -> Result<Value, String> {
 }
 
 #[test]
-#[ignore = "A/B active sampler; run through scripts/perf-ab.sh or .ps1"]
+#[ignore = "A/B active sampler; run through benchmarks/ab.sh or .ps1"]
 fn perf_ab_active_samples() {
     allow_breakaway_like_the_desktop_does();
     let out = std::env::var_os("PANEFLOW_AB_SAMPLES_OUT")
         .map(PathBuf::from)
-        .expect("PANEFLOW_AB_SAMPLES_OUT names the sample file; run scripts/perf-ab.sh");
+        .expect("PANEFLOW_AB_SAMPLES_OUT names the sample file; run benchmarks/ab.sh");
     let home = tempfile::tempdir().unwrap();
     seed_home(home.path());
     let endpoint = paneflow_host::endpoint::host_endpoint_path(home.path());
@@ -665,11 +665,11 @@ fn markdown(result: &Value) -> String {
 }
 
 #[test]
-#[ignore = "A/B comparator; run through scripts/perf-ab.sh or .ps1"]
+#[ignore = "A/B comparator; run through benchmarks/ab.sh or .ps1"]
 fn perf_ab_compare() {
     let dir = std::env::var_os("PANEFLOW_AB_DIR")
         .map(PathBuf::from)
-        .expect("PANEFLOW_AB_DIR names the A/B output directory; run scripts/perf-ab.sh");
+        .expect("PANEFLOW_AB_DIR names the A/B output directory; run benchmarks/ab.sh");
     let attempts: Vec<Value> = (1..)
         .map(|number| (number, dir.join(format!("attempt-{number}"))))
         .take_while(|(_, path)| path.is_dir())
@@ -962,12 +962,12 @@ fn promotion_markdown(tally: &Value) -> String {
 }
 
 #[test]
-#[ignore = "real-time promotion count; run through scripts/perf-ab-promotion.sh"]
+#[ignore = "real-time promotion count; run through benchmarks/ab-promotion.sh"]
 fn perf_ab_promotion() {
     let dir = std::env::var_os("PANEFLOW_AB_PROMOTION_DIR")
         .map(PathBuf::from)
         .expect(
-            "PANEFLOW_AB_PROMOTION_DIR names the downloaded runs; run scripts/perf-ab-promotion.sh",
+            "PANEFLOW_AB_PROMOTION_DIR names the downloaded runs; run benchmarks/ab-promotion.sh",
         );
     let runs = dir.join("runs");
     let records: Vec<RunRecord> = std::fs::read_dir(&runs)
@@ -1363,10 +1363,15 @@ mod tests {
         git(&["config", "user.email", "ab@example.invalid"]);
         git(&["config", "user.name", "A/B fixture"]);
         git(&["config", "core.autocrlf", "false"]);
-        let scripts = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts");
+        let benchmarks = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../benchmarks");
+        std::fs::create_dir(root.join("benchmarks")).unwrap();
         std::fs::create_dir(root.join("scripts")).unwrap();
-        for script in ["perf-ab.sh", "perf-ab.ps1"] {
-            std::fs::copy(scripts.join(script), root.join("scripts").join(script)).unwrap();
+        for script in ["ab.sh", "ab.ps1"] {
+            std::fs::copy(
+                benchmarks.join(script),
+                root.join("benchmarks").join(script),
+            )
+            .unwrap();
         }
         std::fs::write(root.join("scripts/fetch-libghostty.sh"), "exit 0\n").unwrap();
         std::fs::write(
@@ -1399,7 +1404,7 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&cargo, std::fs::Permissions::from_mode(0o755)).unwrap();
             let mut command = Command::new("bash");
-            command.arg(root.join("scripts/perf-ab.sh"));
+            command.arg(root.join("benchmarks/ab.sh"));
             command.env("TMPDIR", scratch.path());
             (cargo, command)
         };
@@ -1414,7 +1419,7 @@ mod tests {
             let mut command = Command::new("pwsh");
             command
                 .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-File"])
-                .arg(root.join("scripts/perf-ab.ps1"));
+                .arg(root.join("benchmarks/ab.ps1"));
             command
                 .env("TEMP", scratch.path())
                 .env("TMP", scratch.path());
@@ -1671,7 +1676,7 @@ mod tests {
             workflow.find("Swatinem/rust-cache") < workflow.find("cargo install gungraun-runner"),
             "the cache restores the installed runner before the install step"
         );
-        assert!(workflow.contains("scripts/perf-ab.sh"));
+        assert!(workflow.contains("benchmarks/ab.sh"));
         assert!(
             workflow.contains("retention-days: 90"),
             "every result.json of the three-week promotion window outlives its count"

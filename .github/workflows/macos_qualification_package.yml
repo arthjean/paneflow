@@ -157,10 +157,11 @@ jobs:
           CANDIDATE: ${{ steps.ids.outputs.candidate }}
           BASELINE: ${{ steps.ids.outputs.baseline }}
         run: |
-          mkdir -p "$PACKAGE/scripts"
-          for script in bench-persistent.sh qualify-macos-preflight.sh profile-host-macos.sh; do
+          mkdir -p "$PACKAGE/scripts" "$PACKAGE/benchmarks"
+          for script in qualify-macos-preflight.sh profile-host-macos.sh; do
             install -m 0755 "scripts/$script" "$PACKAGE/scripts/$script"
           done
+          install -m 0755 benchmarks/persistent.sh "$PACKAGE/benchmarks/persistent.sh"
           {
             echo "package: $NAME"
             echo "candidate: $CANDIDATE"
@@ -189,11 +190,11 @@ jobs:
           set +e
           "$pkg/scripts/qualify-macos-preflight.sh" --package "$pkg" --root "$rehearsal/root" --min-free-gib 5
           preflight=$?
-          "$pkg/scripts/bench-persistent.sh" --prebuilt "$pkg/candidate" --with-worker --quick
+          "$pkg/benchmarks/persistent.sh" --prebuilt "$pkg/candidate" --with-worker --quick
           bench=$?
           set -e
           ledger=$(ls "$rehearsal"/root/evidence/preflight-*/ledger.tsv)
-          result=$(ls -t "$pkg"/bench/results/persistent-*.json | head -n 1)
+          result=$(ls -t "$pkg"/benchmarks/results/persistent-*.json | head -n 1)
           for check in M07-package-integrity M12-host M13-desktop M14-evidence-export; do
             grep -q "^$check	pass	" "$ledger"
           done
@@ -206,11 +207,11 @@ jobs:
           mkdir -p "$evidence/profiles"
           if [ "$FULL_PROTOCOL" = "true" ]; then
             set +e
-            "$pkg/scripts/bench-persistent.sh" --prebuilt "$pkg/candidate" --with-desktop --worker-replacement "$pkg/candidate/bin/paneflow-worker-replacement"
+            "$pkg/benchmarks/persistent.sh" --prebuilt "$pkg/candidate" --with-desktop --worker-replacement "$pkg/candidate/bin/paneflow-worker-replacement"
             full=$?
-            jq -e '[.workloads.W04.worker_replacement.cycles[] | select(.build_replacement)] | length > 0' "$(ls -t "$pkg"/bench/results/persistent-2*.json | head -n 1)" || full=1
+            jq -e '[.workloads.W04.worker_replacement.cycles[] | select(.build_replacement)] | length > 0' "$(ls -t "$pkg"/benchmarks/results/persistent-2*.json | head -n 1)" || full=1
             PANEFLOW_BENCH_BURST_MINUTES=2 PANEFLOW_BENCH_WORKER_CYCLES=6 PANEFLOW_BENCH_DESKTOP_CYCLES=4 PANEFLOW_BENCH_SAMPLE_SECONDS=30 \
-              "$pkg/scripts/bench-persistent.sh" --prebuilt "$pkg/candidate" --with-desktop --endurance 12 --idle-minutes 4
+              "$pkg/benchmarks/persistent.sh" --prebuilt "$pkg/candidate" --with-desktop --endurance 12 --idle-minutes 4
             endurance=$?
             profiles=0
             for side in candidate baseline; do
@@ -232,7 +233,7 @@ jobs:
               done
             done
           fi
-          cp -R "$(dirname "$ledger")" "$pkg/bench/results" "$evidence/"
+          cp -R "$(dirname "$ledger")" "$pkg/benchmarks/results" "$evidence/"
           {
             echo "## macOS qualification package"
             echo
@@ -295,12 +296,12 @@ jobs:
           watch_desktops &
           watcher=$!
           set +e
-          "$pkg/scripts/bench-persistent.sh" --prebuilt "$diag/candidate" --with-desktop --quick >"$out/harness.log" 2>&1
+          "$pkg/benchmarks/persistent.sh" --prebuilt "$diag/candidate" --with-desktop --quick >"$out/harness.log" 2>&1
           harness=$?
           touch "$diag/harness-done"
           wait "$watcher"
           set -e
-          result=$(ls -t "$pkg"/bench/results/persistent-*.json | head -n 1)
+          result=$(ls -t "$pkg"/benchmarks/results/persistent-*.json | head -n 1)
           cp "$result" "$out/"
           {
             echo "## Desktop restoration diagnostic"

@@ -14,7 +14,7 @@ manifest with the tracked script after building the release artifacts:
 
 ```bash
 cargo build --release --locked -p paneflow-app -p paneflow-host
-scripts/candidate-manifest.sh                      # writes bench/results/candidate-<sha12>-<target>.json
+scripts/candidate-manifest.sh                      # writes benchmarks/results/candidate-<sha12>-<target>.json
 ```
 
 ```powershell
@@ -105,7 +105,7 @@ required cell is a release blocker (NFR-14).
 - The tracked toolchain from `rust-toolchain.toml`; a release build of
   `paneflow-app` and `paneflow-host` (`cargo build --release --locked`).
 - `CARGO_TARGET_DIR` unset, so Cargo builds into `target/` under the
-  repository root. `scripts/bench-persistent.sh` and `.ps1` point the harness
+  repository root. `benchmarks/persistent.sh` and `.ps1` point the harness
   at `target/release/paneflow-host`, `target/release/paneflow-session-fixture`,
   and `target/release/paneflow`, and `scripts/candidate-manifest.sh` and `.ps1`
   read `target/release/` and `target/embed-build/`, whatever target directory
@@ -144,7 +144,7 @@ required cell is a release blocker (NFR-14).
 
 The harness is `crates/paneflow-host/tests/persistent_baseline.rs` with its
 workloads in `crates/paneflow-host/tests/persistent_baseline/workloads.rs`,
-driven by `scripts/bench-persistent.sh` / `.ps1`. Every fixture is a mode of
+driven by `benchmarks/persistent.sh` / `.ps1`. Every fixture is a mode of
 `paneflow-session-fixture` (`crates/paneflow-host/src/bin/paneflow-session-fixture.rs`).
 
 | Workload | Fixture and inputs | Automated by | Protocol |
@@ -156,24 +156,24 @@ driven by `scripts/bench-persistent.sh` / `.ps1`. Every fixture is a mode of
 | W05 churn | 10 batches of 50 `flood 65536` create/end/detach, RSS, thread and handle deltas, NFR-04 reclaim probe, retention with injected time | `workloads::workload_churn`, `records_past_their_retention_release_their_cold_text_under_an_injected_clock` | 5 s quiescence (quick); 60 s (full) |
 | W06 injected failures | disk full/denied, stalled storage, corrupt manifest and cold text, delayed spawn, wait failure, runtime panic, old-generation scans, shutdown RPC failure | the unit and integration tests listed under `workloads.W06.<case>.covered_by` (`storage_faults`, `lifecycle_faults`, `capacity_faults`, `stop_all_and_shutdown_rpc_failure`); these lists name no test for runtime panic, wait failure, or a corrupt manifest or cold text, which unhappy paths 10 and 20 and Linux L11 cover | `cargo nextest run --workspace --locked --profile ci` in CI |
 | W07 native desktop | resize, paste, search, natural exit with both exit codes and with/without prior input | the desktop and worker tests listed under `workloads.W07.covered_by` (status `manual`), plus the D-cells below | interactive |
-| W08 endurance | 9 `idle` fixtures plus one `echo` fixture retained for the whole run; a burst of 10 `flood 65536` sessions every 5 min; 100 desktop detach/reopen cycles and 100 worker crash/restart cycles spread evenly after the idle interval; one control connection untouched for the first 30 min, then the first input on it must echo exactly once | `persistent_session_endurance` (`scripts/bench-persistent.sh --endurance <minutes>` / `.ps1 -Endurance <minutes>`, `--idle-minutes` / `-IdleMinutes` for the idle interval) | A rehearsal that passes every decision is the required W08 evidence on every OS (US-016, US-018, and US-020 since PRD v1.5): 12 min with a 4 min idle interval, a burst every 2 min, 6 worker and 4 desktop cycles, a sample every 30 s. The 480 min run is optional and is the only run that carries the 100-cycle counts; Linux ARM64 runs none |
+| W08 endurance | 9 `idle` fixtures plus one `echo` fixture retained for the whole run; a burst of 10 `flood 65536` sessions every 5 min; 100 desktop detach/reopen cycles and 100 worker crash/restart cycles spread evenly after the idle interval; one control connection untouched for the first 30 min, then the first input on it must echo exactly once | `persistent_session_endurance` (`benchmarks/persistent.sh --endurance <minutes>` / `.ps1 -Endurance <minutes>`, `--idle-minutes` / `-IdleMinutes` for the idle interval) | A rehearsal that passes every decision is the required W08 evidence on every OS (US-016, US-018, and US-020 since PRD v1.5): 12 min with a 4 min idle interval, a burst every 2 min, 6 worker and 4 desktop cycles, a sample every 30 s. The 480 min run is optional and is the only run that carries the 100-cycle counts; Linux ARM64 runs none |
 
 Invocation:
 
 ```bash
-scripts/bench-persistent.sh --with-worker                # full protocol, host + worker
-scripts/bench-persistent.sh --with-desktop               # adds the native desktop restoration
-scripts/bench-persistent.sh --quick                      # smoke protocol for CI and rehearsals
-scripts/bench-persistent.sh --worker-replacement <exe>   # W04 build replacement with the given worker binary
-scripts/bench-persistent.sh --prior <result.json>        # rerun after a failure; the prior failures stay in the record
-scripts/bench-persistent.sh --seed-failure               # proves nonzero exit and artifact retention
-scripts/bench-persistent.sh --active                     # persistent_session_active suite instead of the baseline; implies --with-worker
-scripts/bench-persistent.sh --no-followers               # sets PANEFLOW_BENCH_NO_FOLLOWERS=1 for the harness
-scripts/bench-persistent.sh --set-baseline               # on a clean tree, copies a passing result to bench/baselines/<platform>/persistent.json (persistent-active.json with --active)
+benchmarks/persistent.sh --with-worker                # full protocol, host + worker
+benchmarks/persistent.sh --with-desktop               # adds the native desktop restoration
+benchmarks/persistent.sh --quick                      # smoke protocol for CI and rehearsals
+benchmarks/persistent.sh --worker-replacement <exe>   # W04 build replacement with the given worker binary
+benchmarks/persistent.sh --prior <result.json>        # rerun after a failure; the prior failures stay in the record
+benchmarks/persistent.sh --seed-failure               # proves nonzero exit and artifact retention
+benchmarks/persistent.sh --active                     # persistent_session_active suite instead of the baseline; implies --with-worker
+benchmarks/persistent.sh --no-followers               # sets PANEFLOW_BENCH_NO_FOLLOWERS=1 for the harness
+benchmarks/persistent.sh --set-baseline               # on a clean tree, copies a passing result to benchmarks/persistent.<platform>.json (persistent-active.json with --active)
 PANEFLOW_BENCH_BURST_MINUTES=2 PANEFLOW_BENCH_WORKER_CYCLES=6 PANEFLOW_BENCH_DESKTOP_CYCLES=4 PANEFLOW_BENCH_SAMPLE_SECONDS=30 \
-  scripts/bench-persistent.sh --with-desktop --endurance 12 --idle-minutes 4   # required W08 rehearsal
-scripts/bench-persistent.sh --with-desktop --endurance 480 --idle-minutes 30   # optional 8-hour W08; both write persistent-endurance-<stamp>-<sha>.json
-scripts/bench-persistent.sh --prebuilt <package>/candidate --with-worker       # runs a packaged harness and binaries without Cargo
+  benchmarks/persistent.sh --with-desktop --endurance 12 --idle-minutes 4   # required W08 rehearsal
+benchmarks/persistent.sh --with-desktop --endurance 480 --idle-minutes 30   # optional 8-hour W08; both write persistent-endurance-<stamp>-<sha>.json
+benchmarks/persistent.sh --prebuilt <package>/candidate --with-worker       # runs a packaged harness and binaries without Cargo
 ```
 
 `--set-baseline` is how the matched baseline that `NFR-08.throughput_ratio`
@@ -316,7 +316,7 @@ note, and the report carries all seven verdicts.
 
 ## Evidence format
 
-Each run writes `bench/results/persistent-<stamp>-<sha>.json` with
+Each run writes `benchmarks/results/persistent-<stamp>-<sha>.json` with
 `schema_version` 4. The candidate identity is spread over top-level keys:
 
 - `commit`, `diff` (the source fingerprint, untracked files included),

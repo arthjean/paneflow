@@ -93,8 +93,9 @@ jobs:
               - 'crates/**'
               - 'native/**'
               - 'skills/**'
-              - 'bench/baselines/**'
-              - 'bench/fixtures/**'
+              - 'benchmarks/*.json'
+              - 'benchmarks/*.sh'
+              - 'benchmarks/*.ps1'
               - 'protocol/**'
               - 'schemas/**'
               - 'examples/**'
@@ -115,6 +116,8 @@ jobs:
               - '.github/workflows/**'
               - '.github/actions/**'
               - 'scripts/**'
+              - 'benchmarks/*.sh'
+              - 'benchmarks/*.ps1'
             workflows:
               - '.github/**'
             browser_host:
@@ -331,9 +334,9 @@ jobs:
   # of the terminal and editor suites, and two wide time bounds that protect
   # a written contract (hook response, stale-socket startup). The budgets
   # live in crates/paneflow-host/tests/persistent_baseline/gates.rs and
-  # scripts/perf-gates.sh reproduces the job locally. The desktop runs the
+  # benchmarks/gates.sh reproduces the job locally. The desktop runs the
   # release build under Xvfb with Mesa lavapipe, the configuration the
-  # US-003 spike validated on ubuntu-24.04 (bench/README.md, "Desktop sans
+  # US-003 spike validated on ubuntu-24.04 (AGENTS.md, "Desktop sans
   # écran"). It builds without a cache: the `gates` profile
   # keeps a cold build inside the job's bound, and its rust-cache entry
   # saved 3.6 minutes for 1.4 GB of the cache quota.
@@ -361,7 +364,7 @@ jobs:
           toolchain: "1.100.0"
 
       - name: Run the performance gates
-        run: scripts/perf-gates.sh
+        run: benchmarks/gates.sh
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()

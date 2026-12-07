@@ -391,7 +391,7 @@ Stacked badge layers overlap the layer below by 0.5 device pixel
 12 tab badges, 48 shapes: `paths_tab_strip_12_badges` in the terminal suite
 measures it (0.16 ms at the median on GPUI `703b5ac3`, WSL2 on the baseline
 CPU), and the performance gates hold its allocations
-(`bench/baselines/linux-x86_64/terminal-alloc.json`).
+(`benchmarks/terminal-alloc.linux-x86_64.json`).
 
 This table is the Rounded interface style, and its radii are the design
 radii every call site passes. The surface shape and the Classic style of 4.9

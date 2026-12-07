@@ -1536,7 +1536,7 @@ fn lexer_engine_scenarios(metrics: &mut Vec<Metric>, corpora: &Corpora) {
 }
 
 #[test]
-#[ignore = "editor performance benchmark: run through scripts/bench-editor"]
+#[ignore = "editor performance benchmark: run through benchmarks/editor"]
 fn editor_pipeline_benchmark() {
     refuse_debug_profile();
 
@@ -1798,7 +1798,7 @@ fn shape_instruction_cases() {
 }
 
 #[test]
-#[ignore = "editor instruction counts: run under Callgrind through scripts/perf-ab"]
+#[ignore = "editor instruction counts: run under Callgrind through benchmarks/ab"]
 fn editor_instruction_benchmark() {
     refuse_debug_profile();
     let corpora = Corpora::build();

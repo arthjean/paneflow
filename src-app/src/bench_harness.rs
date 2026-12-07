@@ -364,13 +364,11 @@ pub(crate) fn platform() -> String {
 pub(crate) fn baselines_dir() -> PathBuf {
     std::env::var_os("PANEFLOW_BENCH_BASELINE_DIR")
         .map(PathBuf::from)
-        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../bench/baselines"))
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../benchmarks"))
 }
 
 pub(crate) fn baseline_path(name: &str) -> PathBuf {
-    baselines_dir()
-        .join(platform())
-        .join(format!("{name}.json"))
+    baselines_dir().join(format!("{name}.{}.json", platform()))
 }
 
 fn recorded_platform(document: &serde_json::Value) -> String {
@@ -1010,23 +1008,28 @@ mod tests {
     ];
     const PERSISTENT_BASELINES: [&str; 2] = ["persistent", "persistent-active"];
 
-    fn committed_baselines() -> Vec<(String, PathBuf)> {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../bench/baselines");
-        let mut files = Vec::new();
-        for directory in std::fs::read_dir(&root).expect("bench/baselines exists") {
-            let directory = directory.expect("bench/baselines is listable").path();
-            let platform = directory
-                .file_name()
-                .and_then(|name| name.to_str())
-                .expect("a platform directory has a UTF-8 name")
-                .to_owned();
-            for file in std::fs::read_dir(&directory).expect("a platform directory is listable") {
-                files.push((
-                    platform.clone(),
-                    file.expect("a baseline is listable").path(),
-                ));
-            }
-        }
+    fn baseline_name(path: &Path) -> Option<(&str, &str)> {
+        path.file_stem()?.to_str()?.rsplit_once('.')
+    }
+
+    #[test]
+    fn a_baseline_is_named_after_its_suite_and_platform() {
+        let path = baseline_path("terminal-alloc");
+        assert_eq!(path.parent(), Some(baselines_dir().as_path()));
+        assert_eq!(
+            baseline_name(&path),
+            Some(("terminal-alloc", platform().as_str()))
+        );
+        assert_eq!(baseline_name(Path::new("benchmarks/terminal.json")), None);
+    }
+
+    fn committed_baselines() -> Vec<PathBuf> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../benchmarks");
+        let mut files: Vec<PathBuf> = std::fs::read_dir(&root)
+            .expect("benchmarks exists")
+            .map(|entry| entry.expect("benchmarks is listable").path())
+            .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some("json"))
+            .collect();
         files.sort();
         files
     }
@@ -1035,19 +1038,18 @@ mod tests {
     fn every_committed_baseline_is_clean_current_and_on_its_platform() {
         let mut checked = 0;
         let mut violations = Vec::new();
-        for (platform, path) in committed_baselines() {
-            let stem = path
-                .file_stem()
-                .and_then(|stem| stem.to_str())
-                .unwrap_or("");
-            if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
-                violations.push(format!("{}: not a JSON baseline", path.display()));
+        for path in committed_baselines() {
+            let Some((suite, platform)) = baseline_name(&path) else {
+                violations.push(format!(
+                    "{}: not named <suite>.<os>-<arch>.json",
+                    path.display()
+                ));
+                continue;
+            };
+            if PERSISTENT_BASELINES.contains(&suite) {
                 continue;
             }
-            if PERSISTENT_BASELINES.contains(&stem) {
-                continue;
-            }
-            if !HARNESS_BASELINES.contains(&stem) {
+            if !HARNESS_BASELINES.contains(&suite) {
                 violations.push(format!(
                     "{}: unknown baseline, expected one of {HARNESS_BASELINES:?} or {PERSISTENT_BASELINES:?}",
                     path.display()
@@ -1058,23 +1060,23 @@ mod tests {
                 .ok()
                 .and_then(|text| serde_json::from_str(&text).ok())
                 .unwrap_or_else(|| panic!("{} is not readable JSON", path.display()));
-            violations.extend(baseline_violations(&path, &platform, &document));
+            violations.extend(baseline_violations(&path, platform, &document));
             checked += 1;
         }
         assert!(
             checked > 0,
-            "no harness baseline is committed under bench/baselines"
+            "no harness baseline is committed under benchmarks"
         );
         assert!(
             violations.is_empty(),
-            "committed baselines must be at schema {SCHEMA}, from a clean tree, under their own platform; record them again with scripts/bench-<suite>.sh --set-baseline or scripts/perf-gates.sh --refresh-alloc-baselines:\n{}",
+            "committed baselines must be at schema {SCHEMA}, from a clean tree, under their own platform; record them again with benchmarks/<suite>.sh --set-baseline or benchmarks/gates.sh --refresh-alloc-baselines:\n{}",
             violations.join("\n")
         );
     }
 
     #[test]
     fn an_old_schema_baseline_fails_the_coherence_check_naming_the_file_and_the_schema() {
-        let path = Path::new("bench/baselines/linux-x86_64/terminal.json");
+        let path = Path::new("benchmarks/terminal.linux-x86_64.json");
         let old = serde_json::json!({
             "schema": 1,
             "git_dirty": "false",
@@ -1086,14 +1088,14 @@ mod tests {
         assert_eq!(
             violations,
             [format!(
-                "bench/baselines/linux-x86_64/terminal.json: schema 1, expected schema {SCHEMA}"
+                "benchmarks/terminal.linux-x86_64.json: schema 1, expected schema {SCHEMA}"
             )]
         );
     }
 
     #[test]
     fn a_dirty_or_misplaced_baseline_fails_the_coherence_check() {
-        let path = Path::new("bench/baselines/linux-x86_64/editor.json");
+        let path = Path::new("benchmarks/editor.linux-x86_64.json");
         let windows = serde_json::json!({
             "schema": SCHEMA,
             "git_dirty": "true",

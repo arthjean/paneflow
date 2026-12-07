@@ -184,7 +184,7 @@ fn results_path(root: &Path) -> PathBuf {
 }
 
 #[test]
-#[ignore = "measures the worker round trip and replacement; run with scripts/bench-worker.sh"]
+#[ignore = "measures the worker round trip and replacement; run with benchmarks/worker.sh"]
 fn worker_round_trip_benchmark() {
     let scratch = tempfile::tempdir().expect("a scratch dir");
     let home = scratch.path().join("home");

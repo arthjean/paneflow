@@ -120,7 +120,7 @@ These commands must pass for every user story:
 Platform gates:
 - `cfg(windows)` code is linted only by the `Windows x86_64 libghostty check` job: read item order before pushing.
 - Stories with a Windows race test also run `cargo test --workspace --no-fail-fast` natively on Arthur's Windows host and record the red-before and green-after counts in the PR.
-- Stories that change a perf gate budget run `scripts/perf-gates.sh` on the calibrated Linux runner class.
+- Stories that change a perf gate budget run `benchmarks/gates.sh` on the calibrated Linux runner class.
 - No UI changes: Arthur checks the Files sidebar, the badge and the dock himself on his Windows host before a release.
 
 ## Epics & User Stories
@@ -333,7 +333,7 @@ The diff badge leaves the racy window and the process cost behind: its listing, 
 - [x] `desktop.diff_stat.git_spawns_per_probe` becomes 0 on the gix path, and the 30-workspace budget is re-derived from measured gix runs with the measurement in its margin text.
 - [x] Given a gate run where the selector fell back to the CLI, the gate fails and names the fallback reason.
 - [x] `the_second_diff_stat_probe_of_an_unchanged_repository_spawns_three_git_processes` becomes a test of 0 spawns on the gix path and keeps a CLI variant under `PANEFLOW_GIT_ENGINE=cli`.
-- [x] `bench/README.md` describes the new counters and budgets.
+- [x] `AGENTS.md` describes the new counters and budgets.
 
 **Evidence (2026-11-06):** run_tests 42215538883 on `f88356ed1` (ubuntu-24.04 perf gates runner) is green on every leg, Windows x86_64, macOS aarch64, Linux x86_64 and Linux aarch64 included. Its perf gates measured, in the 35 s diff-stat window, 1 probe answered by gix, 0 by the CLI, 0 fallbacks and 0 git processes, so 0 per probe; on 30 workspaces, 0 git processes in each 30 s window for 4 gix probes each, so 0.0 per minute against 24.0 on the CLI, and 0 in the 60 s inactive window. `desktop.tui_30_workspaces.git_spawns_per_min` is re-derived from that run to `Exactly(0.0)`, with the measurement in its margin. Before the push, the WSL Linux gate caught one divergence the Windows host never showed: the gix directory walk also listed two conflicted paths as untracked, fixed in `f88356ed1`.
 

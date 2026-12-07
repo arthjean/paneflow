@@ -147,7 +147,7 @@ These commands must pass for every user story:
 Every story is validated locally on Fedora. Real-hardware Windows checks are grouped in EP-011; until then each story writes its Windows path, reviews its `cfg(windows)` items by inspection and says so.
 
 For stories that change a latency-sensitive path (EP-002, EP-007), additional gate:
-- `bash scripts/perf-gates.sh` - the perf gates on the calibrated Linux x86_64 runner class
+- `bash benchmarks/gates.sh` - the perf gates on the calibrated Linux x86_64 runner class
 
 For UI stories (US-039, US-043, US-045, US-046, US-049, US-066), additional gates:
 - The `DESIGN.md` UI delivery gate: Dark, Light and one other preset; `reduce_motion` on and off; the 800 by 500 minimum window; every control state.
@@ -498,7 +498,7 @@ Workspaces, tabs, split trees, panes and surfaces become one plain-data model wi
 **Dependencies:** Blocked by US-019
 
 **Acceptance Criteria:**
-- [x] Given a benchmark case added to the terminal or startup suite, when it runs before and after the epic on the same machine, then the time from a split request to the model and projection being updated is recorded in `bench/results/`, with both values
+- [x] Given a benchmark case added to the terminal or startup suite, when it runs before and after the epic on the same machine, then the time from a split request to the model and projection being updated is recorded in [`bench/results/`](https://github.com/arthjean/paneflow/tree/824f10772be13809cc3fb1fc4895533442057fd8/bench/results), with both values
 - [x] Given `crates/paneflow-host/tests/persistent_baseline/gates.rs`, when the epic ends, then no budget in it was raised
 - [x] Given a session file with 3 workspaces, 8 tabs and 20 panes saved by the previous release, when the new build opens it, then the restored layout, ratios, titles, zoom and detached windows equal the original, asserted through the exported `SessionState`
 - [x] Given the checklist written by this story, when Arthur reads it, then it lists every gesture to try (each split, each close, undo, each drag, zoom, presets, detach and reattach, rename, reorder) with the expected result
@@ -1072,10 +1072,10 @@ The layout model moves from the window to the worker. The window sends ops and d
 **Size:** M (3 pts)
 **Dependencies:** Blocked by US-020
 
-**Paneflow sites:** `scripts/perf-gates.sh`; `crates/paneflow-host/tests/persistent_baseline/gates.rs`; `crates/paneflow-serve/src/bootstrap.rs:240-330`.
+**Paneflow sites:** `benchmarks/gates.sh`; `crates/paneflow-host/tests/persistent_baseline/gates.rs`; `crates/paneflow-serve/src/bootstrap.rs:240-330`.
 
 **Acceptance Criteria:**
-- [x] Given a measurement that sends 1,000 no-op requests to a worker over its local endpoint, when it runs on the perf-gate runner class, then the median and the 95th percentile are written to a results file under `bench/results/`
+- [x] Given a measurement that sends 1,000 no-op requests to a worker over its local endpoint, when it runs on the perf-gate runner class, then the median and the 95th percentile are written to a results file under [`bench/results/`](https://github.com/arthjean/paneflow/tree/824f10772be13809cc3fb1fc4895533442057fd8/bench/results)
 - [x] Given a worker replacement triggered as an update does, when it is measured 20 times, then the time during which the endpoint does not answer is recorded with its median and maximum
 - [x] Given the two measurements, when the story report is read, then it states them beside assumption A3 and says whether any op's acknowledgement could exceed one 60 Hz frame
 - [x] Given a failed or noisy run (two runs differing by more than 10 %), when it is detected, then the run is discarded and repeated, and the report says so

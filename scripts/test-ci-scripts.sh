@@ -353,10 +353,12 @@ jobs:
       - uses: $PINNED_CHECKOUT
       - run: bash scripts/removed-spike.sh
       - run: scripts/ci-retry-network.sh "\$GITHUB_WORKSPACE/scripts/also-removed.ps1"
+      - run: benchmarks/removed-suite.sh
 EOF
 )"
   expect "a workflow that calls a removed script names the workflow and the script" 1 "removed\.yml:7: scripts/removed-spike\.sh does not exist: .*removed\.yml still calls a script" "$check" "$file"
   expect "a removed script passed as an argument is found too" 1 "removed\.yml:8: scripts/also-removed\.ps1 does not exist" "$check" "$file"
+  expect "a removed benchmark script is found too" 1 "removed\.yml:9: benchmarks/removed-suite\.sh does not exist" "$check" "$file"
 
   file="$(workflow cited/no-checkout.yml <<EOF
 jobs:

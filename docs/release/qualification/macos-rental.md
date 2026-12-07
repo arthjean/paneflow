@@ -54,10 +54,11 @@ file inside and a `.sha256` for the archive itself:
 | `candidate/PaneFlow.app` | the candidate desktop and host, byte-identical to the release build the manifest hashes |
 | `candidate/candidate.json` | the candidate manifest (`scripts/candidate-manifest.sh`): SHA, `dirty: false`, desktop, host, fixture, embedded helpers, engine archive |
 | `candidate/bin/paneflow-session-fixture` | the deterministic fixture every workload drives |
-| `candidate/bin/persistent_baseline` | the prebuilt harness; `scripts/bench-persistent.sh --prebuilt` runs it without Cargo |
+| `candidate/bin/persistent_baseline` | the prebuilt harness; `benchmarks/persistent.sh --prebuilt` runs it without Cargo |
 | `candidate/bin/paneflow-worker-replacement` | a second copy of the candidate desktop at another path, for the W04 and D-03 build replacement |
 | `profiling/candidate/paneflow-host`, `profiling/baseline/paneflow-host` | hosts at the candidate and at the pre-refactor baseline `f881c8bc`, with line tables and a packed dSYM for `sample` symbolication |
-| `scripts/` | `bench-persistent.sh`, `qualify-macos-preflight.sh`, `profile-host-macos.sh` |
+| `scripts/` | `qualify-macos-preflight.sh`, `profile-host-macos.sh` |
+| `benchmarks/` | `persistent.sh` |
 | `PACKAGE.txt` | candidate and baseline SHAs, the workflow run, toolchain, runner, signing state |
 
 The package is signed only by the linker's ad-hoc signatures. It is not
@@ -179,19 +180,19 @@ both must pass.
 ## Qualification commands
 
 Every command runs from the package root; results land in
-`bench/results/` inside it. Each harness run creates and removes its own
+`benchmarks/results/` inside it. Each harness run creates and removes its own
 private home. Interactive cells use a dedicated home under
 `~/paneflow-qualification/homes/`, never `~/.paneflow`.
 
 | Evidence | Command |
 |---|---|
-| W01-W05 host only, full protocol | `scripts/bench-persistent.sh --prebuilt candidate` |
-| W01-W05 host and worker | `scripts/bench-persistent.sh --prebuilt candidate --with-worker` |
-| W01-W05 with the native desktop | `scripts/bench-persistent.sh --prebuilt candidate --with-desktop` |
-| W04 build replacement | `scripts/bench-persistent.sh --prebuilt candidate --worker-replacement candidate/bin/paneflow-worker-replacement` |
-| W08 endurance rehearsal (required) | `PANEFLOW_BENCH_BURST_MINUTES=2 PANEFLOW_BENCH_WORKER_CYCLES=6 PANEFLOW_BENCH_DESKTOP_CYCLES=4 PANEFLOW_BENCH_SAMPLE_SECONDS=30 scripts/bench-persistent.sh --prebuilt candidate --with-desktop --endurance 12 --idle-minutes 4` |
-| W08 8-hour run (optional) | `scripts/bench-persistent.sh --prebuilt candidate --with-desktop --endurance 480 --idle-minutes 30` |
-| Rerun after a failure | add `--prior bench/results/<failed result>.json` |
+| W01-W05 host only, full protocol | `benchmarks/persistent.sh --prebuilt candidate` |
+| W01-W05 host and worker | `benchmarks/persistent.sh --prebuilt candidate --with-worker` |
+| W01-W05 with the native desktop | `benchmarks/persistent.sh --prebuilt candidate --with-desktop` |
+| W04 build replacement | `benchmarks/persistent.sh --prebuilt candidate --worker-replacement candidate/bin/paneflow-worker-replacement` |
+| W08 endurance rehearsal (required) | `PANEFLOW_BENCH_BURST_MINUTES=2 PANEFLOW_BENCH_WORKER_CYCLES=6 PANEFLOW_BENCH_DESKTOP_CYCLES=4 PANEFLOW_BENCH_SAMPLE_SECONDS=30 benchmarks/persistent.sh --prebuilt candidate --with-desktop --endurance 12 --idle-minutes 4` |
+| W08 8-hour run (optional) | `benchmarks/persistent.sh --prebuilt candidate --with-desktop --endurance 480 --idle-minutes 30` |
+| Rerun after a failure | add `--prior benchmarks/results/<failed result>.json` |
 | Host profiles, memory | `scripts/profile-host-macos.sh profiling/<side>/paneflow-host candidate/bin/paneflow-session-fixture memory ~/paneflow-qualification/evidence/profiles/memory <side>` for `baseline` and `candidate`; the export below archives only `paneflow-qualification/evidence`, so a profile written elsewhere is lost at teardown |
 | Host profiles, CPU | the same with `cpu` and `~/paneflow-qualification/evidence/profiles/cpu`; `sample` writes `sample-idle-<side>.txt` and `sample-output-<side>.txt` |
 | Interactive D-cells and W07 | `PANEFLOW_HOME=~/paneflow-qualification/homes/d-cells candidate/PaneFlow.app/Contents/MacOS/paneflow` from the VNC Terminal, then the D-01 to D-11 table of the runbook |
@@ -234,7 +235,7 @@ On the Mac:
 
 ```bash
 stamp=$(date -u +%Y%m%dT%H%M%SZ)
-tar -czf ~/macos-evidence-$stamp.tar.gz -C ~ paneflow-qualification/evidence -C ~/paneflow-macos-qualification-<sha12> bench/results PACKAGE.txt candidate/candidate.json
+tar -czf ~/macos-evidence-$stamp.tar.gz -C ~ paneflow-qualification/evidence -C ~/paneflow-macos-qualification-<sha12> benchmarks/results PACKAGE.txt candidate/candidate.json
 shasum -a 256 ~/macos-evidence-$stamp.tar.gz >~/macos-evidence-$stamp.tar.gz.sha256
 ```
 
@@ -250,5 +251,5 @@ scw apple-silicon server list zone=fr-par-1
 
 The report records the deletion time and confirms the server is gone from the
 list and from the console's billing view. The measurement artifacts go under
-`bench/results/`, and the report under this directory as
+`benchmarks/results/`, and the report under this directory as
 `macos-<date>.md`, with one row per required cell as the runbook requires.

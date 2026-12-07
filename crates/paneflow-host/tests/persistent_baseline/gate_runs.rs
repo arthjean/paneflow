@@ -481,7 +481,7 @@ pub(super) const TUI_NAMES: [&str; 5] = [
 ];
 
 fn tui_fixture(cwd: &Path, seconds: u64) -> CreateSession {
-    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../bench/fixtures");
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../benchmarks");
     #[cfg(windows)]
     let (shell, script) = (
         "powershell",
@@ -931,8 +931,8 @@ pub(super) fn terminal_user_scroll(inputs: &Path, values: &mut Values) -> Value 
 
 pub(super) fn allocation_baseline(suite: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../bench/baselines/linux-x86_64")
-        .join(format!("{suite}-alloc.json"))
+        .join("../../benchmarks")
+        .join(format!("{suite}-alloc.linux-x86_64.json"))
 }
 
 pub(super) fn allocations(inputs: &Path) -> Vec<Verdict> {

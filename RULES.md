@@ -19,7 +19,7 @@ Every change to Paneflow keeps these rules. They win over `AGENTS.md`. Cite the 
 ## 2. Responsiveness
 
 - **R2.1** The render thread never blocks. No synchronous file I/O, git subprocess, or recursive directory walk on the GPUI main thread. Push that work through `smol::unblock` or the bootstrap path.
-- **R2.2** A performance claim rests on a measurement: a heaptrack diff for memory, a profile for CPU, or a `scripts/bench-*.sh` run against its own platform's baseline. Do not ship a number you did not measure.
+- **R2.2** A performance claim rests on a measurement: a heaptrack diff for memory, a profile for CPU, or a `benchmarks/*.sh` run against its own platform's baseline. Do not ship a number you did not measure.
 - **R2.3** A latency budget lives in the perf gates, never in a unit test. (`scripts/check-test-wallclock.sh`; its allowlist only goes down)
 
 ## 3. Platforms

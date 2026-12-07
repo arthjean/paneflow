@@ -1781,7 +1781,7 @@ mod tests {
         let (session, _events_rx) = posix_shell_session();
         session.set_visible(visible);
         let fixture =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../bench/fixtures/tui-agent.sh");
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../benchmarks/tui-agent.sh");
         let command = format!("sh '{}' {}\n", fixture.display(), seconds + 2);
         assert!(session.write(command.into_bytes()).is_sent());
         std::thread::sleep(Duration::from_secs(1));

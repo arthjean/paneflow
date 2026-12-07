@@ -191,7 +191,7 @@ codegen-units = 1
 strip = true
 
 # Release split into 16 codegen units for the perf_gates CI job
-# (scripts/perf-gates.sh). The work counters and allocation columns it gates
+# (benchmarks/gates.sh). The work counters and allocation columns it gates
 # are identical to release; a cold build is about a quarter shorter, which
 # keeps the job inside its 30 minute bound.
 [profile.gates]

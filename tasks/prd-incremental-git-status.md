@@ -371,7 +371,7 @@ The monitor detects and repairs drift on its own, counts every fallback, turns a
 **Acceptance Criteria:**
 - [x] Given rust-lang/rust, t3code and the Paneflow checkout, when the bench runs a no-change probe, one edit, 100 edits, `git add`, `git commit`, a branch checkout and 8 concurrent consumers, then p50 and p95 wall time and CPU on Linux and Windows are recorded against the full snapshot and the CLI
 - [x] Given a monitor on rust-lang/rust, then its peak heap measured by heaptrack on Linux is recorded, with a target of at most 32 MiB above the full snapshot's peak
-- [x] Given the perf gates (`scripts/perf-gates.sh`, budgets in `crates/paneflow-host/tests/persistent_baseline/gates.rs`), then a one-edit incremental probe budget is added for the calibrated Linux runner, written by a test through an output variable as `PANEFLOW_GATE_HOST_STATUS_OUT` is
+- [x] Given the perf gates (`benchmarks/gates.sh`, budgets in `crates/paneflow-host/tests/persistent_baseline/gates.rs`), then a one-edit incremental probe budget is added for the calibrated Linux runner, written by a test through an output variable as `PANEFLOW_GATE_HOST_STATUS_OUT` is
 - [x] Given a regression past that budget, then the gate fails and prints the measured and budgeted values
 - [x] Given Linux, then the inotify watch count of a rust-lang/rust monitor is recorded (expected about 4,828)
 

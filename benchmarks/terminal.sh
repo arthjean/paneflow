@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+
+mode="run"
+if [ "${1:-}" = "--set-baseline" ]; then
+  mode="set-baseline"
+fi
+
+sha=$(git rev-parse --short=12 HEAD)
+dirty=false
+if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
+  dirty=true
+fi
+if [ "$mode" = "set-baseline" ] && [ "$dirty" = "true" ]; then
+  echo "the tracked worktree is dirty: commit before recording a baseline, so it records a commit that exists. Check with: git status --porcelain --untracked-files=no" >&2
+  exit 1
+fi
+stamp=$(date -u +%Y%m%dT%H%M%SZ)
+mkdir -p benchmarks/results
+root=$(pwd)
+out="$root/benchmarks/results/${stamp}-${sha}.json"
+
+export PANEFLOW_BENCH_OUT="$out"
+export PANEFLOW_BENCH_SHA="$sha"
+export PANEFLOW_BENCH_DIRTY="$dirty"
+export PANEFLOW_BENCH_STAMP="$stamp"
+export PANEFLOW_BENCH_BASELINE_DIR="$root/benchmarks"
+
+cargo test --release --locked -p paneflow-app --bin paneflow \
+  terminal::perf_bench::terminal_pipeline_benchmark \
+  -- --ignored --exact --nocapture --test-threads=1
+
+if [ ! -f "$out" ]; then
+  echo "benchmark produced no result file: $out" >&2
+  exit 1
+fi
+echo "result: $out"
+if [ "$mode" = "set-baseline" ]; then
+  cpu_share=$(sed -n 's/^[[:space:]]*"cpu_share":[[:space:]]*\([0-9.eE+-]*\).*/\1/p' "$out" | head -n 1)
+  if [ -z "$cpu_share" ]; then
+    echo "the result carries no cpu_share, refusing to record a baseline from it: $out" >&2
+    exit 1
+  fi
+  if awk "BEGIN { exit !($cpu_share < 0.9) }"; then
+    echo "cpu_share $cpu_share is below 0.90: this run got less than 90% of a core, so its timings are inflated and every later comparison against them would read as a false improvement. Close the competing workload and run again." >&2
+    exit 1
+  fi
+  platform=$(sed -n 's/^  "platform": "\([^"]*\)",\{0,1\}$/\1/p' "$out" | head -n 1)
+  if [ -z "$platform" ]; then
+    echo "the result names no platform, refusing to record a baseline from it: $out" >&2
+    exit 1
+  fi
+  cp "$out" "benchmarks/terminal.$platform.json"
+  echo "baseline: benchmarks/terminal.$platform.json now points at $sha"
+fi

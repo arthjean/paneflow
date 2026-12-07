@@ -12,7 +12,7 @@ SECRETS_INHERIT_RE='^[[:space:]]*secrets:[[:space:]]*inherit[[:space:]]*(#.*)?$'
 RUNNER_OS_RE='^[[:space:]]*[^#[:space:]].*runner\.os'
 MAX_ORCHESTRATOR_LINES=400
 CHECKOUT_RE='^[[:space:]]*(-[[:space:]]+)?uses:[[:space:]]*actions/checkout@'
-SCRIPT_RE='(^|[^A-Za-z0-9_-])(scripts/[A-Za-z0-9_./-]*[A-Za-z0-9_-]\.(sh|ps1))($|[^A-Za-z0-9_.-])'
+SCRIPT_RE='(^|[^A-Za-z0-9_-])((scripts|benchmarks)/[A-Za-z0-9_./-]*[A-Za-z0-9_-]\.(sh|ps1))($|[^A-Za-z0-9_.-])'
 
 case "$REMOTE_MODE" in
   auto | required | off) ;;

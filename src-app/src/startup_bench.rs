@@ -163,7 +163,7 @@ struct Trace {
 fn app_binary() -> PathBuf {
     let Some(path) = std::env::var_os(EXE_ENV) else {
         panic!(
-            "{EXE_ENV} is not set: run the suite through scripts/bench-startup.sh (or .ps1) or scripts/perf-gates.sh, which pass the app binary Cargo reports, since the test binary's own location says nothing about where the app is built"
+            "{EXE_ENV} is not set: run the suite through benchmarks/startup.sh (or .ps1) or benchmarks/gates.sh, which pass the app binary Cargo reports, since the test binary's own location says nothing about where the app is built"
         );
     };
     PathBuf::from(path)
@@ -340,7 +340,7 @@ fn metrics_from_traces(prefix: &str, traces: &[Trace]) -> Vec<Metric> {
 }
 
 #[test]
-#[ignore = "startup benchmark: run through scripts/bench-startup"]
+#[ignore = "startup benchmark: run through benchmarks/startup"]
 fn startup_first_frame_benchmark() {
     refuse_debug_profile();
     let exe = app_binary();

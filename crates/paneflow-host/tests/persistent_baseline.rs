@@ -214,7 +214,7 @@ fn shutdown_host(
 }
 
 #[test]
-#[ignore = "baseline measurement; run through scripts/bench-persistent.sh or .ps1"]
+#[ignore = "baseline measurement; run through benchmarks/persistent.sh or .ps1"]
 fn persistent_session_baseline() {
     allow_breakaway_like_the_desktop_does();
     let source_fingerprint = diff_fingerprint();
@@ -444,7 +444,7 @@ fn persistent_session_baseline() {
         "controller": std::env::var_os("PANEFLOW_BENCH_CONTROLLER").map(|path| executable_identity(Path::new(&path))),
         "native_environments": {"windows": cfg!(windows), "linux": cfg!(target_os = "linux"), "macos": cfg!(target_os = "macos"), "note": "false means pending, not passed"},
         "unmeasured": [
-            "keystroke to pixel latency of a hosted pane (needs the desktop; see scripts/bench-terminal)",
+            "keystroke to pixel latency of a hosted pane (needs the desktop; see benchmarks/terminal)",
             "reattach time after a desktop restart with 50 sessions",
             "host memory after 24 hours of idle sessions",
         ],
@@ -471,7 +471,7 @@ fn persistent_session_baseline() {
 }
 
 #[test]
-#[ignore = "active-agents measurement; run through scripts/bench-persistent.sh --active or .ps1 -Active"]
+#[ignore = "active-agents measurement; run through benchmarks/persistent.sh --active or .ps1 -Active"]
 fn persistent_session_active() {
     allow_breakaway_like_the_desktop_does();
     let path = output_path();
@@ -696,35 +696,41 @@ fn a_baseline_of_another_schema_is_refused_with_an_explicit_message() {
 
 #[test]
 fn every_committed_persistent_baseline_is_clean_current_and_on_its_platform() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../bench/baselines");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../benchmarks");
     let mut violations = Vec::new();
-    for directory in std::fs::read_dir(&root).unwrap() {
-        let directory = directory.unwrap().path();
-        let platform = directory
+    let mut checked = 0;
+    for entry in std::fs::read_dir(&root).unwrap() {
+        let path = entry.unwrap().path();
+        let Some((suite, platform)) = path
             .file_name()
-            .unwrap()
-            .to_string_lossy()
-            .into_owned();
-        for name in ["persistent", "persistent-active"] {
-            let path = directory.join(format!("{name}.json"));
-            let Ok(bytes) = std::fs::read(&path) else {
-                continue;
-            };
-            let document: Value = serde_json::from_slice(&bytes)
-                .unwrap_or_else(|error| panic!("{} is not JSON: {error}", path.display()));
-            violations.extend(baseline_violations(&path, &platform, &document));
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.strip_suffix(".json"))
+            .and_then(|stem| stem.rsplit_once('.'))
+        else {
+            continue;
+        };
+        if !["persistent", "persistent-active"].contains(&suite) {
+            continue;
         }
+        let document: Value = serde_json::from_slice(&std::fs::read(&path).unwrap())
+            .unwrap_or_else(|error| panic!("{} is not JSON: {error}", path.display()));
+        violations.extend(baseline_violations(&path, platform, &document));
+        checked += 1;
     }
     assert!(
+        checked > 0,
+        "no persistent baseline found as benchmarks/persistent.<os>-<arch>.json"
+    );
+    assert!(
         violations.is_empty(),
-        "committed persistent baselines must be at schema_version {SCHEMA_VERSION}, from a clean tree, under their own platform; record them again with scripts/bench-persistent.sh --set-baseline:\n{}",
+        "committed persistent baselines must be at schema_version {SCHEMA_VERSION}, from a clean tree, under their own platform; record them again with benchmarks/persistent.sh --set-baseline:\n{}",
         violations.join("\n")
     );
 }
 
 #[test]
 fn an_old_schema_persistent_baseline_fails_the_coherence_check_naming_the_file_and_the_schema() {
-    let path = Path::new("bench/baselines/windows-x86_64/persistent.json");
+    let path = Path::new("benchmarks/persistent.windows-x86_64.json");
     let old = json!({
         "schema_version": 2,
         "platform": "windows-x86_64",
@@ -734,7 +740,7 @@ fn an_old_schema_persistent_baseline_fails_the_coherence_check_naming_the_file_a
     assert_eq!(
         baseline_violations(path, "windows-x86_64", &old),
         [format!(
-            "bench/baselines/windows-x86_64/persistent.json: schema_version 2, expected schema_version {SCHEMA_VERSION}"
+            "benchmarks/persistent.windows-x86_64.json: schema_version 2, expected schema_version {SCHEMA_VERSION}"
         )]
     );
     let dirty_elsewhere = json!({
@@ -763,11 +769,11 @@ fn a_missing_persistent_baseline_names_the_current_platform() {
         text.starts_with(&format!("no active baseline for {}", platform())),
         "{text}"
     );
-    assert!(baseline_path("persistent").ends_with(Path::new(&platform()).join("persistent.json")));
+    assert!(baseline_path("persistent").ends_with(format!("persistent.{}.json", platform())));
 }
 
 #[test]
-#[ignore = "real hardware protocol; run through scripts/perf-hardware.sh or .ps1 against a running Paneflow"]
+#[ignore = "real hardware protocol; run through benchmarks/hardware.sh or .ps1 against a running Paneflow"]
 fn hardware_protocol() {
     let state = std::env::var("PANEFLOW_HW_STATE").unwrap_or_default();
     assert!(
@@ -785,7 +791,7 @@ fn hardware_protocol() {
         .map(PathBuf::from)
         .unwrap_or_else(|| {
             Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../bench/results")
+                .join("../../benchmarks/results")
                 .join(format!(
                     "hardware-{}-{}-{state}-{label}-{}.json",
                     platform(),
@@ -855,7 +861,7 @@ fn windows_thread_samples_read_the_context_switches_of_every_live_thread() {
 }
 
 #[test]
-#[ignore = "US-003 headless desktop spike; the headless desktop section of bench/README.md has the record and the local command"]
+#[ignore = "US-003 headless desktop spike; the headless desktop section of AGENTS.md has the record and the local command"]
 fn desktop_headless_spike() {
     allow_breakaway_like_the_desktop_does();
     let started = Instant::now();
@@ -1003,7 +1009,7 @@ fn process_cpu_ns(_pid: u32) -> Option<u64> {
 }
 
 #[test]
-#[ignore = "US-005 tab badge cost; run under a display with PANEFLOW_BENCH_CONTROLLER, see bench/README.md"]
+#[ignore = "US-005 tab badge cost; run under a display with PANEFLOW_BENCH_CONTROLLER, see AGENTS.md"]
 fn desktop_tab_badges_cpu() {
     allow_breakaway_like_the_desktop_does();
     let path = output_path();
@@ -1102,14 +1108,14 @@ fn desktop_tab_badges_cpu() {
 }
 
 #[test]
-#[ignore = "performance gates; run through scripts/perf-gates.sh"]
+#[ignore = "performance gates; run through benchmarks/gates.sh"]
 fn perf_gates() {
     allow_breakaway_like_the_desktop_does();
     let started = Instant::now();
     let path = output_path();
     let inputs = std::env::var_os("PANEFLOW_PERF_GATES_DIR")
         .map(PathBuf::from)
-        .expect("PANEFLOW_PERF_GATES_DIR names the directory of the suite results; run scripts/perf-gates.sh");
+        .expect("PANEFLOW_PERF_GATES_DIR names the directory of the suite results; run benchmarks/gates.sh");
     let home = tempfile::tempdir().unwrap();
     seed_home(home.path());
     let endpoint = paneflow_host::endpoint::host_endpoint_path(home.path());
@@ -1210,7 +1216,7 @@ fn topology_label(worker: bool) -> &'static str {
 }
 
 #[test]
-#[ignore = "endurance measurement; run through scripts/bench-persistent.sh --endurance or .ps1 -Endurance"]
+#[ignore = "endurance measurement; run through benchmarks/persistent.sh --endurance or .ps1 -Endurance"]
 fn persistent_session_endurance() {
     allow_breakaway_like_the_desktop_does();
     let plan = EndurancePlan::from_env();

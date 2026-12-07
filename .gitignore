@@ -39,6 +39,10 @@ LOG_*.text
 # Local development artifacts
 .codex
 
+# Benchmark results are local; CI uploads the ones it needs as artifacts.
+/benchmarks/results/*
+!/benchmarks/results/.gitkeep
+
 # Local-only release plans and internal deep-dives (kept out of the public repo)
 /RELEASE_MACOS_PLAN.md
 /RELEASE_V0.2.0_PLAN.md

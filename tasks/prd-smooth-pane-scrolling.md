@@ -65,7 +65,7 @@ Arthur requires automation first:
 | No stutter from the async engine | Unmeasured; the race exists in code | M8 = 0 | probe (US-003) |
 | Panes rest crisp | Touchpad can rest at a fractional row (`input.rs:1475`) | M4 = 0 (terminal: whole row; other panes: whole device pixel) | probe |
 | No lost distance | Rows dropped when the control queue is full | M3 = 0 for every trace, and in the full-queue test | probe and view test |
-| No idle cost | Idle desktop renders 1 to 2 times per 2 s sweep (`bench/README.md:1195-1196`) | M5 = 0 and I1 holds | probe and `system.counters` |
+| No idle cost | Idle desktop renders 1 to 2 times per 2 s sweep ([`bench/README.md:1195-1196`](https://github.com/arthjean/paneflow/blob/824f10772be13809cc3fb1fc4895533442057fd8/bench/README.md#L1195-L1196)) | M5 = 0 and I1 holds | probe and `system.counters` |
 | Linux kinetic scrolling | None | A Wayland finger stroke released at 40 px/s or more flings and rests on a whole row | replay and probe (US-021); real Wayland phases by the sway E2E (US-015) |
 | Reduce motion honored | Terminal drops the pixel offset only (`DESIGN.md` 4.8) | Zero intermediate frames for any input with `reduce_motion` on | view tests and probe |
 
@@ -93,7 +93,7 @@ The metrics:
 - **M6 response:** frames from the input event to the first frame that moves. Target 1.
 - **M7 clamped frames:** frames where the painted shift was clamped to the overscan. Target 0 on the replay suite.
 - **M8 render consistency:** frames where `|painted delta - model delta|` exceeds 1 device pixel. Target 0.
-- **I1 idle renders:** `root_renders` from `system.counters` over a 30 s window after the suite, compared with the same window before it. Target: after at most before plus 1. The idle desktop measured 16 to 17 renders per 30 s window (`bench/README.md:1187`), so one render is the observed spread (A13).
+- **I1 idle renders:** `root_renders` from `system.counters` over a 30 s window after the suite, compared with the same window before it. Target: after at most before plus 1. The idle desktop measured 16 to 17 renders per 30 s window ([`bench/README.md:1187`](https://github.com/arthjean/paneflow/blob/824f10772be13809cc3fb1fc4895533442057fd8/bench/README.md#L1187)), so one render is the observed spread (A13).
 
 ## Research Findings
 
@@ -129,7 +129,7 @@ The metrics:
   - Firefox applies the OS reduced-motion setting as `general.smoothScroll=false` ([bug 1753565](https://bugzilla.mozilla.org/show_bug.cgi?id=1753565)).
 - **R11 Wayland test injection.** `zwlr_virtual_pointer_v1` sends `axis`, `axis_source`, `axis_stop`, `axis_discrete` and `frame`, but no `value120`. Sway implements it, Mutter does not ([wayland.app](https://wayland.app/protocols/wlr-virtual-pointer-unstable-v1)).
 - **R12 Headless desktop.**
-  - Both Xvfb and sway headless with lavapipe ran the release desktop; Xvfb was kept for CI because the job was shorter (`bench/README.md:1152-1194`, run 37198169856).
+  - Both Xvfb and sway headless with lavapipe ran the release desktop; Xvfb was kept for CI because the job was shorter ([`bench/README.md:1152-1194`](https://github.com/arthjean/paneflow/blob/824f10772be13809cc3fb1fc4895533442057fd8/bench/README.md#L1152-L1194), run 37198169856).
   - IPC exposes `system.counters` with `root_renders` there, and the CI job installs `xdotool`.
 - **R13 agent-desktop 1.4.0 on Linux.**
   - GPUI apps expose no AT-SPI tree, so only screenshots work on them.
@@ -137,7 +137,7 @@ The metrics:
   - `mouse-wheel` needs `--headed` and sends whole lines (`agent-desktop skills get platform`, `agent-desktop mouse-wheel --help`).
 - **R14 Probe and gate patterns.**
   - Probes are `#[cfg(debug_assertions)]` helpers reading an env var (`terminal/element/pixel_probe.rs:7-50`, `terminal/view.rs:163-167`, `latency_harness.rs:17-21`).
-  - A unit test writes a gate measurement to `PANEFLOW_GATE_*_OUT` (`crates/paneflow-host/src/host/tests.rs:3016-3027`), which `scripts/perf-gates.sh:88-91` collects against budgets in `crates/paneflow-host/tests/persistent_baseline/gates.rs`.
+  - A unit test writes a gate measurement to `PANEFLOW_GATE_*_OUT` (`crates/paneflow-host/src/host/tests.rs:3016-3027`), which `benchmarks/gates.sh:88-91` collects against budgets in `crates/paneflow-host/tests/persistent_baseline/gates.rs`.
   - Allocation budgets are compared with `ALLOCATION_TOLERANCE = 0.01` (`gates.rs:3`), and each budget records its margin rationale (`gates.rs:114-214`).
 - **R15 Vendored crate tests.** `vendor/gpui_linux` is not a workspace member and its dev-dependencies are removed (`vendor/gpui_linux/Cargo.toml` header), so tests written inside it never run in CI.
 
@@ -298,7 +298,7 @@ These commands must pass for every user story:
 - `cargo nextest run --workspace --locked --profile ci` - the CI test runner
 - `bash scripts/check-test-wallclock.sh` - no new wall-clock budget in tests
 - `cargo deny check advisories licenses sources` - when a manifest or `Cargo.lock` changes
-- `bash scripts/perf-gates.sh` - when terminal paint, publish, overscan, or the gates change
+- `bash benchmarks/gates.sh` - when terminal paint, publish, overscan, or the gates change
 - `bash scripts/check-scroll-smoothness.sh` - once US-005 exists, for every story that changes scroll behavior
 
 ## Epics & User Stories
@@ -411,7 +411,7 @@ Review correction (2026-12-04, US-006): the oracle captured 1 s after each repla
 **Acceptance Criteria:**
 - [x] Given `src-app/src/terminal/perf_bench.rs`, when the suite runs, then it includes `user_scroll_fraction_220x60`, a frame where only the painted shift changes.
 - [x] Given `src-app/src/terminal/perf_bench.rs`, when the suite runs, then it includes `user_scroll_row_cross_220x60_overscan_3x3`, a one-row viewport move with 3 overscan rows on each side.
-- [x] Given `scripts/bench-terminal.sh` on a clean tree, when run with `--set-baseline`, then both scenarios are recorded in `bench/baselines/linux-x86_64/terminal.json`.
+- [x] Given `benchmarks/terminal.sh` on a clean tree, when run with `--set-baseline`, then both scenarios are recorded in `benchmarks/terminal.linux-x86_64.json`.
 - [x] Given `user_scroll_fraction_220x60`, when it runs, then it reports 0 uncached row layouts per frame.
 - [x] Given a dirty tree, when `--set-baseline` is requested, then the script refuses, as it does today.
 
@@ -679,7 +679,7 @@ Review (2026-12-04, EP-004): US-016 to US-021 are DONE; EP-004 is DONE. US-020 w
   - Not covered: a synaptics or evdev touchpad on X11 keeps the old behavior (lines, notch glide) by design. No physical X11 touchpad was tested, only the uinput one through the real driver.
 - Fixed: a landing refused by a full control queue was dropped, so the view stayed on the last accepted row, short of the target (D4). `settle_smooth_scroll` runs on every committed character, focus change and program taking the wheel during a motion. The refused landing is now kept and sent again on the next frame (`TerminalScroll::landing_refused`, `scroll_frame` asks for that frame), proven red then green by `a_landing_refused_by_a_full_queue_is_sent_again_until_it_lands`.
 - Restored coverage the epic had deleted: fractional touchpad pixels reported to a program that reads the wheel as whole lines with the fraction kept (`a_program_that_reads_the_wheel_gets_whole_lines_from_touchpad_pixels`), and a typed character during a glide landing it without jumping, as before EP-004 (`a_typed_character_during_a_glide_lands_it_without_jumping`).
-- Certifying runs on the final tree (local, untracked evidence), after the X11 resolution: `tasks/evidence/smooth-scroll/2026-12-04-ep004-review-x11-v2/report.json` 28 of 28 traces (strokes scored `beyond`), and `2026-12-04-ep004-review-wayland-v2/report.json` 28 of 28. Both show M1 = M3 = M4 = M5 = M7 = M8 = 0, a pixel oracle of 0 differing pixels and I1 holding. `cargo nextest run --workspace --locked --profile ci` passed 6884 of 6884. `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo fmt --all --check` and `scripts/check-test-wallclock.sh` are clean. Earlier runs, before the X11 resolution: `tasks/evidence/smooth-scroll/2026-12-04-ep004-review-wayland/report.json`, 28 of 28 traces, M1 = M3 = M4 = M5 = M7 = M8 = 0, pixel oracle 0 differing pixels (0 intermediate frames instant, 7 glided), I1 0 before and 0 after; `2026-12-04-ep004-review-x11/report.json`, 25 of 28, every notch trace passes, failures as above. `scripts/perf-gates.sh`: 156 of 156 budgets; the shifted uncached layout p95 is 1.02x the unshifted one, but that bench still captures `{1, 1}` overscan rather than P9's 10 rows, which US-026 must measure.
+- Certifying runs on the final tree (local, untracked evidence), after the X11 resolution: `tasks/evidence/smooth-scroll/2026-12-04-ep004-review-x11-v2/report.json` 28 of 28 traces (strokes scored `beyond`), and `2026-12-04-ep004-review-wayland-v2/report.json` 28 of 28. Both show M1 = M3 = M4 = M5 = M7 = M8 = 0, a pixel oracle of 0 differing pixels and I1 holding. `cargo nextest run --workspace --locked --profile ci` passed 6884 of 6884. `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo fmt --all --check` and `scripts/check-test-wallclock.sh` are clean. Earlier runs, before the X11 resolution: `tasks/evidence/smooth-scroll/2026-12-04-ep004-review-wayland/report.json`, 28 of 28 traces, M1 = M3 = M4 = M5 = M7 = M8 = 0, pixel oracle 0 differing pixels (0 intermediate frames instant, 7 glided), I1 0 before and 0 after; `2026-12-04-ep004-review-x11/report.json`, 25 of 28, every notch trace passes, failures as above. `benchmarks/gates.sh`: 156 of 156 budgets; the shifted uncached layout p95 is 1.02x the unshifted one, but that bench still captures `{1, 1}` overscan rather than P9's 10 rows, which US-026 must measure.
 
 ---
 
@@ -687,7 +687,7 @@ Review (2026-12-04, EP-004): US-016 to US-021 are DONE; EP-004 is DONE. US-020 w
 
 Smooth terminal scrolling never fights another action, survives layout and output changes, turns off fully under reduce motion, and its cost is gated.
 
-**Definition of Done:** the existing terminal input tests pass unchanged, the US-022 to US-025 criteria pass, `DESIGN.md` 4.8 describes the new scrolling, and `scripts/perf-gates.sh` passes with the US-026 budgets.
+**Definition of Done:** the existing terminal input tests pass unchanged, the US-022 to US-025 criteria pass, `DESIGN.md` 4.8 describes the new scrolling, and `benchmarks/gates.sh` passes with the US-026 budgets.
 
 #### US-022: Navigation and typing around motion
 **Description:** As a terminal user, I want typing, the scrollbar, search, prompt jumps and page keys to behave exactly as before during a glide, so that smooth scrolling never fights another action.
@@ -760,10 +760,10 @@ Smooth terminal scrolling never fights another action, survives layout and outpu
 **Dependencies:** Blocked by US-007, US-019, US-020, US-005
 
 **Acceptance Criteria:**
-- [x] Given `scripts/bench-terminal.sh`, when run after EP-004, then `user_scroll_fraction_220x60` still reports 0 uncached row layouts per frame.
+- [x] Given `benchmarks/terminal.sh`, when run after EP-004, then `user_scroll_fraction_220x60` still reports 0 uncached row layouts per frame.
 - [x] Given both bench scenarios, when compared with the US-007 baseline, then the comparison is written to the evidence directory.
 - [x] Given the gates, when this story lands, then `crates/paneflow-host/tests/persistent_baseline/gates.rs` holds an allocation budget for each scenario, equal to this story's measured value, compared with `ALLOCATION_TOLERANCE`, with a `margin` string that states the measurement.
-- [x] Given the new gate's measurement file is missing (its test filtered out), when `scripts/perf-gates.sh` runs, then it fails naming the missing measurement.
+- [x] Given the new gate's measurement file is missing (its test filtered out), when `benchmarks/gates.sh` runs, then it fails naming the missing measurement.
 - [x] Given the check script after EP-004, when it runs, then M5 = 0 for every trace.
 - [x] Given the check script after EP-004, when it runs, then I1 holds.
 
@@ -903,7 +903,7 @@ Implementation notes (EP-007, 2026-12-06, IN_REVIEW):
 - Scoring: under the `macos` policy notches are instant by design (D8), so M2 is not scored for `notch-*` (the DoD names M2 for precise strokes only) and each notch must instead move in one frame. The `--reduce-motion` run scores the DoD's "no intermediate frame" and leaves M2, M3 and M6 unscored, because whole-row moves cannot answer a sub-row delta or follow its rate. Each trace lists what it leaves unscored.
 - Pixel oracle on macOS: a notch never glides there, so the second route is a 6-row touchpad stroke, resampled with intermediate frames, rather than the same notch glided. Captures are of the desktop's window (`agent-desktop screenshot --window-id`), so the menu bar clock cannot differ; without ImageMagick the pixels are counted exactly with `sips` and `cmp`.
 - Observed, not changed (EP-005 behavior, Arthur to decide): under `reduce_motion` a touchpad stroke rests on the nearest row, up to one row short of the first row not short of what was received (M3 = -17 px on 8 of the 18 strokes in the reduce-motion run). D3's forward rule applies to settles; the direct path rounds like a notch.
-- Not verified here: `scripts/perf-gates.sh` (Linux x86_64 runner class) and the Linux Xvfb check after these changes; the scroll handler change affects every platform's instant moves. On this Mac `cargo nextest run --workspace` fails one test unrelated to the epic, `paneflow-libghostty-sys` `validates_the_reviewed_linux_bundle_as_one_unit`, because the Linux libghostty archive is not fetched here.
+- Not verified here: `benchmarks/gates.sh` (Linux x86_64 runner class) and the Linux Xvfb check after these changes; the scroll handler change affects every platform's instant moves. On this Mac `cargo nextest run --workspace` fails one test unrelated to the epic, `paneflow-libghostty-sys` `validates_the_reviewed_linux_bundle_as_one_unit`, because the Linux libghostty archive is not fetched here.
 
 Review (2026-12-06, EP-007): US-030 and US-031 are DONE; EP-007 is DONE. Reviewed on the rented Mac (Apple M4, macOS 27.2.1) against the final worktree.
 
@@ -912,7 +912,7 @@ Review (2026-12-06, EP-007): US-030 and US-031 are DONE; EP-007 is DONE. Reviewe
 - Checked without finding: `PreciseTracker::settled_intent` is cleared by `begin`, `place` (which `TerminalScroll::input` calls when the published row moved, after a key, output or resize) and `cancel`, and is used only by a delta in the same direction with no new start, so a new gesture, a reversal or an outside move never resumes from a stale total; while the resumed total is behind the settled row the view holds and never steps back (M1 = 0 on every momentum trace). The handler's `scroll_frame` call runs only for `Instant` and `Direct`, never while a program reads the wheel (`scroll_frame` settles then). Every new symbol has a referent outside tests: `os_momentum_strokes` through `scroll-metrics suite --os-momentum`, which the script passes under `macos` and `windows`; `moving_frames` and `off_quantum_frames` through the report's checks; the probe's `in_motion` through `probe_scroll_frame`. The script stops only the desktop PID it started and the host and worker of its own `PANEFLOW_HOME`.
 - Observed, not changed (NON_BLOCKING): `notch_in_one_frame` compares the moving frames with the number of notches, so in a train it would not see one notch split over two whole-row frames if two others shared a frame. No trace showed it (`moving_frames` equals the notch count on all 19 notch traces of both runs).
 - Still open for Arthur (EP-005 behavior, unchanged): under `reduce_motion` a touchpad stroke rests on the nearest row, up to one row short of what was received.
-- Not verified here: the Linux Xvfb check and `scripts/perf-gates.sh` on the final state (Linux x86_64 only). The Linux side of the two behavior changes was bounded by the platform-independent model and view tests that ran here (`every_generated_suite_trace_meets_every_target_at_every_frame_rate` under every policy, the reduce-motion view tests); the Xvfb branch of the script was reviewed by inspection only. Windows behavior belongs to EP-008.
+- Not verified here: the Linux Xvfb check and `benchmarks/gates.sh` on the final state (Linux x86_64 only). The Linux side of the two behavior changes was bounded by the platform-independent model and view tests that ran here (`every_generated_suite_trace_meets_every_target_at_every_frame_rate` under every policy, the reduce-motion view tests); the Xvfb branch of the script was reviewed by inspection only. Windows behavior belongs to EP-008.
 
 ---
 
@@ -1020,7 +1020,7 @@ US-008 left EP-001 on 2026-12-03 so the harness could go to review without waiti
 - `crates/paneflow-terminal-ghostty/tests/snapshot_golden.rs`: the overscan-free golden corpus.
 - `crates/paneflow-shim/**`, `crates/paneflow-ai-hook/**`: binary size caps.
 - `docs/user/**`: a mirror synced from the site repository.
-- `.github/workflows/**`: no CI change is needed; gates run through `scripts/perf-gates.sh`.
+- `.github/workflows/**`: no CI change is needed; gates run through `benchmarks/gates.sh`.
 - `app_reads_the_wheel` and the mouse-report and arrow encoding in `src-app/src/terminal/input.rs`: the translation for programs that read the wheel must stay identical.
 ## Changelog
 

@@ -379,7 +379,7 @@ Paneflow 0.17.7 makes OSC 7501 the only source of agent turn status and moves th
 - A manual `reset` clears the declared status, the progress bar, and the title, like `ESC c` (RIS) does.
 - A burst of thousands of status reports in one write loses no transition; past a 256 KiB budget, Paneflow clears every declared status instead of keeping a partial one, and logs a warning.
 - Conformance suites such as vttest and esctest can get DECRQCRA checksum replies by setting `terminal.xt_checksum_report` to `true`, with the calculation tuned by `terminal.xt_checksum_extension` (`0` to `31`). Checksums stay off by default, because a program could otherwise read back the whole screen one cell at a time. An `xt_checksum_extension` outside `0` to `31` falls back to `0` with a warning naming the key, and the rest of `paneflow.json` still applies.
-- `host.status` reports how much memory each session's terminal holds, under `resources.sessions[].memory`: `resident_bytes`, `virtual_bytes`, `compressed_bytes`, `image_bytes`, and `compression_supported`. Every session is listed: one that has not started, has exited, or does not answer reports `memory: null` with `not_started`, `exited`, or `timeout` in `memory_unavailable`, never 0. All sessions are queried at once under one 500 ms deadline, so a reply with 64 stalled sessions still arrives in under 600 ms. See the work counters section of `bench/README.md`.
+- `host.status` reports how much memory each session's terminal holds, under `resources.sessions[].memory`: `resident_bytes`, `virtual_bytes`, `compressed_bytes`, `image_bytes`, and `compression_supported`. Every session is listed: one that has not started, has exited, or does not answer reports `memory: null` with `not_started`, `exited`, or `timeout` in `memory_unavailable`, never 0. All sessions are queried at once under one 500 ms deadline, so a reply with 64 stalled sessions still arrives in under 600 ms. See the work counters section of `AGENTS.md`.
 
 ### Changed
 
@@ -1261,7 +1261,7 @@ below is what 0.15.0 was meant to ship.
   named pipe, and the agent CLI probe runs off the render thread with a warm
   cache. On the reference Windows machine the first presented frame moves from
   about 1.5 s to 0.3 s (release build, medians of 10 launches).
-  `PANEFLOW_STARTUP_TRACE=<file>` and `scripts/bench-startup.sh` measure it.
+  `PANEFLOW_STARTUP_TRACE=<file>` and `benchmarks/startup.sh` measure it.
   Refs #79.
 - Launching `paneflow` from a terminal inside a project no longer opens that
   project as a workspace; it opens the welcome screen. Refs #69.
@@ -1609,8 +1609,8 @@ below is what 0.15.0 was meant to ship.
   0.71 ms at p95 where it took 1.77 ms, a wheel notch moves exactly three
   rows, reloads from disk diff off-thread and apply one batch, and idle
   terminal panes are cached during an editor scroll. Measured on the
-  reproducible suite behind `scripts/bench-editor.sh`, recorded under
-  `bench/results`.
+  reproducible suite behind `benchmarks/editor.sh`, recorded under
+  [`bench/results`](https://github.com/arthjean/paneflow/tree/824f10772be13809cc3fb1fc4895533442057fd8/bench/results).
 - The four `libghostty-vt` archives are no longer committed. They are assets
   of the `libghostty-vt-<sha>` pre-release named in
   `native/libghostty/manifest.toml`; run `scripts/fetch-libghostty.sh` (or

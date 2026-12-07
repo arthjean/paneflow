@@ -866,7 +866,7 @@ fn path_scenarios(metrics: &mut Vec<Metric>) {
 }
 
 #[test]
-#[ignore = "terminal performance benchmark: run through scripts/bench-terminal"]
+#[ignore = "terminal performance benchmark: run through benchmarks/terminal"]
 fn terminal_pipeline_benchmark() {
     refuse_debug_profile();
 

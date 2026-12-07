@@ -170,7 +170,7 @@ fn scenarios(metrics: &mut Vec<Metric>, corpus: &Corpus, names: [&'static str; 3
 }
 
 #[test]
-#[ignore = "benchmark: run through scripts/bench-tree.sh"]
+#[ignore = "benchmark: run through benchmarks/tree.sh"]
 fn tree_pipeline_benchmark() {
     refuse_debug_profile();
     let small = flat_corpus(50_000);
