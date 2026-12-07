@@ -177,7 +177,7 @@ pub fn unix_process_entries() -> io::Result<Vec<(ProcessIdentity, u32, i32)>> {
         };
         let stat = match std::fs::read_to_string(entry.path().join("stat")) {
             Ok(stat) => stat,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) if vanished_while_listed(&error) => continue,
             Err(error) => return Err(error),
         };
         let Some((_, stat)) = stat.rsplit_once(')') else {
@@ -201,6 +201,11 @@ pub fn unix_process_entries() -> io::Result<Vec<(ProcessIdentity, u32, i32)>> {
         }
     }
     Ok(entries)
+}
+
+#[cfg(target_os = "linux")]
+fn vanished_while_listed(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::NotFound || error.raw_os_error() == Some(libc::ESRCH)
 }
 
 #[cfg(target_os = "macos")]
@@ -329,6 +334,10 @@ impl UnixProcessTreeOwner {
         {
             self.group = None;
         }
+    }
+
+    pub(crate) fn snapshot_failed(&self) -> bool {
+        self.snapshot_failed
     }
 
     pub(crate) fn unresolved(&mut self) -> usize {
@@ -856,6 +865,10 @@ impl WindowsProcessTreeOwner {
         }
     }
 
+    pub(crate) fn snapshot_failed(&self) -> bool {
+        self.snapshot_failed
+    }
+
     pub(crate) fn unresolved(&mut self) -> usize {
         self.unresolved.retain(|identity| {
             identity.verify() != ProcessVerdict::Gone && !identity.is_recycled()
@@ -1381,6 +1394,20 @@ mod tests {
             owner.tracked(),
             "a good listing clears the failure"
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_process_that_exits_while_its_stat_is_read_is_skipped_not_a_failed_listing() {
+        assert!(vanished_while_listed(&io::Error::from_raw_os_error(
+            libc::ESRCH
+        )));
+        assert!(vanished_while_listed(&io::Error::from(
+            io::ErrorKind::NotFound
+        )));
+        assert!(!vanished_while_listed(&io::Error::from_raw_os_error(
+            libc::EACCES
+        )));
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
