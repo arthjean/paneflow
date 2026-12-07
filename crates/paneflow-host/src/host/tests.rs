@@ -3313,3 +3313,32 @@ fn a_pane_leader_read_before_its_launch_commits_is_classified_as_that_pane() {
     host.stop(&created.manifest.session, None).unwrap();
     host.lock_sessions().clear();
 }
+
+#[test]
+fn a_session_that_completes_before_its_launch_commits_is_still_released() {
+    let home = tempfile::tempdir().unwrap();
+    let host = SessionHost::open(home.path(), Path::new("early-completion")).unwrap();
+    host.set_barrier(Arc::new(|point| {
+        if point == Barrier::LaunchCommit {
+            std::thread::sleep(Duration::from_secs(2));
+        }
+    }));
+    let mut request = shell_request(80, 24);
+    #[cfg(windows)]
+    request.args.extend(["/C".to_string(), "exit".to_string()]);
+    #[cfg(unix)]
+    {
+        request.args = vec!["-c".to_string(), "exit 0".to_string()];
+    }
+    let session = host.create(request).unwrap().manifest.session;
+    host.set_barrier(Arc::new(|_| {}));
+    let released = wait_until(Duration::from_secs(30), || {
+        host.lock_sessions()
+            .get(&session)
+            .is_some_and(|record| record.runtime.is_none())
+    });
+    assert!(
+        released,
+        "the runtime of {session}, which completed before its launch committed, is never released"
+    );
+}
