@@ -444,6 +444,21 @@ impl std::fmt::Display for TerminalQueryError {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProgressState {
+    Remove,
+    Set,
+    Error,
+    Indeterminate,
+    Pause,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProgressReport {
+    pub state: ProgressState,
+    pub percent: Option<u8>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -497,17 +512,46 @@ mod tests {
                     continue;
                 }
                 let text = std::fs::read_to_string(&path).unwrap();
+                let behind_the_boundary = rel.starts_with("terminal/");
                 for (i, line) in text.lines().enumerate() {
                     if line.contains("alacritty") {
-                        violations.push(format!("{rel}:{}", i + 1));
+                        violations.push(format!("{rel}:{}: alacritty", i + 1));
+                    }
+                    if !behind_the_boundary && line.contains("paneflow_terminal_ghostty") {
+                        violations.push(format!(
+                            "{rel}:{}: an engine type outside terminal/; use a neutral mirror of terminal/types.rs",
+                            i + 1
+                        ));
                     }
                 }
             }
         }
 
+        let lockfile = std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("..")
+                .join("Cargo.lock"),
+        )
+        .unwrap();
+        for parser in [
+            "alacritty_terminal",
+            "vte",
+            "vt100",
+            "vtparse",
+            "termwiz",
+            "wezterm-term",
+        ] {
+            if lockfile
+                .lines()
+                .any(|line| line.trim() == format!("name = \"{parser}\""))
+            {
+                violations.push(format!("Cargo.lock: {parser}, a second terminal parser"));
+            }
+        }
+
         assert!(
             violations.is_empty(),
-            "alacritty came back into the app crate; Ghostty is the only engine (RULES.md R1.1):\n{}",
+            "Ghostty is the only engine and its types stay under terminal/ (RULES.md R1.1):\n{}",
             violations.join("\n")
         );
     }

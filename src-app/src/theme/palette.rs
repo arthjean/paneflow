@@ -1,35 +1,16 @@
 use std::sync::Arc;
 
 use gpui::Hsla;
-use paneflow_terminal_ghostty as ghostty;
 use parking_lot::Mutex;
 
 use super::model::{TerminalTheme, is_light_theme};
 use super::watcher::{active_theme, theme_generation};
 
-pub const PALETTE_LEN: usize = ghostty::PALETTE_LEN;
+pub use crate::terminal::palette::PALETTE_LEN;
 
 const ANSI_SLOTS: usize = 16;
 
-pub(crate) fn ghostty_rgb(color: Hsla) -> ghostty::Rgb {
-    let rgba = gpui::Rgba::from(color);
-    ghostty::Rgb {
-        r: (rgba.r.clamp(0.0, 1.0) * 255.0) as u8,
-        g: (rgba.g.clamp(0.0, 1.0) * 255.0) as u8,
-        b: (rgba.b.clamp(0.0, 1.0) * 255.0) as u8,
-    }
-}
-
-fn hsla_from_ghostty(color: ghostty::Rgb) -> Hsla {
-    Hsla::from(gpui::Rgba {
-        r: f32::from(color.r) / 255.0,
-        g: f32::from(color.g) / 255.0,
-        b: f32::from(color.b) / 255.0,
-        a: 1.0,
-    })
-}
-
-fn ansi_slots(theme: &TerminalTheme) -> [Hsla; ANSI_SLOTS] {
+pub(crate) fn ansi_slots(theme: &TerminalTheme) -> [Hsla; ANSI_SLOTS] {
     [
         theme.black,
         theme.red,
@@ -55,21 +36,6 @@ pub fn palette_is_harmonious(theme: &TerminalTheme) -> bool {
     is_light_theme(theme)
 }
 
-#[must_use]
-pub fn generated_terminal_palette(theme: &TerminalTheme) -> [ghostty::Rgb; PALETTE_LEN] {
-    let mut base = ghostty::default_palette();
-    for (slot, color) in ansi_slots(theme).into_iter().enumerate() {
-        base[slot] = ghostty_rgb(color);
-    }
-    ghostty::generate_palette(
-        Some(&base),
-        &ghostty::PaletteMask::default(),
-        ghostty_rgb(theme.ansi_background),
-        ghostty_rgb(theme.foreground),
-        palette_is_harmonious(theme),
-    )
-}
-
 pub struct ThemePalette {
     generation: u64,
     entries: [Hsla; PALETTE_LEN],
@@ -83,8 +49,7 @@ impl ThemePalette {
 
     #[must_use]
     pub fn with_generation(theme: &TerminalTheme, generation: u64) -> Self {
-        let generated = generated_terminal_palette(theme);
-        let mut entries = generated.map(hsla_from_ghostty);
+        let mut entries = crate::terminal::palette::generated_palette(theme);
         for (entry, color) in entries.iter_mut().zip(ansi_slots(theme)) {
             *entry = color;
         }
@@ -156,8 +121,9 @@ mod tests {
     use crate::theme::{PRESETS, theme_by_name};
 
     fn quantized(color: Hsla) -> (u8, u8, u8) {
-        let rgb = ghostty_rgb(color);
-        (rgb.r, rgb.g, rgb.b)
+        let rgba = gpui::Rgba::from(color);
+        let channel = |value: f32| (value.clamp(0.0, 1.0) * 255.0) as u8;
+        (channel(rgba.r), channel(rgba.g), channel(rgba.b))
     }
 
     fn preset_theme(name: &str) -> TerminalTheme {
@@ -200,12 +166,12 @@ mod tests {
         for preset in PRESETS {
             for name in [preset.light, preset.dark] {
                 let theme = preset_theme(name);
-                let generated = generated_terminal_palette(&theme);
+                let generated = crate::terminal::palette::generated_palette(&theme);
                 let palette = ThemePalette::from_theme(&theme);
                 for (index, source) in generated.iter().enumerate().skip(ANSI_SLOTS) {
                     let slot = u8::try_from(index).expect("palette index fits a u8");
                     let stored = quantized(palette.color(slot));
-                    let source = (source.r, source.g, source.b);
+                    let source = quantized(*source);
                     let drift = [
                         i16::from(stored.0) - i16::from(source.0),
                         i16::from(stored.1) - i16::from(source.1),

@@ -2517,8 +2517,8 @@ fn header_chip(terminal: &crate::terminal::TerminalState) -> Option<(ChipTone, S
     }
 }
 
-fn progress_chip_tone(state: paneflow_terminal_ghostty::ProgressState) -> ChipTone {
-    use paneflow_terminal_ghostty::ProgressState;
+fn progress_chip_tone(state: crate::terminal::types::ProgressState) -> ChipTone {
+    use crate::terminal::types::ProgressState;
 
     match state {
         ProgressState::Error => ChipTone::Error,
@@ -2527,8 +2527,8 @@ fn progress_chip_tone(state: paneflow_terminal_ghostty::ProgressState) -> ChipTo
     }
 }
 
-fn progress_chip_label(report: paneflow_terminal_ghostty::ProgressReport) -> Option<SharedString> {
-    use paneflow_terminal_ghostty::ProgressState;
+fn progress_chip_label(report: crate::terminal::types::ProgressReport) -> Option<SharedString> {
+    use crate::terminal::types::ProgressState;
 
     match report.state {
         ProgressState::Set | ProgressState::Error => Some(match report.percent {
@@ -2615,7 +2615,7 @@ fn width_probe(width: Rc<Cell<f32>>) -> impl IntoElement {
 
 #[cfg(test)]
 mod tests {
-    use paneflow_terminal_ghostty::{ProgressReport, ProgressState};
+    use crate::terminal::types::{ProgressReport, ProgressState};
 
     use gpui::{AppContext, Entity, TestAppContext};
 

@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use paneflow_terminal_ghostty as ghostty;
 
-use crate::theme::ghostty_rgb;
+use crate::terminal::palette::ghostty_rgb;
 use parking_lot::RwLock;
 #[cfg(test)]
 use portable_pty::{CommandBuilder, PtySize};
@@ -1381,7 +1381,7 @@ fn follow_pty_scrollback_policy(terminal: &mut ghostty::DisplayTerminal) {
 }
 
 fn current_ghostty_palette() -> [ghostty::Rgb; ghostty::PALETTE_LEN] {
-    crate::theme::generated_terminal_palette(&crate::theme::active_theme())
+    crate::terminal::palette::engine_palette(&crate::theme::active_theme())
 }
 
 pub(in crate::terminal) fn current_host_appearance() -> paneflow_host::SessionAppearance {
