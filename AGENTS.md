@@ -348,6 +348,11 @@ tracked task, for example
 `feat(agents): US-004 - adapt paneflow-hook for the Codex PID env var`. Keep
 commits atomic per user story. Branch names look like `feat/description`.
 
+Write the prose of an issue, a pull request, a commit message, a review reply,
+or a repository document with the `technical-writer` skill in
+`.agents/skills/technical-writer/SKILL.md`. Codex loads it from that folder;
+any other agent reads the file before it writes.
+
 Arthur is the only visible contributor. Never add AI attribution, a
 generated-by note, or a `Co-authored-by` trailer. Never close a GitHub issue or
 use an auto-closing keyword without explicit approval; default to `Refs #...`.

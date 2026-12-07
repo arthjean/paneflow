@@ -117,7 +117,7 @@ builds both the app and its session host.
 
 ## Contributing
 
-[Issues welcome!](https://github.com/arthjean/paneflow/issues)
+Issues and pull requests are welcome. Read [CONTRIBUTING.md](.github/CONTRIBUTING.md) first.
 
 ## License
 
