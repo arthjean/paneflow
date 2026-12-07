@@ -12,6 +12,17 @@ pub(crate) struct SidebarWidthAnimation {
     pub(crate) started_at: std::time::Instant,
 }
 
+#[cfg(debug_assertions)]
+fn scroll_input_recorder() -> Option<gpui::AnyElement> {
+    crate::scroll_probe::inputs_enabled()
+        .then(|| crate::scroll_probe::input_recorder_layer().into_any_element())
+}
+
+#[cfg(not(debug_assertions))]
+fn scroll_input_recorder() -> Option<gpui::AnyElement> {
+    None
+}
+
 impl SidebarWidthAnimation {
     pub(crate) fn width_at(self, now: std::time::Instant) -> f32 {
         let duration = std::time::Duration::from_millis(PRIMARY_SIDEBAR_ANIMATION_MS);
@@ -157,6 +168,9 @@ impl Render for PaneFlowApp {
         crate::work_counters::count(&crate::work_counters::ROOT_RENDERS);
         startup_trace::on_app_render(window);
         let sidebar_view = self.sidebar_view(cx);
+        self.sync_browser_display(cx);
+        #[cfg(debug_assertions)]
+        crate::latency_harness::start(window, cx);
         self.acknowledge_seen_declared_errors(cx);
         crate::terminal::link_fallback::sync_workspace_roots(
             self.workspaces
@@ -190,6 +204,8 @@ impl Render for PaneFlowApp {
         self.macos_appearance.sync(window, backdrop);
         let title_bar_h =
             (1.75 * window.rem_size()).max(crate::app::constants::TITLE_BAR_MIN_HEIGHT);
+        #[cfg(target_os = "macos")]
+        self.macos_traffic_lights.sync(window, title_bar_h);
         let content_frame = crate::window_chrome::csd::client_content_frame(
             crate::window_chrome::csd::decorations(window),
         );
@@ -315,11 +331,8 @@ impl Render for PaneFlowApp {
 
         self.settle_dock_restore_focus(window, cx);
         self.settle_diff_dock_picker_focus(window, cx);
-        if let Some(pane) = self.pending_pane_focus.take()
-            && !Self::focus_pane_window(pane.clone(), cx)
-        {
-            pane.read(cx).focus_handle(cx).focus(window, cx);
-        }
+        self.settle_layout_focus(window, cx);
+        self.note_layout_focus(window, cx);
         if std::mem::take(&mut self.pending_palette_focus) {
             if let Some(palette) = self.pane_palette.as_mut() {
                 palette.restore_focus.capture_once(window, cx);
@@ -358,8 +371,8 @@ impl Render for PaneFlowApp {
         } else if let Some(ws) = self.active_workspace() {
             if let Some(root) = &ws.active_tab().root {
                 let app_weak = cx.weak_entity();
-                let on_resize_end = std::rc::Rc::new(move |cx: &mut App| {
-                    let _ = app_weak.update(cx, |app, cx| app.save_session(cx));
+                let on_resize_end = std::rc::Rc::new(move |split: usize, cx: &mut App| {
+                    let _ = app_weak.update(cx, |app, cx| app.divider_drag_ended(split, cx));
                 });
                 root.sync_unfocused_dim(window, cx);
                 let split_palette = self.pending_split_palette();
@@ -588,6 +601,7 @@ impl Render for PaneFlowApp {
             .on_action(cx.listener(Self::handle_toggle_diff_dock))
             .on_action(cx.listener(Self::handle_toggle_diff_dock_maximize))
             .on_action(cx.listener(Self::handle_open_command_palette))
+            .on_action(cx.listener(Self::handle_run_lua_action))
             .on_action(cx.listener(Self::handle_clone_repository))
             .on_action(cx.listener(Self::handle_diff_new_file_tab))
             .on_action(cx.listener(Self::handle_open_file_finder))
@@ -599,6 +613,7 @@ impl Render for PaneFlowApp {
                 }
             }))
             .on_mouse_move(|_e, _, cx| cx.stop_propagation())
+            .children(scroll_input_recorder())
             .when(flush_shell, |content| {
                 content.child(
                     div()
@@ -918,6 +933,10 @@ impl Render for PaneFlowApp {
         if self.command_palette_open {
             app_content = app_content.child(self.render_command_palette(window, cx));
         }
+        self.show_next_prompt(window, cx);
+        if self.prompts.shown.is_some() {
+            app_content = app_content.child(self.render_prompt(window, cx));
+        }
         if self.custom_buttons_modal.is_some() {
             app_content = app_content.child(self.render_custom_buttons_modal(cx));
         }
@@ -991,6 +1010,10 @@ impl Render for PaneFlowApp {
             app_content = app_content.child(self.render_files_context_menu(menu, ui, window, cx));
         }
 
+        if let Some(menu) = self.terminal_link_menu.clone() {
+            app_content = app_content.child(self.render_terminal_link_menu(menu, window, cx));
+        }
+
         if let Some(offer) = self.comment_offer.clone() {
             app_content = app_content.child(self.render_comment_agent_menu(offer, window, cx));
         }
@@ -1011,6 +1034,12 @@ impl Render for PaneFlowApp {
             app_content = app_content.child(self.render_file_finder(window, cx));
         }
 
+        #[cfg(target_os = "linux")]
+        let app_backdrop_bg = if crate::window_chrome::linux_backdrop::paints_opaque_base(window) {
+            crate::window_chrome::linux_backdrop::opaque_over_black(app_backdrop_bg)
+        } else {
+            app_backdrop_bg
+        };
         let shell = crate::window_chrome::csd::client_side_window_shell(
             app_content,
             window,

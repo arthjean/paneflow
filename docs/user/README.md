@@ -9,7 +9,7 @@
 - [Conductor reference](conductor/reference.md): CLI verbs, JSON-RPC methods, fields, events, config keys, and exit codes for the Paneflow Conductor control plane.
 - [Configuration](configuration.md): Customize Paneflow with a single paneflow.json file - default shell, theme, keybindings, window decorations, and more.
 - [paneflow.json Schema Reference](configuration/schema.md): Every paneflow.json key with its type, default, apply timing, and runtime notes.
-- [Features](features.md): Run coding agents in parallel, keep terminal sessions running, review diffs, edit files, and coordinate panes with Git worktrees, MCP, and the Paneflow CLI.
+- [Features](features.md): Run coding agents in parallel, keep terminal sessions running, review diffs, edit files, and coordinate panes with Git worktrees and the Paneflow CLI.
 - [Get started](index.md): Install Paneflow, open a terminal pane, and run your first coding agent. Review its changes and keep its session running when you close the app.
 - [Install Paneflow](installation.md): Choose the Paneflow installer for Linux, macOS, or Windows, then follow the guide to install it and verify that it works.
 - [Install Paneflow on Linux](installation/linux.md): Install Paneflow on Linux with AppImage, .deb, .rpm, or .tar.gz. Choose a package for x86_64 or ARM64, check Vulkan requirements, and resolve FUSE or PATH errors.
@@ -17,21 +17,16 @@
 - [Paneflow on Windows](installation/windows.md): Install Paneflow on Windows with the signed MSI. Verify the installation, fix command lookup, and choose the Linux build for WSL2.
 - [Shortcuts and actions](keybindings.md): Find Paneflow keyboard shortcuts and customize their actions in paneflow.json.
 - [Layouts](layouts.md): Arrange the active tab's panes in a row, column, or grid, keep one pane on the left, and balance pane sizes with Paneflow's layout shortcuts.
-- [CLI automation and read-only MCP in Paneflow](scripting.md): Drive a running Paneflow from a shell or AI agent with the CLI, local JSON-RPC, event streams, declarative workspaces, flow files, the read-only MCP bridge, and lifecycle hooks.
-- [Scripting reference](scripting/reference.md): CLI verbs, selectors, JSON-RPC methods, event frames, config keys, workspace specs, flow specs, MCP tools, hooks, and exit codes for Paneflow automation.
+- [CLI automation for agents and scripts in Paneflow](scripting.md): Drive a running Paneflow from a shell or AI agent with the CLI, local JSON-RPC, event streams, declarative workspaces, flow files, agent messaging with human approval, and lifecycle hooks.
+- [Lua scripting](scripting/lua.md): Script a running Paneflow in Lua 5.4 with paneflow do, declare init.lua actions that you and your agents can run, ask the user with paneflow.ui.input and paneflow.ui.pick, and discover every method with paneflow api.
+- [Scripting reference](scripting/reference.md): CLI verbs, selectors, JSON-RPC methods, event frames, config keys, workspace specs, flow specs, agent verbs, hooks, and exit codes for Paneflow automation.
 - [Settings](settings.md): Understand what Paneflow's Settings panel controls, what it writes to paneflow.json, and which advanced keys stay config-only.
 - [Themes](themes.md): Choose from five Paneflow palettes, switch between light and dark modes, or follow your system appearance. Changes apply without restarting.
 - [Troubleshooting](troubleshooting.md): Resolve Paneflow launch, graphics, configuration, shortcut, theme, PATH, and signing problems. Check the symptom and collect the details needed for a bug report.
 - [Plan usage](usage.md): See the session and weekly limits of your Claude Code and Codex subscriptions in the Paneflow sidebar, and a year of daily activity per account in Settings. Where the numbers come from and what Paneflow stores.
 - [Worktrees](worktrees.md): Create or reuse separate Git checkouts for parallel tasks, inspect changes and integrate branches. Worktree management, snapshots and shared-resource limits in Paneflow.
-- [Resume a Claude Code, Codex or OpenCode conversation in Paneflow](blog/agent-sessions.md): Select a saved conversation in Agent sessions: Paneflow runs the resume command in the project's terminal, with no session ID to copy.
-- [Agent status in Paneflow: from screen rules to OSC 7501](blog/agent-status-osc-7501.md): Since 0.17.7, the sidebar takes each agent's turn state from the OSC 7501 status the agent writes itself. The path from Claude Code to the sidebar, the six approaches I deleted first, and what an agent that declares nothing shows.
-- [Review an agent’s working changes with Paneflow Changes](blog/diff-viewer.md): Read local changes beside your agent's terminal, open files for context, and restore individual blocks. See what Changes includes before reviewing a whole branch.
-- [Edit project files beside your agent in Paneflow](blog/files-sidebar.md): Open and correct a file in Files, then review the edit in Changes. If your agent edits the same file, choose which version to keep.
+- [Agent status in Paneflow: from screen rules to OSC 7501](blog/agent-status-osc-7501.md): Since 0.17.7, Paneflow reads each agent's turn state from the OSC 7501 status the agent writes itself. The path to the sidebar, and six approaches I deleted.
 - [Paneflow: a native terminal multiplexer for coding agents](blog/introducing-paneflow.md): Group Claude Code, Codex, and other agents by project. Return to live terminals and inspect their changes in Changes and Files.
-- [libghostty-vt on Linux: replacing Alacritty in Paneflow 0.8.0](blog/libghostty-linux.md): Historical Paneflow 0.8.0 announcement: the Linux migration to libghostty-vt, with Alacritty rollback at the time. Includes links to current installation docs.
+- [libghostty-vt on Linux: replacing Alacritty in Paneflow 0.8.0](blog/libghostty-linux.md): How Paneflow 0.8.0 moved its Linux terminal to libghostty-vt from Rust, with the Alacritty rollback of that release. A dated post; current docs are linked.
 - [libghostty-vt on Windows: replacing Alacritty in Paneflow 0.8.1](blog/libghostty-windows.md): How Paneflow 0.8.1 brought Ghostty's terminal engine to Windows x64: ConPTY integration, static linking, and the Alacritty fallback available at the time.
-- [Coordinate two Paneflow panes with the CLI and read-only MCP](blog/paneflow-conductor.md): Read one pane from another, wait for new output, and let an agent inspect it through MCP. CLI text entry requires a separate write permission.
-- [Why coding agents need visible coordination](blog/philosophy-of-paneflow.md): See which agent needs input, where it is editing, and what changed. Paneflow keeps that work visible while separating read-only access from terminal control.
-- [Manage multiple Claude Code sessions in parallel](blog/run-multiple-claude-code-sessions.md): Follow requests for input in Paneflow, give each Claude Code session a clear task, and review changes in separate Git worktrees before merging.
 - [Launching Paneflow on Show HN](blog/show-hn-launch.md): The Show HN launch of Paneflow in June 2026: parallel CLI agents, worktree review, and the control boundaries of the CLI and read-only MCP bridge.

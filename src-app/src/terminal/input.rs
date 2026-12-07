@@ -24,45 +24,9 @@ use super::pty_session::{BackendInputResult, SelectionCopy};
 use super::{TerminalEvent, TerminalView};
 
 const SCROLLBAR_HIT_SLOP: gpui::Pixels = gpui::px(2.0);
-const SMOOTH_SCROLL_MAX_FRACTION: f32 = 1.0 - f32::EPSILON;
-
 fn app_reads_the_wheel(modes: Modes) -> bool {
     modes.intersects(Modes::MOUSE_MODE)
         || modes.contains(Modes::ALT_SCREEN | Modes::ALTERNATE_SCROLL)
-}
-
-fn pixel_scroll_allowed(modes: Modes, reduce_motion: bool) -> bool {
-    !reduce_motion && !app_reads_the_wheel(modes)
-}
-
-fn smooth_scroll_applies(delta: &gpui::ScrollDelta, pixel_scroll_allowed: bool) -> bool {
-    matches!(delta, gpui::ScrollDelta::Pixels(_)) && pixel_scroll_allowed
-}
-
-fn pixel_scroll_offset(
-    line_height: gpui::Pixels,
-    remainder: f32,
-    smooth_scroll: bool,
-    pixel_scroll_allowed: bool,
-) -> gpui::Pixels {
-    if smooth_scroll && pixel_scroll_allowed {
-        line_height * remainder.clamp(0.0, SMOOTH_SCROLL_MAX_FRACTION)
-    } else {
-        gpui::px(0.0)
-    }
-}
-
-fn smooth_scroll_step(remainder: f32, display_offset: usize, history: usize) -> (i32, f32) {
-    let room_up = history.saturating_sub(display_offset) as f32;
-    let room_down = display_offset as f32;
-    let lines = remainder.floor().clamp(-room_down, room_up);
-    let at_top = lines >= room_up;
-    let fraction = if at_top {
-        0.0
-    } else {
-        (remainder - lines).clamp(0.0, SMOOTH_SCROLL_MAX_FRACTION)
-    };
-    (lines as i32, fraction)
 }
 
 #[inline]
@@ -159,6 +123,10 @@ fn key_escape_sequence(
     Some(sequence)
 }
 
+fn platform_would_also_deliver_text(keystroke: &gpui::Keystroke) -> bool {
+    keystroke.key_char.is_some()
+}
+
 pub(super) use paneflow_ipc_client::send_text::normalize_paste_text;
 
 fn ghostty_modifiers(modifiers: gpui::Modifiers) -> ghostty::Modifiers {
@@ -225,15 +193,32 @@ fn ghostty_key_input(
         .chars()
         .next()
         .filter(|_| keystroke.key.chars().count() == 1);
+    let shifted_meta_letter = meta_shifted_letter(keystroke);
     Some(ghostty::KeyInput {
         key,
         action,
         modifiers: ghostty_modifiers(keystroke.modifiers),
-        consumed_modifiers: ghostty::Modifiers::empty(),
-        text: String::new(),
+        consumed_modifiers: if shifted_meta_letter.is_some() {
+            ghostty::Modifiers::SHIFT
+        } else {
+            ghostty::Modifiers::empty()
+        },
+        text: shifted_meta_letter.map(String::from).unwrap_or_default(),
         unshifted_codepoint,
         composing: false,
     })
+}
+
+fn meta_shifted_letter(keystroke: &gpui::Keystroke) -> Option<char> {
+    let modifiers = keystroke.modifiers;
+    if !modifiers.alt || !modifiers.shift || modifiers.control || modifiers.platform {
+        return None;
+    }
+    let mut chars = keystroke.key.chars();
+    match (chars.next(), chars.next()) {
+        (Some(letter), None) if letter.is_ascii_alphabetic() => Some(letter.to_ascii_uppercase()),
+        _ => None,
+    }
 }
 
 pub(super) fn ghostty_text_key_input(
@@ -404,11 +389,11 @@ impl TerminalView {
             && !keystroke.modifiers.alt
             && !keystroke.modifiers.platform
         {
+            let moving = self.stop_scroll_motion();
             let backend = self.terminal.session_backend();
-            if backend.grid_metrics().display_offset > 0 {
+            if backend.grid_metrics().display_offset > 0 || moving {
                 backend.scroll_to_bottom();
                 self.terminal.dirty = true;
-                self.settle_smooth_scroll();
                 cx.notify();
                 return;
             }
@@ -429,12 +414,13 @@ impl TerminalView {
                 TerminalKeySequence::Literal(seq) => (seq, false),
             };
             {
+                let moving = self.stop_scroll_motion();
                 let backend = self.terminal.session_backend();
-                if backend.grid_metrics().display_offset > 0 {
+                if backend.grid_metrics().display_offset > 0 || moving {
                     backend.scroll_to_bottom();
                     self.terminal.dirty = true;
                 }
-                if self.settle_smooth_scroll() {
+                if moving {
                     cx.notify();
                 }
             }
@@ -469,6 +455,9 @@ impl TerminalView {
                         self.terminal.write_to_pty(s.into_bytes());
                     }
                 },
+            }
+            if platform_would_also_deliver_text(keystroke) {
+                cx.stop_propagation();
             }
         } else {
             if ghostty_key(&keystroke.key, keystroke.key_char.as_deref()).is_some() {
@@ -690,7 +679,13 @@ impl TerminalView {
 
     fn apply_scrollbar_jump(&mut self, target_offset: usize, history_size: usize) -> bool {
         let row = history_size.saturating_sub(target_offset.min(history_size));
-        if self.terminal.session_backend().scroll_to_viewport_row(row) {
+        self.stop_scroll_motion();
+        if self
+            .terminal
+            .session_backend()
+            .scroll_to_viewport_row(row)
+            .is_ok()
+        {
             self.terminal.dirty = true;
             true
         } else {
@@ -699,6 +694,7 @@ impl TerminalView {
     }
 
     fn apply_scrollbar_drag_delta(&mut self, delta_lines: i64) -> bool {
+        self.stop_scroll_motion();
         if delta_lines == 0
             || !self
                 .terminal
@@ -730,6 +726,7 @@ impl TerminalView {
         if event.button == MouseButton::Left
             && let Some(metrics) = self.scrollbar_hit(event.position)
         {
+            self.stop_scroll_motion();
             let mut last_target = metrics.display_offset;
             let anchor_offset = if metrics.y_on_thumb(event.position.y) {
                 metrics.display_offset
@@ -782,6 +779,17 @@ impl TerminalView {
                     any_button_pressed: true,
                     repeat: 1,
                 });
+            }
+            return;
+        }
+
+        if event.button == MouseButton::Right {
+            if let Some(url) = self.url_at(event.position) {
+                cx.emit(TerminalEvent::LinkMenu {
+                    url,
+                    position: event.position,
+                });
+                cx.stop_propagation();
             }
             return;
         }
@@ -890,6 +898,9 @@ impl TerminalView {
 
         let geometry = self.selection_geometry();
         let position = self.pane_relative(event.position);
+        if (position.1 < 0.0 || position.1 > geometry.height()) && self.stop_scroll_motion() {
+            self.terminal.dirty = true;
+        }
         let cell = geometry.cell_at(position);
         if self.mouse_down_cell.is_some_and(|down| down != cell) {
             self.mouse_down_link = None;
@@ -945,6 +956,23 @@ impl TerminalView {
         }
     }
 
+    fn url_at(&self, position: gpui::Point<gpui::Pixels>) -> Option<String> {
+        let cell = self.pixel_to_grid(position);
+        let line = self.terminal.session_backend().line_text_at(cell)?;
+        crate::terminal::element::detect_urls_on_line_mapped(
+            &line.text,
+            line.line,
+            &line.char_to_column,
+        )
+        .into_iter()
+        .find(|zone| {
+            zone.is_openable
+                && zone.start.line == cell.line
+                && (zone.start.column..=zone.end.column).contains(&cell.column)
+        })
+        .map(|zone| zone.uri)
+    }
+
     fn open_hyperlink(
         &self,
         link: &HyperlinkZone,
@@ -975,6 +1003,13 @@ impl TerminalView {
             }
             HyperlinkSource::Osc8 | HyperlinkSource::Regex => {
                 let uri = link.uri.clone();
+                if crate::browser::opens_in_paneflow(
+                    &crate::config_snapshot::current(cx).browser,
+                    &uri,
+                ) {
+                    cx.emit(TerminalEvent::OpenInBrowser { url: uri });
+                    return;
+                }
                 cx.spawn(async move |this, cx| {
                     let Err(err) = crate::external_open::open_url_off_thread(uri).await else {
                         return;
@@ -1353,7 +1388,7 @@ impl TerminalView {
     pub(super) fn handle_scroll_wheel(
         &mut self,
         event: &ScrollEvent,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let mode = self.terminal.session_backend().modes();
@@ -1404,63 +1439,123 @@ impl TerminalView {
             return;
         }
 
-        let precise =
-            smooth_scroll_applies(&event.delta, pixel_scroll_allowed(mode, cx.reduce_motion()));
-        match event.touch_phase {
-            TouchPhase::Started => {
-                if !precise {
-                    self.scroll_remainder = 0.0;
-                }
-                return;
+        #[cfg(debug_assertions)]
+        self.arm_scroll_probe();
+
+        let delta = event.delta.pixel_delta(self.line_height);
+        let delta_y = if event.modifiers.shift && delta.y == gpui::Pixels::ZERO {
+            delta.x
+        } else {
+            delta.y
+        };
+        if delta_y == gpui::Pixels::ZERO && event.touch_phase == TouchPhase::Moved {
+            return;
+        }
+        self.scroll_overrides_program = event.modifiers.shift;
+        let kind = match event.delta {
+            gpui::ScrollDelta::Lines(_) => paneflow_scroll::InputKind::Notch,
+            gpui::ScrollDelta::Pixels(_) => paneflow_scroll::InputKind::Precise,
+        };
+        let phase = match event.touch_phase {
+            TouchPhase::Started => paneflow_scroll::Phase::Started,
+            TouchPhase::Moved => paneflow_scroll::Phase::Moved,
+            TouchPhase::Ended => paneflow_scroll::Phase::Ended,
+            TouchPhase::Cancelled => paneflow_scroll::Phase::Cancelled,
+        };
+        let rows_up = f64::from(delta_y / self.line_height) * f64::from(self.scroll_multiplier);
+        let published = self.published_scroll();
+        self.scroll_motion.set_row(
+            f64::from(f32::from(self.line_height)),
+            f64::from(window.scale_factor()),
+        );
+        self.scroll_motion
+            .set_reduce_motion(cx.reduce_motion(), published);
+        let behavior =
+            self.scroll_motion
+                .input(self.scroll_clock.now_us(), rows_up, kind, phase, published);
+        match behavior {
+            paneflow_scroll::Behavior::Glide | paneflow_scroll::Behavior::Resample(_) => {
+                self.terminal
+                    .session_backend()
+                    .enable_smooth_scroll_overscan();
             }
-            TouchPhase::Ended | TouchPhase::Cancelled => return,
-            TouchPhase::Moved => {}
+            paneflow_scroll::Behavior::Instant | paneflow_scroll::Behavior::Direct => {
+                self.scroll_frame(cx);
+            }
+            paneflow_scroll::Behavior::ForwardToProgram => {}
         }
-
-        let delta_y = event.delta.pixel_delta(self.line_height).y;
-        self.scroll_remainder += (delta_y / self.line_height) * self.scroll_multiplier;
-
-        self.scroll_remainder = self.scroll_remainder.clamp(-500.0, 500.0);
-
-        if precise {
-            self.scroll_smoothly(cx);
-            return;
-        }
-        if std::mem::take(&mut self.smooth_scroll) {
-            cx.notify();
-        }
-
-        let lines = self.scroll_remainder as i32;
-        if lines == 0 {
-            return;
-        }
-        self.scroll_remainder -= lines as f32;
-
-        if !self.terminal.session_backend().scroll_delta(lines) {
-            return;
-        }
-        self.terminal.dirty = true;
-        self.scrollbar_reveal.touch(std::time::Instant::now());
-
         cx.notify();
     }
 
-    fn scroll_smoothly(&mut self, cx: &mut Context<Self>) {
-        let backend = self.terminal.session_backend();
-        backend.enable_smooth_scroll_overscan();
-        let metrics = backend.grid_metrics();
-        let history = usize::try_from(-i64::from(metrics.topmost_line.0)).unwrap_or(0);
-        let (lines, fraction) =
-            smooth_scroll_step(self.scroll_remainder, metrics.display_offset, history);
-        let moved = lines != 0 || fraction != self.scroll_remainder || !self.smooth_scroll;
-        self.smooth_scroll = true;
-        self.scroll_remainder = fraction;
-        if lines != 0 && backend.scroll_delta(lines) {
-            self.terminal.dirty = true;
-            self.scrollbar_reveal.touch(std::time::Instant::now());
+    pub(super) fn published_scroll(&self) -> super::scroll_motion::Published {
+        let metrics = self.terminal.session_backend().grid_metrics();
+        super::scroll_motion::Published {
+            history: usize::try_from(-i64::from(metrics.topmost_line.0)).unwrap_or(0),
+            display_offset: metrics.display_offset,
         }
-        if moved {
-            cx.notify();
+    }
+
+    pub(super) fn scroll_frame(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> super::scroll_motion::ScrollFrame {
+        use super::scroll_motion::{ScrollFrame, ScrollRefusal, ScrollTarget};
+
+        if !self.scroll_motion.is_active() {
+            return ScrollFrame::default();
+        }
+        if app_reads_the_wheel(self.terminal.session_backend().modes())
+            && !self.scroll_overrides_program
+        {
+            self.settle_smooth_scroll();
+            return ScrollFrame {
+                target: None,
+                request_frame: self.scroll_motion.is_active(),
+            };
+        }
+        let published = self.published_scroll();
+        self.scroll_motion
+            .set_reduce_motion(cx.reduce_motion(), published);
+        let Some(frame) = self
+            .scroll_motion
+            .frame(self.scroll_clock.now_us(), published)
+        else {
+            return ScrollFrame::default();
+        };
+        let mut request_frame = frame.moving;
+        if let Some(row) = frame.send {
+            match self.terminal.session_backend().scroll_to_viewport_row(row) {
+                Ok(()) => {
+                    self.scroll_motion.sent(row);
+                    self.terminal.dirty = true;
+                    self.scrollbar_reveal.touch(std::time::Instant::now());
+                }
+                Err(ScrollRefusal::Full) => {
+                    self.scroll_motion.refused(ScrollRefusal::Full);
+                    request_frame = true;
+                }
+                Err(ScrollRefusal::Disconnected) => {
+                    self.scroll_motion.refused(ScrollRefusal::Disconnected);
+                    return ScrollFrame::default();
+                }
+            }
+        }
+        let shifts = self.scroll_motion.is_active() && frame.shifts;
+        ScrollFrame {
+            target: shifts.then_some(ScrollTarget {
+                rows_from_top: frame.rows_from_top,
+                requested: request_frame,
+            }),
+            request_frame,
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    fn arm_scroll_probe(&self) {
+        if crate::scroll_probe::frames_enabled() {
+            let mut track = self.scroll_probe.get();
+            track.arm();
+            self.scroll_probe.set(track);
         }
     }
 
@@ -1477,25 +1572,24 @@ impl TerminalView {
     }
 
     pub(super) fn settle_smooth_scroll(&mut self) -> bool {
-        let shifted = self.smooth_scroll || self.scroll_remainder != 0.0;
-        self.smooth_scroll = false;
-        self.scroll_remainder = 0.0;
-        shifted
+        let published = self.published_scroll();
+        let Some(row) = self.scroll_motion.land(published) else {
+            return false;
+        };
+        match self.terminal.session_backend().scroll_to_viewport_row(row) {
+            Ok(()) => {
+                self.scroll_motion.sent(row);
+                self.terminal.dirty = true;
+            }
+            Err(refusal) => self.scroll_motion.landing_refused(refusal),
+        }
+        true
     }
 
-    pub(super) fn smooth_scroll_offset(&mut self, cx: &gpui::App) -> gpui::Pixels {
-        let allowed =
-            pixel_scroll_allowed(self.terminal.session_backend().modes(), cx.reduce_motion());
-        let offset = pixel_scroll_offset(
-            self.line_height,
-            self.scroll_remainder,
-            self.smooth_scroll,
-            allowed,
-        );
-        if !allowed && self.smooth_scroll {
-            self.settle_smooth_scroll();
-        }
-        offset
+    pub(super) fn stop_scroll_motion(&mut self) -> bool {
+        let moving = self.scroll_motion.is_active();
+        self.scroll_motion.reset();
+        moving
     }
 
     pub(super) fn handle_scroll_page_up(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
@@ -1508,6 +1602,7 @@ impl TerminalView {
             self.terminal.write_to_pty(b"\x1b[5~".as_slice());
             return;
         }
+        self.stop_scroll_motion();
         if !self.terminal.session_backend().scroll_page_up() {
             return;
         }
@@ -1525,6 +1620,7 @@ impl TerminalView {
             self.terminal.write_to_pty(b"\x1b[6~".as_slice());
             return;
         }
+        self.stop_scroll_motion();
         if !self.terminal.session_backend().scroll_page_down() {
             return;
         }
@@ -1553,7 +1649,8 @@ impl TerminalView {
             return;
         };
         let offset = history_size.saturating_sub(target).clamp(0, history_size) as usize;
-        if backend.restore_display_offset(offset) {
+        self.stop_scroll_motion();
+        if backend.restore_display_offset(offset).is_ok() {
             self.terminal.dirty = true;
             cx.notify();
         }
@@ -1564,81 +1661,9 @@ impl TerminalView {
 mod tests {
     use super::{
         engine_pointer, normalize_paste_text, paste_needs_confirmation, paths_to_pty_text,
-        pixel_scroll_allowed, pixel_scroll_offset, smooth_scroll_applies, smooth_scroll_step,
     };
     use crate::terminal::types::{Modes, ShellQuoting};
     use std::path::PathBuf;
-
-    #[test]
-    fn only_precise_deltas_without_reduce_motion_scroll_by_the_pixel() {
-        let pixels = gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.0), gpui::px(3.0)));
-        let lines = gpui::ScrollDelta::Lines(gpui::point(0.0, 1.0));
-        let allowed = pixel_scroll_allowed(Modes::empty(), false);
-        let reduced = pixel_scroll_allowed(Modes::empty(), true);
-        assert!(smooth_scroll_applies(&pixels, allowed));
-        assert!(!smooth_scroll_applies(&pixels, reduced));
-        assert!(!smooth_scroll_applies(&lines, allowed));
-        assert!(!smooth_scroll_applies(&lines, reduced));
-    }
-
-    #[test]
-    fn the_pixel_offset_is_zero_whenever_the_app_reads_the_wheel_or_motion_is_reduced() {
-        let line_height = gpui::px(20.0);
-        let cases = [
-            (Modes::empty(), false, gpui::px(10.0)),
-            (Modes::empty(), true, gpui::px(0.0)),
-            (Modes::MOUSE_REPORT_CLICK, false, gpui::px(0.0)),
-            (Modes::MOUSE_DRAG, false, gpui::px(0.0)),
-            (Modes::MOUSE_MOTION, false, gpui::px(0.0)),
-            (
-                Modes::ALT_SCREEN | Modes::ALTERNATE_SCROLL,
-                false,
-                gpui::px(0.0),
-            ),
-            (Modes::ALT_SCREEN, false, gpui::px(10.0)),
-            (Modes::ALTERNATE_SCROLL, false, gpui::px(10.0)),
-        ];
-        for (modes, reduce_motion, expected) in cases {
-            let allowed = pixel_scroll_allowed(modes, reduce_motion);
-            assert_eq!(
-                pixel_scroll_offset(line_height, 0.5, true, allowed),
-                expected,
-                "{modes:?} reduce_motion={reduce_motion}"
-            );
-            assert_eq!(
-                pixel_scroll_offset(line_height, 0.5, false, allowed),
-                gpui::px(0.0),
-                "{modes:?} without a gesture"
-            );
-        }
-    }
-
-    #[test]
-    fn a_smooth_scroll_keeps_a_sub_line_fraction_and_crosses_whole_lines() {
-        assert_eq!(smooth_scroll_step(0.25, 10, 100), (0, 0.25));
-        assert_eq!(smooth_scroll_step(1.5, 10, 100), (1, 0.5));
-        assert_eq!(smooth_scroll_step(-0.25, 10, 100), (-1, 0.75));
-        assert_eq!(smooth_scroll_step(-2.0, 10, 100), (-2, 0.0));
-        let (_, fraction) = smooth_scroll_step(0.999_999_9, 10, 100);
-        assert!(fraction < 1.0);
-    }
-
-    #[test]
-    fn a_smooth_scroll_never_shifts_past_either_end_of_the_scrollback() {
-        assert_eq!(
-            smooth_scroll_step(-0.25, 0, 100),
-            (0, 0.0),
-            "at the bottom, scrolling down must not bounce into the void"
-        );
-        assert_eq!(smooth_scroll_step(-3.5, 2, 100), (-2, 0.0));
-        assert_eq!(
-            smooth_scroll_step(0.5, 100, 100),
-            (0, 0.0),
-            "nothing exists above the first line of scrollback"
-        );
-        assert_eq!(smooth_scroll_step(5.5, 98, 100), (2, 0.0));
-        assert_eq!(smooth_scroll_step(0.5, 0, 0), (0, 0.0));
-    }
 
     #[test]
     fn a_click_centered_on_column_80_with_fractional_cells_reports_column_80() {

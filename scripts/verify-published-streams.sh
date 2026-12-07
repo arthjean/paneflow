@@ -11,14 +11,17 @@ APT_ARCHES=(amd64 arm64)
 RPM_ARCHES=(x86_64 aarch64)
 
 usage() {
-  echo "usage: $0 [--stream apt|rpm|cask]... <version>" >&2
+  echo "usage: $0 [--runtime] [--stream apt|rpm|cask]... <version>" >&2
   echo "  checks that the apt and rpm repositories and the Homebrew cask serve paneflow <version>," >&2
   echo "  with valid repository signatures, bypassing the CDN cache; every stream by default" >&2
+  echo "  --runtime checks the browser runtime package paneflow-browser-runtime-<version> instead," >&2
+  echo "  in the apt and rpm streams, for a browser-runtime-v<version> tag" >&2
   exit 2
 }
 
 streams=()
 version=""
+runtime=0
 while (($# > 0)); do
   case "$1" in
     --stream)
@@ -29,11 +32,13 @@ while (($# > 0)); do
       esac
       shift 2
       ;;
+    --runtime) runtime=1; shift ;;
     -h | --help) usage ;;
     -*) echo "unknown option '$1'" >&2; usage ;;
     *)
       [ -z "$version" ] || usage
-      version="${1#v}"
+      version="${1#browser-runtime-}"
+      version="${version#v}"
       shift
       ;;
   esac
@@ -44,6 +49,13 @@ if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
   exit 2
 fi
 ((${#streams[@]} > 0)) || streams=(apt rpm cask)
+PACKAGE=paneflow
+if ((runtime == 1)); then
+  PACKAGE="paneflow-browser-runtime-$version"
+  for stream in "${streams[@]}"; do
+    [ "$stream" != cask ] || { echo "the browser runtime has no cask stream" >&2; exit 2; }
+  done
+fi
 [[ "$ATTEMPTS" =~ ^[1-9][0-9]*$ ]] || { echo "PANEFLOW_VERIFY_ATTEMPTS must be a positive integer" >&2; exit 2; }
 [[ "$INTERVAL" =~ ^[0-9]+$ ]] || { echo "PANEFLOW_VERIFY_INTERVAL_SECONDS must be a non-negative integer" >&2; exit 2; }
 
@@ -124,21 +136,21 @@ check_apt() {
       problem="$listed has SHA256 $actual_sha, the signed InRelease expects $expected_sha"
       return 1
     fi
-    found="$(gunzip -c "$dir/Packages-$arch.gz" | awk '
+    found="$(gunzip -c "$dir/Packages-$arch.gz" | awk -v name="$PACKAGE" '
       /^Package:/ { package = $2 }
-      /^Version:/ && package == "paneflow" { print $2 }
+      /^Version:/ && package == name { print $2 }
     ')"
     if [ -z "$found" ]; then
-      problem="$listed lists no paneflow package"
+      problem="$listed lists no $PACKAGE package"
       return 1
     fi
     if ! grep -qxE "${version//./\\.}(-[0-9]+)?" <<<"$found"; then
-      problem="$listed still lists paneflow $(tr '\n' ' ' <<<"$found" | sed 's/ $//'), expected $version"
+      problem="$listed still lists $PACKAGE $(tr '\n' ' ' <<<"$found" | sed 's/ $//'), expected $version"
       return 1
     fi
     summary+=("$arch $(grep -m1 -xE "${version//./\\.}(-[0-9]+)?" <<<"$found")")
   done
-  echo "apt: InRelease signature valid; paneflow ${summary[*]}"
+  echo "apt: InRelease signature valid; $PACKAGE ${summary[*]}"
 }
 
 check_rpm() {
@@ -175,12 +187,12 @@ check_rpm() {
     /<version / { ver = $0; sub(/.* ver="/, "", ver); sub(/".*/, "", ver); print name, arch, ver }
   ')"
   for arch in "${RPM_ARCHES[@]}"; do
-    if ! grep -qxF "paneflow $arch $version" <<<"$triples"; then
-      problem="repodata lists no paneflow $version for $arch (newest: $(awk -v a="$arch" '$1 == "paneflow" && $2 == a { print $3 }' <<<"$triples" | sort -V | tail -1))"
+    if ! grep -qxF "$PACKAGE $arch $version" <<<"$triples"; then
+      problem="repodata lists no $PACKAGE $version for $arch (newest: $(awk -v a="$arch" -v name="$PACKAGE" '$1 == name && $2 == a { print $3 }' <<<"$triples" | sort -V | tail -1))"
       return 1
     fi
   done
-  echo "rpm: repomd.xml signature valid; paneflow $version on ${RPM_ARCHES[*]}"
+  echo "rpm: repomd.xml signature valid; $PACKAGE $version on ${RPM_ARCHES[*]}"
 }
 
 check_cask() {

@@ -47,6 +47,28 @@ use crate::diff::{
     split_right_side_at_x,
 };
 
+type DiffFileToggle = std::rc::Rc<dyn Fn(&gpui::SharedString, &mut Window, &mut gpui::App)>;
+
+fn diff_file_toggle(app: gpui::WeakEntity<PaneFlowApp>) -> DiffFileToggle {
+    std::rc::Rc::new(move |path, _window, cx| {
+        let _ = app.update(cx, |this, cx| {
+            this.toggle_diff_file_collapsed(path.to_string(), cx)
+        });
+    })
+}
+
+fn diff_fold_toggle(
+    app: gpui::WeakEntity<PaneFlowApp>,
+    expanded: &std::collections::HashSet<String>,
+) -> crate::diff::FoldToggle {
+    crate::diff::FoldToggle {
+        expanded: std::rc::Rc::new(expanded.clone()),
+        toggle: std::rc::Rc::new(move |key, _window, cx| {
+            let _ = app.update(cx, |this, cx| this.toggle_diff_fold(key.to_string(), cx));
+        }),
+    }
+}
+
 impl PaneFlowApp {
     pub(crate) fn open_diff_dock_panel(&mut self, cwd: String, cx: &mut Context<Self>) {
         let cwd = cwd.trim().to_string();
@@ -76,9 +98,22 @@ impl PaneFlowApp {
         self.diff_dock.open = true;
         if has_current_snapshot {
             cx.notify();
+        } else if self.diff_dock_defers_snapshot() {
+            self.diff_dock.deferred_snapshot = Some(cwd);
+            cx.notify();
         } else {
+            self.diff_dock.deferred_snapshot = None;
             self.refresh_diff_dock(cwd, cx);
         }
+    }
+
+    fn diff_dock_defers_snapshot(&self) -> bool {
+        let picker = self.diff_dock.picker || self.diff_dock.diff_tabs.is_empty();
+        picker
+            || matches!(
+                self.diff_dock.diff_tabs.get(self.diff_dock.diff_active_tab),
+                Some(DiffDockTab::Browser(_))
+            )
     }
 
     pub(crate) fn dismiss_diff_dock_panel(&mut self, cx: &mut Context<Self>) {
@@ -211,6 +246,7 @@ impl PaneFlowApp {
         self.diff_dock.collapsed.clear();
         self.diff_dock.expanded_folds.clear();
         self.diff_dock.scroll = ScrollHandle::new();
+        self.diff_dock.smooth.content_replaced();
         self.diff_dock.vertical_scrollbar.cancel_drag();
         self.diff_dock.h_offsets = std::rc::Rc::new(Vec::new());
         self.diff_dock.hover = None;
@@ -462,6 +498,17 @@ impl PaneFlowApp {
         });
         let (toolbar, body) = match tabs.get(active) {
             Some(DiffDockTab::Terminal(terminal)) => (None, terminal.clone().into_any_element()),
+            Some(DiffDockTab::Browser(view)) => {
+                view.update(cx, |view, _| view.set_corners(gpui::Corners::default()));
+                (
+                    None,
+                    crate::ui_primitives::view_cache::cached_view(
+                        view.clone(),
+                        gpui::StyleRefinement::default().size_full(),
+                    )
+                    .into_any_element(),
+                )
+            }
             Some(DiffDockTab::PendingFile) => (
                 Some(render_diff_file_header(
                     self.render_dock_crumbs(None, ui, cx),
@@ -512,7 +559,7 @@ impl PaneFlowApp {
             }
             Some(DiffDockTab::Changes) => {
                 let toolbar = self.render_diff_toolbar(&cwd, &data, width, ui, cx);
-                let diff = self.render_diff_dock_body(&data, ui, cx);
+                let diff = self.render_diff_dock_body(&data, ui, window, cx);
                 let tree = self.render_diff_changes_tree(&data, width, ui, cx);
                 (
                     Some(toolbar),
@@ -736,6 +783,7 @@ impl PaneFlowApp {
         &mut self,
         data: &Option<DiffDockData>,
         ui: crate::theme::UiColors,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let Some(data) = data else {
@@ -797,6 +845,7 @@ impl PaneFlowApp {
         };
         let pal = palette(ui).on_material(self.backdrop.is_blended());
         let scroll = self.diff_dock.scroll.clone();
+        self.diff_dock.smooth.settle(&scroll, window);
         let chip_row = self
             .diff_dock
             .hover
@@ -824,16 +873,26 @@ impl PaneFlowApp {
                     }
                 }),
             )
-            .on_scroll(cx.listener(|this, ev: &ScrollEvent, window, cx| {
-                this.apply_diff_dock_wheel(ev, window, cx);
-            }))
             .child(
                 DiffElement::new(body, pal)
+                    .with_file_toggle(diff_file_toggle(cx.entity().downgrade()))
+                    .with_fold_toggle(diff_fold_toggle(
+                        cx.entity().downgrade(),
+                        &self.diff_dock.expanded_folds,
+                    ))
                     .with_highlight(self.diff_dock.diff_options.highlight)
                     .with_revert_chip(chip_row)
                     .with_hovered_header(self.diff_dock.header_hover),
             );
         element.style().restrict_scroll_to_axis = Some(true);
+        let dock = cx.entity().downgrade();
+        let wheel = self.diff_dock.smooth.wheel_layer_restricted(
+            scroll.clone(),
+            move |ev: &ScrollEvent, window: &mut Window, cx: &mut gpui::App| {
+                dock.update(cx, |this, cx| this.apply_diff_dock_wheel(ev, window, cx))
+                    .ok();
+            },
+        );
 
         div()
             .id("diff-dock-body")
@@ -848,7 +907,16 @@ impl PaneFlowApp {
                     .flex_1()
                     .min_h_0()
                     .flex()
-                    .child(element)
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_w_0()
+                            .min_h_0()
+                            .flex()
+                            .child(element)
+                            .child(wheel),
+                    )
                     .child(self.diff_dock.vertical_scrollbar.render(&scroll, cx)),
             )
             .into_any_element()
@@ -1084,6 +1152,14 @@ impl PaneFlowApp {
             .unwrap_or_default()
     }
 
+    pub(crate) fn toggle_diff_fold(&mut self, key: String, cx: &mut Context<Self>) {
+        if !self.diff_dock.expanded_folds.remove(&key) {
+            self.diff_dock.expanded_folds.insert(key);
+        }
+        self.recompute_diff_dock_display();
+        cx.notify();
+    }
+
     fn handle_diff_dock_body_click(&mut self, ev: &ClickEvent, cx: &mut Context<Self>) {
         let split = self.diff_dock.split;
         if self.handle_diff_dock_h_scrollbar_click(ev.position(), split, cx)
@@ -1131,11 +1207,7 @@ impl PaneFlowApp {
             }
         };
         if let Some(key) = fold_key {
-            if !self.diff_dock.expanded_folds.remove(&key) {
-                self.diff_dock.expanded_folds.insert(key);
-            }
-            self.recompute_diff_dock_display();
-            cx.notify();
+            self.toggle_diff_fold(key, cx);
             return;
         }
 

@@ -34,7 +34,9 @@ path, a docs update, and a release-gate decision in the same change.
 Every signing and publishing secret (`APPLE_*`, `AZURE_*`, `GPG_*`, `R2_*`,
 `CLOUDFLARE_*`, `HOMEBREW_TAP_DEPLOY_KEY`, and `MINISIGN_SECRET_KEY`) belongs
 to the `release` environment, which only the branch `main` and the tags `v*`
-may deploy to. The jobs that consume them declare the environment: `build`
+and `browser-runtime-v*` may deploy to. The jobs that consume them declare the
+environment: `publish` in `browser-runtime.yml`, which signs the browser
+runtime with `MINISIGN_SECRET_KEY` on a `browser-runtime-v*` tag, `build`
 in each of `release-linux.yml`, `release-macos.yml` and
 `release-windows.yml`, `auto-update-e2e` in `release-linux.yml`, `release`
 in `release.yml`, `publish` in `repo_publish.yml`, `update-cask` in
@@ -342,6 +344,30 @@ There is no hosted `paneflow.repo` descriptor: the RPM's own `%post`
 (`packaging/rpm/postinst.sh`) writes `/etc/yum.repos.d/paneflow.repo` after
 a first install from a GitHub Release, which is why the Fedora block writes
 it by hand. Both commands must exit 0 and print `paneflow X.Y.Z`.
+
+## Browser runtime release (`browser-runtime-v*`)
+
+The browser runtime ships on its own tag, `browser-runtime-v<semver>`, through
+`browser-runtime.yml`. Each version is published as archives on its GitHub
+Release and as the system packages `paneflow-browser-runtime-<version>` and
+`paneflow-browser-runtime` (`.deb` and `.rpm`), which `repo_publish.yml` adds
+to `pkg.paneflow.dev` once `browser-runtime` succeeds.
+
+- `repo_publish.yml` runs from `main` when `workflow_run` triggers it, so the
+  version of it that accepts `browser-runtime-v*` tags must be on `main`
+  before the tag is pushed.
+- A tag whose name contains `rc`, `alpha` or `beta` is not published to the
+  repositories automatically; dispatch `repo_publish.yml` with
+  `-f tag=browser-runtime-v<version>` to publish one by hand.
+
+After the publication, check both streams:
+
+```bash
+bash scripts/verify-published-streams.sh --runtime --stream apt --stream rpm "browser-runtime-v$VERSION"
+```
+
+It passes when the signed `InRelease` and `repomd.xml` list
+`paneflow-browser-runtime-$VERSION` for both architectures.
 
 ## Workflow layout
 

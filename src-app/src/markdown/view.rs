@@ -28,6 +28,10 @@ const SCROLL_POLL_CADENCE: Duration = Duration::from_millis(250);
 
 const COPY_MAX_BYTES: usize = 64 * 1024;
 
+const MATCH_REVEAL_LINE_PX: f32 = 20.0;
+
+const MATCH_REVEAL_MARGIN_PX: f32 = 40.0;
+
 const RENDER_PATH_ROOT: u64 = 14_695_981_039_346_656_037;
 const MAX_RENDERED_TABLE_COLUMNS: u16 = 64;
 
@@ -45,6 +49,7 @@ pub struct MarkdownView {
     element_id: SharedString,
     _watcher: Option<RecommendedWatcher>,
     scroll_handle: ScrollHandle,
+    smooth: crate::widgets::smooth_scroll::SmoothScroll,
     pending_restore_y: Option<f32>,
     search_active: bool,
     search_query: String,
@@ -52,6 +57,7 @@ pub struct MarkdownView {
     search_corpus: String,
     search_corpus_lower: String,
     search_lower_to_source: Vec<usize>,
+    search_block_starts: Vec<usize>,
     search_matches: Vec<usize>,
     search_current: usize,
     scroll_drag: Option<crate::widgets::scrollbar::ScrollDragState>,
@@ -59,6 +65,13 @@ pub struct MarkdownView {
 }
 
 impl MarkdownView {
+    #[cfg(debug_assertions)]
+    pub(crate) fn replay_scroll(
+        &self,
+    ) -> (ScrollHandle, crate::widgets::smooth_scroll::SmoothScroll) {
+        (self.scroll_handle.clone(), self.smooth.clone())
+    }
+
     pub(crate) fn search_active(&self) -> bool {
         self.search_active
     }
@@ -118,6 +131,8 @@ impl MarkdownView {
             element_id,
             _watcher: None,
             scroll_handle: ScrollHandle::new(),
+            smooth: crate::widgets::smooth_scroll::SmoothScroll::named("markdown")
+                .with_layout_line(),
             pending_restore_y: None,
             search_active: false,
             search_query: String::new(),
@@ -125,6 +140,7 @@ impl MarkdownView {
             search_corpus: String::new(),
             search_corpus_lower: String::new(),
             search_lower_to_source: Vec::new(),
+            search_block_starts: Vec::new(),
             search_matches: Vec::new(),
             search_current: 0,
             scroll_drag: None,
@@ -154,21 +170,37 @@ impl MarkdownView {
     }
 
     fn apply_loaded(&mut self, ast: Option<Vec<MdNode>>, error: Option<SharedString>) {
+        self.smooth.content_replaced();
         self.ast = ast;
         self.error = error;
         if self.search_active {
-            self.search_corpus = self.ast.as_deref().map(harvest_text).unwrap_or_default();
-            let (lower, map) = lowercase_with_byte_map(&self.search_corpus);
-            self.search_corpus_lower = lower;
-            self.search_lower_to_source = map;
+            self.harvest_search_corpus();
             self.recompute_matches();
         } else {
-            self.search_corpus.clear();
-            self.search_corpus_lower.clear();
-            self.search_lower_to_source.clear();
+            self.clear_search_corpus();
             self.search_matches.clear();
             self.search_current = 0;
         }
+    }
+
+    fn harvest_search_corpus(&mut self) {
+        let (corpus, starts) = self
+            .ast
+            .as_deref()
+            .map(harvest_text_with_block_starts)
+            .unwrap_or_default();
+        let (lower, map) = lowercase_with_byte_map(&corpus);
+        self.search_corpus = corpus;
+        self.search_corpus_lower = lower;
+        self.search_lower_to_source = map;
+        self.search_block_starts = starts;
+    }
+
+    fn clear_search_corpus(&mut self) {
+        self.search_corpus.clear();
+        self.search_corpus_lower.clear();
+        self.search_lower_to_source.clear();
+        self.search_block_starts.clear();
     }
 
     fn recompute_matches(&mut self) {
@@ -198,14 +230,39 @@ impl MarkdownView {
         let Some(byte_offset) = self.search_matches.get(self.search_current).copied() else {
             return;
         };
-        let total = self.search_corpus.len();
-        if total == 0 {
+        let block = self
+            .search_block_starts
+            .partition_point(|&start| start <= byte_offset)
+            .saturating_sub(1);
+        let Some(block_bounds) = self.scroll_handle.bounds_for_item(block) else {
             return;
-        }
-        let fraction = byte_offset as f32 / total as f32;
-        let max = self.scroll_handle.max_offset();
-        let target = max.y * fraction;
-        self.scroll_handle.set_offset(point(px(0.0), -target));
+        };
+        let block_start = self.search_block_starts.get(block).copied().unwrap_or(0);
+        let block_end = self
+            .search_block_starts
+            .get(block + 1)
+            .copied()
+            .unwrap_or(self.search_corpus.len());
+        let within = if block_end > block_start {
+            (byte_offset - block_start) as f32 / (block_end - block_start) as f32
+        } else {
+            0.0
+        };
+        let viewport = self.scroll_handle.bounds();
+        let block_height = f32::from(block_bounds.size.height);
+        let block_top = f32::from(block_bounds.top() - viewport.top());
+        let match_y = within * block_height;
+        let match_top = block_top + (match_y - MATCH_REVEAL_LINE_PX).max(0.0);
+        let match_bottom = block_top + (match_y + MATCH_REVEAL_LINE_PX).min(block_height);
+        let current = self.scroll_handle.offset();
+        let top = reveal_top(
+            match_top,
+            match_bottom,
+            f32::from(viewport.size.height),
+            -f32::from(current.y),
+            f32::from(self.scroll_handle.max_offset().y),
+        );
+        self.scroll_handle.set_offset(point(current.x, px(-top)));
     }
 
     fn maybe_apply_pending_restore(&self, cx: &mut Context<Self>) {
@@ -301,16 +358,7 @@ impl MarkdownView {
         self.search_active = true;
         let input_focus = self.search_input.read(cx).focus_handle(cx);
         input_focus.focus(window, cx);
-        if let Some(ast) = self.ast.as_deref() {
-            self.search_corpus = harvest_text(ast);
-            let (lower, map) = lowercase_with_byte_map(&self.search_corpus);
-            self.search_corpus_lower = lower;
-            self.search_lower_to_source = map;
-        } else {
-            self.search_corpus.clear();
-            self.search_corpus_lower.clear();
-            self.search_lower_to_source.clear();
-        }
+        self.harvest_search_corpus();
         self.recompute_matches();
         cx.notify();
     }
@@ -325,9 +373,7 @@ impl MarkdownView {
         self.search_query.clear();
         self.search_input.update(cx, |input, cx| input.clear(cx));
         self.focus_handle.clone().focus(window, cx);
-        self.search_corpus.clear();
-        self.search_corpus_lower.clear();
-        self.search_lower_to_source.clear();
+        self.clear_search_corpus();
         self.search_matches.clear();
         self.search_current = 0;
         cx.notify();
@@ -511,23 +557,30 @@ impl Focusable for MarkdownView {
 }
 
 impl Render for MarkdownView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.smooth.settle(&self.scroll_handle, window);
         let palette = MarkdownPalette::from_active();
 
-        let body = if let Some(msg) = &self.error {
-            div()
-                .p(px(16.))
-                .text_color(palette.body)
-                .child(msg.clone())
-                .into_any_element()
+        let blocks: Vec<AnyElement> = if let Some(msg) = &self.error {
+            vec![
+                div()
+                    .text_color(palette.body)
+                    .child(msg.clone())
+                    .into_any_element(),
+            ]
         } else if let Some(ast) = &self.ast {
-            let mut col = div().flex().flex_col().gap(px(12.)).p(px(16.)).w_full();
-            for (idx, node) in ast.iter().enumerate() {
-                col = col.child(render_node(RENDER_PATH_ROOT, idx, node, palette));
-            }
-            col.into_any_element()
+            ast.iter()
+                .enumerate()
+                .map(|(idx, node)| {
+                    div()
+                        .flex_none()
+                        .w_full()
+                        .child(render_node(RENDER_PATH_ROOT, idx, node, palette))
+                        .into_any_element()
+                })
+                .collect()
         } else {
-            div().p(px(16.)).child("(empty)").into_any_element()
+            vec![div().child("(empty)").into_any_element()]
         };
 
         let mut key_ctx = KeyContext::default();
@@ -542,9 +595,13 @@ impl Render for MarkdownView {
             .bg(palette.background)
             .text_color(palette.body)
             .text_size(BODY_TEXT_SIZE)
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .p(px(16.))
             .overflow_y_scroll()
             .track_scroll(&self.scroll_handle)
-            .child(body);
+            .children(blocks);
 
         let bar = crate::widgets::scrollbar::render(
             &self.scroll_handle,
@@ -602,7 +659,15 @@ impl Render for MarkdownView {
                     }
                 }),
             );
-        root = root.child(scroll_root);
+        root = root.child(scroll_root).child(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .text_size(BODY_TEXT_SIZE)
+                .child(self.smooth.wheel_layer(self.scroll_handle.clone())),
+        );
         if let Some(bar) = bar {
             root = root.child(bar);
         }
@@ -667,6 +732,37 @@ fn harvest_text(nodes: &[MdNode]) -> String {
     let mut buf = String::new();
     walk_text(nodes, &mut buf);
     buf
+}
+
+fn harvest_text_with_block_starts(nodes: &[MdNode]) -> (String, Vec<usize>) {
+    let mut buf = String::new();
+    let mut starts = Vec::with_capacity(nodes.len());
+    for node in nodes {
+        starts.push(buf.len());
+        walk_text(std::slice::from_ref(node), &mut buf);
+    }
+    (buf, starts)
+}
+
+fn reveal_top(
+    target_top: f32,
+    target_bottom: f32,
+    viewport_height: f32,
+    current_top: f32,
+    max_top: f32,
+) -> f32 {
+    if viewport_height <= 0.0 {
+        return current_top;
+    }
+    let slack = (viewport_height - (target_bottom - target_top)).max(0.0);
+    let margin = MATCH_REVEAL_MARGIN_PX.min(slack / 2.0);
+    let mut top = current_top;
+    if target_top - margin < top {
+        top = target_top - margin;
+    } else if target_bottom + margin > top + viewport_height {
+        top = target_bottom + margin - viewport_height;
+    }
+    top.clamp(0.0, max_top.max(0.0))
 }
 
 fn lowercase_with_byte_map(input: &str) -> (String, Vec<usize>) {
@@ -1210,6 +1306,121 @@ mod tests {
         assert_eq!(matches, 2);
     }
 
+    fn block_index_of(view: &MarkdownView, prefix: &str) -> usize {
+        view.ast
+            .as_deref()
+            .and_then(|nodes| {
+                nodes.iter().position(|node| match node {
+                    MdNode::Paragraph { spans } => spans
+                        .iter()
+                        .map(|span| span.text.as_str())
+                        .collect::<String>()
+                        .starts_with(prefix),
+                    _ => false,
+                })
+            })
+            .expect("the paragraph is rendered")
+    }
+
+    fn block_is_in_viewport(view: &MarkdownView, block: usize) -> bool {
+        let handle = &view.scroll_handle;
+        let Some(item) = handle.bounds_for_item(block) else {
+            return false;
+        };
+        let viewport = handle.bounds();
+        let offset = handle.offset().y;
+        item.top() + offset >= viewport.top() && item.bottom() + offset <= viewport.bottom()
+    }
+
+    #[gpui::test]
+    fn find_next_scrolls_each_match_into_the_viewport(cx: &mut gpui::TestAppContext) {
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("notes.md");
+        let mut source = String::from("# Notes\n\n");
+        for n in 1..=120 {
+            source.push_str(&format!("Paragraph {n} mentions alpha and beta.\n\n"));
+        }
+        source.push_str("```\n");
+        source.push_str(&"wide-log-line ".repeat(2_000));
+        source.push_str("\n```\n");
+        fs::write(&path, source).expect("markdown file");
+        let (view, cx) = cx.add_window_view(|_window, cx| MarkdownView::open(path, cx));
+        cx.simulate_resize(gpui::size(px(600.), px(400.)));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while view.read_with(cx, |view, _| view.ast.is_none()) {
+            assert!(Instant::now() < deadline, "the markdown never loaded");
+            cx.run_until_parked();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let focus = view.read_with(cx, |view, _| view.focus_handle.clone());
+        cx.update(|window, cx| focus.focus(window, cx));
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+
+        cx.dispatch_action(crate::MarkdownFindOpen);
+        cx.simulate_input("Paragraph 7");
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        let (matches, first) = view.read_with(cx, |view, _| {
+            (
+                view.search_matches.len(),
+                block_index_of(view, "Paragraph 7 "),
+            )
+        });
+        assert_eq!(matches, 11);
+        assert!(
+            view.read_with(cx, |view, _| block_is_in_viewport(view, first)),
+            "match 1 of 11 is on screen"
+        );
+
+        cx.dispatch_action(crate::MarkdownFindNext);
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        let (current, second, visible) = view.read_with(cx, |view, _| {
+            let second = block_index_of(view, "Paragraph 70 ");
+            (
+                view.search_current,
+                second,
+                block_is_in_viewport(view, second),
+            )
+        });
+        assert_eq!(current, 1);
+        assert!(
+            visible,
+            "match 2 of 11 (block {second}) is scrolled into view"
+        );
+
+        for _ in 0..9 {
+            cx.dispatch_action(crate::MarkdownFindNext);
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+            });
+        }
+        let (current, last, visible) = view.read_with(cx, |view, _| {
+            let last = block_index_of(view, "Paragraph 79 ");
+            (view.search_current, last, block_is_in_viewport(view, last))
+        });
+        assert_eq!(current, 10);
+        assert!(
+            visible,
+            "match 11 of 11 (block {last}) is scrolled into view"
+        );
+
+        cx.dispatch_action(crate::MarkdownFindNext);
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        assert!(
+            view.read_with(cx, |view, _| block_is_in_viewport(view, first)),
+            "wrapping to match 1 brings it back into view"
+        );
+    }
+
     #[cfg(unix)]
     fn mkfifo(path: &std::path::Path) {
         let made = std::process::Command::new("mkfifo")
@@ -1421,6 +1632,34 @@ mod tests {
     }
 
     #[test]
+    fn block_starts_index_the_same_corpus_the_search_reads() {
+        let nodes = parse_with_limit("# Title\n\nfirst para\n\n- a\n- b\n\n```\ncode\n```\n")
+            .expect("parse");
+        let (corpus, starts) = harvest_text_with_block_starts(&nodes);
+        assert_eq!(corpus, harvest_text(&nodes));
+        assert_eq!(starts.len(), nodes.len());
+        assert_eq!(starts[0], 0);
+        assert_eq!(&corpus[starts[1]..starts[2]], "first para\n");
+        assert!(corpus[starts[3]..].starts_with("code"));
+    }
+
+    #[test]
+    fn reveal_top_moves_only_when_the_match_leaves_the_viewport() {
+        assert_eq!(reveal_top(100.0, 120.0, 400.0, 0.0, 2_000.0), 0.0);
+        assert_eq!(
+            reveal_top(900.0, 920.0, 400.0, 0.0, 2_000.0),
+            920.0 + MATCH_REVEAL_MARGIN_PX - 400.0
+        );
+        assert_eq!(
+            reveal_top(100.0, 120.0, 400.0, 600.0, 2_000.0),
+            100.0 - MATCH_REVEAL_MARGIN_PX
+        );
+        assert_eq!(reveal_top(10.0, 30.0, 400.0, 600.0, 2_000.0), 0.0);
+        assert_eq!(reveal_top(2_390.0, 2_400.0, 400.0, 0.0, 2_000.0), 2_000.0);
+        assert_eq!(reveal_top(900.0, 920.0, 0.0, 50.0, 2_000.0), 50.0);
+    }
+
+    #[test]
     fn truncate_for_clipboard_short_input_unchanged() {
         let small = "small";
         assert_eq!(truncate_for_clipboard(small), "small");
@@ -1473,5 +1712,130 @@ mod tests {
                     .into_any_element()
             },
         );
+    }
+
+    fn loaded_long_markdown(
+        cx: &mut gpui::TestAppContext,
+    ) -> (
+        gpui::Entity<MarkdownView>,
+        &mut gpui::VisualTestContext,
+        tempfile::TempDir,
+    ) {
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("long.md");
+        let source: String = (1..=300)
+            .map(|n| format!("Paragraph {n} of a long document.\n\n"))
+            .collect();
+        fs::write(&path, source).expect("markdown file");
+        let (view, cx) = cx.add_window_view(|_window, cx| MarkdownView::open(path, cx));
+        cx.simulate_resize(gpui::size(px(600.), px(400.)));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while view.read_with(cx, |view, _| view.ast.is_none()) {
+            assert!(Instant::now() < deadline, "the markdown never loaded");
+            cx.run_until_parked();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        view.read_with(cx, |view, _| {
+            view.smooth
+                .clone()
+                .on_platform(paneflow_scroll::Platform::LinuxX11);
+            view.smooth.force_reduce_motion(false);
+        });
+        (view, cx, dir)
+    }
+
+    fn three_body_lines(cx: &mut gpui::VisualTestContext) -> f32 {
+        cx.update(|window, _| {
+            let body = gpui::TextStyle {
+                font_size: BODY_TEXT_SIZE.into(),
+                ..Default::default()
+            };
+            let lines = 3. * f32::from(body.line_height_in_pixels(window.rem_size()));
+            let scale = window.scale_factor();
+            (lines * scale).round() / scale
+        })
+    }
+
+    fn markdown_offset(view: &gpui::Entity<MarkdownView>, cx: &mut gpui::VisualTestContext) -> f32 {
+        view.read_with(cx, |view, _| -f32::from(view.scroll_handle.offset().y))
+    }
+
+    fn wheel_over_markdown(cx: &mut gpui::VisualTestContext, lines: f32) {
+        cx.simulate_event(gpui::ScrollEvent {
+            position: gpui::point(px(300.), px(200.)),
+            delta: gpui::ScrollDelta::Lines(gpui::point(0., lines)),
+            ..Default::default()
+        });
+    }
+
+    #[gpui::test]
+    fn a_notch_glides_the_markdown_view_and_rests_on_a_device_pixel(cx: &mut gpui::TestAppContext) {
+        let (view, cx, _dir) = loaded_long_markdown(cx);
+        let notch = three_body_lines(cx);
+        assert!(notch > 60., "a notch moves three body lines: {notch}");
+        wheel_over_markdown(cx, -3.);
+        let first = markdown_offset(&view, cx);
+        assert!(first < notch, "a notch glides instead of jumping: {first}");
+        assert!(view.read_with(cx, |view, _| view.smooth.is_moving()));
+        cx.update(|window, cx| {
+            let view = view.read(cx);
+            view.smooth.advance_at(
+                &view.scroll_handle,
+                std::time::Instant::now() + Duration::from_secs(5),
+                window.scale_factor(),
+            );
+        });
+        let rest = markdown_offset(&view, cx);
+        assert_eq!(rest, notch);
+    }
+
+    #[gpui::test]
+    fn a_reload_during_a_glide_jumps_instead_of_gliding(cx: &mut gpui::TestAppContext) {
+        let (view, cx, _dir) = loaded_long_markdown(cx);
+        wheel_over_markdown(cx, -30.);
+        cx.update(|window, cx| {
+            let view = view.read(cx);
+            view.smooth.advance_at(
+                &view.scroll_handle,
+                std::time::Instant::now() + Duration::from_millis(16),
+                window.scale_factor(),
+            );
+        });
+        assert!(view.read_with(cx, |view, _| view.smooth.is_moving()));
+        let before = markdown_offset(&view, cx);
+        view.update(cx, |view, cx| {
+            let ast = view.ast.clone();
+            view.apply_loaded(ast, None);
+            cx.notify();
+        });
+        assert!(!view.read_with(cx, |view, _| view.smooth.is_moving()));
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        cx.update(|window, cx| {
+            let view = view.read(cx);
+            view.smooth.advance_at(
+                &view.scroll_handle,
+                std::time::Instant::now() + Duration::from_secs(5),
+                window.scale_factor(),
+            );
+        });
+        assert_eq!(markdown_offset(&view, cx), before);
+    }
+
+    #[gpui::test]
+    fn reduce_motion_makes_the_markdown_view_jump(cx: &mut gpui::TestAppContext) {
+        let (view, cx, _dir) = loaded_long_markdown(cx);
+        view.read_with(cx, |view, _| view.smooth.force_reduce_motion(true));
+        let notch = three_body_lines(cx);
+        wheel_over_markdown(cx, -3.);
+        assert_eq!(markdown_offset(&view, cx), notch);
+        assert!(!view.read_with(cx, |view, _| view.smooth.is_moving()));
     }
 }

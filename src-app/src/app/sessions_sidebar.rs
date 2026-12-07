@@ -7,8 +7,8 @@ use gpui::{
 
 use crate::PaneFlowApp;
 use crate::agent_sessions::{SessionAgent, SessionMeta, format_relative_time};
-use crate::app::ipc_handler::find_pane_by_surface_id;
 use crate::pane_drag::{DragPreview, SessionDrag};
+use crate::ui_primitives::AccessibleControlExt as _;
 use crate::ui_primitives::{AnimatedHoverExt, lerp_color};
 
 pub(crate) const SESSIONS_SIDEBAR_WIDTH: f32 = 300.;
@@ -22,7 +22,7 @@ impl PaneFlowApp {
         cx: &mut Context<Self>,
     ) {
         let terminal = pane.read(cx).active_terminal_opt();
-        let surface_id = terminal.as_ref().map(|tv| tv.entity_id().as_u64());
+        let surface_id = terminal.as_ref().map(|tv| tv.read(cx).surface_id());
         let cwd_str = terminal.as_ref().and_then(|tv| {
             let view = tv.read(cx);
             view.terminal.current_cwd.clone().or_else(|| {
@@ -224,7 +224,7 @@ impl PaneFlowApp {
                             ))
                             .text_color(lerp_color(ui.muted, ui.text, delta));
                     })
-                    .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                    .on_activate(cx.listener(|this, _: &ClickEvent, _window, cx| {
                         this.close_sessions_sidebar(cx);
                         cx.stop_propagation();
                     }))
@@ -340,7 +340,7 @@ impl PaneFlowApp {
             .px(px(14.))
             .pt(px(12.))
             .pb(px(4.))
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+            .on_activate(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 this.agent_sessions.sessions_focus.focus(window, cx);
                 this.agent_sessions.sessions_group_collapsed[idx] =
                     !this.agent_sessions.sessions_group_collapsed[idx];
@@ -425,7 +425,7 @@ impl PaneFlowApp {
                                 ))
                                 .text_color(lerp_color(ui.muted, ui.text, delta));
                         })
-                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        .on_activate(cx.listener(move |this, _: &ClickEvent, window, cx| {
                             this.agent_sessions.sessions_focus.focus(window, cx);
                             this.agent_sessions.sessions_group_show_all[idx] =
                                 !this.agent_sessions.sessions_group_show_all[idx];
@@ -516,7 +516,7 @@ impl PaneFlowApp {
             .animated_hover(move |style, delta| {
                 style.bg(lerp_color(resting_background, hover_background, delta));
             })
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+            .on_activate(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 this.agent_sessions.sessions_focus.focus(window, cx);
                 this.select_session_row(agent, &session_id);
                 this.resume_session_from_sidebar(agent, &session_id, cx);
@@ -579,7 +579,7 @@ impl PaneFlowApp {
         let Some(expected_cwd) = self.agent_sessions.sessions_cwd.as_deref() else {
             return ResumeSendResult::Missing;
         };
-        let Some(loc) = find_pane_by_surface_id(&self.workspaces, surface_id, cx) else {
+        let Some(loc) = self.locate_surface(surface_id) else {
             return ResumeSendResult::Missing;
         };
         let Some(terminal) = loc.pane.read(cx).active_terminal_opt().cloned() else {

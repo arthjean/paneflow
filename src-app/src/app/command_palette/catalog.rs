@@ -464,26 +464,29 @@ fn action_values(entries: &[(&str, &'static str)]) -> Vec<ScopeValue> {
         .collect()
 }
 
+const SETTINGS_PAGES: [(&str, SettingsSection); 11] = [
+    ("General", SettingsSection::General),
+    ("Appearance", SettingsSection::Appearance),
+    ("Terminal", SettingsSection::Terminal),
+    ("Editor", SettingsSection::Editor),
+    ("Browser", SettingsSection::Browser),
+    ("Workspaces", SettingsSection::Workspaces),
+    ("Spaces", SettingsSection::Spaces),
+    ("Worktrees", SettingsSection::Worktrees),
+    ("Agents", SettingsSection::Agents),
+    ("Usage", SettingsSection::Usage),
+    ("Shortcuts", SettingsSection::Shortcuts),
+];
+
 fn settings_values(app: &PaneFlowApp) -> Vec<ScopeValue> {
-    [
-        ("General", SettingsSection::General),
-        ("Appearance", SettingsSection::Appearance),
-        ("Terminal", SettingsSection::Terminal),
-        ("Workspaces", SettingsSection::Workspaces),
-        ("Spaces", SettingsSection::Spaces),
-        ("Worktrees", SettingsSection::Worktrees),
-        ("Agents", SettingsSection::Agents),
-        ("Usage", SettingsSection::Usage),
-        ("MCP servers", SettingsSection::McpServers),
-        ("Shortcuts", SettingsSection::Shortcuts),
-    ]
-    .into_iter()
-    .map(|(label, section)| ScopeValue {
-        label: label.to_string(),
-        current: app.settings_section == Some(section),
-        apply: Apply::Settings(section),
-    })
-    .collect()
+    SETTINGS_PAGES
+        .into_iter()
+        .map(|(label, section)| ScopeValue {
+            label: label.to_string(),
+            current: app.settings_section == Some(section),
+            apply: Apply::Settings(section),
+        })
+        .collect()
 }
 
 fn font_values(app: &PaneFlowApp) -> Vec<ScopeValue> {
@@ -745,6 +748,10 @@ fn terminal_bool(
     read: fn(&paneflow_config::schema::TerminalConfig) -> bool,
 ) -> bool {
     read(&app.cached_config.terminal.clone().unwrap_or_default())
+}
+
+fn worktrees_auto_remove_shown(worktrees: &paneflow_config::schema::WorktreesConfig) -> bool {
+    worktrees.auto_remove_enabled()
 }
 
 fn sidebar_show_toggle(
@@ -1550,7 +1557,7 @@ pub(crate) const COMMANDS: &[Command] = &[
         needs: Needs::Always,
         section: Section::Paneflow,
         kind: Kind::Toggle {
-            read: |app| app.cached_config.worktrees.auto_remove.unwrap_or(false),
+            read: |app| worktrees_auto_remove_shown(&app.cached_config.worktrees),
             write: |app, next, cx| {
                 let mut worktrees = serde_json::to_value(app.cached_config.worktrees.clone())
                     .unwrap_or_else(|_| json!({}));
@@ -1641,7 +1648,7 @@ pub(crate) const COMMANDS: &[Command] = &[
     Command {
         label: "Automations",
         icon: Some("icons/palette/flash.svg"),
-        keywords: "help scripting cli mcp",
+        keywords: "help scripting cli lua",
         needs: Needs::Always,
         section: Section::Paneflow,
         kind: Kind::Run(|app, _window, cx| {
@@ -1726,6 +1733,18 @@ mod tests {
             palette_workspace_order(&workspaces, &config, None),
             [0, 2, 1]
         );
+    }
+
+    #[test]
+    fn the_worktree_removal_toggle_shows_the_setting_paneflow_applies() {
+        let unset = paneflow_config::schema::WorktreesConfig::default();
+        assert!(unset.auto_remove_enabled());
+        assert!(worktrees_auto_remove_shown(&unset));
+        let off = paneflow_config::schema::WorktreesConfig {
+            auto_remove: Some(false),
+            ..unset
+        };
+        assert!(!worktrees_auto_remove_shown(&off));
     }
 
     #[test]
@@ -1827,6 +1846,34 @@ mod tests {
                 crate::assets::Assets::get(section.icon()).is_some(),
                 "{section:?} points at a missing icon"
             );
+        }
+    }
+
+    #[test]
+    fn the_palette_offers_no_mcp_page_and_no_command_answers_to_mcp() {
+        let automations = COMMANDS
+            .iter()
+            .find(|command| command.label == "Automations")
+            .expect("the scripting help entry");
+        assert!(
+            crate::app::command_palette::matcher::match_entry(
+                automations.label,
+                None,
+                automations.keywords,
+                "mcp"
+            )
+            .is_none()
+        );
+        for command in COMMANDS {
+            assert!(
+                !command.label.to_lowercase().contains("mcp")
+                    && !command.keywords.to_lowercase().contains("mcp"),
+                "{}",
+                command.label
+            );
+        }
+        for (label, _) in SETTINGS_PAGES {
+            assert!(!label.to_lowercase().contains("mcp"), "{label}");
         }
     }
 

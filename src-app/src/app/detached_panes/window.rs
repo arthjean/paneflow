@@ -11,6 +11,7 @@ use super::DetachedPanePlacement;
 
 const MIN_WIDTH: f32 = 420.;
 const MIN_HEIGHT: f32 = 280.;
+const TITLE_BAR_HEIGHT: Pixels = px(44.);
 
 pub(crate) struct DetachedPaneWindow {
     pane: Entity<Pane>,
@@ -82,7 +83,9 @@ impl PaneFlowApp {
                     title: None,
                     appears_transparent: true,
                     #[cfg(target_os = "macos")]
-                    traffic_light_position: Some(point(px(12.), px(12.))),
+                    traffic_light_position: Some(
+                        crate::window_chrome::traffic_lights::origin_centered_in(TITLE_BAR_HEIGHT),
+                    ),
                     ..Default::default()
                 }),
                 app_owns_titlebar_drag: true,
@@ -174,13 +177,9 @@ impl PaneFlowApp {
                 let close_owner = owner.clone();
                 let close_pane = content.clone();
                 window.on_window_should_close(cx, move |_, cx| {
-                    if close_owner
+                    close_owner
                         .update(cx, |owner, cx| owner.reattach_pane(&close_pane, cx))
                         .is_err()
-                    {
-                        return true;
-                    }
-                    false
                 });
                 view.update(cx, |_, cx| {
                     cx.observe_window_bounds(window, |this, window, cx| {
@@ -192,13 +191,7 @@ impl PaneFlowApp {
                                     placement.bounds = bounds;
                                 }
                             });
-                            this.bounds_save = Some(cx.spawn(async move |this, cx| {
-                                smol::Timer::after(std::time::Duration::from_millis(300)).await;
-                                let _ = this.update(cx, |this, cx| {
-                                    let _ =
-                                        this.owner.update(cx, |owner, cx| owner.save_session(cx));
-                                });
-                            }));
+                            this.save_bounds_later(cx);
                         }
                     })
                     .detach();
@@ -214,13 +207,13 @@ impl PaneFlowApp {
             });
             cx.notify();
         });
+        self.set_detached_through_model(&pane, true, cx);
         if restored_bounds.is_none() {
             source.blur(cx);
             if let Some(root) = self.nav_root() {
                 root.focus_first(source, cx);
             }
         }
-        self.save_session(cx);
         cx.notify();
         Ok(())
     }
@@ -250,6 +243,17 @@ fn fit_bounds(proposed: Bounds<Pixels>, visible: Bounds<Pixels>) -> Bounds<Pixel
         ),
         size(px(width), px(height)),
     )
+}
+
+impl DetachedPaneWindow {
+    fn save_bounds_later(&mut self, cx: &mut Context<Self>) {
+        self.bounds_save = Some(cx.spawn(async move |this, cx| {
+            smol::Timer::after(std::time::Duration::from_millis(300)).await;
+            let _ = this.update(cx, |this, cx| {
+                let _ = this.owner.update(cx, |owner, cx| owner.save_session(cx));
+            });
+        }));
+    }
 }
 
 impl Render for DetachedPaneWindow {
@@ -344,7 +348,7 @@ impl Render for DetachedPaneWindow {
             .window_control_area(WindowControlArea::Drag)
             .flex()
             .items_center()
-            .h(px(44.))
+            .h(TITLE_BAR_HEIGHT)
             .flex_none()
             .gap(px(12.))
             .pl(px(if cfg!(target_os = "macos") { 80. } else { 7. }))
@@ -408,6 +412,13 @@ impl Render for DetachedPaneWindow {
                     .border_color(shell_background)
                     .child(self.pane.clone()),
             );
+        #[cfg(target_os = "linux")]
+        let backdrop_background =
+            if crate::window_chrome::linux_backdrop::paints_opaque_base(window) {
+                crate::window_chrome::linux_backdrop::opaque_over_black(backdrop_background)
+            } else {
+                backdrop_background
+            };
         crate::window_chrome::csd::client_side_window_shell(
             content,
             window,

@@ -113,6 +113,63 @@ are the two `paths_*` cases (now 0), `keystroke_3_7mb_plain` (4.05 back to
 4.0) and `pipeline_corpus_mib_s` (3.83 to 3.54, grapheme clustering since
 `38726003`) ([summary](results/gpui-bump-703b5ac3-2026-11-16.md)).
 
+Since 2026-11-25, `editor`, `tree` and `startup` of `linux-x86_64` point at
+`226032bf`, a clean tree whose code is that of the GPUI upgrade to
+`zed@c016f436` (US-001 to US-004 of `tasks/prd-gpui-c016f436-upgrade.md`), from
+`--set-baseline` runs on the Fedora machine (CPU share 0.99 for the two
+in-process suites). `terminal` stays at `650569c4`: `scripts/bench-terminal.sh
+--set-baseline` refuses every run of the current suite, whose CPU share reads
+0.88 to 0.89 on both pins since `e26aec3d` added the
+`layout_split_request_to_updated_layout` case, so no timing baseline can be
+recorded until that case leaves the CPU-share window or the threshold is
+revisited. The allocation baselines are unchanged: interleaved runs against
+`a3f53dbb`, the commit before the upgrade, give the same allocation columns
+except `shape_cold_60_rows`, 960 bytes more per iteration (0.05 %), and put
+every timing within 3.5 % of the old pin
+([summary](results/gpui-bump-c016f436-2026-11-25.md)).
+
+Since 2026-12-03, `terminal` of `linux-x86_64` points at `9aab0c1a`, from a
+`--set-baseline` run on a clean tree on the Fedora machine (CPU share 0.99)
+([result](results/20261203T205328Z-9aab0c1ac4a9.json)). That commit measures
+the CPU share before `layout_split_request_to_updated_layout` starts its child
+process, and adds the user scrolling cases of US-007 of
+`tasks/prd-smooth-pane-scrolling.md`: `user_scroll_fraction_220x60` (30 ns,
+0 row layouts per frame) and `user_scroll_row_cross_220x60_overscan_3x3`
+(renamed `..._overscan_10x10` by US-026, see below)
+(576.6 us, 61 row layouts per frame). Against `650569c4`, every other timing
+moved between -11.6 % and +8.7 % with the same allocations.
+
+Since 2026-12-04, `terminal-alloc` of `linux-x86_64` points at `a65de7d6`, from
+`scripts/perf-gates.sh --refresh-alloc-baselines` on a clean tree, so the
+allocation gates measure the two user scrolling cases of US-007. Every
+allocation column already recorded came back unchanged; the run shared the
+machine with other builds (CPU share 0.67), so its timing columns, which no
+gate reads, are not a comparison.
+
+Since 2026-12-04, `terminal-alloc` of `linux-x86_64` points at `e9dd1530`
+(US-026 of `tasks/prd-smooth-pane-scrolling.md`), from
+`scripts/perf-gates.sh --refresh-alloc-baselines` on a clean tree (CPU share
+0.99). The row-cross case lays out the {10, 10} smooth scroll overscan on both
+sides, as the element does since EP-004, and is renamed
+`user_scroll_row_cross_220x60_overscan_10x10`: 1802 allocations and 1,193,952
+bytes per row crossed, 80 row layouts per frame, against 1259, 382,584 and 61
+with the single row above of US-007. `user_scroll_fraction_220x60` still lays
+out 0 rows and allocates nothing. Every other allocation column came back
+unchanged. Both cases also have their own budgets in
+`crates/paneflow-host/tests/persistent_baseline/gates.rs`.
+
+Since 2026-11-26, `startup` of `linux-x86_64` points at `0cca9fa3`, the commit
+that drops the third embedded helper (US-016 of `tasks/prd-mcp-removal.md`): the
+`bridge_extracted` mark became `helpers_extracted`, which now covers two
+helpers and measures 6.7 to 7.0 ms against 7.3 to 7.5 ms before. The first
+frame of every scenario reads 39 to 51 ms above the `226032bf` baseline, and
+the whole difference sits in two steps the removal does not touch:
+`window_created` (36 to 47 ms, the GPU window from the compositor) and
+`login_shell_env_loaded` (10 ms in the three scenarios that spawn the login
+shell). Two earlier runs that day, under a load average of 6 to 9 from other
+work on the machine, spread wider (p95 up to 619 ms); the recorded run started
+at a load average under 2.
+
 The first three suites share one harness, `src-app/src/bench_harness.rs`: the metric
 type, the timing helpers, the JSON document, the comparison table, and the
 single `#[global_allocator]` the test binary installs. That allocator counts
@@ -648,6 +705,135 @@ With that rule no run would reach the 90 % calibration of the promotion
 criterion, so the A/A now bounds the p50s, and each p95 is judged only where
 its own A/A holds.
 
+## Browser latency A/B
+
+`scripts/latency-ab.sh` measures what a browser tab costs the terminal's
+keystroke latency in a live window, by the method of TD-17 in
+`tasks/prd-agents-browser.md`. It is not a performance gate: it needs a real
+compositor and a real GPU, so it runs on a development machine, never in CI,
+and it judges one arm against another rather than against a budget.
+
+```bash
+scripts/latency-ab.sh                    # 9 control runs and 9 cpu runs, seeded from the clock
+scripts/latency-ab.sh --path gpu         # 9 control runs and 9 gpu runs
+scripts/latency-ab.sh --path gpu --x11   # the same, with the window as an X11 client
+scripts/latency-ab.sh --path redraw      # 9 control runs and 9 runs that redraw the window at 30 frames per second
+scripts/latency-ab.sh --path cpu --container pane   # every run's browser in a pane beside the terminal
+scripts/latency-ab.sh --seed 20261125    # the same schedule again
+scripts/latency-ab.sh --control 6 --cpu 2 --no-build
+```
+
+`--cpu N` sets the number of runs of the path, whichever `--path` names.
+`--container` chooses where every run of the campaign shows its browser:
+`dock` (the default) or `pane`, which splits the terminal's pane with a
+browser pane on its right, so the terminal keeps the same size in both arms.
+Each run's report records its `container`, `rule.json` names the campaign's,
+and a run in another container than the campaign's makes it `invalid`.
+Without `--x11` the window is a native client of the session's display
+server (Wayland under GNOME); with it the window runs without
+`WAYLAND_DISPLAY`, so GPUI opens it on the X display, which is XWayland under
+GNOME.
+
+Each run starts the debug build on a fresh `PANEFLOW_HOME`
+(`~/.paneflow-dev-latency-ab-*`, deleted after the run with its host and
+worker stopped) in an empty folder that is not a repository, with
+`PANEFLOW_LATENCY_PROBE=1` and the harness of `src-app/src/latency_harness.rs`,
+which exists in debug builds only. The harness opens a shell tab, then the
+arm, and types into its own terminal through `Window::dispatch_keystroke`, so
+no input reaches any other window: five warm-up pairs of `z` and backspace,
+then ten rounds of 104 letters at 45 ms intervals and `ctrl-u`, 1050
+keystrokes, so the 99th percentile of a run rests on about ten samples and
+that of an arm on about a hundred. One sample
+per keystroke runs from the terminal's key handler to the end of its paint.
+
+| Arm | What the window shows | What the host does |
+|---|---|---|
+| `control` | the dock on the Changes tab of the empty folder, or with `--container pane` an empty browser pane | plays the video in a tab that is not displayed, as for an agent |
+| `cpu` | the container on the video tab, through the CPU path | plays the video and sends every frame through shared memory |
+| `gpu` | the container on the video tab, through the GPU path | plays the video on Chromium's X11 backend with ANGLE on Vulkan and sends every frame as a dmabuf |
+| `redraw` | no page (the dock, or an empty browser pane); the window redraws itself 30 times per second, the video's frame rate, as EP-001's diagnostic campaign did | nothing: no host runs |
+
+The `redraw` arm tells the window's redraw cost from the transport's: a
+`redraw` campaign that regresses while a `gpu` campaign whose tab sat in the
+subsurface does not names the redraw as the cause.
+
+Both arms open the dock at the same width, so the terminal has the same size,
+and every run's home sets `browser.gpu_presentation` to the path's value, so
+the control runs of a gpu campaign start the host the way the gpu runs do.
+A `gpu` run whose tab ends on the CPU path, by fallback, makes the campaign
+`invalid`: the report of each run records the path its tab was drawn on.
+Each report also records how its tab was composed (`composition`:
+`subsurface` when the compositor showed the page in a surface of its own,
+`window` when the window drew it, with `composition_reason`, or none for a
+run without a displayed tab) and the window's root renders per second
+(`root_renders_per_second`). A `cpu` or `gpu` run on a native Wayland window
+whose tab was not composed in the subsurface makes the campaign `invalid`.
+
+While the self-typing harness types, the window renders its root view about
+45 times per second on a native Wayland window with no page displayed on the
+desktop, and about 23 times per second in headless GNOME Shell (the `control`
+arm, measured on 2026-11-26), whichever the container. The expected rate of
+every other arm, on a native Wayland window:
+
+| Arm | Expected root renders per second |
+|---|---|
+| `control` | the reference: the typing alone |
+| `cpu` | the control's rate: the page sits below the window in a `wl_shm` subsurface and its frames never wake the window |
+| `gpu` | the control's rate: the same, with dmabuf buffers |
+| `redraw` | the control's rate plus up to 30, one root render per redraw the arm asks for |
+
+On an X11 window the page is drawn by the window, which adds about one root
+render per page frame in the `cpu` and `gpu` arms (64 to 68 per second on the
+desktop for the 30 frames per second video), so the root-render rule below
+judges native Wayland windows only.
+The video page, `scripts/latency-ab/video.html`, plays
+`crates/paneflow-browser-host/tests/fixtures/clip.webm` from a local server
+and writes the decoded frame count to its title every 10 seconds, which every
+run records; the title changes that rarely so that redrawing the displayed
+tab's title stays out of the root-render count (written every 500 ms, it
+added about half a root render per second to the path's runs until
+2026-11-26).
+
+Before the first run the script writes `rule.json` under
+`target/latency-ab/<stamp>/`: the regression rule, the method, the seed, the
+interleaved schedule (each block shuffles its control runs with one run of
+the path), the commit and whether the tree is dirty. After the last run
+`scripts/latency-ab/verdict.py` writes `verdict.json`. The arm (`cpu`, `gpu`
+or `redraw`) passes only when it is shown non-inferior to the control: for
+the median, the 95th and the 99th percentile of the keystroke latency, the
+ratio arm over control must stay at or under its margin (1.10, 1.10 and 1.20,
+`noninferiority.margins` in `rule.json`) at its one-sided 95 % upper
+confidence bound. The bound comes from a hierarchical bootstrap of 2000
+resamples: the runs of each arm are drawn with replacement, then the
+keystrokes within each drawn run, because keystrokes of one run share its
+process and are not independent. The burden of proof is on the arm: a
+campaign too noisy to bound the ratio fails, it does not pass. Margins are
+ratios so that one rule holds on the desktop (a control median about
+3.5 ms, so 1.10 allows about 0.35 ms) and in headless GNOME Shell, where
+frame pacing raises every latency about sevenfold. The verdict also reports
+the shift function, the ratio and its interval at every decile, for
+information.
+
+On a native Wayland window two exact invariants are judged apart. The arm
+regresses when any of its runs renders the root view more than 5 % more
+often per second than the most frequent control run (`root_render_margin`),
+and a `cpu` or `gpu` arm regresses when any of its runs hands the window a
+page frame during the recording (`page_frames_to_window`, counted by the
+frame router; it is 0 whenever the page sits in the subsurface).
+
+Campaigns registered before 2026-11-26 evening (without `noninferiority` in
+their `rule.json`) are judged by their own rule: a run median above the
+largest control median or a 99th percentile above the largest control 99th
+percentile. With three runs of the arm against nine controls, an unchanged
+build holds the largest of twelve values with probability 3/12 per
+statistic, so that rule flagged most campaigns.
+`python3 scripts/latency-ab/test_verdict.py` checks the verdict on synthetic
+campaigns. A run with an error,
+fewer than `min_samples` samples (1000; 300 under the earlier rule), or a
+video that did not play makes the campaign `invalid`, and no run is repeated
+or dropped. Under the earlier rule, a bootstrap 95 % interval of the pooled
+median difference is reported for information and never decides.
+
 ## Persistent session suite
 
 The suite is the ignored integration test `persistent_session_baseline` in
@@ -966,8 +1152,8 @@ Nested counters are addressed with dots, for example
 
 `system.counters` sits next to `system.identify` in the IPC server: same
 connection checks, served on the connection thread, listed in
-`system.capabilities`. The helper binaries (`paneflow-shim`,
-`paneflow-ai-hook`, `paneflow-mcp`) do not depend on these crates. The cost
+`system.capabilities`. The helper binaries (`paneflow-shim` and
+`paneflow-ai-hook`) do not depend on these crates. The cost
 bound is the ignored test
 `work_counters::tests::an_increment_costs_less_than_fifty_nanoseconds_in_release`:
 
@@ -1601,7 +1787,9 @@ are deterministic, moved with it.
 The run measures its own CPU share over the timed scenarios (process CPU time
 divided by wall time, recorded as `cpu_share` in the result). The scenarios
 are single-threaded and never sleep, so an uncontended run reports close to
-1.0. A run that prints `PANEFLOW_BENCH_WARNING` got less than 90% of a core:
+1.0. The terminal suite's `layout_split_request_to_updated_layout` case runs
+in a child process whose CPU time the parent does not see, so it runs after
+the window closes. A run that prints `PANEFLOW_BENCH_WARNING` got less than 90% of a core:
 something else was competing, its timings are inflated, and it should not be
 published as a comparison.
 
@@ -1710,8 +1898,11 @@ developer's real session. One untimed warm-up launch per scenario absorbs whatev
 creates on first run; the timed launches that follow
 (`PANEFLOW_BENCH_STARTUP_RUNS`, default 10) therefore measure a second launch.
 The suite refuses a debug binary unless `PANEFLOW_BENCH_ALLOW_DEBUG` is set.
-`PANEFLOW_BENCH_EXE` overrides the binary path, which otherwise resolves to
-`paneflow` next to the test binary's profile directory.
+`PANEFLOW_BENCH_EXE` names the app binary and is required: the scripts set it to
+the `paneflow` executable Cargo reports for the build they just ran. Since Rust
+1.100, Cargo puts test binaries under
+`<build-dir>/<profile>/build/<package>/<hash>/out/`, so the test binary's own
+location no longer tells where the app was built.
 
 | Metric | Unit | What it captures |
 |---|---|---|
@@ -1722,3 +1913,71 @@ The mark names are the metric names, so adding a mark adds a metric and the
 comparison table reports it as new. The `cpu_share` field is `null`, not
 measured, for this suite: the timed work happens in a child process, so the
 harness cannot attribute a core share to it.
+
+## Worker suite
+
+`scripts/bench-worker.sh` (or `.ps1`) runs
+`src-app/tests/worker_round_trip.rs::worker_round_trip_benchmark` under the
+`gates` profile and writes `bench/results/worker-<stamp>-<sha>.json`. It
+measures the two costs the layout authority in the worker depends on
+(assumption A3 of `tasks/prd-lua-scripting.md`):
+
+- **Round trip.** 1,000 `worker.hello` requests on one open connection to a
+  worker started from the built `paneflow` binary, after 50 warm-up
+  requests. The result records the median, the 95th percentile and the
+  maximum in microseconds.
+- **Replacement.** 20 replacements through `ensure_worker_running`, each with
+  a copy of the binary that carries another build id, which is what an update
+  does: drain the running worker, start the new one, wait for it to answer. A
+  probe thread opens a connection every millisecond, and each replacement's
+  outage is the time between the last answer of the retiring worker and the
+  first answer of its successor. The result records the median and the
+  maximum in milliseconds.
+
+Each measurement runs twice; when the two medians differ by more than 10 %,
+both are discarded and the pair is repeated, up to five times. The `runs`
+object of each measurement lists the discarded pairs. The suite gates
+nothing: `crates/paneflow-host/tests/persistent_baseline/gates.rs` holds no
+worker budget. `scripts/perf-gates.sh` also runs it and leaves
+`worker.json` in the `perf-gates` artifact, so the perf-gate runner class
+records the two numbers on every run; a failed or noisy measurement there
+is a warning, never a failed job.
+
+### Measurement of 2026-11-21 (US-050)
+
+Fedora, Linux x86_64, `gates` profile, `bench/results/worker-20261121T080347Z-884c18586846.json`
+(the tracked tree held only the suite itself):
+
+| Measurement | Median | p95 | Max |
+|---|---|---|---|
+| No-op round trip | 17.1 µs | 19.2 µs | 31.3 µs |
+| Endpoint outage during a replacement | 141.6 ms | | 145.9 ms |
+
+The round trip pair was discarded twice (spreads of 18.8 % and 18.4 %)
+before the third pair agreed; the replacement pair agreed on the first
+attempt.
+
+The perf-gate runner class (GitHub `ubuntu-24.04`, Linux x86_64, `gates`
+profile) ran the suite at `552e5076` in the `Performance gates` job of
+`run_tests.yml`, `bench/results/worker-20261121T102500Z-552e5076bb3d.json`:
+
+| Measurement | Median | p95 | Max |
+|---|---|---|---|
+| No-op round trip | 14.9 µs | 17.9 µs | 53.2 µs |
+| Endpoint outage during a replacement | 148.8 ms | | 150.5 ms |
+
+Both pairs agreed on the first attempt. The medians and the p95 match the Fedora ones
+within 15 %, so the reading against A3 below holds for the runner class.
+
+Against A3: one 60 Hz frame is 16,667 µs, so even the slowest no-op round
+trip took 0.2 % of a frame. A layout op's acknowledgement carries a larger
+payload than `worker.hello` (the op, then the revision and its events), but
+no measured cost comes within two orders of magnitude of a frame, and the
+window never waits for it anyway: every op is applied to the window's own
+model first (D7). A replacement leaves the endpoint silent for about 140 ms,
+which is longer than a frame: a gesture made during it is applied locally and
+reaches the worker on reconnection, which is the behavior US-054 specifies.
+
+Proposed budgets, for Arthur to accept before any enters `gates.rs`: a no-op
+round trip p95 at or below 1 ms, and a replacement outage at or below 1 s at
+its maximum, both measured on the perf-gate runner class.

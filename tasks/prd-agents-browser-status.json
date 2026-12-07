@@ -1,552 +1,1140 @@
 {
   "prd": {
     "file": "tasks/prd-agents-browser.md",
-    "title": "Navigateur intégré au dock Agents",
-    "created_at": "2026-09-05",
-    "status": "READY"
+    "title": "A browser inside Paneflow that an agent can drive",
+    "created_at": "2026-11-24",
+    "status": "IN_PROGRESS"
   },
   "epics": [
     {
       "id": "EP-001",
-      "title": "Qualifier le moteur, le GPU et les plateformes",
-      "status": "TODO",
+      "title": "Kill tests on Linux",
+      "status": "DONE",
       "priority": "P0",
-      "stories_total": 5,
-      "stories_done": 0
+      "stories_total": 7,
+      "stories_done": 7
     },
     {
       "id": "EP-002",
-      "title": "Construire la frontière navigateur et ses adaptateurs",
-      "status": "TODO",
+      "title": "The browser host and its private protocol",
+      "status": "DONE",
       "priority": "P0",
       "stories_total": 6,
-      "stories_done": 0
+      "stories_done": 6
     },
     {
       "id": "EP-003",
-      "title": "Intégrer le navigateur au dock Agents",
-      "status": "TODO",
+      "title": "Agent control",
+      "status": "DONE",
       "priority": "P0",
-      "stories_total": 6,
-      "stories_done": 0
+      "stories_total": 9,
+      "stories_done": 9
     },
     {
       "id": "EP-004",
-      "title": "Compléter les comportements web et la récupération",
-      "status": "TODO",
+      "title": "The browser surface",
+      "status": "DONE",
       "priority": "P0",
-      "stories_total": 6,
-      "stories_done": 0
+      "stories_total": 8,
+      "stories_done": 8
     },
     {
       "id": "EP-005",
-      "title": "Distribuer et qualifier les packages",
-      "status": "TODO",
-      "priority": "P0",
-      "stories_total": 5,
-      "stories_done": 0
+      "title": "GPU presentation on Linux",
+      "status": "DONE",
+      "priority": "P1",
+      "stories_total": 13,
+      "stories_done": 13
     },
     {
       "id": "EP-006",
-      "title": "Ajouter les interactions agent sous contrôle du workspace",
-      "status": "TODO",
-      "priority": "P1",
+      "title": "Runtime delivery",
+      "status": "DONE",
+      "priority": "P0",
       "stories_total": 4,
+      "stories_done": 4
+    },
+    {
+      "id": "EP-010",
+      "title": "The engine built from source and the first runtime release",
+      "status": "DONE",
+      "priority": "P0",
+      "stories_total": 6,
+      "stories_done": 6,
+      "stories_in_review": 0,
+      "stories_blocked": 0
+    },
+    {
+      "id": "EP-011",
+      "title": "The runtime as system packages on Linux",
+      "status": "DONE",
+      "priority": "P0",
+      "stories_total": 5,
+      "stories_done": 5,
+      "stories_in_review": 0,
+      "stories_blocked": 0
+    },
+    {
+      "id": "EP-007",
+      "title": "macOS code paths",
+      "status": "DONE",
+      "priority": "P0",
+      "stories_total": 3,
+      "stories_done": 3
+    },
+    {
+      "id": "EP-008",
+      "title": "macOS tests and validation",
+      "status": "DONE",
+      "priority": "P0",
+      "stories_total": 5,
+      "stories_done": 5
+    },
+    {
+      "id": "EP-013",
+      "title": "Windows code paths",
+      "status": "IN_REVIEW",
+      "priority": "P0",
+      "stories_total": 4,
+      "stories_done": 0,
+      "stories_in_review": 4,
+      "stories_blocked": 0
+    },
+    {
+      "id": "EP-009",
+      "title": "Windows tests and validation",
+      "status": "TODO",
+      "priority": "P0",
+      "stories_total": 5,
       "stories_done": 0
     }
   ],
   "stories": [
     {
       "id": "US-001",
-      "title": "Établir le protocole de mesure et les fixtures",
+      "title": "Pin the engine",
       "epic": "EP-001",
+      "status": "DONE",
       "priority": "P0",
-      "size": "M",
       "blocked_by": [],
-      "status": "TODO",
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-11-24T22:26:51+01:00",
+      "completed_at": "2026-11-25",
+      "reviewed_at": "2026-11-25"
     },
     {
       "id": "US-002",
-      "title": "Valider l’hypothèse GPU sur Linux natif",
+      "title": "Kill test 1, shared textures under Wayland and X11",
       "epic": "EP-001",
+      "status": "DONE",
       "priority": "P0",
-      "size": "L",
       "blocked_by": [
         "US-001"
       ],
-      "status": "TODO",
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-11-24T22:26:51+01:00",
+      "completed_at": "2026-11-25",
+      "reviewed_at": "2026-11-25"
     },
     {
       "id": "US-003",
-      "title": "Valider l’hypothèse GPU et sandbox sur macOS",
+      "title": "Kill test 2, a frame crosses two processes into a GPUI rectangle",
       "epic": "EP-001",
+      "status": "DONE",
       "priority": "P0",
-      "size": "L",
       "blocked_by": [
-        "US-001"
+        "US-002"
       ],
-      "status": "TODO",
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-11-24T23:01:19+01:00",
+      "completed_at": "2026-11-25",
+      "reviewed_at": "2026-11-25"
     },
     {
       "id": "US-004",
-      "title": "Valider l’hypothèse GPU et bootstrap Windows",
+      "title": "Kill test 3, an agent finds planted defects with no port open",
       "epic": "EP-001",
+      "status": "DONE",
       "priority": "P0",
-      "size": "L",
       "blocked_by": [
         "US-001"
       ],
-      "status": "TODO",
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-11-24T22:35:03+01:00",
+      "completed_at": "2026-11-25",
+      "reviewed_at": "2026-11-25"
     },
     {
       "id": "US-005",
-      "title": "Prononcer le GO et figer le contrat de compatibilité",
+      "title": "Measure the CPU path",
       "epic": "EP-001",
+      "status": "DONE",
       "priority": "P0",
-      "size": "M",
       "blocked_by": [
-        "US-002",
-        "US-003",
-        "US-004"
+        "US-003"
       ],
-      "status": "TODO",
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-11-24T23:01:19+01:00",
+      "completed_at": "2026-11-25",
+      "reviewed_at": "2026-11-25"
     },
     {
       "id": "US-006",
-      "title": "Définir les identités et le protocole privé navigateur",
-      "epic": "EP-002",
+      "title": "Survey the Chromium sandbox on Linux install formats",
+      "epic": "EP-001",
+      "status": "DONE",
       "priority": "P0",
-      "size": "M",
       "blocked_by": [
-        "US-005"
+        "US-001"
       ],
-      "status": "TODO",
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-11-24T23:01:19+01:00",
+      "completed_at": "2026-11-25",
+      "reviewed_at": "2026-11-25"
     },
     {
       "id": "US-007",
-      "title": "Superviser le host et le cycle CEF",
-      "epic": "EP-002",
+      "title": "Record the verdict",
+      "epic": "EP-001",
+      "status": "DONE",
       "priority": "P0",
-      "size": "L",
       "blocked_by": [
+        "US-002",
+        "US-003",
+        "US-004",
+        "US-005",
         "US-006"
       ],
-      "status": "TODO",
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-11-25T03:57:00+01:00",
+      "completed_at": "2026-11-25",
+      "reviewed_at": "2026-11-25"
     },
     {
       "id": "US-008",
-      "title": "Industrialiser la présentation GPU Linux",
+      "title": "Define the private protocol",
       "epic": "EP-002",
+      "status": "DONE",
       "priority": "P0",
-      "size": "L",
       "blocked_by": [
-        "US-006",
         "US-007"
       ],
-      "status": "TODO",
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-11-25T08:59:58+01:00",
+      "completed_at": "2026-11-25",
+      "reviewed_at": "2026-11-25"
     },
     {
       "id": "US-009",
-      "title": "Industrialiser la présentation GPU macOS",
+      "title": "Build the host crate outside the workspace",
       "epic": "EP-002",
+      "status": "DONE",
       "priority": "P0",
-      "size": "L",
       "blocked_by": [
-        "US-006",
-        "US-007"
+        "US-008"
       ],
-      "status": "TODO",
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-11-25T09:08:13+01:00",
+      "completed_at": "2026-11-25",
+      "reviewed_at": "2026-11-25"
     },
     {
       "id": "US-010",
-      "title": "Industrialiser la présentation GPU Windows",
+      "title": "Supervise the host",
       "epic": "EP-002",
+      "status": "DONE",
       "priority": "P0",
-      "size": "L",
       "blocked_by": [
-        "US-006",
-        "US-007"
+        "US-009"
       ],
-      "status": "TODO",
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-11-25T09:29:54+01:00",
+      "completed_at": "2026-11-25",
+      "reviewed_at": "2026-11-25"
     },
     {
       "id": "US-011",
-      "title": "Gérer les profils persistants et leur verrouillage",
+      "title": "Bridge CDP inside the host",
       "epic": "EP-002",
+      "status": "DONE",
       "priority": "P0",
-      "size": "M",
       "blocked_by": [
-        "US-006",
-        "US-007"
+        "US-010"
       ],
-      "status": "TODO",
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-11-25T09:29:54+01:00",
+      "completed_at": "2026-11-25",
+      "reviewed_at": "2026-11-25"
     },
     {
       "id": "US-012",
-      "title": "Ouvrir le dock indépendamment de Git",
-      "epic": "EP-003",
+      "title": "Keep one profile per workspace",
+      "epic": "EP-002",
+      "status": "DONE",
       "priority": "P0",
-      "size": "M",
       "blocked_by": [
-        "US-006"
+        "US-010"
       ],
-      "status": "TODO",
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-11-25T09:29:54+01:00",
+      "completed_at": "2026-11-25",
+      "reviewed_at": "2026-11-25"
     },
     {
       "id": "US-013",
-      "title": "Construire les onglets et la barre de navigation",
-      "epic": "EP-003",
+      "title": "Enforce origins, schemes and permissions in the host",
+      "epic": "EP-002",
+      "status": "DONE",
       "priority": "P0",
-      "size": "L",
       "blocked_by": [
-        "US-008",
-        "US-009",
-        "US-010",
-        "US-011",
-        "US-012"
+        "US-011"
       ],
-      "status": "TODO",
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-11-25T09:29:54+01:00",
+      "completed_at": "2026-11-25",
+      "reviewed_at": "2026-11-25"
     },
     {
       "id": "US-014",
-      "title": "Router les URL et les services vers le bon propriétaire",
+      "title": "Declare the browser methods and the browser right",
       "epic": "EP-003",
+      "status": "DONE",
       "priority": "P0",
-      "size": "M",
       "blocked_by": [
-        "US-012",
-        "US-013"
+        "US-011"
       ],
-      "status": "TODO",
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-11-25T10:17:28+01:00",
+      "completed_at": "2026-11-25",
+      "reviewed_at": "2026-11-25"
     },
     {
       "id": "US-015",
-      "title": "Transmettre input, IME et raccourcis sans fuite de focus",
+      "title": "Open, list, navigate and close tabs with an owner",
       "epic": "EP-003",
+      "status": "DONE",
       "priority": "P0",
-      "size": "L",
       "blocked_by": [
-        "US-013"
+        "US-014"
       ],
-      "status": "TODO",
       "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "completed_at": "2026-11-25",
+      "reviewed_at": "2026-11-25"
     },
     {
       "id": "US-016",
-      "title": "Rendre la navigation accessible et adaptée au zoom",
+      "title": "Return one grouped snapshot",
       "epic": "EP-003",
+      "status": "DONE",
       "priority": "P0",
-      "size": "L",
       "blocked_by": [
-        "US-013",
         "US-015"
       ],
-      "status": "TODO",
       "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "completed_at": "2026-11-25",
+      "reviewed_at": "2026-11-25"
     },
     {
       "id": "US-017",
-      "title": "Sauvegarder les onglets et restaurer à la demande",
+      "title": "Act on elements by reference and wait for conditions",
       "epic": "EP-003",
+      "status": "DONE",
       "priority": "P0",
-      "size": "M",
       "blocked_by": [
-        "US-011",
-        "US-012",
-        "US-013"
+        "US-016"
       ],
-      "status": "TODO",
       "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "completed_at": "2026-11-25",
+      "reviewed_at": "2026-11-25"
     },
     {
       "id": "US-018",
-      "title": "Gérer visibilité, limites et mise en veille explicite",
-      "epic": "EP-004",
+      "title": "Read console, network and a screenshot on demand",
+      "epic": "EP-003",
+      "status": "DONE",
       "priority": "P0",
-      "size": "M",
       "blocked_by": [
-        "US-013",
-        "US-017"
+        "US-016"
       ],
-      "status": "TODO",
       "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "completed_at": "2026-11-25",
+      "reviewed_at": "2026-11-25"
     },
     {
       "id": "US-019",
-      "title": "Récupérer les pannes et borner la fermeture",
-      "epic": "EP-004",
-      "priority": "P0",
-      "size": "M",
+      "title": "Evaluate JavaScript behind an approval",
+      "epic": "EP-003",
+      "status": "DONE",
+      "priority": "P1",
       "blocked_by": [
-        "US-007",
-        "US-008",
-        "US-009",
-        "US-010",
-        "US-018"
+        "US-017",
+        "US-020"
       ],
-      "status": "TODO",
       "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "completed_at": "2026-11-25",
+      "reviewed_at": "2026-11-25"
     },
     {
       "id": "US-020",
-      "title": "Appliquer la politique d’origines et de permissions",
-      "epic": "EP-004",
+      "title": "Ask the user before an agent acts on a new site",
+      "epic": "EP-003",
+      "status": "DONE",
       "priority": "P0",
-      "size": "L",
       "blocked_by": [
-        "US-011",
-        "US-013",
-        "US-019"
+        "US-015",
+        "US-013"
       ],
-      "status": "TODO",
       "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "completed_at": "2026-11-25",
+      "reviewed_at": "2026-11-25"
     },
     {
       "id": "US-021",
-      "title": "Prendre en charge les dialogues, fichiers et fenêtres web",
-      "epic": "EP-004",
+      "title": "Expose the tools through MCP and the CLI",
+      "epic": "EP-003",
+      "status": "DONE",
       "priority": "P0",
-      "size": "L",
-      "blocked_by": [
-        "US-015",
-        "US-018",
-        "US-020"
-      ],
-      "status": "TODO",
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
-    },
-    {
-      "id": "US-022",
-      "title": "Exposer DevTools avec les API publiques CEF",
-      "epic": "EP-004",
-      "priority": "P1",
-      "size": "L",
-      "blocked_by": [
-        "US-013",
-        "US-015",
-        "US-020"
-      ],
-      "status": "TODO",
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
-    },
-    {
-      "id": "US-023",
-      "title": "Qualifier les parcours web et les frontières de sécurité",
-      "epic": "EP-004",
-      "priority": "P0",
-      "size": "M",
       "blocked_by": [
         "US-016",
         "US-017",
-        "US-018",
+        "US-018"
+      ],
+      "started_at": null,
+      "completed_at": "2026-11-25",
+      "reviewed_at": "2026-11-25"
+    },
+    {
+      "id": "US-022",
+      "title": "Prove the loop with a real agent",
+      "epic": "EP-003",
+      "status": "DONE",
+      "priority": "P0",
+      "blocked_by": [
         "US-019",
         "US-020",
-        "US-021",
-        "US-022"
+        "US-021"
       ],
-      "status": "TODO",
       "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "completed_at": "2026-11-25",
+      "reviewed_at": "2026-11-25"
+    },
+    {
+      "id": "US-023",
+      "title": "Open the dock without a Git snapshot",
+      "epic": "EP-004",
+      "status": "DONE",
+      "priority": "P0",
+      "blocked_by": [
+        "US-010"
+      ],
+      "started_at": "2026-11-25T12:22:01+01:00",
+      "completed_at": "2026-11-26",
+      "reviewed_at": "2026-11-26T11:05:00+01:00"
     },
     {
       "id": "US-024",
-      "title": "Embarquer le runtime dans les packages Linux",
-      "epic": "EP-005",
+      "title": "Add the browser chrome",
+      "epic": "EP-004",
+      "status": "DONE",
       "priority": "P0",
-      "size": "L",
       "blocked_by": [
-        "US-005",
-        "US-007",
-        "US-008"
+        "US-025"
       ],
-      "status": "TODO",
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-11-25T12:22:01+01:00",
+      "completed_at": "2026-11-26",
+      "reviewed_at": "2026-11-26T11:05:00+01:00"
     },
     {
       "id": "US-025",
-      "title": "Signer et notariser le bundle macOS complet",
-      "epic": "EP-005",
+      "title": "Present frames through the CPU path",
+      "epic": "EP-004",
+      "status": "DONE",
       "priority": "P0",
-      "size": "L",
       "blocked_by": [
-        "US-005",
-        "US-007",
-        "US-009"
+        "US-011",
+        "US-023"
       ],
-      "status": "TODO",
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-11-25T12:22:01+01:00",
+      "completed_at": "2026-11-26",
+      "reviewed_at": "2026-11-26T11:05:00+01:00"
     },
     {
       "id": "US-026",
-      "title": "Installer le bootstrap et le runtime Windows",
-      "epic": "EP-005",
+      "title": "Route input, focus and shortcuts",
+      "epic": "EP-004",
+      "status": "DONE",
       "priority": "P0",
-      "size": "L",
       "blocked_by": [
-        "US-005",
-        "US-007",
-        "US-010"
+        "US-025"
       ],
-      "status": "TODO",
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-11-25T12:22:01+01:00",
+      "completed_at": "2026-11-26",
+      "reviewed_at": "2026-11-26T11:05:00+01:00"
     },
     {
       "id": "US-027",
-      "title": "Versionner le runtime et organiser ses mises à jour",
-      "epic": "EP-005",
+      "title": "Handle web popups, dialogs, new windows and files",
+      "epic": "EP-004",
+      "status": "DONE",
       "priority": "P0",
-      "size": "M",
       "blocked_by": [
-        "US-024",
-        "US-025",
         "US-026"
       ],
-      "status": "TODO",
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-11-25T12:22:01+01:00",
+      "completed_at": "2026-11-26",
+      "reviewed_at": "2026-11-26T11:05:00+01:00"
     },
     {
       "id": "US-028",
-      "title": "Certifier la matrice et préparer la sortie navigateur",
-      "epic": "EP-005",
+      "title": "Share a tab between the human and the agent",
+      "epic": "EP-004",
+      "status": "DONE",
       "priority": "P0",
-      "size": "L",
       "blocked_by": [
-        "US-023",
         "US-024",
-        "US-025",
         "US-026",
-        "US-027"
+        "US-015"
       ],
-      "status": "TODO",
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-11-25T12:22:01+01:00",
+      "completed_at": "2026-11-26",
+      "reviewed_at": "2026-11-26T11:05:00+01:00"
     },
     {
       "id": "US-029",
-      "title": "Exposer la découverte et les diagnostics en lecture",
-      "epic": "EP-006",
+      "title": "Open local links in the Paneflow browser",
+      "epic": "EP-004",
+      "status": "DONE",
       "priority": "P1",
-      "size": "M",
       "blocked_by": [
-        "US-006",
-        "US-022",
-        "US-028"
+        "US-024"
       ],
-      "status": "TODO",
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-11-25T12:22:01+01:00",
+      "completed_at": "2026-11-26",
+      "reviewed_at": "2026-11-26T11:05:00+01:00"
     },
     {
       "id": "US-030",
-      "title": "Autoriser les commandes d’interaction bornées",
-      "epic": "EP-006",
+      "title": "Restore tabs without touching the network",
+      "epic": "EP-004",
+      "status": "DONE",
       "priority": "P1",
-      "size": "L",
       "blocked_by": [
-        "US-029"
+        "US-024"
       ],
-      "status": "TODO",
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-11-25T12:22:01+01:00",
+      "completed_at": "2026-11-26",
+      "reviewed_at": "2026-11-26T11:05:00+01:00"
     },
     {
       "id": "US-031",
-      "title": "Joindre un élément ou une capture au contexte de l’agent",
-      "epic": "EP-006",
-      "priority": "P2",
-      "size": "M",
+      "title": "Add the external-texture seam to the vendored renderer",
+      "epic": "EP-005",
+      "status": "DONE",
+      "priority": "P1",
       "blocked_by": [
-        "US-029"
+        "US-025"
       ],
+      "started_at": "2026-11-26T10:59:45+01:00",
+      "completed_at": "2026-11-29",
+      "reviewed_at": "2026-11-29T16:55:00+01:00"
+    },
+    {
+      "id": "US-032",
+      "title": "Export frames from the host as owned dmabufs",
+      "epic": "EP-005",
+      "status": "DONE",
+      "priority": "P1",
+      "blocked_by": [
+        "US-031"
+      ],
+      "started_at": "2026-11-26T11:23:32+01:00",
+      "completed_at": "2026-11-27",
+      "reviewed_at": "2026-11-29T16:55:00+01:00"
+    },
+    {
+      "id": "US-033",
+      "title": "Import and present GPU frames in the window",
+      "epic": "EP-005",
+      "status": "DONE",
+      "priority": "P1",
+      "blocked_by": [
+        "US-032",
+        "US-034"
+      ],
+      "started_at": "2026-11-26T11:46:19+01:00",
+      "completed_at": "2026-11-27",
+      "reviewed_at": "2026-11-29T16:55:00+01:00"
+    },
+    {
+      "id": "US-034",
+      "title": "Make the fallback explicit",
+      "epic": "EP-005",
+      "status": "DONE",
+      "priority": "P1",
+      "blocked_by": [
+        "US-025",
+        "US-021"
+      ],
+      "started_at": "2026-11-26T11:06:46+01:00",
+      "completed_at": "2026-11-27",
+      "reviewed_at": "2026-11-29T16:55:00+01:00"
+    },
+    {
+      "id": "US-058",
+      "title": "Compose a displayed tab's frames in a Wayland subsurface",
+      "epic": "EP-005",
+      "status": "DONE",
+      "priority": "P1",
+      "blocked_by": [
+        "US-033"
+      ],
+      "started_at": "2026-11-26T14:04:09+01:00",
+      "completed_at": "2026-11-27",
+      "reviewed_at": "2026-11-29T16:55:00+01:00"
+    },
+    {
+      "id": "US-059",
+      "title": "Place, scale and hide the subsurface with the page",
+      "epic": "EP-005",
+      "status": "DONE",
+      "priority": "P1",
+      "blocked_by": [
+        "US-058"
+      ],
+      "started_at": "2026-11-26T14:04:09+01:00",
+      "completed_at": "2026-11-27",
+      "reviewed_at": "2026-11-29T16:55:00+01:00"
+    },
+    {
+      "id": "US-060",
+      "title": "Draw Paneflow's own surfaces above a page",
+      "epic": "EP-005",
+      "status": "DONE",
+      "priority": "P1",
+      "blocked_by": [
+        "US-058",
+        "US-031"
+      ],
+      "started_at": "2026-11-26T14:04:09+01:00",
+      "completed_at": "2026-11-27",
+      "reviewed_at": "2026-11-29T16:55:00+01:00"
+    },
+    {
+      "id": "US-061",
+      "title": "Fall back when the compositor cannot take the page",
+      "epic": "EP-005",
+      "status": "DONE",
+      "priority": "P1",
+      "blocked_by": [
+        "US-058",
+        "US-034"
+      ],
+      "started_at": "2026-11-26T14:04:09+01:00",
+      "completed_at": "2026-11-27",
+      "reviewed_at": "2026-11-29T16:55:00+01:00"
+    },
+    {
+      "id": "US-062",
+      "title": "Attribute the window's cost in the latency A/B",
+      "epic": "EP-005",
+      "status": "DONE",
+      "priority": "P1",
+      "blocked_by": [],
+      "started_at": "2026-11-26T14:04:09+01:00",
+      "completed_at": "2026-11-27",
+      "reviewed_at": "2026-11-29T16:55:00+01:00"
+    },
+    {
+      "id": "US-063",
+      "title": "Compose CPU frames in the subsurface through shared memory",
+      "epic": "EP-005",
+      "status": "DONE",
+      "priority": "P1",
+      "blocked_by": [
+        "US-058",
+        "US-061"
+      ],
+      "started_at": "2026-11-26T16:04:57+01:00",
+      "completed_at": "2026-11-27",
+      "reviewed_at": "2026-11-29T16:55:00+01:00"
+    },
+    {
+      "id": "US-064",
+      "title": "Place the page below the window and punch its area",
+      "epic": "EP-005",
+      "status": "DONE",
+      "priority": "P1",
+      "blocked_by": [
+        "US-058",
+        "US-059",
+        "US-060",
+        "US-063"
+      ],
+      "started_at": "2026-11-26T16:29:55+01:00",
+      "completed_at": "2026-11-27",
+      "reviewed_at": "2026-11-29T16:55:00+01:00"
+    },
+    {
+      "id": "US-065",
+      "title": "Measure every path and container against the window's root renders",
+      "epic": "EP-005",
+      "status": "DONE",
+      "priority": "P1",
+      "blocked_by": [
+        "US-062",
+        "US-063",
+        "US-064"
+      ],
+      "started_at": "2026-11-26T17:08:00+01:00",
+      "completed_at": "2026-11-27",
+      "reviewed_at": "2026-11-29T16:55:00+01:00"
+    },
+    {
+      "id": "US-035",
+      "title": "Measure both paths against the terminal",
+      "epic": "EP-005",
+      "status": "DONE",
+      "priority": "P1",
+      "blocked_by": [
+        "US-033",
+        "US-058",
+        "US-059",
+        "US-060",
+        "US-061",
+        "US-062",
+        "US-063",
+        "US-064",
+        "US-065"
+      ],
+      "started_at": "2026-11-26T11:57:25+01:00",
+      "completed_at": "2026-11-27",
+      "reviewed_at": "2026-11-29T16:55:00+01:00"
+    },
+    {
+      "id": "US-036",
+      "title": "Build and sign the runtime archive for Linux",
+      "epic": "EP-010",
+      "status": "DONE",
+      "priority": "P0",
+      "blocked_by": [
+        "US-009",
+        "US-040",
+        "US-068"
+      ],
+      "started_at": "2026-11-29T16:40:00+01:00",
+      "completed_at": "2026-12-02",
+      "reviewed_at": "2026-12-02T21:30:00+01:00"
+    },
+    {
+      "id": "US-037",
+      "title": "Install the runtime on first use",
+      "epic": "EP-006",
+      "status": "DONE",
+      "priority": "P0",
+      "blocked_by": [
+        "US-036",
+        "US-024",
+        "US-021"
+      ],
+      "started_at": "2026-11-29T16:40:00+01:00",
+      "completed_at": "2026-11-30",
+      "reviewed_at": "2026-11-30T15:30:00+01:00"
+    },
+    {
+      "id": "US-038",
+      "title": "Update the runtime independently and roll back",
+      "epic": "EP-006",
+      "status": "DONE",
+      "priority": "P0",
+      "blocked_by": [
+        "US-037"
+      ],
+      "started_at": "2026-11-29T16:40:00+01:00",
+      "completed_at": "2026-11-30",
+      "reviewed_at": "2026-11-30T15:30:00+01:00"
+    },
+    {
+      "id": "US-039",
+      "title": "Apply the Linux sandbox verdict",
+      "epic": "EP-006",
+      "status": "DONE",
+      "priority": "P0",
+      "blocked_by": [
+        "US-037",
+        "US-006",
+        "US-021"
+      ],
+      "started_at": "2026-11-29T16:40:00+01:00",
+      "completed_at": "2026-11-30",
+      "reviewed_at": "2026-11-30T15:30:00+01:00"
+    },
+    {
+      "id": "US-040",
+      "title": "Audit licenses and write the notices",
+      "epic": "EP-010",
+      "status": "DONE",
+      "priority": "P0",
+      "blocked_by": [
+        "US-001",
+        "US-066",
+        "US-067"
+      ],
+      "started_at": "2026-11-29T16:40:00+01:00",
+      "completed_at": "2026-12-02",
+      "reviewed_at": "2026-12-02T21:30:00+01:00"
+    },
+    {
+      "id": "US-041",
+      "title": "Document the boundary",
+      "epic": "EP-006",
+      "status": "DONE",
+      "priority": "P1",
+      "blocked_by": [
+        "US-038"
+      ],
+      "started_at": "2026-11-29T16:40:00+01:00",
+      "completed_at": "2026-11-30",
+      "reviewed_at": "2026-11-30T15:30:00+01:00"
+    },
+    {
+      "id": "US-066",
+      "title": "Build CEF from source for both Linux targets",
+      "epic": "EP-010",
+      "status": "DONE",
+      "priority": "P0",
+      "blocked_by": [
+        "US-001",
+        "US-009"
+      ],
+      "started_at": "2026-12-01T14:00:00+01:00",
+      "completed_at": "2026-12-02",
+      "reviewed_at": "2026-12-02T21:30:00+01:00"
+    },
+    {
+      "id": "US-067",
+      "title": "Judge the license verdict by what is built",
+      "epic": "EP-010",
+      "status": "DONE",
+      "priority": "P0",
+      "blocked_by": [
+        "US-066"
+      ],
+      "started_at": "2026-12-01T14:00:00+01:00",
+      "completed_at": "2026-12-02",
+      "reviewed_at": "2026-12-02T21:30:00+01:00"
+    },
+    {
+      "id": "US-068",
+      "title": "Attest the engine build's provenance",
+      "epic": "EP-010",
+      "status": "DONE",
+      "priority": "P0",
+      "blocked_by": [
+        "US-066"
+      ],
+      "started_at": "2026-12-01T14:00:00+01:00",
+      "completed_at": "2026-12-02",
+      "reviewed_at": "2026-12-02T21:30:00+01:00"
+    },
+    {
+      "id": "US-069",
+      "title": "Follow CEF stable releases",
+      "epic": "EP-010",
+      "status": "DONE",
+      "priority": "P0",
+      "blocked_by": [
+        "US-066",
+        "US-067",
+        "US-068"
+      ],
+      "started_at": "2026-12-01T14:00:00+01:00",
+      "completed_at": "2026-12-02",
+      "reviewed_at": "2026-12-02T21:30:00+01:00"
+    },
+    {
+      "id": "US-042",
+      "title": "Lay out, sign and notarise the macOS runtime",
+      "epic": "EP-007",
+      "status": "DONE",
+      "priority": "P0",
+      "blocked_by": [
+        "US-036"
+      ],
+      "started_at": "2026-12-05T10:00:00+01:00",
+      "completed_at": "2026-12-06",
+      "reviewed_at": "2026-12-06"
+    },
+    {
+      "id": "US-043",
+      "title": "Write the macOS frame transport",
+      "epic": "EP-007",
+      "status": "DONE",
+      "priority": "P0",
+      "blocked_by": [
+        "US-025",
+        "US-034"
+      ],
+      "started_at": "2026-12-05T10:00:00+01:00",
+      "completed_at": "2026-12-06",
+      "reviewed_at": "2026-12-06"
+    },
+    {
+      "id": "US-047",
+      "title": "Build the macOS runtime archive and its trust check",
+      "epic": "EP-007",
+      "status": "DONE",
+      "priority": "P0",
+      "blocked_by": [
+        "US-042",
+        "US-043",
+        "US-038"
+      ],
+      "started_at": "2026-12-05T10:00:00+01:00",
+      "completed_at": "2026-12-06",
+      "reviewed_at": "2026-12-06"
+    },
+    {
+      "id": "US-048",
+      "title": "Install and start the runtime on macOS",
+      "epic": "EP-008",
+      "status": "DONE",
+      "priority": "P0",
+      "blocked_by": [
+        "US-047"
+      ],
+      "started_at": "2026-12-06T00:35:00+01:00",
+      "completed_at": "2026-12-06",
+      "reviewed_at": "2026-12-06"
+    },
+    {
+      "id": "US-049",
+      "title": "Drive the browser from an agent on macOS",
+      "epic": "EP-008",
+      "status": "DONE",
+      "priority": "P0",
+      "blocked_by": [
+        "US-048"
+      ],
+      "started_at": "2026-12-06T00:35:00+01:00",
+      "completed_at": "2026-12-06",
+      "reviewed_at": "2026-12-06"
+    },
+    {
+      "id": "US-050",
+      "title": "Use the surface on macOS",
+      "epic": "EP-008",
+      "status": "DONE",
+      "priority": "P0",
+      "blocked_by": [
+        "US-048",
+        "US-043"
+      ],
+      "started_at": "2026-12-06T00:35:00+01:00",
+      "completed_at": "2026-12-06",
+      "reviewed_at": "2026-12-06"
+    },
+    {
+      "id": "US-051",
+      "title": "Present through IOSurface on macOS",
+      "epic": "EP-008",
+      "status": "DONE",
+      "priority": "P1",
+      "blocked_by": [
+        "US-050",
+        "US-034"
+      ],
+      "started_at": "2026-12-06T00:35:00+01:00",
+      "completed_at": "2026-12-06",
+      "reviewed_at": "2026-12-06"
+    },
+    {
+      "id": "US-052",
+      "title": "Update and roll back the runtime on macOS",
+      "epic": "EP-008",
+      "status": "DONE",
+      "priority": "P0",
+      "blocked_by": [
+        "US-048"
+      ],
+      "started_at": "2026-12-06T00:35:00+01:00",
+      "completed_at": "2026-12-06",
+      "reviewed_at": "2026-12-06"
+    },
+    {
+      "id": "US-044",
+      "title": "Write the Windows host bootstrap and transport",
+      "epic": "EP-013",
+      "status": "IN_REVIEW",
+      "priority": "P0",
+      "blocked_by": [
+        "US-010"
+      ],
+      "started_at": "2026-12-07",
+      "completed_at": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "US-045",
+      "title": "Vendor `gpui_windows` with the external-texture seam",
+      "epic": "EP-013",
+      "status": "IN_REVIEW",
+      "priority": "P0",
+      "blocked_by": [
+        "US-025"
+      ],
+      "started_at": "2026-12-07",
+      "completed_at": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "US-046",
+      "title": "Write the Windows frame transport",
+      "epic": "EP-013",
+      "status": "IN_REVIEW",
+      "priority": "P0",
+      "blocked_by": [
+        "US-044",
+        "US-045",
+        "US-034"
+      ],
+      "started_at": "2026-12-07",
+      "completed_at": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "US-081",
+      "title": "Build the Windows runtime archive and its trust check",
+      "epic": "EP-013",
+      "status": "IN_REVIEW",
+      "priority": "P0",
+      "blocked_by": [
+        "US-044",
+        "US-046",
+        "US-038"
+      ],
+      "started_at": "2026-12-07",
+      "completed_at": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "US-053",
+      "title": "Install and start the runtime on Windows",
+      "epic": "EP-009",
       "status": "TODO",
+      "priority": "P0",
+      "blocked_by": [
+        "US-081"
+      ],
       "started_at": null,
       "completed_at": null,
       "reviewed_at": null
     },
     {
-      "id": "US-032",
-      "title": "Certifier l’isolation et la concurrence des outils agent",
-      "epic": "EP-006",
-      "priority": "P1",
-      "size": "M",
-      "blocked_by": [
-        "US-030",
-        "US-031"
-      ],
+      "id": "US-054",
+      "title": "Drive the browser from an agent on Windows",
+      "epic": "EP-009",
       "status": "TODO",
+      "priority": "P0",
+      "blocked_by": [
+        "US-053"
+      ],
       "started_at": null,
       "completed_at": null,
       "reviewed_at": null
+    },
+    {
+      "id": "US-055",
+      "title": "Use the surface on Windows",
+      "epic": "EP-009",
+      "status": "TODO",
+      "priority": "P0",
+      "blocked_by": [
+        "US-053",
+        "US-046"
+      ],
+      "started_at": null,
+      "completed_at": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "US-056",
+      "title": "Present through a shared D3D11 texture on Windows",
+      "epic": "EP-009",
+      "status": "TODO",
+      "priority": "P1",
+      "blocked_by": [
+        "US-055",
+        "US-034"
+      ],
+      "started_at": null,
+      "completed_at": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "US-057",
+      "title": "Update and roll back the runtime on Windows",
+      "epic": "EP-009",
+      "status": "TODO",
+      "priority": "P0",
+      "blocked_by": [
+        "US-053"
+      ],
+      "started_at": null,
+      "completed_at": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "US-070",
+      "title": "Package each runtime version for APT and RPM",
+      "epic": "EP-011",
+      "status": "DONE",
+      "priority": "P0",
+      "blocked_by": [
+        "US-036"
+      ],
+      "started_at": "2026-12-02T19:00:00+01:00",
+      "completed_at": "2026-12-03",
+      "reviewed_at": "2026-12-03T16:50:00+01:00"
+    },
+    {
+      "id": "US-071",
+      "title": "Read the runtime from the system location",
+      "epic": "EP-011",
+      "status": "DONE",
+      "priority": "P0",
+      "blocked_by": [
+        "US-070",
+        "US-038"
+      ],
+      "started_at": "2026-12-02T20:30:00+01:00",
+      "completed_at": "2026-12-03",
+      "reviewed_at": "2026-12-03T13:43:00+01:00"
+    },
+    {
+      "id": "US-072",
+      "title": "Install and update the packaged runtime with the user's consent",
+      "epic": "EP-011",
+      "status": "DONE",
+      "priority": "P0",
+      "blocked_by": [
+        "US-071",
+        "US-037"
+      ],
+      "started_at": "2026-12-02T21:30:00+01:00",
+      "completed_at": "2026-12-03",
+      "reviewed_at": "2026-12-03T13:43:00+01:00"
+    },
+    {
+      "id": "US-073",
+      "title": "Retire the AppArmor grant on the home",
+      "epic": "EP-011",
+      "status": "DONE",
+      "priority": "P0",
+      "blocked_by": [
+        "US-072"
+      ],
+      "started_at": "2026-12-02T23:00:00+01:00",
+      "completed_at": "2026-12-03",
+      "reviewed_at": "2026-12-03T13:43:00+01:00"
+    },
+    {
+      "id": "US-074",
+      "title": "Keep the caller's loader variables out of the packaged host",
+      "epic": "EP-011",
+      "status": "DONE",
+      "priority": "P1",
+      "blocked_by": [
+        "US-073"
+      ],
+      "started_at": "2026-12-02T23:15:00+01:00",
+      "completed_at": "2026-12-03",
+      "reviewed_at": "2026-12-03T13:43:00+01:00"
     }
   ]
 }

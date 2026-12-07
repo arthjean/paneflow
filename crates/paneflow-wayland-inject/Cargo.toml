@@ -1,0 +1,22 @@
+[package]
+name = "paneflow-wayland-inject"
+version.workspace = true
+edition = "2024"
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish = false
+description = "Development injector that sends finger strokes and wheel notches through zwlr_virtual_pointer_v1, for the headless sway scroll check; a stub off Linux"
+
+[[bin]]
+name = "paneflow-wayland-inject"
+path = "src/main.rs"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+anyhow.workspace = true
+wayland-client = "0.31.11"
+wayland-protocols-wlr = { version = "0.3.9", features = ["client"] }
+
+[lints]
+workspace = true

@@ -1,15 +1,25 @@
+mod agent_grants;
 mod agent_panel;
+mod agent_sandbox;
 mod config;
 mod identity;
+mod ipc;
+mod language_servers;
 mod layout;
+mod program_resume;
 mod session;
 mod space;
 mod terminal;
 
+pub use agent_grants::*;
 pub use agent_panel::*;
+pub use agent_sandbox::*;
 pub use config::*;
 pub use identity::*;
+pub use ipc::*;
+pub use language_servers::*;
 pub use layout::*;
+pub use program_resume::*;
 pub use session::*;
 pub use space::*;
 pub use terminal::*;
@@ -91,7 +101,28 @@ mod tests {
                 word_wrap: Some(true),
                 markdown_rendered: Some(true),
                 csv_table: Some(false),
+                semantic_tokens: Some(true),
             },
+            browser: BrowserConfig {
+                open_local_links: Some(true),
+                search_engine: Some(SearchEngine::Custom),
+                custom_search: Some("https://search.example.com/?q=%s".to_string()),
+                default_zoom: Some(125),
+                keep_history: Some(false),
+                gpu_presentation: Some(false),
+            },
+            language_servers: LanguageServersConfig(BTreeMap::from([(
+                "gopls".to_string(),
+                LanguageServerEntry {
+                    command: Some("gopls".to_string()),
+                    args: Some(Vec::new()),
+                    extensions: Some(vec!["go".to_string()]),
+                    language_id: Some("go".to_string()),
+                    enabled: Some(true),
+                    initialization_options: Some(serde_json::json!({})),
+                    settings: Some(serde_json::json!({"semanticTokens": true})),
+                },
+            )])),
             automation: AutomationConfig {
                 tab_auto_naming: Some(true),
             },
@@ -114,7 +145,9 @@ mod tests {
             claude_code_bypass_permissions: Some(false),
             ai_unrestricted: Some(true),
             ai_injection_fence: Some(false),
+            ipc: Some(serde_json::json!({"scripting": true, "orchestration": false})),
             on_quit: Some(OnQuit::Stop),
+            agent_prompts: Some(AgentPrompts::Paneflow),
             agent_button_visibility: [
                 "claude_code_button_visible",
                 "codex_button_visible",
@@ -152,6 +185,7 @@ mod tests {
                 open_links_in: Some(OpenLinksInConfig::Dock),
                 xt_checksum_report: Some(false),
                 xt_checksum_extension: Some(0),
+                program_resume: None,
             }),
             agent_panel: Some(AgentPanelConfig {
                 notify_when_agent_waiting: Some(NotifyWhenAgentWaiting::PrimaryScreen),
@@ -164,6 +198,7 @@ mod tests {
                     "claude-code".to_string(),
                     "~/.claude-work".to_string(),
                 )]),
+                profiles: BTreeMap::new(),
             }),
             usage: Some(UsageConfig {
                 plan_limits: Some(true),
@@ -218,6 +253,16 @@ mod tests {
             object_keys(&serialized["editor"]),
             object_keys(&schema["properties"]["editor"]["properties"]),
             "EditorDisplayConfig and public JSON Schema drifted"
+        );
+        assert_eq!(
+            object_keys(&serialized["browser"]),
+            object_keys(&schema["properties"]["browser"]["properties"]),
+            "BrowserConfig and public JSON Schema drifted"
+        );
+        assert_eq!(
+            object_keys(&serialized["language_servers"]["gopls"]),
+            object_keys(&schema["definitions"]["languageServer"]["properties"]),
+            "LanguageServerEntry and public JSON Schema drifted"
         );
         assert_eq!(
             object_keys(&serialized["automation"]),
@@ -347,6 +392,29 @@ mod tests {
     }
 
     #[test]
+    fn the_public_schema_describes_every_ipc_switch_the_config_reads() {
+        let schema_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../schemas/paneflow.schema.json");
+        let schema: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(schema_path).unwrap()).unwrap();
+        let ipc = &schema["properties"][IPC_KEY];
+        assert!(ipc.is_object(), "the public schema has no `ipc` section");
+        assert_eq!(object_keys(&ipc["properties"]), key_set(&IPC_SWITCH_KEYS));
+        for name in IPC_SWITCH_KEYS {
+            assert_eq!(
+                ipc["properties"][name]["type"],
+                serde_json::json!(["boolean", "null"]),
+                "ipc.{name} is a nullable boolean"
+            );
+        }
+        assert_eq!(
+            ipc["additionalProperties"],
+            serde_json::json!(true),
+            "an unknown ipc key is ignored, not refused"
+        );
+    }
+
+    #[test]
     fn public_configuration_schema_doc_mentions_schema_keys() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let schema_path = root.join("schemas/paneflow.schema.json");
@@ -380,6 +448,23 @@ mod tests {
             &doc,
             &schema["properties"]["sidebar_show"]["properties"],
             "sidebar_show",
+        );
+        assert!(
+            schema["properties"]["editor"]["properties"]
+                .get("semantic_tokens")
+                .is_some()
+                && doc.contains("`semantic_tokens`"),
+            "the schema and the docs describe editor.semantic_tokens"
+        );
+        assert_doc_mentions_property_keys(
+            &doc,
+            &schema["definitions"]["languageServer"]["properties"],
+            "languageServer",
+        );
+        assert!(
+            doc.contains("\"gopls\": {")
+                && doc.contains("\"settings\": { \"semanticTokens\": true }"),
+            "the language_servers docs show a gopls entry with semanticTokens in its settings"
         );
         assert_doc_mentions_property_keys(
             &doc,

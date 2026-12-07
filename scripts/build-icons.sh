@@ -35,7 +35,9 @@ resolve_master() {
 
 MASTER="$(resolve_master "paneflow-icon-1024"             || true)"
 MASTER_MACOS="$(resolve_master "paneflow-icon-macos-1024" || true)"
+MASTER_MACOS_SIMPLE="$(resolve_master "paneflow-icon-macos-1024-simplified" || true)"
 MASTER_LINUX="$(resolve_master    "paneflow-icon-linux-1024"      || true)"
+MASTER_LINUX_SIMPLE="$(resolve_master "paneflow-icon-linux-1024-simplified" || true)"
 MASTER_WINDOWS="$(resolve_master  "paneflow-icon-windows-1024"    || true)"
 MASTER_WINDOWS_SIMPLE="$(resolve_master "paneflow-icon-windows-1024-simplified" || true)"
 MASTER_SIMPLE="$(resolve_master   "paneflow-icon-1024-simplified" || true)"
@@ -64,6 +66,7 @@ LINUX_BODY_PCT=8750
 WINDOWS_BODY_PCT=10000
 MACOS_BODY_PCT=8047
 MACOS_MASK_RADIUS_PCT=2237
+SIMPLE_MAX_SIZE=128
 
 run_magick() {
     local bin="$1"; shift
@@ -115,23 +118,25 @@ resize_macos_png() {
         -strip "PNG32:$dst"
 }
 
-src_for_size() {
-    local size="$1"
-    if [ "$size" -le 64 ] && [ -f "$MASTER_SIMPLE" ]; then
-        printf '%s' "$MASTER_SIMPLE"
+pick_by_size() {
+    local size="$1" full="$2" simple="$3"
+    if [ "$size" -le "$SIMPLE_MAX_SIZE" ] && [ -n "$simple" ]; then
+        printf '%s' "$simple"
     else
-        printf '%s' "$MASTER"
+        printf '%s' "$full"
     fi
+}
+
+src_for_size() {
+    pick_by_size "$1" "$MASTER" "$MASTER_SIMPLE"
 }
 
 ico_src_for_size() {
     local size="$1"
     if [ -z "$MASTER_WINDOWS" ]; then
         src_for_size "$size"
-    elif [ "$size" -le 64 ] && [ -n "$MASTER_WINDOWS_SIMPLE" ]; then
-        printf '%s' "$MASTER_WINDOWS_SIMPLE"
     else
-        printf '%s' "$MASTER_WINDOWS"
+        pick_by_size "$size" "$MASTER_WINDOWS" "$MASTER_WINDOWS_SIMPLE"
     fi
 }
 
@@ -144,8 +149,9 @@ mkdir -p "$OUT_ICONS_DIR"
 for size in 16 32 48 128 256 512; do
     dst="$OUT_ICONS_DIR/paneflow-${size}.png"
     if [ -n "$MASTER_LINUX" ]; then
-        log "  $dst  <- $(basename "$MASTER_LINUX")  (full-bleed, keyline applied)"
-        resize_with_inset_png "$MASTER_LINUX" "$dst" "$size" "$LINUX_BODY_PCT"
+        src="$(pick_by_size "$size" "$MASTER_LINUX" "$MASTER_LINUX_SIMPLE")"
+        log "  $dst  <- $(basename "$src")  (full-bleed, keyline applied)"
+        resize_with_inset_png "$src" "$dst" "$size" "$LINUX_BODY_PCT"
     else
         src="$(src_for_size "$size")"
         log "  $dst  <- $(basename "$src")"
@@ -175,7 +181,8 @@ case "$(uname -s)" in
         TMP_MACOS="$TMP_ASSETS/macos"
         mkdir -p "$TMP_MACOS"
         for size in 16 32 64 128 256 512 1024; do
-            resize_macos_png "$MASTER_MACOS" "$TMP_MACOS/paneflow-${size}.png" "$size"
+            resize_macos_png "$(pick_by_size "$size" "$MASTER_MACOS" "$MASTER_MACOS_SIMPLE")" \
+                "$TMP_MACOS/paneflow-${size}.png" "$size"
         done
         log "  $OUT_ICNS  (via generate-icns.sh)"
         PANEFLOW_ICNS_SOURCE_DIR="$TMP_MACOS" bash "$SCRIPT_DIR/generate-icns.sh" >&2
@@ -208,9 +215,9 @@ else
 fi
 if [ -n "$MASTER_WINDOWS" ]; then
     log "Windows ICO source: $(basename "$MASTER_WINDOWS") (full-bleed, no inset -- runtime icon stays on the portable master)"
-    [ -n "$MASTER_WINDOWS_SIMPLE" ] || log "no simplified Windows master -- ICO sizes <=64 use the full Windows master"
+    [ -n "$MASTER_WINDOWS_SIMPLE" ] || log "no simplified Windows master -- ICO sizes <=$SIMPLE_MAX_SIZE use the full Windows master"
 else
     log "no Windows master -- the ICO uses the transparent portable master"
 fi
-[ -f "$MASTER_SIMPLE" ]   || log  "no simplified master -- sizes <=64 use the transparent portable master"
+[ -n "$MASTER_SIMPLE" ]   || log  "no simplified master -- sizes <=$SIMPLE_MAX_SIZE use the portable master"
 [ -f "$MASTER_TEMPLATE" ] || log  "no template master  -- skipping menubar Template PNGs"

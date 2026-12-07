@@ -34,10 +34,12 @@ use super::document::CodeDocument;
 use super::edit::{EditGroup, UndoHistory, disk_splices, splice};
 use super::element::{CODE_FONT_SIZE, CODE_ROW_HEIGHT, CodeScroll, ShapeCache};
 use super::highlight::{
-    CodeHighlighter, HIGHLIGHT_FRAME_BUDGET, HighlightOutcome, SYNC_PARSE_BUDGET,
+    CodeHighlighter, HIGHLIGHT_FRAME_BUDGET, HighlightOutcome, LineRuns, SYNC_PARSE_BUDGET,
 };
+use super::lexical::LexicalLayer;
 use super::rows::{RowMap, RowSlot};
 use super::wrap;
+use crate::tab_stops::TabExpandedLine;
 
 const VIEWPORT_ROWS: usize = 60;
 
@@ -46,6 +48,7 @@ const RESOLVE_RUNS_CAPTURES: usize = 3_750;
 const RELOADS: usize = 200;
 const RELOAD_HUNKS: usize = 10;
 const SHAPE_ROW_CHARS: usize = 100;
+const LONG_LINE_BYTES: usize = 10_001;
 
 const FILL_WINDOWS_CAP: usize = 120;
 
@@ -133,6 +136,15 @@ fn document(name: &str, text: &str) -> CodeDocument {
 fn parsed(doc: &CodeDocument, syntax: DiffSyntax) -> CodeHighlighter {
     let mut highlighter = CodeHighlighter::new(doc, syntax);
     highlighter.parse_initial_blocking(doc);
+    while highlighter.lexical_has_pending_scan() {
+        highlighter.lexical_idle_slice(doc, UNBOUNDED_BUDGET);
+    }
+    highlighter
+}
+
+fn parsed_layer2(doc: &CodeDocument, syntax: DiffSyntax) -> CodeHighlighter {
+    let mut highlighter = CodeHighlighter::layer2_only(doc, syntax);
+    highlighter.parse_initial_blocking(doc);
     highlighter
 }
 
@@ -206,6 +218,25 @@ fn open_scenarios(metrics: &mut Vec<Metric>, corpora: &Corpora) {
         },
     ));
     metrics.push(measure(
+        "open_to_first_color_300kb",
+        "the same 300 KB Rust file from the read to a first 60-row viewport with colors: layer 1 lexes it inside the open, so the tree is waited for only when layer 1 is off (PANEFLOW_BENCH_WITHOUT_LAYER1), where this equals open_to_first_tree_300kb",
+        1,
+        10,
+        || {
+            let doc = document("bench-300kb.rs", &corpora.highlighted_rust);
+            let mut highlighter = CodeHighlighter::new(&doc, dark());
+            let rows = 0..VIEWPORT_ROWS.min(doc.line_count());
+            if !viewport_colored(&highlighter, rows.clone()) {
+                if let Some(parse) = highlighter.initial_parse(&doc) {
+                    highlighter.apply_parsed(&doc, parse.run());
+                }
+                highlighter.fill_stale_rows(&doc, rows.clone(), Duration::from_millis(2));
+            }
+            assert!(viewport_colored(&highlighter, rows), "the first viewport is colored");
+            std::hint::black_box((doc, highlighter));
+        },
+    ));
+    metrics.push(measure(
         "open_2mb_to_text",
         "a 2 MB Rust file from the read to visible text: rope build, longest-line measure and the first 60-row viewport query while the initial parse is still in flight; US-030 budgets this under 50 ms",
         1,
@@ -231,6 +262,162 @@ fn open_scenarios(metrics: &mut Vec<Metric>, corpora: &Corpora) {
             let highlighter = CodeHighlighter::new(&doc, dark());
             std::hint::black_box((doc, highlighter));
         },
+    ));
+}
+
+fn viewport_colored(highlighter: &CodeHighlighter, rows: Range<usize>) -> bool {
+    let mut runs = LineRuns::new();
+    rows.into_iter().any(|row| {
+        highlighter.runs_into(row, &mut runs);
+        !runs.is_empty()
+    })
+}
+
+fn settle(layer: &mut LexicalLayer, doc: &CodeDocument) {
+    while layer.has_pending_scan() {
+        layer.idle_slice(doc, UNBOUNDED_BUDGET);
+    }
+}
+
+fn settled_layer(doc: &CodeDocument, syntax: &DiffSyntax) -> LexicalLayer {
+    let mut layer = LexicalLayer::open(doc, syntax).expect("a lexical layer");
+    settle(&mut layer, doc);
+    layer
+}
+
+fn lexical_scenarios(metrics: &mut Vec<Metric>, corpora: &Corpora) {
+    let syntax = dark();
+    let doc = document("bench-300kb.rs", &corpora.highlighted_rust);
+    if LexicalLayer::open(&doc, &syntax).is_none() {
+        println!(
+            "PANEFLOW_BENCH_SKIP lexical scenarios: layer 1 is off ({})",
+            super::lexical::DISABLE_ENV
+        );
+        return;
+    }
+    metrics.push(measure(
+        "lexical_open_300kb",
+        "layer 1 opens the 300 KB Rust file: the text staged into a fresh lexer and its first rows scanned and packed, the work open_blocking adds before the first frame",
+        2,
+        20,
+        || {
+            std::hint::black_box(LexicalLayer::open(&doc, &syntax).expect("a lexical layer"));
+        },
+    ));
+    metrics.push(measure(
+        "lexical_full_300kb",
+        "layer 1 colors the whole 300 KB Rust file: the open, then idle slices until the scan reaches the end; the slices run on the render thread between frames, at most IDLE_SLICE_BUDGET each",
+        2,
+        20,
+        || {
+            std::hint::black_box(settled_layer(&doc, &syntax));
+        },
+    ));
+
+    let heap_before = live_bytes();
+    let layer = settled_layer(&doc, &syntax);
+    let heap = (live_bytes() - heap_before).max(0) as f64;
+    metrics.push(Metric::count(
+        "lexical_memory_300kb",
+        "bytes",
+        heap + layer.linear_bytes() as f64,
+        "bytes layer 1 holds for the 300 KB Rust file once its scan reached the end: the lexer's linear memory plus the Rust heap of its line index and of the packed runs of every row",
+    ));
+
+    let span = doc.line_count().saturating_sub(VIEWPORT_ROWS).max(1);
+    let mut index = 0usize;
+    let mut runs = LineRuns::new();
+    metrics.push(measure(
+        "lexical_viewport_60_rows",
+        "the layer-1 runs of one 60-row viewport of the 300 KB Rust file resolved to colors at the same pseudo-random rows as viewport_query_60_rows: the paint-time cost of a row layer 2 has not covered",
+        5,
+        200,
+        || {
+            index += 1;
+            let first = stride(index, span);
+            let mut count = 0usize;
+            for row in first..first + VIEWPORT_ROWS {
+                runs.clear();
+                layer.push_runs(row, 0..usize::MAX, &mut runs);
+                count += runs.len();
+            }
+            std::hint::black_box(count);
+        },
+    ));
+    drop(layer);
+
+    let mut doc = document("bench-300kb.rs", &corpora.highlighted_rust);
+    let mut layer = settled_layer(&doc, &syntax);
+    let mut index = 0usize;
+    metrics.push(measure_segments(
+        "lexical_keystroke",
+        "one inserted character at a pseudo-random row of the 300 KB Rust file in layer 1 of the editor: the runs shifted, the edit staged and the lexer rescanned from the edited row to 64 rows past it, the render-thread work layer 1 adds to keystroke_to_runs; the splice and the idle slices that finish any longer scan are excluded",
+        5,
+        200,
+        |timer| {
+            index += 1;
+            let row = stride(index, doc.line_count());
+            let offset = doc.line_to_byte(row);
+            let Some(applied) = splice(&mut doc, offset..offset, "x") else {
+                return;
+            };
+            timer.time(|| layer.edit(&doc, std::slice::from_ref(&applied.edit), SYNC_PARSE_BUDGET));
+            settle(&mut layer, &doc);
+        },
+    ));
+
+    let mut flip = false;
+    metrics.push(measure_segments(
+        "lexical_comment_out_300kb_ui",
+        "an unterminated /* typed, then removed, at the top of the 300 KB Rust file in layer 1: the edit plus the fill of the first 60-row viewport, the render-thread work before the frame that shows it; the idle slices that recolor the rest of the file are excluded",
+        2,
+        40,
+        |timer| {
+            flip = !flip;
+            let applied = if flip {
+                splice(&mut doc, 0..0, "/*")
+            } else {
+                splice(&mut doc, 0..2, "")
+            };
+            let Some(applied) = applied else {
+                return;
+            };
+            timer.time(|| {
+                layer.edit(&doc, std::slice::from_ref(&applied.edit), SYNC_PARSE_BUDGET);
+                layer.fill(
+                    &doc,
+                    0..VIEWPORT_ROWS,
+                    Instant::now() + HIGHLIGHT_FRAME_BUDGET,
+                );
+            });
+            settle(&mut layer, &doc);
+        },
+    ));
+
+    let large = document("bench-10mib.rs", &rust_source(super::load::MAX_FILE_BYTES));
+    let heap_before = live_bytes();
+    let mut layer = LexicalLayer::open(&large, &syntax).expect("a lexical layer");
+    let job = layer
+        .job(&large)
+        .expect("a file past the cap lexes in a job");
+    let installed = matches!(
+        layer.apply(&large, job.run()),
+        super::lexical::Applied::Installed
+    );
+    let heap = (live_bytes() - heap_before).max(0) as f64;
+    let retained = heap + layer.linear_bytes() as f64;
+    assert!(installed, "the 10 MiB file lexed inside the memory ceiling");
+    metrics.push(Metric::count(
+        "lexical_memory_10mib",
+        "bytes",
+        retained,
+        "bytes layer 1 holds for a 10 MiB Rust file, the editor cap, once its background lex is installed: the lexer's linear memory plus the Rust heap of its line index and of the packed runs of every row (US-015, assumption A4)",
+    ));
+    metrics.push(Metric::count(
+        "lexical_memory_10mib_per_input_byte",
+        "ratio",
+        retained / large.len_bytes() as f64,
+        "lexical_memory_10mib divided by the file size; US-015 caps layer 1 below the editor cap only if this passes 8",
     ));
 }
 
@@ -727,6 +914,35 @@ fn skip_shape(metrics: &mut Vec<Metric>, reason: &'static str) {
     metrics.push(Metric::unavailable("shape_cold_60_rows", "ns", reason));
     metrics.push(Metric::unavailable("shape_warm_60_rows", "ns", reason));
     metrics.push(Metric::unavailable("prepaint_60_rows_warm", "ns", reason));
+    println!("PANEFLOW_BENCH_SKIP recolor_long_line: {reason}");
+    metrics.push(Metric::unavailable("recolor_long_line", "ns", reason));
+}
+
+fn long_line_runs(text: &str, font: &Font, split_tokens: bool) -> Vec<TextRun> {
+    let mut runs = Vec::new();
+    for (index, word) in text.split_inclusive(' ').enumerate() {
+        let color = hsla((index % 7) as f32 / 7.0, 0.7, 0.6, 1.0);
+        let pieces = if split_tokens && word.len() > 1 {
+            vec![1, word.len() - 1]
+        } else {
+            vec![word.len()]
+        };
+        for (piece, len) in pieces.into_iter().enumerate() {
+            runs.push(TextRun {
+                len,
+                font: font.clone(),
+                color: if piece == 0 {
+                    color
+                } else {
+                    hsla(0.0, 0.0, 0.9, 1.0)
+                },
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            });
+        }
+    }
+    runs
 }
 
 fn shape_scenarios(metrics: &mut Vec<Metric>) {
@@ -789,6 +1005,31 @@ fn shape_scenarios(metrics: &mut Vec<Metric>) {
                     &mut runs,
                     &mut shapes,
                 ))
+            });
+        },
+    ));
+    let mut long_line = String::from("const ");
+    while long_line.len() < LONG_LINE_BYTES {
+        long_line.push_str("value = call(arg) + other; ");
+    }
+    long_line.truncate(LONG_LINE_BYTES);
+    let long_line = SharedString::from(long_line);
+    let lexical = long_line_runs(&long_line, &font, false);
+    let syntax = long_line_runs(&long_line, &font, true);
+    let mut layer = 0usize;
+    metrics.push(measure_segments(
+        "recolor_long_line",
+        "one 10,001-byte line of about 3,000 colored tokens shaped again after its colors and token boundaries change, the cost a layer swap pays per visible row of a minified file",
+        1,
+        20,
+        |timer| {
+            layer += 1;
+            let runs = if layer.is_multiple_of(2) { &lexical } else { &syntax };
+            timer.time(|| {
+                std::hint::black_box(
+                    TabExpandedLine::shape(&long_line, px(CODE_FONT_SIZE), runs, &text_system)
+                        .width(),
+                )
             });
         },
     ));
@@ -1153,91 +1394,73 @@ fn tree_memory_probe_in_a_fresh_process() {
     }
 }
 
-#[cfg(feature = "lexer-prototype")]
-const ENGINE_METRICS: [&str; 9] = [
-    "lexer_full_color_300kb",
-    "tree_sitter_full_color_300kb",
-    "lexer_keystroke_mid_file",
-    "tree_sitter_keystroke_mid_file",
-    "lexer_viewport_query_60_rows",
-    "lexer_retained_bytes",
-    "tree_sitter_runs_retained_bytes",
-    "lexer_call_ns",
-    "lexer_instantiate",
-];
-
-#[cfg(feature = "lexer-prototype")]
 const ENGINE_CALLS: usize = 10_000;
 
-#[cfg(feature = "lexer-prototype")]
 fn mid_row(doc_lines: usize, index: usize) -> usize {
     doc_lines / 2 + index % 32
 }
 
-#[cfg(feature = "lexer-prototype")]
-fn lexer_engine_scenarios(metrics: &mut Vec<Metric>, corpora: &Corpora) {
-    use super::lexer_prototype::{LexPosition, LexerPrototype, language_id};
+fn lexer_rows(lexed: &paneflow_highlights::LexDocument, rows: std::ops::Range<usize>) -> usize {
+    let mut count = 0usize;
+    lexed
+        .for_each_line_tokens(rows, |_, tokens| count += tokens.len())
+        .expect("the tokens of the rows");
+    count
+}
 
-    let engine = match LexerPrototype::from_env() {
-        Ok(engine) => engine,
-        Err(reason) => {
-            println!("PANEFLOW_BENCH_NOTE lexer prototype unavailable: {reason}");
-            for name in ENGINE_METRICS {
-                metrics.push(Metric::unavailable(
-                    name,
-                    "ns",
-                    "set PANEFLOW_HIGHLIGHTS_WASM to the highlights.wasm of @pierre/highlights 0.5.1",
-                ));
-            }
-            return;
-        }
-    };
-    let rust = language_id("rs");
+fn lexer_engine_scenarios(metrics: &mut Vec<Metric>, corpora: &Corpora) {
+    use paneflow_highlights::{LexDocument, Lexer, language_for_key};
+
+    let rust = language_for_key("rs").expect("the Rust lexer");
     let text = corpora.highlighted_rust.as_str();
 
     metrics.push(measure(
         "lexer_instantiate",
-        "one fresh instance of the precompiled highlights.wasm module with its two Unicode host functions and an empty document, the fixed cost of a new tab",
+        "one fresh native lexer instance (paneflow-highlights) with its two Unicode host imports and an empty document, the fixed cost of a new tab",
         3,
         50,
         || {
-            std::hint::black_box(engine.document("", rust).expect("an empty document"));
+            let mut document = Lexer::new()
+                .and_then(|lexer| lexer.document("", rust))
+                .expect("an empty document");
+            document.settle().expect("a settled document");
+            std::hint::black_box(document);
         },
     ));
     metrics.push(measure(
         "lexer_full_color_300kb",
-        "the lexical prototype colors the whole 300 KB Rust file: a fresh instance, the text staged into its memory and every line tokenized",
+        "the native lexer colors the whole 300 KB Rust file: a fresh instance, the text staged into its memory and every line tokenized",
         2,
         20,
         || {
-            std::hint::black_box(engine.document(text, rust).expect("a colored document"));
+            std::hint::black_box(LexDocument::lex(text, rust).expect("a colored document"));
         },
     ));
     let doc = document("bench-300kb.rs", text);
     metrics.push(measure(
         "tree_sitter_full_color_300kb",
-        "tree-sitter colors the whole 300 KB Rust file: the blocking initial parse plus the highlight query over every row, the counterpart of lexer_full_color_300kb",
+        "tree-sitter colors the whole 300 KB Rust file: the blocking initial parse plus the highlight query over every row, the counterpart of lexer_full_color_300kb; layer 1 is left out so the number is tree-sitter's alone",
         2,
         20,
         || {
-            let mut highlighter = parsed(&doc, dark());
+            let mut highlighter = parsed_layer2(&doc, dark());
             highlighter.requery_rows(&doc, 0..doc.line_count());
             std::hint::black_box(highlighter);
         },
     ));
 
     let heap_before = live_bytes();
-    let mut lexed = engine.document(text, rust).expect("a colored document");
+    let mut lexed = LexDocument::lex(text, rust).expect("a colored document");
     let heap = (live_bytes() - heap_before).max(0) as f64;
     let linear = lexed.memory_bytes() as f64;
     metrics.push(Metric::count(
         "lexer_retained_bytes",
         "bytes",
         heap + linear,
-        "bytes one colored 300 KB Rust document holds in the prototype: the instance's linear memory (text, line table, tokens, lexer states) plus the Rust heap it allocated; the compiled module is shared and not counted",
+        "bytes one colored 300 KB Rust document holds in the native lexer: the instance's linear memory (text, line table, tokens, lexer states) plus the Rust heap it allocated, its line index included",
     ));
     let heap_before = live_bytes();
-    let mut highlighter = parsed(&doc, dark());
+    let mut highlighter = parsed_layer2(&doc, dark());
     highlighter.requery_rows(&doc, 0..doc.line_count());
     let runs = (live_bytes() - heap_before).max(0) as f64;
     metrics.push(Metric::count(
@@ -1251,23 +1474,23 @@ fn lexer_engine_scenarios(metrics: &mut Vec<Metric>, corpora: &Corpora) {
     let mut index = 0usize;
     metrics.push(measure(
         "lexer_keystroke_mid_file",
-        "one inserted character in the middle of the 300 KB Rust file in the prototype: the edit staged, the lexer rerun until its state matches again, then the 60 rows below read back",
+        "one inserted character in the middle of the 300 KB Rust file in the native lexer: the edit staged, the lexer rerun until its state matches again, then the 60 rows below read back",
         5,
         200,
         || {
             index += 1;
             let line = mid_row(lexed.line_count(), index);
-            let at = LexPosition { line, column: 0 };
-            lexed.replace(at, at, "x").expect("an edit");
-            std::hint::black_box(lexed.query(line..line + VIEWPORT_ROWS));
+            let at = lexed.line_start(line).expect("a row");
+            lexed.edit(at..at, "x").expect("an edit");
+            std::hint::black_box(lexer_rows(&lexed, line..line + VIEWPORT_ROWS));
         },
     ));
     let mut doc = document("bench-300kb.rs", text);
-    let mut highlighter = parsed(&doc, dark());
+    let mut highlighter = parsed_layer2(&doc, dark());
     let mut index = 0usize;
     metrics.push(measure_segments(
         "tree_sitter_keystroke_mid_file",
-        "one inserted character in the middle of the 300 KB Rust file with tree-sitter: splice, incremental parse or deferred-tree apply and the fill of the 60 rows below, the counterpart of lexer_keystroke_mid_file",
+        "one inserted character in the middle of the 300 KB Rust file with tree-sitter: splice, incremental parse or deferred-tree apply and the fill of the 60 rows below, the counterpart of lexer_keystroke_mid_file; layer 1 is left out so the number is tree-sitter's alone",
         5,
         200,
         |timer| {
@@ -1280,33 +1503,35 @@ fn lexer_engine_scenarios(metrics: &mut Vec<Metric>, corpora: &Corpora) {
         },
     ));
 
-    let mut lexed = engine.document(text, rust).expect("a colored document");
+    let lexed = LexDocument::lex(text, rust).expect("a colored document");
     let span = lexed.line_count().saturating_sub(VIEWPORT_ROWS).max(1);
     let mut index = 0usize;
     metrics.push(measure(
         "lexer_viewport_query_60_rows",
-        "the tokens of one 60-row viewport read back from the prototype at the same pseudo-random rows as viewport_query_60_rows, its tree-sitter counterpart in this run",
+        "the tokens of one 60-row viewport read back from the native lexer at the same pseudo-random rows as viewport_query_60_rows, its tree-sitter counterpart in this run",
         5,
         200,
         || {
             index += 1;
             let first = stride(index, span);
-            std::hint::black_box(lexed.query(first..first + VIEWPORT_ROWS));
+            std::hint::black_box(lexer_rows(&lexed, first..first + VIEWPORT_ROWS));
         },
     ));
 
     let started = Instant::now();
-    let mut lines = 0usize;
+    let mut pending = 0usize;
     for _ in 0..ENGINE_CALLS {
-        lines = lines.wrapping_add(std::hint::black_box(lexed.line_count()));
+        pending = pending.wrapping_add(std::hint::black_box(
+            lexed.pending_lines().expect("the pending line count"),
+        ));
     }
     let per_call = started.elapsed().as_nanos() as f64 / ENGINE_CALLS as f64;
-    std::hint::black_box(lines);
+    std::hint::black_box(pending);
     metrics.push(Metric::count(
         "lexer_call_ns",
         "ns",
         per_call,
-        "mean cost of one host-to-module call that does no work (liveLineCount), over 10,000 calls: the floor every per-line read pays",
+        "mean cost of one Rust-to-lexer call that does no work (liveStats through the trap-catching shim), over 10,000 calls: the floor every per-line read pays",
     ));
 }
 
@@ -1324,7 +1549,6 @@ fn editor_pipeline_benchmark() {
     keystroke_scenario(&mut metrics, &corpora);
     plain_keystroke_scenario(&mut metrics, &corpora);
     viewport_scenario(&mut metrics, &corpora);
-    #[cfg(feature = "lexer-prototype")]
     lexer_engine_scenarios(&mut metrics, &corpora);
     wrap_scenarios(&mut metrics, &corpora);
     fill_stale_scenario(&mut metrics, &corpora);
@@ -1336,6 +1560,7 @@ fn editor_pipeline_benchmark() {
     theme_scenario(&mut metrics, &corpora);
     reload_hunk_scenarios(&mut metrics, &corpora);
     textdiff_scenarios(&mut metrics, &corpora);
+    lexical_scenarios(&mut metrics, &corpora);
     let cpu_share = (process_cpu_time() - cpu_before).as_secs_f64()
         / timed_started.elapsed().as_secs_f64().max(f64::EPSILON);
     println!("PANEFLOW_BENCH_NOTE cpu share over the timed scenarios: {cpu_share:.2}");
@@ -1405,6 +1630,18 @@ fn open_instruction_cases(corpora: &Corpora) {
     instruction_case("open_markdown_injected", || {
         let doc = document("bench-inline.md", &corpora.markdown);
         let highlighter = CodeHighlighter::new(&doc, dark());
+        std::hint::black_box((doc, highlighter));
+    });
+    instruction_case("open_to_first_color_300kb", || {
+        let doc = document("bench-300kb.rs", &corpora.highlighted_rust);
+        let mut highlighter = CodeHighlighter::new(&doc, dark());
+        let rows = 0..VIEWPORT_ROWS.min(doc.line_count());
+        if !viewport_colored(&highlighter, rows.clone())
+            && let Some(parse) = highlighter.initial_parse(&doc)
+        {
+            highlighter.apply_parsed(&doc, parse.run());
+            highlighter.fill_stale_rows(&doc, rows, UNBOUNDED_BUDGET);
+        }
         std::hint::black_box((doc, highlighter));
     });
     instruction_case("open_to_first_tree_300kb", || {

@@ -13,6 +13,18 @@ pub enum FileChange {
     TypeChanged,
 }
 
+impl FileChange {
+    pub fn spoken(self) -> &'static str {
+        match self {
+            FileChange::Added => "added",
+            FileChange::Modified => "modified",
+            FileChange::Deleted => "deleted",
+            FileChange::Renamed => "renamed",
+            FileChange::TypeChanged => "type changed",
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct FileDiff {
     pub path: String,
@@ -764,7 +776,7 @@ mod tests {
     }
 
     fn spawned(subcommand: &str) -> u64 {
-        crate::work_counters::counted_on_this_thread(crate::work_counters::git_subcommand_counter(
+        paneflow_git::counters::counted_on_this_thread(paneflow_git::counters::subcommand_counter(
             Some(subcommand),
         ))
     }

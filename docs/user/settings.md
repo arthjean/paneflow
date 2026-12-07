@@ -11,27 +11,27 @@ Canonical: https://paneflow.dev/docs/settings
 Paneflow's Settings panel is the human UI for common preferences. It is
 not the full configuration reference. Use it for the settings you adjust
 often: editor, shell, theme, shortcuts, notifications, terminal display,
-workspace templates, agent launchers, AI access, and MCP setup.
+workspace templates, agent launchers, agent hooks, and AI access.
 
 **TL;DR.** Most Settings rows write to `paneflow.json` and hot-reload
-after the file is saved. Plugins is different: it installs or
-repairs Paneflow's MCP bridge in supported agent configs. Advanced keys
+after the file is saved. The **Hooks** toggle of Settings > Agents is
+different: it writes the agent's own config files. Advanced keys
 remain available in [`paneflow.json`](/docs/configuration/schema).
 
 ## Settings map
 
 | Page | What it controls | Writes to | Applies |
 | --- | --- | --- | --- |
-| General | Default external editor and default shell for new terminal panes. | `external_editor`, `default_shell` | New launches. Running terminals keep their current process. |
-| Appearance | Light, Dark, System, the theme preset, **Comfortable density**, **Interface style**, **Workspace icon**, **Background style** on Windows, macOS, and Linux, **App icon**, plus dedicated Windows, macOS, and Linux sidebar-material controls. | `theme`, `comfortable_density`, `interface_style`, `workspace_icon`, `app_icon`, `windows_chrome_material`, `windows_terminal_material`, `macos_chrome_material`, `linux_chrome_material`, `linux_terminal_material` | Theme, density, style, and material changes hot-reload. |
+| General | Default external editor and default shell for new terminal panes, what quitting does while sessions run, and native OS notifications for waiting agents and for notifications sent by terminal programs. | `external_editor`, `default_shell`, `on_quit`, `agent_panel.notify_when_agent_waiting` | Editor and shell apply to new launches, and running terminals keep their current process; the rest hot-reloads. |
+| Appearance | Light, Dark, System, the theme preset, **Comfortable density**, **Interface style**, **Workspace icon**, **Background style** on Windows, macOS, and Linux, **App icon**. | `theme`, `comfortable_density`, `interface_style`, `workspace_icon`, `background_style`, `app_icon` | Theme, density, style, icon, and background changes hot-reload. |
 | Keyboard Shortcuts | Action bindings and reset to defaults. | `shortcuts` | Reloaded after the config save. |
-| Notifications | Native OS notifications for waiting agents and for notifications sent by terminal programs. | `agent_panel.notify_when_agent_waiting` | Hot-reloads. |
-| Terminal | Cursor shape and color, font family, font size, font weight, line height, cell width, integrated glyphs, color emoji, minimum contrast, and Windows and Linux terminal material. | `terminal.cursor_shape`, `terminal.cursor_color`, `font_family`, `font_size`, `font_weight`, `line_height`, `cell_width`, `terminal.integrated_glyphs`, `terminal.color_emoji`, `terminal.minimum_contrast`, `windows_terminal_material`, `linux_terminal_material` | Display controls hot-reload. Cursor shape applies to the next new terminal. |
+| Terminal | Cursor shape and color, font family, font size, font weight, line height, cell width, integrated glyphs, color emoji, and minimum contrast. | `terminal.cursor_shape`, `terminal.cursor_color`, `font_family`, `font_size`, `font_weight`, `line_height`, `cell_width`, `terminal.integrated_glyphs`, `terminal.color_emoji`, `terminal.minimum_contrast` | Display controls hot-reload. Cursor shape applies to the next new terminal. |
+| Editor | Semantic highlighting from a language server, and a reset of the language server permissions you granted. | `editor.semantic_tokens` | Hot-reloads. |
 | Workspaces | Reusable workspace templates with panes, agents, shell commands, cwd, env, and prompt prefill. | `commands[].workspace` | Templates run through the same workspace launch path as `paneflow up`. |
-| Spaces | The spaces that group workspaces: `Default` first, then each space with its name, image, color, environment variables, the state of the Claude Code and Codex hooks and MCP in the config directories it sets, and a delete action that moves its workspaces to `Default` after a confirmation. Up to 9 spaces. | `spaces`; images go to `avatars/` in the Paneflow home | Names, images, and colors hot-reload. An environment applies to terminals opened after the change. |
+| Spaces | The spaces that group workspaces: `Default` first, then each space with its name, image, color, environment variables, the state of the Claude Code and Codex hooks in the config directories it sets, and a delete action that moves its workspaces to `Default` after a confirmation. Up to 9 spaces. | `spaces`; images go to `avatars/` in the Paneflow home | Names, images, and colors hot-reload. An environment applies to terminals opened after the change. |
 | Worktrees | Root directory for the worktrees Paneflow creates, automatic removal with a keep limit, the list of managed worktrees with a remove action, and the snapshots taken before a removal with restore and delete actions. | `worktrees.dir`, `worktrees.auto_remove`, `worktrees.keep_limit` | Hot-reloads. The root applies to worktrees created from then on. |
-| Agents | Which agents the launcher shows, with their installed version and hook state, an **Install hooks** button for Claude Code and Codex, custom agent profiles, Claude Code full access, AI free access, and the injection fence. | `*_button_visible`, `agent_profiles`, `claude_code_bypass_permissions`, `ai_unrestricted`, `ai_injection_fence`; **Install hooks** writes the agent's own hook config | Launcher and access changes hot-reload. |
-| Plugins | Installs or repairs the bundled `paneflow-mcp` bridge for Claude Code, Codex, Gemini, and opencode. | Agent config files, not `paneflow.json` | Re-run after a Paneflow update or when an agent config changes. |
+| Agents | Which agents the launcher shows, with their installed version and hook state, a **Hooks** switch in the settings dialog of Claude Code and of Codex, custom agent profiles, Claude Code full access, AI free access, and the injection fence. | `*_button_visible`, `agent_profiles`, `claude_code_bypass_permissions`, `ai_unrestricted`, `ai_injection_fence`; the **Hooks** switch writes the agent's own hook config and installs the `paneflow-conductor` skill | Launcher and access changes hot-reload. |
+| Usage | One tile per Claude Code and Codex account with its week and session meters, a refresh, which agents the sidebar gauge shows, and an import of past activity. | `usage.sidebar_agents` | Hot-reloads. |
 
 ## Interface style
 
@@ -42,47 +42,69 @@ stored in `interface_style`.
 
 | Style | What it draws |
 | --- | --- |
-| Classic (default) | An edge-to-edge window: the sidebar, the panes, and the Changes dock run to the window edges with thin lines between them, and the tabs of the top panes and of the dock sit in the title bar beside the window controls. Circular corners on a tight scale: 12 px dialogs and toasts, 8 px rows, buttons, and pane tabs, and 14 px menus with 28 px rows. **Comfortable density** has no effect. The command palette and the Clone repository dialog keep the Rounded look. |
-| Rounded | Pane cards floating under a full-width title bar, with continuous corners (squircles) and generous radii: 24 px pane cards and capsule pane tabs. Menus, select popups, and settings cards draw circular corners: 14 px menus with 30 px rows and 12 px cards. |
+| Classic (default) | An edge-to-edge window: the sidebar, the panes, and the Changes dock run to the window edges with thin lines between them, the tabs of the top panes and of the dock sit in the title bar beside the window controls, and the empty part of that row drags the window. Circular corners on a tight scale: 12 px dialogs and toasts, and 8 px rows, buttons, and pane tabs. **Comfortable density** has no effect. |
+| Rounded | The look of Paneflow 0.19 and earlier: pane cards with continuous corners (squircles) and generous radii, floating under a full-width title bar. **Comfortable density** applies to this style only. |
 
-The change applies at once to every open window.
+In both styles, every menu and select popup is an 8 px panel with 28 px
+rows, 14 px labels, and 12 px shortcuts. The command palette and the Clone
+repository dialog look the same in both styles. The change applies at once to every open window. Paneflow opens in
+Classic from 0.20.0 on; to keep the floating pane cards, pick **Rounded**
+or set `"interface_style": "rounded"`.
 
 ## Background style
 
 On Windows, macOS, and Linux, Settings > Appearance offers **Background
 style** under the interface style, and the command palette carries the
-same choice under `Background style`. It sets every window material of
-the platform at once. Up to 0.19 this setting was named Interface style.
+same choice under `Background style`. It is stored in `background_style`.
+Up to 0.19 this setting was named Interface style.
 
-| Style | Windows | macOS | Linux |
-| --- | --- | --- | --- |
-| Themed (default) | `windows_chrome_material` and `windows_terminal_material` set to `false`: solid theme colors. | `macos_chrome_material` set to `false`: an opaque sidebar. | `linux_chrome_material` and `linux_terminal_material` set to `false`: an opaque window. |
-| Blended | Both set to `true`: Mica shows through the sidebar and the terminal. | `macos_chrome_material` set to `true`: the native Sidebar material shows behind the sidebar. | Both set to `true`: the desktop shows through a veil behind the sidebar and a denser one behind the terminal. |
+| Style | What it draws |
+| --- | --- |
+| Themed (default) | The app in solid theme colors. |
+| Blended | Paneflow asks the system to blur what lies behind the window and paints one theme veil over it. A window keeps the Themed colors in macOS fullscreen, while macOS's Reduce transparency is on, and on a Windows build without a system backdrop. |
 
-On Linux, Paneflow requests no blur itself: the compositor supplies it,
-for example the Blur my Shell extension on GNOME. Without one, the
-wallpaper shows through the veil unblurred.
+On Linux, Blended asks a Wayland compositor that offers
+`ext-background-effect` or KDE's blur to blur what lies behind the window.
+On X11, or under a compositor that offers neither, Paneflow logs one
+warning and paints a thicker veil over the unblurred desktop.
 
-There is no `background_style` key: Paneflow reads the style back from
-those switches. When they disagree, for example after turning one of
-them on by hand, the row reads **Custom**.
+A config saved by an older release has no `background_style` key, so
+Paneflow reads the style from the legacy keys (`window_backdrop` and the
+per-platform material keys): a material key of the running platform
+set to `true` gives Blended, unless `window_backdrop` is `opaque` or
+`off`. Picking a style in Settings or the command palette saves
+`background_style` and removes those keys.
+
+## Workspace icon
+
+Settings > Appearance offers **Workspace icon**, and the command palette
+carries the same choice under `Workspace icon`. It chooses the glyph in
+front of each workspace in the sidebar and is stored in `workspace_icon`.
+**Default** keeps Paneflow's outlined folder. **Standard** drops the folder
+for a disclosure chevron, right when the workspace is folded and down when
+it is open. **Metal** is a filled glass folder, **Windows** a yellow
+gradient folder, **Windows 95** the 16-color pixel folder, and **Pixel** an
+outlined pixel folder. Every style has a closed and an open glyph, and the
+two pixel styles are sharpest at a display scale of 100 % or 200 %.
 
 ## App icon
 
 Settings > Appearance offers **App icon** at the bottom of the theme
 card. It chooses the icon Paneflow shows for its running windows and is
-stored in `app_icon`.
+stored in `app_icon`. The row shows the current icon and its name; click
+it to unfold a gallery of every icon, and pick one to apply it at once.
 
 | Icon | What it draws |
 | --- | --- |
-| Glass (default) | The installed icon: three glass panes on a violet tile. |
-| Black | The Paneflow mark in off-white horizontal bars on a black tile. |
+| Duo (default) | The installed icon: a screen in a brushed aluminum frame, split into a lit pane with a shell prompt and an empty one. |
+| Glass | The earlier Paneflow icon: three glass panes on a violet tile. |
+| Black | The earlier Paneflow mark in off-white horizontal bars on a black tile. |
 | White | The same bars in dark ink on a white tile. |
 | Black solid | The three panes as solid off-white shapes on a black tile. |
 | White solid | The same solid panes in dark ink on a white tile. |
 
-Sixteen illustrated icons follow. Each one shows the same mark in another
-material; hover a tile in Settings to read its name.
+Sixteen illustrated icons follow. Each one shows the earlier mark in another
+material.
 
 | Icon | `app_icon` | What it draws |
 | --- | --- | --- |
@@ -119,14 +141,14 @@ at the next sign-in, or once Windows Explorer restarts. Choosing Glass
 restores the shortcut's own icon.
 
 The Start menu shortcut of a machine-wide install is not yours to
-modify. For Black and White, Paneflow copies it to the same place in
-your own Start menu folder, which Windows prefers, and gives that copy
-the icon; choosing Glass deletes the copy. If you uninstall Paneflow
-while Black or White is selected, the copy stays behind: delete it
-from `%APPDATA%\Microsoft\Windows\Start Menu\Programs`.
+modify. For any icon other than Glass, Paneflow copies it to the same
+place in your own Start menu folder, which Windows prefers, and gives that
+copy the icon; choosing Glass deletes the copy. If you uninstall Paneflow
+while another icon is selected, the copy stays behind: delete it from
+`%APPDATA%\Microsoft\Windows\Start Menu\Programs`.
 
-On macOS and Linux the installed launcher and the Dock tile
-of a Paneflow that is not running keep the Glass icon.
+On macOS and Linux the installed launcher and the Dock tile of a Paneflow
+that is not running keep the Glass icon.
 
 ## Terminal contrast
 
@@ -161,7 +183,7 @@ a card that lists `Default` first. `Default` holds every workspace that has
 no space, reads *Workspaces without a space* or its workspace count, and
 cannot be renamed or deleted. One row per space follows, with its circle,
 its name, and its workspace and variable counts; a collapsed row also flags
-*Agent setup failed* or its environment warnings. Click a row to expand it.
+*Hooks not added* or its environment warnings. Click a row to expand it.
 Only one space is expanded at a time.
 
 | Field | What it does |
@@ -170,7 +192,7 @@ Only one space is expanded at a time.
 | Image | **Upload image** opens a file picker, as does a click on the space's circle. Once an image is set, the buttons read **Replace image** and **Remove image**. See [Space image](#space-image). |
 | Color | No color, or one of Red, Green, Yellow, Blue, Magenta, and Cyan. A space without an image draws its color as a gradient in its circle, the same in every theme, and without a color an outline. |
 | Environment | A summary of the space's variables and an **Edit** button. See [Space environment](#space-environment). |
-| Agent setup | Shown when the space moves `CLAUDE_CONFIG_DIR` or `CODEX_HOME` away from the default: one line per agent, such as `Claude Code hooks and MCP`, with its state, **Retry** after an error, and **Install** when it is not installed. |
+| Accounts | The account each agent signs in with in this space: your default account, the folder the space sets, or **Add account…**, which signs in through the browser. Each agent's line also says whether Paneflow's hooks are in that account, with **Add hooks** when they are not and **Retry** after an error. |
 
 **Delete space**, at the bottom of an expanded space, asks
 *Delete Work? Its 3 workspaces move to Default.* with **Cancel** and
@@ -234,27 +256,41 @@ variable from its rc file, for example `.zshrc`, overrides the space's
 value inside that terminal.
 
 When a space moves `CLAUDE_CONFIG_DIR` or `CODEX_HOME` away from the
-default, saving it installs Paneflow's hooks and MCP bridge in that
+default, saving it installs Paneflow's hooks and the conductor skill in that
 directory for each agent already installed in **Settings > Agents**, so the
 sidebar still shows when the agent works and waits. Each launch of a
 release build refreshes them, once per distinct pair of Claude Code and
-Codex directories. **Agent setup** lists each agent's state, with **Retry**
-after an error and **Install** when it is not installed.
+Codex directories. The space's **Accounts** section says, for each agent, whether Paneflow's
+hooks are in its account, with **Add hooks** when they are not and
+**Retry** after an error.
 
 Deleting a space leaves its hooks in place. To remove them, delete the
 entries marked `"_paneflow_managed": true` from the `hooks` of
-`settings.json` in the space's `CLAUDE_CONFIG_DIR`, the `paneflow` server
-from its `.claude.json`, and its `skills/paneflow-conductor/SKILL.md`; for
-Codex, delete the same entries from `hooks.json` and the
-`[mcp_servers.paneflow]` table from `config.toml` in its `CODEX_HOME`. The
-space's records live under `~/.paneflow/integrations/spaces/<space id>/`
-and can be deleted too.
+`settings.json` in the space's `CLAUDE_CONFIG_DIR` and its
+`skills/paneflow-conductor/SKILL.md`; for Codex, delete the same entries
+from `hooks.json` in its `CODEX_HOME`. The space's records live under
+`~/.paneflow/integrations/spaces/<space id>/` and can be deleted too.
+
+### MCP entries from older versions
+
+Paneflow 0.20 and earlier wrote a `paneflow` MCP server into your
+agents' configs. The first start after upgrading removes
+every entry Paneflow wrote, in your default agent directories and in each
+space's `CLAUDE_CONFIG_DIR` and `CODEX_HOME`, and deletes the old MCP
+helper from `~/.paneflow/bin`. An entry named `paneflow`
+that points at another program is yours and stays.
+
+To remove them by hand, run `paneflow mcp uninstall`, which prints each
+entry it removed with its file, or `no Paneflow MCP entry found`. You can
+also delete them yourself: `mcpServers.paneflow` in `~/.claude.json`,
+`[mcp_servers.paneflow]` in `~/.codex/config.toml`, `mcpServers.paneflow`
+in `~/.gemini/settings.json`, and `mcp.paneflow` in your OpenCode config.
 
 A space organizes work; it is not a security boundary. Every terminal still
 runs as you, and a value in `paneflow.json` is readable by anything that
 can read your home directory.
 
-## AI access vs MCP
+## AI access
 
 The Agents page controls how Paneflow launches agents and how much
 automation a trusted conductor can perform.
@@ -262,12 +298,12 @@ automation a trusted conductor can perform.
 `claude_code_bypass_permissions` only affects Claude Code launches. When
 enabled, Paneflow launches Claude Code with
 `--permission-mode bypassPermissions`. It does not change Codex,
-OpenCode, Gemini, or MCP behavior.
+OpenCode, or Gemini.
 
-Plugins is a separate operational page. It registers the bundled
-`paneflow-mcp` server so supported agents can list, read, and search
-Paneflow panes. It touches the agents' own config files and can be run
-again safely.
+The **Hooks** toggle is separate. It installs the hooks that report an
+agent's session to Paneflow and the `paneflow-conductor` skill, which
+teaches the agent to list, read, and search Paneflow panes through the
+CLI. It touches the agents' own config files and can be run again safely.
 
 ## Config-only controls
 

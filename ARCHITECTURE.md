@@ -8,7 +8,7 @@ terminal emulation is provided by a pinned, statically linked
 [`libghostty-vt`](https://github.com/ghostty-org/ghostty) engine on every
 shipping target. It is the only engine: there is no second parser and no
 runtime fallback. Paneflow owns PTY lifecycle orchestration, rendering, and
-integration with agent tracking, IPC, the MCP bridge, and self-update.
+integration with agent tracking, IPC, the agent-facing CLI, and self-update.
 
 This document describes how the pieces fit together. It is aimed at
 contributors and at anyone curious how you build a multiplexing terminal app
@@ -27,22 +27,30 @@ focused library crates:
 | `paneflow-ghostty-smoke` | `crates/paneflow-ghostty-smoke/` | Package-level native smoke binary for Ghostty, PTY I/O, resize, and shutdown verification |
 | `paneflow-config` | `crates/paneflow-config/` | Config schema, tolerant JSON loader, file watcher |
 | `paneflow-host` | `crates/paneflow-host/` | GPU-free local host library and executable: owns PTYs, child processes, canonical libghostty state and the durable session manifests under `~/.paneflow/host/` |
-| `paneflow-serve` | `crates/paneflow-serve/` | The per-home worker: owns the activity reducer, the session projection and the advertised-capability protocol Controllers speak |
+| `paneflow-serve` | `crates/paneflow-serve/` | The per-home worker: owns the layout model and `session.json`, the activity reducer, the session projection and the advertised-capability protocol Controllers speak |
+| `paneflow-layout` | `crates/paneflow-layout/` | The GPU-free layout model: workspaces, tabs, split trees, ops with their events and effects, undo records, revisions and id leases, shared by the worker and the window |
+| `paneflow-api` | `crates/paneflow-api/` | The method registry: each JSON-RPC method declared once with its owner (window, worker or host), audience, gate, parameter and result schemas and examples; dispatch, `authorize`, `paneflow api`, the CLI's routing and the Lua bindings derive from it |
+| `paneflow-script` | `crates/paneflow-script/` | The Lua 5.4 runtime (mlua, vendored): the `paneflow` table, events, timers, `paneflow.exec`, prompts and limits, on one thread; `paneflow do` runs it in the CLI process and the worker runs it for `init.lua` |
+| `paneflow-launch` | `crates/paneflow-launch/` | How a terminal session starts: the shell, its integration, its environment and the request sent to the host, shared by the window and the worker |
+| `paneflow-peer` | `crates/paneflow-peer/` | The process at the other end of an IPC connection, read from the kernel, and whether it runs inside a pane (pane leaders, Windows pane jobs, parent walks) |
 | `paneflow-shim` | `crates/paneflow-shim/` | PATH shim wrapping every agent CLI of the `runtimes/` catalog so Paneflow can observe its lifecycle |
 | `paneflow-ai-hook` | `crates/paneflow-ai-hook/` | The hook binary agent CLIs invoke to report session events back over IPC |
-| `paneflow-ipc-client` | `crates/paneflow-ipc-client/` | Blocking JSON-RPC client for the local IPC socket (shared by the MCP bridge and the CLI) |
-| `paneflow-mcp` | `crates/paneflow-mcp/` | Stdio MCP server exposing pane reads (`list_panes`, `read_pane`, `search_pane`) and `write_pane`, a relay to the host's human-approved `pane.write` |
-| `paneflow-mcp-install` | `crates/paneflow-mcp-install/` | GPU-free install engine behind `paneflow integrations` and `paneflow mcp`: hooks, MCP entry and conductor skill per the catalog `[integration]` section, idempotent merge written through symlinks, refuses entries another Paneflow home owns without `--force` |
+| `paneflow-ipc-client` | `crates/paneflow-ipc-client/` | Blocking JSON-RPC client for the local IPC socket, shared by the CLI, the hook helper, the worker and the host, with the untrusted-output fence they all apply |
+| `paneflow-agent-integrations` | `crates/paneflow-agent-integrations/` | GPU-free install engine behind `paneflow integrations`: hooks, status line and conductor skill per the catalog `[integration]` section, idempotent merge written through symlinks, refuses entries another Paneflow home owns without `--force`, and purges the MCP entries older versions wrote |
 | `paneflow-process` | `crates/paneflow-process/` | Bounded external-process execution (wall-clock deadline + stdout cap) shared across crates |
 | `paneflow-acp` | `crates/paneflow-acp/` | Legacy Claude/Codex identity enum plus the `CLAUDECODE` environment scrub |
 | `paneflow-colrv1` | `crates/paneflow-colrv1/` | COLRv1 color-glyph rasterizer (skrifa paint graph onto tiny-skia, gradients interpolated in linear light) called by the vendored `vendor/gpui_wgpu` Linux text system, whose swash backend reads only COLRv0 and CBDT emoji |
+| `paneflow-highlights` | `crates/paneflow-highlights/` | Pierre's 152 lexers (`@pierre/highlights`) translated to C by wasm2c, compiled by `cc` with bounds-checked memory and no signal handlers, behind a safe live-tokenizer API with byte ranges; layer 1 of the editor's highlighting |
+| `paneflow-lsp` | `crates/paneflow-lsp/` | Minimal Language Server Protocol client for semantic tokens: `Content-Length` framing with a 64 MiB message cap, one server per (server id, Files dock root) on background threads, one automatic restart, `shutdown` then `exit` then a kill after 5 s, incremental document sync in the negotiated `utf-8` or `utf-16` encoding, semantic token requests (`full` after `didOpen`, `full/delta` from the last `resultId`, `range` for the visible rows on a range-only server, one request in flight per document plus one follow-up, every open document again on `workspace/semanticTokens/refresh`, `$/cancelRequest` on close) decoded off the render thread into per-line byte ranges and never delivered for an older document revision, command resolution from `PATH` or an absolute path only, and the per-root consent store `~/.paneflow/language-server-trust.json` |
+| `paneflow-scroll` | `crates/paneflow-scroll/` | GPU-free scroll model with injected time: the notch glide, the touchpad tracker, the Linux fling, the per-platform motion policy and the `Scroller` that combines them, the Wayland axis-frame and X11 scroll interpreters the vendored `gpui_linux` calls, plus the input traces, frame logs, seeded generators and the M1 to M8 metrics (`scroll-metrics`) that score them; see "Scroll model" |
+| `paneflow-wayland-inject` | `crates/paneflow-wayland-inject/` | Development injector for `scripts/check-scroll-wayland.sh`: sends a finger stroke or wheel notches through `zwlr_virtual_pointer_v1` to the compositor of `WAYLAND_DISPLAY`; a stub that exits 2 off Linux |
 | `paneflow-telemetry` | `crates/paneflow-telemetry/` | Opt-in telemetry plumbing (no event leaves the machine unless consent resolves to `true`) |
 
 `src-app` is the default workspace member, so bare `cargo run` starts the
 desktop app instead of becoming ambiguous across helper binaries. The split is
-deliberate: anything that runs *outside* the GUI process (shim, hook, MCP
-bridge, MCP installer logic) must stay GPU-free and tiny, so it lives in its
-own crate and never links GPUI.
+deliberate: anything that runs *outside* the GUI process (the shim, the hook
+helper, the integration installer) must stay GPU-free and tiny, so it lives in
+its own crate and never links GPUI.
 
 ## Detached panes
 
@@ -55,13 +63,199 @@ Returning a pane restores its original logical position without spawning a PTY.
 Terminal and code-view focus subscriptions follow the current native window.
 The child observes ownership changes instead of reading the app during render,
 because native window creation can synchronously render while the app is borrowed.
-Window bounds are debounced before session snapshot construction. A detached
-pane restores only when the saved layout leaf count still matches its tab.
+A detached window's bounds belong to the window, not to the layout: they are
+saved in `window-state.json` keyed by the pane's layout id, beside each tab's
+dock, and `session.json` never carries them. A placement whose pane id is no
+longer in the layout is dropped silently at start; a placement read from a
+`session.json` of an earlier release restores once by its pane id, or by
+position when the saved leaf count still matches its tab.
 Closing a child returns its pane; closing the main window still quits the app.
 
 Detachment is exposed through pane controls, the pane context menu, and
 `toggle_detached_pane` (`Cmd/Ctrl+Alt+Shift+D`). Native cross-window drag is not
 implemented. It requires portable native drag support beyond the pinned GPUI API.
+
+## Scroll model
+
+`crates/paneflow-scroll` decides where a scrolled pane is at each frame. It
+reads no clock (a test greps its sources): every call carries the time in
+microseconds, so a test replays a trace at 60, 120 and 144 Hz and gets the
+same path at the frames those rates share. Positions are logical pixels from
+one end of the content, bounded by `[0, max]`, and every motion rests on a
+quantum, a whole terminal row or a whole device pixel (`Grid`).
+
+- **Notches** (`NotchGlide`). A notch at rest follows `target - D *
+  exp(-t / 60 ms)`, the glide tuned in Settings. A notch that arrives within
+  200 ms while the glide still moves its way continues a spin: it is reached
+  at a constant speed 1.5 smoothed notch gaps after it arrives (8 to 160 ms),
+  the last 30% of that time being an exponential that starts at the cruise
+  speed. A steady spin thus moves at a constant speed and lags by that delay.
+  Every law is a closed form evaluated at the frame time (`follow.rs`, a
+  critically damped law that keeps the speed on a retarget), so the frame
+  rate cannot change the path. Notch distances accumulate exactly; the target
+  is the intent rounded to the quantum, a half quantum going the way of the
+  motion (`Grid::snap_toward`), and the remainder carries to the next notch in
+  the same direction. A notch against the motion drops what the old
+  direction had left, starts from the last painted position and goes at least
+  to the next quantum its way, so the next frame always moves the new way.
+- **Touchpads** (`PreciseTracker`). Received deltas are kept as a cumulative
+  curve and painted interpolated behind the present by a delay of 1.1 times
+  the longest of the last 8 event gaps, between 4 and 20 ms. The delay starts
+  at zero with each stroke, grows at half the speed of time, then moves by at
+  most a tenth of the elapsed time, because a jump in the delay is a jump in
+  the painted step. The tracker never steps back, applies everything after
+  50 ms without an event, and settles forward, on the first quantum not short
+  of what was received, with an exponential matched to the release speed.
+  Landing at once (`reduce_motion` turned on) follows the same forward rule.
+  Deltas that continue a settled stroke without a new start, the momentum
+  macOS and Windows send after the fingers lift, resume from what was
+  received rather than from the row the release settled on, so a gesture and
+  its momentum round to a row once.
+- **Fling** (`Fling`). On release the velocity is the distance of the events
+  in the last 150 ms over the time between the first and last of them; at
+  40 px/s or more the content decays as `exp(-t / 250 ms)` and lands on the
+  quantum nearest its natural stop by adjusting the start velocity, never the
+  decay. A new stroke stops it where it is; a cancel settles it forward.
+- **Policy** (`policy::behavior`). One exhaustive match decides, per platform,
+  input kind, `reduce_motion` and whether the program reads the wheel, among
+  forwarding, instant notches, a glide, resampling (with Paneflow's own fling,
+  the system's, or none) and direct application. `Scroller` applies it and
+  hands the position between the glide and the tracker.
+
+- **Wayland phases** (`wayland_axis::AxisInterpreter`). The vendored
+  `gpui_linux` Wayland client hands every `wl_pointer` axis event to this pure
+  interpreter and emits what it returns when the `frame` closes. A frame from
+  a `finger` or `continuous` source starts a gesture (`Started`), later frames
+  move it, and the frame carrying `axis_stop` ends it (`Ended`); a pointer
+  `leave` drops a gesture whose stop will never come. Wheel frames stay line
+  deltas (`value120 / 120` or `axis_discrete` times 3 lines) with phase
+  `Moved`, touchpad values stay pixels times 3, Shift routes vertical values
+  horizontally, and a frame whose values are all 0 emits nothing. A `Started`
+  or `Ended` event can carry motion, as a Windows precision-touchpad
+  `Started` does, so every consumer applies its delta. On X11 the vendored
+  client classifies each XInput2 slave pointer through
+  `paneflow_scroll::X11ScrollInterpreter` (`x11_scroll.rs`): a device whose
+  "libinput Scroll Methods Available" enables two-finger or edge scrolling
+  and whose "libinput Scrolling Pixel Distance" is set is a finger device. Its
+  valuator steps go back to pixels (steps times the pixel distance times 3, as
+  on Wayland), the first moving motion is `Started`, and the motion whose
+  scroll valuators do not move, which the libinput driver sends when the
+  fingers lift, is `Ended`. Every other device (a wheel, synaptics, evdev,
+  Xwayland) stays line deltas with phase `Moved`. An XI property event
+  re-classifies the device. `scripts/check-scroll-wayland.sh` proves the Wayland path
+  end to end: it starts sway headless, runs the debug desktop on it with the
+  input recorder, and sends a finger stroke and wheel notches through
+  `zwlr_virtual_pointer_v1` (`crates/paneflow-wayland-inject`, a stub off
+  Linux). That protocol cannot send `axis_value120`, so its arithmetic rests
+  on the interpreter's unit tests.
+
+`simulate::replay` drives a `Scroller` with a suite trace on a frame clock
+whose ticks sit 1 ms after the frame boundary, the order in which a real event
+reaches a frame, and writes the frame log `scroll-metrics` scores.
+
+Smoothness is judged against what is achievable, not against a constant
+speed the input itself does not keep. `oracle::taut_string` computes the
+smoothest path that never shows an input before it arrives and never lags
+more than the painted path did; M2 is how much more the painted steps vary
+than that path's. `scroll-pareto` replays the suite under many seeds for a
+set of tunings and prints lag against regret, the curve the defaults were
+chosen from.
+
+### Terminal scrolling
+
+The terminal is the one pane whose content lives on another thread: the
+libghostty runtime owns the grid and publishes snapshots, and the view only
+asks it to move. `terminal/scroll_motion.rs` (`TerminalScroll`) is the row-aware
+layer between the two.
+
+- **Coordinate.** The view's target is a position in rows from the top of the
+  history, the coordinate `ScrollToViewportRow` takes. The engine keeps a
+  scrolled-up viewport on the same text while output arrives below it: its
+  display offset grows by the new lines and its row from the top stays put
+  (`crates/paneflow-terminal-ghostty/tests/scroll_anchoring.rs`). History is
+  evicted a whole page at a time (about 90 rows at 500 columns, about 2,200 at
+  20): an eviction above the viewport keeps its text and lowers its row from
+  the top by the evicted rows, and an eviction that takes the viewport's own
+  rows lands it on the new oldest row, never past it. A target in rows from the
+  top is therefore stable under output, and when a publish shows the history
+  shrink during a motion the view lowers its target by what the published row
+  lost since the row it last sent, then lands there. The live bottom is sent as
+  `usize::MAX`, so the engine keeps following output. A motion whose
+  destination is the live bottom is the one exception: it is bound to the
+  bottom rather than to the text, so when output, a resize or an eviction moves
+  the bottom during the motion, its position moves by the same rows and it
+  still lands on the live bottom and follows output from there. Only the frame
+  where the bottom moved by more than the overscan clamps.
+- **Target, publish, paint.** Wheel and touchpad input go to the shared
+  `Scroller` (positions in logical pixels from the top, one row per quantum),
+  never to `Scroll(Delta)`. Each frame `TerminalView::scroll_frame` samples it
+  at the frame time and sends the nearest whole row as an absolute
+  `ScrollToViewportRow` (`restore_display_offset` and `scroll_to_viewport_row`
+  return the refusal, `Full` or `Disconnected`). The mailbox updates a queued
+  row in place; a `Full` refusal keeps the target and sends it again on the
+  next frame, which the view requests, and `Disconnected` ends the motion with
+  no further frame. A repeat cannot add distance because the message is
+  absolute. The element reads the target from the frame it is given and
+  computes the shift from the snapshot it actually paints, `(published row
+  from the top - target) * line height`, so a frame whose rows are still in
+  flight shows the model's position and not the old rows with a new fraction.
+- **Overscan and clamp.** The first animated scroll of a session asks the
+  engine for 10 rows above and 10 below the viewport (`SMOOTH_SCROLL_OVERSCAN`):
+  on Xvfb with lavapipe, at 42 ms a frame, a 25 ms notch train ran up to 7.3
+  rows ahead of the last published row, so 3 rows clamped 20 frames of the
+  suite and 10 clamp none.
+  While a motion shifts the grid the element lays out every captured row on
+  both sides and clamps the shift to them; a clamped frame is marked in the
+  probe (M7), and a side with no row (below the live bottom) never shifts. An
+  instant move (macOS notches, `reduce_motion`) never shifts ahead of the
+  engine: the scroll handler sends its row with the event, so the engine has
+  usually published it by the next frame, and a frame that comes first waits
+  for the published rows instead of painting a half-way position.
+- **Rest.** A motion ends once the model rests on a whole row, nothing is left
+  to send and the engine publishes that row; only then does the view stop
+  asking for frames. Programs that read the wheel keep their own translation
+  (mouse reports, alternate-scroll arrows) and land a running motion at once,
+  unless Shift started it: Shift reaches the scrollback even when the program
+  reads the wheel, and since the platform turns Shift+wheel into a horizontal
+  delta the view reads that delta as vertical.
+  A key that returns to the live bottom, Page Up and Down, jump to prompt, a
+  search match (regex or native, a query that finds no match leaves the motion
+  alone), a scrollbar press or drag, a selection dragged past the pane edge,
+  clearing the scrollback and a terminal reset drop the motion; focus loss,
+  IME commits and hiding the pane (`sync_terminal_visibility`, through
+  `TerminalView::set_shown`) land it on its target, so a hidden pane never
+  asks for a frame.
+
+The policy follows the session (`platform_of_this_session`, Wayland when GPUI
+picks it); debug builds read `PANEFLOW_SCROLL_POLICY` (`wayland`, `x11`,
+`macos`, `windows`) so `scripts/check-scroll-smoothness.sh --policy` can replay
+the suite under each platform's behavior on Xvfb. With `--native-display` the
+same script runs the desktop on the machine's own display (the macOS
+certification), and under the `macos` and `windows` policies it adds the
+`stroke-momentum-*` traces, strokes followed by an OS momentum tail.
+
+### Other scrolling panes
+
+Settings, the shortcuts list, the markdown viewer, the diff body, the code
+editor and the file tree share one widget, `SmoothScroll`
+(`src-app/src/widgets/smooth_scroll.rs`), over the same `Scroller` and the
+same per-platform policy, with a device-pixel grid instead of rows. A
+capture-phase layer over each view (`wheel_layer`) takes vertical wheel input
+before GPUI's own overflow handler; the diff body uses
+`wheel_layer_restricted`, which applies the gesture axis lock itself and hands
+the raw event to the dock's horizontal handler, so Shift and sideways
+scrolling behave as before. The code editor drives the widget from its own
+`apply_wheel`. A notch keeps each view's distance from before the widget:
+Settings and the shortcuts list keep its 20 px line, the code editor its 18 px
+row, and the markdown viewer, the diff body and the file tree take the line
+height of the text style around them at paint (`with_layout_line`), the
+distance GPUI's own overflow handler gave them. A position the widget did
+not place (a reveal, a caret move, a scrollbar drag, keyboard navigation in
+the tree) ends the glide where the view put it, `content_replaced` makes the
+next move jump, and a view that shrinks under a glide clamps to its new end. Debug builds name each surface
+in the probe (`settings`, `shortcuts`, `markdown`, `diff`, `code`, `files`),
+and `debug.scroll_replay` with `view` opens one and replays the suite on it
+(`scripts/check-scroll-smoothness.sh --view`).
 
 ## Thread model
 
@@ -92,6 +286,12 @@ implemented. It requires portable native drag support beyond the pinned GPUI API
   the Windows listener blocks in `accept`. Stateless methods reply in place;
   stateful methods go to the main thread through a bounded async channel, and
   `serve_ipc_requests` wakes on the first request and drains the queued batch.
+- **Layout client threads**: `paneflow-layout-client` sends the window's
+  layout ops, syncs and lease requests to the worker in order over one
+  connection and returns each answer through a channel the main thread drains
+  on its wake; `paneflow-layout-changes` follows the worker's layout events.
+  The main thread never makes a socket call for the layout
+  (`src-app/src/app/layout_bridge/client.rs`, `sync.rs`).
 - Blocking work (git subprocesses, filesystem walks, fleet-wide search) is
   pushed to background executors - registering a recursive file watcher or
   scanning a monorepo on the render thread is how you get a
@@ -105,7 +305,8 @@ The editor's `CodeHighlighter` and the diff view's `highlight_lines` share
 Fifteen Zed highlighting queries are compiled with `include_str!` from
 `diff/queries/`. TOML, HTML, Java and Ruby keep their grammar's stock queries.
 JavaScript uses the JavaScript query on the existing TSX grammar. Markdown
-runs block and inline passes; fenced code does not inject another language.
+runs block and inline passes; fenced code does not inject another language
+in layer 2, and the editor colors it through layer 1 instead.
 
 Captures are ordered by byte start, preserving query order at equal starts.
 Each styled capture goes onto a stack. The last active capture paints until
@@ -129,19 +330,138 @@ highlights only the sides whose text changed. A path that contains a newline,
 or a batch git refuses, falls back to `git show`.
 
 `diff/queries/MANIFEST.toml` records the upstream commit, source paths, SHA-256
-hashes, license evidence and the JavaScript grammar deviation. `NOTICE`
-attributes Zed Industries. Git preserves LF bytes for these imports.
+hashes, license evidence and the grammar deviations. `NOTICE` attributes Zed
+Industries. Git preserves LF bytes for these imports.
 
-Set `ZED_DIR` to a local Zed checkout, then run
+The queries have two sources. Fifteen come from the Zed repository
+(GPL-3.0-or-later), described by the manifest's top-level `repository`,
+`commit`, `license` and `license_evidence`. The Zig query, which also colors
+`.zon` files, comes from the Zed Zig extension,
+`https://github.com/zed-extensions/zig` (Apache-2.0, text in
+`diff/queries/zig/LICENSE`): its `[[queries]]` entry carries its own
+`repository`, `commit`, `license` and `license_evidence`, which override the
+top-level values for that entry only. The `tree-sitter-zig` crate ships a query
+written for Neovim, whose `#lua-match?` predicates the Rust runtime never
+evaluates, so it is not used.
+
+Set `ZED_DIR` to a local Zed checkout and `ZED_ZIG_DIR` to a local
+zed-extensions/zig checkout, then run
 `scripts/sync-zed-queries.sh --check` on Linux/macOS, or
 `scripts/sync-zed-queries.ps1 -Check` in PowerShell 7 on Windows. Check mode
-compares every query and the manifest byte for byte with the pinned Git
-objects, checks the provenance notice and lists any drift. Omit the check
-option to restore those bytes, including the notice's revision.
-To resync, pass `--commit <revision>` or `-Commit <revision>`, then review the
-upstream license evidence, compile the queries, run the parity tests and the
-editor benchmark. Both scripts resolve revisions to an immutable full SHA.
-No source checkout files or runtime configuration are read by the app.
+compares every query, the Zig license and the manifest byte for byte with the
+pinned Git objects, checks the provenance notice and lists any drift. Omit the
+check option to restore those bytes, including the notice's revisions. Either
+variable missing stops the script before it writes anything.
+To resync, pass `--commit <revision>` or `-Commit <revision>` for Zed, and
+`--zig-commit <revision>` or `-ZigCommit <revision>` for the extension, then
+review the upstream license evidence, compile the queries, run the parity tests
+and the editor benchmark. Both scripts resolve revisions to an immutable full
+SHA. No source checkout files or runtime configuration are read by the app.
+
+Two tests in `diff/query_guard.rs` run without a checkout or the network. One
+hashes every vendored query against the manifest and fails on a drifted byte or
+on a `highlights.scm` the manifest does not list. The other fails when a
+shipped query, vendored or taken from a grammar crate, carries a predicate the
+tree-sitter runtime does not evaluate, since such a predicate never filters and
+the query colors wrongly without an error. Its one named exception is the
+`#has-ancestor?` of Zed's C++ query, which Zed ignores as well.
+
+### Layer 1: the native lexers
+
+`crates/paneflow-highlights` vendors the wasm2c translation of
+`@pierre/highlights` 0.5.2, the wasm2c runtime of WABT 1.0.42 and SIMDe's
+amalgamated `wasm/simd128.h` under `c/`, with their licenses and `c/NOTICE`.
+`scripts/sync-pierre-highlights.sh` (or `.ps1`) writes every one of those files
+and `src/tables.rs` from inputs pinned in `c/MANIFEST.toml`: the npm tarball is
+checked against its `sha512` integrity, the WASM, the WABT archive, the SIMDe
+archive and both license texts against SHA-256 values, and a `WASM2C` binary
+must report 1.0.42. `--check` (`-Check`) regenerates into a scratch directory
+and names every file that differs or is missing; nothing is written until every
+input verified. A crate test rehashes the vendored files against the manifest
+without the network. Token and language ids are an ABI that moves between
+Pierre releases, so `tables.rs` is only ever generated, and a test reads the
+WASM's own token-name table from the lexer's memory and fails when the count or
+a name differs.
+
+`build.rs` compiles the C with `-std=c11` (`/std:c11` on MSVC),
+`WASM_RT_USE_MMAP=0`, `WASM_RT_MEMCHECK_BOUNDS_CHECK=1` and
+`WASM_RT_SKIP_SIGNAL_RECOVERY=1`, so memory is plain `malloc`, every access is
+bounds-checked and no signal handler is installed, and it refuses any target
+outside the four shipping ones. Each `Lexer` owns one heap instance. The C shim
+(`c/shim/`) calls `WASM_RT_SETJMP` in every entry point that runs lexer code, so
+a trap returns `LexError::Trap` and poisons that instance instead of unwinding
+through Rust; the two host imports are Rust `extern "C"` functions reached
+through function pointers, which never call back into the shim, so a `longjmp`
+never crosses a Rust frame. Each instance's linear memory is capped at
+`MAX_MEMORY_BYTES` (8 x the 10 MiB editor cap) through its `max_pages`, and a
+staging that would pass it is refused before memory grows. `LexDocument`
+takes edits as document byte ranges, converts them to the lexer's UTF-16
+columns and returns tokens as byte ranges. Its lines follow the lexer, which
+also breaks on a lone `\r`, unlike the editor's ropey (`\n` only).
+
+### How the editor combines the layers
+
+`code/lexical.rs` owns layer 1 for one open document. Its lexer scans forward
+from the first line whose state is unknown, and `LexDocument::run_before`
+bounds a scan to the lines before a given one, so layer 1 lexes only what the
+next frame needs. `open_blocking`, which runs off the render thread, stages a
+file at or under its tree-sitter cap into a lexer and scans its first
+`INITIAL_LEXICAL_ROWS`, so the first frame is colored. A larger file, up to
+the 10 MiB editor cap, opens plain and is lexed whole by a background job the
+view starts right after the open. The layer keeps each row's runs packed as
+`u32` words (24-bit end, 8-bit token id), with blank tokens folded into their
+neighbor, and maps lexer lines to editor rows through byte offsets when a
+lone `\r` makes them differ. A theme switch rebuilds only the 75-entry token
+color table.
+
+`CodeHighlighter::runs_into` paints, per row, layer 2 when the row is `Fresh`
+and layer 1 otherwise. Inside a nested-code region of a fresh layer-2 row,
+Markdown `code_fence_content` and HTML `raw_text`
+(`NESTED_CODE_REGIONS`), layer 1 shows through where it has a color. The
+regions are stored in the row's run list under a reserved pass index, so the
+existing interpolation and requery keep them in step with the rows.
+
+The rest of the document is scanned in three places, all on the render
+thread and all bounded. Every edit reaches layer 1 through `edit_batch`: the
+row runs are shifted like layer 2's, the edits are staged into the lexer, and
+the scan covers the edited rows plus `EDIT_TAIL_ROWS` within
+`SYNC_PARSE_BUDGET`. Each frame's `fill_stale_rows` then scans up to the last
+shown row within the frame budget, so a row is rescanned before it is painted.
+Whatever is left, such as the rest of a file an unterminated `/*` comments
+out, is scanned by the view's idle task (`start_lexical`), which yields to the
+event loop between slices of at most `IDLE_SLICE_BUDGET` and asks for a frame
+only when a slice rewrote a shown row (text area or minimap). A scan slice
+reads back exactly the lines it lexed, bounded by its end line; rows not yet
+reached keep their shifted runs. On any lexer error the document is dropped
+and a background job relexes the current text from scratch; a job that an
+edit overtakes stops early and is followed by one for the new text. `edit_batch` expects the document to be exactly the state after the
+edits it receives, so undo and redo report each record's replacement as the
+history applies it (`UndoHistory::undo_with`, `redo_with`). A lexer error at
+open or in a job turns layer 1 off for that document with one warning; layer
+2 is unaffected. When layer 2 gives up on a parse, layer 1 keeps coloring and
+the "too complex" banner stays hidden.
+
+The diff view uses layer 1 only for a side whose extension has no grammar
+(`diff/lexical.rs`), under the same `highlight_cap`; the side store's key
+carries the lexer language, so a `Dockerfile` and a `Makefile` with the same
+text are kept apart.
+
+Layer 3 is the semantic tokens of a language server (`code/semantic.rs`),
+present only while a document is attached to a running server. The client
+thread decodes each answer and delivers it through `LanguageServerHub`, whose
+foreground task hands it to the view; the view installs it only when its
+revision equals the count of edits it has sent, so an answer computed for older
+text is never painted. Each token type maps to a capture name resolved by
+`DiffSyntax::color_for_capture` (TD-09 of the layered highlighting PRD), and a
+type with no mapping stays transparent, so a theme switch recolors all three
+layers alike. `runs_into` overlays the mapped tokens on the layer-2 or layer-1
+runs of the row. An edit drops the tokens of the rows it touches and shifts
+the rows after it until the next answer replaces the whole set. A server that
+leaves the `Running` state, a detached document and a turned-off
+`editor.semantic_tokens` all drop the layer; with the setting off it is never
+allocated. The editor's banner area reports a `Missing` server once per server
+and root in a session, and a `Crashed` (last stderr line) or `Failed`
+(`initialize` error) server with a Restart button.
 
 ## Files tree
 
@@ -221,6 +541,14 @@ KeyDownEvent
   → TerminalElement::paint()     - quads + shaped glyph runs
   → GPU (Vulkan on Linux, Metal on macOS, DirectX on Windows)
 ```
+
+Text has a second way in: the platform input handler, which calls
+`TerminalView::commit_text` for a key `handle_key_down` left alone. That is how
+plain characters, dead keys, IME commits and, with `option_as_meta` off, the
+characters Option composes on macOS arrive. A key `handle_key_down` encodes
+itself (Option as Meta, Enter, a control key) stops the event when it carries a
+character, so the platform never also inserts that character: with
+`option_as_meta` on, Option+B sends `ESC b` and not `ESC b∫`.
 
 The leading Ghostty wakeup notifies GPUI immediately. Presentation follows the
 platform frame scheduler, under the frame policy that `frame_policy.rs` states
@@ -383,9 +711,16 @@ run, so the roles of a cached `SidebarView` or `TerminalView` leave the tree on
 frames that reuse it and come back when it rebuilds. This is upstream
 zed-industries/zed#66690, open. GPUI's test platform has no accessibility
 adapter, so no unit test can observe it; on Windows the sidebar was seen
-dropping from 60 to 12 accessibility references once it stopped re-rendering.
-No workaround is carried: disabling the cache for those views costs the
-rebuild the cache exists to avoid, and the choice is Arthur's.
+dropping from 60 to 12 accessibility references once it stopped re-rendering,
+and on macOS the sidebar left the tree while the New pane palette was open.
+Production code caches a view only through `ui_primitives::view_cache`,
+which caches it as before while no assistive technology is connected and
+renders it uncached while `Window::is_a11y_active` holds, so every frame
+carries its nodes. The rebuild the cache avoids is paid only while an
+accessibility client has activated AccessKit (VoiceOver, an automation tool,
+some launchers and window managers). A guard test,
+`production_code_caches_views_only_through_view_cache`, fails on a direct
+`.cached(` outside test code.
 
 The debug `PANEFLOW_LATENCY_PROBE=1` measures input-handler time and time to
 the end of CPU painting. It does not identify the echoed character or observe
@@ -488,10 +823,16 @@ agent CLI (claude, codex, opencode, …)
   program's exit releases `working`, `blocked` and `idle` and keeps `done` and
   `error`, which leave on the first keystroke typed in an attached window
   (never on input a control client sends, such as `paneflow send` or
-  `write_pane`), on `clear`, on RIS, or on a manual reset. A manual reset is a
+  `paneflow write`), on `clear`, on RIS, or on a manual reset. A manual reset is a
   RIS: records, OSC 9;4 progress and title are emptied. Pending status events
   are budgeted at 256 KiB per terminal; a burst past it clears every record
   and the progress instead of keeping a partial state, and logs a warning.
+- **OSC 9;4 progress goes stale like Ghostty's.** The protocol has no owner
+  or end, so the pane's progress chip is removed 15 s after the last OSC 9;4
+  report (`PROGRESS_STALE_AFTER` in `src-app/src/terminal/pty_session.rs`),
+  as in Ghostty, and each report restarts that clock. State 0 removes it at
+  once, and so does the child's exit or the end of the host link. A program
+  that wants the chip to stay sends an update at least every few seconds.
 - **OSC 7501 capability.** Each host runtime carries one more flag,
   `program_status_capable`, that says whether the program in the pane speaks
   the protocol at all. It turns true when the engine's reply to
@@ -523,7 +864,7 @@ The default loop is human-in-the-loop: Paneflow pre-fills prompts into real PTY
 sessions and the user submits them. Auto-submit exists only as an explicit,
 gated scripting path.
 
-## IPC and the MCP bridge
+## IPC and the agent-facing CLI
 
 A JSON-RPC 2.0 endpoint (Unix socket at `$XDG_RUNTIME_DIR/paneflow/`, named
 pipe on Windows; an isolated `PANEFLOW_HOME` owns `paneflow-ipc-<fp>` beside
@@ -549,18 +890,186 @@ close that would discard unsaved files, and `-32800`
 a search superseded by a newer search on the same pane. Text budgets count the
 JSON-escaped size, so a reply always fits the 256 KiB frame.
 
-The MCP bridge re-exposes a slice of this to agents themselves:
-`paneflow mcp install` registers a stdio MCP server with Claude Code, Codex,
-Gemini CLI and opencode, giving any agent the ability to read other panes'
-scrollback. An agent debugging a failing dev server can read the server pane's
-output directly instead of asking you to paste it. Its one write tool,
-`write_pane`, only relays to the host's `pane.write`: the host binds each
-(source, target) pair of agent occurrences to a human approval granted from the
-window over `approval.follow` / `approval.decide`, which only a client that
-attaches a terminal engine may call, then sanitizes, rate-limits and prefixes
-the text with its provenance (`crates/paneflow-host/src/agent_write.rs`). The
-bridge binary ships embedded in the main binary and is extracted to a stable
-path at launch, so there is nothing extra to install.
+Agents reach the same surface through the `paneflow` CLI from their shell
+tool, guided by the `paneflow-conductor` skill that
+`paneflow integrations install` places beside the hooks. An agent debugging a
+failing dev server runs `paneflow read` on the server pane instead of asking
+you to paste its output. The servers apply the agent's safe defaults to every
+client: `surface.list`, `surface.read` and `surface.search` are scoped to a
+pane caller's own workspace (`ScopeRule::WorkspaceUnlessAll`, reaching other
+workspaces only with `scope: "all"` when orchestration is open), and
+`surface.read` and `surface.search` fence pane text as
+`<untrusted_terminal_output>` by default (`ai_injection_fence`) unless the
+caller asks for raw text.
+`paneflow write`, and any Lua script calling `paneflow.pane.write`, reach the
+host's `pane.write`: the host binds each (source, target) pair of agent
+occurrences to a human approval granted from the window over
+`approval.follow` / `approval.decide`, which only a client that attaches a
+terminal engine may call, then sanitizes, rate-limits and prefixes the text
+with its provenance (`crates/paneflow-host/src/agent_write.rs`).
+`paneflow ask` reaches `prompt.request`, whose question the window attributes
+to the calling agent, and `paneflow do <action> --wait` runs an `init.lua`
+action in bounded `action.wait` slices.
+
+### Caller identity and authorization
+
+The window's socket, the worker's endpoint and the session host each give a
+connection one principal before its first request: `Window`, `Worker`,
+`Pane { session, workspace }`, `External` or `Unverified`. The peer is read
+from the OS (`crates/paneflow-peer`), bound to the process rather than a
+reusable PID. The host decides pane membership, since it spawned every pane
+and records their leaders; the window and the worker ask it with
+`peer.classify`, a query they make for themselves, and fall back to the
+session manifests in the home when it does not answer. On Linux and macOS the
+fallback walks the caller's parents to a recorded pane leader. On Windows,
+where a parent that exits leaves its children without a parent to walk, the
+host places each pane's leader in a Job Object named after its session
+(`Local\paneflow-pane-<session>`, `paneflow_peer::pane_job_name`), and the
+fallback opens each recorded session's job by name and asks the kernel whether
+the caller is in it (`IsProcessInJob`); the job grants no breakaway, so a
+pane's process stays in it unless a process of the same user rewrites the
+job's limits, which is outside what this layer defends. A
+session whose manifest may still hold a process but whose job cannot be
+opened, such as one started by a host that predates named jobs, leaves the
+caller `Unverified`; with no session recorded at all, no pane exists and the
+caller is outside every pane. A connection is never assumed to be outside
+every pane on an incomplete answer.
+
+Outside every pane the hello names the principal (a `paneflow-serve*` client
+is `Worker`, a hello that declares a terminal engine or a `paneflow-desktop*`
+client is `Window`, and on the worker `layout.attach` with the client
+`window` turns `External` into `Window`), but only for a caller the server
+vouches for (`paneflow_host::genuine::GenuineCallers`, built once when the
+host or the worker opens). It vouches for the process that started that
+server, matched by pid and start time; for a process whose executable,
+canonicalized, is the server's own executable or the `paneflow[.exe]` beside
+it; and for one whose executable is a byte-identical copy of either, such as
+an AppImage mounted again at another path. The executable comes from the peer
+read: `proc_pidpath_audittoken` on macOS, `/proc/<pid>/exe` on Linux and
+`QueryFullProcessImageNameW` on Windows. Any other caller that claims
+`Window` or `Worker` gets `External`, logged once per executable, and is not
+refused, so honest tooling keeps working. The window and `paneflow serve` run
+the `paneflow` beside the host. A test that embeds the host or the worker is
+vouched for as its own executable, one that starts it as its spawner, and one
+that embeds the host for a built `paneflow` names that binary with
+`SessionHost::vouch_for_executable`, an in-process call no client reaches. The
+check authenticates the binary, not the code path: a verb of the genuine CLI
+that sends a window hello (`paneflow host stop`, `paneflow host status`,
+`paneflow-host session`) still acts as the window. Code injected into a
+genuine process by the same user (`LD_PRELOAD`, a debugger) is outside this
+layer, and so is a process that starts the host or the worker before Paneflow
+does, since it could as well serve a counterfeit endpoint. The host treats
+`session.input` as typed (`InputOrigin::Typed`, not journaled) only from a
+vouched `Window` or `Worker` that declared an engine.
+
+Every request then goes through one pure function,
+`paneflow_api::authorize(principal, descriptor, params, policy)`
+(`crates/paneflow-api/src/authorize.rs`), which reads no file, socket or
+environment and returns `Allowed { scope, gates }` or `Refused { reason }`.
+Each descriptor declares an audience and a scope rule:
+
+| Family | Audience | Scope |
+| --- | --- | --- |
+| `system.*`, `session.list`, `session.text` and the other reads | `Anyone` | none |
+| `surface.list`, `surface.read`, `surface.search` | `Anyone` | the claimed session, if any |
+| `layout.attach`, `peer.classify` | `NotPane` | none |
+| `layout.launch`, `layout.sweep`, `approval.follow`, `approval.decide`, `session.runtime.bind`, `session.workspace`, `host.shutdown` | `PaneflowOnly` (window and worker) | none |
+| `session.input`, `stop`, `restart`, `remove`, `reset`, `clear_history`, `resize`, `appearance` | `Anyone` | the caller's workspace |
+| `surface.send_text`, `surface.send_keystroke`, `pane.write` | `Anyone` | the caller's workspace unless `scope: "all"` with orchestration |
+
+The policy comes from the `ipc` section of `paneflow.json`
+(`paneflow_host::policy::PolicySource`, re-read when the file's mtime or
+size changes) plus `ai_unrestricted`. `Window` and `Worker` pass every gate.
+The deprecated `PANEFLOW_IPC_*` variables, read only in
+`crates/paneflow-api/src/policy.rs`, still open the gates for `External`, and
+for `Pane` only while the section is absent. For a `Pane` caller,
+`authorize` rewrites `scope_session` to its own session; the host then
+checks the target session's workspace (`scope_refused`). The window runs
+`authorize` on the connection thread, before a request reaches the GPUI
+thread, and hands the resulting gates to the handler; the worker runs it in
+its registry before every handler, and an `init.lua` action acts as the
+window when started from a key or the palette and as its caller otherwise.
+A closed gate keeps the error each method returned before, so scripts see
+no new codes. `crates/paneflow-api/tests/decision_table.txt` pins every
+decision for every method and principal, and the host, the worker and the
+window each check their dispatch against the same table.
+
+Grants extend the policy per pane without a secret. The worker holds them
+(`crates/paneflow-serve/src/pane_grants.rs`, persisted to `serve/grants.json`)
+keyed by the holder's session and launch generation, with rights (`write`,
+`spawn`, `layout`), a scope (`workspace` or `instance`), an expiry and the
+grant they were delegated from. A grant comes from a `grant.request` prompt
+through the worker's prompt broker, an `agents.<name>.grants` profile the
+worker applies when the host's runtime observation sees that agent in a pane's
+foreground (a hook's self-declared `tool` is not enough), or `grant.delegate` toward
+a pane the holder split. The worker records the spawner of a `surface.split` it
+serves for a pane; for one the window serves, the window names the calling
+pane in the `spawned_by` of the `layout.apply` it forwards, a field the worker
+takes only from the attached window. The worker drops a grant whose holder ended or
+restarted on the next core frame, together with every grant delegated from
+it. `authorize_with` takes the caller's grants as a `GrantView`
+(`crates/paneflow-api/src/grants.rs`): a live grant of the caller at its
+current generation opens the gate of the right the method needs, and an
+`instance` grant widens the caller's scope. Only `write` and a `spawn` on
+`surface.split` can be held to one workspace: for the latter `pane_gates`
+sets `Gates::spawn_confined` and the worker's `surface_split` checks the
+anchor's workspace, while every other spawn or layout method needs an
+`instance` grant. The store holds at most `MAX_GRANTS` grants so that the
+full set fits one host control frame. After each change the worker
+writes the file, sends the full set to the host with `host.grants.set`
+(`PaneflowOnly`) and appends `grant.changed`; the window follows that event
+and reads `grant.list`. The host and the window hold the set in a
+`paneflow_host::pane_grants::GrantMirror`, which is stale while the announced
+revision or the one in `serve/grants.json` is newer than the one it holds; a
+stale mirror applies no grant and refuses what would need one with
+`grants_unsynced`. A window process holds one mirror and one follower per
+home (`ipc_grants::followed_mirror`), shared by every `PaneFlowApp` it
+starts: the follower never ends, so one per app would pile up held
+connections until the worker's `MAX_CONNECTIONS` cap refuses other clients.
+
+A sandboxed pane carries its identity in the endpoint it connects to, after
+Wayland's `security-context-v1`. An agent profile with `sandbox: "paneflow"`
+makes the window put `PANEFLOW_SANDBOX` in the launch env; `host.create`
+turns it into `CreateSession.sandbox` (and `sandbox_unix_scope`), strips it,
+refuses an unknown value, and persists both in `SessionLaunch`, so a restart
+re-sandboxes the pane and the window's `session.json` keeps the request for a
+restore. Before the spawn the host opens `panes/<session>/host.sock`
+(`crates/paneflow-host/src/pane_endpoint.rs`; a pipe with an SDDL granting the
+per-pane SID on Windows) and is the only process that creates that directory;
+the worker (`Worker::reconcile_pane_endpoints`) and the window
+(`src-app/src/ipc_panes.rs`) open `serve.sock` and `window.sock` there for every
+live sandboxed row the host lists, and all three close them when the row goes.
+Every connection on such an endpoint gets the fixed principal
+`Principal::Pane { session, workspace }` without `peer.classify`.
+`paneflow_home` honors `PANEFLOW_PANE_*_ENDPOINT` only for a path under the
+home's `panes/<session>/`. `crates/paneflow-host/src/sandbox.rs` wraps the shell:
+bubblewrap plus Landlock applied by `paneflow-host sandbox-exec` on Linux
+(the runtime directory comes back with only `linux::KEPT_ENTRIES`,
+`KEPT_ENTRY_PREFIXES` and the SSH agent, so the session bus and the systemd
+sockets, which would start a process outside the sandbox, stay out),
+`sandbox-exec` with a generated Seatbelt profile on macOS, and on Windows the
+same helper re-launching the shell with a write-restricted token whose
+restricting SIDs are the per-pane SID and the shared sandbox SID
+`S-1-9-1347-0`, which the host grants on the working directory, `%TEMP%` and
+the session data. A wrap that cannot start fails the launch; nothing falls back
+to an unsandboxed shell. The config offers the sandbox only on
+`SANDBOX_SUPPORTED_PLATFORMS` (Linux today): macOS and Windows join the list
+when their hardware reports exist, and until then only `paneflow-host session
+create --sandbox` reaches their wraps. A pane a sandboxed caller spawns inherits the request, never weakened, at
+each of the three servers: the worker for `surface.split`, `workspace.up`,
+`workspace.create` and `workspace.restore_layout`
+(`structural::inherit_sandbox`); the host for `session.create`
+(`SessionHost::confine_spawn`, after authorization); and the window for
+`surface.split` and `workspace.up` (`ipc_panes::confine_spawn`, which
+refuses `workspace.create`, `workspace.restore_layout` and
+`client.dispatch_action` from a sandboxed pane), while a `tmux.compat` split
+inherits the sandbox of its team anchor. The window answers `tmux.compat`
+only when the caller's verified pane principal is the pane its `surface_id`
+names, so the team token alone, readable in the lead's environment, does not
+let another pane or an outside process act as a team pane. The worker refuses `layout.apply`,
+`layout.adopt` and `action.invoke` to a sandboxed pane
+(`authority::REFUSED_IN_SANDBOX`): those either carry surface definitions it
+does not rewrite or run code that reaches the window under another identity.
 
 Ingress is treated as untrusted: session and config files are validated
 structurally (layout budgets, ratio clamps, id alphabets) before they touch
@@ -569,10 +1078,10 @@ app state.
 ## The worker between the core and its Controllers
 
 `paneflow-serve` is the per-home worker. It sits between the PTY core and
-every Controller (the GPUI app, the `paneflow` CLI, the MCP bridge) and owns
+every Controller (the GPUI app, the `paneflow` CLI, a Lua script) and owns
 the concerns that must survive a restart of the UI but not of the terminals:
-the activity reducer, the session projection, and the capability set it
-advertises at bootstrap.
+the layout model and `session.json`, the activity reducer, the session
+projection, and the capability set it advertises at bootstrap.
 
 The worker is the `paneflow` executable itself, started as
 `paneflow serve run --home <home>` and detached through the same
@@ -605,7 +1114,11 @@ stale code.
   records `failed` (with the declared message), `working` clears it, and every
   outcome lands in the worker's bounded activity log (`agent.activity_log`).
   `state_seq` counts each change of the reduced state, which is what
-  `paneflow send --submit` and `paneflow wait --idle` follow.
+  `paneflow send --submit` and `paneflow wait --idle` follow. A turn shorter
+  than the scan still counts: when `declared_status.turns` grows while the
+  worker held a state other than busy and the new record is not busy either,
+  the worker passes through busy first (two `agent.state_changed` events, two
+  steps of `state_seq`, and the `Finished` notice of a completed turn).
 - **Generations reject stale events.** A frame naming a runtime generation
   below the manifest's is refused, and a hook revision at or below the one the
   worker holds is ignored, so a snapshot recovers an event the stream lost
@@ -622,13 +1135,21 @@ stale code.
   state the worker finds already held when it starts or discovers a session is
   not announced again. The decision rides on the `agent.event` frame as
   `notify`; the Controller decides whether the user already saw the pane and
-  delivers it.
+  delivers it (`src-app/src/agents/notifications.rs`): through `notify-rust`
+  off the render thread on Linux and Windows, and on macOS through GPUI's
+  `show_system_notification`, which posts to `UNUserNotificationCenter` from
+  its own worker thread. macOS never links `notify-rust`, whose backend looks
+  the sending application up with AppleScript and opens a modal "Choose
+  Application" dialog; a process that does not run from an app bundle (a bare
+  debug binary) logs once that notifications are off and posts nothing.
 - **The host viewport scan.** Every 500 ms the host thread named
   `paneflow-host-viewport` asks each live session whose output moved for its
   title, its OSC 7501 record and capability, and its foreground process group,
   then edge-writes the manifest: `declared_status` with the session's current
-  OSC 7501 record (state, kind, progress, app, title, and a message bounded to
-  2,048 bytes), `program_status_capable`, and `observed_runtime` with the
+  OSC 7501 record (state, kind, progress, app, title, a message bounded to
+  2,048 bytes, and `turns`, the number of times the session's record entered
+  `working`, counted per report by the runtime and not per scan),
+  `program_status_capable`, and `observed_runtime` with the
   foreground runtime identity, dropped when the runtime declares a
   `title_prefix` the pane title does not carry.
   `declared_status` is written for every session, agent or not, and a typed key
@@ -689,11 +1210,170 @@ stale code.
   only when its recorded child pid with a matching kernel start time is
   absent. An unknown or recycled pid stays `non_resumable` and is never
   signaled.
-- **No front door.** The worker answers only `worker.*`, `host.hello`, the
-  `agent.*` methods and the `usage.*` methods of the next section, and forwards
-  nothing to the core. The CLI and MCP reach
+- **The method families it owns, nothing more.** The worker answers the
+  methods `crates/paneflow-api` declares with the worker as owner (`worker.*`,
+  `agent.*`, `usage.*`, `events.*`, `config.*`, `action.*`, `keymap.*`,
+  `prompt.*`, `layout.*`), plus `host.hello` as a greeting and
+  `system.describe`, which lists exactly those methods. Its dispatch is the
+  registry in `crates/paneflow-serve/src/registry.rs`: a worker method with no
+  handler, or a handler whose reply kind differs from its declaration, fails
+  the registry build, and every call is validated against its declared
+  parameter schema. It still forwards nothing to the core, because it is
+  replaced on every update and owns no terminal: a request relayed through it
+  would add a hop and fail whenever an update swaps it. The CLI and Lua reach
   `session.*` and `surface.*` on the host endpoint directly when no desktop is
-  running.
+  running, and a client routes each method to its owner from the descriptor.
+  A new method family also enters `protocol/host-capabilities-v1.json`, and
+  the Controller refuses a method its worker does not advertise before any
+  frame leaves.
+- **One numbered event log.** The worker keeps the log in
+  `crates/paneflow-serve/src/event_log.rs`: every event gets the next `seq`
+  (from 1 for each worker start, named by an `epoch`), a `ts`, a dotted
+  `type`, the ids that apply and a `data` object, and the last 1,024 stay in a
+  ring. `events.follow` sends a header with the current `seq` and `epoch`,
+  replays the events after `since` when they are all still in the ring, and
+  otherwise refuses with an `evicted` error (-32040) carrying where the log
+  stands, so a follower either sees every event once or knows it missed some.
+  A follower more than 8 MiB behind is closed alone. Terminal and agent events
+  are derived from the host's `agent.follow` frames by comparing each row with
+  the worker's last known values, so a reconnect or a worker start announces
+  only what moved; layout events are appended by the worker itself, in the
+  order the op that produced them was applied by `layout.apply` or
+  `layout.adopt`. `protocol/events-conformance-v1.json` lists the cases
+  `crates/paneflow-serve/tests/events_conformance.rs` runs against a real host
+  and worker. The window's legacy `events.subscribe` is a separate stream and
+  is unchanged.
+- **The layout authority.** `crates/paneflow-serve/src/layout_authority.rs`
+  holds the one `paneflow_layout::Model` of a home and is the only writer of
+  `session.json` while a worker runs. It loads the file at start, migrating an
+  older schema, and an unreadable file leaves an empty model and is renamed
+  aside on the first write so the window's recovery dialog still has it. The
+  model carries a `revision` that every accepted change raises by one, written
+  to the file as `layout_revision`. `layout.view` answers the model,
+  `layout.attach` records a window as the layout client, `layout.apply` applies
+  one op and answers its revision and events, and `layout.adopt` replaces the
+  model with a client's when the worker's revision is not greater than the
+  revision the client says it acknowledged, and otherwise answers the worker's
+  model. A connection that sends any `layout.*` method may send frames up to
+  16 MiB. The file is written 150 ms after the last change, staged and
+  renamed, and a clean stop flushes it before the endpoint closes; a failed
+  write keeps the model in memory and shows in `worker.status`. A
+  `session.json` another process rewrote since the worker last read or wrote
+  it is read again before the next `layout.attach` or `layout.adopt`. The worker
+  performs the effects ops return that need no window: it stops a closed
+  terminal through the host's `session.stop` when its undo hold expires (the
+  5 s hold is timed by the worker), rehomes a session through
+  `session.workspace`, and stops the sessions an accepted adopt removed.
+- **Id leases.** Ids are never chosen by the worker on a client's behalf.
+  `layout.lease_ids` grants a block of 1,024 ids and moves the persisted
+  counter past it before it answers, and a worker that starts from a file
+  advances that counter by one more block, so an id granted before a crash is
+  never granted again. A client creates panes, surfaces, tabs and workspaces
+  with ids from its blocks without waiting; `layout.apply` replays the op with
+  the client's next id (`ids_from`) so the worker allocates the same ids the
+  client did, and refuses an op whose ids fall outside the client's blocks
+  with `invalid`, or with `ids_exhausted` when the blocks are used up.
+- **The window is a layout client.** When the worker advertises
+  `layout.authority`, the window attaches, adopts its restored model with the
+  `layout_revision` of the file it read, and takes a lease. Every gesture is
+  applied to the window's own model at once and projected in the same frame,
+  then sent to the worker by `paneflow-layout-client`; a divider drag sends one
+  op when it ends. An answer whose revision differs from the window's, a
+  refused op, or a layout event the window did not cause makes it fetch the
+  view (`layout.view` with `unless_revision` answers nothing when nothing
+  moved) and reproject, keeping every pane whose id persists; a refused split
+  or undo shows the toast it shows when refused locally. While attached, the
+  window starts each new terminal through `layout.launch`: the worker builds
+  the request with `paneflow-launch` and creates the session under the id the
+  window chose. Detached, the window creates the session itself and binds it
+  with a `bind_session` op. A view fetched from the worker that names
+  surfaces the window has no terminal for (a workspace or a split another
+  client made) gets those terminals before it is projected. While attached
+  the window leaves stops to the worker and never writes `session.json`.
+- **The fallback write.** When no worker answers, or the worker predates
+  `layout.authority`, the window is the layout authority: it keeps applying
+  ops with the ids left in its lease and writes `session.json` on the 150 ms
+  debounce with its model's revision, but only while no worker holds
+  `serve/owner.lock`, or when the worker that holds it predates the layout
+  methods. A creating op that needs ids the lease no longer has is refused
+  with the split's pane-limit toast. When a worker returns, the window adopts
+  its model back with the last revision the worker acknowledged, or the
+  revision the window last wrote when the worker is a new start; a worker
+  whose revision is greater keeps its model, and the window shows it with one
+  "layout was refreshed" toast. A quit while attached waits up to 2 s for the
+  worker to acknowledge the last change. A window that quits without being
+  attached writes `session.json` itself whoever holds `serve/owner.lock`, so
+  its last model is on disk even when a worker holds the lock and does not
+  answer; the worker reads that file again before the next window attaches.
+- **Two homes for Lua.** Both run `paneflow-script`. `paneflow do` runs a
+  file, a chunk or a named action in the CLI process
+  (`src-app/src/cli/do_cmd.rs`), with no memory cap or deadline unless the
+  user passes one; each `paneflow.*` call is routed to the method's owner
+  from its descriptor, and Ctrl-C stops a busy loop through an
+  instruction-count hook. `init.lua` (`<home>/init.lua`) runs inside the
+  worker (`crates/paneflow-serve/src/config_runtime.rs`): it is loaded again
+  300 ms after a save settles, a failed load keeps the previous configuration
+  and reports its file and line, the state is capped at 256 MiB, and its
+  handlers and timers live as long as the worker, not the window. Its actions
+  are served by `action.invoke` with a 30 s limit, and its bindings by
+  `keymap.list`, which the window applies under its own Settings shortcuts.
+- **One prompt broker.** `crates/paneflow-serve/src/prompts.rs` holds the
+  questions an action, a script or later an agent asks the user, in memory
+  only. `prompt.request` queues one when a `prompt.follow` client can show its
+  kind (`no_client` with no follower, `unsupported` when none shows it, `busy`
+  at 16 pending) and waits at most `wait_ms` (25 s) before returning `pending`
+  with an id that `prompt.wait` resumes, so no call outlives a client's reply
+  deadline. Every follower receives a `requested` frame, the first
+  `prompt.reply` wins, and every follower then receives `ended`; a later reply
+  is refused with `not_pending` (-32060). A prompt ends with `timeout` after
+  its `timeout` (300 s by default, at most 3,600 s), with `no_client` when the
+  last follower able to show it leaves, with `failed` when its asker has not
+  waited on it for 15 s or the worker stops. The window follows the stream on
+  a background thread and shows one prompt at a time in the palette shell
+  (`src-app/src/app/prompts/`): a prompt activated from the attention queue
+  first, then the user's actions and scripts, then agents, oldest first, and
+  never while the command palette or the file finder is open. In Lua,
+  `paneflow.ui.input` and `paneflow.ui.pick` loop on `prompt.request` and
+  `prompt.wait` from an offloaded thread and pause the action's 30 s limit
+  while they wait. `protocol/prompt-conformance-v1.json` lists the
+  multi-client cases `crates/paneflow-serve/tests/prompt_conformance.rs` runs
+  with plain protocol clients against a real worker.
+- **Only the user answers an agent.** Each `requested` frame carries a
+  `token` of 128 bits from the operating system's generator, one per prompt
+  and per follower, held in the broker's memory and nowhere else. A prompt
+  raised by an agent, or by an action an agent runs, is never sent to a
+  follower in a pane, and `prompt.reply` takes it only from a client outside
+  every pane that sends back the token it was given; any other reply gets the
+  `not_pending` refusal an unknown id gets.
+  `paneflow_api::methods::prompt::prompt_access` holds that rule, and
+  `crates/paneflow-api/tests/decision_table.txt` lists it for each principal
+  against each asker. The worker also decides who is an agent from the
+  process that calls, not from what its hooks reported: when a pane
+  connection is classified, `paneflow_peer::LiveLineage` walks the caller's
+  parents up to the pane's shell named in its session manifest, and
+  `crates/paneflow-serve/src/agent_caller.rs` compares each one (name,
+  executable, argv) with the runtime catalog. A known agent among them, a
+  parent that cannot be read, a reused pid or a chain that never reaches the
+  shell makes every `action.invoke`, `prompt.request` and
+  `agent_prompt.resolve` on that connection the agent's, whatever origin it
+  claims. A run an agent starts answers `running` with an opaque `run_id` of
+  128 bits that only the agent's own pane session can wait on, and an agent's
+  prompt stays bound to its asker after it ends.
+- **A gesture grant lets an init.lua action type for the human.** The write
+  gate (`PANEFLOW_IPC_SCRIPTING=1` or `ai_unrestricted`) refuses
+  `surface.send_text` and `surface.send_keystroke` from every client but the
+  window, the worker included. When the window runs an action from a key or
+  the palette (`src-app/src/app/lua_config.rs`), it mints a random 128-bit
+  grant, keeps it in memory, and passes it in the `ctx.grant` of
+  `action.invoke`. The worker stores it in the run's task scope, never in the
+  Lua `ctx` table, and attaches it as a top-level `grant` member of the
+  JSON-RPC envelope of every window call that run makes, nested
+  `paneflow.invoke` calls included; timers and handlers the run schedules run
+  in their own tasks and carry none. The window admits a request whose grant
+  it minted and has not revoked, and revokes it when the `action.invoke` reply
+  arrives or after `ACTION_REPLY_DEADLINE`. The same action run from the CLI,
+  `paneflow do`, an agent or a timer has no grant and stays gated, and an
+  `origin` of `key` or `palette` sent by any other client grants nothing.
 
 ### Plan usage and the activity ledger
 
@@ -767,7 +1447,7 @@ refused when the folder exists or an account already names it. The name is
 chosen at creation only, because the directory is the account's identity
 everywhere else (plans, ledger, default account, spaces, and on macOS Claude
 Code's keychain service name). Paneflow then creates the folder with an agent
-profile named `Claude Code <suffix>` pointing at it, installs Hooks and MCP
+profile named `Claude Code <suffix>` pointing at it, installs the hooks
 there when the agent's default directory has them, and signs in without
 leaving the page.
 `paneflow_serve::usage::login` drives the agent's own sign-in on a background
@@ -921,19 +1601,19 @@ host runs a forced `host.shutdown` and stops serving. This covers exit paths
 that run no destructor, such as nextest killing a test at its timeout. The
 desktop and `paneflow host start` keep `HostLifetime::OutlivesCaller`.
 
-| Event | Host | Sessions | Records |
-|---|---|---|---|
-| Quit keeping sessions (the default of the quit dialog), crash or `taskkill /F` | keeps running | keep running | unchanged |
-| Quit with no live session, or "Stop everything and quit" | `host.shutdown` once the stops are done | stopped one by one | removed once every stop is confirmed and saved; `session.json` then drops each terminal's `session` and `agent`, so the layout reopens with a new shell per pane |
-| Controller pipe or CLI connection closes | keeps running | keep running | unchanged |
-| Explicit `session.stop` | keeps running | that session's owned process tree is terminated within a 5 s budget, exit recorded | `lifecycle: exited` |
-| `paneflow host stop` with live sessions | refused, lists them | untouched | unchanged |
-| `paneflow host stop` when idle | exits, removes `instance.json` | none live | manifests kept |
-| Exit of the caller of a `serve --exit-with` host | forced `host.shutdown`, then exits | stopped | those of a forced `host.shutdown` |
-| Host process death or reboot | gone | processes gone | next host marks running records `lost`, never signals them, while a shell that died first under a shutdown is recorded `exited` with a non-zero code; on the next layout restore each non-agent pane in either state comes back with a fresh shell in its cwd, and an agent pane offers its conversation resume |
-| `session.restart` on an exited or lost record | same host | new generation, recorded shell with no arguments, no input or command replay | `generation + 1`, current owner |
-| Incompatible host on the endpoint | left running | untouched | unchanged; the controller reports the mismatch, the pane offers Retry and an explicit "Stop host and restart" |
-| Stop or shutdown that cannot be confirmed (wait failed, descendants unresolved, runtime panic) | keeps running and keeps owning the process | `lifecycle: unverified`, never `exited` | the desktop keeps its window open with Retry / Keep running and quit / Cancel |
+| Event | Host | Sessions | Records | Resume records (OSC 7577) |
+|---|---|---|---|---|
+| Quit keeping sessions (the default of the quit dialog), crash or `taskkill /F` | keeps running | keep running | unchanged | records unchanged; owners keep running and their exit watches stay armed |
+| Quit with no live session, or "Stop everything and quit" | `host.shutdown` once the stops are done | stopped one by one | removed once every stop is confirmed and saved; the window unbinds each terminal's `session` and `agent` in the worker's layout, which the worker writes to `session.json`, so the layout reopens with a new shell per pane | each stopped session's records are discarded with its stop, a `Final` write (TD-06 departure, below); a session that was not live is not stopped, keeps its records until its manifest ages out, and its unbound pane never offers them |
+| Controller pipe or CLI connection closes | keeps running | keep running | unchanged | records unchanged |
+| Explicit `session.stop` | keeps running | that session's owned process tree is terminated within a 5 s budget, exit recorded | `lifecycle: exited` | discarded once the stop is confirmed (`discard_program_resume`, a `Final` write); `session.remove` deletes them with the manifest |
+| `paneflow host stop` with live sessions | refused, lists them | untouched | unchanged | records unchanged |
+| `paneflow host stop` when idle | exits, removes `instance.json` | none live | manifests kept | records unchanged, kept in the manifests |
+| Exit of the caller of a `serve --exit-with` host | forced `host.shutdown`, then exits | stopped | those of a forced `host.shutdown` | kept: a shutdown never discards records, and an owner that dies while the host shuts down keeps its record |
+| Host process death or reboot | gone | processes gone | next host marks running records `lost`, never signals them, while a shell that died first under a shutdown is recorded `exited` with a non-zero code; on the next layout restore each non-agent pane in either state comes back with a fresh shell in its cwd, and an agent pane offers its conversation resume | kept, with any owner that exited less than 2 s before the death; the next restore applies `terminal.program_resume` (ask: banner unless argv[0] is a trusted bare name, auto: restart with `resume`, off: nothing) and the agent rules, and an unsettled attempt is only offered |
+| `session.restart` on an exited or lost record | same host | new generation, recorded shell with no arguments, no input or command replay | `generation + 1`, current owner | a plain restart keeps them for the banner; a restart with `resume { record }` writes a handoff, the attempt becomes `prepared`, and the record moves to the resumed process on `started` |
+| Incompatible host on the endpoint | left running | untouched | unchanged; the controller reports the mismatch, the pane offers Retry and an explicit "Stop host and restart" | records unchanged; "Stop host and restart" is a forced `host.shutdown`, which keeps them |
+| Stop or shutdown that cannot be confirmed (wait failed, descendants unresolved, runtime panic) | keeps running and keeps owning the process | `lifecycle: unverified`, never `exited` | the desktop keeps its window open with Retry / Keep running and quit / Cancel | records unchanged: only a confirmed stop discards them |
 
 Reconnection classification lives in `SessionSummary::reconnection`: `live`,
 `starting`, `exited`, `failed`, `host_replaced` (the record's owner is not the
@@ -1035,6 +1715,153 @@ with kernel start time, agent summary). A manifest or PID alone never proves
 ownership: a new host instance marks inherited running records `lost` and
 refuses to signal them.
 
+A workspace has one `WorkspaceId`, held by the layout model in
+`extras.durable_id`. The client that creates the workspace assigns it (the
+window, or the worker for `workspace.create` and `workspace.up`), every
+launch path passes it to the host as the session's workspace, and a window that
+draws a workspace another client opened takes the model's id
+(`layout_bridge/project.rs`) rather than minting its own. Workspace-scoped
+checks (`pane.write`, `grant.delegate`) compare these ids, so two ids for one
+workspace refuse writes between its own panes.
+The window keeps the git location of every workspace it draws (repository
+root, worktree root, branch), which feeds the branch label, the Changes dock and
+the branch row of the New pane palette. The model carries only the cwd, so the
+projection probes git off the render thread (`spawn_initial_git_stats`) for each
+workspace it mints from another client's op and for each one whose cwd the
+model moves, as the window's own create paths and session restore do.
+
+### Program resume (OSC 7577)
+
+The host is the terminal side of the
+[Program Resume Protocol](https://www.superlogical.com/rex/docs/build/program-resume)
+(OSC 7577): a program in a pane reports the command that brings it back, and
+after the host dies the next restore can run that command again. The PRD is
+`tasks/prd-program-resume.md`. Every resume, an OSC 7577 record or a catalog
+conversation, goes through one launcher, so no shell ever parses a resumed
+argument.
+
+**Token.** Each spawned generation (create and restart) gets a new token: 32
+bytes from `getrandom`, encoded as 43 characters of unpadded base64url
+(`PaneToken`, `crates/paneflow-host/src/program_resume.rs`). It lives only in
+the runtime's memory and is injected into the spawn command as
+`OSC7577_TOKEN`, never into `spec.env`, so the manifest, whose `launch.env`
+persists, never holds it. An inherited `OSC7577_TOKEN` is on the strip list
+of every pane child (`env.rs`). No token is set when
+`terminal.program_resume.mode` is `off` (read from `paneflow.json` at each
+spawn), for a WSL shell, or on Windows until ConPTY is proven to carry the
+sequence intact (`advertised_on_this_platform`, US-027). The shim removes the
+token from every agent whose runtime does not declare
+`[integration] program_resume = "native"`, which only Pi does
+(`crates/paneflow-shim/src/exec.rs`), so a tool an agent runs cannot schedule
+a command.
+
+**Reception and verification.** The host enables libghostty's
+unknown-sequence callback, capped at 4096 bytes, and hands every OSC 7577
+content to `crates/paneflow-program-resume`, a pure crate: `parse.rs` (strict
+grammar), `verify.rs` (constant-time SHA-256 MAC, a 60 s time window,
+`Ignored` versus `Rejected` in the specification's order), `token.rs`,
+`store.rs` and `display.rs` (the escaped form every displayed command uses).
+A truncated or CAN-cut report is ignored. The guard test
+`runtime.rs::the_pinned_engine_hands_a_signed_osc_7577_report_to_the_unknown_sequence_callback`
+fails the day a libghostty bump implements 7577 and stops reporting it as
+unknown. An accepted report's pid must be alive, run as the host's user and
+sit in the pane's session (Unix) or job object (Windows); the host records its
+start time and its ancestor chain up to the pane's first process
+(`program_resume::admit`). The cwd comes from the report's `cwd`, else the
+owner's directory read from the OS (`/proc/<pid>/cwd`, `PROC_PIDVNODEPATHINFO`),
+else the spawn directory, and the record keeps that source; OSC 7 is never
+read.
+
+**Record store.** `RecordStore` (`store.rs`) keeps at most 16 records per
+session (`MAX_RECORDS`, least recently updated evicted) inside a 24 KiB budget
+of the manifest (`MAX_STORE_BYTES`). It lives in the manifest's optional
+`program_resume` field, so older and newer hosts read each other's manifests,
+and the manifest temporary file is created 0600. Each accepted owner is
+watched through a kernel exit notification (pidfd, `EVFILT_PROC`, a
+`SYNCHRONIZE` handle; `OwnerExit` polls the owner's identity only where none
+opens): its record is marked on exit and removed 2 s later (`EXIT_GRACE_MS`),
+so a host that dies inside that window keeps it. Neither mark nor removal runs
+while the host shuts down. A record the launcher's `started` report moved to
+its pid is marked `handed_off`: an accepted report from a descendant of that
+pid replaces it, because the launcher may `exec` a wrapper such as the agent
+shim, which starts the real program as its child. Without that, the program's
+own record would sit under the wrapper's, ancestor preference would keep the
+wrapper's, and a later `clear` (Pi's `/new`) would leave the old command to
+resume. `crates/paneflow-host/src/host/resume.rs` holds the
+host side: ingestion, owner watches, discard, resume planning, the IPC
+methods and settlement.
+
+**Persistence classes.** Every change goes through the persistence service
+(below), never from the PTY or runtime thread. An accepted report, an owner's
+exit mark, its removal and a settlement are `Metadata` writes. The stop
+discard is `Final`. `session.prepare_resume`, `session.discard_resume` and a
+launcher's `started` or `failed` report are `Critical`, so the caller learns
+when a record change is not durable.
+
+**Launcher and handoff.** A restart or create that carries `resume` (a
+`{ record }` or a catalog `{ argv, cwd }`) makes the host write a one-shot
+handoff, `resume-<attempt>.handoff` in the session directory, mode 0600
+(`crates/paneflow-host/src/resume_launch.rs`; format in
+`crates/paneflow-resume-handoff`: `paneflow-resume 1`, the attempt, the cwd
+and its source, one base64 `arg` line per element). bash and zsh receive its
+path in `PANEFLOW_RESUME_HANDOFF`, which their integration copies and unsets
+before the user's startup files; fish in a second `--init-command`;
+PowerShell inside its `-Command` string (`crates/paneflow-launch/src/shell.rs`).
+At the first prompt the integration runs the launcher, the shim named
+`paneflow-resume` (`crates/paneflow-shim/src/resume.rs`): it refuses a handoff
+that is not a regular 0600 file of the user (exit 126), reads and deletes it,
+enters the cwd, resolves argv[0] on the shell's `PATH` (exit 127 when
+missing), and on Unix `exec`s the program with every argument unchanged; on
+Windows it spawns and waits. A shell without integration (cmd, nushell,
+`shell_integration: false`) cannot run it, so its record is blocked
+`shell_unsupported` and its catalog conversation keeps the typed command.
+
+**Attempt states.** The launcher reports through `paneflow-ai-hook
+resume-attempt` (`crates/paneflow-ai-hook/src/resume_attempt.rs`), which calls
+`session.resume_attempt` as a `Pane` principal of the same session. The
+attempt is `prepared` when the host writes the handoff, `started` when the
+launcher reports the program's pid (the host reads its start time itself and
+hands the record to it), `settled` when that owner or one of its descendants
+sends a new accepted report, or the first `session.input` arrives, `failed` with `not_found`,
+`not_executable`, `cwd_missing` or `handoff_invalid` (the record is dropped,
+except `cwd_missing`, which keeps it blocked), or `refused` with a reason
+(`unsettled`, `unknown_record`, `launcher_missing`, `shell_unsupported`, ...)
+while the pane still gets a plain shell. A record whose attempt never settled
+is never resumed automatically again, so a program that crashes the host
+cannot loop. `SessionSummary` carries `resume_candidate` (record, argv, cwd,
+`settled`, `blocked`) and `resume_attempt`; `paneflow-host session inspect`
+prints both.
+
+**Desktop.** `src-app/src/terminal/program_resume.rs` turns the candidate of a
+lost session into one `ResumeState` per pane under `terminal.program_resume`
+(`crates/paneflow-config/src/schema/program_resume.rs`: `ask`, `auto`, `off`,
+`trusted_programs`) and, for argv[0] matching an agent alias, under
+`agents.restore_conversations` and the runtime's `[resume] native_argv`
+templates. It follows a prepared attempt with `session.inspect` every 250 ms
+for at most 30 s, off the render thread. `view/program_resume_banner.rs`
+renders the offered, blocked and failed states with the escaped command; its
+Resume button types only the launcher and handoff paths that
+`session.prepare_resume` returns, and Dismiss calls `session.discard_resume`.
+
+**Accepted risks.**
+- **Same-user processes.** Any process of the user can read the manifest, a
+  handoff before the launcher takes it, and a pane child's environment
+  (`/proc/<pid>/environ`), so it can learn a live token, then write a signed
+  report naming a pane process to the pane's terminal device, or edit the
+  manifest of a lost session. The token, the MAC and the pane-session check
+  stop replays, other panes, nested multiplexers and processes outside the
+  pane, not the user's own processes; the protocol's threat model accepts the
+  same, and the 0600 files only keep other users out.
+- **Pi's tools (A4).** Pi keeps the token because it reports natively. The
+  US-024 run observed it absent from a command Pi's bash tool ran (Pi from
+  source at `earendil-works/pi` 390eae46), so Pi removes it today; Paneflow
+  does not enforce that, and a forged Pi record whose argv matches no
+  `native_argv` template only reaches the banner.
+- **"Stop everything and quit" discards records (TD-06).** The specification
+  keeps records when the user quits the application. Paneflow's default quit
+  keeps every program alive, so the explicit stop is read as an intent to end
+  them, and each `session.stop` discards its records (Q2 of the PRD).
+
 ### Persistence service and resource budgets
 
 Nothing on the PTY path, the runtime thread, or a control connection writes a
@@ -1077,11 +1904,14 @@ streaming follower is refused with `ERR_BUSY` while `session.inspect` and
 `resources` (queued and peak persistence bytes, pending final revisions,
 rejected metadata, staged checkpoints, live runtimes, pending launches,
 connection counts, and per-session tail and input usage), and
-`paneflow host status` prints them. `resources.sessions` lists every session,
-with or without a runtime, and carries each one's terminal memory (resident,
-virtual, compressed and image bytes, and whether compression is supported).
-A session without a runtime reports `runtime` and `memory` as null with
-`memory_unavailable` set to `not_started` or `exited`; a runtime that does
+`paneflow host status` prints them. `resources.sessions` lists every session
+that holds a runtime or a process, and carries each one's terminal memory
+(resident, virtual, compressed and image bytes, and whether compression is
+supported). Finished records follow the window `session.list` uses, the five
+most recent per workspace, and `resources.sessions_omitted` counts the rest,
+so the reply fits one control frame however many finished records the host
+retains. A session without a runtime reports `runtime` and `memory` as null
+with `memory_unavailable` set to `not_started` or `exited`; a runtime that does
 not answer reports `timeout`. The memory reads go out to every runtime
 before any reply is awaited, under one shared 500 ms deadline
 (`MEMORY_USAGE_BUDGET`), so the reply stays bounded however many sessions
@@ -1203,19 +2033,36 @@ stop for a session whose stop is still in flight is dropped.
 
 The sidebar lists no hosted session: a session is reachable only through the
 view that holds it. The desktop keeps a reduced listing of `session.list`
-(owned live sessions, for the quit dialog and worktree teardown) and runs an
-orphan sweep on every listing. Every ended record (`Exited`, `Failed` or
-`Lost`, owned or left by a previous host) whose id no attached view and no
-undo window holds is removed with `session.remove`; a record that may still
-own a process (`Starting`, `Unverified`, a pending launch) is never touched.
-The first listing after a successful restore, and the first one after the
-user starts a new session from a failed restore, also stops and removes every
-owned live session no view holds. Both sweeps are suspended while a failed
-restore is unresolved, because the preserved `session.json` may still
-reference those records. Worktree teardown asks the host for the live session
-cwds first: a worktree that still contains a live session, attached or not,
-is kept; an unreachable host proceeds with the current rules; any other host
-error skips the teardown.
+(owned live sessions, for the quit dialog and worktree teardown) and, after
+every listing, asks the worker for an orphan sweep with `layout.sweep`,
+passing the sessions it holds outside the layout (dock terminals, stops in
+flight) as `keep`. The worker runs the sweep against the host itself
+(`paneflow_serve::sweep`). Every ended record (`Exited`, `Failed` or `Lost`,
+owned or left by a previous host) whose id no surface of the layout, no undo
+hold, no pending `layout.launch` and no kept session names is removed with
+`session.remove`; a record that may still own a process (`Starting`,
+`Unverified`) is never touched. The first sweep after a successful restore,
+and the first one after the user starts a new session from a failed restore,
+is sent with `live`, and also stops and removes every owned live session
+nothing holds; a live request the worker cannot serve stays pending for the
+next listing. The desktop sends no sweep while a failed restore is
+unresolved, and the worker refuses the live part while its own
+`session.json` was unreadable, because the preserved file may still reference
+those records. With no worker attached, no sweep runs. Worktree teardown runs after the
+workspace is closed: it polls the host until the closed workspace's sessions
+have ended (100 polls 50 ms apart at most), then keeps every worktree that a
+tab, a workspace root or a live session (attached or not) of an open
+workspace still sits in; an unreachable host proceeds with the current rules;
+any other host error skips the teardown
+(`paneflow_git::worktree::close_teardown`). A worktree kept for any reason,
+automatic removal turned off included, is listed again by an open workspace
+(the one whose tab uses it, else one on the same repository, else the active
+one), so Settings still shows it and the keep limit still trims it. When no
+workspace is left to list it, the app keeps it in `kept-worktrees.json` in the
+state home, validated against the owner marker on load, so Settings and the
+keep limit still see it after the last workspace closes and after a restart.
+The keep-limit trim spares any worktree a live session runs in, since a kept
+worktree is bound to no tab.
 
 The host endpoint is derived from the state home (`\\.\pipe\paneflow-host-<fp>`
 on Windows, `<runtime dir>/paneflow-host-<fp>.sock` on Unix), so an isolated
@@ -1258,14 +2105,234 @@ caller's own deadline, which keeps `stop_worker`'s drain, the startup waits and
 `stop_incompatible_host` to the time they announce. The worker probe reports
 an endpoint as unreachable only when it is missing or refuses connections; one
 that accepts and never answers is faulted, so it is never mistaken for a
-stopped worker and doubled by a second one. The worker being replaced still
+stopped worker and doubled by a second one. An endpoint at its connection cap
+answers an id-less `-32000` refusal and closes, often before the hello is
+written; both probes read that refusal after a failed hello write and report
+it as busy, never as faulted, and `paneflow host status` and `paneflow serve
+status` print `state: busy` and exit 1. A refused connect is not always
+an absent endpoint: on macOS a Unix socket whose accept backlog is full
+refuses the next connect with `ECONNREFUSED`, the same error as a socket file
+left by a crash. Both probes therefore retry a refusal every 25 ms until their
+deadline while the socket file exists and the home's `instance.json` names
+that endpoint and a live process with the same kernel start time
+(`process_started_at`, written beside the identity by
+`bootstrap::instance_record_json`); a refusal still standing at the deadline
+is reported busy ("connection queue is full"). No record, a dead or reused
+PID, a record without a start time, or no socket file stays unreachable at
+once, so a stale socket never blocks a new owner. Windows named pipes never
+take this path: a pipe with every instance taken returns `ERROR_PIPE_BUSY`,
+which the connect waits out with `WaitNamedPipe` until its window ends and
+then reports as a timeout, an unanswered connection rather than an absent
+one. The worker being replaced still
 runs the previous release, which closes its listener without draining, so this
 client side is what covers the first upgrade.
+
+## The browser and its engine
+
+Paneflow shows web pages, in a pane or in the dock, with Chromium through the
+Chromium Embedded Framework (CEF). The engine never runs inside the window:
+it runs in a separate process, the browser host, built from
+`crates/paneflow-browser-host`. That crate is the only one that links CEF, so
+the workspace builds and tests without Chromium, and a renderer crash or a
+hung page cannot take the window down.
+
+**The host process.** `crates/paneflow-browser-client` starts the host on the
+first browser tab, supervises it and restarts it after a crash. The host
+holds one CEF profile per workspace under the Paneflow home and takes a lock
+on it, so two instances never share a profile. Before CEF initializes, the
+host checks that the Chromium sandbox can start (an unprivileged user
+namespace, or a root-owned setuid `chrome-sandbox`); when it cannot, the host
+refuses with `SandboxUnavailable`, which names the reason and the remedy, and
+the tab shows them. No build passes a flag that turns the sandbox off.
+`paneflow browser status` reads `/proc` to report whether every renderer runs
+in a PID namespace of its own under seccomp-bpf. On macOS it lists the host's
+renderer descendants through `proc_listallpids` and `KERN_PROCARGS2`, and asks
+`sandbox_check` whether each runs under Seatbelt.
+
+**The private protocol.** The window and the host talk over a Unix socket
+with the framed messages of `crates/paneflow-browser-proto`. The first
+exchange is a handshake: each side states `PROTOCOL_VERSION`, and the host
+either accepts or refuses with a typed reason (wrong version, profile locked,
+sandbox unavailable). The protocol is private: it changes with the runtime,
+and the public surface is the `browser.*` JSON-RPC methods of
+`crates/paneflow-api`. A guard test in the protocol crate fails if a
+workspace manifest names `cef`.
+
+**Two presentation paths.** The host renders off screen and hands each frame
+to the window in one of two ways, `FrameDescriptor::SharedMemory` or
+`FrameDescriptor::GpuTexture`. The shared memory path, the CPU path, writes
+BGRA pixels into slots the window maps; it works everywhere. The GPU path,
+on Linux, passes a dmabuf with its format modifier, which the window imports
+without a copy. On macOS the host converts each frame into a pool of three
+NV12 IOSurfaces it owns (VideoToolbox, BT.601 full range, the only format
+GPUI's `paint_surface` draws), sends their Mach ports to a bootstrap service
+the window checks in and names on the host's command line
+(`crates/paneflow-browser-proto/src/surface_port.rs`), and the window wraps
+each slot in a `CVPixelBuffer` it paints with `paint_surface`; the window
+accepts a pool only from the host's process ID, read from the message's audit
+trailer. A tab falls back to the CPU path when an import or a transfer
+fails, and shows that it did. On a native Wayland window, a displayed tab on either
+path is composed by the compositor in a `wl_subsurface` of its own, below
+the window with the page's area punched transparent, so page frames never
+make the window redraw and Paneflow's menus stay above the page
+(`src-app/src/browser/subsurface/`). Elsewhere, on X11 for instance, GPUI
+draws the frame.
+
+**Internal CDP.** Agents drive pages through `browser.snapshot`,
+`browser.act`, `browser.wait_for`, `browser.console`, `browser.network`,
+`browser.screenshot` and `browser.evaluate`. The host serves them with the
+Chrome DevTools Protocol, sent per tab through CEF's
+`send_dev_tools_message` and read back through a DevTools message observer.
+No remote debugging port is opened (`remote_debugging_port` is 0), so no
+other process on the machine can reach that protocol.
+`crates/paneflow-browser-control` checks every call first: an agent needs the
+`browser` right of a grant, its tabs stay in its workspace's profile, and a
+`browser.evaluate` on an origin the human has not allowed waits for their
+answer in the window. `paneflow browser` prints what a page produced (its
+tree, console, requests, titles, evaluation results) inside one
+`<untrusted_terminal_output>` fence whenever standard output is not a
+terminal, as `paneflow ls` does, so an agent reading it from its shell tool
+gets page text as untrusted data; `--raw` drops the fence for scripts.
+
+**Runtime delivery.** The host and the CEF distribution ship as a browser
+runtime, released on their own schedule under `browser-runtime-v<semver>`
+tags by `.github/workflows/browser-runtime.yml`. Each Linux target has one
+`.tar.zst` archive with its `.minisig` and `.sha256`, and one signed index
+lists them with their size and hash. The Linux archive holds the host,
+`libcef.so` and its resources; the macOS archive holds
+`paneflow-browser-host.app`, with the CEF framework and the five helper
+applications CEF requires (`scripts/bundle-browser-host-macos.sh`), each
+helper entering the CEF sandbox library before anything else
+(`crates/paneflow-browser-host/src/helper.rs`). The macOS bundle is signed
+inside-out with the hardened runtime
+(`scripts/sign-browser-runtime-macos.sh`), notarized and stapled, and
+`scripts/verify-macos-signatures.sh` fails the release on any Mach-O without
+a valid signature. Both hold `runtime.json` (runtime version, CEF version,
+the protocol versions the host speaks) and `licenses/`. The build fails
+before signing when the host was not built against the CEF archive pinned by
+`native/cef/manifest.toml`, and the publish job refuses while the CEF license
+audit in `native/cef/license-audit.toml` is not `compatible`.
+
+**Where the engine comes from.** The official CEF builds compile UnRAR, whose
+license is not free, and fft2d, whose license allows distributing only its
+original package. Paneflow therefore builds the Linux engine itself, from
+the CEF commit pinned in `native/cef/manifest.toml` with CEF's official Linux
+GN arguments plus `safe_browsing_use_unrar=false` and a patch that drops fft2d
+from TFLite; CEF itself is not modified. `.github/workflows/cef-bump.yml`
+looks for a newer CEF stable release every Monday and builds it once:
+GitHub's larger runners are offered to organizations only, so it starts one
+Scaleway instance of 32 vCPU and 64 GB from the first offer of a list that is
+in stock and within the organization's quota, which allows a single
+COMPUTE3-X32C-64G: COMPUTE3-X32C-64G in Paris, Amsterdam and Milan, then
+POP2-HC-32C-64G in those regions and Warsaw, since a COMPUTE3 was out of stock
+in every zone on 2026-12-02. It registers the instance as a just-in-time
+runner for a single job that builds
+both targets from one Chromium checkout: x86_64 first, then aarch64
+cross-compiled from the same fetched and patched tree (`build-cef.sh --from
+configure`). `scripts/cef-reaper.sh` deletes the instance as soon as that job
+ends, and deletes it and cancels the run when the job never starts or passes a
+deadline past its timeout; a GitHub-hosted job runs at most six hours, which
+bounds the deadline and so the build. The run's teardown then deletes whatever
+is left and fails if anything survives, and the next run starts by deleting
+any instance or detached volume of the pool older than seven hours.
+`scripts/cef-runner.sh` is tested against the pinned Scaleway CLI talking to
+a fake of the Scaleway API (`scripts/cef-runner-test/`), not against a stub.
+`scripts/build-cef.sh` fails before compiling when a patch no longer applies
+or when UnRAR or fft2d is in the build graph of `//cef:libcef`, and again when
+`libcef.so` holds their symbols. The distribution carries `paneflow/`: the
+build graph's source directories, each credited component's directories, an
+SPDX document of the graph written by Chromium's `tools/licenses/licenses.py`
+(copied into the runtime's `licenses/`) and a build record. The license audit
+lists every component of `CREDITS.html` in the notices but counts a flagged
+one toward the verdict only when its directory is in the build graph. The run
+attests both distributions on a GitHub-hosted runner, publishes them as a
+`cef-<version>` pre-release, and opens the pull request that pins them; that
+pull request is checked, not rebuilt, by `browser_runtime_linux` in
+`tests_pass`, and the runtime release verifies the attestation with
+`scripts/verify-cef-attestation.sh` before building the host. `scripts/build-cef.sh
+--target aarch64-apple-darwin` builds the macOS engine from the same commit
+with `native/cef/gn-defines/aarch64-apple-darwin.txt`, natively on an Apple
+Silicon Mac; until such a build is pinned with `built_by = "paneflow"`, the
+macOS runtime release refuses the upstream archive. The Windows distribution
+is still the upstream one and is not shipped.
+
+The application downloads nothing until a human confirms. The first browser
+tab shows a prompt with the download's size and source; `paneflow browser
+install` (`browser.install`) only shows that prompt in the window.
+`crates/paneflow-browser-runtime` then downloads the archive off the render
+thread, verifies the minisign signature with the release keys embedded in
+the application and the SHA-256 from the signed index before anything is
+unpacked. On macOS it then checks the unpacked bundle in the staging
+directory with `codesign`: a valid deep signature whose leaf certificate names
+the Team ID the application pins (`PlatformTrust` in
+`crates/paneflow-browser-runtime/src/trust.rs`); a bundle that fails is
+removed with its staging directory and never reaches the store. It places it under `<home>/browser/runtime/versions/<version>/`.
+`state.json` names the current version and is replaced atomically. Once a
+day the window looks for a newer runtime that speaks its protocol and stages
+it while the current host keeps running; the next host start uses it as a
+trial, keeps the previous version until the new host completes its
+handshake, and on a failed handshake makes the previous version current
+again, reports the failure once and never retries that version. An
+environment refusal, such as a locked profile or a missing sandbox, never
+rolls back. A debug build uses the host it was built with, unless
+`PANEFLOW_BROWSER_RUNTIME=installed` selects the store.
+
+A `.deb` or `.rpm` installation of Paneflow reads the runtime from the
+system instead (TD-19). Each runtime version is also published as the system
+package `paneflow-browser-runtime-<version>`, root-owned under
+`/usr/lib/paneflow/browser-runtime/<version>/`, with the meta-package
+`paneflow-browser-runtime` depending on the newest one; both are built from
+the tested archive by `scripts/package-browser-runtime.sh`, which refuses a
+package whose files differ from the archive; `browser-runtime.yml` signs the
+`.rpm` packages with the repository key, because the RPM repository sets
+`gpgcheck=1`, and `repo_publish.yml` adds them to the APT and RPM
+repositories. `src-app/src/browser_runtime.rs` detects the
+installation method and opens a `Store::system`: the window never writes
+under `/usr/lib`, keeps its choice (current, previous, staged, trial,
+rejected) in `<home>/browser/runtime/state.json`, and treats a newer
+installed version as a staged trial with the same rollback as above. The
+window installs a version through PackageKit (`crates/paneflow-packagekit`,
+over D-Bus, off the render thread) only after the user chooses Install, and
+the system then asks for an administrator's confirmation; without PackageKit
+the prompt names the exact `apt`, `dnf` or `zypper` command and the window
+notices the package once it is installed. An update installs the new
+version beside the one in use, by name, so the package manager keeps it
+manually installed, and removes the versions neither in use nor new.
+
+On Ubuntu 23.10 and later, AppArmor restricts unprivileged user namespaces.
+Each runtime package carries its own profile,
+`paneflow-browser-runtime-<version>`, loaded by its maintainer scripts and
+unloaded when it is removed. The profile attaches to the root-owned host
+under its version's directory and grants nothing itself: the host re-executes
+itself through `/proc/self/exe` (`sandbox::leave_launch_profile`), which moves
+it with `Cx` into the child profile `sandbox` that grants `userns` and keeps
+the host's children (`ix`). That transition makes the kernel run the host in
+secure-execution mode (`AT_SECURE`), so the loader ignores `LD_PRELOAD` and
+`LD_LIBRARY_PATH` and no library the caller names reaches the granted
+process; the launch profile also refuses to map a library from outside the
+runtime directory. A host in the Paneflow home gets no grant and refuses to
+start, naming the system package. The application's `.deb` installs no
+profile any more, and its `postinst` unloads and removes the one older
+versions installed for the home. Residuals: a process that can already run
+`aa-exec` into the child profile is not stopped by this design, and Chromium
+reads other variables from its environment (Vulkan layers, NSS modules) that
+are not loader variables; neither is validated. More generally, a process of
+the same user that starts the host also controls it: it can pass Chromium's
+launcher switches (`--renderer-cmd-prefix`, `--utility-cmd-prefix`,
+`--gpu-launcher`), which the child profile's `file` rule lets run with the
+grant, or trace the host it started, which AppArmor never refuses to an
+unconfined tracer. Every profile that grants user namespaces to a program the
+user can start shares this limit, Ubuntu's own browser profiles included: the
+restriction narrows where user namespaces come from, it does not isolate the
+user from the programs that hold the grant. The tarball and the AppImage
+keep the runtime in the Paneflow home (TD-10). The browser is validated on
+Linux only: on macOS and Windows the runtime is not published yet and the
+behavior described here is not validated.
 
 ## Git goes through the git CLI
 
 Paneflow has one git implementation: the user's `git` binary. Every read and
-every write spawns it through `src-app/src/git_command.rs`, off the GPUI main
+every write spawns it through `crates/paneflow-git/src/command.rs`, off the GPUI main
 thread, so a repository behaves in Paneflow as it does in the user's terminal,
 whatever its layout (reftable references, SHA-256 objects, sparse checkouts,
 submodules) and whatever git ships next.
@@ -1279,6 +2346,18 @@ submodules) and whatever git ships next.
   filter drivers that the repository's own config declares. A probe therefore
   runs no program the repository configures, while a system or global driver
   such as git-lfs runs as it does for the user.
+- **One crate for the three processes.** `paneflow-git` holds the command
+  builder, its spawn counters, the per-directory subprocess environment and the
+  worktree code, so the window, the worker and the CLI spawn git the same way.
+  A `workspace.up` or `surface.split` pane with a `worktree` request has its
+  worktree planned, created and, when the layout refuses the call, removed
+  again by the process that serves the call; a `setup` command in the request
+  needs the orchestration gate, like any other command. That process records
+  the worktree in the workspace's `managed_worktrees` (the model op
+  `record_worktree` on the worker) unless an open workspace already lists it,
+  and the window copies every record of the model into its own list when it
+  draws a workspace. A `workspace.close` the worker serves runs the same close
+  teardown as the window, on a thread of its own.
 - **Known residual on Windows (#124).** Git for Windows memory-maps a worktree
   file while it hashes it, and Windows refuses a truncating write
   (`CREATE_ALWAYS`, `TRUNCATE_EXISTING`) to a mapped file with OS error 1224.

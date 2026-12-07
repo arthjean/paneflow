@@ -9,6 +9,7 @@ use gpui::{
 use crate::PaneFlowApp;
 use crate::app::self_update_flow::ManualUpdateCheck;
 use crate::settings::components::with_alpha;
+use crate::ui_primitives::AccessibleControlExt as _;
 use crate::ui_primitives::{DISMISS_BUTTON_SIZE, ROW_RADIUS, dismiss_button};
 
 impl PaneFlowApp {
@@ -45,7 +46,7 @@ impl PaneFlowApp {
         .aria_label("Retry update check")
         .child("Retry")
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+        .on_activate(cx.listener(|this, _: &ClickEvent, _, cx| {
             cx.stop_propagation();
             this.request_update_check(cx);
         }));
@@ -57,7 +58,7 @@ impl PaneFlowApp {
             ui.text,
             with_alpha(ui.text, 0.08),
         )
-        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+        .on_activate(cx.listener(|this, _: &ClickEvent, window, cx| {
             cx.stop_propagation();
             this.handle_dismiss_update(&crate::DismissUpdate, window, cx);
         }));
@@ -222,7 +223,7 @@ impl PaneFlowApp {
         )
         .cursor_pointer()
         .delayed_tooltip(crate::ui_primitives::text_tooltip("Settings"))
-        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+        .on_activate(cx.listener(|this, _: &ClickEvent, window, cx| {
             this.open_settings_window(window, cx);
         }))
         .child(
@@ -252,14 +253,19 @@ impl PaneFlowApp {
         let bubble_top = self.usage.bubble_top();
         bubble_top.set(None);
         let mut footer = div().relative().flex_none().py(px(9.5));
-        if let Some(banner) = self.render_sidebar_ipc_banner(cx) {
+        let mut banners: Vec<AnyElement> = self
+            .render_sidebar_ipc_banner(cx)
+            .into_iter()
+            .chain(self.render_sidebar_update_banner(cx))
+            .collect();
+        if banners.is_empty() {
+            banners.extend(self.render_sidebar_star_banner(cx));
+        }
+        for banner in banners {
             footer = footer.child(crate::ui_primitives::clip_below_line(
                 banner,
                 bubble_top.clone(),
             ));
-        }
-        if let Some(banner) = self.render_sidebar_update_banner(cx) {
-            footer = footer.child(crate::ui_primitives::clip_below_line(banner, bubble_top));
         }
         if self.usage.is_open()
             && let Some(view) = &usage

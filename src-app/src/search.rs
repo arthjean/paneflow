@@ -2,7 +2,7 @@ use crate::terminal::types::Point;
 
 pub const MAX_QUERY_LEN: usize = paneflow_terminal_ghostty::MAX_QUERY_LEN;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SearchMatch {
     pub start: Point,
     pub end: Point,

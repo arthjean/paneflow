@@ -5,8 +5,11 @@ mod git;
 mod highlighter;
 mod hit_test;
 mod hscroll;
+mod lexical;
 #[cfg(test)]
 pub(crate) mod parity_tests;
+#[cfg(test)]
+mod query_guard;
 mod row_syntax;
 mod rows;
 mod syntax;
@@ -15,7 +18,7 @@ pub use git::FileChange;
 
 pub(crate) use align::CellKind;
 pub(crate) use element::{
-    DiffBody, DiffElement, fill_text_runs, revert_chip_bounds, shape_plain, text_runs,
+    DiffBody, DiffElement, FoldToggle, fill_text_runs, revert_chip_bounds, shape_plain, text_runs,
 };
 pub(crate) use engine::DiffHunk;
 #[cfg(test)]

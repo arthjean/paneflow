@@ -156,6 +156,37 @@ pub(crate) fn window_outline(decorations: Decorations) -> WindowOutline {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct WindowShape {
+    pub(crate) bounds: Bounds<Pixels>,
+    pub(crate) radii: Corners<Pixels>,
+    pub(crate) border: Pixels,
+}
+
+pub(crate) fn window_shape(window: &Window) -> WindowShape {
+    let outline = window_outline(decorations(window));
+    let viewport = window.viewport_size();
+    let inset = |border: Pixels| {
+        if border > px(0.0) {
+            crate::RESIZE_BORDER
+        } else {
+            px(0.0)
+        }
+    };
+    let left = inset(outline.border.left);
+    let top = inset(outline.border.top);
+    let right = inset(outline.border.right);
+    let bottom = inset(outline.border.bottom);
+    WindowShape {
+        bounds: Bounds::from_corners(
+            point(left, top),
+            point(viewport.width - right, viewport.height - bottom),
+        ),
+        radii: outline.radii,
+        border: crate::app::constants::WINDOW_BORDER_SIZE,
+    }
+}
+
 thread_local! {
     static ACTIVE_WINDOW_OUTLINE: std::cell::Cell<WindowOutline> =
         std::cell::Cell::new(WindowOutline::default());
@@ -180,7 +211,11 @@ pub(crate) fn client_side_window_shell(
     window.set_client_inset(declared_client_inset(decorations, window.is_fullscreen()));
     window.set_client_corner_radii(corner_radii);
 
-    let mut outer = div().id("window-backdrop").relative().size_full();
+    let mut outer = div()
+        .id("window-backdrop")
+        .key_context(crate::keybindings::APP_KEY_CONTEXT)
+        .relative()
+        .size_full();
     let mut surface = div()
         .id("window-surface")
         .size_full()
@@ -478,7 +513,7 @@ pub(crate) fn render_window_button(
         .w(button_width)
         .h(button_height)
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_click(move |_: &ClickEvent, window, cx| {
+        .on_activate(move |_: &ClickEvent, window, cx| {
             cx.stop_propagation();
             match button {
                 WindowButton::Minimize => window.minimize_window(),
@@ -577,7 +612,52 @@ mod tests {
         ClientDecorationGeometry, WindowOutline, client_content_frame, client_frame,
         declared_client_inset, rounded_window_corners, window_outline,
     };
-    use gpui::{Corners, Decorations, Tiling, px};
+    use gpui::{
+        Corners, Decorations, FocusHandle, Hsla, InteractiveElement as _, Styled as _, Tiling, px,
+    };
+
+    struct ShellProbe {
+        content_focus: FocusHandle,
+        new_file_tabs: usize,
+    }
+
+    impl gpui::Render for ShellProbe {
+        fn render(
+            &mut self,
+            window: &mut gpui::Window,
+            cx: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            let content = gpui::div()
+                .size_full()
+                .track_focus(&self.content_focus)
+                .on_action(cx.listener(|probe, _: &crate::DiffNewFileTab, _, _| {
+                    probe.new_file_tabs += 1;
+                }));
+            super::client_side_window_shell(content, window, Hsla::default(), Hsla::default())
+        }
+    }
+
+    #[gpui::test]
+    fn a_dock_chord_reaches_focus_held_by_a_view_without_a_key_context(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            crate::keybindings::apply_keybindings(cx, &std::collections::HashMap::new())
+        });
+        let (probe, cx) = cx.add_window_view(|_, cx| ShellProbe {
+            content_focus: cx.focus_handle(),
+            new_file_tabs: 0,
+        });
+        cx.update(|window, cx| probe.read(cx).content_focus.clone().focus(window, cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("secondary-g");
+        cx.run_until_parked();
+        assert_eq!(
+            cx.update(|_, cx| probe.read(cx).new_file_tabs),
+            1,
+            "a chord scoped to !Terminal && !TextInput && !CodeEditor fires from a files tree"
+        );
+    }
 
     #[test]
     fn a_fullscreen_window_keeps_declaring_the_inset_it_returns_to() {

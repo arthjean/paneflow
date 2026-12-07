@@ -32,6 +32,12 @@ pub(super) const HOST_STATUS_FANOUT: Scenario = Scenario {
     reproduce: "cargo test --profile gates --locked -p paneflow-host --lib host::tests::host_status_bounds_the_memory_reads_of_sixty_four_silent_sessions -- --exact --nocapture",
 };
 
+pub(super) const WORKER_STOP: Scenario = Scenario {
+    id: "worker_stop",
+    description: "an idle worker following its core with one agent.follow stream, stopped once its follower has seen four keepalives",
+    reproduce: "cargo test --profile gates --locked -p paneflow-serve --test worker_follow an_idle_worker_sleeps_until_a_frame_or_deadline_and_ends_promptly_on_shutdown -- --exact --nocapture",
+};
+
 pub(super) const STATUS_LINE_RELAY: Scenario = Scenario {
     id: "status_line_relay",
     description: "100 paneflow-ai-hook status line relays against an absent host endpoint, then 100 against a host that accepts and never reads, each timed from spawn to exit",
@@ -194,6 +200,13 @@ pub(super) const BUDGETS: &[Budget] = &[
         margin: "the 500 ms MEMORY_USAGE_BUDGET plus 100 ms to wake 64 waiters and build the report; the unit test only bounds it by the budget plus 1 s, since 3-vCPU macOS runners measured 603 to 648 ms",
     },
     Budget {
+        counter: "worker.stop_ms",
+        limit: Limit::Below(600.0),
+        unit: "ms",
+        scenario: &WORKER_STOP,
+        margin: "the 600 ms bound the unit test held on every CI leg from US-022 (3968d6a8) until it became an outcome test; the config watcher and the accept thread each join on a 10 ms poll, so 21 to 34 ms in a debug build on an Apple Silicon Mac, idle, with 8 busy cores, or inside a loaded nextest run; 0.68 to 2.35 s in that run while stop still waited for the macOS FSEvents teardown of the config watcher, which is why the unit test only proves stop returns a second before the 5 s DRAIN_WAIT",
+    },
+    Budget {
         counter: "ai_hook.status_line.host_down_p95_ms",
         limit: Limit::Below(100.0),
         unit: "ms",
@@ -293,6 +306,74 @@ pub(super) const BUDGETS: &[Budget] = &[
         unit: "frames per 1000 chunks",
         scenario: &TERMINAL_SUITE,
         margin: "no margin: a simulated clock makes the count exact; measured 250",
+    },
+    Budget {
+        counter: "terminal.user_scroll_fraction_220x60_allocs_per_frame",
+        limit: Limit::Within {
+            baseline: 0.0,
+            tolerance: ALLOCATION_TOLERANCE,
+        },
+        unit: "allocations per frame",
+        scenario: &TERMINAL_SUITE,
+        margin: "no margin: a frame that only moves the painted sub-row shift reuses the cached layout (US-026 of the smooth scrolling PRD); measured 0 with the {10, 10} overscan",
+    },
+    Budget {
+        counter: "terminal.user_scroll_fraction_220x60_alloc_bytes_per_frame",
+        limit: Limit::Within {
+            baseline: 0.0,
+            tolerance: ALLOCATION_TOLERANCE,
+        },
+        unit: "bytes per frame",
+        scenario: &TERMINAL_SUITE,
+        margin: "no margin: the cached layout allocates nothing (US-026); measured 0",
+    },
+    Budget {
+        counter: "terminal.user_scroll_fraction_220x60_row_layouts_per_frame",
+        limit: Limit::Exactly(0.0),
+        unit: "row layouts per frame",
+        scenario: &TERMINAL_SUITE,
+        margin: "no margin: the layout cache key ignores the fraction (US-026); measured 0",
+    },
+    Budget {
+        counter: "terminal.user_scroll_row_cross_220x60_overscan_10x10_allocs_per_frame",
+        limit: Limit::Within {
+            baseline: 1802.0,
+            tolerance: ALLOCATION_TOLERANCE,
+        },
+        unit: "allocations per frame",
+        scenario: &TERMINAL_SUITE,
+        margin: "the allocation tolerance around US-026's measure: 1802 per row crossed with the 60 viewport rows and the 20 overscan rows laid out (1259 with the 3 rows above of US-007)",
+    },
+    Budget {
+        counter: "terminal.user_scroll_row_cross_220x60_overscan_10x10_alloc_bytes_per_frame",
+        limit: Limit::Within {
+            baseline: 1_193_952.0,
+            tolerance: ALLOCATION_TOLERANCE,
+        },
+        unit: "bytes per frame",
+        scenario: &TERMINAL_SUITE,
+        margin: "the allocation tolerance around US-026's measure: 1,193,952 bytes per row crossed with the {10, 10} overscan (382,584 with the 3 rows above of US-007)",
+    },
+    Budget {
+        counter: "editor.open_to_first_color_300kb_p95_ms",
+        limit: Limit::AtMost(3.0),
+        unit: "ms",
+        scenario: &EDITOR_SUITE,
+        margin: "layer 1 colors the first viewport inside the open (EP-003); p95 0.54 ms in release on a Ryzen 7 7800X3D, so 3 ms leaves 5x for the runner class, and still fails a layer 1 that lexes the whole file before the first frame (4.5 ms there) on a runner 1.5x slower, or a first color that waits for the tree (19 ms)",
+    },
+    Budget {
+        counter: "editor.lexical_comment_out_300kb_ui_p95_ms",
+        limit: Limit::AtMost(1.0),
+        unit: "ms",
+        scenario: &EDITOR_SUITE,
+        margin: "an unterminated /* at the top of 300 KB of Rust costs the render thread its edit tail and the first viewport, not the file; p95 0.059 ms on a Ryzen 7 7800X3D, against 2.3 ms when the keystroke spent its budget relexing toward the end of the file",
+    },
+    Budget {
+        counter: "editor.lexical_memory_10mib_per_input_byte",
+        limit: Limit::Below(8.0),
+        unit: "bytes per input byte",
+        scenario: &EDITOR_SUITE,
+        margin: "assumption A4 of the layered highlighting PRD: past 8 layer 1 needs its own cap below the 10 MiB editor cap (US-015); measured 7.16 on the bench corpus, deterministic for a fixed corpus",
     },
 ];
 
@@ -750,7 +831,7 @@ mod tests {
         let verdicts = verify(BUDGETS, &measurements);
         let report = failure_report(&verdicts).expect("an overrun fails the verifier");
         assert!(
-            report.starts_with("2 of 26 performance budgets failed\ncounter | measured | budget | excess | scenario\n"),
+            report.starts_with("2 of 35 performance budgets failed\ncounter | measured | budget | excess | scenario\n"),
             "{report}"
         );
         assert!(
@@ -771,7 +852,7 @@ mod tests {
         );
         let summary = markdown(&verdicts);
         assert!(
-            summary.contains("26 budgets, 2 failed, 0 not measured."),
+            summary.contains("35 budgets, 2 failed, 0 not measured."),
             "{summary}"
         );
         assert!(

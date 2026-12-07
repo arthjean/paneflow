@@ -90,6 +90,131 @@ impl Health {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TerminalFacts {
+    pub cwd: Option<String>,
+    pub title: Option<String>,
+    pub bell_at_ms: Option<u64>,
+    pub bell_known: bool,
+    pub running: bool,
+}
+
+impl TerminalFacts {
+    fn from_manifest(manifest: &SessionManifest) -> Self {
+        Self {
+            cwd: Some(
+                manifest
+                    .current_cwd
+                    .clone()
+                    .unwrap_or_else(|| manifest.cwd.clone()),
+            ),
+            title: manifest.title.clone(),
+            bell_at_ms: None,
+            bell_known: false,
+            running: manifest.lifecycle.is_running(),
+        }
+    }
+
+    fn from_core_row(
+        raw: &Value,
+        held: Option<&TerminalFacts>,
+    ) -> (Self, Option<SessionLifecycle>) {
+        let lifecycle: Option<SessionLifecycle> =
+            serde_json::from_value(raw["lifecycle"].clone()).ok();
+        let facts = Self {
+            cwd: raw["cwd"]
+                .as_str()
+                .map(str::to_owned)
+                .or_else(|| held.and_then(|facts| facts.cwd.clone())),
+            title: raw["title"]
+                .as_str()
+                .map(str::to_owned)
+                .or_else(|| held.and_then(|facts| facts.title.clone())),
+            bell_at_ms: raw["bell_at_ms"].as_u64(),
+            bell_known: true,
+            running: lifecycle.as_ref().map_or_else(
+                || held.is_some_and(|facts| facts.running),
+                SessionLifecycle::is_running,
+            ),
+        };
+        (facts, lifecycle)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct StateEvent {
+    pub kind: &'static str,
+    pub session: SessionId,
+    pub data: serde_json::Map<String, Value>,
+}
+
+impl StateEvent {
+    fn new(kind: &'static str, session: &SessionId, data: Value) -> Self {
+        Self {
+            kind,
+            session: session.clone(),
+            data: data.as_object().cloned().unwrap_or_default(),
+        }
+    }
+}
+
+pub const TERMINAL_CWD_CHANGED: &str = "terminal.cwd_changed";
+pub const TERMINAL_TITLE_CHANGED: &str = "terminal.title_changed";
+pub const TERMINAL_BELL: &str = "terminal.bell";
+pub const TERMINAL_EXITED: &str = "terminal.exited";
+pub const AGENT_STATE_CHANGED: &str = "agent.state_changed";
+
+fn terminal_events(
+    session: &SessionId,
+    before: &TerminalFacts,
+    after: &TerminalFacts,
+    lifecycle: Option<&SessionLifecycle>,
+) -> Vec<StateEvent> {
+    let mut events = Vec::new();
+    if after.cwd != before.cwd
+        && let Some(cwd) = &after.cwd
+    {
+        events.push(StateEvent::new(
+            TERMINAL_CWD_CHANGED,
+            session,
+            json!({"cwd": cwd}),
+        ));
+    }
+    if after.title != before.title
+        && let Some(title) = &after.title
+    {
+        events.push(StateEvent::new(
+            TERMINAL_TITLE_CHANGED,
+            session,
+            json!({"title": title}),
+        ));
+    }
+    if before.bell_known
+        && after.bell_at_ms != before.bell_at_ms
+        && let Some(bell_at_ms) = after.bell_at_ms
+    {
+        events.push(StateEvent::new(
+            TERMINAL_BELL,
+            session,
+            json!({"bell_at_ms": bell_at_ms}),
+        ));
+    }
+    if before.running
+        && !after.running
+        && let Some(lifecycle) = lifecycle
+    {
+        let mut data = json!({"lifecycle": lifecycle.label()});
+        if let SessionLifecycle::Exited { code, signal } = lifecycle {
+            data["exit_code"] = json!(code);
+            if let Some(signal) = signal {
+                data["signal"] = json!(signal);
+            }
+        }
+        events.push(StateEvent::new(TERMINAL_EXITED, session, data));
+    }
+    events
+}
+
 #[derive(Debug, Clone)]
 pub struct SessionEntry {
     pub hook_revision: u64,
@@ -110,16 +235,62 @@ pub struct SessionEntry {
     pub health: Health,
     pub declared_status: Option<DeclaredStatus>,
     pub program_status_capable: bool,
+    pub sandboxed: bool,
+    pub sandbox_unix_scope: bool,
     pub observed_runtime: Option<RuntimeObservation>,
     pub foreground_runtime: Option<&'static str>,
     pub account_env: BTreeMap<String, String>,
     pub state_seq: u64,
     pub unread: bool,
     pub updated_at_ms: u64,
+    pub terminal: TerminalFacts,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SandboxedPane {
+    pub session: String,
+    pub workspace: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct GrantHolderFacts {
+    pub session: String,
+    pub generation: u64,
+    pub workspace: Option<String>,
+    pub observed: Option<&'static Runtime>,
+    pub label: Option<String>,
+}
+
+impl GrantHolderFacts {
+    fn of(entry: &SessionEntry) -> Self {
+        let observed = entry
+            .observed_runtime
+            .as_ref()
+            .and_then(RuntimeObservation::runtime);
+        Self {
+            session: entry.session.to_string(),
+            generation: entry.generation.get(),
+            workspace: entry.workspace.as_ref().map(ToString::to_string),
+            observed,
+            label: observed
+                .map(|runtime| runtime.label.to_string())
+                .or_else(|| entry.activity.as_ref().map(|summary| summary.tool.clone())),
+        }
+    }
+
+    pub fn answers_to(&self, profile: &str) -> bool {
+        let Some(runtime) = self.observed else {
+            return false;
+        };
+        runtime.id.eq_ignore_ascii_case(profile)
+            || runtime.slug.eq_ignore_ascii_case(profile)
+            || runtime_for_tool(profile).is_some_and(|named| named.id == runtime.id)
+    }
 }
 
 impl SessionEntry {
     fn from_manifest(manifest: SessionManifest) -> Self {
+        let terminal = TerminalFacts::from_manifest(&manifest);
         let observed_runtime = manifest
             .runtime
             .and_then(|runtime| runtime.current_observation);
@@ -145,12 +316,15 @@ impl SessionEntry {
             health: Health::NonResumable,
             declared_status: manifest.declared_status,
             program_status_capable: manifest.program_status_capable,
+            sandboxed: false,
+            sandbox_unix_scope: false,
             foreground_runtime: foreground_runtime_id(observed_runtime.as_ref()),
             observed_runtime,
             account_env: paneflow_host::agent::account_env(&manifest.launch.env),
             state_seq: 0,
             unread: false,
             updated_at_ms: manifest.updated_at_ms,
+            terminal,
         };
         entry.adopt_declared_verdict();
         entry.refresh_health();
@@ -168,6 +342,34 @@ impl SessionEntry {
 
     fn agent_declaration(&self) -> Option<&DeclaredStatus> {
         self.runtime().and(self.declared_status.as_ref())
+    }
+
+    fn missed_a_declared_turn(&self, before: Option<&DeclaredStatus>) -> bool {
+        let Some(declared) = self.agent_declaration() else {
+            return false;
+        };
+        let turns_before = before.map_or(0, |before| before.turns);
+        declared.turns > turns_before
+            && self.status != Status::Busy
+            && self.declared_verdict().0 != Status::Busy
+    }
+
+    fn advance_to(&mut self, next: Status) -> StateEvent {
+        self.state_seq += 1;
+        let tool = self
+            .activity
+            .as_ref()
+            .map(|summary| summary.tool.clone())
+            .or_else(|| self.foreground_runtime.map(str::to_owned));
+        StateEvent::new(
+            AGENT_STATE_CHANGED,
+            &self.session,
+            json!({
+                "tool": tool,
+                "previous": self.status.wire_str(),
+                "state": next.wire_str(),
+            }),
+        )
     }
 
     fn declared_verdict(&self) -> (Status, ActivitySource) {
@@ -203,12 +405,16 @@ impl SessionEntry {
 
     fn reconcile_declared_activity(&mut self, source: ActivitySource, now_ms: u64) -> bool {
         if source == ActivitySource::Declared {
-            if self.activity.is_some() {
-                return false;
-            }
             let Some(observation) = self.observed_runtime.as_ref() else {
                 return false;
             };
+            if let Some(summary) = self.activity.as_mut() {
+                if !self.declared_activity || summary.pid == Some(observation.pid) {
+                    return false;
+                }
+                summary.pid = Some(observation.pid);
+                return true;
+            }
             let Some(tool) = observation
                 .runtime()
                 .and_then(|runtime| runtime.detection.command_aliases.first())
@@ -379,6 +585,7 @@ pub struct WorkerState {
     sessions: BTreeMap<SessionId, SessionEntry>,
     log: ActivityLog,
     turn_signals: Vec<TurnSignal>,
+    events: Vec<StateEvent>,
 }
 
 impl WorkerState {
@@ -388,11 +595,54 @@ impl WorkerState {
             sessions: BTreeMap::new(),
             log: ActivityLog::default(),
             turn_signals: Vec::new(),
+            events: Vec::new(),
         }
+    }
+
+    pub fn drain_events(&mut self) -> Vec<StateEvent> {
+        std::mem::take(&mut self.events)
     }
 
     pub fn drain_turn_signals(&mut self) -> Vec<TurnSignal> {
         std::mem::take(&mut self.turn_signals)
+    }
+
+    pub fn sandbox_request_of(&self, session: &str) -> Option<&'static str> {
+        let session = SessionId::parse(session).ok()?;
+        let entry = self.sessions.get(&session)?;
+        entry.sandboxed.then(|| {
+            paneflow_config::schema::ProfileSandbox {
+                unix_scope: entry.sandbox_unix_scope,
+            }
+            .request_value()
+        })
+    }
+
+    pub fn sandboxed_panes(&self) -> Vec<SandboxedPane> {
+        self.sessions
+            .values()
+            .filter(|entry| entry.sandboxed && entry.lifecycle.is_running())
+            .map(|entry| SandboxedPane {
+                session: entry.session.to_string(),
+                workspace: entry.workspace.as_ref().map(ToString::to_string),
+            })
+            .collect()
+    }
+
+    pub fn grant_holders(&self) -> Vec<GrantHolderFacts> {
+        self.sessions
+            .values()
+            .filter(|entry| entry.lifecycle.is_running())
+            .map(GrantHolderFacts::of)
+            .collect()
+    }
+
+    pub fn grant_holder(&self, session: &str) -> Option<GrantHolderFacts> {
+        let session = SessionId::parse(session).ok()?;
+        self.sessions
+            .get(&session)
+            .filter(|entry| entry.lifecycle.is_running())
+            .map(GrantHolderFacts::of)
     }
 
     pub fn running_sessions(&self) -> BTreeSet<String> {
@@ -509,6 +759,7 @@ impl WorkerState {
         for session in sessions {
             self.derive(&session, now);
         }
+        self.events.clear();
         self.sessions.len()
     }
 
@@ -566,6 +817,7 @@ impl WorkerState {
                 continue;
             }
             let held = self.sessions.remove(&session);
+            let held_generation = held.as_ref().map(|entry| entry.generation);
             if held.is_none() {
                 discovered.insert(session.clone());
             }
@@ -576,14 +828,30 @@ impl WorkerState {
             let capable_before = held
                 .as_ref()
                 .is_some_and(|entry| entry.program_status_capable);
+            let facts_before = held.as_ref().map(|entry| entry.terminal.clone());
+            let (facts_after, lifecycle) = TerminalFacts::from_core_row(raw, facts_before.as_ref());
+            if let Some(before) = &facts_before {
+                self.events.extend(terminal_events(
+                    &session,
+                    before,
+                    &facts_after,
+                    lifecycle.as_ref(),
+                ));
+            }
             let mut entry = merge_core_row(session.clone(), raw, held);
+            entry.terminal = facts_after;
             if entry.declared_status != declared_before
                 || entry.program_status_capable != capable_before
             {
                 program_status_moved.insert(session.clone());
             }
             entry.refresh_health();
+            let missed_turn = held_generation == Some(entry.generation)
+                && entry.missed_a_declared_turn(declared_before.as_ref());
             self.sessions.insert(entry.session.clone(), entry);
+            if missed_turn {
+                self.pass_through_missed_turn(&session);
+            }
             for field in ["activity_event", "event"] {
                 if let Some(frame) = raw["last_hook"][field].as_object()
                     && let Some(projection) = self.apply_core_event(&Value::Object(frame.clone()))
@@ -620,6 +888,15 @@ impl WorkerState {
                 announce.then_some(projection)
             })
             .collect()
+    }
+
+    fn pass_through_missed_turn(&mut self, session: &SessionId) {
+        let Some(entry) = self.sessions.get_mut(session) else {
+            return;
+        };
+        self.events.push(entry.advance_to(Status::Busy));
+        entry.status = Status::Busy;
+        self.push_turn_signal(session, TurnInput::Working, now_ms(), 0);
     }
 
     pub fn sweep(&mut self) -> Vec<Projection> {
@@ -708,7 +985,7 @@ impl WorkerState {
             .then(|| turn_input_between(entry.status, status))
             .flatten();
         if entry.status != status {
-            entry.state_seq += 1;
+            self.events.push(entry.advance_to(status));
         }
         entry.status = status;
         entry.activity_source = source;
@@ -880,6 +1157,8 @@ fn merge_core_row(session: SessionId, raw: &Value, held: Option<SessionEntry>) -
             .ok()
             .flatten(),
         program_status_capable: raw["program_status_capable"].as_bool().unwrap_or(false),
+        sandboxed: raw["sandboxed"].as_bool().unwrap_or(false),
+        sandbox_unix_scope: raw["sandbox_unix_scope"].as_bool().unwrap_or(false),
         foreground_runtime: foreground_runtime_id(current_observation.as_ref()),
         observed_runtime: current_observation.or_else(|| {
             held.as_ref()
@@ -893,6 +1172,7 @@ fn merge_core_row(session: SessionId, raw: &Value, held: Option<SessionEntry>) -
         state_seq: held.as_ref().map_or(0, |entry| entry.state_seq),
         unread: false,
         updated_at_ms: now_ms(),
+        terminal: TerminalFacts::from_core_row(raw, held.as_ref().map(|entry| &entry.terminal)).0,
     };
     match held.filter(|_| same_generation) {
         Some(held) => {
@@ -950,9 +1230,12 @@ mod tests {
                 env: Default::default(),
                 cols: 80,
                 rows: 24,
+                sandbox: false,
+                sandbox_unix_scope: false,
             },
             lifecycle: SessionLifecycle::Running,
             process: None,
+            process_session: None,
             name: None,
             title: None,
             current_cwd: None,
@@ -963,6 +1246,7 @@ mod tests {
             program_status_capable: false,
             runtime: None,
             final_output: None,
+            program_resume: Default::default(),
             host_protocol_version: paneflow_host::HOST_PROTOCOL_VERSION,
             host_build_id: "test-build".to_string(),
             created_at_ms: 1,
@@ -1516,6 +1800,38 @@ mod tests {
     }
 
     #[test]
+    fn a_declared_activity_follows_the_agent_relaunched_in_the_same_pane() {
+        let home = tempfile::tempdir().unwrap();
+        let session = SessionId::new();
+        let mut state = WorkerState::new(home.path());
+        let activity_pid = |state: &WorkerState| {
+            state
+                .get(&session)
+                .and_then(|entry| entry.activity.as_ref())
+                .and_then(|summary| summary.pid)
+        };
+        state.apply_core_snapshot(&[with_declared(agent_row(&session), "working", "")]);
+        assert_eq!(activity_pid(&state), Some(10));
+
+        state.apply_core_snapshot(&[with_declared(core_row(&session), "done", "")]);
+        let mut relaunched = with_declared(core_row(&session), "working", "");
+        relaunched["observed_runtime"] = serde_json::to_value(observation(CLAUDE, 20, 9)).unwrap();
+        let projections = state.apply_core_snapshot(&[relaunched]);
+
+        assert_eq!(
+            activity_pid(&state),
+            Some(20),
+            "the row names the process that runs now, not the one stopped with Ctrl-C"
+        );
+        assert!(
+            projections
+                .iter()
+                .any(|projection| projection.session["activity"]["pid"] == 20),
+            "the new pid is announced to followers"
+        );
+    }
+
+    #[test]
     fn a_hook_event_takes_over_a_declared_activity() {
         let home = tempfile::tempdir().unwrap();
         let session = SessionId::new();
@@ -1864,6 +2180,52 @@ mod tests {
         assert_eq!(projection.session["status"], "idle");
     }
 
+    #[test]
+    fn a_declared_turn_that_ended_between_two_core_rows_still_passes_through_busy() {
+        let home = tempfile::tempdir().unwrap();
+        let session = SessionId::new();
+        let mut state = WorkerState::new(home.path());
+        let mut row = with_declared(agent_row(&session), "done", "");
+        row["declared_status"]["turns"] = json!(3);
+        state.apply_core_snapshot(&[row.clone()]);
+        let start = state.get(&session).unwrap().state_seq;
+        let _ = state.drain_events();
+
+        row["declared_status"]["turns"] = json!(4);
+        let projections = state.apply_core_session(&row);
+        let projection = projections
+            .iter()
+            .find(|projection| projection.session["session"] == json!(session))
+            .expect("the completed turn projects");
+        assert_eq!(projection.session["state_seq"], start + 2);
+        assert_eq!(projection.session["status"], "idle");
+        let moves: Vec<(String, String)> = state
+            .drain_events()
+            .into_iter()
+            .filter(|event| event.kind == AGENT_STATE_CHANGED)
+            .map(|event| {
+                (
+                    event.data["previous"].as_str().unwrap().to_string(),
+                    event.data["state"].as_str().unwrap().to_string(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            moves,
+            vec![
+                ("idle".to_string(), "busy".to_string()),
+                ("busy".to_string(), "idle".to_string())
+            ]
+        );
+
+        state.apply_core_session(&row);
+        assert_eq!(
+            state.get(&session).unwrap().state_seq,
+            start + 2,
+            "the same turn count is not another turn"
+        );
+    }
+
     #[derive(Clone, Copy)]
     enum Step {
         Hook(&'static str, &'static str),
@@ -1962,5 +2324,136 @@ mod tests {
         state.apply_core_session(&with_declared(core_row(&session), "working", ""));
         state.apply_core_session(&with_declared(core_row(&session), "done", ""));
         assert!(state.drain_turn_signals().is_empty());
+    }
+
+    fn kinds(events: &[StateEvent]) -> Vec<&'static str> {
+        events.iter().map(|event| event.kind).collect()
+    }
+
+    fn shell_row(session: &SessionId, cwd: &str, title: &str, bell: Option<u64>) -> Value {
+        let mut row = core_row(session);
+        row["cwd"] = json!(cwd);
+        row["title"] = json!(title);
+        if let Some(bell) = bell {
+            row["bell_at_ms"] = json!(bell);
+        }
+        row
+    }
+
+    #[test]
+    fn a_plain_shell_that_moves_retitles_rings_and_exits_appends_one_event_per_change() {
+        let home = tempfile::tempdir().unwrap();
+        let session = SessionId::new();
+        let mut state = WorkerState::new(home.path());
+        state.apply_core_snapshot(&[shell_row(&session, "/a", "sh", None)]);
+        assert!(
+            state.drain_events().is_empty(),
+            "a session discovered by a snapshot announces no initial state"
+        );
+
+        state.apply_core_session(&shell_row(&session, "/b", "sh", None));
+        let events = state.drain_events();
+        assert_eq!(kinds(&events), [TERMINAL_CWD_CHANGED]);
+        assert_eq!(events[0].session, session);
+        assert_eq!(events[0].data["cwd"], "/b");
+
+        state.apply_core_session(&shell_row(&session, "/b", "vim", None));
+        let events = state.drain_events();
+        assert_eq!(kinds(&events), [TERMINAL_TITLE_CHANGED]);
+        assert_eq!(events[0].data["title"], "vim");
+
+        state.apply_core_session(&shell_row(&session, "/b", "vim", Some(42)));
+        let events = state.drain_events();
+        assert_eq!(kinds(&events), [TERMINAL_BELL]);
+        assert_eq!(events[0].data["bell_at_ms"], 42);
+
+        state.apply_core_session(&shell_row(&session, "/b", "vim", Some(42)));
+        assert!(
+            state.drain_events().is_empty(),
+            "an unchanged row says nothing"
+        );
+
+        let mut gone = exited(shell_row(&session, "/b", "vim", Some(42)));
+        gone["lifecycle"] = json!(SessionLifecycle::Exited {
+            code: 3,
+            signal: None,
+        });
+        state.apply_core_session(&gone);
+        let events = state.drain_events();
+        assert_eq!(kinds(&events), [TERMINAL_EXITED]);
+        assert_eq!(events[0].data["exit_code"], 3);
+        assert_eq!(events[0].data["lifecycle"], "exited");
+
+        state.apply_core_session(&gone);
+        assert!(state.drain_events().is_empty(), "an exit is announced once");
+    }
+
+    #[test]
+    fn a_fresh_snapshot_after_a_dropped_stream_announces_only_the_fields_that_moved() {
+        let home = tempfile::tempdir().unwrap();
+        let still = SessionId::new();
+        let moved = SessionId::new();
+        let mut state = WorkerState::new(home.path());
+        state.apply_core_snapshot(&[
+            shell_row(&still, "/s", "sh", Some(5)),
+            shell_row(&moved, "/m", "sh", Some(5)),
+        ]);
+        state.drain_events();
+
+        state.apply_core_snapshot(&[
+            shell_row(&still, "/s", "sh", Some(5)),
+            shell_row(&moved, "/m", "sh", Some(9)),
+        ]);
+        let events = state.drain_events();
+        assert_eq!(kinds(&events), [TERMINAL_BELL]);
+        assert_eq!(events[0].session, moved);
+    }
+
+    #[test]
+    fn a_worker_rebuilt_from_the_manifests_appends_nothing_for_the_initial_state() {
+        let home = tempfile::tempdir().unwrap();
+        let session = SessionId::new();
+        let mut held = manifest(session.clone(), None);
+        held.declared_status = serde_json::from_value(declared("working", "")).ok();
+        held.title = Some("sh".to_string());
+        write_manifest(home.path(), &held).unwrap();
+
+        let mut state = WorkerState::new(home.path());
+        state.rebuild_from_home(home.path());
+        assert!(state.drain_events().is_empty());
+
+        let mut row = core_row(&session);
+        row["cwd"] = json!(held.cwd);
+        row["title"] = json!("sh");
+        row["bell_at_ms"] = json!(7);
+        row["declared_status"] = declared("working", "");
+        state.apply_core_snapshot(&[row]);
+        assert_eq!(
+            kinds(&state.drain_events()),
+            Vec::<&str>::new(),
+            "the first host snapshot matches the manifests, and a bell rung before the worker started is adopted silently"
+        );
+    }
+
+    #[test]
+    fn an_agent_whose_projected_state_moves_appends_its_tool_and_both_states() {
+        let home = tempfile::tempdir().unwrap();
+        let session = SessionId::new();
+        let mut state = WorkerState::new(home.path());
+        state.apply_core_snapshot(&[agent_row(&session)]);
+        state.drain_events();
+
+        state.apply_core_session(&with_declared(agent_row(&session), "working", ""));
+        let events = state.drain_events();
+        assert_eq!(kinds(&events), [AGENT_STATE_CHANGED]);
+        assert_eq!(events[0].data["tool"], "claude");
+        assert_eq!(events[0].data["previous"], "idle");
+        assert_eq!(events[0].data["state"], "busy");
+
+        state.apply_core_session(&with_declared(agent_row(&session), "done", "All set"));
+        let events = state.drain_events();
+        assert_eq!(kinds(&events), [AGENT_STATE_CHANGED]);
+        assert_eq!(events[0].data["previous"], "busy");
+        assert_eq!(events[0].data["state"], "idle");
     }
 }

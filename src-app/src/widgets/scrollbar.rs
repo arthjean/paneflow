@@ -2,7 +2,8 @@ pub(crate) mod geometry;
 
 use gpui::{
     AnyElement, App, Bounds, ElementId, InteractiveElement, IntoElement, ListState, MouseButton,
-    MouseDownEvent, ParentElement, Pixels, Point, ScrollHandle, Styled, Window, div, px,
+    MouseDownEvent, ParentElement, Pixels, Point, ScrollHandle, Styled, UniformListScrollHandle,
+    Window, div, px,
 };
 
 use crate::theme::UiColors;
@@ -30,6 +31,24 @@ impl ScrollableHandle for ScrollHandle {
 
     fn set_offset(&self, offset: Point<Pixels>) {
         ScrollHandle::set_offset(self, offset);
+    }
+}
+
+impl ScrollableHandle for UniformListScrollHandle {
+    fn viewport(&self) -> Bounds<Pixels> {
+        self.0.borrow().base_handle.bounds()
+    }
+
+    fn max_offset(&self) -> Point<Pixels> {
+        self.0.borrow().base_handle.max_offset()
+    }
+
+    fn offset(&self) -> Point<Pixels> {
+        self.0.borrow().base_handle.offset()
+    }
+
+    fn set_offset(&self, offset: Point<Pixels>) {
+        self.0.borrow().base_handle.set_offset(offset);
     }
 }
 

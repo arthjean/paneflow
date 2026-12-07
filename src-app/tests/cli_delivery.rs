@@ -185,6 +185,13 @@ fn declare_command(state: &str) -> String {
     return format!("printf '\\033]7501;state={state}\\007'\n");
 }
 
+fn instant_turn_command() -> String {
+    #[cfg(windows)]
+    return "powershell -NoProfile -Command \"[Console]::Write([char]27 + ']7501;state=working' + [char]7 + [char]27 + ']7501;state=done' + [char]7)\"".to_string();
+    #[cfg(unix)]
+    return "printf '\\033]7501;state=working\\007\\033]7501;state=done\\007'".to_string();
+}
+
 fn reply(output: &Output) -> Value {
     serde_json::from_slice(&output.stdout).unwrap_or_else(|_| {
         panic!(
@@ -297,6 +304,36 @@ fn a_submit_reports_a_start_only_after_a_state_transition() {
 }
 
 #[test]
+fn a_submit_reports_the_start_of_a_turn_that_ended_before_any_sample() {
+    let mut instance = Instance::open();
+    let (session, generation) = instance.create("agent-quick", None);
+    instance.start_worker();
+    instance.hook(&session, generation, "ai.prompt_submit", "UserPromptSubmit");
+    instance.declare(&session, generation, "done");
+    instance.await_state("agent-quick", "finished");
+
+    let quick_turn = instant_turn_command();
+    let sent = instance.run(
+        &[
+            "send",
+            "agent-quick",
+            quick_turn.as_str(),
+            "--submit",
+            "--force",
+        ],
+        None,
+    );
+    assert_eq!(sent.status.code(), Some(0), "{}", stderr(&sent));
+    let confirmed = reply(&sent);
+    assert_eq!(confirmed["delivered"], true, "{confirmed}");
+    assert_eq!(confirmed["started"], true, "{confirmed}");
+    assert_eq!(confirmed["reason"], "state_transition", "{confirmed}");
+    assert_eq!(confirmed["state"], "idle", "{confirmed}");
+
+    instance.stop(&[&session]);
+}
+
+#[test]
 fn wait_idle_returns_on_the_declared_turn_end_and_not_on_a_silent_tool() {
     let mut instance = Instance::open();
     let (session, generation) = instance.create("agent-silent", None);
@@ -397,4 +434,72 @@ fn a_pane_cannot_write_into_another_workspace_without_scope_all() {
     assert!(!text.contains("pf-unknown"));
 
     instance.stop(&[&caller, &target]);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_agent_pane_submits_to_its_workspace_with_the_migration_lines_and_is_refused_without_them() {
+    if std::env::var_os("PANEFLOW_IPC_SCRIPTING").is_some()
+        || std::env::var_os("PANEFLOW_IPC_ORCHESTRATION").is_some()
+    {
+        return;
+    }
+    let mut instance = Instance::open();
+    let workspace = WorkspaceId::new();
+    let (target, _) = instance.create("migration-target", Some(&workspace));
+    instance.start_worker();
+    let config = instance.home.path().join("paneflow.json");
+    let send_from_a_pane = |instance: &mut Instance, marker: &str| -> String {
+        let script = format!(
+            "'{}' send migration-target {marker} --submit --force; echo {marker}-exit=$?; sleep 30",
+            env!("CARGO_BIN_EXE_paneflow")
+        );
+        let created: SessionSummary = serde_json::from_value(
+            instance
+                .owner
+                .call(
+                    "session.create",
+                    json!({
+                        "shell": "/bin/sh",
+                        "args": ["-c", script],
+                        "cwd": std::env::temp_dir().display().to_string(),
+                        "cols": 240,
+                        "rows": 24,
+                        "title": "migration-agent",
+                        "workspace": workspace,
+                        "env": {paneflow_home::HOME_ENV: instance.home.path().display().to_string()},
+                    }),
+                )
+                .expect("the agent pane starts"),
+        )
+        .expect("a session summary");
+        let agent = created.manifest.session;
+        let exit = format!("{marker}-exit=");
+        assert!(
+            instance.shows(&agent, &exit),
+            "the send never finished: {}",
+            instance.text(&agent)
+        );
+        let text = instance.text(&agent);
+        let _ = instance.core.stop(&agent, None);
+        text
+    };
+
+    std::fs::write(&config, r#"{"ipc": {"scripting": true}}"#).unwrap();
+    let migrated = send_from_a_pane(&mut instance, "pf-migrated");
+    assert!(migrated.contains("pf-migrated-exit=0"), "{migrated}");
+    assert!(instance.shows(&target, "pf-migrated"));
+
+    std::fs::write(&config, "{}").unwrap();
+    let refused = send_from_a_pane(&mut instance, "pf-unmigrated");
+    assert!(!refused.contains("pf-unmigrated-exit=0"), "{refused}");
+    let joined: String = refused.lines().map(str::trim_end).collect();
+    assert!(
+        joined.contains("send is disabled") && joined.contains("ipc.scripting"),
+        "{refused}"
+    );
+    assert!(!joined.contains("PANEFLOW_IPC_"), "{refused}");
+    assert!(!instance.text(&target).contains("pf-unmigrated\n"));
+
+    instance.stop(&[&target]);
 }

@@ -772,7 +772,9 @@ impl X11WindowState {
                     &[xinput::EventMask {
                         deviceid: XINPUT_ALL_DEVICES,
                         mask: vec![
-                            xinput::XIEventMask::HIERARCHY | xinput::XIEventMask::DEVICE_CHANGED,
+                            xinput::XIEventMask::HIERARCHY
+                                | xinput::XIEventMask::DEVICE_CHANGED
+                                | xinput::XIEventMask::PROPERTY,
                         ],
                     }],
                 ),
@@ -1207,7 +1209,6 @@ impl X11WindowStatePtr {
     pub fn close(&self) {
         let state = self.state.borrow();
         let client = state.client.clone();
-        #[allow(clippy::mutable_key_type)]
         let children = state.children.clone();
         drop(state);
 

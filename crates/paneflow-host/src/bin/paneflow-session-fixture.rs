@@ -2,7 +2,7 @@ use std::io::{Read, Write};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::Duration;
 
-const USAGE: &str = "paneflow-session-fixture <idle|declare|echo|flood <bytes>|stream <bytes-per-second> <seconds>|history <lines>|delayed-exit <ms> <code>|blocked-stdin|descendants <count> <parent-ms>|descendants-orphan <count> <parent-ms>|split-sequences>";
+const USAGE: &str = "paneflow-session-fixture <idle|declare|echo|flood <bytes>|stream <bytes-per-second> <seconds>|history <lines>|delayed-exit <ms> <code>|blocked-stdin|descendants <count> <parent-ms>|descendants-orphan <count> <parent-ms>|split-sequences|whoami <host|worker|window> <endpoint> [engine|desktop|control|worker]|call <host|worker|window> <endpoint> <engine|desktop|control|worker> <method> <params>|setsid-whoami <args>|orphan-whoami <args>|escape-whoami <args>|outlive-host <socket>|resume-report <step>...|argv-dump <arg>...>";
 
 const FLOOD_CHUNK: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ\r\n";
 
@@ -36,6 +36,15 @@ fn main() -> ExitCode {
         ),
         "descendant-sleep" => descendant_sleep(),
         "split-sequences" => split_sequences(),
+        "whoami" => whoami(&args[1..]),
+        "call" => call(&args[1..]),
+        "setsid-whoami" => spawn_whoami(&args[1..], Detach::Session),
+        "orphan-whoami" => spawn_whoami(&args[1..], Detach::Orphan),
+        "escape-whoami" => spawn_whoami(&args[1..], Detach::SessionAndOrphan),
+        "orphan-relay" => orphan_relay(&args[1..]),
+        "outlive-host" => outlive_host(&args[1..]),
+        "resume-report" => resume_report(&args[1..]),
+        "argv-dump" => argv_dump(),
         _ => {
             eprintln!("{USAGE}");
             Err(2)
@@ -44,6 +53,24 @@ fn main() -> ExitCode {
     match outcome {
         Ok(()) => ExitCode::SUCCESS,
         Err(code) => ExitCode::from(code),
+    }
+}
+
+fn argv_dump() -> Result<(), u8> {
+    let mut dump = Vec::new();
+    for argument in std::env::args_os() {
+        dump.extend_from_slice(argument.as_encoded_bytes());
+        dump.push(0);
+    }
+    let write = |name: &str, bytes: &[u8]| {
+        let staging = format!(".{name}.tmp");
+        std::fs::write(&staging, bytes).and_then(|()| std::fs::rename(&staging, name))
+    };
+    write("argv.dump", &dump)
+        .and_then(|()| write("argv.pid", std::process::id().to_string().as_bytes()))
+        .map_err(|_| 3)?;
+    loop {
+        std::thread::sleep(Duration::from_secs(3600));
     }
 }
 
@@ -244,4 +271,429 @@ fn split_sequences() -> Result<(), u8> {
         std::thread::sleep(Duration::from_millis(40));
     }
     announce("fixture split sequences done")
+}
+
+fn host_hello(kind: Option<&str>) -> paneflow_host::protocol::ClientHello {
+    use paneflow_host::protocol::ClientHello;
+    match kind {
+        Some("engine") => ClientHello::local("fixture-whoami"),
+        Some("desktop") => ClientHello::control("paneflow-desktop"),
+        Some("worker") => ClientHello::control("paneflow-serve-fixture"),
+        _ => ClientHello::control("fixture-whoami"),
+    }
+}
+
+#[cfg(unix)]
+const ORPHAN_OF_ENV: &str = "PANEFLOW_FIXTURE_ORPHAN_OF";
+
+const SPAWNED_WHOAMI_ENV: &str = "PANEFLOW_FIXTURE_SPAWNED_WHOAMI";
+
+#[cfg(unix)]
+fn await_orphaning() {
+    let Some(relay) = std::env::var(ORPHAN_OF_ENV)
+        .ok()
+        .and_then(|raw| raw.parse::<i32>().ok())
+    else {
+        return;
+    };
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while unsafe { libc::getppid() } == relay && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[cfg(not(unix))]
+fn await_orphaning() {}
+
+#[cfg(unix)]
+fn outlive_host(args: &[String]) -> Result<(), u8> {
+    let socket = std::path::PathBuf::from(args.first().ok_or(2_u8)?);
+    unsafe {
+        libc::signal(libc::SIGHUP, libc::SIG_IGN);
+    }
+    let parent = unsafe { libc::getppid() };
+    announce(&format!("outlive ready parent={parent}"))?;
+    while unsafe { libc::getppid() } == parent {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    let mut stream = loop {
+        match std::os::unix::net::UnixStream::connect(&socket) {
+            Ok(stream) => break stream,
+            Err(_) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(_) => return Err(3),
+        }
+    };
+    let mut closed = [0_u8; 1];
+    let _ = stream.read(&mut closed);
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn outlive_host(_: &[String]) -> Result<(), u8> {
+    Err(2)
+}
+
+fn whoami(args: &[String]) -> Result<(), u8> {
+    use paneflow_ipc_client::IpcTransport;
+    use serde_json::json;
+    await_orphaning();
+    let server = args.first().map(String::as_str).unwrap_or_default();
+    let endpoint = std::path::PathBuf::from(args.get(1).ok_or(2_u8)?);
+    let mut classified = None;
+    let answer: Result<serde_json::Value, String> = match server {
+        "host" => {
+            let hello = host_hello(args.get(2).map(String::as_str));
+            match paneflow_host::HostClient::connect(&endpoint, &hello) {
+                Ok(mut client) => {
+                    let answer = client
+                        .call("system.whoami", json!({}))
+                        .map_err(|error| error.to_string());
+                    let pid = std::process::id();
+                    let started_at = paneflow_host::process::process_start_time(pid);
+                    classified = Some(client.call(
+                        "peer.classify",
+                        json!({"pid": pid, "started_at": started_at.unwrap_or_default()}),
+                    ));
+                    answer
+                }
+                Err(error) => Err(error.to_string()),
+            }
+        }
+        "worker" => paneflow_ipc_client::host_control::HostControl::open(
+            &endpoint,
+            "fixture-whoami",
+            Duration::from_secs(10),
+        )
+        .map_err(|error| format!("{error:?}"))
+        .and_then(|mut control| control.request("system.whoami", json!({}))),
+        "window" => paneflow_ipc_client::IpcClient::new(endpoint).call("system.whoami", json!({})),
+        _ => return Err(2),
+    };
+    match answer {
+        Ok(reply) => {
+            for key in ["principal", "session", "workspace"] {
+                if let Some(value) = reply[key].as_str() {
+                    announce(&format!("whoami {key}={value}"))?;
+                }
+            }
+        }
+        Err(error) => announce(&format!("whoami error={error}"))?,
+    }
+    match classified {
+        Some(Ok(reply)) => announce(&format!("classify in_pane={}", reply["in_pane"]))?,
+        Some(Err(error)) => announce(&format!(
+            "classify refused code={}",
+            error.code().unwrap_or_default()
+        ))?,
+        None => {}
+    }
+    announce("whoami done")?;
+    if std::env::var_os(SPAWNED_WHOAMI_ENV).is_some() {
+        return Ok(());
+    }
+    loop {
+        std::thread::sleep(Duration::from_secs(3600));
+    }
+}
+
+fn call(args: &[String]) -> Result<(), u8> {
+    use paneflow_ipc_client::IpcTransport;
+    let server = args.first().map(String::as_str).unwrap_or_default();
+    let endpoint = std::path::PathBuf::from(args.get(1).ok_or(2_u8)?);
+    let method = args.get(3).ok_or(2_u8)?;
+    let params: serde_json::Value = args
+        .get(4)
+        .and_then(|raw| serde_json::from_str(raw).ok())
+        .unwrap_or_else(|| serde_json::json!({}));
+    let answer: Result<serde_json::Value, String> = match server {
+        "host" => {
+            let hello = host_hello(args.get(2).map(String::as_str));
+            match paneflow_host::HostClient::connect(&endpoint, &hello) {
+                Ok(mut client) => match client.call(method, params) {
+                    Ok(reply) => Ok(reply),
+                    Err(paneflow_host::HostClientError::Rpc {
+                        code,
+                        message,
+                        data,
+                    }) => {
+                        let reason = data
+                            .as_ref()
+                            .and_then(|data| data["reason"].as_str())
+                            .unwrap_or("none")
+                            .to_string();
+                        announce(&format!("call code={code}"))?;
+                        announce(&format!("call reason={reason}"))?;
+                        Err(message)
+                    }
+                    Err(error) => Err(error.to_string()),
+                },
+                Err(error) => Err(error.to_string()),
+            }
+        }
+        "worker" => paneflow_ipc_client::host_control::HostControl::open(
+            &endpoint,
+            "fixture-call",
+            Duration::from_secs(10),
+        )
+        .map_err(|error| format!("{error:?}"))
+        .and_then(|mut control| control.request(method, params)),
+        "window" => paneflow_ipc_client::IpcClient::new(endpoint).call(method, params),
+        _ => return Err(2),
+    };
+    match answer {
+        Ok(reply) => announce(&format!("call ok={reply}"))?,
+        Err(message) => announce(&format!("call error={message}"))?,
+    }
+    announce("call done")?;
+    loop {
+        std::thread::sleep(Duration::from_secs(3600));
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Detach {
+    Session,
+    Orphan,
+    SessionAndOrphan,
+}
+
+#[cfg(unix)]
+fn whoami_command(args: &[String], new_session: bool) -> Result<Command, u8> {
+    use std::os::unix::process::CommandExt;
+    let executable = std::env::current_exe().map_err(|_| 3)?;
+    let mut command = Command::new(executable);
+    command
+        .arg("whoami")
+        .args(args)
+        .env(SPAWNED_WHOAMI_ENV, "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit());
+    if new_session {
+        unsafe {
+            command.pre_exec(|| {
+                if libc::setsid() == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+    }
+    Ok(command)
+}
+
+#[cfg(unix)]
+fn spawn_whoami(args: &[String], detach: Detach) -> Result<(), u8> {
+    let child = match detach {
+        Detach::Session => whoami_command(args, true)?.spawn(),
+        Detach::Orphan | Detach::SessionAndOrphan => {
+            let executable = std::env::current_exe().map_err(|_| 3)?;
+            let mode = if detach == Detach::Orphan {
+                "keep-session"
+            } else {
+                "new-session"
+            };
+            Command::new(executable)
+                .arg("orphan-relay")
+                .arg(mode)
+                .args(args)
+                .stdin(Stdio::null())
+                .stdout(Stdio::inherit())
+                .stderr(Stdio::inherit())
+                .spawn()
+        }
+    };
+    let mut child = child.map_err(|_| 3)?;
+    if detach != Detach::Session {
+        let _ = child.wait();
+    }
+    loop {
+        std::thread::sleep(Duration::from_secs(3600));
+    }
+}
+
+#[cfg(unix)]
+fn orphan_relay(args: &[String]) -> Result<(), u8> {
+    let new_session = args.first().map(String::as_str) == Some("new-session");
+    whoami_command(&args[1..], new_session)?
+        .env(ORPHAN_OF_ENV, std::process::id().to_string())
+        .spawn()
+        .map(drop)
+        .map_err(|_| 3)
+}
+
+#[cfg(not(unix))]
+fn spawn_whoami(_args: &[String], _detach: Detach) -> Result<(), u8> {
+    Err(2)
+}
+
+#[cfg(not(unix))]
+fn orphan_relay(_args: &[String]) -> Result<(), u8> {
+    Err(2)
+}
+
+const RESUME_OVERSIZE_PAD: usize = 4200;
+const FORGED_RESUME_TOKEN: &str = "forged-token-forged-token-forged";
+
+#[derive(Default)]
+struct ResumeReporter {
+    cwd: Option<String>,
+    bel: bool,
+    pid: Option<u32>,
+}
+
+impl ResumeReporter {
+    fn report(&self, action: paneflow_program_resume::Action) -> paneflow_program_resume::Report {
+        paneflow_program_resume::Report {
+            pid: self.pid.unwrap_or_else(std::process::id),
+            time: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |elapsed| elapsed.as_secs()),
+            action,
+            cwd: self.cwd.clone(),
+        }
+    }
+
+    fn terminator(&self) -> &'static str {
+        if self.bel { "\x07" } else { "\x1b\\" }
+    }
+}
+
+fn resume_argv(list: &str) -> paneflow_program_resume::Action {
+    paneflow_program_resume::Action::Argv(list.split(',').map(str::to_owned).collect())
+}
+
+fn resume_token() -> Result<paneflow_program_resume::Token, u8> {
+    let raw = std::env::var(paneflow_host::program_resume::TOKEN_ENV).map_err(|_| {
+        let _ = announce("fixture has no OSC7577_TOKEN");
+        4_u8
+    })?;
+    paneflow_program_resume::Token::new(raw).map_err(|_| 4)
+}
+
+fn emit(bytes: &str) -> Result<(), u8> {
+    let mut stdout = std::io::stdout().lock();
+    stdout
+        .write_all(bytes.as_bytes())
+        .and_then(|()| stdout.flush())
+        .map_err(|_| 3)
+}
+
+fn resume_report(steps: &[String]) -> Result<(), u8> {
+    silence_terminal_echo();
+    let token = resume_token()?;
+    let mut reporter = ResumeReporter::default();
+    for (index, step) in steps.iter().enumerate() {
+        let (name, value) = step.split_once(':').unwrap_or((step.as_str(), ""));
+        match name {
+            "cwd" => reporter.cwd = Some(value.to_owned()),
+            "bel" => reporter.bel = true,
+            "pid" => reporter.pid = value.parse().ok(),
+            "report" => {
+                let body = paneflow_program_resume::signed_body(
+                    &reporter.report(resume_argv(value)),
+                    &token,
+                );
+                emit(&format!("\x1b]7577;{body}{}", reporter.terminator()))?;
+            }
+            "clear" => {
+                let body = paneflow_program_resume::signed_body(
+                    &reporter.report(paneflow_program_resume::Action::Clear),
+                    &token,
+                );
+                emit(&format!("\x1b]7577;{body}{}", reporter.terminator()))?;
+            }
+            "forged" => {
+                let forged =
+                    paneflow_program_resume::Token::new(FORGED_RESUME_TOKEN).map_err(|_| 4_u8)?;
+                let body = paneflow_program_resume::signed_body(
+                    &reporter.report(resume_argv(value)),
+                    &forged,
+                );
+                emit(&format!("\x1b]7577;{body}{}", reporter.terminator()))?;
+            }
+            "oversize" => {
+                let body = paneflow_program_resume::signed_body(
+                    &reporter.report(resume_argv(value)),
+                    &token,
+                );
+                let keys = body
+                    .rsplit_once(":mac=")
+                    .map_or(body.as_str(), |(keys, _)| keys);
+                let padded = format!("{keys}:pad={}", "a".repeat(RESUME_OVERSIZE_PAD));
+                let mac = paneflow_program_resume::sign(padded.as_bytes(), &token);
+                emit(&format!(
+                    "\x1b]7577;{padded}:mac={mac}{}",
+                    reporter.terminator()
+                ))?;
+            }
+            "can" => {
+                let body = paneflow_program_resume::signed_body(
+                    &reporter.report(resume_argv(value)),
+                    &token,
+                );
+                emit(&format!("\x1b]7577;{body}\x18"))?;
+            }
+            "osc7400" => emit("\x1b]7400;status=busy\x07")?,
+            "noise" => emit(
+                "\x1bc\x1b[!p\x1b[?1049h\x1b[2J\x1b[?1049l\x1b[2J\x1b]133;A\x07\x1b]133;B\x07\x1b]133;C\x07\x1b]133;D;0\x07",
+            )?,
+            "setsid" => spawn_setsid_reporter(value)?,
+            "wait" => std::thread::sleep(Duration::from_millis(value.parse().unwrap_or(0))),
+            "await" => {
+                let mut line = String::new();
+                std::io::stdin().read_line(&mut line).map_err(|_| 3)?;
+            }
+            "exit" => {
+                announce(&format!("fixture step {index} exit"))?;
+                return Ok(());
+            }
+            _ => {
+                eprintln!("{USAGE}");
+                return Err(2);
+            }
+        }
+        announce(&format!(
+            "fixture step {index} {name} pid={}",
+            std::process::id()
+        ))?;
+    }
+    loop {
+        std::thread::sleep(Duration::from_secs(3600));
+    }
+}
+
+#[cfg(unix)]
+fn spawn_setsid_reporter(argv: &str) -> Result<(), u8> {
+    use std::os::unix::process::CommandExt;
+    let executable = std::env::current_exe().map_err(|_| 3)?;
+    let mut command = Command::new(executable);
+    command
+        .args([
+            "resume-report",
+            &format!("report:{argv}"),
+            "wait:2000",
+            "exit",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit());
+    unsafe {
+        command.pre_exec(|| {
+            if libc::setsid() == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let status = command.status().map_err(|_| 3)?;
+    if status.success() { Ok(()) } else { Err(3) }
+}
+
+#[cfg(not(unix))]
+fn spawn_setsid_reporter(_argv: &str) -> Result<(), u8> {
+    Err(2)
 }

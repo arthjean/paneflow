@@ -1,14 +1,14 @@
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use gpui::{
-    AnyElement, AppContext, Context, Entity, EventEmitter, FocusHandle, InteractiveElement,
+    AnyElement, App, AppContext, Context, Entity, EventEmitter, FocusHandle, InteractiveElement,
     IntoElement, MouseButton, ParentElement, Render, StatefulInteractiveElement, Styled, Window,
     deferred, div, prelude::FluentBuilder, px, svg,
 };
 
 use super::view::CodeView;
 use crate::app::menu_icons as icon;
+use crate::ui_primitives::AccessibleControlExt as _;
 use crate::ui_primitives::action_menu::{ActionMenu, MenuHandlers, MenuItem};
 use crate::ui_primitives::{AnimatedHoverExt, TooltipDelayExt, text_tooltip};
 
@@ -19,6 +19,7 @@ pub(crate) struct EditorDisplay {
     pub(crate) word_wrap: bool,
     pub(crate) markdown_rendered: bool,
     pub(crate) csv_table: bool,
+    pub(crate) semantic_tokens: bool,
 }
 
 impl EditorDisplay {
@@ -29,6 +30,7 @@ impl EditorDisplay {
             word_wrap: config.word_wrap_enabled(),
             markdown_rendered: config.markdown_rendered_enabled(),
             csv_table: config.csv_table_enabled(),
+            semantic_tokens: config.semantic_tokens_enabled(),
         }
     }
 
@@ -39,32 +41,34 @@ impl EditorDisplay {
             "word_wrap": self.word_wrap,
             "markdown_rendered": self.markdown_rendered,
             "csv_table": self.csv_table,
+            "semantic_tokens": self.semantic_tokens,
         })
     }
 }
 
-static EDITOR_MINIMAP: AtomicBool = AtomicBool::new(false);
-static EDITOR_SCROLLBAR: AtomicBool = AtomicBool::new(true);
-static EDITOR_WORD_WRAP: AtomicBool = AtomicBool::new(false);
-static EDITOR_MARKDOWN_RENDERED: AtomicBool = AtomicBool::new(false);
-static EDITOR_CSV_TABLE: AtomicBool = AtomicBool::new(true);
-
-pub(crate) fn set_editor_display(display: EditorDisplay) {
-    EDITOR_MINIMAP.store(display.minimap, Ordering::Relaxed);
-    EDITOR_SCROLLBAR.store(display.scrollbar, Ordering::Relaxed);
-    EDITOR_WORD_WRAP.store(display.word_wrap, Ordering::Relaxed);
-    EDITOR_MARKDOWN_RENDERED.store(display.markdown_rendered, Ordering::Relaxed);
-    EDITOR_CSV_TABLE.store(display.csv_table, Ordering::Relaxed);
+impl Default for EditorDisplay {
+    fn default() -> Self {
+        Self {
+            minimap: false,
+            scrollbar: true,
+            word_wrap: false,
+            markdown_rendered: false,
+            csv_table: true,
+            semantic_tokens: false,
+        }
+    }
 }
 
-pub(crate) fn editor_display() -> EditorDisplay {
-    EditorDisplay {
-        minimap: EDITOR_MINIMAP.load(Ordering::Relaxed),
-        scrollbar: EDITOR_SCROLLBAR.load(Ordering::Relaxed),
-        word_wrap: EDITOR_WORD_WRAP.load(Ordering::Relaxed),
-        markdown_rendered: EDITOR_MARKDOWN_RENDERED.load(Ordering::Relaxed),
-        csv_table: EDITOR_CSV_TABLE.load(Ordering::Relaxed),
-    }
+impl gpui::Global for EditorDisplay {}
+
+pub(crate) fn set_editor_display(display: EditorDisplay, cx: &mut App) {
+    cx.set_global(display);
+}
+
+pub(crate) fn editor_display(cx: &App) -> EditorDisplay {
+    cx.try_global::<EditorDisplay>()
+        .copied()
+        .unwrap_or_default()
 }
 
 pub(crate) struct EditorControls {
@@ -85,10 +89,11 @@ pub(crate) struct WordWrapToggled(pub(crate) bool);
 
 impl EditorControls {
     pub(crate) fn attach(editor_focus: FocusHandle, cx: &mut Context<CodeView>) -> Entity<Self> {
+        let word_wrap = editor_display(cx).word_wrap;
         let controls = cx.new(|_| Self {
             open: false,
             editor_focus,
-            word_wrap: editor_display().word_wrap,
+            word_wrap,
         });
         cx.observe(&controls, |_, _, cx| cx.notify()).detach();
         cx.subscribe(
@@ -122,7 +127,7 @@ impl EditorControls {
     }
 
     fn choose(&mut self, control: EditorControl, window: &mut Window, cx: &mut Context<Self>) {
-        let mut display = editor_display();
+        let mut display = editor_display(cx);
         match control {
             EditorControl::WordWrap => {
                 self.word_wrap = !self.word_wrap;
@@ -139,7 +144,7 @@ impl EditorControls {
 
     fn menu(&self, cx: &mut Context<Self>) -> AnyElement {
         let ui = crate::theme::ui_colors();
-        let display = editor_display();
+        let display = editor_display(cx);
         let menu = ActionMenu::new()
             .item(
                 MenuItem::new("Word Wrap", EditorControl::WordWrap)
@@ -213,7 +218,7 @@ impl Render for EditorControls {
             )
             .delayed_tooltip(text_tooltip("Editor Controls"))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(move |this, _, window, cx| {
+            .on_activate(cx.listener(move |this, _, window, cx| {
                 if open {
                     this.close(window, cx);
                 } else {
@@ -229,5 +234,29 @@ impl Render for EditorControls {
                     .text_color(if open { ui.text } else { ui.muted }),
             )
             .when(open, |button| button.child(self.menu(cx)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn writing_the_editor_display_keeps_semantic_tokens() {
+        let config = paneflow_config::schema::EditorDisplayConfig {
+            semantic_tokens: Some(true),
+            ..Default::default()
+        };
+        let display = EditorDisplay {
+            minimap: true,
+            ..EditorDisplay::from_config(&config)
+        };
+        let written = display.to_config_value();
+        assert_eq!(written["semantic_tokens"], serde_json::json!(true));
+        assert_eq!(written["minimap"], serde_json::json!(true));
+        let read: paneflow_config::schema::EditorDisplayConfig =
+            serde_json::from_value(written).expect("editor config");
+        assert!(read.semantic_tokens_enabled());
+        assert!(!paneflow_config::schema::EditorDisplayConfig::default().semantic_tokens_enabled());
     }
 }

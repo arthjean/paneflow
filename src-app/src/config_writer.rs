@@ -424,7 +424,26 @@ pub fn save_setting_ordered(
     save_setting_ordered_at(&path, nested, key, value, sequence)
 }
 
-fn save_setting_ordered_at(
+pub fn stored_field(
+    config: &paneflow_config::schema::PaneFlowConfig,
+    key: &str,
+) -> serde_json::Value {
+    serde_json::to_value(config)
+        .ok()
+        .and_then(|config| config.get(key).cloned())
+        .unwrap_or(serde_json::Value::Null)
+}
+
+pub fn config_after_failed_write(
+    in_memory: &paneflow_config::schema::PaneFlowConfig,
+    nested: bool,
+    key: &str,
+    revert_to: Option<serde_json::Value>,
+) -> Option<paneflow_config::schema::PaneFlowConfig> {
+    revert_to.and_then(|stored| with_field(in_memory, nested, key, stored).ok())
+}
+
+pub(crate) fn save_setting_ordered_at(
     path: &PathBuf,
     nested: bool,
     key: &str,
@@ -569,6 +588,72 @@ mod tests {
         assert_eq!(json["terminal"]["color_emoji"], json!(true));
     }
 
+    fn top_level_keys(path: &std::path::Path) -> Vec<String> {
+        let root: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        root.as_object().unwrap().keys().cloned().collect()
+    }
+
+    #[test]
+    fn a_setting_save_keeps_every_other_key_of_an_unsorted_paneflow_json_in_place() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let p = dir.path().join("paneflow.json");
+        std::fs::write(
+            &p,
+            r#"{"theme": "One Dark", "font_size": 13.0, "zoom": 1, "terminal": {"cursor_shape": "bar", "blink": true}, "agent_prompts": "paneflow"}"#,
+        )
+        .unwrap();
+
+        assert_eq!(
+            save_setting_ordered_at(&p, false, "font_size", json!(15.0), 1),
+            SettingWrite::Written
+        );
+        assert_eq!(
+            save_setting_ordered_at(&p, false, "new_key", json!(true), 1),
+            SettingWrite::Written
+        );
+        assert_eq!(
+            save_setting_ordered_at(&p, true, "cursor_shape", json!("block"), 1),
+            SettingWrite::Written
+        );
+
+        assert_eq!(
+            top_level_keys(&p),
+            [
+                "theme",
+                "font_size",
+                "zoom",
+                "terminal",
+                "agent_prompts",
+                "new_key"
+            ]
+        );
+        let root = load_raw_config(&p).unwrap();
+        assert_eq!(
+            root["terminal"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .collect::<Vec<_>>(),
+            ["cursor_shape", "blink"]
+        );
+        assert_eq!(root["font_size"], json!(15.0));
+        assert_eq!(root["terminal"]["cursor_shape"], json!("block"));
+    }
+
+    #[test]
+    fn a_setting_save_into_a_paneflow_json_with_a_syntax_error_fails_and_leaves_it_unchanged() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let p = dir.path().join("paneflow.json");
+        let broken = "{\n  \"theme\": \"One Dark\",\n  \"font_size\": \n}\n";
+        std::fs::write(&p, broken).unwrap();
+
+        assert_eq!(
+            save_setting_ordered_at(&p, false, "font_size", json!(15.0), 1),
+            SettingWrite::Failed
+        );
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), broken);
+    }
+
     #[test]
     fn an_older_setting_write_never_lands_after_a_newer_one() {
         let dir = tempfile::TempDir::new().unwrap();
@@ -687,6 +772,36 @@ mod tests {
             SettingWrite::Failed
         );
         assert_eq!(std::fs::read_to_string(&invalid).unwrap(), "{ not json");
+    }
+
+    #[test]
+    fn a_refused_semantic_tokens_write_leaves_the_file_and_restores_the_stored_value() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let p = dir.path().join("paneflow.json");
+        let original = "{\n  \"editor\": { \"semantic_tokens\": false }\n}\n";
+        std::fs::write(&p, original).unwrap();
+        let mut permissions = std::fs::metadata(&p).unwrap().permissions();
+        permissions.set_readonly(true);
+        std::fs::set_permissions(&p, permissions.clone()).unwrap();
+
+        let stored = paneflow_config::loader::try_parse_and_validate(original).unwrap();
+        let stored_editor = serde_json::to_value(&stored).unwrap()["editor"].clone();
+        let mut wanted = stored.editor;
+        wanted.semantic_tokens = Some(true);
+        let wanted = serde_json::to_value(wanted).unwrap();
+        let in_memory = with_field(&stored, false, "editor", wanted.clone()).unwrap();
+        assert!(in_memory.editor.semantic_tokens_enabled());
+
+        assert_eq!(
+            save_setting_ordered_at(&p, false, "editor", wanted, 1),
+            SettingWrite::Failed
+        );
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), original);
+        let restored = with_field(&in_memory, false, "editor", stored_editor).unwrap();
+        assert!(!restored.editor.semantic_tokens_enabled());
+        #[allow(clippy::permissions_set_readonly_false)]
+        permissions.set_readonly(false);
+        std::fs::set_permissions(&p, permissions).unwrap();
     }
 
     #[test]

@@ -1,9 +1,8 @@
 use gpui::{
     AnyElement, ClickEvent, Context, CursorStyle, Div, InteractiveElement, IntoElement,
-    KeyDownEvent, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div,
-    prelude::*, px,
+    KeyDownEvent, ParentElement, SharedString, Styled, Window, div, prelude::*, px,
 };
-use paneflow_mcp_install::IntegrationState;
+use paneflow_agent_integrations::IntegrationState;
 
 use super::{AgentAccountNamer, AgentProfileEditor, input_box_sized};
 use crate::PaneFlowApp;
@@ -22,8 +21,8 @@ const SELECT_WIDTH: f32 = 156.;
 const ENV_NAME_WIDTH: f32 = 160.;
 const FORM_GAP: f32 = 16.;
 const ENV_GAP: f32 = 6.;
-const HOOKS_DESCRIPTION: &str =
-    "Lets Paneflow resume its conversations and registers the Paneflow MCP server.";
+const HOOKS_DESCRIPTION: &str = "Lets Paneflow follow this agent's status and resume its conversations, \
+     and installs the conductor skill where the agent reads skills.";
 const LAUNCH_PRESETS_DESCRIPTION: &str =
     "A named way to start this agent with its own variables and arguments.";
 const COPY_ICON: &str = "icons/settings/copy-01.svg";
@@ -183,7 +182,7 @@ impl PaneFlowApp {
                         Size::Small,
                         ink,
                     )
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    .on_activate(cx.listener(move |this, _: &ClickEvent, window, cx| {
                         this.open_agent_profile_editor(None, agent, false, window, cx);
                     }))
                     .into_any_element(),
@@ -211,7 +210,7 @@ impl PaneFlowApp {
                     Size::Medium,
                     ink,
                 )
-                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                .on_activate(cx.listener(|this, _: &ClickEvent, window, cx| {
                     this.close_agent_settings(window, cx);
                 }))
                 .into_any_element(),
@@ -289,6 +288,7 @@ impl PaneFlowApp {
                 menu = menu.option(
                     select_option(
                         SharedString::from(format!("agent-update-method-{tag}-{}", method.id())),
+                        option_label(method),
                         method == selected,
                         ui,
                     )
@@ -375,7 +375,7 @@ impl PaneFlowApp {
                 installed,
                 ink,
             )
-            .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
+            .on_activate(cx.listener(move |this, _: &ClickEvent, _w, cx| {
                 this.change_integration(owned.clone(), !installed, cx);
             }))
             .into_any_element()
@@ -388,7 +388,7 @@ impl PaneFlowApp {
             kit::row(
                 ink,
                 None,
-                Text::new("Hooks and MCP")
+                Text::new("Hooks")
                     .line(kit::line(ink, description))
                     .maybe_line(error),
                 Some(control),
@@ -454,7 +454,7 @@ impl PaneFlowApp {
                     Size::Medium,
                     ink,
                 )
-                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                .on_activate(cx.listener(|this, _: &ClickEvent, window, cx| {
                     this.close_agent_account_namer(window, cx);
                 }))
                 .into_any_element(),
@@ -465,7 +465,7 @@ impl PaneFlowApp {
                     Size::Medium,
                     ink,
                 )
-                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                .on_activate(cx.listener(|this, _: &ClickEvent, window, cx| {
                     this.confirm_agent_account_name(window, cx);
                 }))
                 .into_any_element(),
@@ -567,7 +567,7 @@ impl PaneFlowApp {
                 Size::Medium,
                 ink,
             )
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+            .on_activate(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 let armed = this
                     .agent_profile_editor
                     .as_ref()
@@ -596,7 +596,7 @@ impl PaneFlowApp {
                         Size::Medium,
                         ink,
                     )
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    .on_activate(cx.listener(|this, _: &ClickEvent, window, cx| {
                         this.close_agent_profile_editor(window, cx);
                     }))
                     .into_any_element(),
@@ -607,7 +607,7 @@ impl PaneFlowApp {
                         Size::Medium,
                         ink,
                     )
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    .on_activate(cx.listener(|this, _: &ClickEvent, window, cx| {
                         this.save_agent_profile(window, cx);
                     }))
                     .into_any_element(),
@@ -667,7 +667,7 @@ impl PaneFlowApp {
                                             REMOVE_ICON,
                                             ink,
                                         )
-                                        .on_click(
+                                        .on_activate(
                                             cx.listener(move |this, _: &ClickEvent, _w, cx| {
                                                 if let Some(editor) =
                                                     this.agent_profile_editor.as_mut()
@@ -693,7 +693,7 @@ impl PaneFlowApp {
                     Size::Small,
                     ink,
                 )
-                .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                .on_activate(cx.listener(|this, _: &ClickEvent, _w, cx| {
                     this.add_agent_profile_env_row(cx);
                 })),
             ),
@@ -756,6 +756,7 @@ impl PaneFlowApp {
             for agent in TerminalAgent::for_this_platform() {
                 let item = select_option(
                     SharedString::from(format!("agent-profile-agent-item-{}", agent.tag())),
+                    agent.display_name(),
                     agent == current,
                     ui,
                 )
@@ -801,7 +802,7 @@ fn copy_row(
         Text::new(title).line(kit::mono_line(ink, value)),
         Some(
             kit::icon_button(id, copy_label, COPY_ICON, ink)
-                .on_click(cx.listener(move |_, _: &ClickEvent, _w, cx| {
+                .on_activate(cx.listener(move |_, _: &ClickEvent, _w, cx| {
                     cx.write_to_clipboard(gpui::ClipboardItem::new_string(copied.clone()));
                 }))
                 .into_any_element(),

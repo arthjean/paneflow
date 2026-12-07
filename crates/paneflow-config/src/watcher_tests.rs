@@ -123,6 +123,35 @@ fn test_attempt_reload_invalid_json_keeps_old_config() {
 }
 
 #[test]
+fn an_invalid_reload_keeps_reduce_motion_on_and_a_valid_one_turns_it_off() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("paneflow.json");
+    let mut current = PaneFlowConfig {
+        reduce_motion: Some(true),
+        ..Default::default()
+    };
+    let received = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&received);
+    let cb: Arc<dyn Fn(PaneFlowConfig) + Send + Sync> =
+        Arc::new(move |config| sink.lock().unwrap().push(config));
+
+    fs::write(&path, r#"{"reduce_motion": false,"#).unwrap();
+    attempt_reload(&path, &mut current, &cb);
+    assert!(received.lock().unwrap().is_empty());
+    assert!(current.reduce_motion_enabled());
+
+    fs::write(&path, r#"{"reduce_motion": false}"#).unwrap();
+    attempt_reload(&path, &mut current, &cb);
+    let applied: Vec<bool> = received
+        .lock()
+        .unwrap()
+        .iter()
+        .map(PaneFlowConfig::reduce_motion_enabled)
+        .collect();
+    assert_eq!(applied, [false]);
+}
+
+#[test]
 fn test_attempt_reload_non_object_root_keeps_old_config() {
     let dir = TempDir::new().unwrap();
     let path = dir.path().join("paneflow.json");

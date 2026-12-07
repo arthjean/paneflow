@@ -21,6 +21,9 @@ mod assets;
 mod auto_naming;
 #[cfg(test)]
 mod bench_harness;
+mod browser;
+mod browser_control;
+mod browser_runtime;
 mod claude_sessions;
 mod cli;
 mod codex_sessions;
@@ -32,23 +35,31 @@ mod config_snapshot;
 mod config_writer;
 mod diff;
 mod editor;
-mod env_expand;
+use paneflow_launch::env_expand;
 mod external_open;
 mod file_icons;
 mod fonts;
 mod frame_policy;
 mod fs_probe;
-mod git_command;
+use paneflow_git::command as git_command;
 #[cfg(test)]
-mod git_fixture;
+#[path = "git_command_tests.rs"]
+mod git_command_tests;
+#[cfg(test)]
+use paneflow_git::fixture as git_fixture;
 mod host_bootstrap;
 mod ipc;
 mod ipc_events;
+mod ipc_grants;
+mod ipc_panes;
 mod keybindings;
 mod keys;
+#[cfg(debug_assertions)]
+mod latency_harness;
 mod launch;
 mod launch_cwd;
 mod layout;
+mod layout_ids;
 mod limits;
 mod login_shell_env;
 mod markdown;
@@ -62,6 +73,10 @@ mod redraw_guard;
 mod runtime_paths;
 #[cfg(all(test, target_os = "linux"))]
 mod scene_export;
+#[cfg(debug_assertions)]
+mod scroll_probe;
+#[cfg(not(debug_assertions))]
+use paneflow_scroll as _;
 mod search;
 mod settings;
 mod sidebar_title;
@@ -91,9 +106,8 @@ mod workspace;
 use crate::window_chrome::title_bar;
 
 use gpui::{
-    App, Context, CursorStyle, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
-    Pixels, Point, Render, Styled, Window, WindowBounds, WindowDecorations, WindowOptions, div,
-    prelude::*, px,
+    App, Context, CursorStyle, Entity, FocusHandle, InteractiveElement, IntoElement, Pixels, Point,
+    Render, Styled, Window, WindowBounds, WindowDecorations, WindowOptions, div, prelude::*, px,
 };
 use gpui_platform::application;
 
@@ -106,7 +120,7 @@ use window_chrome::{PanelCorner, panel_corner_mask};
 pub use app::actions::*;
 pub(crate) use app::bootstrap::warn_if_legacy_run_install;
 pub(crate) use app::constants::{
-    CLOSED_SESSION_GRACE_MS, MAX_CLOSED_PANES, RESIZE_BORDER, SIDEBAR_WIDTH, TOAST_HOLD_MS,
+    CLOSED_SESSION_GRACE_MS, RESIZE_BORDER, SIDEBAR_WIDTH, TOAST_HOLD_MS,
 };
 pub(crate) use app::drag::{TabDrag, WorkspaceDrag, WorkspaceDragPreview};
 #[cfg(target_os = "macos")]
@@ -154,6 +168,7 @@ struct DiffDockState {
     pub(crate) split: bool,
     pub(crate) generation: u64,
     pub(crate) scroll: gpui::ScrollHandle,
+    pub(crate) smooth: crate::widgets::smooth_scroll::SmoothScroll,
     pub(crate) tab_scroll: gpui::ScrollHandle,
     pub(crate) tab_strip_width: std::rc::Rc<std::cell::Cell<f32>>,
     pub(crate) diff_options_menu_open: bool,
@@ -163,6 +178,7 @@ struct DiffDockState {
     pub(crate) picked: bool,
     pub(crate) picker_focus: FocusHandle,
     pub(crate) picker_focus_pending: bool,
+    pub(crate) deferred_snapshot: Option<String>,
     pub(crate) picker_focus_return: Option<FocusReturn>,
     pub(crate) picker_highlight: Option<usize>,
     pub(crate) changes_tree_open: bool,
@@ -199,7 +215,7 @@ struct DiffDockState {
 }
 
 struct PaneFlowApp {
-    pending_detached_panes: Vec<paneflow_config::schema::DetachedPaneSession>,
+    pending_detached_panes: Vec<crate::app::detached_panes::persistence::PendingPlacement>,
     workspaces: Vec<Workspace>,
     active_idx: usize,
     active_space: Option<paneflow_config::schema::SpaceId>,
@@ -207,6 +223,7 @@ struct PaneFlowApp {
     renaming_tab: Option<TabKey>,
     sidebar_focus: FocusHandle,
     sidebar_cursor: Option<app::sidebar::keyboard::SidebarCursor>,
+    sidebar_cursor_bounds: app::sidebar::keyboard::SidebarCursorBounds,
     rename_input: gpui::Entity<crate::widgets::text_input::TextInput>,
     sidebar_filter_input: gpui::Entity<crate::widgets::text_input::TextInput>,
     sidebar_filter_hovered: bool,
@@ -222,11 +239,14 @@ struct PaneFlowApp {
     session_exit_pending: bool,
     session_save_error_shown: bool,
     cached_config: paneflow_config::schema::PaneFlowConfig,
+    ipc_gates: paneflow_api::Gates,
+    ipc_caller: paneflow_api::Principal,
     app_wake: app::wake::AppWake,
     ipc_status: ipc::IpcStatus,
     event_bus: std::sync::Arc<ipc_events::EventBus>,
     last_broadcast_gen: std::collections::HashMap<u64, u64>,
     tmux_teams: tmux_compat::teams::TmuxTeams,
+    deferred_submits: std::collections::HashMap<u64, usize>,
     title_bar: Entity<title_bar::TitleBar>,
     primary_sidebar_visible: bool,
     primary_sidebar_animation: Option<SidebarWidthAnimation>,
@@ -245,6 +265,9 @@ struct PaneFlowApp {
     settings_search_motion: std::rc::Rc<std::cell::RefCell<crate::settings::search::SearchMotion>>,
     terminal_dropdown: Option<TerminalDropdown>,
     general_dropdown: Option<GeneralDropdown>,
+    browser_dropdown: Option<BrowserDropdown>,
+    browser_clear_span: usize,
+    browser_custom_search_input: gpui::Entity<crate::widgets::text_input::TextInput>,
     workspace_template_dropdown: Option<WorkspaceTemplateDropdown>,
     workspace_template_selected: Option<usize>,
     workspace_template_detail_open: bool,
@@ -260,7 +283,7 @@ struct PaneFlowApp {
     agent_profile_editor: Option<crate::settings::tabs::agents::AgentProfileEditor>,
     agent_account_namer: Option<crate::settings::tabs::agents::AgentAccountNamer>,
     app_icon_picker: crate::settings::tabs::appearance::AppIconPicker,
-    integration_status: Option<Vec<paneflow_mcp_install::IntegrationStatus>>,
+    integration_status: Option<Vec<paneflow_agent_integrations::IntegrationStatus>>,
     integration_busy: Option<String>,
     integration_errors: std::collections::HashMap<String, String>,
     agent_settings_dialog: Option<crate::agent_launcher::TerminalAgent>,
@@ -290,9 +313,6 @@ struct PaneFlowApp {
     space_integrations: crate::settings::tabs::spaces::SpaceIntegrations,
     space_avatar_import: crate::settings::tabs::spaces::SpaceAvatarImport,
     agent_profile_args_input: gpui::Entity<crate::widgets::text_input::TextInput>,
-    mcp_status: Option<Vec<paneflow_mcp_install::StatusReport>>,
-    mcp_install: Option<Result<Vec<paneflow_mcp_install::InstallReport>, String>>,
-    mcp_busy: bool,
     sidebar_scroll: gpui::ScrollHandle,
     effective_shortcuts: Vec<keybindings::ShortcutEntry>,
     recording_shortcut: Option<&'static str>,
@@ -316,6 +336,7 @@ struct PaneFlowApp {
     theme_mode: ThemeMode,
     workspace_menu_open: Option<WorkspaceContextMenu>,
     pub(crate) worktree_states: crate::app::tab_worktree::WorktreeStates,
+    pub(crate) kept_worktrees: Vec<crate::workspace::worktree::ManagedWorktree>,
     pub(crate) branch_checkout_pending: std::collections::HashMap<u64, String>,
     pub(crate) cwd_probes: crate::app::event_handlers::CwdProbeSequence,
     pub(crate) pr_states: crate::app::pull_request::PrStates,
@@ -339,6 +360,7 @@ struct PaneFlowApp {
     files_sidebar_root: Option<std::path::PathBuf>,
     files_sidebar_workspace: Option<u64>,
     files_menu_open: Option<FilesContextMenu>,
+    terminal_link_menu: Option<crate::app::browser_surface::LinkMenu>,
     comment_agents: std::collections::HashMap<u64, u64>,
     comment_offer: Option<app::agent_send::CommentOffer>,
     toast: Option<Toast>,
@@ -352,8 +374,10 @@ struct PaneFlowApp {
     windows_backdrop_acrylic: Option<bool>,
     #[cfg(target_os = "macos")]
     macos_appearance: window_chrome::system_blur::AppliedAppearance,
+    #[cfg(target_os = "macos")]
+    macos_traffic_lights: window_chrome::traffic_lights::AppliedTrafficLights,
     jump_cursor: Option<u64>,
-    closed_panes: Vec<crate::app::workspace_ops::ClosedRecord>,
+    layout: crate::app::layout_bridge::LayoutBridge,
     owned_sessions: crate::app::hosted_sessions::OwnedSessions,
     resume_batch: Option<crate::app::hosted_sessions::ResumeBatch>,
     conversation_restore: crate::app::conversation_restore::ConversationRestoreQueue,
@@ -362,6 +386,9 @@ struct PaneFlowApp {
     worktree_remove_dialog: Option<crate::app::worktree_remove::WorktreeRemoveDialog>,
     worktree_remove_focus: FocusHandle,
     host_agents: crate::app::host_agents::HostAgentView,
+    lua_config: crate::app::lua_config::LuaConfigView,
+    prompts: crate::app::prompts::PromptsView,
+    prompt_input: gpui::Entity<crate::widgets::text_input::TextInput>,
     usage: crate::app::usage::UsagePanel,
     write_approvals: crate::app::write_approvals::WriteApprovalView,
     about_dialog: Option<crate::app::about_dialog::AboutDialog>,
@@ -375,6 +402,7 @@ struct PaneFlowApp {
     branch_prompt: Option<app::branch_prompt::BranchPromptState>,
     branch_prompt_focus: FocusHandle,
     recent_workspaces: Vec<app::recents::RecentWorkspace>,
+    star_prompt: app::star_prompt::StarPrompt,
     welcome_focus: FocusHandle,
     clone_repo: Option<app::clone_repo::CloneRepoState>,
     clone_job: Option<app::clone_bubble::CloneJob>,
@@ -386,6 +414,7 @@ struct PaneFlowApp {
     command_palette_scroll: gpui::UniformListScrollHandle,
     command_palette_scope: Option<crate::app::command_palette::Scope>,
     command_palette_section: Option<crate::app::command_palette::Section>,
+    command_palette_lua_category: Option<String>,
     command_palette_context: crate::app::command_palette::PaletteContext,
     command_palette_restore_focus: Option<FocusHandle>,
     pane_palette: Option<app::pane_palette::PanePaletteState>,

@@ -20,6 +20,7 @@ set -e
 KEYRING=/usr/share/keyrings/paneflow-archive.asc
 SOURCES=/etc/apt/sources.list.d/paneflow.list
 REPO_LINE='deb [signed-by=/usr/share/keyrings/paneflow-archive.asc] https://pkg.paneflow.dev/apt stable main'
+LEGACY_APPARMOR_PROFILE=/etc/apparmor.d/paneflow-browser-host
 
 case "$1" in
 configure)
@@ -47,6 +48,13 @@ configure)
         # require this; systems as old as Debian 11 also accept it.
         echo "$REPO_LINE" > "$SOURCES"
         chmod 644 "$SOURCES"
+    fi
+
+    if [ -f "$LEGACY_APPARMOR_PROFILE" ]; then
+        if command -v apparmor_parser >/dev/null 2>&1 && [ -d /sys/kernel/security/apparmor ]; then
+            apparmor_parser -R "$LEGACY_APPARMOR_PROFILE" >/dev/null 2>&1 || true
+        fi
+        rm -f "$LEGACY_APPARMOR_PROFILE"
     fi
 
     # --- Icon + desktop cache refresh ----------------------------------

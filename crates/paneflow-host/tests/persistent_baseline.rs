@@ -1140,9 +1140,12 @@ fn perf_gates() {
         gate_runs::desktop_tui_30_workspaces(&mut client, &ledger, home.path(), &mut values);
     measurements["hook_burst"] = gate_runs::hook_burst(&inputs, &mut values);
     measurements["host_status_fanout"] = gate_runs::host_status(&inputs, &mut values);
+    measurements["worker_stop"] = gate_runs::worker_stop(&inputs, &mut values);
     measurements["status_line_relay"] = gate_runs::status_line(&inputs, &mut values);
     measurements["desktop_startup"] = gate_runs::startup(&inputs, &mut values);
     measurements["terminal_trickle"] = gate_runs::trickle(&inputs, &mut values);
+    measurements["editor_layer1"] = gate_runs::editor_layer1(&inputs, &mut values);
+    measurements["terminal_user_scroll"] = gate_runs::terminal_user_scroll(&inputs, &mut values);
     drop(worker);
     let mut decisions = Vec::new();
     let fixtures = shutdown_host(

@@ -1,4 +1,4 @@
-# gpui_wgpu from zed-industries/zed 703b5ac3f4ffe1e87a073123ae56e22f72f095c4
+# gpui_wgpu from zed-industries/zed c016f436e60bfa5105de53837935e9de94eb0867
 # (crates/gpui_wgpu), applied through the root
 # `[patch."https://github.com/zed-industries/zed"]`. The Zed workspace
 # inheritance is written out with the values that revision's workspace
@@ -41,6 +41,77 @@
 #   spinner, sampled the neighboring tile through the linear filter at its
 #   edges and painted stray pixels outside its shape. An axis-aligned sprite
 #   only samples texel centers inside its tile, so its pixels do not change.
+# - `new_internal` and `new_offscreen` in src/wgpu_renderer.rs log at the info
+#   level which presentation a window got ("Window presentation: GPU swapchain
+#   of ..." or the shared-memory copy and why), so a bug report shows it.
+# - `recover` in src/wgpu_renderer.rs recreates a lost context through
+#   `WgpuContext::new_with_presentation_probe` when the window has a
+#   presentation probe, and keeps the probe and the window's
+#   `SoftwarePresenter` across the recovery, so a recovered window does not
+#   pick an adapter the compositor rejects.
+# - rustfmt.toml is a copy of the Zed root rustfmt.toml (edition and style
+#   edition 2024). The Windows CI leg runs `cargo fmt --all --check`, which
+#   also formats this path dependency, so the copy keeps upstream's rules
+#   written out instead of relying on the style edition rustfmt infers from
+#   this manifest, and upstream text is never reformatted to pass the gate.
+# - The external-texture seam for the browser's GPU frames (Linux only):
+#   src/external_texture.rs registers an image id as externally backed
+#   (`ExternalImage`) with dmabuf textures imported through Vulkan, and the
+#   `external` module of src/wgpu_atlas.rs answers `get_or_insert_with` for
+#   such an id with a tile over the imported texture (index at or above
+#   1 << 30) without calling the build closure, resolves it in
+#   `get_texture_info`, and in `before_scene` (called by `draw` in place of
+#   `before_frame`, after the occlusion report) holds a page texture only
+#   while the window samples it (drawn, neither punched nor left to the
+#   compositor), transfers queue-family ownership with the browser host, counts
+#   in the registry the windows holding each slot, records per window the
+#   frame that last sampled the shown slot, and pays a superseded frame's
+#   release once no window holds it and the GPU is done with every frame that
+#   sampled it (an owed release waits on those sampling records, each cleared
+#   by its own let-go or, once the GPU is done, by a later frame of its window,
+#   which clears only the records of the frames submitted before it).
+#   A closed window releases the queue-family ownership of the slots it held
+#   and keeps its sampling records until the GPU is done with its last frame,
+#   so the slots go back only then.
+#   `create_device` in src/wgpu_context.rs
+#   enables `VULKAN_EXTERNAL_MEMORY_DMA_BUF` when the adapter has it, the
+#   `ash` dependency builds the import, and `WgpuHeadlessRenderer` exposes its
+#   atlas, device, queue and context to tests/external_texture.rs, which runs
+#   with `cargo test --locked -p gpui_wgpu -p paneflow-app --test
+#   external_texture` (the app's dev-dependency enables `test-support`).
+#   Drop it once upstream GPUI paints an external texture on Linux; until
+#   then a GPUI bump re-applies it (tasks/prd-agents-browser.md, US-031).
+# - The occlusion report of that seam, for the browser's Wayland subsurface:
+#   the `occlusion` module of src/external_texture.rs computes, in
+#   `render_frame` of src/wgpu_renderer.rs and with no allocation after the
+#   first frame, whether any primitive drawn after a registered page image's
+#   sprite intersects the sprite's bounds inside its content mask. It
+#   records a `Report` per image and hands it to the hook set with
+#   `set_report_hook` before the frame is presented (a window that does not
+#   draw an image reports it gone only when no other window draws it), and `record_frame` skips
+#   the sprites of an image marked `set_delegated` that nothing covers,
+#   because the compositor shows that page in a subsurface above the window.
+#   `ExternalImage::show` releases at once a frame the atlas never sampled,
+#   so a page the window does not draw never holds the host's slots.
+#   tests/occlusion.rs covers the report and its allocations. Drop it with
+#   the seam (tasks/prd-agents-browser.md, US-060).
+# - The punch primitive of that seam, for a page composed below the window:
+#   `ExternalImage::set_underlay` marks a page image whose subsurface sits
+#   below the window's surface. While it is delegated and the surface
+#   presents with premultiplied alpha, `record_frame` draws that image's
+#   sprites with the `external_texture_punch` pipeline instead of sampling
+#   them: src/external_texture_punch.wgsl (appended to the upstream shader
+#   sources, `vs_external_punch` and `fs_external_punch`) writes the sprite's
+#   coverage, rounded corners and content mask included, with a blend that
+#   replaces the target's pixels by transparent ones, so whatever the window
+#   draws later over the page area stays above the page. Such an image gets
+#   a tile even with no frame shown (`punch_tile` in src/wgpu_atlas.rs), and
+#   on an opaque surface it is drawn as before. The renderer records whether
+#   its surface offers premultiplied alpha
+#   (`window_offers_premultiplied_alpha`), and
+#   `WgpuHeadlessRenderer::new_transparent` renders with that alpha mode for
+#   tests/external_texture.rs. Drop it with the seam
+#   (tasks/prd-agents-browser.md, US-064).
 # Bump this copy together with the Zed revision in src-app/Cargo.toml, and
 # drop it once upstream GPUI carries these changes.
 
@@ -62,10 +133,10 @@ font-kit = ["dep:font-kit"]
 test-support = ["gpui/test-support", "dep:image"]
 
 [dependencies]
-gpui = { git = "https://github.com/zed-industries/zed", rev = "703b5ac3f4ffe1e87a073123ae56e22f72f095c4", default-features = false }
+gpui = { git = "https://github.com/zed-industries/zed", rev = "c016f436e60bfa5105de53837935e9de94eb0867", default-features = false }
 anyhow = "1.0.86"
 bytemuck = "1"
-collections = { git = "https://github.com/zed-industries/zed", rev = "703b5ac3f4ffe1e87a073123ae56e22f72f095c4", version = "0.1.0" }
+collections = { git = "https://github.com/zed-industries/zed", rev = "c016f436e60bfa5105de53837935e9de94eb0867", version = "0.1.0" }
 cosmic-text = "0.19.0"
 etagere = "0.2"
 itertools = "0.14.0"
@@ -96,12 +167,15 @@ unicode-bidi = { version = "0.3.18", default-features = false, features = [
     "hardcoded-data",
 ] }
 unicode-segmentation = "1.10"
-gpui_util = { git = "https://github.com/zed-industries/zed", rev = "703b5ac3f4ffe1e87a073123ae56e22f72f095c4" }
+gpui_util = { git = "https://github.com/zed-industries/zed", rev = "c016f436e60bfa5105de53837935e9de94eb0867" }
 paneflow-colrv1 = { path = "../../crates/paneflow-colrv1" }
 
 # Optional: only needed on platforms with multiple font sources (e.g. Linux)
 # WARNING: If you change this, you must also publish a new version of zed-font-kit to crates.io
 font-kit = { git = "https://github.com/zed-industries/font-kit", rev = "94b0f28166665e8fd2f53ff6d268a14955c82269", package = "zed-font-kit", version = "0.14.1-zed", default-features = false, optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+ash = "0.38"
 
 [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
 wgpu = { git = "https://github.com/gfx-rs/wgpu", rev = "cddb2f5d80dc0009b2ef6767635140cacf90a007", default-features = false, features = ["std", "metal", "gles", "vulkan", "wgsl", "webgpu"] }

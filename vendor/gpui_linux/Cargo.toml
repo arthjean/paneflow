@@ -1,12 +1,9 @@
-# gpui_linux from zed-industries/zed 703b5ac3f4ffe1e87a073123ae56e22f72f095c4
+# gpui_linux from zed-industries/zed c016f436e60bfa5105de53837935e9de94eb0867
 # (crates/gpui_linux), applied through the root
 # `[patch."https://github.com/zed-industries/zed"]`. The Zed workspace
 # inheritance is written out with the values that revision's workspace
 # manifest gives, its `[lints]` table is dropped because the Zed lint set does
-# not exist here, except Zed's `unexpected_cfgs = allow`: the sources test a
-# `nightly_coverage` feature that is declared nowhere, and the CI's
-# `RUSTFLAGS=-D warnings` is not capped for a path dependency. The
-# dev-dependencies are left out. Bump this copy together with the Zed revision
+# not exist here, and the dev-dependencies are left out. Bump this copy together with the Zed revision
 # in src-app/Cargo.toml.
 #
 # The changes to the upstream sources are:
@@ -40,6 +37,35 @@
 #   Upstream only updated the geometry on a configure, so a window that got
 #   no later configure (a second window on sway) kept a geometry covering the
 #   whole surface and showed its transparent inset as an opaque black frame.
+# - src/linux/wayland/client.rs: the wl_pointer axis handling (axis_source,
+#   axis, axis_discrete, axis_value120, axis_stop, frame, and a reset on
+#   leave) feeds `paneflow_scroll::AxisInterpreter`, the tested pure
+#   frame-grouping and phase logic of the path dependency `paneflow-scroll`
+#   (crates/paneflow-scroll/src/wayland_axis.rs). A finger or continuous
+#   stroke now reaches the app as Started, Moved, then Ended on axis_stop;
+#   upstream marked every scroll event Moved and ignored axis_stop, so the
+#   app could not tell when the fingers lifted. Wheel deltas, the times-3
+#   pixel factor, Shift routing and the axis inversion are unchanged; a frame
+#   whose values are all 0 no longer emits an empty event.
+# - src/linux/x11/client.rs and src/linux/x11/window.rs: each XInput2 slave
+#   pointer is classified when it is listed, and again on an XI property
+#   event (the root window now selects XIEventMask::PROPERTY), from its
+#   "libinput Scroll Methods Available" and "libinput Scrolling Pixel
+#   Distance" properties, through `paneflow_scroll::X11ScrollInterpreter`
+#   (crates/paneflow-scroll/src/x11_scroll.rs). A device that scrolls with
+#   two fingers or the edge reaches the app as pixel deltas (valuator steps
+#   times the pixel distance times 3, the Wayland factor) with Started, Moved,
+#   then Ended on the motion whose scroll valuators do not move, which the
+#   libinput driver sends when the fingers lift. Upstream turned every scroll
+#   valuator into line deltas marked Moved, so a touchpad scrolled like a
+#   wheel and its end was never seen. Any other device, including synaptics,
+#   evdev and Xwayland pointers, keeps the upstream line deltas. Leave, focus
+#   out and device change reset the stroke without an Ended.
+# - rustfmt.toml is a copy of the Zed root rustfmt.toml (edition and style
+#   edition 2024). The Windows CI leg runs `cargo fmt --all --check`, which
+#   also formats this path dependency, so the copy keeps upstream's rules
+#   written out instead of relying on the style edition rustfmt infers from
+#   this manifest, and upstream text is never reformatted to pass the gate.
 # Drop this copy once the pinned Zed revision carries these changes.
 
 [package]
@@ -48,9 +74,6 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 license = "Apache-2.0"
-
-[lints.rust]
-unexpected_cfgs = { level = "allow" }
 
 [lib]
 path = "src/gpui_linux.rs"
@@ -101,12 +124,12 @@ accesskit = { version = "0.24.0", features = ["enumn"] }
 accesskit_unix = { version = "0.22", optional = true }
 anyhow = "1.0.86"
 bytemuck = "1"
-collections = { git = "https://github.com/zed-industries/zed", rev = "703b5ac3f4ffe1e87a073123ae56e22f72f095c4", version = "0.1.0" }
+collections = { git = "https://github.com/zed-industries/zed", rev = "c016f436e60bfa5105de53837935e9de94eb0867", version = "0.1.0" }
 futures = "0.3.34"
-gpui = { git = "https://github.com/zed-industries/zed", rev = "703b5ac3f4ffe1e87a073123ae56e22f72f095c4", default-features = false }
-gpui_util = { git = "https://github.com/zed-industries/zed", rev = "703b5ac3f4ffe1e87a073123ae56e22f72f095c4" }
-gpui_wgpu = { git = "https://github.com/zed-industries/zed", rev = "703b5ac3f4ffe1e87a073123ae56e22f72f095c4", optional = true, features = ["font-kit"] }
-http_client = { git = "https://github.com/zed-industries/zed", rev = "703b5ac3f4ffe1e87a073123ae56e22f72f095c4" }
+gpui = { git = "https://github.com/zed-industries/zed", rev = "c016f436e60bfa5105de53837935e9de94eb0867", default-features = false }
+gpui_util = { git = "https://github.com/zed-industries/zed", rev = "c016f436e60bfa5105de53837935e9de94eb0867" }
+gpui_wgpu = { git = "https://github.com/zed-industries/zed", rev = "c016f436e60bfa5105de53837935e9de94eb0867", optional = true, features = ["font-kit"] }
+http_client = { git = "https://github.com/zed-industries/zed", rev = "c016f436e60bfa5105de53837935e9de94eb0867" }
 libc = "0.2"
 log = { version = "0.4", default-features = false, features = ["std"] }
 parking_lot = "0.12.1"
@@ -115,6 +138,7 @@ smol = "2.0"
 strum = { version = "0.28", features = ["derive"] }
 url = "2.2"
 uuid = { version = "1.1", features = ["serde"] }
+paneflow-scroll = { path = "../../crates/paneflow-scroll" }
 
 # Always used
 oo7 = { git = "https://github.com/zed-industries/oo7", rev = "731c1215edb6905876c6137ab300428c7b8d7c13", version = "0.6", default-features = false, features = [

@@ -156,13 +156,6 @@ pub(crate) const USAGE_ACTIVITY: SettingCopy = SettingCopy {
     title: "Activity by agent",
     description: "Daily turns, tokens, and active time of each agent over the last year.",
 };
-pub(crate) const MCP_BRIDGE: SettingCopy = SettingCopy {
-    title: "Read your panes from your agents",
-    description: "Registers the bundled paneflow-mcp bridge with every detected CLI agent \
-                  (Claude Code, Codex, Gemini, opencode) so they can read other panes' output. \
-                  Idempotent, backed up, and only touches the paneflow entry. Re-run after an \
-                  update if a path goes stale.",
-};
 pub(crate) const CLAUDE_FULL_ACCESS: SettingCopy = SettingCopy {
     title: "Full access for Claude Code",
     description: "Edits any file and runs networked commands without asking. No protection \
@@ -209,9 +202,73 @@ const TERMINAL_COPIES: &[&SettingCopy] = &[
     &SCROLLBAR,
     &MINIMUM_CONTRAST,
 ];
+pub(crate) const SEMANTIC_HIGHLIGHTING: SettingCopy = SettingCopy {
+    title: "Semantic highlighting",
+    description: "Color code with the semantic tokens of a language server, over the syntax \
+                  colors. A server starts for a project only after you allow it once in the \
+                  editor, because it can run the project's build scripts.",
+};
+pub(crate) const LANGUAGE_SERVER_PERMISSIONS: SettingCopy = SettingCopy {
+    title: "Language server permissions",
+    description: "Projects where you allowed a language server to start. Forgetting them makes \
+                  the editor ask again; servers already running keep running until their last \
+                  tab closes.",
+};
+const EDITOR_COPIES: &[&SettingCopy] = &[&SEMANTIC_HIGHLIGHTING, &LANGUAGE_SERVER_PERMISSIONS];
+const EDITOR_HEADERS: &[&str] = &["Language servers"];
+pub(crate) const BROWSER_LOCAL_LINKS: SettingCopy = SettingCopy {
+    title: "Open local links in Paneflow",
+    description: "Links to localhost from a terminal or the sidebar open in a Paneflow browser \
+                  tab instead of your default browser.",
+};
+pub(crate) const BROWSER_SEARCH_ENGINE: SettingCopy = SettingCopy {
+    title: "Search engine",
+    description: "Words typed in the address field search here. Nothing is sent while you type.",
+};
+pub(crate) const BROWSER_CUSTOM_SEARCH: SettingCopy = SettingCopy {
+    title: "Search address",
+    description: "Put %s where the words go, after the site. Until the address is usable, \
+                  DuckDuckGo searches.",
+};
+pub(crate) const BROWSER_DEFAULT_ZOOM: SettingCopy = SettingCopy {
+    title: "Page zoom",
+    description: if cfg!(target_os = "macos") {
+        "Zoom a site with \u{2318}= and \u{2318}- to give it its own zoom; \u{2318}0 brings it back."
+    } else {
+        "Zoom a site with Ctrl+= and Ctrl+- to give it its own zoom; Ctrl+0 brings it back."
+    },
+};
+pub(crate) const BROWSER_SITE_ZOOM: SettingCopy = SettingCopy {
+    title: "Sites with their own zoom",
+    description: "Each site you zoomed keeps its zoom in every workspace.",
+};
+pub(crate) const BROWSER_KEEP_HISTORY: SettingCopy = SettingCopy {
+    title: "Keep history",
+    description: "Remembers the pages you open, for the address field's suggestions. Off, \
+                  nothing new is kept. Pages agents open are never kept.",
+};
+pub(crate) const BROWSER_CLEAR_HISTORY: SettingCopy = SettingCopy {
+    title: "Clear history",
+    description: "Forgets the pages last visited in the time range.",
+};
+pub(crate) const BROWSER_GPU_PRESENTATION: SettingCopy = SettingCopy {
+    title: "Draw pages on the GPU",
+    description: "Shows pages straight from GPU memory. Off, pages are copied through \
+                  shared memory, which costs more CPU on video and animation.",
+};
+const BROWSER_COPIES: &[&SettingCopy] = &[
+    &BROWSER_LOCAL_LINKS,
+    &BROWSER_SEARCH_ENGINE,
+    &BROWSER_CUSTOM_SEARCH,
+    &BROWSER_DEFAULT_ZOOM,
+    &BROWSER_SITE_ZOOM,
+    &BROWSER_KEEP_HISTORY,
+    &BROWSER_CLEAR_HISTORY,
+    &BROWSER_GPU_PRESENTATION,
+];
+const BROWSER_HEADERS: &[&str] = &["Links and search", "Zoom", "History", "Performance"];
 const WORKTREES_COPIES: &[&SettingCopy] =
     &[&WORKTREE_ROOT, &AUTO_REMOVE_WORKTREES, &WORKTREE_KEEP_LIMIT];
-const MCP_COPIES: &[&SettingCopy] = &[&MCP_BRIDGE];
 const USAGE_COPIES: &[&SettingCopy] = &[
     &USAGE_PLAN_LIMITS,
     &USAGE_SIDEBAR_CLAUDE_CODE,
@@ -239,7 +296,6 @@ const AGENTS_HEADERS: &[&str] = &[
     "Other launch presets",
     "Permissions",
 ];
-const MCP_HEADERS: &[&str] = &["MCP bridge"];
 const USAGE_HEADERS: &[&str] = &["Plan limits", "Sidebar", "Activity by agent"];
 const WORKSPACES_HEADERS: &[&str] = &["Workspace templates"];
 const SPACES_HEADERS: &[&str] = &["Spaces"];
@@ -251,7 +307,8 @@ fn section_copies(section: SettingsSection) -> &'static [&'static SettingCopy] {
         SettingsSection::Appearance => APPEARANCE_COPIES,
         SettingsSection::Terminal => TERMINAL_COPIES,
         SettingsSection::Worktrees => WORKTREES_COPIES,
-        SettingsSection::McpServers => MCP_COPIES,
+        SettingsSection::Editor => EDITOR_COPIES,
+        SettingsSection::Browser => BROWSER_COPIES,
         SettingsSection::Agents => AGENTS_COPIES,
         SettingsSection::Usage => USAGE_COPIES,
         SettingsSection::Workspaces | SettingsSection::Spaces | SettingsSection::Shortcuts => &[],
@@ -265,10 +322,11 @@ fn section_headers(section: SettingsSection) -> &'static [&'static str] {
         SettingsSection::Terminal => TERMINAL_HEADERS,
         SettingsSection::Agents => AGENTS_HEADERS,
         SettingsSection::Usage => USAGE_HEADERS,
-        SettingsSection::McpServers => MCP_HEADERS,
         SettingsSection::Workspaces => WORKSPACES_HEADERS,
         SettingsSection::Spaces => SPACES_HEADERS,
         SettingsSection::Worktrees => WORKTREES_HEADERS,
+        SettingsSection::Editor => EDITOR_HEADERS,
+        SettingsSection::Browser => BROWSER_HEADERS,
         SettingsSection::Shortcuts => &[],
     }
 }
@@ -531,7 +589,7 @@ mod tests {
         assert!(section_matches(SettingsSection::Terminal, "hot-reloads"));
         assert!(section_matches(SettingsSection::Terminal, "contrast"));
         assert!(section_matches(SettingsSection::Worktrees, "snapshots"));
-        assert!(!section_matches(SettingsSection::McpServers, "worktree"));
+        assert!(!section_matches(SettingsSection::Usage, "worktree"));
     }
 
     #[test]
@@ -542,7 +600,6 @@ mod tests {
             SettingsSection::Terminal,
             SettingsSection::Agents,
             SettingsSection::Usage,
-            SettingsSection::McpServers,
             SettingsSection::Workspaces,
             SettingsSection::Spaces,
             SettingsSection::Worktrees,
@@ -589,7 +646,6 @@ mod tests {
             SettingsSection::Terminal,
             SettingsSection::Agents,
             SettingsSection::Usage,
-            SettingsSection::McpServers,
             SettingsSection::Workspaces,
             SettingsSection::Spaces,
             SettingsSection::Worktrees,

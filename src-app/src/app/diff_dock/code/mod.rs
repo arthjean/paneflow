@@ -6,20 +6,28 @@ pub(crate) mod cursor;
 pub(crate) mod document;
 pub(crate) mod edit;
 pub(crate) mod element;
+pub(crate) mod first_frame;
 pub(crate) mod highlight;
-#[cfg(all(test, feature = "lexer-prototype"))]
+pub(crate) mod language_server;
+#[cfg(test)]
+pub(crate) mod language_server_fake;
+#[cfg(test)]
 mod lexer_compare;
-#[cfg(all(test, feature = "lexer-prototype"))]
-mod lexer_prototype;
+#[cfg(test)]
+mod lexer_parity;
+pub(crate) mod lexical;
 pub(crate) mod load;
 pub(crate) mod markers;
-mod minimap;
+pub(crate) mod minimap;
 mod navigation;
 mod navigation_paint;
+#[cfg(test)]
+mod oracle;
 #[cfg(test)]
 mod perf_bench;
 pub(crate) mod rows;
 pub(crate) mod save;
+pub(crate) mod semantic;
 pub(crate) mod view;
 pub(crate) mod wrap;
 

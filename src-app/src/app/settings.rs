@@ -16,8 +16,12 @@ impl PaneFlowApp {
         self.workspace_menu_open = None;
         self.settings_section = Some(section);
         self.reset_settings_scroll();
+        if section == SettingsSection::Browser {
+            self.seed_browser_settings(cx);
+        }
         self.terminal_dropdown = None;
         self.general_dropdown = None;
+        self.browser_dropdown = None;
         self.workspace_template_dropdown = None;
         self.workspace_template_detail_open = false;
         self.workspace_template_delete_armed = false;
@@ -40,19 +44,23 @@ impl PaneFlowApp {
         if section == SettingsSection::Shortcuts {
             self.rebuild_shortcut_rows(cx);
         }
-        self.refresh_mcp_status(cx);
         if section == SettingsSection::Agents {
             self.probe_agent_versions(cx);
             self.refresh_integration_status(cx);
+            self.refresh_usage_inventory(true, cx);
             self.check_agent_accounts(cx);
         }
         if section == SettingsSection::Spaces {
             self.refresh_space_integration_status(cx);
             self.refresh_integration_status(cx);
+            self.refresh_usage_inventory(true, cx);
             self.check_agent_accounts(cx);
         }
         if section == SettingsSection::Usage {
             self.open_usage_page(cx);
+        }
+        if section == SettingsSection::Worktrees {
+            self.refresh_worktree_listings(cx);
         }
         self.settings_focus.focus(window, cx);
         cx.notify();
@@ -66,6 +74,7 @@ impl PaneFlowApp {
         self.theme_dropdown_open = false;
         self.terminal_dropdown = None;
         self.general_dropdown = None;
+        self.browser_dropdown = None;
         self.workspace_template_dropdown = None;
         self.workspace_template_detail_open = false;
         self.workspace_template_delete_armed = false;
@@ -191,6 +200,28 @@ impl PaneFlowApp {
         value: serde_json::Value,
         cx: &mut Context<Self>,
     ) {
+        self.persist_setting_with(nested, key, value, None, cx);
+    }
+
+    pub(crate) fn persist_setting_or_revert(
+        &mut self,
+        nested: bool,
+        key: &'static str,
+        value: serde_json::Value,
+        cx: &mut Context<Self>,
+    ) {
+        let stored = config_writer::stored_field(&self.cached_config, key);
+        self.persist_setting_with(nested, key, value, Some(stored), cx);
+    }
+
+    fn persist_setting_with(
+        &mut self,
+        nested: bool,
+        key: &'static str,
+        value: serde_json::Value,
+        revert_to: Option<serde_json::Value>,
+        cx: &mut Context<Self>,
+    ) {
         let default_shell_changed = !nested
             && key == "default_shell"
             && normalized_shell_setting(self.cached_config.default_shell.as_deref())
@@ -241,9 +272,23 @@ impl PaneFlowApp {
                     this.pending_settings.remove(&slot);
                 }
                 if outcome == config_writer::SettingWrite::Failed {
-                    log::warn!(
-                        "settings: failed to persist {key}; choice is in-memory only this session"
-                    );
+                    match config_writer::config_after_failed_write(
+                        &this.cached_config,
+                        nested,
+                        key,
+                        revert_to,
+                    ) {
+                        Some(restored) => {
+                            log::warn!("settings: failed to persist {key}; kept the stored value");
+                            this.cached_config = restored;
+                            crate::config_snapshot::publish(&this.cached_config, cx);
+                            this.apply_setting_effects(nested, key, cx);
+                            cx.notify();
+                        }
+                        None => log::warn!(
+                            "settings: failed to persist {key}; choice is in-memory only this session"
+                        ),
+                    }
                     this.show_toast(format!("Could not save setting: {key}"), cx);
                 }
             });
@@ -422,6 +467,7 @@ impl PaneFlowApp {
             match settings_escape_target(SettingsOverlays {
                 terminal_dropdown: self.terminal_dropdown.is_some(),
                 general_dropdown: self.general_dropdown.is_some(),
+                browser_dropdown: self.browser_dropdown.is_some(),
                 theme_preset_menu: self.theme_dropdown_open,
                 workspace_template_dropdown: self.workspace_template_dropdown.is_some(),
                 agent_profile_menu: self.agent_profile_menu.is_some(),
@@ -434,6 +480,7 @@ impl PaneFlowApp {
             }) {
                 SettingsEscape::TerminalDropdown => self.terminal_dropdown = None,
                 SettingsEscape::GeneralDropdown => self.general_dropdown = None,
+                SettingsEscape::BrowserDropdown => self.browser_dropdown = None,
                 SettingsEscape::ThemePresetMenu => self.theme_dropdown_open = false,
                 SettingsEscape::WorkspaceTemplateDropdown => {
                     self.workspace_template_dropdown = None;
@@ -598,6 +645,7 @@ impl PaneFlowApp {
             self.cached_config = config;
             crate::config_snapshot::publish(&self.cached_config, cx);
             self.theme_mode = theme_mode;
+            self.sync_system_theme(cx.window_appearance(), cx);
             crate::ui_primitives::set_reduce_motion(self.cached_config.reduce_motion_enabled(), cx);
             crate::ui_primitives::interface_style::set_interface_style(
                 self.cached_config.resolved_interface_style(),
@@ -663,6 +711,7 @@ impl PaneFlowApp {
 struct SettingsOverlays {
     terminal_dropdown: bool,
     general_dropdown: bool,
+    browser_dropdown: bool,
     theme_preset_menu: bool,
     workspace_template_dropdown: bool,
     agent_profile_menu: bool,
@@ -675,6 +724,7 @@ struct SettingsOverlays {
 enum SettingsEscape {
     TerminalDropdown,
     GeneralDropdown,
+    BrowserDropdown,
     ThemePresetMenu,
     WorkspaceTemplateDropdown,
     AgentProfileMenu,
@@ -689,6 +739,8 @@ fn settings_escape_target(open: SettingsOverlays) -> SettingsEscape {
         SettingsEscape::TerminalDropdown
     } else if open.general_dropdown {
         SettingsEscape::GeneralDropdown
+    } else if open.browser_dropdown {
+        SettingsEscape::BrowserDropdown
     } else if open.theme_preset_menu {
         SettingsEscape::ThemePresetMenu
     } else if open.workspace_template_dropdown {

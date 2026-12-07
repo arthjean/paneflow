@@ -204,6 +204,7 @@ hides the workspace name while Settings is open.
 | File finder | `secondary-p` outside a terminal or a text field, docked like the command palette | The command palette panel of 5.7 at 560 wide: the search field, then up to 200 files with a 14 px language icon and the matched characters in Semibold, each path elided from its start so the file name stays visible, the list never running past the window's bottom edge, or one muted 29 px status row (`No matching files.`, `Indexing files…`, `Showing the first 100,000 files.`); an empty query lists the files of this workspace opened from the dock, by frecency | `src-app/src/app/file_finder.rs` |
 | Path picker | Anchored to the terminal cursor: under it, or above it with the field last when the space below cannot hold ten rows | The command palette panel of 5.7 at 420 wide, ten rows before the list scrolls | `src-app/src/terminal/path_picker/` |
 | Toast | Bottom right, 18 px inset | Squircle 20 on `subtle`, minimum width 220, one header row and an optional action row; a one-line toast is too short for 20, so its corner caps at the height limit and reads as a capsule | `src-app/src/app/notifications.rs` |
+| Pane banner | Bottom right of its pane, 16 px inset, 340 wide at most | The Settings dialog surface (`kit::floating_card`): opaque `ink.dialog`, 1 px `dialog_edge`, shadow 6 down and 20 blur, radius 12, padding 16. A 13 px Medium headline on two lines at most, an optional 12 px secondary line truncated from its start (the directory of a resume offer), then 14 below, the actions aligned to the end with gap 8: 28 px pill buttons, the secondary action first and the primary last in `#339cff` under a white label (`kit::Tone::Accent`). Shared by program resume offers, conversation offers and write requests; a write request keeps Deny and Allow both secondary | `src-app/src/terminal/view/conversation.rs`, `src-app/src/terminal/view/program_resume_banner.rs` |
 | Worktree removal dialog | Centered | The card of the unsaved files dialog: squircle at `PANE_CARD_RADIUS`, 460 wide, padding 20 over a 0.55 black scrim, the blocking workspaces, tabs and sessions on `subtle` at 0.5 on radius 8, one kind word per row at 10 px muted, then `Cancel` and a destructive `Remove` | `src-app/src/app/worktree_remove.rs` |
 | Quit dialog | Centered | The card of the unsaved files dialog at `PANE_CARD_RADIUS`, 460 wide: the question with the session and agent counts, one muted line of consequence, the `Remember my choice` toggle row on `subtle` at 0.5 on radius 8 (after a failed stop, a muted 11 px `Show details` trigger with a 12 px chevron instead, collapsed by default, that unfolds a `menu_panel` of the raw host errors, one per line in Geist Mono 11, scrolling past 160 px), then a footer whose alternative destructive action (`destructive_button`) sits alone on the leading edge, apart from `Cancel` and the default action on the trailing edge. The default action is the one Enter runs: a solid `switch_blue` button, or `Cancel` when every other choice ends sessions. Tab, Shift-Tab, left and right move a 1 px `text` ring at 0.35, drawn 3 px outside the control with a concentric radius, across the toggle row or the details trigger and the buttons; Enter or Space runs the ringed control and Escape cancels | `src-app/src/app/quit_dialog.rs` |
 | System Info dialog | Centered | The card of the unsaved files dialog at squircle 20, 560 wide, padding 20: a 44 px app icon beside a 16 px Semibold title and the build line at 11 px muted, then one 11 px muted eyebrow and one `menu_panel` per report section (`System`, `Rendering`) whose rows set a 116 px muted label column beside the value in Geist Mono 12, then the privacy line at 11 px muted, `Close`, and a solid `Copy` button in the toggle blue `#339cff` with a white label (`solid_button`). Escape closes, Enter copies, and focus returns to where it was | `src-app/src/app/system_info_dialog.rs` |
@@ -321,6 +322,7 @@ to the surfaces named:
 | `#fbbf24`, light `#92400e` | Sidebar bell when an agent needs input | Amber request signal, identical in every preset of a variant; the light value keeps the 10 px word at 4.5:1 |
 | `#83c3ff`, light `#0369a1` | Sidebar dot when an agent finished | Light blue completion signal, identical in every preset of a variant; the light value keeps the 10 px word at 4.5:1 |
 | `#1a6ff6` | Title bar update pill when a release is known or staged for restart | Solid update blue with a white glyph and label, no border, identical in every preset; white text holds 4.52:1 at rest, and hover darkens the lightness by 0.05 like `solid_button` (5.3:1) instead of lightening |
+| `#1a6ff6` at 0.30 to 0.07, light 0.16 to 0.04 | Sidebar star banner wash, a left-to-right gradient interpolated in Oklab; glyph `#8fb8ff`, light `#1a6ff6` (`star_banner_wash`, `star_banner_glyph_color`) | The update blue, so the one invitation in the app reads as a positive action and never as a status; the wash fades toward the dismiss button |
 | `hsl(40 85% 55%)` | Callout warning, plan usage `Warn` level | Severity hue independent of preset |
 | `#D97757` | Claude Code logo in the usage capsule, bubble, and tiles; base of the Claude Code activity ramp | Brand mark color, identical in every preset |
 
@@ -328,8 +330,10 @@ Plan usage has three levels, set by the used fraction of a window in
 `UsageLevel::for_fraction` (`crates/paneflow-agent-config/src/usage/model.rs`):
 `Normal` below 0.80 takes `accent`, `Warn` from 0.80 takes the callout warning
 hue above, and `Critical` from 0.95 takes `agent_error`. `level_color` in
-`src-app/src/ui_primitives/ring.rs` is the only mapping; the ring, the bubble
-meters, and the tile legend all read it. A level color only ever comes from a
+`src-app/src/ui_primitives/ring.rs` maps them for the ring and the tile
+legend; the meters of Settings › Agents and of the usage bubble map them
+through `kit::MeterTone::of` instead (`Normal` in the switch blue, `Warn` and
+`Critical` in the kit warning and danger inks). A level color only ever comes from a
 reported window: an account without a snapshot, billed through an API key, or
 reporting no limits draws the bare track and never tints the capsule. The
 activity registers use their own ramp, never the level colors: level 0 is
@@ -403,7 +407,7 @@ call site never branches on the style to pick a radius.
 | Pane gutter | 8 in comfortable density, 1 px divider and no outer gutter in compact density |
 | Pane content inset | 10 horizontal, 6 vertical |
 | Pane header | One 44 px surface tab and action row; action gap 7 |
-| Pane tab bar | 26 chips plus 6 below, 32 total; gap 3; 8 tabs maximum. A labelled tab keeps at least 96; when the bar cannot hold that tab beside its controls, the pane actions (split and pop-out, with their divider) go first, then the new tab button, and below 96 the tab shows only its icon in a 44 wide chip with no label and no close slot; the pane menu and the shortcuts keep every action. When the strip changes width it scrolls the active tab back into view, in the pane and in the dock |
+| Pane tab bar | 26 chips plus 6 below, 32 total; gap 3; 8 tabs maximum. A labelled tab keeps at least 96; when the bar cannot hold that tab beside its controls, the pane actions (split and pop-out, with their divider) go first, then the new tab button, and below 96 the tab shows only its icon in a 44 wide chip with no label and no close slot; the pane menu and the shortcuts keep every action. When the strip changes width it scrolls the active tab back into view, in the pane and in the dock. A sandboxed terminal tab shows the 12 px `shield-sandbox` glyph in `muted` between its label and the close slot, and its tooltip adds `Sandboxed: Paneflow and other panes are out of reach`; an icon-only tab drops the glyph and keeps the tooltip line (`sandbox_tab_marker` in `pane.rs`) |
 | Diff dock tab bar | 44, the pane header chips (`unified_tab_chip`, `tab_close_button`, the terminal `tab_badge`), sized to the label between 64 and 208 instead of the pane's fixed 208; 32 tall, radius from the dock card frame; the strip scrolls with edge fades and the new tab button sits at the right beside the maximize action, with no close button since the title bar toggle closes the dock; a 1 px bottom divider, dropped while Changes is the active tab so its toolbar sits under the strip without a line; in Classic the strip sits in the title band at the title bar height with no divider (4.9) |
 | Sidebar row | margin 8, padding 7 by 6, minimum height 32, content gap 3, icon-to-title gap 8, line height 20, spacing 2 (10 before the workspace that opens a new group), radius 9 |
 | Sidebar tab icon stack | 16 px icons, cap 4, overlap 11, 24 by 24 icon card |
@@ -421,7 +425,7 @@ call site never branches on the style to pick a radius.
 | Scrollbar | width 6, gutter 10, minimum thumb 24, inset 2. Terminal panes overlay it: shown on any viewport move, held 1 s, faded out over 200 ms; hovering the gutter or dragging pins it, grows the thumb to the full gutter and reveals the track over 120 ms; `reduce_motion` snaps both |
 | Diff | body inset 8 on the sides and bottom, row 20, file header 32 and sticky at the same height, 8 after an expanded file, hunk separator 24 inset 8 with a 32 expand cell, a gap of 2 and radius 6, gutter of 2 characters, the line number (3 digits at least) and 1 character, then a 2 px gap in the background color and 1 character before the code, change bar 4, split divider 2, column header 30, minimum split column 360, revert chip 56 by 16 inset 10 |
 | Changes toolbar and tree | toolbar row 28 with 8 below, controls 24, layout segments 20 tall, icons 14; tree 40 % of the dock between 160 and 256 wide, header 28, rows 24 inset 6, indentation 12, icons 14, chevrons 12 |
-| Code editor | 12 px mono, caret 2, scrollbar 15, minimum thumb 25; git marker column 6 left of the numbers, bar 4 radius 2 inset 1, deleted dot 8, hover grows 3 to the left; rows 18 whether a line wraps or not; find bar 440 wide inset 6 from the top right, rows 36, controls 28 |
+| Code editor | 12 px mono, caret 2, scrollbar 15, minimum thumb 25; git marker column 6 left of the numbers, bar 4 radius 2 inset 1, deleted dot 8, hover grows 3 to the left; the numbers end 2 px inside a gutter at least 32 wide, and the code starts 16 px past it, room for the comment button as in T3 Code; rows 18 whether a line wraps or not; find bar 440 wide inset 6 from the top right, rows 36, controls 28 |
 
 ### 4.6 Typography
 
@@ -528,6 +532,9 @@ middle) leads each Settings › Usage tile, and the 44 px size is reserved.
 | Workspaces rows | 180 ms | cubic ease-out | `SidebarRowMotion`: folding or unfolding a workspace folder, or filtering the rail, fades each tab row while its measured height grows or shrinks, the group gap below a folder follows the last row, and the folder glyph crossfades between `folder.svg` and `folder-open.svg`; a new toggle retargets from the current state, and a folder seen for the first time rests |
 | Workspaces selection | 150 ms | cubic ease-out | `SidebarSelectionMotion`: selecting or releasing a row fades its `accent` wash and turns a workspace title to `text`; where it touches a selected row, the wash between them fades in and the shared corners square off at the pace of the slower of the two; a new toggle retargets from the current state. Rows closed from a selection fade and fold over 180 ms, through `SidebarRowMotion` in the folder grouping, and are removed 200 ms after the close is confirmed. Reduced motion applies every state at once and removes the rows immediately |
 | Menu reveal | 140 ms | cubic ease-out | `menu_reveal`: every menu, select popup, context menu, and submenu fades in from 0 while dropping 4 px into place; the pane palette's `New branch` form and the branch row it folds back to use the same reveal. No exit animation |
+| Terminal wheel notch | 60 ms time constant alone; within a spin, each notch reached 1.5 smoothed notch gaps after it arrives (8 to 160 ms) | exponential alone; constant speed with an exponential tail within a spin | `paneflow_scroll::NotchGlide` through `terminal::scroll_motion`: a notch glides on Linux and Windows and rests on a whole row; a half-row intent rounds away from its start (D15). macOS notches move their whole rows in one frame, as AppKit does |
+| Terminal touchpad stroke | sampled 4 to 20 ms behind the input | linear between samples | `paneflow_scroll::PreciseTracker`: the scrollback follows the fingers per pixel and, once they stop, settles on the first row not short of what they sent. OS momentum on macOS and Windows is tracked as it arrives |
+| Terminal fling | `v(t) = v0 * exp(-4 t)` | exponential decay | Linux only (Wayland, and X11 under the libinput driver), from a stroke ending at 40 px/s or faster; the decay target is adjusted so the fling rests on a whole row. A new stroke, a key that returns to the live bottom, a scrollbar drag, a search match, a prompt jump, a page key or hiding the pane stops it |
 | Toast | 180 ms in, 1440 ms hold, 180 ms out | ease-in-out | 8 px lift on entry, 8 px drop on exit |
 | Status spinner | 1 s loop | linear rotate | Empty states (`panel_empty_state`). Static under reduced motion |
 | Comet spinner | 700 ms loop | linear rotate | `comet_spinner` on `icons/comet.svg`: a ring stroked at 0.12 of its size whose opacity ramps linearly from 0 to 1 clockwise from the top, with a round head at the top; every busy state of the title bar update pill. Static under reduced motion |
@@ -554,12 +561,16 @@ snaps onto its default-width detent without the settle,
 the Workspaces rows fold and filter without
 motion, `menu_reveal` mounts menus at rest, toasts and the empty-state and
 comet spinners hold still, and the sidebar thinking matrix holds its first
-frame. The terminal drops its sub-line pixel offset so a trackpad scrolls the
-scrollback by whole lines. The pixel offset only ever exists while Paneflow
+frame. The terminal scrolls in whole rows with no animation: a wheel notch
+moves its rows in one frame, a touchpad stroke moves whole rows with a painted
+shift of 0, nothing glides, resamples or flings, and no frame is requested
+once a move is shown. The painted shift only ever exists while Paneflow
 scrolls its own scrollback: it is 0 whenever the program reads the mouse, the
-alternate screen scrolls alternately, or `reduce_motion` is on, and turning
-`reduce_motion` on drops an offset already shown on the next frame, without
-waiting for a scroll event. The unfocused pane dim does not read the flag and
+alternate screen scrolls alternately, or `reduce_motion` is on. Turning
+`reduce_motion` on, in Settings or by editing `paneflow.json`, lands a glide
+or fling under way on its target row on the next frame and requests no further
+animation frame; turning it off lets the next input glide without a restart,
+and a rejected `paneflow.json` keeps the last applied value. The unfocused pane dim does not read the flag and
 keeps fading. The config description promises a static frame for decorative
 animations; that promise is **Proposed** until every remaining animation reads
 the flag. Feedback is never removed, only its interpolation.
@@ -1040,7 +1051,13 @@ banner when the last manual check could not reach the feed (margin 6, height
 14 px `vc_deleted` alert glyph, `Update check failed` at 12 px Medium, a 24 px
 `Retry` button at 12 px Medium on `text` at 0.08 to 0.12, and a
 `dismiss_button`, both squircle 7 so they sit concentric in the banner; the
-banner itself is not clickable), then a 36 px footer with a flexible
+banner itself is not clickable), the star banner in place of both when neither
+shows, from the first launch until it is used or dismissed (the geometry of the
+manual-check banner filled with the star wash of 4.3, a 14 px `star` glyph in
+the star blue and `Star Paneflow on GitHub` at 12 px Medium on `text`, a
+tooltip naming the repository, and a `dismiss_button` at squircle 7, the only
+part with a hover state; a click opens the repository, and either action
+retires it for good through `~/.paneflow/star-prompt.json`), then a 36 px footer with a flexible
 fully rounded capsule filter on the left and a 36 px icon-only Settings button on the right. The
 filter shows an outlined circle with three descending horizontal lines at rest
 and on hover. Only while the input is focused, it shows a solid circle with
@@ -1113,6 +1130,9 @@ pane. Zoomed layouts and detached windows do not accept these tab transfers.
 In docked panes, New tab uses the same 22 px button and 14 px icon dimensions
 as the actions. New tab, the divider, and the actions hide on unfocused panes
 while retaining their layout space so tabs do not shift when focus changes.
+The status cluster before them (attention dot, declared status or progress
+chip, search hits) stays visible on every pane: it is what an unfocused pane
+must still say.
 The chips sit in a strip that scrolls horizontally with the wheel,
 without a scrollbar; the active chip scrolls into view when it changes.
 Where chips are hidden past an edge, a 28 px fade to the card background
@@ -1374,33 +1394,65 @@ the selection. Enter and Shift+Enter step through matches, Escape closes the
 bar and returns focus to the text. The replace row (Replace and Replace All)
 is absent on a read-only file; Replace All is one undo step.
 
+The banners above the text (read-only, changed or deleted on disk, language
+server, save error, too complex to color) are 12 px rows with a 1 px bottom
+`border`. Their message takes the remaining width and wraps inside the dock at
+any width, never clipped, and their buttons stay on the trailing edge.
+
 Opening a file at a line or a range of lines, `:N` in the find bar for
 instance, centers it and washes it with the same warm hue at 0.14. The
 wash leaves on the next keystroke, click or scroll.
 
-Resting the pointer on the editor gutter for 200 ms shows a 16 px `accent`
-square with a 10 px plus, radius 4, at the left of the hovered line's number,
-with the tooltip "Comment on this line (drag for a range)"; it then follows the
-pointer from line to line and leaves with it. A click comments that line and a
-drag down or up the gutter comments the range, washed in `accent` at 0.14
-while dragging and while the comment is open. A right click on the text opens
+Resting the pointer on the editor gutter for 200 ms shows the comment button
+of T3 Code's diff view: a square as tall as the row (18 px), radius 4, filled
+`#009eff`, with a 16 px plus (`icons/comment-plus.svg`, 1.5 px rounded strokes)
+in the code background color (`#171717` in dark themes, `white` in light
+ones). It sits right after the hovered line's number, from 2 px before the
+gutter edge to where the code text starts, so it covers neither the number nor
+the code; the pointer keeps it shown across its whole width. The tooltip reads
+"Comment on this line (drag for a range)"; the button follows the pointer from
+line to line and leaves with it. A click comments that line and a
+drag down or up the gutter comments the range in the comment palette below.
+A right click on the text opens
 a menu of 5.6: `Comment Selection`, disabled without a selection, then `Copy`,
 `Paste` and `Select All`. From the keyboard, `secondary-shift-m` comments the
 selected lines, or the caret's line without a selection.
 
-The comment is a block of 8 rows (144 px) under the last line of its range,
-from the gutter edge to 28 px before the right edge; the lines below move down
-by its height and scrolling stays continuous. Inside 6 px of vertical margin
-it is an `overlay` panel, radius 8, 1 px `border`, padded 10 by 8, in the
-interface font: the range label (`L12` or `L12-L15`) in `LABEL_SM` medium
-`muted`, a four-row field in `BODY` with the placeholder "Tell the agent what
-to change", then right-aligned 24 px buttons 8 apart, `Cancel` (1 px `border`,
-`subtle` on hover) and `Send to Agent` (`accent` fill, `base` text, 0.64
-opacity while the field is blank). The field takes focus, Enter adds a line,
-`secondary-enter` sends, Escape and `Cancel` close the block and return focus
-to the text. One comment exists per tab: opening another replaces an empty one
+The comment reproduces T3 Code's diff comment annotation, measured from its
+dark capture, so it uses its own palette rather than the theme accent. Dark
+themes: commented lines `#253345` with their gutter `#294665` and their numbers
+in `#67a3e6`; the block `#2f3e51` with its gutter `#2e4a6a`; the field
+`#364557`; T3 Code's primary blue `#376bf0`; `#a3a3a3` for the placeholder and
+`Cancel`, and the hint at 0.7 of it. Light themes: primary `#1b4ed8`, lines at
+0.10 of it, gutters at 0.18, the block at 0.06, a white field with a `black` at
+0.12 border, `#71717a` for the muted text. In both, the gutter tint stops 2 px
+short of the gutter edge, so a seam of code background separates it from the
+text and the block.
+
+The block sits under the last line of its range and spans the gutter and the
+code area up to the scrollbar or minimap; the lines below move down by its
+height and scrolling stays continuous. Its content is padded 12 by 14 (T3 Code
+pads 12 by 12; the 2 extra pixels keep the block a whole number of 18 px code
+rows, the field's rows plus 4) and holds a field and a footer 6 px apart, in
+the interface font. The field is a 1 px box, radius 8, padded 9 on the sides,
+3 on top and 9 below, whose text is 14 px on 18 px rows with the placeholder
+"Add a comment…"; at rest its border is `white` at 0.11. It
+soft-wraps and grows with its text from 3 to 12 rows (68 px at 3, as in T3
+Code), then scrolls. While it has focus its border turns primary and a 3 px
+inset ring of primary at 0.24 lines it. The 24 px footer carries the send
+shortcut hint "⌘/Ctrl Enter to send", worded as T3 Code words it on every
+platform, its ⌘ drawn with `icons/command-key.svg` at 9 px because the interface
+font has no such glyph, in `LABEL_XS`
+on the leading edge, then 24 px buttons 4 apart on the trailing edge, radius 6,
+`BODY` medium, padded 8: `Cancel`, with `white` at 0.08 and `text` on hover,
+and `Comment`, primary with a white label. While the field is blank the
+send button is drawn as T3 Code's group opacity of 0.64 renders it: primary at
+0.64 under a label of white at 0.64 over the block. The field takes focus and
+is named after the range ("Comment on L12-L15"), a click anywhere in its box
+focuses it, Enter adds a line, `secondary-enter` sends, Escape and `Cancel`
+close the block and return focus to the text. One comment exists per tab: opening another replaces an empty one
 and asks before discarding typed text. The block follows its lines through
-edits and closes when all of them are deleted. `Send to Agent` picks the agent
+edits and closes when all of them are deleted. `Comment` picks the agent
 as the tree entry does, with the last agent chosen for the workspace first in
 the list, and pastes into its terminal, in one bracketed paste that is never
 submitted: the relative path with `:12` or `:12-15`, a blank line, the comment,
@@ -1454,6 +1506,173 @@ miniature columns, and it hides below 20 columns. Its viewport thumb has an
 open left border; clicking centers the editor and dragging follows document
 progress. Only the miniature rows in view are shaped, with syntax filling
 inside the editor's existing frame budget.
+
+#### Browser tab
+
+A browser tab is a dock tab and a pane surface with one chrome row over the
+page. The row is 40px high with 6px side padding and 2px gaps between the
+controls: Back, Forward, Reload (Stop while a page loads), the address field,
+the owner badge, Pointer, and Browser tabs. Every control is a
+`kit::icon_button` whose accessible label is its only tooltip. Back and
+Forward drop to 40% opacity and stop answering clicks when there is no
+history in that direction. The address field reproduces Helium's location
+bar: a 28px field with 8px corners filled with the primary ink at 10% (8% on
+light themes, 14% and 12% on hover), its text 13px, never narrower than
+120px. At rest it shows an http
+or https page as a 16px site icon in a 24px chip inset 2px, then the host in
+the primary ink and the port, path
+and query at 83%, without the scheme and without a lone trailing slash. A
+click puts the whole address in the input, selected. It never shows the
+engine's `about:blank`; Enter opens what it holds, Escape restores the
+address, and a refused entry draws a `danger` hairline and names the problem
+in the strip below.
+
+While a web page loads, a loading line runs along the bottom edge of the
+field, clipped to its corners (`src-app/src/browser/loader.rs`, values from
+Helium's `LocationBarProgressView`): a 1.25px line in the accent at 64%
+opacity from the left edge to the reported progress, eased over 180ms and
+never moving back, shown from 5% at once; a 280px glow behind its head (a
+4px band blurred with a 4px sigma, ramped 0, 18%, 68%, 100% at 0, 0.45, 0.82
+and 1 of its width, at 50% to 88% opacity as a 700ms pulse throbs) and a
+shine that mixes 36% white into the accent. When the load ends the line runs
+to the end, then from 90% a 140px feather sweeps it away from the left while
+the glow leaves past the right edge and everything fades over 320ms. It hides
+while the field holds focus and on pages that are not http or https; reduced
+motion draws the line at the reported progress, without pulse or fade. Helium
+draws the glow with the Screen blend mode, which GPUI lacks, so the glow is
+blended normally from ten segments of blurred shadow. The
+badge, `kit::badge`, reads "<agent> drives this tab" while an agent owns the
+tab; in a narrow tab it gives way to the address field, truncates, and shows
+the whole sentence as its tooltip. A browser tab in the dock's tab strip
+keeps the start of the page title, cut at 22 characters, with the full title
+as its tooltip, like a browser tab in a pane.
+
+A tab drawn through the compatibility path because the GPU path failed for
+it (`browser.gpu_presentation` on, the import or Chromium's GPU paint
+refused) shows a 24px mark between the owner badge and Browser tabs: the
+16px `info-circle` in the secondary ink, whose accessible label, and so its
+only tooltip, is "Showing this page through the compatibility path:
+<reason>." A tab on that path because the setting is off shows nothing.
+
+On a native Wayland window the compositor shows a page in a surface of its
+own placed below the window's surface, and the window leaves the page area
+transparent. Every browser container takes it, the dock's square tab and a
+pane's rounded card alike, on the GPU path and on the CPU path: everything
+Paneflow draws over the page (a menu, the omnibox suggestions, the site
+information panel, a dialog, a tooltip, a focus ring, the card's corners and
+border) stays in the window above it, so the page never moves back into the
+window while something crosses it. The page area takes the bottom radii of
+the card it sits in, so the card's corners, drawn by the window, cover the
+page's corners. A page that reaches one of the window's own rounded corners
+steps in by the few pixels that keep it inside the window's outline, rounded
+concentrically with that corner, and the window fills the gap with the
+page area's own fill (the page's corner color on the CPU path, the surface
+color otherwise). Where the page cannot sit below the window (a blurred window
+background, or a surface without premultiplied alpha) the dock's page is
+composed above the window while nothing crosses it and drawn by the window
+while something does, and a page in a pane is drawn by the window. Either
+way the page looks the same and no indicator is shown.
+
+Pointer (`mouse-pointer-2`) opens a menu with Annotate for <agent> (a
+submenu of the workspace's agents when there are several, disabled with
+none; Stop annotating while the mode runs, the button then filled with the
+accent at 22%) and Hand to agent, a submenu of the agents, left out while an
+agent owns the tab. Annotating is Zeron's element picker
+(`src-app/src/browser/annotate/`): a script in an isolated world draws the
+outline, the `tag.class W × H` flag and the hint over the page, in the
+window's palette, and answers only through a DevTools binding the page cannot
+see. The pointer stays the arrow: a theme's crosshair can be a faint 16px
+cross that disappears over a page. A click picks the element and sends it,
+Shift+click numbers it on the page and keeps the mode going, a drag picks a
+region, Escape sends what was picked. Sending pastes a
+`<browser_annotations>` block into the agent's prompt without submitting it
+and clears the marks; nothing waits for a confirmation. Stop annotating,
+leaving the page or hiding the tab drops the picks. 24 picks at most.
+
+The text size keys (`font_size_increase`, `_decrease`, `_reset`, `secondary-=`,
+`-`, `0` by default) zoom a browser tab instead of the terminal font: they step
+through 50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250 and 300 %, and
+the site (host and port) keeps its zoom in `~/.paneflow/browser/zoom.json`
+for every workspace. A site off the default zoom shows its percentage as a
+small Ghost button at the trailing end of the address field; a click brings
+it back to the default.
+
+F12 (`toggle_developer_tools`, also `Ctrl+Shift+I`, `Cmd+Alt+I` on macOS)
+docks Chromium's own developer tools on the right of the page, as Helium does.
+`inspect_element` (`Ctrl+Shift+C`, `Cmd+Alt+C`) opens them in element-picking
+mode and `show_developer_console` (`Cmd+Alt+J` on macOS) on the Console panel.
+The tools take 42% of the tab, at least 280px, and leave the page at least
+240px; a 6px handle with a 1px `edge` line between them resizes them with a
+left-right cursor, and the width holds while the tools stay open. Pressing F12
+again, with the focus in the page or in the tools, closes them and gives the
+focus back to the page. They are a second off-screen browser
+(`crates/paneflow-browser-host/src/inspector.rs`) that loads the bundled
+DevTools frontend and talks to the page through a DevTools session the host
+attaches for it, so they draw like any page, pinned to English, and draw their
+menus inside their own frame. Closing or leaving the page closes them.
+
+The site icon reads the connection the engine reports for the page shown
+(`src-app/src/browser/site_info.rs`): a lock when it is secure, an info
+circle for a local server, a plain http site or https with insecure content,
+and a `danger` warning triangle for a certificate the engine does not trust.
+Until the engine answers it follows the scheme. A click opens Site
+information, Chromium's Page Info as Helium shows it: a panel 320px wide
+under the field, in the suggestion list's surface, 6px padding. The main page
+holds the host as its title, then 36px rows on 8px corners with a 16px icon
+and a chevron: the connection (Connection is secure, Local server,
+Connection is not secure, Parts of this page are not secure, Certificate is
+not valid), Cookies and site data with its count and size, the permissions
+Paneflow blocked for this origin, and Browser settings, which opens the
+Browser settings page. Security shows the explanation and the certificate
+(issued to, issued by, validity dates, protocol); Cookies and site data says
+what the site keeps and offers Delete site data, which clears the origin's
+storage and cookies and reloads the page. A back chevron returns to the main
+page; Escape, a press outside or a second click on the icon close it.
+
+Typing in the field opens Helium's suggestion list under it
+(`src-app/src/browser/omnibox/`): a panel as wide as the field, 4px below
+it, with 12px corners, 4px padding, an opaque fill (the surface lifted 16%
+toward the text on dark themes, measured 63 against Helium's 61) and a
+12px shadow. Rows are 28px with 8px corners; the selected row is filled
+with the primary ink at 10% (8% on light themes). A row shows a 16px icon
+aligned with the field's site icon, then its text aligned with the field's
+text, 13px: a page's title in the primary ink, a secondary " - ", and its
+address in the accent mixed with 45% white (the accent itself on light
+themes), with every typed word that starts a word of either in bold. The
+first row is what Enter opens: the page that completes the typed text
+inline (the completed part selected, never after a deletion), else the
+address as typed, else a search. A search row reads "<query> - Search
+<engine>" with `browser.search_engine` (DuckDuckGo by default); nothing is
+sent to the engine before Enter. Running dev servers the window detected
+follow, then pages from the browsing history, eight rows at most. Up and
+Down move the selection and put the row's text in the field, Escape closes
+the list and restores what was typed, Shift+Delete or the 12px close mark
+of the selected page row removes it from the history. The history is the
+pages humans opened in any workspace, ranked by typed and visit counts with
+a 30-day half-life, and kept in `~/.paneflow/browser/history.json`; pages
+agents open never enter it.
+
+A 28px strip under the row carries one line at a time, in this order: the
+address error, the refused navigation naming its scheme while the previous
+page stays shown, the takeover note after the human took a tab from an agent,
+and a load failure with Reload. Loading has no line there: the loading line
+and Stop carry it, so the page never shifts. The page area
+fills the rest, clips the frame to its bounds and draws it at its own size,
+never stretched, over the color of the frame's top-left pixel (the surface
+color before the first frame), so a resize never flashes white on a dark page.
+The engine paints a page that declares no background on opaque white. Its
+states replace the page with a centered 360px block stacked in one column: a
+13px semibold title, a 12px secondary line, then at most one row of buttons
+8px below the line: Open a page (empty tab), Opening the page, The browser engine is not
+installed, Paneflow did not open this address, The page could not open, The
+page crashed with Reload, Paneflow cannot show this page (agents can still
+drive it). Pages always show. A tab a person drives opens any site without asking; a
+tab held for a site (an agent's, or one an agent left) keeps the page shown
+and the strip reads "Waiting for your approval to open <origin>.", the
+decision itself being the approval prompt.
+A page dialog is a 360px card on the `scrim`, 24px from the top, titled
+"<origin> says", with OK and, except for an alert, Cancel; a prompt adds a
+28px field. Menus of the chrome are deferred `ActionMenu`s under the row.
 
 ### 5.5 Settings
 
@@ -1516,6 +1735,21 @@ Medium when selected, `muted` otherwise), with 14 px between rows. The selected
 icon sits in a 2 px `text` ring at 0.85 with radius 14, and the others show
 that ring at 0.32 on hover. Picking an icon keeps the gallery open, and leaving
 the page folds it.
+
+The Browser page (Terminal group, after Editor, `src-app/src/settings/tabs/browser.rs`,
+after Zeron's Browsing page) holds three sections. Links and search: the Open
+local links in Paneflow switch (on by default), then the Search engine select
+(eight engines and Custom); with Custom, a Search address row stacks a 28 px field
+under its copy, saved as you type, with the danger line and ring while the
+address has no usable `%s` after the site. Zoom: the Page zoom select (50 to
+300 %, `browser.default_zoom`), then, once a site has a zoom of its own, a
+row counting them with a Ghost Reset all, and one row per site with its
+percentage in the secondary ink and a close icon that resets it. History:
+the Keep history switch, then Clear history with a Time range select (last
+hour, 24 hours, 7 days, 4 weeks, all time) and a Secondary Clear button; its
+line counts the pages kept and those in the range. Zeron's Developer section
+(inspecting pages) and its History page with the list of visits are left
+out.
 
 The Keyboard Shortcuts page follows the Settings grammar of every other page:
 sections of cards of rows, each row a name with its control at its end. Under
@@ -1594,11 +1828,16 @@ notch glides
 instead of jumping: it moves the list's destination by GPUI's 60 px (three
 20 px lines), and the list closes on it exponentially with a 60 ms time
 constant, so successive notches pile up on the destination and the list
-settles within a pixel about 250 ms after the last one. A touchpad or a
-touchscreen moves the list with the fingers at once, and the keyboard cursor
-glides its row into view the same way. Every other Settings page scrolls
-the same way, without a scrollbar or its gutter. With Reduce motion every one
-of them lands at once (`src-app/src/widgets/smooth_scroll.rs`).
+settles on a whole device pixel about 250 ms after the last one. A
+touchpad or a touchscreen follows the fingers, one position per frame, and on
+Linux a lifted stroke coasts to a stop; on macOS a notch lands at once, as
+the system does. The keyboard cursor glides its row into view the same way.
+Every other Settings page scrolls the same way, without a scrollbar or its
+gutter, and so do the markdown viewer, the diff body, the code editor and the
+file tree, all on the terminal's model (`crates/paneflow-scroll`); each of
+those four keeps its own notch distance, three lines of its own text. With
+Reduce motion every one of them lands at once
+(`src-app/src/widgets/smooth_scroll.rs`).
 
 The Agents page (`src-app/src/settings/tabs/agents/`) follows the same list
 and drill-in grammar for the agents found on PATH. The heading is followed by
@@ -1622,7 +1861,8 @@ by 32 copies on a 4 px Vogel disk at 0.08 each, so the real address is never
 painted while hidden. A click, Enter or Space shows that one address and
 another hides it, unpersisted; the change blurs or sharpens the real text over
 180 ms with a cubic ease-out (at once under reduced motion) before the
-stand-in takes its place.
+stand-in takes its place. The usage bubble of 5.6 hides the same addresses
+and shares the reveals with this page, keyed by the account folder.
 
 Clicking an agent opens its page under an `Agents › {name}` breadcrumb, and
 Escape closes the profile editor or the update method select, then returns to
@@ -1634,7 +1874,7 @@ an update is pending, the open sessions it will not reach, then `Update to
 `Installation`, one card holds `Update with` (a 220 px select, only when
 several methods apply, with its errors and second copy warning), `Update
 command`, and `Location`, the last two in the terminal font with a copy
-button. Under `Integration`, `Hooks and MCP` carries its toggle. Under
+button. Under `Integration`, `Hooks` carries its toggle. Under
 `Profiles`, with a soft `New profile` once one exists, inset rows show each
 profile's name over its variables and arguments as chips, and a pencil
 appears on hover; with none, one row offers `New profile`. Clicking a row
@@ -1773,8 +2013,8 @@ size resolves, then cached per color and size, because GPUI scales an image
 without mipmaps and a large plate shrunk to 16 px aliases into hard stripes.
 While a plate loads, the mark shows its ink mixed 45 percent into its ground.
 
-The Usage page (`src-app/src/app/usage/page.rs`), under Integrations between
-Agents and Plugins with the 15 px `chart-bar-line` glyph, has the kit heading
+The Usage page (`src-app/src/app/usage/page.rs`), under Integrations after
+Agents with the 15 px `chart-bar-line` glyph, has the kit heading
 with `Updated {relative time}` at 12 px in the tertiary ink and a `Refresh`
 icon button at its trailing edge, which reprobes the accounts and reloads the
 ledger, over the page description. Under the `Plan limits` eyebrow,
@@ -1814,11 +2054,7 @@ a single card says so over a link row to Settings › Agents; with no activity
 anywhere, the register card is one row behind the chart disc.
 
 The General page holds `Defaults` (the editor, shell and on-quit selects as
-kit rows) and `Notifications` (the native notifications switch). The Plugins
-page holds the `MCP bridge` row, whose button reads `Install MCP bridge`,
-`Repair`, or `Reinstall` (Secondary once every agent has it) and spins while it
-runs, a failure row in `vc_deleted` under it, then an `Agents` card with one
-row per detected agent and its state at the trailing edge.
+kit rows) and `Notifications` (the native notifications switch).
 
 ### 5.6 Menus, selects, tooltips
 
@@ -1865,28 +2101,35 @@ The usage bubble opens from the sidebar capsule of 5.2: a 284 px
 `menu_surface` whose bottom edge sits 52 px above the sidebar's, revealed with
 `menu_reveal`.
 Escape, an outside click, or a second click closes it and returns focus to
-the capsule. Every line of the bubble, the last row included, starts on one
-10 px content inset. Its header pairs the `Plan usage` title (12 Medium
-`text`) with `Updated {relative time}` at 11 muted, taken from the oldest
-snapshot shown. One block per account follows, the active space's accounts
-first, separated by space alone (no divider): the
-15 px agent logo, the agent name at 12.5 Medium, and the account label at
-11.5 muted, truncated with a tooltip. Each window is a meter: a 52 px label,
-a 4 px capsule bar on a `text` at 0.13 track in the level color of 4.3, and the
-percentage right-aligned on 34 px, with the reset time in the meter's tooltip.
-A week window whose projection needs attention adds one line: the 12 px warning glyph and `At this
-pace you reach the weekly limit {Mon 12:00}, {2 d 21 h} before it resets.`
-when it overshoots, or `Weekly limit reached. It resets {Thu 09:00}.` with the
-glyph in the `Critical` color once the week is used up. An on-track week adds
-nothing here; its `On track` line shows only in Settings › Usage. A single
-divider separates the accounts from the last row. An account without limits shows one muted sentence that
-says why and names the fix (no snapshot yet, API key billing, no limits
-reported, reset since the snapshot). The list scrolls past 420 px with the
-header and the last row fixed; the last row, 28 px high with the menu row
-hover of `text` at 0.05, opens Settings › Usage. Up and Down move a 1.5 px
-`text` ring at 0.35 across the blocks and that row. The hover and the ring
-are concentric with the bubble: their radius is the bubble's resolved radius
-minus its padding (14 - 4 = 10), never the menu row radius.
+the capsule. Inside the surface it speaks the Settings › Agents type and inks
+of the kit (`settings/kit.rs`) at menu density, without a card: every line
+starts on one 10 px content inset. Its header pairs the `Plan usage` title
+(13 Medium) with `Updated {relative time}` in a 12 px tertiary `kit::line`,
+taken from the oldest snapshot shown. One row per account follows, padded 8 px
+vertically, the active space's accounts first, split by `kit::rule`: a 24 px
+`kit::avatar_of` seeded by the account title, 8 px before a 13 Medium title
+top-aligned with it (the email when one is known, hidden as in
+Settings › Agents (5.5), otherwise the account label, truncated with a
+tooltip), the `In use` `kit::badge` on an account the active space or the
+defaults use, a 12 px tertiary line `{agent}` or `{agent} · {plan}`, then 4 px
+lower the account's windows, 4 px apart, each a `kit::meter` (52 px label,
+88 px bar, 34 px percentage) with the reset time in its tooltip. A week window
+whose projection needs attention adds one 12 px line: the 12 px warning glyph
+in the kit warning ink and `At this pace you reach the weekly limit
+{Mon 12:00}, {2 d 21 h} before it resets.` when it overshoots, or `Weekly
+limit reached. It resets {Thu 09:00}.` with the glyph in the danger ink once
+the week is used up. An on-track week adds nothing here; its `On track` line
+shows only in Settings › Usage. An account without limits shows one tertiary
+sentence that says why and names the fix (no snapshot yet, API key billing,
+no limits reported, reset since the snapshot). A `kit::rule` with 4 px above
+and below separates the accounts from the last row, a 28 px menu row
+`Open usage settings` at 13 px with a 12 px tertiary chevron and the kit hover
+tint, that opens Settings › Usage. The list scrolls past 420 px with the header
+and the last row fixed. Up and Down move a 1.5 px `text` ring at 0.35 across
+the accounts and that row; Enter or Space on an account with a hidden email
+shows or hides it, and on the last row opens Settings › Usage. The hover and
+the ring are concentric with the bubble: their radius is the bubble's resolved
+radius minus its padding (14 - 4 = 10), never the menu row radius.
 
 ### 5.7 Palettes
 
@@ -2025,7 +2268,7 @@ every modal answers Enter and Escape.
 | Focus across the grid | `alt-arrow` |
 | New tab, next, previous | `secondary-shift-t`, `secondary-]`, `secondary-[` |
 | Workspaces 1 to 9 | `secondary-1` to `secondary-9` |
-| Focus the Workspaces sidebar | `secondary-alt-s`; then up, down, home, end move, on into the Agents section rows; enter opens, or focuses an agent's pane; space, left, right fold; F2 renames a tab; delete closes it; alt-up and alt-down reorder; tab focuses the Agents resize handle; escape returns to the pane. Grouped by status, the cursor walks the tab rows in group order and skips the headers; fold and reorder keys do nothing |
+| Focus the Workspaces sidebar | `secondary-alt-s`; then up, down, home, end move, on into the Agents section rows; enter opens, or focuses an agent's pane; space, left, right fold; F2 renames a tab; shift-f10, or the menu key where the keyboard has one, opens the context menu of the row under the cursor, anchored below that row; delete closes it; alt-up and alt-down reorder; tab focuses the Agents resize handle; escape returns to the pane. Grouped by status, the cursor walks the tab rows in group order and skips the headers; fold and reorder keys do nothing |
 | File tree in the dock | `secondary-alt-f` |
 | Jump to next waiting agent | `secondary-shift-j`: agents waiting for input, then errored, then finished and not yet seen, in the Agents section order, active space first |
 | Layout presets | `secondary-alt-1` to `secondary-alt-4` |
@@ -2047,6 +2290,17 @@ reorder the rail, and sessions into panes (`PaneDrag`, `TabDrag`,
 from 4.3, and the drag
 ghost is a 6 px chip with 13 px Medium text, a 12 px icon, and the one
 allowed large shadow.
+
+A control that acts on a click registers it with `on_activate`
+(`AccessibleControlExt` in `ui_primitives`), and one that acts on mouse down
+with `on_pointer_press`: each also answers an accessibility press directly,
+where a bare `on_click` gets GPUI's synthetic click at the control's center,
+which misses a control scrolled out of view. Only pure pointer gestures (a
+double click that zooms the window, a hit test against the pointer, a menu
+anchored at the pointer) keep a bare `on_click`, each listed with its reason
+in `CLICK_ONLY_HANDLERS`, which
+`production_code_answers_an_accessibility_press_without_hit_testing` enforces
+and which may only shrink.
 
 ### 6.3 Focus and attention
 
@@ -2089,7 +2343,7 @@ while the window is unfocused.
 | --- | --- | --- | --- | --- |
 | Windows 11 build 22621 and later | Mica by default (`window_backdrop: auto`), transparent by choice; `blurred` and `acrylic` in `paneflow.json` resolve to `auto`, so blur needs `PANEFLOW_WINDOW_BACKDROP=blurred` for one launch | Reveals the backdrop when `windows_chrome_material` is on; with `windows_material_veil` (the Blended style) the backdrop switches to the Acrylic system backdrop (`DWMSBT_TRANSIENTWINDOW`, a blur of what lies behind the window, not GPUI's `Blurred` accent, which lags on drag) and the sidebar reveals the Linux theme veil over it (0.72 dark, 0.80 light) | Transparent default background when `windows_terminal_material` is on, masked to the panel; the panel inset gutters are repainted opaque only while `windows_chrome_material` is off; with `windows_material_veil` the terminal card takes the Linux 0.35 shade over the veil | Native caption glyphs in light and dark |
 | Windows 10 and older 11 | Opaque | Opaque card | Opaque | Same glyphs |
-| macOS | Transparent window surface, material dropped in fullscreen | AppKit Sidebar material when `macos_chrome_material` is on | Opaque | Traffic lights with 80 px brand padding |
+| macOS | Transparent window surface; under Blended (`background_style`), GPUI's untinted `Blurred` view behind the whole window, dropped to Themed in fullscreen and while the system setting Reduce transparency is on | The theme veil over the blur (0.72 dark, 0.80 light) | The 0.35 shade over the veil under Blended, opaque under Themed | Traffic lights with 80 px brand padding |
 | Linux | Opaque shell by default. `linux_chrome_material` or `linux_terminal_material` makes the surface transparent and paints the shell as a theme veil (0.72 on dark themes, 0.80 on light ones, since a light veil lets a mid-tone wallpaper grey it); Paneflow requests blur only when `window_backdrop` is `blurred`, one of the two materials makes the surface transparent, and the Wayland compositor offers ext-background-effect-v1 or KDE blur, and logs once when it falls back; otherwise any blur comes from the compositor, for instance Blur my Shell on GNOME | Opaque, tinted from the title bar color; reveals the veil when `linux_chrome_material` is on | Opaque; with `linux_terminal_material` the terminal card adds a 0.35 shade over the veil, black on dark themes and white on light ones, so the terminal reads denser than the sidebar | Client-side decorations with GPUI's generic glyphs, or server-side when `window_decorations: server` |
 
 The right dock follows the Terminal column: while the terminal material is

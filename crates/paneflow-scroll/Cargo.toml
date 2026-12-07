@@ -1,0 +1,24 @@
+[package]
+name = "paneflow-scroll"
+version.workspace = true
+edition = "2024"
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Scroll input traces, painted-frame logs, seeded generators and smoothness metrics for Paneflow, free of any GUI or platform dependency"
+
+[[bin]]
+name = "scroll-metrics"
+path = "src/bin/scroll-metrics.rs"
+
+[[bin]]
+name = "scroll-pareto"
+path = "src/bin/scroll-pareto.rs"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

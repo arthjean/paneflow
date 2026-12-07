@@ -149,14 +149,14 @@ impl TerminalSessionBackend {
         self.ghostty.scroll(scroll)
     }
 
-    pub(crate) fn restore_display_offset(&self, target: usize) -> bool {
+    pub(crate) fn restore_display_offset(&self, target: usize) -> Result<(), ScrollRefusal> {
         let metrics = self.ghostty.grid_metrics();
         let history_size = usize::try_from(-i64::from(metrics.topmost_line.0)).unwrap_or(0);
         let row = history_size.saturating_sub(target.min(history_size));
         self.ghostty.scroll_to_viewport_row(row)
     }
 
-    pub(crate) fn scroll_to_viewport_row(&self, row: usize) -> bool {
+    pub(crate) fn scroll_to_viewport_row(&self, row: usize) -> Result<(), ScrollRefusal> {
         self.ghostty.scroll_to_viewport_row(row)
     }
 
@@ -284,6 +284,21 @@ impl TerminalSessionBackend {
     #[cfg(test)]
     pub(crate) fn stall_runtime_for_test(&self, duration: std::time::Duration) {
         self.ghostty.stall_runtime_for_test(duration);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn scroll_sends_for_test(&self) -> (usize, usize) {
+        self.ghostty.scroll_sends_for_test()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn shutdown_for_test(&self) {
+        self.ghostty.shutdown();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn runtime_finished_for_test(&self) -> bool {
+        self.ghostty.runtime_finished_for_test()
     }
 
     pub(crate) fn set_default_cursor(

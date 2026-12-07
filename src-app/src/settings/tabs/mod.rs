@@ -1,7 +1,8 @@
 pub mod agents;
 pub mod appearance;
+pub mod browser;
+pub mod editor;
 pub mod general;
-pub mod mcp;
 pub mod shortcuts;
 pub mod space_accounts;
 pub mod spaces;

@@ -17,9 +17,11 @@ mod path_picker;
 pub(crate) use path_picker::project_files;
 #[cfg(test)]
 mod perf_bench;
+pub(crate) mod program_resume;
 mod pty_session;
 pub(crate) use pty_session::INHERITED_AGENT_SESSION_ENV;
-pub(crate) use pty_session::PROTECTED_ENV_KEYS;
+mod scroll_motion;
+pub(crate) use scroll_motion::platform_of_this_session;
 mod scrollbar_reveal;
 mod search;
 mod service_detector;

@@ -8,6 +8,7 @@ pub(crate) mod scroll_edge_fade;
 pub(crate) mod shimmer;
 pub(crate) mod squircle;
 pub(crate) mod stroke;
+pub(crate) mod view_cache;
 
 use gpui::{
     AnimationExt, AnyElement, AnyView, App, Bounds, ClickEvent, CursorStyle, Div, Element,
@@ -213,6 +214,14 @@ pub(crate) struct AnimatedHover {
     element_animator: Option<Box<ElementAnimator>>,
     driven_by: Option<bool>,
     span: Duration,
+    has_popup: Option<gpui::accesskit::HasPopup>,
+}
+
+impl AnimatedHover {
+    pub(crate) fn aria_has_popup(mut self, popup: gpui::accesskit::HasPopup) -> Self {
+        self.has_popup = Some(popup);
+        self
+    }
 }
 
 pub(crate) struct AnimatedStyle<'a>(&'a mut StyleRefinement);
@@ -284,6 +293,7 @@ impl AnimatedHoverExt for Stateful<Div> {
             element_animator: None,
             driven_by: None,
             span: HOVER_ANIMATION_DURATION,
+            has_popup: None,
         }
     }
 
@@ -297,6 +307,7 @@ impl AnimatedHoverExt for Stateful<Div> {
             element_animator: Some(Box::new(animator)),
             driven_by: None,
             span: HOVER_ANIMATION_DURATION,
+            has_popup: None,
         }
     }
 
@@ -311,6 +322,7 @@ impl AnimatedHoverExt for Stateful<Div> {
             element_animator: Some(Box::new(animator)),
             driven_by: Some(on),
             span: TOGGLE_ANIMATION_DURATION,
+            has_popup: None,
         }
     }
 
@@ -359,6 +371,9 @@ impl Element for AnimatedHover {
 
     fn write_a11y_info(&self, node: &mut gpui::accesskit::Node) {
         self.element.write_a11y_info(node);
+        if let Some(popup) = self.has_popup {
+            node.set_has_popup(popup);
+        }
     }
 
     fn a11y_synthetic_children(
@@ -694,9 +709,25 @@ pub(crate) trait AccessibleControlExt: StatefulInteractiveElement + Sized {
                 }
             })
     }
+
+    fn on_activate(
+        self,
+        handler: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        let handler = std::rc::Rc::new(handler);
+        let click = handler.clone();
+        self.on_click(move |event, window, cx| click(event, window, cx))
+            .on_a11y_action(gpui::accesskit::Action::Click, move |_, window, cx| {
+                handler(&accessible_press(), window, cx)
+            })
+    }
 }
 
 impl<E: StatefulInteractiveElement> AccessibleControlExt for E {}
+
+pub(crate) fn accessible_press() -> gpui::ClickEvent {
+    gpui::ClickEvent::Keyboard(gpui::KeyboardClickEvent::default())
+}
 
 pub(crate) const TOOLTIP_RADIUS: Pixels = px(14.);
 pub(crate) const TOOLTIP_MAX_WIDTH: Pixels = px(400.);
@@ -826,7 +857,7 @@ pub(crate) fn filter_pill(
                         .text_color(icon_color)
                         .into_any_element()]);
                 })
-                .on_click(on_clear),
+                .on_activate(on_clear),
         );
     }
     field
@@ -986,7 +1017,7 @@ pub(crate) fn filter_field(
                     .cursor_pointer()
                     .accessible_control(gpui::accesskit::Role::Button, clear_label)
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(on_clear)
+                    .on_activate(on_clear)
                     .child(
                         svg()
                             .size(px(12.))
@@ -1321,6 +1352,133 @@ mod tests {
             };
             assert_eq!(label.as_deref(), Some(expected), "{name}");
         }
+    }
+
+    const CLICK_ONLY_HANDLERS: &[(&str, usize, &str)] = &[
+        (
+            "ui_primitives.rs",
+            2,
+            "on_activate registers the click it pairs with an accessibility press, and on_press takes only keyboard clicks there because on_pointer_press already answers the press",
+        ),
+        (
+            "window_chrome/title_bar.rs",
+            1,
+            "a double click on the empty title bar zooms the window",
+        ),
+        (
+            "app/detached_panes/window.rs",
+            1,
+            "a double click on the detached window's title strip zooms it",
+        ),
+        (
+            "app/diff_dock/mod.rs",
+            1,
+            "the diff body hit-tests the pointer against the scrollbar, the revert gutter and the row under it",
+        ),
+        (
+            "widgets/editor_scrollbar.rs",
+            1,
+            "the scrollbar track only stops a click from reaching the editor below",
+        ),
+        (
+            "app/diff_dock/file_chrome.rs",
+            1,
+            "the breadcrumb chevron anchors its folder menu at the pointer",
+        ),
+        (
+            "pane.rs",
+            1,
+            "a click anywhere on the pane header focuses the pane; the header is a drag surface, not a control",
+        ),
+    ];
+
+    fn production_lines(text: &str) -> impl Iterator<Item = (usize, &str)> {
+        let lines: Vec<&str> = text.lines().collect();
+        let end = lines
+            .windows(2)
+            .position(|pair| {
+                let module = pair[1].trim();
+                pair[0].trim() == "#[cfg(test)]"
+                    && module.ends_with('{')
+                    && module.split_whitespace().any(|word| word == "mod")
+            })
+            .unwrap_or(lines.len());
+        lines.into_iter().take(end).enumerate()
+    }
+
+    #[test]
+    fn production_code_answers_an_accessibility_press_without_hit_testing() {
+        use std::collections::BTreeMap;
+        use std::path::{Path, PathBuf};
+
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files: Vec<PathBuf> = Vec::new();
+        let mut stack = vec![root.clone()];
+        while let Some(dir) = stack.pop() {
+            for entry in std::fs::read_dir(&dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    if path.file_name().and_then(|n| n.to_str()) != Some("tests") {
+                        stack.push(path);
+                    }
+                } else if path.extension().and_then(|e| e.to_str()) == Some("rs")
+                    && path.file_stem().and_then(|s| s.to_str()) != Some("tests")
+                {
+                    files.push(path);
+                }
+            }
+        }
+        let mut found: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+        for path in files {
+            let rel = path
+                .strip_prefix(&root)
+                .unwrap()
+                .components()
+                .map(|part| part.as_os_str().to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+                .join("/");
+            let text = std::fs::read_to_string(&path).unwrap();
+            for (index, line) in production_lines(&text) {
+                if line.contains(".on_click(") {
+                    found.entry(rel.clone()).or_default().push(index + 1);
+                }
+            }
+        }
+        let allowed: BTreeMap<&str, usize> = CLICK_ONLY_HANDLERS
+            .iter()
+            .map(|(file, count, _)| (*file, *count))
+            .collect();
+        let mut problems = Vec::new();
+        for (file, lines) in &found {
+            let budget = allowed.get(file.as_str()).copied().unwrap_or(0);
+            if lines.len() > budget {
+                problems.push(format!(
+                    "{file}: {} click-only handlers, {budget} allowed, at lines {lines:?}",
+                    lines.len()
+                ));
+            }
+        }
+        for (file, budget) in &allowed {
+            let count = found.get(*file).map_or(0, Vec::len);
+            if count < *budget {
+                problems.push(format!(
+                    "{file}: {count} click-only handlers left, lower its CLICK_ONLY_HANDLERS entry from {budget}"
+                ));
+            }
+        }
+        assert!(
+            problems.is_empty(),
+            "GPUI answers an accessibility press on a bare on_click with a synthetic mouse click at the control's center, which misses a control scrolled out of view; register the handler with on_activate, or for a pure pointer gesture add it to CLICK_ONLY_HANDLERS with the reason (the list may only shrink):\n{}",
+            problems.join("\n")
+        );
+    }
+
+    #[test]
+    fn an_accessibility_press_reaches_the_handler_as_a_keyboard_click() {
+        let press = accessible_press();
+        assert!(press.is_keyboard());
+        assert!(press.standard_click());
+        assert_eq!(press.mouse_position(), None);
     }
 
     #[test]

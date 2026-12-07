@@ -3,8 +3,8 @@ use std::path::Path;
 use paneflow_agent_config::runtime_catalog::{RuntimeHookAdapter, runtime_for_tool};
 use paneflow_config::schema::{SessionGeneration, SessionId, WorkspaceId};
 use paneflow_ipc_client::scrollback::{
-    fit_matches_to_ipc_frame, neutralize_untrusted, paginate_scrollback, search_text,
-    truncate_ipc_text, wrap_untrusted,
+    fence_search_matches, fit_matches_to_ipc_frame, neutralize_untrusted, paginate_scrollback,
+    search_text, truncate_ipc_text, wrap_untrusted,
 };
 use paneflow_ipc_client::send_text::{
     SUBMIT_ECHO_EXTRA, SUBMIT_ECHO_POLL, SubmitTick, bracketed_paste_frame, resolve_paste_mode,
@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 use crate::host::{HostError, SessionHost, SessionSummary};
 use crate::manifest::HookRecord;
 use crate::protocol::InputOrigin;
+use crate::runtime_observer::RuntimeObservation;
 
 pub const DEFAULT_READ_LINES: usize = 200;
 pub const MAX_READ_LINES: usize = 4000;
@@ -52,6 +53,7 @@ pub const CONTROLLER_ONLY_METHODS: &[&str] = &[
 pub enum ControlError {
     Params(String),
     Disabled(String),
+    GrantsUnsynced,
     NoController(&'static str),
     Host(HostError),
 }
@@ -66,20 +68,9 @@ impl From<HostError> for ControlError {
 pub struct ControlPermissions {
     pub scripting: bool,
     pub orchestration: bool,
+    pub reach: bool,
+    pub stale_grants: bool,
     pub fenced_reads: bool,
-}
-
-impl ControlPermissions {
-    pub fn from_environment(unrestricted: bool, fenced_reads: bool) -> Self {
-        let scripting = std::env::var("PANEFLOW_IPC_SCRIPTING").as_deref() == Ok("1");
-        let orchestration =
-            scripting || std::env::var("PANEFLOW_IPC_ORCHESTRATION").as_deref() == Ok("1");
-        Self {
-            scripting: scripting || unrestricted,
-            orchestration: orchestration || unrestricted,
-            fenced_reads,
-        }
-    }
 }
 
 #[derive(Debug, Default)]
@@ -139,7 +130,7 @@ fn surface_value(alias: u64, summary: &SessionSummary) -> Value {
         "name": surface_name(summary),
         "title": summary.manifest.title,
         "cwd": summary.manifest.current_cwd.clone().or_else(|| Some(summary.manifest.cwd.clone())),
-        "cmd": summary.manifest.launch.shell,
+        "cmd": foreground_command(summary),
         "workspace_id": Value::Null,
         "workspace": summary.manifest.workspace,
         "scope": "host",
@@ -147,6 +138,7 @@ fn surface_value(alias: u64, summary: &SessionSummary) -> Value {
         "lifecycle": summary.manifest.lifecycle.label(),
         "tab_id": Value::Null,
         "tab_title": Value::Null,
+        "sandboxed": summary.manifest.launch.sandbox,
     })
 }
 
@@ -209,14 +201,35 @@ pub(crate) fn agent_status_value(
 }
 
 pub(crate) fn foreground_runtime(summary: &SessionSummary) -> Value {
-    json!(
-        summary
-            .manifest
-            .runtime
-            .as_ref()
-            .and_then(|runtime| runtime.current_observation.as_ref())
-            .map(|observation| observation.id.as_str())
+    json!(current_observation(summary).map(|observation| observation.id.as_str()))
+}
+
+fn current_observation(summary: &SessionSummary) -> Option<&RuntimeObservation> {
+    summary
+        .manifest
+        .runtime
+        .as_ref()
+        .and_then(|runtime| runtime.current_observation.as_ref())
+}
+
+fn foreground_command(summary: &SessionSummary) -> Option<&str> {
+    current_observation(summary)
+        .map(|observation| observation.process_name.trim())
+        .filter(|name| !name.is_empty())
+}
+
+pub(crate) fn agent_target_tool(summary: &SessionSummary) -> Option<String> {
+    current_hook(
+        summary.manifest.generation,
+        summary.manifest.last_hook.as_ref(),
     )
+    .map(|hook| hook.tool.clone())
+    .or_else(|| {
+        current_observation(summary)
+            .and_then(RuntimeObservation::runtime)
+            .and_then(|runtime| runtime.detection.command_aliases.first())
+            .map(|alias| (*alias).to_string())
+    })
 }
 
 pub(crate) fn output_generation(host: &SessionHost, session: &SessionId) -> Option<u64> {
@@ -256,6 +269,9 @@ fn create_gate(params: &Value, permissions: ControlPermissions) -> Result<(), Co
         if permissions.orchestration {
             return Ok(());
         }
+        if permissions.stale_grants {
+            return Err(ControlError::GrantsUnsynced);
+        }
         return Err(ControlError::Disabled(
             "session.create orchestration disabled; set PANEFLOW_IPC_ORCHESTRATION=1 or \
              PANEFLOW_IPC_SCRIPTING=1 to launch a command, prompt, or env"
@@ -274,6 +290,9 @@ fn input_gate(permissions: ControlPermissions) -> Result<(), ControlError> {
     if permissions.scripting {
         return Ok(());
     }
+    if permissions.stale_grants {
+        return Err(ControlError::GrantsUnsynced);
+    }
     Err(ControlError::Disabled(
         "session.input disabled; set PANEFLOW_IPC_SCRIPTING=1 to enable".to_string(),
     ))
@@ -281,16 +300,13 @@ fn input_gate(permissions: ControlPermissions) -> Result<(), ControlError> {
 
 pub fn authorize_session_write(
     host: &SessionHost,
-    attaches: bool,
     permissions: ControlPermissions,
     method: &str,
     params: &Value,
 ) -> Result<(), ControlError> {
     match method {
         "session.input" => {
-            if !attaches {
-                input_gate(permissions)?;
-            }
+            input_gate(permissions)?;
             match params
                 .get("session")
                 .and_then(Value::as_str)
@@ -300,7 +316,7 @@ pub fn authorize_session_write(
                 _ => Ok(()),
             }
         }
-        "session.create" if !attaches => create_gate(params, permissions),
+        "session.create" => create_gate(params, permissions),
         _ => Ok(()),
     }
 }
@@ -330,14 +346,16 @@ pub fn authorize_write_scope(
     match params.get("scope").map(Value::as_str) {
         None | Some(Some(SCOPE_WORKSPACE)) => {}
         Some(Some(SCOPE_ALL)) => {
-            if permissions.orchestration {
+            if permissions.reach {
                 return Ok(());
             }
-            return Err(ControlError::Disabled(
-                "scope all needs orchestration; set PANEFLOW_IPC_ORCHESTRATION=1 or \
-                 PANEFLOW_IPC_SCRIPTING=1 to write across workspaces"
-                    .to_string(),
-            ));
+            if permissions.stale_grants {
+                return Err(ControlError::GrantsUnsynced);
+            }
+            return Err(ControlError::Disabled(format!(
+                "scope all needs orchestration; {} to write across workspaces",
+                paneflow_api::policy::OPEN_ORCHESTRATION
+            )));
         }
         Some(_) => {
             return Err(ControlError::Params(
@@ -357,8 +375,8 @@ pub fn authorize_write_scope(
         |workspace| format!("workspace {workspace}"),
     );
     Err(ControlError::Params(format!(
-        "session {target} belongs to {place}, outside the workspace of the calling pane; \
-         rerun with --scope all (needs PANEFLOW_IPC_ORCHESTRATION=1) to write across workspaces"
+        "session {target} belongs to {place}, outside the workspace of the calling pane; {}",
+        paneflow_api::policy::cross_workspace_hint()
     )))
 }
 
@@ -516,7 +534,8 @@ fn authorize_scoped_session(
         Ok(())
     } else {
         Err(ControlError::Params(format!(
-            "session {session} is outside the workspace of the scope session"
+            "session {session} is outside the workspace of the calling pane; {}",
+            paneflow_api::policy::cross_workspace_read_hint()
         )))
     }
 }
@@ -649,15 +668,29 @@ fn answer(
             let max_matches = param_usize(params, "max_matches")
                 .map(|max| max.clamp(1, MAX_SEARCH_MATCHES))
                 .unwrap_or(DEFAULT_SEARCH_MATCHES);
+            let fenced = params
+                .get("fenced")
+                .and_then(Value::as_bool)
+                .unwrap_or(permissions.fenced_reads);
             let full = host.text(&session)?.text;
             let (matches, capped) = search_text(&full, pattern, max_matches);
-            let (matches, clipped) = fit_matches_to_ipc_frame(matches);
+            let (matches, clipped, text) = if fenced {
+                let fenced = fence_search_matches(&format!("session:{session}"), pattern, matches);
+                (fenced.matches, fenced.clipped, Some(fenced.text))
+            } else {
+                let (matches, clipped) = fit_matches_to_ipc_frame(matches);
+                (matches, clipped, None)
+            };
             let truncated = capped || clipped;
             let matches: Vec<Value> = matches
                 .into_iter()
                 .map(|(line, text)| json!({"line": line, "text": text}))
                 .collect();
-            Ok(json!({"matches": matches, "truncated": truncated}))
+            let mut reply = json!({"matches": matches, "truncated": truncated});
+            if let Some(text) = text {
+                reply["text"] = json!(text);
+            }
+            Ok(reply)
         }
         "surface.status" => {
             let session = resolve_session(aliases, params)?;
@@ -722,7 +755,8 @@ fn answer(
             authorize_write_scope(host, params, permissions, &session)?;
             let summary = host.inspect(&session)?;
             let generation = Some(summary.manifest.generation);
-            let agent_target = summary.manifest.last_hook.is_some();
+            let agent_tool = agent_target_tool(&summary);
+            let agent_target = agent_tool.is_some();
             let forced = params
                 .get("force")
                 .and_then(Value::as_bool)
@@ -752,7 +786,7 @@ fn answer(
                 "paste": delivered.paste,
                 "submit_mode": delivered.submit_mode,
                 "agent_target": agent_target,
-                "agent_tool": summary.manifest.last_hook.as_ref().map(|hook| hook.tool.clone()),
+                "agent_tool": agent_tool,
                 "terminal_bracketed_paste": delivered.terminal_bracketed_paste,
             }))
         }
@@ -783,9 +817,12 @@ mod tests {
                     env: Default::default(),
                     cols: 80,
                     rows: 24,
+                    sandbox: false,
+                    sandbox_unix_scope: false,
                 },
                 lifecycle: SessionLifecycle::Running,
                 process: None,
+                process_session: None,
                 name: None,
                 title: title.map(str::to_string),
                 current_cwd: None,
@@ -796,6 +833,7 @@ mod tests {
                 program_status_capable: false,
                 runtime: None,
                 final_output: None,
+                program_resume: Default::default(),
                 host_protocol_version: crate::protocol::HOST_PROTOCOL_VERSION,
                 host_build_id: crate::protocol::host_build_id(),
                 created_at_ms: 1,
@@ -807,6 +845,8 @@ mod tests {
             launch_operation: None,
             descendants_unresolved: 0,
             durability_error: None,
+            resume_candidate: None,
+            resume_attempt: None,
         }
     }
 
@@ -878,6 +918,8 @@ mod tests {
         let permissions = ControlPermissions {
             scripting: true,
             orchestration: true,
+            reach: true,
+            stale_grants: false,
             fenced_reads: true,
         };
         for method in CONTROLLER_ONLY_METHODS {
@@ -972,6 +1014,44 @@ mod tests {
     }
 
     #[test]
+    fn an_observed_agent_is_a_send_target_and_names_the_listed_command_like_the_window() {
+        let mut shell = summary(SessionId::new(), None, "/a");
+        assert_eq!(agent_target_tool(&shell), None);
+        assert_eq!(
+            surface_value(1, &shell)["cmd"],
+            Value::Null,
+            "the launch shell is not what runs in the pane now"
+        );
+
+        shell.manifest.last_hook = Some(status_hook("claude", SessionGeneration::FIRST));
+        shell.manifest.generation = SessionGeneration::FIRST.next();
+        assert_eq!(
+            agent_target_tool(&shell),
+            None,
+            "a hook from a previous launch names no agent"
+        );
+
+        let mut amp = summary(SessionId::new(), None, "/a");
+        amp.manifest.runtime = Some(crate::manifest::HostedSessionRuntime {
+            current_observation: Some(crate::runtime_observer::RuntimeObservation {
+                id: "com.sourcegraph.amp".to_string(),
+                pid: 42,
+                pid_started_at: Some(7),
+                process_group: 42,
+                process_name: "amp".to_string(),
+                argv: None,
+            }),
+            launch_binding: None,
+        });
+        assert_eq!(agent_target_tool(&amp).as_deref(), Some("amp"));
+        assert_eq!(surface_value(1, &amp)["cmd"], "amp");
+
+        let mut claude = summary(SessionId::new(), None, "/a");
+        claude.manifest.last_hook = Some(status_hook("claude", SessionGeneration::FIRST));
+        assert_eq!(agent_target_tool(&claude).as_deref(), Some("claude"));
+    }
+
+    #[test]
     fn a_relaunched_agent_is_not_hooked_by_the_previous_generation() {
         let session = SessionId::new();
         let previous = status_hook("claude", SessionGeneration::FIRST);
@@ -1014,6 +1094,8 @@ mod tests {
         let closed = ControlPermissions {
             scripting: false,
             orchestration: false,
+            reach: false,
+            stale_grants: false,
             fenced_reads: true,
         };
         let error = send_text_gate(closed).unwrap_err();
@@ -1026,10 +1108,6 @@ mod tests {
                 ..closed
             }),
             Ok(())
-        );
-        assert!(
-            ControlPermissions::from_environment(true, true).scripting,
-            "free access opens the gate without the env switch"
         );
     }
 }

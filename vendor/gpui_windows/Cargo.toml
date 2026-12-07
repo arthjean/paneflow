@@ -1,0 +1,142 @@
+# gpui_windows from zed-industries/zed c016f436e60bfa5105de53837935e9de94eb0867
+# (crates/gpui_windows), applied through the root
+# `[patch."https://github.com/zed-industries/zed"]`. The Zed workspace
+# inheritance is written out with the values that revision's workspace
+# manifest gives (the `windows` features are the workspace's list merged with
+# the crate's own), and its `[lints]` table is dropped because the Zed lint set
+# does not exist here. The sources are otherwise upstream. The Paneflow changes
+# are:
+# - rustfmt.toml is a copy of the Zed root rustfmt.toml (edition and style
+#   edition 2024), for the reason given in vendor/gpui_wgpu/Cargo.toml: the
+#   Windows CI leg runs `cargo fmt --all --check`, which also formats this
+#   path dependency.
+# - The external-texture seam for the browser's GPU frames on Windows:
+#   src/external_texture.rs (new) registers an image id as externally backed
+#   (`ExternalImage`, the same calls as the Linux seam of vendor/gpui_wgpu:
+#   `register`, `insert`, `remove`, `keys`, `show`, `hide`, `failure`) with
+#   textures the browser host shares through NT handles (`SharedTexture`),
+#   and records the LUID of the adapter GPUI renders with (`device_luid`).
+#   The `external` module of src/directx_atlas.rs answers
+#   `get_or_insert_with` for such an id with a tile over the shown texture
+#   (index at or above 1 << 30) without calling the build closure, opening
+#   the texture on GPUI's own device with `OpenSharedResource1`, resolves it
+#   in `get_texture_view`, forgets it in `remove`, and drops the opened
+#   textures when the device is lost. A frame's release runs when the next
+#   frame of the same image is shown, hidden or removed.
+#   Drop it once upstream GPUI paints an external texture on Windows; until
+#   then a GPUI bump re-applies it (tasks/prd-agents-browser.md, US-045).
+# Bump this copy together with the Zed revision in src-app/Cargo.toml, and
+# drop it once upstream GPUI carries these changes.
+
+[package]
+name = "gpui_windows"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "Apache-2.0"
+
+[lib]
+path = "src/gpui_windows.rs"
+doctest = false
+
+[features]
+default = ["gpui/default"]
+test-support = ["gpui/test-support"]
+screen-capture = ["gpui/screen-capture", "scap"]
+
+
+[target.'cfg(target_os = "windows")'.dependencies]
+accesskit = { version = "0.24.0", features = ["enumn"] }
+accesskit_windows = "0.34"
+anyhow = "1.0.86"
+collections = { git = "https://github.com/zed-industries/zed", rev = "c016f436e60bfa5105de53837935e9de94eb0867", version = "0.1.0" }
+dunce = "1.0"
+etagere = "0.2"
+futures = "0.3.34"
+gpui = { git = "https://github.com/zed-industries/zed", rev = "c016f436e60bfa5105de53837935e9de94eb0867", default-features = false }
+gpui_util = { git = "https://github.com/zed-industries/zed", rev = "c016f436e60bfa5105de53837935e9de94eb0867" }
+image = { version = "0.25.1", default-features = false, features = [
+    "bmp",
+    "dds",
+    "exr",
+    "ff",
+    "gif",
+    "hdr",
+    "ico",
+    "jpeg",
+    "png",
+    "pnm",
+    "qoi",
+    "rayon",
+    "tga",
+    "tiff",
+    "webp",
+] }
+itertools = "0.14.0"
+log = { version = "0.4", default-features = false, features = ["std"] }
+parking_lot = "0.12.1"
+rand = { version = "0.9", default-features = false, features = ["std", "std_rng", "os_rng"] }
+raw-window-handle = "0.6"
+scheduler = { git = "https://github.com/zed-industries/zed", rev = "c016f436e60bfa5105de53837935e9de94eb0867" }
+smallvec = { version = "1.6", features = ["union", "const_new"] }
+uuid = { version = "1.1", features = ["serde", "v5"] }
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_IO",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Ole",
+    "Win32_System_Threading",
+    "Win32_System_Variant",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+    "Win32_UI_Shell_PropertiesSystem",
+    "Win32_UI_WindowsAndMessaging",
+    "Data_Xml_Dom",
+    "UI_Notifications",
+    "UI_ViewManagement",
+    "Wdk_System_SystemServices",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Direct3D_Fxc",
+    "Win32_Graphics_DirectComposition",
+    "Win32_Graphics_DirectManipulation",
+    "Win32_Graphics_DirectWrite",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Hlsl",
+    "Win32_Media",
+    "Win32_Security_Credentials",
+    "Win32_Storage_Packaging_Appx",
+    "Win32_System_DataExchange",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Memory",
+    "Win32_System_Performance",
+    "Win32_System_StationsAndDesktops",
+    "Win32_System_SystemInformation",
+    "Win32_System_SystemServices",
+    "Win32_UI_Controls",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_Ime",
+    "Win32_UI_Input_Pointer",
+] }
+windows-core = "0.62"
+windows-numerics = "0.3"
+windows-registry = "0.6.0"
+
+[target.'cfg(target_os = "windows")'.dependencies.scap]
+git = "https://github.com/zed-industries/scap"
+rev = "b5c86ec58dd4b6b7732bf6ac8be03d6b1f190a82"
+default-features = false
+package = "zed-scap"
+version = "0.0.8-zed"
+optional = true
+
+[target.'cfg(target_os = "windows")'.build-dependencies]
+windows-registry = "0.6.0"
+
+[package.metadata.cargo-shear]
+ignored = ["scap"]

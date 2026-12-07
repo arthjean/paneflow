@@ -205,8 +205,58 @@
           "type": ["boolean", "null"],
           "description": "Show CSV and TSV files as a table in the dock rather than as source. The header's table and source toggle sets it for every delimited file. Default true.",
           "default": true
+        },
+        "semantic_tokens": {
+          "type": ["boolean", "null"],
+          "description": "Color code with the semantic tokens of a language server, over the syntax colors. A server listed in language_servers starts only for a file of its extensions inside the Files dock root, and only after you allow it once for that root, because a language server can run the project's build scripts. Toggled from Settings > Editor > Semantic highlighting. Default false.",
+          "default": false
         }
       }
+    },
+    "browser": {
+      "type": ["object", "null"],
+      "description": "The Paneflow browser, the browser tab of the dock and of panes.",
+      "additionalProperties": false,
+      "properties": {
+        "open_local_links": {
+          "type": ["boolean", "null"],
+          "description": "Open a loopback URL activated in a terminal, or a detected port in the sidebar, in a browser tab of the workspace's dock rather than in the system browser. Other URLs, and every URL while the browser engine is not installed, still open in the system browser. Default true.",
+          "default": true
+        },
+        "search_engine": {
+          "type": ["string", "null"],
+          "description": "The search engine the address field offers for text that is not an address. Nothing is sent to it while you type: the query leaves only when you choose the search row. custom searches with custom_search. Default duckduckgo.",
+          "enum": ["duckduckgo", "google", "bing", "brave", "ecosia", "kagi", "startpage", "qwant", "custom", null],
+          "default": "duckduckgo"
+        },
+        "custom_search": {
+          "type": ["string", "null"],
+          "description": "The search address used when search_engine is custom: an http or https address with %s where the words go, after the site (https://example.com/search?q=%s). Until it is usable, DuckDuckGo searches.",
+          "default": null
+        },
+        "default_zoom": {
+          "type": ["integer", "null"],
+          "description": "The zoom, in percent, of a site you have not zoomed yourself. A site zoomed with the zoom keys in a browser tab keeps its own zoom. One of 50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300; any other value means 100.",
+          "enum": [50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300, null],
+          "default": 100
+        },
+        "keep_history": {
+          "type": ["boolean", "null"],
+          "description": "Keeps the pages you open in browser tabs, for the address field's suggestions. Off, nothing new is kept; pages already kept stay until cleared. Pages agents open are never kept.",
+          "default": true
+        },
+        "gpu_presentation": {
+          "type": ["boolean", "null"],
+          "description": "Linux: draws browser pages straight from GPU memory. Off, or when the GPU cannot share a page with the window, pages go through shared memory and a tab on that path by failure says why. Other platforms always use shared memory.",
+          "default": true
+        }
+      }
+    },
+    "language_servers": {
+      "type": "object",
+      "description": "Language servers for semantic highlighting, by server id. rust-analyzer (rs, languageId rust) and zls (zig and zon, languageId zig) are built in; an entry with a built-in id replaces the fields it sets, and any other id adds a server, which needs command, extensions and language_id. Servers come only from PATH or an absolute path written here: Paneflow never downloads one, and a project's own files never configure one. A malformed entry is skipped with a log line.",
+      "additionalProperties": { "$ref": "#/definitions/languageServer" },
+      "default": {}
     },
     "automation": {
       "type": ["object", "null"],
@@ -263,7 +313,7 @@
     },
     "window_backdrop": {
       "type": ["string", "null"],
-      "description": "Native window backdrop. 'auto' uses Mica on supported Windows 11 builds and opaque elsewhere; 'mica' forces Mica when supported; 'blurred'/'acrylic' opts into blur, except on Windows, where a config value resolves to 'auto' and only PANEFLOW_WINDOW_BACKDROP=blurred applies blur; 'transparent' keeps a transparent surface; 'opaque'/'off' disables native transparency. Read once at startup; PANEFLOW_WINDOW_BACKDROP overrides it for one launch.",
+      "description": "Deprecated. auto, mica, blurred, acrylic, transparent, opaque, or off. On Windows, blurred and acrylic set in the config resolve to auto; only PANEFLOW_WINDOW_BACKDROP applies blur there. While background_style is absent, opaque or off (and transparent on macOS) resolves the style to Themed. On Linux, the blur follows the Blended background style. Settings and the command palette remove it when they save background_style. PANEFLOW_WINDOW_BACKDROP overrides it for one launch.",
       "enum": ["auto", "mica", "blurred", "acrylic", "transparent", "opaque", "off", null],
       "default": "auto",
       "deprecated": true,
@@ -271,42 +321,42 @@
     },
     "windows_terminal_material": {
       "type": ["boolean", "null"],
-      "description": "Windows-only. When true, CLI terminal default backgrounds are transparent so the active native window backdrop (Mica, blur, or transparent) can show through. Other platforms ignore this field.",
+      "description": "Deprecated. Read only while background_style is absent: true on either Windows key resolves the style to Blended on Windows. Settings and the command palette remove it when they save background_style. Ignored on other platforms.",
       "default": false,
       "deprecated": true,
       "deprecationMessage": "Legacy key, read only when background_style is absent, to keep the look of a config saved by an older release. Settings removes it when a background style is saved. Use background_style."
     },
     "windows_chrome_material": {
       "type": ["boolean", "null"],
-      "description": "Windows-only. When true, the primary sidebar card reveals the active native window backdrop (Mica, blur, or transparent). Other platforms ignore this field.",
+      "description": "Deprecated. Read only while background_style is absent: true on either Windows key resolves the style to Blended on Windows. Settings and the command palette remove it when they save background_style. Ignored on other platforms.",
       "default": false,
       "deprecated": true,
       "deprecationMessage": "Legacy key, read only when background_style is absent, to keep the look of a config saved by an older release. Settings removes it when a background style is saved. Use background_style."
     },
     "windows_material_veil": {
       "type": ["boolean", "null"],
-      "description": "Windows-only. When true, the system backdrop switches from Mica to Acrylic, a blur of what lies behind the window, and the shell paints a theme veil over it (0.72 on dark themes, 0.80 on light ones) while the terminal card adds a 0.35 shade, like Linux: this is the Blended background style. When false or null, the backdrop shows through unveiled: the Mica background style. Only matters while windows_chrome_material or windows_terminal_material is on. Other platforms ignore this field.",
+      "description": "Deprecated and no longer read. Settings and the command palette remove it when they save background_style.",
       "default": false,
       "deprecated": true,
       "deprecationMessage": "Legacy key, read only when background_style is absent, to keep the look of a config saved by an older release. Settings removes it when a background style is saved. Use background_style."
     },
     "macos_chrome_material": {
       "type": ["boolean", "null"],
-      "description": "macOS-only. When true, the primary sidebar card reveals AppKit's native Sidebar material. Other platforms ignore this field.",
+      "description": "Deprecated. Read only while background_style is absent: true resolves the style to Blended on macOS. Settings and the command palette remove it when they save background_style. Ignored on other platforms.",
       "default": false,
       "deprecated": true,
       "deprecationMessage": "Legacy key, read only when background_style is absent, to keep the look of a config saved by an older release. Settings removes it when a background style is saved. Use background_style."
     },
     "linux_terminal_material": {
       "type": ["boolean", "null"],
-      "description": "Linux-only. When true, the window surface turns transparent and the terminal card becomes a translucent shade over the window veil, so a compositor blur shows through. Other platforms ignore this field.",
+      "description": "Deprecated. Read only while background_style is absent: true on either Linux key resolves the style to Blended on Linux. Settings and the command palette remove it when they save background_style. Ignored on other platforms.",
       "default": false,
       "deprecated": true,
       "deprecationMessage": "Legacy key, read only when background_style is absent, to keep the look of a config saved by an older release. Settings removes it when a background style is saved. Use background_style."
     },
     "linux_chrome_material": {
       "type": ["boolean", "null"],
-      "description": "Linux-only. When true, the window surface turns transparent and the sidebar and title bar show a translucent theme veil, so a compositor blur shows through. Other platforms ignore this field.",
+      "description": "Deprecated. Read only while background_style is absent: true on either Linux key resolves the style to Blended on Linux. Settings and the command palette remove it when they save background_style. Ignored on other platforms.",
       "default": false,
       "deprecated": true,
       "deprecationMessage": "Legacy key, read only when background_style is absent, to keep the look of a config saved by an older release. Settings removes it when a background style is saved. Use background_style."
@@ -325,8 +375,9 @@
     },
     "app_icon": {
       "type": ["string", "null"],
-      "description": "Icon Paneflow shows for its running windows. 'glass' is the installed violet glass icon. 'black' and 'white' draw the mark in horizontal bars on a black or a white tile; 'black-solid' and 'white-solid' draw its panes as solid shapes. The other values are illustrated icons that show the same mark in another material. Applies at once on Windows (Alt+Tab, and the shortcuts of the user profile that open this Paneflow, the pinned taskbar one and the Start menu entry included; the taskbar button follows at the next sign-in) and macOS (Dock, while Paneflow runs), and to new windows on Linux under X11. Wayland takes the icon from the installed desktop entry and ignores this field.",
+      "description": "Icon Paneflow shows for its running windows. 'duo' is the installed icon: a screen in a brushed aluminum frame, split into a lit pane with a shell prompt and an empty one. 'glass' is the earlier violet glass icon. 'black' and 'white' draw the earlier mark in horizontal bars on a black or a white tile; 'black-solid' and 'white-solid' draw its panes as solid shapes. The other values are illustrated icons that show the same mark in another material. Applies at once on Windows (Alt+Tab, and the shortcuts of the user profile that open this Paneflow, the pinned taskbar one and the Start menu entry included; the taskbar button follows at the next sign-in) and macOS (Dock, while Paneflow runs), and to new windows on Linux under X11. Wayland takes the icon from the installed desktop entry and ignores this field.",
       "enum": [
+        "duo",
         "glass",
         "black",
         "white",
@@ -350,7 +401,7 @@
         "nostalgia",
         null
       ],
-      "default": "glass"
+      "default": "duo"
     },
     "sidebar_group_by": {
       "type": ["string", "null"],
@@ -494,7 +545,7 @@
     },
     "ai_unrestricted": {
       "type": ["boolean", "null"],
-      "description": "AI free-access mode. When true, a conductor (a CLI agent or external orchestrator) may auto-submit prompts to other panes (surface.send_text submit:true) WITHOUT the PANEFLOW_IPC_SCRIPTING env gate. Null/false (default) keeps the current behavior strictly unchanged. Re-evaluated per call, so toggling it off revokes the capability with no residual access.",
+      "description": "Opens both IPC gates, ipc.scripting and ipc.orchestration, for every caller. Null/false (default) leaves each gate to its ipc key. Re-evaluated per call, so turning it off revokes the access with no residual grant.",
       "default": false
     },
     "ai_injection_fence": {
@@ -502,11 +553,43 @@
       "description": "Anti-injection fence on the surface.read CLI/IPC path, independent of ai_unrestricted. Null/true (default) wraps returned terminal text in an <untrusted_terminal_output> marker so a malicious peer pane cannot hijack a conductor reading it. False returns raw text (an assumed risk). Stays ON by default even in free-access mode because the fence protects the AI, it does not bridle it.",
       "default": true
     },
+    "ipc": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "description": "IPC write gates. Each applies to the next request after the file is saved. A malformed section is logged and closes both gates.",
+      "additionalProperties": true,
+      "properties": {
+        "scripting": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "Opens text and keystroke writes (surface.send_text, surface.send_keystroke, session.input) and implies ipc.orchestration.",
+          "default": false
+        },
+        "orchestration": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "Lets a request launch a command, a prompt or environment variables, and lets --scope all reach every workspace.",
+          "default": false
+        }
+      }
+    },
     "on_quit": {
       "type": ["string", "null"],
       "enum": ["ask", "keep", "stop", null],
       "description": "What quitting the desktop does when hosted sessions are still running. ask (default) opens the quit dialog. keep exits and leaves every session running on the host. stop stops every session, then shuts the host down. With no live session the app always exits and shuts the idle host down.",
       "default": "ask"
+    },
+    "agent_prompts": {
+      "type": ["string", "null"],
+      "enum": ["native", "paneflow", null],
+      "description": "Where a coding agent's own questions and permission requests are answered. native (default) leaves them in the agent's terminal. paneflow shows Claude Code's AskUserQuestion and the permission requests of Claude Code and Codex as a Paneflow prompt, with a way back to the terminal; Codex questions are never intercepted.",
+      "default": "native"
     },
     "claude_code_button_visible": {
       "type": ["boolean", "null"],
@@ -671,6 +754,43 @@
     }
   },
   "definitions": {
+    "languageServer": {
+      "type": "object",
+      "description": "One language server.",
+      "additionalProperties": false,
+      "properties": {
+        "command": {
+          "type": "string",
+          "description": "Program to run: a bare name searched on PATH, or an absolute path. A relative path is rejected."
+        },
+        "args": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Arguments passed to the program.",
+          "default": []
+        },
+        "extensions": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "File extensions, without the dot, whose files this server handles."
+        },
+        "language_id": {
+          "type": "string",
+          "description": "The LSP languageId sent when a document opens, for example rust, zig or go."
+        },
+        "enabled": {
+          "type": "boolean",
+          "description": "false keeps the server from starting. Default true.",
+          "default": true
+        },
+        "initialization_options": {
+          "description": "Sent as initializationOptions in the server's initialize request."
+        },
+        "settings": {
+          "description": "Returned to the server's workspace/configuration requests: an item naming a section that is a key of this object gets that key's value, any other item the whole object."
+        }
+      }
+    },
     "space": {
       "type": "object",
       "required": ["id", "name"],

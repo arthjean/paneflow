@@ -15,13 +15,25 @@ impl DiffSyntax {
         Self { palette: t.syntax }
     }
 
+    #[cfg(test)]
+    pub(crate) fn from_palette(palette: SyntaxPalette) -> Self {
+        Self { palette }
+    }
+
     pub(crate) fn palette(&self) -> SyntaxPalette {
         self.palette
     }
 
+    pub(crate) fn lexical_colors(&self) -> Vec<Option<Hsla>> {
+        paneflow_highlights::token_types()
+            .iter()
+            .map(|name| self.color_for_capture(name))
+            .collect()
+    }
+
     pub fn color_for_capture(&self, name: &str) -> Option<Hsla> {
         let p = &self.palette;
-        let c = if cap_has(name, "comment.doc") {
+        let c = if cap_has(name, "comment.doc") || cap_has(name, "comment.documentation") {
             p.comment_doc
         } else if cap_has(name, "comment") {
             p.comment
@@ -188,6 +200,7 @@ mod tests {
         let expected = [
             ("comment", Some(palette.comment)),
             ("comment.doc", Some(palette.comment_doc)),
+            ("comment.documentation", Some(palette.comment_doc)),
             ("attribute", Some(palette.attribute)),
             ("attribute.builtin", Some(palette.attribute)),
             ("attribute.jsx", Some(palette.attribute)),
@@ -214,7 +227,15 @@ mod tests {
             ("function.special", Some(palette.function)),
             ("function.special.definition", Some(palette.function)),
             ("keyword", Some(palette.keyword)),
+            ("keyword.conditional", Some(palette.keyword)),
             ("keyword.control", Some(palette.keyword)),
+            ("keyword.coroutine", Some(palette.keyword)),
+            ("keyword.exception", Some(palette.keyword)),
+            ("keyword.function", Some(palette.keyword)),
+            ("keyword.modifier", Some(palette.keyword)),
+            ("keyword.repeat", Some(palette.keyword)),
+            ("keyword.return", Some(palette.keyword)),
+            ("keyword.type", Some(palette.keyword)),
             ("keyword.declaration", Some(palette.keyword)),
             ("keyword.definition", Some(palette.keyword)),
             ("keyword.directive", Some(palette.keyword)),
@@ -229,6 +250,7 @@ mod tests {
             ("namespace", Some(palette.namespace)),
             ("module", Some(palette.namespace)),
             ("number", Some(palette.number)),
+            ("number.float", Some(palette.number)),
             ("operator", Some(palette.operator)),
             ("operator.spaceship", Some(palette.operator)),
             ("property", Some(palette.property)),
@@ -268,6 +290,7 @@ mod tests {
             ("type.name", Some(palette.r#type)),
             ("type.unit", Some(palette.r#type)),
             ("variable", Some(palette.variable)),
+            ("variable.member", Some(palette.variable)),
             ("variable.special", Some(palette.variable_builtin)),
             ("variable.builtin", Some(palette.variable_builtin)),
             ("strikethrough.markup", None),
@@ -288,7 +311,7 @@ mod tests {
         }
         let mut grammars: Vec<_> = [
             "rs", "json", "jsonc", "sh", "py", "ts", "tsx", "js", "md", "go", "yaml", "css", "c",
-            "cpp",
+            "cpp", "zig",
         ]
         .into_iter()
         .map(|ext| crate::diff::grammar_for_ext(ext).unwrap())
@@ -355,5 +378,40 @@ mod tests {
     #[test]
     fn cursor_light_uses_neutral_roles() {
         assert_neutral_roles(crate::theme::cursor_light());
+    }
+
+    const UNCOLORED_LEXER_TOKENS: &[&str] = &[
+        "none",
+        "diff.minus",
+        "diff.plus",
+        "embedded",
+        "predictive",
+        "primary",
+        "selector",
+        "text.jsx",
+        "enum",
+        "hint",
+        "markup.strikethrough",
+        "variant",
+        "background",
+        "foreground",
+    ];
+
+    #[test]
+    fn every_lexer_token_type_gets_a_palette_color_or_is_listed_as_uncolored() {
+        let syn = DiffSyntax::from_theme(&paneflow_dark());
+        for name in paneflow_highlights::token_types() {
+            assert_eq!(
+                syn.color_for_capture(name).is_none(),
+                UNCOLORED_LEXER_TOKENS.contains(name),
+                "lexer token type {name}"
+            );
+        }
+        for name in UNCOLORED_LEXER_TOKENS {
+            assert!(
+                paneflow_highlights::token_types().contains(name),
+                "{name} is listed as uncolored but is not a lexer token type"
+            );
+        }
     }
 }

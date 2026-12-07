@@ -6,6 +6,7 @@ pub mod attention;
 pub mod auto_naming;
 pub mod bootstrap;
 pub mod branch_prompt;
+pub(crate) mod browser_surface;
 pub mod cli_diff_dock;
 pub mod clone_bubble;
 pub mod clone_repo;
@@ -19,6 +20,8 @@ pub(crate) mod detached_panes;
 pub mod diff_dock;
 pub mod drag;
 pub mod event_handlers;
+#[cfg(test)]
+pub(crate) mod fake_host;
 pub mod file_finder;
 pub mod files_git;
 pub mod files_sidebar;
@@ -27,11 +30,17 @@ pub mod fleet_search;
 pub(crate) mod host_agents;
 pub(crate) mod hosted_sessions;
 pub mod ipc_handler;
+pub(crate) mod kept_worktrees;
+pub(crate) mod layout_bridge;
+#[cfg(test)]
+pub(crate) mod layout_pins;
+pub(crate) mod lua_config;
 #[cfg(target_os = "macos")]
 pub mod macos_menu;
 pub(crate) mod menu_icons;
 pub mod notifications;
 pub mod pane_palette;
+pub(crate) mod prompts;
 pub mod pull_request;
 pub mod quit_dialog;
 pub mod recents;
@@ -43,6 +52,9 @@ pub mod settings;
 pub mod sidebar;
 pub mod sidebar_actions_menu;
 pub(crate) mod spaces;
+#[cfg(test)]
+pub(crate) mod split_probe;
+pub(crate) mod star_prompt;
 pub mod system_info_dialog;
 pub mod tab_worktree;
 pub mod telemetry_events;

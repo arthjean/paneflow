@@ -718,6 +718,30 @@ pub(super) fn host_status(inputs: &Path, values: &mut Values) -> Value {
     }
 }
 
+pub(super) fn worker_stop(inputs: &Path, values: &mut Values) -> Value {
+    let name = "worker.stop_ms";
+    let path = inputs.join("worker-stop.json");
+    match read_json(&path) {
+        Ok(document) => {
+            values.insert(
+                name.to_string(),
+                document["stop_ms"].as_f64().map_or_else(
+                    || Measurement::Missing(format!("{} carries no stop_ms", path.display())),
+                    Measurement::Value,
+                ),
+            );
+            document
+        }
+        Err(error) => {
+            let reason = format!(
+                "the worker stop test wrote no result, so it failed or did not run: {error}"
+            );
+            record_all(values, &[name], &reason);
+            json!({"failed": reason})
+        }
+    }
+}
+
 pub(super) fn status_line(inputs: &Path, values: &mut Values) -> Value {
     let names = [
         "ai_hook.status_line.host_down_p95_ms",
@@ -800,6 +824,109 @@ pub(super) fn trickle(inputs: &Path, values: &mut Values) -> Value {
     };
     values.insert(name.to_string(), measurement.clone());
     json!({"result": path.display().to_string(), "measurement": format!("{measurement:?}")})
+}
+
+type SuiteReading = fn(&Value) -> Option<f64>;
+
+fn p95_ms(metric: &Value) -> Option<f64> {
+    Some(metric["p95"].as_f64()? / 1_000_000.0)
+}
+
+fn plain_value(metric: &Value) -> Option<f64> {
+    metric["value"].as_f64()
+}
+
+pub(super) const EDITOR_LAYER1_COUNTERS: [(&str, &str, SuiteReading); 3] = [
+    (
+        "editor.open_to_first_color_300kb_p95_ms",
+        "open_to_first_color_300kb",
+        p95_ms,
+    ),
+    (
+        "editor.lexical_comment_out_300kb_ui_p95_ms",
+        "lexical_comment_out_300kb_ui",
+        p95_ms,
+    ),
+    (
+        "editor.lexical_memory_10mib_per_input_byte",
+        "lexical_memory_10mib_per_input_byte",
+        plain_value,
+    ),
+];
+
+fn allocs_per_iter(metric: &Value) -> Option<f64> {
+    metric["allocs_per_iter"].as_f64()
+}
+
+fn alloc_bytes_per_iter(metric: &Value) -> Option<f64> {
+    metric["alloc_bytes_per_iter"].as_f64()
+}
+
+pub(super) const TERMINAL_USER_SCROLL_COUNTERS: [(&str, &str, SuiteReading); 5] = [
+    (
+        "terminal.user_scroll_fraction_220x60_allocs_per_frame",
+        "user_scroll_fraction_220x60",
+        allocs_per_iter,
+    ),
+    (
+        "terminal.user_scroll_fraction_220x60_alloc_bytes_per_frame",
+        "user_scroll_fraction_220x60",
+        alloc_bytes_per_iter,
+    ),
+    (
+        "terminal.user_scroll_fraction_220x60_row_layouts_per_frame",
+        "user_scroll_fraction_220x60_row_layouts_per_frame",
+        plain_value,
+    ),
+    (
+        "terminal.user_scroll_row_cross_220x60_overscan_10x10_allocs_per_frame",
+        "user_scroll_row_cross_220x60_overscan_10x10",
+        allocs_per_iter,
+    ),
+    (
+        "terminal.user_scroll_row_cross_220x60_overscan_10x10_alloc_bytes_per_frame",
+        "user_scroll_row_cross_220x60_overscan_10x10",
+        alloc_bytes_per_iter,
+    ),
+];
+
+fn suite_gauges(
+    inputs: &Path,
+    suite: &str,
+    counters: &[(&str, &str, SuiteReading)],
+    values: &mut Values,
+) -> Value {
+    let path = inputs.join(format!("{suite}.json"));
+    let document = read_json(&path);
+    let mut report = serde_json::Map::new();
+    for (name, metric, read) in counters {
+        let measurement = match &document {
+            Err(error) => Measurement::Missing(format!(
+                "the {suite} suite wrote no result, so it failed or did not run: {error}"
+            )),
+            Ok(document) => match suite_metric(document, metric) {
+                None => Measurement::Missing(format!("the {suite} suite reported no {metric}")),
+                Some(found) if found["available"] == false => {
+                    Measurement::Missing(format!("{metric} is unavailable: {}", found["note"]))
+                }
+                Some(found) => read(found).map_or_else(
+                    || Measurement::Missing(format!("{metric} carries no measurement")),
+                    Measurement::Value,
+                ),
+            },
+        };
+        report.insert(name.to_string(), json!(format!("{measurement:?}")));
+        values.insert(name.to_string(), measurement);
+    }
+    json!({"result": path.display().to_string(), "measurements": report})
+}
+
+pub(super) fn editor_layer1(inputs: &Path, values: &mut Values) -> Value {
+    suite_gauges(inputs, "editor", &EDITOR_LAYER1_COUNTERS, values)
+}
+
+pub(super) fn terminal_user_scroll(inputs: &Path, values: &mut Values) -> Value {
+    suite_gauges(inputs, "terminal", &TERMINAL_USER_SCROLL_COUNTERS, values)
 }
 
 pub(super) fn allocation_baseline(suite: &str) -> PathBuf {
@@ -1020,15 +1147,89 @@ mod tests {
     }
 
     #[test]
+    fn the_layer_1_gauges_read_their_p95_in_ms_and_the_memory_ratio_as_is() {
+        let inputs = tempfile::tempdir().unwrap();
+        std::fs::write(
+            inputs.path().join("editor.json"),
+            json!({"metrics": [
+                {"metric": "open_to_first_color_300kb", "available": true, "value": 1.0, "p95": 1_500_000.0},
+                {"metric": "lexical_comment_out_300kb_ui", "available": false, "note": "skipped"},
+                {"metric": "lexical_memory_10mib_per_input_byte", "available": true, "value": 7.25},
+            ]})
+            .to_string(),
+        )
+        .unwrap();
+        let mut values = Values::new();
+        editor_layer1(inputs.path(), &mut values);
+        assert_eq!(
+            values["editor.open_to_first_color_300kb_p95_ms"],
+            Measurement::Value(1.5)
+        );
+        assert!(matches!(
+            &values["editor.lexical_comment_out_300kb_ui_p95_ms"],
+            Measurement::Missing(reason) if reason.contains("unavailable")
+        ));
+        assert_eq!(
+            values["editor.lexical_memory_10mib_per_input_byte"],
+            Measurement::Value(7.25)
+        );
+    }
+
+    #[test]
+    fn a_terminal_result_without_the_user_scroll_scenarios_names_each_missing_one() {
+        let inputs = tempfile::tempdir().unwrap();
+        std::fs::write(
+            inputs.path().join("terminal.json"),
+            json!({"metrics": [
+                {"metric": "user_scroll_fraction_220x60", "available": true, "allocs_per_iter": 0.0, "alloc_bytes_per_iter": 0.0},
+                {"metric": "user_scroll_fraction_220x60_row_layouts_per_frame", "available": true, "value": 0.0},
+            ]})
+            .to_string(),
+        )
+        .unwrap();
+        let mut values = Values::new();
+        terminal_user_scroll(inputs.path(), &mut values);
+        assert_eq!(
+            values["terminal.user_scroll_fraction_220x60_row_layouts_per_frame"],
+            Measurement::Value(0.0)
+        );
+        for name in [
+            "terminal.user_scroll_row_cross_220x60_overscan_10x10_allocs_per_frame",
+            "terminal.user_scroll_row_cross_220x60_overscan_10x10_alloc_bytes_per_frame",
+        ] {
+            assert!(
+                matches!(
+                    &values[name],
+                    Measurement::Missing(reason)
+                        if reason.contains("reported no user_scroll_row_cross_220x60_overscan_10x10")
+                ),
+                "{name}: {:?}",
+                values[name]
+            );
+        }
+        let verdicts = gates::verify(gates::BUDGETS, &values);
+        let report = gates::failure_report(&verdicts).expect("a missing measurement fails");
+        assert!(
+            report.contains(
+                "terminal.user_scroll_row_cross_220x60_overscan_10x10_allocs_per_frame | missing"
+            ),
+            "{report}"
+        );
+    }
+
+    #[test]
     fn a_suite_that_wrote_no_result_leaves_its_budgets_missing() {
         let empty = tempfile::tempdir().unwrap();
         let mut values = Values::new();
         hook_burst(empty.path(), &mut values);
         host_status(empty.path(), &mut values);
+        worker_stop(empty.path(), &mut values);
         status_line(empty.path(), &mut values);
         startup(empty.path(), &mut values);
         trickle(empty.path(), &mut values);
-        assert_eq!(values.len(), 7);
+        editor_layer1(empty.path(), &mut values);
+        terminal_user_scroll(empty.path(), &mut values);
+        assert_eq!(values.len(), 16);
         assert!(
             values
                 .values()

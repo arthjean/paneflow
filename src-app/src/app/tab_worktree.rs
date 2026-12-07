@@ -7,6 +7,10 @@ use crate::workspace::{
     worktree::{Snapshot, WorktreeEntry},
 };
 use gpui::Context;
+use paneflow_config::schema::TabTitleSource;
+
+pub(crate) const BUSY_CHECKOUT_REFUSAL: &str =
+    "An agent is working in this checkout; create a worktree instead";
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct CheckoutGit {
@@ -145,21 +149,71 @@ impl PaneFlowApp {
         worktree: Option<std::path::PathBuf>,
         cx: &mut Context<Self>,
     ) {
-        let Some(ws) = self.workspaces.get_mut(ws_idx) else {
+        let Some(ws) = self.workspaces.get(ws_idx) else {
             return;
         };
         let ws_id = ws.id;
-        let Some(tab) = ws.tab_mut(tab_idx) else {
+        let Some(tab) = ws.tabs().get(tab_idx) else {
             return;
         };
-        if !tab.bind_worktree(worktree.clone()) {
+        if tab.worktree == worktree {
+            return;
+        }
+        if !self.bind_tab_worktree_through_model(tab.id, worktree.clone(), cx) {
             return;
         }
         if let Some(path) = worktree {
             Self::spawn_initial_git_stats(ws_id, path.to_string_lossy().into_owned(), cx);
         }
-        self.save_session(cx);
-        cx.notify();
+    }
+
+    pub(crate) fn title_tab_after_checkout(
+        &mut self,
+        ws_id: u64,
+        tab_id: u64,
+        label: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let label = label.trim();
+        let Some((ws_idx, tab_idx)) = self.tab_position(ws_id, tab_id) else {
+            return;
+        };
+        let tab = &self.workspaces[ws_idx].tabs()[tab_idx];
+        if label.is_empty() || tab.title_is_user_owned() {
+            return;
+        }
+        if !tab.title_source().yields_to(TabTitleSource::Generated) {
+            self.unlock_tab_title_through_model(ws_idx, tab_idx, cx);
+        }
+        self.retitle_tab_through_model(ws_idx, tab_idx, label, TabTitleSource::Generated, cx);
+    }
+
+    pub(crate) fn bind_tab_to_checkout(
+        &mut self,
+        ws_idx: usize,
+        tab_idx: usize,
+        path: PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ws) = self.workspaces.get(ws_idx) else {
+            return;
+        };
+        let Some(tab_id) = ws.tabs().get(tab_idx).map(|tab| tab.id) else {
+            return;
+        };
+        let ws_id = ws.id;
+        let root = ws
+            .repo_root
+            .clone()
+            .unwrap_or_else(|| ws.worktree_root.clone());
+        let branch = self
+            .workspace_worktree_listing(ws_idx)
+            .iter()
+            .find(|entry| entry.path == path)
+            .and_then(|entry| entry.branch.clone());
+        let label = crate::workspace::worktree::checkout_label(branch.as_deref(), &path, &root);
+        self.set_tab_worktree(ws_idx, tab_idx, Some(path), cx);
+        self.title_tab_after_checkout(ws_id, tab_id, &label, cx);
     }
 
     pub(crate) fn spawn_worktree_listing(&mut self, ws_idx: usize, cx: &mut Context<Self>) {
@@ -208,6 +262,22 @@ impl PaneFlowApp {
         .detach();
     }
 
+    pub(crate) fn refresh_worktree_listings(&mut self, cx: &mut Context<Self>) {
+        let mut seen = std::collections::HashSet::new();
+        let targets: Vec<usize> = self
+            .workspaces
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, ws)| {
+                let root = ws.repo_root.clone()?;
+                seen.insert(root).then_some(idx)
+            })
+            .collect();
+        for ws_idx in targets {
+            self.spawn_worktree_listing(ws_idx, cx);
+        }
+    }
+
     pub(crate) fn workspace_branches(&self, ws_idx: usize) -> &[String] {
         self.workspaces
             .get(ws_idx)
@@ -241,6 +311,7 @@ impl PaneFlowApp {
         {
             let path = (entry.path != repo_root).then(|| entry.path.clone());
             self.set_tab_worktree(ws_idx, tab_idx, path, cx);
+            self.title_tab_after_checkout(ws_id, tab_id, &branch, cx);
             return;
         }
 
@@ -274,6 +345,7 @@ impl PaneFlowApp {
                                 };
                                 let path = (prepared.path != repo_root).then_some(prepared.path);
                                 app.set_tab_worktree(ws_idx, tab_idx, path, cx);
+                                app.title_tab_after_checkout(ws_id, tab_id, &branch, cx);
                                 app.spawn_worktree_listing(ws_idx, cx);
                             }
                             Err(message) => app.show_toast(message, cx),
@@ -286,23 +358,35 @@ impl PaneFlowApp {
         .detach();
     }
 
-    fn root_checkout_has_busy_agent(&self, ws_idx: usize, cx: &gpui::App) -> bool {
-        let Some(ws) = self.workspaces.get(ws_idx) else {
-            return false;
-        };
-        let busy_surfaces: std::collections::HashSet<u64> = ws
-            .agent_sessions
-            .values()
-            .filter(|session| matches!(session.state, crate::ai_types::AgentState::Thinking))
-            .filter_map(|session| session.surface_id)
-            .collect();
-        if busy_surfaces.is_empty() {
-            return false;
-        }
-        ws.tabs()
-            .iter()
-            .filter(|tab| tab.worktree.is_none())
-            .any(|tab| !tab.surface_ids(cx).is_disjoint(&busy_surfaces))
+    fn checkout_has_busy_agent(&self, checkout: &std::path::Path, cx: &gpui::App) -> bool {
+        self.workspaces.iter().any(|ws| {
+            let busy_surfaces: std::collections::HashSet<u64> = ws
+                .agent_sessions
+                .values()
+                .filter(|session| matches!(session.state, crate::ai_types::AgentState::Thinking))
+                .filter_map(|session| session.surface_id)
+                .collect();
+            !busy_surfaces.is_empty()
+                && ws
+                    .tabs()
+                    .iter()
+                    .filter(|tab| {
+                        tab.worktree
+                            .as_deref()
+                            .unwrap_or(ws.worktree_root.as_path())
+                            == checkout
+                    })
+                    .any(|tab| !tab.surface_ids(cx).is_disjoint(&busy_surfaces))
+        })
+    }
+
+    pub(crate) fn in_place_switch_refusal(
+        &self,
+        checkout: &std::path::Path,
+        cx: &gpui::App,
+    ) -> Option<&'static str> {
+        self.checkout_has_busy_agent(checkout, cx)
+            .then_some(BUSY_CHECKOUT_REFUSAL)
     }
 
     pub(crate) fn switch_checkout_for_tab(
@@ -324,12 +408,8 @@ impl PaneFlowApp {
             return;
         };
         let ws_id = ws.id;
-        if self.root_checkout_has_busy_agent(ws_idx, cx) {
-            self.pane_palette_branch_failed(
-                tab_id,
-                "An agent is working in this checkout; create a worktree instead".to_string(),
-                cx,
-            );
+        if let Some(refusal) = self.in_place_switch_refusal(&repo_root, cx) {
+            self.pane_palette_branch_failed(tab_id, refusal.to_string(), cx);
             return;
         }
         let label = if branch.trim().is_empty() {
@@ -337,7 +417,7 @@ impl PaneFlowApp {
         } else {
             branch.clone()
         };
-        let generation = self.begin_tab_checkout(ws_idx, tab_idx, label, cx);
+        let generation = self.begin_tab_checkout(ws_idx, tab_idx, label.clone(), cx);
         cx.spawn(
             async move |this: gpui::WeakEntity<Self>, cx: &mut gpui::AsyncApp| {
                 let probe = repo_root.clone();
@@ -357,6 +437,7 @@ impl PaneFlowApp {
                                 );
                                 if let Some((ws_idx, tab_idx)) = bindable {
                                     app.set_tab_worktree(ws_idx, tab_idx, None, cx);
+                                    app.title_tab_after_checkout(ws_id, tab_id, &label, cx);
                                     app.spawn_worktree_listing(ws_idx, cx);
                                     app.pane_palette_branch_created(tab_id, launch_preset, cx);
                                 }
@@ -437,6 +518,7 @@ impl PaneFlowApp {
                                 }
                                 if let Some((ws_idx, tab_idx)) = bindable {
                                     app.set_tab_worktree(ws_idx, tab_idx, Some(path), cx);
+                                    app.title_tab_after_checkout(ws_id, tab_id, &record, cx);
                                     app.spawn_worktree_listing(ws_idx, cx);
                                     app.pane_palette_branch_created(tab_id, launch_preset, cx);
                                 } else if let Some((ws_idx, _)) = app.tab_position(ws_id, tab_id) {
@@ -611,14 +693,132 @@ impl PaneFlowApp {
 
     pub(crate) fn managed_worktrees_snapshot(
         &self,
-    ) -> Vec<(u64, crate::workspace::worktree::ManagedWorktree)> {
+    ) -> Vec<(Option<u64>, crate::workspace::worktree::ManagedWorktree)> {
+        let mut seen = std::collections::HashSet::new();
         self.workspaces
             .iter()
             .flat_map(|ws| {
                 ws.managed_worktrees
                     .iter()
-                    .map(move |wt| (ws.id, wt.clone()))
+                    .map(move |wt| (Some(ws.id), wt.clone()))
             })
+            .chain(self.kept_worktrees.iter().map(|wt| (None, wt.clone())))
+            .filter(|(_, wt)| seen.insert(wt.path.clone()))
+            .collect()
+    }
+
+    pub(crate) fn managed_record(
+        &self,
+        path: &std::path::Path,
+    ) -> Option<crate::workspace::worktree::ManagedWorktree> {
+        self.managed_worktrees_snapshot()
+            .into_iter()
+            .map(|(_, wt)| wt)
+            .find(|wt| wt.path == path)
+    }
+
+    pub(crate) fn not_yet_managed(
+        &self,
+        worktrees: Vec<crate::workspace::worktree::ManagedWorktree>,
+    ) -> Vec<crate::workspace::worktree::ManagedWorktree> {
+        let mut kept: Vec<crate::workspace::worktree::ManagedWorktree> = Vec::new();
+        for wt in worktrees {
+            let listed = self
+                .workspaces
+                .iter()
+                .flat_map(|ws| ws.managed_worktrees.iter())
+                .chain(kept.iter())
+                .any(|known| known.path == wt.path);
+            if !listed {
+                kept.push(wt);
+            }
+        }
+        kept
+    }
+
+    pub(crate) fn workspace_session_ids(
+        &self,
+        ws_idx: usize,
+        cx: &gpui::App,
+    ) -> Vec<paneflow_config::schema::SessionId> {
+        let Some(ws) = self.workspaces.get(ws_idx) else {
+            return Vec::new();
+        };
+        crate::workspace::panes_across(std::slice::from_ref(ws))
+            .iter()
+            .flat_map(|pane| {
+                pane.read(cx)
+                    .terminals()
+                    .map(|view| view.read(cx).terminal.session_id.clone())
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    }
+
+    pub(crate) fn settle_closed_worktrees(
+        &mut self,
+        outcome: crate::workspace::worktree::Teardown,
+        cx: &mut Context<Self>,
+    ) {
+        for message in outcome.messages {
+            self.show_toast(message, cx);
+        }
+        self.keep_worktrees_listed(outcome.kept, cx);
+        if !outcome.removed.is_empty() {
+            self.forget_managed_paths(&outcome.removed, cx);
+        }
+    }
+
+    fn keep_worktrees_listed(
+        &mut self,
+        kept: Vec<crate::workspace::worktree::ManagedWorktree>,
+        cx: &mut Context<Self>,
+    ) {
+        let mut listed_any = false;
+        let mut unlisted = Vec::new();
+        for wt in self.not_yet_managed(kept) {
+            let Some(heir) = self.worktree_heir(&wt) else {
+                unlisted.push(wt);
+                continue;
+            };
+            self.workspaces[heir].managed_worktrees.push(wt);
+            listed_any = true;
+        }
+        self.keep_unlisted_worktrees(unlisted, cx);
+        if listed_any {
+            self.adopt_layout(cx);
+            self.save_session(cx);
+            cx.notify();
+        }
+    }
+
+    fn worktree_heir(&self, wt: &crate::workspace::worktree::ManagedWorktree) -> Option<usize> {
+        self.workspaces
+            .iter()
+            .position(|ws| {
+                ws.tabs()
+                    .iter()
+                    .any(|tab| tab.worktree.as_deref() == Some(wt.path.as_path()))
+            })
+            .or_else(|| {
+                self.workspaces
+                    .iter()
+                    .position(|ws| ws.repo_root.as_deref() == Some(wt.repo_root.as_path()))
+            })
+            .or_else(|| (!self.workspaces.is_empty()).then_some(self.active_idx))
+            .filter(|idx| *idx < self.workspaces.len())
+    }
+
+    pub(crate) fn checkouts_in_use(&self) -> Vec<std::path::PathBuf> {
+        self.workspaces
+            .iter()
+            .flat_map(|ws| {
+                ws.tabs()
+                    .iter()
+                    .filter_map(|tab| tab.worktree.clone())
+                    .chain([ws.worktree_root.clone(), std::path::PathBuf::from(&ws.cwd)])
+            })
+            .filter(|path| !path.as_os_str().is_empty())
             .collect()
     }
 
@@ -647,10 +847,29 @@ impl PaneFlowApp {
         if candidates.len() <= keep {
             return;
         }
-        let bound = self.bound_worktree_paths();
+        let mut bound = self.bound_worktree_paths();
         cx.spawn(
             async move |this: gpui::WeakEntity<Self>, cx: &mut gpui::AsyncApp| {
                 let (removed, kept) = smol::unblock(move || {
+                    let live_cwds: Vec<std::path::PathBuf> =
+                        match crate::terminal::host_link::live_sessions() {
+                            crate::terminal::host_link::LiveSessionProbe::Sessions(sessions) => {
+                                sessions.into_iter().map(|session| session.cwd).collect()
+                            }
+                            crate::terminal::host_link::LiveSessionProbe::NoHost => Vec::new(),
+                            crate::terminal::host_link::LiveSessionProbe::Unknown(error) => {
+                                log::warn!(
+                                    "keep-limit trim deferred: live session probe failed: {error}"
+                                );
+                                return (Vec::new(), Vec::new());
+                            }
+                        };
+                    bound.extend(
+                        candidates
+                            .iter()
+                            .filter(|wt| live_cwds.iter().any(|cwd| cwd.starts_with(&wt.path)))
+                            .map(|wt| wt.path.clone()),
+                    );
                     crate::workspace::worktree::trim_to_limit(candidates, keep, &bound)
                 })
                 .await;
@@ -686,9 +905,13 @@ impl PaneFlowApp {
                 touched.push(ws_idx);
             }
         }
+        if !touched.is_empty() {
+            self.adopt_layout(cx);
+        }
         for ws_idx in touched {
             self.spawn_worktree_listing(ws_idx, cx);
         }
+        self.forget_kept_paths(removed, cx);
         self.prune_worktree_states();
         self.save_session(cx);
         cx.notify();
@@ -696,19 +919,10 @@ impl PaneFlowApp {
 
     pub(crate) fn remove_managed_worktree(
         &mut self,
-        ws_id: u64,
         path: std::path::PathBuf,
         cx: &mut Context<Self>,
     ) {
-        let Some(ws) = self.workspaces.iter().find(|ws| ws.id == ws_id) else {
-            return;
-        };
-        let Some(repo_root) = ws
-            .managed_worktrees
-            .iter()
-            .find(|wt| wt.path == path)
-            .map(|wt| wt.repo_root.clone())
-        else {
+        let Some(repo_root) = self.managed_record(&path).map(|wt| wt.repo_root) else {
             return;
         };
         if self.workspaces.iter().any(|ws| ws.worktree_root == path) {
@@ -767,7 +981,8 @@ impl PaneFlowApp {
         let ws_id = ws.id;
         cx.spawn(
             async move |this: gpui::WeakEntity<Self>, cx: &mut gpui::AsyncApp| {
-                let (probe_root, probe_path, name) = (repo_root.clone(), path.clone(), branch);
+                let (probe_root, probe_path, name) =
+                    (repo_root.clone(), path.clone(), branch.clone());
                 let result = smol::unblock(move || {
                     crate::workspace::worktree::create_branch_here(&probe_root, &probe_path, &name)
                 })
@@ -775,6 +990,9 @@ impl PaneFlowApp {
                 let _ = cx.update(|cx| {
                     this.update(cx, |app: &mut Self, cx: &mut Context<Self>| {
                         app.branch_prompt_finished(result.clone(), cx);
+                        if result.is_ok() {
+                            app.title_tabs_bound_to(&path, &branch, cx);
+                        }
                         if result.is_ok()
                             && let Some(ws_idx) =
                                 app.workspaces.iter().position(|ws| ws.id == ws_id)
@@ -792,6 +1010,22 @@ impl PaneFlowApp {
             },
         )
         .detach();
+    }
+
+    fn title_tabs_bound_to(&mut self, path: &std::path::Path, label: &str, cx: &mut Context<Self>) {
+        let bound: Vec<(u64, u64)> = self
+            .workspaces
+            .iter()
+            .flat_map(|ws| {
+                ws.tabs()
+                    .iter()
+                    .filter(|tab| tab.worktree.as_deref() == Some(path))
+                    .map(move |tab| (ws.id, tab.id))
+            })
+            .collect();
+        for (ws_id, tab_id) in bound {
+            self.title_tab_after_checkout(ws_id, tab_id, label, cx);
+        }
     }
 
     fn adopt_created_worktree(

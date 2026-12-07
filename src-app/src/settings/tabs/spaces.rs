@@ -3,10 +3,10 @@ use gpui::{
     MouseButton, ParentElement, PathPromptOptions, SharedString, StatefulInteractiveElement,
     Styled, Window, div, prelude::*, px, svg,
 };
+use paneflow_agent_integrations::IntegrationStatus;
 use paneflow_config::schema::{
     DEFAULT_SPACE_NAME, MAX_SPACES, SpaceColor, SpaceConfig, SpaceId, validate_space_name,
 };
-use paneflow_mcp_install::IntegrationStatus;
 
 use std::collections::BTreeMap;
 
@@ -220,27 +220,25 @@ fn space_integration_statuses(
             crate::space_env::integration_target(config, &space.id).map(|target| {
                 (
                     space.id.clone(),
-                    paneflow_mcp_install::list_target_integrations(&target),
+                    paneflow_agent_integrations::list_target_integrations(&target),
                 )
             })
         })
         .collect()
 }
 
-fn integration_binaries() -> Result<paneflow_mcp_install::IntegrationBinaries, String> {
-    Ok(paneflow_mcp_install::IntegrationBinaries {
+fn integration_binaries() -> Result<paneflow_agent_integrations::IntegrationBinaries, String> {
+    Ok(paneflow_agent_integrations::IntegrationBinaries {
         hook_binary: crate::ai_hooks::extract::ensure_ai_hook_extracted()
             .map_err(|error| format!("hook extraction failed: {error:#}"))?,
-        bridge_binary: crate::ai_hooks::extract::ensure_bridge_extracted()
-            .map_err(|error| format!("bridge extraction failed: {error:#}"))?,
     })
 }
 
 fn failed_for_every_runtime(
-    target: &paneflow_mcp_install::IntegrationTarget,
+    target: &paneflow_agent_integrations::IntegrationTarget,
     error: &str,
 ) -> IntegrationResults {
-    paneflow_mcp_install::list_target_integrations(target)
+    paneflow_agent_integrations::list_target_integrations(target)
         .into_iter()
         .map(|status| (status.slug.to_string(), Err(error.to_string())))
         .collect()
@@ -253,19 +251,20 @@ pub(crate) fn mirror_into_space(
     let Some(target) = crate::space_env::integration_target(config, space) else {
         return Vec::new();
     };
-    let installed = paneflow_mcp_install::list_integrations();
+    let installed = paneflow_agent_integrations::list_integrations();
     match integration_binaries() {
-        Ok(binaries) => {
-            paneflow_mcp_install::mirror_installed_integrations(&installed, &target, &binaries)
-        }
+        Ok(binaries) => paneflow_agent_integrations::mirror_installed_integrations(
+            &installed, &target, &binaries,
+        ),
         Err(error) => failed_for_every_runtime(&target, &error),
     }
 }
 
 pub(crate) fn launch_refresh_groups(
-    targets: Vec<(SpaceId, paneflow_mcp_install::IntegrationTarget)>,
-) -> Vec<Vec<(SpaceId, paneflow_mcp_install::IntegrationTarget)>> {
-    let mut groups: Vec<Vec<(SpaceId, paneflow_mcp_install::IntegrationTarget)>> = Vec::new();
+    targets: Vec<(SpaceId, paneflow_agent_integrations::IntegrationTarget)>,
+) -> Vec<Vec<(SpaceId, paneflow_agent_integrations::IntegrationTarget)>> {
+    let mut groups: Vec<Vec<(SpaceId, paneflow_agent_integrations::IntegrationTarget)>> =
+        Vec::new();
     for (space, target) in targets {
         match groups
             .iter_mut()
@@ -289,15 +288,33 @@ fn refresh_at_launch(
                 .map(|target| (space.id.clone(), target))
         })
         .collect();
+    refresh_targets_at_launch(targets, integration_binaries())
+}
+
+pub(crate) fn refresh_targets_at_launch(
+    targets: Vec<(SpaceId, paneflow_agent_integrations::IntegrationTarget)>,
+    binaries: Result<paneflow_agent_integrations::IntegrationBinaries, String>,
+) -> Vec<(SpaceId, IntegrationResults)> {
     if targets.is_empty() {
         return Vec::new();
     }
-    let binaries = integration_binaries();
+    let purged = paneflow_agent_integrations::purge_target_legacy_mcp(
+        &targets
+            .iter()
+            .map(|(_, target)| target.clone())
+            .collect::<Vec<_>>(),
+    );
+    for line in purged.lines() {
+        log::info!("spaces: {line}");
+    }
+    for warning in &purged.warnings {
+        log::warn!("spaces: {warning}");
+    }
     launch_refresh_groups(targets)
         .into_iter()
         .flat_map(|group| {
             let results = match &binaries {
-                Ok(binaries) => paneflow_mcp_install::refresh_target_integrations(
+                Ok(binaries) => paneflow_agent_integrations::refresh_target_integrations(
                     &group
                         .iter()
                         .map(|(_, target)| target.clone())
@@ -576,9 +593,8 @@ impl PaneFlowApp {
             let results = smol::unblock(move || refresh_at_launch(&config)).await;
             let _ = this.update(cx, |this, cx| {
                 for (space, results) in results {
-                    this.space_integrations.record(&space, results);
+                    this.space_integrations_settled(&space, results, cx);
                 }
-                this.refresh_space_integration_status(cx);
             });
         })
         .detach();
@@ -591,11 +607,21 @@ impl PaneFlowApp {
             let target = space.clone();
             let results = smol::unblock(move || mirror_into_space(&config, &target)).await;
             let _ = this.update(cx, |this, cx| {
-                this.space_integrations.record(&space, results);
-                this.refresh_space_integration_status(cx);
+                this.space_integrations_settled(&space, results, cx);
             });
         })
         .detach();
+    }
+
+    pub(crate) fn space_integrations_settled(
+        &mut self,
+        space: &SpaceId,
+        results: IntegrationResults,
+        cx: &mut Context<Self>,
+    ) {
+        self.space_integrations.record(space, results);
+        self.refresh_space_integration_status(cx);
+        self.refresh_usage_inventory(true, cx);
     }
 
     pub(crate) fn retry_space_integration(
@@ -617,14 +643,17 @@ impl PaneFlowApp {
             let install_slug = slug.clone();
             let result = smol::unblock(move || {
                 let binaries = integration_binaries()?;
-                paneflow_mcp_install::install_target_integration(&target, &install_slug, &binaries)
-                    .map(|_| ())
+                paneflow_agent_integrations::install_target_integration(
+                    &target,
+                    &install_slug,
+                    &binaries,
+                )
+                .map(|_| ())
             })
             .await;
             let _ = this.update(cx, |this, cx| {
                 this.space_integrations.busy = None;
-                this.space_integrations.record(&space, vec![(slug, result)]);
-                this.refresh_space_integration_status(cx);
+                this.space_integrations_settled(&space, vec![(slug, result)], cx);
             });
         })
         .detach();
@@ -854,7 +883,7 @@ impl PaneFlowApp {
             kit::Place::Middle,
         )
         .aria_label(format!("Open space {}", space.name))
-        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+        .on_activate(cx.listener(move |this, _: &ClickEvent, window, cx| {
             this.open_space_detail(&id, window, cx);
         }))
         .into_any_element()
@@ -927,7 +956,7 @@ impl PaneFlowApp {
                 DELETE_ICON,
                 ink,
             )
-            .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
+            .on_activate(cx.listener(move |this, _: &ClickEvent, _w, cx| {
                 this.set_space_avatar(&id, None, cx);
             }))
         });
@@ -996,7 +1025,7 @@ impl PaneFlowApp {
             .aria_label(format!("{action} for space {}", space.name))
             .opaque_keyboard_stop(px(IDENTITY_MARK / 2.))
             .delayed_tooltip(text_tooltip(action))
-            .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
+            .on_activate(cx.listener(move |this, _: &ClickEvent, _w, cx| {
                 this.choose_space_avatar(&id, cx);
             }))
             .child(crate::app::sidebar::space_mark(
@@ -1184,7 +1213,7 @@ impl PaneFlowApp {
                         gpui::accesskit::Toggled::False
                     })
                     .delayed_tooltip(text_tooltip(label))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                    .on_activate(cx.listener(move |this, _: &ClickEvent, _w, cx| {
                         this.set_space_color(&id, choice, cx);
                     }))
                     .child(crate::app::sidebar::space_mark(
@@ -1246,7 +1275,7 @@ impl PaneFlowApp {
                             kit::Place::Last
                         },
                     )
-                    .on_click(cx.listener(
+                    .on_activate(cx.listener(
                         move |this, _: &ClickEvent, window, cx| {
                             this.open_space_env_editor(&id, window, cx);
                         },
@@ -1358,7 +1387,7 @@ impl PaneFlowApp {
                                         ink,
                                     )
                                     .keyboard_stop(px(8.))
-                                    .on_click(cx.listener(
+                                    .on_activate(cx.listener(
                                         move |this, _: &ClickEvent, _w, cx| {
                                             if let Some(editor) = this.space_env_editor.as_mut()
                                                 && row_idx < editor.rows.len()
@@ -1395,7 +1424,7 @@ impl PaneFlowApp {
                     Size::Small,
                     ink,
                 )
-                .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                .on_activate(cx.listener(|this, _: &ClickEvent, _w, cx| {
                     let row = space_env_row("", "", cx);
                     if let Some(editor) = this.space_env_editor.as_mut() {
                         editor.rows.push(row);
@@ -1416,7 +1445,7 @@ impl PaneFlowApp {
                             Size::Small,
                             ink,
                         )
-                        .on_click(cx.listener(
+                        .on_activate(cx.listener(
                             |this, _: &ClickEvent, _w, cx| {
                                 this.space_env_editor = None;
                                 cx.notify();
@@ -1425,7 +1454,7 @@ impl PaneFlowApp {
                     )
                     .child(
                         kit::button("space-env-save", "Save", Tone::Primary, Size::Small, ink)
-                            .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                            .on_activate(cx.listener(|this, _: &ClickEvent, _w, cx| {
                                 this.save_space_env(cx);
                             })),
                     ),
@@ -1468,7 +1497,7 @@ impl PaneFlowApp {
                     Size::Small,
                     ink,
                 )
-                .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                .on_activate(cx.listener(move |this, _: &ClickEvent, _w, cx| {
                     this.turn_off_inherited(&id, key, cx);
                 })),
             )
@@ -1515,7 +1544,7 @@ impl PaneFlowApp {
                             Size::Small,
                             ink,
                         )
-                        .on_click(cx.listener(
+                        .on_activate(cx.listener(
                             |this, _: &ClickEvent, _w, cx| {
                                 this.space_delete_armed = None;
                                 cx.notify();
@@ -1530,7 +1559,7 @@ impl PaneFlowApp {
                             Size::Small,
                             ink,
                         )
-                        .on_click(cx.listener(
+                        .on_activate(cx.listener(
                             move |this, _: &ClickEvent, _w, cx| {
                                 this.delete_space(&id, cx);
                             },
@@ -1548,7 +1577,7 @@ impl PaneFlowApp {
                     Size::Small,
                     ink,
                 )
-                .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                .on_activate(cx.listener(move |this, _: &ClickEvent, _w, cx| {
                     this.space_delete_armed = Some(id.clone());
                     this.space_name_editor = None;
                     this.space_env_editor = None;
@@ -1607,7 +1636,7 @@ fn render_new_space_row(at_limit: bool, ink: Ink, cx: &mut Context<PaneFlowApp>)
         Text::new("New space"),
         kit::Place::Last,
     )
-    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+    .on_activate(cx.listener(|this, _: &ClickEvent, window, cx| {
         if let Some(id) = this.add_space(cx) {
             this.edit_space_name(id, window, cx);
         }
@@ -1648,7 +1677,7 @@ fn render_spaces_welcome(
                 crate::app::sidebar::space_mark(Some(color), None, PRESET_MARK, ui),
                 ink,
             )
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+            .on_activate(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 this.create_preset_space(name, color, window, cx);
             })),
         );
@@ -1665,7 +1694,7 @@ fn render_spaces_welcome(
                 .into_any_element(),
             ink,
         )
-        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+        .on_activate(cx.listener(|this, _: &ClickEvent, window, cx| {
             if let Some(id) = this.add_space(cx) {
                 this.edit_space_name(id, window, cx);
             }
@@ -2050,7 +2079,7 @@ mod tests {
         };
         let target = |n: u8, dir: &str| {
             let id = space(n, "x").id;
-            let target = paneflow_mcp_install::IntegrationTarget::for_space(
+            let target = paneflow_agent_integrations::IntegrationTarget::for_space(
                 home,
                 &id.to_string(),
                 claude(dir),
@@ -2066,6 +2095,53 @@ mod tests {
         let sizes: Vec<usize> = groups.iter().map(Vec::len).collect();
         assert_eq!(sizes, vec![2, 1]);
         assert_eq!(groups[0][1].0, space(3, "x").id);
+    }
+
+    #[test]
+    fn a_launch_refresh_purges_the_legacy_mcp_entries_of_every_space_directory() {
+        let root = tempfile::TempDir::new().unwrap();
+        let bridge = "/home/alice/.paneflow/bin/paneflow-mcp";
+        let claude_dir = root.path().join("work").join(".claude");
+        let codex_dir = root.path().join("work").join(".codex");
+        std::fs::create_dir_all(&claude_dir).unwrap();
+        std::fs::create_dir_all(&codex_dir).unwrap();
+        let claude_json = claude_dir.join(".claude.json");
+        std::fs::write(
+            &claude_json,
+            format!(r#"{{"keep":1,"mcpServers":{{"paneflow":{{"command":"{bridge}"}}}}}}"#),
+        )
+        .unwrap();
+        let codex_toml = codex_dir.join("config.toml");
+        std::fs::write(
+            &codex_toml,
+            format!("model = \"gpt-6\"\n\n[mcp_servers.paneflow]\ncommand = \"{bridge}\"\n"),
+        )
+        .unwrap();
+        let id = space(1, "Work").id;
+        let target = paneflow_agent_integrations::IntegrationTarget::for_space(
+            &root.path().join(".paneflow"),
+            &id.to_string(),
+            Some(paneflow_agent_config::ClaudePaths {
+                config_dir: claude_dir.clone(),
+                global_config: claude_json.clone(),
+            }),
+            Some(codex_dir.clone()),
+        );
+
+        let results = refresh_targets_at_launch(
+            vec![(id.clone(), target)],
+            Err("hook extraction failed".to_string()),
+        );
+
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].0, id);
+        let claude: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&claude_json).unwrap()).unwrap();
+        assert_eq!(claude, serde_json::json!({"keep": 1, "mcpServers": {}}));
+        assert_eq!(
+            std::fs::read_to_string(&codex_toml).unwrap(),
+            "model = \"gpt-6\"\n"
+        );
     }
 
     #[test]

@@ -1,5 +1,6 @@
 use super::*;
 
+use crate::ui_primitives::AccessibleControlExt as _;
 use crate::ui_primitives::AnimatedHoverExt;
 
 const TAB_AGENT_LOGO_SIZE: f32 = 15.;
@@ -101,7 +102,7 @@ impl PaneFlowApp {
                 active_agent.get_or_insert(agent);
             }
             for terminal in pane.terminals() {
-                surfaces.insert(terminal.entity_id().as_u64());
+                surfaces.insert(terminal.read(cx).surface_id());
                 if let Some(agent) = terminal.read(cx).terminal.detected_agent {
                     tab_agents.insert(agent.binary().to_string());
                     first_agent.get_or_insert(agent);
@@ -134,7 +135,9 @@ impl PaneFlowApp {
         let agent_status = ai_types::workspace_agent_status(tab_sessions(), &tab_agents);
         let lane = infer_lane(row_agent_status, None);
         let hover_bg = crate::app::constants::sidebar_tab_hover_background();
-        let (resting_bg, hovered_bg) = if is_active_tab && is_active_workspace {
+        let (resting_bg, hovered_bg) = if is_renaming {
+            (None, None)
+        } else if is_active_tab && is_active_workspace {
             (
                 Some(crate::app::constants::sidebar_tab_active_background()),
                 None,
@@ -242,11 +245,11 @@ impl PaneFlowApp {
                 row.child(div().flex_none().w(px(SIDEBAR_FOLDER_SLOT_WIDTH)))
             })
             .when_some(tab_logo, |row, logo| row.child(logo))
-            .child(sidebar_title_with_trailing(
-                titled,
-                branch,
-                SIDEBAR_BRANCH_GAP,
-            ))
+            .child(if is_renaming {
+                titled
+            } else {
+                sidebar_title_with_trailing(titled, branch, SIDEBAR_BRANCH_GAP)
+            })
             .when(!detached_panes.is_empty(), |titled| {
                 titled.child(
                     sidebar_action_button(
@@ -259,7 +262,7 @@ impl PaneFlowApp {
                     .my(px(
                         (SIDEBAR_ROW_LINE_HEIGHT - SIDEBAR_ACTION_BUTTON_SIZE) / 2.
                     ))
-                    .on_click(move |_, _, cx| {
+                    .on_activate(move |_, _, cx| {
                         let current = detached_panes.iter().position(|pane| {
                             pane.read(cx).detached.is_some_and(|placement| {
                                 crate::agents::notifications::is_window_active(
@@ -289,6 +292,8 @@ impl PaneFlowApp {
                 row_name
             }))
             .aria_selected(is_active_tab && is_active_workspace)
+            .aria_description(SIDEBAR_ROW_MENU_HINT)
+            .aria_keyshortcuts(SIDEBAR_ROW_MENU_SHORTCUT)
             .when_some(title_tooltip, |shell, title| {
                 shell.delayed_tooltip(crate::ui_primitives::text_tooltip(title))
             })
@@ -306,7 +311,7 @@ impl PaneFlowApp {
                     })
                 },
             )
-            .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
+            .on_activate(cx.listener(move |this, e: &ClickEvent, window, cx| {
                 cx.stop_propagation();
                 if this.sidebar_selection_click(
                     SidebarRow::Tab(ws_idx, tab_idx),
@@ -329,24 +334,12 @@ impl PaneFlowApp {
                     && let Some(position) = e.mouse_position()
                 {
                     cx.stop_propagation();
-                    if this.open_sidebar_selection_menu(
+                    this.open_sidebar_row_menu(
                         SidebarRow::Tab(ws_idx, tab_idx),
                         position,
                         window,
                         cx,
-                    ) {
-                        return;
-                    }
-                    this.commit_rename(cx);
-                    this.dismiss_transient_surfaces();
-                    this.place_sidebar_cursor(SidebarRow::Tab(ws_idx, tab_idx), window, cx);
-                    this.tab_menu_open = Some(TabContextMenu {
-                        tab: tab_key,
-                        position,
-                    });
-                    this.spawn_worktree_listing(ws_idx, cx);
-                    cx.stop_propagation();
-                    cx.notify();
+                    );
                 }
             }))
             .on_key_down(cx.listener(move |this, e: &KeyDownEvent, _window, cx| {
@@ -391,8 +384,8 @@ impl PaneFlowApp {
                     reveal,
                     close_trailing_space,
                     ui,
-                )
-                .on_click(close_tab);
+                    close_tab,
+                );
                 let title_row = sidebar_title_row(
                     content_width,
                     title_main,
@@ -404,7 +397,9 @@ impl PaneFlowApp {
                 row.child(sidebar_selection_fill(ui, shape))
             })
             .when(cursor, |row| {
-                row.children(self.sidebar_cursor_ring_for(shape, ui))
+                row.debug_selector(|| "sidebar-cursor-row".into())
+                    .children(self.sidebar_cursor_ring_for(shape, ui))
+                    .children(self.sidebar_cursor_probe())
             });
 
         div()

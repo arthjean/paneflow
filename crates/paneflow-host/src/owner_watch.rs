@@ -2,6 +2,8 @@ use std::time::Duration;
 
 use crate::process::{ProcessIdentity, ProcessVerdict};
 
+pub use imp::ExitSignal;
+
 const IDENTITY_POLL: Duration = Duration::from_millis(250);
 
 pub struct OwnerWatch {
@@ -67,6 +69,11 @@ mod imp {
                 return Err(io::Error::last_os_error());
             }
             Ok(Self(handle))
+        }
+
+        pub fn has_exited(&self) -> bool {
+            let state = unsafe { WaitForSingleObject(self.0, 0) };
+            state == WAIT_OBJECT_0
         }
 
         pub fn wait(&self) -> io::Result<()> {

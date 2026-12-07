@@ -8,19 +8,19 @@ use std::collections::BTreeMap;
 
 use gpui::{
     AnyElement, ClickEvent, Context, Div, Entity, InteractiveElement, IntoElement, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::*, px, svg,
+    SharedString, Styled, Window, div, prelude::*, px, svg,
 };
 use paneflow_config::schema::AgentProfileConfig;
 
 use paneflow_agent_config::usage::accounts::UsageAgent;
-use paneflow_agent_config::usage::model::UsageLevel;
 
 use crate::PaneFlowApp;
 use crate::agent_launcher::{AgentProfile, TerminalAgent};
 use crate::agent_updates::{self, AgentUpdateState, UpdateMethod, UpdatePhase};
 use crate::app::usage::model::AgentAccountRow;
-use crate::settings::components::{deferred_select_menu, select_menu, select_option};
+use crate::settings::components::{deferred_select_menu, select_action, select_menu};
 use crate::settings::search::{self, Block, SearchCard};
+use crate::ui_primitives::AccessibleControlExt as _;
 use crate::ui_primitives::{TooltipDelayExt, text_tooltip};
 use crate::widgets::text_input::TextInput;
 
@@ -45,7 +45,6 @@ const AGENTS_LIST_KEYWORDS: &[&str] = &[
     "Update command",
     "Location",
     "Hooks",
-    "MCP",
 ];
 const ADD_ICON: &str = "icons/settings/add-01.svg";
 const SETTINGS_ICON: &str = "icons/settings/settings-02.svg";
@@ -252,9 +251,11 @@ impl PaneFlowApp {
                     Text::new("Add account"),
                     kit::Place::Last,
                 )
-                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                    this.open_agent_account_namer(agent, None, window, cx);
-                })),
+                .on_activate(cx.listener(
+                    move |this, _: &ClickEvent, window, cx| {
+                        this.open_agent_account_namer(agent, None, window, cx);
+                    },
+                )),
             );
         }
         card.into_any_element()
@@ -279,7 +280,7 @@ impl PaneFlowApp {
                     Size::Small,
                     ink,
                 )
-                .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                .on_activate(cx.listener(move |this, _: &ClickEvent, _w, cx| {
                     this.start_agent_sign_in(agent, dir.clone(), cx);
                 })),
             );
@@ -296,7 +297,7 @@ impl PaneFlowApp {
                     ink.primary,
                     ink.accent,
                 )
-                .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                .on_activate(cx.listener(move |this, _: &ClickEvent, _w, cx| {
                     this.private_reveals.toggle(&key);
                     cx.notify();
                 })),
@@ -355,7 +356,7 @@ impl PaneFlowApp {
                     true,
                     ink,
                 )
-                .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                .on_activate(cx.listener(move |this, _: &ClickEvent, _w, cx| {
                     this.start_agent_update(agent, cx);
                 })),
             );
@@ -369,9 +370,11 @@ impl PaneFlowApp {
                     SETTINGS_ICON,
                     ink,
                 )
-                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                    this.open_agent_settings(agent, window, cx);
-                })),
+                .on_activate(cx.listener(
+                    move |this, _: &ClickEvent, window, cx| {
+                        this.open_agent_settings(agent, window, cx);
+                    },
+                )),
             )
             .child(
                 kit::switch(
@@ -380,7 +383,7 @@ impl PaneFlowApp {
                     visible,
                     ink,
                 )
-                .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                .on_activate(cx.listener(move |this, _: &ClickEvent, _w, cx| {
                     this.persist_setting(false, key, serde_json::Value::Bool(!visible), cx);
                 })),
             );
@@ -478,7 +481,7 @@ impl PaneFlowApp {
             ACTIONS_ICON,
             ink,
         )
-        .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
+        .on_activate(cx.listener(move |this, _: &ClickEvent, _w, cx| {
             this.agent_profile_menu = match this.agent_profile_menu {
                 Some(menu) if menu.target == AgentMenuTarget::Profile(idx) => None,
                 _ => Some(AgentProfileMenu {
@@ -491,7 +494,7 @@ impl PaneFlowApp {
         let mut anchor = div().relative().flex_none().child(trigger);
         if let Some(state) = menu_state {
             let menu_row = |id: String, icon: &'static str, label: &'static str, color| {
-                select_option(SharedString::from(id), false, ui)
+                select_action(SharedString::from(id), label, ui)
                     .child(
                         svg()
                             .size(px(MENU_GLYPH))
@@ -574,7 +577,7 @@ impl PaneFlowApp {
 
     pub(crate) fn refresh_integration_status(&self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
-            let statuses = smol::unblock(paneflow_mcp_install::list_integrations).await;
+            let statuses = smol::unblock(paneflow_agent_integrations::list_integrations).await;
             let _ = this.update(cx, |this, cx| {
                 this.integration_status = Some(statuses);
                 cx.notify();
@@ -596,22 +599,17 @@ impl PaneFlowApp {
                 if install {
                     let hook_binary = crate::ai_hooks::extract::ensure_ai_hook_extracted()
                         .map_err(|error| format!("hook extraction failed: {error:#}"))?;
-                    let bridge_binary = crate::ai_hooks::extract::ensure_bridge_extracted()
-                        .map_err(|error| format!("bridge extraction failed: {error:#}"))?;
-                    paneflow_mcp_install::install_integration(
+                    paneflow_agent_integrations::install_integration(
                         &action_slug,
-                        &paneflow_mcp_install::IntegrationBinaries {
-                            hook_binary,
-                            bridge_binary,
-                        },
+                        &paneflow_agent_integrations::IntegrationBinaries { hook_binary },
                         false,
                     )
                 } else {
-                    paneflow_mcp_install::remove_integration(&action_slug)
+                    paneflow_agent_integrations::remove_integration(&action_slug)
                 }
             })
             .await;
-            let statuses = smol::unblock(paneflow_mcp_install::list_integrations).await;
+            let statuses = smol::unblock(paneflow_agent_integrations::list_integrations).await;
             let _ = this.update(cx, |this, cx| {
                 this.integration_busy = None;
                 this.integration_status = Some(statuses);
@@ -847,7 +845,7 @@ impl PaneFlowApp {
             Text::new(copy.title).line(kit::line(ink, copy.description)),
             Some(
                 kit::switch(id, copy.title, on, ink)
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                    .on_activate(cx.listener(move |this, _: &ClickEvent, _w, cx| {
                         this.persist_setting(false, config_key, serde_json::Value::Bool(!on), cx);
                     }))
                     .into_any_element(),
@@ -1059,14 +1057,6 @@ fn usage_agent(agent: TerminalAgent) -> Option<UsageAgent> {
         .find(|candidate| paneflow_serve::usage::probe::binary_name(*candidate) == agent.binary())
 }
 
-fn meter_tone(level: UsageLevel) -> MeterTone {
-    match level {
-        UsageLevel::Normal => MeterTone::Normal,
-        UsageLevel::Warn => MeterTone::Warning,
-        UsageLevel::Critical => MeterTone::Danger,
-    }
-}
-
 fn account_detail(account: &AgentAccountRow) -> String {
     match &account.source {
         Some(source) => format!("{} · {source}", account.detail),
@@ -1093,7 +1083,7 @@ fn account_meters(tag: &str, account: &AgentAccountRow, ink: Ink) -> Option<AnyE
             meter.label,
             meter.fraction,
             meter.percent.clone(),
-            meter_tone(meter.level),
+            MeterTone::of(meter.level),
         )
     }));
     Some(match &account.resets {
@@ -1289,7 +1279,7 @@ mod tests {
                 meters: vec![crate::app::usage::model::AccountMeter {
                     label: "Week",
                     fraction: 0.97,
-                    level: UsageLevel::Critical,
+                    level: paneflow_agent_config::usage::model::UsageLevel::Critical,
                     percent: "97%".to_string(),
                 }],
                 resets: Some("Week resets in 2 days".to_string()),

@@ -13,6 +13,8 @@ pub const HOST_PROTOCOL_VERSION: u32 = 1;
 
 pub const MAX_CONTROL_FRAME_BYTES: usize = 64 * 1024;
 
+pub const MAX_REPLY_FRAME_BYTES: usize = 1024 * 1024;
+
 pub const REQUEST_DEADLINE: Duration = Duration::from_secs(10);
 
 pub const ENV_HOST_ENDPOINT: &str = "PANEFLOW_HOST_ENDPOINT";
@@ -143,6 +145,7 @@ pub fn answer_windows(patience: Duration) -> impl Iterator<Item = Duration> {
 pub enum ControlProbeError {
     Absent(io::Error),
     Unanswered(String),
+    Busy(String),
     Faulted(String),
 }
 
@@ -188,8 +191,9 @@ impl HostControl {
         deadline: Duration,
     ) -> Result<Self, ControlConnectError> {
         let started = std::time::Instant::now();
-        let wire = Wire::connect_with_timeout(endpoint, MAX_CONTROL_FRAME_BYTES, deadline)
+        let mut wire = Wire::connect_with_timeout(endpoint, MAX_CONTROL_FRAME_BYTES, deadline)
             .map_err(ControlConnectError::Transport)?;
+        wire.set_max_frame(MAX_REPLY_FRAME_BYTES);
         let mut control = Self {
             wire,
             next_id: 1,
@@ -211,14 +215,14 @@ impl HostControl {
         window: Duration,
     ) -> Result<Self, ControlProbeError> {
         let started = std::time::Instant::now();
-        let wire = Wire::connect_with_timeout(endpoint, MAX_CONTROL_FRAME_BYTES, window).map_err(
-            |error| match error.kind() {
+        let mut wire = Wire::connect_with_timeout(endpoint, MAX_CONTROL_FRAME_BYTES, window)
+            .map_err(|error| match error.kind() {
                 io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused => {
                     ControlProbeError::Absent(error)
                 }
                 _ => probe_io_failure(&format!("connecting to {}", endpoint.display()), error),
-            },
-        )?;
+            })?;
+        wire.set_max_frame(MAX_REPLY_FRAME_BYTES);
         let mut control = Self {
             wire,
             next_id: 1,
@@ -229,13 +233,25 @@ impl HostControl {
         Ok(control)
     }
 
+    fn pending_refusal(&mut self) -> Option<Refusal> {
+        match self.wire.read_line(SHORTEST_PROBE) {
+            Ok(LineRead::Line(line)) => serde_json::from_str::<Value>(line.trim())
+                .ok()
+                .and_then(|value| connection_refusal(&value)),
+            _ => None,
+        }
+    }
+
     fn hello_within(&mut self, client: &str, answer: Duration) -> Result<Value, ControlProbeError> {
         let id = self.next_id;
         self.next_id += 1;
         let hello = request_frame(id, METHOD_HOST_HELLO, control_hello(client));
-        self.wire
-            .write_json_with_timeout(&hello, answer)
-            .map_err(|error| probe_io_failure("sending host.hello", error))?;
+        if let Err(error) = self.wire.write_json_with_timeout(&hello, answer) {
+            if let Some(refusal) = self.pending_refusal() {
+                return Err(refusal.into_probe_error());
+            }
+            return Err(probe_io_failure("sending host.hello", error));
+        }
         loop {
             let line = match self.wire.read_line(answer) {
                 Ok(LineRead::Line(line)) => line,
@@ -260,6 +276,9 @@ impl HostControl {
             let value: Value = serde_json::from_str(line.trim()).map_err(|error| {
                 ControlProbeError::Faulted(format!("invalid host.hello answer: {error}"))
             })?;
+            if let Some(refusal) = connection_refusal(&value) {
+                return Err(refusal.into_probe_error());
+            }
             if value.get("id").and_then(Value::as_u64) != Some(id) {
                 continue;
             }
@@ -276,6 +295,10 @@ impl HostControl {
         &self.identity
     }
 
+    pub fn set_max_frame(&mut self, max_frame: usize) {
+        self.wire.set_max_frame(max_frame);
+    }
+
     pub fn request(&mut self, method: &str, params: Value) -> Result<Value, String> {
         self.request_with_deadline(method, params, REQUEST_DEADLINE)
     }
@@ -289,9 +312,12 @@ impl HostControl {
         let id = self.next_id;
         self.next_id += 1;
         let request = request_frame(id, method, params);
-        self.wire
-            .write_json_with_timeout(&request, deadline)
-            .map_err(|error| format!("paneflow host request {method} failed: {error}"))?;
+        if let Err(error) = self.wire.write_json_with_timeout(&request, deadline) {
+            if let Some(refusal) = self.pending_refusal() {
+                return Err(refusal.message);
+            }
+            return Err(format!("paneflow host request {method} failed: {error}"));
+        }
         loop {
             let line = match self.wire.read_line(deadline) {
                 Ok(LineRead::Line(line)) => line,
@@ -318,6 +344,9 @@ impl HostControl {
             let mut value: Value = serde_json::from_str(line.trim()).map_err(|error| {
                 format!("invalid JSON-RPC response from the local Paneflow host: {error}")
             })?;
+            if let Some(refusal) = connection_refusal(&value) {
+                return Err(refusal.message);
+            }
             if value.get("id").and_then(Value::as_u64) != Some(id) {
                 continue;
             }
@@ -455,6 +484,33 @@ impl IpcTransport for HostTransport {
     }
 }
 
+struct Refusal {
+    code: Option<i64>,
+    message: String,
+}
+
+impl Refusal {
+    fn into_probe_error(self) -> ControlProbeError {
+        if self.code == Some(crate::JSONRPC_BUSY) {
+            ControlProbeError::Busy(self.message)
+        } else {
+            ControlProbeError::Faulted(self.message)
+        }
+    }
+}
+
+fn connection_refusal(value: &Value) -> Option<Refusal> {
+    if value.get("id").is_some_and(|id| !id.is_null()) {
+        return None;
+    }
+    let message = jsonrpc_error_message_from_value(value)?;
+    let code = value
+        .get("error")
+        .and_then(|error| error.get("code"))
+        .and_then(Value::as_i64);
+    Some(Refusal { code, message })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -507,6 +563,33 @@ mod tests {
             Err(ControlProbeError::Unanswered(_))
         ));
         closer.join().unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_full_endpoint_refusing_the_connection_is_reported_as_busy_not_as_closed() {
+        use std::io::Write;
+
+        let home = tempfile::tempdir().unwrap();
+        let endpoint = home.path().join("full.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&endpoint).unwrap();
+        let refuser = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .write_all(
+                    b"{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32000,\"message\":\"worker busy: too many concurrent connections\"}}\n",
+                )
+                .unwrap();
+        });
+        let refused = HostControl::probe_open(&endpoint, "probe-test", REQUEST_DEADLINE);
+        refuser.join().unwrap();
+        match refused {
+            Err(ControlProbeError::Busy(message)) => {
+                assert!(message.contains("worker busy"), "{message}");
+            }
+            Err(other) => panic!("expected the busy refusal, got {other:?}"),
+            Ok(_) => panic!("a full endpoint cannot open a control connection"),
+        }
     }
 
     #[cfg(unix)]

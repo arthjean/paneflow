@@ -9,8 +9,8 @@ use gpui::{
     App, BorderStyle, Bounds, ContentMask, Corners, CursorStyle, Element, ElementId,
     ElementInputHandler, Entity, Focusable, Font, FontFeatures, FontStyle, FontWeight,
     GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId, LayoutId, Pixels, Point,
-    ShapedLine, SharedString, Style, TextAlign, TextRun, UnderlineStyle, Window, WindowTextSystem,
-    fill, point, px, quad, relative, size,
+    SharedString, Style, TextRun, UnderlineStyle, Window, WindowTextSystem, fill, point, px, quad,
+    relative, size,
 };
 use paneflow_textdiff::BlockKind;
 use ropey::RopeSlice;
@@ -27,20 +27,20 @@ use super::navigation::{
     scrollbar_track,
 };
 use super::rows::{RowMap, RowSlot, RowSpan, px_to_rows, rows_in, rows_to_px};
-use super::view::CodeView;
+use super::view::{BandReach, COMMENT_GUTTER_SEAM, CodeView};
 use super::wrap;
 use crate::diff::{RowPalette, fill_text_runs, shape_plain};
-use crate::tab_stops::TabExpandedLine;
+use crate::tab_stops::{PaintedLine, TabExpandedLine};
 use crate::widgets::ime_caret::follow_ime_caret;
 use crate::widgets::scrollbar::ScrollableHandle;
 
 pub(crate) use super::rows::CODE_ROW_HEIGHT;
 pub(crate) const CODE_FONT_SIZE: f32 = 12.0;
-const NUM_GAP: f32 = 6.0;
+const NUM_GAP: f32 = 2.0;
 const GUTTER_PAD_L: f32 = 8.0;
-const GUTTER_MIN_W: f32 = 36.0;
+const GUTTER_MIN_W: f32 = 32.0;
 const MARKER_INSET_L: f32 = 2.0;
-const CODE_PAD_L: f32 = 6.0;
+const CODE_PAD_L: f32 = CODE_ROW_HEIGHT - COMMENT_GUTTER_SEAM;
 const CODE_PAD_R: f32 = 8.0;
 const H_SCROLL_MARGIN: f32 = 12.0;
 const CARET_WIDTH: f32 = 2.0;
@@ -497,6 +497,12 @@ pub(crate) struct CodeGeometry {
     pub(crate) max_h_offset: f32,
 }
 
+impl CodeGeometry {
+    pub(crate) fn code_area_w(&self) -> f32 {
+        CODE_PAD_L + self.text_viewport_w + CODE_PAD_R
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct GutterMemo {
     pub(crate) digits: usize,
@@ -530,7 +536,7 @@ struct RoundedQuad {
 
 struct CodeGlyph {
     origin: Point<Pixels>,
-    line: ShapedLine,
+    line: PaintedLine,
     clip: Option<Bounds<Pixels>>,
 }
 
@@ -923,7 +929,7 @@ impl Element for CodeElement {
 
         let memo = self.resolve_gutter(window, digit_count(line_count));
         let gutter_w = memo.gutter_w;
-        let display = super::controls::editor_display();
+        let display = super::controls::editor_display(cx);
         let scrollbar_w = if display.scrollbar {
             SCROLLBAR_SIZE
         } else {
@@ -1080,14 +1086,29 @@ impl Element for CodeElement {
         let marked = self.caret.marked.clone();
         for band in view.line_bands(doc) {
             let first = map.line_top(band.lines.start);
-            let last = map.boundary_row(band.lines.end.min(line_count));
+            let end = band.lines.end.min(line_count);
+            let last = match band.reach {
+                BandReach::Text | BandReach::Gutter => {
+                    let line = end.saturating_sub(1).max(band.lines.start);
+                    map.line_top(line) + map.text_rows(line)
+                }
+                BandReach::Lines => map.boundary_row(end),
+            };
+            let (x, width) = match band.reach {
+                BandReach::Lines => (left, bounds.size.width),
+                BandReach::Text => (
+                    left + gutter_px,
+                    (bounds.size.width - gutter_px).max(px(0.)),
+                ),
+                BandReach::Gutter => (left, (gutter_px - px(COMMENT_GUTTER_SEAM)).max(px(0.))),
+            };
             let from = first.max(rows.start);
             let to = last.min(rows.end);
             if from < to {
                 quads.push(Quad {
                     bounds: Bounds::new(
-                        point(left, row_y(from)),
-                        size(bounds.size.width, px(rows_to_px((to - from) as f64) as f32)),
+                        point(x, row_y(from)),
+                        size(width, px(rows_to_px((to - from) as f64) as f32)),
                     ),
                     color: band.color,
                     clip: None,
@@ -1183,11 +1204,13 @@ impl Element for CodeElement {
             };
 
             if segment == 0 {
-                let num_color = if row_line == cursor_row {
-                    self.palette.text
-                } else {
-                    self.palette.muted
-                };
+                let num_color =
+                    view.commented_number_color(row_line)
+                        .unwrap_or(if row_line == cursor_row {
+                            self.palette.text
+                        } else {
+                            self.palette.muted
+                        });
                 let number = row_line + 1;
                 let digits = digit_count(number);
                 self.runs.clear();
@@ -1214,7 +1237,7 @@ impl Element for CodeElement {
                 let num_x = (left + gutter_px - px(NUM_GAP) - num_line.width()).max(left);
                 glyphs.push(CodeGlyph {
                     origin: point(num_x, y),
-                    line: num_line.shaped().clone(),
+                    line: num_line.painted().clone(),
                     clip: None,
                 });
             }
@@ -1377,7 +1400,7 @@ impl Element for CodeElement {
             if let Some(line) = line {
                 glyphs.push(CodeGlyph {
                     origin,
-                    line: line.shaped().clone(),
+                    line: line.painted().clone(),
                     clip: Some(text_clip),
                 });
                 hits.lines.push(Some(line));
@@ -1475,14 +1498,10 @@ impl Element for CodeElement {
                 for g in layout.glyphs {
                     if let Some(clip) = g.clip {
                         window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
-                            let _ = g
-                                .line
-                                .paint(g.origin, lh, TextAlign::Left, None, window, cx);
+                            let _ = g.line.paint(g.origin, lh, window, cx);
                         });
                     } else {
-                        let _ = g
-                            .line
-                            .paint(g.origin, lh, TextAlign::Left, None, window, cx);
+                        let _ = g.line.paint(g.origin, lh, window, cx);
                     }
                 }
             },

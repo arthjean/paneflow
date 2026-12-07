@@ -29,6 +29,7 @@ use crate::terminal::{TerminalEvent, TerminalView};
 pub enum PaneSurface {
     Terminal(Entity<TerminalView>),
     Markdown(Entity<MarkdownView>),
+    Browser(Entity<crate::browser::BrowserView>),
 }
 
 impl PaneSurface {
@@ -36,12 +37,13 @@ impl PaneSurface {
         match self {
             Self::Terminal(view) => view.entity_id().as_u64(),
             Self::Markdown(view) => view.entity_id().as_u64(),
+            Self::Browser(view) => view.entity_id().as_u64(),
         }
     }
     pub fn as_terminal(&self) -> Option<&Entity<TerminalView>> {
         match self {
             PaneSurface::Terminal(t) => Some(t),
-            PaneSurface::Markdown(_) => None,
+            PaneSurface::Markdown(_) | PaneSurface::Browser(_) => None,
         }
     }
 
@@ -49,6 +51,7 @@ impl PaneSurface {
         match self {
             PaneSurface::Terminal(_) => "icons/terminal.svg",
             PaneSurface::Markdown(_) => "icons/file-text.svg",
+            PaneSurface::Browser(_) => "icons/world.svg",
         }
     }
 }
@@ -66,10 +69,13 @@ impl SplitFocus {
     }
 }
 
-fn hide_until_hover<E: Styled + InteractiveElement>(element: E, group: &SharedString) -> E {
+pub(crate) fn hide_until_hover<E: Styled + InteractiveElement>(
+    element: E,
+    group: &SharedString,
+) -> E {
     element
-        .invisible()
-        .group_hover(group.clone(), |style| style.visible())
+        .opacity(0.)
+        .group_hover(group.clone(), |style| style.opacity(1.))
 }
 
 fn pane_colors() -> crate::theme::UiColors {
@@ -119,6 +125,27 @@ impl CardShape {
             Self::Squircle(radius) => squircle_fill(radius, color),
             Self::Flush(edges) => crate::layout::flush_fill(edges, color).into_any_element(),
             Self::Morph { radii, .. } => squircle_corners_fill(radii, color),
+        }
+    }
+
+    pub(crate) fn page_corners(self) -> gpui::Corners<Pixels> {
+        match self {
+            Self::Squircle(radius) => gpui::Corners {
+                top_left: px(0.),
+                top_right: px(0.),
+                bottom_right: radius,
+                bottom_left: radius,
+            },
+            Self::Flush(edges) => gpui::Corners {
+                top_left: px(0.),
+                top_right: px(0.),
+                ..crate::layout::flush_corner_radii(edges)
+            },
+            Self::Morph { radii, .. } => gpui::Corners {
+                top_left: px(0.),
+                top_right: px(0.),
+                ..radii
+            },
         }
     }
 
@@ -428,6 +455,19 @@ pub(crate) fn unified_tab_chip(
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
 }
 
+const SANDBOXED_TAB_TOOLTIP: &str = "Sandboxed: Paneflow and other panes are out of reach";
+
+const SANDBOX_TAB_MARKER_SIZE: f32 = 12.;
+
+pub(crate) fn sandbox_tab_marker(color: Hsla) -> AnyElement {
+    svg()
+        .size(px(SANDBOX_TAB_MARKER_SIZE))
+        .flex_none()
+        .path("icons/shield-sandbox.svg")
+        .text_color(color)
+        .into_any_element()
+}
+
 pub(crate) fn unified_tab_icon(path: &'static str, color: Hsla) -> AnyElement {
     svg()
         .w(px(20.))
@@ -449,10 +489,60 @@ pub(crate) fn unified_tab_label(color: Hsla) -> gpui::Div {
         .text_color(color)
 }
 
-pub(crate) fn tab_close_button(id: SharedString, pill: bool) -> gpui::Stateful<gpui::Div> {
+pub(crate) const PANE_TABS_LABEL: &str = "Pane tabs";
+
+pub(crate) const NEW_PANE_TAB_LABEL: &str = "New tab";
+
+fn expose_new_tab_button(
+    button: gpui::Stateful<gpui::Div>,
+    menu_open: bool,
+) -> gpui::Stateful<gpui::Div> {
+    button
+        .role(gpui::accesskit::Role::Button)
+        .aria_label(NEW_PANE_TAB_LABEL)
+        .aria_expanded(menu_open)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct TabPlace {
+    pub(crate) index: usize,
+    pub(crate) count: usize,
+    pub(crate) selected: bool,
+}
+
+pub(crate) fn tab_list(
+    strip: gpui::Stateful<gpui::Div>,
+    label: &'static str,
+) -> gpui::Stateful<gpui::Div> {
+    strip.role(gpui::accesskit::Role::TabList).aria_label(label)
+}
+
+pub(crate) fn expose_tab(
+    chip: gpui::Stateful<gpui::Div>,
+    title: impl Into<SharedString>,
+    place: TabPlace,
+) -> gpui::Stateful<gpui::Div> {
+    chip.role(gpui::accesskit::Role::Tab)
+        .aria_label(title)
+        .aria_selected(place.selected)
+        .aria_position_in_set(place.index + 1)
+        .aria_size_of_set(place.count)
+}
+
+pub(crate) fn tab_close_label(title: &str) -> SharedString {
+    format!("Close {title}").into()
+}
+
+pub(crate) fn tab_close_button(
+    id: SharedString,
+    pill: bool,
+    title: &str,
+) -> gpui::Stateful<gpui::Div> {
     let ui = pane_colors();
     div()
         .id(id)
+        .role(gpui::accesskit::Role::Button)
+        .aria_label(tab_close_label(title))
         .flex_none()
         .size(px(TAB_CLOSE_SIZE))
         .flex()
@@ -619,7 +709,6 @@ pub enum PaneEvent {
     ToggleDetached {
         window: gpui::AnyWindowHandle,
     },
-    Remove,
     NewTab,
     OpenNewTabMenu,
     NewTabPreset(crate::app::pane_palette::Preset),
@@ -627,6 +716,7 @@ pub enum PaneEvent {
     ActiveSurfaceChanged,
     CloseRequested,
     CloseSurfaceRequested(Entity<crate::terminal::TerminalView>),
+    CloseViewRequested(gpui::EntityId),
     Split(crate::layout::SplitDirection),
     ToggleAgentSessions,
     OpenPaneMenu {
@@ -669,6 +759,7 @@ impl HeaderHoverMotion {
 
 pub struct Pane {
     pub(crate) detached: Option<crate::app::detached_panes::DetachedPanePlacement>,
+    pub(crate) restored_layout_id: Option<u64>,
     surfaces: Vec<PaneSurface>,
     active_surface: usize,
     attention: bool,
@@ -734,6 +825,7 @@ impl Pane {
         Self {
             surfaces,
             detached: None,
+            restored_layout_id: None,
             active_surface,
             attention: false,
             errored: false,
@@ -800,6 +892,7 @@ impl Pane {
         self.surfaces.len() < MAX_PANE_TABS
     }
 
+    #[cfg(test)]
     pub fn push_surface(&mut self, surface: PaneSurface, cx: &mut Context<Self>) {
         if let PaneSurface::Terminal(t) = &surface {
             Self::subscribe_terminal(t, cx);
@@ -810,6 +903,48 @@ impl Pane {
         self.tab_scroll.scroll_to_item(self.active_surface);
         cx.emit(PaneEvent::ActiveSurfaceChanged);
         cx.notify();
+    }
+
+    pub(crate) fn project_surfaces(
+        &mut self,
+        surfaces: Vec<PaneSurface>,
+        active: usize,
+        cx: &mut Context<Self>,
+    ) {
+        if surfaces.is_empty() {
+            return;
+        }
+        let same = self.surfaces.len() == surfaces.len()
+            && self
+                .surfaces
+                .iter()
+                .zip(&surfaces)
+                .all(|(old, new)| old.entity_id() == new.entity_id());
+        let mut changed = false;
+        if !same {
+            for surface in &surfaces {
+                let known = self
+                    .surfaces
+                    .iter()
+                    .any(|old| old.entity_id() == surface.entity_id());
+                if !known && let PaneSurface::Terminal(terminal) = surface {
+                    Self::subscribe_terminal(terminal, cx);
+                    Self::apply_terminal_render_config(terminal, &self.cached_config, cx);
+                }
+            }
+            self.surfaces = surfaces;
+            changed = true;
+        }
+        let active = active.min(self.surfaces.len() - 1);
+        if active != self.active_surface {
+            self.active_surface = active;
+            self.tab_scroll.scroll_to_item(active);
+            changed = true;
+        }
+        if changed {
+            cx.emit(PaneEvent::SurfacesChanged);
+            cx.notify();
+        }
     }
 
     pub fn activate_surface(&mut self, idx: usize, cx: &mut Context<Self>) {
@@ -831,30 +966,15 @@ impl Pane {
         }
         match crate::app::hosted_sessions::surface_terminal(&self.surfaces[idx]) {
             Some(terminal) => cx.emit(PaneEvent::CloseSurfaceRequested(terminal)),
-            None => self.remove_surface_at(idx, cx),
+            None => cx.emit(PaneEvent::CloseViewRequested(
+                crate::app::layout_bridge::surface_entity(&self.surfaces[idx]),
+            )),
         }
     }
 
-    pub(crate) fn remove_surface(
-        &mut self,
-        terminal: &Entity<crate::terminal::TerminalView>,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(idx) = self
-            .surfaces
-            .iter()
-            .position(|surface| surface.as_terminal() == Some(terminal))
-        {
-            self.remove_surface_at(idx, cx);
-        }
-    }
-
+    #[cfg(test)]
     pub(crate) fn remove_surface_at(&mut self, idx: usize, cx: &mut Context<Self>) {
-        if idx >= self.surfaces.len() {
-            return;
-        }
-        if self.surfaces.len() == 1 {
-            cx.emit(PaneEvent::Remove);
+        if idx >= self.surfaces.len() || self.surfaces.len() == 1 {
             return;
         }
         self.surfaces.remove(idx);
@@ -1010,6 +1130,8 @@ impl Pane {
             | TerminalEvent::Notice(_)
             | TerminalEvent::OpenMarkdownPath(_)
             | TerminalEvent::OpenCodePath { .. }
+            | TerminalEvent::OpenInBrowser { .. }
+            | TerminalEvent::LinkMenu { .. }
             | TerminalEvent::PickCodePath { .. }
             | TerminalEvent::TreeFileDropped { .. }
             | TerminalEvent::FontZoomChanged
@@ -1026,6 +1148,7 @@ impl Pane {
     fn surface_full_title(surface: &PaneSurface, cx: &App) -> String {
         match surface {
             PaneSurface::Markdown(md) => md.read(cx).title().to_string(),
+            PaneSurface::Browser(view) => view.read(cx).title(),
             PaneSurface::Terminal(t) => Self::terminal_surface_full_title(t, cx),
         }
     }
@@ -1033,6 +1156,7 @@ impl Pane {
     fn surface_title(surface: &PaneSurface, cx: &App) -> String {
         let raw = match surface {
             PaneSurface::Markdown(md) => md.read(cx).title().to_string(),
+            PaneSurface::Browser(view) => view.read(cx).title(),
             PaneSurface::Terminal(t) => Self::terminal_surface_title(t, cx),
         };
         truncate_surface_title(&raw)
@@ -1258,7 +1382,7 @@ impl Pane {
                     }
                 }),
             )
-            .on_click(move |e, w, cx| handler(e, w, cx))
+            .on_activate(move |e, w, cx| handler(e, w, cx))
             .active(|style| style.opacity(0.82));
 
         let visual = div()
@@ -1403,7 +1527,12 @@ impl Pane {
         self.surface().as_terminal()
     }
 
-    fn render_header(&self, show_actions: bool, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_header(
+        &self,
+        show_actions: bool,
+        content_group: &SharedString,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let ui = pane_colors();
 
         let has_attention = self.attention;
@@ -1567,6 +1696,9 @@ impl Pane {
                     .justify_end()
                     .gap(px(HEADER_GAP))
                     .h_full()
+                    .when(self.dimmed(), |element| {
+                        hide_until_hover(element, content_group)
+                    })
                     .child(self.render_end_section(cx))
                     .child(width_probe(self.tab_bar_actions_width.clone()))
             }))
@@ -1722,8 +1854,7 @@ impl Pane {
             }
         };
 
-        let mut strip = div()
-            .id("pane-tab-strip")
+        let mut strip = tab_list(div().id("pane-tab-strip"), PANE_TABS_LABEL)
             .flex()
             .flex_row()
             .items_center()
@@ -1732,9 +1863,19 @@ impl Pane {
             .overflow_x_scroll()
             .track_scroll(&self.tab_scroll);
 
+        let count = self.surfaces.len();
         for (index, surface) in self.surfaces.iter().enumerate() {
             let active = index == self.active_surface;
-            let full_title = Self::surface_full_title(surface, cx);
+            let sandboxed = match surface {
+                PaneSurface::Terminal(terminal) => terminal.read(cx).sandbox_request().is_some(),
+                _ => false,
+            };
+            let title = Self::surface_full_title(surface, cx);
+            let full_title = if sandboxed {
+                format!("{title}\n{SANDBOXED_TAB_TOOLTIP}")
+            } else {
+                title.clone()
+            };
             let label = Self::surface_title(surface, cx);
             let (resting, hovered) = if active {
                 (Some(rail_active), None)
@@ -1779,6 +1920,18 @@ impl Pane {
                     hovered,
                 )
             };
+            let chip = expose_tab(
+                chip,
+                title.clone(),
+                TabPlace {
+                    index,
+                    count,
+                    selected: active,
+                },
+            )
+            .when(sandboxed, |chip| {
+                chip.aria_description(SANDBOXED_TAB_TOOLTIP)
+            });
             let chip = chip
                 .on_drag(
                     SurfaceDrag {
@@ -1794,7 +1947,7 @@ impl Pane {
                         })
                     },
                 )
-                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                .on_activate(cx.listener(move |this, _: &ClickEvent, window, cx| {
                     this.activate_surface(index, cx);
                     this.focus_handle(cx).focus(window, cx);
                     cx.stop_propagation();
@@ -1814,7 +1967,7 @@ impl Pane {
                 })
                 .children(fit.label.then(|| {
                     if unified {
-                        unified_tab_label(text).child(Self::surface_full_title(surface, cx))
+                        unified_tab_label(text).child(title.clone())
                     } else {
                         div()
                             .flex_none()
@@ -1825,14 +1978,15 @@ impl Pane {
                             .child(label)
                     }
                 }))
+                .children((fit.label && sandboxed).then(|| sandbox_tab_marker(ui.muted)))
                 .children(fit.label.then(|| {
                     tab_close_button(
                         SharedString::from(format!("pane-{pane_id}-tab-close-{index}")),
                         unified && chip_radius.is_none(),
+                        &title,
                     )
-                    .invisible()
-                    .group_hover(group, |style| style.visible())
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                    .map(|button| hide_until_hover(button, &group))
+                    .on_activate(cx.listener(move |this, _: &ClickEvent, _window, cx| {
                         this.close_surface(index, cx);
                         cx.stop_propagation();
                     }))
@@ -1899,7 +2053,7 @@ impl Pane {
                 )
                 .delayed_tooltip(crate::ui_primitives::text_tooltip("Return to workspace"))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                .on_activate(cx.listener(|this, _: &ClickEvent, window, cx| {
                     this.toggle_detached(window, cx);
                     cx.stop_propagation();
                 }))
@@ -1956,13 +2110,14 @@ impl Pane {
                 None,
                 Some(rail_hover),
             )
+            .map(|button| expose_new_tab_button(button, menu_open))
             .when(self.new_tab_menu.is_none(), |button| {
-                button.delayed_tooltip(crate::ui_primitives::text_tooltip("New tab"))
+                button.delayed_tooltip(crate::ui_primitives::text_tooltip(NEW_PANE_TAB_LABEL))
             })
             .when(unified, |button| {
                 button.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             })
-            .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+            .on_activate(cx.listener(move |this, _: &ClickEvent, _window, cx| {
                 if menu_open {
                     this.new_tab_menu = None;
                     cx.notify();
@@ -2003,15 +2158,11 @@ impl Pane {
                         })
                         .bg(ui.border)
                 }))
-                .child(
-                    div()
-                        .h_full()
-                        .flex_none()
-                        .when(self.dimmed(), |element| {
-                            hide_until_hover(element, &content_group)
-                        })
-                        .child(self.render_header(fit.actions, cx)),
-                );
+                .child(div().h_full().flex_none().child(self.render_header(
+                    fit.actions,
+                    &content_group,
+                    cx,
+                )));
         }
         Some(bar.into_any_element())
     }
@@ -2103,6 +2254,7 @@ impl Focusable for Pane {
         match self.surface() {
             PaneSurface::Terminal(t) => t.read(cx).focus_handle(cx),
             PaneSurface::Markdown(m) => m.read(cx).focus_handle(cx),
+            PaneSurface::Browser(view) => view.read(cx).focus_handle(cx),
         }
     }
 }
@@ -2116,8 +2268,17 @@ impl Render for Pane {
         self.backdrop = crate::window_chrome::window_backdrop(&self.cached_config, window);
         let terminal_selected = matches!(self.surface(), PaneSurface::Terminal(_));
         let body = match self.surface() {
-            PaneSurface::Terminal(t) => t.clone().cached(cached_surface_style()).into_any_element(),
+            PaneSurface::Terminal(t) => {
+                crate::ui_primitives::view_cache::cached_view(t.clone(), cached_surface_style())
+                    .into_any_element()
+            }
             PaneSurface::Markdown(m) => m.clone().into_any_element(),
+            PaneSurface::Browser(view) => {
+                let corners = self.card_shape().page_corners();
+                view.update(cx, |view, _| view.set_corners(corners));
+                crate::ui_primitives::view_cache::cached_view(view.clone(), cached_surface_style())
+                    .into_any_element()
+            }
         };
         let theme = crate::theme::active_theme();
         let card_background = pane_card_background(&theme, self.backdrop, terminal_selected);
@@ -2782,13 +2943,11 @@ mod tests {
         let pane = tabbed_pane(1, cx);
         let requested = std::rc::Rc::new(std::cell::Cell::new(false));
         let requested_for_sub = requested.clone();
-        let removed = std::rc::Rc::new(std::cell::Cell::new(false));
-        let removed_for_sub = removed.clone();
         cx.update(|_, cx| {
-            cx.subscribe(&pane, move |_, event: &PaneEvent, _| match event {
-                PaneEvent::CloseRequested => requested_for_sub.set(true),
-                PaneEvent::Remove => removed_for_sub.set(true),
-                _ => {}
+            cx.subscribe(&pane, move |_, event: &PaneEvent, _| {
+                if matches!(event, PaneEvent::CloseRequested) {
+                    requested_for_sub.set(true);
+                }
             })
             .detach();
         });
@@ -2797,10 +2956,6 @@ mod tests {
         assert!(
             requested.get(),
             "closing the last tab asks the owner to close the pane"
-        );
-        assert!(
-            !removed.get(),
-            "no removal happens before the owner decides"
         );
         assert_eq!(tab_state(&pane, cx), (1, 0));
     }
@@ -3128,6 +3283,130 @@ mod tests {
                 new_tab: false,
                 label: false,
             }
+        );
+    }
+
+    #[test]
+    fn the_pane_tabs_are_a_tab_list_whose_tabs_select_and_close_by_name() {
+        use crate::ui_primitives::AccessibleControlExt as _;
+        use gpui::accesskit::{Action, Node, Role};
+        use gpui::{InteractiveElement as _, div};
+        fn exposed<E: gpui::Element>(element: &E) -> (Role, Node) {
+            let role = gpui::Element::a11y_role(element).expect("a role");
+            let mut node = Node::new(role);
+            gpui::Element::write_a11y_info(element, &mut node);
+            (role, node)
+        }
+        let (role, node) = exposed(&super::tab_list(
+            div().id("pane-tab-strip"),
+            super::PANE_TABS_LABEL,
+        ));
+        assert_eq!(role, Role::TabList);
+        assert_eq!(node.label(), Some(super::PANE_TABS_LABEL));
+        let titles = ["~/dev/paneflow", "Claude Code", "cargo test"];
+        for (index, title) in titles.into_iter().enumerate() {
+            let selected = index == 1;
+            let place = super::TabPlace {
+                index,
+                count: titles.len(),
+                selected,
+            };
+            let chip = super::expose_tab(
+                super::unified_tab_chip("chip".into(), "group".into(), selected, None),
+                title,
+                place,
+            )
+            .on_activate(|_, _, _| {});
+            let (role, node) = exposed(&chip);
+            assert_eq!(role, Role::Tab, "{title}");
+            assert_eq!(node.label(), Some(title));
+            assert_eq!(node.is_selected(), Some(selected), "{title}");
+            assert_eq!(node.position_in_set(), Some(index + 1), "{title}");
+            assert_eq!(node.size_of_set(), Some(titles.len()), "{title}");
+            assert!(node.supports_action(Action::Click), "{title}");
+            let close =
+                super::tab_close_button("close".into(), false, title).on_activate(|_, _, _| {});
+            let (role, node) = exposed(&close);
+            assert_eq!(role, Role::Button, "{title}");
+            assert_eq!(node.label(), Some(format!("Close {title}").as_str()));
+            assert!(node.supports_action(Action::Click), "{title}");
+        }
+    }
+
+    #[test]
+    fn the_pane_plus_is_a_named_button_that_reports_its_menu() {
+        use crate::ui_primitives::AccessibleControlExt as _;
+        use gpui::accesskit::{Action, Node, Role};
+        use gpui::{InteractiveElement as _, div};
+        for open in [false, true] {
+            let button =
+                super::expose_new_tab_button(div().id("plus"), open).on_activate(|_, _, _| {});
+            let role = gpui::Element::a11y_role(&button).expect("a role");
+            let mut node = Node::new(role);
+            gpui::Element::write_a11y_info(&button, &mut node);
+            assert_eq!(role, Role::Button);
+            assert_eq!(node.label(), Some(super::NEW_PANE_TAB_LABEL));
+            assert_eq!(node.is_expanded(), Some(open));
+            assert!(node.supports_action(Action::Click));
+        }
+    }
+
+    struct HiddenCloseHarness {
+        selected: usize,
+        closed: usize,
+    }
+
+    impl gpui::Render for HiddenCloseHarness {
+        fn render(
+            &mut self,
+            _window: &mut gpui::Window,
+            cx: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            use crate::ui_primitives::AccessibleControlExt as _;
+            use gpui::{InteractiveElement as _, ParentElement as _, Styled as _, div, px};
+            let group: gpui::SharedString = "harness-tab-group".into();
+            div().size_full().p(px(40.)).child(
+                super::unified_tab_chip("chip".into(), group.clone(), false, None)
+                    .w(px(200.))
+                    .on_activate(cx.listener(|this, _, _, cx| {
+                        this.selected += 1;
+                        cx.notify();
+                    }))
+                    .child(div().flex_1())
+                    .child(
+                        super::hide_until_hover(
+                            super::tab_close_button("close".into(), false, "zsh"),
+                            &group,
+                        )
+                        .debug_selector(|| "hidden-close".into())
+                        .on_activate(cx.listener(|this, _, _, cx| {
+                            this.closed += 1;
+                            cx.stop_propagation();
+                            cx.notify();
+                        })),
+                    ),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn a_close_button_hidden_until_hover_still_answers_a_press_at_its_center(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = cx.add_window_view(|_, _| HiddenCloseHarness {
+            selected: 0,
+            closed: 0,
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let close = cx
+            .debug_bounds("hidden-close")
+            .expect("the close button is laid out while hidden");
+        cx.simulate_click(close.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(
+            view.read_with(cx, |harness, _| (harness.selected, harness.closed)),
+            (0, 1),
+            "a click synthesized at the hidden close button closes the tab and does not select it"
         );
     }
 }

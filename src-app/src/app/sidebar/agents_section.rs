@@ -12,6 +12,7 @@ use super::lane::{mark_shimmer_drawn, render_lane, render_status_badge};
 use super::*;
 use crate::agent_launcher::TerminalAgent;
 use crate::app::workspace_ops::WorkspaceFocusTarget;
+use crate::ui_primitives::AccessibleControlExt as _;
 use crate::ui_primitives::action_menu::ActionMenu;
 use crate::ui_primitives::scroll_edge_fade::{
     EdgeFadeLine, EdgeFadeSurface, edge_faded, scroll_edge_fades,
@@ -659,7 +660,7 @@ pub(super) fn agent_surface_location(
                     let surface_idx = pane.read(cx).surfaces().iter().position(|surface| {
                         surface
                             .as_terminal()
-                            .is_some_and(|terminal| terminal.entity_id().as_u64() == surface_id)
+                            .is_some_and(|terminal| terminal.read(cx).surface_id() == surface_id)
                     })?;
                     Some((workspace_idx, pane, surface_idx))
                 })
@@ -710,7 +711,7 @@ fn render_agents_header(
                 .role(Role::Button)
                 .aria_label("Agents")
                 .aria_expanded(!collapsed)
-                .on_click(move |_, window, cx| on_toggle(window, cx))
+                .on_activate(move |_, window, cx| on_toggle(window, cx))
                 .child(chevron)
                 .child("Agents"),
         )
@@ -943,7 +944,7 @@ fn render_agent_row(
         .when_some(title_tooltip, |shell, title| {
             shell.delayed_tooltip(crate::ui_primitives::text_tooltip(title))
         })
-        .on_click(move |_, window, cx| {
+        .on_activate(move |_, window, cx| {
             cx.stop_propagation();
             on_pick(surface_id, window, cx);
         })
@@ -1509,7 +1510,7 @@ impl PaneFlowApp {
         .aria_expanded(open)
         .delayed_tooltip(crate::ui_primitives::text_tooltip("Customize agent rows"))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_click(cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
+        .on_activate(cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
             this.agents_display_menu_open = !open;
             cx.notify();
         }))
@@ -2278,7 +2279,7 @@ mod tests {
         for (index, title) in tabs.iter().enumerate() {
             let terminal =
                 cx.new(|cx| TerminalView::display_only_for_test(id * 10 + index as u64, cx));
-            surfaces.push(terminal.entity_id().as_u64());
+            surfaces.push(terminal.read_with(cx, |view, _| view.surface_id()));
             let pane = cx.new(|cx| Pane::new(terminal, id, cx));
             match workspace.as_mut() {
                 None => workspace = Some(Workspace::with_id(id, name, pane)),
@@ -2733,7 +2734,7 @@ mod tests {
         let cx = cx.add_empty_window();
         let (workspace, surfaces) = workspace_with_agents(cx, 1, "paneflow", &["a", "b"]);
         let second_terminal = cx.new(|cx| TerminalView::display_only_for_test(99, cx));
-        let second_surface = second_terminal.entity_id().as_u64();
+        let second_surface = second_terminal.read_with(cx, |view, _| view.surface_id());
         let pane = workspace.tabs()[1].collect_panes()[0].clone();
         cx.update(|_, cx| {
             pane.update(cx, |pane, cx| {

@@ -19,6 +19,7 @@ keyboard. Find the default shortcuts below, then use the names in the
 - Split a pane: `Cmd/Ctrl+Shift+D` or `Cmd/Ctrl+Shift+E`.
 - Focus a neighboring pane: `Alt+Arrow`.
 - Select a workspace: `Cmd/Ctrl+1-9`.
+- Open a project file: `Cmd/Ctrl+P`.
 - Reach the next waiting agent: `Cmd/Ctrl+Shift+J`.
 - Move between shell prompts: `Cmd/Ctrl+Shift+Up/Down`.
 
@@ -84,6 +85,7 @@ pane. Search actions apply while the corresponding search is active.
 | App views | `toggle_files_sidebar` | `Cmd/Ctrl+Alt+F` |
 | App views | `toggle_diff_dock` | `Cmd/Ctrl+Alt+B` |
 | App views | `toggle_diff_dock_maximize` | `Cmd/Ctrl+Alt+M` |
+| App views | `open_file_finder` | `Cmd/Ctrl+P` |
 | App views | `open_command_palette` | `Cmd/Ctrl+Shift+P` |
 | App views | `open_settings` | `Cmd/Ctrl+,` |
 | Dock (outside terminals, text fields, and the code editor) | `diff_new_file_tab` | `Cmd/Ctrl+G` |
@@ -124,6 +126,12 @@ pane. Search actions apply while the corresponding search is active.
 | Markdown pane | `markdown_find_next` | `Enter` |
 | Markdown pane | `markdown_find_prev` | `Shift+Enter` |
 | Markdown pane | `markdown_find_dismiss` | `Escape` |
+| Browser tab | `toggle_developer_tools` | `F12` |
+| Browser tab | `toggle_developer_tools` | `Cmd+Alt+I (macOS)` |
+| Browser tab | `toggle_developer_tools` | `Ctrl+Shift+I (Linux, Windows)` |
+| Browser tab | `show_developer_console` | `Cmd+Alt+J (macOS)` |
+| Browser tab | `inspect_element` | `Cmd+Alt+C (macOS)` |
+| Browser tab | `inspect_element` | `Ctrl+Shift+C (Linux, Windows)` |
 | Application | `quit` | `Cmd/Ctrl+Q` |
 
 ### Actions without a default shortcut
@@ -136,6 +144,7 @@ pane. Search actions apply while the corresponding search is active.
 | Terminal pane | `fork_conversation` | Fork the agent conversation into a split. |
 | Terminal pane | `accept_conversation_notice` | Run the action of the pane's conversation notice. |
 | Terminal pane | `dismiss_conversation_notice` | Dismiss the pane's conversation notice. |
+| Browser tab | `show_developer_console` | Open the developer tools on the Console panel. On Linux and Windows `Ctrl+Shift+J` already jumps to the next waiting agent, so this action has no default there. |
 
 `jump_next_waiting` goes through the agents that need you, in the order of
 the sidebar's Agents section: agents waiting for input first, then agents in
@@ -144,7 +153,25 @@ most recent first within each group. It covers every workspace, the active
 space first, whether the Agents section is shown, collapsed, or hidden, and
 wraps around at the end. After `focus_workspaces_sidebar`, the arrow keys,
 `Home`, and `End` move through the workspace tree and on into the Agents
-section, and `Enter` opens the selected agent's pane.
+section, and `Enter` opens the selected agent's pane. `Shift+F10`, or the
+Menu key on keyboards that have one, opens the context menu of the selected
+workspace or tab, the same menu as a right click, and the arrow keys,
+`Enter`, and `Escape` work inside it.
+
+`open_file_finder` applies outside terminal panes and text fields. It
+lists the files you opened recently and searches the whole project, then
+opens the file you pick in the dock. `toggle_diff_dock` opens and closes
+the Changes dock, like the toggle at the right of the title bar.
+
+`open_workspace_in_webstorm` replaced `open_workspace_in_windsurf` on
+`Ctrl+Alt+W` in 0.20.0. A custom binding to `open_workspace_in_windsurf`
+no longer resolves: rebind it to `open_workspace_in_webstorm`.
+
+In a file tab, the code editor has keys of its own that are not actions
+in the table: `Cmd+F` on macOS and `Ctrl+F` on Linux and Windows open the
+find bar, `Cmd/Ctrl+Shift+M` comments the selection or the caret's line,
+and `Cmd/Ctrl+Enter` sends that comment to an agent. See
+[features](/docs/features).
 
 `next_space` and `previous_space` go through `Default` and then the spaces
 in their `paneflow.json` order, and wrap around at the end. They do nothing

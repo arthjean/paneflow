@@ -15,11 +15,13 @@ const LOCAL_SEARCH_DEBOUNCE_MS: u64 = 80;
 
 impl TerminalView {
     pub(super) fn clear_scroll_history(&mut self, cx: &mut Context<Self>) {
+        self.stop_scroll_motion();
         self.terminal.session_backend().clear_history();
         cx.notify();
     }
 
     pub(super) fn reset_terminal(&mut self, cx: &mut Context<Self>) {
+        self.stop_scroll_motion();
         self.terminal.session_backend().reset_terminal();
         cx.notify();
     }
@@ -220,6 +222,17 @@ impl TerminalView {
             if self.search_native_navigation_in_flight == Some(state.navigation_generation) {
                 self.search_native_navigation_in_flight = None;
             }
+            let moved_to = state.selected_match.as_ref().filter(|selected| {
+                self.search_native_snapshot
+                    .as_ref()
+                    .is_none_or(|previous| previous.selected_match.as_ref() != Some(*selected))
+            });
+            if let Some(selected) = moved_to
+                && self.stop_scroll_motion()
+            {
+                self.terminal.session_backend().scroll_to_match(selected);
+                self.terminal.dirty = true;
+            }
             self.search_native_snapshot = Some(state);
             return;
         }
@@ -408,6 +421,7 @@ impl TerminalView {
             .session_backend()
             .select_native_search(previous, generation)
         {
+            self.stop_scroll_motion();
             self.search_native_navigation_queue.pop_front();
             self.search_native_navigation_generation = generation;
             self.search_native_navigation_in_flight = Some(generation);
@@ -419,8 +433,9 @@ impl TerminalView {
     }
 
     fn scroll_to_current_match(&mut self) {
-        if let Some(m) = self.search_matches.get(self.search_current) {
-            self.terminal.session_backend().scroll_to_match(m);
+        if let Some(m) = self.search_matches.get(self.search_current).cloned() {
+            self.stop_scroll_motion();
+            self.terminal.session_backend().scroll_to_match(&m);
         }
     }
 }

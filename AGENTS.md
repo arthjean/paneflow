@@ -8,7 +8,7 @@ shipping targets. This file is the canonical instruction source for every agent;
 ## Gates you must not skip
 
 Run from the repository root. The toolchain is pinned in `rust-toolchain.toml`
-(1.98.0), so do not add `+stable` or `+nightly`.
+(1.100.0), so do not add `+stable` or `+nightly`.
 
 ```bash
 cargo fmt --check                                   # mandatory before commit and push
@@ -19,6 +19,10 @@ bash scripts/check-workflows.sh                     # when .github/** changes: e
 uvx zizmor@1.32.0 --config .github/zizmor.yml --min-severity high .github   # when .github/** changes: the Workflow audit job; set GH_TOKEN for the online audits
 bash scripts/test-ci-scripts.sh                     # when a CI script changes: runs the scripts against fixtures
 bash scripts/check-test-wallclock.sh                # when a test changes: no new wall-clock budget
+cargo nextest run --manifest-path crates/paneflow-browser-host/Cargo.toml --locked --profile ci   # when the browser host or a crate it depends on changes, after scripts/fetch-cef.sh; fmt --check and clippy --all-targets --locked run against the same manifest
+bash scripts/sandbox-matrix.sh                      # when crates/paneflow-host/src/sandbox/** changes: the sandbox tests on each distribution's own kernel, in throwaway KVM machines (Linux host with /dev/kvm and podman; about 10 minutes)
+bash scripts/sandbox-matrix.sh --suite identity     # when crates/paneflow-peer/** or crates/paneflow-host/src/peer.rs changes: the caller identity tests on Ubuntu 22.04 (5.15, the SO_PEERCRED fallback) and 24.04 (6.8, SO_PEERPIDFD), plain and with /proc hidepid=2
+bash scripts/sandbox-matrix.sh --suite runtime-package --runtime-deb <paneflow-browser-runtime-<version>_*.deb>   # when packaging/browser-runtime/** or scripts/package-browser-runtime.sh changes: on Ubuntu 24.04 the package's AppArmor profile loads, a copy under the home gets no user namespace, and purging the package unloads the profile
 ```
 
 **`cargo fmt --check` before every `git commit` and every `git push` that
@@ -145,24 +149,70 @@ the two you did.
   vocabulary. A guard test
   (`terminal/types.rs::alacritty_is_absent_from_the_app_crate`) fails if a
   second engine reappears.
+- **Chromium lives in one crate outside the workspace.** CEF is linked only by
+  `crates/paneflow-browser-host`, which `Cargo.toml` excludes from the
+  workspace: it has its own lockfile, its own `.config/nextest.toml` and its
+  own CI job, `Browser host (Linux x86_64)`. `scripts/fetch-cef.sh` places the
+  archive pinned by `native/cef/manifest.toml` and unpacks it where
+  `.cargo/config.toml` points `CEF_PATH`. The host patches in a vendored
+  `download-cef` (`crates/paneflow-browser-host/vendor/`, see its manifest
+  header) that refuses to download, so a build without the archive fails
+  naming `scripts/fetch-cef.sh` instead of fetching one the manifest does not
+  pin. The window talks to the host only
+  through `crates/paneflow-browser-proto` and `crates/paneflow-browser-client`,
+  and a guard test in the protocol crate fails if any workspace manifest names
+  `cef`. Its gates are the three host lines under "Gates you must not skip",
+  run with `--manifest-path crates/paneflow-browser-host/Cargo.toml`, and a
+  change to the host's dependencies updates its own `Cargo.lock`. The host
+  and CEF ship to users as a separately signed runtime, never inside the
+  application packages: `.github/workflows/browser-runtime.yml` builds it on a
+  `browser-runtime-v<semver>` tag through `scripts/build-browser-runtime.sh`,
+  and `crates/paneflow-browser-runtime` downloads, verifies and swaps it. A
+`.deb` or `.rpm` installation reads it instead from the root-owned system
+package `paneflow-browser-runtime-<version>` under
+`/usr/lib/paneflow/browser-runtime/`, which `scripts/package-browser-runtime.sh`
+builds from the tested archive and whose AppArmor profile is the only
+user-namespace grant Paneflow ships; the window installs it through
+`crates/paneflow-packagekit` after the user confirms and never writes under
+`/usr/lib` itself. The
+  Linux engine is CEF built from source by `.github/workflows/cef-bump.yml`,
+  without UnRAR or fft2d, from the commit, GN arguments
+  (`native/cef/gn-defines/`) and patches (`native/cef/patches/series`) tracked
+  under `native/cef/`: never pin an upstream Linux CEF archive, which the
+  runtime release refuses. That workflow builds each CEF version once, on one
+  ephemeral Scaleway instance it deletes afterwards, and opens the pull
+  request that pins it; the pull request's `browser_runtime_linux` job checks
+  the published build instead of building it again. Change the GN arguments
+  or a patch, then dispatch it with `recipe_repin`. Both the build and that
+  job refuse a forbidden component of `native/cef/forbidden-components.tsv` in
+  the build graph or in `libcef.so`, and judge `scripts/cef-license-audit.py`'s
+  verdict on the build graph; the runtime is not published while
+  `native/cef/license-audit.toml` says anything but `compatible`. Browser
+  support is validated on Linux only.
 - **One git implementation: the `git` CLI.** Every git read and write spawns
-  the user's `git` through `src-app/src/git_command.rs`, and a background read
+  the user's `git` through `crates/paneflow-git/src/command.rs`, and a background read
   uses `GitProfile::Probe`. Do not add libgit2, gitoxide (`gix`) or a
   hand-written reader of git's on-disk formats: an in-process engine was built
   and withdrawn in November 2026 (tag `archive/gix-engine`) because a second
   implementation trails git. ARCHITECTURE.md, "Git goes through the git CLI",
   has the reasons and the Windows residual that the CLI keeps (#124).
+  The window, the worker and the CLI share that crate: the worktree record
+  checks (owner marker, admin directory) in `worktree.rs` and the
+  plan, create and roll back sequence in `worktree_plan.rs`. A `worktree`
+  request on `workspace.up` or `surface.split` is created by whichever process
+  serves the call, which removes every worktree it created when the layout
+  refuses the call; `paneflow up` only plans locally for `--dry-run`.
 - **The render thread never blocks.** No synchronous file I/O, git subprocess,
   or recursive directory walk on the GPUI main thread. Push that work through
   `smol::unblock` or the bootstrap path.
-- **Three embedded helper binaries have hard size caps** enforced by
+- **Two embedded helper binaries have hard size caps** enforced by
   `scripts/check-helper-sizes.sh` in the `Tests (Linux x86_64)` job:
-  `paneflow-shim` 512 KiB, `paneflow-ai-hook` ~375 KB, `paneflow-mcp` 512 KiB,
-  and the combined cap the script reads from `src-app/build.rs`. They build
+  `paneflow-shim` 512 KiB and `paneflow-ai-hook` 375 KiB, plus the combined
+  cap the script reads from `src-app/build.rs` (908,288 B, their sum). They build
   under the `release-min` profile with every build of `paneflow-app`, so run
   the script after `cargo nextest run` on Linux x86_64 to measure them locally.
   Do not add heavy dependencies to them; `toml_edit`, for instance, is
-  deliberately confined to `paneflow-mcp-install`.
+  deliberately confined to `paneflow-agent-integrations`.
 - **GPUI is pinned to an exact upstream Zed revision** across every `rev` value
   in `src-app/Cargo.toml`, dev-dependencies included, and `gpui_platform` must keep
   `features = ["font-kit"]` or macOS renders empty glyph bitmaps. Linux's
@@ -181,6 +231,12 @@ the two you did.
   `delayed_tooltip` or `tooltip` on one of them: the page panics with
   "calling tooltip more than once on the same element" the first time it
   draws. Pass the wording you want as the label instead.
+- **A view that swaps a child out must not ask that child whether to.**
+  State a child entity records in its own `render`, such as
+  `TextInput::focused_since`, stays stale while the child is not drawn. A
+  parent that hides the child on that state never draws it again, and GPUI
+  drops the focus of an undrawn handle. Read `focus_handle.is_focused(window)`
+  instead; the browser address field broke this way on 2026-11-25.
 - **A rounded card does not clip its rows to its corners.** GPUI's
   `overflow_hidden` clips to a rectangle, so the hover fill of a row that
   touches a card's edge bleeds past the rounded corners. Build hoverable
@@ -223,6 +279,11 @@ and worker, and ignores a `PANEFLOW_SOCKET_PATH` it does not own unless
 tag's host and worker outlive the window: stop them with
 `PANEFLOW_HOME=~/.paneflow-dev-<name> target/debug/paneflow serve stop` and
 `... host stop` before trashing the home.
+Never stop a Paneflow process by name (`pkill paneflow-host`, `pkill -f
+"paneflow-host serve"`, `killall paneflow`): the installed app's host and
+worker carry the same names, and killing them ends every live pane of the
+user, the agent's own shell included. This happened on 2026-11-23. Stop a dev
+instance through its home's `stop` command or by the PID you started.
 
 Put unit tests beside the module when the logic is self-contained; keep broader
 UI and layout checks in `src-app/tests/`. Name tests descriptively, for example
@@ -261,8 +322,10 @@ when the run ends.
 subdirectory, is local, untracked evidence and review scratch space: never
 assume another agent can read it, and a tracked document that names such a path
 must state that it is local evidence. When you implement a PRD in a separate
-worktree, Arthur still reads the copy in `C:\dev\paneflow`: copy every status
-change and every ticked acceptance criterion back to both files there.
+worktree, Arthur still reads the copy in the main checkout (`C:\dev\paneflow`
+on Windows, `~/dev/paneflow` on Linux): copy every status change and every
+ticked acceptance criterion back to both files there, a review verdict
+included, before you report the work done.
 
 ## No comments in source code
 

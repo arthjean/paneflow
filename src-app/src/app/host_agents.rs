@@ -638,7 +638,7 @@ impl PaneFlowApp {
                     pane.read(cx).terminals().cloned().collect();
                 let mut pane_changed = false;
                 for tv in terminals {
-                    let surface_id = tv.entity_id().as_u64();
+                    let surface_id = tv.read(cx).surface_id();
                     let observed =
                         host_observed_agent(self.host_agents.row(&tv.read(cx).terminal.session_id));
                     if let Some(agent) = observed {
@@ -742,7 +742,7 @@ impl PaneFlowApp {
                 pane.read(cx)
                     .terminals()
                     .find(|terminal| &terminal.read(cx).terminal.session_id == session)
-                    .map(|terminal| (ws.id, terminal.entity_id().as_u64()))
+                    .map(|terminal| (ws.id, terminal.read(cx).surface_id()))
             })
         })
     }
@@ -818,7 +818,7 @@ impl PaneFlowApp {
                     self.surfaces_under_user_eye(workspace_id, cx).as_ref(),
                     Some(surface_id),
                 ) || workspace.muted,
-                cx.background_executor().clone(),
+                cx,
             );
         }
         self.sync_attention(cx);
@@ -898,16 +898,16 @@ impl PaneFlowApp {
             &config,
             seen,
             Some(surface_id),
-            executor,
+            cx,
         );
     }
 
-    fn surface_pane_title(&self, surface_id: u64, cx: &gpui::App) -> Option<String> {
+    pub(crate) fn surface_pane_title(&self, surface_id: u64, cx: &gpui::App) -> Option<String> {
         self.workspaces.iter().find_map(|ws| {
             ws.collect_panes().iter().find_map(|pane| {
                 pane.read(cx)
                     .terminals()
-                    .find(|terminal| terminal.entity_id().as_u64() == surface_id)
+                    .find(|terminal| terminal.read(cx).surface_id() == surface_id)
                     .map(|terminal| crate::pane::Pane::terminal_surface_title(terminal, cx))
             })
         })
@@ -1341,6 +1341,7 @@ mod tests {
                 app: "terraform".to_string(),
                 title: String::new(),
                 message: "Apply the plan?".to_string(),
+                turns: 0,
             },
         });
         worker.apply_core_snapshot(&[host_row]);

@@ -1,0 +1,53 @@
+diff --git a/third_party/tflite/BUILD.gn b/third_party/tflite/BUILD.gn
+index b2e9f96c9c..325e693de7 100644
+--- a/third_party/tflite/BUILD.gn
++++ b/third_party/tflite/BUILD.gn
+@@ -326,7 +326,6 @@ if (!use_litert_tflite) {
+       "src/tensorflow/lite/core/kernels/register.h",
+       "src/tensorflow/lite/kernels/atan2.cc",
+       "src/tensorflow/lite/kernels/atan2_custom.cc",
+-      "src/tensorflow/lite/kernels/audio_spectrogram.cc",
+       "src/tensorflow/lite/kernels/bitcast.cc",
+       "src/tensorflow/lite/kernels/bitwise_xor.cc",
+       "src/tensorflow/lite/kernels/broadcast_args.cc",
+@@ -630,8 +629,6 @@ if (!use_litert_tflite) {
+       "src/tensorflow/lite/kernels/internal/reference/tanh.h",
+       "src/tensorflow/lite/kernels/internal/runtime_shape.cc",
+       "src/tensorflow/lite/kernels/internal/runtime_shape.h",
+-      "src/tensorflow/lite/kernels/internal/spectrogram.cc",
+-      "src/tensorflow/lite/kernels/internal/spectrogram.h",
+       "src/tensorflow/lite/kernels/internal/strided_slice_logic.h",
+       "src/tensorflow/lite/kernels/internal/tensor.h",
+       "src/tensorflow/lite/kernels/internal/tensor_ctypes.cc",
+@@ -651,7 +648,6 @@ if (!use_litert_tflite) {
+     ]
+ 
+     deps = [
+-      ":fft2d_deps",
+       ":tflite_kernel_common_headers",
+       ":tflite_public_headers",
+       "//third_party/abseil-cpp:absl",
+@@ -799,7 +795,6 @@ if (!use_litert_tflite) {
+       "src/tensorflow/lite/kernels/resize_nearest_neighbor.cc",
+       "src/tensorflow/lite/kernels/reverse.cc",
+       "src/tensorflow/lite/kernels/reverse_sequence.cc",
+-      "src/tensorflow/lite/kernels/rfft2d.cc",
+       "src/tensorflow/lite/kernels/rng_bit_generator.cc",
+       "src/tensorflow/lite/kernels/rng_util.cc",
+       "src/tensorflow/lite/kernels/round.cc",
+@@ -843,7 +838,6 @@ if (!use_litert_tflite) {
+ 
+     deps = [
+       ":buildflags",
+-      ":fft2d_deps",
+       ":tflite_kernel_common_headers",
+       ":tflite_kernel_internals",
+       ":tflite_kernel_util",
+@@ -1377,7 +1371,6 @@ if (!use_litert_tflite) {
+       ":tflite_core_c",
+       "//third_party/abseil-cpp:absl",
+       "//third_party/farmhash",
+-      "//third_party/fft2d",
+       "//third_party/fp16",
+       "//third_party/gemmlowp",
+       "//third_party/neon_2_sse",

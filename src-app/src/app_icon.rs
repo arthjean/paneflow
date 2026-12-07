@@ -15,7 +15,7 @@ const PREVIEW_DENSE_SCALE: f32 = 1.75;
 const PREVIEW_SIZE: u32 = 64;
 const PREVIEW_MEDIUM_SIZE: u32 = 96;
 const PREVIEW_DENSE_SIZE: u32 = 128;
-const GLASS_PREVIEW_SLUG: &str = "glass";
+const INSTALLED_PREVIEW_SLUG: &str = "duo";
 const X11_ICON_SIZE: u32 = 128;
 #[cfg(any(target_os = "windows", test))]
 const BITMAP_SIZES: [u32; 7] = [16, 24, 32, 48, 64, 96, 128];
@@ -37,7 +37,7 @@ static SHORTCUTS_SYNCED: AtomicBool = AtomicBool::new(false);
 
 fn code(icon: AppIcon) -> u8 {
     match icon {
-        AppIcon::Glass => 0,
+        AppIcon::Duo => 0,
         AppIcon::Black => 1,
         AppIcon::White => 2,
         AppIcon::BlackSolid => 3,
@@ -58,10 +58,11 @@ fn code(icon: AppIcon) -> u8 {
         AppIcon::Blueprint => 18,
         AppIcon::Chip => 19,
         AppIcon::Nostalgia => 20,
+        AppIcon::Glass => 21,
     }
 }
 
-#[cfg(any(target_os = "windows", target_os = "linux"))]
+#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
 fn applied() -> AppIcon {
     let applied = APPLIED.load(Ordering::Relaxed);
     AppIcon::ALL
@@ -73,7 +74,8 @@ fn applied() -> AppIcon {
 
 fn asset_slug(icon: AppIcon) -> Option<&'static str> {
     match icon {
-        AppIcon::Glass => None,
+        AppIcon::Duo => None,
+        AppIcon::Glass => Some("glass"),
         AppIcon::Black => Some("black"),
         AppIcon::White => Some("white"),
         AppIcon::BlackSolid => Some("black-solid"),
@@ -153,7 +155,7 @@ pub(crate) fn preview_asset(icon: AppIcon, scale_factor: f32) -> String {
     } else {
         PREVIEW_SIZE
     };
-    bitmap_asset(asset_slug(icon).unwrap_or(GLASS_PREVIEW_SLUG), size)
+    bitmap_asset(asset_slug(icon).unwrap_or(INSTALLED_PREVIEW_SLUG), size)
 }
 
 pub(crate) fn window_icon(icon: AppIcon) -> Option<Arc<image::RgbaImage>> {
@@ -189,7 +191,11 @@ pub(crate) fn apply(icon: AppIcon, cx: &mut gpui::App) {
     if changed || first {
         linux::sync_desktop_entry();
     }
-    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    #[cfg(target_os = "macos")]
+    if changed || first {
+        macos::sync_dock_tile();
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
     let _ = first;
     if !changed {
         return;
@@ -375,9 +381,32 @@ mod windows {
 #[cfg(target_os = "macos")]
 #[allow(unexpected_cfgs)]
 mod macos {
+    use std::sync::Mutex;
+
     use objc::runtime::Object;
     use objc::{class, msg_send, sel, sel_impl};
     use paneflow_config::schema::AppIcon;
+
+    static DOCK_TILE_SYNC: Mutex<()> = Mutex::new(());
+
+    fn publish_the_applied_icon() {
+        let Ok(_exclusive) = DOCK_TILE_SYNC.lock() else {
+            return;
+        };
+        paneflow_dock_tile::publish(super::asset_slug(super::applied()));
+    }
+
+    pub(super) fn sync_dock_tile() {
+        if cfg!(debug_assertions) {
+            return;
+        }
+        let spawned = std::thread::Builder::new()
+            .name("paneflow-app-icon".into())
+            .spawn(publish_the_applied_icon);
+        if let Err(err) = spawned {
+            log::warn!("Could not start the app icon Dock tile sync: {err}");
+        }
+    }
 
     pub(super) fn apply(icon: AppIcon) {
         let file = super::asset_slug(icon)
@@ -584,9 +613,9 @@ mod tests {
     }
 
     #[test]
-    fn glass_keeps_the_installed_icon() {
-        assert_eq!(asset_slug(AppIcon::Glass), None);
-        assert!(window_icon(AppIcon::Glass).is_none());
+    fn duo_keeps_the_installed_icon() {
+        assert_eq!(asset_slug(AppIcon::Duo), None);
+        assert!(window_icon(AppIcon::Duo).is_none());
     }
 
     #[test]

@@ -27,6 +27,7 @@ use super::path_picker::{PathPicker, PathPickerEvent};
 
 pub(crate) mod conversation;
 mod host_attach;
+mod program_resume_banner;
 
 const RENDER_WAKEUP_IMMEDIATELY: bool = true;
 const SEARCH_REGEX_TOGGLE_LABEL: &str = "Regular expression";
@@ -265,6 +266,7 @@ pub(super) struct HoverLinkCache {
     cwd: Option<String>,
     line_text: String,
     zones: Vec<HyperlinkZone>,
+    settled: bool,
 }
 
 pub(super) type HoverLinkResolver =
@@ -306,12 +308,16 @@ pub struct TerminalView {
     pub(super) scrollbar_drag: Option<ScrollbarDrag>,
     pub(super) scrollbar_reveal: super::scrollbar_reveal::ScrollbarReveal,
     pub(super) scrollbar_hide_scheduled: bool,
+    progress_expiry_armed: bool,
     pub(super) scrollbar_seen_offset: usize,
     pub(super) scrollbar_visible: bool,
     pub(super) scrollbar_enabled: bool,
-    pub(super) scroll_remainder: f32,
     pub(super) app_scroll_remainder: f32,
-    pub(super) smooth_scroll: bool,
+    pub(super) scroll_motion: super::scroll_motion::TerminalScroll,
+    pub(super) scroll_clock: super::scroll_motion::ScrollClock,
+    pub(super) scroll_overrides_program: bool,
+    #[cfg(debug_assertions)]
+    pub(crate) scroll_probe: std::rc::Rc<std::cell::Cell<crate::scroll_probe::TerminalTrack>>,
     pub(super) search_active: bool,
     pub(super) search_input: gpui::Entity<crate::widgets::text_input::TextInput>,
     pub(super) search_query: String,
@@ -368,7 +374,10 @@ pub struct TerminalView {
     exit_announced: bool,
     relaunch_pending: bool,
     recover_on_restore: bool,
+    worker_route: Option<crate::terminal::host_link::LaunchRoute>,
     conversation: conversation::Conversation,
+    program_resume: crate::terminal::program_resume::ResumeState,
+    pending_resume: Option<paneflow_host::host::ResumeRequest>,
 }
 
 impl TerminalView {
@@ -388,8 +397,13 @@ impl TerminalView {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    pub(crate) fn set_shown(&self, shown: bool) {
+    pub(crate) fn set_shown(&self, shown: bool) -> bool {
         self.terminal.ghostty_session().set_visible(shown);
+        !shown && self.scroll_motion.is_active()
+    }
+
+    pub(crate) fn land_hidden_scroll_motion(&mut self) {
+        self.settle_smooth_scroll();
     }
 
     #[cfg(test)]
@@ -400,6 +414,33 @@ impl TerminalView {
     pub(crate) fn apply_backend_wakeup(&mut self, cx: &mut Context<Self>) {
         self.terminal.process_backend_wakeup();
         self.process_dirty_terminal(cx);
+    }
+
+    fn arm_progress_expiry(&mut self, cx: &mut Context<Self>) {
+        if self.progress_expiry_armed {
+            return;
+        }
+        let Some(expires_at) = self.terminal.progress_expires_at() else {
+            return;
+        };
+        self.progress_expiry_armed = true;
+        let delay = expires_at.saturating_duration_since(std::time::Instant::now());
+        cx.spawn(
+            async move |this: gpui::WeakEntity<Self>, cx: &mut gpui::AsyncApp| {
+                cx.background_executor().timer(delay).await;
+                let _ = this.update(cx, |view, cx| {
+                    view.progress_expiry_armed = false;
+                    if view
+                        .terminal
+                        .expire_stale_progress(std::time::Instant::now())
+                    {
+                        cx.notify();
+                    }
+                    view.arm_progress_expiry(cx);
+                });
+            },
+        )
+        .detach();
     }
 
     fn process_dirty_terminal(&mut self, cx: &mut Context<Self>) {
@@ -540,6 +581,7 @@ impl TerminalView {
                 confine_to: None,
                 fallback_to: None,
                 space_env: None,
+                surface_id: 0,
             },
             SessionIntent::Create,
             None,
@@ -564,6 +606,7 @@ impl TerminalView {
                 confine_to: spawn.confine_to,
                 fallback_to: spawn.fallback,
                 space_env: None,
+                surface_id: 0,
             },
             SessionIntent::Create,
             None,
@@ -588,6 +631,7 @@ impl TerminalView {
                 confine_to: None,
                 fallback_to: None,
                 space_env: None,
+                surface_id: 0,
             },
             SessionIntent::Reattach,
             Some(session),
@@ -604,13 +648,86 @@ impl TerminalView {
         Self::attach_restored(workspace_id, cwd, None, session, cx)
     }
 
+    pub(crate) fn surface_id(&self) -> u64 {
+        self.launch.surface_id
+    }
+
+    #[cfg(debug_assertions)]
+    pub(crate) fn scroll_replay_point(&self) -> Option<gpui::Point<gpui::Pixels>> {
+        let size = (*self
+            .terminal_window_size
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner))?;
+        let origin = *self
+            .element_origin
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let width = self.cell_width * size.cols as f32;
+        let height = self.line_height * size.rows as f32;
+        Some(gpui::point(origin.x + width / 2.0, origin.y + height / 2.0))
+    }
+
+    #[cfg(debug_assertions)]
+    pub(crate) fn return_to_live_bottom_for_replay(&mut self, cx: &mut Context<Self>) {
+        self.stop_scroll_motion();
+        self.scroll_probe
+            .set(crate::scroll_probe::TerminalTrack::default());
+        if self.terminal.session_backend().scroll_to_bottom() {
+            self.terminal.dirty = true;
+        }
+        cx.notify();
+    }
+
     fn open(
         mut launch: HostedLaunch,
         intent: SessionIntent,
         session: Option<paneflow_config::schema::SessionId>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let surface_id = cx.entity_id().as_u64();
+        launch.surface_id = crate::layout_ids::surface_id_for_new_terminal();
+        let worker_route = crate::layout_ids::launch_route_for_new_terminal();
+        #[cfg(test)]
+        if cx.has_global::<DisplayOnlyTerminals>() {
+            let mut terminal = TerminalState::new_display_only(24, 80);
+            drop(terminal.take_backend_events());
+            if let Some(session) = session {
+                terminal.session_id = session;
+            }
+            if crate::app::fake_host::installed(cx) {
+                terminal.hosted = Some(crate::app::fake_host::hosted_session());
+                let session = terminal.session_id.clone();
+                let route = worker_route.filter(|_| intent == SessionIntent::Create);
+                crate::app::fake_host::record(
+                    cx,
+                    match (intent, &route) {
+                        (SessionIntent::Reattach, _) => {
+                            crate::app::fake_host::HostRequest::Reattach {
+                                session: session.clone(),
+                            }
+                        }
+                        (SessionIntent::Create, Some(_)) => {
+                            crate::app::fake_host::HostRequest::Launch {
+                                session: session.clone(),
+                            }
+                        }
+                        (SessionIntent::Create | SessionIntent::Restart { .. }, _) => {
+                            crate::app::fake_host::HostRequest::Create {
+                                session: session.clone(),
+                            }
+                        }
+                    },
+                );
+                if let Some(route) = route {
+                    let params = serde_json::json!({
+                        "surface_id": launch.surface_id,
+                        "session": session.as_str(),
+                    });
+                    std::thread::spawn(move || route.launch(params));
+                }
+            }
+            return Self::from_terminal_state(launch, terminal, cx);
+        }
+        let surface_id = launch.surface_id;
         let config = crate::config_snapshot::current(cx);
         launch.space_env = crate::space_env::workspace_env(&config, launch.workspace_id);
         let (params, shell_notice) = launch.spawn_params(surface_id, &config);
@@ -624,6 +741,7 @@ impl TerminalView {
             terminal.session_id = session;
         }
         let mut view = Self::from_terminal_state(launch, terminal, cx);
+        view.worker_route = worker_route;
         view.begin_hosted_attach(intent, params, pending, cx);
         view
     }
@@ -723,12 +841,20 @@ impl TerminalView {
             scrollbar_drag: None,
             scrollbar_reveal: super::scrollbar_reveal::ScrollbarReveal::default(),
             scrollbar_hide_scheduled: false,
+            progress_expiry_armed: false,
             scrollbar_seen_offset: 0,
             scrollbar_visible: false,
             scrollbar_enabled,
-            scroll_remainder: 0.0,
             app_scroll_remainder: 0.0,
-            smooth_scroll: false,
+            scroll_motion: super::scroll_motion::TerminalScroll::new(
+                super::scroll_motion::platform_of_this_session(),
+                16.0,
+                1.0,
+            ),
+            scroll_clock: super::scroll_motion::ScrollClock::default(),
+            scroll_overrides_program: false,
+            #[cfg(debug_assertions)]
+            scroll_probe: std::rc::Rc::default(),
             search_active: false,
             search_input,
             search_query: String::new(),
@@ -783,7 +909,10 @@ impl TerminalView {
             exit_announced: false,
             relaunch_pending: false,
             recover_on_restore: false,
+            worker_route: None,
             conversation: conversation::Conversation::default(),
+            program_resume: crate::terminal::program_resume::ResumeState::None,
+            pending_resume: None,
         }
     }
 
@@ -797,6 +926,27 @@ impl TerminalView {
 
     pub(crate) fn launch_env(&self) -> Option<std::collections::HashMap<String, String>> {
         self.launch.launch_env()
+    }
+
+    pub(crate) fn sandbox_request(&self) -> Option<String> {
+        let key = paneflow_config::schema::SANDBOX_REQUEST_ENV;
+        self.launch
+            .user_env
+            .as_ref()
+            .and_then(|env| env.get(key).cloned())
+            .or_else(|| {
+                crate::ipc_panes::sandbox_request_of(self.terminal.session_id.as_str())
+                    .map(str::to_string)
+            })
+    }
+
+    pub(crate) fn persisted_env(&self) -> Option<std::collections::HashMap<String, String>> {
+        self.sandbox_request().map(|request| {
+            std::collections::HashMap::from([(
+                paneflow_config::schema::SANDBOX_REQUEST_ENV.to_string(),
+                request,
+            )])
+        })
     }
 
     #[cfg(test)]
@@ -813,12 +963,27 @@ impl TerminalView {
                 confine_to: None,
                 fallback_to: None,
                 space_env: None,
+                surface_id: crate::layout_ids::allocate(),
             },
             terminal,
             cx,
         )
     }
+
+    #[cfg(test)]
+    pub(crate) fn launched_with_env_for_test(
+        &mut self,
+        user_env: std::collections::HashMap<String, String>,
+    ) {
+        self.launch.user_env = Some(user_env);
+    }
 }
+
+#[cfg(test)]
+pub(crate) struct DisplayOnlyTerminals;
+
+#[cfg(test)]
+impl gpui::Global for DisplayOnlyTerminals {}
 
 #[derive(Clone)]
 struct HostedLaunch {
@@ -830,6 +995,7 @@ struct HostedLaunch {
     confine_to: Option<std::path::PathBuf>,
     fallback_to: Option<std::path::PathBuf>,
     space_env: Option<std::collections::HashMap<String, String>>,
+    surface_id: u64,
 }
 
 impl HostedLaunch {
@@ -1073,9 +1239,12 @@ impl TerminalView {
             && cache.line_text == line_text
         {
             self.ctrl_hovered_link = link_under(&cache.zones, hover_point);
-            return;
+            if cache.settled {
+                return;
+            }
+        } else {
+            self.ctrl_hovered_link = None;
         }
-        self.ctrl_hovered_link = None;
         let resolver = self.hover_link_resolver;
         let root = super::link_fallback::workspace_root(self.launch_workspace_id(), cx);
         let scope = super::link_fallback::LooseLinkScope {
@@ -1094,28 +1263,28 @@ impl TerminalView {
                     &char_to_col,
                     cwd.as_deref().map(std::path::Path::new),
                 );
-                zones.extend(
-                    super::link_fallback::loose_link_zones(
-                        &line_text,
-                        line,
-                        &char_to_col,
-                        scope,
-                        executor,
-                    )
-                    .await,
-                );
-                zones
+                let loose = super::link_fallback::loose_link_zones(
+                    &line_text,
+                    line,
+                    &char_to_col,
+                    scope,
+                    executor,
+                )
+                .await;
+                zones.extend(loose.zones);
+                (zones, loose.settled)
             }
         });
         cx.spawn(
             async move |this: gpui::WeakEntity<Self>, cx: &mut gpui::AsyncApp| {
-                let zones = resolved.await;
+                let (zones, settled) = resolved.await;
                 let _ = this.update(cx, |view, cx| {
                     view.hover_link_cache = Some(HoverLinkCache {
                         line,
                         cwd,
                         line_text,
                         zones,
+                        settled,
                     });
                     if !view.link_modifier_held || view.hovered_cell != Some(hover_point) {
                         return;
@@ -1174,6 +1343,13 @@ pub enum TerminalEvent {
     AgentSessionChanged,
     AgentDeclared,
     ConversationReady,
+    OpenInBrowser {
+        url: String,
+    },
+    LinkMenu {
+        url: String,
+        position: gpui::Point<gpui::Pixels>,
+    },
 }
 
 impl EventEmitter<TerminalEvent> for TerminalView {}
@@ -1574,6 +1750,7 @@ fn spawn_event_pump_task(
                                 cx.emit(TerminalEvent::ShellPromptReady);
                             }
 
+                            view.arm_progress_expiry(cx);
                             view.process_dirty_terminal(cx);
                             view.relaunch_when_ended(cx);
                             true
@@ -1636,7 +1813,10 @@ impl Render for TerminalView {
             self.focus_subscriptions = Some((window_id, focus_in, focus_out));
         }
 
-        let focused = self.focus_handle.is_focused(window) && window.is_window_active();
+        let window_active = window.is_window_active();
+        #[cfg(debug_assertions)]
+        let window_active = window_active || crate::latency_harness::active();
+        let focused = self.focus_handle.is_focused(window) && window_active;
         self.apply_terminal_focus(focused);
         let backend = self.terminal.session_backend();
         let theme_generation = crate::theme::theme_generation();
@@ -1714,13 +1894,18 @@ impl Render for TerminalView {
             Arc::default()
         };
 
+        let scroll_frame = self.scroll_frame(cx);
+        if scroll_frame.request_frame {
+            window.request_animation_frame();
+        }
+        let scroll_target = scroll_frame.target;
         let scrollbar_presence = self.scrollbar_presence(window, cx);
 
         let terminal_element = TerminalElement::new(
             self.terminal.session_backend(),
             cursor_visible,
             focused,
-            self.terminal.exited,
+            self.terminal.exit_overlay_code(),
             self.terminal.exit_signal.clone(),
             self.element_origin.clone(),
             search_match_rects,
@@ -1743,7 +1928,7 @@ impl Render for TerminalView {
             frame_metrics,
             alt_screen,
             self.layout_cache.clone(),
-            self.smooth_scroll_offset(cx),
+            scroll_target,
             #[cfg(debug_assertions)]
             keystroke_at,
         );
@@ -1933,6 +2118,7 @@ mod tests {
             profile: TerminalSurfaceProfile::Normal,
             confine_to: None,
             fallback_to: None,
+            surface_id: 1,
             space_env: Some(std::collections::HashMap::from([
                 (
                     "CLAUDE_CONFIG_DIR".to_string(),
@@ -2243,7 +2429,16 @@ mod tests {
             terminal.update(first, |view, _| {
                 view.selecting = true;
                 view.ime_marked_text = "pending composition".into();
-                view.scroll_remainder = 0.5;
+                view.scroll_motion.input(
+                    0,
+                    3.0,
+                    paneflow_scroll::InputKind::Notch,
+                    paneflow_scroll::Phase::Moved,
+                    super::super::scroll_motion::Published {
+                        history: 100,
+                        display_offset: 0,
+                    },
+                );
                 view.terminal
                     .restore_scrollback("preserved session content");
             });
@@ -2265,7 +2460,7 @@ mod tests {
             assert_ne!(view.focus_subscriptions.as_ref().unwrap().0, first_window);
             assert!(!view.selecting);
             assert!(view.ime_marked_text.is_empty());
-            assert_eq!(view.scroll_remainder, 0.0);
+            assert!(!view.scroll_motion.is_active());
         });
         second.update(|window, _cx| window.activate_window());
         focus_terminal(&terminal, second);
@@ -2355,6 +2550,84 @@ mod tests {
                 assert_eq!(view.option_as_meta, option_as_meta);
             });
         }
+    }
+
+    fn option_key(key: &str, shift: bool, composed: &str) -> gpui::Keystroke {
+        gpui::Keystroke {
+            modifiers: gpui::Modifiers {
+                alt: true,
+                shift,
+                ..Default::default()
+            },
+            key: key.into(),
+            key_char: Some(composed.into()),
+        }
+    }
+
+    fn type_with_option(
+        option_as_meta: bool,
+        keystroke: gpui::Keystroke,
+        cx: &mut gpui::TestAppContext,
+    ) -> Vec<paneflow_terminal_ghostty::KeyInput> {
+        let (terminal, _host, cx) = hosted_terminal(cx);
+        focus_terminal(&terminal, cx);
+        terminal.update(cx, |view, _| view.set_option_as_meta(option_as_meta));
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        cx.update(|window, cx| window.dispatch_keystroke(keystroke, cx));
+        cx.run_until_parked();
+        terminal.read_with(cx, |view, _| view.terminal.queued_key_input_for_test())
+    }
+
+    fn encoded_presses(
+        keys: &[paneflow_terminal_ghostty::KeyInput],
+        option_as_meta: bool,
+    ) -> Vec<Vec<u8>> {
+        keys.iter()
+            .filter(|key| key.action == paneflow_terminal_ghostty::KeyAction::Press)
+            .map(|key| {
+                crate::terminal::ghostty_session::encode_key_for_test(key, option_as_meta)
+                    .expect("the key encodes")
+            })
+            .collect()
+    }
+
+    #[gpui::test]
+    fn option_as_meta_sends_option_b_as_meta_without_the_composed_character(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let keys = type_with_option(true, option_key("b", false, "\u{222b}"), cx);
+        assert!(
+            keys.iter().any(
+                |key| key.action == paneflow_terminal_ghostty::KeyAction::Press
+                    && key.key == paneflow_terminal_ghostty::Key::Character('b')
+                    && key.modifiers == paneflow_terminal_ghostty::Modifiers::ALT
+                    && key.text.is_empty()
+            ),
+            "Option+B must reach the encoder as Meta-b: {keys:?}"
+        );
+        assert!(
+            keys.iter().all(|key| !key.text.contains('\u{222b}')),
+            "the composed character must not follow the Meta key: {keys:?}"
+        );
+        assert_eq!(encoded_presses(&keys, true), vec![b"\x1bb".to_vec()]);
+    }
+
+    #[gpui::test]
+    fn option_as_meta_sends_option_shift_b_as_meta_capital_b(cx: &mut gpui::TestAppContext) {
+        let keys = type_with_option(true, option_key("b", true, "\u{131}"), cx);
+        assert_eq!(encoded_presses(&keys, true), vec![b"\x1bB".to_vec()]);
+    }
+
+    #[gpui::test]
+    fn without_option_as_meta_option_b_types_the_composed_character(cx: &mut gpui::TestAppContext) {
+        let keys = type_with_option(false, option_key("b", false, "\u{222b}"), cx);
+        assert!(
+            keys.iter().any(|key| key.text == "\u{222b}"),
+            "Option+B must type the composed character: {keys:?}"
+        );
     }
 
     #[gpui::test]
@@ -2480,27 +2753,12 @@ mod tests {
         );
     }
 
-    fn precise_scroll(view: &Entity<TerminalView>, cx: &mut gpui::VisualTestContext, lines: f32) {
-        let line_height = view.read_with(cx, |view, _| view.line_height);
-        let event = gpui::ScrollEvent {
-            position: gpui::point(gpui::px(40.0), gpui::px(40.0)),
-            delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.0), line_height * lines)),
-            modifiers: gpui::Modifiers::default(),
-            touch_phase: gpui::TouchPhase::Moved,
-            ..Default::default()
-        };
-        cx.update(|window, cx| {
-            view.update(cx, |view, cx| view.handle_scroll_wheel(&event, window, cx));
-        });
-        cx.run_until_parked();
-    }
-
     fn eventually<T: PartialEq + std::fmt::Debug>(
         cx: &mut gpui::VisualTestContext,
         expected: T,
         mut read: impl FnMut(&mut gpui::VisualTestContext) -> T,
     ) {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         loop {
             let value = read(cx);
             if value == expected || std::time::Instant::now() >= deadline {
@@ -2509,135 +2767,6 @@ mod tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
             cx.run_until_parked();
-        }
-    }
-
-    #[gpui::test]
-    fn a_trackpad_gesture_shifts_the_grid_by_the_pixel_over_the_overscan_row(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let (terminal, _host, cx) = hosted_terminal(cx);
-        terminal.update(cx, |view, _| {
-            let lines = (0..200)
-                .map(|line| format!("line {line:03}\r\n"))
-                .collect::<String>();
-            view.terminal.write_output(lines.as_bytes());
-            view.scroll_multiplier = 1.0;
-        });
-        cx.run_until_parked();
-        let line_height = terminal.read_with(cx, |view, _| view.line_height);
-        let display_offset = |cx: &mut gpui::VisualTestContext| {
-            terminal.read_with(cx, |view, _| {
-                view.terminal
-                    .session_backend()
-                    .grid_metrics()
-                    .display_offset
-            })
-        };
-        let offset = |cx: &mut gpui::VisualTestContext| {
-            terminal.update(cx, |view, cx| view.smooth_scroll_offset(cx))
-        };
-        let overscan_rows = |cx: &mut gpui::VisualTestContext| {
-            terminal.read_with(cx, |view, _| {
-                let (content, _) = view.terminal.session_backend().render_content(
-                    TerminalWindowSize::new(1, 1, 1, 1),
-                    0,
-                    0,
-                    false,
-                );
-                content
-                    .overscan_rows
-                    .iter()
-                    .map(|row| row.viewport_y)
-                    .collect::<Vec<_>>()
-            })
-        };
-        assert!(overscan_rows(cx).is_empty(), "no overscan before a gesture");
-
-        precise_scroll(&terminal, cx, 0.5);
-        assert_eq!(offset(cx), line_height * 0.5);
-        eventually(cx, vec![-1], overscan_rows);
-        assert_eq!(display_offset(cx), 0);
-
-        precise_scroll(&terminal, cx, 0.75);
-        eventually(cx, 1, display_offset);
-        assert_eq!(
-            offset(cx),
-            line_height * 0.25,
-            "a full cell height crosses one line"
-        );
-
-        terminal.update(cx, |view, _| view.terminal.write_output(b"more output\r\n"));
-        cx.run_until_parked();
-        assert_eq!(
-            offset(cx),
-            line_height * 0.25,
-            "output during a gesture keeps the offset"
-        );
-        let rows = terminal.read_with(cx, |view, _| {
-            view.terminal.session_backend().grid_metrics().screen_lines as i32
-        });
-        eventually(cx, vec![-1, rows], overscan_rows);
-
-        precise_scroll(&terminal, cx, -10.0);
-        eventually(cx, 0, display_offset);
-        assert_eq!(offset(cx), gpui::px(0.0), "no bounce below the last line");
-
-        let event = gpui::ScrollEvent {
-            position: gpui::point(gpui::px(40.0), gpui::px(40.0)),
-            delta: gpui::ScrollDelta::Lines(gpui::point(0.0, 3.0)),
-            modifiers: gpui::Modifiers::default(),
-            touch_phase: gpui::TouchPhase::Moved,
-            ..Default::default()
-        };
-        cx.update(|window, cx| {
-            terminal.update(cx, |view, cx| view.handle_scroll_wheel(&event, window, cx));
-        });
-        eventually(cx, 3, display_offset);
-        assert_eq!(
-            offset(cx),
-            gpui::px(0.0),
-            "wheel lines never shift by pixels"
-        );
-    }
-
-    #[gpui::test]
-    fn a_touch_sourced_scroll_moves_the_grid_exactly_like_a_pointer_scroll(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        use gpui::{ScrollDelta, ScrollSource};
-
-        let (terminal, cx) = scrolled_history_terminal(cx);
-        let line_height = terminal.read_with(cx, |view, _| view.line_height);
-        let display_offset = |cx: &mut gpui::VisualTestContext| {
-            terminal.read_with(cx, |view, _| {
-                view.terminal
-                    .session_backend()
-                    .grid_metrics()
-                    .display_offset
-            })
-        };
-        let notch = ScrollDelta::Lines(gpui::point(0.0, 3.0));
-        let pixels = ScrollDelta::Pixels(gpui::point(gpui::px(0.0), line_height * 2.0));
-        let mut expected = 0;
-        for (source, delta, lines) in [
-            (ScrollSource::Pointer, notch, 3),
-            (ScrollSource::Touch, notch, 3),
-            (ScrollSource::Pointer, pixels, 2),
-            (ScrollSource::Touch, pixels, 2),
-        ] {
-            let event = gpui::ScrollEvent {
-                position: gpui::point(gpui::px(40.0), gpui::px(40.0)),
-                delta,
-                touch_phase: gpui::TouchPhase::Moved,
-                source,
-                ..Default::default()
-            };
-            cx.update(|window, cx| {
-                terminal.update(cx, |view, cx| view.handle_scroll_wheel(&event, window, cx));
-            });
-            expected += lines;
-            eventually(cx, expected, display_offset);
         }
     }
 
@@ -2653,102 +2782,325 @@ mod tests {
             view.scroll_multiplier = 1.0;
         });
         cx.run_until_parked();
+        eventually(cx, true, |cx| {
+            terminal.read_with(cx, |view, _| view.published_scroll().history > 100)
+        });
         (terminal, cx)
     }
 
-    fn pixel_offset(
+    const FRAME_US: u64 = 16_667;
+
+    fn use_policy(
         terminal: &Entity<TerminalView>,
         cx: &mut gpui::VisualTestContext,
-    ) -> gpui::Pixels {
-        terminal.update(cx, |view, cx| view.smooth_scroll_offset(cx))
+        platform: paneflow_scroll::Platform,
+    ) {
+        let scale = cx.update(|window, _| f64::from(window.scale_factor()));
+        terminal.update(cx, |view, _| {
+            let row = f64::from(f32::from(view.line_height));
+            view.scroll_motion =
+                super::super::scroll_motion::TerminalScroll::new(platform, row, scale);
+            view.scroll_clock.manual_us = Some(0);
+        });
     }
 
-    #[gpui::test]
-    fn reduce_motion_drops_the_pixel_offset_on_the_next_frame(cx: &mut gpui::TestAppContext) {
-        let (terminal, cx) = scrolled_history_terminal(cx);
-        let line_height = terminal.read_with(cx, |view, _| view.line_height);
-        precise_scroll(&terminal, cx, 0.5);
-        assert_eq!(pixel_offset(&terminal, cx), line_height * 0.5);
+    fn published(
+        terminal: &Entity<TerminalView>,
+        cx: &mut gpui::VisualTestContext,
+    ) -> super::super::scroll_motion::Published {
+        terminal.read_with(cx, |view, _| view.published_scroll())
+    }
 
-        cx.update(|_window, cx| cx.set_reduce_motion(true));
-        cx.run_until_parked();
-        terminal.read_with(cx, |view, _| {
-            assert!(
-                !view.smooth_scroll && view.scroll_remainder == 0.0,
-                "the frame built after the switch settles the offset without a scroll event"
-            );
+    fn scroll_at(
+        terminal: &Entity<TerminalView>,
+        cx: &mut gpui::VisualTestContext,
+        t_us: u64,
+        delta: gpui::ScrollDelta,
+        phase: gpui::TouchPhase,
+    ) {
+        let event = gpui::ScrollEvent {
+            position: gpui::point(gpui::px(40.0), gpui::px(40.0)),
+            delta,
+            modifiers: gpui::Modifiers::default(),
+            touch_phase: phase,
+            ..Default::default()
+        };
+        cx.update(|window, cx| {
+            terminal.update(cx, |view, cx| {
+                view.scroll_clock.manual_us = Some(t_us);
+                view.handle_scroll_wheel(&event, window, cx);
+            });
         });
-        assert_eq!(pixel_offset(&terminal, cx), gpui::px(0.0));
+    }
 
-        cx.update(|_window, cx| cx.set_reduce_motion(false));
-        cx.run_until_parked();
-        assert_eq!(
-            pixel_offset(&terminal, cx),
-            gpui::px(0.0),
-            "turning reduce_motion off again never brings the old offset back"
+    fn notch_at(
+        terminal: &Entity<TerminalView>,
+        cx: &mut gpui::VisualTestContext,
+        t_us: u64,
+        lines: f32,
+    ) {
+        scroll_at(
+            terminal,
+            cx,
+            t_us,
+            gpui::ScrollDelta::Lines(gpui::point(0.0, lines)),
+            gpui::TouchPhase::Moved,
         );
     }
 
-    #[gpui::test]
-    fn a_frame_under_reduce_motion_keeps_the_partial_wheel_line(cx: &mut gpui::TestAppContext) {
-        let (terminal, cx) = scrolled_history_terminal(cx);
-        cx.update(|_window, cx| cx.set_reduce_motion(true));
-        cx.run_until_parked();
+    fn pixels_at(
+        terminal: &Entity<TerminalView>,
+        cx: &mut gpui::VisualTestContext,
+        t_us: u64,
+        rows: f32,
+        phase: gpui::TouchPhase,
+    ) {
+        let line_height = terminal.read_with(cx, |view, _| view.line_height);
+        scroll_at(
+            terminal,
+            cx,
+            t_us,
+            gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.0), line_height * rows)),
+            phase,
+        );
+    }
 
-        precise_scroll(&terminal, cx, 0.5);
-        cx.update(|window, _cx| window.refresh());
-        cx.run_until_parked();
-        precise_scroll(&terminal, cx, 0.5);
-
-        eventually(cx, 1, |cx| {
+    fn wait_for_engine(terminal: &Entity<TerminalView>, cx: &mut gpui::VisualTestContext) {
+        eventually(cx, true, |cx| {
             terminal.read_with(cx, |view, _| {
-                view.terminal
-                    .session_backend()
-                    .grid_metrics()
-                    .display_offset
+                let published = view.published_scroll();
+                match view.scroll_motion.accepted_row() {
+                    None => true,
+                    Some(super::super::scroll_motion::LIVE_BOTTOM_ROW) => {
+                        published.display_offset == 0
+                    }
+                    Some(row) => published.rows_from_top() == row,
+                }
             })
         });
-        assert_eq!(pixel_offset(&terminal, cx), gpui::px(0.0));
+    }
+
+    fn frame_at(
+        terminal: &Entity<TerminalView>,
+        cx: &mut gpui::VisualTestContext,
+        t_us: u64,
+    ) -> Option<super::super::scroll_motion::ScrollTarget> {
+        let target = cx.update(|_window, cx| {
+            terminal.update(cx, |view, cx| {
+                view.scroll_clock.manual_us = Some(t_us);
+                view.scroll_frame(cx).target
+            })
+        });
+        wait_for_engine(terminal, cx);
+        target
+    }
+
+    fn frames_until_rest(
+        terminal: &Entity<TerminalView>,
+        cx: &mut gpui::VisualTestContext,
+        from_us: u64,
+    ) -> Vec<f64> {
+        let mut positions = Vec::new();
+        for frame in 0..400 {
+            if let Some(target) = frame_at(terminal, cx, from_us + frame * FRAME_US) {
+                positions.push(target.rows_from_top);
+            }
+            if !terminal.read_with(cx, |view, _| view.scroll_motion.is_active()) {
+                return positions;
+            }
+        }
+        panic!("the motion never came to rest: {positions:?}");
+    }
+
+    fn never_moves_down(positions: &[f64]) -> bool {
+        positions.windows(2).all(|pair| pair[1] <= pair[0] + 1e-9)
     }
 
     #[gpui::test]
-    fn a_keystroke_at_the_bottom_settles_the_pixel_offset(cx: &mut gpui::TestAppContext) {
+    fn a_wheel_notch_glides_from_the_first_frame_and_rests_on_its_whole_row(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use paneflow_scroll::Platform;
+
         let (terminal, cx) = scrolled_history_terminal(cx);
-        focus_terminal(&terminal, cx);
-        let line_height = terminal.read_with(cx, |view, _| view.line_height);
-        let display_offset = |cx: &mut gpui::VisualTestContext| {
-            terminal.read_with(cx, |view, _| {
-                view.terminal
-                    .session_backend()
-                    .grid_metrics()
-                    .display_offset
-            })
-        };
-
-        for keys in ["a", "enter"] {
-            precise_scroll(&terminal, cx, 0.5);
-            assert_eq!(display_offset(cx), 0, "the gesture stays at the bottom");
-            assert_eq!(pixel_offset(&terminal, cx), line_height * 0.5);
-
-            cx.simulate_keystrokes(keys);
-            cx.run_until_parked();
-            assert_eq!(
-                pixel_offset(&terminal, cx),
-                gpui::px(0.0),
-                "typing {keys} must not leave the prompt line cut"
+        for platform in [
+            Platform::LinuxWayland,
+            Platform::LinuxX11,
+            Platform::Windows,
+        ] {
+            use_policy(&terminal, cx, platform);
+            let start = published(&terminal, cx);
+            notch_at(&terminal, cx, 0, 3.0);
+            let positions = frames_until_rest(&terminal, cx, FRAME_US);
+            let origin = start.rows_from_top() as f64;
+            assert!(
+                positions[0] < origin,
+                "{platform:?}: the first frame moves (M6 = 1)"
             );
+            assert!(
+                positions.iter().any(|row| row.fract() != 0.0),
+                "{platform:?}: the notch glides through intermediate frames: {positions:?}"
+            );
+            assert!(
+                never_moves_down(&positions),
+                "{platform:?}: M1 = 0, {positions:?}"
+            );
+            let rest = published(&terminal, cx);
+            assert_eq!(
+                rest.display_offset,
+                start.display_offset + 3,
+                "{platform:?}: rests exactly three rows up (M3 = M4 = 0)"
+            );
+            assert!(!terminal.read_with(cx, |view, _| view.scroll_motion.is_active()));
         }
     }
 
     #[gpui::test]
-    fn a_program_that_reads_the_mouse_after_a_gesture_gets_whole_wheel_lines(
+    fn wheel_and_touchpad_input_queue_only_absolute_rows(cx: &mut gpui::TestAppContext) {
+        use gpui::TouchPhase::{Ended, Moved, Started};
+
+        let (terminal, cx) = scrolled_history_terminal(cx);
+        let sends = |cx: &mut gpui::VisualTestContext| {
+            terminal.read_with(cx, |view, _| {
+                view.terminal.session_backend().scroll_sends_for_test()
+            })
+        };
+        let (relative_before, absolute_before) = sends(cx);
+        use_policy(&terminal, cx, paneflow_scroll::Platform::LinuxWayland);
+        notch_at(&terminal, cx, 0, 3.0);
+        notch_at(&terminal, cx, 40_000, 3.0);
+        frames_until_rest(&terminal, cx, 50_000);
+        pixels_at(&terminal, cx, 1_000_000, 0.0, Started);
+        for step in 1..=6 {
+            pixels_at(&terminal, cx, 1_000_000 + step * 10_000, -0.7, Moved);
+            frame_at(&terminal, cx, 1_000_000 + step * 10_000 + 2_000);
+        }
+        pixels_at(&terminal, cx, 1_070_000, 0.0, Ended);
+        frames_until_rest(&terminal, cx, 1_070_000 + FRAME_US);
+        let (relative, absolute) = sends(cx);
+        assert_eq!(
+            relative, relative_before,
+            "no Scroll(Delta) from the wheel path"
+        );
+        assert!(
+            absolute > absolute_before + 4,
+            "{absolute_before} -> {absolute}"
+        );
+    }
+
+    #[gpui::test]
+    fn a_macos_notch_moves_its_whole_distance_in_one_frame(cx: &mut gpui::TestAppContext) {
+        let (terminal, cx) = scrolled_history_terminal(cx);
+        use_policy(&terminal, cx, paneflow_scroll::Platform::MacOs);
+        let start = published(&terminal, cx);
+        notch_at(&terminal, cx, 0, 3.0);
+        let positions = frames_until_rest(&terminal, cx, FRAME_US);
+        assert!(
+            positions.is_empty(),
+            "no frame shifts toward an instant move: {positions:?}"
+        );
+        assert_eq!(
+            published(&terminal, cx).display_offset,
+            start.display_offset + 3
+        );
+    }
+
+    #[gpui::test]
+    fn an_instant_notch_reaches_the_engine_with_its_event_not_on_the_next_frame(
         cx: &mut gpui::TestAppContext,
     ) {
         let (terminal, cx) = scrolled_history_terminal(cx);
-        let line_height = terminal.read_with(cx, |view, _| view.line_height);
-        precise_scroll(&terminal, cx, 0.5);
-        assert_eq!(pixel_offset(&terminal, cx), line_height * 0.5);
+        use_policy(&terminal, cx, paneflow_scroll::Platform::MacOs);
+        let start = published(&terminal, cx);
+        let event = gpui::ScrollEvent {
+            position: gpui::point(gpui::px(40.0), gpui::px(40.0)),
+            delta: gpui::ScrollDelta::Lines(gpui::point(0.0, 3.0)),
+            ..Default::default()
+        };
+        let queued = cx.update(|window, cx| {
+            terminal.update(cx, |view, cx| {
+                view.handle_scroll_wheel(&event, window, cx);
+                view.scroll_motion.accepted_row()
+            })
+        });
+        assert_eq!(
+            queued,
+            Some(start.rows_from_top() - 3),
+            "the handler queues the new row itself, before any frame is drawn"
+        );
+        wait_for_engine(&terminal, cx);
+        assert_eq!(
+            published(&terminal, cx).display_offset,
+            start.display_offset + 3
+        );
+    }
 
+    #[gpui::test]
+    fn a_half_multiplier_rests_two_notches_three_rows_away_and_one_notch_two_rows_away(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (terminal, cx) = scrolled_history_terminal(cx);
+        terminal.update(cx, |view, _| view.scroll_multiplier = 0.5);
+        use_policy(&terminal, cx, paneflow_scroll::Platform::LinuxX11);
+        let start = published(&terminal, cx).display_offset;
+        notch_at(&terminal, cx, 0, 3.0);
+        frames_until_rest(&terminal, cx, FRAME_US);
+        assert_eq!(published(&terminal, cx).display_offset, start + 2);
+        notch_at(&terminal, cx, 2_000_000, 3.0);
+        frames_until_rest(&terminal, cx, 2_000_000 + FRAME_US);
+        assert_eq!(published(&terminal, cx).display_offset, start + 3);
+
+        use_policy(&terminal, cx, paneflow_scroll::Platform::LinuxX11);
+        let start = published(&terminal, cx).display_offset;
+        notch_at(&terminal, cx, 0, 3.0);
+        frames_until_rest(&terminal, cx, FRAME_US);
+        assert_eq!(published(&terminal, cx).display_offset, start + 2);
+    }
+
+    #[gpui::test]
+    fn a_glide_toward_the_top_rests_on_the_oldest_row_without_a_bounce(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (terminal, cx) = scrolled_history_terminal(cx);
+        use_policy(&terminal, cx, paneflow_scroll::Platform::LinuxX11);
+        let history = published(&terminal, cx).history;
+        for notch in 0..20 {
+            notch_at(&terminal, cx, notch * 30_000, 30.0);
+        }
+        let positions = frames_until_rest(&terminal, cx, 20 * 30_000);
+        assert!(positions.iter().all(|row| *row >= 0.0), "{positions:?}");
+        assert!(never_moves_down(&positions), "{positions:?}");
+        let rest = published(&terminal, cx);
+        assert_eq!(rest.display_offset, history);
+        assert_eq!(rest.rows_from_top(), 0);
+    }
+
+    #[gpui::test]
+    fn a_glide_that_crosses_rows_reveals_the_scrollbar(cx: &mut gpui::TestAppContext) {
+        let (terminal, cx) = scrolled_history_terminal(cx);
+        use_policy(&terminal, cx, paneflow_scroll::Platform::LinuxX11);
+        terminal.update(cx, |view, _| {
+            view.scrollbar_reveal = super::super::scrollbar_reveal::ScrollbarReveal::default();
+            assert!(
+                !view
+                    .scrollbar_reveal
+                    .presence(std::time::Instant::now(), false)
+                    .is_visible()
+            );
+        });
+        notch_at(&terminal, cx, 0, 3.0);
+        frame_at(&terminal, cx, FRAME_US);
+        assert!(terminal.read_with(cx, |view, _| {
+            view.scrollbar_reveal
+                .presence(std::time::Instant::now(), false)
+                .is_visible()
+        }));
+    }
+
+    #[gpui::test]
+    fn a_program_that_reads_the_wheel_gets_whole_lines_and_no_glide(cx: &mut gpui::TestAppContext) {
+        let (terminal, cx) = scrolled_history_terminal(cx);
+        use_policy(&terminal, cx, paneflow_scroll::Platform::LinuxX11);
         terminal.update(cx, |view, _| view.terminal.write_output(b"\x1b[?1000h"));
         eventually(cx, true, |cx| {
             terminal.read_with(cx, |view, _| {
@@ -2758,10 +3110,39 @@ mod tests {
                     .contains(Modes::MOUSE_REPORT_CLICK)
             })
         });
-        assert_eq!(pixel_offset(&terminal, cx), gpui::px(0.0));
+        notch_at(&terminal, cx, 0, 3.0);
+        terminal.read_with(cx, |view, _| {
+            assert!(
+                !view.scroll_motion.is_active(),
+                "no glide frame is requested"
+            );
+            assert_eq!(
+                view.terminal.pending_mouse_buttons(),
+                vec![(paneflow_terminal_ghostty::MouseButton::Four, 3)]
+            );
+        });
+        assert!(frame_at(&terminal, cx, FRAME_US).is_none());
+    }
 
-        precise_scroll(&terminal, cx, 2.5);
-        precise_scroll(&terminal, cx, 0.75);
+    #[gpui::test]
+    fn a_program_that_reads_the_wheel_gets_whole_lines_from_touchpad_pixels(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::TouchPhase::Moved;
+
+        let (terminal, cx) = scrolled_history_terminal(cx);
+        use_policy(&terminal, cx, paneflow_scroll::Platform::LinuxWayland);
+        terminal.update(cx, |view, _| view.terminal.write_output(b"\x1b[?1000h"));
+        eventually(cx, true, |cx| {
+            terminal.read_with(cx, |view, _| {
+                view.terminal
+                    .session_backend()
+                    .modes()
+                    .contains(Modes::MOUSE_REPORT_CLICK)
+            })
+        });
+        pixels_at(&terminal, cx, 0, 2.5, Moved);
+        pixels_at(&terminal, cx, 8_000, 0.75, Moved);
         terminal.read_with(cx, |view, _| {
             assert_eq!(
                 view.terminal.pending_mouse_buttons(),
@@ -2769,35 +3150,1360 @@ mod tests {
                     (paneflow_terminal_ghostty::MouseButton::Four, 2),
                     (paneflow_terminal_ghostty::MouseButton::Four, 1),
                 ],
-                "wheel reports carry whole lines only"
+                "wheel reports carry whole lines and keep the fraction for the next event"
             );
-            assert!(!view.smooth_scroll);
-            assert_eq!(view.scroll_remainder, 0.0);
+            assert!(!view.scroll_motion.is_active());
         });
-        assert_eq!(pixel_offset(&terminal, cx), gpui::px(0.0));
+        assert!(frame_at(&terminal, cx, FRAME_US).is_none());
     }
 
     #[gpui::test]
-    fn a_frame_lays_out_the_overscan_row_only_while_shifted(cx: &mut gpui::TestAppContext) {
+    fn a_program_that_takes_the_mouse_mid_glide_lands_the_glide_at_once(
+        cx: &mut gpui::TestAppContext,
+    ) {
         let (terminal, cx) = scrolled_history_terminal(cx);
-        let cached_overscan_row = |cx: &mut gpui::VisualTestContext| {
+        use_policy(&terminal, cx, paneflow_scroll::Platform::LinuxX11);
+        let start = published(&terminal, cx).display_offset;
+        notch_at(&terminal, cx, 0, 3.0);
+        frame_at(&terminal, cx, FRAME_US);
+        terminal.update(cx, |view, _| view.terminal.write_output(b"\x1b[?1000h"));
+        eventually(cx, true, |cx| {
+            terminal.read_with(cx, |view, _| {
+                view.terminal
+                    .session_backend()
+                    .modes()
+                    .contains(Modes::MOUSE_REPORT_CLICK)
+            })
+        });
+        assert!(frame_at(&terminal, cx, 2 * FRAME_US).is_none());
+        eventually(cx, start + 3, |cx| published(&terminal, cx).display_offset);
+    }
+
+    #[gpui::test]
+    fn a_target_refused_by_a_full_queue_is_sent_again_until_it_lands(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use paneflow_terminal_ghostty::CursorShape;
+
+        let (terminal, cx) = scrolled_history_terminal(cx);
+        use_policy(&terminal, cx, paneflow_scroll::Platform::MacOs);
+        let start = published(&terminal, cx).display_offset;
+        terminal.read_with(cx, |view, _| {
+            let backend = view.terminal.session_backend();
+            backend.stall_runtime_for_test(std::time::Duration::from_secs(2));
+        });
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        terminal.read_with(cx, |view, _| {
+            let backend = view.terminal.session_backend();
+            let mut sent = 0;
+            while backend.set_default_cursor(CursorShape::Block, sent % 2 == 0) {
+                sent += 1;
+                assert!(sent <= 256, "the control queue never filled");
+            }
+        });
+        notch_at(&terminal, cx, 0, 3.0);
+        let refused = cx.update(|_window, cx| {
+            terminal.update(cx, |view, cx| {
+                view.scroll_clock.manual_us = Some(FRAME_US);
+                let frame = view.scroll_frame(cx);
+                (frame, view.scroll_motion.accepted_row())
+            })
+        });
+        let (frame, accepted) = refused;
+        assert!(
+            frame.request_frame,
+            "a refused target asks for the next frame"
+        );
+        assert!(terminal.read_with(cx, |view, _| view.scroll_motion.is_active()));
+        assert_ne!(
+            accepted,
+            Some(published(&terminal, cx).rows_from_top() - 3),
+            "the full queue refused the target"
+        );
+        let mut t_us = 2 * FRAME_US;
+        eventually(cx, start + 3, |cx| {
+            cx.update(|_window, cx| {
+                terminal.update(cx, |view, cx| {
+                    view.scroll_clock.manual_us = Some(t_us);
+                    view.scroll_frame(cx)
+                })
+            });
+            t_us += FRAME_US;
+            published(&terminal, cx).display_offset
+        });
+        eventually(cx, None, |cx| frame_at(&terminal, cx, t_us + FRAME_US));
+        assert_eq!(published(&terminal, cx).display_offset, start + 3, "M3 = 0");
+    }
+
+    #[gpui::test]
+    fn a_landing_refused_by_a_full_queue_is_sent_again_until_it_lands(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use paneflow_terminal_ghostty::CursorShape;
+
+        let (terminal, cx) = scrolled_history_terminal(cx);
+        use_policy(&terminal, cx, paneflow_scroll::Platform::LinuxX11);
+        let start = published(&terminal, cx).display_offset;
+        notch_at(&terminal, cx, 0, 3.0);
+        let gliding = frame_at(&terminal, cx, FRAME_US).expect("gliding");
+        assert_ne!(gliding.rows_from_top.fract(), 0.0);
+        terminal.read_with(cx, |view, _| {
+            let backend = view.terminal.session_backend();
+            backend.stall_runtime_for_test(std::time::Duration::from_secs(2));
+        });
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        terminal.read_with(cx, |view, _| {
+            let backend = view.terminal.session_backend();
+            let mut sent = 0;
+            while backend.set_default_cursor(CursorShape::Block, sent % 2 == 0) {
+                sent += 1;
+                assert!(sent <= 256, "the control queue never filled");
+            }
+        });
+        terminal.update(cx, |view, _| {
+            assert!(view.settle_smooth_scroll());
+            assert!(
+                view.scroll_motion.is_active(),
+                "the refused landing is kept to be sent again"
+            );
+        });
+        let mut t_us = 2 * FRAME_US;
+        eventually(cx, start + 3, |cx| {
+            let frame = cx.update(|_window, cx| {
+                terminal.update(cx, |view, cx| {
+                    view.scroll_clock.manual_us = Some(t_us);
+                    view.scroll_frame(cx)
+                })
+            });
+            assert!(frame.target.is_none(), "a landed motion never shifts");
+            t_us += FRAME_US;
+            published(&terminal, cx).display_offset
+        });
+        eventually(cx, None, |cx| frame_at(&terminal, cx, t_us + FRAME_US));
+        assert!(!terminal.read_with(cx, |view, _| view.scroll_motion.is_active()));
+    }
+
+    #[gpui::test]
+    fn a_closed_session_stops_the_motion_without_further_frames(cx: &mut gpui::TestAppContext) {
+        let (terminal, cx) = scrolled_history_terminal(cx);
+        use_policy(&terminal, cx, paneflow_scroll::Platform::LinuxX11);
+        terminal.read_with(cx, |view, _| {
+            view.terminal.session_backend().shutdown_for_test()
+        });
+        eventually(cx, true, |cx| {
+            terminal.read_with(cx, |view, _| {
+                view.terminal.session_backend().runtime_finished_for_test()
+            })
+        });
+        notch_at(&terminal, cx, 0, 3.0);
+        let target = cx.update(|_window, cx| {
+            terminal.update(cx, |view, cx| {
+                view.scroll_clock.manual_us = Some(FRAME_US);
+                view.scroll_frame(cx)
+            })
+        });
+        assert_eq!(
+            target,
+            super::super::scroll_motion::ScrollFrame::default(),
+            "a disconnected session requests no frame"
+        );
+        assert!(!terminal.read_with(cx, |view, _| view.scroll_motion.is_active()));
+        notch_at(&terminal, cx, 2 * FRAME_US, 3.0);
+        assert!(!terminal.read_with(cx, |view, _| view.scroll_motion.is_active()));
+    }
+
+    #[gpui::test]
+    fn a_smooth_scroll_captures_and_lays_out_the_overscan_rows_on_each_side(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (terminal, cx) = scrolled_history_terminal(cx);
+        use_policy(&terminal, cx, paneflow_scroll::Platform::LinuxX11);
+        let overscan_rows = |cx: &mut gpui::VisualTestContext| {
+            terminal.read_with(cx, |view, _| {
+                let (content, _) = view.terminal.session_backend().render_content(
+                    TerminalWindowSize::new(1, 1, 1, 1),
+                    0,
+                    0,
+                    false,
+                );
+                content
+                    .overscan_rows
+                    .iter()
+                    .map(|row| row.viewport_y)
+                    .collect::<Vec<_>>()
+            })
+        };
+        assert!(
+            overscan_rows(cx).is_empty(),
+            "no overscan before a smooth scroll"
+        );
+        let (above, below) = crate::terminal::ghostty_session::SMOOTH_SCROLL_OVERSCAN;
+        let (above, below) = (i32::from(above), i32::from(below));
+        notch_at(&terminal, cx, 0, 30.0);
+        frames_until_rest(&terminal, cx, FRAME_US);
+        let rows = terminal.read_with(cx, |view, _| {
+            view.terminal.session_backend().grid_metrics().screen_lines as i32
+        });
+        let expected: Vec<i32> = (1..=above)
+            .map(|row| -row)
+            .chain(rows..rows + below)
+            .collect();
+        eventually(cx, expected, |cx| {
+            let mut ids = overscan_rows(cx);
+            ids.sort_by_key(|id| (*id >= 0, id.abs()));
+            ids
+        });
+        let cached = |cx: &mut gpui::VisualTestContext| {
             cx.update(|window, _cx| window.refresh());
             cx.run_until_parked();
             terminal.read_with(cx, |view, _| {
                 view.layout_cache
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .cached_overscan_row()
+                    .cached_overscan_rows()
             })
         };
-        assert_eq!(cached_overscan_row(cx), Some(false));
+        notch_at(&terminal, cx, 2_000_000, 3.0);
+        terminal.update(cx, |view, _| {
+            view.scroll_clock.manual_us = Some(2_000_000 + FRAME_US)
+        });
+        assert_eq!(
+            cached(cx),
+            Some((above as usize, below as usize)),
+            "a moving frame lays out both sides"
+        );
+        terminal.update(cx, |view, _| view.scroll_clock.manual_us = Some(5_000_000));
+        eventually(cx, Some((0, 0)), cached);
+    }
 
-        precise_scroll(&terminal, cx, 0.5);
-        eventually(cx, Some(true), cached_overscan_row);
+    #[gpui::test]
+    fn a_slow_touchpad_stroke_tracks_and_rests_on_the_first_row_not_short_of_it(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::TouchPhase::{Ended, Moved, Started};
+        use paneflow_scroll::Platform;
 
-        precise_scroll(&terminal, cx, 0.5);
-        assert_eq!(pixel_offset(&terminal, cx), gpui::px(0.0));
-        eventually(cx, Some(false), cached_overscan_row);
+        let (terminal, cx) = scrolled_history_terminal(cx);
+        for platform in [
+            Platform::LinuxWayland,
+            Platform::LinuxX11,
+            Platform::MacOs,
+            Platform::Windows,
+        ] {
+            use_policy(&terminal, cx, platform);
+            let start = published(&terminal, cx);
+            let mut t_us = 0;
+            pixels_at(&terminal, cx, t_us, 0.0, Started);
+            let mut positions = Vec::new();
+            for _ in 0..12 {
+                t_us += 40_000;
+                pixels_at(&terminal, cx, t_us, 0.05, Moved);
+                if let Some(target) = frame_at(&terminal, cx, t_us + 5_000) {
+                    positions.push(target.rows_from_top);
+                }
+            }
+            pixels_at(&terminal, cx, t_us + 40_000, 0.05, Ended);
+            positions.extend(frames_until_rest(&terminal, cx, t_us + 40_000));
+            assert!(
+                never_moves_down(&positions),
+                "{platform:?}: M1 = 0, {positions:?}"
+            );
+            assert_eq!(
+                published(&terminal, cx).display_offset,
+                start.display_offset + 1,
+                "{platform:?}: 0.65 row received at 20 px/s rests on row 1, not short of it"
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn a_stroke_without_an_end_rests_once_the_quiet_window_passes(cx: &mut gpui::TestAppContext) {
+        use gpui::TouchPhase::{Moved, Started};
+        use paneflow_scroll::Platform;
+
+        let (terminal, cx) = scrolled_history_terminal(cx);
+        for platform in [Platform::LinuxX11, Platform::MacOs, Platform::Windows] {
+            use_policy(&terminal, cx, platform);
+            let start = published(&terminal, cx).display_offset;
+            pixels_at(&terminal, cx, 0, 0.0, Started);
+            for step in 1..=5 {
+                pixels_at(&terminal, cx, step * 10_000, 0.3, Moved);
+            }
+            assert!(frame_at(&terminal, cx, 55_000).is_some());
+            frames_until_rest(&terminal, cx, 50_000 + 60_000);
+            assert_eq!(
+                published(&terminal, cx).display_offset,
+                start + 2,
+                "{platform:?}"
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn os_momentum_after_the_end_is_tracked_without_a_fling_of_our_own(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::TouchPhase::{Ended, Moved, Started};
+        use paneflow_scroll::Platform;
+
+        let (terminal, cx) = scrolled_history_terminal(cx);
+        for platform in [Platform::MacOs, Platform::Windows] {
+            use_policy(&terminal, cx, platform);
+            let start = published(&terminal, cx).display_offset;
+            pixels_at(&terminal, cx, 0, 0.0, Started);
+            let mut t_us = 0;
+            for _ in 0..6 {
+                t_us += 8_000;
+                pixels_at(&terminal, cx, t_us, 1.0, Moved);
+            }
+            pixels_at(&terminal, cx, t_us + 8_000, 0.0, Ended);
+            t_us += 8_000;
+            for momentum in [0.5, 0.5, 0.25, 0.25] {
+                t_us += 16_000;
+                pixels_at(&terminal, cx, t_us, momentum, Moved);
+                frame_at(&terminal, cx, t_us + 1_000);
+            }
+            frames_until_rest(&terminal, cx, t_us + FRAME_US);
+            assert_eq!(
+                published(&terminal, cx).display_offset,
+                start + 8,
+                "{platform:?}: 7.5 rows received, no own fling past them"
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn os_momentum_after_a_settled_fractional_stroke_rests_on_the_row_the_whole_gesture_reached(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::TouchPhase::{Ended, Moved, Started};
+        use paneflow_scroll::Platform;
+
+        let (terminal, cx) = scrolled_history_terminal(cx);
+        for platform in [Platform::MacOs, Platform::Windows] {
+            use_policy(&terminal, cx, platform);
+            let start = published(&terminal, cx).display_offset;
+            pixels_at(&terminal, cx, 0, 0.0, Started);
+            let mut t_us = 0;
+            for _ in 0..5 {
+                t_us += 8_000;
+                pixels_at(&terminal, cx, t_us, 0.3, Moved);
+            }
+            t_us += 8_000;
+            pixels_at(&terminal, cx, t_us, 0.0, Ended);
+            frames_until_rest(&terminal, cx, t_us + FRAME_US);
+            assert_eq!(published(&terminal, cx).display_offset, start + 2);
+            t_us += 400_000;
+            for _ in 0..4 {
+                t_us += 16_000;
+                pixels_at(&terminal, cx, t_us, 0.3, Moved);
+                frame_at(&terminal, cx, t_us + 1_000);
+            }
+            frames_until_rest(&terminal, cx, t_us + FRAME_US);
+            assert_eq!(
+                published(&terminal, cx).display_offset,
+                start + 3,
+                "{platform:?}: 2.7 rows received across the stroke and its momentum rest on row 3"
+            );
+        }
+    }
+
+    fn flick(
+        terminal: &Entity<TerminalView>,
+        cx: &mut gpui::VisualTestContext,
+        rows_per_event: f32,
+    ) -> u64 {
+        use gpui::TouchPhase::{Ended, Moved, Started};
+        pixels_at(terminal, cx, 0, 0.0, Started);
+        let mut t_us = 0;
+        for _ in 0..8 {
+            t_us += 8_000;
+            pixels_at(terminal, cx, t_us, rows_per_event, Moved);
+        }
+        t_us += 8_000;
+        pixels_at(terminal, cx, t_us, 0.0, Ended);
+        t_us
+    }
+
+    #[gpui::test]
+    fn a_fast_linux_flick_flings_past_what_was_received_and_rests_on_a_row(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use paneflow_scroll::Platform;
+
+        let (terminal, cx) = scrolled_history_terminal(cx);
+        terminal.update(cx, |view, _| {
+            view.terminal
+                .write_output("more\r\n".repeat(600).as_bytes());
+        });
+        eventually(cx, true, |cx| published(&terminal, cx).history > 700);
+        for platform in [Platform::LinuxWayland, Platform::LinuxX11] {
+            use_policy(&terminal, cx, platform);
+            let start = published(&terminal, cx).display_offset;
+            let ended = flick(&terminal, cx, 1.0);
+            let positions = frames_until_rest(&terminal, cx, ended + FRAME_US);
+            assert!(never_moves_down(&positions), "{platform:?}: {positions:?}");
+            let rest = published(&terminal, cx);
+            assert!(
+                rest.display_offset > start + 8 + 8,
+                "{platform:?}: the fling travels on: {start} -> {}",
+                rest.display_offset
+            );
+            let line_px = terminal.read_with(cx, |view, _| f64::from(f32::from(view.line_height)));
+            let last = positions.last().copied().expect("the fling moved");
+            assert!(
+                (last - rest.rows_from_top() as f64).abs() * line_px <= 0.5,
+                "{platform:?}: the fling ends on the row it rests on: {last} -> {}",
+                rest.rows_from_top()
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn no_paneflow_fling_starts_on_macos_or_windows(cx: &mut gpui::TestAppContext) {
+        use paneflow_scroll::Platform;
+
+        let (terminal, cx) = scrolled_history_terminal(cx);
+        for platform in [Platform::MacOs, Platform::Windows] {
+            use_policy(&terminal, cx, platform);
+            let start = published(&terminal, cx).display_offset;
+            let ended = flick(&terminal, cx, 1.0);
+            frames_until_rest(&terminal, cx, ended + FRAME_US);
+            assert_eq!(
+                published(&terminal, cx).display_offset,
+                start + 8,
+                "{platform:?}"
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn a_new_stroke_stops_a_running_fling_within_one_frame(cx: &mut gpui::TestAppContext) {
+        let (terminal, cx) = scrolled_history_terminal(cx);
+        terminal.update(cx, |view, _| {
+            view.terminal
+                .write_output("more\r\n".repeat(600).as_bytes());
+        });
+        eventually(cx, true, |cx| published(&terminal, cx).history > 700);
+        use_policy(&terminal, cx, paneflow_scroll::Platform::LinuxWayland);
+        let ended = flick(&terminal, cx, 1.0);
+        let mut t_us = ended;
+        let mut last = None;
+        for _ in 0..4 {
+            t_us += FRAME_US;
+            last = frame_at(&terminal, cx, t_us).map(|target| target.rows_from_top);
+        }
+        let flinging_at = last.expect("the fling runs");
+        pixels_at(&terminal, cx, t_us, 0.0, gpui::TouchPhase::Started);
+        for later in 1..=2 {
+            let next = frame_at(&terminal, cx, t_us + later * FRAME_US)
+                .map_or(flinging_at, |target| target.rows_from_top);
+            assert!(
+                (next - flinging_at).abs() < 1e-9,
+                "frame {later} after the new stroke stays at {flinging_at}: {next}"
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn a_key_press_stops_a_running_fling_and_returns_to_the_live_bottom(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (terminal, cx) = scrolled_history_terminal(cx);
+        focus_terminal(&terminal, cx);
+        use_policy(&terminal, cx, paneflow_scroll::Platform::LinuxWayland);
+        let ended = flick(&terminal, cx, 1.0);
+        frame_at(&terminal, cx, ended + FRAME_US);
+        frame_at(&terminal, cx, ended + 2 * FRAME_US);
+        assert!(terminal.read_with(cx, |view, _| view.scroll_motion.is_active()));
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(!terminal.read_with(cx, |view, _| view.scroll_motion.is_active()));
+        eventually(cx, 0, |cx| published(&terminal, cx).display_offset);
+        assert!(frame_at(&terminal, cx, ended + 3 * FRAME_US).is_none());
+    }
+
+    #[gpui::test]
+    fn a_fling_toward_the_top_stops_on_the_oldest_row(cx: &mut gpui::TestAppContext) {
+        let (terminal, cx) = scrolled_history_terminal(cx);
+        use_policy(&terminal, cx, paneflow_scroll::Platform::LinuxWayland);
+        let history = published(&terminal, cx).history;
+        let ended = flick(&terminal, cx, 6.0);
+        let positions = frames_until_rest(&terminal, cx, ended + FRAME_US);
+        assert!(positions.iter().all(|row| *row >= 0.0), "{positions:?}");
+        assert_eq!(published(&terminal, cx).display_offset, history);
+    }
+
+    #[gpui::test]
+    fn a_touch_sourced_scroll_moves_the_grid_exactly_like_a_pointer_scroll(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::{ScrollDelta, ScrollSource};
+
+        let (terminal, cx) = scrolled_history_terminal(cx);
+        use_policy(&terminal, cx, paneflow_scroll::Platform::MacOs);
+        let line_height = terminal.read_with(cx, |view, _| view.line_height);
+        let notch = ScrollDelta::Lines(gpui::point(0.0, 3.0));
+        let pixels = ScrollDelta::Pixels(gpui::point(gpui::px(0.0), line_height * 2.0));
+        let mut expected = published(&terminal, cx).display_offset;
+        let mut t_us = 0;
+        for (source, delta, lines) in [
+            (ScrollSource::Pointer, notch, 3),
+            (ScrollSource::Touch, notch, 3),
+            (ScrollSource::Pointer, pixels, 2),
+            (ScrollSource::Touch, pixels, 2),
+        ] {
+            let event = gpui::ScrollEvent {
+                position: gpui::point(gpui::px(40.0), gpui::px(40.0)),
+                delta,
+                touch_phase: gpui::TouchPhase::Moved,
+                source,
+                ..Default::default()
+            };
+            t_us += 1_000_000;
+            cx.update(|window, cx| {
+                terminal.update(cx, |view, cx| {
+                    view.scroll_clock.manual_us = Some(t_us);
+                    view.handle_scroll_wheel(&event, window, cx);
+                });
+            });
+            frames_until_rest(&terminal, cx, t_us + FRAME_US);
+            expected += lines;
+            assert_eq!(
+                published(&terminal, cx).display_offset,
+                expected,
+                "{source:?}"
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn a_wayland_finger_stroke_moves_by_every_frame_including_its_start_and_end(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use paneflow_scroll::{Axis, AxisInterpreter, AxisSource, DeltaKind, Phase};
+
+        let (terminal, cx) = scrolled_history_terminal(cx);
+        use_policy(&terminal, cx, paneflow_scroll::Platform::LinuxWayland);
+        let start = published(&terminal, cx).display_offset;
+        let line_height = terminal.read_with(cx, |view, _| view.line_height);
+        let wayland_vertical_modifier = -1.0;
+        let one_line_of_axis = -f64::from(f32::from(line_height)) / 3.0;
+        let mut interpreter = AxisInterpreter::new(3.0);
+        let mut events = Vec::new();
+        for stop in [false, false, true] {
+            interpreter.axis_source(AxisSource::Finger);
+            interpreter.axis(Axis::Vertical, one_line_of_axis, false);
+            if stop {
+                interpreter.axis_stop();
+            }
+            events.extend(interpreter.frame());
+        }
+        assert_eq!(
+            events.iter().map(|event| event.phase).collect::<Vec<_>>(),
+            [Phase::Started, Phase::Moved, Phase::Ended]
+        );
+        let mut t_us = 0;
+        for event in events {
+            assert_eq!(event.kind, DeltaKind::Pixels);
+            t_us += 200_000;
+            scroll_at(
+                &terminal,
+                cx,
+                t_us,
+                gpui::ScrollDelta::Pixels(gpui::point(
+                    gpui::px(event.dx * wayland_vertical_modifier),
+                    gpui::px(event.dy * wayland_vertical_modifier),
+                )),
+                match event.phase {
+                    Phase::Started => gpui::TouchPhase::Started,
+                    Phase::Moved => gpui::TouchPhase::Moved,
+                    Phase::Ended => gpui::TouchPhase::Ended,
+                    Phase::Cancelled => gpui::TouchPhase::Cancelled,
+                },
+            );
+        }
+        frames_until_rest(&terminal, cx, t_us + FRAME_US);
+        assert_eq!(published(&terminal, cx).display_offset, start + 3);
+    }
+
+    #[gpui::test]
+    fn under_reduce_motion_a_notch_moves_its_whole_rows_in_the_first_frame(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (terminal, cx) = scrolled_history_terminal(cx);
+        use_policy(&terminal, cx, paneflow_scroll::Platform::LinuxWayland);
+        cx.update(|_window, cx| cx.set_reduce_motion(true));
+        cx.run_until_parked();
+        let start = published(&terminal, cx);
+        notch_at(&terminal, cx, 0, 3.0);
+        let positions = frames_until_rest(&terminal, cx, FRAME_US);
+        assert!(positions.is_empty(), "no intermediate frame: {positions:?}");
+        assert_eq!(
+            published(&terminal, cx).display_offset,
+            start.display_offset + 3
+        );
+    }
+
+    #[gpui::test]
+    fn turning_reduce_motion_on_mid_glide_lands_on_the_next_frame(cx: &mut gpui::TestAppContext) {
+        let (terminal, cx) = scrolled_history_terminal(cx);
+        use_policy(&terminal, cx, paneflow_scroll::Platform::LinuxX11);
+        let start = published(&terminal, cx).display_offset;
+        notch_at(&terminal, cx, 0, 3.0);
+        let moving = frame_at(&terminal, cx, FRAME_US).expect("gliding");
+        assert_ne!(moving.rows_from_top.fract(), 0.0);
+        cx.update(|_window, cx| cx.set_reduce_motion(true));
+        let landed = frame_at(&terminal, cx, 2 * FRAME_US);
+        assert!(landed.is_none_or(|target| target.rows_from_top.fract() == 0.0));
+        frames_until_rest(&terminal, cx, 3 * FRAME_US);
+        assert_eq!(published(&terminal, cx).display_offset, start + 3);
+    }
+
+    #[gpui::test]
+    fn a_keystroke_during_a_glide_returns_to_the_live_bottom(cx: &mut gpui::TestAppContext) {
+        let (terminal, cx) = scrolled_history_terminal(cx);
+        focus_terminal(&terminal, cx);
+        use_policy(&terminal, cx, paneflow_scroll::Platform::LinuxX11);
+        for keys in ["enter", "end"] {
+            notch_at(&terminal, cx, 0, 3.0);
+            frame_at(&terminal, cx, FRAME_US);
+            cx.simulate_keystrokes(keys);
+            cx.run_until_parked();
+            assert!(!terminal.read_with(cx, |view, _| view.scroll_motion.is_active()));
+            eventually(cx, 0, |cx| published(&terminal, cx).display_offset);
+        }
+    }
+
+    #[gpui::test]
+    fn a_typed_character_during_a_glide_lands_it_without_jumping(cx: &mut gpui::TestAppContext) {
+        let (terminal, cx) = scrolled_history_terminal(cx);
+        focus_terminal(&terminal, cx);
+        use_policy(&terminal, cx, paneflow_scroll::Platform::LinuxX11);
+        let start = published(&terminal, cx).display_offset;
+        notch_at(&terminal, cx, 0, 3.0);
+        let gliding = frame_at(&terminal, cx, FRAME_US).expect("gliding");
+        assert_ne!(gliding.rows_from_top.fract(), 0.0);
+        cx.simulate_keystrokes("a");
+        cx.run_until_parked();
+        assert!(!terminal.read_with(cx, |view, _| view.scroll_motion.is_active()));
+        eventually(cx, start + 3, |cx| published(&terminal, cx).display_offset);
+    }
+
+    fn back_to_live_bottom(terminal: &Entity<TerminalView>, cx: &mut gpui::VisualTestContext) {
+        terminal.update(cx, |view, _| {
+            view.stop_scroll_motion();
+            view.terminal.session_backend().scroll_to_bottom();
+        });
+    }
+
+    fn requests_a_frame(
+        terminal: &Entity<TerminalView>,
+        cx: &mut gpui::VisualTestContext,
+        t_us: u64,
+    ) -> bool {
+        cx.update(|_window, cx| {
+            terminal.update(cx, |view, cx| {
+                view.scroll_clock.manual_us = Some(t_us);
+                view.scroll_frame(cx).request_frame
+            })
+        })
+    }
+
+    fn is_moving(terminal: &Entity<TerminalView>, cx: &mut gpui::VisualTestContext) -> bool {
+        terminal.read_with(cx, |view, _| view.scroll_motion.is_active())
+    }
+
+    fn top_row_text(terminal: &Entity<TerminalView>, cx: &mut gpui::VisualTestContext) -> String {
+        terminal.read_with(cx, |view, _| {
+            let backend = view.terminal.session_backend();
+            let offset = backend.grid_metrics().display_offset;
+            backend
+                .line_text_at(crate::terminal::types::Point {
+                    line: crate::terminal::types::Line(-i32::try_from(offset).unwrap_or(0)),
+                    column: crate::terminal::types::Column(0),
+                })
+                .map(|line| line.text.trim_end().to_string())
+                .unwrap_or_default()
+        })
+    }
+
+    fn glide_then_fling(
+        terminal: &Entity<TerminalView>,
+        cx: &mut gpui::VisualTestContext,
+        motion: &str,
+    ) -> u64 {
+        match motion {
+            "glide" => {
+                use_policy(terminal, cx, paneflow_scroll::Platform::LinuxX11);
+                notch_at(terminal, cx, 0, 3.0);
+                frame_at(terminal, cx, FRAME_US);
+                FRAME_US
+            }
+            _ => {
+                use_policy(terminal, cx, paneflow_scroll::Platform::LinuxWayland);
+                let ended = flick(terminal, cx, 1.0);
+                frame_at(terminal, cx, ended + FRAME_US);
+                frame_at(terminal, cx, ended + 2 * FRAME_US);
+                ended + 2 * FRAME_US
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn a_key_or_a_commit_during_a_glide_or_fling_requests_no_further_glide_frame(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (terminal, cx) = scrolled_history_terminal(cx);
+        focus_terminal(&terminal, cx);
+        for motion in ["glide", "fling"] {
+            for keys in ["enter", "a"] {
+                let start = published(&terminal, cx).display_offset;
+                let t_us = glide_then_fling(&terminal, cx, motion);
+                assert!(is_moving(&terminal, cx), "{motion}: under way");
+                cx.simulate_keystrokes(keys);
+                cx.run_until_parked();
+                assert!(!is_moving(&terminal, cx), "{motion} {keys}: stopped");
+                assert!(
+                    !requests_a_frame(&terminal, cx, t_us + FRAME_US),
+                    "{motion} {keys}: no further glide frame"
+                );
+                assert!(frame_at(&terminal, cx, t_us + 2 * FRAME_US).is_none());
+                if keys == "enter" {
+                    eventually(cx, 0, |cx| published(&terminal, cx).display_offset);
+                } else {
+                    let landed = published(&terminal, cx).display_offset;
+                    assert!(landed > start, "{motion}: a commit lands without jumping");
+                }
+                back_to_live_bottom(&terminal, cx);
+                eventually(cx, 0, |cx| published(&terminal, cx).display_offset);
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn dragging_the_scrollbar_thumb_cancels_a_glide_and_applies_the_drag_at_once(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (terminal, cx) = scrolled_history_terminal(cx);
+        terminal.update(cx, |view, cx| {
+            view.scrollbar_reveal.touch(std::time::Instant::now());
+            cx.notify();
+        });
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.simulate_next_frame(cx);
+        });
+        use_policy(&terminal, cx, paneflow_scroll::Platform::LinuxX11);
+        notch_at(&terminal, cx, 0, 30.0);
+        frame_at(&terminal, cx, FRAME_US);
+        assert!(is_moving(&terminal, cx));
+        let metrics = terminal.read_with(cx, |view, _| {
+            view.scrollbar_metrics
+                .lock()
+                .unwrap()
+                .expect("scrollback has a scrollbar")
+        });
+        let x = metrics.strip_left + metrics.strip_width / 2.0;
+        let on_thumb = gpui::point(x, metrics.thumb_top + metrics.thumb_height / 2.0);
+        cx.simulate_mouse_down(
+            on_thumb,
+            gpui::MouseButton::Left,
+            gpui::Modifiers::default(),
+        );
+        assert!(
+            !is_moving(&terminal, cx),
+            "pressing the thumb cancels the glide"
+        );
+        assert!(!requests_a_frame(&terminal, cx, 2 * FRAME_US));
+        let before = published(&terminal, cx).display_offset;
+        let up = gpui::point(x, metrics.track_top);
+        cx.simulate_mouse_move(
+            up,
+            Some(gpui::MouseButton::Left),
+            gpui::Modifiers::default(),
+        );
+        assert!(!is_moving(&terminal, cx));
+        let history = published(&terminal, cx).history;
+        eventually(cx, true, |cx| {
+            let offset = published(&terminal, cx).display_offset;
+            offset > before && offset <= history
+        });
+        let dragged = published(&terminal, cx);
+        assert!(frame_at(&terminal, cx, 3 * FRAME_US).is_none());
+        cx.simulate_mouse_up(up, gpui::MouseButton::Left, gpui::Modifiers::default());
+        assert_eq!(published(&terminal, cx), dragged, "the glide never resumes");
+    }
+
+    #[gpui::test]
+    fn moving_to_a_search_match_during_a_glide_lands_there_and_a_missing_match_lets_it_glide(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (terminal, cx) = scrolled_history_terminal(cx);
+        use_policy(&terminal, cx, paneflow_scroll::Platform::LinuxX11);
+        let start = published(&terminal, cx).display_offset;
+        notch_at(&terminal, cx, 0, 3.0);
+        frame_at(&terminal, cx, FRAME_US);
+        terminal.update(cx, |view, cx| {
+            view.search_regex_mode = true;
+            view.search_matches = Vec::new();
+            view.search_next(cx);
+            view.search_prev(cx);
+        });
+        assert!(is_moving(&terminal, cx), "no match: the glide continues");
+        frames_until_rest(&terminal, cx, 2 * FRAME_US);
+        assert_eq!(published(&terminal, cx).display_offset, start + 3);
+
+        notch_at(&terminal, cx, 10_000_000, 3.0);
+        frame_at(&terminal, cx, 10_000_000 + FRAME_US);
+        assert!(is_moving(&terminal, cx));
+        let metrics =
+            terminal.read_with(cx, |view, _| view.terminal.session_backend().grid_metrics());
+        let line = metrics.bottommost_line.0 - 120;
+        let found = crate::search::SearchMatch {
+            start: crate::terminal::types::Point {
+                line: crate::terminal::types::Line(line),
+                column: crate::terminal::types::Column(0),
+            },
+            end: crate::terminal::types::Point {
+                line: crate::terminal::types::Line(line),
+                column: crate::terminal::types::Column(3),
+            },
+        };
+        terminal.update(cx, |view, cx| {
+            view.search_matches = vec![found.clone(), found];
+            view.search_current = 0;
+            view.search_next(cx);
+        });
+        assert!(!is_moving(&terminal, cx), "the match lands the glide");
+        assert!(!requests_a_frame(&terminal, cx, 10_000_000 + 2 * FRAME_US));
+        eventually(cx, 120, |cx| published(&terminal, cx).display_offset);
+        notch_at(&terminal, cx, 20_000_000, 3.0);
+        frames_until_rest(&terminal, cx, 20_000_000 + FRAME_US);
+        assert_eq!(
+            published(&terminal, cx).display_offset,
+            123,
+            "the next glide starts from the match"
+        );
+    }
+
+    #[gpui::test]
+    fn native_search_navigation_during_a_glide_lands_on_the_match(cx: &mut gpui::TestAppContext) {
+        let (terminal, cx) = scrolled_history_terminal(cx);
+        terminal.update(cx, |view, _| {
+            view.terminal.write_output(b"needle\r\n");
+            view.terminal
+                .write_output("after\r\n".repeat(400).as_bytes());
+        });
+        eventually(cx, true, |cx| published(&terminal, cx).history > 250);
+        terminal.update(cx, |view, cx| {
+            view.search_active = true;
+            view.search_regex_mode = false;
+            view.search_query = "needle".into();
+            view.search_native_pending = Some("needle".into());
+            view.sync_search_with_terminal(cx);
+        });
+        eventually(cx, 1, |cx| {
+            terminal.update(cx, |view, cx| {
+                view.sync_search_with_terminal(cx);
+                view.search_match_count()
+            })
+        });
+        back_to_live_bottom(&terminal, cx);
+        eventually(cx, 0, |cx| published(&terminal, cx).display_offset);
+        use_policy(&terminal, cx, paneflow_scroll::Platform::LinuxX11);
+        notch_at(&terminal, cx, 0, 3.0);
+        frame_at(&terminal, cx, FRAME_US);
+        assert!(is_moving(&terminal, cx));
+        terminal.update(cx, |view, cx| view.search_next(cx));
+        assert!(!is_moving(&terminal, cx), "navigation lands the glide");
+        assert!(!requests_a_frame(&terminal, cx, 2 * FRAME_US));
+        eventually(cx, true, |cx| published(&terminal, cx).display_offset > 100);
+    }
+
+    #[gpui::test]
+    fn a_prompt_jump_or_a_page_key_during_a_glide_lands_on_its_own_position(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (terminal, cx) = scrolled_history_terminal(cx);
+        terminal.update(cx, |view, _| {
+            view.terminal
+                .write_output("output\r\n".repeat(120).as_bytes());
+        });
+        eventually(cx, true, |cx| published(&terminal, cx).history > 250);
+        let prompt_row = 150;
+        terminal.update(cx, |view, _| {
+            view.terminal
+                .marks
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(crate::terminal::marks::CommandMark {
+                    kind: crate::terminal::marks::MarkKind::Prompt,
+                    abs_line: prompt_row,
+                });
+        });
+        let history = published(&terminal, cx).history;
+        let page = terminal.read_with(cx, |view, _| {
+            view.terminal.session_backend().grid_metrics().screen_lines
+        });
+        let mut t_us = 0;
+        for action in ["prompt", "page up", "page down"] {
+            back_to_live_bottom(&terminal, cx);
+            eventually(cx, 0, |cx| published(&terminal, cx).display_offset);
+            if action == "page down" {
+                terminal.update(cx, |view, _| {
+                    view.terminal.session_backend().scroll_delta(80);
+                });
+                eventually(cx, 80, |cx| published(&terminal, cx).display_offset);
+            }
+            use_policy(&terminal, cx, paneflow_scroll::Platform::LinuxX11);
+            let before = published(&terminal, cx).display_offset;
+            notch_at(&terminal, cx, t_us, 3.0);
+            frame_at(&terminal, cx, t_us + FRAME_US);
+            assert!(is_moving(&terminal, cx), "{action}: gliding");
+            cx.update(|window, cx| {
+                terminal.update(cx, |view, cx| match action {
+                    "prompt" => view.jump_to_prompt(true, cx),
+                    "page up" => view.handle_scroll_page_up(window, cx),
+                    _ => view.handle_scroll_page_down(window, cx),
+                })
+            });
+            assert!(!is_moving(&terminal, cx), "{action}: lands at once");
+            assert!(!requests_a_frame(&terminal, cx, t_us + 2 * FRAME_US));
+            let expected_after = |offset: usize| match action {
+                "prompt" => offset == history - prompt_row as usize,
+                "page up" => offset >= before + page - 1 && offset <= before + page + 3,
+                _ => offset + page >= before && offset + page <= before + 3,
+            };
+            eventually(cx, true, |cx| {
+                expected_after(published(&terminal, cx).display_offset)
+            });
+            let landed = published(&terminal, cx).display_offset;
+            t_us += 10_000_000;
+            notch_at(&terminal, cx, t_us, 3.0);
+            frames_until_rest(&terminal, cx, t_us + FRAME_US);
+            assert_eq!(
+                published(&terminal, cx).display_offset,
+                landed + 3,
+                "{action}: the target became the landed position"
+            );
+            t_us += 10_000_000;
+        }
+    }
+
+    #[gpui::test]
+    fn shift_wheel_glides_the_scrollback_under_mouse_reporting(cx: &mut gpui::TestAppContext) {
+        let (terminal, cx) = scrolled_history_terminal(cx);
+        use_policy(&terminal, cx, paneflow_scroll::Platform::LinuxX11);
+        terminal.update(cx, |view, _| view.terminal.write_output(b"\x1b[?1000h"));
+        eventually(cx, true, |cx| {
+            terminal.read_with(cx, |view, _| {
+                view.terminal
+                    .session_backend()
+                    .modes()
+                    .contains(Modes::MOUSE_REPORT_CLICK)
+            })
+        });
+        let start = published(&terminal, cx).display_offset;
+        let event = gpui::ScrollEvent {
+            position: gpui::point(gpui::px(40.0), gpui::px(40.0)),
+            delta: gpui::ScrollDelta::Lines(gpui::point(3.0, 0.0)),
+            modifiers: gpui::Modifiers {
+                shift: true,
+                ..Default::default()
+            },
+            touch_phase: gpui::TouchPhase::Moved,
+            ..Default::default()
+        };
+        cx.update(|window, cx| {
+            terminal.update(cx, |view, cx| {
+                view.scroll_clock.manual_us = Some(0);
+                view.handle_scroll_wheel(&event, window, cx);
+            });
+        });
+        assert!(
+            terminal.read_with(cx, |view, _| view
+                .terminal
+                .pending_mouse_buttons()
+                .is_empty()),
+            "the program receives no wheel report"
+        );
+        let positions = frames_until_rest(&terminal, cx, FRAME_US);
+        assert!(
+            positions.iter().any(|row| row.fract() != 0.0),
+            "the scrollback glides: {positions:?}"
+        );
+        assert_eq!(published(&terminal, cx).display_offset, start + 3);
+    }
+
+    #[gpui::test]
+    fn a_program_toggling_mouse_reporting_during_a_glide_never_sees_a_shifted_frame(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (terminal, cx) = scrolled_history_terminal(cx);
+        use_policy(&terminal, cx, paneflow_scroll::Platform::LinuxX11);
+        let start = published(&terminal, cx).display_offset;
+        notch_at(&terminal, cx, 0, 6.0);
+        let gliding = frame_at(&terminal, cx, FRAME_US).expect("gliding");
+        assert_ne!(gliding.rows_from_top.fract(), 0.0);
+        let mouse_on = |cx: &mut gpui::VisualTestContext| {
+            terminal.read_with(cx, |view, _| {
+                view.terminal
+                    .session_backend()
+                    .modes()
+                    .contains(Modes::MOUSE_REPORT_CLICK)
+            })
+        };
+        terminal.update(cx, |view, _| view.terminal.write_output(b"\x1b[?1000h"));
+        eventually(cx, true, mouse_on);
+        assert!(
+            frame_at(&terminal, cx, 2 * FRAME_US).is_none(),
+            "no shift while on"
+        );
+        assert!(
+            !requests_a_frame(&terminal, cx, 3 * FRAME_US),
+            "no further glide frame"
+        );
+        terminal.update(cx, |view, _| view.terminal.write_output(b"\x1b[?1000l"));
+        eventually(cx, false, mouse_on);
+        assert!(frame_at(&terminal, cx, 4 * FRAME_US).is_none());
+        assert!(!is_moving(&terminal, cx));
+        eventually(cx, start + 6, |cx| published(&terminal, cx).display_offset);
+    }
+
+    #[gpui::test]
+    fn a_selection_dragged_past_the_pane_edge_cancels_a_glide_and_scrolls_whole_rows(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (terminal, cx) = scrolled_history_terminal(cx);
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.simulate_next_frame(cx);
+        });
+        use_policy(&terminal, cx, paneflow_scroll::Platform::LinuxX11);
+        let inside = gpui::point(gpui::px(40.0), gpui::px(40.0));
+        cx.simulate_mouse_down(inside, gpui::MouseButton::Left, gpui::Modifiers::default());
+        assert!(
+            terminal.read_with(cx, |view, _| view.selecting),
+            "a selection starts"
+        );
+        notch_at(&terminal, cx, 0, 3.0);
+        frame_at(&terminal, cx, FRAME_US);
+        assert!(is_moving(&terminal, cx));
+        let above = gpui::point(gpui::px(40.0), gpui::px(-30.0));
+        let drag = gpui::MouseMoveEvent {
+            position: above,
+            pressed_button: Some(gpui::MouseButton::Left),
+            modifiers: gpui::Modifiers::default(),
+        };
+        cx.update(|window, cx| {
+            terminal.update(cx, |view, cx| view.handle_mouse_move(&drag, window, cx));
+        });
+        assert!(!is_moving(&terminal, cx), "the drag cancels the glide");
+        assert!(
+            frame_at(&terminal, cx, 2 * FRAME_US).is_none(),
+            "no shifted frame: the engine's selection autoscroll moves whole rows"
+        );
+        assert!(!requests_a_frame(&terminal, cx, 3 * FRAME_US));
+        cx.simulate_mouse_up(above, gpui::MouseButton::Left, gpui::Modifiers::default());
+    }
+
+    #[gpui::test]
+    fn output_during_a_glide_moves_the_content_only_by_the_glide(cx: &mut gpui::TestAppContext) {
+        let (terminal, cx) = scrolled_history_terminal(cx);
+        terminal.update(cx, |view, _| {
+            view.terminal.session_backend().scroll_delta(40);
+        });
+        eventually(cx, 40, |cx| published(&terminal, cx).display_offset);
+        let before = top_row_text(&terminal, cx);
+        let number = |text: &str| -> i32 { text.trim_start_matches("line ").parse().unwrap_or(-1) };
+        use_policy(&terminal, cx, paneflow_scroll::Platform::LinuxX11);
+        notch_at(&terminal, cx, 0, 3.0);
+        frame_at(&terminal, cx, FRAME_US);
+        terminal.update(cx, |view, _| {
+            view.terminal.write_output("fresh\r\n".repeat(5).as_bytes());
+        });
+        eventually(cx, true, |cx| published(&terminal, cx).display_offset >= 45);
+        frames_until_rest(&terminal, cx, 2 * FRAME_US);
+        assert_eq!(
+            number(&top_row_text(&terminal, cx)),
+            number(&before) - 3,
+            "only the glide moved the content: {before}"
+        );
+    }
+
+    #[gpui::test]
+    fn output_at_the_live_bottom_keeps_the_view_there(cx: &mut gpui::TestAppContext) {
+        let (terminal, cx) = scrolled_history_terminal(cx);
+        use_policy(&terminal, cx, paneflow_scroll::Platform::LinuxX11);
+        notch_at(&terminal, cx, 0, 3.0);
+        notch_at(&terminal, cx, 2 * FRAME_US, -3.0);
+        frames_until_rest(&terminal, cx, 3 * FRAME_US);
+        assert_eq!(published(&terminal, cx).display_offset, 0);
+        let history = published(&terminal, cx).history;
+        terminal.update(cx, |view, _| {
+            view.terminal.write_output("fresh\r\n".repeat(5).as_bytes());
+        });
+        eventually(cx, true, |cx| {
+            published(&terminal, cx).history >= history + 5
+        });
+        assert_eq!(published(&terminal, cx).display_offset, 0);
+        assert!(!is_moving(&terminal, cx));
+    }
+
+    #[gpui::test]
+    fn a_glide_to_the_live_bottom_reaches_it_while_output_arrives(cx: &mut gpui::TestAppContext) {
+        let (terminal, cx) = scrolled_history_terminal(cx);
+        use_policy(&terminal, cx, paneflow_scroll::Platform::LinuxX11);
+        notch_at(&terminal, cx, 0, 6.0);
+        frames_until_rest(&terminal, cx, FRAME_US);
+        assert_eq!(published(&terminal, cx).display_offset, 6);
+        notch_at(&terminal, cx, 10_000_000, -9.0);
+        frame_at(&terminal, cx, 10_000_000 + FRAME_US);
+        assert!(is_moving(&terminal, cx));
+        let history = published(&terminal, cx).history;
+        terminal.update(cx, |view, _| {
+            view.terminal.write_output("fresh\r\n".repeat(5).as_bytes());
+        });
+        eventually(cx, true, |cx| {
+            published(&terminal, cx).history >= history + 5
+        });
+        let positions = frames_until_rest(&terminal, cx, 10_000_000 + 2 * FRAME_US);
+        let toward_the_bottom: Vec<f64> = positions.iter().map(|row| -row).collect();
+        assert!(never_moves_down(&toward_the_bottom), "{positions:?}");
+        assert_eq!(
+            published(&terminal, cx).display_offset,
+            0,
+            "the glide follows the live bottom the output moved"
+        );
+        let history = published(&terminal, cx).history;
+        terminal.update(cx, |view, _| {
+            view.terminal.write_output("more\r\n".repeat(5).as_bytes());
+        });
+        eventually(cx, true, |cx| {
+            published(&terminal, cx).history >= history + 5
+        });
+        assert_eq!(
+            published(&terminal, cx).display_offset,
+            0,
+            "and keeps following it"
+        );
+    }
+
+    #[gpui::test]
+    fn a_resize_during_a_glide_clamps_the_target_and_rests_on_a_row(cx: &mut gpui::TestAppContext) {
+        let (terminal, cx) = scrolled_history_terminal(cx);
+        let (above, below) = crate::terminal::ghostty_session::SMOOTH_SCROLL_OVERSCAN;
+        let (above, below) = (f64::from(above), f64::from(below));
+        let mut t_us = 0;
+        for (cols, rows, up) in [(80, 40, Some(20.0)), (80, 24, None), (60, 12, Some(30.0))] {
+            use_policy(&terminal, cx, paneflow_scroll::Platform::LinuxX11);
+            let lines =
+                up.unwrap_or_else(|| -(published(&terminal, cx).display_offset as f32 + 3.0));
+            notch_at(&terminal, cx, t_us, lines);
+            frame_at(&terminal, cx, t_us + FRAME_US);
+            terminal.update(cx, |view, cx| {
+                view.terminal
+                    .notify_window_size(TerminalWindowSize::new(cols, rows, 8, 16));
+                view.apply_backend_wakeup(cx);
+            });
+            eventually(cx, rows, |cx| {
+                terminal.read_with(cx, |view, _| {
+                    view.terminal.session_backend().grid_metrics().screen_lines
+                })
+            });
+            let mut frame = 2;
+            let mut clamped = Vec::new();
+            while is_moving(&terminal, cx) {
+                let now = t_us + frame * FRAME_US;
+                let shown = published(&terminal, cx);
+                if let Some(target) = frame_at(&terminal, cx, now) {
+                    let shift = target.shift_rows(shown.history, shown.display_offset);
+                    if !(-below..=above).contains(&shift) {
+                        clamped.push((frame, shift));
+                    }
+                }
+                frame += 1;
+                assert!(frame < 400, "the glide never rested");
+            }
+            if up.is_some() {
+                assert!(
+                    clamped.is_empty(),
+                    "{rows} rows: clamped frames {clamped:?}"
+                );
+            } else {
+                assert!(
+                    clamped.iter().all(|&(frame, _)| frame == 2) && clamped.len() <= 1,
+                    "{rows} rows: only the frame where the resize moved the live bottom by more than the overscan may clamp, {clamped:?}"
+                );
+            }
+            let rest = published(&terminal, cx);
+            assert!(
+                rest.display_offset <= rest.history,
+                "{rows} rows: within bounds"
+            );
+            if up.is_none() {
+                assert_eq!(
+                    rest.display_offset, 0,
+                    "{rows} rows: clamped to the live bottom"
+                );
+            } else {
+                assert!(rest.display_offset > 0, "{rows} rows: in the history");
+            }
+            t_us += 10_000_000;
+        }
+    }
+
+    #[gpui::test]
+    fn a_font_change_during_a_glide_completes_it_in_rows(cx: &mut gpui::TestAppContext) {
+        let (terminal, cx) = scrolled_history_terminal(cx);
+        use_policy(&terminal, cx, paneflow_scroll::Platform::LinuxX11);
+        let start = published(&terminal, cx).display_offset;
+        notch_at(&terminal, cx, 0, 6.0);
+        frame_at(&terminal, cx, FRAME_US);
+        terminal.update(cx, |view, _| view.line_height *= 1.5);
+        let positions = frames_until_rest(&terminal, cx, 2 * FRAME_US);
+        assert!(never_moves_down(&positions), "{positions:?}");
+        assert_eq!(published(&terminal, cx).display_offset, start + 6);
+    }
+
+    #[gpui::test]
+    fn hiding_a_pane_during_a_glide_lands_it_and_requests_no_frame(cx: &mut gpui::TestAppContext) {
+        let (terminal, cx) = scrolled_history_terminal(cx);
+        let pane = cx.new(|cx| crate::pane::Pane::new(terminal.clone(), 1, cx));
+        let workspaces = vec![crate::workspace::Workspace::with_id(1, "only", pane)];
+        for motion in ["glide", "fling"] {
+            cx.update(|_, cx| {
+                crate::app::workspace_ops::sync_terminal_visibility(&workspaces, Some(0), cx);
+            });
+            assert!(terminal.read_with(cx, |view, _| view.is_shown()));
+            let t_us = glide_then_fling(&terminal, cx, motion);
+            assert!(is_moving(&terminal, cx));
+            cx.update(|_, cx| {
+                crate::app::workspace_ops::sync_terminal_visibility(&workspaces, None, cx);
+            });
+            assert!(!terminal.read_with(cx, |view, _| view.is_shown()));
+            assert!(!is_moving(&terminal, cx), "{motion}: landed at once");
+            for frame in 1..=30 {
+                assert!(!requests_a_frame(&terminal, cx, t_us + frame * FRAME_US));
+            }
+            let rest = published(&terminal, cx);
+            assert!(rest.display_offset > 0);
+            back_to_live_bottom(&terminal, cx);
+            eventually(cx, 0, |cx| published(&terminal, cx).display_offset);
+        }
+    }
+
+    #[gpui::test]
+    fn clearing_the_scrollback_or_resetting_during_a_glide_cancels_it_at_the_live_bottom(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (terminal, cx) = scrolled_history_terminal(cx);
+        let mut t_us = 0;
+        for how in [
+            "clear action",
+            "reset action",
+            "clear output",
+            "reset output",
+        ] {
+            terminal.update(cx, |view, _| {
+                view.terminal
+                    .write_output("refill\r\n".repeat(400).as_bytes());
+            });
+            eventually(cx, true, |cx| published(&terminal, cx).history > 100);
+            use_policy(&terminal, cx, paneflow_scroll::Platform::LinuxX11);
+            notch_at(&terminal, cx, t_us, 30.0);
+            frame_at(&terminal, cx, t_us + FRAME_US);
+            assert!(is_moving(&terminal, cx), "{how}: gliding");
+            terminal.update(cx, |view, cx| match how {
+                "clear action" => view.clear_scroll_history(cx),
+                "reset action" => view.reset_terminal(cx),
+                "clear output" => view.terminal.write_output(b"\x1b[3J"),
+                _ => view.terminal.write_output(b"\x1bc"),
+            });
+            eventually(cx, 0, |cx| published(&terminal, cx).history);
+            let mut frame = 2;
+            while is_moving(&terminal, cx) {
+                frame_at(&terminal, cx, t_us + frame * FRAME_US);
+                frame += 1;
+                assert!(frame < 10, "{how}: the glide is cancelled, not finished");
+            }
+            assert_eq!(published(&terminal, cx).display_offset, 0, "{how}");
+            assert!(!requests_a_frame(&terminal, cx, t_us + 20 * FRAME_US));
+            t_us += 10_000_000;
+        }
+    }
+
+    #[gpui::test]
+    fn reduce_motion_drops_the_pixel_offset_on_the_next_frame(cx: &mut gpui::TestAppContext) {
+        use gpui::TouchPhase::{Moved, Started};
+
+        let (terminal, cx) = scrolled_history_terminal(cx);
+        use_policy(&terminal, cx, paneflow_scroll::Platform::LinuxWayland);
+        pixels_at(&terminal, cx, 0, 0.0, Started);
+        pixels_at(&terminal, cx, 8_000, 1.3, Moved);
+        pixels_at(&terminal, cx, 16_000, 1.3, Moved);
+        let tracking = frame_at(&terminal, cx, 30_000).expect("the stroke is tracked");
+        assert_ne!(tracking.rows_from_top.fract(), 0.0);
+        cx.update(|_window, cx| crate::ui_primitives::set_reduce_motion(true, cx));
+        let next = frame_at(&terminal, cx, 30_000 + FRAME_US);
+        assert!(
+            next.is_none_or(|target| target.rows_from_top.fract() == 0.0),
+            "the frame after the switch paints no sub-row offset: {next:?}"
+        );
+        cx.update(|_window, cx| crate::ui_primitives::set_reduce_motion(false, cx));
+        let after = frame_at(&terminal, cx, 30_000 + 2 * FRAME_US);
+        assert!(
+            after.is_none_or(|target| target.rows_from_top.fract() == 0.0),
+            "turning reduce_motion off again never brings the old offset back"
+        );
+    }
+
+    #[gpui::test]
+    fn under_reduce_motion_a_stroke_moves_whole_rows_and_never_flings(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use paneflow_scroll::Platform;
+
+        let (terminal, cx) = scrolled_history_terminal(cx);
+        cx.update(|_window, cx| crate::ui_primitives::set_reduce_motion(true, cx));
+        for platform in [Platform::LinuxWayland, Platform::LinuxX11] {
+            use_policy(&terminal, cx, platform);
+            let start = published(&terminal, cx).display_offset;
+            let ended = flick(&terminal, cx, 1.0);
+            let positions = frames_until_rest(&terminal, cx, ended + FRAME_US);
+            assert!(
+                positions.iter().all(|row| row.fract() == 0.0),
+                "{platform:?}: whole rows only, {positions:?}"
+            );
+            assert_eq!(
+                published(&terminal, cx).display_offset,
+                start + 8,
+                "{platform:?}: no fling past what was received"
+            );
+            assert!(!requests_a_frame(&terminal, cx, ended + 400 * FRAME_US));
+        }
+        cx.update(|_window, cx| crate::ui_primitives::set_reduce_motion(false, cx));
+    }
+
+    #[gpui::test]
+    fn turning_reduce_motion_off_glides_the_next_notch_without_a_restart(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (terminal, cx) = scrolled_history_terminal(cx);
+        use_policy(&terminal, cx, paneflow_scroll::Platform::LinuxX11);
+        cx.update(|_window, cx| crate::ui_primitives::set_reduce_motion(true, cx));
+        notch_at(&terminal, cx, 0, 3.0);
+        let instant = frames_until_rest(&terminal, cx, FRAME_US);
+        assert!(instant.is_empty(), "{instant:?}");
+        assert!(
+            !requests_a_frame(&terminal, cx, 2 * FRAME_US),
+            "no frame after the move"
+        );
+        cx.update(|_window, cx| crate::ui_primitives::set_reduce_motion(false, cx));
+        notch_at(&terminal, cx, 10_000_000, 3.0);
+        let glided = frames_until_rest(&terminal, cx, 10_000_000 + FRAME_US);
+        assert!(glided.iter().any(|row| row.fract() != 0.0), "{glided:?}");
     }
 
     #[gpui::test]
@@ -4084,5 +5790,58 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn a_replayed_notch_leaves_the_same_display_offset_as_the_view_handler(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use paneflow_api::methods::debug::{
+            ReplayDeltaKind, ReplayEvent, ReplayPhase, ReplaySource,
+        };
+
+        let notch = ReplayEvent {
+            t_us: 0,
+            kind: ReplayDeltaKind::Lines,
+            dx: 0.0,
+            dy: 3.0,
+            phase: ReplayPhase::Moved,
+            source: ReplaySource::Wheel,
+        };
+        let display_offset = |terminal: &Entity<TerminalView>, cx: &mut gpui::VisualTestContext| {
+            terminal.read_with(cx, |view, _| {
+                view.terminal
+                    .session_backend()
+                    .grid_metrics()
+                    .display_offset
+            })
+        };
+
+        let (handled, handled_cx) = scrolled_history_terminal(cx);
+        let center = handled
+            .read_with(handled_cx, |view, _| view.scroll_replay_point())
+            .expect("the hosted terminal has been drawn");
+        let event = crate::scroll_probe::replay_scroll_event(&notch, center);
+        handled_cx.update(|window, cx| {
+            handled.update(cx, |view, cx| view.handle_scroll_wheel(&event, window, cx));
+        });
+        eventually(handled_cx, 3, |cx| {
+            cx.update(|window, _| window.refresh());
+            display_offset(&handled, cx)
+        });
+
+        handled.update(handled_cx, |view, cx| {
+            view.return_to_live_bottom_for_replay(cx)
+        });
+        eventually(handled_cx, 0, |cx| display_offset(&handled, cx));
+        let replayed = crate::scroll_probe::replay_scroll_event(&notch, center);
+        handled_cx.update(|window, cx| {
+            window.dispatch_event(gpui::PlatformInput::Scroll(replayed), cx);
+        });
+        eventually(handled_cx, 3, |cx| {
+            cx.update(|window, _| window.refresh());
+            display_offset(&handled, cx)
+        });
     }
 }

@@ -167,12 +167,11 @@ pub fn data_dir() -> Option<PathBuf> {
     Some(dir)
 }
 
-pub fn bridge_binary_path() -> Option<PathBuf> {
-    Some(bridge_binary_path_in(&data_dir()?))
-}
-
-pub fn bridge_binary_path_in(home: &std::path::Path) -> PathBuf {
-    helper_binary_path_in(home, "paneflow-mcp")
+pub fn retired_bridge_path_in(home: &std::path::Path) -> PathBuf {
+    helper_binary_path_in(
+        home,
+        paneflow_agent_integrations::legacy_mcp::LEGACY_BRIDGE_STEM,
+    )
 }
 
 pub fn ai_hook_binary_path_in(home: &std::path::Path) -> PathBuf {
@@ -200,14 +199,7 @@ fn check_sun_path_fits(path: &std::path::Path) -> bool {
     }
 }
 
-pub fn strip_verbatim_prefix(path: PathBuf) -> PathBuf {
-    let stripped = path.to_str().and_then(|s| {
-        s.strip_prefix(r"\\?\UNC\")
-            .map(|rest| PathBuf::from(format!(r"\\{rest}")))
-            .or_else(|| s.strip_prefix(r"\\?\").map(PathBuf::from))
-    });
-    stripped.unwrap_or(path)
-}
+pub use paneflow_launch::cwd::strip_verbatim_prefix;
 
 #[cfg(unix)]
 pub fn path_to_raw(path: &Path) -> Vec<u8> {

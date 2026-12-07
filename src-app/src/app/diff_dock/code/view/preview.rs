@@ -11,6 +11,7 @@ use crate::app::diff_dock::preview::{
 };
 use crate::app::files_sidebar::open_with;
 use crate::markdown::{MAX_INPUT_BYTES, MarkdownView};
+use crate::ui_primitives::AccessibleControlExt as _;
 
 pub(crate) const SHOW_RENDERED_MARKDOWN: &str = "Show rendered markdown";
 pub(crate) const SHOW_MARKDOWN_SOURCE: &str = "Show markdown source";
@@ -48,8 +49,8 @@ impl RenderedViews {
     }
 }
 
-pub(super) fn rendered_by_default(kind: PreviewKind) -> bool {
-    let display = super::super::controls::editor_display();
+pub(super) fn rendered_by_default(kind: PreviewKind, cx: &gpui::App) -> bool {
+    let display = super::super::controls::editor_display(cx);
     match kind {
         PreviewKind::Markdown => display.markdown_rendered,
         PreviewKind::Table(_) => display.csv_table,
@@ -120,14 +121,20 @@ impl CodeView {
                 self.disk_stamp = loaded.stamp;
                 self.state = CodeLoadState::Ready(loaded);
                 self.start_initial_parse(cx);
+                self.start_lexical(cx);
                 self.start_base_load(cx);
+                self.language_server_document_replaced(cx);
             }
             Ok(opened) => {
                 self.disk_stamp = stamp;
                 self.buffer_stamp = stamp;
+                self.detach_language_server(cx);
                 self.install_preview(opened, reuse, cx);
             }
-            Err(err) => self.state = CodeLoadState::Failed(err),
+            Err(err) => {
+                self.detach_language_server(cx);
+                self.state = CodeLoadState::Failed(err);
+            }
         }
     }
 
@@ -259,13 +266,13 @@ impl CodeView {
             return;
         }
         self.rendered = want;
-        let mut display = super::super::controls::editor_display();
+        let mut display = super::super::controls::editor_display(cx);
         match self.kind {
             PreviewKind::Markdown => display.markdown_rendered = want,
             PreviewKind::Table(_) => display.csv_table = want,
             _ => return,
         }
-        super::super::controls::set_editor_display(display);
+        super::super::controls::set_editor_display(display, cx);
         cx.emit(CodeViewEvent::DisplayChanged(display));
         cx.notify();
     }
@@ -297,7 +304,7 @@ impl CodeView {
                 .hover(move |style| style.bg(hover))
                 .tooltip(crate::ui_primitives::text_tooltip(label))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                .on_activate(cx.listener(|this, _: &ClickEvent, _, cx| {
                     this.toggle_rendered(cx);
                     cx.stop_propagation();
                 }))

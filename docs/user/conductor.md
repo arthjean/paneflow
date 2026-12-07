@@ -18,7 +18,7 @@ For CLI fields, events, config keys, and exit codes, keep the [Conductor referen
 
 ## Install the conductor skill
 
-Paneflow installs the conductor skill for Claude Code itself: `paneflow integrations install claude-code`, or **Install hooks** in **Settings > Agents**, writes `skills/paneflow-conductor/SKILL.md` under the Claude config directory (`~/.claude`, or `CLAUDE_CONFIG_DIR` when set). The copy carries the Paneflow version in its frontmatter, and each install replaces it with the current release's copy. If you edited the installed copy, Paneflow keeps your version and says so; delete it and install again to get the shipped one. `paneflow integrations remove claude-code` removes the skill only when it is unmodified.
+Paneflow installs the conductor skill for Claude Code itself: `paneflow integrations install claude-code`, or the **Hooks** switch of the agent in **Settings > Agents**, writes `skills/paneflow-conductor/SKILL.md` under the Claude config directory (`~/.claude`, or `CLAUDE_CONFIG_DIR` when set). The copy carries the Paneflow version in its frontmatter, and each install replaces it with the current release's copy. If you edited the installed copy, Paneflow keeps your version and says so; delete it and install again to get the shipped one. `paneflow integrations remove claude-code` removes the skill only when it is unmodified.
 
 For Codex, OpenCode, or another CLI agent, install the conductor skill before asking it to coordinate panes:
 
@@ -61,7 +61,7 @@ paneflow status backend --json
 paneflow read backend --lines 120
 ```
 
-A healthy tracked agent has `hooked: true`. When Paneflow detects a process but cannot attach lifecycle hooks, the agent may appear as `unknown_running` with `reason: "no_hook"`. Turn state does not depend on hooks: it comes from the status the agent declares through OSC 7501, and `state` is reliable when the agent's `paneflow sessions` row has `activity_source` set to `declared`. Without hooks, you can still read the pane, but the agent's events (`ai.*`) and resume metadata are limited. Claude Code and Codex report hooks once their integration is installed: **Install hooks** in **Settings > Agents**, or `paneflow integrations install claude-code` and `paneflow integrations install codex`. Without a running window, `ps` and `status` cannot see agent state; read it with `paneflow sessions`.
+A healthy tracked agent has `hooked: true`. When Paneflow detects a process but cannot attach lifecycle hooks, the agent may appear as `unknown_running` with `reason: "no_hook"`. Turn state does not depend on hooks: it comes from the status the agent declares through OSC 7501, and `state` is reliable when the agent's `paneflow sessions` row has `activity_source` set to `declared`. Without hooks, you can still read the pane, but the agent's events (`ai.*`) and resume metadata are limited. Claude Code and Codex report hooks once their integration is installed: the **Hooks** switch of the agent in **Settings > Agents**, or `paneflow integrations install claude-code` and `paneflow integrations install codex`. Without a running window, `status` and `ps` still answer: the CLI completes the host's reply with the worker's layout and agent records, so `status` keeps the pane's id and reports the same fields as with a window, and `ps` lists every agent the worker tracks with its workspace index and pane name. `paneflow sessions` reads the worker directly.
 
 For declarative setup, use `paneflow up <file>` from the scripting surface. Name panes in the workspace file so conductors can target them with stable selectors instead of brittle process substrings.
 
@@ -75,7 +75,7 @@ paneflow send reviewer "Run the focused test and report only failures." --submit
 paneflow send reviewer "Write the final report to this path." --report-file /tmp/paneflow-review.md --submit
 ```
 
-Use plain `send` when a human should review the prompt before submission. Use `--submit` only when the Paneflow process was started with `PANEFLOW_IPC_SCRIPTING=1` or when AI free access mode explicitly permits it.
+Use plain `send` when a human should review the prompt before submission. Use `--submit` only when `paneflow.json` sets `"ipc": {"scripting": true}` or when AI free access mode explicitly permits it.
 
 `--report-file` appends report instructions to the prompt and gives full-screen agents a reliable out-of-band path for long results. It is intentionally unavailable with broadcast sends.
 

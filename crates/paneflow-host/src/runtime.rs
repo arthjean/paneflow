@@ -67,6 +67,9 @@ pub struct SpawnSpec {
     pub appearance: Option<SessionAppearance>,
     pub cell: Option<CellSize>,
     pub xt_checksum: XtChecksum,
+    pub session: Option<paneflow_config::schema::SessionId>,
+    pub sandbox: Option<crate::sandbox::SandboxPlan>,
+    pub program_resume: Option<crate::program_resume::PaneToken>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -97,6 +100,7 @@ pub enum RuntimeNotice {
     Exited(ExitOutcome),
     Unverified(String),
     Completed(CompletedRecord),
+    ProgramResume(crate::program_resume::ReportSequence),
 }
 
 pub type RuntimeObserver = Arc<dyn Fn(RuntimeNotice) + Send + Sync>;
@@ -118,6 +122,7 @@ pub struct ViewportScan {
     pub title: Option<String>,
     pub progress: Option<&'static str>,
     pub program_status: Option<ghostty::ProgramStatusReport>,
+    pub program_turns: u64,
     pub program_status_capable: bool,
 }
 
@@ -343,6 +348,7 @@ struct Shared {
     resets: AtomicU64,
     stream: Arc<OutputStream>,
     inbox: PtyInbox,
+    containment: Mutex<Option<crate::peer::PaneContainment>>,
     #[cfg(test)]
     tracked_descendants: AtomicUsize,
 }
@@ -362,9 +368,42 @@ impl Shared {
             resets: AtomicU64::new(0),
             stream: OutputStream::new(MAX_OUTPUT_TAIL_BYTES),
             inbox: PtyInbox::default(),
+            containment: Mutex::new(None),
             #[cfg(test)]
             tracked_descendants: AtomicUsize::new(0),
         })
+    }
+
+    fn contain(&self, pid: u32, session: Option<&paneflow_config::schema::SessionId>) {
+        let containment = crate::peer::PaneContainment::of(pid, session);
+        *self
+            .containment
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(containment);
+    }
+
+    fn release_containment(&self) {
+        *self
+            .containment
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    }
+
+    fn process_session(&self) -> Option<u32> {
+        self.containment
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .and_then(|containment| containment.process_session)
+    }
+
+    #[cfg(windows)]
+    fn pane_job(&self) -> Option<Arc<paneflow_peer::PaneJob>> {
+        self.containment
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .and_then(|containment| containment.job.clone())
     }
 
     fn exit(&self) -> Option<ExitOutcome> {
@@ -528,6 +567,15 @@ impl SessionRuntime {
 
     pub fn process(&self) -> ProcessIdentity {
         self.process
+    }
+
+    pub fn process_session(&self) -> Option<u32> {
+        self.shared.process_session()
+    }
+
+    #[cfg(windows)]
+    pub fn pane_job(&self) -> Option<Arc<paneflow_peer::PaneJob>> {
+        self.shared.pane_job()
     }
 
     pub fn exit(&self) -> Option<ExitOutcome> {
@@ -818,6 +866,7 @@ struct Session {
     progress: Option<&'static str>,
     program_status: crate::program_status::ProgramStatusRecords,
     program_status_capable: bool,
+    resume_origin: Option<crate::program_resume::PaneOrigin>,
     pty_wired: bool,
     reader_eof: bool,
     exit: Option<ExitOutcome>,
@@ -883,6 +932,7 @@ fn run(
         }
     }
     let _ = catch_unwind(AssertUnwindSafe(|| session.retire_terminal()));
+    shared.release_containment();
 }
 
 fn serve_loop(session: &mut Session, rx: &Receiver<Message>) {
@@ -1037,6 +1087,11 @@ fn new_terminal(spec: &SpawnSpec) -> Result<ghostty::DisplayTerminal, String> {
     if let Err(error) = terminal.enable_program_status() {
         log::warn!("paneflow-host: program status reports could not be enabled: {error}");
     }
+    if spec.program_resume.is_some()
+        && let Err(error) = terminal.capture_unknown_sequences(true)
+    {
+        log::warn!("paneflow-host: OSC 7577 reports could not be captured: {error}");
+    }
     if let Err(error) = terminal
         .set_xt_checksum_extension(spec.xt_checksum.extension)
         .and_then(|()| terminal.set_xt_checksum_report(spec.xt_checksum.report))
@@ -1069,14 +1124,33 @@ fn start(
     let cell = spec.cell.unwrap_or(DEFAULT_CELL);
     let pair = crate::pty::open(pty_size(spec.cols, spec.rows, cell))
         .map_err(|e| format!("failed to open a native PTY: {e}"))?;
-    let mut command = CommandBuilder::new(&spec.shell);
-    command.args(&spec.args);
+    let (program, args, sandbox_env) = match &spec.sandbox {
+        Some(plan) => {
+            let wrapped = plan.wrap(&spec.shell, &spec.args)?;
+            log::debug!(
+                "paneflow-host: session {} runs sandboxed under {}",
+                plan.session,
+                plan.describe()
+            );
+            (wrapped.program, wrapped.args, wrapped.env)
+        }
+        None => (spec.shell.clone(), spec.args.clone(), Vec::new()),
+    };
+    let mut command = CommandBuilder::new(&program);
+    command.args(&args);
     command.cwd(&spec.cwd);
     for key in crate::env::inherited_env_keys_to_strip() {
         command.env_remove(&key);
     }
-    for (key, value) in &spec.env {
+    for (key, value) in spec
+        .env
+        .iter()
+        .chain(sandbox_env.iter().map(|(key, value)| (key, value)))
+    {
         command.env(key, value);
+    }
+    if let Some(token) = &spec.program_resume {
+        command.env(crate::program_resume::TOKEN_ENV, token.expose());
     }
     #[cfg(debug_assertions)]
     if let Some(delay) = spec
@@ -1089,9 +1163,11 @@ fn start(
     let child = pair
         .slave
         .spawn_command(command)
-        .map_err(|e| format!("failed to spawn {} in the PTY: {e}", spec.shell))?;
+        .map_err(|e| format!("failed to spawn {program} in the PTY: {e}"))?;
     let child_pid = child.process_id().unwrap_or(0);
+    shared.contain(child_pid, spec.session.as_ref());
     drop(pair.slave);
+    let resume_origin = resume_origin(&spec, child_pid, shared);
     let mut session = Session {
         terminal: Some(terminal),
         writer: None,
@@ -1105,6 +1181,7 @@ fn start(
         progress: None,
         program_status: crate::program_status::ProgramStatusRecords::default(),
         program_status_capable: false,
+        resume_origin,
         pty_wired: false,
         reader_eof: false,
         exit: None,
@@ -1163,6 +1240,29 @@ fn start(
         Err(reason) => session.mark_unverified(reason),
     }
     Ok(session)
+}
+
+fn resume_origin(
+    spec: &SpawnSpec,
+    child_pid: u32,
+    shared: &Shared,
+) -> Option<crate::program_resume::PaneOrigin> {
+    spec.program_resume.as_ref()?;
+    let started_at = paneflow_peer::process_start_time(child_pid)?;
+    Some(crate::program_resume::PaneOrigin {
+        leader: paneflow_program_resume::ProcessStamp {
+            pid: child_pid,
+            started_at,
+        },
+        process_session: shared.process_session(),
+        spawn_cwd: spec.cwd.display().to_string(),
+        sandbox: spec
+            .sandbox
+            .as_ref()
+            .map(crate::program_resume::sandbox_stamp),
+        #[cfg(windows)]
+        job: shared.pane_job(),
+    })
 }
 
 fn spawn_child_waiter(
@@ -1377,6 +1477,22 @@ impl Session {
                 }
                 ghostty::BackendEvent::ClipboardStore(_)
                 | ghostty::BackendEvent::DesktopNotification { .. } => {}
+                ghostty::BackendEvent::UnknownSequence {
+                    kind: ghostty::UnknownSequenceKind::Osc(_),
+                    raw,
+                    truncated,
+                    ..
+                } if crate::program_resume::is_report_content(&raw) => {
+                    if let Some(origin) = &self.resume_origin {
+                        (self.observer)(RuntimeNotice::ProgramResume(
+                            crate::program_resume::ReportSequence {
+                                content: raw,
+                                truncated,
+                                origin: origin.clone(),
+                            },
+                        ));
+                    }
+                }
                 ghostty::BackendEvent::UnknownSequence { .. }
                 | ghostty::BackendEvent::CallbackPanicked
                 | ghostty::BackendEvent::InputDropped { .. }
@@ -1509,6 +1625,7 @@ impl Session {
             title: self.title.clone(),
             progress: self.progress,
             program_status: self.program_status.published(),
+            program_turns: self.program_status.turns(),
             program_status_capable: self.program_status_capable,
         })
     }
@@ -1634,6 +1751,9 @@ impl Session {
             return;
         }
         let before = self.descendants_unresolved;
+        if self.process_tree.snapshot_failed() {
+            self.process_tree.discover();
+        }
         self.refresh_descendants();
         if self.descendants_unresolved == 0 {
             if before > 0 || !self.exit_published {
@@ -2201,6 +2321,9 @@ mod tests {
             appearance: None,
             cell: None,
             xt_checksum: XtChecksum::default(),
+            session: None,
+            sandbox: None,
+            program_resume: None,
         }
     }
 
@@ -3247,6 +3370,105 @@ mod tests {
                 .iter()
                 .any(|n| matches!(n, RuntimeNotice::Unverified(_))),
             "the observer saw the unverified transition"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_windows_pane_is_contained_in_a_job_that_is_released_when_the_session_ends() {
+        let mut spec = echo_shell_spec(80, 24);
+        spec.args = vec![
+            "/D".to_string(),
+            "/C".to_string(),
+            "ping -n 3 127.0.0.1 >NUL".to_string(),
+        ];
+        let runtime = SessionRuntime::spawn(spec, SessionGeneration::FIRST, Arc::new(|_| {}))
+            .expect("the pane spawns");
+        let job = runtime
+            .pane_job()
+            .expect("the pane process is contained in a job");
+        let released = Arc::downgrade(&job);
+        drop(job);
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while released.upgrade().is_some() {
+            assert!(
+                Instant::now() < deadline,
+                "the pane's job outlived its session"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(runtime.pane_job().is_none());
+    }
+
+    #[test]
+    fn the_pinned_engine_hands_a_signed_osc_7577_report_to_the_unknown_sequence_callback() {
+        let token = crate::program_resume::PaneToken::generate().expect("a token");
+        let mut spec = echo_shell_spec(80, 24);
+        spec.program_resume = Some(token.clone());
+        let mut terminal = new_terminal(&spec).expect("terminal");
+        let report = paneflow_program_resume::Report {
+            pid: 4242,
+            time: crate::manifest::now_ms() / 1000,
+            action: paneflow_program_resume::Action::Argv(vec!["nvim".into(), "-S".into()]),
+            cwd: Some("/work".into()),
+        };
+        let body = paneflow_program_resume::signed_body(&report, token.token());
+        terminal
+            .feed(paneflow_program_resume::osc_sequence(&body).as_bytes())
+            .expect("the report parses");
+        let (raw, truncated) = terminal
+            .drain_events()
+            .into_iter()
+            .find_map(|event| match event {
+                ghostty::BackendEvent::UnknownSequence {
+                    kind: ghostty::UnknownSequenceKind::Osc(ghostty::OscTerminator::St),
+                    raw,
+                    truncated,
+                    ..
+                } => Some((raw, truncated)),
+                _ => None,
+            })
+            .expect(
+                "the pinned libghostty no longer reports OSC 7577 as unknown; if it now implements the protocol, the host ingestion path is silent",
+            );
+        assert_eq!(raw, format!("7577;{body}").into_bytes());
+        assert!(!truncated);
+        let sequence = crate::program_resume::ReportSequence {
+            content: raw,
+            truncated,
+            origin: crate::program_resume::PaneOrigin {
+                leader: paneflow_program_resume::ProcessStamp {
+                    pid: 1,
+                    started_at: 1,
+                },
+                process_session: None,
+                spawn_cwd: "/".into(),
+                sandbox: None,
+                #[cfg(windows)]
+                job: None,
+            },
+        };
+        assert_eq!(
+            crate::program_resume::classify(
+                &sequence,
+                &token,
+                &paneflow_program_resume::RecordStore::new()
+            ),
+            paneflow_program_resume::Outcome::Accepted(report)
+        );
+    }
+
+    #[test]
+    fn a_pane_without_a_token_captures_no_unknown_sequence() {
+        let mut terminal = new_terminal(&echo_shell_spec(80, 24)).expect("terminal");
+        terminal
+            .feed(b"\x1b]7577;pid=1:time=1:clear=1:mac=00\x1b\\")
+            .expect("the report parses");
+        assert!(
+            !terminal
+                .drain_events()
+                .iter()
+                .any(|event| matches!(event, ghostty::BackendEvent::UnknownSequence { .. }))
         );
     }
 }

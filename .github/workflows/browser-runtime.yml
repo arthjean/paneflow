@@ -1,0 +1,309 @@
+name: browser-runtime
+
+# The browser runtime ships on its own schedule: a `browser-runtime-v<semver>`
+# tag builds the host and the pinned CEF distribution for each Linux target
+# and the macOS host bundle through browser-runtime-build.yml, signs the macOS
+# bundle inside-out with the Developer ID, notarizes it and archives it
+# (sign_macos), which first refuses an engine that
+# cef-bump.yml did not build and attest, proves the archive starts a sandboxed
+# page, and publishes a GitHub release that is never marked latest, so the
+# application's update feed ignores it. A dispatch is a dry-run that builds and
+# tests and publishes nothing; on macOS it still signs and notarizes the bundle
+# with the Developer ID, but minisigns the archive with a key generated in the
+# job and discarded, which no application trusts, so the artifact it keeps for
+# a day can never be installed. That is why it may accept the upstream macOS
+# engine. The Windows host directory is signed with Authenticode through
+# Azure Trusted Signing (sign_windows, docs/release/windows-signing.md) and
+# archived the same way, with the same dry-run rules.
+on:
+  push:
+    tags: ["browser-runtime-v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Dry-run runtime version (semver, no prefix, e.g. 1.0.0-rc.1)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+cache-mode: none
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash -euo pipefail {0}
+
+env:
+  CARGO_TERM_COLOR: always
+  RUNTIME_TAG: ${{ github.event_name == 'workflow_dispatch' && format('browser-runtime-v{0}', inputs.version) || github.ref_name }}
+
+jobs:
+  version:
+    name: Resolve the runtime version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          persist-credentials: false
+
+      - name: Resolve the runtime version
+        id: version
+        run: |
+          scripts/browser-runtime-version.sh "$RUNTIME_TAG" > "$RUNNER_TEMP/version.env"
+          sed -n 's/^RUNTIME_VERSION=/version=/p' "$RUNNER_TEMP/version.env" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build
+    needs: version
+    permissions:
+      contents: read
+      attestations: read
+    uses: ./.github/workflows/browser-runtime-build.yml
+    with:
+      version: ${{ needs.version.outputs.version }}
+      require_paneflow: true
+      require_paneflow_macos: ${{ github.event_name == 'push' }}
+      require_paneflow_windows: ${{ github.event_name == 'push' }}
+
+  sign_macos:
+    name: Sign and notarize the macOS runtime
+    needs: [version, build]
+    runs-on: macos-15
+    timeout-minutes: 120
+    environment: release
+    permissions:
+      contents: read
+    env:
+      RUNTIME_VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install zstd
+        run: brew install --quiet zstd
+
+      - name: Download the unsigned host bundle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: macos-host-bundle-unsigned
+          path: macos-host
+
+      - name: Unpack the bundle
+        run: |
+          mkdir -p "$RUNNER_TEMP/bundle"
+          tar -C "$RUNNER_TEMP/bundle" -xf macos-host/paneflow-browser-host.app.tar
+          tar -C "$RUNNER_TEMP" -xf macos-host/crate-licenses.tar
+
+      # Inside-out, with the hardened runtime and a secure timestamp: the
+      # framework's dylibs, the framework, each helper with its entitlements,
+      # the host. The script ends by checking every Mach-O of the bundle
+      # (scripts/verify-macos-signatures.sh), so one unsigned file fails here.
+      - name: Sign the bundle with the Developer ID
+        env:
+          APPLE_DEVELOPER_CERT_P12: ${{ secrets.APPLE_DEVELOPER_CERT_P12 }}
+          APPLE_DEVELOPER_CERT_PASSWORD: ${{ secrets.APPLE_DEVELOPER_CERT_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: scripts/sign-browser-runtime-macos.sh "$RUNNER_TEMP/bundle/paneflow-browser-host.app"
+
+      - name: Notarize the bundle (submit and poll) and staple the ticket
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: scripts/notarize-macos.sh "$RUNNER_TEMP/bundle/paneflow-browser-host.app"
+
+      - name: Verify every Mach-O carries the team's signature after stapling
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: scripts/verify-macos-signatures.sh --team-id "$APPLE_TEAM_ID" "$RUNNER_TEMP/bundle/paneflow-browser-host.app"
+
+      - name: Fetch the pinned CEF archive for its licenses
+        run: scripts/fetch-cef.sh --target aarch64-apple-darwin
+
+      - name: Build the runtime archive from the notarized bundle
+        run: |
+          scripts/build-browser-runtime.sh --version "$RUNTIME_VERSION" --target aarch64-apple-darwin \
+            --bundle "$RUNNER_TEMP/bundle/paneflow-browser-host.app" \
+            --crate-licenses "$RUNNER_TEMP/crate-licenses" --out runtime-assets
+
+      # On a release, publish signs every asset with the release key. A dry-run
+      # never touches that key: it proves the minisign step with a throwaway
+      # key, so its archive is refused by every installed application.
+      - name: Minisign the dry-run archive with a throwaway key and verify it
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          bash scripts/install-minisign.sh "$RUNNER_TEMP/minisign"
+          export PATH="$RUNNER_TEMP/minisign:$PATH"
+          key_dir="$(mktemp -d)"
+          trap 'rm -rf "$key_dir"' EXIT
+          minisign -G -W -p "$key_dir/dry-run.pub" -s "$key_dir/dry-run.key" >/dev/null
+          MINISIGN_SECRET_KEY="$(cat "$key_dir/dry-run.key")" scripts/sign-release-assets.sh runtime-assets
+          PANEFLOW_MINISIGN_PUBKEY="$(tail -n 1 "$key_dir/dry-run.pub")" \
+            bash scripts/verify-release-signatures.sh runtime-assets/*.tar.zst
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: browser-runtime-aarch64-apple-darwin
+          path: runtime-assets/
+          if-no-files-found: error
+          retention-days: ${{ github.event_name == 'push' && 7 || 1 }}
+
+  sign_windows:
+    name: Sign the Windows runtime
+    needs: [version, build]
+    if: needs.build.outputs.windows == 'true'
+    runs-on: windows-2022
+    timeout-minutes: 60
+    environment: release
+    permissions:
+      contents: read
+    env:
+      RUNTIME_VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download the unsigned host directory
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-host-unsigned
+          path: windows-host
+
+      - name: Unpack the host directory
+        run: |
+          tar -C "$RUNNER_TEMP" -xf windows-host/browser-host.tar
+          tar -C "$RUNNER_TEMP" -xf windows-host/crate-licenses.tar
+
+      - name: Sign every executable and the engine DLL with Authenticode
+        shell: pwsh
+        env:
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          AZURE_TRUSTED_SIGNING_ENDPOINT: ${{ secrets.AZURE_TRUSTED_SIGNING_ENDPOINT }}
+          AZURE_TRUSTED_SIGNING_ACCOUNT: ${{ secrets.AZURE_TRUSTED_SIGNING_ACCOUNT }}
+          AZURE_TRUSTED_SIGNING_CERT_PROFILE: ${{ secrets.AZURE_TRUSTED_SIGNING_CERT_PROFILE }}
+        run: ./scripts/sign-browser-runtime-windows.ps1 -Directory "$env:RUNNER_TEMP/browser-host"
+
+      - name: Fetch the pinned CEF archive for its licenses
+        run: scripts/fetch-cef.sh --target x86_64-pc-windows-msvc
+
+      - name: Build the runtime archive from the signed host directory
+        run: |
+          scripts/build-browser-runtime.sh --version "$RUNTIME_VERSION" --target x86_64-pc-windows-msvc \
+            --bundle "$RUNNER_TEMP/browser-host" \
+            --crate-licenses "$RUNNER_TEMP/crate-licenses" --out runtime-assets
+
+      - name: Minisign the dry-run archive with a throwaway key and verify it
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          bash scripts/install-minisign.sh "$RUNNER_TEMP/minisign"
+          export PATH="$RUNNER_TEMP/minisign:$PATH"
+          key_dir="$(mktemp -d)"
+          trap 'rm -rf "$key_dir"' EXIT
+          minisign -G -W -p "$key_dir/dry-run.pub" -s "$key_dir/dry-run.key" >/dev/null
+          MINISIGN_SECRET_KEY="$(cat "$key_dir/dry-run.key")" scripts/sign-release-assets.sh runtime-assets
+          PANEFLOW_MINISIGN_PUBKEY="$(tail -n 1 "$key_dir/dry-run.pub")" \
+            bash scripts/verify-release-signatures.sh runtime-assets/*.tar.zst
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: browser-runtime-x86_64-pc-windows-msvc
+          path: runtime-assets/
+          if-no-files-found: error
+          retention-days: ${{ github.event_name == 'push' && 7 || 1 }}
+
+  publish:
+    name: Publish the runtime release
+    needs: [build, sign_macos, sign_windows]
+    if: >-
+      github.event_name == 'push' && !cancelled()
+      && needs.build.result == 'success' && needs.sign_macos.result == 'success'
+      && (needs.sign_windows.result == 'success' || needs.sign_windows.result == 'skipped')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: release
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          persist-credentials: false
+
+      - name: Require a GPL-compatible CEF distribution
+        run: scripts/require-cef-license-audit.sh
+
+      - name: Resolve the runtime version
+        run: scripts/browser-runtime-version.sh "$RUNTIME_TAG" >> "$GITHUB_ENV"
+
+      - name: Download the runtime archives
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: runtime-assets
+          pattern: browser-runtime-*
+          merge-multiple: true
+
+      - name: Assemble the signed index
+        run: scripts/assemble-browser-runtime-index.sh "$RUNTIME_VERSION" runtime-assets
+
+      - name: Refuse a release that is already published
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash scripts/require-unpublished-release.sh "$RUNTIME_TAG"
+
+      # Paneflow's RPM repository sets gpgcheck=1, so dnf installs only a
+      # package signed with the repository's key. The .deb packages need no
+      # signature of their own: APT trusts them through the signed InRelease.
+      - name: Sign the runtime .rpm packages with the repository key
+        env:
+          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+          GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
+          GPG_KEY_ID: ${{ secrets.GPG_KEY_ID }}
+        run: |
+          sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends rpm
+          scripts/sign-linux-packages.sh --files runtime-assets/*.rpm
+
+      - name: Sign the runtime assets (minisign)
+        env:
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+        run: scripts/sign-release-assets.sh runtime-assets
+
+      - name: Create the draft runtime release and upload the assets
+        id: draft
+        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
+        with:
+          tag_name: ${{ env.RUNTIME_TAG }}
+          name: Browser runtime ${{ env.RUNTIME_VERSION }}
+          files: runtime-assets/*
+          draft: true
+          make_latest: "false"
+          prerelease: ${{ contains(env.RUNTIME_VERSION, '-') }}
+
+      - name: Compare every uploaded asset digest with the built file
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_ID: ${{ steps.draft.outputs.id }}
+        run: bash scripts/verify-release-digests.sh "$RELEASE_ID" runtime-assets
+
+      - name: Attest the runtime assets
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: runtime-assets/*
+
+      - name: Publish the verified runtime release without marking it latest
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release edit "$RUNTIME_TAG" --draft=false --latest=false

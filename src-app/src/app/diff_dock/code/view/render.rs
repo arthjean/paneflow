@@ -1,4 +1,5 @@
 use super::*;
+use crate::ui_primitives::{AccessibleControlExt as _, Press};
 
 pub(crate) const RETRY_LABEL: &str = "Retry";
 
@@ -37,7 +38,7 @@ impl CodeView {
                     .hover(|style| style.bg(ui.subtle))
                     .text_size(crate::ui_primitives::BODY)
                     .text_color(ui.text)
-                    .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                    .on_activate(cx.listener(|this, _: &ClickEvent, _window, cx| {
                         let path = this.path.clone();
                         this.open(path, cx);
                     }))
@@ -64,6 +65,7 @@ impl CodeView {
                 .border_b_1()
                 .border_color(ui.border)
         };
+        let message = |text: SharedString| div().flex_1().min_w_0().child(text);
         if let Some(reason) = self
             .state
             .document()
@@ -78,7 +80,8 @@ impl CodeView {
                         ui.overlay
                     })
                     .text_color(if flashing { ui.text } else { ui.muted })
-                    .child(read_only_text(reason))
+                    .debug_selector(|| READ_ONLY_BANNER.into())
+                    .child(message(read_only_text(reason).into()))
                     .into_any_element(),
             );
         }
@@ -87,39 +90,114 @@ impl CodeView {
                 row()
                     .bg(ui.vc_conflict.opacity(0.16))
                     .text_color(ui.text)
-                    .child(div().flex_1().child(
-                        "This file changed on disk while you were editing it. Nothing has been \
-                         overwritten.",
-                    ))
-                    .child(conflict_button(
-                        "code-conflict-keep",
-                        "Keep mine",
-                        ui,
-                        cx.listener(|this, _: &MouseDownEvent, _w, cx| this.resolve_keep_mine(cx)),
-                    ))
-                    .child(conflict_button(
-                        "code-conflict-reload",
-                        "Reload from disk",
-                        ui,
-                        cx.listener(|this, _: &MouseDownEvent, _w, cx| this.resolve_reload(cx)),
-                    ))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .debug_selector(|| CONFLICT_TEXT.into())
+                            .child(
+                                "This file changed on disk while you were editing it. Nothing \
+                                 has been overwritten.",
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .gap_2()
+                            .debug_selector(|| CONFLICT_BUTTONS.into())
+                            .child(conflict_button(
+                                "code-conflict-keep",
+                                "Keep mine",
+                                ui,
+                                cx.listener(|this, _: &Press, _w, cx| this.resolve_keep_mine(cx)),
+                            ))
+                            .child(conflict_button(
+                                "code-conflict-reload",
+                                "Reload from disk",
+                                ui,
+                                cx.listener(|this, _: &Press, _w, cx| this.resolve_reload(cx)),
+                            )),
+                    )
                     .into_any_element(),
             ),
             DiskState::Deleted => out.push(
                 row()
                     .bg(ui.vc_conflict.opacity(0.16))
                     .text_color(ui.text)
-                    .child("This file was deleted on disk. Saving recreates it.")
+                    .child(message(
+                        "This file was deleted on disk. Saving recreates it.".into(),
+                    ))
                     .into_any_element(),
             ),
             DiskState::InSync => {}
         }
-        if let Some(message) = &self.save_error {
+        if let Some(pair) = self.language_server_link().consent()
+            && !super::super::language_server::hub_declines(pair, cx)
+        {
+            out.push(
+                row()
+                    .bg(ui.overlay)
+                    .text_color(ui.text)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .debug_selector(|| CONSENT_TEXT.into())
+                            .child(consent_text(&pair.server_id, &pair.root)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .gap_2()
+                            .debug_selector(|| CONSENT_BUTTONS.into())
+                            .child(conflict_button(
+                                "code-language-server-start",
+                                "Start",
+                                ui,
+                                cx.listener(|this, _: &Press, _w, cx| {
+                                    this.start_language_server(cx)
+                                }),
+                            ))
+                            .child(conflict_button(
+                                "code-language-server-not-now",
+                                "Not now",
+                                ui,
+                                cx.listener(|this, _: &Press, _w, cx| {
+                                    this.decline_language_server(cx)
+                                }),
+                            )),
+                    )
+                    .into_any_element(),
+            );
+        }
+        if let Some(notice) = server_notice(self.language_server_link()) {
+            let mut banner = row().bg(ui.overlay).text_color(ui.text).child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .debug_selector(|| SERVER_NOTICE_TEXT.into())
+                    .child(notice.text),
+            );
+            if notice.restart {
+                banner = banner.child(conflict_button(
+                    "code-language-server-restart",
+                    "Restart",
+                    ui,
+                    cx.listener(|this, _: &Press, _w, _cx| this.restart_language_server()),
+                ));
+            }
+            out.push(banner.into_any_element());
+        }
+        if let Some(error) = &self.save_error {
             out.push(
                 row()
                     .bg(ui.vc_deleted.opacity(0.16))
                     .text_color(ui.text)
-                    .child(format!("{message} Your edits are still here."))
+                    .child(message(
+                        format!("{error} Your edits are still here.").into(),
+                    ))
                     .into_any_element(),
             );
         }
@@ -132,7 +210,7 @@ impl CodeView {
                 row()
                     .bg(ui.overlay)
                     .text_color(ui.muted)
-                    .child(TOO_COMPLEX_BANNER)
+                    .child(message(TOO_COMPLEX_BANNER.into()))
                     .into_any_element(),
             );
         }
@@ -142,10 +220,12 @@ impl CodeView {
 
 impl Render for CodeView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.smooth.settle(&self.scroll, window);
         self.start_deferred_load(cx);
         self.ensure_focus_observers(window, cx);
         self.sync_theme();
         self.fill_visible_highlights(window);
+        self.start_lexical(cx);
         let ui = crate::theme::ui_colors();
 
         if let Some(preview) = self.render_preview(ui, cx) {
@@ -176,8 +256,8 @@ impl Render for CodeView {
             self.refresh_find(cx);
         }
         let popup = self.render_marker_popup(ui, window, cx);
-        let comment_block = self.render_comment_block(ui, cx);
-        let comment_button = self.render_comment_button(ui, cx);
+        let comment_block = self.render_comment_block(ui, window, cx);
+        let comment_button = self.render_comment_button(cx);
         let editor_menu = self.render_editor_menu(window, cx);
         let key_context = if self.comment_focused(window, cx) {
             comment::COMMENT_KEY_CONTEXT
@@ -351,14 +431,99 @@ fn read_only_text(reason: ReadOnlyReason) -> String {
     )
 }
 
+pub(super) const READ_ONLY_BANNER: &str = "code-read-only-banner";
+pub(super) const CONFLICT_TEXT: &str = "code-conflict-text";
+pub(super) const CONFLICT_BUTTONS: &str = "code-conflict-buttons";
+pub(super) const CONSENT_TEXT: &str = "code-language-server-consent-text";
+pub(super) const CONSENT_BUTTONS: &str = "code-language-server-consent-buttons";
+
+pub(super) fn consent_text(server_id: &str, root: &std::path::Path) -> String {
+    format!(
+        "Start {server_id} for {}? A language server can run this project's build scripts.",
+        root.display()
+    )
+}
+
+pub(super) const SERVER_NOTICE_TEXT: &str = "code-language-server-notice-text";
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct ServerNotice {
+    pub(super) text: String,
+    pub(super) restart: bool,
+}
+
+fn missing_text(server_id: &str, command: &str) -> String {
+    if std::path::Path::new(command).is_absolute() {
+        format!(
+            "{server_id} was not found: {command} is not a file. Install it there, or change \
+             its command in paneflow.json."
+        )
+    } else if paneflow_lsp::resolve::has_separator(command) {
+        format!(
+            "{server_id} was not found: {command} is a relative path, which is never run. Set a \
+             command name found on PATH or an absolute path in paneflow.json."
+        )
+    } else {
+        format!(
+            "{server_id} was not found: no {command} on PATH. Install it, or set an absolute \
+             command for it in paneflow.json."
+        )
+    }
+}
+
+pub(super) fn server_notice(
+    link: &super::super::language_server::LanguageServerLink,
+) -> Option<ServerNotice> {
+    use super::super::language_server::LanguageServerLink;
+    use paneflow_lsp::ServerState;
+    let attachment = match link {
+        LanguageServerLink::Missing { server_id, command } => {
+            return Some(ServerNotice {
+                text: missing_text(server_id, command),
+                restart: false,
+            });
+        }
+        LanguageServerLink::Attached(attachment) => attachment,
+        _ => return None,
+    };
+    let server_id = &attachment.key().server_id;
+    match attachment.state()? {
+        ServerState::Missing { command } => Some(ServerNotice {
+            text: missing_text(server_id, command),
+            restart: false,
+        }),
+        ServerState::Crashed { stderr } => {
+            let last = stderr.iter().rev().find(|line| !line.trim().is_empty());
+            Some(ServerNotice {
+                text: match last {
+                    Some(line) => format!("{server_id} stopped. Its last output: {}", line.trim()),
+                    None => format!("{server_id} stopped."),
+                },
+                restart: true,
+            })
+        }
+        ServerState::Failed { message } => Some(ServerNotice {
+            text: format!("{server_id} could not start: {message}"),
+            restart: true,
+        }),
+        ServerState::Starting | ServerState::Running | ServerState::Stopped => None,
+    }
+}
+
 pub(super) fn conflict_button(
     id: &'static str,
     label: &'static str,
     ui: crate::theme::UiColors,
-    on_click: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
-) -> AnyElement {
+    on_press: impl Fn(&Press, &mut Window, &mut App) + 'static,
+) -> gpui::Stateful<gpui::Div> {
+    let on_press = Rc::new(on_press);
+    let pointer = on_press.clone();
     div()
         .id(id)
+        .role(gpui::Role::Button)
+        .aria_label(label)
+        .debug_selector(move || id.into())
+        .flex_none()
         .px_2()
         .py_0p5()
         .rounded_sm()
@@ -368,9 +533,13 @@ pub(super) fn conflict_button(
         .text_color(ui.text)
         .cursor_pointer()
         .hover(|style| style.bg(ui.overlay))
-        .on_mouse_down(MouseButton::Left, on_click)
+        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+            pointer(&Press, window, cx)
+        })
+        .on_a11y_action(gpui::accesskit::Action::Click, move |_, window, cx| {
+            on_press(&Press, window, cx)
+        })
         .child(label)
-        .into_any_element()
 }
 
 #[cfg(test)]
@@ -381,12 +550,161 @@ mod tests {
     use super::*;
     use crate::app::diff_dock::code::highlight::MAX_QUERY_ROWS;
 
+    #[test]
+    fn the_missing_banner_names_the_command_and_why_it_was_not_found() {
+        let bare = missing_text("rust-analyzer", "rust-analyzer");
+        assert!(
+            bare.contains("not found: no rust-analyzer on PATH"),
+            "{bare}"
+        );
+        let absolute = std::env::temp_dir().join("paneflow-no-such-server");
+        let absolute = absolute.to_string_lossy();
+        let named = missing_text("rust-analyzer", &absolute);
+        assert!(
+            named.contains(&format!("not found: {absolute} is not a file")),
+            "{named}"
+        );
+        assert!(!named.contains("on PATH"), "{named}");
+        let relative = missing_text("rust-analyzer", "./bin/rust-analyzer");
+        assert!(
+            relative.contains("not found: ./bin/rust-analyzer is a relative path"),
+            "{relative}"
+        );
+    }
+
     fn scroll_to(view: &Entity<CodeView>, cx: &mut VisualTestContext, rows: f64) {
         view.update(cx, |view, cx| {
             view.scroll.set_rows(rows);
             cx.notify();
         });
         cx.run_until_parked();
+    }
+
+    #[test]
+    fn every_banner_button_is_an_accessible_button_named_after_its_label() {
+        use gpui::Element as _;
+        use gpui::accesskit::{Action, Node, Role};
+
+        let ui = crate::theme::ui_colors();
+        for (id, label) in [
+            ("code-language-server-start", "Start"),
+            ("code-language-server-not-now", "Not now"),
+            ("code-language-server-restart", "Restart"),
+            ("code-conflict-keep", "Keep mine"),
+            ("code-conflict-reload", "Reload from disk"),
+        ] {
+            let button = conflict_button(id, label, ui, |_, _, _| {});
+            let role = button
+                .a11y_role()
+                .unwrap_or_else(|| panic!("{label} exposes an accessibility role"));
+            let mut node = Node::new(role);
+            button.write_a11y_info(&mut node);
+            assert_eq!(node.role(), Role::Button, "{label}");
+            assert_eq!(node.label(), Some(label));
+            assert!(
+                node.supports_action(Action::Click),
+                "{label} answers an accessibility press"
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn in_a_narrow_dock_the_read_only_banner_wraps_its_text_inside_the_view(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui::size;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("ro.rs");
+        std::fs::write(&path, "fn main() {}\n").expect("seed");
+        let seeded = seeded_view_on_disk(path, "fn main() {}\n", true);
+        let (_view, cx) = cx.add_window_view(move |_window, cx| seeded(cx));
+        cx.simulate_resize(size(px(2400.), px(500.)));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let wide = cx
+            .debug_bounds(READ_ONLY_BANNER)
+            .expect("the read-only banner is painted");
+
+        let width = px(280.);
+        cx.simulate_resize(size(width, px(500.)));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let narrow = cx
+            .debug_bounds(READ_ONLY_BANNER)
+            .expect("the read-only banner is painted");
+        assert!(
+            narrow.right() <= width,
+            "the banner ends at {:?}, past the {width:?} view",
+            narrow.right()
+        );
+        assert!(
+            narrow.size.height > wide.size.height,
+            "the message wraps onto several lines instead of being clipped: {:?} at {width:?}, {:?} wide",
+            narrow.size.height,
+            wide.size.height
+        );
+    }
+
+    #[gpui::test]
+    fn a_deep_scroll_is_colored_by_the_visible_fill_before_the_idle_scan_reaches_it(
+        cx: &mut TestAppContext,
+    ) {
+        let text: String = (0..6_000)
+            .map(|row| format!("val v{row} = \"{row}\"\n"))
+            .collect();
+        let (view, cx) = view_named(cx, "/nonexistent/deep.kt", &text, Duration::from_secs(5));
+        frame(&view, cx);
+        let before = view.update(cx, |view, _cx| {
+            let highlighter = view.highlighter().expect("a highlighter");
+            assert!(
+                !highlighter.is_enabled(),
+                "Kotlin has no tree-sitter grammar"
+            );
+            assert!(
+                highlighter.lexical_is_ready(),
+                "the open finished its idle scan"
+            );
+            highlighter.lexical_runs(5_900)
+        });
+        assert!(
+            before.len() > 1,
+            "a code row carries several colors: {before:?}"
+        );
+        view.update_in(cx, |view, window, cx| {
+            view.selection = CodeSelection::at(0);
+            view.replace_text_in_range(None, "/*", window, cx);
+            let line_count = view.document().expect("a document").line_count();
+            view.scroll.set_metrics(
+                gpui::Bounds::new(gpui::point(px(0.), px(0.)), gpui::size(px(800.), px(360.))),
+                line_count,
+            );
+            view.scroll.set_rows(4_000.0);
+            let shown = view.visible_lines();
+            assert!(shown.start >= 3_990 && shown.end < 4_100, "{shown:?}");
+            view.fill_visible_highlights(window);
+            let highlighter = view.highlighter().expect("a highlighter");
+            for row in shown {
+                assert_eq!(
+                    highlighter.lexical_runs(row).len(),
+                    1,
+                    "shown row {row} is one comment run as soon as it is painted"
+                );
+            }
+            assert_eq!(
+                highlighter.lexical_runs(5_900),
+                before,
+                "a row past the viewport keeps its old runs until the idle scan reaches it"
+            );
+            assert!(highlighter.lexical_has_pending_scan());
+        });
+        frame(&view, cx);
+        view.update(cx, |view, _cx| {
+            let highlighter = view.highlighter().expect("a highlighter");
+            assert!(
+                highlighter.lexical_is_ready(),
+                "the idle scan reached the end"
+            );
+            assert_eq!(highlighter.lexical_runs(5_900).len(), 1);
+        });
     }
 
     #[gpui::test]

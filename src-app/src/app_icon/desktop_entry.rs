@@ -502,7 +502,8 @@ mod tests {
     }
 
     #[test]
-    fn a_package_entry_is_mirrored_with_the_chosen_icon_and_glass_removes_the_mirror() {
+    fn a_package_entry_is_mirrored_with_the_chosen_icon_and_the_installed_icon_removes_the_mirror()
+    {
         let desktop = Desktop::new();
         let source = desktop.install_package_entry(PACKAGE_ENTRY);
         assert_eq!(desktop.shown_icon().as_deref(), Some(INSTALLED_ICON));

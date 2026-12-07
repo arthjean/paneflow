@@ -25,9 +25,9 @@ guide. On macOS, you can also install with Homebrew.
 
 ### Download links
 
-- [macOS Apple Silicon DMG](https://github.com/arthjean/paneflow/releases/download/v0.19.0/paneflow-0.19.0-aarch64-apple-darwin.dmg)
-- [Linux x86_64 AppImage](https://github.com/arthjean/paneflow/releases/download/v0.19.0/paneflow-0.19.0-x86_64.AppImage)
-- [Windows x86_64 MSI](https://github.com/arthjean/paneflow/releases/download/v0.19.0/paneflow-0.19.0-x86_64-pc-windows-msvc.msi)
+- [macOS Apple Silicon DMG](https://github.com/arthjean/paneflow/releases/download/v0.20.0/paneflow-0.20.0-aarch64-apple-darwin.dmg)
+- [Linux x86_64 AppImage](https://github.com/arthjean/paneflow/releases/download/v0.20.0/paneflow-0.20.0-x86_64.AppImage)
+- [Windows x86_64 MSI](https://github.com/arthjean/paneflow/releases/download/v0.20.0/paneflow-0.20.0-x86_64-pc-windows-msvc.msi)
 - [All release artifacts and Linux ARM64](https://paneflow.dev/download)
 
 Homebrew on macOS:
@@ -51,7 +51,8 @@ project directory:
 paneflow
 ```
 
-On first launch, Paneflow opens a workspace with a terminal pane. You do not
+On first launch, Paneflow opens its welcome screen, where you open a folder,
+clone a repository, or reopen a recent workspace. You do not
 need a Paneflow account or API key. Telemetry is off by default and only
 enabled with your consent.
 
@@ -136,7 +137,7 @@ confirmation before running commands or an installer.
 
 ## Next steps
 
-- [Features](/docs/features): Learn how panes, agent status, sessions, MCP, and worktrees fit together.
+- [Features](/docs/features): Learn how panes, agent status, sessions, the CLI, and worktrees fit together.
 - [Configuration](/docs/configuration): Set your shell, theme, and defaults in paneflow.json.
 - [Shortcuts and actions](/docs/keybindings): Find the default shortcuts and customize their actions.
 - [Troubleshooting](/docs/troubleshooting): Resolve installation, startup, graphics, and shell problems.

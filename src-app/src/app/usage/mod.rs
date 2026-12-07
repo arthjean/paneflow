@@ -316,10 +316,8 @@ impl PaneFlowApp {
     }
 
     fn auto_refresh_usage(&mut self, cx: &mut Context<Self>) {
-        if matches!(
-            self.settings_section,
-            Some(SettingsSection::Agents | SettingsSection::Spaces)
-        ) {
+        if self.account_rows_shown() {
+            self.refresh_usage_inventory(true, cx);
             self.check_agent_accounts(cx);
         }
         let page_open = self.settings_section == Some(SettingsSection::Usage);
@@ -406,6 +404,13 @@ impl PaneFlowApp {
                 utc_offset_secs: self.usage.utc_offset_secs,
             },
             agent,
+        )
+    }
+
+    fn account_rows_shown(&self) -> bool {
+        matches!(
+            self.settings_section,
+            Some(SettingsSection::Agents | SettingsSection::Spaces)
         )
     }
 
@@ -515,6 +520,9 @@ impl PaneFlowApp {
                 if app.usage.inventory != entries {
                     app.usage.inventory = entries;
                     app.adopt_known_account_emails(cx);
+                    if app.account_rows_shown() {
+                        app.check_agent_accounts(cx);
+                    }
                     cx.notify();
                 }
             });
@@ -667,9 +675,14 @@ impl PaneFlowApp {
         if event.keystroke.modifiers.modified() {
             return;
         }
-        let stops = self
-            .sidebar_usage_view()
-            .map_or(0, |view| view.blocks.len() + 1);
+        let view = self.sidebar_usage_view();
+        let stops = view.as_ref().map_or(0, |view| view.blocks.len() + 1);
+        let private_key = self
+            .usage
+            .cursor
+            .and_then(|cursor| view.as_ref()?.blocks.get(cursor))
+            .filter(|block| crate::settings::private_text::is_private(&block.label))
+            .map(|block| block.key.clone());
         match event.keystroke.key.as_str() {
             "escape" => self.close_usage_bubble(window, cx),
             "up" | "down" => {
@@ -679,6 +692,12 @@ impl PaneFlowApp {
             }
             "enter" | "space" if self.usage.cursor == stops.checked_sub(1) => {
                 self.open_usage_settings(window, cx);
+            }
+            "enter" | "space" if private_key.is_some() => {
+                if let Some(key) = private_key {
+                    self.private_reveals.toggle(&key);
+                }
+                cx.notify();
             }
             _ => return,
         }

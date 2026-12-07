@@ -4,6 +4,7 @@
 # `**/target/` only matches directories; the fuzz crate's build dir is a
 # symlink out of the tree, which the pattern above lets through.
 /fuzz/target
+/target
 **/*.rs.bk
 
 # Packaging output: scripts/bundle-{macos,tarball,appimage}.sh write here.
@@ -82,6 +83,7 @@ LOG_*.text
 # Local-only distribution/growth strategy notes (personal marketing, not
 # project source) - never publish to the OSS repo.
 /DISTRIBUTION.md
+/distribution-plan.md
 
 # Windows debug symbols emitted next to release builds (multi-MB .pdb tree).
 # Build artifact, not source.
@@ -95,3 +97,10 @@ LOG_*.text
 # native/libghostty/manifest.toml (scripts/fetch-libghostty.sh), never tracked.
 /native/libghostty/prebuilt/*/lib/
 /native/conpty/prebuilt/
+# CEF archives: fetched from the URLs pinned by native/cef/manifest.toml
+# (scripts/fetch-cef.sh), never tracked.
+/native/cef/prebuilt/
+/native/cef/sdk/
+
+# Python bytecode left by the CI script tests.
+__pycache__/

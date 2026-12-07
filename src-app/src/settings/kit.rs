@@ -3,6 +3,8 @@ use gpui::{
     Stateful, StatefulInteractiveElement, Styled, div, prelude::*, px, rgb, svg,
 };
 
+use paneflow_agent_config::usage::model::UsageLevel;
+
 use crate::agent_launcher::TerminalAgent;
 use crate::settings::components::{
     keyboard_focus_inset, render_logo, select_menu_surface, switch_blue, with_alpha,
@@ -430,6 +432,16 @@ pub(crate) enum MeterTone {
     Danger,
 }
 
+impl MeterTone {
+    pub(crate) fn of(level: UsageLevel) -> Self {
+        match level {
+            UsageLevel::Normal => Self::Normal,
+            UsageLevel::Warn => Self::Warning,
+            UsageLevel::Critical => Self::Danger,
+        }
+    }
+}
+
 pub(crate) fn meter(
     ink: Ink,
     label: &'static str,
@@ -686,10 +698,14 @@ pub(crate) fn avatar_hues(seed: &str) -> ((u32, u32), f32) {
 }
 
 pub(crate) fn avatar(seed: &str) -> AnyElement {
+    avatar_of(seed, LEAD)
+}
+
+pub(crate) fn avatar_of(seed: &str, size: f32) -> AnyElement {
     let ((soft, deep), angle) = avatar_hues(seed);
     div()
         .flex_none()
-        .size(px(LEAD))
+        .size(px(size))
         .rounded_full()
         .bg(gpui::linear_gradient(
             angle,
@@ -778,6 +794,7 @@ pub(crate) fn icon_button(
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Tone {
     Primary,
+    Accent,
     Secondary,
     Ghost,
     Danger,
@@ -788,6 +805,9 @@ pub(crate) enum Size {
     Small,
     Medium,
 }
+
+const ACCENT_HOVER_DARKEN: f32 = 0.05;
+const ACCENT_PRESSED_DARKEN: f32 = 0.10;
 
 pub(crate) fn button(
     id: impl Into<ElementId>,
@@ -817,6 +837,20 @@ pub(crate) fn button_with(
             ink.fill_ink,
             ink.fill_ink,
         ),
+        Tone::Accent => {
+            let blue = switch_blue();
+            let darker = |by: f32| Hsla {
+                l: (blue.l - by).max(0.0),
+                ..blue
+            };
+            (
+                blue,
+                darker(ACCENT_HOVER_DARKEN),
+                darker(ACCENT_PRESSED_DARKEN),
+                gpui::white(),
+                gpui::white(),
+            )
+        }
         Tone::Secondary => (
             ink.well,
             ink.well_hover,
@@ -918,6 +952,16 @@ pub(crate) fn backdrop(
     )
     .with_priority(DIALOG_PRIORITY)
     .into_any_element()
+}
+
+pub(crate) fn floating_card(card: Stateful<Div>, radius: gpui::Pixels, ink: Ink) -> Stateful<Div> {
+    card.rounded(radius)
+        .bg(ink.dialog)
+        .border_1()
+        .border_color(ink.dialog_edge)
+        .shadow(vec![
+            gpui::BoxShadow::new(px(0.), px(6.), ink.dialog_shadow).blur_radius(px(20.)),
+        ])
 }
 
 pub(crate) const DIALOG_PRIORITY: usize = 10;

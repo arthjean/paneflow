@@ -1,10 +1,14 @@
 mod change_markers;
 mod comment;
+pub(crate) use comment::GUTTER_SEAM as COMMENT_GUTTER_SEAM;
 mod disk_sync;
 mod editing;
 mod find;
 mod input_handler;
 mod keymap;
+mod language_server_link;
+#[cfg(test)]
+mod layer3_tests;
 mod motion;
 mod pointer;
 mod preview;
@@ -13,6 +17,8 @@ mod preview_tests;
 mod render;
 #[cfg(test)]
 mod reveal_tests;
+#[cfg(test)]
+mod smooth_tests;
 #[cfg(test)]
 mod wrap_tests;
 
@@ -44,7 +50,7 @@ type WatchEvents = mpsc::UnboundedReceiver<notify::Result<notify::Event>>;
 use super::base::{Base, spawn_base_load};
 use super::controls::EditorControls;
 use super::cursor::{self, CodeSelection};
-use super::document::{CodeDocument, LineEnding, ReadOnlyReason, normalize_newlines};
+use super::document::{CodeDocument, CodeEdit, LineEnding, ReadOnlyReason, normalize_newlines};
 use super::edit::{self, EditGroup, IndentUnit, TrackerWindow};
 #[cfg(test)]
 use super::element;
@@ -56,6 +62,7 @@ use super::highlight::{
     CodeHighlighter, DeferredParse, HIGHLIGHT_FRAME_BUDGET, HighlightOutcome, SYNC_PARSE_BUDGET,
     spawn_deferred_parse,
 };
+use super::lexical::IDLE_SLICE_BUDGET;
 use super::load::{CodeLoadError, CodeLoadSlot, CodeLoadState};
 use super::markers::MARKER_COLUMN_W;
 use super::navigation::NavigationState;
@@ -103,10 +110,18 @@ enum DiskState {
 
 type PopupLine = (SharedString, Vec<(Range<usize>, Hsla)>);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BandReach {
+    Lines,
+    Text,
+    Gutter,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct LineBand {
     pub(crate) lines: Range<usize>,
     pub(crate) color: Hsla,
+    pub(crate) reach: BandReach,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -131,6 +146,11 @@ pub(crate) struct FilePosition {
     pub(crate) scroll_line: f64,
     pub(crate) line: usize,
     pub(crate) column: usize,
+}
+
+fn code_smooth_scroll() -> crate::widgets::smooth_scroll::SmoothScroll {
+    crate::widgets::smooth_scroll::SmoothScroll::named("code")
+        .with_line(gpui::px(super::rows::CODE_ROW_HEIGHT))
 }
 
 pub(crate) fn reveal_color() -> Hsla {
@@ -190,6 +210,7 @@ pub(crate) struct CodeView {
     slot: CodeLoadSlot,
     focus: FocusHandle,
     scroll: CodeScroll,
+    smooth: crate::widgets::smooth_scroll::SmoothScroll,
     h_offset: f32,
     selection: CodeSelection,
     goal_column: usize,
@@ -223,6 +244,7 @@ pub(crate) struct CodeView {
     tracker: BlockTracker,
     tracker_generation: u64,
     hovered_marker: Option<usize>,
+    lexical_scan: Option<gpui::Task<()>>,
     popup: Option<MarkerPopup>,
     highlight_budget: Duration,
     load_deferred: bool,
@@ -241,6 +263,10 @@ pub(crate) struct CodeView {
     kind: crate::app::diff_dock::preview::PreviewKind,
     rendered: bool,
     rendered_views: preview::RenderedViews,
+    workspace_root: Option<PathBuf>,
+    language_server: super::language_server::LanguageServerLink,
+    language_server_generation: u64,
+    replacing_from_disk: bool,
     _watcher: Option<RecommendedWatcher>,
     _watch_bridge: Option<WatchBridge>,
 }
@@ -317,6 +343,7 @@ impl CodeView {
             slot: CodeLoadSlot::new(),
             focus,
             scroll: CodeScroll::new(),
+            smooth: code_smooth_scroll(),
             h_offset: 0.0,
             selection: CodeSelection::default(),
             goal_column: 0,
@@ -349,11 +376,12 @@ impl CodeView {
             tracker: BlockTracker::inactive(),
             tracker_generation: 0,
             hovered_marker: None,
+            lexical_scan: None,
             popup: None,
             highlight_budget: HIGHLIGHT_FRAME_BUDGET,
             load_deferred: false,
             pending_scroll_line: None,
-            word_wrap: super::controls::editor_display().word_wrap,
+            word_wrap: super::controls::editor_display(cx).word_wrap,
             visual_goal: None,
             find: None,
             pending_reveal: None,
@@ -365,10 +393,15 @@ impl CodeView {
             comment_drag: None,
             editor_menu: None,
             kind: crate::app::diff_dock::preview::preview_kind(&path_kind),
-            rendered: preview::rendered_by_default(crate::app::diff_dock::preview::preview_kind(
-                &path_kind,
-            )),
+            rendered: preview::rendered_by_default(
+                crate::app::diff_dock::preview::preview_kind(&path_kind),
+                cx,
+            ),
             rendered_views: preview::RenderedViews::none(),
+            workspace_root: None,
+            language_server: super::language_server::LanguageServerLink::Off,
+            language_server_generation: 0,
+            replacing_from_disk: false,
             _watcher: None,
             _watch_bridge: None,
         }
@@ -399,6 +432,7 @@ impl CodeView {
             slot: CodeLoadSlot::new(),
             focus,
             scroll: CodeScroll::new(),
+            smooth: code_smooth_scroll(),
             h_offset: 0.0,
             selection: CodeSelection::default(),
             goal_column: 0,
@@ -431,11 +465,12 @@ impl CodeView {
             tracker: BlockTracker::inactive(),
             tracker_generation: 0,
             hovered_marker: None,
+            lexical_scan: None,
             popup: None,
             highlight_budget: HIGHLIGHT_FRAME_BUDGET,
             load_deferred: false,
             pending_scroll_line: None,
-            word_wrap: super::controls::editor_display().word_wrap,
+            word_wrap: super::controls::editor_display(cx).word_wrap,
             visual_goal: None,
             find: None,
             pending_reveal: None,
@@ -447,10 +482,15 @@ impl CodeView {
             comment_drag: None,
             editor_menu: None,
             kind: crate::app::diff_dock::preview::preview_kind(&path_kind),
-            rendered: preview::rendered_by_default(crate::app::diff_dock::preview::preview_kind(
-                &path_kind,
-            )),
+            rendered: preview::rendered_by_default(
+                crate::app::diff_dock::preview::preview_kind(&path_kind),
+                cx,
+            ),
             rendered_views: preview::RenderedViews::none(),
+            workspace_root: None,
+            language_server: super::language_server::LanguageServerLink::Off,
+            language_server_generation: 0,
+            replacing_from_disk: false,
             _watcher: None,
             _watch_bridge: None,
         }
@@ -491,9 +531,10 @@ impl CodeView {
             .map(|lines| LineBand {
                 lines,
                 color: reveal_color(),
+                reach: BandReach::Lines,
             })
             .into_iter()
-            .chain(self.comment_bands(crate::theme::ui_colors()))
+            .chain(self.comment_bands())
             .filter(|band| band.lines.start < doc.line_count())
             .collect()
     }
@@ -752,6 +793,7 @@ impl CodeView {
         self.element_id = format!("code-view:{}", path.display()).into();
         self.path = path;
         self.state = CodeLoadState::Loading;
+        self.language_server = super::language_server::LanguageServerLink::Off;
         self.h_offset = 0.0;
         self.selection = CodeSelection::default();
         self.goal_column = 0;
@@ -791,7 +833,7 @@ impl CodeView {
         self._watcher = None;
         self._watch_bridge = None;
         self.kind = crate::app::diff_dock::preview::preview_kind(&self.path);
-        self.rendered = preview::rendered_by_default(self.kind);
+        self.rendered = preview::rendered_by_default(self.kind, cx);
         self.rendered_views = preview::RenderedViews::none();
         self.start_load(cx);
         cx.notify();
@@ -815,6 +857,66 @@ impl CodeView {
                 cx.notify();
             }
         });
+    }
+
+    pub(super) fn start_lexical(&mut self, cx: &mut Context<Self>) {
+        let Some((doc, hl)) = self.state.editable() else {
+            return;
+        };
+        if let Some(job) = hl.lexical_job(doc) {
+            spawn_blocking_then(
+                cx,
+                move || job.run(),
+                |view: &mut Self, lexed, cx| {
+                    if let Some((doc, hl)) = view.state.editable()
+                        && hl.apply_lexed(doc, lexed)
+                    {
+                        cx.notify();
+                    }
+                    view.start_lexical(cx);
+                },
+            );
+            return;
+        }
+        if self.lexical_scan.is_some() || !hl.lexical_has_pending_scan() {
+            return;
+        }
+        self.lexical_scan = Some(cx.spawn(
+            async move |this: gpui::WeakEntity<Self>, cx: &mut gpui::AsyncApp| {
+                loop {
+                    smol::future::yield_now().await;
+                    let more = this.update(cx, |view, cx| {
+                        let shown = view.shown_rows();
+                        let Some((doc, hl)) = view.state.editable() else {
+                            return false;
+                        };
+                        let rewritten = hl.lexical_idle_slice(doc, IDLE_SLICE_BUDGET);
+                        if rewritten.is_some_and(|rows| {
+                            shown
+                                .iter()
+                                .any(|seen| rows.start < seen.end && seen.start < rows.end)
+                        }) {
+                            cx.notify();
+                        }
+                        hl.lexical_has_pending_scan()
+                    });
+                    if !matches!(more, Ok(true)) {
+                        break;
+                    }
+                }
+                let _ = this.update(cx, |view, cx| {
+                    view.lexical_scan = None;
+                    view.start_lexical(cx);
+                });
+            },
+        ));
+    }
+
+    #[cfg(debug_assertions)]
+    pub(crate) fn replay_scroll(
+        &self,
+    ) -> (CodeScroll, crate::widgets::smooth_scroll::SmoothScroll) {
+        (self.scroll.clone(), self.smooth.clone())
     }
 
     pub(crate) fn path(&self) -> &Path {
@@ -875,6 +977,21 @@ impl CodeView {
         }
     }
 
+    fn shown_rows(&self) -> Vec<Range<usize>> {
+        let Some(line_count) = self.state.document().map(CodeDocument::line_count) else {
+            return Vec::new();
+        };
+        let mut shown = vec![if self.scroll.viewport_height() > 0.0 {
+            self.visible_lines()
+        } else {
+            0..INITIAL_HIGHLIGHT_ROWS.min(line_count)
+        }];
+        if self.navigation.layout.get().minimap.is_some() {
+            shown.push(super::minimap::visible_rows(line_count, &self.scroll));
+        }
+        shown
+    }
+
     fn fill_visible_highlights(&mut self, window: &mut Window) {
         let Some(line_count) = self.state.document().map(CodeDocument::line_count) else {
             return;
@@ -885,6 +1002,7 @@ impl CodeView {
         } else {
             0..INITIAL_HIGHLIGHT_ROWS.min(line_count)
         };
+        self.show_language_server_rows(rows.clone());
         let budget = self.highlight_budget;
         let minimap_rows = self
             .navigation
@@ -1154,7 +1272,15 @@ mod tests {
         path: PathBuf,
         text: &str,
     ) -> impl FnOnce(&mut Context<CodeView>) -> CodeView + use<> {
-        let document = build_document(path.clone(), text, false);
+        seeded_view_on_disk(path, text, false)
+    }
+
+    pub(super) fn seeded_view_on_disk(
+        path: PathBuf,
+        text: &str,
+        read_only_on_disk: bool,
+    ) -> impl FnOnce(&mut Context<CodeView>) -> CodeView + use<> {
+        let document = build_document(path.clone(), text, read_only_on_disk);
         let mut highlighter = CodeHighlighter::new(
             &document,
             DiffSyntax::from_theme(&crate::theme::paneflow_dark()),
@@ -1258,15 +1384,19 @@ mod tests {
     fn an_initial_parse_that_gives_up_greys_the_file_and_raises_its_banner(
         cx: &mut TestAppContext,
     ) {
+        crate::app::diff_dock::code::lexical::set_disabled_for_test(true);
         let (view, cx) = view(cx, "fn main() {\n    let value = 1;\n}\n");
+        crate::app::diff_dock::code::lexical::set_disabled_for_test(false);
         let ui = crate::theme::ui_colors();
 
         let before = view.update(cx, |view, cx| view.banners(ui, cx).len());
 
         view.update(cx, |view, _cx| {
             let (doc, highlighter) = view.state.editable().expect("ready");
-            let mut fresh =
-                CodeHighlighter::new(doc, DiffSyntax::from_theme(&crate::theme::paneflow_dark()));
+            let mut fresh = CodeHighlighter::layer2_only(
+                doc,
+                DiffSyntax::from_theme(&crate::theme::paneflow_dark()),
+            );
             let expired = fresh
                 .initial_parse(doc)
                 .expect("a fresh highlighter defers its first parse")

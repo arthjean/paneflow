@@ -3,21 +3,32 @@ use paneflow_ipc_client::host_control::{ControlTarget, HostTransport, resolve_co
 use paneflow_ipc_client::{IpcClient, IpcTransport};
 use serde_json::Value;
 
+pub(crate) mod api_cmd;
+mod ask_cmd;
+mod browser_cmd;
+mod config_cmd;
 mod control_cmds;
+mod do_cmd;
+mod events_cmd;
 mod flow_cmd;
 mod flow_spec;
+mod grants_cmd;
+mod headless;
 mod host_cmd;
 mod read_cmds;
+pub(crate) mod router;
 mod selector;
 mod send_cmd;
 mod serve_cmd;
 mod sessions_cmd;
+mod sliced_wait;
 mod surface_read;
 mod up_cmd;
 mod wait_cmd;
 mod watch_cmd;
 mod worker_state;
 mod workspace_spec;
+mod write_cmd;
 
 pub const EXIT_OK: i32 = 0;
 pub const EXIT_RUNTIME: i32 = 1;
@@ -25,6 +36,11 @@ pub const EXIT_TARGET: i32 = 3;
 pub const EXIT_TIMEOUT: i32 = 4;
 
 const VERBS: &[&str] = &[
+    "api",
+    "do",
+    "actions",
+    "config",
+    "grants",
     "ls",
     "read",
     "search",
@@ -34,6 +50,8 @@ const VERBS: &[&str] = &[
     "select",
     "split",
     "send",
+    "write",
+    "ask",
     "up",
     "wait",
     "watch",
@@ -43,7 +61,9 @@ const VERBS: &[&str] = &[
     "host",
     "serve",
     "sessions",
+    "events",
     "agent",
+    "browser",
     "list_panes",
     "read_pane",
     "search_pane",
@@ -56,10 +76,6 @@ pub fn is_cli_verb(arg: Option<&str>) -> bool {
 const HELP_VERB: &str = "help";
 
 const EXTERNAL_VERBS: &[(&str, &str)] = &[
-    (
-        "mcp",
-        "Install, inspect or remove the MCP bridge (install | status | uninstall)",
-    ),
     (
         "integrations",
         "List, install or remove agent integrations (list | install | remove)",
@@ -156,7 +172,7 @@ pub fn global_help(version: &str, macos: bool) -> String {
          \n\
          Agent workflow:\n\
          \x20 Launch Claude Code, Codex, opencode, Pi, or any CLI agent in panes\n\
-         \x20 Use `paneflow mcp install` so capable agents can read pane output\n\
+         \x20 Run `paneflow integrations install <agent>` for status hooks and the conductor skill\n\
          \n\
          Keybindings:\n\
          {keybindings}\n\
@@ -181,14 +197,67 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Commands {
-    #[command(alias = "list_panes", about = "List terminal surfaces")]
+    #[command(
+        subcommand,
+        about = "List, describe and call every Paneflow method on the process that owns it"
+    )]
+    Api(api_cmd::ApiCommand),
+    #[command(
+        about = "Run a Lua script against Paneflow: a file, -e '<chunk>' or - for stdin",
+        long_about = "Run a Lua 5.4 script in this process against Paneflow. The script reaches every method as paneflow.<namespace>.<method>{...}, reacts to events with paneflow.on and paneflow.wait, sets timers with paneflow.after and paneflow.every, and runs programs with paneflow.exec.\n\nkey=value pairs after the script fill paneflow.args, typed by spelling (n=2 is a number, on=true a boolean). A returned value is printed as one line of JSON. An error prints `Error: <message>` and exits 1; paneflow.stop(n) exits n; Ctrl-C exits 130.\n\nExamples:\n  paneflow do ./split.lua\n  paneflow do -e 'return paneflow.surface.list()'\n  echo 'return paneflow.args.n * 2' | paneflow do - n=21\n\nA name instead of a script runs that action of init.lua on the worker. With --wait it waits at most that long: an action still running prints `running <run_id>` and exits 4, and `paneflow do --resume <run_id>` keeps waiting.\n\n  paneflow do deploy env=prod --wait 20s\n  paneflow do --resume 3f2a --wait 20s"
+    )]
+    Do(do_cmd::DoArgs),
+    #[command(
+        about = "List the actions init.lua declares, as the worker loaded them",
+        long_about = "List the actions init.lua declares, as the worker loaded them: name, title, category and where each is declared. Run one with `paneflow do <name> key=value`.\n\nExamples:\n  paneflow actions\n  paneflow actions --json"
+    )]
+    Actions {
+        #[arg(long, help = "Print the action.list result as JSON")]
+        json: bool,
+    },
+    #[command(
+        subcommand,
+        about = "Reload or check init.lua, the Lua configuration the worker runs"
+    )]
+    Config(config_cmd::ConfigCommand),
+    #[command(
+        about = "Open, read and drive the browser tabs of the Paneflow window; page text is framed as untrusted output when printed to a program (--raw for plain output)"
+    )]
+    Browser(browser_cmd::BrowserArgs),
+    #[command(
+        subcommand,
+        about = "List or revoke the grants agents in panes hold over Paneflow"
+    )]
+    Grants(grants_cmd::GrantsCommand),
+    #[command(
+        alias = "list_panes",
+        about = "List the panes of the active workspace, framed as untrusted output when printed to a program (--raw for plain output)"
+    )]
     Ls {
         #[arg(long, help = "Human-readable table instead of the default JSON")]
         human: bool,
+        #[arg(
+            long,
+            conflicts_with = "human",
+            help = "Print the listing as JSON, the default"
+        )]
+        json: bool,
+        #[arg(
+            long,
+            help = "Never wrap the listing in the `<untrusted_terminal_output>` fence it gets when standard output is not a terminal"
+        )]
+        raw: bool,
+        #[arg(
+            long,
+            value_parser = ["workspace", "all"],
+            default_value = "workspace",
+            help = "From inside a Paneflow pane, reads stay in that pane's workspace. `all` reaches every workspace and needs `ipc.orchestration` set to true in paneflow.json"
+        )]
+        scope: String,
     },
     #[command(
         alias = "read_pane",
-        about = "Print a pane's scrollback (raw text by default)"
+        about = "Print a pane's scrollback, framed as untrusted output by default (--raw for plain text)"
     )]
     Read {
         #[arg(help = "Target: surface id, name, `cmdline:<substr>`, or `cwd:<path>`")]
@@ -207,10 +276,17 @@ enum Commands {
             help = "Return raw scrollback, bypassing the anti-injection fence that otherwise wraps the output as `<untrusted_terminal_output>` (the fence is on by default; see the ai_injection_fence setting)"
         )]
         raw: bool,
+        #[arg(
+            long,
+            value_parser = ["workspace", "all"],
+            default_value = "workspace",
+            help = "From inside a Paneflow pane, reads stay in that pane's workspace. `all` reaches every workspace and needs `ipc.orchestration` set to true in paneflow.json"
+        )]
+        scope: String,
     },
     #[command(
         alias = "search_pane",
-        about = "Search a pane's scrollback for a substring/pattern"
+        about = "Search a pane's scrollback for a substring/pattern, framed as untrusted output by default (--raw for plain lines)"
     )]
     Search {
         #[arg(help = "Target: surface id, name, `cmdline:<substr>`, or `cwd:<path>`")]
@@ -219,8 +295,29 @@ enum Commands {
         pattern: String,
         #[arg(long, help = "Cap the number of matches (server clamps to 1..1000)")]
         max: Option<u64>,
-        #[arg(long, help = "Human-readable lines instead of the default JSON")]
+        #[arg(
+            long,
+            help = "Print `<line>: <text>` lines when the server sends no fenced text"
+        )]
         human: bool,
+        #[arg(
+            long,
+            conflicts_with = "human",
+            help = "Print the whole `{matches, truncated, text}` reply as JSON"
+        )]
+        json: bool,
+        #[arg(
+            long,
+            help = "Return raw `<line>: <text>` lines, bypassing the anti-injection fence that otherwise wraps the matches as `<untrusted_terminal_output>` (see the ai_injection_fence setting)"
+        )]
+        raw: bool,
+        #[arg(
+            long,
+            value_parser = ["workspace", "all"],
+            default_value = "workspace",
+            help = "From inside a Paneflow pane, reads stay in that pane's workspace. `all` reaches every workspace and needs `ipc.orchestration` set to true in paneflow.json"
+        )]
+        scope: String,
     },
     #[command(about = "List running agents across the fleet (pid, tool, state, pane)")]
     Ps {
@@ -269,7 +366,7 @@ enum Commands {
     },
     #[command(
         about = "Inject text into a pane WITHOUT submitting it (human-in-loop)",
-        long_about = "Inject text into a pane WITHOUT submitting it (human-in-loop).\n\nRequires `PANEFLOW_IPC_SCRIPTING=1` on the running instance; the text is written verbatim with no trailing newline so the user/agent reviews and presses Enter themselves - unless `--submit` is passed explicitly."
+        long_about = "Inject text into a pane WITHOUT submitting it (human-in-loop).\n\nRequires `ipc.scripting` set to true in paneflow.json (or a write grant); the text is written verbatim with no trailing newline so the user/agent reviews and presses Enter themselves - unless `--submit` is passed explicitly."
     )]
     Send {
         #[arg(help = "Target: surface id, name, `cmdline:<substr>`, or `cwd:<path>`")]
@@ -306,10 +403,20 @@ enum Commands {
             long,
             value_parser = ["workspace", "all"],
             default_value = "workspace",
-            help = "From inside a Paneflow pane, writes stay in that pane's workspace. `all` reaches every workspace and needs PANEFLOW_IPC_ORCHESTRATION=1 on the instance"
+            help = "From inside a Paneflow pane, writes stay in that pane's workspace. `all` reaches every workspace and needs `ipc.orchestration` set to true in paneflow.json"
         )]
         scope: String,
     },
+    #[command(
+        about = "Relay a message into another agent's pane once a human allows the pair of panes",
+        long_about = "Relay a message into another agent's pane once a human allows the pair of panes.\n\nRun it from a Paneflow pane. Paneflow prefixes the message with a line naming the calling pane. The first write between two panes asks the human in the Paneflow window: it prints `approval_pending <request>` and exits 0 without writing anything; run the same command again once the human allows the pair. It prints `written` when the message is delivered, and `no_window` with exit 1 when no window can ask the human.\n\nExamples:\n  paneflow write reviewer \"the tests pass on main\"\n  paneflow write 12 \"rebase on main\" --submit"
+    )]
+    Write(write_cmd::WriteArgs),
+    #[command(
+        about = "Ask the user a question in the Paneflow window and print the answer",
+        long_about = "Ask the user a question in the Paneflow window and print the answer.\n\nWithout --option the user types a line; with options the user picks one, or several with --multiple, each printed on its own line. It waits 20s by default; past --timeout it prints `pending <id>` and exits 4, and `paneflow ask --resume <id>` keeps waiting.\n\nExamples:\n  paneflow ask \"Deploy now?\" --option yes --option no\n  paneflow ask \"Branch name?\" --timeout 2m\n  paneflow ask --resume 7"
+    )]
+    Ask(ask_cmd::AskArgs),
     #[command(about = "Give a targeted surface the keyboard focus")]
     Focus {
         #[arg(help = "Target: surface id, name, `cmdline:<substr>`, or `cwd:<path>`")]
@@ -317,7 +424,7 @@ enum Commands {
     },
     #[command(
         about = "Send a named keystroke (e.g. `escape`, `ctrl-c`, `tab`) to a pane",
-        long_about = "Send a named keystroke (e.g. `escape`, `ctrl-c`, `tab`) to a pane.\n\nRequires `PANEFLOW_IPC_SCRIPTING=1` on the running instance. Keystrokes that would submit a line (`enter`, `ctrl-m`, `ctrl-j`) are refused - submission is exclusive to `send --submit`."
+        long_about = "Send a named keystroke (e.g. `escape`, `ctrl-c`, `tab`) to a pane.\n\nRequires `ipc.scripting` set to true in paneflow.json (or a write grant). Keystrokes that would submit a line (`enter`, `ctrl-m`, `ctrl-j`) are refused - submission is exclusive to `send --submit`."
     )]
     Key {
         #[arg(help = "Target: surface id, name, `cmdline:<substr>`, or `cwd:<path>`")]
@@ -328,7 +435,7 @@ enum Commands {
             long,
             value_parser = ["workspace", "all"],
             default_value = "workspace",
-            help = "From inside a Paneflow pane, keystrokes stay in that pane's workspace. `all` reaches every workspace and needs PANEFLOW_IPC_ORCHESTRATION=1 on the instance"
+            help = "From inside a Paneflow pane, keystrokes stay in that pane's workspace. `all` reaches every workspace and needs `ipc.orchestration` set to true in paneflow.json"
         )]
         scope: String,
     },
@@ -362,7 +469,7 @@ enum Commands {
         #[arg(
             long,
             required_unless_present = "idle",
-            help = "Regex to wait for in the pane's recent scrollback. Required unless `--idle` is set. With `--idle` it is an optional sentinel: it is checked on each new output and EITHER signal (pattern match OR going idle) returns first (EP-003 US-008)"
+            help = "Regex to wait for in the pane's recent scrollback. Only output that arrives after the wait starts can match, so a line already on screen does not end it. Required unless `--idle` is set. With `--idle` it is an optional sentinel: it is checked on each new output and EITHER signal (pattern match OR going idle) returns first (EP-003 US-008)"
         )]
         pattern: Option<String>,
         #[arg(
@@ -414,6 +521,31 @@ enum Commands {
         #[arg(long, help = "Emit JSON lines instead of a human table")]
         json: bool,
     },
+    #[command(
+        about = "Follow the worker's numbered event log: one line per event with its seq, type and ids, reconnecting across a worker restart"
+    )]
+    Events {
+        #[arg(long, help = "Print one JSON object per event instead of a line")]
+        json: bool,
+        #[arg(
+            long,
+            value_name = "TYPES",
+            help = "Only these event types, comma-separated: exact names or a family such as terminal.*"
+        )]
+        types: Vec<String>,
+        #[arg(
+            long,
+            value_name = "SEQ",
+            help = "Replay the events after this seq first"
+        )]
+        since: Option<u64>,
+        #[arg(
+            long,
+            value_name = "ID",
+            help = "Only events about this layout workspace id"
+        )]
+        workspace_id: Option<u64>,
+    },
     #[command(about = "Stream lifecycle events from the running instance as JSONL (EP-002)")]
     Watch {
         #[arg(
@@ -457,7 +589,7 @@ enum FlowCommand {
             long,
             value_parser = ["workspace", "all"],
             default_value = "workspace",
-            help = "From inside a Paneflow pane, `send` steps that target a pane the flow did not spawn stay in that pane's workspace. `all` reaches every workspace and needs PANEFLOW_IPC_ORCHESTRATION=1 on the instance"
+            help = "From inside a Paneflow pane, `send` steps that target a pane the flow did not spawn stay in that pane's workspace. `all` reaches every workspace and needs `ipc.orchestration` set to true in paneflow.json"
         )]
         scope: String,
     },
@@ -515,6 +647,80 @@ pub fn run() -> i32 {
         return EXIT_OK;
     };
 
+    if let Commands::Api(command) = command {
+        return match api_cmd::run(command) {
+            Ok(code) => code,
+            Err(e) => {
+                eprintln!("paneflow: {}", e.message);
+                e.code
+            }
+        };
+    }
+
+    if let Commands::Do(args) = command {
+        return do_cmd::run(args);
+    }
+
+    if let Commands::Write(args) = command {
+        return match write_cmd::run(&args) {
+            Ok(code) => code,
+            Err(e) => {
+                eprintln!("paneflow: {}", e.message);
+                e.code
+            }
+        };
+    }
+
+    if let Commands::Ask(args) = command {
+        return match ask_cmd::run(&args) {
+            Ok(code) => code,
+            Err(e) => {
+                eprintln!("paneflow: {}", e.message);
+                e.code
+            }
+        };
+    }
+
+    if let Commands::Actions { json } = command {
+        return match config_cmd::actions(json) {
+            Ok(code) => code,
+            Err(e) => {
+                eprintln!("paneflow: {}", e.message);
+                e.code
+            }
+        };
+    }
+
+    if let Commands::Config(command) = command {
+        return match config_cmd::run(command) {
+            Ok(code) => code,
+            Err(e) => {
+                eprintln!("paneflow: {}", e.message);
+                e.code
+            }
+        };
+    }
+
+    if let Commands::Browser(command) = command {
+        return match browser_cmd::run(command) {
+            Ok(code) => code,
+            Err(e) => {
+                eprintln!("paneflow: {}", e.message);
+                e.code
+            }
+        };
+    }
+
+    if let Commands::Grants(command) = command {
+        return match grants_cmd::run(command) {
+            Ok(code) => code,
+            Err(e) => {
+                eprintln!("paneflow: {}", e.message);
+                e.code
+            }
+        };
+    }
+
     if let Commands::Host(command) = command {
         return match host_cmd::run(command) {
             Ok(code) => code,
@@ -527,6 +733,22 @@ pub fn run() -> i32 {
 
     if let Commands::Serve(command) = command {
         return match serve_cmd::run(command) {
+            Ok(code) => code,
+            Err(e) => {
+                eprintln!("paneflow: {}", e.message);
+                e.code
+            }
+        };
+    }
+
+    if let Commands::Events {
+        json,
+        types,
+        since,
+        workspace_id,
+    } = command
+    {
+        return match events_cmd::run(&types, since, workspace_id, json) {
             Ok(code) => code,
             Err(e) => {
                 eprintln!("paneflow: {}", e.message);
@@ -588,16 +810,133 @@ impl CliTransport {
     }
 }
 
+fn worker_owned(method: &str) -> bool {
+    paneflow_api::catalog().ok().is_some_and(|catalog| {
+        catalog
+            .get(method)
+            .is_some_and(|descriptor| descriptor.spec.owner == paneflow_api::Owner::Worker)
+    })
+}
+
+fn worker_lacks(error: &str, method: &str) -> bool {
+    error.ends_with(&format!("method not handled by the worker: {method}"))
+}
+
+const PANE_ENDPOINT_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+fn worker_endpoint_for(
+    home: &std::path::Path,
+    pane_endpoint: Option<&std::ffi::OsStr>,
+) -> (std::path::PathBuf, bool) {
+    match paneflow_home::pane_endpoint_from(home, paneflow_home::PaneServer::Worker, pane_endpoint)
+    {
+        Some(endpoint) => (endpoint, true),
+        None => (paneflow_home::serve_endpoint_path(home), false),
+    }
+}
+
+fn wait_for_pane_endpoint(endpoint: &std::path::Path) {
+    use paneflow_ipc_client::host_control::{HostControl, REQUEST_DEADLINE};
+    let deadline = std::time::Instant::now() + PANE_ENDPOINT_WAIT;
+    while std::time::Instant::now() < deadline
+        && HostControl::open(endpoint, CLIENT_NAME, REQUEST_DEADLINE).is_err()
+    {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
+fn worker_call(method: &str, params: Value) -> Result<Value, String> {
+    use paneflow_ipc_client::host_control::{HostControl, REQUEST_DEADLINE};
+    let home = paneflow_home::paneflow_home()
+        .ok_or("cannot resolve the Paneflow state home; set PANEFLOW_HOME")?;
+    let (endpoint, sandboxed) = worker_endpoint_for(
+        &home,
+        std::env::var_os(paneflow_home::PANE_SERVE_ENDPOINT_ENV).as_deref(),
+    );
+    let unreachable = |reason: String| {
+        format!("{method} is served by the Paneflow worker, which is not reachable: {reason}")
+    };
+    if sandboxed {
+        wait_for_pane_endpoint(&endpoint);
+    } else if HostControl::open(&endpoint, CLIENT_NAME, REQUEST_DEADLINE).is_err() {
+        let controller = std::env::current_exe().map_err(|error| {
+            unreachable(format!("cannot locate the paneflow executable: {error}"))
+        })?;
+        paneflow_serve::ensure_worker_running(&home, &controller)
+            .map_err(|error| unreachable(error.to_string()))?;
+    }
+    let mut control = HostControl::open(&endpoint, CLIENT_NAME, REQUEST_DEADLINE)
+        .map_err(|error| unreachable(format!("{} ({error:?})", endpoint.display())))?;
+    control.request_with_deadline(
+        method,
+        params,
+        paneflow_api::methods::config::reply_deadline(method, REQUEST_DEADLINE),
+    )
+}
+
 impl IpcTransport for CliTransport {
     fn call(&self, method: &str, params: Value) -> Result<Value, String> {
+        if worker_owned(method) {
+            let answer = match (worker_call(method, params.clone()), self) {
+                (Err(error), Self::Controller(client)) if worker_lacks(&error, method) => {
+                    client.call(method, params)
+                }
+                (answer, _) => answer,
+            };
+            return answer.map(|result| worker_state::with_worker_state(method, result));
+        }
         match self {
             Self::Controller(client) => client
                 .call(method, params)
                 .map(|result| worker_state::with_worker_state(method, result)),
-            Self::Host(transport) => transport
-                .call(method, params)
-                .map(|result| worker_state::with_worker_state(method, result)),
+            Self::Host(transport) => match headless::current_worker_layout() {
+                Some(layout) => windowless_call(transport, &layout, method, params),
+                None => transport
+                    .call(method, params)
+                    .map(|result| worker_state::with_worker_state(method, result)),
+            },
         }
+    }
+}
+
+fn windowless_call(
+    transport: &HostTransport,
+    layout: &headless::WorkerLayout,
+    method: &str,
+    params: Value,
+) -> Result<Value, String> {
+    let requested = headless::requested_layout_surface(&params, layout);
+    let params = headless::name_sessions(params, layout);
+    match method {
+        "surface.list" => transport.call(method, params).map(|listed| {
+            headless::with_layout_ids(listed, layout, &paneflow_config::loader::load_config())
+        }),
+        "fleet.list" => {
+            let listed = transport.call("surface.list", serde_json::json!({}))?;
+            let listed = headless::with_layout_ids(
+                listed,
+                layout,
+                &paneflow_config::schema::PaneFlowConfig::default(),
+            );
+            let projections = worker_state::worker_projections().unwrap_or_default();
+            Ok(headless::fleet(
+                layout,
+                &headless::surface_names(&listed),
+                &projections,
+            ))
+        }
+        "surface.status" => transport.call(method, params).map(|status| {
+            let projections = worker_state::worker_projections().unwrap_or_default();
+            let status = headless::with_requested_surface(status, requested);
+            worker_state::with_projections(
+                method,
+                headless::agent_status(status, &projections),
+                &projections,
+            )
+        }),
+        _ => transport
+            .call(method, params)
+            .map(|result| headless::with_requested_surface(result, requested)),
     }
 }
 
@@ -625,20 +964,66 @@ fn connect() -> Result<CliTransport, String> {
 
 fn dispatch(command: Commands, client: &CliTransport) -> Result<i32, CliError> {
     match command {
-        Commands::Ls { human } => read_cmds::ls(client, human),
+        Commands::Ls {
+            human,
+            json: _,
+            raw,
+            scope,
+        } => read_cmds::ls(
+            client,
+            read_cmds::ListOptions {
+                format: if human {
+                    read_cmds::ListFormat::Table
+                } else {
+                    read_cmds::ListFormat::Json
+                },
+                reach: selector::Reach::from_scope_all(scope == "all"),
+                raw,
+            },
+        ),
         Commands::Read {
             target,
             lines,
             offset,
             json,
             raw,
-        } => read_cmds::read(client, &target, lines, offset, json, raw),
+            scope,
+        } => read_cmds::read(
+            client,
+            &target,
+            &read_cmds::ReadOptions {
+                lines,
+                offset,
+                json,
+                raw,
+                reach: selector::Reach::from_scope_all(scope == "all"),
+            },
+        ),
         Commands::Search {
             target,
             pattern,
             max,
             human,
-        } => read_cmds::search(client, &target, &pattern, max, human),
+            json,
+            raw,
+            scope,
+        } => read_cmds::search(
+            client,
+            &target,
+            &pattern,
+            &read_cmds::SearchOptions {
+                max,
+                format: if json {
+                    read_cmds::SearchFormat::Json
+                } else if human {
+                    read_cmds::SearchFormat::Lines
+                } else {
+                    read_cmds::SearchFormat::Default
+                },
+                raw,
+                reach: selector::Reach::from_scope_all(scope == "all"),
+            },
+        ),
         Commands::Ps { json } => read_cmds::ps(client, json),
         Commands::Status { target, json } => read_cmds::status(client, &target, json),
         Commands::New { name, cwd, space } => {
@@ -727,6 +1112,14 @@ fn dispatch(command: Commands, client: &CliTransport) -> Result<i32, CliError> {
             }
             None => Err(CliTransport::no_controller("paneflow watch")),
         },
+        Commands::Api(command) => api_cmd::run(command),
+        Commands::Write(args) => write_cmd::run(&args),
+        Commands::Ask(args) => ask_cmd::run(&args),
+        Commands::Do(args) => Ok(do_cmd::run(args)),
+        Commands::Actions { json } => config_cmd::actions(json),
+        Commands::Config(command) => config_cmd::run(command),
+        Commands::Browser(command) => browser_cmd::run(command),
+        Commands::Grants(command) => grants_cmd::run(command),
         Commands::Host(command) => host_cmd::run(command),
         Commands::Serve(command) => serve_cmd::run(command),
         Commands::Sessions {
@@ -734,6 +1127,12 @@ fn dispatch(command: Commands, client: &CliTransport) -> Result<i32, CliError> {
             follow,
             json,
         } => sessions_cmd::run(command, follow, json),
+        Commands::Events {
+            json,
+            types,
+            since,
+            workspace_id,
+        } => events_cmd::run(&types, since, workspace_id, json),
     }
 }
 
@@ -755,6 +1154,45 @@ pub(super) fn reject_legacy_error(result: Value) -> Result<Value, CliError> {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
+    #[test]
+    fn a_worker_owned_call_from_a_sandboxed_pane_goes_to_the_pane_endpoint() {
+        let home = std::path::Path::new("/home/someone/.paneflow-dev");
+        let pane = paneflow_home::pane_endpoint_path(
+            home,
+            "0b5f3c1e-7d1a-4f0e-9a4b-2c8d6e1f3a5b",
+            paneflow_home::PaneServer::Worker,
+        );
+        assert_eq!(
+            worker_endpoint_for(home, Some(pane.as_os_str())),
+            (pane, true)
+        );
+        let shared = paneflow_home::serve_endpoint_path(home);
+        assert_eq!(worker_endpoint_for(home, None), (shared.clone(), false));
+        assert_eq!(
+            worker_endpoint_for(home, Some("/run/user/1000/elsewhere.sock".as_ref())),
+            (shared, false),
+            "a path outside the home's panes directory is not a pane endpoint"
+        );
+    }
+
+    #[test]
+    fn only_a_worker_that_lacks_the_method_sends_the_call_to_the_window() {
+        assert!(worker_lacks(
+            "paneflow error -32601: method not handled by the worker: surface.split",
+            "surface.split"
+        ));
+        assert!(!worker_lacks(
+            "paneflow error -32601: method not handled by the worker: surface.split",
+            "workspace.up"
+        ));
+        assert!(!worker_lacks(
+            "paneflow error -32601: surface.split orchestration disabled; set PANEFLOW_IPC_ORCHESTRATION=1 \
+             or PANEFLOW_IPC_SCRIPTING=1 to enable command, prompt, or env",
+            "surface.split"
+        ));
+    }
+
     #[test]
     fn global_help_lists_every_verb() {
         for macos in [false, true] {
@@ -771,6 +1209,12 @@ mod tests {
                 );
             }
             assert!(help.contains("paneflow help"));
+            assert!(
+                !help
+                    .lines()
+                    .any(|line| line.split([',', ' ']).any(|word| word == "mcp")),
+                "the removed bridge verb is not listed:\n{help}"
+            );
         }
     }
 
@@ -783,6 +1227,26 @@ mod tests {
                 assert!(is_cli_verb(Some(name)), "`{name}` is not routed to the CLI");
             }
         }
+    }
+
+    #[test]
+    fn help_points_at_the_paneflow_json_gates_and_the_framed_read() {
+        use clap::CommandFactory;
+
+        let mut cli = Cli::command();
+        let mut rendered = String::new();
+        for name in ["send", "key", "flow", "read"] {
+            let mut found = cli.find_subcommand_mut(name).expect(name).clone();
+            for sub in found.get_subcommands_mut() {
+                rendered.push_str(&sub.render_long_help().to_string());
+            }
+            rendered.push_str(&found.render_long_help().to_string());
+        }
+        rendered.push_str(&global_help("0.0.0", cfg!(target_os = "macos")));
+        assert!(!rendered.contains("PANEFLOW_IPC_"), "{rendered}");
+        assert!(rendered.contains("ipc.scripting"), "{rendered}");
+        assert!(rendered.contains("ipc.orchestration"), "{rendered}");
+        assert!(!rendered.contains("raw text by default"), "{rendered}");
     }
 
     #[test]
@@ -1123,7 +1587,10 @@ mod tests {
     #[test]
     fn cli_parses_a_verb_with_flags() {
         let cli = Cli::try_parse_from(["paneflow", "ls", "--human"]).expect("parse");
-        assert!(matches!(cli.command, Some(Commands::Ls { human: true })));
+        assert!(matches!(
+            cli.command,
+            Some(Commands::Ls { human: true, .. })
+        ));
     }
 
     #[test]
