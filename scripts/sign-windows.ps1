@@ -14,7 +14,7 @@
     managed-identity probes on runners that don't have one.
 
 .PARAMETER InputFile
-    Path to the .exe or .msi artifact to sign. Required.
+    Path to the .exe, .dll or .msi artifact to sign. Required.
 
 .PARAMETER DlibPath
     Optional override for the path to Azure.CodeSigning.Dlib.dll. When omitted
@@ -75,8 +75,8 @@ if (-not (Test-Path -LiteralPath $InputFile -PathType Leaf)) {
 $resolvedInput = (Resolve-Path -LiteralPath $InputFile).Path
 $inputExtension = [System.IO.Path]::GetExtension($resolvedInput).ToLowerInvariant()
 
-if ($inputExtension -notin @('.exe', '.msi')) {
-    Write-Error "InputFile must be a .exe or .msi artifact: $resolvedInput"
+if ($inputExtension -notin @('.exe', '.dll', '.msi')) {
+    Write-Error "InputFile must be a .exe, .dll or .msi artifact: $resolvedInput"
     exit 1
 }
 

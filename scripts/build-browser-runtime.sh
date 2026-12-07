@@ -19,7 +19,7 @@ BUNDLE=""
 usage() {
   cat <<'USAGE'
 usage: build-browser-runtime.sh --version <semver> --target <triple> --out <dir>
-                                (--host <binary> | --bundle <paneflow-browser-host.app>)
+                                (--host <binary> | --bundle <paneflow-browser-host.app | dir>)
                                 [--sdk <dir>] [--prebuilt <archive>] [--crate-licenses <dir>]
                                 [--manifest <path>]
 
@@ -29,7 +29,9 @@ A Linux target takes the host binary (--host) and copies the CEF libraries
 beside it. aarch64-apple-darwin takes the host bundle (--bundle) that
 scripts/bundle-browser-host-macos.sh assembled and
 scripts/sign-browser-runtime-macos.sh signed, and copies it unchanged, so its
-signatures survive:
+signatures survive. x86_64-pc-windows-msvc takes the host directory (--bundle)
+that scripts/bundle-browser-host-windows.ps1 assembled and
+scripts/sign-browser-runtime-windows.ps1 signed, and copies it unchanged too:
 
   <out>/paneflow-browser-runtime-<version>-<target>.tar.zst
   <out>/paneflow-browser-runtime-<version>-<target>.tar.zst.sha256
@@ -75,9 +77,15 @@ case "$TARGET" in
   x86_64-unknown-linux-gnu) LAYOUT=cef_linux_x86_64; OS=linux ;;
   aarch64-unknown-linux-gnu) LAYOUT=cef_linux_aarch64; OS=linux ;;
   aarch64-apple-darwin) LAYOUT=cef_macos_aarch64; OS=macos ;;
+  x86_64-pc-windows-msvc) LAYOUT=cef_windows_x86_64; OS=windows ;;
   *) fail "$TARGET is not a runtime target" ;;
 esac
-if [ "$OS" = macos ]; then
+if [ "$OS" = windows ]; then
+  [ -n "$BUNDLE" ] && [ -z "$HOST" ] || fail "x86_64-pc-windows-msvc takes --bundle <host directory>, not --host"
+  [ -f "$BUNDLE/$HOST_NAME.dll" ] && [ -f "$BUNDLE/libcef.dll" ] || fail "$BUNDLE is not a browser host directory"
+  HOST="$BUNDLE/$HOST_NAME.exe"
+  TOOLS=(jq zstd tar sha256sum)
+elif [ "$OS" = macos ]; then
   [ -n "$BUNDLE" ] && [ -z "$HOST" ] || fail "aarch64-apple-darwin takes --bundle <paneflow-browser-host.app>, not --host"
   [ -d "$BUNDLE/Contents/Frameworks" ] || fail "$BUNDLE is not a browser host bundle"
   HOST="$BUNDLE/Contents/MacOS/$HOST_NAME"
@@ -142,6 +150,9 @@ trap 'rm -rf "$STAGE"' EXIT
 if [ "$OS" = macos ]; then
   [ -z "$(find "$BUNDLE" -type l -print -quit)" ] || fail "$BUNDLE holds a symbolic link, which the runtime unpacker refuses"
   ditto --norsrc --noextattr "$BUNDLE" "$DIR/$HOST_NAME.app"
+elif [ "$OS" = windows ]; then
+  cp -R "$BUNDLE"/. "$DIR/"
+  rm -f "$DIR/.lock"
 else
   install -m 0755 "$HOST" "$DIR/$HOST_NAME"
   strip --strip-unneeded "$DIR/$HOST_NAME" 2>/dev/null || true

@@ -1,8 +1,10 @@
 name: browser-runtime-build
 
 # Builds and tests the browser runtime archive of each Linux target from the
-# CEF engine native/cef/manifest.toml pins, and the macOS host bundle that
-# browser-runtime.yml signs, notarizes and archives (build_macos). The runtime release
+# CEF engine native/cef/manifest.toml pins, the macOS host bundle that
+# browser-runtime.yml signs, notarizes and archives (build_macos), and the
+# Windows host directory it signs with Authenticode and archives
+# (build_windows). The runtime release
 # (browser-runtime.yml) calls it with require_paneflow, so a release refuses an
 # engine that Paneflow's CEF workflow (cef-bump.yml) did not build and attest.
 # The pull request lane of run_tests.yml calls it without, so a pull request
@@ -26,11 +28,20 @@ on:
         type: boolean
         required: false
         default: true
+      require_paneflow_windows:
+        description: "Refuse a Windows engine Paneflow did not build; a dry-run of browser-runtime.yml turns it off, since it publishes nothing"
+        type: boolean
+        required: false
+        default: true
       retention_days:
         description: "Days the runtime archive artifacts are kept"
         required: false
         type: number
         default: 7
+    outputs:
+      windows:
+        description: "Whether the Windows host directory was built: a release skips it while the pinned Windows engine is not a Paneflow build"
+        value: ${{ jobs.engine.outputs.windows }}
 
 permissions:
   contents: read
@@ -53,6 +64,7 @@ jobs:
       attestations: read
     outputs:
       engine: ${{ steps.verify.outputs.engine }}
+      windows: ${{ steps.windows.outputs.build }}
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
         with:
@@ -68,6 +80,19 @@ jobs:
             scripts/verify-cef-attestation.sh --require-paneflow
           else
             scripts/verify-cef-attestation.sh
+          fi
+
+      - name: Decide whether the Windows host is built
+        id: windows
+        env:
+          REQUIRE_PANEFLOW: ${{ inputs.require_paneflow && inputs.require_paneflow_windows }}
+        run: |
+          built_by="$(awk '$0 == "[targets.\"x86_64-pc-windows-msvc\"]" { t = 1; next } t && /^\[/ { exit } t && /^built_by = / { gsub(/"/, "", $3); print $3; exit }' native/cef/manifest.toml)"
+          if [ "$built_by" = paneflow ] || [ "$REQUIRE_PANEFLOW" != "true" ]; then
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::the pinned Windows CEF engine is built_by=$built_by, which a runtime release does not ship (TD-18): this release carries no Windows runtime"
+            echo "build=false" >> "$GITHUB_OUTPUT"
           fi
 
   build:
@@ -252,5 +277,83 @@ jobs:
         with:
           name: macos-host-bundle-unsigned
           path: macos-host/
+          if-no-files-found: error
+          retention-days: ${{ inputs.retention_days }}
+
+  build_windows:
+    name: Build x86_64-pc-windows-msvc
+    needs: engine
+    if: needs.engine.outputs.windows == 'true'
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup MSVC developer environment
+        shell: pwsh
+        run: ./scripts/msvc-dev-env.ps1 -Arch x64
+
+      - uses: dtolnay/rust-toolchain@fa04a1451ff1842e2626ccb99004d0195b455a88
+        with:
+          toolchain: "1.100.0"
+          targets: x86_64-pc-windows-msvc
+
+      - name: Fetch and unpack the pinned CEF archive
+        run: scripts/fetch-cef.sh --target x86_64-pc-windows-msvc
+
+      - name: Require a Paneflow-built Windows engine
+        env:
+          REQUIRE_PANEFLOW: ${{ inputs.require_paneflow && inputs.require_paneflow_windows }}
+        run: |
+          built_by="$(awk '$0 == "[targets.\"x86_64-pc-windows-msvc\"]" { t = 1; next } t && /^\[/ { exit } t && /^built_by = / { gsub(/"/, "", $3); print $3; exit }' native/cef/manifest.toml)"
+          if [ "$built_by" != paneflow ]; then
+            if [ "$REQUIRE_PANEFLOW" = "true" ]; then
+              echo "::error::the pinned Windows CEF engine is built_by=$built_by; a runtime release ships only an engine Paneflow built from source (TD-18)"
+              exit 1
+            fi
+            echo "::warning::the pinned Windows CEF engine is built_by=$built_by: its build graph and license verdict are not checked"
+          fi
+
+      # cargo runs under pwsh: Git Bash puts coreutils' link.exe ahead of the
+      # MSVC linker on PATH.
+      - name: Build the release engine DLL and assemble the host directory
+        shell: pwsh
+        run: |
+          cargo rustc --manifest-path crates/paneflow-browser-host/Cargo.toml --lib --crate-type cdylib --release --locked --target x86_64-pc-windows-msvc
+          $version = (Select-String -Path native/cef/manifest.toml -Pattern '^cef_version = "([^+"]+)').Matches[0].Groups[1].Value
+          ./scripts/bundle-browser-host-windows.ps1 `
+            -Engine crates/paneflow-browser-host/target/x86_64-pc-windows-msvc/release/paneflow_browser_engine.dll `
+            -Sdk "native/cef/sdk/$version/cef_windows_x86_64" `
+            -Out "$env:RUNNER_TEMP/browser-host"
+
+      - name: Collect the licenses of the host's crates
+        run: scripts/collect-crate-licenses.sh crates/paneflow-browser-host/Cargo.toml x86_64-pc-windows-msvc "$RUNNER_TEMP/crate-licenses"
+
+      - name: Archive the unsigned host directory
+        run: |
+          scripts/build-browser-runtime.sh --version "$RUNTIME_VERSION" --target x86_64-pc-windows-msvc \
+            --bundle "$RUNNER_TEMP/browser-host" \
+            --crate-licenses "$RUNNER_TEMP/crate-licenses" --out "$RUNNER_TEMP/unsigned"
+
+      - name: Start a page from the archive of the unsigned host directory
+        shell: pwsh
+        env:
+          PANEFLOW_RUNTIME_VERSION: ${{ inputs.version }}
+        run: |
+          $env:PANEFLOW_RUNTIME_ARCHIVE = "$env:RUNNER_TEMP/unsigned/paneflow-browser-runtime-$env:RUNTIME_VERSION-x86_64-pc-windows-msvc.tar.zst"
+          cargo test --locked --manifest-path crates/paneflow-browser-host/Cargo.toml --test runtime_archive -- --nocapture
+
+      - name: Pack the unsigned host directory for signing
+        run: |
+          mkdir -p windows-host
+          tar -C "$RUNNER_TEMP" -cf windows-host/browser-host.tar browser-host
+          tar -C "$RUNNER_TEMP" -cf windows-host/crate-licenses.tar crate-licenses
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-host-unsigned
+          path: windows-host/
           if-no-files-found: error
           retention-days: ${{ inputs.retention_days }}

@@ -36,6 +36,6 @@ pub use store::{
     SYSTEM_RUNTIME_DIR, Store, StoreState, VERSIONS_DIR_NAME, read_manifest,
 };
 pub use trust::{
-    APPLE_TEAM_ID, CodeSignature, MinisignOnly, PlatformTrust, host_bundle, platform_trust,
-    team_requirement,
+    APPLE_TEAM_ID, Authenticode, CodeSignature, MinisignOnly, PlatformTrust, WINDOWS_PUBLISHER,
+    authenticode_targets, host_bundle, platform_trust, publisher_matches, team_requirement,
 };
