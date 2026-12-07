@@ -5,6 +5,12 @@ and Zed's GPUI framework. Linux, macOS, and Windows are all
 shipping targets. This file is the only instruction source for every agent:
 Claude Code, Codex and the others read it directly.
 
+## Rules
+
+Read [RULES.md](RULES.md) before any change, and cite its IDs. It wins over
+this file. Do not edit it unless @arthjean asks. This file explains how to keep
+those rules: the commands to run, the traps, and why each boundary exists.
+
 ## Gates you must not skip
 
 Run from the repository root. The toolchain is pinned in `rust-toolchain.toml`
@@ -66,7 +72,7 @@ ever linted and a whole class of lint never fires anywhere in CI. That was the
 case until 2026-08-28, which is why this section used to name a job that could
 not in fact catch the trap below.
 
-The concrete trap: **when you add an item to a file that already has a
+The concrete trap (R6.3): **when you add an item to a file that already has a
 `mod tests`, declare it before that module, whatever its `cfg`.**
 `clippy::items_after_test_module` fires on any non-test item that follows a test
 module, and a Linux-invisible helper still trips it on the Windows leg. This
@@ -84,7 +90,7 @@ reason = "...")]` on the module.
 
 ## Unit tests assert outcomes, perf gates own latency
 
-A unit test asserts a result under a generous timeout: it waits for the outcome
+A unit test asserts a result under a generous timeout (R2.3, R7.2): it waits for the outcome
 with a deadline measured in seconds and fails only when the outcome never
 comes. A latency budget (a p95, "within 200 ms") lives in the perf gates,
 `scripts/perf-gates.sh` with its budgets in
@@ -105,13 +111,13 @@ a 300 s timeout per test, and the JUnit report uploaded as `test-results-<leg>`
 on failure. A failing test is rerun once only to tell a flake from a
 regression: if it then passes it is reported FLAKY and the job still fails.
 Only the tests quarantined in `.config/nextest.toml`, each with its tracking
-issue, may pass on a retry, and the quarantine holds at most four.
+issue, may pass on a retry, and the quarantine holds at most four (R7.3).
 
 ## Cross-platform compatibility is mandatory
 
-Every change must work on Linux (Fedora, Ubuntu/Debian, Arch, openSUSE, on both
-Wayland and X11), macOS (Intel and Apple Silicon), and Windows 10/11 (x64, and
-ARM64 where applicable). Concretely:
+R3.2 covers Linux (Fedora, Ubuntu/Debian, Arch, openSUSE, on both Wayland and
+X11), macOS (Apple silicon and Intel), and Windows 10/11 (x64, and ARM64 where
+applicable). Concretely:
 
 - Never hardcode POSIX-only paths, shell commands, environment variables, or
   separators. Use `std::path::PathBuf`, `std::env`, and the `dirs` crate.
@@ -123,7 +129,7 @@ ARM64 where applicable). Concretely:
   trait with per-OS implementations.
 - PTY, IPC, packaging, auto-update, keybindings, fonts, and file watching each
   need a Linux, macOS, and Windows path. Never Linux-only.
-- If you cannot verify a platform, say so explicitly instead of assuming.
+- If you cannot verify a platform, say so explicitly instead of assuming (R3.3).
 
 `paneflow-app`'s `cfg(windows)` branches are not compilable on a Linux host, so
 locally they can only be reviewed by inspection. Windows behavior is verified on
@@ -132,7 +138,7 @@ the two you did.
 
 ## Boundaries the code does not reveal
 
-- **One terminal engine, one boundary.** libghostty is the only terminal
+- **One terminal engine, one boundary (R1.1).** libghostty is the only terminal
   engine, statically linked on every shipping target: `x86_64-unknown-linux-gnu`,
   `aarch64-unknown-linux-gnu`, `aarch64-apple-darwin`, and
   `x86_64-pc-windows-msvc`. There is no second parser and no runtime fallback,
@@ -149,7 +155,7 @@ the two you did.
   vocabulary. A guard test
   (`terminal/types.rs::alacritty_is_absent_from_the_app_crate`) fails if a
   second engine reappears.
-- **Chromium lives in one crate outside the workspace.** CEF is linked only by
+- **Chromium lives in one crate outside the workspace (R1.2, R1.3).** CEF is linked only by
   `crates/paneflow-browser-host`, which `Cargo.toml` excludes from the
   workspace: it has its own lockfile, its own `.config/nextest.toml` and its
   own CI job, `Browser host (Linux x86_64)`. `scripts/fetch-cef.sh` places the
@@ -189,11 +195,10 @@ user-namespace grant Paneflow ships; the window installs it through
   verdict on the build graph; the runtime is not published while
   `native/cef/license-audit.toml` says anything but `compatible`. Browser
   support is validated on Linux only.
-- **One git implementation: the `git` CLI.** Every git read and write spawns
+- **One git implementation: the `git` CLI (R1.4).** Every git read and write spawns
   the user's `git` through `crates/paneflow-git/src/command.rs`, and a background read
-  uses `GitProfile::Probe`. Do not add libgit2, gitoxide (`gix`) or a
-  hand-written reader of git's on-disk formats: an in-process engine was built
-  and withdrawn in November 2026 (tag `archive/gix-engine`) because a second
+  uses `GitProfile::Probe`. An in-process engine was built and withdrawn in
+  November 2026 (tag `archive/gix-engine`) because a second
   implementation trails git. ARCHITECTURE.md, "Git goes through the git CLI",
   has the reasons and the Windows residual that the CLI keeps (#124).
   The window, the worker and the CLI share that crate: the worktree record
@@ -202,10 +207,7 @@ user-namespace grant Paneflow ships; the window installs it through
   request on `workspace.up` or `surface.split` is created by whichever process
   serves the call, which removes every worktree it created when the layout
   refuses the call; `paneflow up` only plans locally for `--dry-run`.
-- **The render thread never blocks.** No synchronous file I/O, git subprocess,
-  or recursive directory walk on the GPUI main thread. Push that work through
-  `smol::unblock` or the bootstrap path.
-- **Two embedded helper binaries have hard size caps** enforced by
+- **Two embedded helper binaries have hard size caps (R5.1)** enforced by
   `scripts/check-helper-sizes.sh` in the `Tests (Linux x86_64)` job:
   `paneflow-shim` 512 KiB and `paneflow-ai-hook` 375 KiB, plus the combined
   cap the script reads from `src-app/build.rs` (908,288 B, their sum). They build
@@ -213,7 +215,7 @@ user-namespace grant Paneflow ships; the window installs it through
   the script after `cargo nextest run` on Linux x86_64 to measure them locally.
   Do not add heavy dependencies to them; `toml_edit`, for instance, is
   deliberately confined to `paneflow-agent-integrations`.
-- **GPUI is pinned to an exact upstream Zed revision** across every `rev` value
+- **GPUI is pinned to an exact upstream Zed revision (R1.6)** across every `rev` value
   in `src-app/Cargo.toml`, dev-dependencies included, and `gpui_platform` must keep
   `features = ["font-kit"]` or macOS renders empty glyph bitmaps. Linux's
   `gpui_wgpu` and `gpui_linux` are vendored copies of that revision under
@@ -243,7 +245,7 @@ user-namespace grant Paneflow ships; the window installs it through
   settings rows with `kit::link_row` and pass `kit::Place::at(index, count)`
   (`src-app/src/settings/kit.rs`) so the row rounds the corners it touches.
 - The project is GPL-3.0-or-later. Keep packaging metadata in sync with the root
-  `LICENSE` and `Cargo.toml`. Every package format installs
+  `LICENSE` and `Cargo.toml`. Under R8.4, every package format installs
   `CRATE_LICENSES.md`, the license texts of the third-party crates its
   binaries link: the release job writes it with
   `scripts/generate-crate-licenses.sh <target> target/licenses/CRATE_LICENSES.md`
@@ -310,9 +312,7 @@ UI and layout checks in `src-app/tests/`. Name tests descriptively, for example
 `test_three_children_flex_basis`. CI is not a substitute for a manual pass on UI
 changes: visual smoke jobs exist but are not exhaustive.
 
-Performance claims need evidence: a heaptrack diff for a memory claim, a
-`cargo flamegraph` profile for a CPU claim. Do not ship a perf number you did
-not measure. For the terminal pipeline, `scripts/bench-terminal.sh` (or
+Performance claims need evidence (R2.2). For the terminal pipeline, `scripts/bench-terminal.sh` (or
 `.ps1`) runs the reproducible suite in `src-app/src/terminal/perf_bench.rs`
 and prints a comparison against `bench/baselines/<os>-<arch>/terminal.json`.
 For the code editor, `scripts/bench-editor.sh` (or `.ps1`) runs the suite in
@@ -349,11 +349,8 @@ included, before you report the work done.
 
 ## No comments in source code
 
-Rust, shell, PowerShell, and the shim's TypeScript assets carry no comments.
-Agent-written comments drift from the code they describe, so intent goes into
-names, types, tests, and the documents listed below. The only exceptions are
-things a tool reads: shebangs, `# shellcheck` directives, `#Requires`,
-PowerShell comment-based help, and the three-line install notice at the top of
+R6.1 holds because agent-written comments drift from the code they describe.
+The shim's install notice is the three lines at the top of
 `crates/paneflow-shim/assets/*.ts`. Text a tool consumes stays code, so clap
 help lives in `#[command(about = ...)]` and `#[arg(help = ...)]` attributes,
 never in `///`. Generated bindings under `native/libghostty/` keep whatever
@@ -366,16 +363,13 @@ editing one or bumping its crates.io version, read the header of its
 Use `type(scope): description`, with the story ID when the work maps to a
 tracked task, for example
 `feat(agents): US-004 - adapt paneflow-hook for the Codex PID env var`. Keep
-commits atomic per user story. Branch names look like `feat/description`.
+commits atomic per user story (R8.5). Branch names look like `feat/description`.
+Attribution and issue links follow R8.1 and R8.2.
 
 Write the prose of an issue, a pull request, a commit message, a review reply,
 or a repository document with the `technical-writer` skill in
 `.agents/skills/technical-writer/SKILL.md`. Codex loads it from that folder;
 any other agent reads the file before it writes.
-
-Arthur is the only visible contributor. Never add AI attribution, a
-generated-by note, or a `Co-authored-by` trailer. Never close a GitHub issue or
-use an auto-closing keyword without explicit approval; default to `Refs #...`.
 
 A PR should explain the user-visible behavior, list the validation steps you
 actually ran, link the issue, and include a screenshot or short recording for UI
@@ -393,11 +387,11 @@ changes.
 | Rust toolchain pin | [docs/release/rustfmt.md](docs/release/rustfmt.md) |
 | Public user docs, a mirror of paneflow.dev/docs synced from the site repo | [docs/user/](docs/user/README.md) |
 
-Everything per-user lives under one directory, `~/.paneflow`
+Everything per-user lives under one directory (R1.5), `~/.paneflow`
 (`%USERPROFILE%\.paneflow` on Windows, `~/.paneflow-dev` for debug builds,
 `PANEFLOW_HOME` overrides it): `paneflow.json`, `session.json`,
 `window-state.json`, `worktrees/`, `avatars/`, `bin/`, `shell/`, `cache/`. The layout is
 owned by `crates/paneflow-home`; `src-app/src/runtime_paths.rs` only adds the
-IPC socket, which stays in the runtime dir. Never resolve Paneflow's own state
-through `dirs::config_dir`, `dirs::cache_dir`, or `dirs::data_local_dir`; those
-remain for other tools' directories (Claude, Codex, opencode configs).
+IPC socket, which stays in the runtime dir. `dirs::config_dir`,
+`dirs::cache_dir`, and `dirs::data_local_dir` remain for other tools'
+directories (Claude, Codex, opencode configs).

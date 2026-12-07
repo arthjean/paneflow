@@ -1,0 +1,6 @@
+# Changes to the README and the contributor guide need the maintainer's review.
+/README.md @arthjean
+/CONTRIBUTING.md @arthjean
+
+# Changes to the repository rules need the maintainer's approval (RULES.md R0.1).
+/RULES.md @arthjean

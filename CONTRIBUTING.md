@@ -6,10 +6,10 @@ checks. Only maintainers can push branches to this repository, add labels, or
 approve a first CI run, so outside contributors work from a fork and a
 maintainer handles those steps for them.
 
-Code conventions live in [AGENTS.md](AGENTS.md): the gates each change must
-pass, the boundaries the code does not reveal, and the rules coding agents
-follow. Read it before you change code, whether you write the change yourself
-or with an agent. [ARCHITECTURE.md](ARCHITECTURE.md) covers the module
+[RULES.md](RULES.md) lists the rules every change keeps, and
+[AGENTS.md](AGENTS.md) explains how to keep them: the gates each change must
+pass and the boundaries the code does not reveal. Read both before you change
+code, whether you write the change yourself or with an agent. [ARCHITECTURE.md](ARCHITECTURE.md) covers the module
 layout and thread model, and [DESIGN.md](DESIGN.md) the visual rules.
 
 All activity in this repository, its Discussions, and the Discord server
@@ -72,22 +72,9 @@ For a larger feature, propose the design first in an issue or in the
 what the user does, which part of Paneflow owns it, and how it behaves on each
 platform. Agreeing on the shape early saves you a rewrite.
 
-These rules apply to every change, and AGENTS.md explains each one:
-
-- libghostty is the only terminal engine. A second engine or parser does not
-  come back.
-- Every git operation goes through the user's `git` CLI. Paneflow has no
-  in-process git implementation such as libgit2 or gitoxide.
-- A change works on Linux, macOS, and Windows, or ships a graceful fallback
-  on the platforms it does not support.
-- The UI thread never blocks: file I/O, git subprocesses, and directory walks
-  run in the background.
-- `paneflow-shim` and `paneflow-ai-hook` have hard size caps checked in CI.
-  Talk to the maintainer before you add a dependency to either.
-- Source code carries no comments. Intent goes into names, types, tests, and
-  the repository documents.
-- A unit test asserts an outcome under a generous timeout. Latency budgets
-  live in the perf gates.
+Every change keeps the rules in [RULES.md](RULES.md). Cite a rule's ID when
+your pull request touches it, and propose a change to a rule in a pull request
+of its own.
 
 ### Work with agents
 
@@ -102,8 +89,8 @@ the way you would review a colleague's work:
 
 - **Point it at [AGENTS.md](AGENTS.md)** before it changes anything.
   Claude Code, Codex and other agents read it directly. Check
-  that the result follows it: the gates, the boundaries, the cross-platform
-  rule.
+  that the result keeps every rule in [RULES.md](RULES.md) and passes the
+  gates.
 - **Have it write prose with the `technical-writer` skill** in
   [`.agents/skills/technical-writer/`](.agents/skills/technical-writer/SKILL.md).
   Issues, pull request titles and descriptions, commit messages, review
