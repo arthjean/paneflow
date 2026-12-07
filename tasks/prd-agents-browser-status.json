@@ -93,12 +93,10 @@
     {
       "id": "EP-013",
       "title": "Windows code paths",
-      "status": "IN_REVIEW",
+      "status": "DONE",
       "priority": "P0",
       "stories_total": 4,
-      "stories_done": 0,
-      "stories_in_review": 4,
-      "stories_blocked": 0
+      "stories_done": 4
     },
     {
       "id": "EP-009",
@@ -950,33 +948,33 @@
       "id": "US-044",
       "title": "Write the Windows host bootstrap and transport",
       "epic": "EP-013",
-      "status": "IN_REVIEW",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [
         "US-010"
       ],
       "started_at": "2026-12-07",
-      "completed_at": null,
-      "reviewed_at": null
+      "completed_at": "2026-12-07",
+      "reviewed_at": "2026-12-07"
     },
     {
       "id": "US-045",
       "title": "Vendor `gpui_windows` with the external-texture seam",
       "epic": "EP-013",
-      "status": "IN_REVIEW",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [
         "US-025"
       ],
       "started_at": "2026-12-07",
-      "completed_at": null,
-      "reviewed_at": null
+      "completed_at": "2026-12-07",
+      "reviewed_at": "2026-12-07"
     },
     {
       "id": "US-046",
       "title": "Write the Windows frame transport",
       "epic": "EP-013",
-      "status": "IN_REVIEW",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [
         "US-044",
@@ -984,14 +982,14 @@
         "US-034"
       ],
       "started_at": "2026-12-07",
-      "completed_at": null,
-      "reviewed_at": null
+      "completed_at": "2026-12-07",
+      "reviewed_at": "2026-12-07"
     },
     {
       "id": "US-081",
       "title": "Build the Windows runtime archive and its trust check",
       "epic": "EP-013",
-      "status": "IN_REVIEW",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [
         "US-044",
@@ -999,8 +997,8 @@
         "US-038"
       ],
       "started_at": "2026-12-07",
-      "completed_at": null,
-      "reviewed_at": null
+      "completed_at": "2026-12-07",
+      "reviewed_at": "2026-12-07"
     },
     {
       "id": "US-053",
