@@ -110,6 +110,7 @@ install -m 644 "$REPO_ROOT/THIRD_PARTY_NOTICES.md" \
                "$APPDIR/usr/share/doc/paneflow/APP_THIRD_PARTY_NOTICES.md"
 install -m 644 "$("$SCRIPT_DIR/require-crate-licenses.sh" "${TARGET:-$ARCH-unknown-linux-gnu}")" \
                "$APPDIR/usr/share/doc/paneflow/CRATE_LICENSES.md"
+install -m 644 "$REPO_ROOT/LICENSE" "$APPDIR/usr/share/doc/paneflow/LICENSE"
 
 export UPDATE_INFORMATION="gh-releases-zsync|arthjean|paneflow|latest|paneflow-*-${ARCH}.AppImage.zsync"
 
