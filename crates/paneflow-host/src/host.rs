@@ -2302,15 +2302,29 @@ impl SessionHost {
             };
             guard.updated_at_ms = now_ms();
             drop(guard);
+            let generation = runtime.generation();
             record.runtime = Some(Arc::clone(&runtime));
-            record.completed = None;
-            *record
+            if record
+                .completed
+                .is_some_and(|completed| completed.generation != generation)
+            {
+                record.completed = None;
+            }
+            let mut queued = record
                 .queued_final_text
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if queued
+                .as_ref()
+                .is_some_and(|queued| queued.generation != generation)
+            {
+                *queued = None;
+            }
+            drop(queued);
             record.launch = None;
             cancelled
         };
+        self.release_retired_runtime(session, runtime.generation());
         self.launch_slots.notify_all();
         if cancelled {
             return self.stop(session, Some(runtime.generation()));
