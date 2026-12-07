@@ -768,7 +768,7 @@ mod tests {
             "host_binary": "paneflow-browser-host",
         });
         let mut builder = tar::Builder::new(Vec::new());
-        for (path, data) in [
+        let mut entries = vec![
             (
                 format!("{stem}/runtime.json"),
                 serde_json::to_vec(&manifest).unwrap(),
@@ -780,7 +780,14 @@ mod tests {
                 ),
                 b"host".to_vec(),
             ),
-        ] {
+        ];
+        if cfg!(windows) {
+            entries.push((
+                format!("{stem}/paneflow-browser-host.dll"),
+                b"engine".to_vec(),
+            ));
+        }
+        for (path, data) in entries {
             let mut header = tar::Header::new_gnu();
             header.set_size(data.len() as u64);
             header.set_mode(0o755);
@@ -893,6 +900,39 @@ mod tests {
             panic!("an archive without Paneflow's code signature was installed");
         };
         assert!(message.contains("trust check"), "{message}");
+        assert!(store.status(PROTOCOL_VERSION).installed().is_none());
+        assert!(store.installed_versions().is_empty());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn on_windows_a_signed_download_without_paneflow_s_authenticode_signature_is_refused_and_nothing_is_placed()
+     {
+        let served = serve();
+        let (pair, public) = keypair();
+        let bytes = archive("1.0.0");
+        let feed = publish(&served, &pair, "1.0.0", &bytes, &bytes);
+        let Phase::Offered(offer) =
+            look_up_now(&HttpFetch, &feed, std::slice::from_ref(&public), &[])
+        else {
+            panic!("the feed offers the published runtime");
+        };
+        let home = tempfile::tempdir().unwrap();
+        let store = Store::for_home(home.path(), "paneflow-browser-host");
+        let keys = [public];
+        let installer = Installer {
+            fetch: &HttpFetch,
+            keys: &keys,
+            store: &store,
+            protocol: PROTOCOL_VERSION,
+            trust: paneflow_browser_runtime::platform_trust(),
+        };
+        let Phase::Failed { message, .. } = install_now(&installer, offer, &AtomicBool::new(false))
+        else {
+            panic!("an archive without Paneflow's Authenticode signature was installed");
+        };
+        assert!(message.contains("trust check"), "{message}");
+        assert!(message.contains("paneflow-browser-host"), "{message}");
         assert!(store.status(PROTOCOL_VERSION).installed().is_none());
         assert!(store.installed_versions().is_empty());
     }

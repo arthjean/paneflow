@@ -4,6 +4,7 @@ set -euo pipefail
 MINISIGN_VERSION=0.12
 LINUX_ARCHIVE_SHA256=9a599b48ba6eb7b1e80f12f36b94ceca7c00b7a5173c95c3efc88d9822957e73
 MACOS_ARCHIVE_SHA256=89000b19535765f9cffc65a65d64a820f433ef6db8020667f7570e06bf6aac63
+WINDOWS_ARCHIVE_SHA256=37b600344e20c19314b2e82813db2bfdcc408b77b876f7727889dbd46d539479
 
 if (($# != 1)); then
   echo "usage: $0 <install-dir>" >&2
@@ -37,8 +38,13 @@ case "$(uname -s)" in
     member="minisign"
     [ "$(uname -m)" = arm64 ] || { echo "::error::minisign $MINISIGN_VERSION ships an arm64-only macOS binary, this host is $(uname -m)" >&2; exit 1; }
     ;;
+  MINGW* | MSYS*)
+    archive="minisign-$MINISIGN_VERSION-win64.zip"
+    expected="$WINDOWS_ARCHIVE_SHA256"
+    member="minisign-win64/x86_64/minisign.exe"
+    ;;
   *)
-    echo "::error::install-minisign.sh supports Linux and macOS, not $(uname -s)" >&2
+    echo "::error::install-minisign.sh supports Linux, macOS and Windows, not $(uname -s)" >&2
     exit 1
     ;;
 esac
@@ -60,7 +66,7 @@ case "$archive" in
 esac
 
 mkdir -p "$install_dir"
-install -m 0755 "$work/$member" "$install_dir/minisign"
+install -m 0755 "$work/$member" "$install_dir/$(basename "$member")"
 "$install_dir/minisign" -v
 if [ -n "${GITHUB_PATH:-}" ]; then
   printf '%s\n' "$install_dir" >> "$GITHUB_PATH"
