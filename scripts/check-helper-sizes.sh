@@ -7,8 +7,6 @@ BUILD_RS="${PANEFLOW_BUILD_RS:-$ROOT/src-app/build.rs}"
 
 SHIM_HARD=524288
 HOOK_HARD=384000
-SHIM_SOFT=614400
-HOOK_SOFT=307200
 MARGIN_WARN=4096
 
 total_hard="$(sed -n 's/^const EMBED_SIZE_LIMIT_BYTES: u64 = \([0-9_]*\);.*/\1/p' "$BUILD_RS" | tr -d '_\r')"
@@ -21,7 +19,7 @@ status=0
 total=0
 
 measure() {
-  local name="$1" hard="$2" soft="$3"
+  local name="$1" hard="$2"
   local path="$HELPER_DIR/$name"
   if [ ! -f "$path" ]; then
     echo "::error::$name is missing from $HELPER_DIR: src-app/build.rs builds it with every paneflow-app build"
@@ -41,13 +39,10 @@ measure() {
   if [ "$margin" -lt "$MARGIN_WARN" ]; then
     echo "::warning::$name is $size B, only $margin B under its hard cap of $hard B. A version bump alone moves a helper by about 1.5 KB: shrink it before the cap fails a build."
   fi
-  if [ "$soft" -gt 0 ] && [ "$size" -gt "$soft" ]; then
-    echo "::warning::$name is $size B, over its soft cap of $soft B."
-  fi
 }
 
-measure paneflow-shim "$SHIM_HARD" "$SHIM_SOFT"
-measure paneflow-ai-hook "$HOOK_HARD" "$HOOK_SOFT"
+measure paneflow-shim "$SHIM_HARD"
+measure paneflow-ai-hook "$HOOK_HARD"
 
 total_margin=$((total_hard - total))
 echo "embedded helpers = $total B (hard cap $total_hard B, margin $total_margin B)"
