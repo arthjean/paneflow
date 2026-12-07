@@ -227,13 +227,15 @@ fn worktree_toplevel(cwd: &std::path::Path) -> Option<std::path::PathBuf> {
 
 fn list_changes_against_head(cwd: &str, deadline: std::time::Instant) -> Option<(Vec<u8>, bool)> {
     let list_against = |base: &str| {
-        let remaining = deadline.checked_duration_since(std::time::Instant::now())?;
-        git_stdout_head(
-            cwd,
-            &["diff-index", "--raw", "-z", base, "--"],
-            remaining,
+        paneflow_git::worktree_diff::diff_stat_listing(
+            std::path::Path::new(cwd),
+            base,
+            deadline,
             GIT_DIFF_STAT_STDOUT_CAP,
         )
+        .map_err(|error| log::debug!("git: diff stat listing in {cwd}: {error}"))
+        .ok()
+        .map(|listing| (listing.raw_z, listing.truncated))
     };
     if let Some(listing) = list_against("HEAD") {
         return Some(listing);

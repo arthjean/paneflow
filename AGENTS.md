@@ -205,7 +205,8 @@ user-namespace grant Paneflow ships; the window installs it through
   uses `GitProfile::Probe`. An in-process engine was built and withdrawn in
   November 2026 (tag `archive/gix-engine`) because a second
   implementation trails git. ARCHITECTURE.md, "Git goes through the git CLI",
-  has the reasons and the Windows residual that the CLI keeps (#124).
+  has the reasons and how a probe keeps git from reading worktree files
+  (#124).
   The window, the worker and the CLI share that crate: the worktree record
   checks (owner marker, admin directory) in `worktree.rs` and the
   plan, create and roll back sequence in `worktree_plan.rs`. A `worktree`

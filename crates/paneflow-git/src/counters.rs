@@ -22,23 +22,28 @@ impl Default for Counter {
     }
 }
 
-pub const GIT_SUBCOMMANDS: [&str; 18] = [
+pub const GIT_SUBCOMMANDS: [&str; 23] = [
     "add",
     "branch",
     "cat-file",
     "clone",
     "config",
     "diff",
+    "diff-files",
     "diff-index",
+    "diff-tree",
     "for-each-ref",
+    "hash-object",
     "log",
     "ls-files",
     "merge-base",
+    "read-tree",
     "rev-parse",
     "show",
     "status",
     "switch",
     "symbolic-ref",
+    "update-index",
     "worktree",
     "write-tree",
 ];

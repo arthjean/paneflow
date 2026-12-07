@@ -522,9 +522,11 @@ fn base_lookup_path<'a>(
 }
 
 fn compute_diff_against(worktree_dir: &Path, base: &str, options: DiffOptions) -> WorktreeDiff {
-    let name_status = match run_git(
+    let name_status = match paneflow_git::worktree_diff::name_status_listing(
         worktree_dir,
-        &["diff", "--name-status", "-M", "-z", "--no-color", base],
+        base,
+        std::time::Instant::now() + GIT_DEADLINE,
+        GIT_STDOUT_CAP,
     ) {
         Ok(out) => out,
         Err(e) => {

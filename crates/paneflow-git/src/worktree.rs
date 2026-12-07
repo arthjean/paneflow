@@ -945,39 +945,25 @@ pub fn add_worktree(
     Ok(())
 }
 
-const CLEAN_STATUS_ARGS: &[&str] = &[
-    "status",
-    "--porcelain=v1",
-    "-z",
-    "--untracked-files=all",
-    "--ignore-submodules=none",
-];
-
 pub fn is_clean(worktree_path: &Path) -> Result<bool, String> {
-    let mut cmd = git(GitProfile::Probe, CLEAN_STATUS_ARGS);
-    cmd.current_dir(worktree_path);
-    let failed = |reason: String| {
+    let options = crate::status::StatusOptions {
+        untracked: crate::status::UntrackedFiles::All,
+        ignore_submodules: Some(crate::submodules::IgnoreSubmodules::None),
+        scope: crate::status::StatusScope::Repository,
+        output_cap: STDOUT_CAP,
+    };
+    crate::status::status(
+        worktree_path,
+        &options,
+        std::time::Instant::now() + GIT_DEADLINE,
+    )
+    .map(|status| !status.truncated && status.entries.is_empty())
+    .map_err(|reason| {
         format!(
             "git status could not check {} for uncommitted work: {reason}",
             worktree_path.display()
         )
-    };
-    match crate::command::run(cmd, GIT_DEADLINE, STDOUT_CAP) {
-        Ok(out) if out.status.success() => Ok(out.stdout.is_empty()),
-        Ok(out) => Err(failed(
-            String::from_utf8_lossy(&out.stderr)
-                .trim()
-                .lines()
-                .last()
-                .unwrap_or("non-zero exit")
-                .to_string(),
-        )),
-        Err(paneflow_process::ProcError::OutputLimitExceeded {
-            stream: paneflow_process::OutputStream::Stdout,
-            ..
-        }) => Ok(false),
-        Err(e) => Err(failed(e.to_string())),
-    }
+    })
 }
 
 pub fn remove_worktree(repo_root: &Path, path: &Path) -> Result<(), String> {

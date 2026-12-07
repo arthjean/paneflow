@@ -144,20 +144,44 @@ fn reads_the_worktree(command: &Command) -> bool {
 }
 
 fn neutralize_repository_filters(command: &mut Command) -> Result<(), paneflow_process::ProcError> {
-    if !is_probe(command) || !reads_the_worktree(command) {
+    if !is_probe(command) || !reads_the_worktree(command) || carries_config_overrides(command) {
         return Ok(());
     }
     let cwd = command.get_current_dir().map(Path::to_path_buf);
-    let drivers = match cwd.as_deref().and_then(cached_filter_drivers) {
-        Some(drivers) => drivers,
-        None => query_filter_drivers(cwd.as_deref())?,
-    };
+    neutralize_filters_configured_in(command, cwd.as_deref())
+}
+
+fn carries_config_overrides(command: &Command) -> bool {
+    command
+        .get_envs()
+        .any(|(key, value)| key == "GIT_CONFIG_COUNT" && value.is_some())
+}
+
+fn neutralize_filters_configured_in(
+    command: &mut Command,
+    cwd: Option<&Path>,
+) -> Result<(), paneflow_process::ProcError> {
+    let drivers = filter_drivers_in(cwd)?;
+    neutralize_filters(command, &drivers);
+    Ok(())
+}
+
+pub(crate) fn filter_drivers_in(
+    cwd: Option<&Path>,
+) -> Result<BTreeSet<String>, paneflow_process::ProcError> {
+    match cwd.and_then(cached_filter_drivers) {
+        Some(drivers) => Ok(drivers),
+        None => query_filter_drivers(cwd),
+    }
+}
+
+pub(crate) fn neutralize_filters(command: &mut Command, drivers: &BTreeSet<String>) {
     let inherited = std::env::var("GIT_CONFIG_COUNT")
         .ok()
         .and_then(|count| count.parse::<usize>().ok())
         .unwrap_or(0);
     let mut count = inherited;
-    for driver in &drivers {
+    for driver in drivers {
         for (setting, value) in NEUTRALIZED_FILTER_SETTINGS {
             command.env(
                 format!("GIT_CONFIG_KEY_{count}"),
@@ -167,10 +191,7 @@ fn neutralize_repository_filters(command: &mut Command) -> Result<(), paneflow_p
             count += 1;
         }
     }
-    if count > inherited {
-        command.env("GIT_CONFIG_COUNT", count.to_string());
-    }
-    Ok(())
+    command.env("GIT_CONFIG_COUNT", count.to_string());
 }
 
 fn query_filter_drivers(

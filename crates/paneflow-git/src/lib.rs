@@ -11,6 +11,12 @@ pub mod directory_env;
     reason = "test fixtures fail the test that calls them"
 )]
 pub mod fixture;
+mod raw_diff;
 pub mod repo;
+mod snapshot;
+pub mod status;
+pub mod submodules;
 pub mod worktree;
+mod worktree_content;
+pub mod worktree_diff;
 pub mod worktree_plan;

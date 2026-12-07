@@ -2358,23 +2358,61 @@ submodules) and whatever git ships next.
   and the window copies every record of the model into its own list when it
   draws a workspace. A `workspace.close` the worker serves runs the same close
   teardown as the window, on a thread of its own.
-- **Known residual on Windows (#124).** Git for Windows memory-maps a worktree
-  file while it hashes it, and Windows refuses a truncating write
-  (`CREATE_ALWAYS`, `TRUNCATE_EXISTING`) to a mapped file with OS error 1224.
-  `git status`, which the Files sidebar and the removal check run, maps a
-  stat-dirty file of 32 KiB or more whose size did not change.
-  `diff-index --raw` and `diff --name-status` map only a racily clean file,
-  within about a second of an index write. The diff badge counts lines itself
-  (`diff-index --raw`, base blobs through `cat-file --batch`, worktree files
-  read in Rust) instead of running `git diff --shortstat`, which mapped every
-  changed file at any size. A writer that replaces a file by rename is not
+- **A probe never lets git read a worktree file (#124).** Git for Windows
+  memory-maps a worktree file larger than 32,768 bytes while it hashes it, and
+  Windows refuses a truncating write (`CREATE_ALWAYS`, `TRUNCATE_EXISTING`) to
+  a mapped file with OS error 1224. Codex fails such an edit, and a tool on
+  Bun 1.4 (opencode 2.3) reports success and keeps the old tail of the file. A
+  probe that shrinks the file under git also crashes git, which hashed the
+  size it read before the mapping. Git hashes a worktree file in two cases: a
+  racily clean entry (modified in the same second as the index write) and, in
+  `git status`, a stat-dirty entry whose size did not change. Rename detection
+  in `git diff -M` also reads the added files. So no probe runs `git status`
+  or `git diff` any more. `paneflow-git` composes the same answers from
+  plumbing that never reads worktree content:
+  - `snapshot.rs` copies the index byte for byte into Paneflow's cache, dates
+    the copy far in the future so that git sees no racy entry, and points every
+    probe command at it through `GIT_INDEX_FILE`. `git ls-files --stage
+    --debug` lists the copy once per index write, which names the entries a
+    real git would have found racy.
+  - `worktree_content.rs` settles each entry git would have hashed: Paneflow
+    reads the file in Rust (a read never maps), copies it into a private mirror
+    work tree with the `.gitattributes` it depends on, and runs
+    `git hash-object --stdin-paths` there, so the line-ending conversion and
+    the attributes are git's own.
+  - `status.rs` composes porcelain v1 from `diff-index --cached`, `diff-files`,
+    `ls-files --others` and the index stages, for the Files sidebar and the
+    removal check. A submodule's dirt comes from the same composition run
+    inside it, under the ignore rules git applies (`--ignore-submodules`,
+    `submodule.<name>.ignore` from the config or `.gitmodules`,
+    `diff.ignoreSubmodules`).
+  - `worktree_diff.rs` lists `diff-index --raw` for the badge and the dock.
+    When the dock has both deleted and added files, it pairs them like
+    `git diff -M`: it hashes the added files into a private object directory,
+    writes one tree that holds the deleted side under `d/` and the added side
+    under `a/`, and runs `diff-tree -M` between the two subtrees, in an empty
+    work tree.
+  The commands of one probe share a single `git config` query for the filter
+  drivers, which matters in a repository whose configuration cannot be cached
+  (`extensions.worktreeConfig`). On Windows, where starting git costs about
+  55 ms, a dock refresh with renames pending takes four more git processes
+  than the former single `git diff` (355 ms against 76 ms on a 3,578-file
+  clone of this repository); the Files sidebar and the badge cost the same as
+  before once the index is settled.
+  The parity tests in `status_tests.rs` and `worktree_diff_tests.rs` compare
+  each composition with the real command across conflicts, racy entries,
+  line-ending conversion, split indexes, skip-worktree, intent-to-add,
+  symlinks, submodules and a seeded random walk. Two outputs differ on
+  purpose: the badge listing omits the unchanged record of a dirty submodule,
+  which the badge never counted, and `git diff`'s `diff.orderFile` is not
+  applied to the dock. A writer that replaces a file by rename was never
   affected, since git opens worktree files with `FILE_SHARE_DELETE`.
 - **No second implementation.** An in-process engine built on gitoxide answered
   the four probes on `main` from 2026-11-06 to 2026-11-10 and was removed
   before any release; the tag `archive/gix-engine` keeps it, and
   `tasks/prd-in-process-git-status.md` and
-  `tasks/prd-incremental-git-status.md` record what it measured. It closed the
-  residual above and made a one-file status cheap on large repositories, but a
+  `tasks/prd-incremental-git-status.md` record what it measured. It never mapped
+  a worktree file and made a one-file status cheap on large repositories, but a
   second implementation trails git: gix 0.90 could not resolve `HEAD` in a
   reftable repository, the default reference format of Git 3.0, and the engine
   needed four vendored gitoxide crates and a parity oracle to stay equal to the
