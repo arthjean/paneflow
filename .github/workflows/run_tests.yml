@@ -1249,7 +1249,7 @@ jobs:
           CARGO_PROFILE_RELEASE_LTO: "false"
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
         run: |
-          cargo clean --release --target x86_64-pc-windows-msvc -p paneflow-highlights
+          cargo clean --locked --release --target x86_64-pc-windows-msvc -p paneflow-highlights
           cargo build --release --locked --target x86_64-pc-windows-msvc -p paneflow-highlights --timings
           $report = Get-Content -Raw target/cargo-timings/cargo-timing.html
           $unit = [regex]::Match($report, '\{[^{}]*"name": "paneflow-highlights"[^{}]*"mode": "run-custom-build"[^{}]*\}')
