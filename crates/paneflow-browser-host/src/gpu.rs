@@ -1,5 +1,3 @@
-use std::os::fd::{OwnedFd, RawFd};
-
 use paneflow_browser_proto::surface::Rect;
 use paneflow_browser_proto::{PlaneLayout, TabId};
 
@@ -10,7 +8,7 @@ pub const DRM_FORMAT_ABGR8888: u32 = u32::from_le_bytes(*b"AB24");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FramePlane {
-    pub fd: RawFd,
+    pub fd: i32,
     pub offset: u64,
     pub stride: u32,
 }
@@ -24,6 +22,8 @@ pub struct AcceleratedFrame {
     pub planes: Vec<FramePlane>,
     #[cfg(target_os = "macos")]
     pub io_surface: usize,
+    #[cfg(windows)]
+    pub shared_handle: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -39,7 +39,7 @@ pub struct ExportedPool {
     pub fourcc: u32,
     pub modifier: u64,
     pub planes: Vec<PlaneLayout>,
-    pub fds: Vec<OwnedFd>,
+    pub fds: Vec<crate::shm::SharedHandle>,
 }
 
 pub trait FrameDevice {
@@ -140,6 +140,13 @@ mod iosurface;
 
 #[cfg(target_os = "macos")]
 pub use iosurface::IoSurfaces;
+
+#[cfg(windows)]
+#[path = "gpu_windows.rs"]
+mod d3d11;
+
+#[cfg(windows)]
+pub use d3d11::{D3d11Frames, DXGI_FORMAT_B8G8R8A8, DXGI_FORMAT_R8G8B8A8};
 
 #[cfg(target_os = "linux")]
 mod vulkan {

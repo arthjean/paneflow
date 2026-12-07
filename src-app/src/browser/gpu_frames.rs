@@ -3,6 +3,11 @@ use std::sync::Arc;
 use gpui::RenderImage;
 use paneflow_browser_client::GpuPool;
 
+#[cfg(target_os = "linux")]
+use gpui_wgpu::external_texture as seam;
+#[cfg(windows)]
+use gpui_windows::external_texture as seam;
+
 pub(crate) type Release = Box<dyn FnOnce() + Send>;
 
 pub(crate) const COMPATIBILITY_PATH: &str = "Showing this page through the compatibility path";
@@ -16,7 +21,7 @@ fn placeholder() -> Arc<RenderImage> {
     Arc::new(RenderImage::new(vec![image::Frame::new(pixel)]))
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub(crate) fn key(generation: u64, slot: u32) -> u64 {
     (generation << 8) | u64::from(slot & 0xff)
 }
@@ -49,7 +54,19 @@ pub(crate) fn device_support() -> DeviceSupport {
     DeviceSupport::Supported([0; 16])
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(windows)]
+pub(crate) fn device_support() -> DeviceSupport {
+    match seam::device_luid() {
+        Some(luid) => {
+            let mut device = [0u8; 16];
+            device[..8].copy_from_slice(&luid);
+            DeviceSupport::Supported(device)
+        }
+        None => DeviceSupport::Unknown,
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 pub(crate) fn device_support() -> DeviceSupport {
     DeviceSupport::Unsupported("GPU presentation is not built for this platform yet".to_string())
 }
@@ -58,8 +75,8 @@ pub(crate) struct GpuFrames {
     image: Arc<RenderImage>,
     generation: Option<u64>,
     size: (u32, u32),
-    #[cfg(target_os = "linux")]
-    external: gpui_wgpu::external_texture::ExternalImage,
+    #[cfg(any(target_os = "linux", windows))]
+    external: seam::ExternalImage,
     #[cfg(target_os = "macos")]
     surfaces: macos::Surfaces,
 }
@@ -68,8 +85,8 @@ impl GpuFrames {
     pub(crate) fn new() -> Self {
         let image = placeholder();
         Self {
-            #[cfg(target_os = "linux")]
-            external: gpui_wgpu::external_texture::ExternalImage::register(image.id),
+            #[cfg(any(target_os = "linux", windows))]
+            external: seam::ExternalImage::register(image.id),
             #[cfg(target_os = "macos")]
             surfaces: macos::Surfaces::default(),
             image,
@@ -106,7 +123,7 @@ impl GpuFrames {
     }
 
     pub(crate) fn clear_textures(&mut self) {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         for stale in self.external.keys() {
             self.external.remove(stale);
         }
@@ -118,7 +135,7 @@ impl GpuFrames {
     }
 
     #[cfg(all(test, target_os = "linux"))]
-    pub(crate) fn external(&self) -> &gpui_wgpu::external_texture::ExternalImage {
+    pub(crate) fn external(&self) -> &seam::ExternalImage {
         &self.external
     }
 
@@ -213,7 +230,51 @@ impl GpuFrames {
         self.surfaces.next_paint()
     }
 
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(windows)]
+    pub(crate) fn show(
+        &mut self,
+        pool: &GpuPool,
+        slot: u32,
+        release: Release,
+    ) -> Result<(), String> {
+        if self.generation != Some(pool.generation) {
+            for stale in self.external.keys() {
+                self.external.remove(stale);
+            }
+            self.generation = Some(pool.generation);
+            for index in 0..pool.slot_count() {
+                let handle = match pool
+                    .slot_fds(index)
+                    .map(|handles| handles.into_iter().next())
+                {
+                    Ok(Some(handle)) => handle,
+                    Ok(None) => {
+                        release();
+                        return Err(format!(
+                            "the page texture pool sent slot {index} without its handle"
+                        ));
+                    }
+                    Err(error) => {
+                        release();
+                        return Err(format!("cannot keep the shared page texture: {error}"));
+                    }
+                };
+                self.external.insert(
+                    key(pool.generation, index),
+                    seam::SharedTexture::new(handle),
+                );
+            }
+        }
+        self.size = (pool.width, pool.height);
+        self.external
+            .show(key(pool.generation, slot), release)
+            .map_err(|release| {
+                release();
+                format!("the browser engine sent slot {slot}, which its pool does not have")
+            })
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     pub(crate) fn show(
         &mut self,
         _pool: &GpuPool,
@@ -224,12 +285,12 @@ impl GpuFrames {
         Err("GPU presentation is not built for this platform yet".to_string())
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     pub(crate) fn failure(&self) -> Option<String> {
         self.external.failure()
     }
 
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", windows)))]
     pub(crate) fn failure(&self) -> Option<String> {
         None
     }

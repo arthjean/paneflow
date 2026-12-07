@@ -264,13 +264,9 @@ const BROWSER_COPIES: &[&SettingCopy] = &[
     &BROWSER_SITE_ZOOM,
     &BROWSER_KEEP_HISTORY,
     &BROWSER_CLEAR_HISTORY,
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     &BROWSER_GPU_PRESENTATION,
 ];
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 const BROWSER_HEADERS: &[&str] = &["Links and search", "Zoom", "History", "Performance"];
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
-const BROWSER_HEADERS: &[&str] = &["Links and search", "Zoom", "History"];
 const WORKTREES_COPIES: &[&SettingCopy] =
     &[&WORKTREE_ROOT, &AUTO_REMOVE_WORKTREES, &WORKTREE_KEEP_LIMIT];
 const USAGE_COPIES: &[&SettingCopy] = &[

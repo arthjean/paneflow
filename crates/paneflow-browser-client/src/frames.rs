@@ -162,7 +162,6 @@ impl GpuPool {
         u32::try_from(self.slots.len()).unwrap_or(u32::MAX)
     }
 
-    #[cfg(unix)]
     pub fn slot_fds(&self, slot: u32) -> std::io::Result<Vec<SharedFd>> {
         let handles = self
             .slots
@@ -494,7 +493,7 @@ impl FrameStore {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::shared_memory::anonymous_for_test;
@@ -573,6 +572,7 @@ mod tests {
         };
         assert_eq!((surface.generation, slot), (5, 1));
         assert_eq!(surface.pixels(1).unwrap(), vec![2u8; 16]);
+        #[cfg(unix)]
         assert!(surface.slot_fd(1).is_ok());
         assert!(store.accept(&descriptor(2, 5)).is_empty());
         store.hold_pixels(TabId(1), false);

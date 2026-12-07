@@ -1,5 +1,3 @@
-use std::os::fd::OwnedFd;
-
 use paneflow_browser_proto::surface::{BYTES_PER_PIXEL, FRAME_SLOTS, Rect, View, frame_bytes};
 use paneflow_browser_proto::{Event, FrameDescriptor, PixelFormat, TabId};
 
@@ -18,7 +16,7 @@ struct GpuSlots {
 
 pub enum Out {
     Event(Event),
-    Surface(Event, Vec<OwnedFd>),
+    Surface(Event, Vec<crate::shm::SharedHandle>),
 }
 
 #[derive(Default)]
@@ -817,7 +815,7 @@ mod tests {
                     .unwrap_or(0x0300_0000_0060_6014);
                 self.pools.insert(generation, slots);
                 let fds = (0..slots)
-                    .map(|_| std::fs::File::open("/dev/null").unwrap().into())
+                    .map(|_| crate::shm::placeholder_handle())
                     .collect();
                 Ok(ExportedPool {
                     width,
@@ -874,6 +872,8 @@ mod tests {
                 }],
                 #[cfg(target_os = "macos")]
                 io_surface: 0,
+                #[cfg(windows)]
+                shared_handle: 0,
             }
         }
 
