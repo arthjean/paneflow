@@ -11,7 +11,7 @@
     signature a file already carries: the same files the application passes to
     WinVerifyTrust before it places a runtime (Authenticode in
     crates/paneflow-browser-runtime/src/trust.rs). sign-windows.ps1 verifies each
-    signature and refuses a signer whose subject is not O=Strivex. CEF's bootstrap
+    signature and refuses a signer whose subject is not O=StriveX. CEF's bootstrap
     loads the client DLL only when it is signed by the certificate that signed
     the bootstrap executable, so both are signed in this one run.
 

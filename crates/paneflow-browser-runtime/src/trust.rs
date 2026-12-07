@@ -4,7 +4,7 @@ use crate::manifest::RuntimeManifest;
 
 pub const APPLE_TEAM_ID: &str = "228F9H5P95";
 
-pub const WINDOWS_PUBLISHER: &str = "Strivex";
+pub const WINDOWS_PUBLISHER: &str = "StriveX";
 
 pub trait PlatformTrust: Sync {
     fn check(&self, runtime_dir: &Path, manifest: &RuntimeManifest) -> Result<(), String>;
@@ -295,11 +295,15 @@ mod tests {
     #[test]
     fn only_the_pinned_organization_is_paneflow_s_publisher() {
         assert!(publisher_matches(
-            &["Strivex".to_string()],
+            &["StriveX".to_string()],
             WINDOWS_PUBLISHER
         ));
         assert!(!publisher_matches(
             &["Strivex-Evil-Clone".to_string()],
+            WINDOWS_PUBLISHER
+        ));
+        assert!(!publisher_matches(
+            &["Strivex".to_string()],
             WINDOWS_PUBLISHER
         ));
         assert!(!publisher_matches(
