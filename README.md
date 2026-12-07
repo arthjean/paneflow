@@ -117,7 +117,7 @@ builds both the app and its session host.
 
 ## Contributing
 
-Issues and pull requests are welcome. Read [CONTRIBUTING.md](.github/CONTRIBUTING.md) first.
+Issues and pull requests are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) first.
 
 ## License
 

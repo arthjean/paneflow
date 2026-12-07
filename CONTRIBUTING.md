@@ -6,11 +6,11 @@ checks. Only maintainers can push branches to this repository, add labels, or
 approve a first CI run, so outside contributors work from a fork and a
 maintainer handles those steps for them.
 
-Code conventions live in [AGENTS.md](../AGENTS.md): the gates each change must
+Code conventions live in [AGENTS.md](AGENTS.md): the gates each change must
 pass, the boundaries the code does not reveal, and the rules coding agents
 follow. Read it before you change code, whether you write the change yourself
-or with an agent. [ARCHITECTURE.md](../ARCHITECTURE.md) covers the module
-layout and thread model, and [DESIGN.md](../DESIGN.md) the visual rules.
+or with an agent. [ARCHITECTURE.md](ARCHITECTURE.md) covers the module
+layout and thread model, and [DESIGN.md](DESIGN.md) the visual rules.
 
 All activity in this repository, its Discussions, and the Discord server
 follows the [Code of Conduct](CODE_OF_CONDUCT.md).
@@ -100,12 +100,12 @@ You stay responsible for every choice made under your name: each issue you
 publish, each line of code you propose, each reply you post. Drive your agent
 the way you would review a colleague's work:
 
-- **Point it at [AGENTS.md](../AGENTS.md)** before it changes anything.
+- **Point it at [AGENTS.md](AGENTS.md)** before it changes anything.
   `CLAUDE.md` imports it, and Codex and other agents read it directly. Check
   that the result follows it: the gates, the boundaries, the cross-platform
   rule.
 - **Have it write prose with the `technical-writer` skill** in
-  [`.agents/skills/technical-writer/`](../.agents/skills/technical-writer/SKILL.md).
+  [`.agents/skills/technical-writer/`](.agents/skills/technical-writer/SKILL.md).
   Issues, pull request titles and descriptions, commit messages, review
   replies, and documentation all follow it. Codex loads it from that folder;
   point other agents at the file.
@@ -131,7 +131,7 @@ cargo nextest run --workspace --locked --profile ci
 `cargo-nextest`. Some changes need more: a dependency change needs
 `cargo deny check`, a workflow change needs `scripts/check-workflows.sh`, and
 the browser host and the sandbox have their own suites. The
-[gates section of AGENTS.md](../AGENTS.md#gates-you-must-not-skip) lists each one
+[gates section of AGENTS.md](AGENTS.md#gates-you-must-not-skip) lists each one
 and when it applies.
 
 Then run your build through the changed behavior. CI's visual smoke jobs do
@@ -221,10 +221,10 @@ needs, and a maintainer makes it:
 ## Releases
 
 The maintainer cuts every release by bumping the version and pushing a tag,
-as [the release runbook](../docs/release/runbook.md) describes. Do not edit
+as [the release runbook](docs/release/runbook.md) describes. Do not edit
 `CHANGELOG.md` or the version in `Cargo.toml`.
 
 ## License
 
-Paneflow is licensed under [GPL-3.0-or-later](../LICENSE). A contribution you
+Paneflow is licensed under [GPL-3.0-or-later](LICENSE). A contribution you
 submit for inclusion in Paneflow is licensed under the same terms.
