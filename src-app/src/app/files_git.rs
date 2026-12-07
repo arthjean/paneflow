@@ -1,11 +1,10 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::Hsla;
 
 use crate::theme::UiColors;
-use crate::workspace::git::git_stdout;
 
 const GIT_STATUS_DEADLINE: Duration = Duration::from_secs(10);
 const GIT_STATUS_STDOUT_CAP: u64 = 4 * 1024 * 1024;
@@ -130,30 +129,24 @@ impl GitStatuses {
 }
 
 pub(crate) fn read(root: &Path) -> Option<GitStatuses> {
-    let prefix = git_stdout(
-        root,
-        &["rev-parse", "--show-prefix"],
-        GIT_STATUS_DEADLINE,
-        GIT_STATUS_STDOUT_CAP,
-    )?;
-    let prefix = String::from_utf8_lossy(&prefix)
-        .trim_end_matches(['\n', '\r'])
-        .to_string();
-    let stdout = git_stdout(
-        root,
-        &[
-            "status",
-            "--porcelain=v1",
-            "--untracked-files=all",
-            "--no-renames",
-            "-z",
-            "--",
-            ".",
-        ],
-        GIT_STATUS_DEADLINE,
-        GIT_STATUS_STDOUT_CAP,
-    )?;
-    Some(GitStatuses::parse(root, &prefix, &stdout))
+    let options = paneflow_git::status::StatusOptions {
+        untracked: paneflow_git::status::UntrackedFiles::All,
+        ignore_submodules: None,
+        scope: paneflow_git::status::StatusScope::WorkingDirectory,
+        output_cap: GIT_STATUS_STDOUT_CAP,
+    };
+    let status = paneflow_git::status::status(root, &options, Instant::now() + GIT_STATUS_DEADLINE)
+        .map_err(|error| log::debug!("files: git status of {}: {error}", root.display()))
+        .ok()?;
+    if status.truncated {
+        log::debug!(
+            "files: git status of {} is over {GIT_STATUS_STDOUT_CAP} bytes",
+            root.display()
+        );
+        return None;
+    }
+    let prefix = String::from_utf8_lossy(&status.prefix).into_owned();
+    Some(GitStatuses::parse(root, &prefix, &status.porcelain_v1_z()))
 }
 
 pub(crate) fn label_color(summary: GitSummary, ui: UiColors) -> Option<Hsla> {

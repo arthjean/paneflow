@@ -429,13 +429,13 @@ fn the_second_diff_stat_probe_of_an_unchanged_repository_spawns_three_git_proces
 
     assert_eq!(
         after_first - before,
-        4,
-        "diff-index, one blob batch and ls-files, plus one filter query reused by the second probe"
+        6,
+        "diff-index, one blob batch and ls-files, plus the repository location, the index listing and one filter query, all three reused by the second probe"
     );
     assert_eq!(
         after_second - after_first,
         3,
-        "the second probe reuses the filter query"
+        "the second probe reuses the location, the index listing and the filter query"
     );
     assert_eq!(first, second);
     assert!(!second.is_empty());
@@ -572,5 +572,165 @@ fn a_truncating_agent_write_never_fails_while_the_diff_stats_probe_runs() {
             .iter()
             .any(|stat| stat.files_changed == 1 && !stat.unavailable),
         "a probe still sees the one rewritten file: {stats:?}"
+    );
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum IndexState {
+    Settled,
+    Racy,
+}
+
+fn race_repo(root: &Path, state: IndexState) -> PathBuf {
+    fixture::committed_repo(root, &[("tracked.txt", &same_size_body(99_999_999))]);
+    let tracked = root.join("tracked.txt");
+    if state == IndexState::Settled {
+        backdate(&tracked, 3600);
+        assert!(fixture::git_succeeds(root, &["update-index", "--refresh"]));
+    }
+    tracked
+}
+
+fn race_truncating_writes<T: Send + 'static>(
+    root: &Path,
+    tracked: &Path,
+    state: IndexState,
+    probe: impl Fn(&Path) -> T + Send + 'static,
+) -> Vec<T> {
+    const PROBE_ROUNDS: usize = 40;
+    const RACY_REINDEX_EVERY: usize = 8;
+    let rounds = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let probes = {
+        let root = root.to_path_buf();
+        let rounds = rounds.clone();
+        std::thread::spawn(move || {
+            let mut results = Vec::new();
+            for _ in 0..PROBE_ROUNDS {
+                results.push(probe(&root));
+                rounds.fetch_add(1, Ordering::Relaxed);
+            }
+            results
+        })
+    };
+    let relative = tracked
+        .strip_prefix(root)
+        .expect("tracked file inside the repository")
+        .to_string_lossy()
+        .replace('\\', "/");
+    let mut writes = 0usize;
+    let mut failures: std::collections::BTreeMap<Option<i32>, usize> = Default::default();
+    while rounds.load(Ordering::Relaxed) < PROBE_ROUNDS {
+        if state == IndexState::Racy && writes.is_multiple_of(RACY_REINDEX_EVERY) {
+            let _ = std::fs::write(tracked, same_size_body(99_999_999));
+            let _ = fixture::git_succeeds(root, &["add", "--", &relative]);
+        }
+        if let Err(error) = std::fs::write(tracked, same_size_body(writes)) {
+            *failures.entry(error.raw_os_error()).or_default() += 1;
+        }
+        writes += 1;
+    }
+    let results = probes.join().expect("probe thread");
+    assert!(writes > 1, "the writer must overlap the probes");
+    assert!(
+        failures.is_empty(),
+        "{failures:?} failed writes out of {writes} (raw OS error 1224 is a mapped section)"
+    );
+    results
+}
+
+#[test]
+fn a_truncating_agent_write_never_fails_while_the_files_sidebar_status_runs() {
+    for state in [IndexState::Settled, IndexState::Racy] {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path().join("repo");
+        let tracked = race_repo(&root, state);
+        let statuses = race_truncating_writes(&root, &tracked, state, |root| {
+            crate::app::files_git::read(root)
+        });
+        assert!(
+            statuses.iter().all(Option::is_some),
+            "every files sidebar status completes"
+        );
+    }
+}
+
+#[test]
+fn a_truncating_agent_write_never_fails_while_the_diff_stats_probe_runs_on_a_racy_index() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path().join("repo");
+    let tracked = race_repo(&root, IndexState::Racy);
+    let stats = race_truncating_writes(&root, &tracked, IndexState::Racy, |root| {
+        crate::workspace::GitDiffStats::from_cwd(root.to_str().expect("utf-8 test path"))
+    });
+    assert!(
+        stats.iter().all(|stat| !stat.unavailable),
+        "every diff stats probe completes: {stats:?}"
+    );
+}
+
+#[test]
+fn a_truncating_agent_write_never_fails_while_the_dock_diff_runs_on_a_racy_index() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path().join("repo");
+    let tracked = race_repo(&root, IndexState::Racy);
+    let diffs = race_truncating_writes(&root, &tracked, IndexState::Racy, |root| {
+        crate::diff::compute_head_diff(root, crate::diff::DiffOptions::default()).error
+    });
+    assert!(diffs.iter().all(Option::is_none), "{diffs:?}");
+}
+
+#[test]
+fn a_truncating_agent_write_never_fails_while_the_dock_diff_pairs_a_rename() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path().join("repo");
+    race_repo(&root, IndexState::Settled);
+    assert!(fixture::git_succeeds(
+        &root,
+        &["mv", "tracked.txt", "moved.txt"]
+    ));
+    let moved = root.join("moved.txt");
+    backdate(&moved, 3600);
+    assert!(fixture::git_succeeds(&root, &["update-index", "--refresh"]));
+    let diffs = race_truncating_writes(&root, &moved, IndexState::Settled, |root| {
+        crate::diff::compute_head_diff(root, crate::diff::DiffOptions::default())
+    });
+    assert!(
+        diffs.iter().all(|diff| diff.error.is_none()),
+        "every dock diff completes"
+    );
+    assert!(
+        diffs.iter().any(|diff| diff
+            .files
+            .iter()
+            .any(|file| file.change == crate::diff::FileChange::Renamed)),
+        "the dock still pairs the rename"
+    );
+}
+
+#[test]
+fn no_background_probe_runs_git_status_or_git_diff() {
+    use paneflow_git::counters::{counted_on_this_thread, subcommand_counter};
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path();
+    committed_repo(root);
+    std::fs::write(root.join("tracked.txt"), "one\nTWO\n").expect("edit");
+    std::fs::write(root.join("added.txt"), "added\n").expect("add");
+    assert!(fixture::git_succeeds(root, &["add", "added.txt"]));
+    assert!(fixture::git_succeeds(
+        root,
+        &["rm", "-q", "--cached", "tracked.txt"]
+    ));
+    let status = counted_on_this_thread(subcommand_counter(Some("status")));
+    let diff = counted_on_this_thread(subcommand_counter(Some("diff")));
+    run_every_probe(root);
+    assert_eq!(
+        counted_on_this_thread(subcommand_counter(Some("status"))) - status,
+        0,
+        "git status hashes stat-dirty worktree files, which maps them on Windows"
+    );
+    assert_eq!(
+        counted_on_this_thread(subcommand_counter(Some("diff"))) - diff,
+        0,
+        "git diff -M reads added worktree files to pair renames"
     );
 }
