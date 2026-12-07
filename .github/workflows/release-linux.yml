@@ -225,6 +225,11 @@ jobs:
           TARGET: ${{ matrix.target }}
         run: scripts/check-helper-sizes.sh "target/embed-build/$TARGET/release-min"
 
+      - name: Generate Rust crate licenses
+        env:
+          TARGET: ${{ matrix.target }}
+        run: scripts/generate-crate-licenses.sh "$TARGET" target/licenses/CRATE_LICENSES.md
+
       # --- Phase 1 artifacts ---
       - name: Produce tar.gz
         # `TAG` routed via `env:` rather than inlining `${{ github.ref_name }}`

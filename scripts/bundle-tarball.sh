@@ -23,6 +23,7 @@ else
     BIN="$REPO_ROOT/target/release/paneflow"
 fi
 HOST_BIN="$(dirname "$BIN")/paneflow-host"
+CRATE_LICENSES="$("$SCRIPT_DIR/require-crate-licenses.sh" "${TARGET_TRIPLE:-$(rustc -vV | sed -n 's/^host: //p')}")"
 
 for required in "$BIN" "$HOST_BIN"; do
     if [ ! -x "$required" ]; then
@@ -58,6 +59,7 @@ install -m 644 "$REPO_ROOT/README.md" "$APP/README.md"
 install -m 644 "$REPO_ROOT/native/libghostty/THIRD_PARTY_NOTICES.md" \
                "$APP/THIRD_PARTY_NOTICES.md"
 install -m 644 "$REPO_ROOT/THIRD_PARTY_NOTICES.md" "$APP/APP_THIRD_PARTY_NOTICES.md"
+install -m 644 "$CRATE_LICENSES" "$APP/CRATE_LICENSES.md"
 install -m 755 "$SCRIPT_DIR/tarball-install.sh" "$APP/install.sh"
 
 MTIME="${SOURCE_DATE_EPOCH:-$(date +%s)}"

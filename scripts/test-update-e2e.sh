@@ -55,6 +55,7 @@ else
     log "phase 1: building NEW paneflow at v${NEW_VERSION}"
     ( cd "${REPO_ROOT}" && cargo build --release -p paneflow-app --quiet )
     log "phase 1: bundling tar.gz with bundle-tarball.sh"
+    ( cd "${REPO_ROOT}" && scripts/generate-crate-licenses.sh "$(rustc -vV | sed -n 's/^host: //p')" target/licenses/CRATE_LICENSES.md >/dev/null )
     ( cd "${REPO_ROOT}" && ARCH=x86_64 bash scripts/bundle-tarball.sh "${NEW_VERSION}" >/dev/null )
     cp "${REPO_ROOT}/target/bundle/paneflow-${NEW_VERSION}-x86_64.tar.gz" "${NEW_TARBALL_DEST}"
 fi

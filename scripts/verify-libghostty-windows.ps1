@@ -339,6 +339,7 @@ if (-not [string]::IsNullOrWhiteSpace($PackageRoot)) {
         "paneflow-host.exe",
         "LICENSE.txt",
         "THIRD_PARTY_NOTICES.md",
+        "CRATE_LICENSES.md",
         "libghostty-sbom.cdx.json",
         "libghostty-manifest.toml",
         "libghostty-build-info.txt"

@@ -260,6 +260,11 @@ jobs:
       # (`target/x86_64-pc-windows-msvc/release/paneflow.exe`) but the
       # installer output directory is always `target/wix/` regardless -
       # do NOT assume the triple folder.
+      - name: Generate Rust crate licenses
+        if: steps.windows_signing.outputs.signing_available == 'true'
+        shell: bash
+        run: scripts/generate-crate-licenses.sh x86_64-pc-windows-msvc target/licenses/CRATE_LICENSES.md
+
       - name: Produce MSI
         if: steps.windows_signing.outputs.signing_available == 'true'
         shell: pwsh

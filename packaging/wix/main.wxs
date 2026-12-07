@@ -87,6 +87,14 @@
                             KeyPath='yes'/>
                     </Component>
 
+                    <Component Id='CrateLicenses' Guid='*'>
+                        <File Id='CrateLicenses'
+                            Name='CRATE_LICENSES.md'
+                            DiskId='1'
+                            Source='target/licenses/CRATE_LICENSES.md'
+                            KeyPath='yes'/>
+                    </Component>
+
                     <!-- Static libghostty compliance inventory. These are
                          provenance and license records, not runtime DLLs. -->
                     <Component Id='GhosttyCompliance' Guid='67E44FE2-1DB5-4353-8BA0-3C7C58E1A471'>
@@ -222,6 +230,7 @@
             Absent='disallow'>
             <ComponentRef Id='License'/>
             <ComponentRef Id='AppThirdPartyNotices'/>
+            <ComponentRef Id='CrateLicenses'/>
             <ComponentRef Id='GhosttyCompliance'/>
             <ComponentRef Id='binary0'/>
             <ComponentRef Id='binary1'/>

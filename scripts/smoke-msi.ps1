@@ -396,6 +396,11 @@ try {
             throw "Installed MSI compliance file differs from its release source: $($entry.Key)"
         }
     }
+    $installedCrateLicenses = Join-Path $installDir 'CRATE_LICENSES.md'
+    if (-not (Test-Path -LiteralPath $installedCrateLicenses -PathType Leaf) -or
+        -not (Select-String -LiteralPath $installedCrateLicenses -SimpleMatch -Quiet -Pattern 'for `x86_64-pc-windows-msvc`')) {
+        throw 'Installed MSI CRATE_LICENSES.md is missing or was not generated for x86_64-pc-windows-msvc'
+    }
     $forbiddenDlls = @(Get-ChildItem -LiteralPath $installDir -Recurse -Filter '*ghostty*.dll' -File)
     if ($forbiddenDlls.Count -ne 0) {
         throw "Installed MSI contains forbidden Ghostty DLLs: $(($forbiddenDlls.FullName) -join ', ')"
@@ -430,7 +435,7 @@ try {
     if ($releaseReport.binary_sha256 -ne $installedBinaryHash) {
         throw 'Packaged Windows libghostty provenance does not match the installed PaneFlow binary'
     }
-    foreach ($requiredFile in @('paneflow.exe') + @($complianceSources.Keys)) {
+    foreach ($requiredFile in @('paneflow.exe', 'CRATE_LICENSES.md') + @($complianceSources.Keys)) {
         if (@($installedReport.package_files) -notcontains $requiredFile) {
             throw "Installed libghostty provenance is missing package inventory entry $requiredFile"
         }

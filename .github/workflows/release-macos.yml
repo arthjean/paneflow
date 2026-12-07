@@ -152,6 +152,9 @@ jobs:
       # CFBundleShortVersionString (stamped into Info.plist) must be
       # bare semver. The .dmg filename US-008 matches on is also
       # v-stripped (paneflow-0.2.0-aarch64-apple-darwin.dmg).
+      - name: Generate Rust crate licenses
+        run: scripts/generate-crate-licenses.sh aarch64-apple-darwin target/licenses/CRATE_LICENSES.md
+
       - name: Produce .app bundle
         env:
           ARCH: aarch64

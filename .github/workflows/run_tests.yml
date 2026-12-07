@@ -434,6 +434,18 @@ jobs:
       - name: cargo deny check advisories licenses sources
         run: cargo deny --frozen check --disable-fetch advisories licenses sources
 
+      # Every package refuses to build without CRATE_LICENSES.md, and the
+      # Windows one is generated only by the release. Writing it here for every
+      # shipping target turns a new dependency without a license text into a
+      # failure of the pull request that adds it, not of the tagged release.
+      - name: Generate the crate licenses of every shipping target
+        env:
+          CARGO_NET_OFFLINE: "true"
+        run: |
+          for target in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu aarch64-apple-darwin x86_64-pc-windows-msvc; do
+            scripts/generate-crate-licenses.sh "$target" "$RUNNER_TEMP/crate-licenses/$target.md"
+          done
+
   # The browser host (crates/paneflow-browser-host) is not a workspace member:
   # it links CEF, whose pinned archive weighs 333 MB, so no workspace job pays
   # for it. This job first proves that a build with no archive fails naming
@@ -927,6 +939,7 @@ jobs:
         run: |
           set -euo pipefail
           version="$(grep -m 1 '^version = ' Cargo.toml | cut -d '"' -f 2)"
+          scripts/generate-crate-licenses.sh aarch64-apple-darwin target/licenses/CRATE_LICENSES.md
           bash scripts/bundle-macos.sh --version "$version" --arch aarch64
 
       - name: Create a persistent fixture session

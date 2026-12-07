@@ -243,7 +243,13 @@ user-namespace grant Paneflow ships; the window installs it through
   settings rows with `kit::link_row` and pass `kit::Place::at(index, count)`
   (`src-app/src/settings/kit.rs`) so the row rounds the corners it touches.
 - The project is GPL-3.0-or-later. Keep packaging metadata in sync with the root
-  `LICENSE` and `Cargo.toml`.
+  `LICENSE` and `Cargo.toml`. Every package format installs
+  `CRATE_LICENSES.md`, the license texts of the third-party crates its
+  binaries link: the release job writes it with
+  `scripts/generate-crate-licenses.sh <target> target/licenses/CRATE_LICENSES.md`
+  and each package script refuses to build without it
+  (`scripts/require-crate-licenses.sh`). A new shipped binary joins the roots
+  in that script; a new package format installs the file.
 
 ## Running and testing
 

@@ -156,7 +156,7 @@ jobs:
         with:
           container-toolchain: "true"
           extra-packages: >-
-            appstream binutils elfutils icnsutils imagemagick patchelf rpm
+            appstream binutils elfutils icnsutils imagemagick jq patchelf rpm
 
       # This workflow keeps no rust-cache entry: the repository's cache quota
       # is reserved for the `run_tests.yml` jobs, which run on every push.
@@ -213,6 +213,7 @@ jobs:
         run: |
           version="$(awk -F'"' '/^version = / { print $2; exit }' Cargo.toml)"
           [ -n "$version" ] || { echo "::error::could not read version from Cargo.toml"; exit 1; }
+          scripts/generate-crate-licenses.sh "$TARGET" target/licenses/CRATE_LICENSES.md
           scripts/bundle-tarball.sh "$version"
           cargo deb --no-build -p paneflow-app --target "$TARGET"
           cargo generate-rpm -p src-app --target "$TARGET"
@@ -231,16 +232,20 @@ jobs:
           # same surface. Observed on the aarch64 and x86_64 lanes.
           bundle=$(tar -tzf "$(find target/bundle -name '*.tar.gz' -print -quit)")
           grep -Fq 'paneflow.app/THIRD_PARTY_NOTICES.md' <<< "$bundle"
+          grep -Fq 'paneflow.app/CRATE_LICENSES.md' <<< "$bundle"
           deb=$(dpkg-deb -c "$(find "target/$TARGET/debian" -name '*.deb' -print -quit)")
           grep -Fq './usr/share/doc/paneflow/THIRD_PARTY_NOTICES.md' <<< "$deb"
+          grep -Fq './usr/share/doc/paneflow/CRATE_LICENSES.md' <<< "$deb"
           rpm_listing=$(rpm -qlp "$(find "target/$TARGET/generate-rpm" -name '*.rpm' -print -quit)")
           grep -Fq '/usr/share/doc/paneflow/THIRD_PARTY_NOTICES.md' <<< "$rpm_listing"
+          grep -Fq '/usr/share/doc/paneflow/CRATE_LICENSES.md' <<< "$rpm_listing"
           appimage="$(find target/appimage -name '*.AppImage' -print -quit)"
           chmod +x "$appimage"
           extract_dir="$(mktemp -d)"
           trap 'rm -rf "$extract_dir"' EXIT
           (cd "$extract_dir" && "$GITHUB_WORKSPACE/$appimage" --appimage-extract >/dev/null)
           test -f "$extract_dir/squashfs-root/usr/share/doc/paneflow/THIRD_PARTY_NOTICES.md"
+          test -f "$extract_dir/squashfs-root/usr/share/doc/paneflow/CRATE_LICENSES.md"
 
       - name: Upload candidate packages
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

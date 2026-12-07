@@ -1898,6 +1898,67 @@ sys.exit(0 if ok else 1)"
     bash -c "[ \"\$(cat '$reaper/log')\" = \"\$(printf 'cancel\ndelete --run-tag run-7-1')\" ]"
 }
 
+crate_licenses_metadata() {
+  local dir="$1" extra="$2"
+  jq -n --arg dir "$dir" --argjson extra "$extra" '
+    def pkg($name; $license; $authors): {id: "\($name) 1.0.0", name: $name, version: "1.0.0", license: $license, authors: $authors, manifest_path: "\($dir)/\($name)/Cargo.toml"};
+    def normal($id): {pkg: $id, dep_kinds: [{kind: null}]};
+    def dev($id): {pkg: $id, dep_kinds: [{kind: "dev"}]};
+    ([pkg("paneflow-app"; "GPL-3.0-or-later"; []), pkg("paneflow-host"; "GPL-3.0-or-later"; []),
+      pkg("paneflow-shim"; "GPL-3.0-or-later"; []), pkg("paneflow-ai-hook"; "GPL-3.0-or-later"; []),
+      pkg("paneflow-config"; "GPL-3.0-or-later"; [])]) as $members
+    | {
+        workspace_members: [$members[].id],
+        packages: ($members + [pkg("alpha"; "MIT"; []), pkg("alpha-twin"; "MIT"; []),
+          pkg("beta"; "MIT OR Apache-2.0"; ["Beta Author <beta@example.com>"]),
+          pkg("gamma"; "Apache-2.0"; []), pkg("devonly"; "MIT"; []), pkg("delta"; "GPL-2.0-only"; [])]),
+        resolve: {nodes: [
+          {id: "paneflow-app 1.0.0", deps: ([normal("paneflow-config 1.0.0"), normal("alpha 1.0.0"), dev("devonly 1.0.0")] + (if $extra then [normal("delta 1.0.0")] else [] end))},
+          {id: "paneflow-host 1.0.0", deps: [normal("alpha-twin 1.0.0")]},
+          {id: "paneflow-shim 1.0.0", deps: [normal("beta 1.0.0")]},
+          {id: "paneflow-ai-hook 1.0.0", deps: [normal("gamma 1.0.0")]},
+          {id: "paneflow-config 1.0.0", deps: []},
+          {id: "alpha 1.0.0", deps: []}, {id: "alpha-twin 1.0.0", deps: []},
+          {id: "beta 1.0.0", deps: []}, {id: "gamma 1.0.0", deps: []},
+          {id: "devonly 1.0.0", deps: []}, {id: "delta 1.0.0", deps: []}
+        ]}
+      }'
+}
+
+crate_licenses_cases() {
+  local dir="$WORK/crate-licenses" out
+  mkdir -p "$dir/alpha" "$dir/alpha-twin" "$dir/beta" "$dir/gamma" "$dir/devonly" "$dir/delta" "$dir/paneflow-config"
+  printf 'MIT License\n\nCopyright (c) Alpha\n' > "$dir/alpha/LICENSE"
+  cp "$dir/alpha/LICENSE" "$dir/alpha-twin/LICENSE-MIT"
+  printf 'MIT License\n\nCopyright (c) Dev only\n' > "$dir/devonly/LICENSE"
+  crate_licenses_metadata "$dir" false > "$dir/metadata.json"
+  crate_licenses_metadata "$dir" true > "$dir/metadata-gpl.json"
+  out="$dir/CRATE_LICENSES.md"
+  expect "crate licenses cover the shipped binaries' third-party crates" 0 "4 crates, 3 license texts" \
+    "$ROOT/scripts/generate-crate-licenses.sh" x86_64-unknown-linux-gnu "$out" --metadata "$dir/metadata.json"
+  expect "crate licenses leave out workspace crates and dev-dependencies" 1 "" \
+    grep -Eq 'paneflow-config|devonly' "$out"
+  expect "crate licenses write a text that two crates share once" 0 "" \
+    grep -Fq 'Used by alpha 1.0.0 (`LICENSE`), alpha-twin 1.0.0 (`LICENSE-MIT`).' "$out"
+  expect "a crate without a license file that offers MIT gets the MIT text under its authors" 0 "" \
+    grep -Fq 'Copyright (c) Beta Author' "$out"
+  expect "a crate without a license file that offers only Apache-2.0 gets the Apache-2.0 text" 0 "" \
+    grep -Fq 'Used by gamma 1.0.0 (`Apache-2.0 text, no license file published`).' "$out"
+  expect "a crate without a license file and without MIT or Apache-2.0 fails the run" 1 "delta 1.0.0 \(GPL-2.0-only\)" \
+    "$ROOT/scripts/generate-crate-licenses.sh" x86_64-unknown-linux-gnu "$dir/gpl.md" --metadata "$dir/metadata-gpl.json"
+
+  local repo="$WORK/crate-licenses-repo"
+  mkdir -p "$repo/scripts" "$repo/target/licenses"
+  cp "$ROOT/scripts/require-crate-licenses.sh" "$repo/scripts/"
+  expect "a package script refuses a missing crate license notice" 1 "is missing" \
+    "$repo/scripts/require-crate-licenses.sh" x86_64-unknown-linux-gnu
+  cp "$out" "$repo/target/licenses/CRATE_LICENSES.md"
+  expect "a package script refuses the crate license notice of another target" 1 "not generated for aarch64-apple-darwin" \
+    "$repo/scripts/require-crate-licenses.sh" aarch64-apple-darwin
+  expect "a package script takes the crate license notice of its target" 0 "target/licenses/CRATE_LICENSES.md" \
+    "$repo/scripts/require-crate-licenses.sh" x86_64-unknown-linux-gnu
+}
+
 check_workflows_cases
 action_pin_cases
 release_signature_cases
@@ -1919,6 +1980,7 @@ cef_build_cases
 cef_runner_cases
 retry_cases
 powershell_retry_cases
+crate_licenses_cases
 
 if [ "$failures" -ne 0 ]; then
   echo "::error::$failures of $cases CI script case(s) failed"

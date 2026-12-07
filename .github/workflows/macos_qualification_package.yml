@@ -104,6 +104,7 @@ jobs:
           PACKAGE: ${{ steps.ids.outputs.package }}
           VERSION: ${{ steps.ids.outputs.version }}
         run: |
+          scripts/generate-crate-licenses.sh "$TARGET" target/licenses/CRATE_LICENSES.md
           bash scripts/bundle-macos.sh --version "$VERSION" --arch aarch64
           release="target/$TARGET/release"
           for binary in paneflow paneflow-host; do

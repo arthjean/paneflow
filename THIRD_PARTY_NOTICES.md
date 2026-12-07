@@ -5,6 +5,11 @@ travels with the code they cover. Native archive components are listed
 separately in
 [native/libghostty/THIRD_PARTY_NOTICES.md](native/libghostty/THIRD_PARTY_NOTICES.md).
 
+This file covers code and assets copied into the repository. The third-party
+Rust crates the shipped binaries link are listed with their license texts in
+`CRATE_LICENSES.md`, which `scripts/generate-crate-licenses.sh` writes for each
+target from `Cargo.lock` and every package installs beside this file.
+
 ## Chromium Embedded Framework (browser runtime)
 
 The browser runtime, downloaded on first use and never part of the
