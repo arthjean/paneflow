@@ -146,9 +146,13 @@ cosmic-text = { path = "vendor/cosmic-text" }
 # gpui_wgpu and gpui_linux at the pinned Zed revision, vendored so that Linux
 # paints COLRv1 color emoji and the Wayland client survives seats whose devices
 # change, see vendor/gpui_wgpu/Cargo.toml and vendor/gpui_linux/Cargo.toml.
+# gpui_windows at the same revision carries the external-texture seam that
+# presents the browser's shared D3D11 textures, see
+# vendor/gpui_windows/Cargo.toml.
 [patch."https://github.com/zed-industries/zed"]
 gpui_wgpu = { path = "vendor/gpui_wgpu" }
 gpui_linux = { path = "vendor/gpui_linux" }
+gpui_windows = { path = "vendor/gpui_windows" }
 
 # The worker hashes its own executable for its build id; an unoptimized sha2
 # takes ~18 s on the debug binary and misses the 10 s worker startup window.
