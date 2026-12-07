@@ -366,12 +366,7 @@ fn cpu_description() -> String {
 }
 
 fn terminal_engine_description() -> String {
-    let identity = paneflow_terminal_ghostty::build_identity();
-    format!(
-        "libghostty {} (API {})",
-        paneflow_terminal_ghostty::GHOSTTY_APP_VERSION,
-        identity.api_version
-    )
+    crate::terminal::engine_description()
 }
 
 #[cfg(test)]

@@ -13,6 +13,7 @@ pub(crate) use input::Prefill;
 pub mod kitty;
 pub(crate) mod link_fallback;
 mod marks;
+pub(crate) mod palette;
 mod path_picker;
 pub(crate) use path_picker::project_files;
 #[cfg(test)]
@@ -40,3 +41,14 @@ pub use view::{TerminalEvent, TerminalView};
 
 #[cfg(debug_assertions)]
 pub(crate) use view::probe_enabled;
+
+pub(crate) const MAX_SEARCH_QUERY_LEN: usize = paneflow_terminal_ghostty::MAX_QUERY_LEN;
+
+pub(crate) fn engine_description() -> String {
+    let identity = paneflow_terminal_ghostty::build_identity();
+    format!(
+        "libghostty {} (API {})",
+        paneflow_terminal_ghostty::GHOSTTY_APP_VERSION,
+        identity.api_version
+    )
+}

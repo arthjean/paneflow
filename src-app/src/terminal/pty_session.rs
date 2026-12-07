@@ -152,7 +152,7 @@ pub struct TerminalState {
     pub child_pid: u32,
     pub title: String,
     pub current_cwd: Option<String>,
-    pub progress: Option<paneflow_terminal_ghostty::ProgressReport>,
+    pub progress: Option<crate::terminal::types::ProgressReport>,
     progress_reported_at: Option<std::time::Instant>,
     pub custom_name: Option<String>,
     pub detected_agent: Option<crate::agent_launcher::TerminalAgent>,
@@ -568,7 +568,7 @@ impl TerminalState {
             self.progress = None;
             self.progress_reported_at = None;
         } else {
-            self.progress = Some(report);
+            self.progress = Some(neutral_progress(report));
             self.progress_reported_at = Some(now);
         }
     }
@@ -1077,6 +1077,24 @@ fn is_executable_path_title(title: &str) -> bool {
             .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
 }
 
+fn neutral_progress(
+    report: paneflow_terminal_ghostty::ProgressReport,
+) -> crate::terminal::types::ProgressReport {
+    use crate::terminal::types::ProgressState;
+    use paneflow_terminal_ghostty::ProgressState as Engine;
+
+    crate::terminal::types::ProgressReport {
+        state: match report.state {
+            Engine::Remove => ProgressState::Remove,
+            Engine::Set => ProgressState::Set,
+            Engine::Error => ProgressState::Error,
+            Engine::Indeterminate => ProgressState::Indeterminate,
+            Engine::Pause => ProgressState::Pause,
+        },
+        percent: report.percent,
+    }
+}
+
 impl Drop for TerminalState {
     fn drop(&mut self) {
         self.ghostty.shutdown();
@@ -1308,7 +1326,7 @@ mod tests {
         state.record_progress(set(10), start);
         state.record_progress(set(60), start + PROGRESS_STALE_AFTER / 2);
         assert!(!state.expire_stale_progress(start + PROGRESS_STALE_AFTER));
-        assert_eq!(state.progress, Some(set(60)));
+        assert_eq!(state.progress, Some(neutral_progress(set(60))));
         assert!(state.expire_stale_progress(start + PROGRESS_STALE_AFTER * 2));
 
         state.record_progress(set(10), start);
