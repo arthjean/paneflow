@@ -181,8 +181,9 @@ jobs:
 
       - name: Unpack the host directory
         run: |
-          tar -C "$RUNNER_TEMP" -xf windows-host/browser-host.tar
-          tar -C "$RUNNER_TEMP" -xf windows-host/crate-licenses.tar
+          runner_temp="$(cygpath -u "$RUNNER_TEMP")"
+          tar -C "$runner_temp" -xf windows-host/browser-host.tar
+          tar -C "$runner_temp" -xf windows-host/crate-licenses.tar
 
       - name: Sign every executable and the engine DLL with Authenticode
         shell: pwsh
@@ -207,8 +208,9 @@ jobs:
       - name: Minisign the dry-run archive with a throwaway key and verify it
         if: github.event_name == 'workflow_dispatch'
         run: |
-          bash scripts/install-minisign.sh "$RUNNER_TEMP/minisign"
-          export PATH="$RUNNER_TEMP/minisign:$PATH"
+          minisign_dir="$(cygpath -u "$RUNNER_TEMP")/minisign"
+          bash scripts/install-minisign.sh "$minisign_dir"
+          export PATH="$minisign_dir:$PATH"
           key_dir="$(mktemp -d)"
           trap 'rm -rf "$key_dir"' EXIT
           minisign -G -W -p "$key_dir/dry-run.pub" -s "$key_dir/dry-run.key" >/dev/null
