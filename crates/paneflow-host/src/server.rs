@@ -5000,8 +5000,13 @@ mod tests {
         });
         let report_rows = |host: &SessionHost| {
             let report = host.resource_report();
+            let unreleased = report
+                .sessions
+                .iter()
+                .filter(|row| row.runtime.is_some())
+                .count();
             (
-                report.live_runtimes,
+                report.live_runtimes + unreleased,
                 report.sessions.len() + report.sessions_omitted,
             )
         };
