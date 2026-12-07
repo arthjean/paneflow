@@ -1,4 +1,4 @@
-cef_version = "156.0.31+ge603d97+chromium-156.0.8078.100"
+cef_version = "158.0.7+g8900448+chromium-158.0.8127.108"
 verdict = "compatible"
 linux_incompatible = []
 linux_unclear = []

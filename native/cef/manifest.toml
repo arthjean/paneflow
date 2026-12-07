@@ -1,48 +1,48 @@
 schema_version = 1
-cef_version = "156.0.31+ge603d97+chromium-156.0.8078.100"
-chromium_version = "156.0.8078.100"
-cef_commit = "e603d97dd5cb8b0e37d8f1daa2bc5c7eab1aa7a5"
-cef_branch = "8078"
+cef_version = "158.0.7+g8900448+chromium-158.0.8127.108"
+chromium_version = "158.0.8127.108"
+cef_commit = "89004482e7003e635a6178275ac8c294c1512103"
+cef_branch = "8127"
 cef_channel = "stable"
 cef_crate = "cef"
-cef_crate_version = "156.7.0+156.0.31"
+cef_crate_version = "158.1.0+158.0.7"
 cef_crate_repository = "https://github.com/tauri-apps/cef-rs"
-cef_crate_tag = "cef-v156.7.0+156.0.31"
+cef_crate_tag = "cef-v158.1.0+158.0.7"
 archive_index_url = "https://cef-builds.spotifycdn.com/index.json"
 archive_type = "minimal"
 
 [targets."x86_64-unknown-linux-gnu"]
 cef_platform = "linux64"
 built_by = "paneflow"
-archive_url = "https://github.com/arthjean/paneflow/releases/download/cef-156.0.31-recipe-6c1541ca/cef_binary_156.0.31-ge603d97-chromium-156.0.8078.100_linux64_minimal.tar.bz2"
-archive_name = "cef_binary_156.0.31+ge603d97+chromium-156.0.8078.100_linux64_minimal.tar.bz2"
-archive_sha256 = "f2542d55efbf39c3034110df3bdd0c8371ae1a13bbf956ea33ca95af77228013"
-archive_sha1 = "4e25e5a29ba9c19fb376f06ce3399080cfe6fafc"
-archive_bytes = 332585349
+archive_url = "https://github.com/arthjean/paneflow/releases/download/cef-158.0.7/cef_binary_158.0.7-g8900448-chromium-158.0.8127.108_linux64_minimal.tar.bz2"
+archive_name = "cef_binary_158.0.7+g8900448+chromium-158.0.8127.108_linux64_minimal.tar.bz2"
+archive_sha256 = "d8bf1d7218477242e756563705956290d047ed3b8be2b9f4150614b6212d3b7e"
+archive_sha1 = "20156096d79be974fb0808e8d3b74996f6b6335e"
+archive_bytes = 339042445
 
 [targets."aarch64-unknown-linux-gnu"]
 cef_platform = "linuxarm64"
 built_by = "paneflow"
-archive_url = "https://github.com/arthjean/paneflow/releases/download/cef-156.0.31-recipe-6c1541ca/cef_binary_156.0.31-ge603d97-chromium-156.0.8078.100_linuxarm64_minimal.tar.bz2"
-archive_name = "cef_binary_156.0.31+ge603d97+chromium-156.0.8078.100_linuxarm64_minimal.tar.bz2"
-archive_sha256 = "f7db26337059e1861b73f5375edb51a26da74946e6641ba06e6594e2cbf53fd5"
-archive_sha1 = "6a4d4f344a5b1ee5a6118b9d65e36570212e66a5"
-archive_bytes = 428231908
+archive_url = "https://github.com/arthjean/paneflow/releases/download/cef-158.0.7/cef_binary_158.0.7-g8900448-chromium-158.0.8127.108_linuxarm64_minimal.tar.bz2"
+archive_name = "cef_binary_158.0.7+g8900448+chromium-158.0.8127.108_linuxarm64_minimal.tar.bz2"
+archive_sha256 = "0661db760e70aa49e3ad35e1989335ced255699c65866351b3b963a277564dfb"
+archive_sha1 = "b464b32a811b24e96072f7381b4f884d16f6764c"
+archive_bytes = 432817872
 
 [targets."aarch64-apple-darwin"]
 cef_platform = "macosarm64"
-built_by = "paneflow"
-archive_url = "https://github.com/arthjean/paneflow/releases/download/cef-156.0.31-macos-18807a0d/cef_binary_156.0.31-ge603d97-chromium-156.0.8078.100_macosarm64_minimal.tar.bz2"
-archive_name = "cef_binary_156.0.31+ge603d97+chromium-156.0.8078.100_macosarm64_minimal.tar.bz2"
-archive_sha256 = "018c7d9138593dec137c90d2345a6f6e80d25bcf1af070e9639de109f3d899d4"
-archive_sha1 = "77c8927d41cd293e2b2400af8283dd680ad167ec"
-archive_bytes = 139285241
+built_by = "upstream"
+archive_url = "https://cef-builds.spotifycdn.com/cef_binary_158.0.7%2Bg8900448%2Bchromium-158.0.8127.108_macosarm64_minimal.tar.bz2"
+archive_name = "cef_binary_158.0.7+g8900448+chromium-158.0.8127.108_macosarm64_minimal.tar.bz2"
+archive_sha256 = "45a375d112040bd5b1aa38df1dedb6152b5bc44fd5cf5ee5fca85a3050aa7647"
+archive_sha1 = "065a3f6ef3b792f634a000043e66904435a40b9f"
+archive_bytes = 140860980
 
 [targets."x86_64-pc-windows-msvc"]
 cef_platform = "windows64"
 built_by = "upstream"
-archive_url = "https://cef-builds.spotifycdn.com/cef_binary_156.0.31%2Bge603d97%2Bchromium-156.0.8078.100_windows64_minimal.tar.bz2"
-archive_name = "cef_binary_156.0.31+ge603d97+chromium-156.0.8078.100_windows64_minimal.tar.bz2"
-archive_sha256 = "c691636862b5f6bab05e76d77bd1b57799659552a25a5bc8b7eaa365de6e63fd"
-archive_sha1 = "d179fb251141d6c30992a1775db80a6a879852ba"
-archive_bytes = 175156160
+archive_url = "https://cef-builds.spotifycdn.com/cef_binary_158.0.7%2Bg8900448%2Bchromium-158.0.8127.108_windows64_minimal.tar.bz2"
+archive_name = "cef_binary_158.0.7+g8900448+chromium-158.0.8127.108_windows64_minimal.tar.bz2"
+archive_sha256 = "023833365c59078555fc083642083dfdd047213bc91f2fbf54074089bfc3e9af"
+archive_sha1 = "2b5634cb982bdac9463a161e009240fcb2601726"
+archive_bytes = 181219954

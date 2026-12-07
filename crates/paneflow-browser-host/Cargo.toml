@@ -23,8 +23,8 @@ name = "paneflow-browser-helper"
 path = "src/helper.rs"
 
 [dependencies]
-cef = { version = "=156.7.0", default-features = false, features = ["sandbox"] }
-cef-dll-sys = { version = "=156.7.0", default-features = false, features = ["sandbox"] }
+cef = { version = "=158.1.0", default-features = false, features = ["sandbox"] }
+cef-dll-sys = { version = "=158.1.0", default-features = false, features = ["sandbox"] }
 paneflow-browser-proto = { path = "../paneflow-browser-proto" }
 paneflow-peer = { path = "../paneflow-peer" }
 serde_json = "1"

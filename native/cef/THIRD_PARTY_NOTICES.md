@@ -1,6 +1,6 @@
 # CEF runtime third-party notices
 
-The browser runtime ships the Chromium Embedded Framework 156.0.31+ge603d97+chromium-156.0.8078.100, the
+The browser runtime ships the Chromium Embedded Framework 158.0.7+g8900448+chromium-158.0.8127.108, the
 `minimal` distribution pinned by [manifest.toml](manifest.toml). This file lists
 every component of that distribution's `CREDITS.html` with its license and its
 compatibility with GPL-3.0-or-later per the FSF license list (https://www.gnu.org/licenses/license-list.html).
@@ -30,7 +30,7 @@ also refuses a `libcef.so` that holds the symbols of a forbidden component.
 | ScreenAI Library | Apache-2.0, BSD-4-Clause and others (a library downloaded at run time) | incompatible | no (`third_party/screen-ai`) |
 | UnRAR source for decompressing .RAR and other files. | UnRAR license (freeware; forbids using the code to re-create the RAR compression algorithm) | incompatible | no (`third_party/unrar`) |
 | Windows Template Library (WTL) | MS-PL | incompatible | no (`third_party/wtl`) |
-| xnu | APSL-2.0 | incompatible | no (`third_party/crashpad/crashpad/third_party/xnu`) |
+| XNU | APSL-2.0 | incompatible | no (`third_party/crashpad/crashpad/third_party/xnu`) |
 
 ## Media codecs
 
@@ -40,7 +40,7 @@ proprietary codecs. The decoders compiled into `libcef.so` are: VP8 and VP9
 are WebM/Matroska, MP4, Ogg, MP3, FLAC and WAV. H.264, H.265 and AAC are not
 included, so MP4 files that use them do not play.
 
-## All components (494)
+## All components (490)
 
 | Component | License | Compatibility |
 |-----------|---------|---------------|
@@ -53,13 +53,13 @@ included, so MP4 files that use them do not play.
 | adler2 | Apache-2.0 | compatible |
 | aho-corasick | MIT | compatible |
 | Alliance for Open Media Video Codec | BSD-2-Clause | compatible |
-| Almost Native Graphics Layer Engine | BSD-3-Clause | compatible |
 | Android Explicit Synchronization | Apache-2.0 | compatible |
 | Android NDK | Apache-2.0, BSD-3-Clause, BSD-4-Clause and others | incompatible |
 | Android Open Source Project - App Compat Library | Apache-2.0 | compatible |
 | Android SDK | Apache-2.0 | compatible |
 | android-jni-wrappers | Apache-2.0 | compatible |
 | android_system_properties | Apache-2.0 | compatible |
+| ANGLE | BSD-3-Clause | compatible |
 | Anonymous Tokens | Apache-2.0 | compatible |
 | Anti-Grain Geometry | AGG 2.3 permissive notice | compatible |
 | antlr4rust | BSD-3-Clause | compatible |
@@ -170,9 +170,7 @@ included, so MP4 files that use them do not play.
 | FXDiv | MIT | compatible |
 | gemmlowp | Apache-2.0 | compatible |
 | General Purpose FFT (Fast Fourier/Cosine/Sine Transform) Package | Ooura FFT permissive notice (use, copy, modify and distribute for any purpose) | compatible |
-| getopt | Public domain | compatible |
 | getrandom | Apache-2.0 | compatible |
-| GifPlayer Animated GIF Library | Apache-2.0 | compatible |
 | gl-matrix | MIT | compatible |
 | Google Chrome Content Analysis Connector Agent SDK | BSD-3-Clause | compatible |
 | Google Closure Library | Apache-2.0 | compatible |
@@ -215,6 +213,8 @@ included, so MP4 files that use them do not play.
 | icu_locale | MIT, Unicode-3.0 | compatible |
 | icu_locale_core | MIT, Unicode-3.0 | compatible |
 | icu_locale_data | MIT, Unicode-3.0 | compatible |
+| icu_locale_fallback | MIT, Unicode-3.0 | compatible |
+| icu_locale_fallback_data | MIT, Unicode-3.0 | compatible |
 | icu_normalizer | MIT, Unicode-3.0 | compatible |
 | icu_normalizer_data | MIT, Unicode-3.0 | compatible |
 | icu_pattern | MIT, Unicode-3.0 | compatible |
@@ -250,8 +250,6 @@ included, so MP4 files that use them do not play.
 | jxl_macros | BSD-3-Clause | compatible |
 | jxl_simd | BSD-3-Clause | compatible |
 | jxl_transforms | BSD-3-Clause | compatible |
-| Khronos header files | MIT | compatible |
-| Kotlin Standard Library | Apache-2.0 | compatible |
 | lazy_static | Apache-2.0 | compatible |
 | legacy-javascript | Apache-2.0 | compatible |
 | Lens Protos | BSD-3-Clause | compatible |
@@ -268,7 +266,6 @@ included, so MP4 files that use them do not play.
 | libjpeg-turbo | BSD-3-Clause, IJG | compatible |
 | libm | Apache-2.0, MIT | compatible |
 | libprotobuf-mutator | Apache-2.0 | compatible |
-| libsecret | LGPL-2.1-or-later | compatible |
 | libsrtp | BSD-3-Clause | compatible |
 | Libtess2 | MIT | compatible |
 | LibTIFF | libtiff permissive notice | compatible |
@@ -302,7 +299,6 @@ included, so MP4 files that use them do not play.
 | Marked | BSD-3-Clause, MIT | compatible |
 | Material color utilities | Apache-2.0 | compatible |
 | Material Web Components | Apache-2.0 | compatible |
-| MediaController Android sample. | Apache-2.0 | compatible |
 | MediaPipe | Apache-2.0 | compatible |
 | Mediapipe Tasks Vision | Apache-2.0 | compatible |
 | MediaStoreUtils Android sample. | Apache-2.0 | compatible |
@@ -317,6 +313,7 @@ included, so MP4 files that use them do not play.
 | miniz_oxide | Apache-2.0 | compatible |
 | mitt | MIT | compatible |
 | mitt | MIT | compatible |
+| ML Drift | Apache-2.0 | compatible |
 | ml_dtypes | Apache-2.0 | compatible |
 | modp base64 decoder | BSD-3-Clause | compatible |
 | moxcms | Apache-2.0 | compatible |
@@ -485,7 +482,6 @@ included, so MP4 files that use them do not play.
 | utf16_iter | Apache-2.0 | compatible |
 | utf8_iter | Apache-2.0 | compatible |
 | uuid | Apache-2.0 | compatible |
-| v4l-utils | LGPL-2.1-or-later | compatible |
 | V8 fork of fdlibm | Sun fdlibm permissive notice | compatible |
 | V8 JavaScript Engine | BSD-3-Clause | compatible |
 | Volk Meta loader for Vulkan API | MIT | compatible |
@@ -519,7 +515,7 @@ included, so MP4 files that use them do not play.
 | xdg-user-dirs | MIT | compatible |
 | xml | MIT | compatible |
 | XNNPACK | BSD-3-Clause | compatible |
-| xnu | APSL-2.0 | incompatible |
+| XNU | APSL-2.0 | incompatible |
 | xxHash | BSD-2-Clause | compatible |
 | yoke | MIT, Unicode-3.0 | compatible |
 | yoke-derive | MIT, Unicode-3.0 | compatible |
