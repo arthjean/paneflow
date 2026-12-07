@@ -436,7 +436,7 @@ pub fn workload_history(
         "continuation_and_effects": {
             "covered_by": [
                 "paneflow-host server::tests::a_follower_resumes_after_the_checkpoint_survives_idle_keepalives_and_sees_the_exit",
-                "paneflow-app terminal::ghostty_session::tests::repeated_attach_and_detach_with_filled_scrollback_retains_no_checkpoint_bytes",
+                "paneflow-app terminal::ghostty_session::attached_runtime::tests::repeated_attach_and_detach_with_filled_scrollback_retains_no_checkpoint_bytes",
             ],
             "note": "side-effect suppression on replay is asserted by the desktop test suite, not re-measured here",
         },
