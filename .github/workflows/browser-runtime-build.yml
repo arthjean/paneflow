@@ -321,10 +321,10 @@ jobs:
       - name: Build the release engine DLL and assemble the host directory
         shell: pwsh
         run: |
-          cargo rustc --manifest-path crates/paneflow-browser-host/Cargo.toml --lib --crate-type cdylib --release --locked --target x86_64-pc-windows-msvc
+          cargo rustc --manifest-path crates/paneflow-browser-host/Cargo.toml --lib --crate-type cdylib --release --locked --target x86_64-pc-windows-msvc --target-dir "$env:RUNNER_TEMP/host-target"
           $version = (Select-String -Path native/cef/manifest.toml -Pattern '^cef_version = "([^+"]+)').Matches[0].Groups[1].Value
           ./scripts/bundle-browser-host-windows.ps1 `
-            -Engine crates/paneflow-browser-host/target/x86_64-pc-windows-msvc/release/paneflow_browser_engine.dll `
+            -Engine "$env:RUNNER_TEMP/host-target/x86_64-pc-windows-msvc/release/paneflow_browser_engine.dll" `
             -Sdk "native/cef/sdk/$version/cef_windows_x86_64" `
             -Out "$env:RUNNER_TEMP/browser-host"
 
