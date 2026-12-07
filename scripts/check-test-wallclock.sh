@@ -29,6 +29,7 @@ fi
 exec "$python" - "$ROOT" "$ALLOWLIST" "$mode" <<'PY'
 import os
 import re
+import subprocess
 import sys
 
 root, allowlist_path, mode = sys.argv[1], sys.argv[2], sys.argv[3]
@@ -123,19 +124,48 @@ if mode == "inventory":
         print(f"{relative} {current} {len(occurrences)}")
     sys.exit(0)
 
-allowed = {}
-with open(allowlist_path, encoding="utf-8") as handle:
-    for number, raw in enumerate(handle, 1):
+def parse_allowlist(text, origin):
+    entries = {}
+    for number, raw in enumerate(text.splitlines(), 1):
         entry = raw.strip()
         if not entry:
             continue
         fields = entry.split()
         if len(fields) != 3 or not fields[2].isdigit():
-            print(f"::error file=scripts/wallclock-allowlist.txt,line={number}::scripts/wallclock-allowlist.txt:{number}: expected '<path> <test function> <count>', got '{entry}'")
+            print(f"::error file=scripts/wallclock-allowlist.txt,line={number}::{origin}:{number}: expected '<path> <test function> <count>', got '{entry}'")
             sys.exit(1)
-        allowed[(fields[0], fields[1])] = int(fields[2])
+        entries[(fields[0], fields[1])] = int(fields[2])
+    return entries
+
+
+with open(allowlist_path, encoding="utf-8") as handle:
+    allowed = parse_allowlist(handle.read(), "scripts/wallclock-allowlist.txt")
 
 status = 0
+base_ref = os.environ.get("WALLCLOCK_BASE_REF", "origin/main")
+base = subprocess.run(
+    ["git", "-C", root, "show", f"{base_ref}:scripts/wallclock-allowlist.txt"],
+    capture_output=True,
+)
+if base.returncode != 0:
+    reason = base.stderr.decode("utf-8", "replace").strip().splitlines()
+    reason = reason[0] if reason else "git show failed"
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        status = 1
+        print(f"::error file=scripts/wallclock-allowlist.txt::cannot read the allowlist of {base_ref} to check that it only goes down ({reason}); fetch {base_ref} first")
+    else:
+        print(f"::notice file=scripts/wallclock-allowlist.txt::the allowlist was not compared with {base_ref} ({reason}); set WALLCLOCK_BASE_REF to a reachable ref")
+else:
+    base_allowed = parse_allowlist(base.stdout.decode("utf-8", "replace"), f"{base_ref}:scripts/wallclock-allowlist.txt")
+    for key, limit in sorted(allowed.items()):
+        before = base_allowed.get(key, 0)
+        if limit > before:
+            status = 1
+            relative, current = key
+            print(
+                f"::error file=scripts/wallclock-allowlist.txt::scripts/wallclock-allowlist.txt: {relative} {current} allows {limit} "
+                f"wall-clock assertion(s) where {base_ref} allows {before}; the allowlist only goes down (RULES.md R2.3)"
+            )
 for key, occurrences in sorted(found.items()):
     relative, current = key
     limit = allowed.get(key, 0)
