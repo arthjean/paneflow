@@ -6,7 +6,6 @@ use common::{DEADLINE, FixtureServer, Harness, config};
 use paneflow_browser_client::{ClientEvent, TabStatus};
 use paneflow_browser_proto::{CommandError, Reply};
 use serde_json::json;
-use std::os::unix::fs::PermissionsExt;
 
 fn cookies(harness: &Harness, tab: paneflow_browser_proto::TabId) -> String {
     harness
@@ -59,13 +58,18 @@ fn a_profile_lives_under_the_paneflow_home_and_survives_a_restart() {
     let profile = profiles.join("kept");
     assert!(profile.is_dir());
     assert!(profile.starts_with(home.path()));
-    assert_eq!(
-        std::fs::metadata(&profile).unwrap().permissions().mode() & 0o777,
-        0o700
-    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::metadata(&profile).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+    }
     for foreign in [dirs::config_dir(), dirs::cache_dir()]
         .into_iter()
         .flatten()
+        .filter(|foreign| !home.path().starts_with(foreign))
     {
         assert!(!profile.starts_with(&foreign), "{}", foreign.display());
     }
@@ -113,6 +117,7 @@ fn a_second_host_on_a_locked_profile_directory_is_refused_naming_the_lock() {
 
 #[cfg(target_os = "linux")]
 mod installed_browser {
+    use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
 
     use super::*;

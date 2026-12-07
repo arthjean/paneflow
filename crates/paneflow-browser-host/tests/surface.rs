@@ -679,13 +679,12 @@ fn input_sent_after_the_host_died_is_dropped_and_the_tab_reports_the_crash() {
     );
     frame_where(&harness, tab, "a first frame", |_| true);
     let pid = harness.host_pid();
-    unsafe {
-        libc::kill(pid as i32, libc::SIGKILL);
-    }
+    common::kill(pid);
     harness.wait_for(
         "the crash",
         |event| matches!(event, ClientEvent::Browser(Event::Crashed { tab: t, .. }) if *t == tab),
     );
+    let _painted_before_the_crash = harness.client.take_frame(tab);
     type_text(&harness, tab, "lost");
     click(&harness, tab, (10, 10));
     assert!(harness.client.host_pid().is_none());

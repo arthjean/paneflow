@@ -1,7 +1,4 @@
 use std::io::Write;
-use std::os::fd::{AsFd, AsRawFd, OwnedFd};
-use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -11,22 +8,30 @@ use std::time::Duration;
 
 use paneflow_browser_proto::{
     CommandError, FrameError, Hello, HostMessage, Outcome, READY_LINE, Refusal, Welcome,
-    WindowMessage, encode, read_message, write_message,
+    WindowMessage, read_message, write_message,
 };
 
+use crate::shm::SharedHandle;
 use crate::ui::{dispatch, on_ui};
 
+#[cfg(unix)]
+type Stream = std::os::unix::net::UnixStream;
+
+#[cfg(windows)]
+type Stream = paneflow_browser_proto::pipe::PipeStream;
+
+#[cfg(unix)]
 const PARENT_CONNECT_DEADLINE: Duration = Duration::from_secs(60);
 const HELLO_DEADLINE: Duration = Duration::from_secs(30);
 
 pub struct Accepted {
-    stream: UnixStream,
+    stream: Stream,
     pub hello: Hello,
 }
 
 pub struct Outbound {
     pub message: HostMessage,
-    pub fds: Vec<OwnedFd>,
+    pub fds: Vec<SharedHandle>,
 }
 
 impl From<HostMessage> for Outbound {
@@ -41,25 +46,101 @@ impl From<HostMessage> for Outbound {
 pub struct Running {
     pub out: Sender<Outbound>,
     writer: JoinHandle<()>,
-    stream: UnixStream,
+    stream: Stream,
     engine_running: Arc<AtomicBool>,
 }
 
 impl Running {
     pub fn stop_reading(&self) {
         self.engine_running.store(false, Ordering::SeqCst);
-        let _ = self.stream.shutdown(std::net::Shutdown::Read);
+        shutdown_read(&self.stream);
     }
 
     pub fn finish(self) {
         self.stop_reading();
         drop(self.out);
         let _ = self.writer.join();
-        let _ = self.stream.shutdown(std::net::Shutdown::Both);
+        shutdown(&self.stream);
     }
 }
 
+fn announce_ready() {
+    let mut stdout = std::io::stdout().lock();
+    let _ = writeln!(stdout, "{READY_LINE}");
+    let _ = stdout.flush();
+}
+
+fn read_hello(mut stream: Stream) -> Result<Accepted, String> {
+    let _ = set_read_timeout(&stream, Some(HELLO_DEADLINE));
+    let hello = match read_message::<WindowMessage, _>(&mut stream) {
+        Ok(WindowMessage::Hello(hello)) => hello,
+        Ok(WindowMessage::Request { .. }) => {
+            return Err("the window sent a request before its hello".to_string());
+        }
+        Err(error) => return Err(format!("the window's hello failed: {error}")),
+    };
+    let _ = set_read_timeout(&stream, None);
+    Ok(Accepted { stream, hello })
+}
+
+#[cfg(windows)]
 pub fn accept_parent(endpoint: &Path) -> Result<Accepted, String> {
+    let stream = paneflow_browser_proto::pipe::connect(endpoint)
+        .map_err(|error| format!("cannot reach the window at {}: {error}", endpoint.display()))?;
+    let parent = paneflow_peer::parent_process().map(|(pid, _)| pid);
+    let server = stream.server_process_id().map_err(|error| {
+        format!(
+            "cannot identify the process serving {}: {error}",
+            endpoint.display()
+        )
+    })?;
+    if parent != Some(server) {
+        stream.shutdown();
+        return Err(format!(
+            "{} is served by process {server}, not by the window that started this host",
+            endpoint.display()
+        ));
+    }
+    announce_ready();
+    read_hello(stream)
+}
+
+#[cfg(windows)]
+fn set_read_timeout(stream: &Stream, timeout: Option<Duration>) -> std::io::Result<()> {
+    stream.set_read_timeout(timeout)
+}
+
+#[cfg(windows)]
+fn shutdown_read(stream: &Stream) {
+    stream.shutdown();
+}
+
+#[cfg(windows)]
+fn shutdown(stream: &Stream) {
+    stream.shutdown();
+}
+
+#[cfg(unix)]
+fn set_read_timeout(stream: &Stream, timeout: Option<Duration>) -> std::io::Result<()> {
+    stream.set_read_timeout(timeout)
+}
+
+#[cfg(unix)]
+fn shutdown_read(stream: &Stream) {
+    let _ = stream.shutdown(std::net::Shutdown::Read);
+}
+
+#[cfg(unix)]
+fn shutdown(stream: &Stream) {
+    let _ = stream.shutdown(std::net::Shutdown::Both);
+}
+
+#[cfg(unix)]
+pub fn accept_parent(endpoint: &Path) -> Result<Accepted, String> {
+    use std::os::fd::AsFd;
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::net::UnixListener;
+
     if endpoint.exists() {
         std::fs::remove_file(endpoint)
             .map_err(|error| format!("cannot replace {}: {error}", endpoint.display()))?;
@@ -83,14 +164,10 @@ pub fn accept_parent(endpoint: &Path) -> Result<Accepted, String> {
             }
         });
 
-    {
-        let mut stdout = std::io::stdout().lock();
-        let _ = writeln!(stdout, "{READY_LINE}");
-        let _ = stdout.flush();
-    }
+    announce_ready();
 
     for incoming in listener.incoming() {
-        let Ok(mut stream) = incoming else { continue };
+        let Ok(stream) = incoming else { continue };
         let peer = paneflow_peer::read_unix_peer(stream.as_fd());
         let is_parent = peer
             .identity()
@@ -101,23 +178,14 @@ pub fn accept_parent(endpoint: &Path) -> Result<Accepted, String> {
         }
         connected.store(true, Ordering::SeqCst);
         let _ = std::fs::remove_file(endpoint);
-        let _ = stream.set_read_timeout(Some(HELLO_DEADLINE));
-        let hello = match read_message::<WindowMessage, _>(&mut stream) {
-            Ok(WindowMessage::Hello(hello)) => hello,
-            Ok(WindowMessage::Request { .. }) => {
-                return Err("the window sent a request before its hello".to_string());
-            }
-            Err(error) => return Err(format!("the window's hello failed: {error}")),
-        };
-        let _ = stream.set_read_timeout(None);
-        return Ok(Accepted { stream, hello });
+        return read_hello(stream);
     }
     Err("the endpoint stopped accepting connections".to_string())
 }
 
 pub fn refuse(accepted: &mut Accepted, refusal: Refusal) {
     let _ = write_message(&mut accepted.stream, &HostMessage::Refused(refusal));
-    let _ = accepted.stream.shutdown(std::net::Shutdown::Both);
+    shutdown(&accepted.stream);
 }
 
 pub fn start(
@@ -198,7 +266,7 @@ pub fn start(
     })
 }
 
-fn send(stream: &mut UnixStream, message: HostMessage) -> Result<(), FrameError> {
+fn send(stream: &mut Stream, message: HostMessage) -> Result<(), FrameError> {
     match write_message(stream, &message) {
         Err(FrameError::TooLarge { declared, max }) => match message {
             HostMessage::Reply { id, .. } => write_message(
@@ -220,18 +288,33 @@ fn send(stream: &mut UnixStream, message: HostMessage) -> Result<(), FrameError>
     }
 }
 
+#[cfg(windows)]
+fn send_with_fds(
+    stream: &mut Stream,
+    message: &HostMessage,
+    handles: &[SharedHandle],
+) -> Result<(), FrameError> {
+    let lent = HostMessage::Handles {
+        handles: handles.iter().map(|handle| handle.0).collect(),
+    };
+    write_message(stream, &lent)?;
+    write_message(stream, message)
+}
+
 #[cfg(target_os = "linux")]
 const SEND_FLAGS: libc::c_int = libc::MSG_NOSIGNAL;
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(all(unix, not(target_os = "linux")))]
 const SEND_FLAGS: libc::c_int = 0;
 
+#[cfg(unix)]
 fn send_with_fds(
-    stream: &mut UnixStream,
+    stream: &mut Stream,
     message: &HostMessage,
-    fds: &[OwnedFd],
+    fds: &[SharedHandle],
 ) -> Result<(), FrameError> {
-    let framed = encode(message)?;
+    use std::os::fd::AsRawFd;
+    let framed = paneflow_browser_proto::encode(message)?;
     let raw: Vec<i32> = fds.iter().map(AsRawFd::as_raw_fd).collect();
     let payload = std::mem::size_of_val(raw.as_slice());
     let space = unsafe { libc::CMSG_SPACE(payload as u32) } as usize;

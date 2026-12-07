@@ -128,6 +128,7 @@ jobs:
               - 'scripts/fetch-cef.sh'
               - 'scripts/build-browser-runtime.sh'
               - 'scripts/bundle-browser-host-macos.sh'
+              - 'scripts/bundle-browser-host-windows.ps1'
               - 'scripts/sign-browser-runtime-macos.sh'
               - 'scripts/verify-macos-signatures.sh'
               - 'scripts/test-macos-signature-check.sh'
@@ -527,6 +528,54 @@ jobs:
           path: crates/paneflow-browser-host/target/nextest/ci/junit.xml
           if-no-files-found: ignore
           retention-days: 14
+
+  # The Windows browser host (EP-013): fetches the pinned Windows CEF archive,
+  # then runs fmt and clippy against the host's own manifest for
+  # x86_64-pc-windows-msvc, builds the engine DLL CEF's bootstrap loads and
+  # assembles the host directory with scripts/bundle-browser-host-windows.ps1,
+  # which refuses a DLL without the RunConsoleMain export and lists every
+  # file. Running the host's tests on Windows belongs to EP-009.
+  browser_host_windows:
+    name: Browser host (Windows x86_64)
+    needs: orchestrate
+    if: needs.orchestrate.outputs.browser_host == 'true'
+    runs-on: windows-2022
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup MSVC developer environment
+        run: ./scripts/msvc-dev-env.ps1 -Arch x64
+
+      - uses: dtolnay/rust-toolchain@fa04a1451ff1842e2626ccb99004d0195b455a88
+        with:
+          toolchain: "1.100.0"
+          components: rustfmt, clippy
+          targets: x86_64-pc-windows-msvc
+
+      - name: Fetch and unpack the pinned Windows CEF archive
+        shell: bash
+        run: scripts/fetch-cef.sh --target x86_64-pc-windows-msvc
+
+      - name: Format check
+        run: cargo fmt --check --manifest-path crates/paneflow-browser-host/Cargo.toml
+
+      - name: Clippy
+        run: cargo clippy --manifest-path crates/paneflow-browser-host/Cargo.toml --all-targets --locked --target x86_64-pc-windows-msvc -- -D warnings
+
+      - name: Build the engine DLL and assemble the host directory
+        run: |
+          cargo rustc --manifest-path crates/paneflow-browser-host/Cargo.toml --lib --crate-type cdylib --release --locked --target x86_64-pc-windows-msvc
+          $version = (Select-String -Path native/cef/manifest.toml -Pattern '^cef_version = "([^+"]+)').Matches[0].Groups[1].Value
+          ./scripts/bundle-browser-host-windows.ps1 `
+            -Engine crates/paneflow-browser-host/target/x86_64-pc-windows-msvc/release/paneflow_browser_engine.dll `
+            -Sdk "native/cef/sdk/$version/cef_windows_x86_64" `
+            -Out "$env:RUNNER_TEMP/browser-host"
 
   # The runtime archive of each Linux target, built exactly as the runtime
   # release builds it (browser-runtime-build.yml): the engine's attestation is
@@ -1567,6 +1616,7 @@ jobs:
       - windows_render_smoke
       - linux_aarch64_check
       - browser_host_linux
+      - browser_host_windows
       - browser_runtime_linux
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
@@ -1586,6 +1636,7 @@ jobs:
           RESULT_WINDOWS_RENDER_SMOKE: ${{ needs.windows_render_smoke.result }}
           RESULT_LINUX_AARCH64_CHECK: ${{ needs.linux_aarch64_check.result }}
           RESULT_BROWSER_HOST_LINUX: ${{ needs.browser_host_linux.result }}
+          RESULT_BROWSER_HOST_WINDOWS: ${{ needs.browser_host_windows.result }}
           RESULT_BROWSER_RUNTIME_LINUX: ${{ needs.browser_runtime_linux.result }}
         run: |
           EXIT_CODE=0
@@ -1609,6 +1660,7 @@ jobs:
           check_result "windows_render_smoke" "$RESULT_WINDOWS_RENDER_SMOKE"
           check_result "linux_aarch64_check"  "$RESULT_LINUX_AARCH64_CHECK"
           check_result "browser_host_linux"   "$RESULT_BROWSER_HOST_LINUX"
+          check_result "browser_host_windows" "$RESULT_BROWSER_HOST_WINDOWS"
           check_result "browser_runtime_linux" "$RESULT_BROWSER_RUNTIME_LINUX"
 
           exit $EXIT_CODE

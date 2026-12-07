@@ -28,11 +28,25 @@ pub fn dev_build_output() -> PathBuf {
         .join(HOST_BINARY_NAME)
         .join("target")
         .join("debug");
-    if cfg!(target_os = "macos") {
+    if cfg!(any(target_os = "macos", windows)) {
         debug.join(DEV_BUNDLE_DIR).join(executable_name())
     } else {
         debug.join(executable_name())
     }
+}
+
+pub fn engine_files(executable: &Path, bootstrapped: bool) -> Vec<PathBuf> {
+    let mut files = vec![executable.to_path_buf()];
+    if bootstrapped {
+        files.push(executable.with_extension("dll"));
+    }
+    files
+}
+
+pub fn missing_engine_file(executable: &Path, bootstrapped: bool) -> Option<PathBuf> {
+    engine_files(executable, bootstrapped)
+        .into_iter()
+        .find(|file| !file.is_file())
 }
 
 pub fn resolve_host_source(home: &Path, system: Option<PathBuf>) -> HostSource {
@@ -105,7 +119,7 @@ mod tests {
             let resolved = binary(resolve_host_source_with(home, unset, None, true, None));
             assert_eq!(resolved, dev_build_output());
             let debug = Path::new("paneflow-browser-host/target/debug");
-            let built = if cfg!(target_os = "macos") {
+            let built = if cfg!(any(target_os = "macos", windows)) {
                 debug.join(DEV_BUNDLE_DIR).join(executable_name())
             } else {
                 debug.join(executable_name())

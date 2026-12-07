@@ -212,6 +212,7 @@ fn switching_a_tab_between_paths_keeps_frames_coming() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn a_stalled_host_never_blocks_the_calls_the_window_makes_while_a_tab_presents() {
     let server = FixtureServer::start();

@@ -8,8 +8,11 @@ use crate::ui::{dispatch, view_of, with_host};
 #[cfg(target_os = "macos")]
 type CursorHandle = *mut u8;
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(unix, not(target_os = "macos")))]
 type CursorHandle = ::std::os::raw::c_ulong;
+
+#[cfg(windows)]
+type CursorHandle = cef::sys::HCURSOR;
 
 fn text(value: Option<&CefString>) -> String {
     value.map(|value| value.to_string()).unwrap_or_default()
@@ -61,9 +64,23 @@ fn accelerated_frame(info: &AcceleratedPaintInfo) -> Option<crate::gpu::Accelera
     })
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn accelerated_frame(_info: &AcceleratedPaintInfo) -> Option<crate::gpu::AcceleratedFrame> {
-    None
+#[cfg(windows)]
+fn accelerated_frame(info: &AcceleratedPaintInfo) -> Option<crate::gpu::AcceleratedFrame> {
+    if info.shared_texture_handle.is_null() {
+        return None;
+    }
+    Some(crate::gpu::AcceleratedFrame {
+        width: u32::try_from(info.extra.coded_size.width).ok()?,
+        height: u32::try_from(info.extra.coded_size.height).ok()?,
+        fourcc: if info.format == ColorType::RGBA_8888 {
+            crate::gpu::DXGI_FORMAT_R8G8B8A8
+        } else {
+            crate::gpu::DXGI_FORMAT_B8G8R8A8
+        },
+        modifier: 0,
+        planes: Vec::new(),
+        shared_handle: info.shared_texture_handle as usize,
+    })
 }
 
 fn emit(event: Event) {

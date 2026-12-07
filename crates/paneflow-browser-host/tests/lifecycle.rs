@@ -1,3 +1,4 @@
+#![cfg(unix)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod common;
@@ -79,9 +80,7 @@ fn the_host_loads_a_fixture_reports_its_console_and_a_kill_marks_every_tab_crash
         );
     }
 
-    unsafe {
-        libc::kill(first_pid as i32, libc::SIGKILL);
-    }
+    common::kill(first_pid);
     for tab in [app, form] {
         harness.wait_for(&format!("tab {} crashed", tab.0), |event| {
             matches!(

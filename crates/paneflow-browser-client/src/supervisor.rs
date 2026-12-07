@@ -502,6 +502,7 @@ struct Started {
     stream: Stream,
     stderr_tail: Arc<Mutex<VecDeque<u8>>>,
     runtime: Option<String>,
+    job: transport::HostJob,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -528,7 +529,7 @@ impl StartFailure {
 
 fn start_host(shared: &Arc<Shared>, generation: u64) {
     let gpu_device = shared.lock().gpu_device;
-    match start_runtime(shared, generation, gpu_device) {
+    match start_runtime(shared, gpu_device) {
         Ok(started) => adopt(shared, generation, started),
         Err(reason) => {
             let mut state = shared.lock();
@@ -537,20 +538,15 @@ fn start_host(shared: &Arc<Shared>, generation: u64) {
     }
 }
 
-fn start_runtime(
-    shared: &Shared,
-    generation: u64,
-    gpu_device: Option<[u8; 16]>,
-) -> Result<Started, String> {
+fn start_runtime(shared: &Shared, gpu_device: Option<[u8; 16]>) -> Result<Started, String> {
     let config = &shared.config;
     let Some(store) = &config.runtime else {
-        return launch(config, &config.binary, generation, gpu_device)
-            .map_err(|failure| failure.reason);
+        return launch(config, &config.binary, gpu_device).map_err(|failure| failure.reason);
     };
     let plan = store
         .prepare_launch(PROTOCOL_VERSION)
         .map_err(|status| not_installed(&status))?;
-    match launch(config, &plan.binary, generation, gpu_device) {
+    match launch(config, &plan.binary, gpu_device) {
         Ok(mut started) => {
             if let Err(error) = store.confirm(&plan) {
                 log::warn!(
@@ -587,8 +583,8 @@ fn start_runtime(
             let Some(previous) = restored else {
                 return Err(failure.reason);
             };
-            let mut started = launch(config, &previous.binary, generation, gpu_device)
-                .map_err(|failure| failure.reason)?;
+            let mut started =
+                launch(config, &previous.binary, gpu_device).map_err(|failure| failure.reason)?;
             started.runtime = Some(previous.version);
             Ok(started)
         }
@@ -638,18 +634,26 @@ fn fail_start(shared: &Shared, state: &mut State, generation: u64, reason: &str)
 fn launch(
     config: &HostConfig,
     binary: &std::path::Path,
-    generation: u64,
     gpu_device: Option<[u8; 16]>,
 ) -> Result<Started, StartFailure> {
-    if !binary.is_file() {
+    if let Some(missing) = crate::binary::missing_engine_file(binary, cfg!(windows)) {
         return Err(StartFailure::runtime(format!(
             "the browser engine is not installed ({} does not exist); run `{INSTALL_COMMAND}` to show the install prompt in the Paneflow window",
-            binary.display()
+            missing.display()
         )));
     }
-    let endpoint =
-        paneflow_home::browser_endpoint_path(&config.home, std::process::id(), generation);
+    let endpoint = paneflow_home::browser_endpoint_path(
+        &config.home,
+        std::process::id(),
+        next_endpoint_instance(),
+    );
     let profiles = config.profiles_dir();
+    let listener = transport::listen(&endpoint).map_err(|error| {
+        StartFailure::runtime(format!(
+            "cannot open the browser engine's endpoint {}: {error}",
+            endpoint.display()
+        ))
+    })?;
     let mut command = Command::new(binary);
     command
         .arg(format!("{ENDPOINT_ARG}={}", endpoint.display()))
@@ -683,6 +687,16 @@ fn launch(
         ))
     })?;
     let pid = child.id();
+    let job = match transport::contain(&child) {
+        Ok(job) => job,
+        Err(error) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(StartFailure::runtime(format!(
+                "cannot tie the browser engine to the window: {error}"
+            )));
+        }
+    };
     let stderr_tail = Arc::new(Mutex::new(VecDeque::with_capacity(STDERR_TAIL_BYTES)));
     let stderr_closed = match child.stderr.take() {
         Some(stderr) => drain_stderr(stderr, Arc::clone(&stderr_tail)),
@@ -703,7 +717,7 @@ fn launch(
             &stderr_tail,
         )));
     }
-    let handshake = connect_and_greet(&endpoint, config);
+    let handshake = connect_and_greet(listener, &endpoint, pid, config);
     match handshake {
         Ok((stream, welcome)) => Ok(Started {
             child,
@@ -712,6 +726,7 @@ fn launch(
             stream,
             stderr_tail,
             runtime: None,
+            job,
         }),
         Err(failure) => {
             let status = match child.try_wait() {
@@ -836,16 +851,24 @@ fn wait_ready(stdout: impl Read + Send + 'static) -> Receiver<bool> {
     receiver
 }
 
+fn next_endpoint_instance() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 fn connect_and_greet(
+    listener: transport::Endpoint,
     endpoint: &std::path::Path,
+    host_pid: u32,
     config: &HostConfig,
 ) -> Result<(Stream, Welcome), StartFailure> {
-    let mut stream = transport::connect(endpoint).map_err(|error| {
-        StartFailure::runtime(format!(
-            "cannot reach the browser engine at {}: {error}",
-            endpoint.display()
-        ))
-    })?;
+    let mut stream =
+        transport::connect(listener, host_pid, config.start_deadline).map_err(|error| {
+            StartFailure::runtime(format!(
+                "cannot reach the browser engine at {}: {error}",
+                endpoint.display()
+            ))
+        })?;
     write_message(
         &mut stream,
         &WindowMessage::Hello(Hello::with_idle_exit(config.idle_exit)),
@@ -887,6 +910,7 @@ fn adopt(shared: &Arc<Shared>, generation: u64, started: Started) {
         stream,
         stderr_tail,
         runtime,
+        job,
     } = started;
     let (writer, outgoing) = mpsc::channel::<WindowMessage>();
     let write_half = transport::try_clone(&stream);
@@ -951,7 +975,8 @@ fn adopt(shared: &Arc<Shared>, generation: u64, started: Started) {
     let spawned_reader = std::thread::Builder::new()
         .name("browser-host-reader".into())
         .spawn(move || {
-            let mut reader = FdReader::new(stream);
+            let _job = job;
+            let mut reader = host_reader(stream, &child);
             let mut exiting = None;
             while let Ok(message) = read_message::<HostMessage, _>(&mut reader) {
                 if let HostMessage::Event(Event::Exiting { reason }) = &message {
@@ -968,6 +993,18 @@ fn adopt(shared: &Arc<Shared>, generation: u64, started: Started) {
     if spawned_reader.is_err() {
         log::warn!("browser host: cannot start the reader thread");
     }
+}
+
+#[cfg(unix)]
+fn host_reader(stream: Stream, _child: &Child) -> StreamReader {
+    FdReader::new(stream)
+}
+
+#[cfg(windows)]
+fn host_reader(stream: Stream, child: &Child) -> StreamReader {
+    use std::os::windows::io::AsHandle;
+    let source = child.as_handle().try_clone_to_owned().ok();
+    FdReader::from_process(stream, source)
 }
 
 #[cfg(target_os = "macos")]
@@ -1000,7 +1037,7 @@ fn gpu_handles(
     reader
         .take_fds(count)
         .map(|fds| fds.into_iter().map(GpuHandle::Fd).collect())
-        .ok_or_else(|| "the GPU frame slots arrived without their descriptors".to_string())
+        .ok_or_else(|| "the GPU frame slots arrived without their handles".to_string())
 }
 
 fn present(
@@ -1079,6 +1116,12 @@ fn present(
             shared.frames.forget(tab);
             Some(HostMessage::Event(Event::Closed { tab }))
         }
+        HostMessage::Handles { handles } => {
+            if let Err(reason) = reader.adopt_handles(&handles) {
+                log::warn!("browser host: {reason}");
+            }
+            None
+        }
         other => Some(other),
     }
 }
@@ -1113,7 +1156,7 @@ fn deliver(shared: &Shared, message: HostMessage) {
             record_event(&mut shared.lock(), &event);
             shared.emit(ClientEvent::Browser(event));
         }
-        HostMessage::Welcome(_) | HostMessage::Refused(_) => {}
+        HostMessage::Welcome(_) | HostMessage::Refused(_) | HostMessage::Handles { .. } => {}
     }
 }
 
@@ -1202,9 +1245,54 @@ fn host_gone(
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_missing_bootstrap_file_is_named_and_starts_nothing() {
+        let runtime = tempfile::tempdir().unwrap();
+        let bootstrap = runtime.path().join("paneflow-browser-host.exe");
+        let engine = runtime.path().join("paneflow-browser-host.dll");
+        std::fs::write(&engine, b"engine").unwrap();
+        assert_eq!(
+            crate::binary::missing_engine_file(&bootstrap, true),
+            Some(bootstrap.clone())
+        );
+        std::fs::write(&bootstrap, b"bootstrap").unwrap();
+        std::fs::remove_file(&engine).unwrap();
+        assert_eq!(
+            crate::binary::missing_engine_file(&bootstrap, true),
+            Some(engine.clone())
+        );
+        assert_eq!(crate::binary::missing_engine_file(&bootstrap, false), None);
+
+        let home = tempfile::tempdir().unwrap();
+        let config = HostConfig::for_home(home.path().to_path_buf());
+        let absent = runtime
+            .path()
+            .join("absent")
+            .join("paneflow-browser-host.exe");
+        let Err(failure) = launch(&config, &absent, None) else {
+            panic!("an engine without its bootstrap executable started");
+        };
+        assert!(
+            failure.reason.contains(&absent.display().to_string()),
+            "{}",
+            failure.reason
+        );
+        let next = paneflow_home::browser_endpoint_path(
+            home.path(),
+            std::process::id(),
+            next_endpoint_instance(),
+        );
+        let previous = paneflow_home::browser_endpoint_path(
+            home.path(),
+            std::process::id(),
+            next_endpoint_instance() - 2,
+        );
+        assert!(!previous.exists() && !next.exists());
+    }
 
     #[test]
     fn a_crash_reason_names_the_host_s_own_last_line_and_skips_chromium_s_logs() {
@@ -1234,6 +1322,7 @@ mod tests {
         ));
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_gpu_pool_that_never_reaches_the_window_moves_its_tab_to_the_cpu_path_with_the_reason() {
         let home = std::env::temp_dir().join(format!("paneflow-fallback-{}", std::process::id()));
@@ -1262,6 +1351,59 @@ mod tests {
         };
         assert_eq!(fell, tab);
         assert!(!reason.is_empty());
+        assert!(client.take_frame(tab).is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_gpu_texture_handle_the_window_cannot_take_moves_its_tab_to_the_cpu_path_with_the_reason() {
+        use std::os::windows::io::BorrowedHandle;
+        use windows_sys::Win32::System::Threading::GetCurrentProcess;
+        let home = std::env::temp_dir().join(format!("paneflow-fallback-{}", std::process::id()));
+        let (client, _events) = BrowserClient::new(HostConfig::for_home(home));
+        let name = std::path::PathBuf::from(format!(
+            r"\\.\pipe\paneflow-supervisor-test-{}",
+            std::process::id()
+        ));
+        let mut server = paneflow_browser_proto::pipe::PipeServer::create(&name).unwrap();
+        let _host_end = paneflow_browser_proto::pipe::connect(&name).unwrap();
+        let window_end = server
+            .accept(Some(std::time::Duration::from_secs(30)))
+            .unwrap();
+        let engine = unsafe { BorrowedHandle::borrow_raw(GetCurrentProcess()) }
+            .try_clone_to_owned()
+            .unwrap();
+        let mut reader = FdReader::from_process(window_end, Some(engine));
+        let closed = HostMessage::Handles {
+            handles: vec![0x7fff_fff0, 0x7fff_fff4, 0x7fff_fff8],
+        };
+        assert!(present(&client.shared, &mut reader, 1, closed).is_none());
+        let tab = TabId(7);
+        let pool = HostMessage::Event(Event::GpuSurface {
+            tab,
+            generation: 1,
+            width: 64,
+            height: 32,
+            fourcc: u32::from_le_bytes(*b"AR24"),
+            modifier: 0,
+            planes: vec![paneflow_browser_proto::PlaneLayout {
+                offset: 0,
+                stride: 256,
+            }],
+            slots: 3,
+        });
+        let Some(HostMessage::Event(Event::PresentationFallback { tab: fell, reason })) =
+            present(&client.shared, &mut reader, 1, pool)
+        else {
+            panic!(
+                "a pool whose handles could not be taken did not produce a presentation fallback"
+            );
+        };
+        assert_eq!(fell, tab);
+        assert!(
+            reason.contains("GPU frame slots arrived without"),
+            "{reason}"
+        );
         assert!(client.take_frame(tab).is_none());
     }
 }

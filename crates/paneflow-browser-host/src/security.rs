@@ -1,4 +1,6 @@
 use cef::*;
+
+use crate::host::FlagBits;
 use paneflow_browser_proto::{Certificate, CertificateName, Connection, SiteSecurity};
 
 const WINDOWS_TO_UNIX_EPOCH_SECONDS: i64 = 11_644_473_600;
@@ -29,7 +31,7 @@ pub fn of(browser: &Browser) -> SiteSecurity {
     };
     let connection = classify(
         is_cert_status_error(status.cert_status()) == 1,
-        status.content_status().get_raw(),
+        status.content_status().get_raw().flag_bits(),
     );
     SiteSecurity {
         url,
