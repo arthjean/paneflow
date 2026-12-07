@@ -18,13 +18,16 @@ this repository creates or deletes a rental.
 
 Rent only when every item holds at one candidate SHA:
 
-1. Every implementation story of the persistent-session PRD has completed
-   review.
+1. No later commit on `main` invalidates the candidate:
+   `git diff --stat <sha> origin/main` touches no path of the
+   [candidate change table](../persistent-qualification.md#candidate-change-during-qualification).
+   Otherwise pick a newer candidate before renting.
 2. `run_tests.yml` is green at the candidate SHA in a manual dispatch run,
    which forces every leg including `macOS aarch64 smoke build` and
-   `macOS aarch64 render smoke (visual)`:
-   `gh workflow run run_tests.yml --ref main`, then check the run for the
-   candidate SHA.
+   `macOS aarch64 render smoke (visual)`. A dispatch runs at the tip of the
+   ref it names, so dispatch it on a branch whose tip is the candidate:
+   `gh workflow run run_tests.yml --ref <branch>`, then check that the run's
+   head SHA is the candidate SHA.
 3. `macos_qualification_package.yml` is green for the same SHA with the full
    protocol:
    `gh workflow run macos_qualification_package.yml -f candidate_ref=<sha> -f full_protocol=true`.
@@ -168,7 +171,7 @@ export path before the evidence matters.
 
 A failed M03, M04, M12, or M13 stops the qualification: record the Mac as
 unavailable for the cells that need it and never substitute a pass. The
-package workflow runs on a virtual `macos-14` runner whose
+package workflow runs on a virtual `macos-15` runner whose
 paravirtual GPU has no Graphics/Displays section in `system_profiler`, so M04
 fails there while M13 still renders through Metal; on the physical Mac mini
 both must pass.
@@ -189,8 +192,8 @@ private home. Interactive cells use a dedicated home under
 | W08 endurance rehearsal (required) | `PANEFLOW_BENCH_BURST_MINUTES=2 PANEFLOW_BENCH_WORKER_CYCLES=6 PANEFLOW_BENCH_DESKTOP_CYCLES=4 PANEFLOW_BENCH_SAMPLE_SECONDS=30 scripts/bench-persistent.sh --prebuilt candidate --with-desktop --endurance 12 --idle-minutes 4` |
 | W08 8-hour run (optional) | `scripts/bench-persistent.sh --prebuilt candidate --with-desktop --endurance 480 --idle-minutes 30` |
 | Rerun after a failure | add `--prior bench/results/<failed result>.json` |
-| Host profiles, memory | `scripts/profile-host-macos.sh profiling/<side>/paneflow-host candidate/bin/paneflow-session-fixture memory <out> <side>` for `baseline` and `candidate` |
-| Host profiles, CPU | the same with `cpu`; `sample` writes `sample-idle-<side>.txt` and `sample-output-<side>.txt` |
+| Host profiles, memory | `scripts/profile-host-macos.sh profiling/<side>/paneflow-host candidate/bin/paneflow-session-fixture memory ~/paneflow-qualification/evidence/profiles/memory <side>` for `baseline` and `candidate`; the export below archives only `paneflow-qualification/evidence`, so a profile written elsewhere is lost at teardown |
+| Host profiles, CPU | the same with `cpu` and `~/paneflow-qualification/evidence/profiles/cpu`; `sample` writes `sample-idle-<side>.txt` and `sample-output-<side>.txt` |
 | Interactive D-cells and W07 | `PANEFLOW_HOME=~/paneflow-qualification/homes/d-cells candidate/PaneFlow.app/Contents/MacOS/paneflow` from the VNC Terminal, then the D-01 to D-11 table of the runbook |
 | Upgrade from the last release | install the latest published release DMG in a dedicated home, keep fixtures running, then start the candidate against that home |
 
