@@ -10,12 +10,16 @@ or your package manager.
 
 **Please do not open a public issue for security reports.**
 
-Email **arthur.jean@strivex.fr** with:
+[Report it privately](https://github.com/arthjean/paneflow/security/advisories/new)
+through GitHub, or choose **Report a security vulnerability** when you open a new
+issue. Include:
 
 - a description of the issue and its impact,
 - steps to reproduce (or a proof of concept),
-- the Paneflow version (`paneflow --version`), OS, and display server
-  (Wayland / X11) where relevant.
+- the block from **Help > System Info** (or `paneflow --version`, the OS and the
+  display server when Paneflow does not start).
+
+If you cannot use GitHub, email **arthur.jean@strivex.fr** instead.
 
 You can expect an initial acknowledgement within 72 hours. Once a fix is ready,
 a patched release is published and the report is credited unless you prefer to

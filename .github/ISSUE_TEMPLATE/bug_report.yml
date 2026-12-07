@@ -1,0 +1,138 @@
+# yaml-language-server: $schema=https://www.schemastore.org/github-issue-forms.json
+name: Report a bug
+description: Paneflow behaves incorrectly, crashes, or freezes.
+labels: ["type: bug", "state: needs triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Is this bug already reported? Add a :+1: reaction to the existing issue instead of opening a new one: reactions are how reports get prioritized. [Search the issues](https://github.com/arthjean/paneflow/issues?q=is%3Aissue).
+
+        Feature request? Open it in [Discussions](https://github.com/arthjean/paneflow/discussions/new?category=ideas). A question or a setup problem? Ask on [Discord](https://discord.gg/UqGM29Gvat). A security issue? [Report it privately](https://github.com/arthjean/paneflow/security/advisories/new), never in a public issue.
+
+        Many setup problems are already answered in the [troubleshooting guide](https://paneflow.dev/docs/troubleshooting).
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Reproduction steps
+      description: A step-by-step description of how to reproduce the bug, starting from a fresh Paneflow launch. Say whether it still happens with an empty `paneflow.json` (`{}`), and how often it happens if it is not every time.
+      placeholder: |
+        1. Start Paneflow
+        2. Open a new workspace and split the pane to the right
+        3. Run `claude` in the right pane
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: Current vs. expected behavior
+      description: What happened (screenshots and short recordings help, especially for rendering bugs), and what you expected instead.
+      placeholder: |
+        Current: the sidebar shows the agent as Thinking after it has finished.
+        Expected: the sidebar shows the agent as Idle once its turn ends.
+    validations:
+      required: true
+  - type: textarea
+    id: system-info
+    attributes:
+      label: Paneflow version and system specs
+      description: |
+        In Paneflow, open **Help > System Info** (or **System info…** in the command palette) and press **Copy**. It carries no hostname, project path, or environment variable.
+
+        If Paneflow does not start, fill in the same lines by hand: `paneflow --version`, the OS and its version (`winver` on Windows), the architecture, the install format, and the GPU with its driver.
+      placeholder: |
+        - **Paneflow**: 0.20.0 (x86_64-unknown-linux-gnu, system-package)
+        - **OS**: Fedora Linux 44 (Workstation Edition)
+        - **Display server**: Wayland (GNOME)
+        - **CPU**: AMD Ryzen 9 7950X 16-Core Processor
+        - **GPU**: AMD Radeon RX 7900 XTX - radv Mesa 25.1.2
+        - **Renderer**: Vulkan
+        - **Terminal engine**: libghostty 1.2.0 (API 3)
+    validations:
+      required: true
+  - type: dropdown
+    id: shell
+    attributes:
+      label: Shell in the affected pane
+      description: System Info does not record it, and terminal behavior often depends on it.
+      options:
+        - bash
+        - zsh
+        - fish
+        - Nushell
+        - PowerShell 7
+        - Windows PowerShell 5.1
+        - cmd.exe
+        - Git Bash
+        - WSL (name the distribution below)
+        - Other (name it below)
+        - Not related to a shell
+    validations:
+      required: true
+  - type: textarea
+    id: agent
+    attributes:
+      label: (for agent issues) Agent details
+      description: Fill this in when the bug involves an agent CLI running in a pane, its sidebar status, its hooks, or its usage display.
+      placeholder: |
+        - Agent and version: (Claude Code 2.1.337, Codex 0.173.0, OpenCode 1.18.2, ...)
+        - Launched from: (the Paneflow launcher, or typed in a pane)
+        - Hooks switch in Settings > Agents: (on, off, unsure)
+        - Other details: (MCP servers, agent settings, worktree, ...)
+    validations:
+      required: false
+  - type: textarea
+    id: log
+    attributes:
+      label: Paneflow log
+      description: |
+        Quit Paneflow, start it from a terminal with logging enabled, reproduce the bug, and paste the output. Add `RUST_BACKTRACE=1` for a crash. The [troubleshooting guide](https://paneflow.dev/docs/troubleshooting#collect-diagnostics) has the exact command for each platform.
+
+        ```bash
+        RUST_LOG=info RUST_BACKTRACE=1 paneflow
+        ```
+
+        When a pane lost its session, froze, or did not restore, also attach `~/.paneflow/host/host.log` and `~/.paneflow/serve/serve.log` (under `%USERPROFILE%\.paneflow` on Windows).
+
+        ⚠️ **Review the log for secrets (API keys, tokens) and private paths, and redact them before posting.**
+      value: |
+        <details><summary>Paneflow log</summary>
+
+        <!-- Paste your log inside the code block. -->
+        ```log
+
+        ```
+
+        </details>
+    validations:
+      required: false
+  - type: textarea
+    id: settings
+    attributes:
+      label: Relevant paneflow.json settings
+      description: |
+        Paste the keys that relate to the bug, including any `shortcuts` you changed. The file is `~/.paneflow/paneflow.json`, or `%USERPROFILE%\.paneflow\paneflow.json` on Windows.
+
+        ⚠️ **Review the settings for secrets (agent profile environment variables, tokens) and redact them before posting.**
+      value: |
+        <details><summary>paneflow.json</summary>
+
+        <!-- Paste your settings inside the code block. -->
+        ```json
+
+        ```
+
+        </details>
+    validations:
+      required: false
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before you submit
+      options:
+        - label: I searched the existing issues and this bug is not already reported.
+          required: true
+        - label: I reviewed everything above and removed secrets and other sensitive data.
+          required: true
+        - label: The bug still happens on the [latest release](https://github.com/arthjean/paneflow/releases/latest).
+          required: false

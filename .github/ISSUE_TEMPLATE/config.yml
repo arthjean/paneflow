@@ -1,8 +1,9 @@
+# yaml-language-server: $schema=https://www.schemastore.org/github-issue-config.json
 blank_issues_enabled: false
 contact_links:
-  - name: Questions and ideas
-    url: https://github.com/arthjean/paneflow/discussions
-    about: Use Discussions for support questions, roadmap ideas, and early feature proposals.
-  - name: Latest release
-    url: https://github.com/arthjean/paneflow/releases/latest
-    about: Check the newest release before filing a bug.
+  - name: Feature request
+    url: https://github.com/arthjean/paneflow/discussions/new?category=ideas
+    about: To request a feature, open a new discussion in the Ideas category.
+  - name: Our Discord community
+    url: https://discord.gg/UqGM29Gvat
+    about: Join our Discord server for real-time discussion and user support.

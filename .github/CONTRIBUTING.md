@@ -57,6 +57,25 @@ chore: short description
 Keep commits atomic. Branch from `main` as `feat/<description>` or
 `fix/<description>`.
 
+## Labels
+
+Every label belongs to one namespace. An issue or pull request carries one
+`type:` label; the other namespaces are added during triage.
+
+| Namespace | Meaning |
+|---|---|
+| `type:` | What the change is: `bug`, `feature`, `improvement`, `maintenance`, `docs`, `release`, `security` |
+| `state:` | Where triage stands: `needs triage`, `needs info`, `needs repro`, `reproducible` |
+| `area:` | The part of Paneflow involved, such as `terminal`, `agents`, `sessions` or `git` |
+| `platform:` | Set only when the bug happens on one platform, such as `windows` or `linux/wayland` |
+| `severity:` | For bugs, from `S0` (users cannot work) to `S3` (papercut) |
+| `meta:` | `regression` (it used to work) or `upstream` (the defect is in GPUI, libghostty, CEF or an agent CLI) |
+
+The bug report form adds `type: bug` and `state: needs triage`. Triage is
+complete once the issue has an `area:` label and, for a bug, a `severity:`
+label; `state: needs triage` is then removed. A duplicate or a declined issue
+is closed with GitHub's "duplicate" or "not planned" reason, not with a label.
+
 ## License
 
 Paneflow is licensed under [GPL-3.0-or-later](../LICENSE). By submitting a

@@ -191,10 +191,9 @@ If the app does not open, provide the Paneflow version, OS version,
 architecture, install format, and GPU/driver details manually.
 On Windows, `winver` shows the Windows version and build.
 
-Use the report for your platform:
+Use the bug report form:
 
-- [Report a Linux or macOS bug](https://github.com/arthjean/paneflow/issues/new?template=bug_report.md): Version, display server, GPU, reproduction steps, and application output.
-- [Report a Windows bug](https://github.com/arthjean/paneflow/issues/new?template=windows-bug-report.md): Windows build, GPU driver, shell, reproduction steps, and application output.
+- [Report a bug](https://github.com/arthjean/paneflow/issues/new?template=bug_report.yml): Reproduction steps, System Info, shell, agent details, and application output.
 
 To collect application output, quit Paneflow first, then launch it from
 a terminal with logging enabled. On Linux or macOS:
