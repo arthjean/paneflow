@@ -121,7 +121,7 @@ struct State {
     orphans: HashMap<TabId, Vec<Event>>,
     inspectors: HashSet<TabId>,
     allowed: HashMap<ProfileName, HashSet<String>>,
-    evaluators: HashSet<(ProfileName, String, Option<String>)>,
+    evaluators: HashSet<(ProfileName, String, Option<String>, String)>,
     presentation: PresentationPolicy,
 }
 
@@ -1960,7 +1960,12 @@ impl Inner {
         };
         let origin = navigation::origin_of(&url).unwrap_or(url);
         if let Identity::Agent { session, agent } = &context.identity {
-            let key = (workspace.clone(), session.clone(), agent.clone());
+            let key = (
+                workspace.clone(),
+                session.clone(),
+                agent.clone(),
+                origin.clone(),
+            );
             let approved = self.lock().evaluators.contains(&key);
             if !approved {
                 let request = EvaluateRequest {
@@ -2601,6 +2606,55 @@ mod tests {
         fn evaluate(&self, _request: &EvaluateRequest) -> Result<bool, String> {
             Ok(false)
         }
+    }
+
+    #[derive(Default)]
+    struct AllowedEvaluations {
+        asked: Mutex<Vec<String>>,
+    }
+
+    impl Approvals for AllowedEvaluations {
+        fn site(&self, _request: &SiteRequest) -> Result<SiteChoice, String> {
+            Ok(SiteChoice::Deny)
+        }
+
+        fn evaluate(&self, request: &EvaluateRequest) -> Result<bool, String> {
+            self.asked.lock().unwrap().push(request.origin.clone());
+            Ok(true)
+        }
+    }
+
+    #[test]
+    fn an_evaluation_allowed_on_one_origin_asks_again_on_another() {
+        let engine = Arc::new(RecordingEngine::default());
+        let approvals = Arc::new(AllowedEvaluations::default());
+        let (_events, received) = std::sync::mpsc::channel();
+        let control = Control::new(
+            Arc::clone(&engine) as Arc<dyn Engine>,
+            received,
+            Arc::clone(&approvals) as Arc<dyn Approvals>,
+            Limits::default(),
+        );
+        let tab = control
+            .open_surface(workspace(), agent(), "http://127.0.0.1:8000/")
+            .unwrap();
+        let evaluate = || {
+            let _ = control.call(
+                "browser.evaluate",
+                serde_json::json!({"tab": tab.0, "script": "document.title"}),
+                &agent_call(),
+            );
+        };
+        evaluate();
+        evaluate();
+        control.inner.lock().tabs.get_mut(&tab).unwrap().url =
+            "https://bank.example/account".to_string();
+        evaluate();
+        assert_eq!(
+            *approvals.asked.lock().unwrap(),
+            ["http://127.0.0.1:8000", "https://bank.example"],
+            "the approval holds for its origin only"
+        );
     }
 
     fn settle(control: &Control, what: &str, done: impl Fn(&State) -> bool) {

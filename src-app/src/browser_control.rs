@@ -173,9 +173,10 @@ pub(crate) fn evaluate_prompt(request: &EvaluateRequest) -> Value {
             request.origin
         ),
         "body": format!(
-            "Browser tab {} in workspace profile {} asks to run this script; allowing it lets this agent evaluate scripts in this workspace from now on.\n\n{}",
+            "Browser tab {} in workspace profile {} asks to run this script; allowing it lets this agent evaluate scripts on {} in this workspace from now on.\n\n{}",
             request.tab.0,
             request.workspace,
+            request.origin,
             request.script
         ),
         "items": [choice(ALLOW, "Allow"), choice(DENY, "Deny")],
@@ -314,6 +315,10 @@ mod tests {
         );
         let body = prompt["body"].as_str().unwrap();
         assert!(body.ends_with(&script), "{body}");
+        assert!(
+            body.contains("evaluate scripts on http://127.0.0.1:5173 in this workspace"),
+            "the answer covers this origin only: {body}"
+        );
         let request: paneflow_api::methods::prompt::RequestParams =
             serde_json::from_value(prompt).expect("a valid prompt.request");
         paneflow_api::methods::prompt::check_spec(&request.spec()).expect("within the body limit");
