@@ -99,6 +99,13 @@ mod imp {
             Some(self.fds.drain(..count).collect())
         }
 
+        pub fn adopt_handles(&mut self, values: &[u64]) -> Result<(), String> {
+            Err(format!(
+                "{} handle values arrived, but frame slots travel as descriptors on this platform",
+                values.len()
+            ))
+        }
+
         pub fn stream(&self) -> &UnixStream {
             &self.stream
         }
@@ -180,48 +187,251 @@ mod imp {
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
 mod imp {
+    use std::collections::VecDeque;
     use std::io::{self, Read};
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 
-    #[derive(Debug)]
-    pub struct SharedFd;
+    use windows_sys::Win32::Foundation::{DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE};
+    use windows_sys::Win32::System::Memory::{
+        FILE_MAP_READ, MEM_COMMIT, MEM_MAPPED, MEMORY_BASIC_INFORMATION,
+        MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile, UnmapViewOfFile, VirtualQuery,
+    };
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
-    pub struct Mapping;
+    use crate::transport::Stream;
+
+    pub type SharedFd = OwnedHandle;
+
+    pub struct Mapping {
+        base: *const u8,
+        len: usize,
+        _handle: OwnedHandle,
+    }
+
+    unsafe impl Send for Mapping {}
+    unsafe impl Sync for Mapping {}
 
     impl Mapping {
-        pub fn read_only(_fd: SharedFd, _len: usize) -> Result<Self, String> {
-            Err("shared frames are not available on this platform yet".to_string())
+        pub fn read_only(handle: OwnedHandle, len: usize) -> Result<Self, String> {
+            if len == 0 {
+                return Err("a frame slot cannot be empty".to_string());
+            }
+            let view = unsafe { MapViewOfFile(handle.as_raw_handle(), FILE_MAP_READ, 0, 0, 0) };
+            if view.Value.is_null() {
+                return Err(format!(
+                    "cannot map a frame slot: {}",
+                    io::Error::last_os_error()
+                ));
+            }
+            let mapping = Self {
+                base: view.Value.cast_const().cast(),
+                len,
+                _handle: handle,
+            };
+            let mut region: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+            let described = unsafe {
+                VirtualQuery(
+                    view.Value.cast_const(),
+                    &mut region,
+                    std::mem::size_of::<MEMORY_BASIC_INFORMATION>(),
+                )
+            };
+            if described == 0 || region.State != MEM_COMMIT || region.Type != MEM_MAPPED {
+                return Err(
+                    "a frame slot has no memory behind its pages, so the window refuses it"
+                        .to_string(),
+                );
+            }
+            if region.RegionSize < len {
+                return Err(format!(
+                    "a frame slot holds {} bytes, fewer than the {len} its frames need",
+                    region.RegionSize
+                ));
+            }
+            Ok(mapping)
         }
 
         pub fn bytes(&self) -> &[u8] {
-            &[]
+            unsafe { std::slice::from_raw_parts(self.base, self.len) }
         }
     }
 
-    pub type StreamReader = FdReader<crate::transport::Stream>;
-
-    pub struct FdReader<S> {
-        stream: S,
+    impl Drop for Mapping {
+        fn drop(&mut self) {
+            unsafe {
+                UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS {
+                    Value: self.base.cast_mut().cast(),
+                });
+            }
+        }
     }
 
-    impl<S: Read> FdReader<S> {
-        pub fn new(stream: S) -> Self {
-            Self { stream }
+    pub type StreamReader = FdReader;
+
+    pub struct FdReader {
+        stream: Stream,
+        source: Option<OwnedHandle>,
+        handles: VecDeque<OwnedHandle>,
+    }
+
+    impl FdReader {
+        pub fn from_process(stream: Stream, source: Option<OwnedHandle>) -> Self {
+            Self {
+                stream,
+                source,
+                handles: VecDeque::new(),
+            }
         }
 
-        pub fn take_fds(&mut self, _count: usize) -> Option<Vec<SharedFd>> {
-            None
+        pub fn take_fds(&mut self, count: usize) -> Option<Vec<OwnedHandle>> {
+            if self.handles.len() < count {
+                self.handles.clear();
+                return None;
+            }
+            Some(self.handles.drain(..count).collect())
         }
 
-        pub fn stream(&self) -> &S {
+        pub fn adopt_handles(&mut self, values: &[u64]) -> Result<(), String> {
+            self.handles.clear();
+            let most = paneflow_browser_proto::surface::FRAME_SLOTS as usize;
+            if values.len() > most {
+                return Err(format!(
+                    "the browser engine lent {} handles, more handles than the {most} of one frame pool",
+                    values.len()
+                ));
+            }
+            let source = self
+                .source
+                .as_ref()
+                .ok_or("the browser engine's process is not known to the window")?;
+            for value in values {
+                let remote = usize::try_from(*value)
+                    .map_err(|_| format!("the handle value {value} does not fit this process"))?;
+                let mut local: HANDLE = std::ptr::null_mut();
+                let duplicated = unsafe {
+                    DuplicateHandle(
+                        source.as_raw_handle(),
+                        remote as HANDLE,
+                        GetCurrentProcess(),
+                        &mut local,
+                        0,
+                        0,
+                        DUPLICATE_SAME_ACCESS,
+                    )
+                };
+                if duplicated == 0 || local.is_null() {
+                    self.handles.clear();
+                    return Err(format!(
+                        "cannot take handle {value} from the browser engine: {}",
+                        io::Error::last_os_error()
+                    ));
+                }
+                self.handles
+                    .push_back(unsafe { OwnedHandle::from_raw_handle(local) });
+            }
+            Ok(())
+        }
+
+        pub fn stream(&self) -> &Stream {
             &self.stream
         }
     }
 
-    impl<S: Read> Read for FdReader<S> {
+    impl Read for FdReader {
         fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
             self.stream.read(buf)
+        }
+    }
+
+    #[cfg(test)]
+    pub fn anonymous_for_test(contents: &[u8]) -> OwnedHandle {
+        use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+        use windows_sys::Win32::System::Memory::{
+            CreateFileMappingW, FILE_MAP_WRITE, PAGE_READWRITE,
+        };
+        let size = u32::try_from(contents.len()).expect("a small test section");
+        let handle = unsafe {
+            CreateFileMappingW(
+                INVALID_HANDLE_VALUE,
+                std::ptr::null(),
+                PAGE_READWRITE,
+                0,
+                size,
+                std::ptr::null(),
+            )
+        };
+        assert!(!handle.is_null(), "a test section");
+        let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
+        let view = unsafe { MapViewOfFile(handle.as_raw_handle(), FILE_MAP_WRITE, 0, 0, 0) };
+        assert!(!view.Value.is_null(), "a writable view");
+        unsafe {
+            std::ptr::copy_nonoverlapping(contents.as_ptr(), view.Value.cast(), contents.len());
+            UnmapViewOfFile(view);
+        }
+        handle
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+        use windows_sys::Win32::System::Memory::{CreateFileMappingW, PAGE_READWRITE, SEC_RESERVE};
+
+        #[test]
+        fn a_frame_slot_with_no_memory_behind_its_pages_is_refused() {
+            let handle = unsafe {
+                CreateFileMappingW(
+                    INVALID_HANDLE_VALUE,
+                    std::ptr::null(),
+                    PAGE_READWRITE | SEC_RESERVE,
+                    0,
+                    1 << 20,
+                    std::ptr::null(),
+                )
+            };
+            assert!(!handle.is_null(), "a reserved test section");
+            let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
+            let Err(reason) = Mapping::read_only(handle, 4096) else {
+                panic!("a slot whose pages hold no memory was mapped");
+            };
+            assert!(reason.contains("no memory"), "{reason}");
+        }
+
+        #[test]
+        fn each_handles_message_replaces_the_last_and_may_not_exceed_one_pool() {
+            use std::os::windows::io::BorrowedHandle;
+            use windows_sys::Win32::System::Threading::GetCurrentProcess;
+            let name = std::path::PathBuf::from(format!(
+                r"\\.\pipe\paneflow-client-test-handles-{}",
+                std::process::id()
+            ));
+            let mut server = paneflow_browser_proto::pipe::PipeServer::create(&name).unwrap();
+            let _host_end = paneflow_browser_proto::pipe::connect(&name).unwrap();
+            let window_end = server
+                .accept(Some(std::time::Duration::from_secs(30)))
+                .unwrap();
+            let engine = unsafe { BorrowedHandle::borrow_raw(GetCurrentProcess()) }
+                .try_clone_to_owned()
+                .unwrap();
+            let mut reader = FdReader::from_process(window_end, Some(engine));
+            let section = anonymous_for_test(&[1u8; 16]);
+            let value = section.as_raw_handle() as u64;
+            let too_many = vec![value; paneflow_browser_proto::surface::FRAME_SLOTS as usize + 1];
+            let refused = reader.adopt_handles(&too_many).unwrap_err();
+            assert!(refused.contains("more handles"), "{refused}");
+            assert!(reader.take_fds(1).is_none());
+            reader.adopt_handles(&[value]).unwrap();
+            reader.adopt_handles(&[value, value]).unwrap();
+            assert_eq!(reader.take_fds(2).map(|handles| handles.len()), Some(2));
+            assert!(reader.take_fds(1).is_none());
+        }
+
+        #[test]
+        fn a_committed_frame_slot_maps_its_bytes() {
+            let mapping = Mapping::read_only(anonymous_for_test(&[7u8; 64]), 64).unwrap();
+            assert_eq!(mapping.bytes(), &[7u8; 64]);
         }
     }
 }

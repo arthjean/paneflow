@@ -1,5 +1,4 @@
 use std::io;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 
 use paneflow_browser_proto::limits::MAX_FRAME_BYTES;
 use paneflow_browser_proto::surface::{BYTES_PER_PIXEL, FRAME_SLOTS, Rect, frame_bytes};
@@ -11,9 +10,13 @@ pub struct Layer<'a> {
     pub at: Rect,
 }
 
+use segment::Segment;
+pub use segment::SharedHandle;
+#[cfg(test)]
+pub use segment::placeholder_handle;
+
 struct Slot {
-    fd: OwnedFd,
-    base: *mut u8,
+    segment: Segment,
     busy: bool,
 }
 
@@ -39,13 +42,10 @@ impl Slots {
         }
         let mut slots = Vec::with_capacity(FRAME_SLOTS as usize);
         for index in 0..FRAME_SLOTS {
-            let fd = segment(len)
+            let segment = Segment::create(len)
                 .map_err(|error| format!("cannot create shared frame slot {index}: {error}"))?;
-            let base = map(&fd, len)
-                .map_err(|error| format!("cannot map shared frame slot {index}: {error}"))?;
             slots.push(Slot {
-                fd,
-                base,
+                segment,
                 busy: false,
             });
         }
@@ -59,8 +59,8 @@ impl Slots {
         })
     }
 
-    pub fn fds(&self) -> io::Result<Vec<OwnedFd>> {
-        self.slots.iter().map(|slot| slot.fd.try_clone()).collect()
+    pub fn fds(&self) -> io::Result<Vec<SharedHandle>> {
+        self.slots.iter().map(|slot| slot.segment.share()).collect()
     }
 
     pub fn slot_count(&self) -> u32 {
@@ -90,7 +90,7 @@ impl Slots {
         if view.len() != len {
             return false;
         }
-        let target = unsafe { std::slice::from_raw_parts_mut(slot.base, len) };
+        let target = unsafe { std::slice::from_raw_parts_mut(slot.segment.base(), len) };
         target.copy_from_slice(view);
         if let Some(layer) = popup {
             blit(target, stride, height, &layer);
@@ -125,84 +125,192 @@ fn blit(target: &mut [u8], stride: usize, height: usize, layer: &Layer<'_>) {
     }
 }
 
-impl Drop for Slots {
-    fn drop(&mut self) {
-        for slot in &self.slots {
+#[cfg(unix)]
+mod segment {
+    use std::io;
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+
+    pub type SharedHandle = OwnedFd;
+
+    pub struct Segment {
+        fd: OwnedFd,
+        base: *mut u8,
+        len: usize,
+    }
+
+    impl Segment {
+        pub fn create(len: usize) -> io::Result<Self> {
+            let fd = segment(len)?;
+            let base = map(&fd, len)?;
+            Ok(Self { fd, base, len })
+        }
+
+        pub fn base(&self) -> *mut u8 {
+            self.base
+        }
+
+        pub fn share(&self) -> io::Result<SharedHandle> {
+            self.fd.try_clone()
+        }
+    }
+
+    impl Drop for Segment {
+        fn drop(&mut self) {
             unsafe {
-                libc::munmap(slot.base.cast(), self.len);
+                libc::munmap(self.base.cast(), self.len);
             }
         }
     }
+
+    #[cfg(test)]
+    pub fn placeholder_handle() -> SharedHandle {
+        std::fs::File::open("/dev/null")
+            .expect("/dev/null opens")
+            .into()
+    }
+
+    fn map(fd: &OwnedFd, len: usize) -> io::Result<*mut u8> {
+        let base = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                len,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_SHARED,
+                fd.as_raw_fd(),
+                0,
+            )
+        };
+        if base == libc::MAP_FAILED {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(base.cast())
+    }
+
+    fn resize(fd: &OwnedFd, len: usize) -> io::Result<()> {
+        let length = libc::off_t::try_from(len).map_err(|_| io::Error::other("frame too large"))?;
+        if unsafe { libc::ftruncate(fd.as_raw_fd(), length) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    fn segment(len: usize) -> io::Result<OwnedFd> {
+        let name = c"paneflow-browser-frame";
+        let raw = unsafe {
+            libc::memfd_create(name.as_ptr(), libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING)
+        };
+        if raw < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let fd = unsafe { OwnedFd::from_raw_fd(raw) };
+        resize(&fd, len)?;
+        let seals = libc::F_SEAL_SHRINK | libc::F_SEAL_GROW | libc::F_SEAL_SEAL;
+        if unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_ADD_SEALS, seals) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(fd)
+    }
+
+    #[cfg(all(unix, not(target_os = "linux")))]
+    fn segment(len: usize) -> io::Result<OwnedFd> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let name = format!(
+            "/paneflow-frame-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        );
+        let name = std::ffi::CString::new(name).map_err(io::Error::other)?;
+        let raw = unsafe {
+            libc::shm_open(
+                name.as_ptr(),
+                libc::O_CREAT | libc::O_EXCL | libc::O_RDWR,
+                0o600 as libc::c_uint,
+            )
+        };
+        if raw < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let fd = unsafe { OwnedFd::from_raw_fd(raw) };
+        unsafe {
+            libc::shm_unlink(name.as_ptr());
+        }
+        resize(&fd, len)?;
+        Ok(fd)
+    }
 }
 
-fn map(fd: &OwnedFd, len: usize) -> io::Result<*mut u8> {
-    let base = unsafe {
-        libc::mmap(
-            std::ptr::null_mut(),
-            len,
-            libc::PROT_READ | libc::PROT_WRITE,
-            libc::MAP_SHARED,
-            fd.as_raw_fd(),
-            0,
-        )
+#[cfg(windows)]
+mod segment {
+    use std::io;
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows_sys::Win32::System::Memory::{
+        CreateFileMappingW, FILE_MAP_ALL_ACCESS, MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile,
+        PAGE_READWRITE, UnmapViewOfFile,
     };
-    if base == libc::MAP_FAILED {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(base.cast())
-}
 
-fn resize(fd: &OwnedFd, len: usize) -> io::Result<()> {
-    let length = libc::off_t::try_from(len).map_err(|_| io::Error::other("frame too large"))?;
-    if unsafe { libc::ftruncate(fd.as_raw_fd(), length) } != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
-}
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct SharedHandle(pub u64);
 
-#[cfg(target_os = "linux")]
-fn segment(len: usize) -> io::Result<OwnedFd> {
-    let name = c"paneflow-browser-frame";
-    let raw =
-        unsafe { libc::memfd_create(name.as_ptr(), libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING) };
-    if raw < 0 {
-        return Err(io::Error::last_os_error());
+    pub struct Segment {
+        section: OwnedHandle,
+        base: *mut u8,
     }
-    let fd = unsafe { OwnedFd::from_raw_fd(raw) };
-    resize(&fd, len)?;
-    let seals = libc::F_SEAL_SHRINK | libc::F_SEAL_GROW | libc::F_SEAL_SEAL;
-    if unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_ADD_SEALS, seals) } != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(fd)
-}
 
-#[cfg(all(unix, not(target_os = "linux")))]
-fn segment(len: usize) -> io::Result<OwnedFd> {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    let name = format!(
-        "/paneflow-frame-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    );
-    let name = std::ffi::CString::new(name).map_err(io::Error::other)?;
-    let raw = unsafe {
-        libc::shm_open(
-            name.as_ptr(),
-            libc::O_CREAT | libc::O_EXCL | libc::O_RDWR,
-            0o600 as libc::c_uint,
-        )
-    };
-    if raw < 0 {
-        return Err(io::Error::last_os_error());
+    impl Segment {
+        pub fn create(len: usize) -> io::Result<Self> {
+            let size = u64::try_from(len).map_err(|_| io::Error::other("frame too large"))?;
+            let section = unsafe {
+                CreateFileMappingW(
+                    INVALID_HANDLE_VALUE,
+                    std::ptr::null(),
+                    PAGE_READWRITE,
+                    (size >> 32) as u32,
+                    size as u32,
+                    std::ptr::null(),
+                )
+            };
+            if section.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            let section = unsafe { OwnedHandle::from_raw_handle(section) };
+            let view =
+                unsafe { MapViewOfFile(section.as_raw_handle(), FILE_MAP_ALL_ACCESS, 0, 0, len) };
+            if view.Value.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(Self {
+                section,
+                base: view.Value.cast(),
+            })
+        }
+
+        pub fn base(&self) -> *mut u8 {
+            self.base
+        }
+
+        pub fn share(&self) -> io::Result<SharedHandle> {
+            Ok(SharedHandle(self.section.as_raw_handle() as u64))
+        }
     }
-    let fd = unsafe { OwnedFd::from_raw_fd(raw) };
-    unsafe {
-        libc::shm_unlink(name.as_ptr());
+
+    impl Drop for Segment {
+        fn drop(&mut self) {
+            unsafe {
+                UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS {
+                    Value: self.base.cast(),
+                });
+            }
+        }
     }
-    resize(&fd, len)?;
-    Ok(fd)
+
+    #[cfg(test)]
+    pub fn placeholder_handle() -> SharedHandle {
+        SharedHandle(0)
+    }
 }
 
 #[cfg(test)]
