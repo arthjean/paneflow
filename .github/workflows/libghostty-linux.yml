@@ -233,12 +233,15 @@ jobs:
           bundle=$(tar -tzf "$(find target/bundle -name '*.tar.gz' -print -quit)")
           grep -Fq 'paneflow.app/THIRD_PARTY_NOTICES.md' <<< "$bundle"
           grep -Fq 'paneflow.app/CRATE_LICENSES.md' <<< "$bundle"
+          grep -Fq 'paneflow.app/LICENSE' <<< "$bundle"
           deb=$(dpkg-deb -c "$(find "target/$TARGET/debian" -name '*.deb' -print -quit)")
           grep -Fq './usr/share/doc/paneflow/THIRD_PARTY_NOTICES.md' <<< "$deb"
           grep -Fq './usr/share/doc/paneflow/CRATE_LICENSES.md' <<< "$deb"
+          grep -Fq './usr/share/doc/paneflow/copyright' <<< "$deb"
           rpm_listing=$(rpm -qlp "$(find "target/$TARGET/generate-rpm" -name '*.rpm' -print -quit)")
           grep -Fq '/usr/share/doc/paneflow/THIRD_PARTY_NOTICES.md' <<< "$rpm_listing"
           grep -Fq '/usr/share/doc/paneflow/CRATE_LICENSES.md' <<< "$rpm_listing"
+          grep -Fq '/usr/share/doc/paneflow/LICENSE' <<< "$rpm_listing"
           appimage="$(find target/appimage -name '*.AppImage' -print -quit)"
           chmod +x "$appimage"
           extract_dir="$(mktemp -d)"
@@ -246,6 +249,7 @@ jobs:
           (cd "$extract_dir" && "$GITHUB_WORKSPACE/$appimage" --appimage-extract >/dev/null)
           test -f "$extract_dir/squashfs-root/usr/share/doc/paneflow/THIRD_PARTY_NOTICES.md"
           test -f "$extract_dir/squashfs-root/usr/share/doc/paneflow/CRATE_LICENSES.md"
+          test -f "$extract_dir/squashfs-root/usr/share/doc/paneflow/LICENSE"
 
       - name: Upload candidate packages
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
