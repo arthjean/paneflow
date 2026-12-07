@@ -22,7 +22,7 @@ TARGET="$2"
 OUT="$3"
 mkdir -p "$OUT"
 metadata="$(cargo metadata --format-version 1 --locked --filter-platform "$TARGET" --manifest-path "$MANIFEST")"
-root="$(jq -r '.resolve.root' <<<"$metadata")"
+root="$(jq -r '.resolve.root' <<<"$metadata" | tr -d '\r')"
 ids="$(jq -r --arg root "$root" '
   (.resolve.nodes | map({key: .id, value: [.deps[] | select(any(.dep_kinds[]; .kind == null)) | .pkg]}) | from_entries) as $graph
   | def visit($queue; $seen):
@@ -31,13 +31,13 @@ ids="$(jq -r --arg root "$root" '
       else visit($queue[1:] + $graph[$queue[0]]; $seen + {($queue[0]): true})
       end;
   visit([$root]; {}) | keys[] | select(. != $root)
-' <<<"$metadata")"
+' <<<"$metadata" | tr -d '\r')"
 : > "$OUT/CRATES.txt"
 while IFS= read -r id; do
   [ -n "$id" ] || continue
   read -r name version license dir < <(jq -r --arg id "$id" '
-    .packages[] | select(.id == $id) | [.name, .version, (.license // "unspecified" | gsub(" "; "_")), (.manifest_path | sub("/Cargo.toml$"; ""))] | @tsv
-  ' <<<"$metadata")
+    .packages[] | select(.id == $id) | [.name, .version, (.license // "unspecified" | gsub(" "; "_")), (.manifest_path | sub("[/\\\\]Cargo.toml$"; ""))] | @tsv
+  ' <<<"$metadata" | tr -d '\r')
   [ -n "${name:-}" ] || continue
   destination="$OUT/$name-$version"
   mkdir -p "$destination"
