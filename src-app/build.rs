@@ -75,6 +75,7 @@ fn stage_ai_hook_binaries(workspace_root: &Path, target: &str, embed_dir: &Path)
     let mut cmd = Command::new(&cargo);
     cmd.current_dir(workspace_root)
         .arg("build")
+        .arg("--locked")
         .arg("--profile")
         .arg(profile)
         .arg("--target")
@@ -92,7 +93,7 @@ fn stage_ai_hook_binaries(workspace_root: &Path, target: &str, embed_dir: &Path)
         .unwrap_or_else(|e| panic!("US-008: failed to spawn nested cargo build: {e}"));
     if !status.success() {
         panic!(
-            "US-008: nested `cargo build --profile {profile} -p paneflow-shim -p paneflow-ai-hook --target {target}` \
+            "US-008: nested `cargo build --locked --profile {profile} -p paneflow-shim -p paneflow-ai-hook --target {target}` \
              failed with {status}. Re-run the outer build with verbose logging to see the child cargo output."
         );
     }
