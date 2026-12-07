@@ -104,7 +104,9 @@ impl PaneFlowApp {
         let agent_status = ai_types::workspace_agent_status(tab_sessions(), &tab_agents);
         let lane = infer_lane(row_agent_status, None);
         let hover_bg = crate::app::constants::sidebar_tab_hover_background();
-        let (resting_bg, hovered_bg) = if is_active_tab && is_active_workspace {
+        let (resting_bg, hovered_bg) = if is_renaming {
+            (None, None)
+        } else if is_active_tab && is_active_workspace {
             (
                 Some(crate::app::constants::sidebar_tab_active_background()),
                 None,
