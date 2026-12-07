@@ -114,7 +114,7 @@ paneflow-telemetry = { path = "crates/paneflow-telemetry" }
 paneflow-textdiff = { path = "crates/paneflow-textdiff" }
 
 # Workspace-wide clippy lint policy (US-007). Mirrors the mandatory
-# CLAUDE.md cherry-picked restriction set. `warn` is preferred over `deny`
+# cherry-picked restriction set. `warn` is preferred over `deny`
 # for the unwrap/expect family per documented community practice and the
 # `allow-unwrap-in-tests` / `allow-expect-in-tests` escape hatches in
 # `clippy.toml`. Each member crate declares `[lints] workspace = true`

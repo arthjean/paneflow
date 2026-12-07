@@ -101,7 +101,7 @@ publish, each line of code you propose, each reply you post. Drive your agent
 the way you would review a colleague's work:
 
 - **Point it at [AGENTS.md](AGENTS.md)** before it changes anything.
-  `CLAUDE.md` imports it, and Codex and other agents read it directly. Check
+  Claude Code, Codex and other agents read it directly. Check
   that the result follows it: the gates, the boundaries, the cross-platform
   rule.
 - **Have it write prose with the `technical-writer` skill** in

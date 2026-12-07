@@ -15,7 +15,6 @@
     ".github"
   ],
   "excludeFiles": [
-    "CLAUDE.md",
     "AGENTS.md"
   ],
   "rules": [
