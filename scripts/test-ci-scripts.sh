@@ -747,6 +747,75 @@ filter_coverage_cases() {
   expect "a present file outside the filter still fails" 1 "build input 'other/b.txt' \(cited as '../../other/b.txt'\) is not covered" "$check" "$dir"
 }
 
+hygiene_repo() {
+  local dir="$WORK/hygiene/$1"
+  mkdir -p "$dir/src" "$dir/scripts" "$dir/vendor/upstream"
+  cat > "$dir/src/lib.rs" <<'EOF'
+const URL: &str = "https://example.com/a//b";
+const HASH: char = '#';
+const RAW: &str = r#"/* not a comment */"#;
+fn lifetime<'a>(value: &'a str) -> &'a str {
+    value
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn works() {}
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests;
+EOF
+  cat > "$dir/scripts/tool.sh" <<'EOF'
+#!/usr/bin/env bash
+# shellcheck disable=SC2034
+value="a # b"
+cat <<'TEXT'
+# a heredoc line is data
+TEXT
+echo "$value" ${#value}
+EOF
+  cat > "$dir/scripts/tool.ps1" <<'EOF'
+#Requires -Version 7
+<#
+.SYNOPSIS
+Runs the tool.
+#>
+$value = "a # b"
+Write-Output $value
+EOF
+  printf '// upstream text\nfn kept() {}\n' > "$dir/vendor/upstream/lib.rs"
+  git -C "$dir" init -q
+  printf '%s' "$dir"
+}
+
+source_hygiene_cases() {
+  local check="$ROOT/scripts/check-source-hygiene.sh"
+  local dir
+
+  dir="$(hygiene_repo clean)"
+  expect "strings, char literals, shebangs, directives and help are not comments" 0 "no comment and no item after a test module in 1 Rust, 1 shell and 1 PowerShell file" env HYGIENE_ROOT="$dir" "$check"
+
+  dir="$(hygiene_repo rust-comment)"
+  printf 'fn a() {}\n/// documents b\nfn b() {} // trailing\n' > "$dir/src/more.rs"
+  expect "a doc comment in Rust fails with its line" 1 "src/more.rs:2: a comment in Rust code" env HYGIENE_ROOT="$dir" "$check"
+  expect "a trailing comment in Rust fails with its line" 1 "src/more.rs:3: a comment in Rust code" env HYGIENE_ROOT="$dir" "$check"
+
+  dir="$(hygiene_repo item-after-tests)"
+  printf '#[cfg(all(test, windows))]\nmod tests {\n    fn helper() {}\n}\n\n#[cfg(windows)]\nfn after() {}\n' > "$dir/src/order.rs"
+  expect "an item after a test module fails whatever its cfg" 1 "src/order.rs:6: an item follows the test module that ends on line 4" env HYGIENE_ROOT="$dir" "$check"
+
+  dir="$(hygiene_repo shell-comment)"
+  printf '#!/bin/sh\nset -e\n# explains the next line\necho ok\n' > "$dir/scripts/postinst"
+  expect "a comment in an extensionless shell script fails" 1 "scripts/postinst:3: a comment in a shell script" env HYGIENE_ROOT="$dir" "$check"
+
+  dir="$(hygiene_repo powershell-comment)"
+  printf '$value = 1 # counts\n<#\nnot help\n#>\n' > "$dir/scripts/other.ps1"
+  expect "a trailing PowerShell comment fails" 1 "scripts/other.ps1:1: a comment in a PowerShell script" env HYGIENE_ROOT="$dir" "$check"
+  expect "a block comment that is not help fails" 1 "scripts/other.ps1:2: a block comment that is not comment-based help" env HYGIENE_ROOT="$dir" "$check"
+}
+
 release_staging_cases() {
   local stage="$ROOT/scripts/stage-linux-assets.sh"
   local staged="$ROOT/scripts/check-staged-assets.sh"
@@ -1963,6 +2032,7 @@ crate_licenses_cases() {
 
 check_workflows_cases
 action_pin_cases
+source_hygiene_cases
 release_signature_cases
 render_cask_cases
 published_stream_cases
