@@ -2573,7 +2573,6 @@ dependencies = [
 [[package]]
 name = "gpui_windows"
 version = "0.1.0"
-source = "git+https://github.com/zed-industries/zed?rev=c016f436e60bfa5105de53837935e9de94eb0867#c016f436e60bfa5105de53837935e9de94eb0867"
 dependencies = [
  "accesskit",
  "accesskit_windows",
@@ -4486,6 +4485,7 @@ dependencies = [
  "gpui_apple",
  "gpui_platform",
  "gpui_wgpu",
+ "gpui_windows",
  "ignore",
  "image",
  "imara-diff",
@@ -4601,8 +4601,10 @@ dependencies = [
  "paneflow-browser-proto",
  "paneflow-browser-runtime",
  "paneflow-home",
+ "paneflow-peer",
  "serde_json",
  "tempfile",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -4630,6 +4632,7 @@ dependencies = [
  "thiserror 2.0.20",
  "toml 0.8.23",
  "url",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -4648,6 +4651,7 @@ dependencies = [
  "tar",
  "tempfile",
  "thiserror 2.0.20",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]

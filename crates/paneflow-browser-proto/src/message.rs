@@ -143,6 +143,7 @@ pub enum HostMessage {
     Refused(Refusal),
     Reply { id: RequestId, outcome: Outcome },
     Event(Event),
+    Handles { handles: Vec<u64> },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

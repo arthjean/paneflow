@@ -2,7 +2,6 @@
 
 mod common;
 
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use common::{FixtureServer, Harness, config, host_binary};
@@ -43,7 +42,13 @@ fn unpacked(dir: &Path, version: &str, host: Option<&Path>) -> std::path::PathBu
                 "#!/bin/sh\necho 'this runtime is broken' >&2\nexit 3\n",
             )
             .unwrap();
-            std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            #[cfg(windows)]
+            std::fs::write(binary.with_extension("dll"), b"this runtime is broken").unwrap();
         }
     }
     root
@@ -60,7 +65,27 @@ fn install_host(source: &Path, root: &Path, _binary: &Path) {
     assert!(status.success());
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
+fn install_host(source: &Path, root: &Path, _binary: &Path) {
+    fn copy_dir(from: &Path, to: &Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for entry in std::fs::read_dir(from).unwrap() {
+            let entry = entry.unwrap();
+            let name = entry.file_name();
+            if name == ".lock" {
+                continue;
+            }
+            if entry.file_type().unwrap().is_dir() {
+                copy_dir(&entry.path(), &to.join(&name));
+            } else {
+                std::fs::copy(entry.path(), to.join(&name)).unwrap();
+            }
+        }
+    }
+    copy_dir(source.parent().unwrap(), root);
+}
+
+#[cfg(target_os = "linux")]
 fn install_host(source: &Path, _root: &Path, binary: &Path) {
     std::fs::copy(source, binary).unwrap();
 }
@@ -116,7 +141,16 @@ fn a_staged_runtime_that_fails_its_handshake_rolls_back_and_the_previous_one_ser
     };
     assert_eq!(version, "1.1.0");
     assert_eq!(restored.as_deref(), Some("1.0.0"));
+    #[cfg(unix)]
     assert!(reason.contains("this runtime is broken"), "{reason}");
+    #[cfg(windows)]
+    assert!(
+        reason.contains(&format!(
+            "1.1.0{}paneflow-browser-host.exe",
+            std::path::MAIN_SEPARATOR
+        )),
+        "{reason}"
+    );
 
     let state = store.state();
     assert_eq!(state.current.as_deref(), Some("1.0.0"));

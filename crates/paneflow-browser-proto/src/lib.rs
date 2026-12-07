@@ -13,6 +13,8 @@ pub mod handshake;
 pub mod limits;
 pub mod message;
 pub mod navigation;
+#[cfg(windows)]
+pub mod pipe;
 pub mod profile;
 pub mod site;
 pub mod surface;

@@ -111,6 +111,7 @@ fn a_built_runtime_archive_unpacks_into_the_store_and_its_host_serves_a_sandboxe
 
     let info = harness.client.host_info().unwrap();
     assert_eq!(info.runtime.as_deref(), Some(version.as_str()));
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     inspect_host(info.pid, &store.version_dir(&version));
     harness.shutdown();
 }

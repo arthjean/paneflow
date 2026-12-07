@@ -1,5 +1,6 @@
 #![allow(dead_code)]
 
+#[cfg(unix)]
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -37,7 +38,7 @@ impl FixtureServer {
         let port = listener.local_addr().unwrap().port();
         std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {
-                std::thread::spawn(move || serve(stream));
+                std::thread::spawn(move || serve_and_close(stream));
             }
         });
         Self { port }
@@ -50,6 +51,18 @@ impl FixtureServer {
     pub fn url_on(&self, host: IpAddr, path: &str) -> String {
         format!("http://{host}:{}{path}", self.port)
     }
+}
+
+fn serve_and_close(stream: TcpStream) {
+    let closing = stream.try_clone();
+    serve(stream);
+    let Ok(mut closing) = closing else {
+        return;
+    };
+    let _ = closing.shutdown(std::net::Shutdown::Write);
+    let _ = closing.set_read_timeout(Some(Duration::from_secs(5)));
+    let mut sink = [0u8; 512];
+    while matches!(closing.read(&mut sink), Ok(read) if read > 0) {}
 }
 
 fn respond(stream: &mut TcpStream, status: &str, content_type: &str, extra: &str, body: &[u8]) {
@@ -277,9 +290,76 @@ pub fn lan_address() -> Option<IpAddr> {
     (!address.is_loopback() && !address.is_unspecified()).then_some(address)
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
 pub fn host_binary() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_paneflow-browser-host"))
+}
+
+#[cfg(windows)]
+pub fn windows_sdk() -> PathBuf {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let manifest = std::fs::read_to_string(root.join("native/cef/manifest.toml")).unwrap();
+    let version = manifest
+        .lines()
+        .find_map(|line| line.strip_prefix("cef_version = \""))
+        .and_then(|rest| rest.split('+').next())
+        .unwrap();
+    root.join("native/cef/sdk")
+        .join(version)
+        .join("cef_windows_x86_64")
+}
+
+#[cfg(windows)]
+pub fn host_binary() -> PathBuf {
+    let host = Path::new(env!("CARGO_BIN_EXE_paneflow-browser-host"));
+    let engine = host.with_file_name("paneflow_browser_engine.dll");
+    let out = host.parent().unwrap().join("browser-host-bundle");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    std::fs::create_dir_all(&out).unwrap();
+    let lock = std::fs::File::create(out.join(".lock")).unwrap();
+    lock.lock().unwrap();
+    let built = std::process::Command::new(env!("CARGO"))
+        .args([
+            "rustc",
+            "--lib",
+            "--crate-type",
+            "cdylib",
+            "--manifest-path",
+        ])
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml"))
+        .stdout(std::process::Stdio::null())
+        .status()
+        .unwrap();
+    assert!(built.success(), "the browser engine DLL could not be built");
+    let bundled = out.join("paneflow-browser-host.exe");
+    let modified = |path: &Path| {
+        std::fs::metadata(path)
+            .and_then(|meta| meta.modified())
+            .ok()
+    };
+    let stale = match modified(&out.join("paneflow-browser-host.dll")) {
+        Some(bundle) => modified(&engine).is_none_or(|built| built > bundle),
+        None => true,
+    };
+    if stale {
+        let status = std::process::Command::new("pwsh")
+            .args(["-NoProfile", "-File"])
+            .arg(root.join("scripts/bundle-browser-host-windows.ps1"))
+            .arg("-Engine")
+            .arg(&engine)
+            .arg("-Sdk")
+            .arg(windows_sdk())
+            .arg("-Out")
+            .arg(&out)
+            .stdout(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(
+            status.success(),
+            "the browser host directory could not be assembled"
+        );
+    }
+    bundled
 }
 
 #[cfg(target_os = "macos")]
@@ -463,11 +543,25 @@ impl Harness {
 impl Drop for Harness {
     fn drop(&mut self) {
         if let Some(pid) = self.client.host_pid() {
-            unsafe {
-                libc::kill(pid as i32, libc::SIGKILL);
-            }
+            kill(pid);
         }
     }
+}
+
+#[cfg(unix)]
+pub fn kill(pid: u32) {
+    unsafe {
+        libc::kill(pid as i32, libc::SIGKILL);
+    }
+}
+
+#[cfg(windows)]
+pub fn kill(pid: u32) {
+    let _ = std::process::Command::new("taskkill")
+        .args(["/F", "/T", "/PID", &pid.to_string()])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
 }
 
 #[cfg(target_os = "linux")]

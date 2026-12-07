@@ -1459,19 +1459,19 @@ pub fn console_level(level: LogSeverity) -> ConsoleLevel {
 pub fn prompt_permissions(bits: u32) -> Vec<Permission> {
     let known = [
         (
-            PermissionRequestTypes::CAMERA_STREAM.get_raw(),
+            PermissionRequestTypes::CAMERA_STREAM.get_raw().flag_bits(),
             Permission::Camera,
         ),
         (
-            PermissionRequestTypes::MIC_STREAM.get_raw(),
+            PermissionRequestTypes::MIC_STREAM.get_raw().flag_bits(),
             Permission::Microphone,
         ),
         (
-            PermissionRequestTypes::GEOLOCATION.get_raw(),
+            PermissionRequestTypes::GEOLOCATION.get_raw().flag_bits(),
             Permission::Geolocation,
         ),
         (
-            PermissionRequestTypes::NOTIFICATIONS.get_raw(),
+            PermissionRequestTypes::NOTIFICATIONS.get_raw().flag_bits(),
             Permission::Notifications,
         ),
     ];
@@ -1481,15 +1481,29 @@ pub fn prompt_permissions(bits: u32) -> Vec<Permission> {
 pub fn media_permissions(bits: u32) -> Vec<Permission> {
     let known = [
         (
-            MediaAccessPermissionTypes::DEVICE_VIDEO_CAPTURE.get_raw(),
+            MediaAccessPermissionTypes::DEVICE_VIDEO_CAPTURE
+                .get_raw()
+                .flag_bits(),
             Permission::Camera,
         ),
         (
-            MediaAccessPermissionTypes::DEVICE_AUDIO_CAPTURE.get_raw(),
+            MediaAccessPermissionTypes::DEVICE_AUDIO_CAPTURE
+                .get_raw()
+                .flag_bits(),
             Permission::Microphone,
         ),
     ];
     collect_permissions(bits, &known)
+}
+
+pub trait FlagBits {
+    fn flag_bits(self) -> u32;
+}
+
+impl<T: TryInto<u32>> FlagBits for T {
+    fn flag_bits(self) -> u32 {
+        self.try_into().unwrap_or(0)
+    }
 }
 
 fn collect_permissions(bits: u32, known: &[(u32, Permission)]) -> Vec<Permission> {

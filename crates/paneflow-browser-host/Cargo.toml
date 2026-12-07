@@ -10,6 +10,10 @@ publish = false
 [workspace]
 exclude = ["vendor"]
 
+[lib]
+name = "paneflow_browser_engine"
+path = "src/lib.rs"
+
 [[bin]]
 name = "paneflow-browser-host"
 path = "src/main.rs"
@@ -21,16 +25,31 @@ path = "src/helper.rs"
 [dependencies]
 cef = { version = "=156.7.0", default-features = false, features = ["sandbox"] }
 cef-dll-sys = { version = "=156.7.0", default-features = false, features = ["sandbox"] }
-libc = "0.2"
 paneflow-browser-proto = { path = "../paneflow-browser-proto" }
 paneflow-peer = { path = "../paneflow-peer" }
 serde_json = "1"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 ash = "0.38"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6.5"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Security",
+] }
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_System_Memory",
+] }
 
 [dev-dependencies]
 paneflow-api = { path = "../paneflow-api" }
