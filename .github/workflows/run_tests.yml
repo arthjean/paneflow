@@ -243,6 +243,8 @@ jobs:
         run: scripts/test-ci-scripts.sh
       - name: Path filter covers every build input
         run: scripts/check-ci-filter-coverage.sh
+      - name: Fetch main for the wall-clock allowlist comparison
+        run: git fetch --no-tags --depth=1 origin main:refs/remotes/origin/main
       - name: No new wall-clock budget in a unit test
         run: scripts/check-test-wallclock.sh
       - name: No comment, no item after a test module
