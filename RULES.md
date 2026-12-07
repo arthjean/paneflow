@@ -12,8 +12,8 @@ Every change to Paneflow keeps these rules. They win over `AGENTS.md`. Cite the 
 - **R1.1** libghostty is the only terminal engine, statically linked on every shipping target. No second parser, no runtime fallback. Engine types stay behind `TerminalSessionBackend`; the rest of the app sees only the neutral mirrors in `terminal/types.rs`. (`src-app/build.rs`, `alacritty_is_absent_from_the_app_crate`)
 - **R1.2** Chromium (CEF) is linked only by `crates/paneflow-browser-host`, outside the workspace. The window talks to it only through `paneflow-browser-proto` and `paneflow-browser-client`. (`no_workspace_manifest_names_the_engine_crate`)
 - **R1.3** The browser runtime ships and is signed on its own, never inside the app packages. The Linux engine is built from the sources pinned under `native/cef/`, never taken from an upstream archive, and is published only while its license audit says `compatible`. (`browser_runtime_linux` job, `native/cef/forbidden-components.tsv`, `scripts/cef-license-audit.py`)
-- **R1.4** Git goes only through the `git` CLI, spawned by `crates/paneflow-git/src/command.rs`. No libgit2, no gitoxide, no reader of git's on-disk formats.
-- **R1.5** All of Paneflow's state lives under one directory, `~/.paneflow` or `PANEFLOW_HOME`, whose layout `crates/paneflow-home` owns. Never resolve Paneflow's state through `dirs::config_dir`, `dirs::cache_dir`, or `dirs::data_local_dir`.
+- **R1.4** Git goes only through the `git` CLI, spawned by `crates/paneflow-git/src/command.rs`. No libgit2, no gitoxide, no reader of git's on-disk formats. (`no_lockfile_resolves_an_in_process_git_implementation`)
+- **R1.5** All of Paneflow's state lives under one directory, `~/.paneflow` or `PANEFLOW_HOME`, whose layout `crates/paneflow-home` owns. Never resolve Paneflow's state through `dirs::config_dir`, `dirs::cache_dir`, or `dirs::data_local_dir`. (`only_reviewed_files_resolve_a_platform_state_directory`)
 - **R1.6** GPUI is pinned to one exact Zed revision, the same in every `rev`. The vendored copies under `vendor/` follow that revision.
 
 ## 2. Responsiveness

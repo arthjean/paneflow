@@ -113,7 +113,7 @@ while IFS="$TAB" read -r name version license dir authors; do
 done < "$work/crates.tsv"
 
 if [ -s "$work/missing.txt" ]; then
-  echo "error: these crates publish no license file and offer neither MIT nor Apache-2.0, so their notice cannot be written:" >&2
+  echo "error: these crates publish no license file and offer neither MIT nor Apache-2.0, so their notice cannot be written (RULES.md R8.4):" >&2
   cat "$work/missing.txt" >&2
   echo "Add the crate's license text under packaging/licenses/ and teach this script to use it, or replace the crate." >&2
   exit 1

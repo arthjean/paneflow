@@ -75,7 +75,7 @@ fn no_workspace_manifest_names_the_engine_crate() {
         for engine in ENGINE_CRATES {
             assert!(
                 !names.contains(*engine),
-                "{} names the engine crate {engine}",
+                "{} names the engine crate {engine}: CEF stays in crates/paneflow-browser-host (RULES.md R1.2)",
                 manifest.display()
             );
         }

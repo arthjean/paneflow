@@ -34,7 +34,7 @@ measure() {
   local margin=$((hard - size))
   echo "$name = $size B (hard cap $hard B, margin $margin B)"
   if [ "$size" -gt "$hard" ]; then
-    echo "::error::$name is $size B, over its hard cap of $hard B. Shrink it through smaller dependencies or a tighter release-min profile."
+    echo "::error::$name is $size B, over its hard cap of $hard B. Shrink it through smaller dependencies or a tighter release-min profile (RULES.md R5.1)."
     status=1
     return
   fi
@@ -52,7 +52,7 @@ measure paneflow-ai-hook "$HOOK_HARD" "$HOOK_SOFT"
 total_margin=$((total_hard - total))
 echo "embedded helpers = $total B (hard cap $total_hard B, margin $total_margin B)"
 if [ "$total" -gt "$total_hard" ]; then
-  echo "::error::the embedded helpers total $total B, over the hard cap of $total_hard B that src-app/build.rs enforces."
+  echo "::error::the embedded helpers total $total B, over the hard cap of $total_hard B that src-app/build.rs enforces (RULES.md R5.1)."
   status=1
 elif [ "$status" -eq 0 ] && [ "$total_margin" -lt "$MARGIN_WARN" ]; then
   echo "::warning::the embedded helpers total $total B, only $total_margin B under the hard cap of $total_hard B."

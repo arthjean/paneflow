@@ -146,7 +146,7 @@ for key, occurrences in sorted(found.items()):
         print(
             f"::error file={relative},line={line}::{relative}:{line}: a unit test compares elapsed() or a percentile to a Duration in {current}. "
             "Assert the outcome under a generous timeout and move the latency budget to the perf gates "
-            "(scripts/perf-gates.sh, crates/paneflow-host/tests/persistent_baseline/gates.rs)"
+            "(scripts/perf-gates.sh, crates/paneflow-host/tests/persistent_baseline/gates.rs; RULES.md R2.3)"
         )
 for key, limit in sorted(allowed.items()):
     count = len(found.get(key, []))

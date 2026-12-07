@@ -507,7 +507,7 @@ mod tests {
 
         assert!(
             violations.is_empty(),
-            "alacritty came back into the app crate; Ghostty is the only engine:\n{}",
+            "alacritty came back into the app crate; Ghostty is the only engine (RULES.md R1.1):\n{}",
             violations.join("\n")
         );
     }

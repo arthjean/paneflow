@@ -60,7 +60,7 @@ for file in "${pin_files[@]}"; do
       ./*) continue ;;
     esac
     if ! [[ "$reference" =~ ^([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)(/[A-Za-z0-9_./-]+)?@([0-9a-f]{40})$ ]]; then
-      echo "::error file=$(relative "$file"),line=$line_number::$(relative "$file"):$line_number: action '$reference' must be pinned to a full commit SHA, with the exact version in a trailing comment"
+      echo "::error file=$(relative "$file"),line=$line_number::$(relative "$file"):$line_number: action '$reference' must be pinned to a full commit SHA, with the exact version in a trailing comment (RULES.md R4.5)"
       status=1
       continue
     fi
@@ -269,7 +269,7 @@ for file in "${trace_files[@]}"; do
   job_bounded=0
   close_job() {
     if [ -n "$job" ] && ((job_bounded == 0)); then
-      echo "::error file=$(relative "$file"),line=$job_line::$(relative "$file"):$job_line: job '$job' declares no timeout-minutes; set at most 1.5 times its longest observed run, or 60 for a job with no history"
+      echo "::error file=$(relative "$file"),line=$job_line::$(relative "$file"):$job_line: job '$job' declares no timeout-minutes; set at most 1.5 times its longest observed run, or 60 for a job with no history (RULES.md R4.5)"
       status=1
     fi
     if [ -n "$job" ]; then
