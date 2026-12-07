@@ -2253,134 +2253,6 @@ impl gpui::InputHandler for TerminalInputHandler {
 }
 
 #[cfg(test)]
-mod ime_input_handler_tests {
-    use super::ime_selected_text_range;
-
-    #[test]
-    fn ime_selection_is_disabled_in_alt_screen() {
-        assert!(ime_selected_text_range(true).is_none());
-
-        let selection = ime_selected_text_range(false).expect("normal screen accepts IME");
-        assert_eq!(selection.range, 0..0);
-        assert!(!selection.reversed);
-    }
-}
-
-#[cfg(test)]
-mod block_char_coverage_tests {
-    use super::*;
-
-    #[test]
-    fn original_block_chars_are_single_rect() {
-        for c in [
-            '▀', '▁', '▂', '▃', '▄', '▅', '▆', '▇', '█', '▉', '▊', '▋', '▌', '▍', '▎', '▏', '▐',
-        ] {
-            let rects = block_char_coverages(c)
-                .unwrap_or_else(|| panic!("U+{:04X} '{c}' must be covered", c as u32));
-            assert_eq!(
-                rects.len(),
-                1,
-                "U+{:04X} '{c}' must emit exactly one rect (got {})",
-                c as u32,
-                rects.len(),
-            );
-        }
-    }
-
-    #[test]
-    fn full_block_covers_entire_cell() {
-        let rects = block_char_coverages('█').expect("█ covered");
-        assert_eq!(rects, &[(0.0, 0.0, 1.0, 1.0)]);
-    }
-
-    #[test]
-    fn upper_one_eighth_block_u2594() {
-        let rects = block_char_coverages('▔').expect("▔ covered");
-        assert_eq!(rects.len(), 1);
-        let (x, y, w, h) = rects[0];
-        assert_eq!((x, y), (0.0, 0.0));
-        assert_eq!(w, 1.0);
-        assert!((h - 1.0 / 8.0).abs() < 1e-6, "expected h=1/8, got {h}");
-    }
-
-    #[test]
-    fn single_quadrants_are_one_rect_each() {
-        let cases = [
-            ('▖', (0.0, 0.5, 0.5, 0.5)),
-            ('▗', (0.5, 0.5, 0.5, 0.5)),
-            ('▘', (0.0, 0.0, 0.5, 0.5)),
-            ('▝', (0.5, 0.0, 0.5, 0.5)),
-        ];
-        for (c, expected) in cases {
-            let rects = block_char_coverages(c).unwrap();
-            assert_eq!(rects, &[expected], "U+{:04X} '{c}'", c as u32);
-        }
-    }
-
-    #[test]
-    fn multi_quadrants_emit_two_rects() {
-        for c in ['▙', '▚', '▛', '▜', '▞', '▟'] {
-            let rects = block_char_coverages(c).unwrap();
-            assert_eq!(
-                rects.len(),
-                2,
-                "U+{:04X} '{c}' must emit 2 rects (got {})",
-                c as u32,
-                rects.len(),
-            );
-        }
-    }
-
-    #[test]
-    fn multi_quadrant_diagonals_have_no_overlap_or_gap() {
-        for c in ['▚', '▞'] {
-            let rects = block_char_coverages(c).unwrap();
-            let total_area: f32 = rects.iter().map(|(_, _, w, h)| w * h).sum();
-            assert!(
-                (total_area - 0.5).abs() < 1e-6,
-                "U+{:04X} '{c}' total coverage area = {total_area}, expected 0.5",
-                c as u32,
-            );
-        }
-    }
-
-    #[test]
-    fn three_quadrant_chars_cover_three_quarters_of_cell() {
-        for c in ['▙', '▛', '▜', '▟'] {
-            let rects = block_char_coverages(c).unwrap();
-            let total_area: f32 = rects.iter().map(|(_, _, w, h)| w * h).sum();
-            assert!(
-                (total_area - 0.75).abs() < 1e-6,
-                "U+{:04X} '{c}' total coverage = {total_area}, expected 0.75",
-                c as u32,
-            );
-        }
-    }
-
-    #[test]
-    fn us005_claude_code_codepoints_all_covered() {
-        for c in ['▔', '▖', '▗', '▘', '▝', '▙', '▚', '▛', '▜', '▞', '▟'] {
-            assert!(
-                block_char_coverages(c).is_some(),
-                "U+{:04X} '{c}' must be covered to render Claude Code's banner gap-free",
-                c as u32,
-            );
-        }
-    }
-
-    #[test]
-    fn shaded_and_geometric_blocks_remain_uncovered() {
-        for c in ['░', '▒', '▓', '■', '□', '●', '○'] {
-            assert!(
-                block_char_coverages(c).is_none(),
-                "U+{:04X} '{c}' must NOT be covered (alpha or geometric path)",
-                c as u32,
-            );
-        }
-    }
-}
-
-#[cfg(test)]
 fn hsla_repr(c: Hsla) -> String {
     format!("hsla({:.4},{:.4},{:.4},{:.4})", c.h, c.s, c.l, c.a)
 }
@@ -2533,6 +2405,134 @@ impl LayoutState {
             }
         }
         s
+    }
+}
+
+#[cfg(test)]
+mod ime_input_handler_tests {
+    use super::ime_selected_text_range;
+
+    #[test]
+    fn ime_selection_is_disabled_in_alt_screen() {
+        assert!(ime_selected_text_range(true).is_none());
+
+        let selection = ime_selected_text_range(false).expect("normal screen accepts IME");
+        assert_eq!(selection.range, 0..0);
+        assert!(!selection.reversed);
+    }
+}
+
+#[cfg(test)]
+mod block_char_coverage_tests {
+    use super::*;
+
+    #[test]
+    fn original_block_chars_are_single_rect() {
+        for c in [
+            '▀', '▁', '▂', '▃', '▄', '▅', '▆', '▇', '█', '▉', '▊', '▋', '▌', '▍', '▎', '▏', '▐',
+        ] {
+            let rects = block_char_coverages(c)
+                .unwrap_or_else(|| panic!("U+{:04X} '{c}' must be covered", c as u32));
+            assert_eq!(
+                rects.len(),
+                1,
+                "U+{:04X} '{c}' must emit exactly one rect (got {})",
+                c as u32,
+                rects.len(),
+            );
+        }
+    }
+
+    #[test]
+    fn full_block_covers_entire_cell() {
+        let rects = block_char_coverages('█').expect("█ covered");
+        assert_eq!(rects, &[(0.0, 0.0, 1.0, 1.0)]);
+    }
+
+    #[test]
+    fn upper_one_eighth_block_u2594() {
+        let rects = block_char_coverages('▔').expect("▔ covered");
+        assert_eq!(rects.len(), 1);
+        let (x, y, w, h) = rects[0];
+        assert_eq!((x, y), (0.0, 0.0));
+        assert_eq!(w, 1.0);
+        assert!((h - 1.0 / 8.0).abs() < 1e-6, "expected h=1/8, got {h}");
+    }
+
+    #[test]
+    fn single_quadrants_are_one_rect_each() {
+        let cases = [
+            ('▖', (0.0, 0.5, 0.5, 0.5)),
+            ('▗', (0.5, 0.5, 0.5, 0.5)),
+            ('▘', (0.0, 0.0, 0.5, 0.5)),
+            ('▝', (0.5, 0.0, 0.5, 0.5)),
+        ];
+        for (c, expected) in cases {
+            let rects = block_char_coverages(c).unwrap();
+            assert_eq!(rects, &[expected], "U+{:04X} '{c}'", c as u32);
+        }
+    }
+
+    #[test]
+    fn multi_quadrants_emit_two_rects() {
+        for c in ['▙', '▚', '▛', '▜', '▞', '▟'] {
+            let rects = block_char_coverages(c).unwrap();
+            assert_eq!(
+                rects.len(),
+                2,
+                "U+{:04X} '{c}' must emit 2 rects (got {})",
+                c as u32,
+                rects.len(),
+            );
+        }
+    }
+
+    #[test]
+    fn multi_quadrant_diagonals_have_no_overlap_or_gap() {
+        for c in ['▚', '▞'] {
+            let rects = block_char_coverages(c).unwrap();
+            let total_area: f32 = rects.iter().map(|(_, _, w, h)| w * h).sum();
+            assert!(
+                (total_area - 0.5).abs() < 1e-6,
+                "U+{:04X} '{c}' total coverage area = {total_area}, expected 0.5",
+                c as u32,
+            );
+        }
+    }
+
+    #[test]
+    fn three_quadrant_chars_cover_three_quarters_of_cell() {
+        for c in ['▙', '▛', '▜', '▟'] {
+            let rects = block_char_coverages(c).unwrap();
+            let total_area: f32 = rects.iter().map(|(_, _, w, h)| w * h).sum();
+            assert!(
+                (total_area - 0.75).abs() < 1e-6,
+                "U+{:04X} '{c}' total coverage = {total_area}, expected 0.75",
+                c as u32,
+            );
+        }
+    }
+
+    #[test]
+    fn us005_claude_code_codepoints_all_covered() {
+        for c in ['▔', '▖', '▗', '▘', '▝', '▙', '▚', '▛', '▜', '▞', '▟'] {
+            assert!(
+                block_char_coverages(c).is_some(),
+                "U+{:04X} '{c}' must be covered to render Claude Code's banner gap-free",
+                c as u32,
+            );
+        }
+    }
+
+    #[test]
+    fn shaded_and_geometric_blocks_remain_uncovered() {
+        for c in ['░', '▒', '▓', '■', '□', '●', '○'] {
+            assert!(
+                block_char_coverages(c).is_none(),
+                "U+{:04X} '{c}' must NOT be covered (alpha or geometric path)",
+                c as u32,
+            );
+        }
     }
 }
 

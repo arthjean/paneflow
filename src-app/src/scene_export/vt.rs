@@ -47,12 +47,6 @@ fn sgr(style: &str, bg: Option<&str>) -> String {
     format!("\x1b[{}m", codes.join(";"))
 }
 
-/// Turns one pane of a terminals document into the VT stream that paints it.
-///
-/// A document maps pane names to `{cursor, fills, segments}`: `fills` are
-/// `[row, first, last, "rrggbb"]` background runs and `segments` are
-/// `[row, col, text, style]`, where style lists `b`, `u`, `d` (SGR 2),
-/// `fg=rrggbb` and `p=N` (palette index).
 pub(crate) fn stream(document: &str, name: &str) -> Vec<u8> {
     let doc: Value = serde_json::from_str(document)
         .unwrap_or_else(|error| panic!("terminals document: {error}"));

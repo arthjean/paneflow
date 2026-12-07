@@ -1,7 +1,3 @@
-//! Converts a captured GPUI frame into a `paneflow-scene/1` document: boxes,
-//! shadows, vector paths, text runs and icon references, in the window's
-//! logical pixels, ordered the way GPUI painted them.
-
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use anyhow::Result;
@@ -83,7 +79,6 @@ impl Rect {
     }
 }
 
-/// Rounds to 1/1000 px so the document stays stable and small.
 fn r(value: f32) -> f64 {
     (f64::from(value) * 1000.).round() / 1000.
 }
@@ -124,7 +119,6 @@ fn radii(corners: &gpui::Corners<ScaledPixels>) -> Option<Value> {
         .then(|| json!(values.map(r)))
 }
 
-/// Paint rank of each primitive kind inside one draw order, as GPUI batches them.
 const RANK_SHADOW: u32 = 0;
 const RANK_QUAD: u32 = 1;
 const RANK_PATH: u32 = 2;
@@ -141,9 +135,7 @@ struct Element {
 
 pub(crate) struct Export {
     pub document: Value,
-    /// Icon SVG paths referenced by the document, relative to the app's assets.
     pub icons: Vec<String>,
-    /// Polychrome sprites to crop from the lossless frame: (id, rect in window px).
     pub images: Vec<(String, [f32; 4])>,
     pub report: Vec<String>,
 }
@@ -166,8 +158,6 @@ pub(crate) fn build(input: Input<'_>) -> Result<Export> {
     };
     let mut elements: Vec<Element> = Vec::new();
     let mut report = Vec::new();
-    // `seq` breaks ties inside one draw order and kind: the primitive's index in
-    // GPUI's sorted array, which keeps its insertion order.
     let push = |elements: &mut Vec<Element>, order: u32, rank: u32, seq: usize, value: Value| {
         elements.push(Element {
             order,
@@ -180,7 +170,6 @@ pub(crate) fn build(input: Input<'_>) -> Result<Export> {
         (!mask.contains(extent)).then(|| mask.json())
     };
 
-    // ---- shadows ----
     for (seq, shadow) in input.scene.shadows.iter().enumerate() {
         let mask = Rect::new(&shadow.content_mask.bounds, input.inset).intersect(&window);
         let bounds = Rect::new(&shadow.bounds, input.inset);
@@ -207,7 +196,6 @@ pub(crate) fn build(input: Input<'_>) -> Result<Export> {
         );
     }
 
-    // ---- quads: undo GPUI's interior + strips split ----
     struct Piece {
         order: u32,
         bounds: Rect,
@@ -233,7 +221,6 @@ pub(crate) fn build(input: Input<'_>) -> Result<Export> {
             && quad.border_widths.left.0 <= EPS
     };
     let bits = |rect: &Rect| [rect.x, rect.y, rect.w, rect.h].map(f32::to_bits);
-    // Shaped strips of one quad share everything but their mask.
     let mut shaped: BTreeMap<String, (u32, usize, Rect, Rect, gpui::Quad)> = BTreeMap::new();
     let mut shaped_bounds: HashMap<[u32; 4], Vec<String>> = HashMap::new();
     for (seq, piece) in pieces.iter().enumerate() {
@@ -306,8 +293,6 @@ pub(crate) fn build(input: Input<'_>) -> Result<Export> {
             continue;
         }
         if plain(&piece.quad) {
-            // The interior of a shaped quad is redrawn by the merged quad, which
-            // must then paint as early as that interior did.
             let owner = shaped_bounds.get(&bits(&piece.bounds)).and_then(|keys| {
                 keys.iter()
                     .find(|key| {
@@ -323,7 +308,6 @@ pub(crate) fn build(input: Input<'_>) -> Result<Export> {
                 merged_strips += 1;
                 continue;
             }
-            // A clipped rectangle is just a smaller rectangle.
             push(
                 &mut elements,
                 piece.order,
@@ -352,7 +336,6 @@ pub(crate) fn build(input: Input<'_>) -> Result<Export> {
         shaped.len()
     ));
 
-    // ---- vector paths ----
     for (seq, path) in input.scene.paths.iter().enumerate() {
         let mut paints: Vec<PathPaint> = Vec::new();
         let mut curves: Vec<PathCurve> = Vec::new();
@@ -389,7 +372,6 @@ pub(crate) fn build(input: Input<'_>) -> Result<Export> {
         );
     }
 
-    // ---- underlines ----
     for (seq, underline) in input.scene.underlines.iter().enumerate() {
         let bounds = Rect::new(&underline.bounds, input.inset);
         let mask = Rect::new(&underline.content_mask.bounds, input.inset).intersect(&window);
@@ -412,7 +394,6 @@ pub(crate) fn build(input: Input<'_>) -> Result<Export> {
         );
     }
 
-    // ---- monochrome sprites: glyphs become text runs, SVG tiles become icons ----
     let mut hits = Vec::new();
     let mut icons: Vec<String> = Vec::new();
     let mut unmapped = 0usize;
@@ -474,7 +455,6 @@ pub(crate) fn build(input: Input<'_>) -> Result<Export> {
         push(&mut elements, run.order, RANK_MONO, run.seq, run.value);
     }
 
-    // ---- polychrome sprites: cropped from the lossless frame ----
     let mut images = Vec::new();
     for (seq, sprite) in input.scene.polychrome.iter().enumerate() {
         let bounds = Rect::new(&sprite.bounds, input.inset);
@@ -567,7 +547,6 @@ pub(crate) fn build(input: Input<'_>) -> Result<Export> {
 }
 
 fn path_order(path: &gpui::PaintedPath) -> u32 {
-    // `order` is private on `PaintedPath`; its Debug output starts with it.
     let debug = format!("{path:?}");
     debug
         .split("order: ")
@@ -577,7 +556,6 @@ fn path_order(path: &gpui::PaintedPath) -> u32 {
         .unwrap_or(0)
 }
 
-/// Rebuilds closed SVG contours from GPUI's downward-oriented monotone curves.
 fn svg_path(curves: &[PathCurve], inset: f32) -> (String, usize) {
     type P = (f32, f32);
     let mut seen = HashSet::new();
@@ -630,8 +608,6 @@ fn svg_path(curves: &[PathCurve], inset: f32) -> (String, usize) {
                     current = segments[next];
                 }
                 None => {
-                    // Horizontal edges carry no winding and may be absent: bridge
-                    // to the closest unused start, else close the contour.
                     let next = (0..segments.len()).filter(|&i| !used[i]).min_by(|&a, &b| {
                         let da = (segments[a].0.0 - end.0).hypot(segments[a].0.1 - end.1);
                         let db = (segments[b].0.0 - end.0).hypot(segments[b].0.1 - end.1);
@@ -675,16 +651,11 @@ struct Hit {
     ink: Rect,
 }
 
-/// A layout matched against a row of glyph sprites.
 struct Match<'a> {
     layout: &'a RecordedLayout,
-    /// Indices of the layout's inked glyphs that matched, in order.
     inked: Vec<usize>,
-    /// The sprites they matched, in the same order.
     taken: Vec<usize>,
-    /// The terminal cell pitch, when the glyphs sit on a cell grid.
     pitch: Option<f32>,
-    /// Whether some of the layout's glyphs fall outside the content mask.
     clipped: bool,
 }
 
@@ -694,16 +665,12 @@ struct Run {
     value: Value,
 }
 
-/// Whether a shaped glyph leaves ink. Whitespace and ligature spacers do not,
-/// so GPUI paints no sprite for them.
 struct Ink<'a> {
     text: &'a SpyTextSystem,
     cache: std::cell::RefCell<HashMap<(usize, u32, u32), Option<Rect>>>,
 }
 
 impl Ink<'_> {
-    /// The glyph's raster bounds relative to its origin on the baseline, or
-    /// `None` when it leaves no ink.
     fn raster(&self, layout: &RecordedLayout, k: usize) -> Option<Rect> {
         let glyph = &layout.glyphs[k];
         if layout.text[glyph.index..]
@@ -752,10 +719,7 @@ impl Ink<'_> {
     }
 }
 
-/// Pairs glyph sprites with the line layouts the text system shaped, so each
-/// run keeps its exact string (ligatures, repeated spaces) and origin.
 fn text_runs(hits: &[Hit], layouts: &[RecordedLayout], text: &SpyTextSystem) -> (Vec<Run>, String) {
-    // Unique layouts, longest first so short ones never steal a long line's glyphs.
     let mut unique: Vec<&RecordedLayout> = Vec::new();
     let mut seen = HashSet::new();
     for layout in layouts {
@@ -779,9 +743,6 @@ fn text_runs(hits: &[Hit], layouts: &[RecordedLayout], text: &SpyTextSystem) -> 
     };
     let inked_of: Vec<Vec<usize>> = unique.iter().map(|layout| ink.inked(layout)).collect();
 
-    // Rows: glyphs sharing a baseline and a size, left to right. A glyph
-    // painted again at the same spot (a sticky header over its row) goes to
-    // the next layer of the row, so each pass matches as its own line.
     let mut rows: BTreeMap<(i64, u32, usize), Vec<usize>> = BTreeMap::new();
     let mut repeats: HashMap<(i64, u32, u32, usize, u32), usize> = HashMap::new();
     for (index, hit) in hits.iter().enumerate() {
@@ -825,7 +786,6 @@ fn text_runs(hits: &[Hit], layouts: &[RecordedLayout], text: &SpyTextSystem) -> 
                 {
                     continue;
                 }
-                // Count how many inked glyphs line up with the row from here.
                 let mut taken = Vec::new();
                 for (offset, &k) in inked.iter().enumerate() {
                     let Some(&hit_index) = row.get(at + offset) else {
@@ -842,7 +802,6 @@ fn text_runs(hits: &[Hit], layouts: &[RecordedLayout], text: &SpyTextSystem) -> 
                     continue;
                 }
                 let complete = taken.len() == inked.len();
-                // A truncated match only counts when the rest is clipped away.
                 if !complete {
                     let last = &hits[*taken.last().unwrap_or(&row[at])];
                     let clipped = last.ink.right() >= last.mask.right() - 1.;
@@ -854,7 +813,6 @@ fn text_runs(hits: &[Hit], layouts: &[RecordedLayout], text: &SpyTextSystem) -> 
                 let Some(pitch) = fit else {
                     continue;
                 };
-                // On a tie a complete line beats a longer one cut short.
                 if best.as_ref().is_none_or(|best| {
                     taken.len() > best.taken.len()
                         || (taken.len() == best.taken.len() && complete && best.clipped)
@@ -886,8 +844,6 @@ fn text_runs(hits: &[Hit], layouts: &[RecordedLayout], text: &SpyTextSystem) -> 
             at += count;
         }
     }
-    // A run with a single inked glyph shows no grid; give it the cell pitch
-    // other runs of its font and size sit on, if any do.
     let mut grid: HashMap<(usize, u32), f32> = HashMap::new();
     let key = |found: &Match<'_>| {
         (
@@ -913,8 +869,6 @@ fn text_runs(hits: &[Hit], layouts: &[RecordedLayout], text: &SpyTextSystem) -> 
         hits.len(),
         orphans.len()
     );
-    // One line per stretch of orphans on a baseline.
-    // Keyed by (baseline, font, size): leftmost x, rightmost x, glyph ids.
     type Stretch = (f32, f32, Vec<u32>);
     let mut stretches: BTreeMap<(i64, usize, u32), Stretch> = BTreeMap::new();
     for &orphan in &orphans {
@@ -936,9 +890,6 @@ fn text_runs(hits: &[Hit], layouts: &[RecordedLayout], text: &SpyTextSystem) -> 
     (runs, stats)
 }
 
-/// Checks the hits' x positions against the layout. Returns `Some(None)` when they
-/// follow the shaped advances, `Some(Some(pitch))` when they sit on a fixed cell
-/// grid (the terminal re-aligns glyphs to cells), `None` when neither fits.
 fn placement(
     layout: &RecordedLayout,
     inked: &[usize],
@@ -968,11 +919,6 @@ fn placement(
     grid.then_some(Some(pitch))
 }
 
-/// Matches a line the content mask cuts through: GPUI skips every glyph
-/// whose ink falls outside the mask, so a row clipped at the bottom keeps
-/// only its descenders and a long line loses its tail. Places `layout` so
-/// that one of its glyphs is the sprite at `row[at]`, then requires the
-/// sprites that follow to be exactly the glyphs whose ink meets the mask.
 fn masked_match<'a>(
     layout: &'a RecordedLayout,
     inked: &[usize],
@@ -992,9 +938,6 @@ fn masked_match<'a>(
             continue;
         }
         let origin = first.x - glyph.x;
-        // The ink each glyph would leave inside the mask. GPUI culls with the
-        // bounds of the subpixel variant it rasterizes, which can differ from
-        // these by a pixel, so a glyph that barely reaches in may be absent.
         let reach: Vec<(usize, Rect)> = inked
             .iter()
             .filter_map(|&k| {
@@ -1069,10 +1012,7 @@ fn split_runs(
             layout.text.len()
         }
     };
-    // Proportional text: refine the line origin from every glyph, each of which
-    // GPUI quantized to a quarter pixel.
     let origin = pitch.is_none().then(|| {
-        // In glyph order, so the float sum is the same on every run.
         let deltas: Vec<f32> = inked
             .iter()
             .zip(taken.iter())
@@ -1086,8 +1026,6 @@ fn split_runs(
     let flush = |runs: &mut Vec<Run>, floor: usize, from: usize, to: usize| {
         let lead = hit_of[&from];
         let hit = &hits[lead];
-        // A ligature starts with spacer glyphs that leave no ink (JetBrains
-        // Mono draws `<=` as a spacer then the ligature); keep them in the run.
         let mut first = from;
         while first > floor
             && !hit_of.contains_key(&(first - 1))
@@ -1141,10 +1079,6 @@ fn split_runs(
             }),
         });
     };
-    // cosmic-text shapes each word on its own, so proportional text carries
-    // no kerning across a break opportunity (after `/`, say) while a browser
-    // kerns the whole run. Such text splits into one run per word, each at
-    // the origin GPUI gave it. Monospace text has no kerning to lose.
     let words: HashSet<usize> = if pitch.is_none() && !is_monospace(text, glyphs[inked[0]].font_id)
     {
         unicode_linebreak::linebreaks(&layout.text)
@@ -1180,8 +1114,6 @@ fn split_runs(
     runs
 }
 
-/// The advance the browser will use between two monospace glyphs of this layout.
-/// Whether every glyph of the font has the same advance.
 fn is_monospace(text: &SpyTextSystem, font_id: usize) -> bool {
     let advance = |ch| {
         let glyph = text.glyph_for_char(FontId(font_id), ch)?;

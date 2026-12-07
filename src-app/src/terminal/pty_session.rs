@@ -1077,6 +1077,13 @@ fn is_executable_path_title(title: &str) -> bool {
             .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
 }
 
+impl Drop for TerminalState {
+    fn drop(&mut self) {
+        self.ghostty.shutdown();
+        self.child_pid = 0;
+    }
+}
+
 #[cfg(all(test, windows))]
 mod title_filter_tests {
     use super::is_executable_path_title;
@@ -1091,13 +1098,6 @@ mod title_filter_tests {
         assert!(!is_executable_path_title(r"C:\dev\paneflow"));
         assert!(!is_executable_path_title(""));
         assert!(!is_executable_path_title("pwsh.exe"));
-    }
-}
-
-impl Drop for TerminalState {
-    fn drop(&mut self) {
-        self.ghostty.shutdown();
-        self.child_pid = 0;
     }
 }
 

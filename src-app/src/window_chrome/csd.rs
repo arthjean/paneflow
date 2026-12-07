@@ -607,6 +607,25 @@ pub(crate) fn window_button_label(button: WindowButton, is_maximized: bool) -> &
 }
 
 #[cfg(test)]
+thread_local! {
+    static DECORATIONS_OVERRIDE: std::cell::Cell<Option<Decorations>> =
+        const { std::cell::Cell::new(None) };
+}
+
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn override_decorations_for_test(decorations: Option<Decorations>) {
+    DECORATIONS_OVERRIDE.set(decorations);
+}
+
+pub(crate) fn decorations(window: &gpui::Window) -> Decorations {
+    #[cfg(test)]
+    if let Some(decorations) = DECORATIONS_OVERRIDE.get() {
+        return decorations;
+    }
+    window.window_decorations()
+}
+
+#[cfg(test)]
 mod tests {
     use super::{
         ClientDecorationGeometry, WindowOutline, client_content_frame, client_frame,
@@ -870,23 +889,4 @@ mod tests {
             (px(0.0), Corners::default())
         );
     }
-}
-
-#[cfg(test)]
-thread_local! {
-    static DECORATIONS_OVERRIDE: std::cell::Cell<Option<Decorations>> =
-        const { std::cell::Cell::new(None) };
-}
-
-#[cfg(all(test, target_os = "linux"))]
-pub(crate) fn override_decorations_for_test(decorations: Option<Decorations>) {
-    DECORATIONS_OVERRIDE.set(decorations);
-}
-
-pub(crate) fn decorations(window: &gpui::Window) -> Decorations {
-    #[cfg(test)]
-    if let Some(decorations) = DECORATIONS_OVERRIDE.get() {
-        return decorations;
-    }
-    window.window_decorations()
 }

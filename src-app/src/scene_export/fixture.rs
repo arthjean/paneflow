@@ -23,11 +23,8 @@ pub(crate) struct WorkspaceSpec {
     pub expanded: bool,
 }
 
-/// The pane tree of the active workspace's tab.
 pub(crate) enum Layout {
-    /// One pane.
     Single(PaneSpec),
-    /// A pane on the left, and a column of two on the right.
     LeftAndColumn {
         left: PaneSpec,
         top: PaneSpec,
@@ -39,7 +36,6 @@ pub(crate) struct WindowFixture {
     pub workspaces: Vec<WorkspaceSpec>,
     pub active: usize,
     pub layout: Layout,
-    /// Index, in layout order, of the pane that holds focus.
     pub focused: usize,
 }
 

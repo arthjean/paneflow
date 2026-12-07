@@ -1234,8 +1234,6 @@ impl PaneFlowApp {
 
 #[cfg(all(test, target_os = "linux"))]
 impl PaneFlowApp {
-    /// Opens the unified Changes tab on `cwd` at `width`, settled: no
-    /// reveal animation and no checkout picker.
     pub(crate) fn open_diff_dock_for_test(
         &mut self,
         cwd: String,
@@ -1251,8 +1249,6 @@ impl PaneFlowApp {
         self.diff_dock.reveal_animation = None;
     }
 
-    /// The dock's build outcome once it has landed: its file paths, or the
-    /// error it shows.
     pub(crate) fn diff_dock_outcome_for_test(&self) -> Option<Result<Vec<String>, String>> {
         let data = self.diff_dock.data.as_ref()?;
         if data.loading {
@@ -1264,8 +1260,6 @@ impl PaneFlowApp {
         })
     }
 
-    /// Collapses every file but `open`, then scrolls so that `top`'s header
-    /// sits `past` pixels above the top of the dock body.
     pub(crate) fn frame_diff_dock_for_test(
         &mut self,
         open: &str,
