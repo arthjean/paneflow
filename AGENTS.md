@@ -24,7 +24,8 @@ cargo deny check advisories licenses sources        # only when dependencies cha
 bash scripts/check-workflows.sh                     # when .github/** changes: every action pinned to a commit SHA (checked through gh when it is authenticated), no shell xtrace, cache saved from main only, a timeout on every job, no retired or floating runner image, every cited script present and checked out before its call, release.yml at 400 lines or fewer with secrets mapped by name
 uvx zizmor@1.32.0 --config .github/zizmor.yml --min-severity high .github   # when .github/** changes: the Workflow audit job; set GH_TOKEN for the online audits
 bash scripts/test-ci-scripts.sh                     # when a CI script changes: runs the scripts against fixtures
-bash scripts/check-test-wallclock.sh                # when a test changes: no new wall-clock budget
+bash scripts/check-test-wallclock.sh                # when a test changes: no new wall-clock budget, and the allowlist never above origin/main's
+bash scripts/check-source-hygiene.sh                # before every commit: no comment in Rust, shell or PowerShell, nothing after a test module
 cargo nextest run --manifest-path crates/paneflow-browser-host/Cargo.toml --locked --profile ci   # when the browser host or a crate it depends on changes, after scripts/fetch-cef.sh; fmt --check and clippy --all-targets --locked run against the same manifest
 bash scripts/sandbox-matrix.sh                      # when crates/paneflow-host/src/sandbox/** changes: the sandbox tests on each distribution's own kernel, in throwaway KVM machines (Linux host with /dev/kvm and podman; about 10 minutes)
 bash scripts/sandbox-matrix.sh --suite identity     # when crates/paneflow-peer/** or crates/paneflow-host/src/peer.rs changes: the caller identity tests on Ubuntu 22.04 (5.15, the SO_PEERCRED fallback) and 24.04 (6.8, SO_PEERPIDFD), plain and with /proc hidepid=2
@@ -57,14 +58,15 @@ copy its upstream `rustfmt.toml` rather than reformatting upstream text.
 CI keeps every cargo invocation `--locked`. Never commit a change that requires
 a lockfile update you did not also commit.
 
-## `#[cfg(windows)]` code is only linted by the Windows leg
+## OS-gated code is only linted by its own leg
 
 Local `cargo clippy --workspace --all-targets` runs on the host target, so every
 item behind `#[cfg(windows)]` is compiled out and never linted. The same holds
 for the `Style (fmt + clippy)` and `Tests (Linux x86_64)` jobs. Windows-gated
 code is first seen by the `Windows x86_64 libghostty check` job in
 `.github/workflows/run_tests.yml`, which clippies
-`--target x86_64-pc-windows-msvc` with `-D warnings`.
+`--target x86_64-pc-windows-msvc` with `-D warnings`, and
+`#[cfg(target_os = "macos")]` code by the `macOS aarch64 smoke build` job.
 
 Every clippy gate in `run_tests.yml` passes `--all-targets`. Do not drop it:
 without it Cargo strips `#[cfg(test)]` before the HIR, so no `mod tests` is
@@ -80,13 +82,14 @@ burned two Windows runs on 2026-08-26 (`e61cb61`, `b5e1139`) over two
 `#[cfg(windows)]` helpers appended past `mod tests` in
 `src-app/src/agent_launcher.rs`; the fix, `8022f08`, was a pure code move.
 
-You cannot reproduce this on Linux, not even with a cross
+You cannot reproduce the lint on Linux, not even with a cross
 `cargo clippy --target x86_64-pc-windows-msvc`: the target build of
-`paneflow-app` needs `windows.h` and `llvm-rc` through GPUI. Read the file's
-item order instead, and treat any file containing a `mod tests` as having a hard
-boundary after which nothing else may be declared. Where an item genuinely must
-follow the test module, add an `#[allow(clippy::items_after_test_module,
-reason = "...")]` on the module.
+`paneflow-app` needs `windows.h` and `llvm-rc` through GPUI. The lint also
+misses cases R6.3 forbids: it recognizes only a module whose cfg is exactly
+`#[cfg(test)]`, and stays silent when the item that follows is a `mod` or comes
+from a macro. `scripts/check-source-hygiene.sh`, run by `Style (fmt + clippy)`,
+reads the item order of every Rust file on any host and fails on anything
+declared after a module whose cfg includes `test`, whatever the cfgs.
 
 ## Unit tests assert outcomes, perf gates own latency
 
@@ -104,7 +107,9 @@ macOS and 4-vCPU Windows runners.
 `scripts/check-test-wallclock.sh`, run by `Style (fmt + clippy)`, fails on any
 new assertion that compares `elapsed()`, or a percentile such as `p95(...)`,
 to a `Duration` in test code. The existing ones are counted per test function
-in `scripts/wallclock-allowlist.txt`, and an entry may only go down.
+in `scripts/wallclock-allowlist.txt`, and an entry may only go down: the
+script compares the allowlist with the one on `origin/main`
+(`WALLCLOCK_BASE_REF` names another ref), and CI fetches `main` before it runs.
 
 CI runs the tests with `cargo nextest run --profile ci`: one process per test,
 a 300 s timeout per test, and the JUnit report uploaded as `test-results-<leg>`
@@ -350,8 +355,9 @@ included, before you report the work done.
 ## No comments in source code
 
 R6.1 holds because agent-written comments drift from the code they describe.
-The shim's install notice is the three lines at the top of
-`crates/paneflow-shim/assets/*.ts`. Text a tool consumes stays code, so clap
+`scripts/check-source-hygiene.sh` enforces it on Rust, shell (extensionless
+scripts with a shell shebang included) and PowerShell, and skips `vendor/`,
+`crates/*/vendor/` and `native/`. Text a tool consumes stays code, so clap
 help lives in `#[command(about = ...)]` and `#[arg(help = ...)]` attributes,
 never in `///`. Generated bindings under `native/libghostty/` keep whatever
 bindgen emits. Vendored crates under `vendor/` keep their upstream text; before
