@@ -1325,36 +1325,6 @@ pub fn close_teardown(
     outcome
 }
 
-#[cfg(any(test, feature = "test-support"))]
-#[allow(
-    clippy::panic,
-    clippy::unwrap_used,
-    clippy::expect_used,
-    reason = "test fixtures fail the test that calls them"
-)]
-pub mod test_support {
-    use std::path::PathBuf;
-    use std::sync::{Mutex, MutexGuard};
-
-    static ROOT_LOCK: Mutex<()> = Mutex::new(());
-
-    pub struct RootGuard {
-        _lock: MutexGuard<'static, ()>,
-    }
-
-    impl Drop for RootGuard {
-        fn drop(&mut self) {
-            super::set_worktrees_root(None);
-        }
-    }
-
-    pub fn scoped_root(dir: PathBuf) -> RootGuard {
-        let lock = ROOT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        super::set_worktrees_root(Some(dir));
-        RootGuard { _lock: lock }
-    }
-}
-
 const OWNER_MARKER_FILE: &str = "paneflow-owner";
 const LEGACY_OWNER_MARKER_FILE: &str = ".paneflow-worktree";
 
@@ -1518,6 +1488,36 @@ pub fn record(
         branch: branch.to_string(),
         teardown,
     })
+}
+
+#[cfg(any(test, feature = "test-support"))]
+#[allow(
+    clippy::panic,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "test fixtures fail the test that calls them"
+)]
+pub mod test_support {
+    use std::path::PathBuf;
+    use std::sync::{Mutex, MutexGuard};
+
+    static ROOT_LOCK: Mutex<()> = Mutex::new(());
+
+    pub struct RootGuard {
+        _lock: MutexGuard<'static, ()>,
+    }
+
+    impl Drop for RootGuard {
+        fn drop(&mut self) {
+            super::set_worktrees_root(None);
+        }
+    }
+
+    pub fn scoped_root(dir: PathBuf) -> RootGuard {
+        let lock = ROOT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        super::set_worktrees_root(Some(dir));
+        RootGuard { _lock: lock }
+    }
 }
 
 #[cfg(test)]

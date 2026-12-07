@@ -1,20 +1,4 @@
 #!/bin/sh
-# Debian `postinst` maintainer script - runs after the package payload is
-# unpacked. Wires /etc/apt/sources.list.d/paneflow.list at `pkg.paneflow.dev`
-# so subsequent `apt upgrade paneflow` pulls new releases automatically
-# (US-016).
-#
-# Guardrails (learned from the Cursor .deb `apt update` breakage):
-#
-#  - Idempotent: a pre-existing `paneflow.list` is left alone. Users who
-#    point at a private mirror must keep their edits across reinstalls.
-#  - No network key fetch in maintainer scripts: the ASCII-armored
-#    release key is shipped in the package payload and referenced through
-#    signed-by. If the key is missing, the package is malformed and we fail
-#    before writing a broken apt source.
-#  - Pure /bin/sh (no bashisms) - Debian Policy §4.9 and Ubuntu `dash`
-#    compatibility.
-
 set -e
 
 KEYRING=/usr/share/keyrings/paneflow-archive.asc
@@ -24,28 +8,12 @@ LEGACY_APPARMOR_PROFILE=/etc/apparmor.d/paneflow-browser-host
 
 case "$1" in
 configure)
-    # --- GPG keyring ---------------------------------------------------
-    # The keyring is a package asset, installed before this script runs.
-    # APT supports ASCII-armored keyrings in signed-by paths on Debian 11+
-    # and Ubuntu 22.04+, which are the supported package floors here.
     if [ ! -s "$KEYRING" ]; then
         echo "PaneFlow: package keyring missing at $KEYRING; refusing to write apt source" >&2
         exit 1
     fi
 
-    # --- Sources file --------------------------------------------------
-    # Note on upgrade paths: a future release that moves `pkg.paneflow.dev`
-    # to a new URL cannot repoint existing installs through this script -
-    # the `[ ! -f "$SOURCES" ]` guard is strict so we never clobber a
-    # user-customized mirror, and that same guard blocks our own URL
-    # migrations. Such a migration will require either (a) a one-shot
-    # `preinst` that removes the old file only if it matches the exact
-    # previous canonical content, or (b) an in-release-notes manual
-    # `rm /etc/apt/sources.list.d/paneflow.list && apt install …` instruction.
     if [ ! -f "$SOURCES" ]; then
-        # The `signed-by=…` form is the post-`apt-key`-deprecation way to
-        # pin a repo to a specific keyring. Debian Policy 12/Ubuntu 22.04+
-        # require this; systems as old as Debian 11 also accept it.
         echo "$REPO_LINE" > "$SOURCES"
         chmod 644 "$SOURCES"
     fi
@@ -57,20 +25,6 @@ configure)
         rm -f "$LEGACY_APPARMOR_PROFILE"
     fi
 
-    # --- Icon + desktop cache refresh ----------------------------------
-    # Without this, the freedesktop hicolor icon cache under
-    # /usr/share/icons/hicolor/icon-theme.cache and the application DB
-    # under /usr/share/applications/mimeinfo.cache keep pointing at the
-    # previous version's artwork, so GNOME Shell / KDE Plasma / docks /
-    # launchers keep showing stale icons after `apt upgrade paneflow`
-    # even though the new PNGs are already on disk.
-    #
-    # Both commands are safe to re-run on every install and every
-    # upgrade: they rebuild deterministically from the current
-    # filesystem state. The `|| true` guard keeps the transaction
-    # green on minimal Debian installs (server, some containers)
-    # that don't ship these tools - the icons still work on any
-    # desktop environment because the caches get rebuilt lazily.
     if command -v gtk-update-icon-cache >/dev/null 2>&1; then
         gtk-update-icon-cache -q -f /usr/share/icons/hicolor >/dev/null 2>&1 || true
     fi
@@ -80,13 +34,9 @@ configure)
     ;;
 
 abort-upgrade|abort-deconfigure|abort-remove)
-    # Rollback hooks - nothing to undo (file creations are idempotent
-    # and will be re-tried on the next successful install).
     ;;
 
 *)
-    # Unknown action - exit 0 for forward compatibility with future
-    # dpkg actions rather than hard-failing the install.
     ;;
 esac
 

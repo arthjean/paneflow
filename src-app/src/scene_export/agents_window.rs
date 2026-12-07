@@ -16,7 +16,6 @@ fn workspace(
 
 const TERMINALS: &str = include_str!("agents_window.terminals.json");
 
-/// Columns and rows of the Claude Code, shell and fx panes at 1893x1165.
 pub(crate) const GRIDS: [(usize, usize); 3] = [(70, 48), (70, 23), (70, 23)];
 
 pub(crate) fn fixture() -> WindowFixture {

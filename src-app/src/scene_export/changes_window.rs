@@ -1,8 +1,3 @@
-//! The Changes window: a Claude Code session beside the diff dock, which
-//! reads a real repository. The repository is rebuilt from a local clone of
-//! github.com/arthjean/claude-agent-sdk-rust as the working tree it held
-//! while EP-010 was certified: HEAD at `BASE`, files at `WORK`, uncommitted.
-
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, anyhow, ensure};
@@ -11,20 +6,13 @@ use super::fixture::{Layout, PaneSpec, WindowFixture, WorkspaceSpec};
 
 const TERMINALS: &str = include_str!("changes_window.terminals.json");
 
-/// The commit the working tree is compared against.
 const BASE: &str = "9ee6e19";
-/// The commit whose files make up the uncommitted working tree.
 const WORK: &str = "5692fff";
 
-/// Columns and rows of the Claude Code pane at 1893x1165.
 pub(crate) const GRIDS: [(usize, usize); 1] = [(75, 48)];
 
-/// Preferred width of the dock.
 pub(crate) const DOCK_WIDTH: f32 = 682.;
-/// The file whose diff is open; every other file is collapsed.
 pub(crate) const OPEN_FILE: &str = "xtask/src/parity/mod.rs";
-/// The file header at the top of the dock body, and how far it is scrolled
-/// past the top edge.
 pub(crate) const TOP_FILE: (&str, f32) = ("xtask/src/differential/coverage.rs", 18.);
 
 fn git(repo: &Path, args: &[&str]) -> Result<()> {
@@ -35,7 +23,6 @@ fn git(repo: &Path, args: &[&str]) -> Result<()> {
     Ok(())
 }
 
-/// Recreates the repository under `out` and returns its path.
 pub(crate) fn repository(out: &Path) -> Result<PathBuf> {
     let source = std::env::var_os("PANEFLOW_SCENE_SDK_REPO")
         .map(PathBuf::from)

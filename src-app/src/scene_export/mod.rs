@@ -40,8 +40,6 @@ fn isolate_home(out: &std::path::Path) -> Result<()> {
     Ok(())
 }
 
-/// The exports share process-wide state (the config home, the decorations
-/// override), so they run one at a time.
 static EXCLUSIVE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[test]
@@ -80,7 +78,6 @@ fn export_changes_window() -> Result<()> {
                     app.open_diff_dock_for_test(cwd.clone(), changes_window::DOCK_WIDTH, cx)
                 })
             })?;
-            // The dock builds on a background thread with the git CLI.
             let started = std::time::Instant::now();
             let paths = loop {
                 cx.run_until_parked();
@@ -109,9 +106,6 @@ fn export_changes_window() -> Result<()> {
     )
 }
 
-/// Mounts `fixture` in a headless Paneflow window, lets `stage` finish
-/// setting it up, then writes the frame and its scene document to
-/// `out/name`.
 fn export(
     out: &std::path::Path,
     name: &str,
@@ -167,8 +161,6 @@ fn export(
     stage(&mut cx, window)?;
     cx.update_window(window.into(), |_, window, _| window.refresh())?;
     cx.run_until_parked();
-    // The VT streams place text by column, so they only hold on the grids
-    // they were written for.
     cx.update(|cx| -> Result<()> {
         anyhow::ensure!(
             mounted.terminals.len() == grids.len(),
@@ -202,7 +194,6 @@ fn export(
             terminal.update(cx, |view, cx| view.apply_backend_wakeup(cx));
         }
     });
-    // Unfocused panes fade their dim layer in on the simulated clock.
     for _ in 0..3 {
         cx.update_window(window.into(), |_, window, _| window.refresh())?;
         cx.run_until_parked();
