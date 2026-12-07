@@ -1751,6 +1751,9 @@ impl Session {
             return;
         }
         let before = self.descendants_unresolved;
+        if self.process_tree.snapshot_failed() {
+            self.process_tree.discover();
+        }
         self.refresh_descendants();
         if self.descendants_unresolved == 0 {
             if before > 0 || !self.exit_published {
