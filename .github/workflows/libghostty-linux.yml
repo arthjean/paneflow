@@ -320,14 +320,14 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@fa04a1451ff1842e2626ccb99004d0195b455a88
         with:
-          toolchain: nightly-2026-07-14
+          toolchain: nightly-2026-11-20
       - name: Install pinned cargo-fuzz
         run: cargo install cargo-fuzz --version 0.12.0 --locked
       - uses: ./.github/actions/fetch-libghostty
       - name: Run bounded native fuzz target
         env:
           FUZZ_SECONDS: ${{ github.event_name == 'schedule' && '1800' || '60' }}
-          RUSTUP_TOOLCHAIN: nightly-2026-07-14
+          RUSTUP_TOOLCHAIN: nightly-2026-11-20
         run: cargo fuzz run "${{ matrix.target }}" -- -max_total_time="$FUZZ_SECONDS"
 
   distro-smoke:
