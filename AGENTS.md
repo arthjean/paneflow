@@ -26,10 +26,8 @@ uvx zizmor@1.32.0 --config .github/zizmor.yml --min-severity high .github   # wh
 bash scripts/test-ci-scripts.sh                     # when a CI script changes: runs the scripts against fixtures
 bash scripts/check-test-wallclock.sh                # when a test changes: no new wall-clock budget, and the allowlist never above origin/main's
 bash scripts/check-source-hygiene.sh                # before every commit: no comment in Rust, shell or PowerShell, nothing after a test module
-cargo nextest run --manifest-path crates/paneflow-browser-host/Cargo.toml --locked --profile ci   # when the browser host or a crate it depends on changes, after scripts/fetch-cef.sh; fmt --check and clippy --all-targets --locked run against the same manifest
 bash scripts/sandbox-matrix.sh                      # when crates/paneflow-host/src/sandbox/** changes: the sandbox tests on each distribution's own kernel, in throwaway KVM machines (Linux host with /dev/kvm and podman; about 10 minutes)
 bash scripts/sandbox-matrix.sh --suite identity     # when crates/paneflow-peer/** or crates/paneflow-host/src/peer.rs changes: the caller identity tests on Ubuntu 22.04 (5.15, the SO_PEERCRED fallback) and 24.04 (6.8, SO_PEERPIDFD), plain and with /proc hidepid=2
-bash scripts/sandbox-matrix.sh --suite runtime-package --runtime-deb <paneflow-browser-runtime-<version>_*.deb>   # when packaging/browser-runtime/** or scripts/package-browser-runtime.sh changes: on Ubuntu 24.04 the package's AppArmor profile loads, a copy under the home gets no user namespace, and purging the package unloads the profile
 ```
 
 **`cargo fmt --check` before every `git commit` and every `git push` that
@@ -160,46 +158,6 @@ the two you did.
   vocabulary. A guard test
   (`terminal/types.rs::alacritty_is_absent_from_the_app_crate`) fails if a
   second engine reappears.
-- **Chromium lives in one crate outside the workspace (R1.2, R1.3).** CEF is linked only by
-  `crates/paneflow-browser-host`, which `Cargo.toml` excludes from the
-  workspace: it has its own lockfile, its own `.config/nextest.toml` and its
-  own CI job, `Browser host (Linux x86_64)`. `scripts/fetch-cef.sh` places the
-  archive pinned by `native/cef/manifest.toml` and unpacks it where
-  `.cargo/config.toml` points `CEF_PATH`. The host patches in a vendored
-  `download-cef` (`crates/paneflow-browser-host/vendor/`, see its manifest
-  header) that refuses to download, so a build without the archive fails
-  naming `scripts/fetch-cef.sh` instead of fetching one the manifest does not
-  pin. The window talks to the host only
-  through `crates/paneflow-browser-proto` and `crates/paneflow-browser-client`,
-  and a guard test in the protocol crate fails if any workspace manifest names
-  `cef`. Its gates are the three host lines under "Gates you must not skip",
-  run with `--manifest-path crates/paneflow-browser-host/Cargo.toml`, and a
-  change to the host's dependencies updates its own `Cargo.lock`. The host
-  and CEF ship to users as a separately signed runtime, never inside the
-  application packages: `.github/workflows/browser-runtime.yml` builds it on a
-  `browser-runtime-v<semver>` tag through `scripts/build-browser-runtime.sh`,
-  and `crates/paneflow-browser-runtime` downloads, verifies and swaps it. A
-`.deb` or `.rpm` installation reads it instead from the root-owned system
-package `paneflow-browser-runtime-<version>` under
-`/usr/lib/paneflow/browser-runtime/`, which `scripts/package-browser-runtime.sh`
-builds from the tested archive and whose AppArmor profile is the only
-user-namespace grant Paneflow ships; the window installs it through
-`crates/paneflow-packagekit` after the user confirms and never writes under
-`/usr/lib` itself. The
-  Linux engine is CEF built from source by `.github/workflows/cef-bump.yml`,
-  without UnRAR or fft2d, from the commit, GN arguments
-  (`native/cef/gn-defines/`) and patches (`native/cef/patches/series`) tracked
-  under `native/cef/`: never pin an upstream Linux CEF archive, which the
-  runtime release refuses. That workflow builds each CEF version once, on one
-  ephemeral Scaleway instance it deletes afterwards, and opens the pull
-  request that pins it; the pull request's `browser_runtime_linux` job checks
-  the published build instead of building it again. Change the GN arguments
-  or a patch, then dispatch it with `recipe_repin`. Both the build and that
-  job refuse a forbidden component of `native/cef/forbidden-components.tsv` in
-  the build graph or in `libcef.so`, and judge `scripts/cef-license-audit.py`'s
-  verdict on the build graph; the runtime is not published while
-  `native/cef/license-audit.toml` says anything but `compatible`. Browser
-  support is validated on Linux only.
 - **One git implementation: the `git` CLI (R1.4).** Every git read and write spawns
   the user's `git` through `crates/paneflow-git/src/command.rs`, and a background read
   uses `GitProfile::Probe`. An in-process engine was built and withdrawn in
@@ -244,7 +202,7 @@ user-namespace grant Paneflow ships; the window installs it through
   `TextInput::focused_since`, stays stale while the child is not drawn. A
   parent that hides the child on that state never draws it again, and GPUI
   drops the focus of an undrawn handle. Read `focus_handle.is_focused(window)`
-  instead; the browser address field broke this way on 2026-11-25.
+  instead.
 - **A rounded card does not clip its rows to its corners.** GPUI's
   `overflow_hidden` clips to a rectangle, so the hover fill of a row that
   touches a card's edge bleeds past the rounded corners. Build hoverable
@@ -1118,135 +1076,6 @@ up to 55.1 % (`terminal.layout_220x60_acc60`), 18.6 %
 With that rule no run would reach the 90 % calibration of the promotion
 criterion, so the A/A now bounds the p50s, and each p95 is judged only where
 its own A/A holds.
-
-### Browser latency A/B
-
-`scripts/latency-ab.sh` measures what a browser tab costs the terminal's
-keystroke latency in a live window, by the method of TD-17 in
-`tasks/prd-agents-browser.md`. It is not a performance gate: it needs a real
-compositor and a real GPU, so it runs on a development machine, never in CI,
-and it judges one arm against another rather than against a budget.
-
-```bash
-scripts/latency-ab.sh                    # 9 control runs and 9 cpu runs, seeded from the clock
-scripts/latency-ab.sh --path gpu         # 9 control runs and 9 gpu runs
-scripts/latency-ab.sh --path gpu --x11   # the same, with the window as an X11 client
-scripts/latency-ab.sh --path redraw      # 9 control runs and 9 runs that redraw the window at 30 frames per second
-scripts/latency-ab.sh --path cpu --container pane   # every run's browser in a pane beside the terminal
-scripts/latency-ab.sh --seed 20261125    # the same schedule again
-scripts/latency-ab.sh --control 6 --cpu 2 --no-build
-```
-
-`--cpu N` sets the number of runs of the path, whichever `--path` names.
-`--container` chooses where every run of the campaign shows its browser:
-`dock` (the default) or `pane`, which splits the terminal's pane with a
-browser pane on its right, so the terminal keeps the same size in both arms.
-Each run's report records its `container`, `rule.json` names the campaign's,
-and a run in another container than the campaign's makes it `invalid`.
-Without `--x11` the window is a native client of the session's display
-server (Wayland under GNOME); with it the window runs without
-`WAYLAND_DISPLAY`, so GPUI opens it on the X display, which is XWayland under
-GNOME.
-
-Each run starts the debug build on a fresh `PANEFLOW_HOME`
-(`~/.paneflow-dev-latency-ab-*`, deleted after the run with its host and
-worker stopped) in an empty folder that is not a repository, with
-`PANEFLOW_LATENCY_PROBE=1` and the harness of `src-app/src/latency_harness.rs`,
-which exists in debug builds only. The harness opens a shell tab, then the
-arm, and types into its own terminal through `Window::dispatch_keystroke`, so
-no input reaches any other window: five warm-up pairs of `z` and backspace,
-then ten rounds of 104 letters at 45 ms intervals and `ctrl-u`, 1050
-keystrokes, so the 99th percentile of a run rests on about ten samples and
-that of an arm on about a hundred. One sample
-per keystroke runs from the terminal's key handler to the end of its paint.
-
-| Arm | What the window shows | What the host does |
-|---|---|---|
-| `control` | the dock on the Changes tab of the empty folder, or with `--container pane` an empty browser pane | plays the video in a tab that is not displayed, as for an agent |
-| `cpu` | the container on the video tab, through the CPU path | plays the video and sends every frame through shared memory |
-| `gpu` | the container on the video tab, through the GPU path | plays the video on Chromium's X11 backend with ANGLE on Vulkan and sends every frame as a dmabuf |
-| `redraw` | no page (the dock, or an empty browser pane); the window redraws itself 30 times per second, the video's frame rate, as EP-001's diagnostic campaign did | nothing: no host runs |
-
-The `redraw` arm tells the window's redraw cost from the transport's: a
-`redraw` campaign that regresses while a `gpu` campaign whose tab sat in the
-subsurface does not names the redraw as the cause.
-
-Both arms open the dock at the same width, so the terminal has the same size,
-and every run's home sets `browser.gpu_presentation` to the path's value, so
-the control runs of a gpu campaign start the host the way the gpu runs do.
-A `gpu` run whose tab ends on the CPU path, by fallback, makes the campaign
-`invalid`: the report of each run records the path its tab was drawn on.
-Each report also records how its tab was composed (`composition`:
-`subsurface` when the compositor showed the page in a surface of its own,
-`window` when the window drew it, with `composition_reason`, or none for a
-run without a displayed tab) and the window's root renders per second
-(`root_renders_per_second`). A `cpu` or `gpu` run on a native Wayland window
-whose tab was not composed in the subsurface makes the campaign `invalid`.
-
-While the self-typing harness types, the window renders its root view about
-45 times per second on a native Wayland window with no page displayed on the
-desktop, and about 23 times per second in headless GNOME Shell (the `control`
-arm, measured on 2026-11-26), whichever the container. The expected rate of
-every other arm, on a native Wayland window:
-
-| Arm | Expected root renders per second |
-|---|---|
-| `control` | the reference: the typing alone |
-| `cpu` | the control's rate: the page sits below the window in a `wl_shm` subsurface and its frames never wake the window |
-| `gpu` | the control's rate: the same, with dmabuf buffers |
-| `redraw` | the control's rate plus up to 30, one root render per redraw the arm asks for |
-
-On an X11 window the page is drawn by the window, which adds about one root
-render per page frame in the `cpu` and `gpu` arms (64 to 68 per second on the
-desktop for the 30 frames per second video), so the root-render rule below
-judges native Wayland windows only.
-The video page, `scripts/latency-ab/video.html`, plays
-`crates/paneflow-browser-host/tests/fixtures/clip.webm` from a local server
-and writes the decoded frame count to its title every 10 seconds, which every
-run records; the title changes that rarely so that redrawing the displayed
-tab's title stays out of the root-render count (written every 500 ms, it
-added about half a root render per second to the path's runs until
-2026-11-26).
-
-Before the first run the script writes `rule.json` under
-`target/latency-ab/<stamp>/`: the regression rule, the method, the seed, the
-interleaved schedule (each block shuffles its control runs with one run of
-the path), the commit and whether the tree is dirty. After the last run
-`scripts/latency-ab/verdict.py` writes `verdict.json`. The arm (`cpu`, `gpu`
-or `redraw`) passes only when it is shown non-inferior to the control: for
-the median, the 95th and the 99th percentile of the keystroke latency, the
-ratio arm over control must stay at or under its margin (1.10, 1.10 and 1.20,
-`noninferiority.margins` in `rule.json`) at its one-sided 95 % upper
-confidence bound. The bound comes from a hierarchical bootstrap of 2000
-resamples: the runs of each arm are drawn with replacement, then the
-keystrokes within each drawn run, because keystrokes of one run share its
-process and are not independent. The burden of proof is on the arm: a
-campaign too noisy to bound the ratio fails, it does not pass. Margins are
-ratios so that one rule holds on the desktop (a control median about
-3.5 ms, so 1.10 allows about 0.35 ms) and in headless GNOME Shell, where
-frame pacing raises every latency about sevenfold. The verdict also reports
-the shift function, the ratio and its interval at every decile, for
-information.
-
-On a native Wayland window two exact invariants are judged apart. The arm
-regresses when any of its runs renders the root view more than 5 % more
-often per second than the most frequent control run (`root_render_margin`),
-and a `cpu` or `gpu` arm regresses when any of its runs hands the window a
-page frame during the recording (`page_frames_to_window`, counted by the
-frame router; it is 0 whenever the page sits in the subsurface).
-
-Campaigns registered before 2026-11-26 evening (without `noninferiority` in
-their `rule.json`) are judged by their own rule: a run median above the
-largest control median or a 99th percentile above the largest control 99th
-percentile. With three runs of the arm against nine controls, an unchanged
-build holds the largest of twelve values with probability 3/12 per
-statistic, so that rule flagged most campaigns.
-`python3 scripts/latency-ab/test_verdict.py` checks the verdict on synthetic
-campaigns. A run with an error,
-fewer than `min_samples` samples (1000; 300 under the earlier rule), or a
-video that did not play makes the campaign `invalid`, and no run is repeated
-or dropped. Under the earlier rule, a bootstrap 95 % interval of the pooled
-median difference is reported for information and never decides.
 
 ### Persistent session suite
 

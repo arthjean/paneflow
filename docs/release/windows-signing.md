@@ -69,10 +69,6 @@ signatures` (`scripts/verify-windows-authenticode.ps1`) then checks
 `paneflow.exe`, `paneflow-host.exe`, both helpers, every packaged helper
 copy, and the MSI.
 
-The same secrets and `sign-windows.ps1` also sign every `.exe` and `.dll`
-of the Windows browser runtime (`browser-runtime.yml`, through
-`scripts/sign-browser-runtime-windows.ps1`).
-
 ## 2. Why a script and not the official action
 
 US-024 AC-1 calls for "the official Azure Trusted Signing action". The
