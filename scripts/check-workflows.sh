@@ -12,6 +12,7 @@ SECRETS_INHERIT_RE='^[[:space:]]*secrets:[[:space:]]*inherit[[:space:]]*(#.*)?$'
 RUNNER_OS_RE='^[[:space:]]*[^#[:space:]].*runner\.os'
 MAX_ORCHESTRATOR_LINES=400
 CHECKOUT_RE='^[[:space:]]*(-[[:space:]]+)?uses:[[:space:]]*actions/checkout@'
+PRUNE_RE='scripts/prune-rust-cache\.sh'
 SCRIPT_RE='(^|[^A-Za-z0-9_-])((scripts|benchmarks)/[A-Za-z0-9_./-]*[A-Za-z0-9_-]\.(sh|ps1))($|[^A-Za-z0-9_.-])'
 
 case "$REMOTE_MODE" in
@@ -190,6 +191,7 @@ done
 
 cache_steps=0
 jobs_checked=0
+pruned_jobs=0
 for file in "${trace_files[@]}"; do
   [ -f "$file" ] || continue
   mapfile -t lines < "$file"
@@ -268,6 +270,14 @@ for file in "${trace_files[@]}"; do
   job_line=0
   job_bounded=0
   close_job() {
+    if [ -n "$job" ] && ((job_cache_line > 0)) && ((is_release == 0)); then
+      if ((job_pruned == 0)); then
+        echo "::error file=$(relative "$file"),line=$job_cache_line::$(relative "$file"):$job_cache_line: job '$job' keeps a Swatinem/rust-cache entry without pruning it; end the job with a step that runs scripts/prune-rust-cache.sh on main, after the cache step, so that a new key replaces the entry it supersedes instead of waiting for GitHub to evict one"
+        status=1
+      else
+        pruned_jobs=$((pruned_jobs + 1))
+      fi
+    fi
     if [ -n "$job" ] && ((job_bounded == 0)); then
       echo "::error file=$(relative "$file"),line=$job_line::$(relative "$file"):$job_line: job '$job' declares no timeout-minutes; set at most 1.5 times its longest observed run, or 60 for a job with no history (RULES.md R4.5)"
       status=1
@@ -297,6 +307,8 @@ for file in "${trace_files[@]}"; do
       job_line=$((i + 1))
       job_bounded=0
       job_checkout=0
+      job_cache_line=0
+      job_pruned=0
       if [[ "${BASH_REMATCH[2]}" =~ ^[[:space:]]*\* ]]; then
         job_bounded=1
       fi
@@ -304,6 +316,12 @@ for file in "${trace_files[@]}"; do
     fi
     if [[ "$line" =~ $CHECKOUT_RE ]]; then
       job_checkout=1
+    fi
+    if [ -n "$job" ] && [[ "$line" =~ $RUST_CACHE_RE ]]; then
+      job_cache_line=$((i + 1))
+    fi
+    if [ -n "$job" ] && ((job_cache_line > 0)) && ! [[ "$line" =~ ^[[:space:]]*# ]] && [[ "$line" =~ $PRUNE_RE ]]; then
+      job_pruned=1
     fi
     if [ -n "$job" ] && ((job_checkout == 0)) && ! [[ "$line" =~ ^[[:space:]]*# ]] && [[ "$line" =~ $SCRIPT_RE ]]; then
       echo "::error file=$(relative "$file"),line=$((i + 1))::$(relative "$file"):$((i + 1)): job '$job' cites ${BASH_REMATCH[2]} before any actions/checkout step, so the script is not on the runner; check out the repository first, a sparse checkout of scripts is enough"
@@ -324,7 +342,7 @@ if [ "$status" -eq 0 ]; then
   echo "no shell xtrace and no literal GHOSTTY_SHA pin in $traced workflow or composite action file(s)"
   echo "no deprecated or floating runner image in $runner_lines runs-on line(s)"
   echo "every script a workflow or composite action cites exists (${#script_state[@]} script(s)), and no job cites one before its checkout"
-  echo "every Swatinem/rust-cache step saves from main only ($cache_steps step(s)), and no release workflow uses a cache"
+  echo "every Swatinem/rust-cache step saves from main only ($cache_steps step(s)), every job that keeps an entry prunes the one it supersedes ($pruned_jobs job(s)), and no release workflow uses a cache"
   echo "the release orchestrator holds at most $MAX_ORCHESTRATOR_LINES lines, no call passes 'secrets: inherit', and no platform release workflow tests runner.os"
   echo "every job declares timeout-minutes ($jobs_checked job(s))"
 fi

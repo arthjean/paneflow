@@ -37,8 +37,8 @@ env:
   RUSTFLAGS: "-D warnings"
   # Line tables keep file and line in a panic backtrace and drop the rest of
   # the debug info, most of what a debug `target/` weighs. The rust-cache
-  # entries of this workflow share the repository's 10 GB cache quota with
-  # the one of `perf-ab.yml`.
+  # entries of this workflow share the repository's 10 GiB cache limit
+  # with the one of `perf-ab.yml`.
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
 jobs:
@@ -176,9 +176,26 @@ jobs:
   # the cargo registry and git checkouts, about 0.85 GB of which the Zed
   # repository alone is 406 MB, so six entries measured 9.9 GB on
   # 2026-11-10 and left no room for the `perf-ab.yml` entry under the
-  # 10 GB quota. `check_style` and `perf_gates` build without a cache: on
+  # 10 GiB limit. `check_style` and `perf_gates` build without a cache: on
   # that day their entries saved 5.3 and 3.6 minutes for 1.1 and 1.4 GB,
   # the two worst ratios of the six.
+  #
+  # A key carries the hash of the lockfile, so a dependency change makes
+  # every job save a new entry next to the one it supersedes: the four
+  # entries weigh about 8.3 GB, the two generations 16.6 GB, and past the
+  # limit GitHub evicts the least recently used entry. A pull request still
+  # on the old lockfile restores the superseded entries and keeps them
+  # recent, so on 2026-12-08 the eviction took the entry `main` had just
+  # saved for `run_tests_linux`, and its next run built cold (#153). Each of
+  # the four jobs therefore ends, on `main` and only when it succeeded,
+  # with `scripts/prune-rust-cache.sh`, which deletes the entries its new
+  # key supersedes before the post step of rust-cache saves it: `main`
+  # keeps one entry per job, and the total never passes the sum of the
+  # four. The deletion needs `actions: write`, which only these jobs hold;
+  # `persist-credentials: false` keeps the token out of the code they
+  # build and run. `scripts/check-workflows.sh` refuses a rust-cache step
+  # whose job does not prune, and `cache_budget` checks the result after
+  # every run on `main`.
 
   check_style:
     name: Style (fmt + clippy)
@@ -240,6 +257,9 @@ jobs:
       needs.orchestrate.outputs.release_packaging == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 22
+    permissions:
+      contents: read
+      actions: write
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
         with:
@@ -255,6 +275,7 @@ jobs:
           toolchain: "1.100.0"
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        id: rust-cache
         with:
           prefix-key: "v1-rust"
           key: run_tests_linux
@@ -292,6 +313,16 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+      # On main, and only once every step above succeeded, delete the
+      # entries this job's new key supersedes before the post step of
+      # rust-cache saves it (see the note above `check_style`).
+      - name: Prune the superseded cache entries
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CACHE_KEY_PREFIX: v1-rust-run_tests_linux-${{ github.job }}-
+          CACHE_HIT: ${{ steps.rust-cache.outputs.cache-hit }}
+        run: scripts/prune-rust-cache.sh "$CACHE_KEY_PREFIX" "$CACHE_HIT"
   # Performance gates (prd-performance-gates EP-003). Deterministic work
   # budgets for the host, the worker and the desktop, the allocation columns
   # of the terminal and editor suites, and two wide time bounds that protect
@@ -471,6 +502,9 @@ jobs:
     # runs; past that, switch to `macos-15-xlarge` and record the rationale in
     # the PR per the US-001 AC5 note above. The timeout is the hard backstop.
     timeout-minutes: 55
+    permissions:
+      contents: read
+      actions: write
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
         with:
@@ -527,6 +561,7 @@ jobs:
           components: rustfmt, clippy
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        id: rust-cache
         with:
           prefix-key: "v1-rust"
           key: aarch64-apple-darwin
@@ -636,6 +671,16 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+      # On main, and only once every step above succeeded, delete the
+      # entries this job's new key supersedes before the post step of
+      # rust-cache saves it (see the note above `check_style`).
+      - name: Prune the superseded cache entries
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CACHE_KEY_PREFIX: v1-rust-aarch64-apple-darwin-${{ github.job }}-
+          CACHE_HIT: ${{ steps.rust-cache.outputs.cache-hit }}
+        run: scripts/prune-rust-cache.sh "$CACHE_KEY_PREFIX" "$CACHE_HIT"
   # ───────────────────────────────────────────────────────────────────────
   # Visual rendering smoke test - macOS aarch64.
   #
@@ -896,6 +941,9 @@ jobs:
       run:
         shell: pwsh
     timeout-minutes: 50
+    permissions:
+      contents: read
+      actions: write
     outputs:
       binary: ${{ steps.binary.outputs.artifact-id }}
     steps:
@@ -929,6 +977,7 @@ jobs:
           targets: x86_64-pc-windows-msvc
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        id: rust-cache
         with:
           prefix-key: "v1-rust"
           key: x86_64-pc-windows-msvc
@@ -1052,6 +1101,17 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+      # On main, and only once every step above succeeded, delete the
+      # entries this job's new key supersedes before the post step of
+      # rust-cache saves it (see the note above `check_style`).
+      - name: Prune the superseded cache entries
+        if: github.ref == 'refs/heads/main'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CACHE_KEY_PREFIX: v1-rust-x86_64-pc-windows-msvc-${{ github.job }}-
+          CACHE_HIT: ${{ steps.rust-cache.outputs.cache-hit }}
+        run: scripts/prune-rust-cache.sh "$CACHE_KEY_PREFIX" "$CACHE_HIT"
   # ───────────────────────────────────────────────────────────────────────
   # Visual rendering smoke test - Windows x86_64.
   #
@@ -1316,6 +1376,9 @@ jobs:
     # complexity is why this job prefers the native runner.
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 49
+    permissions:
+      contents: read
+      actions: write
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
         with:
@@ -1333,6 +1396,7 @@ jobs:
           targets: aarch64-unknown-linux-gnu
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        id: rust-cache
         with:
           prefix-key: "v1-rust"
           key: aarch64-unknown-linux-gnu
@@ -1368,6 +1432,55 @@ jobs:
 
       - name: cargo build --workspace --release (aarch64-unknown-linux-gnu)
         run: cargo build --workspace --release --locked --target aarch64-unknown-linux-gnu
+
+      # On main, and only once every step above succeeded, delete the
+      # entries this job's new key supersedes before the post step of
+      # rust-cache saves it (see the note above `check_style`).
+      - name: Prune the superseded cache entries
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CACHE_KEY_PREFIX: v1-rust-aarch64-unknown-linux-gnu-${{ github.job }}-
+          CACHE_HIT: ${{ steps.rust-cache.outputs.cache-hit }}
+        run: scripts/prune-rust-cache.sh "$CACHE_KEY_PREFIX" "$CACHE_HIT"
+
+  # ───────────────────────────────────────────────────────────────────────
+  # After every run on `main`, check what the prune steps keep
+  # (`scripts/check-actions-cache.sh`): it fails when the cache total passes
+  # the repository's limit minus a headroom for one entry to grow, and warns
+  # about a superseded entry a prune left behind, since two runs of `main`
+  # with different lockfiles can save next to each other and the next run
+  # of that job deletes it. It waits for the four cached jobs whatever their
+  # result, because a failed job neither saves nor prunes. It stays out of
+  # `tests_pass` and of the jobs `scripts/require-ci-verdict.sh` requires: a
+  # cache over budget turns `main` red and names its entries, but never
+  # blocks a pull request or a release.
+  # ───────────────────────────────────────────────────────────────────────
+  cache_budget:
+    name: Actions cache budget
+    needs: [run_tests_linux, macos_check, windows_check, linux_aarch64_check]
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+
+      - name: Cache total within budget, one entry per job
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          scripts/check-actions-cache.sh
+          v1-rust-run_tests_linux-run_tests_linux-
+          v1-rust-aarch64-unknown-linux-gnu-linux_aarch64_check-
+          v1-rust-aarch64-apple-darwin-macos_check-
+          v1-rust-x86_64-pc-windows-msvc-windows_check-
+          perf-ab--perf_ab-ab-
 
   # ───────────────────────────────────────────────────────────────────────
   # Single aggregator job - mirrors Zed's run_tests.yml `tests_pass`
