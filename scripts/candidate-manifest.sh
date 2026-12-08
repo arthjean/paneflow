@@ -70,7 +70,7 @@ add_artifact() {
 add_artifact desktop "$bin_dir/paneflow$exe" true true
 add_artifact host "$bin_dir/paneflow-host$exe" true true
 add_artifact fixture "$bin_dir/paneflow-session-fixture$exe" false true
-for helper in paneflow-shim paneflow-ai-hook; do
+for helper in paneflow-shim paneflow-ai-hook paneflow-resume; do
   add_artifact "helper.$helper" "$helper_dir/$helper$exe" true true
 done
 add_artifact engine.manifest native/libghostty/manifest.toml true false

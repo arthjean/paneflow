@@ -47,7 +47,25 @@ pub struct RuntimeIntegration {
     pub post_install_step: Option<&'static str>,
     pub hook_adapter: RuntimeHookAdapter,
     pub skills_dir: Option<RuntimeSkillsDir>,
-    pub reports_program_resume: bool,
+    pub program_resume: Option<RuntimeProgramResume>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RuntimeProgramResume {
+    Native,
+    Hook,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RuntimeProgramResumeHookConfig {
+    Antigravity,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct RuntimeProgramResumeHook {
+    pub config: RuntimeProgramResumeHookConfig,
+    pub events: &'static [&'static str],
+    pub session_id_field: &'static str,
 }
 
 pub const SESSION_ID_PLACEHOLDER: &str = "{session_id}";
@@ -122,6 +140,7 @@ pub struct Runtime {
     pub detection: RuntimeDetection,
     pub environment: RuntimeEnvironment,
     pub integration: RuntimeIntegration,
+    pub program_resume_hook: Option<RuntimeProgramResumeHook>,
     pub sessions: Option<RuntimeSessions>,
     pub update: RuntimeUpdate,
     pub suggested_presets: &'static [RuntimeSuggestedPreset],
@@ -303,6 +322,32 @@ mod tests {
     }
 
     #[test]
+    fn antigravity_reports_its_resume_through_its_hook_with_one_trusted_template() {
+        let antigravity = runtime_by_slug("antigravity").expect("antigravity");
+        assert_eq!(
+            antigravity.integration.program_resume,
+            Some(RuntimeProgramResume::Hook)
+        );
+        let hook = antigravity.program_resume_hook.expect("hook table");
+        assert_eq!(hook.config, RuntimeProgramResumeHookConfig::Antigravity);
+        assert_eq!(hook.events, ["SessionStart", "PreInvocation"]);
+        assert_eq!(hook.session_id_field, "conversationId");
+        let resume = runtime_resume(antigravity.id).expect("resume");
+        assert_eq!(
+            resume.session_argv,
+            ["agy", "--conversation", "{session_id}"]
+        );
+        assert_eq!(
+            resume.native_argv,
+            [&["agy", "--conversation", "{session_id}"][..]]
+        );
+        let pattern = regex::Regex::new(resume.session_id_pattern).expect("pattern");
+        assert!(pattern.is_match("89169f59-ed6b-4397-b314-c3cea259fb35"));
+        assert!(!pattern.is_match("89169f59"));
+        assert!(keeps_program_resume_token("agy"));
+    }
+
+    #[test]
     fn fx_runs_on_linux_and_macos_only() {
         let fx = runtime_by_slug("fx").expect("fx");
         assert!(!fx.supports(RuntimePlatform::Windows));
@@ -395,7 +440,8 @@ mod tests {
                 "pi",
                 "grok",
                 "gemini",
-                "fx"
+                "fx",
+                "antigravity"
             ]
         );
         let fx = runtime_resume("sh.fx.cli").expect("fx resume");

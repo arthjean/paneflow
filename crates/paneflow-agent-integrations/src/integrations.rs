@@ -9,8 +9,8 @@ use paneflow_agent_config::usage::status_line::{
     reconcile_status_line, remove_managed_status_line, status_line_command,
 };
 use paneflow_agent_config::{
-    runtime_by_command_alias, runtime_by_slug, Runtime, RuntimeHookAdapter, RuntimeSkillsDir,
-    RUNTIMES,
+    runtime_by_command_alias, runtime_by_slug, Runtime, RuntimeHookAdapter, RuntimeProgramResume,
+    RuntimeProgramResumeHook, RuntimeProgramResumeHookConfig, RuntimeSkillsDir, RUNTIMES,
 };
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -38,6 +38,27 @@ pub(crate) const FORCE_FLAG: &str = "--force";
 const CONDUCTOR_SKILL: &str = "paneflow-conductor";
 const CONDUCTOR_SKILL_SOURCE: &str = include_str!("../../../skills/paneflow-conductor/SKILL.md");
 const HOOK_HELPER: &str = "paneflow-ai-hook";
+const RESUME_HELPER: &str = "paneflow-resume";
+const PROGRAM_RESUME_HOOK_ENTRY: &str = "paneflow";
+const PROGRAM_RESUME_ARG: &str = "program-resume";
+
+#[derive(Clone, Copy, Debug)]
+enum Installer {
+    Claude,
+    Codex,
+    ProgramResumeHook(RuntimeProgramResumeHook),
+}
+
+fn installer(runtime: &Runtime) -> Option<Installer> {
+    match runtime.integration.hook_adapter {
+        RuntimeHookAdapter::Claude => Some(Installer::Claude),
+        RuntimeHookAdapter::Codex => Some(Installer::Codex),
+        RuntimeHookAdapter::None => runtime
+            .program_resume_hook
+            .filter(|_| runtime.integration.program_resume == Some(RuntimeProgramResume::Hook))
+            .map(Installer::ProgramResumeHook),
+    }
+}
 pub(crate) const EXE_SUFFIX: &str = if cfg!(windows) { ".exe" } else { "" };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -78,6 +99,13 @@ pub struct IntegrationStatus {
 #[derive(Clone, Debug)]
 pub struct IntegrationBinaries {
     pub hook_binary: PathBuf,
+}
+
+impl IntegrationBinaries {
+    pub fn resume_binary(&self) -> PathBuf {
+        self.hook_binary
+            .with_file_name(format!("{RESUME_HELPER}{EXE_SUFFIX}"))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -134,6 +162,7 @@ struct ConfigPaths {
     claude_global: PathBuf,
     codex_hooks: PathBuf,
     codex_config: PathBuf,
+    antigravity_hooks: Option<PathBuf>,
     plan_limits: bool,
     agent_prompts: bool,
 }
@@ -157,8 +186,13 @@ impl ConfigPaths {
             claude,
             &codex_home,
         );
-        paths.agents_skills =
-            paneflow_agent_config::home_dir().map(|home| home.join(".agents").join("skills"));
+        let home = paneflow_agent_config::home_dir();
+        paths.agents_skills = home
+            .as_ref()
+            .map(|home| home.join(".agents").join("skills"));
+        paths.antigravity_hooks = home
+            .as_ref()
+            .map(|home| home.join(".gemini").join("config").join("hooks.json"));
         paths.plan_limits = plan_limits_enabled(&paneflow_home::config_path_in(&marker_home));
         paths.agent_prompts =
             agent_prompts_in_paneflow(&paneflow_home::config_path_in(&marker_home));
@@ -204,8 +238,24 @@ impl ConfigPaths {
             claude_global: claude.global_config,
             codex_hooks: codex_home.join("hooks.json"),
             codex_config: codex_home.join("config.toml"),
+            antigravity_hooks: None,
             plan_limits: true,
             agent_prompts: false,
+        }
+    }
+
+    fn hooks_file(&self, runtime: &Runtime) -> Result<&Path> {
+        match installer(runtime) {
+            Some(Installer::Claude) => Ok(&self.claude_settings),
+            Some(Installer::Codex) => Ok(&self.codex_hooks),
+            Some(Installer::ProgramResumeHook(hook)) => match hook.config {
+                RuntimeProgramResumeHookConfig::Antigravity => {
+                    self.antigravity_hooks.as_deref().ok_or_else(|| {
+                        anyhow!("cannot resolve the home directory for {}", runtime.label)
+                    })
+                }
+            },
+            None => bail!("{} offers detection only", runtime.label),
         }
     }
 
@@ -391,10 +441,7 @@ fn status_for(runtime: &'static Runtime, paths: Option<&ConfigPaths>) -> Integra
 }
 
 fn has_installer(runtime: &Runtime) -> bool {
-    matches!(
-        runtime.integration.hook_adapter,
-        RuntimeHookAdapter::Claude | RuntimeHookAdapter::Codex
-    )
+    installer(runtime).is_some()
 }
 
 pub fn install_integration(
@@ -515,20 +562,22 @@ fn hook_reporters(root: &Value) -> Vec<PathBuf> {
 }
 
 fn reporter_path(command: &str) -> Option<PathBuf> {
-    let at = command.find(HOOK_HELPER)?;
+    helper_path_in(command, HOOK_HELPER)
+}
+
+fn helper_path_in(command: &str, helper: &str) -> Option<PathBuf> {
+    let at = command.find(helper)?;
     let prefix = &command[..at];
     let directory = match prefix.rfind(['\'', '"']) {
         Some(quote) => &prefix[quote + 1..],
         None => prefix.trim_start(),
     };
-    let extension = if command[at + HOOK_HELPER.len()..].starts_with(".exe") {
+    let extension = if command[at + helper.len()..].starts_with(".exe") {
         ".exe"
     } else {
         ""
     };
-    Some(PathBuf::from(format!(
-        "{directory}{HOOK_HELPER}{extension}"
-    )))
+    Some(PathBuf::from(format!("{directory}{helper}{extension}")))
 }
 
 fn install_integration_at(
@@ -554,16 +603,29 @@ fn install_integration_at(
             binaries.hook_binary.display()
         );
     }
+    if matches!(installer(runtime), Some(Installer::ProgramResumeHook(_)))
+        && !binaries.resume_binary().is_file()
+    {
+        bail!(
+            "resume reporter is missing at {}",
+            binaries.resume_binary().display()
+        );
+    }
     preflight_install(paths, runtime, binaries, mode)?;
     let unix_reporter = write_unix_reporter(&binaries.hook_binary)?;
-    match runtime.integration.hook_adapter {
-        RuntimeHookAdapter::Claude => {
+    match installer(runtime) {
+        Some(Installer::Claude) => {
             install_claude_hooks(paths, &unix_reporter, binaries)?;
         }
-        RuntimeHookAdapter::Codex => {
+        Some(Installer::Codex) => {
             install_codex_hooks(paths, &unix_reporter, binaries)?;
         }
-        _ => bail!("{} offers detection only", runtime.label),
+        Some(Installer::ProgramResumeHook(hook)) => {
+            let command =
+                program_resume_hook_command(&binaries.resume_binary(), runtime.slug, cfg!(windows));
+            install_program_resume_hooks(paths.hooks_file(runtime)?, hook, &command)?;
+        }
+        None => bail!("{} offers detection only", runtime.label),
     }
     write_marker(paths, runtime.slug, adopted_from)?;
     let mut status = status_for(runtime, Some(paths));
@@ -698,21 +760,29 @@ fn preflight_install(
         .join("paneflow-ai-hook.sh");
     refuse_symlink(&reporter)?;
     refuse_symlink(&paths.marker(runtime.slug))?;
-    let hooks_file = match runtime.integration.hook_adapter {
-        RuntimeHookAdapter::Claude => &paths.claude_settings,
-        RuntimeHookAdapter::Codex => &paths.codex_hooks,
-        _ => bail!("{} offers detection only", runtime.label),
-    };
+    let hooks_file = paths.hooks_file(runtime)?;
     let hooks = merge::read_json_or_default(hooks_file)?;
     if !hooks.is_object() {
         bail!("{}: config root is not a JSON object", hooks_file.display());
     }
-    for reporter in hook_reporters(&hooks) {
+    let (reporters, ours, helper) = match installer(runtime) {
+        Some(Installer::ProgramResumeHook(_)) => (
+            program_resume_hook_reporters(&hooks),
+            binaries.resume_binary(),
+            RESUME_HELPER,
+        ),
+        _ => (
+            hook_reporters(&hooks),
+            binaries.hook_binary.clone(),
+            HOOK_HELPER,
+        ),
+    };
+    for reporter in reporters {
         refuse_foreign_owner(
             &format!("the Paneflow hook set in {}", hooks_file.display()),
             &reporter,
-            &binaries.hook_binary,
-            HOOK_HELPER,
+            &ours,
+            helper,
             mode,
         )?;
     }
@@ -795,16 +865,16 @@ fn print_integrations_help() {
 
 fn remove_integration_at(paths: &ConfigPaths, slug: &str) -> Result<IntegrationStatus> {
     let runtime = integration_runtime(slug)?;
-    if !has_installer(runtime) {
-        bail!("{} offers detection only", runtime.label);
-    }
-    match runtime.integration.hook_adapter {
-        RuntimeHookAdapter::Claude => remove_claude_hooks(&paths.claude_settings)?,
-        RuntimeHookAdapter::Codex => remove_json_hooks(
+    match installer(runtime) {
+        Some(Installer::Claude) => remove_claude_hooks(&paths.claude_settings)?,
+        Some(Installer::Codex) => remove_json_hooks(
             &paths.codex_hooks,
             &owned_events(CODEX_EVENTS, CODEX_RETIRED_EVENTS),
         )?,
-        _ => bail!("{} offers detection only", runtime.label),
+        Some(Installer::ProgramResumeHook(_)) => {
+            remove_program_resume_hooks(paths.hooks_file(runtime)?)?;
+        }
+        None => bail!("{} offers detection only", runtime.label),
     }
     let skill_note = remove_conductor_skill(paths, runtime)?;
     let marker = paths.marker(runtime.slug);
@@ -921,20 +991,23 @@ fn runtime_detected_in(paths: &ConfigPaths, runtime: &Runtime) -> bool {
     {
         return true;
     }
-    let config_dir = match runtime.integration.hook_adapter {
-        RuntimeHookAdapter::Claude => paths.claude_settings.parent(),
-        RuntimeHookAdapter::Codex => paths.codex_hooks.parent(),
-        _ => None,
-    };
-    config_dir.is_some_and(Path::exists)
+    paths
+        .hooks_file(runtime)
+        .ok()
+        .and_then(Path::parent)
+        .is_some_and(Path::exists)
 }
 
 fn owned_hooks_present(paths: &ConfigPaths, runtime: &Runtime) -> bool {
-    let path = match runtime.integration.hook_adapter {
-        RuntimeHookAdapter::Claude => &paths.claude_settings,
-        RuntimeHookAdapter::Codex => &paths.codex_hooks,
-        _ => return false,
+    let Ok(path) = paths.hooks_file(runtime) else {
+        return false;
     };
+    if let Some(Installer::ProgramResumeHook(_)) = installer(runtime) {
+        return merge::read_json_or_default(path).is_ok_and(|root| {
+            root.get(PROGRAM_RESUME_HOOK_ENTRY)
+                .is_some_and(Value::is_object)
+        });
+    }
     merge::read_json_or_default(path)
         .ok()
         .and_then(|root| root.get("hooks").and_then(Value::as_object).cloned())
@@ -1049,6 +1122,87 @@ fn install_codex_hooks(
         io::write_if_changed_unlocked(&paths.codex_hooks, &merge::json_to_bytes(&root)?)?;
         Ok(())
     })
+}
+
+fn program_resume_hook_command(resume_binary: &Path, slug: &str, windows: bool) -> String {
+    let rendered = resume_binary.display().to_string();
+    let program = if windows {
+        format!("\"{}\"", rendered.replace('"', ""))
+    } else {
+        sh_command_word(&rendered)
+    };
+    format!("{program} {PROGRAM_RESUME_ARG} {slug}")
+}
+
+fn install_program_resume_hooks(
+    path: &Path,
+    hook: RuntimeProgramResumeHook,
+    command: &str,
+) -> Result<()> {
+    io::with_config_lock(path, || {
+        let mut root = merge::read_json_or_default(path)?;
+        reconcile_program_resume_hooks(&mut root, hook, command)
+            .with_context(|| format!("{}", path.display()))?;
+        io::write_if_changed_unlocked(path, &merge::json_to_bytes(&root)?)?;
+        Ok(())
+    })
+}
+
+fn reconcile_program_resume_hooks(
+    root: &mut Value,
+    hook: RuntimeProgramResumeHook,
+    command: &str,
+) -> Result<()> {
+    let root = root
+        .as_object_mut()
+        .context("config root is not an object")?;
+    let entry: serde_json::Map<String, Value> = hook
+        .events
+        .iter()
+        .map(|event| {
+            (
+                (*event).to_string(),
+                json!([{
+                    "type": "command",
+                    "command": command,
+                    "timeout": HOOK_TIMEOUT_SECS,
+                }]),
+            )
+        })
+        .collect();
+    root.insert(PROGRAM_RESUME_HOOK_ENTRY.to_string(), Value::Object(entry));
+    Ok(())
+}
+
+fn remove_program_resume_hooks(path: &Path) -> Result<()> {
+    if !path.exists() {
+        return Ok(());
+    }
+    io::with_config_lock(path, || {
+        let mut root = merge::read_json_or_default(path)?;
+        let Some(root_object) = root.as_object_mut() else {
+            bail!("{}: config root is not a JSON object", path.display());
+        };
+        root_object.remove(PROGRAM_RESUME_HOOK_ENTRY);
+        io::write_if_changed_unlocked(path, &merge::json_to_bytes(&root)?)?;
+        Ok(())
+    })
+}
+
+fn program_resume_hook_reporters(root: &Value) -> Vec<PathBuf> {
+    let mut reporters: Vec<PathBuf> = root
+        .get(PROGRAM_RESUME_HOOK_ENTRY)
+        .and_then(Value::as_object)
+        .into_iter()
+        .flat_map(|events| events.values())
+        .filter_map(Value::as_array)
+        .flatten()
+        .filter_map(|hook| hook.get("command").and_then(Value::as_str))
+        .filter_map(|command| helper_path_in(command, RESUME_HELPER))
+        .collect();
+    reporters.sort();
+    reporters.dedup();
+    reporters
 }
 
 fn owned_events(current: &[&'static str], retired: &[&'static str]) -> Vec<&'static str> {
@@ -1327,6 +1481,8 @@ mod tests {
             "paneflow-ai-hook"
         });
         std::fs::write(&hook_binary, b"hook").expect("hook binary");
+        std::fs::write(bin.join(format!("{RESUME_HELPER}{EXE_SUFFIX}")), b"resume")
+            .expect("resume binary");
         let paths = ConfigPaths {
             marker_home: root.join("paneflow-home"),
             marker_dir: root.join("paneflow-home").join("integrations"),
@@ -1337,6 +1493,7 @@ mod tests {
             claude_global: root.join(".claude.json"),
             codex_hooks: root.join("codex").join("hooks.json"),
             codex_config: root.join("codex").join("config.toml"),
+            antigravity_hooks: Some(root.join(".gemini").join("config").join("hooks.json")),
             plan_limits: true,
             agent_prompts: false,
         };
@@ -1344,13 +1501,13 @@ mod tests {
     }
 
     #[test]
-    fn only_claude_code_and_codex_have_an_installer() {
+    fn only_claude_code_codex_and_antigravity_have_an_installer() {
         let installers: Vec<_> = RUNTIMES
             .iter()
             .filter(|runtime| has_installer(runtime))
             .map(|runtime| runtime.slug)
             .collect();
-        assert_eq!(installers, ["claude-code", "codex"]);
+        assert_eq!(installers, ["claude-code", "codex", "antigravity"]);
         let (_directory, paths, binaries) = fixture();
         for slug in ["gemini", "muse-code", "opencode", "hermes", "grok"] {
             let runtime = runtime_by_slug(slug).expect("runtime");
@@ -1368,7 +1525,7 @@ mod tests {
     }
 
     #[test]
-    fn the_antigravity_status_names_its_osc_7501_turn_status() {
+    fn the_antigravity_status_names_its_turn_status_and_its_hook_resume() {
         let (_directory, paths, _binaries) = fixture();
         let antigravity = list_integrations_in(&paths)
             .into_iter()
@@ -1376,7 +1533,7 @@ mod tests {
             .expect("antigravity is listed");
         assert_eq!(
             antigravity.summary,
-            "Paneflow shows Antigravity's turn status from the OSC 7501 reports agy sends."
+            "Paneflow shows Antigravity's turn status from the OSC 7501 reports agy sends, and resumes the exact conversation after a host loss through OSC 7577 once its Paneflow hook is installed."
         );
     }
 
@@ -1855,6 +2012,7 @@ mod tests {
             hook_binary: bin.join(format!("{HOOK_HELPER}{EXE_SUFFIX}")),
         };
         std::fs::write(&binaries.hook_binary, b"hook").expect("other hook");
+        std::fs::write(binaries.resume_binary(), b"resume").expect("other resume");
         binaries
     }
 
@@ -3130,5 +3288,259 @@ mod tests {
         }
         assert_eq!(report.removed.len(), 4, "{:?}", report.removed);
         assert!(!paths.claude_global.exists());
+    }
+
+    fn antigravity_hooks(paths: &ConfigPaths) -> Value {
+        let path = paths.antigravity_hooks.as_ref().expect("hooks path");
+        serde_json::from_slice(&std::fs::read(path).expect("hooks.json")).expect("valid JSON")
+    }
+
+    fn expected_antigravity_command(binaries: &IntegrationBinaries) -> String {
+        program_resume_hook_command(&binaries.resume_binary(), "antigravity", cfg!(windows))
+    }
+
+    #[test]
+    fn the_antigravity_install_writes_one_paneflow_entry_per_descriptor_event() {
+        let (_directory, paths, binaries) = fixture();
+        install_integration_at(
+            &paths,
+            "antigravity",
+            &binaries,
+            None,
+            InstallMode::default(),
+        )
+        .expect("install");
+        let root = antigravity_hooks(&paths);
+        let entry = root["paneflow"].as_object().expect("paneflow entry");
+        let events: Vec<&str> = entry.keys().map(String::as_str).collect();
+        let mut declared = runtime_by_slug("antigravity")
+            .and_then(|runtime| runtime.program_resume_hook)
+            .expect("hook table")
+            .events
+            .to_vec();
+        declared.sort_unstable();
+        let mut written = events.clone();
+        written.sort_unstable();
+        assert_eq!(written, declared);
+        assert_eq!(written, ["PreInvocation", "SessionStart"]);
+        let command = expected_antigravity_command(&binaries);
+        for event in events {
+            assert_eq!(
+                entry[event],
+                json!([{"type": "command", "command": command, "timeout": 5}]),
+                "{event}"
+            );
+        }
+        assert!(
+            command.ends_with(" program-resume antigravity"),
+            "{command}"
+        );
+    }
+
+    #[test]
+    fn the_antigravity_command_quotes_the_resume_reporter_on_every_platform() {
+        let windows = program_resume_hook_command(
+            Path::new(r"C:\Users\Jean Dupont\.paneflow\bin\paneflow-resume.exe"),
+            "antigravity",
+            true,
+        );
+        assert_eq!(
+            windows,
+            r#""C:\Users\Jean Dupont\.paneflow\bin\paneflow-resume.exe" program-resume antigravity"#
+        );
+        let plain = program_resume_hook_command(
+            Path::new(r"C:\Users\u\.paneflow\bin\paneflow-resume.exe"),
+            "antigravity",
+            true,
+        );
+        assert_eq!(
+            plain,
+            r#""C:\Users\u\.paneflow\bin\paneflow-resume.exe" program-resume antigravity"#
+        );
+        let unix = program_resume_hook_command(
+            Path::new("/home/u/.paneflow/bin/paneflow-resume"),
+            "antigravity",
+            false,
+        );
+        assert_eq!(
+            unix,
+            "/home/u/.paneflow/bin/paneflow-resume program-resume antigravity"
+        );
+        let spaced = program_resume_hook_command(
+            Path::new("/home/Jean Dupont/.paneflow/bin/paneflow-resume"),
+            "antigravity",
+            false,
+        );
+        assert_eq!(
+            spaced,
+            "'/home/Jean Dupont/.paneflow/bin/paneflow-resume' program-resume antigravity"
+        );
+    }
+
+    #[test]
+    fn an_antigravity_install_without_the_resume_reporter_is_refused() {
+        let (_directory, paths, binaries) = fixture();
+        std::fs::remove_file(binaries.resume_binary()).expect("remove the resume reporter");
+        let error = install_integration_at(
+            &paths,
+            "antigravity",
+            &binaries,
+            None,
+            InstallMode::default(),
+        )
+        .expect_err("a missing reporter is refused");
+        assert!(
+            error.to_string().contains("resume reporter is missing"),
+            "{error:#}"
+        );
+        assert!(!paths.marker("antigravity").exists());
+        assert!(!paths.antigravity_hooks.as_ref().expect("path").exists());
+    }
+
+    #[test]
+    fn the_antigravity_install_keeps_every_other_named_entry() {
+        let (_directory, paths, binaries) = fixture();
+        let path = paths.antigravity_hooks.clone().expect("hooks path");
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("config dir");
+        let mine = json!({
+            "PreInvocation": [{"type": "command", "command": "my-audit", "timeout": 3}],
+            "Custom": {"nested": [1, 2, 3]}
+        });
+        std::fs::write(
+            &path,
+            serde_json::to_vec(&json!({"mine": mine, "other": "value"})).expect("json"),
+        )
+        .expect("write");
+        install_integration_at(
+            &paths,
+            "antigravity",
+            &binaries,
+            None,
+            InstallMode::default(),
+        )
+        .expect("install");
+        let root = antigravity_hooks(&paths);
+        assert_eq!(root["mine"], mine);
+        assert_eq!(root["other"], "value");
+        assert!(root["paneflow"].is_object());
+        remove_integration_at(&paths, "antigravity").expect("remove");
+        let root = antigravity_hooks(&paths);
+        assert_eq!(root, json!({"mine": mine, "other": "value"}));
+    }
+
+    fn write_stale_antigravity_entry(paths: &ConfigPaths) -> String {
+        let path = paths.antigravity_hooks.clone().expect("hooks path");
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("config dir");
+        let stale = paths
+            .marker_home
+            .join("old")
+            .join("bin")
+            .join("paneflow-ai-hook");
+        let stale = format!("{} program-resume antigravity", stale.display());
+        std::fs::write(
+            &path,
+            serde_json::to_vec(&json!({"paneflow": {
+                "SessionStart": [{"type": "command", "command": stale, "timeout": 5}],
+                "PreInvocation": [{"type": "command", "command": stale, "timeout": 5}],
+                "Retired": [{"type": "command", "command": stale, "timeout": 5}],
+            }}))
+            .expect("json"),
+        )
+        .expect("write");
+        stale
+    }
+
+    fn assert_one_current_antigravity_entry(paths: &ConfigPaths, binaries: &IntegrationBinaries) {
+        let text = std::fs::read_to_string(paths.antigravity_hooks.as_ref().expect("path"))
+            .expect("hooks.json");
+        assert_eq!(text.matches("\"paneflow\"").count(), 1, "{text}");
+        let root = antigravity_hooks(paths);
+        let entry = root["paneflow"].as_object().expect("entry");
+        assert_eq!(entry.len(), 2, "{entry:?}");
+        let command = expected_antigravity_command(binaries);
+        for hooks in entry.values() {
+            assert_eq!(hooks[0]["command"], command);
+            assert_eq!(hooks.as_array().expect("array").len(), 1);
+        }
+    }
+
+    #[test]
+    fn an_antigravity_entry_with_an_older_reporter_is_repointed_once() {
+        let (_directory, paths, binaries) = fixture();
+        write_stale_antigravity_entry(&paths);
+        install_integration_at(
+            &paths,
+            "antigravity",
+            &binaries,
+            None,
+            InstallMode::default(),
+        )
+        .expect("install");
+        assert_one_current_antigravity_entry(&paths, &binaries);
+    }
+
+    #[test]
+    fn the_desktop_refresh_repoints_an_installed_antigravity_entry() {
+        let (_directory, paths, binaries) = fixture();
+        write_stale_antigravity_entry(&paths);
+        write_marker(&paths, "antigravity", None).expect("marker");
+        let results = adopt_and_refresh_installed_at(&paths, &binaries, InstallMode::default());
+        assert!(
+            results
+                .iter()
+                .any(|(slug, result)| slug == "antigravity" && result.is_ok()),
+            "{results:?}"
+        );
+        assert_one_current_antigravity_entry(&paths, &binaries);
+    }
+
+    #[test]
+    fn a_malformed_antigravity_hooks_file_is_refused_and_left_byte_for_byte() {
+        let (_directory, paths, binaries) = fixture();
+        let path = paths.antigravity_hooks.clone().expect("hooks path");
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("config dir");
+        let broken = b"{\"mine\": [1, 2,\n";
+        std::fs::write(&path, broken).expect("write");
+        let error = install_integration_at(
+            &paths,
+            "antigravity",
+            &binaries,
+            None,
+            InstallMode::default(),
+        )
+        .expect_err("a malformed file is refused");
+        assert!(
+            format!("{error:#}").contains(&path.display().to_string()),
+            "{error:#}"
+        );
+        assert_eq!(std::fs::read(&path).expect("read"), broken);
+        assert!(!paths.marker("antigravity").exists());
+    }
+
+    #[test]
+    fn the_antigravity_row_reports_installed_or_not_installed_never_detection_only() {
+        let (_directory, paths, binaries) = fixture();
+        let state = |paths: &ConfigPaths| {
+            list_integrations_in(paths)
+                .into_iter()
+                .find(|status| status.slug == "antigravity")
+                .expect("listed")
+        };
+        let before = state(&paths);
+        assert_eq!(before.state, IntegrationState::NotInstalled);
+        assert_eq!(before.post_install_step, None);
+        install_integration_at(
+            &paths,
+            "antigravity",
+            &binaries,
+            None,
+            InstallMode::default(),
+        )
+        .expect("install");
+        let after = state(&paths);
+        assert_eq!(after.state, IntegrationState::Installed);
+        assert_eq!(after.post_install_step, None);
+        remove_integration_at(&paths, "antigravity").expect("remove");
+        assert_eq!(state(&paths).state, IntegrationState::NotInstalled);
     }
 }

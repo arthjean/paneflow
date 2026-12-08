@@ -80,3 +80,9 @@ fn a_nested_shim_never_adds_back_the_token_an_outer_shim_stripped() {
     let lines: Vec<String> = fixture.run("claude").lines().map(str::to_owned).collect();
     assert_eq!(lines, ["claude<unset>", "pi<unset>"]);
 }
+
+#[test]
+fn a_hook_reported_agent_keeps_the_token_for_its_hooks() {
+    let fixture = Fixture::new(&["agy"]).real("agy", &token_dump("agy"));
+    assert_eq!(fixture.run("agy").trim(), format!("agy<{TOKEN}>"));
+}

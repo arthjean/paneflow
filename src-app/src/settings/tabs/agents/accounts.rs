@@ -208,7 +208,7 @@ fn prepare_account_dir(
     let installed = paneflow_home::paneflow_home()
         .ok_or_else(|| "the Paneflow home directory cannot be resolved".to_string())
         .and_then(|home| {
-            let hook_binary = crate::ai_hooks::extract::ensure_ai_hook_extracted()
+            let hook_binary = crate::ai_hooks::extract::ensure_home_helpers_extracted()
                 .map_err(|error| format!("hook extraction failed: {error:#}"))?;
             install_account_hooks(&home, hook_binary, agent, slug, dir, integration)
         });

@@ -68,7 +68,7 @@ impl Bench {
             .join("bin")
             .join(paneflow_host::helpers::HELPER_VERSION);
         std::fs::create_dir_all(&helpers).unwrap();
-        copy_executable(&built("paneflow-shim"), &helpers.join("paneflow-resume"));
+        copy_executable(&built("paneflow-resume"), &helpers.join("paneflow-resume"));
         copy_executable(
             &built("paneflow-ai-hook"),
             &helpers.join("paneflow-ai-hook"),

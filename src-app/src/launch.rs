@@ -19,7 +19,7 @@ fn should_load_login_shell_env_for_startup(
 fn extract_integration_binaries(
     command: &str,
 ) -> Option<paneflow_agent_integrations::IntegrationBinaries> {
-    match ai_hooks::extract::ensure_ai_hook_extracted() {
+    match ai_hooks::extract::ensure_home_helpers_extracted() {
         Ok(hook_binary) => Some(paneflow_agent_integrations::IntegrationBinaries { hook_binary }),
         Err(error) => {
             eprintln!("{command}: hook extraction failed: {error:#}");
@@ -342,7 +342,7 @@ pub(crate) fn run() {
     {
         log::warn!("paneflow: cannot start the retired MCP bridge removal ({error})");
     }
-    if let Err(error) = ai_hooks::extract::ensure_ai_hook_extracted() {
+    if let Err(error) = ai_hooks::extract::ensure_home_helpers_extracted() {
         log::warn!("paneflow: AI hook extraction failed ({error:#})");
     }
     if let Err(error) = ai_hooks::extract::ensure_binaries_extracted() {

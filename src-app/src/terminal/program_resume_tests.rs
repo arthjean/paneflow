@@ -434,3 +434,63 @@ fn every_record_state_takes_the_pane_from_a_catalog_conversation() {
     assert!(offered.yields_conversation());
     assert!(!ResumeState::None.yields_conversation());
 }
+
+#[test]
+fn an_agy_conversation_reported_by_its_hook_resumes_without_a_banner_in_ask_mode() {
+    let state = restore_state(
+        &ask(),
+        &lost_with(candidate(&[
+            "agy",
+            "--conversation",
+            "89169f59-ed6b-4397-b314-c3cea259fb35",
+        ])),
+    );
+    assert_eq!(
+        requested_record(&state),
+        Some(RecordId::from(RECORD)),
+        "{state:?}"
+    );
+    assert!(state.banner_message().is_none(), "{state:?}");
+}
+
+#[test]
+fn an_agy_id_outside_the_uuid_pattern_is_offered_and_not_run() {
+    let state = restore_state(
+        &policy(json!({"mode": "auto"}), true),
+        &lost_with(candidate(&["agy", "--conversation", "89169f59"])),
+    );
+    assert!(
+        matches!(
+            state,
+            ResumeState::Offered {
+                reason: OfferReason::AgentShape,
+                ..
+            }
+        ),
+        "{state:?}"
+    );
+    assert_eq!(requested_record(&state), None);
+}
+
+#[test]
+fn turning_conversation_restore_off_offers_an_agy_conversation() {
+    let state = restore_state(
+        &policy(json!({"mode": "auto"}), false),
+        &lost_with(candidate(&[
+            "agy",
+            "--conversation",
+            "89169f59-ed6b-4397-b314-c3cea259fb35",
+        ])),
+    );
+    assert!(
+        matches!(
+            state,
+            ResumeState::Offered {
+                reason: OfferReason::AgentsDisabled,
+                ..
+            }
+        ),
+        "{state:?}"
+    );
+    assert_eq!(requested_record(&state), None);
+}

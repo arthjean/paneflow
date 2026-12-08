@@ -7,6 +7,7 @@ BUILD_RS="${PANEFLOW_BUILD_RS:-$ROOT/src-app/build.rs}"
 
 SHIM_HARD=524288
 HOOK_HARD=384000
+RESUME_HARD="$(sed -n 's/^const RESUME_SIZE_LIMIT_BYTES: u64 = \([0-9_]*\);.*/\1/p' "$BUILD_RS" | tr -d '_\r')"
 MARGIN_WARN=4096
 
 total_hard="$(sed -n 's/^const EMBED_SIZE_LIMIT_BYTES: u64 = \([0-9_]*\);.*/\1/p' "$BUILD_RS" | tr -d '_\r')"
@@ -14,12 +15,16 @@ if ! [[ "$total_hard" =~ ^[0-9]+$ ]]; then
   echo "::error::could not read EMBED_SIZE_LIMIT_BYTES from $BUILD_RS"
   exit 1
 fi
+if ! [[ "$RESUME_HARD" =~ ^[0-9]+$ ]]; then
+  echo "::error::could not read RESUME_SIZE_LIMIT_BYTES from $BUILD_RS"
+  exit 1
+fi
 
 status=0
 total=0
 
 measure() {
-  local name="$1" hard="$2"
+  local name="$1" hard="$2" counted="${3:-together}"
   local path="$HELPER_DIR/$name"
   if [ ! -f "$path" ]; then
     echo "::error::$name is missing from $HELPER_DIR: src-app/build.rs builds it with every paneflow-app build"
@@ -28,7 +33,9 @@ measure() {
   fi
   local size
   size="$(wc -c < "$path" | tr -d '[:space:]')"
-  total=$((total + size))
+  if [ "$counted" = together ]; then
+    total=$((total + size))
+  fi
   local margin=$((hard - size))
   echo "$name = $size B (hard cap $hard B, margin $margin B)"
   if [ "$size" -gt "$hard" ]; then
@@ -43,14 +50,15 @@ measure() {
 
 measure paneflow-shim "$SHIM_HARD"
 measure paneflow-ai-hook "$HOOK_HARD"
+measure paneflow-resume "$RESUME_HARD" alone
 
 total_margin=$((total_hard - total))
-echo "embedded helpers = $total B (hard cap $total_hard B, margin $total_margin B)"
+echo "paneflow-shim + paneflow-ai-hook = $total B (hard cap $total_hard B, margin $total_margin B)"
 if [ "$total" -gt "$total_hard" ]; then
-  echo "::error::the embedded helpers total $total B, over the hard cap of $total_hard B that src-app/build.rs enforces (RULES.md R5.1)."
+  echo "::error::paneflow-shim and paneflow-ai-hook total $total B, over the hard cap of $total_hard B that src-app/build.rs enforces (RULES.md R5.1)."
   status=1
 elif [ "$status" -eq 0 ] && [ "$total_margin" -lt "$MARGIN_WARN" ]; then
-  echo "::warning::the embedded helpers total $total B, only $total_margin B under the hard cap of $total_hard B."
+  echo "::warning::paneflow-shim and paneflow-ai-hook total $total B, only $total_margin B under the hard cap of $total_hard B."
 fi
 
 exit "$status"

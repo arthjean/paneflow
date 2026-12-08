@@ -1,20 +1,107 @@
 #![cfg(unix)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use interprocess::local_socket::{prelude::*, GenericFilePath, ListenerOptions, Stream};
+use interprocess::TryClone;
 use paneflow_resume_handoff::{CwdSource, Handoff};
+use serde_json::{json, Value};
 
-const SHIM: &str = env!("CARGO_BIN_EXE_paneflow-shim");
+const RESUME: &str = env!("CARGO_BIN_EXE_paneflow-resume");
 const ATTEMPT: &str = "0123456789abcdef0123456789abcdef";
+const SESSION: &str = "550e8400-e29b-41d4-a716-446655440000";
 const DEADLINE: Duration = Duration::from_secs(10);
+
+fn workspace_binary(name: &str) -> PathBuf {
+    let path = Path::new(RESUME).parent().unwrap().join(name);
+    assert!(
+        path.is_file(),
+        "{} is missing: build the workspace binaries first (cargo build --workspace, or run the suite with --workspace)",
+        path.display()
+    );
+    path
+}
+
+struct MockHost {
+    endpoint: PathBuf,
+    requests: Arc<Mutex<Vec<Value>>>,
+}
+
+impl MockHost {
+    fn start(directory: &Path) -> Self {
+        let endpoint = directory.join("host.sock");
+        let listener = ListenerOptions::new()
+            .name(endpoint.as_path().to_fs_name::<GenericFilePath>().unwrap())
+            .create_sync()
+            .unwrap();
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&requests);
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(stream) = stream else {
+                    return;
+                };
+                serve(stream, &recorded);
+            }
+        });
+        Self { endpoint, requests }
+    }
+
+    fn requests(&self) -> Vec<Value> {
+        self.requests.lock().unwrap().clone()
+    }
+}
+
+fn serve(stream: Stream, recorded: &Mutex<Vec<Value>>) {
+    let mut writer = stream.try_clone().unwrap();
+    let mut reader = BufReader::new(stream);
+    let Some(hello) = read_frame(&mut reader) else {
+        return;
+    };
+    reply(&mut writer, &hello, json!({"protocol": 1}));
+    let Some(request) = read_frame(&mut reader) else {
+        return;
+    };
+    recorded
+        .lock()
+        .unwrap()
+        .push(json!({"method": request["method"], "params": request["params"]}));
+    reply(&mut writer, &request, json!({}));
+}
+
+fn read_frame(reader: &mut BufReader<Stream>) -> Option<Value> {
+    let mut line = String::new();
+    reader.read_line(&mut line).ok()?;
+    serde_json::from_str(line.trim()).ok()
+}
+
+fn reply(writer: &mut Stream, request: &Value, result: Value) {
+    let mut frame =
+        serde_json::to_vec(&json!({"jsonrpc": "2.0", "id": request["id"], "result": result}))
+            .unwrap();
+    frame.push(b'\n');
+    let _ = writer.write_all(&frame);
+}
+
+fn resume_attempt(outcome: Value) -> Value {
+    let mut params = json!({"session": SESSION, "attempt": ATTEMPT});
+    params
+        .as_object_mut()
+        .unwrap()
+        .extend(outcome.as_object().unwrap().clone());
+    json!({"method": "session.resume_attempt", "params": params})
+}
 
 struct Bench {
     root: tempfile::TempDir,
     launcher: PathBuf,
+    host: MockHost,
 }
 
 impl Bench {
@@ -23,21 +110,17 @@ impl Bench {
         let bin = root.path().join("helpers");
         std::fs::create_dir_all(&bin).unwrap();
         let launcher = bin.join("paneflow-resume");
-        std::fs::copy(SHIM, &launcher).unwrap();
-        Self { root, launcher }
+        std::fs::copy(RESUME, &launcher).unwrap();
+        let host = MockHost::start(root.path());
+        Self {
+            root,
+            launcher,
+            host,
+        }
     }
 
     fn path(&self, name: &str) -> PathBuf {
         self.root.path().join(name)
-    }
-
-    fn with_reporting_hook(&self) -> PathBuf {
-        let log = self.path("reports.log");
-        write_script(
-            &self.launcher.with_file_name("paneflow-ai-hook"),
-            &format!("printf '%s\\n' \"$*\" >> '{}'\n", log.display()),
-        );
-        log
     }
 
     fn handoff(&self, argv: &[&str], cwd: &Path, source: CwdSource) -> PathBuf {
@@ -55,7 +138,12 @@ impl Bench {
 
     fn command(&self, handoff: &Path, path_var: &str) -> Command {
         let mut command = Command::new(&self.launcher);
-        command.arg(handoff).env("PATH", path_var);
+        command
+            .arg(handoff)
+            .env("PATH", path_var)
+            .env("PANEFLOW_SESSION_ID", SESSION)
+            .env("PANEFLOW_HOST_ENDPOINT", &self.host.endpoint)
+            .env_remove("PANEFLOW_HOOK_LOG");
         command
     }
 
@@ -195,9 +283,7 @@ fn the_program_keeps_the_launcher_pid_and_receives_argv0_as_written() {
         .unwrap();
     let dir = Path::new(sleep).parent().unwrap().display().to_string();
     let handoff = bench.handoff(&["sleep", "30"], bench.root.path(), CwdSource::Spawn);
-    let mut launcher = Command::new(&bench.launcher);
-    launcher.arg(&handoff).env("PATH", &dir);
-    let mut child = launcher.spawn().unwrap();
+    let mut child = bench.command(&handoff, &dir).spawn().unwrap();
     let pid = child.id();
     let cmdline = || process_arguments(pid);
     wait_for(|| cmdline().starts_with(b"sleep\0"));
@@ -217,7 +303,7 @@ fn a_bare_program_is_found_on_the_launchers_path_so_an_agent_shim_first_on_path_
     let real = bench.path("real");
     std::fs::create_dir_all(&shims).unwrap();
     std::fs::create_dir_all(&real).unwrap();
-    std::fs::copy(SHIM, shims.join("claude")).unwrap();
+    std::fs::copy(workspace_binary("paneflow-shim"), shims.join("claude")).unwrap();
     let marker = bench.path("marker");
     write_script(
         &real.join("claude"),
@@ -256,7 +342,6 @@ fn an_absolute_program_starts_without_a_path_lookup() {
 #[test]
 fn a_program_that_is_not_found_exits_127_names_itself_and_reports_the_failure() {
     let bench = Bench::new();
-    let reports = bench.with_reporting_hook();
     let handoff = bench.handoff(
         &["paneflow-no-such-program"],
         bench.root.path(),
@@ -271,15 +356,16 @@ fn a_program_that_is_not_found_exits_127_names_itself_and_reports_the_failure() 
         "paneflow-resume: paneflow-no-such-program: not found\n"
     );
     assert_eq!(
-        std::fs::read_to_string(reports).unwrap(),
-        format!("resume-attempt {ATTEMPT} failed not_found\n")
+        bench.host.requests(),
+        [resume_attempt(
+            json!({"outcome": "failed", "reason": "not_found"})
+        )]
     );
 }
 
 #[test]
 fn a_started_program_is_reported_with_the_launcher_pid_before_it_runs() {
     let bench = Bench::new();
-    let reports = bench.with_reporting_hook();
     let marker = bench.path("marker");
     let program = bench.path("program");
     write_script(&program, &format!("echo \"$$\" > '{}'\n", marker.display()));
@@ -287,17 +373,20 @@ fn a_started_program_is_reported_with_the_launcher_pid_before_it_runs() {
     let handoff = bench.handoff(&[&program_text], bench.root.path(), CwdSource::Spawn);
     let output = bench.run(&handoff, "/usr/bin:/bin");
     assert!(output.status.success(), "{}", stderr(&output));
-    let pid = std::fs::read_to_string(&marker).unwrap();
+    let pid: u32 = std::fs::read_to_string(&marker)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
     assert_eq!(
-        std::fs::read_to_string(reports).unwrap(),
-        format!("resume-attempt {ATTEMPT} started {pid}")
+        bench.host.requests(),
+        [resume_attempt(json!({"outcome": "started", "pid": pid}))]
     );
 }
 
 #[test]
 fn a_missing_report_directory_blocks_the_resume_and_another_source_stays_in_place() {
     let bench = Bench::new();
-    let reports = bench.with_reporting_hook();
     let marker = bench.path("marker");
     let program = bench.path("program");
     write_script(&program, &format!("pwd > '{}'\n", marker.display()));
@@ -308,8 +397,10 @@ fn a_missing_report_directory_blocks_the_resume_and_another_source_stays_in_plac
     assert_eq!(output.status.code(), Some(126));
     assert!(!marker.exists());
     assert_eq!(
-        std::fs::read_to_string(&reports).unwrap(),
-        format!("resume-attempt {ATTEMPT} failed cwd_missing\n")
+        bench.host.requests(),
+        [resume_attempt(
+            json!({"outcome": "failed", "reason": "cwd_missing"})
+        )]
     );
 
     let handoff = bench.handoff(&[&program_text], &gone, CwdSource::Owner);
@@ -351,10 +442,13 @@ fn a_handoff_with_another_mode_or_behind_a_link_is_refused_with_126() {
 #[test]
 fn a_missing_or_malformed_handoff_exits_126_without_starting_anything() {
     let bench = Bench::new();
-    let reports = bench.with_reporting_hook();
     let output = bench.run(&bench.path("never-written.handoff"), "/usr/bin:/bin");
     assert_eq!(output.status.code(), Some(126));
-    let output = Command::new(&bench.launcher).output().unwrap();
+    let output = Command::new(&bench.launcher)
+        .env("PANEFLOW_SESSION_ID", SESSION)
+        .env("PANEFLOW_HOST_ENDPOINT", &bench.host.endpoint)
+        .output()
+        .unwrap();
     assert_eq!(output.status.code(), Some(126));
 
     let malformed = bench.path("malformed.handoff");
@@ -368,7 +462,9 @@ fn a_missing_or_malformed_handoff_exits_126_without_starting_anything() {
     assert_eq!(output.status.code(), Some(126));
     assert!(!malformed.exists());
     assert_eq!(
-        std::fs::read_to_string(reports).unwrap(),
-        format!("resume-attempt {ATTEMPT} failed handoff_invalid\n")
+        bench.host.requests(),
+        [resume_attempt(
+            json!({"outcome": "failed", "reason": "handoff_invalid"})
+        )]
     );
 }

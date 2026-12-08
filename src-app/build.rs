@@ -6,7 +6,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const EMBED_SIZE_LIMIT_BYTES: u64 = 908_288;
-const EMBEDDED_HELPERS: [&str; 2] = ["paneflow-shim", "paneflow-ai-hook"];
+const RESUME_SIZE_LIMIT_BYTES: u64 = 524_288;
+const CAPPED_TOGETHER: [&str; 2] = ["paneflow-shim", "paneflow-ai-hook"];
+const RESUME_HELPER: &str = "paneflow-resume";
+const EMBEDDED_HELPERS: [&str; 3] = ["paneflow-shim", "paneflow-ai-hook", RESUME_HELPER];
 fn main() {
     println!("cargo:rerun-if-env-changed=PANEFLOW_SKIP_EMBED_BUILD");
 
@@ -50,6 +53,10 @@ fn main() {
     );
     println!(
         "cargo:rerun-if-changed={}",
+        workspace_root.join("crates").join(RESUME_HELPER).display()
+    );
+    println!(
+        "cargo:rerun-if-changed={}",
         workspace_root.join("Cargo.toml").display()
     );
     let skip_nested_build =
@@ -86,6 +93,8 @@ fn stage_ai_hook_binaries(workspace_root: &Path, target: &str, embed_dir: &Path)
         .arg("paneflow-shim")
         .arg("-p")
         .arg("paneflow-ai-hook")
+        .arg("-p")
+        .arg(RESUME_HELPER)
         .env_remove("CARGO_TARGET_DIR");
 
     let status = cmd
@@ -93,7 +102,7 @@ fn stage_ai_hook_binaries(workspace_root: &Path, target: &str, embed_dir: &Path)
         .unwrap_or_else(|e| panic!("US-008: failed to spawn nested cargo build: {e}"));
     if !status.success() {
         panic!(
-            "US-008: nested `cargo build --locked --profile {profile} -p paneflow-shim -p paneflow-ai-hook --target {target}` \
+            "US-008: nested `cargo build --locked --profile {profile} -p paneflow-shim -p paneflow-ai-hook -p {RESUME_HELPER} --target {target}` \
              failed with {status}. Re-run the outer build with verbose logging to see the child cargo output."
         );
     }
@@ -157,6 +166,7 @@ fn remove_retired_helpers(embed_dir: &Path, bin_exe: &str) {
 
 fn enforce_embed_size_budget(embed_dir: &Path) {
     let mut total: u64 = 0;
+    let mut resume: u64 = 0;
     let mut per_file: BTreeMap<String, u64> = BTreeMap::new();
     let iter = match fs::read_dir(embed_dir) {
         Ok(iter) => iter,
@@ -173,9 +183,25 @@ fn enforce_embed_size_budget(embed_dir: &Path) {
             .unwrap_or_else(|e| panic!("US-008: cannot stat {}: {e}", entry.path().display()));
         if metadata.is_file() {
             let size = metadata.len();
-            total = total.saturating_add(size);
-            per_file.insert(entry.file_name().to_string_lossy().into_owned(), size);
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let stem = name.strip_suffix(".exe").unwrap_or(&name);
+            if CAPPED_TOGETHER.contains(&stem) {
+                total = total.saturating_add(size);
+            } else if stem == RESUME_HELPER {
+                resume = size;
+            }
+            per_file.insert(name, size);
         }
+    }
+
+    if resume > RESUME_SIZE_LIMIT_BYTES {
+        panic!(
+            "EP-002: the embedded {RESUME_HELPER} is {resume} bytes, over its {RESUME_SIZE_LIMIT_BYTES}-byte cap.\n\
+             Staging dir: {}\n\
+             Shrink it via smaller deps or a tighter release-min profile, \
+             or raise RESUME_SIZE_LIMIT_BYTES with a fresh measurement note.",
+            embed_dir.display()
+        );
     }
 
     if total > EMBED_SIZE_LIMIT_BYTES {
@@ -184,7 +210,7 @@ fn enforce_embed_size_budget(embed_dir: &Path) {
             details.push_str(&format!("  {name}: {size} bytes\n"));
         }
         panic!(
-            "US-008/EP-001: embedded binaries exceed the {EMBED_SIZE_LIMIT_BYTES}-byte cap ({total} bytes).\n\
+            "US-008/EP-001: paneflow-shim and paneflow-ai-hook exceed their {EMBED_SIZE_LIMIT_BYTES}-byte combined cap ({total} bytes).\n\
              Staging dir: {}\n\
              Per-file:\n{details}\
              Shrink shim/ai-hook via smaller deps or a tighter release-min profile, \

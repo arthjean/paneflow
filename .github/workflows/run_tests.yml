@@ -978,7 +978,7 @@ jobs:
       # US-012 (prd-ai-hooks-cross-platform.md) AC - the matrix requires
       # `cargo build --workspace --release` on every leg. On Windows this
       # also triggers the `src-app/build.rs` nested build of
-      # `paneflow-shim` + `paneflow-ai-hook`, ensuring their PE binaries
+      # `paneflow-shim`, `paneflow-ai-hook` and `paneflow-resume`, ensuring their PE binaries
       # embed cleanly via rust-embed and the AI-hook pipeline compiles
       # end-to-end on MSVC. It runs before the unit tests so a failing test
       # still leaves windows_render_smoke a binary to render.

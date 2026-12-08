@@ -597,7 +597,7 @@ impl PaneFlowApp {
             let action_slug = slug.clone();
             let result = smol::unblock(move || {
                 if install {
-                    let hook_binary = crate::ai_hooks::extract::ensure_ai_hook_extracted()
+                    let hook_binary = crate::ai_hooks::extract::ensure_home_helpers_extracted()
                         .map_err(|error| format!("hook extraction failed: {error:#}"))?;
                     paneflow_agent_integrations::install_integration(
                         &action_slug,

@@ -147,3 +147,21 @@ fn a_fixture_runtime_without_a_wix_entry_fails_naming_its_alias() {
         "{error}"
     );
 }
+
+#[test]
+fn windows_packaging_signs_and_ships_the_resume_helper_as_its_own_binary() {
+    let (wix, script) = packaged_lists();
+    let signed = script
+        .lines()
+        .find(|line| line.starts_with("foreach ($name in @('paneflow-shim.exe'"))
+        .expect("stage-windows-helpers.ps1 signs the embedded helpers");
+    assert!(
+        signed.contains(&format!("'{RESUME_LAUNCHER_EXE}'")),
+        "{signed}"
+    );
+    assert!(!staged_shims(&script).contains(RESUME_LAUNCHER_EXE));
+    assert!(!script.contains(&format!(
+        "$shim -Destination (Join-Path $packagedHelperDir '{RESUME_LAUNCHER_EXE}')"
+    )));
+    assert!(wix.contains(&format!("Name='{RESUME_LAUNCHER_EXE}'")));
+}

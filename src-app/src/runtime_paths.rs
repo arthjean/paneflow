@@ -178,6 +178,10 @@ pub fn ai_hook_binary_path_in(home: &std::path::Path) -> PathBuf {
     helper_binary_path_in(home, "paneflow-ai-hook")
 }
 
+pub fn resume_binary_path_in(home: &std::path::Path) -> PathBuf {
+    helper_binary_path_in(home, paneflow_resume_handoff::LAUNCHER_STEM)
+}
+
 fn helper_binary_path_in(home: &std::path::Path, name: &str) -> PathBuf {
     let suffix = if cfg!(windows) { ".exe" } else { "" };
     home.join("bin").join(format!("{name}{suffix}"))

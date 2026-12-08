@@ -461,7 +461,7 @@ the MCP helper was removed).
 |---|---|---|---|
 | `check-appstream-version.sh` | none | | Fails when the top `<release>` of the AppStream metainfo is not the workspace version |
 | `check-glibc-floor.sh` (fixtures) | `<floor> <elf>...`, for example `2.35 target/<triple>/release/paneflow` | `OBJDUMP` to use another objdump | Fails and names each symbol that needs a glibc newer than the floor |
-| `check-helper-sizes.sh` (fixtures) | `[helper-dir]` | | Enforces the size caps of the two embedded helpers, `paneflow-shim` and `paneflow-ai-hook`, and of their sum |
+| `check-helper-sizes.sh` (fixtures) | `[helper-dir]` | | Enforces the size caps of the three embedded helpers, `paneflow-shim`, `paneflow-ai-hook` and `paneflow-resume`, and the cap on the sum of the first two |
 | `verify-libghostty-package.sh` | `--binary <elf> --notice <file>` | | Checks that the binary links the pinned libghostty statically and that the notice names it |
 | `bundle-tarball.sh` | `[version]` | `ARCH`, `TARGET` | Builds the `.tar.gz`; the version defaults to the one in `Cargo.toml` |
 | `bundle-appimage.sh` | `<version>` | `ARCH`, `TARGET` | Builds the `.AppImage` and its `.zsync` with the pinned `linuxdeploy` and `appimagetool` |
@@ -509,7 +509,7 @@ never ships an unsigned installer.
 |---|---|---|---|
 | `check-windows-build-tools.ps1` | none | | Fails when `cl.exe`, `link.exe` or `signtool.exe` cannot be found |
 | `detect-windows-signing.sh` (fixtures) | none | the six `AZURE_*` secrets | Writes `signing_available` to `$GITHUB_OUTPUT` |
-| `build-windows-helpers.ps1` | `-Target <triple>` | | Builds the two embedded helpers, `paneflow-shim` and `paneflow-ai-hook`, under `release-min`, with no signing secret in the environment |
+| `build-windows-helpers.ps1` | `-Target <triple>` | | Builds the three embedded helpers, `paneflow-shim`, `paneflow-ai-hook` and `paneflow-resume`, under `release-min`, with no signing secret in the environment |
 | `stage-windows-helpers.ps1` | `-Target <triple>` | `AZURE_*` | Signs the helpers, copies them where `rust-embed` and WiX read them, writes `helpers_prepared` |
 | `check-wix-helper-set.ps1` | `-Target <triple>` | | Fails when the WiX `HelperBinaries` list and the prepared helpers differ |
 | `preflight-wix.ps1` | none | | Finds WiX v3 (`cargo-wix` 0.3.9 has no WiX v4 backend) and adds it to `$GITHUB_PATH` |

@@ -1,0 +1,33 @@
+[package]
+name = "paneflow-resume"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "The conversation resume helper of a Paneflow pane: it runs the resume the host hands off and reports its outcome, and writes the OSC 7577 report an agent's hook sends on the agent's behalf"
+publish = false
+
+[[bin]]
+name = "paneflow-resume"
+path = "src/main.rs"
+
+[dependencies]
+paneflow-agent-config.workspace = true
+paneflow-ipc-client.workspace = true
+paneflow-peer.workspace = true
+paneflow-program-resume.workspace = true
+paneflow-resume-handoff.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+ctrlc.workspace = true
+
+[dev-dependencies]
+interprocess.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

@@ -4792,6 +4792,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "paneflow-resume"
+version = "0.20.0"
+dependencies = [
+ "ctrlc",
+ "interprocess",
+ "libc",
+ "paneflow-agent-config",
+ "paneflow-ipc-client",
+ "paneflow-peer",
+ "paneflow-program-resume",
+ "paneflow-resume-handoff",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "paneflow-resume-handoff"
 version = "0.20.0"
 
@@ -4855,7 +4871,6 @@ dependencies = [
  "ctrlc",
  "libc",
  "paneflow-agent-config",
- "paneflow-resume-handoff",
  "same-file",
  "tempfile",
 ]

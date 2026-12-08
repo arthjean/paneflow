@@ -229,7 +229,7 @@ fn space_integration_statuses(
 
 fn integration_binaries() -> Result<paneflow_agent_integrations::IntegrationBinaries, String> {
     Ok(paneflow_agent_integrations::IntegrationBinaries {
-        hook_binary: crate::ai_hooks::extract::ensure_ai_hook_extracted()
+        hook_binary: crate::ai_hooks::extract::ensure_home_helpers_extracted()
             .map_err(|error| format!("hook extraction failed: {error:#}"))?,
     })
 }

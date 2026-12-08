@@ -30,7 +30,7 @@ pub(crate) fn run_real(
         Some(targets) => cmd.env(CHAIN_TARGETS_ENV, targets),
         None => cmd.env_remove(CHAIN_TARGETS_ENV),
     };
-    if !paneflow_agent_config::reports_program_resume_natively(tool) {
+    if !paneflow_agent_config::keeps_program_resume_token(tool) {
         cmd.env_remove(PROGRAM_RESUME_TOKEN_ENV);
     }
 

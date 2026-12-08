@@ -21,8 +21,8 @@ the secrets described here.
 
 The Windows leg signs five artifacts, in this order:
 
-1. The embedded helpers `paneflow-shim.exe` and `paneflow-ai-hook.exe`
-   (`Sign and stage Windows embedded helpers`, through
+1. The embedded helpers `paneflow-shim.exe`, `paneflow-ai-hook.exe` and
+   `paneflow-resume.exe` (`Sign and stage Windows embedded helpers`, through
    `scripts/stage-windows-helpers.ps1`), before the app build embeds them.
    Smart App Control evaluates the helper that runs from the terminal `PATH`,
    and the outer `paneflow.exe` signature does not cover helper bytes after
@@ -229,8 +229,9 @@ $env:OV_CERT_PASSWORD = '<password from password manager>'
 Sign in build order, because each step embeds the files signed before it:
 
 1. Build the helpers (`scripts/build-windows-helpers.ps1 -Target
-   x86_64-pc-windows-msvc`) and sign `paneflow-shim.exe` and
-   `paneflow-ai-hook.exe` before the app build embeds them.
+   x86_64-pc-windows-msvc`) and sign `paneflow-shim.exe`,
+   `paneflow-ai-hook.exe` and `paneflow-resume.exe` before the app build
+   embeds them.
 2. Build the app, then sign
    `target/x86_64-pc-windows-msvc/release/paneflow.exe` and
    `target/x86_64-pc-windows-msvc/release/paneflow-host.exe`.

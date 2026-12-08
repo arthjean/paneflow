@@ -171,10 +171,12 @@ the two you did.
   request on `workspace.up` or `surface.split` is created by whichever process
   serves the call, which removes every worktree it created when the layout
   refuses the call; `paneflow up` only plans locally for `--dry-run`.
-- **Two embedded helper binaries have hard size caps (R5.1)** enforced by
+- **Three embedded helper binaries have hard size caps (R5.1)** enforced by
   `scripts/check-helper-sizes.sh` in the `Tests (Linux x86_64)` job:
   `paneflow-shim` 512 KiB and `paneflow-ai-hook` 375 KiB, plus the combined
-  cap the script reads from `src-app/build.rs` (908,288 B, their sum). They build
+  cap of those two the script reads from `src-app/build.rs` (908,288 B, their
+  sum), and `paneflow-resume`, the program resume launcher and OSC 7577
+  reporter, 512 KiB on its own (`RESUME_SIZE_LIMIT_BYTES`). They build
   under the `release-min` profile with every build of `paneflow-app`, so run
   the script after `cargo nextest run` on Linux x86_64 to measure them locally.
   Do not add heavy dependencies to them; `toml_edit`, for instance, is
@@ -1395,8 +1397,8 @@ Nested counters are addressed with dots, for example
 
 `system.counters` sits next to `system.identify` in the IPC server: same
 connection checks, served on the connection thread, listed in
-`system.capabilities`. The helper binaries (`paneflow-shim` and
-`paneflow-ai-hook`) do not depend on these crates. The cost
+`system.capabilities`. The helper binaries (`paneflow-shim`,
+`paneflow-ai-hook` and `paneflow-resume`) do not depend on these crates. The cost
 bound is the ignored test
 `work_counters::tests::an_increment_costs_less_than_fifty_nanoseconds_in_release`:
 

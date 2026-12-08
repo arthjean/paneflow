@@ -5,9 +5,10 @@ use std::process::ExitCode;
 
 use paneflow_resume_handoff::{CwdSource, Handoff, LAUNCHER_STEM, MAX_HANDOFF_BYTES};
 
-pub(crate) const EXIT_NOT_FOUND: u8 = 127;
-pub(crate) const EXIT_REFUSED: u8 = 126;
-pub(crate) const REPORT_ARG: &str = "resume-attempt";
+use crate::attempt::Outcome;
+
+const EXIT_NOT_FOUND: u8 = 127;
+const EXIT_REFUSED: u8 = 126;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Failure {
@@ -18,7 +19,7 @@ pub(crate) enum Failure {
 }
 
 impl Failure {
-    pub(crate) const fn reason(self) -> &'static str {
+    const fn reason(self) -> &'static str {
         match self {
             Self::NotFound => "not_found",
             Self::NotExecutable => "not_executable",
@@ -39,10 +40,6 @@ impl Failure {
 pub(crate) enum Resolved {
     Program(PathBuf),
     Failed(Failure),
-}
-
-pub(crate) fn is_launcher_stem(stem: &str) -> bool {
-    stem == LAUNCHER_STEM
 }
 
 pub(crate) fn run(args: &[OsString]) -> ExitCode {
@@ -254,7 +251,7 @@ fn start(handoff: &Handoff, program: &Path) -> ExitCode {
     };
     report_started(&handoff.attempt, child.id());
     match child.wait() {
-        Ok(status) => crate::exec::exit_code_from_status(&status),
+        Ok(status) => exit_code_from_status(&status),
         Err(error) => {
             eprintln!("{LAUNCHER_STEM}: {}: {error}", handoff.argv[0]);
             ExitCode::from(1)
@@ -262,25 +259,20 @@ fn start(handoff: &Handoff, program: &Path) -> ExitCode {
     }
 }
 
+#[cfg(windows)]
+fn exit_code_from_status(status: &std::process::ExitStatus) -> ExitCode {
+    status
+        .code()
+        .and_then(|code| u8::try_from(code).ok())
+        .map_or(ExitCode::from(1), ExitCode::from)
+}
+
 fn report_started(attempt: &str, pid: u32) {
-    report(&[attempt, "started", &pid.to_string()]);
+    crate::attempt::report(attempt, Outcome::Started(pid));
 }
 
 fn report_failure(attempt: &str, failure: Failure) {
-    report(&[attempt, "failed", failure.reason()]);
-}
-
-fn report(fields: &[&str]) {
-    let Some(hook) = crate::locate_sibling_hook_binary() else {
-        return;
-    };
-    let _ = std::process::Command::new(hook)
-        .arg(REPORT_ARG)
-        .args(fields)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status();
+    crate::attempt::report(attempt, Outcome::Failed(failure.reason()));
 }
 
 #[cfg(test)]

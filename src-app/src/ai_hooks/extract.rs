@@ -17,7 +17,10 @@ fn extract_plan() -> Vec<(&'static str, &'static str)> {
         .filter(|agent| agent.runtime().has_launch_shim())
         .map(|agent| (agent.binary(), "paneflow-shim"))
         .collect();
-    plan.push((paneflow_resume_handoff::LAUNCHER_STEM, "paneflow-shim"));
+    plan.push((
+        paneflow_resume_handoff::LAUNCHER_STEM,
+        paneflow_resume_handoff::LAUNCHER_STEM,
+    ));
     plan.push(("paneflow-ai-hook", "paneflow-ai-hook"));
     plan
 }
@@ -145,16 +148,17 @@ pub fn remove_retired_bridge_off_thread(
         })
 }
 
-pub fn ensure_ai_hook_extracted() -> Result<PathBuf> {
+pub fn ensure_home_helpers_extracted() -> Result<PathBuf> {
     let home = crate::runtime_paths::data_dir().ok_or_else(|| {
         anyhow!(
-            "EP-004 US-016: data_dir() unresolvable/unwritable; cannot extract paneflow-ai-hook"
+            "EP-004 US-016: data_dir() unresolvable/unwritable; cannot extract paneflow-ai-hook and paneflow-resume"
         )
     })?;
-    extract_ai_hook_in_home(&home)
+    extract_home_helpers_in(&home)
 }
 
-pub(crate) fn extract_ai_hook_in_home(home: &Path) -> Result<PathBuf> {
+pub(crate) fn extract_home_helpers_in(home: &Path) -> Result<PathBuf> {
+    extract_single_helper(&crate::runtime_paths::resume_binary_path_in(home))?;
     extract_single_helper(&crate::runtime_paths::ai_hook_binary_path_in(home))
 }
 
@@ -548,11 +552,12 @@ mod tests {
             staged,
             [
                 format!("paneflow-ai-hook{suffix}"),
+                format!("paneflow-resume{suffix}"),
                 format!("paneflow-shim{suffix}")
             ],
-            "the release build embeds exactly the two helpers"
+            "the release build embeds exactly the three helpers"
         );
-        for src in ["paneflow-shim", "paneflow-ai-hook"] {
+        for src in ["paneflow-shim", "paneflow-ai-hook", "paneflow-resume"] {
             let name = format!("{src}{suffix}");
             let bytes = embedded_bytes(&name).unwrap_or_else(|e| {
                 panic!("US-008/EP-001: Bins must contain `bin/{TARGET_TRIPLE}/{name}`: {e}")
@@ -610,7 +615,7 @@ mod tests {
         assert_eq!(remove_retired_bridge_in_home(home.path()).unwrap(), None);
 
         let bridge = seed_retired_bridge(home.path());
-        let hook = extract_ai_hook_in_home(home.path()).unwrap();
+        let hook = extract_home_helpers_in(home.path()).unwrap();
         assert_eq!(
             remove_retired_bridge_in_home(home.path()).unwrap(),
             Some(bridge.clone())
@@ -657,7 +662,7 @@ mod tests {
     #[test]
     fn the_hook_helper_path_is_stable_non_versioned_and_outside_the_cache() {
         let home = tempfile::TempDir::new().unwrap();
-        let hook = extract_ai_hook_in_home(home.path()).unwrap();
+        let hook = extract_home_helpers_in(home.path()).unwrap();
         let suffix = exe_suffix();
         assert_eq!(
             hook,
@@ -666,6 +671,11 @@ mod tests {
                 .join(format!("paneflow-ai-hook{suffix}"))
         );
         assert!(hook.is_file());
+        assert!(
+            hook.with_file_name(format!("paneflow-resume{suffix}"))
+                .is_file(),
+            "the resume reporter an agent hook runs sits beside the hook helper"
+        );
         assert!(!hook.to_string_lossy().contains(VERSION));
         let cache = extract_binaries_in_home(home.path()).unwrap();
         assert_ne!(hook.parent(), Some(cache.as_path()));

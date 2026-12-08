@@ -7,7 +7,8 @@ usage: generate-crate-licenses.sh <target> <out-file> [--metadata <cargo-metadat
 
 Writes <out-file>, the license notice of every third-party Rust crate that the
 shipped binaries link for <target>: paneflow, paneflow-host, and the
-paneflow-shim and paneflow-ai-hook helpers that paneflow embeds. Normal
+paneflow-shim, paneflow-ai-hook and paneflow-resume helpers that paneflow
+embeds. Normal
 dependencies only: build and dev dependencies are excluded, and so are the
 workspace's own crates, which Paneflow's LICENSE covers.
 
@@ -47,7 +48,7 @@ done
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MIT_TEXT="$REPO_ROOT/packaging/licenses/MIT.txt"
 APACHE_TEXT="$REPO_ROOT/packaging/licenses/Apache-2.0.txt"
-ROOTS='["paneflow-app","paneflow-host","paneflow-shim","paneflow-ai-hook"]'
+ROOTS='["paneflow-app","paneflow-host","paneflow-shim","paneflow-ai-hook","paneflow-resume"]'
 TAB="$(printf '\t')"
 export LC_ALL=C
 

@@ -21,6 +21,8 @@ pub struct Descriptor {
     pub sessions: Option<Sessions>,
     #[serde(default)]
     pub update: Option<Update>,
+    #[serde(default)]
+    pub program_resume_hook: Option<ProgramResumeHook>,
     pub suggested_presets: Vec<SuggestedPreset>,
 }
 
@@ -73,12 +75,22 @@ pub struct Integration {
     pub program_resume: Option<ProgramResumeReporting>,
 }
 
-pub const ACCEPTED_PROGRAM_RESUME: &str = "native";
+pub const ACCEPTED_PROGRAM_RESUME: &str = "native, hook";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "String")]
 pub enum ProgramResumeReporting {
     Native,
+    Hook,
+}
+
+impl ProgramResumeReporting {
+    fn variant(self) -> &'static str {
+        match self {
+            Self::Native => "Native",
+            Self::Hook => "Hook",
+        }
+    }
 }
 
 impl TryFrom<String> for ProgramResumeReporting {
@@ -87,11 +99,49 @@ impl TryFrom<String> for ProgramResumeReporting {
     fn try_from(value: String) -> Result<Self, Self::Error> {
         match value.as_str() {
             "native" => Ok(Self::Native),
+            "hook" => Ok(Self::Hook),
             other => Err(format!(
-                "integration.program_resume '{other}' is not a reporting mode; the only accepted value is {ACCEPTED_PROGRAM_RESUME}"
+                "integration.program_resume '{other}' is not a reporting mode; accepted modes: {ACCEPTED_PROGRAM_RESUME}"
             )),
         }
     }
+}
+
+pub const ACCEPTED_PROGRAM_RESUME_HOOK_CONFIGS: &str = "antigravity";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "String")]
+pub enum ProgramResumeHookConfig {
+    Antigravity,
+}
+
+impl ProgramResumeHookConfig {
+    fn variant(self) -> &'static str {
+        match self {
+            Self::Antigravity => "Antigravity",
+        }
+    }
+}
+
+impl TryFrom<String> for ProgramResumeHookConfig {
+    type Error = String;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        match value.as_str() {
+            "antigravity" => Ok(Self::Antigravity),
+            other => Err(format!(
+                "program_resume_hook.config '{other}' is not a hook configuration Paneflow installs; accepted configurations: {ACCEPTED_PROGRAM_RESUME_HOOK_CONFIGS}"
+            )),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProgramResumeHook {
+    pub config: ProgramResumeHookConfig,
+    pub events: Vec<String>,
+    pub session_id_field: String,
 }
 
 pub const ACCEPTED_SKILLS_DIRS: &str = "claude, agents";
@@ -449,6 +499,7 @@ fn validate(descriptors: &[LocatedDescriptor]) -> Result<(), String> {
                 &mut errors,
             );
         }
+        validate_program_resume_hook(path, runtime, &mut errors);
         if let Some(update) = &runtime.update {
             validate_update(
                 path,
@@ -489,6 +540,67 @@ fn validate(descriptors: &[LocatedDescriptor]) -> Result<(), String> {
         Ok(())
     } else {
         Err(errors.join("\n"))
+    }
+}
+
+fn validate_program_resume_hook(path: &Path, runtime: &Descriptor, errors: &mut Vec<String>) {
+    let mode = runtime.integration.program_resume;
+    let Some(hook) = &runtime.program_resume_hook else {
+        if mode == Some(ProgramResumeReporting::Hook) {
+            errors.push(format!(
+                "{}: integration.program_resume = \"hook\" requires a [program_resume_hook] table",
+                path.display()
+            ));
+        }
+        return;
+    };
+    if mode != Some(ProgramResumeReporting::Hook) {
+        errors.push(format!(
+            "{}: [program_resume_hook] requires integration.program_resume = \"hook\"",
+            path.display()
+        ));
+    }
+    if hook.events.is_empty() {
+        errors.push(format!(
+            "{}: program_resume_hook.events must not be empty",
+            path.display()
+        ));
+    }
+    let mut seen = BTreeSet::new();
+    for event in &hook.events {
+        if event.is_empty() || !event.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
+            errors.push(format!(
+                "{}: program_resume_hook.events entry '{event}' must be an event name of ASCII letters and digits",
+                path.display()
+            ));
+        }
+        if !seen.insert(event) {
+            errors.push(format!(
+                "{}: program_resume_hook.events contains duplicate event '{event}'",
+                path.display()
+            ));
+        }
+    }
+    if hook.session_id_field.is_empty()
+        || !hook
+            .session_id_field
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+    {
+        errors.push(format!(
+            "{}: program_resume_hook.session_id_field must be a field name of ASCII letters, digits or '_'",
+            path.display()
+        ));
+    }
+    let reported_is_trusted = runtime
+        .resume
+        .as_ref()
+        .is_some_and(|resume| resume.native_argv.contains(&resume.session_argv));
+    if !reported_is_trusted {
+        errors.push(format!(
+            "{}: integration.program_resume = \"hook\" requires resume.session_argv to match one resume.native_argv template, so Paneflow resumes every report the hook sends",
+            path.display()
+        ));
     }
 }
 
@@ -808,7 +920,7 @@ pub fn generate_catalog(descriptors: &[LocatedDescriptor]) -> Result<String, Str
             strings(&runtime.environment.strip_inherited)
         ));
         output.push_str(&format!(
-            "integration: RuntimeIntegration {{ summary: {:?}, post_install_step: {}, hook_adapter: RuntimeHookAdapter::{}, skills_dir: {}, reports_program_resume: {} }},\n",
+            "integration: RuntimeIntegration {{ summary: {:?}, post_install_step: {}, hook_adapter: RuntimeHookAdapter::{}, skills_dir: {}, program_resume: {} }},\n",
             runtime.integration.summary,
             option_string(runtime.integration.post_install_step.as_deref()),
             hook_adapter(runtime.integration.hook_adapter),
@@ -819,8 +931,23 @@ pub fn generate_catalog(descriptors: &[LocatedDescriptor]) -> Result<String, Str
                     "Some(RuntimeSkillsDir::{})",
                     dir.variant()
                 )),
-            runtime.integration.program_resume.is_some()
+            runtime
+                .integration
+                .program_resume
+                .map_or("None".to_string(), |mode| format!(
+                    "Some(RuntimeProgramResume::{})",
+                    mode.variant()
+                ))
         ));
+        match &runtime.program_resume_hook {
+            Some(hook) => output.push_str(&format!(
+                "program_resume_hook: Some(RuntimeProgramResumeHook {{ config: RuntimeProgramResumeHookConfig::{}, events: &{}, session_id_field: {:?} }}),\n",
+                hook.config.variant(),
+                strings(&hook.events),
+                hook.session_id_field
+            )),
+            None => output.push_str("program_resume_hook: None,\n"),
+        }
         match &runtime.sessions {
             Some(sessions) => output.push_str(&format!(
                 "sessions: Some(RuntimeSessions {{ reader: RuntimeSessionReader::{} }}),\n",
@@ -919,7 +1046,7 @@ pub fn generate_catalog(descriptors: &[LocatedDescriptor]) -> Result<String, Str
         }
     }
     output.push_str("_ => None,\n}\n}\n");
-    output.push_str("pub fn reports_program_resume_natively(alias: &str) -> bool {\n");
+    output.push_str("pub fn keeps_program_resume_token(alias: &str) -> bool {\n");
     let native_aliases = descriptors
         .iter()
         .filter(|located| located.descriptor.integration.program_resume.is_some())
@@ -1492,8 +1619,122 @@ command = "{alias}"
         }
     }
 
+    const HOOK_RESUME: &str = "\n[resume]\nsession_argv = [\"alpha\", \"--conversation\", \"{session_id}\"]\nsession_id_pattern = \".*\"\nfailure_markers = []\nnative_argv = [[\"alpha\", \"--conversation\", \"{session_id}\"]]\n";
+    const HOOK_TABLE: &str = "\n[program_resume_hook]\nconfig = \"antigravity\"\nevents = [\"SessionStart\", \"PreInvocation\"]\nsession_id_field = \"conversationId\"\n";
+
+    fn hook_descriptor(mode: Option<&str>, resume: &str, table: &str) -> String {
+        let integration = match mode {
+            Some(mode) => format!("hook_adapter = \"none\"\nprogram_resume = \"{mode}\""),
+            None => "hook_adapter = \"none\"".to_string(),
+        };
+        let text = descriptor("alpha", "com.example.alpha", "alpha")
+            .replace("hook_adapter = \"none\"", &integration);
+        let (head, presets) = text.split_once("[[suggested_presets]]").unwrap();
+        format!("{head}{resume}{table}\n[[suggested_presets]]{presets}")
+    }
+
+    fn hook_error(text: &str) -> String {
+        let temp = tempfile::TempDir::new().unwrap();
+        write_runtime(temp.path(), "alpha", text);
+        discover_and_validate(temp.path()).unwrap_err()
+    }
+
+    fn descriptor_path() -> String {
+        std::path::Path::new("alpha")
+            .join("runtime.toml")
+            .display()
+            .to_string()
+    }
+
     #[test]
-    fn only_a_native_program_resume_value_compiles_and_it_is_generated_per_alias() {
+    fn a_hook_mode_descriptor_compiles_and_exposes_its_hook_table() {
+        let temp = tempfile::TempDir::new().unwrap();
+        write_runtime(
+            temp.path(),
+            "alpha",
+            &hook_descriptor(Some("hook"), HOOK_RESUME, HOOK_TABLE),
+        );
+        let descriptors = discover_and_validate(temp.path()).unwrap();
+        let generated = generate_catalog(&descriptors).unwrap();
+        assert!(
+            generated.contains("program_resume: Some(RuntimeProgramResume::Hook)"),
+            "{generated}"
+        );
+        assert!(
+            generated.contains("program_resume_hook: Some(RuntimeProgramResumeHook { config: RuntimeProgramResumeHookConfig::Antigravity, events: &[\"SessionStart\", \"PreInvocation\"], session_id_field: \"conversationId\" })"),
+            "{generated}"
+        );
+        assert!(
+            generated.contains("pub fn keeps_program_resume_token(alias: &str) -> bool {\nmatches!(alias, \"alpha\")"),
+            "{generated}"
+        );
+    }
+
+    #[test]
+    fn a_hook_mode_without_its_table_fails_naming_the_descriptor_and_the_table() {
+        let error = hook_error(&hook_descriptor(Some("hook"), HOOK_RESUME, ""));
+        assert!(error.contains(&descriptor_path()), "{error}");
+        assert!(
+            error.contains(
+                "integration.program_resume = \"hook\" requires a [program_resume_hook] table"
+            ),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn an_unknown_hook_config_fails_naming_the_field_and_the_accepted_values() {
+        let table = HOOK_TABLE.replace("\"antigravity\"", "\"unknown\"");
+        let error = hook_error(&hook_descriptor(Some("hook"), HOOK_RESUME, &table));
+        assert!(error.contains(&descriptor_path()), "{error}");
+        assert!(
+            error.contains("program_resume_hook.config 'unknown'"),
+            "{error}"
+        );
+        assert!(
+            error.contains("accepted configurations: antigravity"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_hook_table_without_the_hook_mode_fails_naming_the_descriptor() {
+        for mode in [None, Some("native")] {
+            let error = hook_error(&hook_descriptor(mode, HOOK_RESUME, HOOK_TABLE));
+            assert!(error.contains(&descriptor_path()), "{error}");
+            assert!(
+                error.contains(
+                    "[program_resume_hook] requires integration.program_resume = \"hook\""
+                ),
+                "{mode:?}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_hook_mode_whose_session_argv_is_no_native_template_fails_naming_the_descriptor() {
+        let untrusted = HOOK_RESUME.replace(
+            "native_argv = [[\"alpha\", \"--conversation\", \"{session_id}\"]]",
+            "native_argv = [[\"alpha\", \"--resume\", \"{session_id}\"]]",
+        );
+        let without_resume = hook_descriptor(Some("hook"), "", HOOK_TABLE);
+        for text in [
+            hook_descriptor(Some("hook"), &untrusted, HOOK_TABLE),
+            without_resume,
+        ] {
+            let error = hook_error(&text);
+            assert!(error.contains(&descriptor_path()), "{error}");
+            assert!(
+                error.contains(
+                    "requires resume.session_argv to match one resume.native_argv template"
+                ),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_a_native_or_hook_program_resume_value_compiles_and_it_is_generated_per_alias() {
         let temp = tempfile::TempDir::new().unwrap();
         let text = descriptor("alpha", "com.example.alpha", "alpha").replace(
             "hook_adapter = \"none\"",
@@ -1514,6 +1755,7 @@ command = "{alias}"
             error.contains("integration.program_resume 'always' is not a reporting mode"),
             "{error}"
         );
+        assert!(error.contains("accepted modes: native, hook"), "{error}");
 
         let native = descriptor("alpha", "com.example.alpha", "alpha").replace(
             "hook_adapter = \"none\"",
@@ -1527,17 +1769,14 @@ command = "{alias}"
         let generated =
             generate_catalog(&[located("alpha", &native), located("beta", &silent)]).unwrap();
         assert!(
-            generated.contains("pub fn reports_program_resume_natively(alias: &str) -> bool {\nmatches!(alias, \"alpha\")"),
+            generated.contains("pub fn keeps_program_resume_token(alias: &str) -> bool {\nmatches!(alias, \"alpha\")"),
             "{generated}"
         );
         assert!(
-            generated.contains("reports_program_resume: true"),
+            generated.contains("program_resume: Some(RuntimeProgramResume::Native)"),
             "{generated}"
         );
-        assert!(
-            generated.contains("reports_program_resume: false"),
-            "{generated}"
-        );
+        assert!(generated.contains("program_resume: None"), "{generated}");
         let none = generate_catalog(&[located("beta", &silent)]).unwrap();
         assert!(none.contains("let _ = alias;\nfalse"), "{none}");
     }

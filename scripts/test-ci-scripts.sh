@@ -560,6 +560,7 @@ helper_dir() {
   mkdir -p "$dir"
   head -c "$2" /dev/zero > "$dir/paneflow-shim"
   head -c "$3" /dev/zero > "$dir/paneflow-ai-hook"
+  head -c "${4:-400000}" /dev/zero > "$dir/paneflow-resume"
   printf '%s' "$dir"
 }
 
@@ -568,22 +569,28 @@ helper_size_cases() {
   local dir
 
   dir="$(helper_dir within 400000 300000)"
-  expect "helpers under every cap pass" 0 "embedded helpers = 700000 B" "$check" "$dir"
+  expect "helpers under every cap pass" 0 "paneflow-shim \+ paneflow-ai-hook = 700000 B" "$check" "$dir"
   local reported
   reported="$("$check" "$dir" | grep -cE '^paneflow-[a-z-]+ = [0-9]+ B' || true)"
   cases=$((cases + 1))
-  if [ "$reported" != "2" ]; then
-    echo "FAIL the size check reports exactly the two helpers: got $reported helper line(s)"
+  if [ "$reported" != "3" ]; then
+    echo "FAIL the size check reports exactly the three helpers: got $reported helper line(s)"
     failures=$((failures + 1))
   else
-    echo "ok   the size check reports exactly the two helpers"
+    echo "ok   the size check reports exactly the three helpers"
   fi
 
   dir="$(helper_dir hook-over 400000 384001)"
   expect "a helper over its cap is named with its size and the cap" 1 "paneflow-ai-hook is 384001 B, over its hard cap of 384000 B" "$check" "$dir"
 
   dir="$(helper_dir at-caps 524288 384000)"
-  expect "helpers at their caps fit the total cap exactly" 0 "embedded helpers = 908288 B \(hard cap 908288 B, margin 0 B\)" "$check" "$dir"
+  expect "helpers at their caps fit the total cap exactly" 0 "paneflow-shim \+ paneflow-ai-hook = 908288 B \(hard cap 908288 B, margin 0 B\)" "$check" "$dir"
+
+  local resume_cap
+  resume_cap="$(sed -n 's/^const RESUME_SIZE_LIMIT_BYTES: u64 = \([0-9_]*\);.*/\1/p' "$ROOT/src-app/build.rs" | tr -d '_\r')"
+  dir="$(helper_dir resume-over 400000 300000 $((resume_cap + 1)))"
+  expect "the resume helper over its own cap fails and stays out of the pair total" 1 "paneflow-resume is $((resume_cap + 1)) B, over its hard cap of $resume_cap B" "$check" "$dir"
+  expect "the resume helper never counts toward the R5.1 pair total" 1 "paneflow-shim \+ paneflow-ai-hook = 700000 B" "$check" "$dir"
 
   dir="$(helper_dir near-cap 400000 383000)"
   expect "a helper within 4 KiB of its cap warns and passes" 0 "::warning::paneflow-ai-hook is 383000 B, only 1000 B under its hard cap" "$check" "$dir"
@@ -592,12 +599,19 @@ helper_size_cases() {
   rm "$dir/paneflow-ai-hook"
   expect "a missing helper fails instead of passing an unmeasured build" 1 "paneflow-ai-hook is missing" "$check" "$dir"
 
+  dir="$(helper_dir resume-missing 400000 300000)"
+  rm "$dir/paneflow-resume"
+  expect "a missing resume helper fails" 1 "paneflow-resume is missing" "$check" "$dir"
+
   dir="$(helper_dir stale-total 400000 300000)"
   printf 'const OTHER: u64 = 1;\n' > "$WORK/build.rs"
   expect "an unreadable total cap fails" 1 "could not read EMBED_SIZE_LIMIT_BYTES" env PANEFLOW_BUILD_RS="$WORK/build.rs" "$check" "$dir"
 
-  printf 'const EMBED_SIZE_LIMIT_BYTES: u64 = 600_000;\n' > "$WORK/build.rs"
-  expect "helpers over the total cap of build.rs fail" 1 "the embedded helpers total 700000 B, over the hard cap of 600000 B" env PANEFLOW_BUILD_RS="$WORK/build.rs" "$check" "$dir"
+  printf 'const EMBED_SIZE_LIMIT_BYTES: u64 = 908_288;\n' > "$WORK/build.rs"
+  expect "an unreadable resume cap fails" 1 "could not read RESUME_SIZE_LIMIT_BYTES" env PANEFLOW_BUILD_RS="$WORK/build.rs" "$check" "$dir"
+
+  printf 'const EMBED_SIZE_LIMIT_BYTES: u64 = 600_000;\nconst RESUME_SIZE_LIMIT_BYTES: u64 = 524_288;\n' > "$WORK/build.rs"
+  expect "helpers over the total cap of build.rs fail" 1 "paneflow-shim and paneflow-ai-hook total 700000 B, over the hard cap of 600000 B" env PANEFLOW_BUILD_RS="$WORK/build.rs" "$check" "$dir"
 }
 
 candidate_manifest_cases() {
@@ -612,16 +626,17 @@ candidate_manifest_cases() {
     echo "FAIL a candidate manifest is written: $manifest is missing"
     failures=$((failures + 1))
   elif ! grep -q '"helper.paneflow-shim": {[^}]*"present": true' "$manifest" \
-    || ! grep -q '"helper.paneflow-ai-hook": {[^}]*"present": true' "$manifest"; then
-    echo "FAIL a candidate manifest records both helpers"
+    || ! grep -q '"helper.paneflow-ai-hook": {[^}]*"present": true' "$manifest" \
+    || ! grep -q '"helper.paneflow-resume": {[^}]*"present": true' "$manifest"; then
+    echo "FAIL a candidate manifest records the three helpers"
     sed 's/^/    /' "$manifest"
     failures=$((failures + 1))
-  elif [ "$(grep -oE '"helper\.[a-z-]+"' "$manifest" | sort -u | wc -l | tr -d ' ')" != "2" ]; then
-    echo "FAIL a candidate manifest records exactly two helper keys"
+  elif [ "$(grep -oE '"helper\.[a-z-]+"' "$manifest" | sort -u | wc -l | tr -d ' ')" != "3" ]; then
+    echo "FAIL a candidate manifest records exactly three helper keys"
     sed 's/^/    /' "$manifest"
     failures=$((failures + 1))
   else
-    echo "ok   a candidate manifest records exactly the two helpers"
+    echo "ok   a candidate manifest records exactly the three helpers"
   fi
 
   dir="$(helper_dir candidate-missing 400000 300000)"

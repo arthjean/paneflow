@@ -22,6 +22,7 @@ members = [
     "crates/paneflow-peer",
     "crates/paneflow-process",
     "crates/paneflow-program-resume",
+    "crates/paneflow-resume",
     "crates/paneflow-resume-handoff",
     "crates/paneflow-script",
     "crates/paneflow-scroll",
