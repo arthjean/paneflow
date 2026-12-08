@@ -9,12 +9,19 @@ pub const FISH_INIT_FLAG: &str = "--init-command";
 pub const ZSH_INTEGRATION_DIR: &str = "zsh";
 const HANDOFF_SUFFIX: &str = ".handoff";
 const HANDOFF_PREFIX: &str = "resume-";
+const CMD_SCRIPT_EXTENSION: &str = "cmd";
+const CMD_SCRIPT_SUFFIX: &str = ".cmd";
+pub const CMD_KEEP_FLAG: &str = "/k";
+pub const CMD_LAUNCHER_ENV: &str = "PANEFLOW_RESUME_LAUNCHER";
+const CMD_SCRIPT: &str = "@(set \"PANEFLOW_RESUME_LAUNCHER=\" & \"%PANEFLOW_RESUME_LAUNCHER%\" \"%~dpn0.handoff\" & del \"%~f0\" 2>nul & (goto) 2>nul)\r\n";
+const CMD_UNSAFE_CHARACTERS: &[char] = &['&', '<', '>', '(', ')', '@', '^', '|', '%', '"', '!'];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Delivery {
     Environment,
     FishInitCommand,
     PowerShellCommand,
+    CmdScript,
 }
 
 fn shell_key(shell: &str) -> String {
@@ -46,6 +53,7 @@ pub fn delivery(shell: &str, args: &[String], env: &BTreeMap<String, String>) ->
         "zsh" if zsh_integration(env) => Some(Delivery::Environment),
         "fish" if integrated => Some(Delivery::FishInitCommand),
         "pwsh" | "powershell" if integrated => Some(Delivery::PowerShellCommand),
+        "cmd" => Some(Delivery::CmdScript),
         _ => None,
     }
 }
@@ -80,7 +88,59 @@ pub fn deliver(
                 command.push_str(&powershell_invocation(launcher, handoff));
             }
         }
+        Delivery::CmdScript => {
+            env.insert(CMD_LAUNCHER_ENV.to_owned(), launcher.display().to_string());
+            args.clear();
+            args.push(CMD_KEEP_FLAG.to_owned());
+            args.push(cmd_script_path(handoff).display().to_string());
+        }
     }
+}
+
+pub fn cmd_safe_path(path: &Path) -> bool {
+    path.to_str().is_some_and(|text| {
+        !text.is_empty()
+            && !text
+                .chars()
+                .any(|ch| ch.is_control() || CMD_UNSAFE_CHARACTERS.contains(&ch))
+    })
+}
+
+pub fn cmd_script_path(handoff: &Path) -> PathBuf {
+    handoff.with_extension(CMD_SCRIPT_EXTENSION)
+}
+
+pub fn cmd_script(launcher: &Path, handoff: &Path) -> Option<&'static str> {
+    let script = cmd_script_path(handoff);
+    [launcher, handoff, script.as_path()]
+        .iter()
+        .all(|path| path.is_absolute() && cmd_safe_path(path))
+        .then_some(CMD_SCRIPT)
+}
+
+pub fn write_cmd_script(launcher: &Path, handoff: &Path) -> io::Result<PathBuf> {
+    use std::io::Write as _;
+    let text = cmd_script(launcher, handoff).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "a cmd resume script path holds a character cmd.exe would interpret",
+        )
+    })?;
+    let path = cmd_script_path(handoff);
+    let mut file = create_private(&path)?;
+    let written = file
+        .write_all(text.as_bytes())
+        .and_then(|()| file.sync_all());
+    if let Err(error) = written {
+        let _ = std::fs::remove_file(&path);
+        return Err(error);
+    }
+    Ok(path)
+}
+
+pub fn remove_attempt_files(handoff: &Path) {
+    let _ = std::fs::remove_file(handoff);
+    let _ = std::fs::remove_file(cmd_script_path(handoff));
 }
 
 pub fn powershell_invocation(launcher: &Path, handoff: &Path) -> String {
@@ -164,7 +224,11 @@ pub fn remove_handoffs(session_dir: &Path) {
         return;
     };
     for entry in entries.flatten() {
-        if entry.file_name().to_str().is_some_and(is_handoff_file) {
+        if entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| is_handoff_file(name) || is_cmd_script_file(name))
+        {
             let _ = std::fs::remove_file(entry.path());
         }
     }
@@ -173,6 +237,12 @@ pub fn remove_handoffs(session_dir: &Path) {
 pub fn is_handoff_file(name: &str) -> bool {
     name.strip_prefix(HANDOFF_PREFIX)
         .and_then(|rest| rest.strip_suffix(HANDOFF_SUFFIX))
+        .is_some_and(paneflow_resume_handoff::is_attempt_id)
+}
+
+pub fn is_cmd_script_file(name: &str) -> bool {
+    name.strip_prefix(HANDOFF_PREFIX)
+        .and_then(|rest| rest.strip_suffix(CMD_SCRIPT_SUFFIX))
         .is_some_and(paneflow_resume_handoff::is_attempt_id)
 }
 
@@ -235,7 +305,11 @@ mod tests {
             delivery("pwsh.exe", &pwsh, &none),
             Some(Delivery::PowerShellCommand)
         );
-        assert_eq!(delivery("cmd.exe", &[], &none), None);
+        assert_eq!(delivery("cmd.exe", &[], &none), Some(Delivery::CmdScript));
+        assert_eq!(
+            delivery(r"C:\Windows\System32\CMD.EXE", &strings(&["/d"]), &none),
+            Some(Delivery::CmdScript)
+        );
         assert_eq!(delivery("/usr/bin/nu", &[], &none), None);
     }
 
@@ -318,5 +392,74 @@ mod tests {
             handoff
         );
         assert!(write_handoff(dir.path(), &handoff, &attempt).is_err());
+    }
+
+    #[test]
+    fn cmd_gets_keep_and_the_script_beside_the_handoff_and_never_skips_autorun() {
+        let mut args = strings(&["/d", "/c", "evil"]);
+        let mut env = BTreeMap::new();
+        deliver(
+            Delivery::CmdScript,
+            Path::new(r"C:\h\bin\paneflow-resume.exe"),
+            Path::new(r"C:\h\sessions\s\resume-0123.handoff"),
+            &mut args,
+            &mut env,
+        );
+        assert_eq!(
+            env,
+            BTreeMap::from([(
+                CMD_LAUNCHER_ENV.to_owned(),
+                r"C:\h\bin\paneflow-resume.exe".to_owned()
+            )])
+        );
+        assert_eq!(args, strings(&["/k", r"C:\h\sessions\s\resume-0123.cmd"]));
+        assert!(!args.iter().any(|arg| arg.eq_ignore_ascii_case("/d")));
+    }
+
+    #[test]
+    fn every_character_cmd_would_interpret_makes_a_path_unsafe() {
+        assert!(cmd_safe_path(Path::new(
+            r"C:\Users\John Doe\.paneflow\sessions\s"
+        )));
+        for unsafe_character in ['&', '<', '>', '(', ')', '@', '^', '|', '%', '"', '!', '\n'] {
+            let path = format!(r"C:\Users\a{unsafe_character}b\.paneflow");
+            assert!(!cmd_safe_path(Path::new(&path)), "{path:?}");
+        }
+    }
+
+    #[test]
+    fn a_cmd_script_runs_the_launcher_on_the_handoff_then_deletes_itself() {
+        let dir = tempfile::tempdir().unwrap();
+        let attempt = new_attempt().unwrap();
+        let handoff = handoff_path(dir.path(), &attempt);
+        let launcher = dir.path().join("paneflow-resume");
+        let script_text = cmd_script(&launcher, &handoff).unwrap();
+        assert_eq!(
+            script_text,
+            "@(set \"PANEFLOW_RESUME_LAUNCHER=\" & \"%PANEFLOW_RESUME_LAUNCHER%\" \"%~dpn0.handoff\" & del \"%~f0\" 2>nul & (goto) 2>nul)\r\n"
+        );
+        assert!(script_text.is_ascii());
+        assert_eq!(cmd_script_path(&handoff).with_extension("handoff"), handoff);
+        let script = write_cmd_script(&launcher, &handoff).unwrap();
+        assert_eq!(script, cmd_script_path(&handoff));
+        assert!(is_cmd_script_file(
+            script.file_name().unwrap().to_str().unwrap()
+        ));
+        assert!(write_cmd_script(&launcher, &handoff).is_err());
+        std::fs::write(&handoff, b"h").unwrap();
+        remove_handoffs(dir.path());
+        assert!(!script.exists());
+        assert!(!handoff.exists());
+
+        let unsafe_dir = dir.path().join("a&b");
+        std::fs::create_dir_all(&unsafe_dir).unwrap();
+        let unsafe_handoff = handoff_path(&unsafe_dir, &attempt);
+        assert_eq!(cmd_script(&launcher, &unsafe_handoff), None);
+        assert!(write_cmd_script(&launcher, &unsafe_handoff).is_err());
+        assert_eq!(
+            cmd_script(&unsafe_dir.join("paneflow-resume"), &handoff),
+            None
+        );
+        assert_eq!(std::fs::read_dir(&unsafe_dir).unwrap().count(), 0);
     }
 }

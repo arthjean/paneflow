@@ -293,7 +293,7 @@ fn handoff_source(source: CwdSource) -> HandoffSource {
 }
 
 pub(super) fn record_block(
-    view: &ShellView<'_>,
+    delivery: Option<Delivery>,
     manifest: &SessionManifest,
     record: &Record,
     live: bool,
@@ -304,7 +304,7 @@ pub(super) fn record_block(
     if record.sandbox != sandbox_now(manifest, live) {
         return Some(ResumeRefusal::SandboxChanged);
     }
-    if view.delivery().is_none() {
+    if delivery.is_none() {
         return Some(ResumeRefusal::ShellUnsupported);
     }
     if record.cwd_source == CwdSource::Report && !std::path::Path::new(&record.cwd).is_dir() {
@@ -328,6 +328,25 @@ fn valid_command(argv: &[String], cwd: &str) -> bool {
 }
 
 impl SessionHost {
+    pub(super) fn shell_delivery(
+        &self,
+        view: &ShellView<'_>,
+        session: &SessionId,
+    ) -> Option<Delivery> {
+        let delivery = view.delivery()?;
+        if delivery == Delivery::CmdScript {
+            let launcher = self.helper_dir().map(crate::resume_launch::launcher_path);
+            let scripts_safe = crate::resume_launch::cmd_safe_path(&self.session_data_dir(session));
+            let launcher_safe = launcher
+                .as_deref()
+                .is_none_or(crate::resume_launch::cmd_safe_path);
+            if !(scripts_safe && launcher_safe) {
+                return None;
+            }
+        }
+        Some(delivery)
+    }
+
     pub(super) fn plan_resume(
         &self,
         view: &ShellView<'_>,
@@ -340,7 +359,9 @@ impl SessionHost {
             .map(crate::resume_launch::launcher_path)
             .filter(|path| path.is_file())
             .ok_or(ResumeRefusal::LauncherMissing)?;
-        let delivery = view.delivery().ok_or(ResumeRefusal::ShellUnsupported)?;
+        let delivery = self
+            .shell_delivery(view, &manifest.session)
+            .ok_or(ResumeRefusal::ShellUnsupported)?;
         let attempt =
             crate::resume_launch::new_attempt().ok_or(ResumeRefusal::HandoffUnwritable)?;
         let sandboxed = manifest.launch.sandbox;
@@ -354,7 +375,7 @@ impl SessionHost {
                     .program_resume
                     .get(id)
                     .ok_or(ResumeRefusal::UnknownRecord)?;
-                if let Some(block) = record_block(view, manifest, record, live) {
+                if let Some(block) = record_block(Some(delivery), manifest, record, live) {
                     return Err(block);
                 }
                 if !record.settled() && !request.confirmed {
@@ -404,12 +425,23 @@ impl SessionHost {
     ) -> Result<PathBuf, ResumeRefusal> {
         let dir = self.session_data_dir(session);
         crate::resume_launch::remove_handoffs(&dir);
-        crate::resume_launch::write_handoff(&dir, &plan.handoff, &plan.attempt).map_err(|error| {
+        let handoff = crate::resume_launch::write_handoff(&dir, &plan.handoff, &plan.attempt)
+            .map_err(|error| {
+                log::warn!(
+                    "paneflow-host: session {session}: the resume handoff could not be written: {error}"
+                );
+                ResumeRefusal::HandoffUnwritable
+            })?;
+        if plan.delivery == Delivery::CmdScript
+            && let Err(error) = crate::resume_launch::write_cmd_script(&plan.launcher, &handoff)
+        {
             log::warn!(
-                "paneflow-host: session {session}: the resume handoff could not be written: {error}"
+                "paneflow-host: session {session}: the cmd resume script could not be written: {error}"
             );
-            ResumeRefusal::HandoffUnwritable
-        })
+            crate::resume_launch::remove_attempt_files(&handoff);
+            return Err(ResumeRefusal::HandoffUnwritable);
+        }
+        Ok(handoff)
     }
 
     pub(super) fn resume_candidate(
@@ -434,7 +466,12 @@ impl SessionHost {
             owner_pid: record.owner.pid,
             accepted_at_ms: record.accepted_at_ms,
             settled: record.settled(),
-            blocked: record_block(&view, manifest, record, live),
+            blocked: record_block(
+                self.shell_delivery(&view, &manifest.session),
+                manifest,
+                record,
+                live,
+            ),
         })
     }
 
@@ -495,7 +532,7 @@ impl SessionHost {
                 },
             );
             if !bound {
-                let _ = std::fs::remove_file(&handoff);
+                crate::resume_launch::remove_attempt_files(&handoff);
                 return Err(self.refuse_resume(session, ResumeRefusal::UnknownRecord, Some(id)));
             }
         }
@@ -579,6 +616,9 @@ impl SessionHost {
                 )
             })
             .ok_or(HostError::ResumeRefused(ResumeRefusal::UnknownAttempt))?;
+        let _ = std::fs::remove_file(crate::resume_launch::cmd_script_path(
+            &crate::resume_launch::handoff_path(&self.session_data_dir(session), attempt),
+        ));
         let mut updated = pending.clone();
         match outcome {
             ReportedAttempt::Started { pid } => {

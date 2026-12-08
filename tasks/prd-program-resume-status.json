@@ -414,12 +414,13 @@
       "id": "US-027",
       "title": "ConPTY carries OSC 7577 intact (validation)",
       "epic": "EP-007",
-      "status": "TODO",
+      "status": "IN_REVIEW",
       "priority": "P1",
       "blocked_by": [
-        "US-006"
+        "US-006",
+        "prd-antigravity-integration:US-008"
       ],
-      "started_at": null,
+      "started_at": "2026-12-08",
       "completed_at": null,
       "reviewed_at": null
     },

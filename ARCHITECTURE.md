@@ -928,7 +928,14 @@ host places each pane's leader in a Job Object named after its session
 fallback opens each recorded session's job by name and asks the kernel whether
 the caller is in it (`IsProcessInJob`); the job grants no breakaway, so a
 pane's process stays in it unless a process of the same user rewrites the
-job's limits, which is outside what this layer defends. A
+job's limits, which is outside what this layer defends. A packaged (MSIX)
+shell leaves it without breakaway: the Microsoft Store PowerShell creates its
+children outside its desktop app environment, Windows's default for a
+packaged process, and such a child is in no job at all while its parent is
+still the shell. A caller in no job at all is therefore walked through its
+parents, each started no later than its child, to a recorded pane leader
+whether or not that leader has a job; a caller in some other job never is
+(`paneflow_peer::classify`). A
 session whose manifest may still hold a process but whose job cannot be
 opened, such as one started by a host that predates named jobs, leaves the
 caller `Unverified`; with no session recorded at all, no pane exists and the
@@ -1748,8 +1755,9 @@ the runtime's memory and is injected into the spawn command as
 persists, never holds it. An inherited `OSC7577_TOKEN` is on the strip list
 of every pane child (`env.rs`). No token is set when
 `terminal.program_resume.mode` is `off` (read from `paneflow.json` at each
-spawn), for a WSL shell, or on Windows until ConPTY is proven to carry the
-sequence intact (`advertised_on_this_platform`, US-027). The shim removes the
+spawn) or for a WSL shell. Windows panes get it too: the bundled ConPTY
+carries the four specification reports and a 4000-byte report byte for byte
+(`crates/paneflow-host/tests/program_resume_windows.rs`). The shim removes the
 token from every agent whose runtime declares neither
 `[integration] program_resume = "native"` (Pi) nor `"hook"` (Antigravity)
 (`keeps_program_resume_token`, `crates/paneflow-shim/src/exec.rs`), so a tool
@@ -1784,8 +1792,13 @@ grammar), `verify.rs` (constant-time SHA-256 MAC, a 60 s time window,
 A truncated or CAN-cut report is ignored. The guard test
 `runtime.rs::the_pinned_engine_hands_a_signed_osc_7577_report_to_the_unknown_sequence_callback`
 fails the day a libghostty bump implements 7577 and stops reporting it as
-unknown. An accepted report's pid must be alive, run as the host's user and
-sit in the pane's session (Unix) or job object (Windows); the host records its
+unknown. An accepted report's pid must be alive, run as the host's user (its
+uid on Unix; on Windows its token's user SID, compared with the host's, and a
+token the host cannot open, or one of a process that has already exited,
+counts as another user) and sit in the pane's
+session (Unix) or job object (Windows), or, in no job at all, descend from
+the pane's leader, as a child of the Microsoft Store PowerShell does (see
+the pane jobs above); the host records its
 start time and its ancestor chain up to the pane's first process
 (`program_resume::admit`). The cwd comes from the report's `cwd`, else the
 owner's directory read from the OS (`/proc/<pid>/cwd`, `PROC_PIDVNODEPATHINFO`),
@@ -1827,15 +1840,30 @@ and its source, one base64 `arg` line per element). bash and zsh receive its
 path in `PANEFLOW_RESUME_HANDOFF`, which their integration copies and unsets
 before the user's startup files; fish in a second `--init-command`;
 PowerShell inside its `-Command` string (`crates/paneflow-launch/src/shell.rs`).
+cmd starts as `cmd.exe /k <session dir>\resume-<attempt>.cmd`, without `/d`
+so its AutoRun runs first: a one-line script, written beside the handoff, that
+runs the launcher on the handoff path, then deletes itself. cmd reads a script
+in the console's code page, so the script is fixed ASCII text and takes both
+paths from Unicode sources: the handoff from its own path (`%~dpn0.handoff`)
+and the launcher from `PANEFLOW_RESUME_LAUNCHER` in the pane's environment,
+which the script clears in the same parenthesized line before the launcher
+starts (cmd expands the whole line when it reads it), so the program never
+inherits it. A single path is
+the only argument that survives portable-pty's MSVC quoting and cmd's quote
+rule, and a session directory or launcher path holding one of
+`&<>()@^|%"!` gets no delivery. The host also removes the script when the
+launcher reports `started` or `failed`, and before the next attempt.
 At the first prompt the integration runs the launcher, `paneflow-resume`
 (`crates/paneflow-resume/src/launcher.rs`), the third embedded helper beside
 `paneflow-shim` and `paneflow-ai-hook`: it refuses a handoff
 that is not a regular 0600 file of the user (exit 126), reads and deletes it,
 enters the cwd, resolves argv[0] on the shell's `PATH` (exit 127 when
 missing), and on Unix `exec`s the program with every argument unchanged; on
-Windows it spawns and waits. A shell without integration (cmd, nushell,
-`shell_integration: false`) cannot run it, so its record is blocked
-`shell_unsupported` and its catalog conversation keeps the typed command.
+Windows it spawns and waits, so argv[0] reaches the program as the resolved
+path rather than the bare name. A shell without integration (nushell,
+`shell_integration: false`) or a cmd pane whose script path cmd would
+interpret cannot run it, so its record is blocked `shell_unsupported` and its
+catalog conversation keeps the typed command.
 
 **Attempt states.** The launcher calls `session.resume_attempt` itself
 (`crates/paneflow-resume/src/attempt.rs`), before it `exec`s the program on

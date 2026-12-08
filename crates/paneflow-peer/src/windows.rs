@@ -42,6 +42,15 @@ pub(crate) fn creation_time(process: HANDLE) -> Option<u64> {
         .then(|| (u64::from(creation.dwHighDateTime) << 32) | u64::from(creation.dwLowDateTime))
 }
 
+fn still_running(process: HANDLE) -> bool {
+    let mut creation: FILETIME = unsafe { std::mem::zeroed() };
+    let mut exit: FILETIME = unsafe { std::mem::zeroed() };
+    let mut kernel: FILETIME = unsafe { std::mem::zeroed() };
+    let mut user: FILETIME = unsafe { std::mem::zeroed() };
+    let ok = unsafe { GetProcessTimes(process, &mut creation, &mut exit, &mut kernel, &mut user) };
+    ok != 0 && exit.dwHighDateTime == 0 && exit.dwLowDateTime == 0
+}
+
 fn image_path(process: HANDLE) -> Option<PathBuf> {
     let mut buffer = vec![0u16; 32 * 1024];
     let mut length = buffer.len() as u32;
@@ -145,6 +154,30 @@ fn same_user_as_server(pipe: HANDLE) -> Result<(), String> {
     same_user(&client_token_user(pipe)?, &server_token_user()?)
 }
 
+fn process_token_user(pid: u32) -> Result<Vec<u64>, String> {
+    let process = open_process(pid, PROCESS_QUERY_LIMITED_INFORMATION)
+        .map_err(|error| format!("OpenProcess failed: {error}"))?;
+    if !still_running(process.as_raw_handle()) {
+        return Err(format!("process {pid} has exited"));
+    }
+    let mut token: HANDLE = std::ptr::null_mut();
+    if unsafe { OpenProcessToken(process.as_raw_handle(), TOKEN_QUERY, &mut token) } == 0 {
+        return Err(format!(
+            "OpenProcessToken failed: {}",
+            io::Error::last_os_error()
+        ));
+    }
+    let token = unsafe { OwnedHandle::from_raw_handle(token) };
+    token_user(token.as_raw_handle())
+}
+
+pub fn process_runs_as_this_user(pid: u32) -> bool {
+    match (process_token_user(pid), server_token_user()) {
+        (Ok(process), Ok(own)) => same_user(&process, &own).is_ok(),
+        _ => false,
+    }
+}
+
 pub(crate) fn read(pipe: BorrowedHandle<'_>) -> PeerRead {
     let raw = pipe.as_raw_handle();
     let mut pid = 0u32;
@@ -241,6 +274,14 @@ impl PaneJob {
     }
 }
 
+fn in_any_job(process: HANDLE) -> io::Result<bool> {
+    let mut member = 0;
+    if unsafe { IsProcessInJob(process, std::ptr::null_mut(), &mut member) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(member != 0)
+}
+
 fn parents() -> io::Result<HashMap<u32, u32>> {
     let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
     if snapshot == INVALID_HANDLE_VALUE {
@@ -304,12 +345,20 @@ pub(crate) fn classify(pid: u32, started_at: u64, leaders: &[PaneLeader]) -> Mem
             }
         }
     }
-    let unjobbed: Vec<PaneLeader> = leaders
+    let left_every_job = match in_any_job(process.as_raw_handle()) {
+        Ok(in_a_job) => !in_a_job,
+        Err(error) => {
+            return Membership::Unverified {
+                reason: format!("IsProcessInJob({pid}) for any job failed: {error}"),
+            };
+        }
+    };
+    let walkable: Vec<PaneLeader> = leaders
         .iter()
-        .filter(|leader| leader.job.is_none())
+        .filter(|leader| left_every_job || leader.job.is_none())
         .cloned()
         .collect();
-    if unjobbed.is_empty() {
+    if walkable.is_empty() {
         return Membership::NotInPane;
     }
     let parents = match parents() {
@@ -322,7 +371,7 @@ pub(crate) fn classify(pid: u32, started_at: u64, leaders: &[PaneLeader]) -> Mem
     };
     let mut current = (pid, started_at);
     for _ in 0..MAX_ANCESTORS {
-        if let Some(leader) = leader_at(&unjobbed, current.0, current.1) {
+        if let Some(leader) = leader_at(&walkable, current.0, current.1) {
             return Membership::pane(leader);
         }
         let Some(&parent) = parents.get(&current.0) else {
@@ -440,6 +489,12 @@ mod tests {
     use windows_sys::Win32::System::Pipes::{
         ConnectNamedPipe, CreateNamedPipeW, PIPE_TYPE_BYTE, PIPE_WAIT,
     };
+    use windows_sys::Win32::System::Threading::{
+        CREATE_BREAKAWAY_FROM_JOB, CREATE_NO_WINDOW, CreateProcessW, DeleteProcThreadAttributeList,
+        EXTENDED_STARTUPINFO_PRESENT, InitializeProcThreadAttributeList,
+        LPPROC_THREAD_ATTRIBUTE_LIST, PROC_THREAD_ATTRIBUTE_PARENT_PROCESS, PROCESS_CREATE_PROCESS,
+        PROCESS_INFORMATION, STARTUPINFOEXW, TerminateProcess, UpdateProcThreadAttribute,
+    };
 
     static NEXT_PIPE: AtomicU32 = AtomicU32::new(0);
 
@@ -553,6 +608,67 @@ mod tests {
         let other = token_user_naming(&mut system);
         assert!(same_user(&other, &server).is_err());
         assert_eq!(same_user(&server, &server), Ok(()));
+    }
+
+    fn pid_named(image: &str) -> Option<u32> {
+        let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+        if snapshot == INVALID_HANDLE_VALUE {
+            return None;
+        }
+        let snapshot = unsafe { OwnedHandle::from_raw_handle(snapshot) };
+        let mut entry: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
+        entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        let mut more = unsafe { Process32FirstW(snapshot.as_raw_handle(), &mut entry) } != 0;
+        while more {
+            let length = entry
+                .szExeFile
+                .iter()
+                .position(|unit| *unit == 0)
+                .unwrap_or(entry.szExeFile.len());
+            if OsString::from_wide(&entry.szExeFile[..length])
+                .to_string_lossy()
+                .eq_ignore_ascii_case(image)
+            {
+                return Some(entry.th32ProcessID);
+            }
+            more = unsafe { Process32NextW(snapshot.as_raw_handle(), &mut entry) } != 0;
+        }
+        None
+    }
+
+    #[test]
+    fn a_process_of_this_user_runs_as_this_user() {
+        assert!(process_runs_as_this_user(std::process::id()));
+        let child = sleeper();
+        assert!(process_runs_as_this_user(child.0.id()));
+    }
+
+    #[test]
+    fn a_local_system_process_never_runs_as_this_user() {
+        let winlogon = pid_named("winlogon.exe").expect("winlogon.exe runs in every session");
+        assert!(!process_runs_as_this_user(winlogon));
+        let services = pid_named("services.exe").expect("services.exe runs on every Windows");
+        assert!(!process_runs_as_this_user(services));
+    }
+
+    #[test]
+    fn a_process_whose_token_cannot_be_opened_never_runs_as_this_user() {
+        let system_process = 4;
+        assert!(process_token_user(system_process).is_err());
+        assert!(!process_runs_as_this_user(system_process));
+    }
+
+    #[test]
+    fn a_process_that_exited_while_a_handle_keeps_it_never_runs_as_this_user() {
+        let mut child = sleeper();
+        let pid = child.0.id();
+        let kept = open_process(pid, PROCESS_QUERY_LIMITED_INFORMATION).unwrap();
+        child.0.kill().unwrap();
+        child.0.wait().unwrap();
+        drop(child);
+        assert!(!still_running(kept.as_raw_handle()));
+        assert!(!process_runs_as_this_user(pid));
+        drop(kept);
     }
 
     struct Sleeper(Child);
@@ -687,6 +803,164 @@ mod tests {
         assert_eq!(classify(pid, started, &[leader(me, mine, None)]), pane());
         assert_eq!(
             classify(me, mine, &[leader(pid, started, None)]),
+            Membership::NotInPane
+        );
+    }
+
+    struct Terminated(OwnedHandle);
+
+    impl Drop for Terminated {
+        fn drop(&mut self) {
+            unsafe { TerminateProcess(self.0.as_raw_handle(), 1) };
+        }
+    }
+
+    fn outside_every_job() -> (u32, Terminated) {
+        let output = Command::new("powershell.exe")
+            .args([
+                "-NoLogo",
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "(Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = 'ping.exe -n 60 127.0.0.1' }).ProcessId",
+            ])
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        let pid: u32 = String::from_utf8_lossy(&output.stdout)
+            .trim()
+            .parse()
+            .unwrap_or_else(|_| panic!("WMI created no process: {output:?}"));
+        let process = open_process(
+            pid,
+            PROCESS_QUERY_LIMITED_INFORMATION
+                | PROCESS_SET_QUOTA
+                | PROCESS_TERMINATE
+                | PROCESS_CREATE_PROCESS,
+        )
+        .unwrap();
+        assert!(!in_any_job(process.as_raw_handle()).unwrap());
+        (pid, Terminated(process))
+    }
+
+    fn job_allowing_breakaway(process: &Terminated) -> PaneJob {
+        let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+        assert!(!job.is_null(), "{}", io::Error::last_os_error());
+        let job = unsafe { OwnedHandle::from_raw_handle(job) };
+        let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_BREAKAWAY_OK;
+        let limited = unsafe {
+            SetInformationJobObject(
+                job.as_raw_handle(),
+                JobObjectExtendedLimitInformation,
+                (&raw const limits).cast(),
+                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            )
+        };
+        assert_ne!(limited, 0, "{}", io::Error::last_os_error());
+        let assigned =
+            unsafe { AssignProcessToJobObject(job.as_raw_handle(), process.0.as_raw_handle()) };
+        assert_ne!(assigned, 0, "{}", io::Error::last_os_error());
+        PaneJob(job)
+    }
+
+    fn broken_away_child_of(parent: &Terminated) -> (u32, Terminated) {
+        let mut size = 0;
+        unsafe { InitializeProcThreadAttributeList(std::ptr::null_mut(), 1, 0, &mut size) };
+        let mut list = vec![0u8; size];
+        let attributes: LPPROC_THREAD_ATTRIBUTE_LIST = list.as_mut_ptr().cast();
+        assert_ne!(
+            unsafe { InitializeProcThreadAttributeList(attributes, 1, 0, &mut size) },
+            0,
+            "{}",
+            io::Error::last_os_error()
+        );
+        let parent_handle = parent.0.as_raw_handle();
+        let updated = unsafe {
+            UpdateProcThreadAttribute(
+                attributes,
+                0,
+                PROC_THREAD_ATTRIBUTE_PARENT_PROCESS as usize,
+                (&raw const parent_handle).cast(),
+                std::mem::size_of::<HANDLE>(),
+                std::ptr::null_mut(),
+                std::ptr::null(),
+            )
+        };
+        assert_ne!(updated, 0, "{}", io::Error::last_os_error());
+        let mut startup: STARTUPINFOEXW = unsafe { std::mem::zeroed() };
+        startup.StartupInfo.cb = std::mem::size_of::<STARTUPINFOEXW>() as u32;
+        startup.lpAttributeList = attributes;
+        let mut command: Vec<u16> = std::ffi::OsStr::new("ping.exe -n 60 127.0.0.1")
+            .encode_wide()
+            .chain(Some(0))
+            .collect();
+        let mut information: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
+        let created = unsafe {
+            CreateProcessW(
+                std::ptr::null(),
+                command.as_mut_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                0,
+                CREATE_BREAKAWAY_FROM_JOB | EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW,
+                std::ptr::null(),
+                std::ptr::null(),
+                &raw const startup.StartupInfo,
+                &mut information,
+            )
+        };
+        let error = io::Error::last_os_error();
+        unsafe { DeleteProcThreadAttributeList(attributes) };
+        assert_ne!(created, 0, "{error}");
+        unsafe { CloseHandle(information.hThread) };
+        let child = Terminated(unsafe { OwnedHandle::from_raw_handle(information.hProcess) });
+        assert!(!in_any_job(child.0.as_raw_handle()).unwrap());
+        (information.dwProcessId, child)
+    }
+
+    #[test]
+    fn a_child_that_left_every_job_is_found_through_its_parents_in_the_pane_of_its_shell() {
+        let (shell, shell_process) = outside_every_job();
+        let shell_started = crate::process_start_time(shell).unwrap();
+        let job = Arc::new(job_allowing_breakaway(&shell_process));
+        let (child, child_process) = broken_away_child_of(&shell_process);
+        let child_started = crate::process_start_time(child).unwrap();
+        assert!(!job.holds(child_process.0.as_raw_handle()).unwrap());
+        assert_eq!(
+            classify(
+                child,
+                child_started,
+                &[leader(shell, shell_started, Some(job))]
+            ),
+            pane()
+        );
+    }
+
+    #[test]
+    fn a_process_in_another_job_or_outside_the_shell_lineage_is_never_walked_to_the_pane() {
+        let (shell, shell_process) = outside_every_job();
+        let shell_started = crate::process_start_time(shell).unwrap();
+        let job = Arc::new(job_allowing_breakaway(&shell_process));
+        let (rejobbed, rejobbed_process) = broken_away_child_of(&shell_process);
+        let rejobbed_started = crate::process_start_time(rejobbed).unwrap();
+        let _other_job = job_allowing_breakaway(&rejobbed_process);
+        assert_eq!(
+            classify(
+                rejobbed,
+                rejobbed_started,
+                &[leader(shell, shell_started, Some(Arc::clone(&job)))]
+            ),
+            Membership::NotInPane
+        );
+        let (stranger, _stranger_process) = outside_every_job();
+        let stranger_started = crate::process_start_time(stranger).unwrap();
+        assert_eq!(
+            classify(
+                stranger,
+                stranger_started,
+                &[leader(shell, shell_started, Some(job))]
+            ),
             Membership::NotInPane
         );
     }

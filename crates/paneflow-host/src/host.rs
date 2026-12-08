@@ -1846,7 +1846,7 @@ impl SessionHost {
                         record.resume_attempt = Some(plan.report(AttemptOutcome::Prepared));
                         Some((plan, handoff))
                     } else {
-                        let _ = std::fs::remove_file(&handoff);
+                        crate::resume_launch::remove_attempt_files(&handoff);
                         record.resume_attempt = Some(resume::refused_report(
                             ResumeRefusal::UnknownRecord,
                             plan.record.map(|(id, _)| id),
@@ -1946,7 +1946,7 @@ impl SessionHost {
                 self.persist_final(&manifest, &durability);
             }
             if let Some(handoff) = &written_handoff {
-                let _ = std::fs::remove_file(handoff);
+                crate::resume_launch::remove_attempt_files(handoff);
             }
             return Err(HostError::Storage(format!(
                 "cannot write the restart of {session}; the previous state is kept: {error}"

@@ -35,7 +35,7 @@ impl PaneToken {
     }
 
     pub fn for_shell(shell: &str) -> Option<Self> {
-        if !advertised_on_this_platform() || is_wsl_shell(shell) {
+        if is_wsl_shell(shell) {
             return None;
         }
         Self::generate()
@@ -62,10 +62,6 @@ impl fmt::Debug for PaneToken {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str("PaneToken(<redacted>)")
     }
-}
-
-pub fn advertised_on_this_platform() -> bool {
-    !cfg!(windows)
 }
 
 pub fn is_wsl_shell(shell: &str) -> bool {
@@ -326,8 +322,8 @@ fn runs_as_this_user(pid: u32) -> bool {
 }
 
 #[cfg(windows)]
-fn runs_as_this_user(_pid: u32) -> bool {
-    true
+fn runs_as_this_user(pid: u32) -> bool {
+    paneflow_peer::process_runs_as_this_user(pid)
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
@@ -503,12 +499,10 @@ mod tests {
     }
 
     #[test]
-    fn the_token_is_advertised_everywhere_but_windows_until_conpty_is_proven() {
-        assert_eq!(advertised_on_this_platform(), !cfg!(windows));
-        assert_eq!(
-            PaneToken::for_shell("/bin/sh").is_some(),
-            advertised_on_this_platform()
-        );
+    fn every_platform_advertises_the_token_to_a_shell_that_is_not_wsl() {
+        for shell in ["/bin/sh", "pwsh.exe", "powershell.exe", "cmd.exe"] {
+            assert!(PaneToken::for_shell(shell).is_some(), "{shell}");
+        }
     }
 
     #[test]
@@ -655,5 +649,99 @@ mod tests {
         let waiter = std::thread::spawn(move || exit.wait());
         child.wait().unwrap();
         assert_eq!(waiter.join().unwrap(), ExitObservation::Notified);
+    }
+
+    #[cfg(windows)]
+    struct PaneChild {
+        child: std::process::Child,
+        origin: PaneOrigin,
+    }
+
+    #[cfg(windows)]
+    impl Drop for PaneChild {
+        fn drop(&mut self) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+
+    #[cfg(windows)]
+    fn waiting_child_in_its_own_pane_job() -> PaneChild {
+        let child = std::process::Command::new("cmd")
+            .args(["/D", "/C", "pause"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        let job = paneflow_peer::PaneJob::contain(pid, None).unwrap();
+        PaneChild {
+            origin: PaneOrigin {
+                leader: ProcessStamp {
+                    pid,
+                    started_at: paneflow_peer::process_start_time(pid).unwrap(),
+                },
+                process_session: None,
+                spawn_cwd: r"C:\spawn".into(),
+                sandbox: None,
+                job: Some(std::sync::Arc::new(job)),
+            },
+            child,
+        }
+    }
+
+    #[cfg(windows)]
+    fn pid_of_image(image: &str) -> u32 {
+        crate::process::windows_process_entries_named()
+            .unwrap()
+            .into_iter()
+            .find(|entry| entry.name.eq_ignore_ascii_case(image))
+            .map(|entry| entry.pid)
+            .unwrap_or_else(|| panic!("{image} runs on every Windows"))
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_process_of_the_host_user_in_the_pane_is_admitted_on_windows() {
+        let pane = waiting_child_in_its_own_pane_job();
+        assert!(runs_as_this_user(pane.child.id()));
+        let admission = admit(&report_of(pane.child.id(), &["agy"]), &pane.origin).unwrap();
+        assert!(admission.first_process);
+        assert_eq!(admission.started_at, pane.origin.leader.started_at);
+        assert_eq!(admission.fallback_cwd.source, CwdSource::Spawn);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_local_system_process_is_never_admitted_on_windows() {
+        let pane = waiting_child_in_its_own_pane_job();
+        for image in ["winlogon.exe", "services.exe"] {
+            let pid = pid_of_image(image);
+            assert!(!runs_as_this_user(pid), "{image}");
+            assert!(admit_pid(pid, &pane.origin).is_none(), "{image}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_process_whose_token_cannot_be_opened_is_never_admitted_on_windows() {
+        let pane = waiting_child_in_its_own_pane_job();
+        let system_process = 4;
+        assert!(!runs_as_this_user(system_process));
+        assert!(admit_pid(system_process, &pane.origin).is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_pane_process_that_exited_before_the_check_is_never_admitted_on_windows() {
+        let mut pane = waiting_child_in_its_own_pane_job();
+        let pid = pane.child.id();
+        pane.child.kill().unwrap();
+        pane.child.wait().unwrap();
+        let origin = pane.origin.clone();
+        drop(pane);
+        assert!(!runs_as_this_user(pid));
+        assert!(admit_pid(pid, &origin).is_none());
     }
 }

@@ -52,6 +52,7 @@ pub fn is_forbidden_child_env_key(key: &str) -> bool {
 pub fn is_resume_env_key(key: &str) -> bool {
     crate::program_resume::is_token_env_key(key)
         || key.eq_ignore_ascii_case(paneflow_resume_handoff::HANDOFF_ENV)
+        || key.eq_ignore_ascii_case(crate::resume_launch::CMD_LAUNCHER_ENV)
 }
 
 pub fn is_inherited_host_terminal_env_key(key: &str) -> bool {
@@ -133,6 +134,7 @@ mod tests {
         assert!(is_forbidden_child_env_key("DYLD_INSERT_LIBRARIES"));
         assert!(is_forbidden_child_env_key("OSC7577_TOKEN"));
         assert!(is_forbidden_child_env_key("PANEFLOW_RESUME_HANDOFF"));
+        assert!(is_forbidden_child_env_key("paneflow_resume_launcher"));
         assert!(!is_forbidden_child_env_key("PANEFLOW_SESSION_ID"));
         assert!(!is_inherited_host_terminal_env_key("PANEFLOW_SESSION_ID"));
     }

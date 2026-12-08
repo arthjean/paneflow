@@ -574,6 +574,35 @@ fn resume_token() -> Result<paneflow_program_resume::Token, u8> {
     paneflow_program_resume::Token::new(raw).map_err(|_| 4)
 }
 
+fn sized_report_body(
+    reporter: &ResumeReporter,
+    token: &paneflow_program_resume::Token,
+    content_bytes: usize,
+) -> Result<String, u8> {
+    let body_bytes = content_bytes
+        .checked_sub(paneflow_program_resume::OSC_NUMBER.len() + 1)
+        .ok_or(2_u8)?;
+    let signed = |argv: &[String]| {
+        paneflow_program_resume::signed_body(
+            &reporter.report(paneflow_program_resume::Action::Argv(argv.to_vec())),
+            token,
+        )
+    };
+    let mut argv = vec!["nvim".to_owned(), String::new()];
+    let room = body_bytes.checked_sub(signed(&argv).len()).ok_or(2_u8)?;
+    argv[1] = "a".repeat(room / 4 * 3);
+    let mut body = signed(&argv);
+    while body.len() < body_bytes {
+        argv.push(String::new());
+        body = signed(&argv);
+    }
+    if body.len() == body_bytes {
+        Ok(body)
+    } else {
+        Err(2)
+    }
+}
+
 fn emit(bytes: &str) -> Result<(), u8> {
     let mut stdout = std::io::stdout().lock();
     stdout
@@ -597,6 +626,11 @@ fn resume_report(steps: &[String]) -> Result<(), u8> {
                     &reporter.report(resume_argv(value)),
                     &token,
                 );
+                emit(&format!("\x1b]7577;{body}{}", reporter.terminator()))?;
+            }
+            "sized" => {
+                let content_bytes: usize = value.parse().map_err(|_| 2_u8)?;
+                let body = sized_report_body(&reporter, &token, content_bytes)?;
                 emit(&format!("\x1b]7577;{body}{}", reporter.terminator()))?;
             }
             "clear" => {

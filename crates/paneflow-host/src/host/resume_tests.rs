@@ -292,18 +292,27 @@ fn a_host_that_dies_inside_the_exit_grace_leaves_the_record_on_disk() {
 
 #[cfg(windows)]
 #[test]
-fn a_windows_pane_never_sees_the_token_while_conpty_is_unproven() {
+fn a_windows_pane_sees_its_token_now_that_conpty_carries_osc_7577() {
     let home = tempfile::tempdir().unwrap();
     let host = open_host(home.path());
     let session = host.create(shell_request()).unwrap().manifest.session;
     host.input(&session, None, b"echo tok[%OSC7577_TOKEN%]\r\n".to_vec())
         .unwrap();
-    assert!(wait_until(|| host.text(&session).is_ok_and(|text| text
-        .text
-        .contains("tok[%OSC7577_TOKEN%]")
-        && text
+    let mut token = String::new();
+    assert!(wait_until(|| host.text(&session).is_ok_and(|text| {
+        token = text
             .text
             .lines()
-            .any(|line| line.trim() == "tok[%OSC7577_TOKEN%]"))));
+            .filter_map(|line| line.trim().strip_prefix("tok["))
+            .filter_map(|rest| rest.strip_suffix(']'))
+            .rfind(|value| !value.contains('%'))
+            .unwrap_or_default()
+            .to_owned();
+        !token.is_empty()
+    })));
+    assert_eq!(token.len(), 43, "{token}");
+    let manifest =
+        std::fs::read_to_string(crate::manifest::manifest_path(home.path(), &session)).unwrap();
+    assert!(!manifest.contains(&token));
     host.stop(&session, None).unwrap();
 }

@@ -26,7 +26,7 @@ pub use membership::{Membership, PaneLeader, classify};
 pub use start_time::process_session;
 pub use start_time::{parent_process, process_start_time};
 #[cfg(windows)]
-pub use windows::{PaneJob, pane_job_name};
+pub use windows::{PaneJob, pane_job_name, process_runs_as_this_user};
 
 #[cfg(target_os = "linux")]
 type Anchor = std::os::fd::OwnedFd;
