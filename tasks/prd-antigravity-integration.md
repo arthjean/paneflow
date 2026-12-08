@@ -8,6 +8,10 @@
 | 1.0 | 2026-12-07 | Arthur Jean | Initial PRD, from the code at `c58b0e1ca`, live probes of agy 1.5.25 on Windows 11 (local evidence under `tasks/antigravity-evidence/`), and the Rex documentation. Turn status by descriptor only; exact conversation resume through OSC 7577 reports that a hook emits on agy's behalf; the Windows pieces that `tasks/prd-program-resume.md` EP-007 does not cover. 3 epics, 10 stories. Relation to `tasks/prd-program-resume.md`: US-008 implements its TD-05 rule that an owner runs as the host's user, which the Windows code skips (`crates/paneflow-host/src/program_resume.rs:328-331`) and its US-028 does not test. US-009 departs from its US-029 and US-022, which leave cmd panes with a banner and a typed command. US-001 departs from `runtimes/README.md:21`, which asks for the first release confirmed in the agent's changelog (1.4.0 for agy); see TD-01. |
 | 1.1 | 2026-12-07 | Arthur Jean | EP-001 implemented (US-001 IN_REVIEW). Departure on US-001's second criterion: no Settings › Agents surface renders a runtime's `integration.summary` (`src-app/src/settings/tabs/agents/dialogs.rs:345-365` hides detection-only rows and shows `HOOKS_DESCRIPTION`), so the summary is proven on the `IntegrationStatus` that `list_integrations` gives Settings; it reaches a rendered row only once US-005 gives agy an installer. `runtimes/README.md` now allows a `status_since` observed by a live probe, which resolves the TD-01 departure. |
 | 1.2 | 2026-12-07 | Arthur Jean | EP-001 reviewed: US-001 DONE. Every criterion passes from a real entry point: the generated catalog, the rendered sidebar row, and a real host and worker. The second criterion is accepted in its reworded form (Changelog 1.1). Review fix: the two tests in `crates/paneflow-serve/tests/worker_lifecycle.rs` both set the process-wide `PANEFLOW_HOME`, so under `cargo test` (one process, parallel threads) one could resolve the other's home or lose it; they now take a shared lock before setting it. Gates run after the fix: `cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, the targeted tests and `scripts/check-test-wallclock.sh`, on Windows 11 and on Linux in WSL. |
+| 1.3 | 2026-12-07 | Arthur Jean | EP-002 implemented except its live Unix validations. US-003 and US-006 IN_REVIEW; US-002, US-004, US-005 and US-007 BLOCKED. US-004 is BLOCKED by TD-04's size rule (A4 failed): built with `--profile release-min` on Linux x86_64 in WSL, `paneflow-ai-hook` is 434,728 B with the reporter against 375,808 B at `85543e28d`, +58,920 B, over its 384,000 B cap (`scripts/check-helper-sizes.sh` fails; the pair stays under the combined 908,288 B cap at 853,120 B). TD-04's alternative, a separate reporter helper with its own cap in `src-app/build.rs`, needs Arthur's decision; every US-004 criterion otherwise passes. US-002 Windows check (local evidence under `tasks/antigravity-evidence/runs/shim-probe-win/`, not tracked): agy 1.5.25 started through the debug `paneflow-shim` renamed `agy.exe` in a portable-pty ConPTY, with a workspace `.agents/hooks.json` holding the exact entry US-005 writes and a chain dump hook. Both hooks ran as `powershell.exe` or the reporter, under `cmd.exe`, under the real `agy.exe` (pid 83592), whose parent is the shim (pid 78984, `PANEFLOW_AI_PID`). The reporter wrote one OSC 7577 sequence on `SessionStart` and one on `PreInvocation` to `CONOUT$`; the ConPTY master read both whole, and `classify` accepted both with `pid` 83592, argv `agy --conversation a641dd0c-24d5-4ecf-b5a0-b6ed05cb1566` and the workspace `cwd`. Side observation for A3, not a measurement: `SessionStart`'s report came 6.2 s after Enter and `PreInvocation`'s 7 s later, the run time of the slow PowerShell dump hook between them, which suggests agy runs hooks in sequence and waits for them; agy answered the OSC 7501 query in that run but sent no state report. The Linux and macOS checks were not run: agy is not installed in WSL and needs a Google sign-in, and the macOS host is the rented Scaleway Mac. A1 (global hooks in an untrusted folder), A2 (`/dev/tty` from a real agy hook) and A3 stay open, so US-005's post-install step and US-007 wait on them. Departures: TD-05's owner match accepts the executable stem or the process name (`/proc/<pid>/comm`, `pbi_comm`, the image name on Windows), because a shebang script's executable is its interpreter; the shim spawns only the real target, so the name adds no other process. US-006's restore criterion is proven in two halves: the host test kills the host with `SIGKILL` and the restart runs `agy --conversation <uuid>` (`crates/paneflow-host/tests/hook_program_resume.rs`), and the desktop decision for that record requests the restart with no banner (`src-app/src/terminal/program_resume_tests.rs`). US-004's Windows criterion is proven by the live probe above, not by a repeatable test. Settings › Agents (US-005) is proven on the `IntegrationStatus` that `render_agent_integration_row` reads (`src-app/src/settings/tabs/agents/dialogs.rs:358-362` draws Installed and Not installed rows). `runtimes/README.md` now documents `native_argv`, `program_resume` and `[program_resume_hook]`, and ARCHITECTURE.md, "Program resume (OSC 7577)", the hook mode and its owner rule. |
+| 1.4 | 2026-12-08 | Arthur Jean | Every resume piece leaves `paneflow-ai-hook` and `paneflow-shim` for a third embedded helper, `paneflow-resume` (`crates/paneflow-resume`, US-011), on Arthur's decision of 2026-12-08: the OSC 7577 reporter (`program-resume <slug>`), the program resume launcher, and the `session.resume_attempt` relay, which the launcher now calls in process instead of spawning `paneflow-ai-hook resume-attempt`. Departures: TD-04 put the reporter in `paneflow-ai-hook` and named a separate helper only as its fallback; the fallback is taken, and for the launcher and the relay too, because the name `paneflow-ai-hook` covers lifecycle hooks, not resume. `tasks/prd-program-resume.md` shipped the launcher as a copy of the shim named `paneflow-resume` and its report as a `paneflow-ai-hook resume-attempt` subprocess; both are now the real `paneflow-resume` binary, signed and packaged on Windows as its own artifact (`scripts/stage-windows-helpers.ps1`), extracted beside the hook into `home/bin`, licensed (`scripts/generate-crate-licenses.sh`) and checked against the glibc floor (`release-linux.yml`). Sizes, `release-min` on Linux x86_64 in WSL against HEAD `54453902`: `paneflow-shim` 418,392 B to 401,840 B, `paneflow-ai-hook` 375,808 B to 372,448 B, `paneflow-resume` 442,616 B. Arthur set its cap at 512 KiB on its own (`RESUME_SIZE_LIMIT_BYTES` in `src-app/build.rs`, read by `scripts/check-helper-sizes.sh`); the 908,288 B combined cap stays on the shim and hook pair. RULES.md R5.1 still names two helpers and is Arthur's to amend. The resolved size rule unblocks US-004, now IN_REVIEW. The installed agy hook command becomes `<home>/bin/paneflow-resume program-resume antigravity` on every platform, quoted on Windows, without the `paneflow-ai-hook.sh` wrapper on Unix, so US-005's two command criteria are reworded. |
+| 1.5 | 2026-12-08 | Arthur Jean | Every live check on Linux and on macOS leaves EP-002 for two final epics, on Arthur's decision of 2026-12-08: EP-004 (Linux validation) and, after it, EP-005 (macOS validation), so the code is built and proven cross-platform on the Windows host and in WSL first and the checks that need a signed-in agy run at the end. Moved: US-002's four Linux checks to US-012 and its three macOS checks to US-013, with its rule on a failed check copied into both; US-005's two `post_install_step` criteria to US-012, because they wait on A1, which the first Linux run answers; US-007 to EP-004, now Linux only, and its two macOS criteria to US-014. US-002 keeps its Windows check, which passed (Changelog 1.3), so US-002 and US-005 are IN_REVIEW and EP-002 is IN_REVIEW. EP-002's Definition of Done no longer requires the Linux and macOS checks. Departure: the Risks table had US-002 read the real chain on Linux and macOS before US-004 was built; US-004 is built on the Windows chain (Changelog 1.3) and the fake-agy Linux PTY test, and a different chain found by US-012 or US-013 sets US-004 back to BLOCKED. A1, A2, A3 and A7 stay open on Unix until those stories run. |
+| 1.6 | 2026-12-08 | Arthur Jean | EP-002 reviewed: US-002, US-003, US-004, US-005, US-006 and US-011 DONE, EP-002 DONE. Every criterion passes from a real entry point: the generated catalog, the real shim, reporter and host binaries, `run_integrations_cli`, the desktop restore decision and helper extraction. The Windows checks of US-002 and US-004 were run again with the current `paneflow-resume.exe`, since the Changelog 1.3 probe ran the reporter when it still lived in `paneflow-ai-hook.exe` (local evidence under `tasks/antigravity-evidence/runs/resume-probe-win-20261208/`, not tracked): agy 1.5.25 through the debug shim renamed `agy.exe` in a portable-pty ConPTY, with the workspace hook command `"<dir>\bin\paneflow-resume.exe" program-resume antigravity`. The real `agy.exe` (pid 44840) is the shim's direct child (pid 34632, `PANEFLOW_AI_PID`) and both hooks run under `cmd.exe` below it; the ConPTY master read one OSC 7577 sequence on `SessionStart` and one on `PreInvocation`, and `classify` accepted both with `pid` 44840, argv `agy --conversation fa4dc0e6-3762-45a8-a6de-509b3492d907` and the workspace `cwd`, the id agy printed at exit. Review fix: `src-app/build.rs` watched `crates/paneflow-shim` and `crates/paneflow-ai-hook` but not `crates/paneflow-resume`, so a change to the reporter or launcher left the previous binary embedded in an incremental build; it now emits `rerun-if-changed` for `crates/paneflow-resume` (proof: the build script's recorded `RerunIfChanged` paths list it, and the `ai_hooks::extract` tests pass on the restaged helpers). The Quality Gates line on `scripts/check-helper-sizes.sh` now names `paneflow-resume` and its own cap. Gates after the fix: `cargo fmt --check`; `cargo clippy --all-targets --locked -D warnings` on `paneflow-resume`, `paneflow-agent-config`, `paneflow-agent-integrations`, `paneflow-shim` and `paneflow-ai-hook` on Windows 11, and on those plus `paneflow-host` on Linux in WSL; nextest on those crates (250 tests on Windows, 288 on Linux with `hook_program_resume` and `program_resume_launch`); the `paneflow-app` `program_resume` and `ai_hooks::extract` tests (44) on Windows; `scripts/check-helper-sizes.sh` in WSL (`release-min`, Linux x86_64: `paneflow-shim` 401,840 B, `paneflow-ai-hook` 372,448 B, `paneflow-resume` 442,712 B, pair 774,288 B); `scripts/check-test-wallclock.sh`; the helper size, candidate manifest, glibc floor and staging cases of `scripts/test-ci-scripts.sh` (its crate license cases need `jq`, absent from WSL, and run in CI); `cargo deny check advisories licenses sources`. Workspace clippy, the full suite and the Windows `paneflow-app` clippy leg run in CI. |
 
 ## Problem Statement
 
@@ -37,7 +41,7 @@ When agy emits OSC 7577 itself, the descriptor switches from `hook` to `native` 
 - **WSL panes.** The token is never set for them (`crates/paneflow-host/src/program_resume.rs:37-42`), by design of `tasks/prd-program-resume.md`.
 - **Lifting the Windows token gate.** That stays with `tasks/prd-program-resume.md` US-027.
 - **Filing the upstream request.** Asking Google for native OSC 7577 is Arthur's action outside the repository (Open Questions).
-- **Public documentation on paneflow.dev.** `docs/user/` is a mirror synced from the site repository. Its update happens there.
+- **Public documentation on paneflow.dev.** It is written by hand in the site repository. Its update happens there.
 
 ## Quality Gates
 
@@ -46,7 +50,7 @@ These commands must pass for every user story:
 - `cargo clippy --workspace --all-targets --locked -- -D warnings` - lints; run on Linux (or WSL) and natively on Windows whenever `cfg(windows)` code changes, because only the Windows leg lints it
 - `cargo nextest run --workspace --locked --profile ci` - the CI test runner
 - `bash scripts/check-test-wallclock.sh` - no new wall-clock budget in a test
-- `bash scripts/check-helper-sizes.sh` - after nextest on Linux x86_64, for every story that changes `paneflow-ai-hook` or `paneflow-shim`: `paneflow-ai-hook` stays under its 375 KiB cap and the pair under the combined cap in `src-app/build.rs`
+- `bash scripts/check-helper-sizes.sh` - after nextest on Linux x86_64, for every story that changes `paneflow-ai-hook`, `paneflow-shim` or `paneflow-resume`: `paneflow-ai-hook` stays under its 375 KiB cap, the pair under the combined cap in `src-app/build.rs`, and `paneflow-resume` under its own 512 KiB cap (`RESUME_SIZE_LIMIT_BYTES`, Changelog 1.4 and 1.6)
 - `cargo deny check advisories licenses sources` - only when a story changes `Cargo.lock`
 
 ## Research Findings
@@ -118,13 +122,13 @@ session_id_field = "conversationId"
 
 | # | Assumption | Risk | Validated by |
 |---|---|---|---|
-| A1 | A command in the global `~/.gemini/config/hooks.json` runs in an untrusted folder without an approval step. | High | US-002 |
-| A2 | On Linux and macOS, agy runs hooks with the pane's controlling terminal, so `/dev/tty` opens. | High | US-002 |
-| A3 | Whether agy waits for a `PreInvocation` hook before the model call is unknown. If it waits, every turn includes the reporter's run time. | Medium | US-002 |
+| A1 | A command in the global `~/.gemini/config/hooks.json` runs in an untrusted folder without an approval step. | High | US-012, US-013 |
+| A2 | On Linux and macOS, agy runs hooks with the pane's controlling terminal, so `/dev/tty` opens. | High | US-012, US-013 |
+| A3 | Whether agy waits for a `PreInvocation` hook before the model call is unknown. If it waits, every turn includes the reporter's run time. | Medium | US-012 |
 | A4 | `paneflow-ai-hook` with the two new dependencies stays under 375 KiB. | Medium | US-004 |
 | A5 | agy passes `OSC7577_TOKEN` to its tool subprocesses as it does to hooks. Not tested. | Medium | Accepted risk (Risks) |
-| A6 | agy keeps `conversationId` and the `--conversation` flag stable across versions. | Low | US-007, US-010 |
-| A7 | Through the Paneflow shim, the real agy is the shim's direct child on every platform, and each hook runs below it. The Windows probe ran without the shim (`runs/pty-run4-hooks.jsonl`: parents `cmd.exe`, `agy.exe`). | High | US-002 |
+| A6 | agy keeps `conversationId` and the `--conversation` flag stable across versions. | Low | US-007, US-014, US-010 |
+| A7 | Through the Paneflow shim, the real agy is the shim's direct child on every platform, and each hook runs below it. The Windows probe ran without the shim (`runs/pty-run4-hooks.jsonl`: parents `cmd.exe`, `agy.exe`). | High | US-002 (Windows), US-012, US-013 |
 
 Constraints:
 - The render thread never blocks (`AGENTS.md`).
@@ -152,9 +156,9 @@ Constraints:
 |---|---|---|---|
 | A tool run by agy forges a report with the inherited token (A5) | Medium | Medium | Agent argv auto-resumes only on a `native_argv` match. Any other argv is offered in the default `ask` mode (`program_resume.rs:136-148`). A forged `agy --conversation <other uuid>` does match and auto-runs: accepted, because it only reopens another conversation of the same user, with no other command. This is Pi's exposure today. Ask Google to strip the token from tool subprocesses (Open Questions). |
 | The reporter's OSC interleaves with agy's own output and is lost | Low | Low | One write per report, repeated on every `PreInvocation`. R4 saw both reports arrive whole. |
-| Global hooks need approval (A1) | Medium | High | US-002 records the step. US-005 shows it as `post_install_step`. |
-| Hooks have no controlling terminal on Unix (A2) | Medium | High | US-004 depends on US-002. A failure blocks EP-002 on that platform and reopens TD-02 for the IPC fallback. |
-| The shim chain differs from TD-05 (A7) | Medium | High | US-002 reads the real chain on Linux, macOS and Windows before US-004 is built. |
+| Global hooks need approval (A1) | Medium | High | US-012 records the step and has US-005's row show it as `post_install_step`; US-013 confirms it on macOS. |
+| Hooks have no controlling terminal on Unix (A2) | Medium | High | US-012 and US-013 check it. A failure sets US-004 back to BLOCKED on that platform and reopens TD-02 for the IPC fallback. |
+| The shim chain differs from TD-05 (A7) | Medium | High | US-002 read the real chain on Windows before US-004 was built; US-012 and US-013 read it on Linux and macOS after it (Changelog 1.5), and a different chain sets US-004 back to BLOCKED. |
 | Binary size over cap (A4) | Medium | Low | TD-04 fallback. |
 
 ## Epics & User Stories
@@ -186,28 +190,23 @@ agy's OSC 7501 reports drive the sidebar like any agent's, and the sidebar names
 A runtime that has hooks but does not speak OSC 7577 gets exact resume through a signed report that a hook writes on its behalf. agy is the first such runtime, on Linux and macOS.
 
 **Definition of Done:**
-- On Linux, a fake `agy` behind the shim whose hook runs `paneflow-ai-hook program-resume antigravity` produces the record `agy --conversation <uuid>` in `paneflow session inspect`.
+- On Linux, a fake `agy` behind the shim whose hook runs `paneflow-resume program-resume antigravity` (Changelog 1.4; was `paneflow-ai-hook program-resume antigravity`) produces the record `agy --conversation <uuid>` in `paneflow session inspect`.
 - After a `SIGKILL` of the host and a restore, that pane runs `agy --conversation <uuid>` without an offer banner.
 - `paneflow integrations install antigravity` writes the hook entry.
-- Every US-002 check passed, and US-007 passed on Linux and macOS. A failed or blocked check keeps the epic open.
+- US-002's Windows check passed. The Linux and macOS checks belong to EP-004 and EP-005 (Changelog 1.5; was "every US-002 check passed, and US-007 passed on Linux and macOS").
 - `runtimes/README.md` documents `program_resume` (`native`, `hook`) and the `[program_resume_hook]` fields, and `ARCHITECTURE.md`, "Program resume (OSC 7577)", describes the hook mode and its owner rule.
 
 #### US-002: Validate agy hooks through the shim (validation)
 **Description:** As a maintainer, I want A1, A2, A3 and A7 settled on real agy so that the reporter and installer rest on observed behavior.
 
+Only the Windows check stays here; the Linux checks are US-012 and the macOS checks US-013 (Changelog 1.5).
+
 **Priority:** P0
 **Dependencies:** None
 
 **Acceptance Criteria:**
-- [ ] Given agy 1.5.25 or later on Linux, started through the Paneflow shim in a dev instance, and a test entry in `~/.gemini/config/hooks.json` of that dev home, when a first prompt runs in an untrusted folder, then whether the `SessionStart` and `PreInvocation` commands ran, or the approval step agy showed (quoted verbatim), is recorded in this PRD's Changelog
-- [ ] Given that hook on Linux, when it opens `/dev/tty` for writing and writes a test OSC 7577 report signed with the pane token, then whether `paneflow session inspect` shows the record is recorded
-- [ ] Given that hook, when it reads its ancestry, then whether the direct child of the `PANEFLOW_AI_PID` process is the real `agy` is recorded
-- [ ] Given a `PreInvocation` hook that sleeps 2 s, when a prompt is sent, then whether the `working` report comes more than 2 s later than without the sleep is recorded. 2 s is far above the observed 40 to 60 ms from Enter to `working` (R1), so a wait is unambiguous
-- [ ] Given the macOS Scaleway Apple silicon host and the same global entry, when a first prompt runs in an untrusted folder, then whether the commands ran, or the approval step quoted verbatim, is recorded
-- [ ] Given that macOS hook, when it writes the signed test report to `/dev/tty`, then whether `paneflow session inspect` shows the record is recorded
-- [ ] Given that macOS hook, when it reads its ancestry, then whether the direct child of the `PANEFLOW_AI_PID` process is the real `agy` is recorded
-- [ ] Given Windows 11 with agy started through the Paneflow shim in a dev instance, when a hook reads its ancestry, then whether the direct child of the `PANEFLOW_AI_PID` process is the real `agy.exe`, with the hook below it, is recorded
-- [ ] Given any check that fails, when the result is recorded, then the stories it invalidates (US-004, US-005) are set to BLOCKED with the reason
+- [x] Given Windows 11 with agy started through the Paneflow shim in a dev instance, when a hook reads its ancestry, then whether the direct child of the `PANEFLOW_AI_PID` process is the real `agy.exe`, with the hook below it, is recorded (proof: Changelog 1.3: the real `agy.exe` is the shim's direct child and both hooks run under `cmd.exe` below it; observed again with `paneflow-resume.exe` in Changelog 1.6)
+- [x] Given any check that fails, when the result is recorded, then the stories it invalidates (US-004, US-005) are set to BLOCKED with the reason (proof: the Windows check passed, Changelog 1.3; the Linux and macOS checks moved to US-012 and US-013, Changelog 1.5)
 
 #### US-003: `program_resume = "hook"` descriptor mode
 **Description:** As a runtime author, I want to declare that a runtime's hooks report its resume command, so that Paneflow keeps the token for it and knows how to install and run the reporter.
@@ -216,31 +215,33 @@ A runtime that has hooks but does not speak OSC 7577 gets exact resume through a
 **Dependencies:** None
 
 **Acceptance Criteria:**
-- [ ] Given a descriptor with `program_resume = "hook"` and a `[program_resume_hook]` table with `config = "antigravity"`, `events` and `session_id_field`, when the build runs, then it succeeds and the generated catalog exposes those three values for the runtime
-- [ ] Given `program_resume = "hook"` without a `[program_resume_hook]` table, when the build runs, then it fails naming the descriptor and the missing table
-- [ ] Given `[program_resume_hook]` with `config = "unknown"`, when the build runs, then it fails naming the descriptor, the field and the accepted values
-- [ ] Given `[program_resume_hook]` with `program_resume` absent or `native`, when the build runs, then it fails naming the descriptor
-- [ ] Given `program_resume = "hook"` whose `session_argv` matches none of its `native_argv` templates, when the build runs, then it fails naming the descriptor
-- [ ] Given a hook-mode agent launched through the shim, when its real binary starts, then `OSC7577_TOKEN` is in its environment
-- [ ] Given an agent with neither `native` nor `hook`, when its real binary starts through the shim, then `OSC7577_TOKEN` is absent
+- [x] Given a descriptor with `program_resume = "hook"` and a `[program_resume_hook]` table with `config = "antigravity"`, `events` and `session_id_field`, when the build runs, then it succeeds and the generated catalog exposes those three values for the runtime (proof: `build_support::tests::a_hook_mode_descriptor_compiles_and_exposes_its_hook_table`, and the real descriptor in `runtime_catalog::tests::antigravity_reports_its_resume_through_its_hook_with_one_trusted_template`)
+- [x] Given `program_resume = "hook"` without a `[program_resume_hook]` table, when the build runs, then it fails naming the descriptor and the missing table (proof: `build_support::tests::a_hook_mode_without_its_table_fails_naming_the_descriptor_and_the_table`)
+- [x] Given `[program_resume_hook]` with `config = "unknown"`, when the build runs, then it fails naming the descriptor, the field and the accepted values (proof: `build_support::tests::an_unknown_hook_config_fails_naming_the_field_and_the_accepted_values`)
+- [x] Given `[program_resume_hook]` with `program_resume` absent or `native`, when the build runs, then it fails naming the descriptor (proof: `build_support::tests::a_hook_table_without_the_hook_mode_fails_naming_the_descriptor`)
+- [x] Given `program_resume = "hook"` whose `session_argv` matches none of its `native_argv` templates, when the build runs, then it fails naming the descriptor (proof: `build_support::tests::a_hook_mode_whose_session_argv_is_no_native_template_fails_naming_the_descriptor`)
+- [x] Given a hook-mode agent launched through the shim, when its real binary starts, then `OSC7577_TOKEN` is in its environment (proof: `paneflow-shim` `program_resume_token::a_hook_reported_agent_keeps_the_token_for_its_hooks`, the real shim binary, on Linux in WSL)
+- [x] Given an agent with neither `native` nor `hook`, when its real binary starts through the shim, then `OSC7577_TOKEN` is absent (proof: `program_resume_token::claude_does_not_report_natively_and_loses_the_token`, on Linux in WSL)
 
-#### US-004: Reporter mode `paneflow-ai-hook program-resume <slug>`
+#### US-004: Reporter mode `paneflow-resume program-resume <slug>`
+
+The reporter moved from `paneflow-ai-hook` to `paneflow-resume` (US-011, Changelog 1.4); the proofs below name the moved tests: `program_resume_reporter::` is now `paneflow-resume`'s `reporter::`, and `program_resume::tests::` its `report::tests::`.
 **Description:** As an agy user, I want each agy hook to report the exact resume command over OSC 7577, so that the host records my conversation.
 
 **Priority:** P0
 **Dependencies:** Blocked by US-002, US-003
 
 **Acceptance Criteria:**
-- [ ] Given a Linux PTY whose chain is shim, real `agy`, `sh`, reporter, with the pane token and stdin `{"conversationId":"<uuid>","cwd":"<absolute dir>"}`, when the reporter runs, then the PTY master reads one OSC 7577 sequence that `paneflow_program_resume::classify` accepts with that token
-- [ ] Given that sequence, when it is parsed, then `pid` is the real agy's pid, `argv` decodes to `agy`, `--conversation`, `<uuid>`, and `cwd` decodes to the payload's directory
-- [ ] Given the same chain on Windows with the reporter under `cmd.exe`, when it runs, then the report is written to `CONOUT$` and the ConPTY master reads it whole
-- [ ] Given no `OSC7577_TOKEN`, when the reporter runs, then it exits 0 and writes nothing to the terminal
-- [ ] Given no `PANEFLOW_AI_PID`, or a value that is not an ancestor, when the reporter runs, then it exits 0 and writes nothing to the terminal
-- [ ] Given a direct child of the shim whose executable stem is not in the runtime's `process_aliases`, when the reporter runs, then nothing is written
-- [ ] Given a payload without `conversationId`, or with an empty value or one containing a control character, when the reporter runs, then nothing is written
-- [ ] Given a payload `cwd` that is relative, when the reporter runs, then the report has no `cwd` key
-- [ ] Given an unknown slug argument, when the reporter runs, then it exits 0, writes nothing to the terminal, and the hook log records the unknown runtime
-- [ ] Given any run, when it ends, then nothing was written to stdout, and the token appears neither on the terminal nor in the hook log
+- [x] Given a Linux PTY whose chain is shim, real `agy`, `sh`, reporter, with the pane token and stdin `{"conversationId":"<uuid>","cwd":"<absolute dir>"}`, when the reporter runs, then the PTY master reads one OSC 7577 sequence that `paneflow_program_resume::classify` accepts with that token (proof: `paneflow-host` `hook_program_resume::an_agy_hook_below_the_shim_records_the_exact_conversation_and_a_killed_host_resumes_it`: a real host PTY, the real shim and reporter, a shell-script `agy`; the host admits the record only after `classify` accepts it, on Linux in WSL)
+- [x] Given that sequence, when it is parsed, then `pid` is the real agy's pid, `argv` decodes to `agy`, `--conversation`, `<uuid>`, and `cwd` decodes to the payload's directory (proof: same test reads the record: argv, owner pid written by the fake agy, `cwd` with source `Report`; and `program_resume::tests::a_report_names_the_shims_child_and_the_exact_conversation_argv`)
+- [x] Given the same chain on Windows with the reporter under `cmd.exe`, when it runs, then the report is written to `CONOUT$` and the ConPTY master reads it whole (proof: live probe, Changelog 1.3, run again with the current `paneflow-resume.exe` in Changelog 1.6: both reports read whole and accepted by `classify`)
+- [x] Given no `OSC7577_TOKEN`, when the reporter runs, then it exits 0 and writes nothing to the terminal (proof: `program_resume_reporter::without_a_pane_token_the_reporter_exits_cleanly_and_writes_nothing`, the built binary)
+- [x] Given no `PANEFLOW_AI_PID`, or a value that is not an ancestor, when the reporter runs, then it exits 0 and writes nothing to the terminal (proof: `program_resume_reporter::without_a_shim_pid_or_with_one_off_the_ancestry_nothing_is_reported`, the built binary on Windows and Linux)
+- [x] Given a direct child of the shim whose executable stem is not in the runtime's `process_aliases`, when the reporter runs, then nothing is written (proof: `program_resume::tests::a_shim_child_that_is_not_the_runtime_is_never_reported_for`)
+- [x] Given a payload without `conversationId`, or with an empty value or one containing a control character, when the reporter runs, then nothing is written (proof: `program_resume::tests::missing_empty_or_control_character_ids_are_never_reported`)
+- [x] Given a payload `cwd` that is relative, when the reporter runs, then the report has no `cwd` key (proof: `program_resume::tests::a_relative_cwd_is_left_out_of_the_report`)
+- [x] Given an unknown slug argument, when the reporter runs, then it exits 0, writes nothing to the terminal, and the hook log records the unknown runtime (proof: `program_resume_reporter::an_unknown_runtime_is_named_in_the_hook_log_and_never_reported`)
+- [x] Given any run, when it ends, then nothing was written to stdout, and the token appears neither on the terminal nor in the hook log (proof: every `program_resume_reporter` test asserts an empty stdout and a hook log without the token; `a_report_names_the_shims_child_and_the_exact_conversation_argv` asserts the sequence holds no token)
 
 #### US-005: Antigravity hook installer and Settings row
 **Description:** As an agy user, I want to install Paneflow's hook for agy from Settings or the CLI, so that resume works without editing agy's files by hand.
@@ -249,17 +250,16 @@ A runtime that has hooks but does not speak OSC 7577 gets exact resume through a
 **Dependencies:** Blocked by US-002, US-003, US-004
 
 **Acceptance Criteria:**
-- [ ] Given a test home with no `.gemini/config/hooks.json`, when `paneflow integrations install antigravity` runs, then the file holds an entry named `paneflow` with one command per event of the descriptor's `[program_resume_hook].events` (`SessionStart`, `PreInvocation`), each running the reporter with `program-resume antigravity` and `timeout` 5
-- [ ] Given a file with other named entries, when the install runs, then every other entry keeps its JSON value
-- [ ] Given a `paneflow` entry pointing at an older reporter path, when the install runs, then the entry points at the current reporter and appears once
-- [ ] Given that older entry and an installed marker, when the desktop's existing refresh `adopt_and_refresh_installed` runs (`crates/paneflow-agent-integrations/src/integrations.rs:827-836`), then the entry points at the current reporter and appears once
-- [ ] Given a file that is not valid JSON, when the install runs, then it fails with an error naming the file, and the file's bytes are unchanged
-- [ ] Given an installed entry, when `paneflow integrations remove antigravity` runs, then only the `paneflow` entry is gone
-- [ ] Given Windows, when the entry is written, then its command is the quoted absolute path of `paneflow-ai-hook.exe` followed by `program-resume antigravity`
-- [ ] Given Linux or macOS, when the entry is written, then its command runs the `paneflow-ai-hook.sh` wrapper
-- [ ] Given Settings › Agents, when the Antigravity row is shown, then its state is Installed or Not installed, not detection only
-- [ ] Given US-002 recorded an approval step, when the row is shown, then that step is its `post_install_step`
-- [ ] Given US-002 recorded no approval step, when the row is shown, then it shows no post-install step
+- [x] Given a test home with no `.gemini/config/hooks.json`, when `paneflow integrations install antigravity` runs, then the file holds an entry named `paneflow` with one command per event of the descriptor's `[program_resume_hook].events` (`SessionStart`, `PreInvocation`), each running the reporter with `program-resume antigravity` and `timeout` 5 (proof: `paneflow-agent-integrations` `antigravity_cli::the_integrations_cli_installs_and_removes_the_antigravity_hook_entry` through `run_integrations_cli`, on Linux in WSL, and `integrations::tests::the_antigravity_install_writes_one_paneflow_entry_per_descriptor_event`)
+- [x] Given a file with other named entries, when the install runs, then every other entry keeps its JSON value (proof: `integrations::tests::the_antigravity_install_keeps_every_other_named_entry`)
+- [x] Given a `paneflow` entry pointing at an older reporter path, when the install runs, then the entry points at the current reporter and appears once (proof: `integrations::tests::an_antigravity_entry_with_an_older_reporter_is_repointed_once`)
+- [x] Given that older entry and an installed marker, when the desktop's existing refresh `adopt_and_refresh_installed` runs (`crates/paneflow-agent-integrations/src/integrations.rs:827-836`), then the entry points at the current reporter and appears once (proof: `integrations::tests::the_desktop_refresh_repoints_an_installed_antigravity_entry`)
+- [x] Given a file that is not valid JSON, when the install runs, then it fails with an error naming the file, and the file's bytes are unchanged (proof: `integrations::tests::a_malformed_antigravity_hooks_file_is_refused_and_left_byte_for_byte`)
+- [x] Given an installed entry, when `paneflow integrations remove antigravity` runs, then only the `paneflow` entry is gone (proof: `the_antigravity_install_keeps_every_other_named_entry` and `antigravity_cli`)
+- [x] Given Windows, when the entry is written, then its command is the quoted absolute path of `paneflow-resume.exe` (reworded in Changelog 1.4; was `paneflow-ai-hook.exe`) followed by `program-resume antigravity` (proof: `integrations::tests::the_antigravity_command_quotes_the_resume_reporter_on_every_platform`; the live probe in Changelog 1.3 ran that command form with the reporter then in `paneflow-ai-hook.exe`, and the probe in Changelog 1.6 ran it with `paneflow-resume.exe`)
+- [x] Given Linux or macOS, when the entry is written, then its command runs `<home>/bin/paneflow-resume` directly, shell-quoted (reworded in Changelog 1.4; was the `paneflow-ai-hook.sh` wrapper) (proof: `the_antigravity_command_quotes_the_resume_reporter_on_every_platform`, with a path holding a space, and `antigravity_cli`, on Linux in WSL)
+- [x] Given the resume reporter missing from `<home>/bin`, when the install runs, then it is refused naming the missing reporter (added in Changelog 1.4) (proof: `integrations::tests::an_antigravity_install_without_the_resume_reporter_is_refused`)
+- [x] Given Settings › Agents, when the Antigravity row is shown, then its state is Installed or Not installed, not detection only (proof: `integrations::tests::the_antigravity_row_reports_installed_or_not_installed_never_detection_only`, on the status Settings reads, see Changelog 1.3)
 
 #### US-006: agy in hook mode, restored after a host loss on Linux
 **Description:** As an agy user on Linux, I want my agy pane to come back in the same conversation after the host dies, so that a crash or update costs me nothing.
@@ -268,30 +268,31 @@ A runtime that has hooks but does not speak OSC 7577 gets exact resume through a
 **Dependencies:** Blocked by US-003, US-004
 
 **Acceptance Criteria:**
-- [ ] Given `runtimes/antigravity/runtime.toml`, when the catalog is generated, then antigravity's reporting mode is `hook` with `config` `antigravity`
-- [ ] Given that catalog, when its hook table is read, then `events` is `SessionStart`, `PreInvocation` and `session_id_field` is `conversationId`
-- [ ] Given that catalog, when its resume templates are read, then `session_argv` is `["agy", "--conversation", "{session_id}"]` and `native_argv` holds exactly that one template
-- [ ] Given antigravity's `session_id_pattern`, when it is matched, then it accepts `89169f59-ed6b-4397-b314-c3cea259fb35` and rejects `89169f59`
-- [ ] Given the descriptor, when Settings › Agents lists it, then its summary reads "Paneflow shows Antigravity's turn status from the OSC 7501 reports agy sends, and resumes the exact conversation after a host loss through OSC 7577 once its Paneflow hook is installed."
-- [ ] Given a hosted Linux pane running a fake `agy` through the shim that runs the reporter with a UUID payload, when `paneflow session inspect` runs, then the record argv is `agy --conversation <uuid>`
-- [ ] Given that record, when the host is killed with `SIGKILL` and the desktop restores the session, then the pane runs `agy --conversation <uuid>` and shows no offer banner
-- [ ] Given a payload id that does not match the UUID pattern, when the session is restored, then the command is offered in a banner and not run
-- [ ] Given the fake agy exits on its own before the host loss, when the session is restored, then the pane is a plain shell
-- [ ] Given `agents.restore_conversations = false`, when the session is restored, then the command is offered and not run
+- [x] Given `runtimes/antigravity/runtime.toml`, when the catalog is generated, then antigravity's reporting mode is `hook` with `config` `antigravity` (proof: `runtime_catalog::tests::antigravity_reports_its_resume_through_its_hook_with_one_trusted_template`)
+- [x] Given that catalog, when its hook table is read, then `events` is `SessionStart`, `PreInvocation` and `session_id_field` is `conversationId` (proof: same test)
+- [x] Given that catalog, when its resume templates are read, then `session_argv` is `["agy", "--conversation", "{session_id}"]` and `native_argv` holds exactly that one template (proof: same test)
+- [x] Given antigravity's `session_id_pattern`, when it is matched, then it accepts `89169f59-ed6b-4397-b314-c3cea259fb35` and rejects `89169f59` (proof: same test)
+- [x] Given the descriptor, when Settings › Agents lists it, then its summary reads "Paneflow shows Antigravity's turn status from the OSC 7501 reports agy sends, and resumes the exact conversation after a host loss through OSC 7577 once its Paneflow hook is installed." (proof: `integrations::tests::the_antigravity_status_names_its_turn_status_and_its_hook_resume`)
+- [x] Given a hosted Linux pane running a fake `agy` through the shim that runs the reporter with a UUID payload, when `paneflow session inspect` runs, then the record argv is `agy --conversation <uuid>` (proof: `hook_program_resume::an_agy_hook_below_the_shim_records_the_exact_conversation_and_a_killed_host_resumes_it`, on Linux in WSL)
+- [x] Given that record, when the host is killed with `SIGKILL` and the desktop restores the session, then the pane runs `agy --conversation <uuid>` and shows no offer banner (proof: same host test for the run, and `program_resume_tests::an_agy_conversation_reported_by_its_hook_resumes_without_a_banner_in_ask_mode` for the desktop decision, see Changelog 1.3)
+- [x] Given a payload id that does not match the UUID pattern, when the session is restored, then the command is offered in a banner and not run (proof: `program_resume_tests::an_agy_id_outside_the_uuid_pattern_is_offered_and_not_run`)
+- [x] Given the fake agy exits on its own before the host loss, when the session is restored, then the pane is a plain shell (proof: `hook_program_resume::an_agy_that_exits_on_its_own_leaves_no_record_to_resume`, on Linux in WSL)
+- [x] Given `agents.restore_conversations = false`, when the session is restored, then the command is offered and not run (proof: `program_resume_tests::turning_conversation_restore_off_offers_an_agy_conversation`)
 
-#### US-007: Live agy resume on Linux and macOS (validation)
-**Description:** As a maintainer, I want the whole path proven with a real agy, so that the fake-agy test is not the only evidence.
+#### US-011: Resume helper `paneflow-resume`
+**Description:** As a maintainer, I want every resume piece in one helper named for it, so that `paneflow-ai-hook` keeps its size cap and its name says what it does.
 
-**Priority:** P1
-**Dependencies:** Blocked by US-002, US-005, US-006
+**Priority:** P0
+**Dependencies:** Blocked by US-004
 
 **Acceptance Criteria:**
-- [ ] Given a Linux dev instance with the integration installed, when a real agy pane runs one prompt, then `paneflow session inspect` shows `agy --conversation <id>`, and `<id>` is the id agy prints at exit
-- [ ] Given that pane, when the dev host is stopped by its PID with `SIGKILL` and the session restored, then agy reopens the same conversation
-- [ ] Given that pane, when `/clear` runs and one more prompt is sent, then the record holds the new conversation id
-- [ ] Given a record edited to a UUID agy does not know, when the session is restored, then agy prints its not-found error, the pane returns to the shell, and no second attempt runs
-- [ ] Given macOS on the Scaleway host, when a real agy pane runs one prompt, then `paneflow session inspect` shows `agy --conversation <id>` with the id agy prints at exit
-- [ ] Given that macOS pane, when the dev host is killed by its PID and the session restored, then agy reopens the same conversation
+- [x] Given the workspace, when `paneflow-resume` builds, then it holds the launcher, the OSC 7577 reporter and the `session.resume_attempt` relay, and neither `paneflow-shim` nor `paneflow-ai-hook` holds any of them (proof: `crates/paneflow-resume/src/{launcher,report,attempt}.rs`; `paneflow-shim` no longer depends on `paneflow-resume-handoff`, and `paneflow-ai-hook`'s manifest is back to HEAD)
+- [x] Given a handoff, when the launcher runs, then it behaves as the shim copy did: exit 126 on an invalid handoff, 127 on a missing program, exec with the exact argv, and one `session.resume_attempt` per outcome (proof: `paneflow-resume` `launcher::` tests, moved from `paneflow-shim`'s `resume_launcher.rs`, now asserting the requests a mock host receives, on Windows and on Linux in WSL; `paneflow-host` `program_resume_launch::` 11 tests on the built binary, on Linux in WSL)
+- [x] Given a resumed program, when the launcher reports, then the host accepts the call in process as a `Pane` principal of the same session (proof: `program_resume_launch::a_killed_host_resumes_the_program_in_bash_with_its_exact_argv_and_hands_it_the_record` and `resume_calls_from_outside_the_window_or_outside_the_pane_are_refused`)
+- [x] Given `release-min` on Linux x86_64, when `scripts/check-helper-sizes.sh` runs, then `paneflow-resume` is under its own 512 KiB cap and stays out of the shim and hook pair total (proof: measured 442,616 B, pair 774,288 B, Changelog 1.4; `scripts/test-ci-scripts.sh` cases for the resume cap, its absence and an unreadable cap)
+- [x] Given the Windows release, when the helpers are staged, then `paneflow-resume.exe` is built, signed, verified and shipped as its own artifact, not a copy of the shim (proof: `scripts/build-windows-helpers.ps1`, `stage-windows-helpers.ps1`, `verify-windows-authenticode.ps1`; `packaging_tests::windows_packaging_signs_and_ships_the_resume_helper_as_its_own_binary`)
+- [x] Given the desktop, when it extracts helpers, then `paneflow-resume` lands in the versioned cache and in `home/bin` beside the hook (proof: `ai_hooks::extract` tests; since Changelog 1.6 `src-app/build.rs` restages it when `crates/paneflow-resume` changes)
+- [x] Given the release, when crate licenses, candidate manifests and the glibc floor are produced, then they cover `paneflow-resume` (proof: `scripts/generate-crate-licenses.sh` roots, `candidate-manifest.{sh,ps1}`, `release-linux.yml`; `test-ci-scripts.sh` candidate manifest case)
 
 ---
 
@@ -343,11 +344,84 @@ On Windows, OSC 7577 records have the same owner checks as on Unix. cmd panes ca
 - [ ] Given a WSL pane running agy, when a prompt runs, then no record appears
 - [ ] Given the gate still closed, when this story is attempted, then it is set to BLOCKED naming `tasks/prd-program-resume.md` US-027
 
+---
+
+### EP-004: Linux validation (final)
+
+Every check that needs a real, signed-in agy on Linux runs here, after the code epics, on Arthur's Fedora machine or in WSL. The code epics are proven on the Windows host and by the automated tests in WSL (Changelog 1.5).
+
+**Definition of Done:**
+- Every US-012 result is recorded in this PRD's Changelog, A1, A2, A3 and A7 are settled on Linux, and US-005's `post_install_step` follows the observed A1.
+- US-007 passed on Linux. A failed or blocked check keeps the epic open.
+
+#### US-012: Validate agy hooks through the shim on Linux (validation)
+**Description:** As a maintainer, I want A1, A2, A3 and A7 settled on a real Linux agy, so that the reporter and installer rest on observed behavior.
+
+**Priority:** P0
+**Dependencies:** Blocked by US-002, US-005. External: a signed-in agy on Linux
+
+**Acceptance Criteria:**
+- [ ] Given agy 1.5.25 or later on Linux, started through the Paneflow shim in a dev instance, and a test entry in `~/.gemini/config/hooks.json` of that dev home, when a first prompt runs in an untrusted folder, then whether the `SessionStart` and `PreInvocation` commands ran, or the approval step agy showed (quoted verbatim), is recorded in this PRD's Changelog (moved from US-002 in Changelog 1.5)
+- [ ] Given that hook on Linux, when it opens `/dev/tty` for writing and writes a test OSC 7577 report signed with the pane token, then whether `paneflow session inspect` shows the record is recorded (moved from US-002 in Changelog 1.5)
+- [ ] Given that Linux hook, when it reads its ancestry, then whether the direct child of the `PANEFLOW_AI_PID` process is the real `agy` is recorded (moved from US-002 in Changelog 1.5)
+- [ ] Given a `PreInvocation` hook that sleeps 2 s, when a prompt is sent, then whether the `working` report comes more than 2 s later than without the sleep is recorded. 2 s is far above the observed 40 to 60 ms from Enter to `working` (R1), so a wait is unambiguous (moved from US-002 in Changelog 1.5)
+- [ ] Given this story recorded an approval step, when the row is shown, then that step is its `post_install_step` (moved from US-005 in Changelog 1.5)
+- [ ] Given this story recorded no approval step, when the row is shown, then it shows no post-install step (moved from US-005 in Changelog 1.5)
+- [ ] Given any check that fails, when the result is recorded, then the stories it invalidates (US-004, US-005) are set to BLOCKED with the reason (copied from US-002 in Changelog 1.5)
+
+#### US-007: Live agy resume on Linux (validation)
+
+Moved from EP-002 in Changelog 1.5; its macOS criteria are US-014.
+**Description:** As a maintainer, I want the whole path proven with a real agy, so that the fake-agy test is not the only evidence.
+
+**Priority:** P1
+**Dependencies:** Blocked by US-012, US-005, US-006
+
+**Acceptance Criteria:**
+- [ ] Given a Linux dev instance with the integration installed, when a real agy pane runs one prompt, then `paneflow session inspect` shows `agy --conversation <id>`, and `<id>` is the id agy prints at exit
+- [ ] Given that pane, when the dev host is stopped by its PID with `SIGKILL` and the session restored, then agy reopens the same conversation
+- [ ] Given that pane, when `/clear` runs and one more prompt is sent, then the record holds the new conversation id
+- [ ] Given a record edited to a UUID agy does not know, when the session is restored, then agy prints its not-found error, the pane returns to the shell, and no second attempt runs
+
+
+---
+
+### EP-005: macOS validation (final)
+
+The same checks on the rented Scaleway Apple silicon Mac, after EP-004.
+
+**Definition of Done:**
+- Every US-013 result is recorded in this PRD's Changelog, and A1, A2, A3 and A7 are settled on macOS.
+- US-014 passed. A failed or blocked check keeps the epic open.
+
+#### US-013: Validate agy hooks through the shim on macOS (validation)
+**Description:** As a maintainer, I want the Linux findings confirmed on a real macOS agy, so that resume rests on observed behavior on every Unix platform.
+
+**Priority:** P0
+**Dependencies:** Blocked by US-012. External: a signed-in agy on the Scaleway Mac
+
+**Acceptance Criteria:**
+- [ ] Given the macOS Scaleway Apple silicon host and the same global entry, when a first prompt runs in an untrusted folder, then whether the commands ran, or the approval step quoted verbatim, is recorded (moved from US-002 in Changelog 1.5)
+- [ ] Given that macOS hook, when it writes the signed test report to `/dev/tty`, then whether `paneflow session inspect` shows the record is recorded (moved from US-002 in Changelog 1.5)
+- [ ] Given that macOS hook, when it reads its ancestry, then whether the direct child of the `PANEFLOW_AI_PID` process is the real `agy` is recorded (moved from US-002 in Changelog 1.5)
+- [ ] Given a macOS result that differs from US-012's on A1, when it is recorded, then US-005's `post_install_step` covers both platforms or names each one (added in Changelog 1.5)
+- [ ] Given any check that fails, when the result is recorded, then the stories it invalidates (US-004, US-005) are set to BLOCKED with the reason (copied from US-002 in Changelog 1.5)
+
+#### US-014: Live agy resume on macOS (validation)
+**Description:** As a macOS agy user, I want the whole path proven on a real Mac, so that the Linux run is not the only Unix evidence.
+
+**Priority:** P1
+**Dependencies:** Blocked by US-007, US-013
+
+**Acceptance Criteria:**
+- [ ] Given macOS on the Scaleway host, when a real agy pane runs one prompt, then `paneflow session inspect` shows `agy --conversation <id>` with the id agy prints at exit (moved from US-007 in Changelog 1.5)
+- [ ] Given that macOS pane, when the dev host is killed by its PID and the session restored, then agy reopens the same conversation (moved from US-007 in Changelog 1.5)
+
 ## Open Questions
 
 - **Upstream request to Google.** Ask for three things. (1) Native OSC 7577 reporting of `agy --conversation <id>` on new, resumed, cleared and forked conversations. (2) Removing `OSC7577_TOKEN` from tool subprocesses (A5). (3) A fork flag. When (1) ships, antigravity moves from `hook` to `native` and the installer removes its entry. Arthur files it; the reply drives no story here.
 - **Merge EP-003 into `tasks/prd-program-resume.md` EP-007?** Keeping them apart avoids rewriting a tracked PRD. The cost is a cross-PRD dependency on US-010. Arthur decides. Either way, US-027 there should depend on US-008 here.
-- **IPC fallback.** If US-002 finds no controlling terminal for hooks on a Unix platform, should the reporter send the signed report body to the host over IPC, for verification with the pane token? Decide after US-002.
+- **IPC fallback.** If US-002 finds no controlling terminal for hooks on a Unix platform, should the reporter send the signed report body to the host over IPC, for verification with the pane token? Decide after US-012 and US-013.
 
 ## Files NOT to Modify
 
@@ -357,5 +431,4 @@ On Windows, OSC 7577 records have the same owner checks as on Unix. cmd panes ca
 - `src-app/src/terminal/program_resume.rs`: the restore decision is reused unchanged. agy enters it through `native_argv`.
 - `runtimes/pi/runtime.toml`, `runtimes/claude-code/**`, `runtimes/codex/**`: other agents are out of scope.
 - `crates/paneflow-shim/src/main.rs`: agy needs no argument rewriting.
-- `docs/user/**`: a mirror synced from the site repository.
 [/PRD]
