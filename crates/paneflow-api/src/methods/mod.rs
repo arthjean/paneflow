@@ -223,7 +223,7 @@ impl Catalog {
 }
 
 pub fn window_declarations() -> Vec<Descriptor> {
-    let mut descriptors = vec![
+    let descriptors = vec![
         Descriptor::of::<system::Ping>(),
         Descriptor::of::<system::Capabilities>(),
         Descriptor::of::<system::Identify>(),
@@ -253,7 +253,10 @@ pub fn window_declarations() -> Vec<Descriptor> {
         Descriptor::of::<system::WhoAmI>(),
     ];
     #[cfg(debug_assertions)]
-    descriptors.extend(debug::declarations());
+    let descriptors = descriptors
+        .into_iter()
+        .chain(debug::declarations())
+        .collect();
     descriptors
 }
 
