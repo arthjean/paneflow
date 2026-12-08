@@ -1363,7 +1363,13 @@ case "$method $endpoint" in
     exit 0
     ;;
   "GET "*/actions/runs/*) document="$FAKE_CACHE_RUN" ;;
-  "GET "*/actions/cache/storage-limit) document="$FAKE_CACHE_LIMIT" ;;
+  "GET "*/actions/cache/storage-limit)
+    if [ "${FAKE_CACHE_LIMIT_FORBIDDEN:-0}" = 1 ]; then
+      echo '{"message":"Resource not accessible by integration","status":"403"}gh: Resource not accessible by integration (HTTP 403)' >&2
+      exit 1
+    fi
+    document="$FAKE_CACHE_LIMIT"
+    ;;
   "GET "*/actions/caches\?*) document="$FAKE_CACHE_LIST" ;;
   *) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
 esac
@@ -1524,7 +1530,21 @@ cache_budget_cases() {
   expect "a limit that is not a number fails" 1 "the cache storage limit of owner/paneflow reads 'null'" "${call[@]}" "$check" "${prefixes[@]}"
   expect "an unreadable limit fails" 1 "could not read the Actions cache of owner/paneflow \(gh api repos/owner/paneflow/actions/cache/storage-limit\)" \
     "${call[@]}" FAKE_CACHE_LIMIT="$WORK/absent-limit.json" "$check" "${prefixes[@]}"
+  expect "a forbidden limit with no declaration fails" 1 "could not read the Actions cache of owner/paneflow .*HTTP 403" \
+    "${call[@]}" FAKE_CACHE_LIMIT_FORBIDDEN=1 "$check" "${prefixes[@]}"
+  expect "a forbidden limit falls back to the declared one" 0 "of its 20 GiB limit; the budget is 19968 MiB" \
+    "${call[@]}" FAKE_CACHE_LIMIT_FORBIDDEN=1 ACTIONS_CACHE_LIMIT_GB=20 "$check" "${prefixes[@]}"
+  expect "the fallback names its source and the refusal" 0 "the limit comes from ACTIONS_CACHE_LIMIT_GB, since gh api cannot read .*HTTP 403" \
+    "${call[@]}" FAKE_CACHE_LIMIT_FORBIDDEN=1 ACTIONS_CACHE_LIMIT_GB=20 "$check" "${prefixes[@]}"
+  expect "a declared limit that is not a number is refused" 2 "ACTIONS_CACHE_LIMIT_GB reads '20GB'" \
+    "${call[@]}" ACTIONS_CACHE_LIMIT_GB=20GB "$check" "${prefixes[@]}"
   printf '{"max_cache_size_gb":10}\n' > "$limit"
+  expect "a readable limit wins over the declared one" 0 "of its 10 GiB limit; the budget is 9728 MiB" \
+    "${call[@]}" ACTIONS_CACHE_LIMIT_GB=20 "$check" "${prefixes[@]}"
+  expect "a declaration that differs from the setting warns" 0 "::warning::the Actions settings of owner/paneflow set a cache limit of 10 GiB, but ACTIONS_CACHE_LIMIT_GB declares 20" \
+    "${call[@]}" ACTIONS_CACHE_LIMIT_GB=20 "$check" "${prefixes[@]}"
+  expect "a readable limit names the settings as its source" 0 "the limit comes from the Actions settings of the repository" \
+    "${call[@]}" "$check" "${prefixes[@]}"
   expect "an unreadable listing fails" 1 "could not read the Actions cache of owner/paneflow" \
     "${call[@]}" FAKE_CACHE_LIST="$WORK/absent-list.json" "$check" "${prefixes[@]}"
   expect "no prefix is a usage error" 2 "usage: check-actions-cache\.sh" "${call[@]}" "$check"

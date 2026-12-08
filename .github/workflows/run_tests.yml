@@ -1459,6 +1459,10 @@ jobs:
   # `tests_pass` and of the jobs `scripts/require-ci-verdict.sh` requires: a
   # cache over budget turns `main` red and names its entries, but never
   # blocks a pull request or a release.
+  # The job's token cannot read the limit from the Actions settings: the
+  # storage-limit endpoint answers 403 to it. `ACTIONS_CACHE_LIMIT_GB`
+  # declares the limit set there, and the script still prefers the setting
+  # when it can read it and warns when the two differ.
   # ───────────────────────────────────────────────────────────────────────
   cache_budget:
     name: Actions cache budget
@@ -1478,6 +1482,7 @@ jobs:
       - name: Cache total within budget, one entry per job
         env:
           GH_TOKEN: ${{ github.token }}
+          ACTIONS_CACHE_LIMIT_GB: 20
         run: >-
           scripts/check-actions-cache.sh
           v1-rust-run_tests_linux-run_tests_linux-
