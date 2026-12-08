@@ -6,7 +6,7 @@
 use std::path::Path;
 use std::process::Command;
 
-const POLICY_HELPERS: [&str; 2] = ["paneflow-shim", "paneflow-ai-hook"];
+const POLICY_HELPERS: [&str; 3] = ["paneflow-shim", "paneflow-ai-hook", "paneflow-resume"];
 
 fn embedded_helpers(build_rs: &str) -> Vec<String> {
     let list = build_rs
@@ -17,9 +17,25 @@ fn embedded_helpers(build_rs: &str) -> Vec<String> {
         .map(|(list, _)| list)
         .unwrap_or_else(|| panic!("src-app/build.rs declares no EMBEDDED_HELPERS list"));
     list.split(',')
-        .map(|item| item.trim().trim_matches('"').to_string())
+        .map(str::trim)
         .filter(|item| !item.is_empty())
+        .map(|item| match item.strip_prefix('"') {
+            Some(literal) => literal.trim_end_matches('"').to_string(),
+            None => string_const(build_rs, item)
+                .unwrap_or_else(|| panic!("src-app/build.rs declares no string const {item}"))
+                .to_string(),
+        })
         .collect()
+}
+
+fn string_const<'a>(build_rs: &'a str, name: &str) -> Option<&'a str> {
+    build_rs.lines().find_map(|line| {
+        line.trim()
+            .strip_prefix("const ")?
+            .strip_prefix(name)?
+            .strip_prefix(": &str = \"")?
+            .strip_suffix("\";")
+    })
 }
 
 fn helpers_without_policy(embedded: &[String]) -> Vec<String> {
@@ -46,10 +62,11 @@ fn every_embedded_helper_has_a_dependency_policy_entry() {
         unpoliced.join(", ")
     );
 
-    let grown = build_rs.replace(
-        "\"paneflow-ai-hook\"]",
-        "\"paneflow-ai-hook\", \"paneflow-extra\"]",
-    );
+    let grown = [
+        "const EXTRA_HELPER: &str = \"paneflow-extra\";",
+        "const EMBEDDED_HELPERS: [&str; 4] = [\"paneflow-shim\", \"paneflow-ai-hook\", \"paneflow-resume\", EXTRA_HELPER];",
+    ]
+    .join("\n");
     assert_eq!(
         helpers_without_policy(&embedded_helpers(&grown)),
         ["paneflow-extra"],
