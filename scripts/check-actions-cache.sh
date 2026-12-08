@@ -16,6 +16,11 @@ for prefix in "$@"; do
 done
 repository="${GITHUB_REPOSITORY:?GITHUB_REPOSITORY must name the repository}"
 run_id="${GITHUB_RUN_ID:?GITHUB_RUN_ID must name the workflow run}"
+declared_gib="${ACTIONS_CACHE_LIMIT_GB:-}"
+if [ -n "$declared_gib" ] && ! [[ "$declared_gib" =~ ^[1-9][0-9]*$ ]]; then
+  echo "::error::ACTIONS_CACHE_LIMIT_GB reads '$declared_gib', not a positive number of GiB" >&2
+  exit 2
+fi
 
 read_api() {
   local output endpoint="" argument
@@ -31,7 +36,18 @@ read_api() {
   printf '%s' "${output//$'\r'/}"
 }
 
-limit_gib="$(read_api "repos/$repository/actions/cache/storage-limit" --jq .max_cache_size_gb)"
+limit_source="the Actions settings of the repository"
+if [ -z "$declared_gib" ]; then
+  limit_gib="$(read_api "repos/$repository/actions/cache/storage-limit" --jq .max_cache_size_gb)"
+elif limit_gib="$(gh api "repos/$repository/actions/cache/storage-limit" --jq .max_cache_size_gb 2>&1)"; then
+  limit_gib="${limit_gib//$'\r'/}"
+  if [ "$limit_gib" != "$declared_gib" ]; then
+    echo "::warning::the Actions settings of $repository set a cache limit of $limit_gib GiB, but ACTIONS_CACHE_LIMIT_GB declares $declared_gib: update the declaration in run_tests.yml"
+  fi
+else
+  limit_source="ACTIONS_CACHE_LIMIT_GB, since gh api cannot read the Actions settings of the repository with this token: ${limit_gib//$'\n'/ }"
+  limit_gib="$declared_gib"
+fi
 if ! [[ "$limit_gib" =~ ^[0-9]+$ ]] || ((limit_gib == 0)); then
   echo "::error::the cache storage limit of $repository reads '$limit_gib', not a positive number of GiB" >&2
   exit 1
@@ -80,6 +96,7 @@ while IFS=$'\t' read -r created id size ref key; do
 done < <(printf '%s\n' "$listing" | LC_ALL=C sort -r)
 
 echo "the Actions cache holds $entries entry(ies), $(mib "$total") of its ${limit_gib} GiB limit; the budget is $(mib "$budget_bytes"), the limit minus $(mib "$HEADROOM_BYTES") of headroom for one entry to grow between two saves"
+echo "the limit comes from $limit_source"
 if ((total > budget_bytes)); then
   echo "::error::the Actions cache holds $(mib "$total"), above its budget of $(mib "$budget_bytes"). Past the ${limit_gib} GiB limit GitHub evicts the least recently used entry, which can be the one main just saved. Drop the cache of a job, or raise the cache size eviction limit in the Actions settings of the repository, whose storage past 10 GB is billed"
   status=1
