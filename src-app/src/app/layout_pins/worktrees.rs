@@ -7,7 +7,7 @@ use super::Rig;
 use crate::PaneFlowApp;
 use crate::workspace::worktree::{ManagedWorktree, TeardownPolicy};
 
-pub(super) const PINS: usize = 4;
+pub(super) const PINS: usize = 6;
 
 const PATIENCE: Duration = Duration::from_secs(60);
 
@@ -57,7 +57,11 @@ fn listed(rig: &mut Rig<'_>) -> Vec<(String, PathBuf)> {
 fn wait_until(rig: &mut Rig<'_>, what: &str, done: impl Fn(&mut Rig<'_>) -> bool) {
     let deadline = Instant::now() + PATIENCE;
     while !done(rig) {
-        assert!(Instant::now() < deadline, "{what} never happened");
+        assert!(
+            Instant::now() < deadline,
+            "{what} never happened, toasts {:?}",
+            rig.toasts()
+        );
         rig.act(|_, _, _| {});
         std::thread::sleep(Duration::from_millis(5));
     }
@@ -201,4 +205,74 @@ fn pin_closing_a_workspace_lets_its_sessions_end_before_removing_its_worktree(
         "the session of beta was stopped"
     );
     assert!(listed(&mut rig).is_empty(), "nothing is left to list");
+}
+
+#[gpui::test]
+#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
+fn pin_a_worktree_another_process_holds_while_its_workspace_closes_is_removed_once_released(
+    cx: &mut TestAppContext,
+) {
+    let mut rig = Rig::mount(cx);
+    let repo = Repo::new();
+    let held = repo.checkout("feat/held");
+    rig.workspace("alpha");
+    let beta = rig.workspace("beta");
+    let managed = vec![repo.managed(&held, "feat/held")];
+    let bound = held.clone();
+    rig.act(move |app, _, cx| {
+        app.set_tab_worktree(beta, 0, Some(bound), cx);
+        app.workspaces[beta].managed_worktrees = managed;
+    });
+
+    let holder = paneflow_git::fixture::hold_checkout_until_git_drops_it(&held);
+    close(&mut rig, "beta");
+    wait_until(
+        &mut rig,
+        "the held worktree of the closed workspace is removed",
+        |rig| !held.exists() && listed(rig).is_empty(),
+    );
+    drop(holder);
+
+    let named = held.display().to_string();
+    assert!(
+        rig.toasts().iter().all(|toast| !toast.contains(&named)),
+        "no worktree was reported kept"
+    );
+}
+
+#[gpui::test]
+#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
+fn pin_a_listed_worktree_another_process_holds_is_removed_by_hand_once_released(
+    cx: &mut TestAppContext,
+) {
+    let mut rig = Rig::mount(cx);
+    let repo = Repo::new();
+    let kept = repo.checkout("feat/held-kept");
+    rig.workspace("alpha");
+    let beta = rig.workspace("beta");
+    let managed = vec![repo.managed(&kept, "feat/held-kept")];
+    let bound = kept.clone();
+    rig.act(move |app, _, cx| {
+        app.cached_config.worktrees.auto_remove = Some(false);
+        app.set_tab_worktree(beta, 0, Some(bound), cx);
+        app.workspaces[beta].managed_worktrees = managed;
+    });
+    close(&mut rig, "beta");
+    wait_until(&mut rig, "the kept worktree is listed by alpha", |rig| {
+        listed(rig) == [("alpha".to_string(), kept.clone())]
+    });
+
+    let holder = paneflow_git::fixture::hold_checkout_until_git_drops_it(&kept);
+    let path = kept.clone();
+    rig.act(move |app, _, cx| app.remove_managed_worktree(path, cx));
+    wait_until(&mut rig, "the held worktree is removed by hand", |rig| {
+        !kept.exists() && listed(rig).is_empty()
+    });
+    drop(holder);
+
+    let named = kept.display().to_string();
+    assert!(
+        rig.toasts().iter().all(|toast| !toast.contains(&named)),
+        "no removal error was shown"
+    );
 }

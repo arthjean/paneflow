@@ -54,6 +54,8 @@ notes are available on the [GitHub Releases](https://github.com/arthjean/paneflo
 
 ### Fixed
 
+- **Removing a worktree on Windows no longer leaves its folder behind.** When another process held the checkout during the removal, such as one of Paneflow's own git probes or a shell whose current folder was the worktree, `git worktree remove` emptied the folder, dropped the worktree, then failed on the folder, and every retry failed with `is not a working tree`: the empty folder stayed under `~/.paneflow/worktrees` and the toast showed that last error. Paneflow now deletes the rest of the folder once git has dropped the worktree, and a removal that still fails shows git's first error.
+
 - **`paneflow host status` answers on a host that keeps many finished sessions.** `host.status` listed every session record, so past about 520 finished sessions its reply outgrew the 64 KiB control frame and the call failed (`reply exceeds the 64 KiB control frame limit`). Sessions with a runtime or a process are all still listed; finished ones follow the five-per-workspace window `session.list` already uses, and `resources.sessions_omitted` counts the others.
 
 - **Renaming a tab in the sidebar shows what you type.** The rename field opened a few pixels wide, so the text typed into it was hidden. It now spans the row.

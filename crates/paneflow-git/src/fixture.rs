@@ -1,7 +1,8 @@
 use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::sync::OnceLock;
-use std::time::Duration;
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
 use crate::command::{GitProfile, git};
 
@@ -128,6 +129,46 @@ fn empty_global_config() -> &'static Path {
         );
         path
     })
+}
+
+pub struct HeldCheckout {
+    released: Arc<AtomicBool>,
+    watcher: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for HeldCheckout {
+    fn drop(&mut self) {
+        self.released.store(true, Ordering::SeqCst);
+        if let Some(watcher) = self.watcher.take() {
+            let _ = watcher.join();
+        }
+    }
+}
+
+pub fn hold_checkout_until_git_drops_it(checkout: &Path) -> HeldCheckout {
+    let admin_dir = PathBuf::from(run(checkout, &["rev-parse", "--absolute-git-dir"]).trim());
+    let mut holder = command(checkout, &["cat-file", "--batch"]);
+    holder
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let mut child = holder
+        .spawn()
+        .unwrap_or_else(|error| panic!("hold {}: {error}", checkout.display()));
+    let released = Arc::new(AtomicBool::new(false));
+    let release = Arc::clone(&released);
+    let watcher = std::thread::spawn(move || {
+        let deadline = Instant::now() + FIXTURE_DEADLINE;
+        while admin_dir.exists() && !release.load(Ordering::SeqCst) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        drop(child.stdin.take());
+        let _ = child.wait();
+    });
+    HeldCheckout {
+        released,
+        watcher: Some(watcher),
+    }
 }
 
 #[cfg(test)]

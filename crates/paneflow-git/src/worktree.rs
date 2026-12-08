@@ -536,18 +536,57 @@ pub fn snapshot_and_remove(
         true => None,
         false => Some(snapshot_worktree(repo_root, worktree_path)?),
     };
-    let path_s = worktree_path.to_string_lossy();
-    retry_while_held(REMOVE_ATTEMPTS, REMOVE_RETRY_DELAY, || {
-        run_git(
-            repo_root,
-            &["worktree", "remove", "--force", &path_s],
-            GIT_DEADLINE,
-        )
-        .map(|_| ())
-    })?;
+    remove_checkout(repo_root, worktree_path)?;
     let _ = prune(repo_root);
     remove_empty_repo_dir(repo_root, worktree_path);
     Ok(snapshot)
+}
+
+fn remove_checkout(repo_root: &Path, worktree_path: &Path) -> Result<(), String> {
+    let registered_at_start = matches!(is_registered(repo_root, worktree_path), Ok(true));
+    let path_s = worktree_path.to_string_lossy();
+    let mut first_error: Option<String> = None;
+    retry_while_held(REMOVE_ATTEMPTS, REMOVE_RETRY_DELAY, || {
+        let dropped_by_git = registered_at_start
+            && first_error.is_some()
+            && matches!(is_registered(repo_root, worktree_path), Ok(false));
+        let attempt = if dropped_by_git {
+            delete_dropped_checkout(worktree_path)
+        } else {
+            run_git(
+                repo_root,
+                &["worktree", "remove", "--force", &path_s],
+                GIT_DEADLINE,
+            )
+            .map(|_| ())
+        };
+        if let Err(error) = &attempt {
+            first_error.get_or_insert_with(|| error.clone());
+        }
+        attempt
+    })
+    .map_err(|last| first_error.unwrap_or(last))
+}
+
+fn is_registered(repo_root: &Path, worktree_path: &Path) -> Result<bool, String> {
+    let resolved = std::fs::canonicalize(worktree_path).ok();
+    Ok(list_worktrees(repo_root)?.iter().any(|entry| {
+        entry.path == worktree_path
+            || resolved
+                .as_ref()
+                .is_some_and(|real| std::fs::canonicalize(&entry.path).ok().as_ref() == Some(real))
+    }))
+}
+
+fn delete_dropped_checkout(worktree_path: &Path) -> Result<(), String> {
+    match std::fs::remove_dir_all(worktree_path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(format!(
+            "git no longer tracks {} but its folder could not be deleted: {error}",
+            worktree_path.display()
+        )),
+    }
 }
 
 fn remove_empty_repo_dir(repo_root: &Path, worktree_path: &Path) {
@@ -2092,6 +2131,34 @@ mod tests {
 
     fn init_test_repo(repo_root: &Path) {
         fixture::committed_repo(repo_root, &[("README.md", "init\n")]);
+    }
+
+    #[test]
+    fn a_checkout_another_process_holds_while_git_removes_it_is_removed_once_released() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let _root = test_support::scoped_root(tmp.path().join("worktrees"));
+        let repo_root = tmp.path().join("repo");
+        init_test_repo(&repo_root);
+        let path = create_branch_checkout(&repo_root, "feat/held", None)
+            .expect("create")
+            .path;
+
+        let held = fixture::hold_checkout_until_git_drops_it(&path);
+        let removed = snapshot_and_remove(&repo_root, &path);
+        drop(held);
+
+        assert!(
+            removed.as_ref().is_ok_and(Option::is_none),
+            "a clean checkout is removed once the other process lets go: {removed:?}"
+        );
+        assert!(!path.exists(), "nothing of the checkout is left on disk");
+        assert!(
+            list_worktrees(&repo_root)
+                .expect("the worktree listing")
+                .iter()
+                .all(|entry| entry.path != path),
+            "git no longer lists the checkout"
+        );
     }
 
     #[test]
