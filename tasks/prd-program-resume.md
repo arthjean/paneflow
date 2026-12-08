@@ -16,12 +16,13 @@
 | 1.8 | 2026-12-08 | Arthur Jean | Changes from EP-003 of `tasks/prd-antigravity-integration.md`. Its US-009 gives cmd panes a resume delivery: the pane restarts as `cmd.exe /k <session dir>\resume-<attempt>.cmd` (no `/d`), a one-line script that runs the launcher on the handoff and deletes itself. It replaces US-029's cmd banner criterion and US-022's cmd fallback (moved to US-029 in Changelog 1.1): a cmd record and a cmd catalog conversation now resume like PowerShell, and the `shell_unsupported` banner and the typed command remain only for a session directory or launcher path holding one of `&<>()@^|%"!`. Its US-008 implements TD-05's owner user check on Windows, which `runs_as_this_user` skipped: the owner's token user SID must equal the host's, and a token the host cannot open counts as another user. US-027 now depends on that US-008. Observed while proving US-009, relevant to US-029's first criterion: on Windows the launcher spawns the resolved program path, so the program's argv[0] is that absolute path, not the bare name the record holds; elements 1 to 8 arrive exactly. |
 | 1.9 | 2026-12-08 | Arthur Jean | US-027 IN_REVIEW, from EP-003 of `tasks/prd-antigravity-integration.md`. `crates/paneflow-host/tests/program_resume_windows.rs` drives a Windows PowerShell pane through the bundled ConPTY: the fixture writes the specification's four valid reports (the Neovim argv, `resume-wrap ssh devbox`, `lazygit` with its `cwd`, then the clear) and each one becomes, replaces or removes the owner's record with exactly its content; a report of exactly 4000 content bytes (new fixture step `sized:<bytes>`) arrives whole and is accepted. The gate is removed in the same change: `advertised_on_this_platform` is gone, `PaneToken::for_shell` refuses only a WSL shell, and `a_windows_pane_never_sees_the_token_while_conpty_is_unproven` became `a_windows_pane_sees_its_token_now_that_conpty_carries_osc_7577`. A live run with a real agy 1.5.26 hook confirmed ConPTY delivery from a TUI's grandchild. Finding for US-028: in a pane whose shell is the Microsoft Store (MSIX) PowerShell, the shell is in the pane job but every child it starts (`ping`, the agy shim) is in no job at all, so `belongs_to_pane` rejects every owner there; a cmd pane keeps its children in the job. US-028's job criterion therefore rejects every report from a Store pwsh pane, which is the default `pwsh` on a machine without the MSI install. Decision open for Arthur. |
 | 1.10 | 2026-12-08 | Arthur Jean | Decision of Changelog 1.9, taken by Arthur: the Store PowerShell's children are pane processes. Cause, measured with a probe that places a shell in a job without breakaway and lists its descendants: the Microsoft Store (MSIX) PowerShell 7.7 creates its children outside its desktop app environment, which is Windows's default for a packaged process, and such a child (and `conhost`) is in no job at all while its parent is still pwsh; Windows PowerShell 5.1 and cmd keep theirs in the job. A child created from the Store pwsh with `PROC_THREAD_ATTRIBUTE_DESKTOP_APP_POLICY` set to `PROCESS_CREATION_DESKTOP_APP_BREAKAWAY_DISABLE_PROCESS_TREE` stays in the job but inherits pwsh's package identity, so spawning the pane shell with that policy would run every program of the pane inside the package environment; it was rejected. Fix: `paneflow_peer::classify` (Windows) walks the parents of a process that is in no job at all, each started no later than its child, to a recorded pane leader whether or not that leader has a job; a process in some other job is never walked. The same classification serves `belongs_to_pane` and the IPC caller identity, which had the same defect: before the fix, `paneflow-session-fixture whoami` from a Store pwsh pane read `principal=external` and `in_pane=false` from the host and the window, and after it `principal=pane` with the pane's session, a `cmd` grandchild included. Tests: `a_child_that_left_every_job_is_found_through_its_parents_in_the_pane_of_its_shell` (red with `NotInPane` before the fix, green after; the child leaves every job through `CREATE_BREAKAWAY_FROM_JOB` from a leader created by WMI, so the test holds on a runner without the Store PowerShell) and `a_process_in_another_job_or_outside_the_shell_lineage_is_never_walked_to_the_pane`. US-028's second criterion is amended beside it; the story stays TODO. |
+| 1.11 | 2026-12-08 | Arthur Jean | The architecture document was deleted on 2026-12-08. Its line citations are removed, the EP-006 Definition of Done no longer requires it, and US-025 keeps only its `CHANGELOG.md` criterion, its four criteria on the document dropped beside them. |
 
 ## Problem Statement
 
 When `paneflow-host` dies (a crash, a reboot, a forced stop, the "Stop host and restart" step of an upgrade), every program running in a pane is gone. Today Paneflow brings back three things only:
 
-1. **A fresh shell in the pane's directory**, for every pane that is not an agent: no command, no input and no environment is replayed (`ARCHITECTURE.md:1353,1363-1373`). Neovim with its session, lazygit, a REPL, a debugger: all of them come back as an empty prompt.
+1. **A fresh shell in the pane's directory**, for every pane that is not an agent: no command, no input and no environment is replayed. Neovim with its session, lazygit, a REPL, a debugger: all of them come back as an empty prompt.
 2. **A catalog conversation**, for agents whose runtime declares a `[resume]` section (claude-code, codex, opencode, pi, grok, gemini, fx; `runtimes/*/runtime.toml`). Paneflow learns the session id from hook events (`src-app/src/terminal/view/conversation.rs:34-55`), builds `session_argv` from a template compiled into the app (`crates/paneflow-agent-config/build_support.rs:618-692`), then **types** it into a fresh shell: a line reset, the command, `\r` (`conversation.rs:87-94,583-584`), after a quiet heuristic (pane size known and 300 ms without output, at most 5 s) and with 250 ms between panes (`src-app/src/app/conversation_restore.rs:15`). Failure is detected by matching `failure_markers` in the screen text, and only claude and codex declare any.
 3. **Nothing for an agent without a session id source.** Pi has no hook adapter (`runtimes/pi/runtime.toml:23`). The shim's `SessionStart` carries no id for it. `session_start_is_storable` (`conversation.rs:57-68`) requires `accepts_session_id`, whose `is_valid_session_id` refuses an empty id because the first character must be alphanumeric or `_` (`src-app/src/agent_resume.rs:38-45`, `src-app/src/agent_sessions.rs:423-430`). So a Pi pane does not resume its conversation, which this PRD infers from reading the code rather than from a run.
 
@@ -29,7 +30,7 @@ The catalog approach is the one the OSC 7577 specification names as the problem 
 
 The people who lose work are every Paneflow user whose host ends, which is the case a detached host was built to make rare but cannot make impossible, and in particular agent users, the product's positioning.
 
-**Why now:** OSC 7577 was published on 2026-11-25 by Superlogical, Mitchell Hashimoto's company, for Rex "to resume your programs through a server restart", co-designed with Herdr and reviewed by several terminal emulator and terminal program authors (R2). Rex's architecture, a server that owns the sessions, is Paneflow's. Pi, one of Paneflow's catalog runtimes, merged native OSC 7577 reporting the same day (R4). The pinned libghostty already exposes the callback needed to receive the sequence (R5), and Paneflow already ships the sibling protocol, OSC 7501 program status, from the same specification family (`ARCHITECTURE.md:616-621`).
+**Why now:** OSC 7577 was published on 2026-11-25 by Superlogical, Mitchell Hashimoto's company, for Rex "to resume your programs through a server restart", co-designed with Herdr and reviewed by several terminal emulator and terminal program authors (R2). Rex's architecture, a server that owns the sessions, is Paneflow's. Pi, one of Paneflow's catalog runtimes, merged native OSC 7577 reporting the same day (R4). The pinned libghostty already exposes the callback needed to receive the sequence (R5), and Paneflow already ships the sibling protocol, OSC 7501 program status, from the same specification family.
 
 ## Overview
 
@@ -95,7 +96,7 @@ Ecosystem facts (R2 to R4) come from web search and the pages named, on 2026-11-
 **TD-05: owner validation stronger than the specification's SHOULD.** A report is accepted only when its pid:
 - is alive;
 - runs as the host's user;
-- belongs to the pane: on Unix its session id is the pane's session, since every pane child is a session leader (portable-pty `setsid`, cited at `tasks/prd-ipc-caller-identity.md`, TD-01); on Windows it is in the pane's job object (`shared.contain`, `runtime.rs:1156`).
+- belongs to the pane: on Unix its session id is the pane's session, since every pane child is a session leader (portable-pty `setsid`); on Windows it is in the pane's job object (`shared.contain`, `runtime.rs:1156`).
 
 The host records the owner's start time (`paneflow_peer::process_start_time`) and its ancestor chain up to the pane's first process, each with a start time. After the host dies, the ancestor rule (R1, "Record choice") can then still be applied from the stored chain. A tmux server or any daemon outside the pane session fails membership, so a nested multiplexer that keeps relaying Paneflow's token cannot register records.
 
@@ -107,15 +108,15 @@ The record's working directory comes from the first source available, in the spe
 Windows has no documented API for another process's directory, so its records use the report's `cwd` or the spawn directory. OSC 7 is never used, because any displayed text can set it (R1). The record keeps which source it came from, because only a missing `cwd`-key directory blocks a resume.
 
 **TD-06: owner lifetime from the kernel, removal deferred two seconds.**
-- **Exit notification:** `pidfd_open` and `poll` on Linux (5.3 or later, below every target kernel per `tasks/prd-ipc-caller-identity.md` R2), `kqueue` `EVFILT_PROC` `NOTE_EXIT` on macOS, a `SYNCHRONIZE` process handle on Windows.
+- **Exit notification:** `pidfd_open` and `poll` on Linux (5.3 or later, below every target kernel), `kqueue` `EVFILT_PROC` `NOTE_EXIT` on macOS, a `SYNCHRONIZE` process handle on Windows.
 - **Deferred removal:** when an owner exits, its record is marked and removed two seconds later, the specification's "a second or two" (R1). A host that dies inside that window leaves the record in place, which is exactly the "exited shortly before the terminal ended" case, with no clock comparison at restore.
 - **Kept:** records survive every `host.shutdown`, forced or not, and the host's death. "Stop host and restart" reaches the old host as a forced `host.shutdown` (`crates/paneflow-host/src/bootstrap.rs:253`), so an upgrade keeps them.
-- **Discarded:** records are discarded by `session.stop` and `session.remove`, which is how the user ends a session on purpose: closing a pane, or "Stop everything and quit", which stops sessions one by one before its shutdown (`ARCHITECTURE.md:1347`). "Stop everything and quit" departs from the specification's "keep it when the user quits the application". Paneflow's default quit keeps every program alive, so the explicit stop is an intent to end them (Q2).
+- **Discarded:** records are discarded by `session.stop` and `session.remove`, which is how the user ends a session on purpose: closing a pane, or "Stop everything and quit", which stops sessions one by one before its shutdown. "Stop everything and quit" departs from the specification's "keep it when the user quits the application". Paneflow's default quit keeps every program alive, so the explicit stop is an intent to end them (Q2).
 - **Not touched by other sequences:** RIS, DECSTR, alternate screen, erase and OSC 133 leave records as they are (R1).
 
 **TD-07: records live in the session manifest.**
 - A new optional `program_resume` field, read with serde defaults, so older and newer hosts read each other's manifests.
-- Changes go through the existing persistence service as `Metadata` writes, coalesced per session and started within 250 ms when storage is healthy (`ARCHITECTURE.md:1460-1466`), so no PTY or runtime thread writes a file.
+- Changes go through the existing persistence service as `Metadata` writes, coalesced per session and started within 250 ms when storage is healthy, so no PTY or runtime thread writes a file.
 - Manifest retention already bounds a record's life after host death: 30 days for `lost`, 24 hours for `exited` (`crates/paneflow-host/src/host.rs:262-275`).
 - The manifest temporary file is created with mode 0600 instead of being chmodded after the write (`manifest.rs:232-249`), because a record's arguments may hold secrets (R1).
 
@@ -375,7 +376,7 @@ Every pane spawned by the host advertises OSC 7577, and the host turns verified 
 - [x] Given a manifest written by this version, when a host without the field reads it, then the read succeeds
 - [x] Given a manifest without the field, when this version reads it, then the session has no records
 - [x] Given `paneflow-host session inspect`, when the session has a record, then the output shows argv, cwd, owner pid and acceptance time with control and bidi characters escaped as `\u{XXXX}`
-- [x] Given two accepted reports submitted before the persistence writer takes the session's pending revision, when it writes, then one manifest write holds the second record (`Metadata` coalescing, `ARCHITECTURE.md:1462-1464`)
+- [x] Given two accepted reports submitted before the persistence writer takes the session's pending revision, when it writes, then one manifest write holds the second record (`Metadata` coalescing)
 - [x] Given an accepted report, when its record change is submitted, then it is submitted as a `Metadata` revision to the persistence service and the runtime thread writes no file
 
 #### US-009: Owner lifetime through kernel exit notification
@@ -613,7 +614,7 @@ Catalog conversation resumes stop typing their command into shells that have int
 
 The full path is proven on Linux with the real host, a real shell and a real Pi, and documented for maintainers.
 
-**Definition of Done:** US-023 passes in CI; US-024 and US-026 are recorded with evidence; ARCHITECTURE.md describes the protocol path.
+**Definition of Done:** US-023 passes in CI; US-024 and US-026 are recorded with evidence.
 
 #### US-023: Host crash end-to-end test
 **Description:** As a maintainer, I want a test that kills the host and resumes a program so that a regression anywhere on the path fails CI.
@@ -642,16 +643,13 @@ The full path is proven on Linux with the real host, a real shell and a real Pi,
 - [x] Given the run, when it ends, then the evidence (Pi version, records, logs without the token) is in `tasks/program-resume-evidence/` (local evidence)
 
 #### US-025: Architecture and threat-model documentation
-**Description:** As a maintainer, I want ARCHITECTURE.md to explain the 7577 path so that later changes keep its guarantees.
+**Description:** As a maintainer, I want the 7577 path explained so that later changes keep its guarantees.
 
 **Priority:** P1
 **Dependencies:** Blocked by US-023
 
 **Acceptance Criteria:**
-- [x] Given ARCHITECTURE.md, when it is read, then a section names the token lifecycle, the record store, the persistence class, the launcher and the attempt states with their files
-- [x] Given the lifecycle table at `ARCHITECTURE.md:1344`, when it is read, then each row states what happens to resume records
-- [x] Given a lifecycle row whose event leaves records untouched (a controller pipe that closes), when it is read, then it says "records unchanged" instead of leaving the column empty
-- [x] Given the section, when it is read, then it lists the threat model's accepted risks: same-user processes, Pi's tools (A4), the "Stop everything and quit" departure (TD-06)
+- Dropped (Changelog 1.11): four criteria on the architecture document's 7577 section and lifecycle table, deleted on 2026-12-08.
 - [x] Given `CHANGELOG.md`, when it is read, then an Unreleased entry describes program resume in user terms
 
 #### US-026: Manual GUI pass on Linux

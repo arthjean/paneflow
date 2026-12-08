@@ -13,6 +13,7 @@
 | 1.5 | 2026-12-08 | Arthur Jean | Le cron cargo-deny d'`audit.yml` (US-001) est retiré. Sa jambe `main` doublait le job `Security Audit (cargo-deny)` de `run_tests.yml`, qui tourne à chaque push sur `main` touchant du Rust ou le lockfile, avec une base d'avis à jour. Sa jambe dernière release ne se règle que par une release, et une release exige déjà ce job vert sur le commit tagué. Elle laissait ouvertes #167, #197 et #198, pourtant corrigées sur `main` par `51c194a8` et `0b18c68e`. Le contrôle d'expiration de la clé de signature reste, seul, dans `signing-key-expiry.yml`. Les trois premiers critères d'US-001, la métrique « Advisories notifiées » et les mentions d'`audit.yml` dans US-014 et US-015 ne s'appliquent plus. |
 | 1.6 | 2026-12-08 | Arthur Jean | #153 réfute le risque 14 : sauvegarder depuis `main` seulement ne garde pas le cache sous la limite. La limite vaut 10 GiB (10 737 418 240 octets) et non 10 GB. Chaque clé porte le hash de `Cargo.lock`, donc un changement de dépendance fait sauvegarder à chaque job une nouvelle entrée à côté de l'ancienne : les quatre entrées pèsent environ 8,3 GB, les deux générations 16,6 GB. Au-delà de la limite, GitHub évince l'entrée la moins récemment lue, et les PR encore sur l'ancien lockfile gardent les anciennes entrées récentes : le 2026-12-08, l'entrée que `main` venait de sauvegarder pour `run_tests_linux` a été évincée et le run suivant a compilé à froid. Chaque job qui garde une entrée supprime désormais, sur `main` et seulement quand il réussit, les entrées que sa nouvelle clé remplace (`scripts/prune-rust-cache.sh`), et le job `cache_budget` vérifie après chaque run de `main` que le total reste sous la limite moins 512 MiB (`scripts/check-actions-cache.sh`). Le taux de 80 % devient « aucun « No cache found » sur `main` » : une restauration partielle après un changement de lockfile reste une restauration, et seul un changement volontaire de `prefix-key` repart à froid. La limite du dépôt passe de 10 à 20 GB (Settings > Actions) : au-delà des 10 GB gratuits, le stockage est facturé à l'usage, environ 0,07 $ par GB et par mois, sous un budget de 2 $ sur le poste Actions Cache Storage. Avec une entrée par job, le cache reste près de 10 GB ; la marge n'absorbe que les deux générations d'un changement de lockfile, le temps que chaque job supprime son ancienne entrée. |
 | 1.7 | 2026-12-08 | Arthur Jean | Le premier run de `main` après #210 (48130747024, `43453d5b`) a lu « Cache restored » dans les quatre jobs à cache, mais `cache_budget` a échoué : l'endpoint `actions/cache/storage-limit` répond 403 au token du workflow, alors que la documentation le range sous la permission Actions en lecture. La limite est désormais déclarée dans `run_tests.yml` (`ACTIONS_CACHE_LIMIT_GB: 20`) ; le script préfère le réglage quand il peut le lire et avertit quand les deux diffèrent. |
+| 1.8 | 2026-12-08 | Arthur Jean | Le document d'architecture est supprimé le 2026-12-08. Les renvois à ses lignes 935-951 sont retirés ; le contrat qu'ils citaient (un follower tardif reçoit `-32024`, puis le texte final via `session.text`) reste énoncé dans le texte. |
 
 ## Problem Statement
 
@@ -41,7 +42,7 @@ En Phase 2, le cache n'est plus sauvegardé que depuis `main`, et `release.yml` 
 
 Décisions clés, avec leur preuve dans l'audit :
 - **Consommer le verdict CI** plutôt que relancer les tests comme Zed et WezTerm : c'est moins cher et cela couvre les quatre plateformes.
-- **Le flaky n° 1 est un bug de test.** `ARCHITECTURE.md:935-951` promet `-32024` à un follower tardif et le texte final via `session.text`.
+- **Le flaky n° 1 est un bug de test.** Le contrat de l'hôte promet `-32024` à un follower tardif et le texte final via `session.text`.
 - **nextest avec quarantaine**, sans retries globales : `--retries` en CLI désactive les overrides par test ([nexte.st/retries](https://nexte.st/docs/features/retries/)).
 - **Plancher glibc gardé.** `packaging/debian/postinst:29` annonce « Ubuntu 22.04+ ».
 
@@ -330,7 +331,7 @@ Phase 1. Un job vert ne cache plus aucun échec. Un flaky hors quarantaine fait 
 **Dependencies:** None
 
 **Acceptance Criteria:**
-- [ ] Dans `an_exit_without_output_ends_the_follower_and_leaves_an_empty_completed_text` (`crates/paneflow-host/src/server.rs:2495`), le follower est attaché avant que l'enfant puisse sortir : le shell attend une ligne sur stdin, puis le test envoie `exit`. Le contrat d'`ARCHITECTURE.md:935-951` (un follower tardif reçoit `-32024`) et l'assertion NFR-04 (runtime libéré en 5 s, `server.rs:2532-2536`) restent inchangés.
+- [ ] Dans `an_exit_without_output_ends_the_follower_and_leaves_an_empty_completed_text` (`crates/paneflow-host/src/server.rs:2495`), le follower est attaché avant que l'enfant puisse sortir : le shell attend une ligne sur stdin, puis le test envoie `exit`. Le contrat de l'hôte (un follower tardif reçoit `-32024`) et l'assertion NFR-04 (runtime libéré en 5 s, `server.rs:2532-2536`) restent inchangés.
 - [ ] Given un patch de validation, non commité, qui insère une attente de 1,5 s avant l'abonnement du follower, when le test tourne sous Windows, then il passe, ce qui prouve son indépendance vis-à-vis de `TAIL_RELEASE_GRACE` (`runtime.rs:38`).
 - [ ] `read_until_marker` (`server.rs:2318`) cherche le marqueur dans le texte visible, hors des séquences OSC et de titre de fenêtre. `repeated_disconnects...` et `a_connection_lost...` passent.
 - [ ] Given la boucle de reproduction de `flaky-forensics.md` §5.1 (200 runs isolés, 30 runs du module `server::tests`) sur l'hôte Windows d'Arthur, then 0 échec des tests modifiés.
@@ -664,7 +665,7 @@ Phase 2. La CI quitte les images Ubuntu 22.04 avant leurs brownouts, sans perdre
 
 ## Files NOT to Modify
 
-- `crates/paneflow-host/src/runtime.rs`, `crates/paneflow-host/src/host.rs` : le contrat de libération de la tail et du record complété (`ARCHITECTURE.md:935-951`), dont dépendent les documents de qualification.
+- `crates/paneflow-host/src/runtime.rs`, `crates/paneflow-host/src/host.rs` : le contrat de libération de la tail et du record complété, dont dépendent les documents de qualification.
 - `crates/paneflow-host/src/server.rs` hors de `mod tests` et du code `#[cfg(test)]` : US-011 ne change pas le comportement livré.
 - `src-app/build.rs` : construction des helpers `release-min` et plafond total de taille ; US-015 lit ses sorties sans le modifier.
 - `native/libghostty/manifest.toml` et `native/libghostty/prebuilt/**` : seul le bump les modifie.

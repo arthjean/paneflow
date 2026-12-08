@@ -1,8 +1,7 @@
 # Layout gesture checklist
 
-Since the epic "The layout becomes plain data with stable ids" (EP-002 of
-`tasks/prd-lua-scripting.md`), every layout change goes through
-`paneflow_layout::Model::apply`. The tests in `src-app/src/app/layout_pins/`
+Since the layout became plain data with stable ids, every layout change goes
+through `paneflow_layout::Model::apply`. The tests in `src-app/src/app/layout_pins/`
 and `crates/paneflow-layout/tests/` drive these changes through their real
 entry points with display-only terminals and a fake session host. They do not
 cover pointer drags, a real detached window or real paint. This checklist covers

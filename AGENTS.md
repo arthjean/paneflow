@@ -162,9 +162,7 @@ the two you did.
   the user's `git` through `crates/paneflow-git/src/command.rs`, and a background read
   uses `GitProfile::Probe`. An in-process engine was built and withdrawn in
   November 2026 (tag `archive/gix-engine`) because a second
-  implementation trails git. ARCHITECTURE.md, "Git goes through the git CLI",
-  has the reasons and how a probe keeps git from reading worktree files
-  (#124).
+  implementation trails git.
   The window, the worker and the CLI share that crate: the worktree record
   checks (owner marker, admin directory) in `worktree.rs` and the
   plan, create and roll back sequence in `worktree_plan.rs`. A `worktree`
@@ -346,7 +344,6 @@ changes.
 
 | Topic | File |
 |---|---|
-| Module layout, thread model, keystroke-to-pixel path, agent lifecycle, IPC, self-update | [ARCHITECTURE.md](ARCHITECTURE.md) |
 | Visual thesis, color roles, geometry, motion, component contracts, UI delivery gate | [DESIGN.md](DESIGN.md) |
 | Release mechanics: bump, tag, chain, stream verification | [docs/release/runbook.md](docs/release/runbook.md) |
 | Per-platform signing runbooks | [docs/release/linux-signing.md](docs/release/linux-signing.md), [docs/release/macos-signing.md](docs/release/macos-signing.md), [docs/release/windows-signing.md](docs/release/windows-signing.md) |
@@ -478,8 +475,7 @@ points at `650569c4`, the last code commit of the GPUI upgrade to
 builds the host it launches: `terminal`, `editor` and `startup` from
 `--set-baseline` runs on a clean tree on the Fedora machine (CPU share 1.00
 for the two in-process suites), `terminal-alloc` and `editor-alloc` from `benchmarks/gates.sh
---refresh-alloc-baselines` on the same commit (US-027 of
-`tasks/prd-gpui-703b5ac3-upgrade.md`). Interleaved runs of the three suites
+--refresh-alloc-baselines` on the same commit. Interleaved runs of the three suites
 against `9f606d3aa`, the commit before the upgrade, put every timing at or
 below the old pin within the noise measured on the same machine, the
 `paths_*` stroke cases 52 and 81 % faster; the allocation columns that moved
@@ -2166,7 +2162,8 @@ harness cannot attribute a core share to it.
 `src-app/tests/worker_round_trip.rs::worker_round_trip_benchmark` under the
 `gates` profile and writes `benchmarks/results/worker-<stamp>-<sha>.json`. It
 measures the two costs the layout authority in the worker depends on
-(assumption A3 of `tasks/prd-lua-scripting.md`):
+(assumption A3: a local-socket round trip to the worker is short enough that
+a client-predicted layout op never shows a correction to the user):
 
 - **Round trip.** 1,000 `worker.hello` requests on one open connection to a
   worker started from the built `paneflow` binary, after 50 warm-up

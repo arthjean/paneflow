@@ -9,8 +9,8 @@ maintainer handles those steps for them.
 [RULES.md](RULES.md) lists the rules every change keeps, and
 [AGENTS.md](AGENTS.md) explains how to keep them: the gates each change must
 pass and the boundaries the code does not reveal. Read both before you change
-code, whether you write the change yourself or with an agent. [ARCHITECTURE.md](ARCHITECTURE.md) covers the module
-layout and thread model, and [DESIGN.md](DESIGN.md) the visual rules.
+code, whether you write the change yourself or with an agent.
+[DESIGN.md](DESIGN.md) covers the visual rules.
 
 All activity in this repository, its Discussions, and the Discord server
 follows the [Code of Conduct](CODE_OF_CONDUCT.md).
@@ -187,8 +187,7 @@ is closed with GitHub's "duplicate" or "not planned" reason, not with a label.
 ## Update the docs
 
 Update the documentation in the same pull request as the behavior it
-describes. `AGENTS.md`, `ARCHITECTURE.md`, and `DESIGN.md` live in this
-repository; the CLI's help text lives in its `#[command]` and `#[arg]`
+describes. `AGENTS.md` and `DESIGN.md` live in this repository; the CLI's help text lives in its `#[command]` and `#[arg]`
 attributes.
 
 The user manual at [paneflow.dev/docs](https://paneflow.dev/docs) is written

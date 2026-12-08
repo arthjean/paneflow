@@ -1,6 +1,6 @@
 ---
 name: technical-writer
-description: Write and review the prose of a Paneflow contribution. Use for an issue, a pull request title or description, a commit message, a reply to review, or a change to AGENTS.md, ARCHITECTURE.md, DESIGN.md, or a manual page.
+description: Write and review the prose of a Paneflow contribution. Use for an issue, a pull request title or description, a commit message, a reply to review, or a change to AGENTS.md, DESIGN.md, or a manual page.
 ---
 
 # Technical writer
@@ -86,8 +86,7 @@ thank-you at most; skip restating the reviewer's comment.
 
 ## Repository documents
 
-`AGENTS.md` holds rules for agents, `ARCHITECTURE.md` how the code works, and
-`DESIGN.md` the visual rules. Edit the one that owns the fact, in the same
+`AGENTS.md` holds rules for agents and `DESIGN.md` the visual rules. Edit the one that owns the fact, in the same
 pull request as the behavior it describes, and keep each fact in one place.
 The user manual at paneflow.dev/docs lives in a private repository: describe
 the change it needs in the pull request's Docs section.

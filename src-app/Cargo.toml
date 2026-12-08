@@ -154,9 +154,6 @@ imara-diff = { version = "0.2", default-features = false }
 paneflow-textdiff.workspace = true
 # Scroll traces, frame logs and smoothness metrics (prd-smooth-pane-scrolling.md).
 paneflow-scroll.workspace = true
-# Layer 1 of the editor's highlighting (prd-layered-syntax-highlighting.md):
-# Pierre's lexers compiled natively, colored before the tree-sitter layer and
-# for the languages it has no grammar for.
 paneflow-highlights = { workspace = true }
 
 # Diff syntax highlighting (prd-diff-syntax-highlight-2026-Q3.md). Tree-sitter,
@@ -187,7 +184,7 @@ tree-sitter-c = "0.24"    # US-005: P2
 tree-sitter-cpp = { git = "https://github.com/tree-sitter/tree-sitter-cpp", rev = "5cb9b693cfd7bfacab1d9ff4acac1a4150700609" }
 tree-sitter-java = "0.23" # US-005: P2
 tree-sitter-ruby = "0.23" # US-005: P2
-# Zig and ZON (prd-layered-syntax-highlighting, US-001). The crate's own query
+# Zig and ZON. The crate's own query
 # targets Neovim (`#lua-match?`), so the vendored Zed extension query is used.
 tree-sitter-zig = "1.1.2"
 # QueryCursor::captures returns a StreamingIterator (tree-sitter >= 0.25), not

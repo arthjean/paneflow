@@ -18,7 +18,7 @@ Paneflow builds GPUI from Zed revision `703b5ac3f4ffe1e87a073123ae56e22f72f095c4
 
 The people affected are Paneflow's users on all three platforms, who get upstream fixes only through a pin move, and Arthur, the sole maintainer, who carries the vendored copies.
 
-**Why now:** the 703b5ac3 PRD set the goal that each later GPUI bump lands within 14 days of the upstream commit it targets (`tasks/prd-gpui-703b5ac3-upgrade.md`, Goals); `c016f436` is from 2026-11-24, so the target is 2026-12-08. The range is still small: the migration prototype needed no API change in Paneflow (R4), and the next upstream changes will be written against the native-view scene and the persisted layout this range introduces.
+**Why now:** the 703b5ac3 PRD set the goal that each later GPUI bump lands within 14 days of the upstream commit it targets; `c016f436` is from 2026-11-24, so the target is 2026-12-08. The range is still small: the migration prototype needed no API change in Paneflow (R4), and the next upstream changes will be written against the native-view scene and the persisted layout this range introduces.
 
 ## Overview
 
@@ -32,7 +32,7 @@ The work is one pin move, proven in four epics.
 
 **EP-004, the final epic, gathers every Windows-only proof** on Arthur's Windows 11 dual boot: the Windows CI jobs and lints of `cfg(windows)` code, clipboard line endings, startup and fonts, the system report and virtual desktops, a visual pass, and the merge gate for the whole branch.
 
-Hardware checks and their fixes live only in the platform epics, never in a feature story, so EP-001 and EP-002 reach review without a Mac or a reboot into Windows (project practice since 2026-10-08, restated for macOS on 2026-11-23 in `tasks/prd-layered-syntax-highlighting.md`, changelog 1.1 and 1.3).
+Hardware checks and their fixes live only in the platform epics, never in a feature story, so EP-001 and EP-002 reach review without a Mac or a reboot into Windows (project practice since 2026-10-08, restated for macOS on 2026-11-23).
 
 ## Goals
 
@@ -90,7 +90,7 @@ Evidence from the 2026-11-24 exploration. Zed paths are written `zed/...` and re
 ### Constraints
 
 - Linux (Wayland and X11), macOS on Apple Silicon and Windows 10 and 11 x64 are shipping targets (`AGENTS.md`); `cfg(windows)` code in `paneflow-app` compiles only on Windows.
-- Windows proofs run on Arthur's Windows 11 dual boot after a push and a reboot; macOS proofs run on Arthur's Apple Silicon Mac (an Apple M4 in `tasks/prd-layered-syntax-highlighting.md`, US-034). A GitHub `macos-15` runner is a VM and is not the macOS proof.
+- Windows proofs run on Arthur's Windows 11 dual boot after a push and a reboot; macOS proofs run on Arthur's Apple Silicon Mac (an Apple M4). A GitHub `macos-15` runner is a VM and is not the macOS proof.
 - Only `linux-x86_64` benchmark baselines exist (`benchmarks/`); macOS and Windows figures are old-pin-versus-new comparisons.
 
 ## Non-Goals
@@ -569,5 +569,5 @@ Every proof that only Windows can give, gathered in one pass on Arthur's Windows
 - `vendor/cosmic-text/**` and `vendor/portable-pty/**`: unrelated to GPUI; cosmic-text stays at 0.19.0.
 - `native/libghostty/**`: the terminal engine archives and manifest.
 - Upstream code inside `vendor/gpui_wgpu` and `vendor/gpui_linux` beyond the merge: no new Paneflow change (TD-03), except a fix US-004 forces.
-- `tasks/prd-gpui-703b5ac3-upgrade.md` and [`gpui-bump-703b5ac3-2026-11-16.md`](https://github.com/arthjean/paneflow/blob/824f10772be13809cc3fb1fc4895533442057fd8/bench/results/gpui-bump-703b5ac3-2026-11-16.md): records of the previous bump.
+- [`gpui-bump-703b5ac3-2026-11-16.md`](https://github.com/arthjean/paneflow/blob/824f10772be13809cc3fb1fc4895533442057fd8/bench/results/gpui-bump-703b5ac3-2026-11-16.md): record of the previous bump.
 [/PRD]

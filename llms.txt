@@ -6,7 +6,6 @@
 ## Primary Reading
 
 - [README](README.md) - product overview, install paths, core workflows, safety model.
-- [Architecture](ARCHITECTURE.md) - runtime architecture, threading, terminal pipeline, IPC, security posture.
 - [Agent Instructions](AGENTS.md) - repository rules for coding agents working in this codebase.
 - [Scripting](https://paneflow.dev/docs/scripting.md) - the `paneflow` CLI, JSON-RPC, Lua and the conductor skill agents use to read panes and coordinate.
 - [Windows Guide](https://paneflow.dev/docs/platforms/windows.md) - Windows install path and known platform caveats.

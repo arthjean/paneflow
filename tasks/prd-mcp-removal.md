@@ -8,6 +8,7 @@
 | 1.0 | 2026-11-26 | Arthur Jean | Initial PRD, from a five-part code survey (functional and security parity, agent-config installation, build and release, runtime footprint, documentation), each finding re-verified against the code, and a web research pass on code mode, Agent Skills, agent timeouts and MCP listings; revised after an independent rubric review. 8 epics, 26 stories. |
 | 1.1 | 2026-12-06 | Arthur Jean | EP-008 run on the Mac (macOS 27.2.1, arm64) against `f4ad8236`. US-026 implemented: four of its criteria reworded in place. The upgrade ran with `HOME` pointed at a scratch home holding copies of the real `~/.claude.json` and `~/.claude/settings.json`, so the live Claude Code config was never rewritten. The shim copies live under `~/.paneflow/cache/bin/<version>/`, not `~/.paneflow/bin`. The qualification run froze and validated its manifest but went red later, at its rehearsal, on an unrelated harness failure. In the isolated home Claude Code was not logged in, so the hook was proven by a prompt that fails rather than one that runs. |
 | 1.2 | 2026-12-06 | Arthur Jean | EP-008 certified, US-026 DONE. The review re-observed the evidence on the Mac: the dmg of dry-run 47646987704 (SHA-256 `400782b1…27ee`) holds the same app (CDHash `6f27bd0f…`) that `spctl` accepts as `Notarized Developer ID` with a stapled ticket; both scratch homes still match their criteria; Claude Code relaunched in a fresh pane drove `agent.state_changed` from `idle` to `busy` to `attention` again. The rehearsal failure of the qualification run predates this PRD: run 42836227705 at `3fa01727` (2026-11-10) failed at the same `workloads.rs:809` line. `run_tests` is green at `f4ad8236` (run 47644501999). |
+| 1.3 | 2026-12-08 | Arthur Jean | The architecture document was deleted on 2026-12-08. US-017's two criteria on it are dropped beside them. |
 
 ## Problem Statement
 
@@ -104,7 +105,7 @@ The host protocol does not change: `HOST_PROTOCOL_VERSION` stays 1 and every cha
   - **Reach:** the runtime catalog gains `skills_dir = "agents"` (`~/.agents/skills`, `%USERPROFILE%\.agents\skills` on Windows), and `runtimes/codex/runtime.toml` declares it. A Codex integration therefore installs the skill where Codex reads it, and Gemini CLI reads the same directory (R10).
   - **Agents without an installer:** Gemini CLI, OpenCode and fx have no hook installer. Their users keep the documented `bunx skills add` path (`docs/user/conductor.md:23-41`).
 - **TD-11. The removal lands on `main` before the browser branch merges.** `feat/agent-browser` adds a bridge module and has five epics unfinished, EP-005 to EP-009 of its PRD (R17). That branch drops `crates/paneflow-mcp/src/browser.rs` when it rebases and keeps `paneflow browser`. Its PRD's pending MCP criteria are rewritten to the CLI then, by the branch's own work (Non-Goals).
-- **TD-12. This PRD supersedes FR-02 and the "No UX change" constraint of `tasks/prd-lua-scripting.md`** (lines 125 and 1897) for every MCP tool.
+- **TD-12. This PRD supersedes FR-02 and the "No UX change" constraint of the Lua scripting PRD** for every MCP tool.
 - **TD-13. Combined embed cap.** `EMBED_SIZE_LIMIT_BYTES` (`src-app/build.rs:8`) drops from 1,835,008 B to 908,288 B, the sum of the two remaining per-helper hard caps (524,288 + 384,000, `scripts/check-helper-sizes.sh:8-9`), so the combined cap can never be looser than the caps it sums.
 - **TD-14. The wire stays compatible.**
   - **The host protocol:** `HOST_PROTOCOL_VERSION` stays 1 (`crates/paneflow-ipc-client/src/host_control.rs:12`).
@@ -481,8 +482,7 @@ Every document, guide and listing describes the CLI and Lua path, the public sit
 
 **Acceptance Criteria:**
 - [x] Given `README.md`, when its agent section is read, then it describes `paneflow integrations install`, the conductor skill, `paneflow read`, `search`, `write`, `ask` and `paneflow do`, and no MCP install
-- [x] Given `ARCHITECTURE.md`, when it is read, then no crate list or paragraph describes `paneflow-mcp`, and the integrations crate is named `paneflow-agent-integrations`
-- [x] Given `ARCHITECTURE.md`, when its write-approval paragraph is read, then it describes `pane.write` as reached by `paneflow write` and Lua
+- Dropped (Changelog 1.3): two criteria on the architecture document, deleted on 2026-12-08.
 - [x] Given `AGENTS.md`, when its helper bullet is read, then it lists two embedded helpers with their caps, and its `toml_edit` remark names `paneflow-agent-integrations`
 - [x] Given `CLAUDE.md`, when it is read, then it points to the CLI and the conductor skill instead of `paneflow mcp install`
 - [x] Given `.github/SECURITY.md`, when its scope is read, then it names the server-side fencing, the read and write scoping and the pair approval, not an MCP bridge

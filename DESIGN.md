@@ -21,7 +21,6 @@ share a lineage, not a stylesheet.
 | --- | --- |
 | `DESIGN.md` | Visual thesis, tokens, geometry, motion, component contracts, states, validation gate |
 | `AGENTS.md` | Engineering gates, cross-platform rules, commit conventions, no-comment policy |
-| `ARCHITECTURE.md` | Thread model, render pipeline, why the render thread never blocks |
 | `src-app/src/theme/` | Concrete palette values for the eight bundled variants |
 | `src-app/src/ui_primitives.rs`, `src-app/src/settings/components.rs`, `src-app/src/app/constants.rs` | The shared primitives and constants every surface must consume |
 | [paneflow.dev/docs](https://paneflow.dev/docs) | User-facing vocabulary (Agents, Workspaces, Settings pages) |
@@ -1082,7 +1081,7 @@ active space's accounts (the default accounts when the space declares none) in
 13 px Medium with tabular numerals, 7 px apart. `usage.sidebar_agents` narrows
 those accounts, and the bubble's, to the listed agents; with none left the
 capsule is not drawn. The value stays at most about five minutes old without
-any interaction (ARCHITECTURE.md, "Plan usage and the activity ledger"). Its tooltip, after 800 ms,
+any interaction. Its tooltip, after 800 ms,
 reads `Plan usage: {account}, {window} {percent}`, or `Plan usage: no data
 yet` over a bare track. Its accessible name starts with the visible text
 (`54% plan usage, Claude Code week`) and exposes the expanded state. Tab
@@ -2210,7 +2209,7 @@ design review would raise anywhere.
 - A tooltip without the 800 ms delay, or a control without a tooltip when
   its glyph is not self-evident.
 - Blocking the render thread for a visual. Snapshots, git, and file walks go
-  through `smol::unblock`; see `ARCHITECTURE.md`.
+  through `smol::unblock`.
 
 ## 9. Delivery Gate
 
