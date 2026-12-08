@@ -12,7 +12,9 @@ use crate::{CloseTab, NewTab, NextTab, PreviousTab, TabDrag};
 
 impl PaneFlowApp {
     pub(crate) fn toggle_workspace_expanded(&mut self, ws_idx: usize, cx: &mut Context<Self>) {
-        if let Some(ws) = self.workspaces.get_mut(ws_idx) {
+        if let Some(ws) = self.workspaces.get_mut(ws_idx)
+            && !ws.is_empty_shell()
+        {
             ws.sidebar_expanded = !ws.sidebar_expanded;
             self.save_session(cx);
             cx.notify();

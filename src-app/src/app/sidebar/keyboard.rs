@@ -399,14 +399,14 @@ impl PaneFlowApp {
                 self.toggle_workspace_expanded(ws_idx, cx);
             }
             ("right", SidebarRow::Folder(ws_idx)) => {
-                if self.workspaces[ws_idx].sidebar_expanded {
+                if self.workspaces[ws_idx].sidebar_open() {
                     self.move_sidebar_cursor(CursorMove::Next, cx);
                 } else {
                     self.toggle_workspace_expanded(ws_idx, cx);
                 }
             }
             ("left", SidebarRow::Folder(ws_idx)) => {
-                if self.workspaces[ws_idx].sidebar_expanded {
+                if self.workspaces[ws_idx].sidebar_open() {
                     self.toggle_workspace_expanded(ws_idx, cx);
                 }
             }

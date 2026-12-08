@@ -21,7 +21,7 @@ impl PaneFlowApp {
         let ws_title: SharedString = ws.title.clone().into();
         let hover_bg = crate::app::constants::sidebar_tab_hover_background();
         let group_name = SharedString::from(format!("ws-row-{ws_id}"));
-        let is_expanded = ws.sidebar_expanded;
+        let is_expanded = ws.sidebar_open();
         let pick = SidebarPick::Workspace(ws_id);
         let shape = self.sidebar_pick_shape(pick);
         let picked = shape.picked;

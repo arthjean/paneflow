@@ -352,6 +352,10 @@ impl Workspace {
         }
     }
 
+    pub fn sidebar_open(&self) -> bool {
+        self.sidebar_expanded && !self.is_empty_shell()
+    }
+
     #[cfg(test)]
     pub fn open_tab(&mut self, tab: Tab) -> bool {
         if self.is_empty_shell() {
@@ -804,6 +808,27 @@ mod tests {
         let ws = test_workspace(cx);
 
         assert!(!ws.is_empty_shell());
+    }
+
+    #[gpui::test]
+    fn a_workspace_whose_last_tab_closes_stays_folded_until_a_tab_opens(cx: &mut TestAppContext) {
+        let cx = cx.add_empty_window();
+        let mut ws = test_workspace(cx);
+        assert!(ws.sidebar_open(), "a workspace with a tab starts unfolded");
+
+        ws.project_tabs(Vec::new(), 0);
+
+        assert!(
+            !ws.sidebar_open(),
+            "closing every tab folds the workspace row"
+        );
+        assert!(
+            ws.sidebar_expanded,
+            "the user's own preference is kept for when a tab returns"
+        );
+
+        assert!(ws.open_tab(Tab::new("back", None)));
+        assert!(ws.sidebar_open(), "the first new tab unfolds it again");
     }
 
     #[test]
