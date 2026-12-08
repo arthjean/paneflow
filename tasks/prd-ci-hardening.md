@@ -10,6 +10,7 @@
 | 1.2 | 2026-11-03 | Arthur Jean | US-010 : le profil `ci` passe à `retries = 1` avec `flaky-result = "fail"`. Avec `retries = 0`, nextest ne relance jamais un test, qui ne peut donc jamais être FLAKY, ce qui contredisait l'AC « échoue puis passe », FR-05 et l'edge case 6. Seul le test en échec est relancé une fois ; s'il passe, le job échoue quand même. |
 | 1.3 | 2026-11-10 | Arthur Jean | Revue d'EP-004. US-015 : le release build de la lane `native` de `libghostty-linux.yml` reste, car il qualifie l'archive reconstruite et aucun autre job ne construit ce binaire avant un tag ; seuls `cargo test --workspace` et cargo-deny en sortent. US-017 : le timeout d'un job vaut au plus le plus grand de 10 min et de 1,5 fois la durée maximale observée, et le build moteur Windows passe par `scripts/ci-retry-network.ps1`, jumeau PowerShell qui lit la liste de signatures du script bash. |
 | 1.4 | 2026-11-10 | Arthur Jean | Certification d'EP-004. La mesure du cache se fait sur les premiers runs de `main` après la livraison ; celle à une semaine devient un contrôle de suivi. La cible de 8 GB devient le quota de 10 GB : chaque entrée rust-cache embarque environ 0,85 GB de registre et de dépôts git cargo, six entrées pesaient 9,9 GB, et `check_style` et `perf_gates` perdent donc leur cache (5,3 et 3,6 min gagnées pour 1,1 et 1,4 GB). Le taux de 80 % porte sur les jobs qui déclarent un cache. US-014 : un `workflow_dispatch` de `run_tests` sur `main` tient lieu de second push. |
+| 1.5 | 2026-12-08 | Arthur Jean | Le cron cargo-deny d'`audit.yml` (US-001) est retiré. Sa jambe `main` doublait le job `Security Audit (cargo-deny)` de `run_tests.yml`, qui tourne à chaque push sur `main` touchant du Rust ou le lockfile, avec une base d'avis à jour. Sa jambe dernière release ne se règle que par une release, et une release exige déjà ce job vert sur le commit tagué. Elle laissait ouvertes #167, #197 et #198, pourtant corrigées sur `main` par `51c194a8` et `0b18c68e`. Le contrôle d'expiration de la clé de signature reste, seul, dans `signing-key-expiry.yml`. Les trois premiers critères d'US-001, la métrique « Advisories notifiées » et les mentions d'`audit.yml` dans US-014 et US-015 ne s'appliquent plus. |
 
 ## Problem Statement
 
@@ -153,9 +154,9 @@ Phase 1. Chaque automatisme de sécurité ou de signature qui peut échouer le f
 **Dependencies:** None
 
 **Acceptance Criteria:**
-- [ ] Given une advisory RUSTSEC détectée par cargo-deny sur `main`, when le cron de `audit.yml` s'exécute, then une issue est créée avec le label existant `type: security`, au format de titre actuel (`audit.yml:140-150`).
-- [ ] Given une issue ouverte existe déjà pour la même advisory, when le cron repasse, then il la commente au lieu d'en créer une seconde.
-- [ ] Given le dernier tag publié (`gh release view --json tagName`) embarque un crate vulnérable que `main` n'a plus, when le cron s'exécute, then l'issue nomme ce tag. L'audit tourne en matrice sur `main` et ce tag.
+- [ ] Given une advisory RUSTSEC détectée par cargo-deny sur `main`, when le cron de `audit.yml` s'exécute, then une issue est créée avec le label existant `type: security`, au format de titre actuel (`audit.yml:140-150`). **Retiré en v1.5 :** le cron cargo-deny n'existe plus, voir le Changelog.
+- [ ] Given une issue ouverte existe déjà pour la même advisory, when le cron repasse, then il la commente au lieu d'en créer une seconde. **Retiré en v1.5 :** le cron cargo-deny n'existe plus ; `scripts/file-security-alert.sh` garde ce comportement pour l'alerte d'expiration de la clé de signature.
+- [ ] Given le dernier tag publié (`gh release view --json tagName`) embarque un crate vulnérable que `main` n'a plus, when le cron s'exécute, then l'issue nomme ce tag. L'audit tourne en matrice sur `main` et ce tag. **Retiré en v1.5 :** le cron cargo-deny n'existe plus, voir le Changelog.
 - [ ] Given `gh issue create` ou `gh issue comment` échoue (label absent, erreur d'API), when l'étape s'exécute, then le job échoue avec l'erreur de `gh` dans le log, et le résumé d'étape indique que l'alerte n'a pas été déposée.
 - [ ] Given la sortie de cargo-deny contient `error[vulnerability]` ou `error[unmaintained]`, when le wrapper de retry s'exécute, then il ne relance pas et n'annonce pas de rate limit probable.
 - [ ] Given la clé de signature des dépôts (`packaging/paneflow-release.asc`, expiration 2028-04-19) expire dans moins de 60 jours, when le cron s'exécute, then il ouvre ou commente une issue `type: security`.
@@ -385,7 +386,7 @@ Phase 2. La CI et la release ne paient plus deux fois le même travail, et le ca
 - [ ] Chaque step `Swatinem/rust-cache` hors release déclare `save-if: ${{ github.ref == 'refs/heads/main' }}`.
 - [ ] Given une PR qui ajoute un step `Swatinem/rust-cache` sans `save-if`, when `scripts/check-workflows.sh` s'exécute, then il échoue en nommant `fichier:ligne`.
 - [ ] `release.yml` déclare `cache-mode: none` au niveau du workflow, et ses steps `rust-cache` (`:118-121`, `:324-327`) disparaissent. Les findings zizmor `cache-poisoning` de `release.yml:118,225,324` disparaissent aussi.
-- [ ] Les caches de `audit.yml:53-62` et `perf-ab.yml:68-78` sont soit restaurés (clés alignées pour que `main` les relise), soit supprimés.
+- [ ] Les caches de `audit.yml:53-62` et `perf-ab.yml:68-78` sont soit restaurés (clés alignées pour que `main` les relise), soit supprimés. **v1.5 :** le job cargo-deny d'`audit.yml` est retiré, et `signing-key-expiry.yml`, qui garde le contrôle de la clé, n'a pas de cache.
 - [ ] Given un run de PR, when `rust-cache` termine, then aucune entrée de cache n'est créée pour la ref de la PR (vérifié par `gh api repos/{owner}/{repo}/actions/caches`).
 - [ ] Given deux pushes successifs sur `main` après livraison, then chaque job `run_tests` du second affiche « Cache restored » dans son log. Un `workflow_dispatch` de `run_tests` sur `main` tient lieu de second push : même ref, mêmes clés de cache, tous les jobs tournent.
 
@@ -399,9 +400,9 @@ Phase 2. La CI et la release ne paient plus deux fois le même travail, et le ca
 **Acceptance Criteria:**
 - [ ] `release_build_linux` (`run_tests.yml:233-354`) disparaît. Les plafonds de taille par helper sont vérifiés par un script après les tests de `run_tests_linux`, sur les binaires `release-min` que `src-app/build.rs` construit déjà. La ligne d'AGENTS.md sur le budget de taille nomme le nouveau job.
 - [ ] Given un helper qui dépasse son plafond, when `run_tests_linux` s'exécute, then il échoue en nommant le binaire, sa taille et le plafond.
-- [ ] `libghostty-linux.yml` ne lance plus ni `cargo test --workspace`, ni cargo-deny (`:207-221`, `:561-583`) : ces gates restent dans `run_tests.yml` et `audit.yml`. Le release build de la lane `native` reste : il lie l'archive que la recette vient de reconstruire et alimente le stress PTY, le contrôle de lien statique, les quatre formats de paquets et les smokes distro, et aucun autre job ne construit ce binaire avant un tag.
+- [ ] `libghostty-linux.yml` ne lance plus ni `cargo test --workspace`, ni cargo-deny (`:207-221`, `:561-583`) : ces gates restent dans `run_tests.yml` et `audit.yml` (**v1.5 :** dans `run_tests.yml` seul, le cron d'`audit.yml` est retiré). Le release build de la lane `native` reste : il lie l'archive que la recette vient de reconstruire et alimente le stress PTY, le contrôle de lien statique, les quatre formats de paquets et les smokes distro, et aucun autre job ne construit ce binaire avant un tag.
 - [ ] La lane consommatrice de `libghostty-macos.yml` (`:216-219`) réutilise l'artifact de `macos_check` ou disparaît, et la lane `bindings` ne fait plus de troisième build Zig (`libghostty-linux.yml:367-375`).
-- [ ] cargo-deny s'installe en binaire précompilé (version et checksum épinglés), depuis une seule source de version partagée par `run_tests.yml` et `audit.yml`.
+- [ ] cargo-deny s'installe en binaire précompilé (version et checksum épinglés), depuis une seule source de version partagée par `run_tests.yml` et `audit.yml`. **v1.5 :** `run_tests.yml` en est le seul utilisateur depuis le retrait du cron d'`audit.yml`.
 - [ ] Given une PR sans effet sur le code, then les checks requis `libghostty validation` restent verts.
 
 #### US-016: Le chemin critique de la release passe sous 30 min
@@ -681,7 +682,7 @@ Phase 2. La CI quitte les images Ubuntu 22.04 avant leurs brownouts, sans perdre
 | Part des runs `run_tests` en échec qui ne portent que des flaky | 45,8 % (44 sur 96) | Inférieure à 15 % | Month-1 après EP-003 | Classification de `flaky-forensics.md` rejouée sur 5 semaines, ou JUnit FLAKY agrégé |
 | Jobs Windows verts passés seulement sur retry caché | 39,5 % (51 sur 129) | 0 retry caché ; flaky visibles en annotation | Month-1 | Annotations et JUnit `flakyFailure` |
 | Releases publiées sur un SHA rouge | 1 (v0.19.0) | 0 | Month-1 | `ci-verdict` dans chaque run de release |
-| Advisories notifiées | 0 sur 34 | 100 % en moins de 24 h | Month-1 | Issues `type: security` comparées aux échecs de `audit.yml` |
+| Advisories notifiées | 0 sur 34 | 100 % en moins de 24 h | Month-1 | Issues `type: security` comparées aux échecs de `audit.yml`. **Retirée en v1.5 :** le cron cargo-deny n'existe plus |
 | Jobs `run_tests` sur `main` qui restaurent un cache | Environ 0 % (aucune entrée) | Au moins 80 % | Month-1 après US-014 | « Cache restored » dans les logs ; `gh api .../actions/caches` |
 | Taille du cache Actions | 11,24 GB | Sous le quota de 10 GB | Month-6 | `gh api .../actions/cache/usage` |
 | Durée d'une release | 48,9 min | 30 min au plus | Month-6 | Timestamps des jobs du run de release |

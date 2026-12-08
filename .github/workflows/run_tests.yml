@@ -122,7 +122,6 @@ jobs:
               - '**/Cargo.toml'
               - 'Cargo.lock'
               - 'deny.toml'
-              - '.github/workflows/audit.yml'
               - '.github/workflows/run_tests.yml'
             release_packaging:
               - '.github/workflows/release.yml'
@@ -382,9 +381,7 @@ jobs:
           toolchain: "1.100.0"
 
       # The release binary, at the version and SHA-256 pinned in the script.
-      # `audit.yml` installs it through the same script, so the PR gate and
-      # the daily audit can never disagree about the same lockfile. Nothing
-      # compiles in this job, so it has no rust-cache entry.
+      # Nothing compiles in this job, so it has no rust-cache entry.
       - name: Install cargo-deny (prebuilt, pinned digest)
         run: scripts/install-cargo-deny.sh
 

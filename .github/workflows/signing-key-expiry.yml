@@ -1,0 +1,64 @@
+# Daily check that alerts 60 days before the apt and rpm signing key in
+# `packaging/paneflow-release.asc` expires, through the `type: security`
+# issue that `scripts/file-security-alert.sh` opens or comments. A filing
+# failure fails the job.
+#
+# Every `${{ }}` interpolation lives in an `env:` block and is read as
+# `$VAR` inside `run:`, which keeps the workflow-injection class out of reach.
+
+name: Signing key expiry
+
+on:
+  schedule:
+    - cron: "17 4 * * *"
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  signing_key_expiry:
+    name: Repository signing key expiry
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check the apt and rpm signing key expiry
+        id: key
+        run: bash scripts/check-signing-key-expiry.sh packaging/paneflow-release.asc 60
+
+      - name: Open or comment the key expiry issue
+        if: failure() && steps.key.outputs.expires != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO_SLUG: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          EXPIRES: ${{ steps.key.outputs.expires }}
+          DAYS_LEFT: ${{ steps.key.outputs.days_left }}
+        run: |
+          set -euo pipefail
+          {
+            echo "The apt and rpm repository signing key (\`packaging/paneflow-release.asc\`) expires on **${EXPIRES}**, in ${DAYS_LEFT} days."
+            echo
+            echo "Once it expires, \`apt update\` and \`dnf\` with \`repo_gpgcheck=1\` fail for every user."
+            echo
+            echo "## Triage"
+            echo
+            echo "1. Extend the key expiry, then update the \`GPG_PRIVATE_KEY\` secret and \`packaging/paneflow-release.asc\`."
+            echo "2. Ship a release early enough that users receive the refreshed keyring through a package upgrade."
+            echo
+            echo "## Workflow"
+            echo
+            echo "- File: \`.github/workflows/signing-key-expiry.yml\`"
+            echo "- Run: https://github.com/${REPO_SLUG}/actions/runs/${RUN_ID}"
+          } > key-body.md
+          bash scripts/file-security-alert.sh \
+            "Security: repository signing key expires on ${EXPIRES}" \
+            key-body.md \
+            "Still expiring on ${EXPIRES} (${DAYS_LEFT} days left) at $(date -u +"%Y-%m-%d %H:%M UTC"). See run https://github.com/${REPO_SLUG}/actions/runs/${RUN_ID}."
