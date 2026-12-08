@@ -331,42 +331,6 @@ pub fn serve_endpoint_beside_host_endpoint(host_endpoint: &Path) -> Option<PathB
     Some(host_endpoint.with_file_name(serve))
 }
 
-pub const BROWSER_DIR_NAME: &str = "browser";
-
-pub const BROWSER_PROFILES_DIR_NAME: &str = "profiles";
-
-pub const BROWSER_RUNTIME_DIR_NAME: &str = "runtime";
-
-pub fn browser_dir_in(home: &Path) -> PathBuf {
-    home.join(BROWSER_DIR_NAME)
-}
-
-pub fn browser_profiles_dir_in(home: &Path) -> PathBuf {
-    browser_dir_in(home).join(BROWSER_PROFILES_DIR_NAME)
-}
-
-pub fn browser_runtime_dir_in(home: &Path) -> PathBuf {
-    browser_dir_in(home).join(BROWSER_RUNTIME_DIR_NAME)
-}
-
-const BROWSER_ENDPOINT_PREFIX: &str = "paneflow-browser-";
-
-#[cfg(windows)]
-pub fn browser_endpoint_path(home: &Path, window_pid: u32, instance: u64) -> PathBuf {
-    PathBuf::from(format!(
-        r"\\.\pipe\{BROWSER_ENDPOINT_PREFIX}{}-{window_pid}-{instance}",
-        home_fingerprint(home)
-    ))
-}
-
-#[cfg(unix)]
-pub fn browser_endpoint_path(home: &Path, window_pid: u32, instance: u64) -> PathBuf {
-    runtime_dir().join(format!(
-        "{BROWSER_ENDPOINT_PREFIX}{}-{window_pid}-{instance}.sock",
-        home_fingerprint(home)
-    ))
-}
-
 const IPC_ENDPOINT_PREFIX: &str = "paneflow-ipc-";
 
 #[cfg(windows)]

@@ -82,7 +82,7 @@ pub(crate) fn morph_corners(outer: Edges<bool>, comfort: f32) -> Corners<Pixels>
     }
 }
 
-pub(crate) fn flush_corner_radii(outer: Edges<bool>) -> Corners<Pixels> {
+fn flush_corner_radii(outer: Edges<bool>) -> Corners<Pixels> {
     let window_corners = crate::window_chrome::title_band::active()
         .map(|band| band.window_corners)
         .unwrap_or_default();

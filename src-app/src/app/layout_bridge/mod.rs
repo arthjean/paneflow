@@ -303,7 +303,6 @@ pub(crate) fn surface_entity(surface: &PaneSurface) -> EntityId {
     match surface {
         PaneSurface::Terminal(view) => view.entity_id(),
         PaneSurface::Markdown(view) => view.entity_id(),
-        PaneSurface::Browser(view) => view.entity_id(),
     }
 }
 
@@ -400,11 +399,6 @@ impl PaneFlowApp {
         for surface in staged {
             self.spawn_layout_surface(surface, cx);
         }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn layout_state(&self) -> &paneflow_layout::State {
-        self.layout.model.state()
     }
 
     #[cfg(test)]
@@ -511,7 +505,7 @@ impl PaneFlowApp {
             .values()
             .filter_map(|surface| match surface {
                 PaneSurface::Markdown(view) => Some(view),
-                PaneSurface::Terminal(_) | PaneSurface::Browser(_) => None,
+                PaneSurface::Terminal(_) => None,
             })
     }
 
@@ -523,7 +517,7 @@ impl PaneFlowApp {
         self.layout.model.state().find_surface(surface)?;
         match self.layout.surfaces.get(&surface)? {
             PaneSurface::Terminal(view) => Some(view.clone()),
-            PaneSurface::Markdown(_) | PaneSurface::Browser(_) => None,
+            PaneSurface::Markdown(_) => None,
         }
     }
 

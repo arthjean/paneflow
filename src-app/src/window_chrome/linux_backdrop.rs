@@ -201,74 +201,12 @@ fn spawn_blur_probe(cx: &mut App) {
     .detach();
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Applied {
-    appearance: WindowBackgroundAppearance,
-    opaque_base: bool,
-}
-
-thread_local! {
-    static APPLIED: std::cell::RefCell<std::collections::HashMap<gpui::WindowId, Applied>> =
-        std::cell::RefCell::default();
-}
-
-fn applied(window: &Window) -> Option<Applied> {
-    let id = window.window_handle().window_id();
-    APPLIED.with(|applied| applied.borrow().get(&id).copied())
-}
-
-pub(crate) fn window_is_blurred(window: &Window) -> bool {
-    applied(window).is_some_and(|applied| applied.appearance == WindowBackgroundAppearance::Blurred)
-}
-
-pub(crate) fn paints_opaque_base(window: &Window) -> bool {
-    applied(window).is_some_and(|applied| applied.opaque_base)
-}
-
-pub(crate) fn opaque_over_black(color: gpui::Hsla) -> gpui::Hsla {
-    let rgba = gpui::Rgba::from(color);
-    gpui::Hsla::from(gpui::Rgba {
-        r: rgba.r * rgba.a,
-        g: rgba.g * rgba.a,
-        b: rgba.b * rgba.a,
-        a: 1.0,
-    })
-}
-
-fn underlay_appearance(
-    appearance: WindowBackgroundAppearance,
-    surface: SurfaceKind,
-    composes_below: bool,
-) -> Applied {
-    if appearance == WindowBackgroundAppearance::Opaque
-        && surface == SurfaceKind::Wayland
-        && composes_below
-    {
-        Applied {
-            appearance: WindowBackgroundAppearance::Transparent,
-            opaque_base: true,
-        }
-    } else {
-        Applied {
-            appearance,
-            opaque_base: false,
-        }
-    }
-}
-
 pub(crate) fn sync_window_backdrop(window: &mut Window, blended: bool, cx: &mut App) {
     let surface = surface_kind(window);
     if needs_blur_probe(blended, surface, compositor_blur()) && first_blur_probe() {
         spawn_blur_probe(cx);
     }
-    let next = underlay_appearance(
-        window_appearance(window, surface, blended),
-        surface,
-        crate::browser::subsurface::composes_below(window),
-    );
-    let id = window.window_handle().window_id();
-    APPLIED.with(|applied| applied.borrow_mut().insert(id, next));
-    window.set_background_appearance(next.appearance);
+    window.set_background_appearance(window_appearance(window, surface, blended));
 }
 
 #[cfg(test)]
@@ -287,58 +225,6 @@ mod tests {
         CompositorBlur::Missing,
         CompositorBlur::Unreachable,
     ];
-
-    #[test]
-    fn a_page_below_an_opaque_wayland_window_makes_it_transparent_over_an_opaque_base() {
-        use super::{Applied, opaque_over_black, underlay_appearance};
-        assert_eq!(
-            underlay_appearance(
-                WindowBackgroundAppearance::Opaque,
-                SurfaceKind::Wayland,
-                true
-            ),
-            Applied {
-                appearance: WindowBackgroundAppearance::Transparent,
-                opaque_base: true
-            }
-        );
-        for (appearance, surface, below) in [
-            (
-                WindowBackgroundAppearance::Opaque,
-                SurfaceKind::Wayland,
-                false,
-            ),
-            (WindowBackgroundAppearance::Opaque, SurfaceKind::X11, true),
-            (
-                WindowBackgroundAppearance::Transparent,
-                SurfaceKind::Wayland,
-                true,
-            ),
-            (
-                WindowBackgroundAppearance::Blurred,
-                SurfaceKind::Wayland,
-                true,
-            ),
-        ] {
-            assert_eq!(
-                underlay_appearance(appearance, surface, below),
-                Applied {
-                    appearance,
-                    opaque_base: false
-                }
-            );
-        }
-        let translucent = gpui::Hsla::from(gpui::Rgba {
-            r: 0.8,
-            g: 0.4,
-            b: 0.2,
-            a: 0.5,
-        });
-        let base = gpui::Rgba::from(opaque_over_black(translucent));
-        for (channel, expected) in [(base.r, 0.4), (base.g, 0.2), (base.b, 0.1), (base.a, 1.0)] {
-            assert!((channel - expected).abs() < 1e-3, "{base:?}");
-        }
-    }
 
     #[test]
     fn only_x11_client_surfaces_require_explicit_alpha() {

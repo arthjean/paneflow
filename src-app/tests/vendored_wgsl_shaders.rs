@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-const EXPECTED_VARIANT_COUNT: usize = 6;
+const EXPECTED_VARIANT_COUNT: usize = 4;
 
 struct ShaderVariant {
     name: String,
@@ -177,8 +177,8 @@ fn the_texture_variants_of_the_vendored_renderer_declare_no_storage_buffer() {
         .collect();
     assert_eq!(
         texture_variants.len(),
-        3,
-        "expected a plain, a page punch and a subpixel texture variant: {:?}",
+        2,
+        "expected a plain and a subpixel texture variant: {:?}",
         variants
             .iter()
             .map(|variant| &variant.name)

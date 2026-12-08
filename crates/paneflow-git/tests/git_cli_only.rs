@@ -30,27 +30,22 @@ fn is_in_process_git(name: &str) -> bool {
 
 #[test]
 fn no_lockfile_resolves_an_in_process_git_implementation() {
-    let root = repository_root();
-    for lockfile in [
-        root.join("Cargo.lock"),
-        root.join("crates/paneflow-browser-host/Cargo.lock"),
-    ] {
-        let names = locked_package_names(&lockfile);
-        assert!(
-            names.contains("serde"),
-            "{} lists no package, so the check would pass on nothing",
-            lockfile.display()
-        );
-        let found: Vec<&String> = names
-            .iter()
-            .filter(|name| is_in_process_git(name))
-            .collect();
-        assert!(
-            found.is_empty(),
-            "{} resolves {found:?}: git goes only through the git CLI (RULES.md R1.4)",
-            lockfile.display()
-        );
-    }
+    let lockfile = repository_root().join("Cargo.lock");
+    let names = locked_package_names(&lockfile);
+    assert!(
+        names.contains("serde"),
+        "{} lists no package, so the check would pass on nothing",
+        lockfile.display()
+    );
+    let found: Vec<&String> = names
+        .iter()
+        .filter(|name| is_in_process_git(name))
+        .collect();
+    assert!(
+        found.is_empty(),
+        "{} resolves {found:?}: git goes only through the git CLI (RULES.md R1.4)",
+        lockfile.display()
+    );
 }
 
 #[test]

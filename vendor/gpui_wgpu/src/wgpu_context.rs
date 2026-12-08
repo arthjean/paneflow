@@ -569,14 +569,6 @@ impl WgpuContext {
             );
         }
 
-        #[cfg(target_os = "linux")]
-        if adapter
-            .features()
-            .contains(wgpu::Features::VULKAN_EXTERNAL_MEMORY_DMA_BUF)
-        {
-            required_features |= wgpu::Features::VULKAN_EXTERNAL_MEMORY_DMA_BUF;
-        }
-
         let color_atlas_texture_format = Self::select_color_texture_format(adapter)?;
         let base_limits = if Self::requires_texture_instance_data(adapter) {
             wgpu::Limits::downlevel_webgl2_defaults()

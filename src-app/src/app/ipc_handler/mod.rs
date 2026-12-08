@@ -24,7 +24,6 @@ use crate::workspace::{Tab, Workspace, next_workspace_id_in};
 use crate::{PaneFlowApp, ai_types};
 
 mod agent_frames;
-mod browser_methods;
 #[cfg(test)]
 mod conformance;
 mod gates;
@@ -41,7 +40,6 @@ mod transcript;
 mod workspace_methods;
 mod worktree_requests;
 
-pub(crate) use browser_methods::workspace_agent_sessions;
 use gates::*;
 pub(crate) use jsonrpc::*;
 use params::*;
@@ -234,7 +232,7 @@ fn identity() -> serde_json::Value {
 }
 
 fn register_methods(builder: RegistryBuilder) -> RegistryBuilder {
-    use paneflow_api::methods::{browser, config, events, surface, system, tmux, workspace};
+    use paneflow_api::methods::{config, events, surface, system, tmux, workspace};
 
     let builder = builder
         .inline::<system::Ping>(|_| serde_json::json!({"pong": true}))
@@ -271,26 +269,7 @@ fn register_methods(builder: RegistryBuilder) -> RegistryBuilder {
             app.client_dispatch_action_reply(call.params.name, cx)
         })
         .inline::<system::Describe>(|call| registry().describe(call.params.method.as_deref()))
-        .inline_for_caller::<system::WhoAmI>(paneflow_api::Principal::whoami_value)
-        .deferred::<browser::Status>(PaneFlowApp::browser_reply::<browser::Status>)
-        .deferred::<browser::Install>(PaneFlowApp::browser_reply::<browser::Install>)
-        .deferred::<browser::Open>(PaneFlowApp::browser_reply::<browser::Open>)
-        .deferred::<browser::List>(PaneFlowApp::browser_reply::<browser::List>)
-        .deferred::<browser::Claim>(PaneFlowApp::browser_reply::<browser::Claim>)
-        .deferred::<browser::Close>(PaneFlowApp::browser_reply::<browser::Close>)
-        .deferred::<browser::Navigate>(PaneFlowApp::browser_reply::<browser::Navigate>)
-        .deferred::<browser::Reload>(PaneFlowApp::browser_reply::<browser::Reload>)
-        .deferred::<browser::Back>(PaneFlowApp::browser_reply::<browser::Back>)
-        .deferred::<browser::Forward>(PaneFlowApp::browser_reply::<browser::Forward>)
-        .deferred::<browser::SnapshotMethod>(PaneFlowApp::browser_reply::<browser::SnapshotMethod>)
-        .deferred::<browser::Act>(PaneFlowApp::browser_reply::<browser::Act>)
-        .deferred::<browser::WaitFor>(PaneFlowApp::browser_reply::<browser::WaitFor>)
-        .deferred::<browser::Console>(PaneFlowApp::browser_reply::<browser::Console>)
-        .deferred::<browser::Network>(PaneFlowApp::browser_reply::<browser::Network>)
-        .deferred::<browser::ScreenshotMethod>(
-            PaneFlowApp::browser_reply::<browser::ScreenshotMethod>,
-        )
-        .deferred::<browser::Evaluate>(PaneFlowApp::browser_reply::<browser::Evaluate>);
+        .inline_for_caller::<system::WhoAmI>(paneflow_api::Principal::whoami_value);
     #[cfg(debug_assertions)]
     let builder = builder.asynchronous::<paneflow_api::methods::debug::ScrollReplay>(
         PaneFlowApp::debug_scroll_replay_reply,

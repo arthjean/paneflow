@@ -42,7 +42,6 @@ fn test_serialization_roundtrip() {
         sidebar_group_by: None,
         workspace_icon: None,
         editor: EditorDisplayConfig::default(),
-        browser: BrowserConfig::default(),
         language_servers: Default::default(),
         automation: AutomationConfig::default(),
         worktrees: WorktreesConfig::default(),

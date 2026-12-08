@@ -1,4 +1,0 @@
-cef_version = "156.0.31+ge603d97+chromium-156.0.8078.100"
-verdict = "compatible"
-linux_incompatible = []
-linux_unclear = []
