@@ -53,13 +53,56 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
+      - uses: $PINNED_CHECKOUT
       - uses: $PINNED_CACHE
+        id: rust-cache
         with:
           key: build
           save-if: \${{ github.ref == 'refs/heads/main' }}
+      - run: cargo build --locked
+      - if: github.ref == 'refs/heads/main'
+        run: scripts/prune-rust-cache.sh "\$CACHE_KEY_PREFIX" "\$CACHE_HIT"
 EOF
 )"
   expect "a rust-cache step that saves from main only passes" 0 "saves from main only \(1 step" "$check" "$file"
+  expect "a job that prunes the entry its cache step supersedes passes" 0 "prunes the one it supersedes \(1 job" "$check" "$file"
+
+  file="$(workflow cache/no-prune.yml <<EOF
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: $PINNED_CHECKOUT
+      - uses: $PINNED_CACHE
+        with:
+          save-if: \${{ github.ref == 'refs/heads/main' }}
+      - run: cargo build --locked
+      # scripts/prune-rust-cache.sh is named only in this comment
+  other:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: $PINNED_CHECKOUT
+      - run: scripts/prune-rust-cache.sh "\$CACHE_KEY_PREFIX" "\$CACHE_HIT"
+EOF
+)"
+  expect "a cached job that never prunes is named by file and line" 1 "no-prune\.yml:7: job 'build' keeps a Swatinem/rust-cache entry without pruning it" "$check" "$file"
+
+  file="$(workflow cache/prune-before-cache.yml <<EOF
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: $PINNED_CHECKOUT
+      - run: scripts/prune-rust-cache.sh "\$CACHE_KEY_PREFIX" "\$CACHE_HIT"
+      - uses: $PINNED_CACHE
+        with:
+          save-if: \${{ github.ref == 'refs/heads/main' }}
+EOF
+)"
+  expect "a prune before the cache step does not count" 1 "prune-before-cache\.yml:8: job 'build' keeps a Swatinem/rust-cache entry without pruning it" "$check" "$file"
 
   file="$(workflow cache/no-save-if.yml <<EOF
 jobs:
@@ -1293,6 +1336,201 @@ release_publication_cases() {
   expect "an asset GitHub reports no digest for fails" 1 "GitHub reports no digest for the uploaded asset" "${run[@]}" "$digests" 4242 "$dir"
 }
 
+fake_cache_api() {
+  local bin="$WORK/fake-cache-api-bin"
+  mkdir -p "$bin"
+  cat > "$bin/gh" <<'EOF'
+#!/usr/bin/env bash
+method=GET
+filter=.
+endpoint=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    api | --paginate) ;;
+    -X) method="$2"; shift ;;
+    --jq) filter="$2"; shift ;;
+    *) endpoint="$1" ;;
+  esac
+  shift
+done
+printf '%s %s\n' "$method" "$endpoint" >> "$FAKE_CACHE_LOG"
+case "$method $endpoint" in
+  "DELETE "*/actions/caches/*)
+    if [ "${FAKE_CACHE_DELETE_FAILS:-0}" = 1 ]; then
+      echo "gh: Resource not accessible by integration (HTTP 403)" >&2
+      exit 1
+    fi
+    exit 0
+    ;;
+  "GET "*/actions/runs/*) document="$FAKE_CACHE_RUN" ;;
+  "GET "*/actions/cache/storage-limit) document="$FAKE_CACHE_LIMIT" ;;
+  "GET "*/actions/caches\?*) document="$FAKE_CACHE_LIST" ;;
+  *) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
+esac
+if [ ! -f "$document" ]; then
+  echo "gh: HTTP 502: Bad Gateway" >&2
+  exit 1
+fi
+jq -r "$filter" "$document"
+EOF
+  chmod +x "$bin/gh"
+  printf '%s' "$bin"
+}
+
+cache_entry() {
+  printf '{"id":%s,"ref":"%s","key":"%s","created_at":"%s","last_accessed_at":"%s","size_in_bytes":%s}' "$1" "$2" "$3" "$4" "$4" "$5"
+}
+
+cache_listing() {
+  local IFS=,
+  printf '{"total_count":%s,"actions_caches":[%s]}\n' "$#" "$*"
+}
+
+logged() {
+  local name="$1" pattern="$2" expected="$3" found
+  cases=$((cases + 1))
+  if grep -qE -- "$pattern" "$FAKE_CACHE_LOG"; then
+    found=yes
+  else
+    found=no
+  fi
+  if [ "$found" != "$expected" ]; then
+    echo "FAIL $name: /$pattern/ in the gh calls is $found, expected $expected"
+    sed 's/^/    /' "$FAKE_CACHE_LOG"
+    failures=$((failures + 1))
+    return
+  fi
+  echo "ok   $name"
+}
+
+rust_cache_prune_cases() {
+  local prune="$ROOT/scripts/prune-rust-cache.sh"
+  local bin list="$WORK/caches.json" run="$WORK/run.json"
+  bin="$(fake_cache_api)"
+  export FAKE_CACHE_LOG="$WORK/fake-cache.log" FAKE_CACHE_LIST="$list" FAKE_CACHE_RUN="$run"
+  local call=(env PATH="$bin:$PATH" GITHUB_REPOSITORY=owner/paneflow GITHUB_RUN_ID=77)
+  local main=refs/heads/main
+
+  printf '{"id":77,"run_started_at":"2026-12-08T13:09:49Z"}\n' > "$run"
+  cache_listing \
+    "$(cache_entry 11 "$main" v1-rust-tests-tests-Linux-x64-6349a2b8-3f989aba 2026-12-08T11:11:37.469Z 1774337957)" \
+    "$(cache_entry 12 "$main" v1-rust-tests-tests-Linux-x64-6349a2b8-1d0e0f00 2026-12-07T17:08:51.402Z 1763141782)" \
+    "$(cache_entry 13 "$main" v1-rust-tests-tests-Linux-x64-6349a2b8-3d5712fd 2026-12-08T13:24:18.985Z 1474019906)" \
+    "$(cache_entry 31 refs/pull/7/merge v1-rust-tests-tests-Linux-x64-6349a2b8-0a0b0c0d 2026-12-01T10:00:00.000Z 1000000000)" \
+    "$(cache_entry 41 "$main" v1-rust-darwin-macos_check-Darwin-arm64-115b264e-3f989aba 2026-12-06T10:00:00.000Z 1946799269)" \
+    > "$list"
+
+  : > "$FAKE_CACHE_LOG"
+  expect "a job that saves a new key deletes every entry main saved for it before the run" 0 \
+    "pruned 2 superseded entry\(ies\) of v1-rust-tests-tests- \(3373 MiB\)" "${call[@]}" "$prune" v1-rust-tests-tests- false
+  logged "the entry the job restored from is deleted before the new key is saved" "DELETE .*/actions/caches/11$" yes
+  logged "an older generation is deleted too" "DELETE .*/actions/caches/12$" yes
+  logged "an entry a concurrent run saved after this run started stays" "DELETE .*/actions/caches/13$" no
+  logged "an entry of a pull request ref stays" "DELETE .*/actions/caches/31$" no
+  logged "an entry of another job stays" "DELETE .*/actions/caches/41$" no
+
+  : > "$FAKE_CACHE_LOG"
+  expect "a job that restored its exact key keeps the newest entry saved before the run" 0 \
+    "keep v1-rust-tests-tests-Linux-x64-6349a2b8-3f989aba \(1692 MiB\): the newest entry" "${call[@]}" "$prune" v1-rust-tests-tests- true
+  logged "the exact key the job restored is not deleted" "DELETE .*/actions/caches/11$" no
+  logged "the generation before it is deleted" "DELETE .*/actions/caches/12$" yes
+
+  : > "$FAKE_CACHE_LOG"
+  expect "an empty cache-hit output reads as a new key" 0 "pruned 2 superseded" "${call[@]}" "$prune" v1-rust-tests-tests- ""
+
+  : > "$FAKE_CACHE_LOG"
+  expect "a job with no entry on main deletes nothing" 0 "pruned 0 superseded entry\(ies\) of v1-rust-absent-" \
+    "${call[@]}" "$prune" v1-rust-absent- false
+  logged "no deletion is sent for a job with no entry" "^DELETE" no
+
+  : > "$FAKE_CACHE_LOG"
+  expect "a refused deletion warns and lets the job save its new key" 0 \
+    "::warning::could not delete the superseded cache entry v1-rust-tests-tests-Linux-x64-6349a2b8-3f989aba \(id 11\): gh: Resource not accessible" \
+    "${call[@]}" FAKE_CACHE_DELETE_FAILS=1 "$prune" v1-rust-tests-tests- false
+  expect "the warning counts every surviving entry" 0 "::warning::2 superseded entry\(ies\) of v1-rust-tests-tests- survived" \
+    "${call[@]}" FAKE_CACHE_DELETE_FAILS=1 "$prune" v1-rust-tests-tests- false
+
+  : > "$FAKE_CACHE_LOG"
+  expect "an unreadable run start warns and deletes nothing" 0 "::warning::could not read when run 77 started" \
+    "${call[@]}" FAKE_CACHE_RUN="$WORK/absent-run.json" "$prune" v1-rust-tests-tests- false
+  logged "nothing is deleted without the run start" "^DELETE" no
+
+  : > "$FAKE_CACHE_LOG"
+  expect "an unreadable cache listing warns and deletes nothing" 0 "::warning::could not list the cache entries of v1-rust-tests-tests-" \
+    "${call[@]}" FAKE_CACHE_LIST="$WORK/absent-list.json" "$prune" v1-rust-tests-tests- false
+  logged "nothing is deleted without the listing" "^DELETE" no
+
+  expect "a prefix that does not end with a dash is refused" 2 "must end with '-'" "${call[@]}" "$prune" v1-rust-tests false
+  expect "a prefix that could break out of the jq filter is refused" 2 "must end with '-'" "${call[@]}" "$prune" 'v1"-' false
+  expect "a cache-hit value other than true, false or empty is refused" 2 "cache-hit is 'yes'" "${call[@]}" "$prune" v1-rust-tests-tests- yes
+}
+
+cache_budget_cases() {
+  local check="$ROOT/scripts/check-actions-cache.sh"
+  local bin list="$WORK/budget-caches.json" run="$WORK/budget-run.json" limit="$WORK/limit.json"
+  bin="$(fake_cache_api)"
+  export FAKE_CACHE_LOG="$WORK/fake-budget.log" FAKE_CACHE_LIST="$list" FAKE_CACHE_RUN="$run" FAKE_CACHE_LIMIT="$limit"
+  local call=(env PATH="$bin:$PATH" GITHUB_REPOSITORY=owner/paneflow GITHUB_RUN_ID=78)
+  local main=refs/heads/main gib=1073741824
+  local linux mac pr stale concurrent
+  linux="$(cache_entry 11 "$main" v1-rust-tests-tests-Linux-x64-6349a2b8-3d5712fd 2026-12-08T13:24:18.985Z $((2 * gib)))"
+  mac="$(cache_entry 41 "$main" v1-rust-darwin-macos_check-Darwin-arm64-115b264e-3d5712fd 2026-12-08T11:33:54.165Z $((2 * gib)))"
+  pr="$(cache_entry 31 refs/pull/7/merge v1-rust-tests-tests-Linux-x64-6349a2b8-0a0b0c0d 2026-12-01T10:00:00.000Z $((1 * gib)))"
+  stale="$(cache_entry 12 "$main" v1-rust-tests-tests-Linux-x64-6349a2b8-3f989aba 2026-12-07T17:08:51.402Z $((2 * gib)))"
+  concurrent="$(cache_entry 13 "$main" v1-rust-tests-tests-Linux-x64-6349a2b8-77777777 2026-12-08T14:00:00.000Z $((2 * gib)))"
+  printf '{"id":78,"run_started_at":"2026-12-08T13:09:49Z"}\n' > "$run"
+  printf '{"max_cache_size_gb":10}\n' > "$limit"
+  local prefixes=(v1-rust-tests-tests- v1-rust-darwin-macos_check-)
+
+  cache_listing "$linux" "$mac" "$pr" > "$list"
+  expect "one entry per job under the budget passes" 0 "every pruned job holds one entry on main, and the cache stays within its budget" \
+    "${call[@]}" "$check" "${prefixes[@]}"
+  expect "the budget is the limit minus the headroom" 0 "5120 MiB of its 10 GiB limit; the budget is 9728 MiB" \
+    "${call[@]}" "$check" "${prefixes[@]}"
+  expect "an entry no pruned job owns is listed" 0 "v1-rust-tests-tests-Linux-x64-6349a2b8-0a0b0c0d \(1024 MiB, refs/pull/7/merge\) belongs to no pruned job" \
+    "${call[@]}" "$check" "${prefixes[@]}"
+  expect "the step summary carries the table of entries" 0 "" "${call[@]}" GITHUB_STEP_SUMMARY="$WORK/summary.md" "$check" "${prefixes[@]}"
+  cases=$((cases + 1))
+  if grep -qF '| v1-rust-darwin-macos_check- | `v1-rust-darwin-macos_check-Darwin-arm64-115b264e-3d5712fd` | refs/heads/main | 2048 MiB |' "$WORK/summary.md"; then
+    echo "ok   the summary names each entry, its owner and its size"
+  else
+    echo "FAIL the summary does not name the macOS entry"
+    sed 's/^/    /' "$WORK/summary.md"
+    failures=$((failures + 1))
+  fi
+
+  cache_listing "$linux" "$stale" "$mac" > "$list"
+  expect "a superseded entry saved before the run warns with the command that deletes it" 0 \
+    "::warning::v1-rust-tests-tests-Linux-x64-6349a2b8-3f989aba \(2048 MiB, id 12\) is a superseded entry of v1-rust-tests-tests- .*gh cache delete 12 --repo owner/paneflow" \
+    "${call[@]}" "$check" "${prefixes[@]}"
+  expect "the result counts the superseded entries" 0 "with 1 superseded entry\(ies\) left for the next prune" "${call[@]}" "$check" "${prefixes[@]}"
+
+  cache_listing "$concurrent" "$linux" "$mac" > "$list"
+  expect "an older entry saved by a concurrent run after the start is reported, not warned" 0 \
+    "v1-rust-tests-tests-Linux-x64-6349a2b8-3d5712fd \(2048 MiB\) is an older entry of v1-rust-tests-tests- that a concurrent run saved at 2026-12-08T13:24:18" \
+    "${call[@]}" "$check" "${prefixes[@]}"
+
+  cache_listing "$linux" "$stale" "$mac" "$concurrent" "$(cache_entry 51 "$main" perf-ab--perf_ab-ab-Linux-x64-1-2 2026-12-08T03:17:00.000Z 1610612736)" > "$list"
+  expect "a cache exactly at its budget passes" 0 "holds 5 entry\(ies\), 9728 MiB of its 10 GiB limit" \
+    "${call[@]}" "$check" "${prefixes[@]}"
+  cache_listing "$linux" "$stale" "$mac" "$concurrent" "$(cache_entry 51 "$main" perf-ab--perf_ab-ab-Linux-x64-1-2 2026-12-08T03:17:00.000Z $((2 * gib)))" > "$list"
+  expect "ten GiB of entries is over a budget of 9728 MiB" 1 "the Actions cache holds 10240 MiB, above its budget of 9728 MiB\. Past the 10 GiB limit" \
+    "${call[@]}" "$check" "${prefixes[@]}"
+
+  cache_listing "$linux" "$mac" > "$list"
+  printf '{"max_cache_size_gb":20}\n' > "$limit"
+  expect "a raised limit raises the budget" 0 "of its 20 GiB limit; the budget is 19968 MiB" "${call[@]}" "$check" "${prefixes[@]}"
+  printf '{"message":"Not Found"}\n' > "$limit"
+  expect "a limit that is not a number fails" 1 "the cache storage limit of owner/paneflow reads 'null'" "${call[@]}" "$check" "${prefixes[@]}"
+  expect "an unreadable limit fails" 1 "could not read the Actions cache of owner/paneflow \(gh api repos/owner/paneflow/actions/cache/storage-limit\)" \
+    "${call[@]}" FAKE_CACHE_LIMIT="$WORK/absent-limit.json" "$check" "${prefixes[@]}"
+  printf '{"max_cache_size_gb":10}\n' > "$limit"
+  expect "an unreadable listing fails" 1 "could not read the Actions cache of owner/paneflow" \
+    "${call[@]}" FAKE_CACHE_LIST="$WORK/absent-list.json" "$check" "${prefixes[@]}"
+  expect "no prefix is a usage error" 2 "usage: check-actions-cache\.sh" "${call[@]}" "$check"
+  expect "a prefix without its trailing dash is refused" 2 "must end with '-'" "${call[@]}" "$check" v1-rust-tests-tests
+}
+
 powershell_retry_cases() {
   if ! command -v pwsh >/dev/null; then
     if [ -n "${CI:-}" ]; then
@@ -1419,6 +1657,8 @@ signing_detection_cases
 release_tag_cases
 libghostty_archive_cases
 retry_cases
+rust_cache_prune_cases
+cache_budget_cases
 powershell_retry_cases
 crate_licenses_cases
 

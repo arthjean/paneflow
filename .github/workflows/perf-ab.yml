@@ -45,6 +45,9 @@ jobs:
     name: Real-time A/B (Linux x86_64)
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: write
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
         with:
@@ -64,6 +67,7 @@ jobs:
         run: echo "CARGO_TARGET_DIR=$(dirname "$GITHUB_WORKSPACE")/perf-ab-target" >> "$GITHUB_ENV"
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        id: rust-cache
         with:
           prefix-key: "perf-ab-"
           key: perf_ab
@@ -145,3 +149,15 @@ jobs:
           path: target/perf-ab/
           retention-days: 90
           if-no-files-found: warn
+
+      # On main, and only once every step above succeeded, delete the
+      # entries this job's new key supersedes before the post step of
+      # rust-cache saves it (see the note above `check_style` in
+      # run_tests.yml).
+      - name: Prune the superseded cache entries
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CACHE_KEY_PREFIX: perf-ab--perf_ab-${{ github.job }}-
+          CACHE_HIT: ${{ steps.rust-cache.outputs.cache-hit }}
+        run: scripts/prune-rust-cache.sh "$CACHE_KEY_PREFIX" "$CACHE_HIT"
