@@ -81,7 +81,7 @@ done < <(printf '%s\n' "$listing" | LC_ALL=C sort -r)
 
 echo "the Actions cache holds $entries entry(ies), $(mib "$total") of its ${limit_gib} GiB limit; the budget is $(mib "$budget_bytes"), the limit minus $(mib "$HEADROOM_BYTES") of headroom for one entry to grow between two saves"
 if ((total > budget_bytes)); then
-  echo "::error::the Actions cache holds $(mib "$total"), above its budget of $(mib "$budget_bytes"). Past the ${limit_gib} GiB limit GitHub evicts the least recently used entry, which can be the one main just saved. Drop the cache of a job, or restart every entry cold by changing the prefix-key of the Swatinem/rust-cache steps, which sheds the artifacts partial restores carry over"
+  echo "::error::the Actions cache holds $(mib "$total"), above its budget of $(mib "$budget_bytes"). Past the ${limit_gib} GiB limit GitHub evicts the least recently used entry, which can be the one main just saved. Drop the cache of a job, or raise the cache size eviction limit in the Actions settings of the repository, whose storage past 10 GB is billed"
   status=1
 fi
 
