@@ -3,8 +3,6 @@ use super::*;
 use crate::ui_primitives::AccessibleControlExt as _;
 use crate::ui_primitives::AnimatedHoverExt;
 
-const TAB_AGENT_LOGO_SIZE: f32 = 15.;
-
 pub(super) fn checkout_diffstat_visible(
     show: paneflow_config::schema::SidebarShow,
     stats: &crate::workspace::GitDiffStats,
@@ -92,44 +90,48 @@ impl PaneFlowApp {
         let mut surfaces: std::collections::HashSet<u64> =
             std::collections::HashSet::with_capacity(panes.len());
         let mut tab_agents: std::collections::HashSet<String> = std::collections::HashSet::new();
-        let mut first_agent = None;
-        let mut active_agent = None;
+        let focused_pane = panes
+            .first()
+            .and_then(|pane| self.layout.focused_pane_of_tab_holding(pane));
+        let mut fan_panes = Vec::with_capacity(panes.len());
         for pane in &panes {
+            let key = pane.entity_id().as_u64();
+            let focused = focused_pane == Some(pane.entity_id());
             let pane = pane.read(cx);
-            if let Some(active) = pane.active_terminal_opt()
-                && let Some(agent) = active.read(cx).terminal.detected_agent
-            {
-                active_agent.get_or_insert(agent);
-            }
+            let mut done = false;
             for terminal in pane.terminals() {
-                surfaces.insert(terminal.read(cx).surface_id());
+                let surface_id = terminal.read(cx).surface_id();
+                surfaces.insert(surface_id);
+                done |= ws
+                    .agent_completion_notification
+                    .is_unread_surface(surface_id);
                 if let Some(agent) = terminal.read(cx).terminal.detected_agent {
                     tab_agents.insert(agent.binary().to_string());
-                    first_agent.get_or_insert(agent);
                 }
             }
-        }
-        let tab_logo = active_agent
-            .or(first_agent)
-            .filter(|_| self.cached_config.sidebar_show.agent_logo_enabled())
-            .map(|agent| {
-                let tint = agent
-                    .accent()
-                    .map_or(ui.text, |tint| gpui::Hsla::from(gpui::rgb(tint)));
-                div()
-                    .flex_none()
-                    .w(px(SIDEBAR_FOLDER_SLOT_WIDTH))
-                    .h(px(SIDEBAR_ROW_LINE_HEIGHT))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(crate::settings::components::render_logo(
-                        agent.icon_path(),
-                        agent.icon_multicolor(),
-                        px(TAB_AGENT_LOGO_SIZE),
-                        tint,
-                    ))
+            fan_panes.push(pane_fan::FanPane {
+                key,
+                agent: pane
+                    .active_terminal_opt()
+                    .and_then(|active| active.read(cx).terminal.detected_agent),
+                focused,
+                done,
             });
+        }
+        let light = ui.base.l > 0.5;
+        let tab_logo = (self.cached_config.sidebar_show.agent_logo_enabled()
+            && !fan_panes.is_empty())
+        .then(|| {
+            pane_fan::render_pane_fan(
+                tab_id,
+                &fan_panes,
+                pane_fan::FanStyle {
+                    light,
+                    finished: crate::app::constants::sidebar_finished_color(),
+                    dot_ring: if light { gpui::white() } else { ui.base },
+                },
+            )
+        });
         let tab_sessions = || tab_row_sessions(ws.agent_sessions.values(), &surfaces);
         let row_agent_status = tab_row_agent_summary(self.tree_status(), ws, &surfaces);
         let agent_status = ai_types::workspace_agent_status(tab_sessions(), &tab_agents);

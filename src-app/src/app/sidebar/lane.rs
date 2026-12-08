@@ -249,6 +249,7 @@ fn spinner_head(elapsed: Duration) -> usize {
 struct ClockDemand {
     spinner: bool,
     shimmer: bool,
+    hop: bool,
 }
 
 impl ClockDemand {
@@ -259,9 +260,13 @@ impl ClockDemand {
         let shimmer = self
             .shimmer
             .then(|| crate::ui_primitives::shimmer::until_next_shimmer_frame(elapsed));
+        let hop = self
+            .hop
+            .then(|| super::pane_fan::until_next_hop_frame(elapsed));
         spinner
             .into_iter()
             .chain(shimmer)
+            .chain(hop)
             .min()
             .unwrap_or(Duration::MAX)
     }
@@ -289,8 +294,9 @@ impl SpinnerClock {
         let demand = ClockDemand {
             spinner: take_spinner_drawn(),
             shimmer: take_shimmer_drawn(),
+            hop: super::pane_fan::take_hop_drawn(),
         };
-        if !demand.spinner && !demand.shimmer {
+        if !demand.spinner && !demand.shimmer && !demand.hop {
             self.ticker = None;
             return;
         }
@@ -402,10 +408,12 @@ mod tests {
         let spinner = ClockDemand {
             spinner: true,
             shimmer: false,
+            hop: false,
         };
         let both = ClockDemand {
             spinner: true,
             shimmer: true,
+            hop: false,
         };
         let band_on_text = Duration::from_millis(1_700);
         let between_passes = Duration::from_millis(2_573);
@@ -417,6 +425,16 @@ mod tests {
             )
         );
         assert!(both.until_next_wake(band_on_text) <= Duration::from_millis(34));
+        let hop = ClockDemand {
+            spinner: false,
+            shimmer: false,
+            hop: true,
+        };
+        assert_eq!(
+            hop.until_next_wake(between_passes),
+            super::super::pane_fan::until_next_hop_frame(between_passes),
+            "a done tab alone wakes the clock only for its hops"
+        );
         assert_eq!(
             both.until_next_wake(between_passes),
             spinner.until_next_wake(between_passes),

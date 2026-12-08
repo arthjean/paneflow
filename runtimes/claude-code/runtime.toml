@@ -9,8 +9,8 @@ order = 0
 tint = "#D97757"
 icon_asset_path = "icons/claude-color.svg"
 icon_multicolor = false
-badge_icon_light = "icons/claude-code.svg"
-badge_icon_dark = "icons/claude-code-dark.svg"
+badge_icon_light = "icons/tiles/claude-code.svg"
+badge_icon_dark = "icons/tiles/claude-code-dark.svg"
 visibility_config_key = "claude_code_button_visible"
 status_since = "2.1.295"
 

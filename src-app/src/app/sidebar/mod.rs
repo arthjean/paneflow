@@ -7,6 +7,7 @@ mod folder_glyph;
 pub(crate) mod keyboard;
 mod lane;
 mod meta;
+mod pane_fan;
 mod pull_request;
 mod resize;
 mod selection;
@@ -359,6 +360,7 @@ impl PaneFlowApp {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         crate::work_counters::count(&crate::work_counters::SIDEBAR_RENDERS);
+        pane_fan::begin_sidebar_frame(window.is_window_active());
         let _render_canary = SidebarRenderTimeCanary::new(self.workspaces.len());
         let ui = crate::theme::ui_colors();
         let mut sidebar = div()
@@ -472,7 +474,8 @@ impl PaneFlowApp {
             .track_scroll(&self.sidebar_scroll)
             .flex()
             .flex_col()
-            .pb(px(4.));
+            .pb(px(4.))
+            .child(pane_fan::fan_stage());
 
         if !self
             .workspaces

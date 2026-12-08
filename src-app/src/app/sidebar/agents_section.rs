@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     App, CursorStyle, DispatchPhase, FocusHandle, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    Orientation, Point, ScrollHandle, Task, canvas, rgb,
+    Orientation, Point, ScrollHandle, Task, canvas,
 };
 
 use super::agents::{AgentRank, agent_candidates, order_agents};
@@ -40,7 +40,8 @@ const AGENT_GROUP_SPACING: f32 = SIDEBAR_TITLE_ROW_GAP;
 const AGENT_GROUP_HEADER_INSET: f32 = SIDEBAR_ROW_MARGIN_X + SIDEBAR_ROW_PADDING_X;
 const AGENT_GROUP_COUNT_GAP: f32 = 6.;
 const AGENT_GROUP_HEADING_LEVEL: usize = 2;
-const AGENT_LOGO_SIZE: f32 = 15.;
+const AGENT_BADGE_WIDTH: f32 = crate::pane::TAB_BADGE_WIDTH;
+const AGENT_BADGE_HEIGHT: f32 = crate::pane::TAB_BADGE_HEIGHT;
 const AGENTS_CHEVRON_SIZE: f32 = 12.;
 const AGENTS_TOGGLE_HEIGHT: f32 = 20.;
 const AGENTS_TOGGLE_GAP: f32 = 4.;
@@ -845,29 +846,17 @@ fn render_agent_row(
             Some(crate::app::constants::sidebar_tab_hover_background()),
         )
     };
-    let logo_tint = row
-        .tool
-        .accent()
-        .map_or(ui.text, |tint| gpui::Hsla::from(rgb(tint)));
     let logo = div()
         .flex_none()
-        .w(px(SIDEBAR_FOLDER_SLOT_WIDTH))
-        .h(px(SIDEBAR_ROW_LINE_HEIGHT))
-        .pt(px(sidebar_glyph_top(AGENT_LOGO_SIZE)))
-        .flex()
-        .justify_center()
-        .child(
-            div()
-                .flex_none()
-                .size(px(AGENT_LOGO_SIZE))
-                .debug_selector(move || format!("agent-logo-{surface_id}"))
-                .child(crate::settings::components::render_logo(
-                    row.tool.icon_path(),
-                    row.tool.icon_multicolor(),
-                    px(AGENT_LOGO_SIZE),
-                    logo_tint,
-                )),
-        );
+        .w(px(AGENT_BADGE_WIDTH))
+        .h(px(AGENT_BADGE_HEIGHT))
+        .mt(px((SIDEBAR_ROW_LINE_HEIGHT - AGENT_BADGE_HEIGHT) / 2.))
+        .debug_selector(move || format!("agent-logo-{surface_id}"))
+        .child(crate::pane::sized_badge(
+            Some(row.tool),
+            ui.base.l > 0.5,
+            gpui::size(px(AGENT_BADGE_WIDTH), px(AGENT_BADGE_HEIGHT)),
+        ));
     let title_text = div()
         .flex_initial()
         .max_w_full()
@@ -3089,7 +3078,7 @@ mod tests {
         assert_eq!(row.size.height, px(32.));
         assert_eq!(
             title.left() - row.left(),
-            px(SIDEBAR_ROW_PADDING_X + SIDEBAR_FOLDER_SLOT_WIDTH + SIDEBAR_TITLE_ROW_GAP)
+            px(SIDEBAR_ROW_PADDING_X + AGENT_BADGE_WIDTH + SIDEBAR_TITLE_ROW_GAP)
         );
         let status = cx.debug_bounds("agent-status-1").expect("status");
         assert!(logo.right() < title.left());
@@ -3290,16 +3279,31 @@ mod tests {
     }
 
     #[gpui::test]
-    fn the_agent_logo_sits_on_the_whole_pixel_below_the_title_line_center(cx: &mut TestAppContext) {
-        let (cx, _, _) = harness(cx, ranked_rows(&[AgentRank::Blocked]), false, 800.);
-        let row = cx.debug_bounds("agent-row-1").expect("row 1");
-        let logo = cx.debug_bounds("agent-logo-1").expect("logo");
-        assert_eq!(logo.size.height, px(AGENT_LOGO_SIZE));
-        assert_eq!(logo.top() - row.top(), px(SIDEBAR_ROW_PADDING_Y + 3.));
-        assert_eq!(
-            logo.left() - row.left(),
-            px(SIDEBAR_ROW_PADDING_X + (SIDEBAR_FOLDER_SLOT_WIDTH - AGENT_LOGO_SIZE) / 2.)
-        );
+    fn every_agent_wears_a_pane_tab_sized_badge_centered_on_the_title_line(
+        cx: &mut TestAppContext,
+    ) {
+        for tool in [TerminalAgent::ClaudeCode, TerminalAgent::Opencode] {
+            let mut rows = ranked_rows(&[AgentRank::Blocked]);
+            rows[0].tool = tool;
+            let (cx, _, _) = harness(cx, rows, false, 800.);
+            let row = cx.debug_bounds("agent-row-1").expect("row 1");
+            let logo = cx.debug_bounds("agent-logo-1").expect("badge");
+            let title = cx.debug_bounds("agent-title-1").expect("title");
+            assert_eq!(
+                logo.size,
+                gpui::size(
+                    px(crate::pane::TAB_BADGE_WIDTH),
+                    px(crate::pane::TAB_BADGE_HEIGHT)
+                ),
+                "{tool:?}"
+            );
+            assert_eq!(
+                logo.left() - row.left(),
+                px(SIDEBAR_ROW_PADDING_X),
+                "{tool:?}"
+            );
+            assert_eq!(logo.center().y, title.center().y, "{tool:?}");
+        }
     }
 
     #[gpui::test]

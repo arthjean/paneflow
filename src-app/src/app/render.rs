@@ -329,7 +329,11 @@ impl Render for PaneFlowApp {
         self.settle_dock_restore_focus(window, cx);
         self.settle_diff_dock_picker_focus(window, cx);
         self.settle_layout_focus(window, cx);
-        self.note_layout_focus(window, cx);
+        if self.note_layout_focus(window, cx)
+            && let Some(sidebar) = self.sidebar_view.clone()
+        {
+            sidebar.update(cx, |_, cx| cx.notify());
+        }
         if std::mem::take(&mut self.pending_palette_focus) {
             if let Some(palette) = self.pane_palette.as_mut() {
                 palette.restore_focus.capture_once(window, cx);

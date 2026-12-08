@@ -8,8 +8,8 @@ platforms = ["linux", "macos", "windows"]
 order = 19
 icon_asset_path = "agents/antigravity.svg"
 icon_multicolor = false
-badge_icon_light = "icons/antigravity.svg"
-badge_icon_dark = "icons/antigravity-dark.svg"
+badge_icon_light = "icons/tiles/antigravity.svg"
+badge_icon_dark = "icons/tiles/antigravity-dark.svg"
 visibility_config_key = "antigravity_button_visible"
 status_since = "1.5.25"
 

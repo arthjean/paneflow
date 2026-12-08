@@ -8,6 +8,8 @@ platforms = ["linux", "macos"]
 order = 4
 icon_asset_path = "icons/hermesagent.svg"
 icon_multicolor = false
+badge_icon_light = "icons/tiles/hermes.svg"
+badge_icon_dark = "icons/tiles/hermes-dark.svg"
 visibility_config_key = "hermes_agent_button_visible"
 
 [detection]

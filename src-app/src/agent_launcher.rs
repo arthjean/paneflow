@@ -815,39 +815,30 @@ mod tests {
 
     #[test]
     fn tab_badges_follow_the_agent_tile_set() {
-        assert_eq!(TerminalAgent::Codex.badge_tile(), Some(0xFFFFFF));
-        assert_eq!(TerminalAgent::Codex.badge_logo(), None);
-        assert_eq!(TerminalAgent::Codex.accent(), None);
-        assert_eq!(TerminalAgent::GithubCopilot.badge_tile(), Some(0xF7F5FF));
-        assert_eq!(TerminalAgent::GithubCopilot.badge_logo(), Some(0x8B5CF6));
         assert_eq!(TerminalAgent::Opencode.badge_tile(), Some(0x111111));
-        assert_eq!(
-            TerminalAgent::ClaudeCode.badge_tile(),
-            TerminalAgent::ClaudeCode.accent()
-        );
-        assert_eq!(
-            TerminalAgent::ClaudeCode.badge_icon(true),
-            Some("icons/claude-code.svg")
-        );
-        assert_eq!(
-            TerminalAgent::ClaudeCode.badge_icon(false),
-            Some("icons/claude-code-dark.svg")
-        );
-        for (agent, slug) in [
+        assert_eq!(TerminalAgent::Opencode.badge_icon(true), None);
+        assert_eq!(TerminalAgent::Codex.accent(), None);
+        for (agent, tile) in [
+            (TerminalAgent::ClaudeCode, "claude-code"),
+            (TerminalAgent::Codex, "codex"),
             (TerminalAgent::Antigravity, "antigravity"),
             (TerminalAgent::Grok, "grok"),
             (TerminalAgent::Fx, "fx"),
+            (TerminalAgent::Amp, "amp"),
+            (TerminalAgent::Gemini, "gemini"),
+            (TerminalAgent::GithubCopilot, "copilot"),
+            (TerminalAgent::Factory, "droid"),
+            (TerminalAgent::Hermes, "hermes"),
         ] {
             assert_eq!(
                 agent.badge_icon(true),
-                Some(format!("icons/{slug}.svg").as_str())
+                Some(format!("icons/tiles/{tile}.svg").as_str())
             );
             assert_eq!(
                 agent.badge_icon(false),
-                Some(format!("icons/{slug}-dark.svg").as_str())
+                Some(format!("icons/tiles/{tile}-dark.svg").as_str())
             );
         }
-        assert_eq!(TerminalAgent::Codex.badge_icon(true), None);
     }
 
     #[test]

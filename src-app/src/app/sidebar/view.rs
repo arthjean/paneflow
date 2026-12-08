@@ -88,6 +88,9 @@ impl Render for SidebarView {
             })
             .unwrap_or_else(|_| div().into_any_element());
         self.spinner_clock.sync(cx);
+        if super::pane_fan::take_frame_wanted() {
+            window.request_animation_frame();
+        }
         self.watch_worker_boot(&crate::worker_bootstrap::state(), cx);
         sidebar
     }

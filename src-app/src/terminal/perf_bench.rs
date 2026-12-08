@@ -833,7 +833,13 @@ fn path_scenarios(metrics: &mut Vec<Metric>) {
         "paint of 12 tab badges at scale 2, each building its light frame, ring, body, two-contour highlight band and rim (60 shapes) at their final bounds and binning those 5 paths",
         Rc::new(move |window, _| {
             for &bounds in &badges {
-                crate::pane::paint_badge_tile(bounds, background, ring, window);
+                crate::pane::paint_badge_tile(
+                    bounds,
+                    background,
+                    ring,
+                    crate::theme::ui_colors().base.l > 0.5,
+                    window,
+                );
             }
         }),
     ));

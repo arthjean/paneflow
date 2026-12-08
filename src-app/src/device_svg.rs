@@ -3,8 +3,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, Bounds, Corners, IntoElement, Pixels, RenderImage, Styled, Window, canvas, point,
-    px, size,
+    AnyElement, Bounds, Corners, IntoElement, Pixels, RenderImage, Size, Styled, Window, canvas,
+    point, px, size,
 };
 
 type RasterKey = (&'static str, u32, u32);
@@ -16,17 +16,24 @@ thread_local! {
         RefCell::new(HashMap::new());
 }
 
-pub(crate) fn device_svg(path: &'static str) -> AnyElement {
+pub(crate) fn stretched_device_svg(path: &'static str, stretch: Size<f32>) -> AnyElement {
     canvas(
         |_, _, _| {},
-        move |bounds, _, window, _| paint_device_svg(path, bounds, window),
+        move |bounds, _, window, _| paint_device_svg(path, bounds, stretch, window),
     )
     .size_full()
     .into_any_element()
 }
 
-fn paint_device_svg(path: &'static str, bounds: Bounds<Pixels>, window: &mut Window) {
-    let Some((placed, image)) = device_raster(path, bounds, window.scale_factor()) else {
+fn paint_device_svg(
+    path: &'static str,
+    bounds: Bounds<Pixels>,
+    stretch: Size<f32>,
+    window: &mut Window,
+) {
+    let Some((placed, image)) =
+        stretched_device_raster(path, bounds, stretch, window.scale_factor())
+    else {
         return;
     };
     if let Err(error) = window.paint_image(placed, placed, Corners::default(), image, 0, false) {
@@ -34,16 +41,18 @@ fn paint_device_svg(path: &'static str, bounds: Bounds<Pixels>, window: &mut Win
     }
 }
 
-pub(crate) fn device_raster(
+pub(crate) fn stretched_device_raster(
     path: &'static str,
     area: Bounds<Pixels>,
+    stretch: Size<f32>,
     scale_factor: f32,
 ) -> Option<(Bounds<Pixels>, Arc<RenderImage>)> {
     let tree = parsed_tree(path)?;
     let intrinsic = tree.size();
-    let fit = (f32::from(area.size.width) / intrinsic.width())
-        .min(f32::from(area.size.height) / intrinsic.height());
-    let shown = size(px(intrinsic.width() * fit), px(intrinsic.height() * fit));
+    let wide = intrinsic.width() * stretch.width;
+    let tall = intrinsic.height() * stretch.height;
+    let fit = (f32::from(area.size.width) / wide).min(f32::from(area.size.height) / tall);
+    let shown = size(px(wide * fit), px(tall * fit));
     let origin = area.origin
         + point(
             (area.size.width - shown.width) / 2.,
@@ -120,6 +129,14 @@ fn rasterize(tree: &resvg::usvg::Tree, width: u32, height: u32) -> Option<Arc<Re
 mod tests {
     use super::*;
 
+    fn device_raster(
+        path: &'static str,
+        area: Bounds<Pixels>,
+        scale_factor: f32,
+    ) -> Option<(Bounds<Pixels>, Arc<RenderImage>)> {
+        stretched_device_raster(path, area, size(1., 1.), scale_factor)
+    }
+
     #[test]
     fn a_badge_tile_is_rasterized_at_the_exact_device_size_it_is_painted_at() {
         for scale in [1.0_f32, 1.25, 1.5, 1.75, 2.0] {
@@ -128,7 +145,10 @@ mod tests {
                     point(px(40. + offset), px(7. + offset)),
                     size(px(28.), px(24.)),
                 );
-                for path in ["icons/claude-code.svg", "icons/claude-code-dark.svg"] {
+                for path in [
+                    "icons/tiles/claude-code.svg",
+                    "icons/tiles/claude-code-dark.svg",
+                ] {
                     let (placed, image) = device_raster(path, area, scale).expect(path);
                     let device = placed.scale(scale);
                     for edge in [
@@ -159,6 +179,20 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_stretched_tile_keeps_its_base_fit_and_scales_each_axis_on_its_own() {
+        let area = Bounds::new(point(px(0.), px(0.)), size(px(120.), px(94.)));
+        let path = "icons/tiles/claude-code.svg";
+        let (plain, _) = device_raster(path, area, 1.).expect(path);
+        assert_eq!(plain.size, size(px(120.), px(94.)));
+        let squashed_area = Bounds::new(point(px(0.), px(0.)), size(px(132.), px(84.6)));
+        let (squashed, image) =
+            stretched_device_raster(path, squashed_area, size(1.1, 0.9), 1.).expect(path);
+        assert_eq!(squashed.size, size(px(132.), px(85.)));
+        let texture = image.size(0);
+        assert_eq!((texture.width.0, texture.height.0), (132, 85));
     }
 
     #[test]

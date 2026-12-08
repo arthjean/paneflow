@@ -325,23 +325,59 @@ fn lift_rgb(color: gpui::Rgba, amount: f32) -> gpui::Rgba {
     }
 }
 
-const SHELL_BADGE_LIGHT: &str = "icons/shell.svg";
-const SHELL_BADGE_DARK: &str = "icons/shell-dark.svg";
+const SHELL_BADGE_LIGHT: &str = "icons/tiles/shell.svg";
+const SHELL_BADGE_DARK: &str = "icons/tiles/shell-dark.svg";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BadgeArt {
+    Tile(&'static str),
+    Drawn(crate::agent_launcher::TerminalAgent),
+}
+
+fn badge_art(agent: Option<crate::agent_launcher::TerminalAgent>, light: bool) -> BadgeArt {
+    match agent {
+        None if light => BadgeArt::Tile(SHELL_BADGE_LIGHT),
+        None => BadgeArt::Tile(SHELL_BADGE_DARK),
+        Some(agent) => agent
+            .badge_icon(light)
+            .map_or(BadgeArt::Drawn(agent), BadgeArt::Tile),
+    }
+}
 
 pub(crate) fn tab_badge(agent: Option<crate::agent_launcher::TerminalAgent>) -> AnyElement {
-    let light = pane_colors().base.l > 0.5;
-    let Some(agent) = agent else {
-        let shell = if light {
-            SHELL_BADGE_LIGHT
-        } else {
-            SHELL_BADGE_DARK
-        };
-        return icon_badge(shell, light);
-    };
-    if let Some(icon) = agent.badge_icon(light) {
-        return icon_badge(icon, light);
+    sized_badge(
+        agent,
+        pane_colors().base.l > 0.5,
+        gpui::size(px(TAB_BADGE_WIDTH), px(TAB_BADGE_HEIGHT)),
+    )
+}
+
+pub(crate) fn sized_badge(
+    agent: Option<crate::agent_launcher::TerminalAgent>,
+    light: bool,
+    badge: gpui::Size<Pixels>,
+) -> AnyElement {
+    stretched_badge(agent, light, badge, gpui::size(1., 1.))
+}
+
+pub(crate) fn stretched_badge(
+    agent: Option<crate::agent_launcher::TerminalAgent>,
+    light: bool,
+    badge: gpui::Size<Pixels>,
+    stretch: gpui::Size<f32>,
+) -> AnyElement {
+    match badge_art(agent, light) {
+        BadgeArt::Tile(path) => icon_badge(path, light, badge, stretch),
+        BadgeArt::Drawn(agent) => drawn_badge(agent, light, badge),
     }
-    let logo_size = px(TAB_BADGE_LOGO_SIZE);
+}
+
+fn drawn_badge(
+    agent: crate::agent_launcher::TerminalAgent,
+    light: bool,
+    badge: gpui::Size<Pixels>,
+) -> AnyElement {
+    let logo_size = px(TAB_BADGE_LOGO_SIZE) * (badge.height / px(TAB_BADGE_HEIGHT));
     let graphite = gpui::linear_gradient(
         180.,
         gpui::linear_color_stop(rgb(TAB_BADGE_GRAPHITE_TOP), 0.),
@@ -387,7 +423,7 @@ pub(crate) fn tab_badge(agent: Option<crate::agent_launcher::TerminalAgent>) -> 
             ),
         ),
     };
-    badge_tile(background, ring, glyph)
+    sized_badge_tile(background, ring, glyph, light, badge)
 }
 
 pub(crate) fn unified_tab_chip(
@@ -648,10 +684,10 @@ pub(crate) fn paint_badge_tile(
     bounds: gpui::Bounds<Pixels>,
     background: gpui::Background,
     ring: Hsla,
+    light: bool,
     window: &mut Window,
 ) {
     let geometry = badge_geometry(bounds, window.scale_factor());
-    let light = pane_colors().base.l > 0.5;
     let highlight = gpui::white().opacity(TAB_BADGE_HIGHLIGHT_ALPHA);
     let rim = if light {
         gpui::black().opacity(TAB_BADGE_LIGHT_EDGE_ALPHA)
@@ -687,7 +723,12 @@ pub(crate) fn paint_badge_tile(
     }
 }
 
-fn icon_badge(path: &'static str, light: bool) -> AnyElement {
+fn icon_badge(
+    path: &'static str,
+    light: bool,
+    badge: gpui::Size<Pixels>,
+    stretch: gpui::Size<f32>,
+) -> AnyElement {
     let bleed = px(if light {
         1. + TAB_BADGE_FRAME_WIDTH
     } else {
@@ -695,17 +736,17 @@ fn icon_badge(path: &'static str, light: bool) -> AnyElement {
     });
     div()
         .relative()
-        .w(px(TAB_BADGE_WIDTH))
-        .h(px(TAB_BADGE_HEIGHT))
+        .w(badge.width)
+        .h(badge.height)
         .flex_none()
         .child(
             div()
                 .absolute()
                 .top(-bleed)
                 .left(-bleed)
-                .w(px(TAB_BADGE_WIDTH) + bleed * 2.)
-                .h(px(TAB_BADGE_HEIGHT) + bleed * 2.)
-                .child(crate::device_svg::device_svg(path)),
+                .w(badge.width + bleed * 2.)
+                .h(badge.height + bleed * 2.)
+                .child(crate::device_svg::stretched_device_svg(path, stretch)),
         )
         .into_any_element()
 }
@@ -715,15 +756,31 @@ pub(crate) fn badge_tile(
     ring: Hsla,
     glyph: AnyElement,
 ) -> AnyElement {
+    sized_badge_tile(
+        background,
+        ring,
+        glyph,
+        pane_colors().base.l > 0.5,
+        gpui::size(px(TAB_BADGE_WIDTH), px(TAB_BADGE_HEIGHT)),
+    )
+}
+
+fn sized_badge_tile(
+    background: gpui::Background,
+    ring: Hsla,
+    glyph: AnyElement,
+    light: bool,
+    badge: gpui::Size<Pixels>,
+) -> AnyElement {
     let tile = gpui::canvas(
         |_, _, _| {},
-        move |bounds, _, window, _| paint_badge_tile(bounds, background, ring, window),
+        move |bounds, _, window, _| paint_badge_tile(bounds, background, ring, light, window),
     )
     .size_full();
     div()
         .relative()
-        .w(px(TAB_BADGE_WIDTH))
-        .h(px(TAB_BADGE_HEIGHT))
+        .w(badge.width)
+        .h(badge.height)
         .flex_none()
         .flex()
         .items_center()
@@ -2657,6 +2714,7 @@ mod tests {
     struct BadgeStrip {
         tabs: usize,
         inset: gpui::Pixels,
+        light: bool,
     }
 
     impl gpui::Render for BadgeStrip {
@@ -2670,11 +2728,18 @@ mod tests {
                 .flex()
                 .pl(self.inset)
                 .children((0..self.tabs).map(|tab| {
-                    tab_badge(match tab % 3 {
-                        0 => Some(TerminalAgent::GithubCopilot),
-                        1 => Some(TerminalAgent::Opencode),
-                        _ => Some(TerminalAgent::Codex),
-                    })
+                    super::sized_badge(
+                        match tab % 3 {
+                            0 => Some(TerminalAgent::Pi),
+                            1 => Some(TerminalAgent::Opencode),
+                            _ => Some(TerminalAgent::MuseCode),
+                        },
+                        self.light,
+                        gpui::size(
+                            gpui::px(super::TAB_BADGE_WIDTH),
+                            gpui::px(super::TAB_BADGE_HEIGHT),
+                        ),
+                    )
                 }))
         }
     }
@@ -2761,6 +2826,7 @@ mod tests {
         let (view, cx) = cx.add_window_view(|_, _| BadgeStrip {
             tabs: 12,
             inset: gpui::px(0.),
+            light: true,
         });
         cx.simulate_resize(gpui::size(gpui::px(900.), gpui::px(80.)));
         let first = draw_badge_frame(cx);
@@ -2772,6 +2838,15 @@ mod tests {
         view.update(cx, |_, cx| cx.notify());
         let second = draw_badge_frame(cx);
         assert_eq!(second, first, "every frame builds the same shapes again");
+        view.update(cx, |strip, cx| {
+            strip.light = false;
+            cx.notify();
+        });
+        assert_eq!(
+            draw_badge_frame(cx).len(),
+            12 * (BADGE_CONTOURS - 1),
+            "a dark theme draws no light frame"
+        );
     }
 
     #[gpui::test]
@@ -2779,6 +2854,7 @@ mod tests {
         let (view, cx) = cx.add_window_view(|_, _| BadgeStrip {
             tabs: 12,
             inset: gpui::px(0.),
+            light: true,
         });
         cx.simulate_resize(gpui::size(gpui::px(900.), gpui::px(80.)));
         let before = draw_badge_frame(cx);
@@ -2815,6 +2891,7 @@ mod tests {
         let (_view, cx) = cx.add_window_view(|_, _| BadgeStrip {
             tabs: 1,
             inset: gpui::px(0.),
+            light: true,
         });
         cx.simulate_resize(gpui::size(gpui::px(200.), gpui::px(80.)));
         for scale in [2., 1., 1.5] {
@@ -2836,6 +2913,7 @@ mod tests {
         let (view, cx) = cx.add_window_view(|_, _| BadgeStrip {
             tabs: 1,
             inset: gpui::px(0.),
+            light: true,
         });
         cx.simulate_resize(gpui::size(gpui::px(1100.), gpui::px(80.)));
         let origin = draw_badge_frame(cx)[2].origin;

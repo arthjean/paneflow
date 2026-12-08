@@ -31,30 +31,34 @@ impl PaneFlowApp {
         }
     }
 
-    pub(crate) fn note_layout_focus(&mut self, window: &Window, cx: &App) {
+    pub(crate) fn note_layout_focus(&mut self, window: &Window, cx: &App) -> bool {
         let Some(focused) = self
             .active_workspace()
             .and_then(|ws| ws.active_tab().root.as_ref())
             .and_then(|root| root.focused_pane(window, cx))
         else {
-            return;
+            return false;
         };
         let Some(id) = self.layout.pane_id(&focused) else {
-            return;
+            return false;
         };
         let state = self.layout.model.state();
         let Some((ws, tab)) = state.find_pane(id) else {
-            return;
+            return false;
         };
         if state.workspaces[ws].tabs[tab].focused == Some(id) {
-            return;
+            return false;
         }
         let now_ms = self.layout.ms_at(std::time::Instant::now());
-        if let Err(error) = self
+        match self
             .layout
             .apply_recorded(Op::FocusPane { pane: id }, now_ms)
         {
-            log::debug!("layout: the focused pane was refused: {error}");
+            Ok(_) => true,
+            Err(error) => {
+                log::debug!("layout: the focused pane was refused: {error}");
+                false
+            }
         }
     }
 

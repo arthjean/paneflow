@@ -8,8 +8,8 @@ platforms = ["linux", "macos", "windows"]
 order = 11
 icon_asset_path = "agents/githubcopilot.svg"
 icon_multicolor = false
-badge_tile = "#F7F5FF"
-badge_logo = "#8B5CF6"
+badge_icon_light = "icons/tiles/copilot.svg"
+badge_icon_dark = "icons/tiles/copilot-dark.svg"
 visibility_config_key = "copilot_button_visible"
 
 [detection]
