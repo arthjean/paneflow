@@ -2054,7 +2054,16 @@ have ended (100 polls 50 ms apart at most), then keeps every worktree that a
 tab, a workspace root or a live session (attached or not) of an open
 workspace still sits in; an unreachable host proceeds with the current rules;
 any other host error skips the teardown
-(`paneflow_git::worktree::close_teardown`). A worktree kept for any reason,
+(`paneflow_git::worktree::close_teardown`). Every removal, by teardown, by
+hand or by the keep limit, goes through
+`paneflow_git::worktree::snapshot_and_remove`: it snapshots uncommitted work,
+then makes up to six attempts 250 ms apart. On Windows, when another process
+holds the checkout (as its current directory, or through a file it keeps
+open), `git worktree remove --force` empties what it can, drops the worktree's
+registration, and fails on the folder. Once git no longer lists a worktree it
+listed before the first attempt, the next attempts delete the rest of the
+folder themselves instead of asking git again, and a removal that still fails
+reports git's first error. A worktree kept for any reason,
 automatic removal turned off included, is listed again by an open workspace
 (the one whose tab uses it, else one on the same repository, else the active
 one), so Settings still shows it and the keep limit still trims it. When no
