@@ -1588,7 +1588,7 @@ crate_licenses_metadata() {
     def dev($id): {pkg: $id, dep_kinds: [{kind: "dev"}]};
     ([pkg("paneflow-app"; "GPL-3.0-or-later"; []), pkg("paneflow-host"; "GPL-3.0-or-later"; []),
       pkg("paneflow-shim"; "GPL-3.0-or-later"; []), pkg("paneflow-ai-hook"; "GPL-3.0-or-later"; []),
-      pkg("paneflow-config"; "GPL-3.0-or-later"; [])]) as $members
+      pkg("paneflow-resume"; "GPL-3.0-or-later"; []), pkg("paneflow-config"; "GPL-3.0-or-later"; [])]) as $members
     | {
         workspace_members: [$members[].id],
         packages: ($members + [pkg("alpha"; "MIT"; []), pkg("alpha-twin"; "MIT"; []),
@@ -1599,6 +1599,7 @@ crate_licenses_metadata() {
           {id: "paneflow-host 1.0.0", deps: [normal("alpha-twin 1.0.0")]},
           {id: "paneflow-shim 1.0.0", deps: [normal("beta 1.0.0")]},
           {id: "paneflow-ai-hook 1.0.0", deps: [normal("gamma 1.0.0")]},
+          {id: "paneflow-resume 1.0.0", deps: [normal("paneflow-config 1.0.0")]},
           {id: "paneflow-config 1.0.0", deps: []},
           {id: "alpha 1.0.0", deps: []}, {id: "alpha-twin 1.0.0", deps: []},
           {id: "beta 1.0.0", deps: []}, {id: "gamma 1.0.0", deps: []},
