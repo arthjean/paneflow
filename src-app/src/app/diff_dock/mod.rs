@@ -108,12 +108,7 @@ impl PaneFlowApp {
     }
 
     fn diff_dock_defers_snapshot(&self) -> bool {
-        let picker = self.diff_dock.picker || self.diff_dock.diff_tabs.is_empty();
-        picker
-            || matches!(
-                self.diff_dock.diff_tabs.get(self.diff_dock.diff_active_tab),
-                Some(DiffDockTab::Browser(_))
-            )
+        self.diff_dock.picker || self.diff_dock.diff_tabs.is_empty()
     }
 
     pub(crate) fn dismiss_diff_dock_panel(&mut self, cx: &mut Context<Self>) {
@@ -498,17 +493,6 @@ impl PaneFlowApp {
         });
         let (toolbar, body) = match tabs.get(active) {
             Some(DiffDockTab::Terminal(terminal)) => (None, terminal.clone().into_any_element()),
-            Some(DiffDockTab::Browser(view)) => {
-                view.update(cx, |view, _| view.set_corners(gpui::Corners::default()));
-                (
-                    None,
-                    crate::ui_primitives::view_cache::cached_view(
-                        view.clone(),
-                        gpui::StyleRefinement::default().size_full(),
-                    )
-                    .into_any_element(),
-                )
-            }
             Some(DiffDockTab::PendingFile) => (
                 Some(render_diff_file_header(
                     self.render_dock_crumbs(None, ui, cx),

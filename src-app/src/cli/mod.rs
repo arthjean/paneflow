@@ -5,7 +5,6 @@ use serde_json::Value;
 
 pub(crate) mod api_cmd;
 mod ask_cmd;
-mod browser_cmd;
 mod config_cmd;
 mod control_cmds;
 mod do_cmd;
@@ -63,7 +62,6 @@ const VERBS: &[&str] = &[
     "sessions",
     "events",
     "agent",
-    "browser",
     "list_panes",
     "read_pane",
     "search_pane",
@@ -220,10 +218,6 @@ enum Commands {
         about = "Reload or check init.lua, the Lua configuration the worker runs"
     )]
     Config(config_cmd::ConfigCommand),
-    #[command(
-        about = "Open, read and drive the browser tabs of the Paneflow window; page text is framed as untrusted output when printed to a program (--raw for plain output)"
-    )]
-    Browser(browser_cmd::BrowserArgs),
     #[command(
         subcommand,
         about = "List or revoke the grants agents in panes hold over Paneflow"
@@ -701,16 +695,6 @@ pub fn run() -> i32 {
         };
     }
 
-    if let Commands::Browser(command) = command {
-        return match browser_cmd::run(command) {
-            Ok(code) => code,
-            Err(e) => {
-                eprintln!("paneflow: {}", e.message);
-                e.code
-            }
-        };
-    }
-
     if let Commands::Grants(command) = command {
         return match grants_cmd::run(command) {
             Ok(code) => code,
@@ -1118,7 +1102,6 @@ fn dispatch(command: Commands, client: &CliTransport) -> Result<i32, CliError> {
         Commands::Do(args) => Ok(do_cmd::run(args)),
         Commands::Actions { json } => config_cmd::actions(json),
         Commands::Config(command) => config_cmd::run(command),
-        Commands::Browser(command) => browser_cmd::run(command),
         Commands::Grants(command) => grants_cmd::run(command),
         Commands::Host(command) => host_cmd::run(command),
         Commands::Serve(command) => serve_cmd::run(command),

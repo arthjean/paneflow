@@ -2546,7 +2546,6 @@ name = "gpui_wgpu"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "ash",
  "bytemuck",
  "collections",
  "cosmic-text",
@@ -2573,6 +2572,7 @@ dependencies = [
 [[package]]
 name = "gpui_windows"
 version = "0.1.0"
+source = "git+https://github.com/zed-industries/zed?rev=c016f436e60bfa5105de53837935e9de94eb0867#c016f436e60bfa5105de53837935e9de94eb0867"
 dependencies = [
  "accesskit",
  "accesskit_windows",
@@ -4200,7 +4200,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "180788110936d59bab6bd83b6060ffdfffb3b922ba1396b312ae795e1de9d81d"
 dependencies = [
  "bitflags 2.13.1",
- "libc",
  "objc2 0.6.4",
  "objc2-core-foundation",
 ]
@@ -4485,7 +4484,6 @@ dependencies = [
  "gpui_apple",
  "gpui_platform",
  "gpui_wgpu",
- "gpui_windows",
  "ignore",
  "image",
  "imara-diff",
@@ -4501,17 +4499,11 @@ dependencies = [
  "notify",
  "notify-rust",
  "objc",
- "objc2-core-foundation",
- "objc2-core-video",
  "objc2-metal 0.3.2",
  "open",
  "paneflow-agent-config",
  "paneflow-agent-integrations",
  "paneflow-api",
- "paneflow-browser-client",
- "paneflow-browser-control",
- "paneflow-browser-proto",
- "paneflow-browser-runtime",
  "paneflow-config",
  "paneflow-dock-tile",
  "paneflow-git",
@@ -4523,7 +4515,6 @@ dependencies = [
  "paneflow-layout",
  "paneflow-lsp",
  "paneflow-minisign",
- "paneflow-packagekit",
  "paneflow-peer",
  "paneflow-process",
  "paneflow-program-resume",
@@ -4579,7 +4570,6 @@ dependencies = [
  "uuid",
  "wayland-client",
  "wayland-protocols",
- "wayland-server",
  "which",
  "widestring",
  "win32job",
@@ -4588,70 +4578,6 @@ dependencies = [
  "windows-sys 0.59.0",
  "winresource",
  "zbus",
-]
-
-[[package]]
-name = "paneflow-browser-client"
-version = "0.20.0"
-dependencies = [
- "libc",
- "log",
- "objc2-core-foundation",
- "objc2-io-surface",
- "paneflow-browser-proto",
- "paneflow-browser-runtime",
- "paneflow-home",
- "paneflow-peer",
- "serde_json",
- "tempfile",
- "windows-sys 0.59.0",
-]
-
-[[package]]
-name = "paneflow-browser-control"
-version = "0.20.0"
-dependencies = [
- "log",
- "paneflow-api",
- "paneflow-browser-client",
- "paneflow-browser-proto",
- "paneflow-browser-runtime",
- "serde",
- "serde_json",
- "tempfile",
- "url",
-]
-
-[[package]]
-name = "paneflow-browser-proto"
-version = "0.20.0"
-dependencies = [
- "mach2",
- "serde",
- "serde_json",
- "thiserror 2.0.20",
- "toml 0.8.23",
- "url",
- "windows-sys 0.59.0",
-]
-
-[[package]]
-name = "paneflow-browser-runtime"
-version = "0.20.0"
-dependencies = [
- "log",
- "minisign",
- "paneflow-home",
- "paneflow-minisign",
- "ruzstd",
- "semver",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "tar",
- "tempfile",
- "thiserror 2.0.20",
- "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -4834,15 +4760,6 @@ version = "0.1.0"
 dependencies = [
  "minisign",
  "minisign-verify",
-]
-
-[[package]]
-name = "paneflow-packagekit"
-version = "0.20.0"
-dependencies = [
- "log",
- "thiserror 2.0.20",
- "zbus",
 ]
 
 [[package]]
@@ -7822,7 +7739,6 @@ dependencies = [
  "wayland-backend",
  "wayland-client",
  "wayland-scanner",
- "wayland-server",
 ]
 
 [[package]]
@@ -7860,19 +7776,6 @@ dependencies = [
  "proc-macro2",
  "quick-xml",
  "quote",
-]
-
-[[package]]
-name = "wayland-server"
-version = "0.31.14"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0dde9c29be0f723a573977de51ee455bf3dfa03652730a74f9dd3b337e374d75"
-dependencies = [
- "bitflags 2.13.1",
- "downcast-rs",
- "rustix",
- "wayland-backend",
- "wayland-scanner",
 ]
 
 [[package]]

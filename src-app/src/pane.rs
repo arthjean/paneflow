@@ -29,7 +29,6 @@ use crate::terminal::{TerminalEvent, TerminalView};
 pub enum PaneSurface {
     Terminal(Entity<TerminalView>),
     Markdown(Entity<MarkdownView>),
-    Browser(Entity<crate::browser::BrowserView>),
 }
 
 impl PaneSurface {
@@ -37,13 +36,12 @@ impl PaneSurface {
         match self {
             Self::Terminal(view) => view.entity_id().as_u64(),
             Self::Markdown(view) => view.entity_id().as_u64(),
-            Self::Browser(view) => view.entity_id().as_u64(),
         }
     }
     pub fn as_terminal(&self) -> Option<&Entity<TerminalView>> {
         match self {
             PaneSurface::Terminal(t) => Some(t),
-            PaneSurface::Markdown(_) | PaneSurface::Browser(_) => None,
+            PaneSurface::Markdown(_) => None,
         }
     }
 
@@ -51,7 +49,6 @@ impl PaneSurface {
         match self {
             PaneSurface::Terminal(_) => "icons/terminal.svg",
             PaneSurface::Markdown(_) => "icons/file-text.svg",
-            PaneSurface::Browser(_) => "icons/world.svg",
         }
     }
 }
@@ -125,27 +122,6 @@ impl CardShape {
             Self::Squircle(radius) => squircle_fill(radius, color),
             Self::Flush(edges) => crate::layout::flush_fill(edges, color).into_any_element(),
             Self::Morph { radii, .. } => squircle_corners_fill(radii, color),
-        }
-    }
-
-    pub(crate) fn page_corners(self) -> gpui::Corners<Pixels> {
-        match self {
-            Self::Squircle(radius) => gpui::Corners {
-                top_left: px(0.),
-                top_right: px(0.),
-                bottom_right: radius,
-                bottom_left: radius,
-            },
-            Self::Flush(edges) => gpui::Corners {
-                top_left: px(0.),
-                top_right: px(0.),
-                ..crate::layout::flush_corner_radii(edges)
-            },
-            Self::Morph { radii, .. } => gpui::Corners {
-                top_left: px(0.),
-                top_right: px(0.),
-                ..radii
-            },
         }
     }
 
@@ -1130,8 +1106,6 @@ impl Pane {
             | TerminalEvent::Notice(_)
             | TerminalEvent::OpenMarkdownPath(_)
             | TerminalEvent::OpenCodePath { .. }
-            | TerminalEvent::OpenInBrowser { .. }
-            | TerminalEvent::LinkMenu { .. }
             | TerminalEvent::PickCodePath { .. }
             | TerminalEvent::TreeFileDropped { .. }
             | TerminalEvent::FontZoomChanged
@@ -1148,7 +1122,6 @@ impl Pane {
     fn surface_full_title(surface: &PaneSurface, cx: &App) -> String {
         match surface {
             PaneSurface::Markdown(md) => md.read(cx).title().to_string(),
-            PaneSurface::Browser(view) => view.read(cx).title(),
             PaneSurface::Terminal(t) => Self::terminal_surface_full_title(t, cx),
         }
     }
@@ -1156,7 +1129,6 @@ impl Pane {
     fn surface_title(surface: &PaneSurface, cx: &App) -> String {
         let raw = match surface {
             PaneSurface::Markdown(md) => md.read(cx).title().to_string(),
-            PaneSurface::Browser(view) => view.read(cx).title(),
             PaneSurface::Terminal(t) => Self::terminal_surface_title(t, cx),
         };
         truncate_surface_title(&raw)
@@ -2254,7 +2226,6 @@ impl Focusable for Pane {
         match self.surface() {
             PaneSurface::Terminal(t) => t.read(cx).focus_handle(cx),
             PaneSurface::Markdown(m) => m.read(cx).focus_handle(cx),
-            PaneSurface::Browser(view) => view.read(cx).focus_handle(cx),
         }
     }
 }
@@ -2273,12 +2244,6 @@ impl Render for Pane {
                     .into_any_element()
             }
             PaneSurface::Markdown(m) => m.clone().into_any_element(),
-            PaneSurface::Browser(view) => {
-                let corners = self.card_shape().page_corners();
-                view.update(cx, |view, _| view.set_corners(corners));
-                crate::ui_primitives::view_cache::cached_view(view.clone(), cached_surface_style())
-                    .into_any_element()
-            }
         };
         let theme = crate::theme::active_theme();
         let card_background = pane_card_background(&theme, self.backdrop, terminal_selected);

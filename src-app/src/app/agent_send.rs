@@ -329,7 +329,7 @@ impl PaneFlowApp {
         self.prefill_agent(surface_id, &text, Some(origin), window, cx);
     }
 
-    pub(crate) fn prefill_agent(
+    fn prefill_agent(
         &mut self,
         surface_id: u64,
         text: &str,

@@ -94,9 +94,6 @@ actions!(
         InsertPath,
         ForkConversation,
         AcceptConversationNotice,
-        DismissConversationNotice,
-        ToggleDevTools,
-        ShowDevToolsConsole,
-        InspectElement
+        DismissConversationNotice
     ]
 );

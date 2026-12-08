@@ -106,11 +106,6 @@ paneflow-lsp = { workspace = true }
 # existing IPC socket and exit before any GPUI init.
 paneflow-ipc-client = { workspace = true }
 paneflow-api.workspace = true
-paneflow-browser-client.workspace = true
-paneflow-browser-control.workspace = true
-paneflow-browser-runtime.workspace = true
-paneflow-packagekit.workspace = true
-paneflow-browser-proto.workspace = true
 paneflow-script.workspace = true
 # File system watcher (OS-native: inotify/FSEvents/ReadDirectoryChanges)
 notify = "7"
@@ -333,18 +328,6 @@ objc2-metal = { version = "0.3.2", default-features = false, features = [
     "std",
     "MTLDevice",
 ] }
-# The browser's GPU frames arrive as IOSurfaces from the browser host; the
-# window wraps each in a CVPixelBuffer that GPUI's `paint_surface` draws.
-objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std"] }
-objc2-core-video = { version = "0.3.2", default-features = false, features = [
-    "std",
-    "CVBuffer",
-    "CVImageBuffer",
-    "CVPixelBuffer",
-    "CVPixelBufferIOSurface",
-    "CVReturn",
-    "objc2-io-surface",
-] }
 # The app writes the chosen app icon where the Dock tile plug-in of the bundle
 # reads it, so the Dock keeps that icon while Paneflow is closed.
 paneflow-dock-tile = { path = "../crates/paneflow-dock-tile" }
@@ -359,9 +342,6 @@ paneflow-dock-tile = { path = "../crates/paneflow-dock-tile" }
 #     command line for dev-server detection (`workspace/ports.rs`).
 [target.'cfg(windows)'.dependencies]
 raw-window-handle = "0.6"
-# The external-texture seam of vendor/gpui_windows presents the browser's
-# shared D3D11 textures; gpui_platform already depends on this crate.
-gpui_windows = { git = "https://github.com/zed-industries/zed", rev = "c016f436e60bfa5105de53837935e9de94eb0867" }
 windows-sys = { version = "0.59", features = [
     "Win32_System_Threading",
     "Win32_Foundation",
@@ -466,11 +446,6 @@ gpui_wgpu = { git = "https://github.com/zed-industries/zed", rev = "c016f436e60b
 # ones an adapter without dual-source blending never compiles. Upstream's own
 # naga tests live in vendor/gpui_wgpu, which no workspace test run reaches.
 naga = { git = "https://github.com/gfx-rs/wgpu", rev = "cddb2f5d80dc0009b2ef6767635140cacf90a007", features = ["wgsl-in"] }
-# The browser's Wayland subsurface is tested against an in-process compositor
-# (`browser/subsurface/test_compositor.rs`) that records the requests the
-# presenter sends and answers like a compositor, so CI needs no display.
-wayland-server = "0.31"
-wayland-protocols = { version = "0.32.12", features = ["client", "staging", "server"] }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 # The CoreText text system on its own: `MacPlatform::new` asserts the main

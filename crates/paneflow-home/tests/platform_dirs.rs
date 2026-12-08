@@ -16,7 +16,6 @@ const ALLOWED_FILES: &[&str] = &[
     "crates/paneflow-home/src/lib.rs",
     "crates/paneflow-home/src/endpoint.rs",
     "crates/paneflow-agent-integrations/src/legacy_mcp.rs",
-    "crates/paneflow-browser-host/tests/profiles.rs",
     "src-app/src/app_icon/shortcut.rs",
     "src-app/src/runtime_paths.rs",
 ];

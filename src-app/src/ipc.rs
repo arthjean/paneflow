@@ -1429,8 +1429,7 @@ fn dispatch_to_gpui(
 ) -> Value {
     let (resp_tx, resp_rx) = mpsc::channel();
     let state = Arc::new(RequestState::default());
-    let started_reply_timeout =
-        paneflow_api::methods::config::window_reply_deadline(&method, IPC_STARTED_REPLY_TIMEOUT);
+    let started_reply_timeout = IPC_STARTED_REPLY_TIMEOUT;
     let ipc_req = IpcRequest {
         method,
         params,
@@ -2616,23 +2615,6 @@ mod caller_identity_tests {
         serde_json::from_str(&line).expect("a JSON reply")
     }
 
-    const BROWSER_REQUEST_TEST: &str =
-        "ipc::caller_identity_tests::send_the_window_socket_a_browser_request_from_this_pane";
-
-    #[test]
-    #[ignore = "runs inside a pane of the parent test"]
-    fn send_the_window_socket_a_browser_request_from_this_pane() {
-        let Some(path) = std::env::var_os(REQUEST_ENV) else {
-            return;
-        };
-        let reply = request_over(
-            std::path::Path::new(&path),
-            r#"{"jsonrpc":"2.0","id":1,"method":"browser.open","params":{"url":"http://127.0.0.1:5173/"}}"#,
-        );
-        println!("window reply {} end", reply["result"]);
-        std::thread::sleep(Duration::from_secs(30));
-    }
-
     #[test]
     #[ignore = "runs inside a pane of the parent test"]
     fn send_the_window_socket_a_request_from_this_pane() {
@@ -2775,66 +2757,6 @@ mod caller_identity_tests {
         assert!(open.gates.scripting && open.gates.orchestration);
         assert!(!open.gates.from_deprecated_environment);
         assert_eq!(open.params["scope_session"], session.as_str());
-    }
-
-    #[test]
-    fn a_pane_browser_call_is_refused_without_the_browser_right_and_reaches_the_engine_with_it() {
-        let (closed, session) = pane_request_from(
-            r#"{"ipc": {"scripting": false, "orchestration": false}}"#,
-            BROWSER_REQUEST_TEST,
-        );
-        assert_eq!(closed.method, "browser.open");
-        assert!(
-            matches!(&closed.caller, paneflow_api::Principal::Pane { session: caller, .. } if caller == session.as_str()),
-            "{:?}",
-            closed.caller
-        );
-        let gate = <paneflow_api::methods::browser::Open as paneflow_api::Method>::SPEC.gate;
-        let refusal = crate::app::ipc_handler::gate_refusal(gate, closed.gates)
-            .expect("no browser right refuses the call");
-        assert_eq!(refusal.code, -32601);
-        assert_eq!(
-            refusal.message,
-            paneflow_api::methods::browser::BROWSER_REFUSAL
-        );
-
-        let (open, session) =
-            pane_request_from(r#"{"ipc": {"scripting": true}}"#, BROWSER_REQUEST_TEST);
-        assert!(crate::app::ipc_handler::gate_refusal(gate, open.gates).is_none());
-        let home = tempfile::tempdir().expect("a home");
-        let mut config = paneflow_browser_client::HostConfig::for_home(home.path().to_path_buf());
-        config.binary = home.path().join("absent").join("paneflow-browser-host");
-        let (client, events) = paneflow_browser_client::BrowserClient::new(config);
-        let control = paneflow_browser_control::Control::new(
-            Arc::new(client),
-            events,
-            Arc::new(paneflow_browser_control::Refuse),
-            paneflow_browser_control::Limits::default(),
-        );
-        let context = paneflow_browser_control::CallContext {
-            identity: paneflow_browser_control::Identity::Agent {
-                session: session.to_string(),
-                agent: None,
-            },
-            workspace: paneflow_browser_proto::ProfileName::new(
-                paneflow_config::schema::WorkspaceId::new().to_string(),
-            )
-            .ok(),
-            visible: None,
-            live_sessions: None,
-        };
-        let reply = crate::browser_control::answer(&control, &open.method, open.params, &context);
-        let error = &reply[crate::app::ipc_handler::JSONRPC_ERROR_KEY];
-        assert_eq!(
-            error["code"],
-            paneflow_api::methods::browser::ERR_NOT_INSTALLED
-        );
-        assert!(
-            error["message"]
-                .as_str()
-                .is_some_and(|message| message.starts_with("The browser engine is not installed")),
-            "{error}"
-        );
     }
 
     #[test]

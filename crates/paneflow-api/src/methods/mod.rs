@@ -63,7 +63,6 @@ macro_rules! method {
     };
 }
 
-pub mod browser;
 pub mod config;
 #[cfg(debug_assertions)]
 pub mod debug;
@@ -253,7 +252,6 @@ pub fn window_declarations() -> Vec<Descriptor> {
         Descriptor::of::<system::Describe>(),
         Descriptor::of::<system::WhoAmI>(),
     ];
-    descriptors.extend(browser::declarations());
     #[cfg(debug_assertions)]
     descriptors.extend(debug::declarations());
     descriptors

@@ -190,7 +190,7 @@ impl PaneFlowApp {
                 markdown_search: view.read(cx).search_active(),
                 ..PaletteContext::default()
             },
-            Some(PaneSurface::Browser(_)) | None => PaletteContext::default(),
+            None => PaletteContext::default(),
         }
     }
 

@@ -1,2 +1,0 @@
-third_party/unrar	third_party_unrar|ComprDataIO|CmdExtract|RarVM
-third_party/fft2d	^(rdft2d|cdft2d|ddct2d|ddst2d|rdft2dsort|ddct8x8s|ddct16x16s)$
