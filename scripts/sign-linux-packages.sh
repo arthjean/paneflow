@@ -1,37 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-usage() {
+if [ "$#" -ne 1 ]; then
   echo "usage: sign-linux-packages.sh <rust-target-triple>" >&2
-  echo "       sign-linux-packages.sh --files <package.deb|package.rpm>..." >&2
-  echo "  signs and verifies target/<triple>/debian/*.deb and target/<triple>/generate-rpm/*.rpm, or the named packages" >&2
+  echo "  signs and verifies target/<triple>/debian/*.deb and target/<triple>/generate-rpm/*.rpm" >&2
   echo "  environment: GPG_PRIVATE_KEY, GPG_KEY_ID (40 hex), GPG_PASSPHRASE (may be empty), RELEASE_MODE (release or dry-run)" >&2
   exit 2
-}
-DEBS=()
-RPMS=()
-if [ "${1:-}" = "--files" ]; then
-  shift
-  [ "$#" -ge 1 ] || usage
-  for package in "$@"; do
-    [ -f "$package" ] || { echo "sign-linux-packages: no package at $package" >&2; exit 2; }
-    case "$package" in
-      *.deb) DEBS+=("$package") ;;
-      *.rpm) RPMS+=("$package") ;;
-      *) echo "sign-linux-packages: $package is neither a .deb nor a .rpm" >&2; exit 2 ;;
-    esac
-  done
-elif [ "$#" -eq 1 ]; then
-  TARGET="$1"
-  for deb in target/"${TARGET}"/debian/paneflow_*.deb; do
-    [ -f "$deb" ] && DEBS+=("$deb")
-  done
-  for rpm in target/"${TARGET}"/generate-rpm/paneflow-*.rpm; do
-    [ -f "$rpm" ] && RPMS+=("$rpm")
-  done
-else
-  usage
 fi
+TARGET="$1"
 RELEASE_MODE="${RELEASE_MODE:-release}"
 GITHUB_REF="${GITHUB_REF:-this ref}"
 
@@ -98,12 +74,14 @@ cat > "$HOME/.rpmmacros" <<RPMMACROS
     %{__plaintext_filename}
 RPMMACROS
 
-for deb in "${DEBS[@]}"; do
+for deb in target/"${TARGET}"/debian/paneflow_*.deb; do
+  [ -f "$deb" ] || continue
   echo "→ dpkg-sig --sign builder $deb"
   dpkg-sig -k "$GPG_KEY_ID" --sign builder "$deb"
 done
 
-for rpm in "${RPMS[@]}"; do
+for rpm in target/"${TARGET}"/generate-rpm/paneflow-*.rpm; do
+  [ -f "$rpm" ] || continue
   echo "→ rpmsign --addsign $rpm"
   rpmsign --addsign "$rpm"
 done
@@ -122,7 +100,8 @@ if ! rpm --dbpath "$RPM_DB" -qa 'gpg-pubkey*' | grep -qi "${KEY_SHORT}"; then
   exit 1
 fi
 echo "→ Imported gpg-pubkey-${KEY_SHORT} into isolated rpm DB at ${RPM_DB}"
-for deb in "${DEBS[@]}"; do
+for deb in target/"${TARGET}"/debian/paneflow_*.deb; do
+  [ -f "$deb" ] || continue
   echo "→ dpkg-sig --verify $deb"
   dpkg-sig --verify "$deb" | tee /tmp/dpkg-sig-verify.log
   if [ "${PIPESTATUS[0]}" -ne 0 ]; then
@@ -130,7 +109,8 @@ for deb in "${DEBS[@]}"; do
     exit 1
   fi
 done
-for rpm_path in "${RPMS[@]}"; do
+for rpm_path in target/"${TARGET}"/generate-rpm/paneflow-*.rpm; do
+  [ -f "$rpm_path" ] || continue
   echo "→ rpm --dbpath $RPM_DB --checksig -v $rpm_path"
   rpm --dbpath "$RPM_DB" --checksig -v "$rpm_path" | tee /tmp/rpm-checksig-verify.log
   if [ "${PIPESTATUS[0]}" -ne 0 ]; then
