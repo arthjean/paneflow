@@ -507,7 +507,7 @@ The container costs nothing measurable. `cargo build --release` took 13 min
 container adds about 10 s. In run 43182204818 `check-glibc-floor.sh` read
 2.35 as the highest glibc symbol version of `paneflow` on both targets, and
 2.34 for `paneflow-host` and the three helpers it embedded then (two since
-`paneflow-mcp` was removed).
+the MCP helper was removed).
 
 | Script | Arguments | Environment | What it does |
 |---|---|---|---|
