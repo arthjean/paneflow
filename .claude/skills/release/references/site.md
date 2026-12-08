@@ -19,7 +19,7 @@ Surfaces that move on every release:
 
 Surfaces that move when the release changed them:
 
-- `content/docs/configuration/schema*.mdx`: a row per new or changed key of `../paneflow/schemas/paneflow.schema.json` (`check:docs` enforces coverage). Port the text from `../paneflow/docs/user/configuration/schema.md`.
+- `content/docs/configuration/schema*.mdx`: a row per new or changed key of `../paneflow/schemas/paneflow.schema.json` (`check:docs` enforces coverage). Write each row from the key's `description` in that schema and from the code that reads it.
 - `content/docs/features*.mdx` and other docs pages whose described behavior changed. Trace each claim to the release ledger or `../paneflow/README.md`. Edit the EN source and its locale twins in the same commit, bump `dateModified`, keep `lastSyncedFrom`.
 - `src/lib/commands-reference.ts` for new keybinding actions.
 

@@ -42,21 +42,6 @@ mod tests {
         keys.iter().map(|key| (*key).to_string()).collect()
     }
 
-    fn assert_doc_mentions_property_keys(doc: &str, value: &serde_json::Value, context: &str) {
-        for key in value
-            .as_object()
-            .expect("expected schema properties")
-            .keys()
-        {
-            let bare = format!("`{key}`");
-            let nested = format!(".{key}`");
-            assert!(
-                doc.contains(&bare) || doc.contains(&nested),
-                "configuration docs do not mention public schema key {context}.{key}"
-            );
-        }
-    }
-
     #[test]
     fn public_json_schema_covers_every_config_field() {
         let config = PaneFlowConfig {
@@ -398,98 +383,6 @@ mod tests {
             ipc["additionalProperties"],
             serde_json::json!(true),
             "an unknown ipc key is ignored, not refused"
-        );
-    }
-
-    #[test]
-    fn public_configuration_schema_doc_mentions_schema_keys() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let schema_path = root.join("schemas/paneflow.schema.json");
-        let doc_path = root.join("docs/user/configuration/schema.md");
-        let schema: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(schema_path).unwrap()).unwrap();
-        let doc = std::fs::read_to_string(doc_path).unwrap();
-
-        assert_doc_mentions_property_keys(&doc, &schema["properties"], "top-level");
-        assert_doc_mentions_property_keys(
-            &doc,
-            &schema["properties"]["terminal"]["properties"],
-            "terminal",
-        );
-        assert_doc_mentions_property_keys(
-            &doc,
-            &schema["properties"]["agent_panel"]["properties"],
-            "agent_panel",
-        );
-        assert_doc_mentions_property_keys(
-            &doc,
-            &schema["properties"]["agents"]["properties"],
-            "agents",
-        );
-        assert_doc_mentions_property_keys(
-            &doc,
-            &schema["properties"]["usage"]["properties"],
-            "usage",
-        );
-        assert_doc_mentions_property_keys(
-            &doc,
-            &schema["properties"]["sidebar_show"]["properties"],
-            "sidebar_show",
-        );
-        assert!(
-            schema["properties"]["editor"]["properties"]
-                .get("semantic_tokens")
-                .is_some()
-                && doc.contains("`semantic_tokens`"),
-            "the schema and the docs describe editor.semantic_tokens"
-        );
-        assert_doc_mentions_property_keys(
-            &doc,
-            &schema["definitions"]["languageServer"]["properties"],
-            "languageServer",
-        );
-        assert!(
-            doc.contains("\"gopls\": {")
-                && doc.contains("\"settings\": { \"semanticTokens\": true }"),
-            "the language_servers docs show a gopls entry with semanticTokens in its settings"
-        );
-        assert_doc_mentions_property_keys(
-            &doc,
-            &schema["definitions"]["commandDefinition"]["properties"],
-            "commandDefinition",
-        );
-        assert_doc_mentions_property_keys(
-            &doc,
-            &schema["definitions"]["workspaceDefinition"]["properties"],
-            "workspaceDefinition",
-        );
-        assert_doc_mentions_property_keys(
-            &doc,
-            &schema["definitions"]["layoutNode"]["oneOf"][0]["properties"],
-            "paneLayoutNode",
-        );
-        assert_doc_mentions_property_keys(
-            &doc,
-            &schema["definitions"]["layoutNode"]["oneOf"][1]["properties"],
-            "splitLayoutNode",
-        );
-        assert_doc_mentions_property_keys(
-            &doc,
-            &schema["definitions"]["surface"]["properties"],
-            "surface",
-        );
-
-        assert!(
-            doc.contains("| `font_size` | number/null | `13.0` |"),
-            "configuration docs must publish the runtime font_size default"
-        );
-        assert!(
-            doc.contains("| `line_height` | number/null | `1.0` |"),
-            "configuration docs must publish the runtime line_height default"
-        );
-        assert!(
-            doc.contains("Windows: configured -> `pwsh.exe` -> `powershell.exe`"),
-            "configuration docs must describe the Windows shell fallback chain"
         );
     }
 

@@ -350,7 +350,7 @@ changes.
 | Per-platform signing runbooks | [docs/release/linux-signing.md](docs/release/linux-signing.md), [docs/release/macos-signing.md](docs/release/macos-signing.md), [docs/release/windows-signing.md](docs/release/windows-signing.md) |
 | libghostty engine build and qualification per platform | [docs/release/libghostty-linux.md](docs/release/libghostty-linux.md), [docs/release/macos-libghostty.md](docs/release/macos-libghostty.md), [docs/release/windows-libghostty.md](docs/release/windows-libghostty.md) |
 | Rust toolchain pin | [docs/release/rustfmt.md](docs/release/rustfmt.md) |
-| Public user docs, a mirror of paneflow.dev/docs synced from the site repo | [docs/user/](docs/user/README.md) |
+| Public user docs, written by hand in the private site repository | [paneflow.dev/docs](https://paneflow.dev/docs) |
 
 Everything per-user lives under one directory (R1.5), `~/.paneflow`
 (`%USERPROFILE%\.paneflow` on Windows, `~/.paneflow-dev` for debug builds,

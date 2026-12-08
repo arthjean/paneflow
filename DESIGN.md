@@ -24,7 +24,7 @@ share a lineage, not a stylesheet.
 | `ARCHITECTURE.md` | Thread model, render pipeline, why the render thread never blocks |
 | `src-app/src/theme/` | Concrete palette values for the eight bundled variants |
 | `src-app/src/ui_primitives.rs`, `src-app/src/settings/components.rs`, `src-app/src/app/constants.rs` | The shared primitives and constants every surface must consume |
-| `docs/user/` | User-facing vocabulary (Agents, Workspaces, Settings pages) |
+| [paneflow.dev/docs](https://paneflow.dev/docs) | User-facing vocabulary (Agents, Workspaces, Settings pages) |
 
 When sources disagree: product intent wins, then a **Canonical** rule here,
 then the shared primitives, then any local render code. A visual change that
@@ -73,7 +73,7 @@ history names them:
 | Influence | What Paneflow took from it | Evidence |
 | --- | --- | --- |
 | Codex app (OpenAI) | The material language of the shell: one slightly brighter translucent highlight for hover and selection, no drop shadows, inline Settings that replace the main panel, the select, toggle, and card primitives, the sectioned sidebar rail | `refactor(ui): unify chrome on the Codex material language`, `feat(settings): shared Codex-style select, toggle, and card primitives`, `feat(settings): embed Codex-style inline settings`, `feat(theme): restore PaneFlow Light with a Codex-style light shell`, changelog 0.5.4 |
-| Cursor | The diff dock chrome: file tabs as chips, the toolbar rail skin, the changes sidebar hierarchy, the compact graphite sidebar and pale blue accent of the Cursor preset | `feat(diff-dock): Cursor-style chrome and retire the Agents environment card`, `refactor(diff-dock): give the toolbar chips the sidebar rail skin`, `docs/user/themes.md` |
+| Cursor | The diff dock chrome: file tabs as chips, the toolbar rail skin, the changes sidebar hierarchy, the compact graphite sidebar and pale blue accent of the Cursor preset | `feat(diff-dock): Cursor-style chrome and retire the Agents environment card`, `refactor(diff-dock): give the toolbar chips the sidebar rail skin` |
 | T3 Code | The Changes surface of the diff dock: the 540 px dock, the list surface picker, the toolbar, and the geometry, tints and status icons of its diff view, which renders with `@pierre/diffs` | `src-app/src/diff/element.rs`, `src-app/src/app/diff_dock/surface_picker.rs`, `THIRD_PARTY_NOTICES.md` |
 | Native window systems | Mica on Windows 11, the AppKit sidebar material on macOS, client-side decorations with platform caption glyphs | `feat(chrome): native compositor blur backdrop on Linux and macOS`, `feat(window-chrome): native Win11 caption glyphs in light and dark`, `feat(macos): add sidebar material setting` |
 

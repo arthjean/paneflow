@@ -58,7 +58,7 @@ From inside a pane, reads and writes stay in that pane's workspace. `paneflow re
 
 Upgrading from a version that shipped `paneflow mcp` removes the `paneflow` MCP server entries Paneflow wrote into your agents' configs on the first start. `paneflow mcp uninstall` removes them by hand.
 
-[Scripting docs →](docs/user/scripting.md)
+[Scripting docs →](https://paneflow.dev/docs/scripting)
 
 ### 3. Coordinate a fleet
 
@@ -74,13 +74,13 @@ paneflow watch --type ai.stop
 
 `paneflow up` spawns a declarative workspace. `paneflow flow run` executes the steps you define in `flow.toml`: spawn panes or send text, order steps through dependencies, wait for readiness patterns, and capture output. Launching panes with commands or prompts requires `PANEFLOW_IPC_ORCHESTRATION=1` or `PANEFLOW_IPC_SCRIPTING=1`. Prompt submission remains explicit and permission-gated.
 
-[Conductor docs →](docs/user/conductor.md)
+[Conductor docs →](https://paneflow.dev/docs/conductor)
 
 ### 4. Configure
 
 Themes, shell, keybindings, and shortcuts live in `~/.paneflow/paneflow.json` (`%USERPROFILE%\.paneflow` on Windows) and hot-reload while the app runs. Everything is also editable in Settings.
 
-[Learn more →](docs/user/configuration.md)
+[Learn more →](https://paneflow.dev/docs/configuration/schema)
 
 ## Keep sessions running
 

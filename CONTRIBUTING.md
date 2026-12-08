@@ -191,9 +191,8 @@ describes. `AGENTS.md`, `ARCHITECTURE.md`, and `DESIGN.md` live in this
 repository; the CLI's help text lives in its `#[command]` and `#[arg]`
 attributes.
 
-The user manual at [paneflow.dev/docs](https://paneflow.dev/docs) is built from
-a private repository. `docs/user/` is a generated mirror of it: do not edit it.
-When your change makes a manual page wrong or incomplete, add a `## Docs`
+The user manual at [paneflow.dev/docs](https://paneflow.dev/docs) is written
+in a private repository, not in this one. When your change makes a manual page wrong or incomplete, add a `## Docs`
 section to the pull request description with the exact change each page
 needs, and a maintainer makes it:
 

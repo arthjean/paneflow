@@ -2271,7 +2271,7 @@ image, never a same-named host elsewhere. The 0.16 updater starts `msiexec` with
 the host still serving and Restart Manager enabled, and Restart Manager cannot
 close a windowless process, so without that action the upgrade stalls on error
 1611. User-facing recovery choices are documented in
-[Persistent sessions and updates](docs/persistent-sessions.md).
+[Upgrading](https://paneflow.dev/docs/upgrading#what-restarts).
 
 ## Telemetry (opt-in, fail-closed)
 
@@ -2301,7 +2301,7 @@ other two platforms:
 Linux, macOS Apple Silicon, and Windows x64 ship as release artifacts today.
 macOS Intel and Windows ARM64 are not in the current release matrix; see
 [`README.md`](README.md#install) and
-[`docs/user/installation/windows.md`](docs/user/installation/windows.md) for
+[the Windows guide](https://paneflow.dev/docs/platforms/windows) for
 the support matrix.
 
 ## Performance discipline

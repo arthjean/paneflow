@@ -109,7 +109,6 @@ jobs:
               - '.config/nextest.toml'
               - 'assets/PaneFlow.ico'
               - 'packaging/wix/main.wxs'
-              - 'docs/user/configuration/schema.md'
               - 'scripts/generate-file-icons.ts'
             ci:
               - '.github/workflows/**'

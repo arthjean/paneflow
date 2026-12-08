@@ -89,8 +89,8 @@ thank-you at most; skip restating the reviewer's comment.
 `AGENTS.md` holds rules for agents, `ARCHITECTURE.md` how the code works, and
 `DESIGN.md` the visual rules. Edit the one that owns the fact, in the same
 pull request as the behavior it describes, and keep each fact in one place.
-`docs/user/` is a generated mirror of the manual: never edit it; describe the
-change in the pull request's Docs section instead.
+The user manual at paneflow.dev/docs lives in a private repository: describe
+the change it needs in the pull request's Docs section.
 
 ## Before you post
 

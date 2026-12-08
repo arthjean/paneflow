@@ -12,17 +12,15 @@ const PATTERNS: [&str; 4] = [
     "mcp_config",
 ];
 
-const UNBOUNDED: [&str; 6] = [
+const UNBOUNDED: [&str; 5] = [
     "CHANGELOG.md",
     "assets/io.github.arthurdev44.paneflow.metainfo.xml",
     "tasks/",
     "docs/release/qualification/",
-    "docs/user/blog/",
     "src-app/tests/mcp_bridge_is_gone.rs",
 ];
 
-const BUDGETED: [(&str, usize); 12] = [
-    ("docs/user/README.md", 1),
+const BUDGETED: [(&str, usize); 11] = [
     ("crates/paneflow-agent-integrations/src/legacy_mcp.rs", 13),
     ("crates/paneflow-agent-integrations/src/integrations.rs", 4),
     (
@@ -147,7 +145,7 @@ fn every_allowlisted_file_still_exists_and_still_needs_its_budget() {
 fn a_new_file_that_documents_the_removed_install_command_fails_naming_it() {
     let files = vec![
         (
-            "docs/user/new-guide.md".to_string(),
+            "docs/new-guide.md".to_string(),
             "Run Paneflow MCP Install to connect your agent.\n".to_string(),
         ),
         (
@@ -158,7 +156,7 @@ fn a_new_file_that_documents_the_removed_install_command_fails_naming_it() {
     ];
     let found = offenders(&files);
     assert_eq!(found.len(), 1, "{found:?}");
-    assert!(found[0].starts_with("docs/user/new-guide.md:"), "{found:?}");
+    assert!(found[0].starts_with("docs/new-guide.md:"), "{found:?}");
 }
 
 #[test]
