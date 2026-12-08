@@ -126,8 +126,7 @@ gpg --list-keys paneflow-release@paneflow.dev
 ## 3. Verify a `.deb` signature
 
 The release pipeline signs every `paneflow` `.deb` with `dpkg-sig`
-(US-017). The browser runtime package (`paneflow-browser-runtime`) is not
-`dpkg-sig` signed. The matching verifier is the same tool:
+(US-017). The matching verifier is the same tool:
 
 ```bash
 sudo apt-get install -y dpkg-sig

@@ -39,13 +39,8 @@ forces a sooner bump).
    cargo fmt --all
    cargo clippy --workspace --all-targets --locked -- -D warnings
    cargo nextest run --workspace --locked --profile ci
-   HOST=crates/paneflow-browser-host/Cargo.toml
-   cargo fmt --manifest-path "$HOST"
-   cargo clippy --manifest-path "$HOST" --all-targets --locked -- -D warnings
    ```
 
-   The browser host is not a member of the workspace, so `--workspace` skips
-   it, and CI checks its formatting and lints against its own manifest.
    `cargo fmt --all` also formats the path dependencies outside the
    workspace, which the `Windows x86_64 libghostty check` job checks with
    `cargo fmt --all --check`.
@@ -57,8 +52,7 @@ forces a sooner bump).
    `cargo fmt --check`.
 4. Update the pin and workflow inputs in the same commit:
    - `rust-toolchain.toml` -> `channel = "<new-version>"`
-   - `Cargo.toml` and `crates/paneflow-browser-host/Cargo.toml` ->
-     `rust-version = "<new-version>"`
+   - `Cargo.toml` -> `rust-version = "<new-version>"`
    - `.github/workflows/*.yml` -> every `toolchain: "<new-version>"`, except
      the two exempt steps above
    - `README.md`, `CONTRIBUTING.md`, `AGENTS.md` and this file's prose

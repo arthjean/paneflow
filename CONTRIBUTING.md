@@ -41,8 +41,7 @@ scripts/dev.sh
 build links, after checking them against `native/libghostty/manifest.toml`.
 Without them the build fails. On Windows, run `scripts/fetch-libghostty.ps1`
 and `scripts/dev.ps1` in PowerShell 7; `dev.ps1` also fetches the pinned
-ConPTY runtime. The browser host needs a separate CEF archive from
-`scripts/fetch-cef.sh` only when you work on it.
+ConPTY runtime.
 
 `scripts/dev.sh` builds the app and its session host and runs the window. A
 debug build keeps its state in `~/.paneflow-dev`, apart from the installed
@@ -117,7 +116,7 @@ cargo nextest run --workspace --locked --profile ci
 `cargo test --workspace --locked` runs the same suite if you do not have
 `cargo-nextest`. Some changes need more: a dependency change needs
 `cargo deny check`, a workflow change needs `scripts/check-workflows.sh`, and
-the browser host and the sandbox have their own suites. The
+the sandbox has its own suites. The
 [gates section of AGENTS.md](AGENTS.md#gates-you-must-not-skip) lists each one
 and when it applies.
 
@@ -153,7 +152,7 @@ commit it ran on. These checks must pass before a pull request merges:
 
 | Check | What it covers |
 |---|---|
-| `tests_pass` | Style (fmt and clippy), the Linux x86_64 tests, the perf gates, the cargo-deny and zizmor audits, the macOS and Windows builds and render smokes, the Linux aarch64 build, and the browser jobs |
+| `tests_pass` | Style (fmt and clippy), the Linux x86_64 tests, the perf gates, the cargo-deny and zizmor audits, the macOS and Windows builds and render smokes, and the Linux aarch64 build |
 | `libghostty validation` | The Linux terminal engine when its inputs change: reproducible rebuild, bindings and ABI, fuzzing, and package smoke tests |
 | `libghostty macOS validation` | The same for macOS |
 | `libghostty Windows validation` | The same for Windows |
@@ -178,7 +177,7 @@ Every label belongs to one namespace. An issue or pull request carries one
 | `area:` | The part of Paneflow involved, such as `terminal`, `agents`, `sessions` or `git` |
 | `platform:` | Set only when the bug happens on one platform, such as `windows` or `linux/wayland` |
 | `severity:` | For bugs, from `S0` (users cannot work) to `S3` (papercut) |
-| `meta:` | `regression` (it used to work) or `upstream` (the defect is in GPUI, libghostty, CEF or an agent CLI) |
+| `meta:` | `regression` (it used to work) or `upstream` (the defect is in GPUI, libghostty or an agent CLI) |
 
 The bug report form adds `type: bug` and `state: needs triage`. Triage is
 complete once the issue has an `area:` label and, for a bug, a `severity:`
