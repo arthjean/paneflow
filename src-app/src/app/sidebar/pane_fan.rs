@@ -185,17 +185,43 @@ impl Element for AboveRowClips {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum FanAlert {
+    NeedsInput,
+    Errored,
+    Finished,
+}
+
+impl FanAlert {
+    pub(super) fn of(rank: super::agents::AgentRank) -> Option<Self> {
+        match rank {
+            super::agents::AgentRank::Blocked => Some(Self::NeedsInput),
+            super::agents::AgentRank::Errored => Some(Self::Errored),
+            super::agents::AgentRank::Done => Some(Self::Finished),
+            _ => None,
+        }
+    }
+
+    fn selector(self) -> &'static str {
+        match self {
+            Self::NeedsInput => "sidebar-pane-fan-needs-input-dot",
+            Self::Errored => "sidebar-pane-fan-errored-dot",
+            Self::Finished => "sidebar-pane-fan-done-dot",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct FanPane {
     pub(super) key: u64,
     pub(super) agent: Option<TerminalAgent>,
     pub(super) focused: bool,
-    pub(super) done: bool,
+    pub(super) alert: Option<FanAlert>,
 }
 
 pub(super) fn fan_order(panes: &[FanPane]) -> Vec<FanPane> {
     let mut ordered = panes.to_vec();
-    ordered.sort_by_key(|pane| (!pane.done, !pane.focused));
+    ordered.sort_by_key(|pane| (pane.alert.is_none(), pane.alert, !pane.focused));
     ordered.truncate(FAN_MAX_TILES);
     ordered
 }
@@ -478,8 +504,21 @@ impl FanShuffles {
 #[derive(Clone, Copy, Debug)]
 pub(super) struct FanStyle {
     pub(super) light: bool,
+    pub(super) needs_input: Hsla,
+    pub(super) errored: Hsla,
     pub(super) finished: Hsla,
     pub(super) dot_ring: Hsla,
+    pub(super) on_screen: bool,
+}
+
+impl FanStyle {
+    fn dot_color(self, alert: FanAlert) -> Hsla {
+        match alert {
+            FanAlert::NeedsInput => self.needs_input,
+            FanAlert::Errored => self.errored,
+            FanAlert::Finished => self.finished,
+        }
+    }
 }
 
 pub(super) fn render_pane_fan(fan: u64, panes: &[FanPane], style: FanStyle) -> AnyElement {
@@ -499,8 +538,8 @@ pub(super) fn render_pane_fan(fan: u64, panes: &[FanPane], style: FanStyle) -> A
     if moving {
         want_frame();
     }
-    let animate = !reduce_motion && hops_allowed();
-    let bounce = if animate && ordered.iter().any(|pane| pane.done) {
+    let animate = !reduce_motion && hops_allowed() && !style.on_screen;
+    let bounce = if animate && ordered.iter().any(|pane| pane.alert.is_some()) {
         mark_hop_drawn();
         let elapsed = animation_clock::animation_epoch().elapsed();
         if bouncing(elapsed) {
@@ -529,7 +568,11 @@ pub(super) fn render_pane_fan(fan: u64, panes: &[FanPane], style: FanStyle) -> A
 }
 
 fn fan_tile(pane: FanPane, card: ShownCard, bounce: Bounce, style: FanStyle) -> AnyElement {
-    let bounce = if pane.done { bounce } else { Bounce::REST };
+    let bounce = if pane.alert.is_some() {
+        bounce
+    } else {
+        Bounce::REST
+    };
     let stretch = bounce.stretch();
     let pose = card.pose;
     let width = pose.width * stretch.width;
@@ -554,7 +597,7 @@ fn fan_tile(pane: FanPane, card: ShownCard, bounce: Bounce, style: FanStyle) -> 
         .items_center()
         .justify_center()
         .child(art)
-        .when(pane.done, |tile| {
+        .when_some(pane.alert, |tile, alert| {
             tile.child(
                 div()
                     .absolute()
@@ -566,12 +609,12 @@ fn fan_tile(pane: FanPane, card: ShownCard, bounce: Bounce, style: FanStyle) -> 
                     .flex()
                     .items_center()
                     .justify_center()
-                    .debug_selector(|| "sidebar-pane-fan-done-dot".into())
+                    .debug_selector(move || alert.selector().into())
                     .child(
                         div()
                             .size(px(DONE_DOT_SIZE))
                             .rounded_full()
-                            .bg(style.finished),
+                            .bg(style.dot_color(alert)),
                     ),
             )
         })
@@ -587,7 +630,7 @@ mod tests {
             key: 0,
             agent: None,
             focused,
-            done,
+            alert: done.then_some(FanAlert::Finished),
         }
     }
 
@@ -608,9 +651,22 @@ mod tests {
         cx
     }
 
-    fn draw_fan(
+    fn test_style(on_screen: bool) -> FanStyle {
+        FanStyle {
+            light: false,
+            needs_input: gpui::yellow(),
+            errored: gpui::red(),
+            finished: gpui::blue(),
+            dot_ring: gpui::black(),
+            on_screen,
+        }
+    }
+
+    fn draw_fan_with(
         cx: &mut gpui::TestAppContext,
         panes: Vec<FanPane>,
+        style: FanStyle,
+        dot: &'static str,
     ) -> (
         Option<gpui::Bounds<gpui::Pixels>>,
         Option<gpui::Bounds<gpui::Pixels>>,
@@ -620,22 +676,25 @@ mod tests {
         let cx = draw_in_view(cx, move || {
             div()
                 .pt(px(8.))
-                .child(render_pane_fan(
-                    1,
-                    &panes,
-                    FanStyle {
-                        light: false,
-                        finished: gpui::blue(),
-                        dot_ring: gpui::black(),
-                    },
-                ))
+                .child(render_pane_fan(1, &panes, style))
                 .into_any_element()
         });
         (
             cx.debug_bounds("sidebar-pane-fan"),
-            cx.debug_bounds("sidebar-pane-fan-done-dot"),
+            cx.debug_bounds(dot),
             take_hop_drawn(),
         )
+    }
+
+    fn draw_fan(
+        cx: &mut gpui::TestAppContext,
+        panes: Vec<FanPane>,
+    ) -> (
+        Option<gpui::Bounds<gpui::Pixels>>,
+        Option<gpui::Bounds<gpui::Pixels>>,
+        bool,
+    ) {
+        draw_fan_with(cx, panes, test_style(false), "sidebar-pane-fan-done-dot")
     }
 
     #[gpui::test]
@@ -677,6 +736,77 @@ mod tests {
         assert!(fan.is_some());
         assert!(dot.is_none());
         assert!(!hops);
+    }
+
+    #[gpui::test]
+    fn a_pane_waiting_for_input_or_errored_wears_its_own_dot_and_hops_too(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        begin_sidebar_frame(true);
+        for (alert, dot) in [
+            (FanAlert::NeedsInput, "sidebar-pane-fan-needs-input-dot"),
+            (FanAlert::Errored, "sidebar-pane-fan-errored-dot"),
+        ] {
+            let waiting = FanPane {
+                alert: Some(alert),
+                ..pane(false, false)
+            };
+            let (_, shown, hops) =
+                draw_fan_with(cx, vec![pane(true, false), waiting], test_style(false), dot);
+            assert!(shown.is_some(), "{alert:?} wears its dot");
+            assert_eq!(hops, !crate::ui_primitives::reduce_motion(), "{alert:?}");
+        }
+        assert_eq!(
+            test_style(false).dot_color(FanAlert::NeedsInput),
+            gpui::yellow()
+        );
+        assert_eq!(test_style(false).dot_color(FanAlert::Errored), gpui::red());
+        assert_eq!(
+            test_style(false).dot_color(FanAlert::Finished),
+            gpui::blue()
+        );
+    }
+
+    #[gpui::test]
+    fn a_tab_on_screen_keeps_the_dot_but_stops_the_hop(cx: &mut gpui::TestAppContext) {
+        begin_sidebar_frame(true);
+        let waiting = FanPane {
+            alert: Some(FanAlert::NeedsInput),
+            ..pane(false, false)
+        };
+        let (_, dot, hops) = draw_fan_with(
+            cx,
+            vec![waiting],
+            test_style(true),
+            "sidebar-pane-fan-needs-input-dot",
+        );
+        assert!(dot.is_some());
+        assert!(!hops);
+    }
+
+    #[test]
+    fn a_pane_that_needs_input_leads_an_errored_one_which_leads_a_finished_one() {
+        let alerted = |alert| FanPane {
+            alert: Some(alert),
+            ..pane(false, false)
+        };
+        let ordered = fan_order(&[
+            pane(true, false),
+            alerted(FanAlert::Finished),
+            alerted(FanAlert::Errored),
+            alerted(FanAlert::NeedsInput),
+        ]);
+        let alerts: Vec<_> = ordered.iter().map(|pane| pane.alert).collect();
+        assert_eq!(
+            alerts,
+            [
+                Some(FanAlert::NeedsInput),
+                Some(FanAlert::Errored),
+                Some(FanAlert::Finished),
+                None
+            ]
+        );
+        assert!(ordered[3].focused);
     }
 
     #[gpui::test]
@@ -883,8 +1013,9 @@ mod tests {
             },
         ];
         let ordered = fan_order(&panes);
-        assert!(
-            ordered[0].done,
+        assert_eq!(
+            ordered[0].alert,
+            Some(FanAlert::Finished),
             "a card that finished behind the others comes to the front"
         );
         assert_eq!(ordered[1].agent, Some(TerminalAgent::ClaudeCode));
@@ -899,7 +1030,7 @@ mod tests {
         panes[9] = pane(true, false);
         let ordered = fan_order(&panes);
         assert_eq!(ordered.len(), FAN_MAX_TILES);
-        assert!(ordered[0].done);
+        assert!(ordered[0].alert.is_some());
         assert!(ordered[1].focused);
     }
 

@@ -98,13 +98,23 @@ impl PaneFlowApp {
             let key = pane.entity_id().as_u64();
             let focused = focused_pane == Some(pane.entity_id());
             let pane = pane.read(cx);
-            let mut done = false;
+            let mut alert = None;
             for terminal in pane.terminals() {
                 let surface_id = terminal.read(cx).surface_id();
                 surfaces.insert(surface_id);
-                done |= ws
+                let unread = ws
                     .agent_completion_notification
                     .is_unread_surface(surface_id);
+                let surface_alert = ws
+                    .agent_sessions
+                    .values()
+                    .filter(|session| session.surface_id == Some(surface_id))
+                    .filter_map(|session| {
+                        pane_fan::FanAlert::of(super::agents::AgentRank::of(session, unread))
+                    })
+                    .chain(unread.then_some(pane_fan::FanAlert::Finished))
+                    .min();
+                alert = alert.into_iter().chain(surface_alert).min();
                 if let Some(agent) = terminal.read(cx).terminal.detected_agent {
                     tab_agents.insert(agent.binary().to_string());
                 }
@@ -115,7 +125,7 @@ impl PaneFlowApp {
                     .active_terminal_opt()
                     .and_then(|active| active.read(cx).terminal.detected_agent),
                 focused,
-                done,
+                alert,
             });
         }
         let light = ui.base.l > 0.5;
@@ -127,8 +137,11 @@ impl PaneFlowApp {
                 &fan_panes,
                 pane_fan::FanStyle {
                     light,
+                    needs_input: crate::app::constants::sidebar_needs_input_color(),
+                    errored: ui.agent_error,
                     finished: crate::app::constants::sidebar_finished_color(),
                     dot_ring: if light { gpui::white() } else { ui.base },
+                    on_screen: is_active_tab && is_active_workspace,
                 },
             )
         });
