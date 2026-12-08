@@ -37,7 +37,7 @@ env:
   RUSTFLAGS: "-D warnings"
   # Line tables keep file and line in a panic backtrace and drop the rest of
   # the debug info, most of what a debug `target/` weighs. The rust-cache
-  # entries of this workflow share the repository's 10 GiB cache limit
+  # entries of this workflow share the repository's cache limit
   # with the one of `perf-ab.yml`.
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
@@ -195,7 +195,11 @@ jobs:
   # `persist-credentials: false` keeps the token out of the code they
   # build and run. `scripts/check-workflows.sh` refuses a rust-cache step
   # whose job does not prune, and `cache_budget` checks the result after
-  # every run on `main`.
+  # every run on `main`. Since 2026-12-08 the repository's limit is 20 GB,
+  # and storage past the free 10 GB is billed as it is used: with one
+  # entry per job the cache stays near 10 GB, and the extra room only
+  # holds the two generations of a lockfile change until each job prunes
+  # its old entry.
 
   check_style:
     name: Style (fmt + clippy)
