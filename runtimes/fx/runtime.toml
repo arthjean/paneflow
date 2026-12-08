@@ -8,6 +8,8 @@ platforms = ["linux", "macos"]
 order = 18
 icon_asset_path = "agents/fx.svg"
 icon_multicolor = false
+badge_icon_light = "icons/fx.svg"
+badge_icon_dark = "icons/fx-dark.svg"
 visibility_config_key = "fx_button_visible"
 
 [detection]

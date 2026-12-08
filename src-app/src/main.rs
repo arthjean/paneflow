@@ -30,6 +30,7 @@ mod color_emoji_raster;
 mod command_sessions;
 mod config_snapshot;
 mod config_writer;
+mod device_svg;
 mod diff;
 mod editor;
 use paneflow_launch::env_expand;

@@ -8,6 +8,8 @@ platforms = ["linux", "macos"]
 order = 5
 icon_asset_path = "agents/grok.svg"
 icon_multicolor = false
+badge_icon_light = "icons/grok.svg"
+badge_icon_dark = "icons/grok-dark.svg"
 visibility_config_key = "grok_button_visible"
 
 [detection]

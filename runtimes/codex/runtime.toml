@@ -8,6 +8,7 @@ platforms = ["linux", "macos", "windows"]
 order = 1
 icon_asset_path = "icons/codex.svg"
 icon_multicolor = false
+badge_tile = "#FFFFFF"
 visibility_config_key = "codex_button_visible"
 
 [detection]

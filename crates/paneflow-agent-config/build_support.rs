@@ -41,6 +41,14 @@ pub struct Display {
     pub tint: Option<String>,
     pub icon_asset_path: String,
     pub icon_multicolor: bool,
+    #[serde(default)]
+    pub badge_tile: Option<String>,
+    #[serde(default)]
+    pub badge_logo: Option<String>,
+    #[serde(default)]
+    pub badge_icon_light: Option<String>,
+    #[serde(default)]
+    pub badge_icon_dark: Option<String>,
     pub visibility_config_key: String,
     pub status_since: Option<String>,
 }
@@ -472,6 +480,17 @@ fn validate(descriptors: &[LocatedDescriptor]) -> Result<(), String> {
                 path.display()
             ));
         }
+        for (field, value) in [
+            ("badge_tile", runtime.display.badge_tile.as_deref()),
+            ("badge_logo", runtime.display.badge_logo.as_deref()),
+        ] {
+            if parse_tint(value).is_err() {
+                errors.push(format!(
+                    "{}: display.{field} must be #RRGGBB or omitted",
+                    path.display()
+                ));
+            }
+        }
         if runtime
             .display
             .status_since
@@ -490,6 +509,26 @@ fn validate(descriptors: &[LocatedDescriptor]) -> Result<(), String> {
                 "{}: display.icon_asset_path must use an embedded asset root",
                 path.display()
             ));
+        }
+        match (
+            runtime.display.badge_icon_light.as_deref(),
+            runtime.display.badge_icon_dark.as_deref(),
+        ) {
+            (None, None) => {}
+            (Some(light), Some(dark)) => {
+                for (field, value) in [("badge_icon_light", light), ("badge_icon_dark", dark)] {
+                    if !embedded_svg_asset(value) {
+                        errors.push(format!(
+                            "{}: display.{field} must be an .svg under an embedded asset root",
+                            path.display()
+                        ));
+                    }
+                }
+            }
+            _ => errors.push(format!(
+                "{}: display.badge_icon_light and display.badge_icon_dark must be declared together",
+                path.display()
+            )),
         }
         if let Some(resume) = &runtime.resume {
             validate_resume(
@@ -885,6 +924,19 @@ fn parse_tint(value: Option<&str>) -> Result<Option<u32>, ()> {
     u32::from_str_radix(hex, 16).map(Some).map_err(|_| ())
 }
 
+fn embedded_svg_asset(path: &str) -> bool {
+    (path.starts_with("icons/") || path.starts_with("agents/"))
+        && path.ends_with(".svg")
+        && !path.contains("..")
+}
+
+fn optional_color(value: Option<&str>) -> Result<String, ()> {
+    Ok(match parse_tint(value)? {
+        Some(value) => format!("Some(0x{value:06X})"),
+        None => "None".to_string(),
+    })
+}
+
 pub fn generate_catalog(descriptors: &[LocatedDescriptor]) -> Result<String, String> {
     let mut output = String::from("pub static RUNTIMES: &[Runtime] = &[\n");
     for located in descriptors {
@@ -894,6 +946,19 @@ pub fn generate_catalog(descriptors: &[LocatedDescriptor]) -> Result<String, Str
             Ok(None) => "None".to_string(),
             Err(()) => return Err(format!("{}: invalid tint", located.path.display())),
         };
+        let badge_tile = optional_color(runtime.display.badge_tile.as_deref())
+            .map_err(|()| format!("{}: invalid badge_tile", located.path.display()))?;
+        let badge_logo = optional_color(runtime.display.badge_logo.as_deref())
+            .map_err(|()| format!("{}: invalid badge_logo", located.path.display()))?;
+        let badge_icon = match (
+            runtime.display.badge_icon_light.as_deref(),
+            runtime.display.badge_icon_dark.as_deref(),
+        ) {
+            (Some(light), Some(dark)) => {
+                format!("Some(RuntimeBadgeIcon {{ light: {light:?}, dark: {dark:?} }})")
+            }
+            _ => "None".to_string(),
+        };
         output.push_str("Runtime {\n");
         output.push_str(&format!(
             "id: {:?}, slug: {:?}, label: {:?},\n",
@@ -901,7 +966,7 @@ pub fn generate_catalog(descriptors: &[LocatedDescriptor]) -> Result<String, Str
         ));
         output.push_str(&format!("platforms: &{},\n", platforms(&runtime.platforms)));
         output.push_str(&format!(
-            "display: RuntimeDisplay {{ order: {}, tint: {tint}, icon_asset_path: {:?}, icon_multicolor: {}, visibility_config_key: {:?}, status_since: {} }},\n",
+            "display: RuntimeDisplay {{ order: {}, tint: {tint}, icon_asset_path: {:?}, icon_multicolor: {}, badge_tile: {badge_tile}, badge_logo: {badge_logo}, badge_icon: {badge_icon}, visibility_config_key: {:?}, status_since: {} }},\n",
             runtime.display.order,
             runtime.display.icon_asset_path,
             runtime.display.icon_multicolor,
@@ -1546,6 +1611,61 @@ command = "{alias}"
                 .contains("visibility_config_key: \"beta_button_visible\", status_since: None"),
             "{generated}"
         );
+    }
+
+    #[test]
+    fn a_badge_icon_pair_is_generated_only_when_declared() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let declared = descriptor("alpha", "com.example.alpha", "alpha").replace(
+            "icon_multicolor = false",
+            "icon_multicolor = false\nbadge_icon_light = \"icons/alpha.svg\"\nbadge_icon_dark = \"icons/alpha-dark.svg\"",
+        );
+        let silent =
+            descriptor("beta", "com.example.beta", "beta").replace("order = 0", "order = 1");
+        write_runtime(temp.path(), "alpha", &declared);
+        write_runtime(temp.path(), "beta", &silent);
+        let descriptors = discover_and_validate(temp.path()).unwrap();
+        let generated = generate_catalog(&descriptors).unwrap();
+        assert!(
+            generated.contains(
+                "badge_icon: Some(RuntimeBadgeIcon { light: \"icons/alpha.svg\", dark: \"icons/alpha-dark.svg\" }), visibility_config_key: \"alpha_button_visible\""
+            ),
+            "{generated}"
+        );
+        assert!(
+            generated.contains("badge_icon: None, visibility_config_key: \"beta_button_visible\""),
+            "{generated}"
+        );
+    }
+
+    #[test]
+    fn a_badge_icon_without_its_pair_or_outside_the_assets_fails_naming_the_field() {
+        for (lines, field) in [
+            ("badge_icon_light = \"icons/alpha.svg\"", "badge_icon_dark"),
+            ("badge_icon_dark = \"icons/alpha-dark.svg\"", "badge_icon_dark"),
+            (
+                "badge_icon_light = \"alpha.svg\"\nbadge_icon_dark = \"icons/alpha-dark.svg\"",
+                "badge_icon_light",
+            ),
+            (
+                "badge_icon_light = \"icons/alpha.svg\"\nbadge_icon_dark = \"icons/alpha-dark.png\"",
+                "badge_icon_dark",
+            ),
+            (
+                "badge_icon_light = \"icons/../alpha.svg\"\nbadge_icon_dark = \"icons/alpha-dark.svg\"",
+                "badge_icon_light",
+            ),
+        ] {
+            let temp = tempfile::TempDir::new().unwrap();
+            let text = descriptor("alpha", "com.example.alpha", "alpha").replace(
+                "icon_multicolor = false",
+                &format!("icon_multicolor = false\n{lines}"),
+            );
+            write_runtime(temp.path(), "alpha", &text);
+            let error = discover_and_validate(temp.path()).unwrap_err();
+            assert!(error.contains("runtime.toml"), "{lines}: {error}");
+            assert!(error.contains(&format!("display.{field}")), "{lines}: {error}");
+        }
     }
 
     #[test]

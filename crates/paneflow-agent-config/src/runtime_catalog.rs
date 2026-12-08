@@ -18,8 +18,17 @@ pub struct RuntimeDisplay {
     pub tint: Option<u32>,
     pub icon_asset_path: &'static str,
     pub icon_multicolor: bool,
+    pub badge_tile: Option<u32>,
+    pub badge_logo: Option<u32>,
+    pub badge_icon: Option<RuntimeBadgeIcon>,
     pub visibility_config_key: &'static str,
     pub status_since: Option<&'static str>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RuntimeBadgeIcon {
+    pub light: &'static str,
+    pub dark: &'static str,
 }
 
 #[derive(Debug, Clone, Copy)]

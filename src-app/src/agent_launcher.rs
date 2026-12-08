@@ -96,6 +96,21 @@ impl TerminalAgent {
         self.runtime().display.icon_multicolor
     }
 
+    pub fn badge_tile(self) -> Option<u32> {
+        self.runtime().display.badge_tile.or(self.accent())
+    }
+
+    pub fn badge_logo(self) -> Option<u32> {
+        self.runtime().display.badge_logo
+    }
+
+    pub fn badge_icon(self, light: bool) -> Option<&'static str> {
+        self.runtime()
+            .display
+            .badge_icon
+            .map(|icon| if light { icon.light } else { icon.dark })
+    }
+
     pub fn tag(self) -> &'static str {
         self.runtime().suggested_presets[0].id
     }
@@ -795,6 +810,65 @@ mod tests {
                 "{} icon path `{p}` is not under an embedded asset root",
                 agent.display_name()
             );
+        }
+    }
+
+    #[test]
+    fn tab_badges_follow_the_agent_tile_set() {
+        assert_eq!(TerminalAgent::Codex.badge_tile(), Some(0xFFFFFF));
+        assert_eq!(TerminalAgent::Codex.badge_logo(), None);
+        assert_eq!(TerminalAgent::Codex.accent(), None);
+        assert_eq!(TerminalAgent::GithubCopilot.badge_tile(), Some(0xF7F5FF));
+        assert_eq!(TerminalAgent::GithubCopilot.badge_logo(), Some(0x8B5CF6));
+        assert_eq!(TerminalAgent::Opencode.badge_tile(), Some(0x111111));
+        assert_eq!(
+            TerminalAgent::ClaudeCode.badge_tile(),
+            TerminalAgent::ClaudeCode.accent()
+        );
+        assert_eq!(
+            TerminalAgent::ClaudeCode.badge_icon(true),
+            Some("icons/claude-code.svg")
+        );
+        assert_eq!(
+            TerminalAgent::ClaudeCode.badge_icon(false),
+            Some("icons/claude-code-dark.svg")
+        );
+        for (agent, slug) in [
+            (TerminalAgent::Antigravity, "antigravity"),
+            (TerminalAgent::Grok, "grok"),
+            (TerminalAgent::Fx, "fx"),
+        ] {
+            assert_eq!(
+                agent.badge_icon(true),
+                Some(format!("icons/{slug}.svg").as_str())
+            );
+            assert_eq!(
+                agent.badge_icon(false),
+                Some(format!("icons/{slug}-dark.svg").as_str())
+            );
+        }
+        assert_eq!(TerminalAgent::Codex.badge_icon(true), None);
+    }
+
+    #[test]
+    fn every_badge_icon_is_an_embedded_svg() {
+        for agent in TerminalAgent::all() {
+            for light in [true, false] {
+                let Some(path) = agent.badge_icon(light) else {
+                    continue;
+                };
+                let asset = crate::assets::Assets::get(path).unwrap_or_else(|| {
+                    panic!(
+                        "{} badge icon `{path}` is not embedded",
+                        agent.display_name()
+                    )
+                });
+                assert!(
+                    asset.data.starts_with(b"<svg"),
+                    "{} badge icon `{path}` is not an SVG",
+                    agent.display_name()
+                );
+            }
         }
     }
 
