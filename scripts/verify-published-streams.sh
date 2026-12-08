@@ -11,17 +11,14 @@ APT_ARCHES=(amd64 arm64)
 RPM_ARCHES=(x86_64 aarch64)
 
 usage() {
-  echo "usage: $0 [--runtime] [--stream apt|rpm|cask]... <version>" >&2
+  echo "usage: $0 [--stream apt|rpm|cask]... <version>" >&2
   echo "  checks that the apt and rpm repositories and the Homebrew cask serve paneflow <version>," >&2
   echo "  with valid repository signatures, bypassing the CDN cache; every stream by default" >&2
-  echo "  --runtime checks the browser runtime package paneflow-browser-runtime-<version> instead," >&2
-  echo "  in the apt and rpm streams, for a browser-runtime-v<version> tag" >&2
   exit 2
 }
 
 streams=()
 version=""
-runtime=0
 while (($# > 0)); do
   case "$1" in
     --stream)
@@ -32,13 +29,11 @@ while (($# > 0)); do
       esac
       shift 2
       ;;
-    --runtime) runtime=1; shift ;;
     -h | --help) usage ;;
     -*) echo "unknown option '$1'" >&2; usage ;;
     *)
       [ -z "$version" ] || usage
-      version="${1#browser-runtime-}"
-      version="${version#v}"
+      version="${1#v}"
       shift
       ;;
   esac
@@ -50,12 +45,6 @@ if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
 fi
 ((${#streams[@]} > 0)) || streams=(apt rpm cask)
 PACKAGE=paneflow
-if ((runtime == 1)); then
-  PACKAGE="paneflow-browser-runtime-$version"
-  for stream in "${streams[@]}"; do
-    [ "$stream" != cask ] || { echo "the browser runtime has no cask stream" >&2; exit 2; }
-  done
-fi
 [[ "$ATTEMPTS" =~ ^[1-9][0-9]*$ ]] || { echo "PANEFLOW_VERIFY_ATTEMPTS must be a positive integer" >&2; exit 2; }
 [[ "$INTERVAL" =~ ^[0-9]+$ ]] || { echo "PANEFLOW_VERIFY_INTERVAL_SECONDS must be a non-negative integer" >&2; exit 2; }
 
