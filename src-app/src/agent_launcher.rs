@@ -815,12 +815,12 @@ mod tests {
 
     #[test]
     fn tab_badges_follow_the_agent_tile_set() {
-        assert_eq!(TerminalAgent::Opencode.badge_tile(), Some(0x111111));
-        assert_eq!(TerminalAgent::Opencode.badge_icon(true), None);
+        assert_eq!(TerminalAgent::Pi.badge_icon(true), None);
         assert_eq!(TerminalAgent::Codex.accent(), None);
         for (agent, tile) in [
             (TerminalAgent::ClaudeCode, "claude-code"),
             (TerminalAgent::Codex, "codex"),
+            (TerminalAgent::Opencode, "opencode"),
             (TerminalAgent::Antigravity, "antigravity"),
             (TerminalAgent::Grok, "grok"),
             (TerminalAgent::Fx, "fx"),

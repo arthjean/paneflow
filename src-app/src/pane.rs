@@ -2731,7 +2731,7 @@ mod tests {
                     super::sized_badge(
                         match tab % 3 {
                             0 => Some(TerminalAgent::Pi),
-                            1 => Some(TerminalAgent::Opencode),
+                            1 => Some(TerminalAgent::Openclaw),
                             _ => Some(TerminalAgent::MuseCode),
                         },
                         self.light,
