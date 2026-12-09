@@ -101,6 +101,7 @@ pub enum RuntimeSessionReader {
     Pi,
     Gemini,
     Grok,
+    Fx,
 }
 
 impl RuntimeSessionReader {
@@ -112,6 +113,7 @@ impl RuntimeSessionReader {
             Self::Pi => "pi",
             Self::Gemini => "gemini",
             Self::Grok => "grok",
+            Self::Fx => "fx",
         }
     }
 
@@ -521,7 +523,9 @@ mod tests {
         );
         let fx = runtime_resume("sh.fx.cli").expect("fx resume");
         assert_eq!(fx.continue_argv, Some(&["fx", "--continue"][..]));
-        assert!(runtime_by_slug("fx").is_some_and(|runtime| runtime.sessions.is_none()));
+        assert!(runtime_by_slug("fx").is_some_and(|runtime| runtime
+            .sessions
+            .is_some_and(|sessions| sessions.reader == RuntimeSessionReader::Fx)));
         let forkable = RUNTIMES
             .iter()
             .filter(|runtime| {

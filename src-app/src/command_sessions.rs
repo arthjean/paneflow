@@ -69,6 +69,26 @@ pub(crate) fn run_list_command(
     stdout_cap: u64,
     agent: &str,
 ) -> Option<Vec<u8>> {
+    let output = run_list_output(program, args, cwd, stdout_cap, agent)?;
+    if !output.status.success() {
+        let stderr = sanitized_stderr(&output.stderr);
+        log::warn!(
+            "{program} session list exited with {}: {stderr}",
+            output.status
+        );
+        return None;
+    }
+
+    Some(output.stdout)
+}
+
+fn run_list_output(
+    program: &str,
+    args: &[&str],
+    cwd: Option<&str>,
+    stdout_cap: u64,
+    agent: &str,
+) -> Option<paneflow_process::BoundedOutput> {
     let Some(mut cmd) = list_command(program) else {
         log::info!("{program} binary not found on PATH; {agent} sessions will be empty");
         return None;
@@ -94,16 +114,7 @@ pub(crate) fn run_list_command(
         }
     };
 
-    if !output.status.success() {
-        let stderr = sanitized_stderr(&output.stderr);
-        log::warn!(
-            "{program} session list exited with {}: {stderr}",
-            output.status
-        );
-        return None;
-    }
-
-    Some(output.stdout)
+    Some(output)
 }
 
 #[cfg(windows)]
@@ -362,6 +373,125 @@ fn trim_leading_table_metadata(mut summary: &str) -> &str {
     }
 }
 
+const FX_PROGRAM: &str = "fx";
+const FX_LIST_ARGS: &[&str] = &["sessions", "--json", "--limit", "100"];
+const FX_LIST_KIND: &str = "sessions";
+const FX_UNTITLED_SESSION: &str = "Untitled session";
+const SESSION_LABEL_CHARS: usize = 120;
+
+pub(crate) fn read_fx_sessions_for_cwd(
+    agent: SessionAgent,
+    cwd: &str,
+) -> (Vec<SessionMeta>, usize) {
+    read_fx_sessions_with(FX_PROGRAM, agent, cwd)
+}
+
+fn read_fx_sessions_with(
+    program: &str,
+    agent: SessionAgent,
+    cwd: &str,
+) -> (Vec<SessionMeta>, usize) {
+    if !Path::new(cwd).is_dir() {
+        return (Vec::new(), 0);
+    }
+    let Some(output) = run_list_output(
+        program,
+        FX_LIST_ARGS,
+        Some(cwd),
+        COMMAND_STDOUT_CAP,
+        agent.label(),
+    ) else {
+        return (Vec::new(), 0);
+    };
+    if !output.status.success() {
+        let reason =
+            fx_failure_text(&output.stdout).unwrap_or_else(|| sanitized_stderr(&output.stderr));
+        log::warn!(
+            "{program} session list exited with {}: {reason}",
+            output.status
+        );
+        return (Vec::new(), 0);
+    }
+    parse_fx_sessions(&output.stdout, agent, cwd)
+}
+
+fn fx_listing(stdout: &[u8]) -> Option<serde_json::Value> {
+    serde_json::from_slice::<serde_json::Value>(stdout)
+        .ok()
+        .filter(|listing| {
+            listing.get("kind").and_then(serde_json::Value::as_str) == Some(FX_LIST_KIND)
+        })
+}
+
+fn fx_failure_text(stdout: &[u8]) -> Option<String> {
+    let listing = fx_listing(stdout)?;
+    let error = listing.get("error").and_then(serde_json::Value::as_str)?;
+    let text = match listing.get("code").and_then(serde_json::Value::as_str) {
+        Some(code) => format!("{error} ({code})"),
+        None => error.to_string(),
+    };
+    Some(sanitized_stderr(text.as_bytes()))
+}
+
+fn parse_fx_sessions(stdout: &[u8], agent: SessionAgent, cwd: &str) -> (Vec<SessionMeta>, usize) {
+    let Some(listing) = fx_listing(stdout) else {
+        log::warn!("fx session list is not fx's sessions JSON; fx sessions will be empty");
+        return (Vec::new(), 0);
+    };
+    let Some(entries) = listing
+        .get("sessions")
+        .and_then(serde_json::Value::as_array)
+    else {
+        log::warn!("fx session list has no sessions array; fx sessions will be empty");
+        return (Vec::new(), 0);
+    };
+    let mut rejected = 0usize;
+    let sessions: Vec<SessionMeta> = entries
+        .iter()
+        .filter_map(|entry| {
+            let session = fx_session(entry, agent, cwd);
+            if session.is_none() {
+                rejected = rejected.saturating_add(1);
+            }
+            session
+        })
+        .collect();
+    let (sessions, omitted) = crate::agent_sessions::collect_recent_sessions(
+        sessions,
+        crate::agent_sessions::SIDEBAR_SESSION_RETAINED_PER_SOURCE,
+    );
+    (sessions, omitted.saturating_add(rejected))
+}
+
+fn fx_session(entry: &serde_json::Value, agent: SessionAgent, cwd: &str) -> Option<SessionMeta> {
+    let text = |key: &str| entry.get(key).and_then(serde_json::Value::as_str);
+    let session_id = text("id")?;
+    if !crate::agent_resume::accepts_session_id(agent.terminal_agent(), session_id) {
+        return None;
+    }
+    let timestamp = entry
+        .get("updated_at_ms")
+        .and_then(serde_json::Value::as_u64)
+        .map(crate::agent_sessions::unix_millis_to_iso8601)
+        .unwrap_or_default();
+    let workspace_root = text("workspace_root")
+        .filter(|root| !root.trim().is_empty())
+        .unwrap_or(cwd);
+    let summary = text("title")
+        .filter(|title| *title != FX_UNTITLED_SESSION)
+        .and_then(|title| clean_session_label(title, SESSION_LABEL_CHARS))
+        .or_else(|| {
+            text("preview").and_then(|preview| clean_session_label(preview, SESSION_LABEL_CHARS))
+        });
+    Some(SessionMeta {
+        agent,
+        session_id: session_id.to_string(),
+        timestamp,
+        cwd: workspace_root.to_string(),
+        summary,
+    })
+}
+
 fn sanitized_stderr(stderr: &[u8]) -> String {
     String::from_utf8_lossy(stderr)
         .chars()
@@ -524,5 +654,199 @@ SESSION ID                            CREATED     UPDATED     STATUS      SUMMAR
             Some("List Sessions Command in Software Codebase")
         );
         assert_eq!(sessions[1].summary, None);
+    }
+
+    fn fx() -> SessionAgent {
+        crate::agent_sessions::session_agent_of(crate::agent_launcher::TerminalAgent::Fx)
+    }
+
+    const FX_TWO_SESSIONS: &str = r#"{"kind":"sessions","count":2,"sessions":[{"id":"Ab3dEf6hIj9k","title":"Port the parser","preview":"port the parser to zig","workspace_root":"/work/repo","origin_workspace_root":"/work/repo","created_at_ms":1765000000000,"updated_at_ms":1765200000000,"history_len":4,"conversation_language":"en"},{"id":"a-b_c1234567","title":"Untitled session","preview":"fix the flaky test","workspace_root":"/work/repo/sub","origin_workspace_root":"/work/repo","created_at_ms":1765000000000,"updated_at_ms":1765100000000,"history_len":2,"conversation_language":"en"}]}"#;
+
+    #[test]
+    fn fx_sessions_map_their_id_time_root_and_title() {
+        let (sessions, omitted) = parse_fx_sessions(FX_TWO_SESSIONS.as_bytes(), fx(), "/work");
+        assert_eq!(omitted, 0);
+        assert_eq!(sessions.len(), 2);
+        assert_eq!(sessions[0].session_id, "Ab3dEf6hIj9k");
+        assert_eq!(
+            sessions[0].timestamp,
+            crate::agent_sessions::unix_millis_to_iso8601(1_765_200_000_000)
+        );
+        assert_eq!(sessions[0].cwd, "/work/repo");
+        assert_eq!(sessions[0].summary.as_deref(), Some("Port the parser"));
+        assert_eq!(sessions[0].agent, fx());
+        assert_eq!(sessions[1].session_id, "a-b_c1234567");
+        assert_eq!(
+            sessions[1].timestamp,
+            crate::agent_sessions::unix_millis_to_iso8601(1_765_100_000_000)
+        );
+        assert_eq!(sessions[1].cwd, "/work/repo/sub");
+    }
+
+    #[test]
+    fn an_untitled_fx_session_is_summarized_by_its_preview() {
+        let (sessions, _) = parse_fx_sessions(FX_TWO_SESSIONS.as_bytes(), fx(), "/work");
+        assert_eq!(sessions[1].summary.as_deref(), Some("fix the flaky test"));
+    }
+
+    #[test]
+    fn an_fx_session_without_a_root_takes_the_workspace_folder() {
+        let out = br#"{"kind":"sessions","count":1,"sessions":[{"id":"Ab3dEf6hIj9k","title":"x","updated_at_ms":1}]}"#;
+        let (sessions, _) = parse_fx_sessions(out, fx(), "/work");
+        assert_eq!(sessions[0].cwd, "/work");
+    }
+
+    #[test]
+    fn an_fx_id_that_fx_rejects_is_skipped_and_counted_as_omitted() {
+        let out = br#"{"kind":"sessions","count":3,"sessions":[{"id":"-bcdefghijkl","title":"dash first"},{"id":"short","title":"too short"},{"id":"Ab3dEf6hIj9k","title":"kept"}]}"#;
+        let (sessions, omitted) = parse_fx_sessions(out, fx(), "/work");
+        assert_eq!(omitted, 2);
+        let ids: Vec<&str> = sessions.iter().map(|s| s.session_id.as_str()).collect();
+        assert_eq!(ids, ["Ab3dEf6hIj9k"]);
+    }
+
+    #[test]
+    fn fx_output_that_is_not_its_sessions_json_lists_nothing() {
+        for out in [
+            &b"not json"[..],
+            b"{\"kind\":\"live_sessions\",\"sessions\":[]}",
+            b"",
+        ] {
+            let (sessions, omitted) = parse_fx_sessions(out, fx(), "/work");
+            assert!(sessions.is_empty());
+            assert_eq!(omitted, 0);
+        }
+    }
+
+    #[test]
+    fn an_fx_failure_reads_its_error_text() {
+        let out = br#"{"kind":"sessions","error":"the session store is locked","code":"SessionStoreBusy"}"#;
+        assert_eq!(
+            fx_failure_text(out).as_deref(),
+            Some("the session store is locked (SessionStoreBusy)")
+        );
+        assert_eq!(fx_failure_text(b"Segmentation fault"), None);
+    }
+
+    struct FakeFx {
+        _dir: tempfile::TempDir,
+        program: std::path::PathBuf,
+        args: std::path::PathBuf,
+        cwd: std::path::PathBuf,
+        workspace: std::path::PathBuf,
+    }
+
+    fn fake_fx(stdout: &str, exit_code: u8) -> FakeFx {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let workspace = dir.path().join("workspace");
+        std::fs::create_dir(&workspace).expect("workspace");
+        let output = dir.path().join("out.json");
+        std::fs::write(&output, stdout).expect("fake output");
+        let args = dir.path().join("args.txt");
+        let cwd = dir.path().join("cwd.txt");
+        let program = write_fake_fx(dir.path(), &output, &args, &cwd, exit_code);
+        FakeFx {
+            _dir: dir,
+            program,
+            args,
+            cwd,
+            workspace,
+        }
+    }
+
+    #[cfg(unix)]
+    fn write_fake_fx(
+        dir: &std::path::Path,
+        output: &std::path::Path,
+        args: &std::path::Path,
+        cwd: &std::path::Path,
+        exit_code: u8,
+    ) -> std::path::PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let program = dir.join("fx");
+        let script = format!(
+            "#!/bin/sh\nprintf '%s' \"$*\" > '{}'\npwd -P > '{}'\ncat '{}'\nexit {exit_code}\n",
+            args.display(),
+            cwd.display(),
+            output.display()
+        );
+        std::fs::write(&program, script).expect("fake fx");
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))
+            .expect("executable fake fx");
+        program
+    }
+
+    #[cfg(windows)]
+    fn write_fake_fx(
+        dir: &std::path::Path,
+        output: &std::path::Path,
+        args: &std::path::Path,
+        cwd: &std::path::Path,
+        exit_code: u8,
+    ) -> std::path::PathBuf {
+        let program = dir.join("fx.cmd");
+        let script = format!(
+            "@echo off\r\n>\"{}\" echo %*\r\n>\"{}\" cd\r\ntype \"{}\"\r\nexit /b {exit_code}\r\n",
+            args.display(),
+            cwd.display(),
+            output.display()
+        );
+        std::fs::write(&program, script).expect("fake fx");
+        program
+    }
+
+    fn same_folder(recorded: &std::path::Path, expected: &std::path::Path) -> bool {
+        let recorded = std::fs::read_to_string(recorded).expect("recorded folder");
+        let recorded = std::path::PathBuf::from(recorded.trim());
+        std::fs::canonicalize(&recorded).expect("recorded folder exists")
+            == std::fs::canonicalize(expected).expect("workspace exists")
+    }
+
+    #[test]
+    fn the_fx_reader_runs_fx_sessions_json_in_the_workspace_folder() {
+        let fake = fake_fx(FX_TWO_SESSIONS, 0);
+        let program = fake.program.to_string_lossy().into_owned();
+        let workspace = fake.workspace.to_string_lossy().into_owned();
+        let (sessions, omitted) = read_fx_sessions_with(&program, fx(), &workspace);
+        assert_eq!(omitted, 0);
+        let ids: Vec<&str> = sessions.iter().map(|s| s.session_id.as_str()).collect();
+        assert_eq!(ids, ["Ab3dEf6hIj9k", "a-b_c1234567"]);
+        let args = std::fs::read_to_string(&fake.args).expect("recorded arguments");
+        assert_eq!(args.trim(), "sessions --json --limit 100");
+        assert!(same_folder(&fake.cwd, &fake.workspace));
+    }
+
+    #[test]
+    fn an_fx_failure_lists_no_session() {
+        let fake = fake_fx(
+            r#"{"kind":"sessions","error":"the session store is locked","code":"SessionStoreBusy"}"#,
+            1,
+        );
+        let program = fake.program.to_string_lossy().into_owned();
+        let workspace = fake.workspace.to_string_lossy().into_owned();
+        let (sessions, omitted) = read_fx_sessions_with(&program, fx(), &workspace);
+        assert!(sessions.is_empty());
+        assert_eq!(omitted, 0);
+        assert!(fake.args.exists(), "the fake fx ran");
+    }
+
+    #[test]
+    fn fx_output_that_is_not_json_lists_no_session() {
+        let fake = fake_fx("fx: something went wrong\n", 0);
+        let program = fake.program.to_string_lossy().into_owned();
+        let workspace = fake.workspace.to_string_lossy().into_owned();
+        let (sessions, _) = read_fx_sessions_with(&program, fx(), &workspace);
+        assert!(sessions.is_empty());
+        assert!(fake.args.exists(), "the fake fx ran");
+    }
+
+    #[test]
+    fn a_missing_fx_lists_no_session() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let workspace = dir.path().to_string_lossy().into_owned();
+        let (sessions, omitted) =
+            read_fx_sessions_with("paneflow-no-such-fx-program", fx(), &workspace);
+        assert!(sessions.is_empty());
+        assert_eq!(omitted, 0);
     }
 }

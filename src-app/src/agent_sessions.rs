@@ -397,6 +397,7 @@ pub(crate) fn read_sessions_for_cwd_with_omitted(
         RuntimeSessionReader::Grok => {
             crate::command_sessions::read_grok_sessions_for_cwd(agent, cwd)
         }
+        RuntimeSessionReader::Fx => crate::command_sessions::read_fx_sessions_for_cwd(agent, cwd),
     }
 }
 
@@ -742,19 +743,21 @@ mod tests {
                 "grok_button_visible": false,
                 "gemini_button_visible": false,
                 "amp_button_visible": true,
+                "fx_button_visible": false,
             }))
             .unwrap();
 
+        let expected: Vec<SessionAgent> = [
+            crate::agent_launcher::TerminalAgent::ClaudeCode,
+            crate::agent_launcher::TerminalAgent::Opencode,
+        ]
+        .into_iter()
+        .filter(|agent| agent.supports_current_platform())
+        .map(crate::agent_sessions::session_agent_of)
+        .collect();
         assert_eq!(
             enabled_session_agents_from_config(&cfg),
-            vec![
-                crate::agent_sessions::session_agent_of(
-                    crate::agent_launcher::TerminalAgent::ClaudeCode
-                ),
-                crate::agent_sessions::session_agent_of(
-                    crate::agent_launcher::TerminalAgent::Opencode
-                )
-            ],
+            expected,
             "visible agents without session readers must not create sidebar groups"
         );
     }

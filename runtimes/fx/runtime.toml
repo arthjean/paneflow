@@ -40,6 +40,9 @@ native_argv = [
     ["fx", "--resume", "{session_id}"],
 ]
 
+[sessions]
+reader = "fx"
+
 [[suggested_presets]]
 id = "fx"
 command = "fx"

@@ -998,6 +998,8 @@ mod tests {
     fn valid_session_id(agent: SessionAgent) -> &'static str {
         if agent.reader() == paneflow_agent_config::RuntimeSessionReader::OpenCode {
             "ses_1f80d49aeffeaKV4Lq4mc0c3cu"
+        } else if agent.reader() == paneflow_agent_config::RuntimeSessionReader::Fx {
+            "a-b_c1234567"
         } else {
             "019dc9ea-38d7-7372-9cc4-253ce944d41b"
         }
@@ -1047,6 +1049,11 @@ mod tests {
                 ),
                 id,
                 format!("gemini --resume {id}"),
+            ),
+            (
+                crate::agent_sessions::session_agent_of(crate::agent_launcher::TerminalAgent::Fx),
+                "a-b_c1234567",
+                "fx --resume a-b_c1234567".to_string(),
             ),
         ];
 
