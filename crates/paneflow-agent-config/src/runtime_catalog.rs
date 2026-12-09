@@ -466,6 +466,7 @@ mod tests {
             vec![
                 "claude-code",
                 "codex",
+                "opencode",
                 "amp",
                 "gemini",
                 "github-copilot",

@@ -962,7 +962,7 @@ mod tests {
             ("com.factory.droid", "factory_button_visible", None),
             ("ai.openclaw.cli", "openclaw_button_visible", None),
             ("com.muse.code", "muse_button_visible", None),
-            ("sh.fx.cli", "fx_button_visible", None),
+            ("sh.fx.cli", "fx_button_visible", Some("fx")),
             ("com.google.antigravity", "antigravity_button_visible", None),
         ];
         let generated = TerminalAgent::all()
@@ -1006,6 +1006,7 @@ mod tests {
                 "dev.mariozechner.pi",
                 "ai.x.grok-cli",
                 "com.google.gemini-cli",
+                "sh.fx.cli",
             ],
             "session sidebar groups keep the order of the former SessionAgent enum"
         );
@@ -1172,7 +1173,7 @@ mod tests {
                 .all(|agent| agent.supports_current_platform())
         );
         if cfg!(windows) {
-            assert_eq!(builtins.len(), 6);
+            assert_eq!(builtins.len(), 7);
             assert_eq!(
                 TerminalAgent::from_tag("grok").map(TerminalAgent::display_name),
                 Some("Grok")
@@ -1237,6 +1238,7 @@ mod tests {
             [
                 "claude-code",
                 "codex",
+                "opencode",
                 "amp",
                 "gemini",
                 "github-copilot",
