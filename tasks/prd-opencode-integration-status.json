@@ -17,10 +17,10 @@
     {
       "id": "EP-002",
       "title": "A complete OpenCode card in Settings › Agents",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "stories_total": 5,
-      "stories_done": 0
+      "stories_done": 4
     },
     {
       "id": "EP-003",
@@ -90,47 +90,47 @@
       "id": "US-004",
       "title": "Update OpenCode 2 from its own channels",
       "epic": "EP-002",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-09",
+      "completed_at": "2026-12-09",
+      "reviewed_at": "2026-12-09"
     },
     {
       "id": "US-005",
       "title": "Leave an OpenCode 1 install to the user",
       "epic": "EP-002",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P1",
       "blocked_by": [
         "US-004"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-09",
+      "completed_at": "2026-12-09",
+      "reviewed_at": "2026-12-09"
     },
     {
       "id": "US-006",
       "title": "Name tabs with the OpenCode 2 CLI",
       "epic": "EP-002",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P1",
       "blocked_by": [],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-09",
+      "completed_at": "2026-12-09",
+      "reviewed_at": "2026-12-09"
     },
     {
       "id": "US-007",
       "title": "Install the conductor skill for OpenCode",
       "epic": "EP-002",
-      "status": "TODO",
+      "status": "CANCELLED",
       "priority": "P1",
       "blocked_by": [
         "US-001"
       ],
-      "started_at": null,
+      "started_at": "2026-12-09",
       "completed_at": null,
       "reviewed_at": null
     },
@@ -138,12 +138,12 @@
       "id": "US-008",
       "title": "Show OpenCode's tiles",
       "epic": "EP-002",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P2",
       "blocked_by": [],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-09",
+      "completed_at": "2026-12-09",
+      "reviewed_at": "2026-12-09"
     },
     {
       "id": "US-009",
@@ -217,7 +217,6 @@
         "US-003",
         "US-005",
         "US-006",
-        "US-007",
         "US-008",
         "US-013"
       ],

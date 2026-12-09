@@ -252,14 +252,14 @@ The OpenCode card updates OpenCode 2 through the channel that installed it, leav
 **Dependencies:** None
 
 **Acceptance Criteria:**
-- [ ] Given the generated catalog, when OpenCode's update section is read, then `npm_package` is `@opencode/cli`, `curl_script` is `https://opencode.ai/v2/install`, `self_update` is `["opencode", "upgrade"]`, `npm_postinstall` is true and `powershell_script` is absent
-- [ ] Given an OpenCode executable under `~/.bun/bin` with `~/.bun/install/global/node_modules/@opencode/cli` present and latest `2.6.0`, when the Auto plan is built, then it runs `bun add -g --trust @opencode/cli@2.6.0`
-- [ ] Given the explicit pnpm method for OpenCode and latest `2.6.0`, when its plan is built, then it runs `pnpm add -g --allow-build=@opencode/cli @opencode/cli@2.6.0`
-- [ ] Given the explicit npm method for OpenCode and latest `2.6.0`, when its plan is built, then it runs `npm install -g @opencode/cli@2.6.0`
-- [ ] Given Codex under `~/.bun/bin`, when its Auto plan is built, then it still runs `bun add -g @openai/codex@<latest>` without `--trust`
-- [ ] Given a test descriptor with `npm_postinstall = true` and no `npm_package`, when the build runs, then it fails naming the descriptor and the key
-- [ ] Given Windows and the script method for OpenCode, when its plan is built, then it fails with "OpenCode has no official installer script."
-- [ ] Given `runtimes/README.md`, when it is read, then it documents `npm_postinstall`, and the flag syntax it states matches the Bun and pnpm documentation looked up for A6
+- [x] Given the generated catalog, when OpenCode's update section is read, then `npm_package` is `@opencode/cli`, `curl_script` is `https://opencode.ai/v2/install`, `self_update` is `["opencode", "upgrade"]`, `npm_postinstall` is true and `powershell_script` is absent
+- [x] Given an OpenCode executable under `~/.bun/bin` with `~/.bun/install/global/node_modules/@opencode/cli` present and latest `2.6.0`, when the Auto plan is built, then it runs `bun add -g --trust @opencode/cli@2.6.0`
+- [x] Given the explicit pnpm method for OpenCode and latest `2.6.0`, when its plan is built, then it runs `pnpm add -g --allow-build=@opencode/cli @opencode/cli@2.6.0`
+- [x] Given the explicit npm method for OpenCode and latest `2.6.0`, when its plan is built, then it runs `npm install -g @opencode/cli@2.6.0`
+- [x] Given Codex under `~/.bun/bin`, when its Auto plan is built, then it still runs `bun add -g @openai/codex@<latest>` without `--trust`
+- [x] Given a test descriptor with `npm_postinstall = true` and no `npm_package`, when the build runs, then it fails naming the descriptor and the key
+- [x] Given Windows and the script method for OpenCode, when its plan is built, then it fails with "OpenCode has no official installer script."
+- [x] Given `runtimes/README.md`, when it is read, then it documents `npm_postinstall`, and the flag syntax it states matches the Bun and pnpm documentation looked up for A6
 
 #### US-005: Leave an OpenCode 1 install to the user
 **Description:** As an OpenCode 1 user, I want Paneflow not to offer OpenCode 2 as an update of my install, so that I migrate when I choose.
@@ -268,12 +268,12 @@ The OpenCode card updates OpenCode 2 through the channel that installed it, leav
 **Dependencies:** Blocked by US-004
 
 **Acceptance Criteria:**
-- [ ] Given OpenCode's descriptor with `[update] min_version = "2.0.0"`, when the catalog is generated, then OpenCode's update section exposes `2.0.0`
-- [ ] Given installed `1.19.5` and latest `2.6.0`, when `AgentUpdateState::newer_version` runs, then it returns no version (this criterion fails before the change)
-- [ ] Given installed `1.19.5`, when the OpenCode card renders, then it shows "OpenCode 1.19.5 is installed. Paneflow updates OpenCode 2.0.0 and later." and no update button
-- [ ] Given installed `2.5.0` and latest `2.6.0`, when `newer_version` runs, then it returns `2.6.0`
-- [ ] Given a test descriptor whose `min_version` is not `X.Y.Z`, when the build runs, then it fails naming the descriptor and the key
-- [ ] Given `runtimes/README.md`, when it is read, then it documents `min_version`
+- [x] Given OpenCode's descriptor with `[update] min_version = "2.0.0"`, when the catalog is generated, then OpenCode's update section exposes `2.0.0`
+- [x] Given installed `1.19.5` and latest `2.6.0`, when `AgentUpdateState::newer_version` runs, then it returns no version (this criterion fails before the change)
+- [x] Given installed `1.19.5`, when the OpenCode card renders, then it shows "OpenCode 1.19.5 is installed. Paneflow updates OpenCode 2.0.0 and later." and no update button
+- [x] Given installed `2.5.0` and latest `2.6.0`, when `newer_version` runs, then it returns `2.6.0`
+- [x] Given a test descriptor whose `min_version` is not `X.Y.Z`, when the build runs, then it fails naming the descriptor and the key
+- [x] Given `runtimes/README.md`, when it is read, then it documents `min_version`
 
 #### US-006: Name tabs with the OpenCode 2 CLI
 **Description:** As a user whose tab names come from OpenCode, I want auto-naming to call a command my OpenCode version accepts, so that my tabs get titles again.
@@ -282,27 +282,35 @@ The OpenCode card updates OpenCode 2 through the channel that installed it, leav
 **Dependencies:** None
 
 **Acceptance Criteria:**
-- [ ] Given a fake `opencode` that exits 1 with "Unrecognized flag: --pure in command opencode run" when its arguments hold `--pure` or `--dir`, and otherwise prints `Parser fix`, when `summarize` runs with OpenCode as summarizer, then it returns `Parser fix` (this criterion fails before the change, returning no title)
-- [ ] Given OpenCode 2.5.0 as summarizer, when `summarizer_command` builds the command, then its arguments are `run`, `--archived`, `--format`, `default`, then the prompt, and its working directory is the scratch directory
-- [ ] Given OpenCode with no readable version, when `summarizer_command` builds the command, then it is the OpenCode 2 command
-- [ ] Given OpenCode 1.19.5 as summarizer, when `summarizer_command` builds the command, then its arguments are `run`, `--pure`, `--format`, `default`, `--dir`, the scratch directory, then the prompt
-- [ ] Given a fake `opencode` that exits 1, when `summarize` runs, then it returns no title and logs the exit status at debug level
+- [x] Given a fake `opencode` that exits 1 with "Unrecognized flag: --pure in command opencode run" when its arguments hold `--pure` or `--dir`, and otherwise prints `Parser fix`, when `summarize` runs with OpenCode as summarizer, then it returns `Parser fix` (this criterion fails before the change, returning no title)
+- [x] Given OpenCode 2.5.0 as summarizer, when `summarizer_command` builds the command, then its arguments are `run`, `--archived`, `--format`, `default`, then the prompt, and its working directory is the scratch directory
+- [x] Given OpenCode with no readable version, when `summarizer_command` builds the command, then it is the OpenCode 2 command
+- [x] Given OpenCode 1.19.5 as summarizer, when `summarizer_command` builds the command, then its arguments are `run`, `--pure`, `--format`, `default`, `--dir`, the scratch directory, then the prompt
+- [x] Given a fake `opencode` that exits 1, when `summarize` runs, then it returns no title and logs the exit status at debug level
 
 #### US-007: Install the conductor skill for OpenCode
+
+**Status: CANCELLED (2026-12-09).** Arthur cancelled the story after its record disproved A3: a skill that lets one pane's agent act under another pane's identity does not ship. It returns with a caller identity signal OpenCode can send (Open Questions).
 **Description:** As an OpenCode user, I want to install Paneflow's conductor skill from the OpenCode card, so that OpenCode can read and drive other panes through the `paneflow` CLI.
 
 **Priority:** P1
 **Dependencies:** Blocked by US-001
 
 **Acceptance Criteria:**
-- [ ] Given a tagged Windows debug instance where pane A's OpenCode started the background service, when an OpenCode session in pane B runs `paneflow ls` through its shell tool, then the host attributes the call to pane B or to no pane (A3)
-- [ ] Given that call attributed to pane A, when the result is recorded, then the story is set to BLOCKED with the host log line, `skills_dir` stays out of the descriptor, and the finding is added to Open Questions
+- [ ] Given a tagged Windows debug instance where pane A's OpenCode started the background service, when an OpenCode session in pane B runs `paneflow ls` through its shell tool, then the host attributes the call to pane B or to no pane (A3) *(disproved, see the record below)*
+- [x] Given that call attributed to pane A, when the result is recorded, then the story is set to BLOCKED with the host log line, `skills_dir` stays out of the descriptor, and the finding is added to Open Questions
 - [ ] Given `runtimes/opencode/runtime.toml` with `skills_dir = "agents"`, when the catalog is generated, then OpenCode's skills folder is `agents`
 - [ ] Given a test home on Linux, when `paneflow integrations install opencode` runs, then it exits 0 and `~/.agents/skills/paneflow-conductor/SKILL.md` holds the versioned skill
 - [ ] Given a test home on Windows, when `paneflow integrations install opencode` runs, then `.agents\skills\paneflow-conductor\SKILL.md` under the test profile holds the versioned skill
 - [ ] Given that install, when the test home is listed, then no hook file and no reporter script was written
 - [ ] Given fx's integration installed and OpenCode's then installed, when OpenCode's integration is uninstalled, then the skill file is still present
 - [ ] Given Settings › Agents, when OpenCode's card renders with the skill not installed, then it shows a **Conductor skill** row with an off switch labeled "Paneflow conductor skill for OpenCode"
+
+**Record (2026-12-09, Windows 11, OpenCode 2.5.0 from `~/.bun/bin`, debug build on `~/.paneflow-dev-opencode`, US-007 BLOCKED):** the caller was read with `paneflow api call system.whoami`, the identity `paneflow ls` relies on, run by OpenCode's shell tool. Panes C and D ran Windows PowerShell 5.1 (`default_shell`), and from each pane's own prompt `whoami` named that pane (`fe706857…` for C, `cd57c008…` for D). Pane C's OpenCode started `opencode serve --service`; pane D's OpenCode used it and started none.
+- With OpenCode's default shell, the Microsoft Store PowerShell 7.7.1, every call from either pane's OpenCode read `external`. The Store PowerShell's children leave every Job Object (a `ping` it started: `IsProcessInJob` false for any job), so the host's job check does not apply to them.
+- The tool shell of pane D's session runs under pane C's containment: its `pwsh.exe` is a child of `opencode-pty.exe`, a child of the service, a descendant of pane C's TUI, and `opencode-pty.exe`, the service and the TUI are all in pane C's pane job (F15 holds on Windows).
+- With `"shell"` set to Windows PowerShell 5.1 in pane D's `opencode.json`, the same call from pane D's session returned `{"principal": "pane", "session": "fe706857-caef-4f87-aeb8-d8f9f2dcee16"}`, pane C's identity. Window log: `[2026-12-09T19:31:32Z DEBUG paneflow_host::peer] paneflow window: process 77468 (GetNamedPipeClientProcessId) classified pane through peer.classify in 576 us`.
+- A3 is disproved: a `paneflow` call from one OpenCode pane's tool shell is attributed to the pane that started the service whenever that shell stays in the job. `skills_dir` stays out of `runtimes/opencode/runtime.toml`; the finding is under Open Questions.
 
 #### US-008: Show OpenCode's tiles
 **Description:** As a user, I want OpenCode's pane tab badge and sidebar logo to use OpenCode's tiles, so that its panes read like the other agents'.
@@ -311,10 +319,12 @@ The OpenCode card updates OpenCode 2 through the channel that installed it, leav
 **Dependencies:** None
 
 **Acceptance Criteria:**
-- [ ] Given icons.paneflow.dev, when its OpenCode light and dark tiles are downloaded, then `src-app/assets/icons/tiles/opencode.svg` and `opencode-dark.svg` are byte-identical to them
-- [ ] Given the descriptor with `badge_icon_light = "icons/tiles/opencode.svg"` and `badge_icon_dark = "icons/tiles/opencode-dark.svg"`, when the catalog is generated, then OpenCode exposes both paths
-- [ ] Given a light theme, when an OpenCode tab badge is resolved, then it uses `opencode.svg`, and on a dark theme `opencode-dark.svg`
-- [ ] Given icons.paneflow.dev offers no OpenCode tile, when the result is recorded, then the story is BLOCKED with that reason and no hand-made tile is added (A7)
+**Record (2026-12-09):** `https://icons.paneflow.dev/icons.json` first listed 97 icons and none for OpenCode, so the story was BLOCKED (A7). Arthur then drew the OpenCode tiles in the icon library (`C:\dev\pf-icons-library`, `src/icons/defs/opencode.ts`, not yet committed or deployed). The two files come from that library's build output `dist/`, whose `fx.svg`, `codex.svg` and `claude-code.svg` are byte-identical to the deployed site, and `cmp` reports `opencode.svg` and `opencode-dark.svg` identical to `dist/`. The review of 2026-12-09 downloaded both tiles from the deployed icons.paneflow.dev, whose `icons.json` now lists `opencode` (99 icons): `cmp` reports both identical to the files in `src-app/assets/icons/tiles/` (SHA-256 `866efef6…` light, `5706bd5c…` dark).
+
+- [x] Given icons.paneflow.dev, when its OpenCode light and dark tiles are downloaded, then `src-app/assets/icons/tiles/opencode.svg` and `opencode-dark.svg` are byte-identical to them
+- [x] Given the descriptor with `badge_icon_light = "icons/tiles/opencode.svg"` and `badge_icon_dark = "icons/tiles/opencode-dark.svg"`, when the catalog is generated, then OpenCode exposes both paths
+- [x] Given a light theme, when an OpenCode tab badge is resolved, then it uses `opencode.svg`, and on a dark theme `opencode-dark.svg`
+- [ ] Given icons.paneflow.dev offers no OpenCode tile, when the result is recorded, then the story is BLOCKED with that reason and no hand-made tile is added (A7) *(not applicable: the site offers both tiles)*
 
 ---
 
@@ -449,7 +459,8 @@ Every workflow is green on the commit that merges, and the macOS CI leg proves t
 
 - **Upstream support.** Should Arthur comment on or test #66586, #60411 and #63134? Nothing in this PRD waits on it; each landing improves OpenCode in Paneflow without a Paneflow release.
 - **The service on Windows.** If US-003 shows that closing the pane that started OpenCode's service ends other panes' turns (A2), it is OpenCode's process launch to change, not Paneflow's pane cleanup. Reporting it upstream is Arthur's call.
-- **Caller identity from a shared service.** If US-007 or US-014 shows a tool shell attributed to another pane (A3), the identity model needs a signal OpenCode does not send today. The same question exists for Codex's shared daemon.
+- **Caller identity from a shared service.** US-007 showed it on Windows (see its record): a `paneflow` call from pane D's OpenCode tool shell is attributed to pane C, whose OpenCode started the shared service, once the shell stays in the job. The identity model needs a signal OpenCode does not send today, so the conductor skill stays off for OpenCode until it has one. The same question exists for Codex's shared daemon.
+- **The Microsoft Store PowerShell escapes pane jobs.** Found during US-007, outside this PRD: the children of the Store build of PowerShell 7 leave every Job Object, so a `paneflow` call from a plain pane whose shell is that PowerShell reads `external`, never its pane. Paneflow's Windows default shell is `pwsh.exe`, which resolves to the Store build on Arthur's machine. A fix belongs to caller identity (`crates/paneflow-peer`), out of scope here.
 
 ## Files NOT to Modify
 
@@ -467,4 +478,7 @@ Every workflow is green on the commit that merges, and the macOS CI leg proves t
 - 1.1 (2026-12-09): rubric review fixes. F15 rewritten (the service is spawned detached on every platform; Unix callers classify by parent chain), A3 raised to every platform, TD-06 keeps OpenCode 1's naming command, US-015 reads job logs because JUnit reports upload only on failure, US-014 gains a Linux build path for #66586.
 - 1.2 (2026-12-09): EP-001 implemented. US-001 and US-002 are proven by tests on Windows (ConPTY included) and in a WSL clone for the Unix tests; the Windows-dependent tests were checked red with `windows` removed from the descriptor. The US-002 Unix tests live in `crates/paneflow-serve/tests/worker_opencode_status.rs` rather than `worker_lifecycle.rs`, which keeps only the Windows ConPTY test. The README's sentence on platforms now also says Settings › Agents and the launcher follow the declared platforms (TD-01). US-003 was recorded live on Windows the same day (see its record): every check holds; F3 did not reproduce, and closing the pane that started OpenCode's service kills the service, but the other pane's OpenCode starts a new one and finishes its turn.
 - 1.3 (2026-12-09): EP-001 reviewed and DONE. The Windows ConPTY test `an_opencode_exe_drives_the_opencode_row_from_reports_sent_through_conpty` now also drives Attention (a `blocked:kind=permission` report, with its needs-input notice) and Idle (no Finished notice), as the epic's Definition of Done asks of the Windows test; before the review it stopped at Busy. US-003's first criteria name `paneflow ls`, which prints no agent state (`src-app/src/cli/read_cmds.rs`); the record reads the same worker projection through `paneflow status` and `paneflow ps` instead, and that substitution is accepted as the criterion's proof.
+- 1.4 (2026-12-09): EP-002 implemented, US-004 to US-006 IN_REVIEW, US-007 and US-008 BLOCKED. `[update]` gains `npm_postinstall` and `min_version`; OpenCode reads `@opencode/cli`, `https://opencode.ai/v2/install` and `2.0.0`. A6 was looked up rather than assumed: `bun add --help` (Bun 1.4.5) lists `--trust`, `pnpm add --help` (pnpm 11.29.0) lists `--allow-build`, and Context7 `/pnpm/pnpm` (`pnpm/docs/global-packages.md`) gives `pnpm add -g --allow-build=<pkg> <pkg>`. The card line of TD-05 is built by `agent_card_status` in `src-app/src/settings/tabs/agents/mod.rs`, which `render_agent_head` calls; its test reads that line and the absent update offer, not a drawn window. TD-06's version is probed by `summarize` itself, on the naming thread, through `agent_launcher::probe_version`. US-007 is BLOCKED: A3 is disproved on Windows (see its record), so `skills_dir` stays out of the descriptor. US-008 is BLOCKED: icons.paneflow.dev has no OpenCode tile. Scope correction: four tests on `main` were red since EP-001 and `dc0de1fb` (fx sessions) and are updated to the committed descriptors: `descriptor_policies_match_the_epic_contract` and `fx_is_offered_on_linux_and_macos_and_never_on_windows` (Windows list with OpenCode), `launch_presets_follow_catalog_platforms_without_hiding_presentation` (7 Windows launchers), and `catalog_tables_match_the_pre_catalog_reference` (fx's session reader). Validation on the Windows host: fmt, clippy, source hygiene and wall-clock pass; the workspace suite ran 6534 tests with one failure, `ui_primitives::view_cache::tests::production_code_caches_views_only_through_view_cache`, which names `src-app/src/app/sidebar/lane.rs`, uncommitted work of another session. In a WSL clone of `3b33fb3b` with only this epic's diff applied: clippy and the helper size caps pass; of 6848 tests, `paneflow-host::program_resume` failed two tests at 30 s under the full-suite load and passed 23 of 23 alone, `validates_the_reviewed_macos_bundle_as_one_unit` needs the macOS libghostty archive the clone lacks, and two `paneflow-launch::resume_handoff` tests hung on an interactive bash until their 300 s timeout; none touches a file of this epic.
+- 1.5 (2026-12-09): US-007 CANCELLED by Arthur (A3 disproved, see its record). US-008 implemented from the tiles Arthur drew in the icon library: `src-app/assets/icons/tiles/opencode.svg` and `opencode-dark.svg` are byte-identical to the library's `dist/`, and `badge_icon_light` and `badge_icon_dark` replace OpenCode's `badge_tile` in the descriptor. The comparison with the deployed icons.paneflow.dev waits for the library's deployment. `src-app/src/pane.rs` follows: the drawn badge strip of `twelve_tab_badges_build_one_path_per_painted_shape_on_every_frame` uses OpenClaw instead of OpenCode, which no longer draws its badge, and the round badge table (uncommitted work of another session) maps the two OpenCode tiles to the round copies already in `icons/tiles/round/`. EP-002 moves to IN_REVIEW.
+- 1.6 (2026-12-09): EP-002 reviewed and DONE (US-004, US-005, US-006, US-008; US-007 stays CANCELLED, which the Definition of Done accepts in place of BLOCKED). Every criterion traces from a real entry point: the card through `render_agent_head` (`agent_card_status`, `AgentUpdateState::newer_version`, `offers_update`), the update plans through `plan_update` and `method_plan`, naming through `app/auto_naming.rs` on `smol::unblock` into `summarize`, and the badge through `pane.rs` (`badge_icon(light)`). Both bug-fix tests were checked red: with `opencode_rejects_archived` forced true, `an_opencode_2_cli_names_the_tab` returns `None`; with the `min_version` gate removed, both minimum-version tests fail. US-008's first criterion is now proven against the deployed icons.paneflow.dev (see its record). The review added the two `CHANGELOG.md` entries the epic lacked (update channel and OpenCode 1 line under Changed, tab naming under Fixed). Validation on the Windows host after the last change: `cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, source hygiene and wall-clock pass; 215 targeted tests pass (all of `paneflow-agent-config`, and the `agent_updates`, `auto_naming`, `settings::tabs::agents`, `agent_launcher` and badge tests of `paneflow-app`). The full suite and the WSL clone run were not repeated: no code changed since the implementation run recorded in 1.4.
 [/PRD]
