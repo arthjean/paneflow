@@ -597,6 +597,23 @@ fn start_status_reporting_agy(dir: &std::path::Path) -> String {
 }
 
 #[cfg(windows)]
+fn start_ping_named(dir: &std::path::Path, executable: &str) -> String {
+    let system_root = std::env::var_os("SystemRoot").unwrap();
+    let program = dir.join(executable);
+    std::fs::copy(
+        std::path::Path::new(&system_root)
+            .join("System32")
+            .join("PING.EXE"),
+        &program,
+    )
+    .unwrap();
+    format!(
+        "start /b \"\" \"{}\" -n 120 127.0.0.1 >NUL\r\n",
+        program.display()
+    )
+}
+
+#[cfg(windows)]
 fn agy_reports(state: &str) -> String {
     format!(
         "powershell -NoProfile -Command \"[Console]::Write([char]27 + ']7501;state={state}' + [char]27 + [char]92)\"\r\n"
@@ -684,6 +701,103 @@ fn an_agy_process_drives_the_antigravity_row_from_its_osc_7501_reports() {
     assert_eq!(blocked["notify"]["kind"], "needs_input", "{blocked}");
     assert_eq!(blocked["notify"]["runtime_label"], "Antigravity");
     assert_eq!(blocked["agent"]["state"], "waiting_for_input");
+
+    owner.stop(&session, None).ok();
+    unsafe { std::env::remove_var(paneflow_home::HOME_ENV) };
+}
+
+#[cfg(windows)]
+#[test]
+fn an_opencode_exe_drives_the_opencode_row_from_reports_sent_through_conpty() {
+    let home = tempfile::tempdir().unwrap();
+    let _process_home = claim_process_home(home.path());
+
+    let endpoint = core_endpoint(home.path());
+    let core = paneflow_host::SessionHost::open(home.path(), &endpoint).expect("a core opens");
+    let _core_server = paneflow_host::ServerHandle::spawn(Arc::clone(&core), endpoint.clone())
+        .expect("the core serves its endpoint");
+    let hello = ClientHello::local("worker-lifecycle-opencode");
+    let mut owner = HostClient::connect(&endpoint, &hello).expect("the core accepts a controller");
+    let created: SessionSummary = serde_json::from_value(
+        owner
+            .call("session.create", interactive_shell_params())
+            .expect("a session starts"),
+    )
+    .unwrap();
+    let session = created.manifest.session.clone();
+    let generation = created.manifest.generation;
+
+    let _worker = paneflow_serve::open(home.path()).expect("the worker takes the home");
+    let worker_endpoint = paneflow_home::serve_endpoint_path(home.path());
+    let mut follower = controller(&worker_endpoint);
+    follower
+        .request(METHOD_AGENT_FOLLOW, json!({}))
+        .expect("agent.follow");
+
+    let bin = tempfile::tempdir().unwrap();
+    owner
+        .input(
+            &session,
+            generation,
+            start_ping_named(bin.path(), "opencode.exe").as_bytes(),
+        )
+        .expect("the opencode launch reaches the PTY");
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let observed = owner
+            .inspect(&session)
+            .expect("the session is inspectable")
+            .manifest
+            .runtime
+            .and_then(|runtime| runtime.current_observation)
+            .map(|observation| observation.id);
+        if observed.as_deref() == Some("ai.opencode.cli") {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "a process named opencode.exe is observed as OpenCode: {observed:?}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    owner
+        .input(
+            &session,
+            generation,
+            agy_reports("working:app=opencode").as_bytes(),
+        )
+        .expect("the working report reaches the PTY");
+    let working = next_projected_status(&mut follower, &session, "busy");
+    assert_eq!(working["runtime_id"], "ai.opencode.cli", "{working}");
+    assert_eq!(working["activity_source"], "declared");
+    assert_eq!(working["agent"]["state"], "thinking");
+
+    owner
+        .input(
+            &session,
+            generation,
+            agy_reports(
+                "blocked:kind=permission:app=opencode:msg=UGVybWlzc2lvbiBuZWVkcyBpbnB1dA==",
+            )
+            .as_bytes(),
+        )
+        .expect("the permission report reaches the PTY");
+    let blocked = next_projected_status(&mut follower, &session, "attention");
+    assert_eq!(blocked["runtime_id"], "ai.opencode.cli", "{blocked}");
+    assert_eq!(blocked["notify"]["kind"], "needs_input", "{blocked}");
+    assert_eq!(blocked["agent"]["state"], "waiting_for_input", "{blocked}");
+
+    owner
+        .input(
+            &session,
+            generation,
+            agy_reports("idle:app=opencode").as_bytes(),
+        )
+        .expect("the idle report reaches the PTY");
+    let idle = next_projected_status(&mut follower, &session, "idle");
+    assert_eq!(idle["runtime_id"], "ai.opencode.cli", "{idle}");
+    assert!(idle["notify"].is_null(), "{idle}");
 
     owner.stop(&session, None).ok();
     unsafe { std::env::remove_var(paneflow_home::HOME_ENV) };
