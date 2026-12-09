@@ -916,3 +916,109 @@ fn a_program_a_wrapper_starts_as_its_child_takes_over_the_record_and_clears_it_f
         summary.manifest.program_resume.is_empty() && summary.resume_candidate.is_none()
     });
 }
+
+const FAKE_FX: &str = "fx";
+
+fn install_fake_fx(bench: &Bench) -> String {
+    copy_executable(
+        Path::new(env!("CARGO_BIN_EXE_paneflow-session-fixture")),
+        &bench.tools.join(FAKE_FX),
+    );
+    bench
+        .home
+        .path()
+        .join(".fx")
+        .join("sessions")
+        .join("v2")
+        .join("a-b_c1234567")
+        .display()
+        .to_string()
+}
+
+fn inspect_with_the_cli(bench: &Bench, session: &SessionId) -> serde_json::Value {
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_paneflow-host"))
+        .arg("--home")
+        .arg(bench.home.path())
+        .args(["session", "inspect", session.as_str()])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+#[test]
+fn a_killed_host_restarts_the_session_folder_a_fake_fx_reported_with_its_pane_token() {
+    let mut bench = Bench::new();
+    let folder = install_fake_fx(&bench);
+    let session = bench.create("/bin/bash", &[]);
+    let work = bench.work.display().to_string();
+    let reported = [FAKE_FX, "--resume", folder.as_str()];
+    bench.type_line(
+        &session,
+        &format!(
+            "{FAKE_FX} resume-report 'cwd:{work}' 'report:{}'",
+            reported.join(",")
+        ),
+    );
+    let manifest = manifest_path(bench.home.path(), &session);
+    let record = wait_for("the fx record reaching the manifest", || {
+        read_manifest(&manifest)
+            .ok()?
+            .program_resume
+            .records()
+            .first()
+            .map(|record| record.id)
+    });
+    let reporter = bench.summary(&session).manifest.program_resume.records()[0]
+        .owner
+        .pid;
+    assert_eq!(cmdline_of(reporter)[..2], [FAKE_FX, "resume-report"]);
+
+    let inspected = inspect_with_the_cli(&bench, &session);
+    let stored = &inspected["program_resume"]["records"][0];
+    assert_eq!(stored["argv"], serde_json::json!(reported));
+    assert_eq!(stored["cwd"], serde_json::json!(work));
+
+    let restarted = bench.lose_and_resume(&session, record);
+    assert_eq!(
+        restarted.resume_attempt.unwrap().outcome,
+        AttemptOutcome::Prepared
+    );
+    let (dump, pid) = bench.dump();
+    let expected: Vec<Vec<u8>> = reported
+        .iter()
+        .map(|element| element.as_bytes().to_vec())
+        .collect();
+    assert_eq!(dump, expected);
+    assert_eq!(cmdline_of(pid), reported);
+    bench.summary_until(&session, "the record moving to the resumed fx", |summary| {
+        summary
+            .manifest
+            .program_resume
+            .records()
+            .first()
+            .is_some_and(|record| record.owner.pid == pid && record.argv == reported)
+    });
+}
+
+#[test]
+fn a_fake_fx_report_signed_with_another_token_stores_no_record() {
+    let bench = Bench::new();
+    let folder = install_fake_fx(&bench);
+    let session = bench.create("/bin/bash", &[]);
+    bench.type_line(
+        &session,
+        &format!(
+            "{FAKE_FX} resume-report 'cwd:{}' 'forged:{FAKE_FX},--resume,{folder}'",
+            bench.work.display()
+        ),
+    );
+    bench.screen_until(&session, "fixture step 1 forged");
+    let summary = bench.summary(&session);
+    assert!(
+        summary.manifest.program_resume.is_empty(),
+        "{:?}",
+        summary.manifest.program_resume.records()
+    );
+    assert!(summary.resume_candidate.is_none());
+}
