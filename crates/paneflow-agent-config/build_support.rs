@@ -61,6 +61,8 @@ pub struct Detection {
     pub script_path_signatures: Vec<String>,
     #[serde(default)]
     pub title_prefix: Option<String>,
+    #[serde(default)]
+    pub status_app: Option<String>,
 }
 
 pub const CONTESTED_ALIASES: &[&str] = &["fx"];
@@ -445,9 +447,10 @@ fn validate(descriptors: &[LocatedDescriptor]) -> Result<(), String> {
                 }
                 if CONTESTED_ALIASES.contains(&alias.as_str())
                     && runtime.detection.title_prefix.is_none()
+                    && runtime.detection.status_app.is_none()
                 {
                     errors.push(format!(
-                        "{}: {field} alias '{alias}' is also the name of another program and requires detection.title_prefix to confirm the runtime from its terminal title",
+                        "{}: {field} alias '{alias}' is also the name of another program and requires detection.title_prefix or detection.status_app to confirm the runtime from its terminal title or its OSC 7501 app",
                         path.display()
                     ));
                 }
@@ -471,6 +474,17 @@ fn validate(descriptors: &[LocatedDescriptor]) -> Result<(), String> {
         {
             errors.push(format!(
                 "{}: detection.title_prefix must not be blank",
+                path.display()
+            ));
+        }
+        if runtime
+            .detection
+            .status_app
+            .as_deref()
+            .is_some_and(|app| !is_status_app(app))
+        {
+            errors.push(format!(
+                "{}: detection.status_app must be non-empty and use only ASCII letters, digits, '.', '_' or '-'",
                 path.display()
             ));
         }
@@ -903,6 +917,13 @@ fn is_alias(value: &str) -> bool {
         })
 }
 
+fn is_status_app(value: &str) -> bool {
+    !value.is_empty()
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+}
+
 fn is_release_version(value: &str) -> bool {
     let parts: Vec<&str> = value.split('.').collect();
     parts.len() == 3
@@ -974,11 +995,12 @@ pub fn generate_catalog(descriptors: &[LocatedDescriptor]) -> Result<String, Str
             option_string(runtime.display.status_since.as_deref())
         ));
         output.push_str(&format!(
-            "detection: RuntimeDetection {{ command_aliases: &{}, process_aliases: &{}, script_path_signatures: &{}, title_prefix: {} }},\n",
+            "detection: RuntimeDetection {{ command_aliases: &{}, process_aliases: &{}, script_path_signatures: &{}, title_prefix: {}, status_app: {} }},\n",
             strings(&runtime.detection.command_aliases),
             strings(&runtime.detection.process_aliases),
             strings(&runtime.detection.script_path_signatures),
-            option_string(runtime.detection.title_prefix.as_deref())
+            option_string(runtime.detection.title_prefix.as_deref()),
+            option_string(runtime.detection.status_app.as_deref())
         ));
         output.push_str(&format!(
             "environment: RuntimeEnvironment {{ strip_inherited: &{} }},\n",
@@ -1642,7 +1664,10 @@ command = "{alias}"
     fn a_badge_icon_without_its_pair_or_outside_the_assets_fails_naming_the_field() {
         for (lines, field) in [
             ("badge_icon_light = \"icons/alpha.svg\"", "badge_icon_dark"),
-            ("badge_icon_dark = \"icons/alpha-dark.svg\"", "badge_icon_dark"),
+            (
+                "badge_icon_dark = \"icons/alpha-dark.svg\"",
+                "badge_icon_dark",
+            ),
             (
                 "badge_icon_light = \"alpha.svg\"\nbadge_icon_dark = \"icons/alpha-dark.svg\"",
                 "badge_icon_light",
@@ -1664,7 +1689,10 @@ command = "{alias}"
             write_runtime(temp.path(), "alpha", &text);
             let error = discover_and_validate(temp.path()).unwrap_err();
             assert!(error.contains("runtime.toml"), "{lines}: {error}");
-            assert!(error.contains(&format!("display.{field}")), "{lines}: {error}");
+            assert!(
+                error.contains(&format!("display.{field}")),
+                "{lines}: {error}"
+            );
         }
     }
 
@@ -1674,7 +1702,9 @@ command = "{alias}"
             let temp = tempfile::TempDir::new().unwrap();
             let text = descriptor("alpha", "com.example.alpha", "alpha").replace(
                 "visibility_config_key = \"alpha_button_visible\"",
-                &format!("visibility_config_key = \"alpha_button_visible\"\nstatus_since = \"{invalid}\""),
+                &format!(
+                    "visibility_config_key = \"alpha_button_visible\"\nstatus_since = \"{invalid}\""
+                ),
             );
             write_runtime(temp.path(), "alpha", &text);
             let error = discover_and_validate(temp.path()).unwrap_err();
@@ -2010,7 +2040,9 @@ command = "{alias}"
         );
         let error = discover_and_validate(temp.path()).unwrap_err();
         assert!(
-            error.contains("alias 'fx' is also the name of another program and requires detection.title_prefix"),
+            error.contains(
+                "alias 'fx' is also the name of another program and requires detection.title_prefix"
+            ),
             "{error}"
         );
 
@@ -2036,6 +2068,51 @@ command = "{alias}"
             error.contains("detection.title_prefix must not be blank"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn a_contested_alias_is_confirmed_by_its_declared_status_app_and_the_app_is_validated() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let declared = descriptor("alpha", "com.example.alpha", "fx").replace(
+            "script_path_signatures = []",
+            "script_path_signatures = []\nstatus_app = \"fx\"",
+        );
+        write_runtime(temp.path(), "alpha", &declared);
+        let descriptors = discover_and_validate(temp.path()).unwrap();
+        let generated = generate_catalog(&descriptors).unwrap();
+        assert!(
+            generated.contains("title_prefix: None, status_app: Some(\"fx\")"),
+            "{generated}"
+        );
+
+        write_runtime(
+            temp.path(),
+            "alpha",
+            &descriptor("alpha", "com.example.alpha", "fx"),
+        );
+        let error = discover_and_validate(temp.path()).unwrap_err();
+        assert!(error.contains("alpha"), "{error}");
+        assert!(
+            error.contains("detection.title_prefix or detection.status_app"),
+            "{error}"
+        );
+
+        for invalid in ["", "f x", "fx/cli", "fx;", "é"] {
+            write_runtime(
+                temp.path(),
+                "alpha",
+                &declared.replace(
+                    "status_app = \"fx\"",
+                    &format!("status_app = \"{invalid}\""),
+                ),
+            );
+            let error = discover_and_validate(temp.path()).unwrap_err();
+            assert!(error.contains("alpha"), "{invalid}: {error}");
+            assert!(
+                error.contains("detection.status_app must be"),
+                "{invalid}: {error}"
+            );
+        }
     }
 
     fn fixture_catalog_with_an_added_runtime() -> tempfile::TempDir {

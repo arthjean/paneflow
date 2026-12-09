@@ -11,18 +11,20 @@ icon_multicolor = false
 badge_icon_light = "icons/tiles/fx.svg"
 badge_icon_dark = "icons/tiles/fx-dark.svg"
 visibility_config_key = "fx_button_visible"
+status_since = "0.0.14"
 
 [detection]
 command_aliases = ["fx"]
 process_aliases = ["fx"]
 script_path_signatures = []
 title_prefix = "fx v"
+status_app = "fx"
 
 [environment]
 strip_inherited = []
 
 [integration]
-summary = "fx is confirmed from its terminal title; Paneflow shows its turn status when fx reports it through OSC 7501."
+summary = "Paneflow shows fx's turn status from the OSC 7501 reports fx sends."
 hook_adapter = "none"
 
 [resume]

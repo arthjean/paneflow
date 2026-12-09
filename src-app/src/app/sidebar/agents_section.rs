@@ -1822,6 +1822,10 @@ mod tests {
             "No OSC 7501 status received. Antigravity reports it from version 1.5.25."
         );
         assert_eq!(
+            no_status_tooltip(TerminalAgent::from_binary("fx").expect("fx runtime")),
+            "No OSC 7501 status received. fx reports it from version 0.0.14."
+        );
+        assert_eq!(
             no_status_tooltip(codex()),
             format!(
                 "No OSC 7501 status received from {}.",

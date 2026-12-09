@@ -37,6 +37,7 @@ pub struct RuntimeDetection {
     pub process_aliases: &'static [&'static str],
     pub script_path_signatures: &'static [&'static str],
     pub title_prefix: Option<&'static str>,
+    pub status_app: Option<&'static str>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -184,6 +185,10 @@ impl Runtime {
         self.platforms.contains(&platform)
     }
 
+    pub fn needs_identity_confirmation(&self) -> bool {
+        self.detection.title_prefix.is_some() || self.detection.status_app.is_some()
+    }
+
     pub fn title_confirms_identity(&self, title: Option<&str>) -> bool {
         self.detection
             .title_prefix
@@ -191,7 +196,7 @@ impl Runtime {
     }
 
     pub fn has_launch_shim(&self) -> bool {
-        self.detection.title_prefix.is_none()
+        !self.needs_identity_confirmation()
     }
 }
 
@@ -328,6 +333,12 @@ mod tests {
         assert_eq!(antigravity.display.status_since, Some("1.5.25"));
         let codex = runtime_by_slug("codex").expect("codex");
         assert_eq!(codex.display.status_since, None);
+        let fx = runtime_by_slug("fx").expect("fx");
+        assert_eq!(fx.display.status_since, Some("0.0.14"));
+        assert_eq!(
+            fx.integration.summary,
+            "Paneflow shows fx's turn status from the OSC 7501 reports fx sends."
+        );
     }
 
     #[test]
