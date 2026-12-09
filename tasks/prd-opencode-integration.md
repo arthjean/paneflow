@@ -1,0 +1,470 @@
+[PRD]
+# PRD: OpenCode integration through its own terminal reports
+
+## Problem Statement
+
+Paneflow users who run OpenCode 2 in a pane get less from Paneflow than users of Claude Code, Codex, Antigravity, Pi or fx. Each gap below was read in the code or observed on OpenCode 2.5.0 on 2026-12-09:
+
+1. **Windows shows nothing.** OpenCode 2 ships win32 builds (opencode `packages/cli/script/build.ts:58-60`), and the Paneflow MSI already installs an `opencode.exe` shim (`packaging/wix/main.wxs:153`). Yet `runtimes/opencode/runtime.toml` declares `platforms = ["linux", "macos"]`. The host therefore refuses to attribute an `opencode.exe` process (`crates/paneflow-host/src/runtime_observer.rs:271-277`), Settings › Agents hides the card (`src-app/src/settings/tabs/agents/mod.rs:55-61`), and since `fce05b0e` (US-010 of `tasks/prd-fx-integration.md`) the launcher drops the OpenCode button (`crates/paneflow-agent-config/src/runtime_catalog.rs:216-220`).
+2. **A finished turn is silent.** OpenCode reports `working`, `blocked`, `idle` and `clear` over OSC 7501, never `done` or `error` (opencode `packages/tui/src/context/program-status.ts:10-94`). The worker raises a Finished notice and the unread mark only on `done` (`crates/paneflow-serve/src/state.rs:567-583`).
+3. **A host loss returns a shell.** OpenCode has no hook and no `continue_argv`, so no conversation is recorded (`src-app/src/agent_resume.rs:47-50`, `src-app/src/terminal/view/conversation.rs:362-384`). OpenCode 2.5.0 deletes `OSC7577_TOKEN` at startup and sends no OSC 7577 report (opencode `packages/cli/src/index.ts:35-36`), and Paneflow's shim strips the token for any runtime without `program_resume` (`crates/paneflow-shim/src/exec.rs:33-35`).
+4. **The update line is wrong.** `[update] npm_package = "opencode-ai"` reads the frozen OpenCode 1 package (1.19.5), so an OpenCode 2 install never sees an update, and `curl_script` installs OpenCode 1 (opencode `services/site/src/lib/install-commands.ts:10-12`).
+5. **Tab auto-naming fails.** Paneflow runs `opencode run --pure --format default --dir <scratch> <prompt>` (`src-app/src/auto_naming.rs:341-346`). OpenCode 2.5.0 answers `ERROR Unrecognized flag: --pure in command opencode run` and exits 1 (probed on Windows 11).
+6. **The card is incomplete.** OpenCode has no conductor skill row and no light and dark tiles (`src-app/assets/icons/tiles/` holds none).
+
+**Why now:** the upstream work this integration needs is in review. PR anomalyco/opencode#66586 (open since 2026-11-26) makes the TypeScript TUI report OSC 7577. Issue #60411 asks for `done` and `error`, and its author has a working change. Paneflow can be ready before either lands. The fx integration has just shipped the skill-only integration, the program resume grammar this PRD reuses, and the launcher filter that hid OpenCode on Windows.
+
+## Overview
+
+OpenCode declares its state and its resume command; Paneflow presents them. This is the model of Rex (superlogical.com/rex), which `runtimes/README.md` (Turn status section) already follows: no screen reading, no keystroke inference, no plugin.
+
+Most of the work is data in `runtimes/opencode/runtime.toml`, because the host, worker and desktop pipelines for OSC 7501 and OSC 7577 do not know which agent they serve (F11). Four changes need code:
+
+- an `npm_postinstall` update key, so Bun and pnpm let OpenCode's postinstall link its binary (TD-04);
+- an `update.min_version` key, so an OpenCode 1 install is not offered an OpenCode 2 update (TD-05);
+- an auto-naming command line the OpenCode 2 CLI accepts (TD-06);
+- an exact native template with no placeholder, so the `opencode` report OpenCode sends from its Home screen resumes without a banner (TD-08).
+
+Resume comes in two layers. A `--continue` bridge covers every OpenCode release that sends no report (TD-07). Native resume accepts the three commands #66586 reports, so it starts working as soon as a release contains that PR, with no Paneflow release (TD-09).
+
+Code is written and validated on the Windows host. Linux is validated live on Arthur's Fedora machine. macOS is proven by the macOS CI leg, because no behavior in this PRD is macOS-specific (F14).
+
+## Research Findings
+
+| # | Finding | Source |
+|---|---|---|
+| F1 | OpenCode emits OSC 7501 from v2.1.0: `packages/tui/src/context/program-status.ts` exists in the `v2.1.0` tree and not in `v2.0.30`. The changelog lists #55172 under v2.0.29, but that change was reverted and re-landed in `c7ddff776c` (#55339), which only `v2.1.0` and later contain. | `git show v2.1.0:packages/tui/src/context/program-status.ts`; opencode `CHANGELOG.md:2195` |
+| F2 | Reports: `state=idle:app=opencode` at rest; a `working` root plus one child record per working session; `blocked` with `kind=permission` or `kind=question` and the message "Permission needs input" or "Input needs response"; "N sessions working" or "N sessions need input" over several tabs; `state=clear` without an id on exit. A finished turn goes back to `idle`. | opencode `program-status.ts:10-94`, `session-tabs.tsx:160-209` |
+| F3 | Every TUI in one directory reports the sessions of the shared tab strip (`tabs.scope: cwd`, the default), so all OpenCode panes in one folder show the same state, and a fresh idle TUI can report another terminal's permission prompt. Open upstream. | anomalyco/opencode#63134, #67309 (closed as its duplicate) |
+| F4 | `done` and `error` are an open feature request; the TUI already computes unread and `failed` for its tabs. | anomalyco/opencode#60411; `session-tabs.tsx:166-172` |
+| F5 | PR #66586 reports `opencode --session <id>`, or `opencode` on Home, with `--standalone` when given, plus the starting directory. Nothing is reported with `--server`, from `mini` or `run`, or from a source build. Quitting clears the report; SIGHUP and SIGTERM keep it. It bumps OpenTUI from 0.9.13 to 0.9.17. | anomalyco/opencode#66586 (body), issue #66462 |
+| F6 | The Rust client `opencode-native` reports `["opencode-native", "--session", id]` and is not shipped. | opencode `packages/cli-rs/crates/tui/src/features/program_resume.rs:31-42`, `packages/cli-rs/README.md` |
+| F7 | Session ids are `ses_` plus 12 hex and 14 base62 characters. `--session` reopens a session or creates it when missing, so no failure text exists. `--continue` reopens the latest root session whose directory is exactly the current one. | opencode `packages/schema/src/identifier.ts:16-31`, `packages/cli/src/commands/commands.ts:82-90`, `packages/tui/src/app.tsx:717-743` |
+| F8 | OpenCode 2 installs from npm `@opencode/cli` (Bun needs `--trust`, pnpm needs `--allow-build` for its postinstall), `https://opencode.ai/v2/install`, Homebrew `anomalyco/tap/opencode-v2`, AUR `opencode-beta`. OpenCode 1 keeps `opencode-ai`, `https://opencode.ai/install` and `anomalyco/tap/opencode`. There is no PowerShell installer. | opencode `services/site/src/lib/install-commands.ts:1-20` |
+| F9 | OpenCode 1 and 2 share configuration locations, and the migration guide tells users to keep a copy of their V1 setup: moving to OpenCode 2 is the user's decision. | opencode `services/site/src/docs/content/migrate-v1.mdx:35-45` |
+| F10 | `opencode --version` prints `opencode v2.5.0`; `parse_version` keeps `2.5.0`. | Probe on Windows 11; `src-app/src/agent_launcher.rs:360-372` |
+| F11 | The pipelines are agent-agnostic: the host stores OSC 7501 records and verifies OSC 7577 reports for any pane, the worker maps states (`state.rs:384-397`), and the desktop matches a report against `native_argv` by literal comparison (`src-app/src/terminal/program_resume.rs:91-121`). The build requires exactly one `{session_id}` or `{session_dir}` per template (`crates/paneflow-agent-config/build_support.rs:893-898`). | Paneflow code |
+| F12 | `opencode run` (v2) has no `--pure` and no `--dir`; it has `--archived` (keeps the session out of lists) and `--format default|json`. It uses the background service when one runs and never leaves a new one running. | opencode `commands.ts:420-470`, `packages/cli/src/commands/handlers/run.ts:9-12` |
+| F13 | OpenCode reads skills from `~/.agents/skills`, the folder of `skills_dir = "agents"`. | opencode `services/site/src/docs/content/skills.mdx:40-49` |
+| F14 | The `macos_check` job of `.github/workflows/run_tests.yml` runs `cargo nextest run --workspace --locked --profile ci` on `aarch64-apple-darwin`; its log names every test with its result, and the JUnit report is uploaded only when the job fails (`run_tests.yml:660-670`). Process name normalization (`runtime_observer.rs:362-376`) is shared by every platform, and the OSC 7577 session check by Linux and macOS. | `.github/workflows/run_tests.yml` (`macos_check`) |
+| F15 | OpenCode TUIs share one `opencode serve --service`, which the first TUI starts with `detached: true` and `windowsHide` on every platform and with that TUI's whole environment, `PANEFLOW_*` included (opencode `packages/client/src/service-contender.ts:19-28`). On Unix, Paneflow classifies a caller by walking its parent chain up to a pane's shell (`crates/paneflow-peer/src/membership.rs:121-185`): while the starting TUI lives, the service's tool shells, those of other panes' sessions included, classify as the starting pane; once it exits, the service is reparented and they classify as outside every pane. On Windows, a pane job has no limits (`crates/paneflow-peer/src/windows.rs:227-253`) and a detached spawn asks for no breakaway, so the service stays in the starting pane's job. Both outcomes are read from code, not observed. | Code reading |
+| F16 | OpenCode asks for a feature request and design approval before a feature PR, and closes long AI-written PR text. The three upstream gaps already have their own issue or PR. | opencode `CONTRIBUTING.md:12-17, 80-96` |
+
+Web research used the GitHub CLI on anomalyco/opencode (issues and PRs read on 2026-12-09) and the Rex pages read earlier in the session. No Context7 lookup was run for Bun and pnpm flags; A6 tracks them.
+
+## Technical Decisions
+
+**TD-01: OpenCode is declared on Windows.** `platforms = ["linux", "macos", "windows"]`. Keeping Windows out was rejected: OpenCode 2 ships for win32 and runs on Arthur's Windows host, and the MSI already ships its shim. `runtimes/README.md` (the `[[suggested_presets]]` paragraph) still says a descriptor stays available for detection on every target; the code has refused detection off the declared platforms since `41f67ccc`, so the sentence is rewritten.
+
+**TD-02: `status_since = "2.1.0"`.** Evidence is the release tree (F1). This departs from `runtimes/README.md`, which accepts only a live probe or the agent's changelog; here the changelog names 2.0.29, a release whose tree has no reporter. US-003 also observes the reports live on 2.5.x.
+
+**TD-03: no `status_app` and no `title_prefix`.** No other runtime descriptor declares `opencode` (`runtimes/*/runtime.toml`), and the current descriptor already attributes the process by its name alone. Unlike `fx`, whose name a JSON viewer shares, no other program is known to install as `opencode` (A10).
+
+**TD-04: `update.npm_postinstall`.** A boolean in `[update]`, valid only with `npm_package`. When true, the Bun plan becomes `bun add -g --trust <package>@<version>` and the pnpm plan `pnpm add -g --allow-build=<package> <package>@<version>`, both in the explicit method and in Auto. npm, Yarn and Volta plans are unchanged. OpenCode declares it (F8). Hardcoding the flags for OpenCode was rejected: the descriptor is where per-agent install facts live.
+
+**TD-05: `update.min_version`.** An `X.Y.Z` version. When the installed version is below it, the card offers no update and reads "{label} {installed} is installed. Paneflow updates {label} {min_version} and later." OpenCode declares `2.0.0`. Migrating an OpenCode 1 install automatically was rejected (F9).
+
+**TD-06: the auto-naming command.** For OpenCode 2, or a version Paneflow cannot read: `opencode run --archived --format default <prompt>`, run in the scratch directory, which `summarizer_command` already sets as the working directory. `--archived` keeps the naming session out of OpenCode's lists; the session itself stays in OpenCode's database, which no flag prevents (F12). OpenCode 1 rejects `--archived` and keeps today's command, `run --pure --format default --dir <scratch> <prompt>`: the summarizer picks the command from the installed version `opencode --version` reports (F10), probed off the main thread. A single command for both was rejected: without `--archived`, every naming run would add a visible session to OpenCode 2's lists.
+
+**TD-07: the `--continue` bridge.** `continue_argv = ["opencode", "--continue"]`. OpenCode then joins the observation path fx uses (Claude Code records its sessions through its hook instead): the pane records "latest session of this folder", and after a host loss types `opencode --continue` in that folder. Two restored panes in one folder get the existing shared-folder banner instead (`src-app/src/app/conversation_restore.rs:54`). A native record takes precedence, because the conversation restore yields to program resume (`src-app/src/terminal/view/program_resume_banner.rs:39-43`). Inferring the exact session from OpenCode's database was rejected: it is the kind of guess Rex excludes.
+
+**TD-08: exact native templates.** A `native_argv` template may hold no placeholder at all; it then matches only the identical argv. A template that holds a placeholder still holds exactly one of `{session_id}` or `{session_dir}`, and `{absolute_path}` alone is refused. An exact template carries no data from the report, so it is the narrowest form of trust. This departs from `runtimes/README.md` and TD-03 of `tasks/prd-fx-integration.md`. The alternative, leaving the Home report to the offer banner, would show a banner on every OpenCode pane restored from its Home screen, which a PR #66586 build reports from launch.
+
+**TD-09: OpenCode's native resume.**
+
+```toml
+[integration]
+program_resume = "native"
+
+[resume]
+session_argv = ["opencode", "--session", "{session_id}"]
+continue_argv = ["opencode", "--continue"]
+session_id_pattern = '^ses_[A-Za-z0-9_]+$'
+failure_markers = []
+native_argv = [
+    ["opencode", "--session", "{session_id}"],
+    ["opencode", "--session", "{session_id}", "--standalone"],
+    ["opencode"],
+]
+```
+
+- `program_resume = "native"` makes the generated `keeps_program_resume_token` keep the token for `opencode` (`build_support.rs:1183-1197`), so the shim passes it on. OpenCode 2.5.0 deletes it from its own environment at startup, which keeps this harmless before #66586.
+- The id pattern stays: it already accepts every generated id (F7) and refuses a leading `-`.
+- `failure_markers` stays empty, because `--session` creates a missing session (F7).
+- `opencode-native` and `opencode2-node` are not declared (Non-Goals).
+
+**TD-10: macOS is proven in CI.** The macOS CI leg runs the whole test suite (F14), and nothing in this PRD has a macOS-only branch. A live pass on the rented Scaleway Mac would repeat what the Linux pass proves for the same TypeScript TUI and the same Unix host code.
+
+## Edge Cases & Error States
+
+| Scenario | Trigger | Expected behavior |
+|---|---|---|
+| OpenCode before 2.1.0 | No OSC 7501 | Row from the process name only; tooltip "No OSC 7501 status received. OpenCode reports it from version 2.1.0." |
+| Two OpenCode panes in one folder | Shared tab strip (F3) | Both rows show the same state. Recorded as an upstream limitation, not fixed in Paneflow |
+| A turn ends | OpenCode sends `idle` | Busy to Idle, no Finished notice, until OpenCode sends `done` (#60411) |
+| OpenCode quits | `state=clear` without an id | Every record of the pane is cleared |
+| OpenCode 2.5.0 and a host loss | No record | The bridge types `opencode --continue` in the recorded folder |
+| A #66586 build on a session | Report `opencode --session <id>` | Resumed without a banner |
+| A #66586 build on Home | Report `opencode` | Resumed without a banner |
+| `--server` or `run` | No report | The bridge applies |
+| `opencode-native` | Report `opencode-native ...` | Not an OpenCode alias: handled as any unknown program, by the user's program resume mode |
+| OpenCode 1 installed | `opencode-ai` 1.19.5 | No update offered; the card says Paneflow updates OpenCode 2.0.0 and later |
+| Bun install without `--trust` | Postinstall skipped | Never produced: the Bun plan always carries `--trust` |
+| Windows and the script method | No PowerShell installer | "OpenCode has no official installer script." |
+
+## Risks & Mitigations
+
+| Risk | Probability | Impact | Mitigation |
+|---|---|---|---|
+| Shared status across one folder (F3) misleads a user with two OpenCode panes there | High: `tabs.scope: cwd` is the default | Medium | Documented in this PRD; the fix belongs to #63134; US-003 and US-014 record the observed behavior |
+| On Windows, closing the pane whose OpenCode started the service ends the service for other panes (F15) | Medium | High: interrupts their turns | US-003 measures it; a positive result becomes an Open Question for an upstream report, not a Paneflow change |
+| Tool shells of every OpenCode pane run under the service the first pane started and are attributed to that pane (F15) | High: read from code on Unix and Windows | High: another pane's identity | US-007 probes it on Windows before the skill ships, US-014 on Linux; a misattribution keeps the skill out of the descriptor |
+| #66586 changes its commands before merging | Low | Low: the report falls back to the offer banner | US-013 replays the check on the release that contains it |
+| `min_version` hides the update from an OpenCode 1 user who wants 2 | Low | Low | The card line says why |
+
+## Assumptions & Constraints
+
+| # | Assumption | Risk | Validated by |
+|---|---|---|---|
+| A1 | ConPTY forwards OpenCode's OSC 7501 reports to the host | Medium | US-003 |
+| A2 | Closing the pane whose OpenCode started the service leaves OpenCode running in the other panes | High | US-003 |
+| A3 | A `paneflow` call from an OpenCode tool shell is never attributed to another pane. F15 suggests it is, on every platform, whenever two OpenCode panes share one service | High | US-007 (Windows), US-014 (Linux) |
+| A4 | #66586 keeps the three commands of F5 when it merges | Medium | US-013 |
+| A5 | The #66586 branch builds a compiled OpenCode binary on Windows with its own build script | Medium | US-013 |
+| A6 | Bun accepts `add -g --trust` and pnpm accepts `add -g --allow-build=<package>` in the versions on the validation machines | Medium | US-004 (documentation lookup), US-014 (live Bun update) |
+| A7 | icons.paneflow.dev offers an OpenCode light and dark tile | Medium | US-008 |
+| A8 | `opencode run --archived --format default` prints the answer on stdout in a form `sanitize_response` accepts | Medium | US-006 (fake), US-014 (real CLI) |
+| A9 | Arthur's OpenCode installs on Windows and Fedora have a working model provider for live turns | Low | US-003, US-014 |
+| A10 | No other program installs a binary named `opencode` on the validation machines | Low | US-003, US-014 |
+| A11 | `opencode session list --format json` still returns the fields `src-app/src/opencode_sessions.rs` reads (read in opencode `packages/cli/src/commands/handlers/session/list.ts:33-45`, not run against Paneflow's reader) | Low | US-003, US-014 |
+
+Constraints:
+- No file I/O, git or subprocess on the GPUI main thread (R2.1).
+- No comment in source (R6.1). A bug fix lands with a red-then-green test read where the user sees the value (R7.1).
+- Every change keeps a working path on Linux, macOS and Windows (R3.2); OpenCode-specific behavior is data in its descriptor.
+- A live check runs in a debug build on its own tagged home (`scripts/dev.ps1 -Tag <name>`), never in the installed app, and a dev host is stopped by its PID or its home's `stop` command.
+
+## Non-Goals
+
+- **No code in the OpenCode repository.** OSC 7577 (#66586), `done` and `error` (#60411) and per-terminal status (#63134) each have an upstream owner. Paneflow is made ready for them; supporting them in public is Arthur's call.
+- **No `opencode-native` or `opencode2-node` alias.** The Rust client is not shipped and reports another program name (F6); the Node build is a development channel.
+- **No plugin, hook or database read to infer status or the session.** The TUI deletes the token before plugins load, and server plugins run in the shared service, outside the pane.
+- **No automatic migration from OpenCode 1 to 2** (F9).
+- **No usage meters for OpenCode.** `crates/paneflow-agent-config/src/usage/accounts.rs` covers Claude Code, Codex and Grok only.
+- **No change to caller identity rules** in `crates/paneflow-peer` or `crates/paneflow-host/src/peer.rs`.
+- **No sessions reader change.** `opencode session list --format json` already returns the fields `src-app/src/opencode_sessions.rs` reads (A11).
+- **No live macOS pass** (TD-10).
+
+## Quality Gates
+
+These commands must pass for every user story:
+- `cargo fmt --check` - formatting, run before every commit
+- `cargo clippy --workspace --all-targets --locked -- -D warnings` - lint on the Windows host
+- `cargo nextest run --workspace --locked --profile ci` - the CI test runner
+- `bash scripts/check-source-hygiene.sh` - no comment in source, nothing after a test module
+- `bash scripts/check-test-wallclock.sh` - no new wall-clock budget in tests
+- `cargo clippy --workspace --all-targets --locked -- -D warnings` and `cargo nextest run --workspace --locked --profile ci` in a WSL clone of the commit (`git clone /mnt/c/dev/paneflow`, with only `native/libghostty/prebuilt/x86_64-unknown-linux-gnu/lib` copied in) - the `cfg(unix)` code and tests, which the Windows host never compiles
+- `bash scripts/check-helper-sizes.sh` in that WSL clone after its test run - helper size caps, required when a descriptor changes, because the shim embeds the generated catalog
+
+## Epics & User Stories
+
+### EP-001: OpenCode turn status on Linux, macOS and Windows
+
+An OpenCode pane gets its agent row and its turn status from OpenCode's own reports on all three platforms, and OpenCode appears in the launcher and Settings › Agents on Windows.
+
+**Definition of Done:**
+- The generated catalog lists Windows for `ai.opencode.cli` and `display.status_since` `2.1.0`.
+- A host and worker test on Unix and one on Windows drive the OpenCode row through Busy, Attention and Idle from OpenCode's report shapes.
+- The US-003 record holds a result for each of its checks.
+
+#### US-001: Declare OpenCode on Windows with its status version
+**Description:** As a Windows user, I want Paneflow to recognize OpenCode, so that its pane gets a row, a launcher button and a Settings card.
+
+**Priority:** P0
+**Dependencies:** None
+
+**Acceptance Criteria:**
+- [x] Given `runtimes/opencode/runtime.toml` with `platforms = ["linux", "macos", "windows"]`, when the catalog is generated on Windows, then `supports_current_platform()` is true for `ai.opencode.cli`
+- [x] Given Windows, when the runtime observer resolves the process name `opencode.exe`, then it returns `ai.opencode.cli` (this criterion fails before the change)
+- [x] Given Windows and `opencode_button_visible: true`, when `TerminalAgent::visible` runs, then it lists OpenCode (this criterion fails before the change)
+- [x] Given Windows and `fx_button_visible: true` and `pi_button_visible: true`, when `TerminalAgent::visible` runs, then it still lists neither fx nor Pi
+- [x] Given Windows, when Settings › Agents builds its installed and missing agent lists, then OpenCode is in one of them
+- [x] Given the generated catalog, when OpenCode is read, then `display.status_since` is `2.1.0`
+- [x] Given an OpenCode pane that sent no OSC 7501 report within the 3 s grace, when its row tooltip is built, then it reads "No OSC 7501 status received. OpenCode reports it from version 2.1.0."
+- [x] Given `runtimes/README.md`, when it is read, then it states that detection, the launcher and Settings › Agents apply only on a descriptor's declared platforms, and that `status_since` may rest on the agent's release tree when its changelog is wrong
+
+#### US-002: Drive the OpenCode row from OpenCode's report shapes
+**Description:** As an OpenCode user, I want my pane's row to follow OpenCode's working, waiting and idle reports, so that I see which pane needs me.
+
+**Priority:** P0
+**Dependencies:** Blocked by US-001
+
+**Acceptance Criteria:**
+- [x] Given a hosted Unix pane whose foreground process is named `opencode`, when it writes `ESC]7501;state=idle:app=opencode ESC\`, then the worker snapshot's `foreground_runtime_id` for the session is `ai.opencode.cli`
+- [x] Given that pane, when it writes a `working` root with `app=opencode` and a base64 `title`, then the worker publishes Busy for the OpenCode runtime
+- [x] Given that pane, when it writes a root `blocked:kind=permission:app=opencode` whose `msg` is the base64 of "Permission needs input", then the worker publishes Attention and a needs-input notice for the session
+- [x] Given a `working` root and a working child record `id=s1`, when the root becomes `idle` and the child is cleared with `state=clear:id=s1`, then the worker publishes Idle and no Finished notice
+- [x] Given a session with root and child records, when the pane writes `state=clear` with no id, then the session holds no program status record
+- [x] Given that pane, when it writes `state=done:app=opencode` after `working`, then the worker publishes one Finished notice
+- [x] Given a hosted process named `opencode-native` that writes the same reports, when the scan runs, then `foreground_runtime_id` is absent
+- [x] Given a hosted Windows pane whose foreground process is a copy of `PING.EXE` named `opencode.exe` while PowerShell writes the `working` report through ConPTY, when the scan runs, then the worker publishes Busy for the OpenCode runtime (the Antigravity pattern of `crates/paneflow-serve/tests/worker_lifecycle.rs:582-612`)
+
+#### US-003: Validate OpenCode status on Windows with the real CLI
+**Description:** As a maintainer, I want each status behavior checked with OpenCode 2.5 or later on Windows, so that the PRD does not rest on fakes alone.
+
+**Priority:** P0
+**Dependencies:** Blocked by US-001, US-002
+
+**Acceptance Criteria:**
+- [x] Given an OpenCode pane in a tagged debug instance, when a turn runs, then `paneflow ls` reports the pane's agent as OpenCode and working, then idle when the turn ends (A1)
+- [x] Given a permission prompt in OpenCode, when it waits, then `paneflow ls` reports the pane as needing input
+- [x] Given OpenCode panes in two different folders, when one works and the other rests, then each reports its own state
+- [x] Given two OpenCode panes in one folder, when one works, then the record states what the other pane reports (F3), and a shared state is not counted as a failure
+- [x] Given pane A whose OpenCode started the background service and pane B mid-turn, when pane A is closed, then the record states whether pane B's turn completes (A2)
+- [x] Given a folder with OpenCode sessions, when the sessions sidebar opens on Windows, then it lists them
+- [x] Given any check that fails, when the result is recorded, then the story it disproves is set back to IN_REVIEW with the reason
+
+**Record (2026-12-09, Windows 11, OpenCode 2.5.0 from `~/.bun/bin`, debug build on `~/.paneflow-dev-opencode`, driven through the dev CLI and agent-desktop):** `paneflow ls` carries no agent state, so the states were read with `paneflow status <surface>` and `paneflow ps`, the same worker projection; that CLI names an agent at rest `finished`.
+- A turn: `finished (opencode)` at rest, `thinking (opencode)` for the whole 50 s turn, `finished` once it ended; `ps` listed the tool as `opencode` (A1 holds).
+- A question (OpenCode's question tool) and a real permission prompt (`bash: ask` in a project `opencode.json`, "Permission required" for `echo hello`) both read `waiting_for_input`.
+- Two folders: pane B went `thinking` then `waiting_for_input` while pane A stayed `finished`.
+- Two panes in one folder: while the first ran a 40 s turn, the second, on its Home screen, stayed `finished` throughout. The shared state of F3 did not appear in this setup.
+- The service: once pane A's OpenCode had started `opencode serve --service` (a descendant of pane A's TUI), closing pane A's workspace mid-turn in pane B killed that service. Pane B's TUI started a new service within a second, and its turn completed (1 min 11 s, full text). The service dies with the pane that started it, but no turn was lost (A2).
+- The Agent sessions panel opened from the Changes dock listed both OpenCode sessions of the folder ("Mountain village story request", "Bash hello command").
+
+---
+
+### EP-002: A complete OpenCode card in Settings › Agents
+
+The OpenCode card updates OpenCode 2 through the channel that installed it, leaves an OpenCode 1 install alone, names tabs, offers the conductor skill and shows OpenCode's tiles.
+
+**Definition of Done:**
+- The OpenCode update plans read `@opencode/cli`, with `--trust` for Bun and `--allow-build` for pnpm.
+- `summarize` returns a title from a fake OpenCode 2 CLI.
+- `AgentUpdateState::newer_version` offers nothing for an installed OpenCode `1.19.5`.
+- `paneflow integrations install opencode` writes `~/.agents/skills/paneflow-conductor/SKILL.md`, or US-007 is BLOCKED with the A3 evidence.
+- The catalog names OpenCode's two tiles, or US-008 is BLOCKED because icons.paneflow.dev has none.
+
+#### US-004: Update OpenCode 2 from its own channels
+**Description:** As an OpenCode 2 user, I want the card to offer the real latest version and an update command that works, so that I can update from Paneflow.
+
+**Priority:** P0
+**Dependencies:** None
+
+**Acceptance Criteria:**
+- [ ] Given the generated catalog, when OpenCode's update section is read, then `npm_package` is `@opencode/cli`, `curl_script` is `https://opencode.ai/v2/install`, `self_update` is `["opencode", "upgrade"]`, `npm_postinstall` is true and `powershell_script` is absent
+- [ ] Given an OpenCode executable under `~/.bun/bin` with `~/.bun/install/global/node_modules/@opencode/cli` present and latest `2.6.0`, when the Auto plan is built, then it runs `bun add -g --trust @opencode/cli@2.6.0`
+- [ ] Given the explicit pnpm method for OpenCode and latest `2.6.0`, when its plan is built, then it runs `pnpm add -g --allow-build=@opencode/cli @opencode/cli@2.6.0`
+- [ ] Given the explicit npm method for OpenCode and latest `2.6.0`, when its plan is built, then it runs `npm install -g @opencode/cli@2.6.0`
+- [ ] Given Codex under `~/.bun/bin`, when its Auto plan is built, then it still runs `bun add -g @openai/codex@<latest>` without `--trust`
+- [ ] Given a test descriptor with `npm_postinstall = true` and no `npm_package`, when the build runs, then it fails naming the descriptor and the key
+- [ ] Given Windows and the script method for OpenCode, when its plan is built, then it fails with "OpenCode has no official installer script."
+- [ ] Given `runtimes/README.md`, when it is read, then it documents `npm_postinstall`, and the flag syntax it states matches the Bun and pnpm documentation looked up for A6
+
+#### US-005: Leave an OpenCode 1 install to the user
+**Description:** As an OpenCode 1 user, I want Paneflow not to offer OpenCode 2 as an update of my install, so that I migrate when I choose.
+
+**Priority:** P1
+**Dependencies:** Blocked by US-004
+
+**Acceptance Criteria:**
+- [ ] Given OpenCode's descriptor with `[update] min_version = "2.0.0"`, when the catalog is generated, then OpenCode's update section exposes `2.0.0`
+- [ ] Given installed `1.19.5` and latest `2.6.0`, when `AgentUpdateState::newer_version` runs, then it returns no version (this criterion fails before the change)
+- [ ] Given installed `1.19.5`, when the OpenCode card renders, then it shows "OpenCode 1.19.5 is installed. Paneflow updates OpenCode 2.0.0 and later." and no update button
+- [ ] Given installed `2.5.0` and latest `2.6.0`, when `newer_version` runs, then it returns `2.6.0`
+- [ ] Given a test descriptor whose `min_version` is not `X.Y.Z`, when the build runs, then it fails naming the descriptor and the key
+- [ ] Given `runtimes/README.md`, when it is read, then it documents `min_version`
+
+#### US-006: Name tabs with the OpenCode 2 CLI
+**Description:** As a user whose tab names come from OpenCode, I want auto-naming to call a command my OpenCode version accepts, so that my tabs get titles again.
+
+**Priority:** P1
+**Dependencies:** None
+
+**Acceptance Criteria:**
+- [ ] Given a fake `opencode` that exits 1 with "Unrecognized flag: --pure in command opencode run" when its arguments hold `--pure` or `--dir`, and otherwise prints `Parser fix`, when `summarize` runs with OpenCode as summarizer, then it returns `Parser fix` (this criterion fails before the change, returning no title)
+- [ ] Given OpenCode 2.5.0 as summarizer, when `summarizer_command` builds the command, then its arguments are `run`, `--archived`, `--format`, `default`, then the prompt, and its working directory is the scratch directory
+- [ ] Given OpenCode with no readable version, when `summarizer_command` builds the command, then it is the OpenCode 2 command
+- [ ] Given OpenCode 1.19.5 as summarizer, when `summarizer_command` builds the command, then its arguments are `run`, `--pure`, `--format`, `default`, `--dir`, the scratch directory, then the prompt
+- [ ] Given a fake `opencode` that exits 1, when `summarize` runs, then it returns no title and logs the exit status at debug level
+
+#### US-007: Install the conductor skill for OpenCode
+**Description:** As an OpenCode user, I want to install Paneflow's conductor skill from the OpenCode card, so that OpenCode can read and drive other panes through the `paneflow` CLI.
+
+**Priority:** P1
+**Dependencies:** Blocked by US-001
+
+**Acceptance Criteria:**
+- [ ] Given a tagged Windows debug instance where pane A's OpenCode started the background service, when an OpenCode session in pane B runs `paneflow ls` through its shell tool, then the host attributes the call to pane B or to no pane (A3)
+- [ ] Given that call attributed to pane A, when the result is recorded, then the story is set to BLOCKED with the host log line, `skills_dir` stays out of the descriptor, and the finding is added to Open Questions
+- [ ] Given `runtimes/opencode/runtime.toml` with `skills_dir = "agents"`, when the catalog is generated, then OpenCode's skills folder is `agents`
+- [ ] Given a test home on Linux, when `paneflow integrations install opencode` runs, then it exits 0 and `~/.agents/skills/paneflow-conductor/SKILL.md` holds the versioned skill
+- [ ] Given a test home on Windows, when `paneflow integrations install opencode` runs, then `.agents\skills\paneflow-conductor\SKILL.md` under the test profile holds the versioned skill
+- [ ] Given that install, when the test home is listed, then no hook file and no reporter script was written
+- [ ] Given fx's integration installed and OpenCode's then installed, when OpenCode's integration is uninstalled, then the skill file is still present
+- [ ] Given Settings › Agents, when OpenCode's card renders with the skill not installed, then it shows a **Conductor skill** row with an off switch labeled "Paneflow conductor skill for OpenCode"
+
+#### US-008: Show OpenCode's tiles
+**Description:** As a user, I want OpenCode's pane tab badge and sidebar logo to use OpenCode's tiles, so that its panes read like the other agents'.
+
+**Priority:** P2
+**Dependencies:** None
+
+**Acceptance Criteria:**
+- [ ] Given icons.paneflow.dev, when its OpenCode light and dark tiles are downloaded, then `src-app/assets/icons/tiles/opencode.svg` and `opencode-dark.svg` are byte-identical to them
+- [ ] Given the descriptor with `badge_icon_light = "icons/tiles/opencode.svg"` and `badge_icon_dark = "icons/tiles/opencode-dark.svg"`, when the catalog is generated, then OpenCode exposes both paths
+- [ ] Given a light theme, when an OpenCode tab badge is resolved, then it uses `opencode.svg`, and on a dark theme `opencode-dark.svg`
+- [ ] Given icons.paneflow.dev offers no OpenCode tile, when the result is recorded, then the story is BLOCKED with that reason and no hand-made tile is added (A7)
+
+---
+
+### EP-003: OpenCode comes back after a host loss
+
+After a host loss, an OpenCode pane reopens the session OpenCode reported, or the folder's latest session when OpenCode sent no report.
+
+**Definition of Done:**
+- The generated catalog marks OpenCode `native` with the templates of TD-09 and keeps the token for `opencode`.
+- A Unix host test restarts `opencode --session <id>` from a fake OpenCode's signed report after a `SIGKILL` of the host, and a Windows test stores a report sent through ConPTY.
+- A desktop test types `opencode --continue` for a pane without a record.
+
+#### US-009: Continue the folder's latest OpenCode session
+**Description:** As an OpenCode user on any released OpenCode, I want a lost host to bring my pane back into OpenCode, so that I do not reopen it by hand.
+
+**Priority:** P0
+**Dependencies:** None
+
+**Acceptance Criteria:**
+- [ ] Given the generated catalog, when OpenCode's resume section is read, then `continue_argv` is `["opencode", "--continue"]`
+- [ ] Given a pane whose foreground agent is OpenCode, when the conversation is recorded, then the record names `ai.opencode.cli` with an empty session id and the pane's folder (this criterion fails before the change)
+- [ ] Given that record and a lost host, when the conversation restore runs, then the pane types `opencode --continue` in the recorded folder
+- [ ] Given two restored OpenCode panes recorded in one folder, when the restore runs, then each shows the shared-folder banner and neither types the command
+- [ ] Given conversation restore turned off, when the host is lost, then the pane types nothing
+
+#### US-010: Accept an exact native template with no placeholder
+**Description:** As a runtime author, I want to declare a resume command that carries no data, so that a report of exactly that command resumes without a banner.
+
+**Priority:** P1
+**Dependencies:** None
+
+**Acceptance Criteria:**
+- [ ] Given a test descriptor with `native_argv = [["alpha"], ["alpha", "--session", "{session_id}"]]`, when the build runs, then it succeeds and the catalog exposes both templates
+- [ ] Given a template `["alpha", "{absolute_path}"]`, when the build runs, then it fails naming the descriptor and the template index
+- [ ] Given a template with `{session_id}` twice, when the build runs, then it fails as before
+- [ ] Given a test runtime with the template `["alpha"]` and a settled record `alpha` in `ask` mode, when `restore_state` runs, then it returns `Resuming`
+- [ ] Given the same runtime and a record `alpha --verbose`, when `restore_state` runs, then it returns `Offered(AgentShape)`
+- [ ] Given a record whose program is `/usr/bin/alpha` in `ask` mode with no trusted command, when `restore_state` runs, then it returns `Offered(Untrusted)`
+- [ ] Given `runtimes/README.md`, when it is read, then it documents the exact template and the rule that a template with a placeholder holds exactly one of `{session_id}` or `{session_dir}`
+
+#### US-011: Declare OpenCode's native resume
+**Description:** As an OpenCode user, I want Paneflow to trust the resume command OpenCode reports, so that the session I had open comes back as soon as my OpenCode sends it.
+
+**Priority:** P0
+**Dependencies:** Blocked by US-009, US-010
+
+**Acceptance Criteria:**
+- [ ] Given the generated catalog, when OpenCode is read, then `program_resume` is `native` and `native_argv` holds the three templates of TD-09
+- [ ] Given the generated catalog, when `keeps_program_resume_token("opencode")` runs, then it returns true (this criterion fails before the change)
+- [ ] Given a settled record `opencode --session ses_0123456789abABCDEFGHIJKLMN`, when `restore_state` runs, then it returns `Resuming`
+- [ ] Given the same record with `--standalone` appended, when `restore_state` runs, then it returns `Resuming`
+- [ ] Given a settled record `opencode`, when `restore_state` runs, then it returns `Resuming`
+- [ ] Given a record `opencode --session ses_0123456789abABCDEFGHIJKLMN --server http://127.0.0.1:4096`, when `restore_state` runs, then it returns `Offered(AgentShape)`
+- [ ] Given a record `opencode --session -x`, when `restore_state` runs, then it returns `Offered(AgentShape)`
+- [ ] Given the generated catalog, when OpenCode's summary is read, then it reads "Paneflow shows OpenCode's turn status from its OSC 7501 reports. After a host loss it resumes the session OpenCode reports through OSC 7577, or the folder's latest session when OpenCode sent no report."
+- [ ] Given Settings › Agents, when OpenCode's card renders, then it shows a **Native integration** row whose line is that summary
+
+#### US-012: Prove OpenCode resume through the host
+**Description:** As a maintainer, I want a real host to record and restart an OpenCode report, so that the whole path is proven, not only the decision.
+
+**Priority:** P0
+**Dependencies:** Blocked by US-011
+
+**Acceptance Criteria:**
+- [ ] Given a Unix pane running a fake `opencode` that writes a signed OSC 7577 report with argv `opencode --session ses_0123456789abABCDEFGHIJKLMN` and a `cwd` using the pane's `OSC7577_TOKEN`, when `paneflow session inspect` runs, then the record holds that argv and that `cwd`
+- [ ] Given that record, when the host is killed with `SIGKILL` and the session is restored, then the pane's foreground process runs exactly that argv
+- [ ] Given a report signed with another token, when it reaches the host, then no record is stored
+- [ ] Given a Windows pane where a copy of the resume fixture named `opencode.exe` sends a report with argv `opencode`, when the host reads it through ConPTY, then the record holds `opencode` (the pattern of `crates/paneflow-host/tests/program_resume_windows.rs`)
+- [ ] Given a desktop pane with both a settled native record and a conversation record, when the restore runs, then the native argv runs and `opencode --continue` is not typed
+
+#### US-013: Validate native resume with a build of PR #66586 on Windows
+**Description:** As a maintainer, I want the exact resume checked against OpenCode's real reporter, so that the templates match what OpenCode sends.
+
+**Priority:** P1
+**Dependencies:** Blocked by US-012
+
+**Acceptance Criteria:**
+- [ ] Given the first OpenCode release that contains #66586, or else a compiled build of `refs/pull/66586/head` fetched into `C:\dev\opencode`, on PATH as `opencode` in a tagged debug instance, when a session has one exchange and the dev host is killed by its PID and the app relaunched, then the pane runs `opencode --session <id>` without a banner and OpenCode shows the earlier exchange
+- [ ] Given that build on its Home screen, when the dev host is killed and the app relaunched, then the pane runs `opencode` without a banner
+- [ ] Given that build started with `--server`, when the dev host is killed and the app relaunched, then the pane types `opencode --continue`
+- [ ] Given `paneflow session inspect` on the first pane before the kill, when it is read, then the record's argv matches one template of TD-09 (A4)
+- [ ] Given the build cannot be produced, when the result is recorded, then the story is BLOCKED with the build log excerpt and US-012 remains the proof (A5)
+
+---
+
+### EP-004: Linux validation (final)
+
+Every live check with a real OpenCode 2, on Arthur's Fedora machine, in a debug instance on its own tagged home.
+
+**Definition of Done:** every US-014 check is recorded with its result, and a failed check has set its story back to IN_REVIEW with the reason.
+
+#### US-014: Validate OpenCode on Linux
+**Description:** As a maintainer, I want each behavior proven with the latest OpenCode 2 on Fedora, so that Linux is verified on real hardware.
+
+**Priority:** P0
+**Dependencies:** Blocked by US-003, US-005, US-006, US-007, US-008, US-013
+
+**Acceptance Criteria:**
+- [ ] Given an OpenCode pane, when a turn runs and a permission prompt waits, then the sidebar row shows working, then needs-input, then idle
+- [ ] Given two OpenCode panes in two folders, when one works, then the other stays idle
+- [ ] Given an OpenCode pane after one exchange with a release without #66586, when the dev host is killed with `kill -KILL <pid>` and the app relaunched, then the pane runs `opencode --continue` and OpenCode shows the earlier exchange
+- [ ] Given the first release that contains #66586, or else a compiled build of `refs/pull/66586/head` made on Fedora with OpenCode's build script, when the same kill runs, then the pane runs `opencode --session <id>` without a banner
+- [ ] Given that neither exists nor builds on Fedora, when the result is recorded, then the check reads "not run" with the build log excerpt, and US-013 remains the proof of native resume
+- [ ] Given an OpenCode 2 installed with `bun install -g --trust` at a version older than the latest, when the card's update runs, then `opencode --version` prints the latest version (A6)
+- [ ] Given OpenCode as the summarizer, when a session gets its first exchange, then the tab gets a title from OpenCode (A8)
+- [ ] Given `paneflow integrations install opencode`, when OpenCode lists its skills, then `paneflow-conductor` is among them, unless US-007 is BLOCKED
+- [ ] Given two OpenCode panes where pane A started the background service, when a session of pane B runs `paneflow ls` through its shell tool, then the host attributes the call to pane B or to no pane; a call attributed to pane A sets US-007 back to IN_REVIEW and removes `skills_dir` from the descriptor (A3)
+- [ ] Given any check that fails, when the result is recorded, then the story it disproves is set back to IN_REVIEW with the reason
+
+---
+
+### EP-005: CI (final)
+
+Every workflow is green on the commit that merges, and the macOS CI leg proves the Unix code on `aarch64-apple-darwin`.
+
+**Definition of Done:** every required workflow of the pull request passes on its final commit, and the `macos_check` and `windows_check` job logs show this PRD's platform tests passing.
+
+#### US-015: Bring every workflow to green
+**Description:** As a maintainer, I want the whole change proven by CI on every shipping target, so that it merges without a red job and macOS needs no live pass.
+
+**Priority:** P0
+**Dependencies:** Blocked by US-014
+
+**Acceptance Criteria:**
+- [ ] Given each CI run of the branch, when its result is recorded in this PRD's Changelog, then the record lists every failed job of that run and the commit that fixed it
+- [ ] Given the final commit, when its runs end, then `tests_pass` and every job it depends on in `.github/workflows/run_tests.yml` pass
+- [ ] Given the final commit, when the `macos_check` job log is read (`gh run view --log`), then nextest reports the Unix tests of US-002 and US-012 as PASS
+- [ ] Given the final commit, when the `windows_check` job log is read, then nextest reports the Windows tests of US-002 and US-012 as PASS
+- [ ] Given a failure that a rerun turns green, when it is recorded, then it is reported as a flake with its test name and not counted as a pass (R7.3)
+
+## Open Questions
+
+- **Upstream support.** Should Arthur comment on or test #66586, #60411 and #63134? Nothing in this PRD waits on it; each landing improves OpenCode in Paneflow without a Paneflow release.
+- **The service on Windows.** If US-003 shows that closing the pane that started OpenCode's service ends other panes' turns (A2), it is OpenCode's process launch to change, not Paneflow's pane cleanup. Reporting it upstream is Arthur's call.
+- **Caller identity from a shared service.** If US-007 or US-014 shows a tool shell attributed to another pane (A3), the identity model needs a signal OpenCode does not send today. The same question exists for Codex's shared daemon.
+
+## Files NOT to Modify
+
+- `RULES.md`: the owner's invariants.
+- `vendor/**` and `native/**`: upstream copies and the terminal engine.
+- `crates/paneflow-shim/src/exec.rs`: the token policy is generated from descriptors (TD-09).
+- `crates/paneflow-peer/**` and `crates/paneflow-host/src/peer.rs`: identity rules are out of scope.
+- `runtimes/fx/**` and `tasks/prd-fx-integration*`: the fx integration is still in progress in another session.
+- `C:\dev\opencode`: no upstream code; US-013 only fetches and builds `refs/pull/66586/head` locally.
+- Released sections of `CHANGELOG.md`: a new entry goes under the unreleased heading.
+
+## Changelog
+
+- 1.0 (2026-12-09): written from the exploration report "Intégration d'opencode" and the upstream state of anomalyco/opencode on 2026-12-09.
+- 1.1 (2026-12-09): rubric review fixes. F15 rewritten (the service is spawned detached on every platform; Unix callers classify by parent chain), A3 raised to every platform, TD-06 keeps OpenCode 1's naming command, US-015 reads job logs because JUnit reports upload only on failure, US-014 gains a Linux build path for #66586.
+- 1.2 (2026-12-09): EP-001 implemented. US-001 and US-002 are proven by tests on Windows (ConPTY included) and in a WSL clone for the Unix tests; the Windows-dependent tests were checked red with `windows` removed from the descriptor. The US-002 Unix tests live in `crates/paneflow-serve/tests/worker_opencode_status.rs` rather than `worker_lifecycle.rs`, which keeps only the Windows ConPTY test. The README's sentence on platforms now also says Settings › Agents and the launcher follow the declared platforms (TD-01). US-003 was recorded live on Windows the same day (see its record): every check holds; F3 did not reproduce, and closing the pane that started OpenCode's service kills the service, but the other pane's OpenCode starts a new one and finishes its turn.
+- 1.3 (2026-12-09): EP-001 reviewed and DONE. The Windows ConPTY test `an_opencode_exe_drives_the_opencode_row_from_reports_sent_through_conpty` now also drives Attention (a `blocked:kind=permission` report, with its needs-input notice) and Idle (no Finished notice), as the epic's Definition of Done asks of the Windows test; before the review it stopped at Busy. US-003's first criteria name `paneflow ls`, which prints no agent state (`src-app/src/cli/read_cmds.rs`); the record reads the same worker projection through `paneflow status` and `paneflow ps` instead, and that substitution is accepted as the criterion's proof.
+[/PRD]
