@@ -244,6 +244,7 @@ pub struct SessionEntry {
     pub unread: bool,
     pub updated_at_ms: u64,
     pub terminal: TerminalFacts,
+    finished_turn: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -325,7 +326,9 @@ impl SessionEntry {
             unread: false,
             updated_at_ms: manifest.updated_at_ms,
             terminal,
+            finished_turn: None,
         };
+        entry.finished_turn = entry.held_finished_turn();
         entry.adopt_declared_verdict();
         entry.refresh_health();
         entry
@@ -342,6 +345,13 @@ impl SessionEntry {
 
     fn agent_declaration(&self) -> Option<&DeclaredStatus> {
         self.runtime().and(self.declared_status.as_ref())
+    }
+
+    fn held_finished_turn(&self) -> Option<u64> {
+        self.declared_status
+            .as_ref()
+            .filter(|declared| declared.state == DECLARED_DONE && declared.turns > 0)
+            .map(|declared| declared.turns)
     }
 
     fn missed_a_declared_turn(&self, before: Option<&DeclaredStatus>) -> bool {
@@ -964,11 +974,22 @@ impl WorkerState {
         let crashed_run_released = entry.release_crashed_run();
         let (status, source) = entry.declared_verdict();
         let declared = entry.agent_declaration();
-        let notice = notice_between(entry.status, status, declared);
+        let notice = notice_between(entry.status, status, declared).filter(|notice| {
+            *notice != Notice::Finished
+                || declared.is_none_or(|declared| {
+                    declared.turns == 0 || entry.finished_turn != Some(declared.turns)
+                })
+        });
+        let finished_turn = (notice == Some(Notice::Finished))
+            .then(|| declared.map(|declared| declared.turns))
+            .flatten();
         let outcome = match declared {
             Some(declared) => declared_outcome(declared, entry.outcome.as_deref()),
             None => entry.outcome.clone(),
         };
+        if finished_turn.is_some() {
+            entry.finished_turn = finished_turn;
+        }
         let outcome_changed = entry.outcome != outcome;
         let declared_row_changed = entry.reconcile_declared_activity(source, now_ms);
         let state = status.agent_state();
@@ -1173,6 +1194,7 @@ fn merge_core_row(session: SessionId, raw: &Value, held: Option<SessionEntry>) -
         unread: false,
         updated_at_ms: now_ms(),
         terminal: TerminalFacts::from_core_row(raw, held.as_ref().map(|entry| &entry.terminal)).0,
+        finished_turn: None,
     };
     match held.filter(|_| same_generation) {
         Some(held) => {
@@ -1180,8 +1202,12 @@ fn merge_core_row(session: SessionId, raw: &Value, held: Option<SessionEntry>) -
             entry.status = held.status;
             entry.outcome = held.outcome;
             entry.unread = held.unread;
+            entry.finished_turn = held.finished_turn;
         }
-        None => entry.adopt_declared_verdict(),
+        None => {
+            entry.finished_turn = entry.held_finished_turn();
+            entry.adopt_declared_verdict();
+        }
     }
     entry
 }
@@ -1444,6 +1470,40 @@ mod tests {
             notifications(&projections).is_empty(),
             "a held done is quiet"
         );
+    }
+
+    fn with_turn(mut raw: Value, state: &str, message: &str, turns: u64) -> Value {
+        raw["declared_status"] = declared(state, message);
+        raw["declared_status"]["turns"] = json!(turns);
+        raw
+    }
+
+    #[test]
+    fn a_subagent_blocker_after_the_turn_ended_never_finishes_that_turn_twice() {
+        let home = tempfile::tempdir().unwrap();
+        let session = SessionId::new();
+        let mut state = WorkerState::new(home.path());
+        state.apply_core_snapshot(&[agent_row(&session)]);
+        state.apply_core_session(&with_turn(agent_row(&session), "working", "", 1));
+        let finished = state.apply_core_session(&with_turn(agent_row(&session), "done", "", 1));
+        assert_eq!(notifications(&finished), [KIND_FINISHED]);
+
+        let blocked =
+            state.apply_core_session(&with_turn(agent_row(&session), "blocked", "Run?", 1));
+        assert_eq!(notifications(&blocked), [KIND_NEEDS_INPUT]);
+        assert_eq!(state.get(&session).unwrap().status(), "attention");
+
+        let settled = state.apply_core_session(&with_turn(agent_row(&session), "done", "", 1));
+        assert!(
+            notifications(&settled).is_empty(),
+            "the same turn is not finished again: {:?}",
+            notifications(&settled)
+        );
+        assert_eq!(state.get(&session).unwrap().status(), "idle");
+
+        state.apply_core_session(&with_turn(agent_row(&session), "working", "", 2));
+        let next = state.apply_core_session(&with_turn(agent_row(&session), "done", "", 2));
+        assert_eq!(notifications(&next), [KIND_FINISHED]);
     }
 
     #[test]

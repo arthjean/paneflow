@@ -253,3 +253,17 @@ fn an_fx_process_without_its_title_or_its_app_is_not_the_agent() {
     pane.assert_no_fx_for_a_while("a foreign app does not confirm fx");
     pane.stop();
 }
+
+#[test]
+fn a_blocked_subagent_raises_attention_and_a_needs_input_notice() {
+    let mut pane = Pane::open("worker-fx-subagent");
+    pane.start_fx();
+    pane.type_line("state=working:app=fx");
+    pane.next_status("busy");
+    pane.type_line("state=blocked:kind=permission:id=subagent/a1:msg=UnVuIHRoZSB0ZXN0cz8=");
+    let blocked = pane.next_status("attention");
+    assert_eq!(blocked["notify"]["kind"], "needs_input", "{blocked}");
+    assert_eq!(blocked["runtime_id"], FX, "{blocked}");
+    assert_eq!(blocked["agent"]["state"], "waiting_for_input", "{blocked}");
+    pane.stop();
+}

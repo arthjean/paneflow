@@ -155,7 +155,17 @@ impl ProgramStatusRecords {
     }
 
     pub fn published(&self) -> Option<ProgramStatusReport> {
-        let mut report = self.current()?.clone();
+        let current = self.current()?;
+        let shown = if current.state == ProgramStatusState::Blocked {
+            current
+        } else {
+            self.records
+                .iter()
+                .filter(|record| record.report.state == ProgramStatusState::Blocked)
+                .max_by_key(|record| record.updated)
+                .map_or(current, |record| &record.report)
+        };
+        let mut report = shown.clone();
         if report.app.is_empty() {
             report.app = self.inherited_app(&report.id).unwrap_or_default();
         }
@@ -518,5 +528,101 @@ mod tests {
             })
         );
         assert_eq!(to_json(None), Value::Null);
+    }
+
+    fn with_app(mut report: ProgramStatusReport, app: &str) -> ProgramStatusReport {
+        report.app = app.to_string();
+        report
+    }
+
+    fn subagent_blocked(id: &str, message: &str) -> ProgramStatusReport {
+        let mut blocked = report(id, ProgramStatusState::Blocked);
+        blocked.kind = Some(ProgramStatusKind::Permission);
+        blocked.message = message.to_string();
+        blocked
+    }
+
+    #[test]
+    fn a_blocked_subagent_is_published_under_a_working_root_with_the_root_app() {
+        let mut records = ProgramStatusRecords::default();
+        records.apply(with_app(report("", ProgramStatusState::Working), "fx"));
+        records.apply(subagent_blocked("subagent/a1", "Run the tests?"));
+
+        let published = records.published().expect("a record");
+        assert_eq!(published.state, ProgramStatusState::Blocked);
+        assert_eq!(published.kind, Some(ProgramStatusKind::Permission));
+        assert_eq!(published.message, "Run the tests?");
+        assert_eq!(published.id, "subagent/a1");
+        assert_eq!(published.app, "fx");
+    }
+
+    #[test]
+    fn the_most_recent_blocked_subagent_wins_and_a_blocked_root_wins_over_both() {
+        let mut records = ProgramStatusRecords::default();
+        records.apply(with_app(report("", ProgramStatusState::Working), "fx"));
+        records.apply(subagent_blocked("subagent/a1", "first"));
+        records.apply(subagent_blocked("subagent/a2", "second"));
+        assert_eq!(records.published().unwrap().message, "second");
+
+        records.apply(subagent_blocked("subagent/a1", "first again"));
+        assert_eq!(records.published().unwrap().message, "first again");
+
+        let mut root = with_app(report("", ProgramStatusState::Blocked), "fx");
+        root.message = "root".to_string();
+        records.apply(root);
+        let published = records.published().unwrap();
+        assert_eq!(published.id, "");
+        assert_eq!(published.message, "root");
+    }
+
+    #[test]
+    fn a_cleared_subagent_returns_the_root_done_and_never_moves_the_turn_count() {
+        let mut records = ProgramStatusRecords::default();
+        records.apply(with_app(report("", ProgramStatusState::Done), "fx"));
+        records.apply(subagent_blocked("subagent/a1", "Run?"));
+        assert_eq!(
+            records.published().unwrap().state,
+            ProgramStatusState::Blocked
+        );
+        records.apply(report("subagent/a1", ProgramStatusState::Clear));
+        assert_eq!(records.published().unwrap().state, ProgramStatusState::Done);
+
+        let mut records = ProgramStatusRecords::default();
+        records.apply(with_app(report("", ProgramStatusState::Working), "fx"));
+        let turns = records.turns();
+        records.apply(subagent_blocked("subagent/a1", "Run?"));
+        records.apply(report("subagent/a1", ProgramStatusState::Clear));
+        assert_eq!(records.turns(), turns);
+        assert_eq!(
+            records.published().unwrap().state,
+            ProgramStatusState::Working
+        );
+    }
+
+    #[test]
+    fn only_a_blocked_descendant_escalates_over_an_idle_root() {
+        for state in [ProgramStatusState::Working, ProgramStatusState::Error] {
+            let mut records = ProgramStatusRecords::default();
+            records.apply(with_app(report("", ProgramStatusState::Idle), "fx"));
+            records.apply(report("subagent/a1", state));
+            let published = records.published().unwrap();
+            assert_eq!(published.state, ProgramStatusState::Idle, "{state:?}");
+            assert_eq!(published.id, "", "{state:?}");
+        }
+    }
+
+    #[test]
+    fn a_root_only_program_publishes_its_current_record_in_every_state() {
+        for state in [
+            ProgramStatusState::Idle,
+            ProgramStatusState::Working,
+            ProgramStatusState::Done,
+            ProgramStatusState::Blocked,
+            ProgramStatusState::Error,
+        ] {
+            let mut records = ProgramStatusRecords::default();
+            records.apply(with_app(report("", state), "claude"));
+            assert_eq!(records.published().as_ref(), records.current(), "{state:?}");
+        }
     }
 }
