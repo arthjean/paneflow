@@ -8,6 +8,8 @@
 | 1.0 | 2026-11-20 | Arthur Jean | Initial PRD, from the 2026-11-20 comparison of Paneflow's backdrop code with Zeron's (zgx), a reading of the pinned GPUI sources, and a live blur test on GNOME 51.1. One `background_style` key replaces seven, one veil function owns every translucent fill, and the veil thickens where the system cannot blur. 6 epics, 16 stories. Reviewed against the PRD rubric the same day; the failures it reported are fixed in this version. |
 | 1.1 | 2026-11-21 | Arthur Jean | Every macOS real-hardware check and visual pass moves to a final epic, EP-007, run on an Apple Silicon bare-metal Mac mini rented from Scaleway. US-010 keeps only the fullscreen rule and becomes code-only; A3 and A4 are validated in EP-007. 7 epics, 19 stories. |
 | 1.2 | 2026-11-24 | Arthur Jean | EP-007 runs on Arthur's own Apple Silicon Mac (M4, macOS 27.2.1) instead of a rented one. A3 confirmed; A4 refuted and fixed in `357a9a4a`. The evidence files EP-007 names are local, untracked, under `tasks/evidence/macos-qualification-20261124/`. |
+| 1.3 | 2026-12-08 | Arthur Jean | EP-005 implemented on Arthur's Windows 11 machine, where the `cfg(windows)` code compiles and is linted. Three technical corrections: Themed on Windows 11 build 22621+ keeps the Mica system backdrop under opaque fills (today's look for a config without keys) so a switch to Blended stays a live `DWMWA_SYSTEMBACKDROP_TYPE` change; `PaneFlowConfig::LEGACY_WINDOW_BACKDROP_KEY` is added so tests in `src-app/src` build legacy configs without naming a key; `window_chrome::window_backdrop` is renamed `frame_backdrop` because the guard matches whole identifiers. `docs/user/` was removed from the repository on 2026-12-07 (`afcefcb2`), so the last criterion of US-013 holds trivially and the `background_style` row of US-002 now lives on the site only. |
+| 1.4 | 2026-12-09 | Arthur Jean | EP-005 reviewed on Windows 11 (build 26300) against the uncommitted tree: every criterion of US-011, US-012 and US-013 holds. One defect fixed: the `window_backdrop` description in `schemas/paneflow.schema.json` still said `PANEFLOW_WINDOW_BACKDROP` overrides it and applies blur on Windows; it now says what D1 reads. The epic stays `IN_REVIEW` until the full workspace suite and the `Windows x86_64 libghostty check` job pass on a pushed commit: fmt, clippy (all targets, `-D warnings`, on the `x86_64-pc-windows-msvc` host), the source hygiene and wall-clock checks, the 193 `paneflow-config` tests and 140 targeted `paneflow-app` tests passed locally. |
 
 ## Problem Statement
 
@@ -347,7 +349,7 @@ macOS Blended becomes the same veil over a blur as the other platforms. The `cfg
 
 The Windows code follows the single model, the legacy accessors disappear, and the tracked documents describe what ships. Windows code in this epic is reviewed by inspection and linted by the Windows CI leg.
 
-**Definition of Done:** the guard test of US-012 passes, every criterion of US-013 holds, and the `Windows x86_64 libghostty check` job passes.
+**Definition of Done:** the guard test of US-012 passes, every criterion of US-013 holds, and the `Windows x86_64 libghostty check` job passes. Review of 2026-12-09: the guard test passes (and fails on a probe file naming `linux_chrome_material`), US-013 holds; the CI job is pending a push, its fmt and clippy steps replayed green on the Windows host.
 
 #### US-011: Blended on Windows is the Acrylic system backdrop under the veil
 **Description:** As a Windows user, I want Blended to keep the blur it has today so that the new model changes nothing I liked.
@@ -356,14 +358,14 @@ The Windows code follows the single model, the legacy accessors disappear, and t
 **Dependencies:** Blocked by US-005
 
 **Acceptance Criteria:**
-- [ ] Given Blended on build 22621 or later, when the window opens, then the system backdrop type is `DWMSBT_TRANSIENTWINDOW` and `BlurSupport` is `Full`
-- [ ] Given a build below 22621, when the window opens, then its appearance is `Opaque` and the effective style is Themed
-- [ ] Given the user switches between Themed and Blended, when the config hot-reloads, then the window repaints without a restart
-- [ ] Given the theme switches between light and dark, when the window renders, then `DWMWA_USE_IMMERSIVE_DARK_MODE` follows it as today
-- [ ] `WindowBackdropPreference`, `window_backdrop_preference`, `window_backdrop_uses_mica` and every read of `PANEFLOW_WINDOW_BACKDROP` are removed
-- [ ] No code path sets `WindowBackgroundAppearance::Blurred` on Windows
-- [ ] Every item added to a file that has a `mod tests` is declared before that module
-- [ ] This story's `cfg(windows)` changes are stated as reviewed by inspection, pending EP-006
+- [x] Given Blended on build 22621 or later, when the window opens, then the system backdrop type is `DWMSBT_TRANSIENTWINDOW` and `BlurSupport` is `Full`
+- [x] Given a build below 22621, when the window opens, then its appearance is `Opaque` and the effective style is Themed
+- [x] Given the user switches between Themed and Blended, when the config hot-reloads, then the window repaints without a restart
+- [x] Given the theme switches between light and dark, when the window renders, then `DWMWA_USE_IMMERSIVE_DARK_MODE` follows it as today (`sync_native_theme`, formerly `sync_wallpaper_mica_theme`, unchanged in behavior)
+- [x] `WindowBackdropPreference`, `window_backdrop_preference`, `window_backdrop_uses_mica` and every read of `PANEFLOW_WINDOW_BACKDROP` are removed
+- [x] No code path sets `WindowBackgroundAppearance::Blurred` on Windows
+- [x] Every item added to a file that has a `mod tests` is declared before that module
+- [x] This story's `cfg(windows)` changes are stated as reviewed by inspection, pending EP-006 (implemented on Windows 11, where they compile and pass `cargo clippy --workspace --all-targets -D warnings`; the DWM behavior itself is observed only in EP-006. Themed keeps the Mica system backdrop under opaque fills on build 22621+, as a config without keys had)
 
 #### US-012: Remove the legacy accessors and guard against their return
 **Description:** As the maintainer, I want the old vocabulary gone so that nobody adds an eighth key.
@@ -372,12 +374,12 @@ The Windows code follows the single model, the legacy accessors disappear, and t
 **Dependencies:** Blocked by US-003, US-006, US-008, US-009, US-011
 
 **Acceptance Criteria:**
-- [ ] `windows_terminal_material_enabled`, `linux_terminal_material_enabled`, `terminal_material_enabled`, `native_material_requested`, `macos_chrome_material_enabled`, `cockpit_chrome_material_enabled`, `background_style_settings` and `BACKGROUND_STYLE_KEYS` are removed from `crates/paneflow-config`
-- [ ] A guard test fails if any of the seven legacy key names appears in a `.rs` file under `src-app/src`
-- [ ] The seven legacy fields stay deserializable in `PaneFlowConfig` and are read only by the D1 resolution
-- [ ] `src-app/src/scene_export/agents_window.config.json` uses `background_style` and none of the legacy keys
-- [ ] The hot-reload match in `src-app/src/app/settings.rs` names `background_style` and none of the six legacy material keys
-- [ ] Given a config that still holds legacy keys, when the app starts, then it loads without a warning and resolves per D1
+- [x] `windows_terminal_material_enabled`, `linux_terminal_material_enabled`, `terminal_material_enabled`, `native_material_requested`, `macos_chrome_material_enabled`, `cockpit_chrome_material_enabled`, `background_style_settings` and `BACKGROUND_STYLE_KEYS` are removed from `crates/paneflow-config`
+- [x] A guard test fails if any of the seven legacy key names appears in a `.rs` file under `src-app/src` (`no_legacy_background_key_is_named_in_the_app_sources` in `crates/paneflow-config/src/schema/config.rs`, whole identifiers only; seen red on a probe file naming `linux_chrome_material`)
+- [x] The seven legacy fields stay deserializable in `PaneFlowConfig` and are read only by the D1 resolution
+- [x] `src-app/src/scene_export/agents_window.config.json` uses `background_style` and none of the legacy keys
+- [x] The hot-reload match in `src-app/src/app/settings.rs` names `background_style` and none of the six legacy material keys
+- [x] Given a config that still holds legacy keys, when the app starts, then it loads without a warning and resolves per D1
 
 #### US-013: Tracked documentation
 **Description:** As a contributor, I want the design document and the changelog to describe the single model so that the next change starts from the truth.
@@ -386,15 +388,15 @@ The Windows code follows the single model, the legacy accessors disappear, and t
 **Dependencies:** Blocked by US-012
 
 **Acceptance Criteria:**
-- [ ] `DESIGN.md` section 7, "Platform Materials", describes `background_style`, `BlurSupport` and the D6 table, and names none of the seven legacy keys as a current setting
-- [ ] Every other `DESIGN.md` passage that names Mica as a background style is updated
-- [ ] `CHANGELOG.md`, under `[Unreleased]`, states that Blended now blurs on Wayland compositors that offer it
-- [ ] The same entry states that the Mica style and the per-platform material switches are replaced by `background_style`
-- [ ] The same entry states that macOS Blended now covers the whole window
-- [ ] The same entry states that `PANEFLOW_WINDOW_BACKDROP` is removed
-- [ ] The changelog entry tells a user who relied on the Mica style or on `PANEFLOW_WINDOW_BACKDROP` what replaces it
-- [ ] Given a search of `DESIGN.md` for the seven legacy key names, when a hit remains, then its sentence describes the key as legacy and read only for upgrade
-- [ ] `docs/user/` differs from before this PRD only by the `background_style` row of US-002
+- [x] `DESIGN.md` section 7, "Platform Materials", describes `background_style`, `BlurSupport` and the D6 table, and names none of the seven legacy keys as a current setting
+- [x] Every other `DESIGN.md` passage that names Mica as a background style is updated
+- [x] `CHANGELOG.md`, under `[Unreleased]`, states that Blended now blurs on Wayland compositors that offer it
+- [x] The same entry states that the Mica style and the per-platform material switches are replaced by `background_style`
+- [x] The same entry states that macOS Blended now covers the whole window
+- [x] The same entry states that `PANEFLOW_WINDOW_BACKDROP` is removed
+- [x] The changelog entry tells a user who relied on the Mica style or on `PANEFLOW_WINDOW_BACKDROP` what replaces it
+- [x] Given a search of `DESIGN.md` for the seven legacy key names, when a hit remains, then its sentence describes the key as legacy and read only for upgrade (one paragraph at the end of the section 7 tables)
+- [x] `docs/user/` differs from before this PRD only by the `background_style` row of US-002 (technical correction, 2026-12-08: `docs/user/` left the repository in `afcefcb2`; this epic touches nothing under it)
 
 ---
 
