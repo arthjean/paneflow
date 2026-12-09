@@ -33,10 +33,10 @@
     {
       "id": "EP-004",
       "title": "fx sessions in the sessions sidebar",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P2",
       "stories_total": 1,
-      "stories_done": 0
+      "stories_done": 1
     },
     {
       "id": "EP-005",
@@ -181,14 +181,14 @@
       "id": "US-011",
       "title": "An `fx` session reader on `fx sessions --json`",
       "epic": "EP-004",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P2",
       "blocked_by": [
         "US-006"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-09",
+      "completed_at": "2026-12-09",
+      "reviewed_at": "2026-12-09"
     },
     {
       "id": "US-012",
