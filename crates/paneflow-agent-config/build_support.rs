@@ -293,6 +293,7 @@ pub struct Update {
     pub powershell_script: Option<String>,
     #[serde(default)]
     pub npm_postinstall: bool,
+    pub min_version: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -695,6 +696,16 @@ fn validate_update(
     if update.npm_postinstall && update.npm_package.is_none() {
         errors.push(format!(
             "{}: update.npm_postinstall requires update.npm_package",
+            path.display()
+        ));
+    }
+    if update
+        .min_version
+        .as_deref()
+        .is_some_and(|version| !is_release_version(version))
+    {
+        errors.push(format!(
+            "{}: update.min_version must be a X.Y.Z version or omitted",
             path.display()
         ));
     }
@@ -1102,12 +1113,13 @@ pub fn generate_catalog(descriptors: &[LocatedDescriptor]) -> Result<String, Str
         }
         let update = runtime.update.as_ref();
         output.push_str(&format!(
-            "update: RuntimeUpdate {{ npm_package: {}, self_update: {}, curl_script: {}, powershell_script: {}, npm_postinstall: {} }},\n",
+            "update: RuntimeUpdate {{ npm_package: {}, self_update: {}, curl_script: {}, powershell_script: {}, npm_postinstall: {}, min_version: {} }},\n",
             option_string(update.and_then(|update| update.npm_package.as_deref())),
             option_strings(update.and_then(|update| update.self_update.as_deref())),
             option_string(update.and_then(|update| update.curl_script.as_deref())),
             option_string(update.and_then(|update| update.powershell_script.as_deref())),
-            update.is_some_and(|update| update.npm_postinstall)
+            update.is_some_and(|update| update.npm_postinstall),
+            option_string(update.and_then(|update| update.min_version.as_deref()))
         ));
         output.push_str("suggested_presets: &[\n");
         for preset in &runtime.suggested_presets {
@@ -1612,7 +1624,7 @@ command = "{alias}"
             temp.path(),
             "alpha",
             &with_update(
-                "npm_package = \"@example/alpha-cli\"\nself_update = [\"alpha\", \"update\", \"--self\"]\ncurl_script = \"https://example.com/install.sh\"\npowershell_script = \"https://example.com/install.ps1\"\nnpm_postinstall = true",
+                "npm_package = \"@example/alpha-cli\"\nself_update = [\"alpha\", \"update\", \"--self\"]\ncurl_script = \"https://example.com/install.sh\"\npowershell_script = \"https://example.com/install.ps1\"\nnpm_postinstall = true\nmin_version = \"2.0.0\"",
             ),
         );
         write_runtime(
@@ -1624,13 +1636,13 @@ command = "{alias}"
         let generated = generate_catalog(&descriptors).unwrap();
         assert!(
             generated.contains(
-                "update: RuntimeUpdate { npm_package: Some(\"@example/alpha-cli\"), self_update: Some(&[\"alpha\", \"update\", \"--self\"]), curl_script: Some(\"https://example.com/install.sh\"), powershell_script: Some(\"https://example.com/install.ps1\"), npm_postinstall: true }"
+                "update: RuntimeUpdate { npm_package: Some(\"@example/alpha-cli\"), self_update: Some(&[\"alpha\", \"update\", \"--self\"]), curl_script: Some(\"https://example.com/install.sh\"), powershell_script: Some(\"https://example.com/install.ps1\"), npm_postinstall: true, min_version: Some(\"2.0.0\") }"
             ),
             "{generated}"
         );
         assert!(
             generated.contains(
-                "update: RuntimeUpdate { npm_package: None, self_update: None, curl_script: None, powershell_script: None, npm_postinstall: false }"
+                "update: RuntimeUpdate { npm_package: None, self_update: None, curl_script: None, powershell_script: None, npm_postinstall: false, min_version: None }"
             ),
             "{generated}"
         );
@@ -1664,6 +1676,14 @@ command = "{alias}"
             (
                 "self_update = [\"alpha\", \"upgrade\"]\nnpm_postinstall = true",
                 "update.npm_postinstall requires update.npm_package",
+            ),
+            (
+                "npm_package = \"alpha\"\nmin_version = \"2.0\"",
+                "update.min_version must be a X.Y.Z version",
+            ),
+            (
+                "npm_package = \"alpha\"\nmin_version = \"v2.0.0\"",
+                "update.min_version must be a X.Y.Z version",
             ),
         ] {
             let temp = tempfile::TempDir::new().unwrap();

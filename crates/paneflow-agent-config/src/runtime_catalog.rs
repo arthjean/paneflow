@@ -167,6 +167,7 @@ pub struct RuntimeUpdate {
     pub curl_script: Option<&'static str>,
     pub powershell_script: Option<&'static str>,
     pub npm_postinstall: bool,
+    pub min_version: Option<&'static str>,
 }
 
 include!(concat!(env!("OUT_DIR"), "/runtime_catalog.rs"));
@@ -380,8 +381,10 @@ mod tests {
         assert_eq!(update.self_update, Some(&["opencode", "upgrade"][..]));
         assert!(update.npm_postinstall);
         assert_eq!(update.powershell_script, None);
+        assert_eq!(update.min_version, Some("2.0.0"));
         let codex = runtime_by_slug("codex").expect("codex").update;
         assert!(!codex.npm_postinstall);
+        assert_eq!(codex.min_version, None);
     }
 
     #[test]

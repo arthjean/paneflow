@@ -109,6 +109,7 @@ impl UpdateMethod {
 pub(crate) struct AgentInspection {
     pub(crate) executable: Option<PathBuf>,
     pub(crate) latest: Option<String>,
+    pub(crate) min_version: Option<&'static str>,
     pub(crate) plans: Vec<(UpdateMethod, Result<UpdatePlan, String>)>,
 }
 
@@ -164,10 +165,20 @@ impl AgentUpdateState {
         if matches!(self.phase, Some(UpdatePhase::Unchanged)) {
             return None;
         }
-        let latest = self.inspection.as_ref()?.latest.as_deref()?;
+        let inspection = self.inspection.as_ref()?;
+        let latest = inspection.latest.as_deref()?;
+        let installed = installed?;
+        if self.below_min_version(Some(installed)).is_some() {
+            return None;
+        }
+        version_is_newer(latest, installed).then_some(latest)
+    }
+
+    pub(crate) fn below_min_version(&self, installed: Option<&str>) -> Option<&'static str> {
+        let min_version = self.inspection.as_ref()?.min_version?;
         installed
-            .is_some_and(|installed| version_is_newer(latest, installed))
-            .then_some(latest)
+            .is_some_and(|installed| version_is_newer(min_version, installed))
+            .then_some(min_version)
     }
 
     pub(crate) fn is_up_to_date(&self, installed: Option<&str>) -> bool {
@@ -192,7 +203,10 @@ impl AgentUpdateState {
 pub(crate) fn inspect(agent: TerminalAgent) -> AgentInspection {
     let update = agent.runtime().update;
     let Some(executable) = agent.real_executable() else {
-        return AgentInspection::default();
+        return AgentInspection {
+            min_version: update.min_version,
+            ..AgentInspection::default()
+        };
     };
     let latest = update.npm_package.and_then(npm_latest_version);
     let real = std::fs::canonicalize(&executable).unwrap_or_else(|_| executable.clone());
@@ -222,6 +236,7 @@ pub(crate) fn inspect(agent: TerminalAgent) -> AgentInspection {
     AgentInspection {
         executable: Some(executable),
         latest,
+        min_version: update.min_version,
         plans,
     }
 }
@@ -597,6 +612,7 @@ mod tests {
         curl_script: Some("https://claude.ai/install.sh"),
         powershell_script: Some("https://claude.ai/install.ps1"),
         npm_postinstall: false,
+        min_version: None,
     };
     const CODEX: RuntimeUpdate = RuntimeUpdate {
         npm_package: Some("@openai/codex"),
@@ -604,6 +620,7 @@ mod tests {
         curl_script: None,
         powershell_script: None,
         npm_postinstall: false,
+        min_version: None,
     };
 
     fn opencode() -> RuntimeUpdate {
@@ -721,6 +738,25 @@ mod tests {
         }
     }
 
+    #[test]
+    fn an_install_below_the_minimum_version_is_offered_no_update() {
+        let state = AgentUpdateState {
+            inspection: Some(AgentInspection {
+                executable: None,
+                latest: Some("2.6.0".into()),
+                min_version: opencode().min_version,
+                plans: Vec::new(),
+            }),
+            phase: None,
+        };
+        assert_eq!(state.newer_version(Some("1.19.5")), None);
+        assert_eq!(state.below_min_version(Some("1.19.5")), Some("2.0.0"));
+        assert_eq!(state.newer_version(Some("2.5.0")), Some("2.6.0"));
+        assert_eq!(state.below_min_version(Some("2.5.0")), None);
+        assert_eq!(state.below_min_version(Some("2.0.0")), None);
+        assert_eq!(state.below_min_version(None), None);
+    }
+
     fn explicit(method: UpdateMethod, update: RuntimeUpdate) -> Result<UpdatePlan, String> {
         let exe = Path::new("/home/u/.local/bin/agent");
         method_plan(method, exe, exe, update, Some("9.9.9"), "Agent", &|_| false)
@@ -779,6 +815,7 @@ mod tests {
         let inspection = AgentInspection {
             executable: None,
             latest: None,
+            min_version: None,
             plans: vec![
                 (UpdateMethod::Auto, plan_via(SELF_UPDATER_VIA)),
                 (UpdateMethod::SelfUpdate, plan_via(SELF_UPDATER_VIA)),
@@ -798,6 +835,7 @@ mod tests {
             inspection: Some(AgentInspection {
                 executable: None,
                 latest: Some("2.1.316".into()),
+                min_version: None,
                 plans: Vec::new(),
             }),
             phase: None,

@@ -333,7 +333,14 @@ impl PaneFlowApp {
         let phase = state.and_then(|state| state.phase.as_ref());
         let offers_update = plan.is_some_and(Result::is_ok) && !up_to_date && newer.is_some();
 
-        let status = agent_status_line(installed.as_deref(), phase, newer).map(|(text, tone)| {
+        let status = agent_card_status(
+            name,
+            installed.as_deref(),
+            agent.runtime().update.min_version,
+            phase,
+            newer,
+        )
+        .map(|(text, tone)| {
             let color = match tone {
                 StatusTone::Quiet => ink.tertiary,
                 StatusTone::Danger => ink.danger,
@@ -1130,6 +1137,32 @@ fn version_label(version: &str) -> String {
     format!("v{}", version.trim_start_matches(['v', 'V']))
 }
 
+fn agent_card_status(
+    name: &str,
+    installed: Option<&str>,
+    min_version: Option<&str>,
+    phase: Option<&UpdatePhase>,
+    newer: Option<&str>,
+) -> Option<(String, StatusTone)> {
+    let below_min = phase.is_none()
+        && newer.is_none()
+        && installed
+            .zip(min_version)
+            .is_some_and(|(installed, min_version)| {
+                crate::agent_updates::version_is_newer(min_version, installed)
+            });
+    if below_min && let (Some(installed), Some(min_version)) = (installed, min_version) {
+        let installed = installed.trim_start_matches(['v', 'V']);
+        return Some((
+            format!(
+                "{name} {installed} is installed. Paneflow updates {name} {min_version} and later."
+            ),
+            StatusTone::Quiet,
+        ));
+    }
+    agent_status_line(installed, phase, newer)
+}
+
 fn agent_status_line(
     installed: Option<&str>,
     phase: Option<&UpdatePhase>,
@@ -1332,6 +1365,41 @@ mod tests {
         cx.update(|window, cx| {
             window.draw(cx).clear(cx);
         });
+    }
+
+    #[test]
+    fn an_install_below_the_minimum_version_says_why_it_gets_no_update() {
+        let min_version = paneflow_agent_config::runtime_by_slug("opencode")
+            .expect("opencode")
+            .update
+            .min_version;
+        let state = AgentUpdateState {
+            inspection: Some(crate::agent_updates::AgentInspection {
+                latest: Some("2.6.0".to_string()),
+                min_version,
+                ..Default::default()
+            }),
+            phase: None,
+        };
+        let newer = state.newer_version(Some("1.19.5"));
+        assert_eq!(newer, None);
+        assert_eq!(
+            agent_card_status("OpenCode", Some("1.19.5"), min_version, None, newer),
+            Some((
+                "OpenCode 1.19.5 is installed. Paneflow updates OpenCode 2.0.0 and later."
+                    .to_string(),
+                StatusTone::Quiet
+            ))
+        );
+        let newer = state.newer_version(Some("2.5.0"));
+        assert_eq!(
+            agent_card_status("OpenCode", Some("2.5.0"), min_version, None, newer),
+            Some(("v2.5.0 · v2.6.0 available".to_string(), StatusTone::Quiet))
+        );
+        assert_eq!(
+            agent_card_status("Codex", Some("1.0.0"), None, None, None),
+            Some(("v1.0.0".to_string(), StatusTone::Quiet))
+        );
     }
 
     #[test]
