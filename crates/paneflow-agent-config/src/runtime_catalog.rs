@@ -352,10 +352,10 @@ mod tests {
         assert_eq!(codex.display.status_since, None);
         let fx = runtime_by_slug("fx").expect("fx");
         assert_eq!(fx.display.status_since, Some("0.0.14"));
-        assert_eq!(
-            fx.integration.summary,
-            "Paneflow shows fx's turn status from the OSC 7501 reports fx sends."
-        );
+        assert!(fx
+            .integration
+            .summary
+            .starts_with("Paneflow shows fx's turn status from the OSC 7501 reports fx sends"));
     }
 
     #[test]
@@ -382,6 +382,42 @@ mod tests {
         assert!(pattern.is_match("89169f59-ed6b-4397-b314-c3cea259fb35"));
         assert!(!pattern.is_match("89169f59"));
         assert!(keeps_program_resume_token("agy"));
+    }
+
+    #[test]
+    fn fx_resumes_its_own_reports_natively_and_accepts_every_fx_session_id() {
+        let fx = runtime_by_slug("fx").expect("fx");
+        assert_eq!(
+            fx.integration.program_resume,
+            Some(RuntimeProgramResume::Native)
+        );
+        assert_eq!(
+            fx.integration.summary,
+            "Paneflow shows fx's turn status from the OSC 7501 reports fx sends, and resumes its exact session from fx's OSC 7577 report."
+        );
+        let resume = runtime_resume(fx.id).expect("fx resume");
+        assert_eq!(
+            resume.native_argv,
+            [
+                &["fx", "--resume", SESSION_DIR_PLACEHOLDER][..],
+                &["fx", "--resume", SESSION_ID_PLACEHOLDER][..],
+            ]
+        );
+        assert_eq!(resume.session_dir_parent, ["sessions", "v2"]);
+        assert_eq!(resume.failure_markers, ["fx: saved session not found."]);
+        assert!(keeps_program_resume_token("fx"));
+        let pattern = regex::Regex::new(resume.session_id_pattern).expect("pattern");
+        for id in [
+            "9s89xjvfNpIu",
+            "a-b_c1234567",
+            "_bcdefghijkl",
+            "1733750400-1-0123456789abcdef",
+        ] {
+            assert!(pattern.is_match(id), "{id}");
+        }
+        for id in ["-bcdefghijkl", "abcdefghijk", "abcdefghijklm"] {
+            assert!(!pattern.is_match(id), "{id}");
+        }
     }
 
     #[test]

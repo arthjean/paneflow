@@ -1404,6 +1404,7 @@ mod tests {
         for (agent, slug) in [
             (TerminalAgent::ClaudeCode, "claude-code"),
             (TerminalAgent::Codex, "codex"),
+            (TerminalAgent::Fx, "fx"),
         ] {
             let watch = FailureWatch::new(start, 0, agent);
             let screen = fixture(slug);

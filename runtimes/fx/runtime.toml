@@ -24,14 +24,20 @@ status_app = "fx"
 strip_inherited = []
 
 [integration]
-summary = "Paneflow shows fx's turn status from the OSC 7501 reports fx sends."
+summary = "Paneflow shows fx's turn status from the OSC 7501 reports fx sends, and resumes its exact session from fx's OSC 7577 report."
 hook_adapter = "none"
+program_resume = "native"
 
 [resume]
 session_argv = ["fx", "--resume", "{session_id}"]
 continue_argv = ["fx", "--continue"]
-session_id_pattern = '^(?:\d+-\d+-[0-9a-f]{16}|[A-Za-z0-9]{12})$'
-failure_markers = []
+session_id_pattern = '^(?:\d+-\d+-[0-9a-f]{16}|[A-Za-z0-9_][A-Za-z0-9_-]{11})$'
+session_dir_parent = ["sessions", "v2"]
+failure_markers = ["fx: saved session not found."]
+native_argv = [
+    ["fx", "--resume", "{session_dir}"],
+    ["fx", "--resume", "{session_id}"],
+]
 
 [[suggested_presets]]
 id = "fx"

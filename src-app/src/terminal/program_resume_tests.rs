@@ -630,3 +630,51 @@ fn a_windows_session_dir_record_resumes_in_ask_mode() {
         );
     }
 }
+
+fn fx_home_session(id: &str) -> String {
+    native_absolute(&format!("/home/u/.fx/sessions/v2/{id}"))
+}
+
+#[test]
+fn an_fx_report_naming_its_session_folder_resumes_without_a_banner_in_ask_mode() {
+    for record in [
+        candidate(&["fx", "--resume", &fx_home_session("a-b_c1234567")]),
+        candidate(&["fx", "--resume", &fx_home_session("9s89xjvfNpIu")]),
+        candidate(&["fx", "--resume", "a-b_c1234567"]),
+        candidate(&["fx", "--resume", "1733750400-1-0123456789abcdef"]),
+    ] {
+        let state = restore_state(&ask(), &lost_with(record));
+        assert_eq!(
+            requested_record(&state),
+            Some(RecordId::from(RECORD)),
+            "{state:?}"
+        );
+        assert!(state.banner_message().is_none());
+    }
+}
+
+#[test]
+fn an_fx_report_outside_its_declared_shapes_is_offered() {
+    for record in [
+        candidate(&["fx", "--resume", &fx_home_session("-bcdefghijkl")]),
+        candidate(&[
+            "fx",
+            "--resume",
+            &native_absolute("/home/u/.fx/sessions/v1/a-b_c1234567"),
+        ]),
+        candidate(&["fx", "--resume", ".fx/sessions/v2/a-b_c1234567"]),
+        candidate(&["fx", "--continue"]),
+    ] {
+        let state = restore_state(&ask(), &lost_with(record));
+        assert!(
+            matches!(
+                state,
+                ResumeState::Offered {
+                    reason: OfferReason::AgentShape,
+                    ..
+                }
+            ),
+            "{state:?}"
+        );
+    }
+}
