@@ -274,8 +274,22 @@ pub fn summarize(
     space_env: &[(String, String)],
 ) -> Option<String> {
     let binary = which::which(agent.binary()).ok()?;
+    summarize_with(agent, &binary, prompt, current_title, space_env)
+}
+
+fn summarize_with(
+    agent: TerminalAgent,
+    binary: &Path,
+    prompt: &str,
+    current_title: Option<&str>,
+    space_env: &[(String, String)],
+) -> Option<String> {
     let scratch = Scratch::create()?;
-    let (mut command, output_file) = summarizer_command(agent, &binary, prompt, &scratch);
+    let version = (summarizer_reader(agent) == Some(RuntimeSessionReader::OpenCode))
+        .then(|| crate::agent_launcher::probe_version(binary))
+        .flatten();
+    let (mut command, output_file) =
+        summarizer_command(agent, binary, version.as_deref(), prompt, &scratch);
     command
         .env_clear()
         .envs(summarizer_environment(agent, space_env));
@@ -298,9 +312,14 @@ pub fn summarize(
     sanitize_response(&raw, current_title)
 }
 
+fn opencode_rejects_archived(version: Option<&str>) -> bool {
+    version.is_some_and(|version| crate::agent_updates::version_is_newer("2.0.0", version))
+}
+
 fn summarizer_command(
     agent: TerminalAgent,
     binary: &Path,
+    version: Option<&str>,
     prompt: &str,
     scratch: &Scratch,
 ) -> (Command, Option<PathBuf>) {
@@ -338,10 +357,16 @@ fn summarizer_command(
                 .arg(prompt);
             (command, Some(output))
         }
-        Some(RuntimeSessionReader::OpenCode) => {
+        Some(RuntimeSessionReader::OpenCode) if opencode_rejects_archived(version) => {
             command
                 .args(["run", "--pure", "--format", "default", "--dir"])
                 .arg(&scratch.dir)
+                .arg(prompt);
+            (command, None)
+        }
+        Some(RuntimeSessionReader::OpenCode) => {
+            command
+                .args(["run", "--archived", "--format", "default"])
                 .arg(prompt);
             (command, None)
         }
@@ -527,7 +552,8 @@ mod tests {
         let scratch = Scratch::create().expect("scratch dir");
         let dir = scratch.dir.clone();
         let bin = Path::new("agent");
-        let (claude, file) = summarizer_command(TerminalAgent::ClaudeCode, bin, "p", &scratch);
+        let (claude, file) =
+            summarizer_command(TerminalAgent::ClaudeCode, bin, None, "p", &scratch);
         let args: Vec<String> = claude
             .get_args()
             .map(|a| a.to_string_lossy().into_owned())
@@ -536,7 +562,7 @@ mod tests {
         assert!(args.contains(&"--tools".to_string()));
         assert!(args.contains(&"--no-session-persistence".to_string()));
 
-        let (codex, file) = summarizer_command(TerminalAgent::Codex, bin, "p", &scratch);
+        let (codex, file) = summarizer_command(TerminalAgent::Codex, bin, None, "p", &scratch);
         let args: Vec<String> = codex
             .get_args()
             .map(|a| a.to_string_lossy().into_owned())
@@ -545,9 +571,105 @@ mod tests {
         assert!(args.contains(&"--ephemeral".to_string()));
         assert!(args.contains(&"default_tools_enabled=false".to_string()));
 
-        let (pi, _) = summarizer_command(TerminalAgent::Pi, bin, "p", &scratch);
+        let (pi, _) = summarizer_command(TerminalAgent::Pi, bin, None, "p", &scratch);
         assert!(pi.get_args().any(|a| a == "--no-tools"));
         drop(scratch);
         assert!(!dir.exists());
+    }
+
+    fn command_args(command: &Command) -> Vec<String> {
+        command
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    #[test]
+    fn opencode_names_tabs_with_the_command_its_installed_version_accepts() {
+        let scratch = Scratch::create().expect("scratch dir");
+        let bin = Path::new("opencode");
+        let dir = scratch.dir.to_string_lossy().into_owned();
+        for version in [Some("2.5.0"), None] {
+            let (v2, file) =
+                summarizer_command(TerminalAgent::Opencode, bin, version, "p", &scratch);
+            assert!(file.is_none());
+            assert_eq!(
+                command_args(&v2),
+                ["run", "--archived", "--format", "default", "p"],
+                "{version:?}"
+            );
+            assert_eq!(v2.get_current_dir(), Some(scratch.dir.as_path()));
+        }
+        let (v1, _) =
+            summarizer_command(TerminalAgent::Opencode, bin, Some("1.19.5"), "p", &scratch);
+        assert_eq!(
+            command_args(&v1),
+            [
+                "run",
+                "--pure",
+                "--format",
+                "default",
+                "--dir",
+                dir.as_str(),
+                "p"
+            ]
+        );
+    }
+
+    fn fake_opencode(dir: &Path, rejects_v1_flags: bool) -> PathBuf {
+        let (name, body) = if cfg!(windows) {
+            let answer = if rejects_v1_flags {
+                "echo %* | findstr /C:\"--pure\" /C:\"--dir\" >nul && (echo ERROR Unrecognized flag: --pure in command opencode run 1>&2 & exit /b 1)\r\necho Parser fix\r\n"
+            } else {
+                "exit /b 1\r\n"
+            };
+            (
+                "opencode.cmd",
+                format!(
+                    "@echo off\r\nif \"%~1\"==\"--version\" (echo opencode v2.5.0 & exit /b 0)\r\n{answer}"
+                ),
+            )
+        } else {
+            let answer = if rejects_v1_flags {
+                "for arg in \"$@\"; do case \"$arg\" in --pure|--dir) echo \"ERROR Unrecognized flag: --pure in command opencode run\" >&2; exit 1;; esac; done\necho 'Parser fix'\n"
+            } else {
+                "exit 1\n"
+            };
+            (
+                "opencode",
+                format!(
+                    "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'opencode v2.5.0'; exit 0; fi\n{answer}"
+                ),
+            )
+        };
+        let path = dir.join(name);
+        std::fs::write(&path, body).expect("fake opencode");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+                .expect("fake opencode mode");
+        }
+        path
+    }
+
+    #[test]
+    fn an_opencode_2_cli_names_the_tab() {
+        let bin_dir = tempfile::TempDir::new().expect("bin dir");
+        let fake = fake_opencode(bin_dir.path(), true);
+        assert_eq!(
+            summarize_with(TerminalAgent::Opencode, &fake, "name this", None, &[]),
+            Some("Parser fix".to_string())
+        );
+    }
+
+    #[test]
+    fn a_failing_opencode_names_nothing() {
+        let bin_dir = tempfile::TempDir::new().expect("bin dir");
+        let fake = fake_opencode(bin_dir.path(), false);
+        assert_eq!(
+            summarize_with(TerminalAgent::Opencode, &fake, "name this", None, &[]),
+            None
+        );
     }
 }

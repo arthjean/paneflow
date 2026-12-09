@@ -345,7 +345,7 @@ fn is_paneflow_shim(candidate: &std::path::Path) -> bool {
     })
 }
 
-fn probe_version(binary: &std::path::Path) -> Option<String> {
+pub(crate) fn probe_version(binary: &std::path::Path) -> Option<String> {
     let mut command = std::process::Command::new(binary);
     command.arg("--version");
     let output = paneflow_process::run_with_timeout(
