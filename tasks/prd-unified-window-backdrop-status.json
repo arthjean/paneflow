@@ -3,7 +3,7 @@
     "file": "tasks/prd-unified-window-backdrop.md",
     "title": "One window backdrop model on every platform",
     "created_at": "2026-11-20",
-    "status": "IN_PROGRESS"
+    "status": "DONE"
   },
   "epics": [
     {
@@ -49,10 +49,10 @@
     {
       "id": "EP-006",
       "title": "Windows validation on real hardware",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "stories_total": 3,
-      "stories_done": 0
+      "stories_done": 3
     },
     {
       "id": "EP-007",
@@ -239,42 +239,42 @@
       "id": "US-014",
       "title": "Blended on Windows 11",
       "epic": "EP-006",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [
         "US-012"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-09",
+      "completed_at": "2026-12-09",
+      "reviewed_at": "2026-12-09"
     },
     {
       "id": "US-015",
       "title": "Upgrade paths and the fallback on Windows",
       "epic": "EP-006",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [
         "US-006",
         "US-012"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-09",
+      "completed_at": "2026-12-09",
+      "reviewed_at": "2026-12-09"
     },
     {
       "id": "US-016",
       "title": "Fix what the hardware pass finds",
       "epic": "EP-006",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [
         "US-014",
         "US-015"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-09",
+      "completed_at": "2026-12-09",
+      "reviewed_at": "2026-12-09"
     },
     {
       "id": "US-017",
