@@ -333,8 +333,10 @@ impl PaneFlowConfig {
         self.agent_button_visibility.get(key).copied()
     }
 
+    pub const LEGACY_WINDOW_BACKDROP_KEY: &'static str = "window_backdrop";
+
     pub const LEGACY_BACKGROUND_STYLE_KEYS: [&'static str; 7] = [
-        "window_backdrop",
+        Self::LEGACY_WINDOW_BACKDROP_KEY,
         "windows_terminal_material",
         "windows_chrome_material",
         "windows_material_veil",
@@ -380,38 +382,6 @@ impl PaneFlowConfig {
         } else {
             BackgroundStyle::Themed
         }
-    }
-
-    fn blended(&self) -> bool {
-        self.resolved_background_style() == BackgroundStyle::Blended
-    }
-
-    pub fn windows_terminal_material_enabled(&self) -> bool {
-        cfg!(target_os = "windows") && self.blended()
-    }
-
-    pub fn linux_terminal_material_enabled(&self) -> bool {
-        cfg!(target_os = "linux") && self.blended()
-    }
-
-    pub fn terminal_material_enabled(&self) -> bool {
-        self.windows_terminal_material_enabled() || self.linux_terminal_material_enabled()
-    }
-
-    pub fn native_material_requested(&self) -> bool {
-        self.cockpit_chrome_material_enabled() || self.terminal_material_enabled()
-    }
-
-    pub fn macos_chrome_material_enabled(&self) -> bool {
-        cfg!(target_os = "macos") && self.blended()
-    }
-
-    pub fn cockpit_chrome_material_enabled(&self) -> bool {
-        cfg!(any(
-            target_os = "windows",
-            target_os = "macos",
-            target_os = "linux"
-        )) && self.blended()
     }
 
     pub fn reduce_motion_enabled(&self) -> bool {
@@ -1357,34 +1327,61 @@ mod tests {
         assert_eq!(cfg.theme.as_deref(), Some("One Dark"));
     }
 
+    fn legacy_key_hits(source: &str, key: &str) -> Vec<usize> {
+        let is_ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
+        source
+            .lines()
+            .enumerate()
+            .filter(|(_, line)| {
+                line.match_indices(key).any(|(at, _)| {
+                    let before = line[..at].chars().next_back();
+                    let after = line[at + key.len()..].chars().next();
+                    !before.is_some_and(is_ident) && !after.is_some_and(is_ident)
+                })
+            })
+            .map(|(index, _)| index + 1)
+            .collect()
+    }
+
+    fn rust_files_under(dir: &std::path::Path, files: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(dir).expect("the app sources are readable") {
+            let path = entry.expect("a directory entry").path();
+            if path.is_dir() {
+                rust_files_under(&path, files);
+            } else if path.extension().is_some_and(|ext| ext == "rs") {
+                files.push(path);
+            }
+        }
+    }
+
     #[test]
-    fn the_derived_material_accessors_follow_the_resolved_style() {
-        let blended = config(serde_json::json!({ "background_style": "blended" }));
-        let themed = config(serde_json::json!({
-            "background_style": "themed",
-            "linux_chrome_material": true,
-            "windows_chrome_material": true,
-            "macos_chrome_material": true,
-        }));
-        assert!(!themed.cockpit_chrome_material_enabled());
-        assert!(!themed.terminal_material_enabled());
-        assert!(!themed.native_material_requested());
-        assert!(!themed.macos_chrome_material_enabled());
-        assert_eq!(
-            blended.cockpit_chrome_material_enabled(),
-            cfg!(any(
-                target_os = "windows",
-                target_os = "macos",
-                target_os = "linux"
-            ))
-        );
-        assert_eq!(
-            blended.terminal_material_enabled(),
-            cfg!(any(target_os = "windows", target_os = "linux"))
-        );
-        assert_eq!(
-            blended.macos_chrome_material_enabled(),
-            cfg!(target_os = "macos")
+    fn the_legacy_key_scan_matches_whole_names_only() {
+        let key = PaneFlowConfig::LEGACY_WINDOW_BACKDROP_KEY;
+        assert_eq!(legacy_key_hits(&format!("let a = config.{key};"), key), [1]);
+        assert_eq!(legacy_key_hits(&format!("\n\"{key}\": 1"), key), [2]);
+        assert!(legacy_key_hits(&format!("sync_{key}(window)"), key).is_empty());
+        assert!(legacy_key_hits(&format!("{key}_requests_blur"), key).is_empty());
+    }
+
+    #[test]
+    fn no_legacy_background_key_is_named_in_the_app_sources() {
+        let app = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../src-app/src");
+        let mut files = Vec::new();
+        rust_files_under(&app, &mut files);
+        assert!(!files.is_empty(), "no Rust file under {}", app.display());
+        let mut hits = Vec::new();
+        for file in &files {
+            let source = std::fs::read_to_string(file).expect("a Rust source is UTF-8");
+            for key in PaneFlowConfig::LEGACY_BACKGROUND_STYLE_KEYS {
+                for line in legacy_key_hits(&source, key) {
+                    hits.push(format!("{}:{line}: {key}", file.display()));
+                }
+            }
+        }
+        assert!(
+            hits.is_empty(),
+            "the app reads background_style only; a legacy key is named in:\n{}",
+            hits.join("\n")
         );
     }
 }

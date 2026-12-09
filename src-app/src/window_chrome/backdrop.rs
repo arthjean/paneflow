@@ -57,7 +57,7 @@ fn set_system_backdrop(hwnd: isize, acrylic: bool) {
     }
 }
 
-pub(crate) fn sync_wallpaper_mica_theme(window: &gpui::Window, is_light: bool) {
+pub(crate) fn sync_native_theme(window: &gpui::Window, is_light: bool) {
     let Some(hwnd) = win32_hwnd(window) else {
         return;
     };
@@ -95,7 +95,7 @@ fn apply_native_theme(hwnd: isize, is_light: bool) {
 
 fn win32_hwnd(window: &gpui::Window) -> Option<isize> {
     let Ok(window_handle) = HasWindowHandle::window_handle(window) else {
-        log::warn!("Could not obtain the Win32 window handle for Mica");
+        log::warn!("Could not obtain the Win32 window handle for the system backdrop");
         return None;
     };
     let RawWindowHandle::Win32(handle) = window_handle.as_raw() else {

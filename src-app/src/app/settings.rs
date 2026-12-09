@@ -794,13 +794,10 @@ mod tests {
         use config_writer::SettingWrite;
         use paneflow_config::schema::{BackgroundStyle, PaneFlowConfig};
 
-        let current: PaneFlowConfig = serde_json::from_value(serde_json::json!({
-            "theme": "One Dark",
-            "linux_chrome_material": true,
-            "windows_chrome_material": true,
-            "macos_chrome_material": true,
-        }))
-        .unwrap();
+        let mut legacy = crate::config_writer::legacy_blended_config();
+        legacy.insert("theme".into(), serde_json::json!("One Dark"));
+        let current: PaneFlowConfig =
+            serde_json::from_value(serde_json::Value::Object(legacy)).unwrap();
 
         for outcome in [SettingWrite::Failed, SettingWrite::Superseded] {
             for latest in [true, false] {
@@ -836,7 +833,10 @@ mod tests {
         .unwrap();
         assert_eq!(next.resolved_background_style(), BackgroundStyle::Themed);
         assert_eq!(next.background_style, Some(BackgroundStyle::Themed));
-        assert_eq!(next.linux_chrome_material, None);
+        let written = serde_json::to_value(&next).unwrap();
+        for key in PaneFlowConfig::LEGACY_BACKGROUND_STYLE_KEYS {
+            assert!(written[key].is_null(), "{key} survived: {written}");
+        }
         assert_eq!(next.theme.as_deref(), Some("One Dark"));
     }
 

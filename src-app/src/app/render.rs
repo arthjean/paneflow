@@ -177,21 +177,19 @@ impl Render for PaneFlowApp {
         );
         let ui = crate::theme::ui_colors();
         let theme = crate::theme::active_theme();
-        let backdrop = crate::window_chrome::window_backdrop(&self.cached_config, window);
+        let backdrop = crate::window_chrome::frame_backdrop(&self.cached_config, window);
         self.backdrop = backdrop;
         crate::window_chrome::veil::note_frame_backdrop(backdrop);
         #[cfg(target_os = "windows")]
         {
             let is_light = theme.background.l > 0.5;
             if self.windows_backdrop_light != Some(is_light) {
-                crate::window_chrome::backdrop::sync_wallpaper_mica_theme(window, is_light);
+                crate::window_chrome::backdrop::sync_native_theme(window, is_light);
                 self.windows_backdrop_light = Some(is_light);
             }
             let acrylic = backdrop.is_blended();
             if self.windows_backdrop_acrylic != Some(acrylic) {
-                if crate::app::constants::window_backdrop_uses_mica(
-                    self.cached_config.window_backdrop.as_deref(),
-                ) {
+                if crate::app::constants::windows_supports_system_backdrop() {
                     crate::window_chrome::backdrop::sync_system_backdrop(window, acrylic);
                 }
                 self.windows_backdrop_acrylic = Some(acrylic);

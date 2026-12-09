@@ -270,7 +270,7 @@ impl Render for CodeView {
         let element = CodeElement::new(
             cx.entity(),
             palette(ui).on_material(
-                crate::window_chrome::window_backdrop(&crate::config_snapshot::current(cx), window)
+                crate::window_chrome::frame_backdrop(&crate::config_snapshot::current(cx), window)
                     .is_blended(),
             ),
             CodeColors {

@@ -533,3 +533,31 @@ fn the_largest_checksum_extension_applies_without_a_warning() {
     );
     assert!(!logs_contain("xt_checksum_extension"));
 }
+
+#[test]
+#[tracing_test::traced_test]
+fn a_config_that_still_holds_the_legacy_backdrop_keys_loads_without_a_warning() {
+    let mut root = serde_json::Map::new();
+    for key in PaneFlowConfig::LEGACY_BACKGROUND_STYLE_KEYS {
+        root.insert(key.to_string(), serde_json::Value::Bool(true));
+    }
+    root.insert(
+        PaneFlowConfig::LEGACY_WINDOW_BACKDROP_KEY.to_string(),
+        serde_json::Value::String("blurred".to_string()),
+    );
+    let json = serde_json::to_string(&serde_json::Value::Object(root)).unwrap();
+
+    let config = try_parse_and_validate(&json).expect("the legacy keys still load");
+
+    let expected = if cfg!(any(
+        target_os = "windows",
+        target_os = "macos",
+        target_os = "linux"
+    )) {
+        BackgroundStyle::Blended
+    } else {
+        BackgroundStyle::Themed
+    };
+    assert_eq!(config.resolved_background_style(), expected);
+    assert!(!logs_contain("WARN"));
+}

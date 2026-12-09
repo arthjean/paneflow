@@ -503,6 +503,20 @@ fn apply_background_style(
     );
 }
 
+#[cfg(test)]
+pub(crate) fn legacy_blended_config() -> serde_json::Map<String, serde_json::Value> {
+    use paneflow_config::schema::PaneFlowConfig;
+    let mut root = serde_json::Map::new();
+    for key in PaneFlowConfig::LEGACY_BACKGROUND_STYLE_KEYS {
+        root.insert(key.to_string(), serde_json::Value::Bool(true));
+    }
+    root.insert(
+        PaneFlowConfig::LEGACY_WINDOW_BACKDROP_KEY.to_string(),
+        serde_json::Value::String("blurred".to_string()),
+    );
+    root
+}
+
 fn save_ordered_at(
     path: &PathBuf,
     slot_key: &str,
@@ -678,12 +692,8 @@ mod tests {
     }
 
     fn legacy_backdrop_config() -> String {
-        let mut root = serde_json::Map::new();
+        let mut root = super::legacy_blended_config();
         root.insert("theme".into(), json!("One Dark"));
-        for key in PaneFlowConfig::LEGACY_BACKGROUND_STYLE_KEYS {
-            root.insert(key.to_string(), json!(true));
-        }
-        root.insert("window_backdrop".into(), json!("blurred"));
         root.insert("shortcuts".into(), json!({"ctrl-k": "close_pane"}));
         root.insert(
             "terminal".into(),

@@ -98,19 +98,17 @@ impl PaneFlowApp {
             move |window, cx| {
                 crate::app_icon::apply_to_window(window, config.resolved_app_icon());
                 #[cfg(target_os = "windows")]
-                if crate::app::constants::window_backdrop_uses_mica(
-                    config.window_backdrop.as_deref(),
-                ) {
+                if crate::app::constants::windows_supports_system_backdrop() {
                     crate::window_chrome::backdrop::apply_system_backdrop(
                         window,
                         crate::theme::active_theme().background.l > 0.5,
-                        crate::window_chrome::window_backdrop(&config, window).is_blended(),
+                        crate::window_chrome::frame_backdrop(&config, window).is_blended(),
                     );
                 }
                 #[cfg(target_os = "linux")]
                 crate::window_chrome::linux_backdrop::sync_window_backdrop(
                     window,
-                    crate::window_chrome::window_backdrop(&config, window).is_blended(),
+                    crate::window_chrome::frame_backdrop(&config, window).is_blended(),
                     cx,
                 );
                 let window_id = window.window_handle().window_id();
@@ -164,12 +162,10 @@ impl PaneFlowApp {
                         backdrop_light: None,
                         #[cfg(target_os = "windows")]
                         backdrop_acrylic: Some(
-                            crate::window_chrome::window_backdrop(&config, window).is_blended(),
+                            crate::window_chrome::frame_backdrop(&config, window).is_blended(),
                         ),
                         #[cfg(target_os = "windows")]
-                        system_backdrop: crate::app::constants::window_backdrop_uses_mica(
-                            config.window_backdrop.as_deref(),
-                        ),
+                        system_backdrop: crate::app::constants::windows_supports_system_backdrop(),
                         #[cfg(target_os = "macos")]
                         macos_appearance: Default::default(),
                     }
@@ -294,10 +290,7 @@ impl Render for DetachedPaneWindow {
         );
         #[cfg(target_os = "windows")]
         if self.backdrop_light != Some(theme.background.l > 0.5) {
-            crate::window_chrome::backdrop::sync_wallpaper_mica_theme(
-                window,
-                theme.background.l > 0.5,
-            );
+            crate::window_chrome::backdrop::sync_native_theme(window, theme.background.l > 0.5);
             self.backdrop_light = Some(theme.background.l > 0.5);
         }
         #[cfg(target_os = "windows")]

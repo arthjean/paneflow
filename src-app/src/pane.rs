@@ -2353,7 +2353,7 @@ fn cached_surface_style() -> StyleRefinement {
 
 impl Render for Pane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.backdrop = crate::window_chrome::window_backdrop(&self.cached_config, window);
+        self.backdrop = crate::window_chrome::frame_backdrop(&self.cached_config, window);
         let terminal_selected = matches!(self.surface(), PaneSurface::Terminal(_));
         let body = match self.surface() {
             PaneSurface::Terminal(t) => {

@@ -273,7 +273,7 @@ pub(crate) fn mount_paneflow_app(window: &mut Window, cx: &mut App) -> Entity<Pa
             #[cfg(target_os = "linux")]
             crate::window_chrome::linux_backdrop::sync_window_backdrop(
                 window,
-                crate::window_chrome::window_backdrop(&this.cached_config, window).is_blended(),
+                crate::window_chrome::frame_backdrop(&this.cached_config, window).is_blended(),
                 cx,
             );
             if this.settings_section.is_some() {
@@ -312,7 +312,7 @@ pub(crate) fn mount_paneflow_app(window: &mut Window, cx: &mut App) -> Entity<Pa
             #[cfg(target_os = "linux")]
             crate::window_chrome::linux_backdrop::sync_window_backdrop(
                 window,
-                crate::window_chrome::window_backdrop(&this.cached_config, window).is_blended(),
+                crate::window_chrome::frame_backdrop(&this.cached_config, window).is_blended(),
                 cx,
             );
             cx.notify();

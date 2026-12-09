@@ -16,7 +16,7 @@ use gpui::{IntoElement, PathBuilder, Styled, canvas, point};
 const DEV_BLUR_SUPPORT_ENV: &str = "PANEFLOW_DEV_BLUR_SUPPORT";
 const FULLSCREEN_DROPS_SURFACE_ALPHA: bool = cfg!(target_os = "macos");
 
-pub(crate) fn window_backdrop(
+pub(crate) fn frame_backdrop(
     config: &paneflow_config::schema::PaneFlowConfig,
     window: &gpui::Window,
 ) -> veil::Backdrop {

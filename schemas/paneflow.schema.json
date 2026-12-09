@@ -274,7 +274,7 @@
     },
     "window_backdrop": {
       "type": ["string", "null"],
-      "description": "Deprecated. auto, mica, blurred, acrylic, transparent, opaque, or off. On Windows, blurred and acrylic set in the config resolve to auto; only PANEFLOW_WINDOW_BACKDROP applies blur there. While background_style is absent, opaque or off (and transparent on macOS) resolves the style to Themed. On Linux, the blur follows the Blended background style. Settings and the command palette remove it when they save background_style. PANEFLOW_WINDOW_BACKDROP overrides it for one launch.",
+      "description": "Deprecated. auto, mica, blurred, acrylic, transparent, opaque, or off. Read only while background_style is absent: opaque or off (and transparent on macOS) resolves the style to Themed; every other value changes nothing. Settings and the command palette remove it when they save background_style.",
       "enum": ["auto", "mica", "blurred", "acrylic", "transparent", "opaque", "off", null],
       "default": "auto",
       "deprecated": true,

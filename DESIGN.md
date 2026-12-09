@@ -74,7 +74,7 @@ history names them:
 | Codex app (OpenAI) | The material language of the shell: one slightly brighter translucent highlight for hover and selection, no drop shadows, inline Settings that replace the main panel, the select, toggle, and card primitives, the sectioned sidebar rail | `refactor(ui): unify chrome on the Codex material language`, `feat(settings): shared Codex-style select, toggle, and card primitives`, `feat(settings): embed Codex-style inline settings`, `feat(theme): restore PaneFlow Light with a Codex-style light shell`, changelog 0.5.4 |
 | Cursor | The diff dock chrome: file tabs as chips, the toolbar rail skin, the changes sidebar hierarchy, the compact graphite sidebar and pale blue accent of the Cursor preset | `feat(diff-dock): Cursor-style chrome and retire the Agents environment card`, `refactor(diff-dock): give the toolbar chips the sidebar rail skin` |
 | T3 Code | The Changes surface of the diff dock: the 540 px dock, the list surface picker, the toolbar, and the geometry, tints and status icons of its diff view, which renders with `@pierre/diffs` | `src-app/src/diff/element.rs`, `src-app/src/app/diff_dock/surface_picker.rs`, `THIRD_PARTY_NOTICES.md` |
-| Native window systems | Mica on Windows 11, the AppKit sidebar material on macOS, client-side decorations with platform caption glyphs | `feat(chrome): native compositor blur backdrop on Linux and macOS`, `feat(window-chrome): native Win11 caption glyphs in light and dark`, `feat(macos): add sidebar material setting` |
+| Native window systems | One theme veil over the system blur: the Acrylic system backdrop on Windows 11, GPUI's untinted blur on macOS, the Wayland blur protocols on Linux; client-side decorations with platform caption glyphs | `feat(chrome): native compositor blur backdrop on Linux and macOS`, `feat(window-chrome): native Win11 caption glyphs in light and dark`, `feat(macos): add sidebar material setting` |
 
 Paneflow borrows the reasoning of these products, not their pixels, with one
 exception: the Changes surface ports the measurements of T3 Code's diff view
@@ -234,7 +234,7 @@ inside `theme/builtin.rs`.
 
 | Role | Use | Paneflow Dark | Paneflow Light |
 | --- | --- | --- | --- |
-| `base` | Panel background, the work surface; the Settings page paints `settings_page_color` instead, which is `base` in dark and `card` blended 5% toward `text` in light, so cards keep their step above the page; while the terminal material is on it takes the pane card color, and where that is transparent (Mica on a light theme) a 0.5 `background` veil, so the page always separates from the sidebar | `#181818` | `#ffffff` |
+| `base` | Panel background, the work surface; the Settings page paints `settings_page_color` instead, which is `base` in dark and `card` blended 5% toward `text` in light, so cards keep their step above the page; under Blended it takes the terminal card color of the table in section 7, so the page always separates from the sidebar | `#181818` | `#ffffff` |
 | `surface` | Cards inside a panel, menu surfaces in dark | `#212121` | `#f7f7f7` |
 | `card` | Modal cards, one step above `base`; a Settings card (`kit::group`) paints white at 0.031 in dark and 0.4 in light inside a `text` edge at 0.04 (0.09 in light) instead, so it stays readable over a material; `subtle` controls and `menu_panel` surfaces on it must stay one step above it | `#232323` | `#ffffff` |
 | `overlay` | Shell chrome in dark, popups in light | `#141414` | `#ffffff` |
@@ -907,7 +907,7 @@ The Agents section sits between the workspace tree and the footer, with no
 separator. Where the tree or the Agents list scrolls, content hidden past its
 top or bottom edge fades out over 48 px instead (`scroll_edge_fade`): a
 gradient to the surface color under Themed, and a per-row opacity ramp under
-Blended and Mica, whose translucent surface a color gradient cannot erase.
+Blended, whose translucent surface a color gradient cannot erase.
 Nothing fades while the list fits. The section's 36 px header (padding 8
 horizontal) holds a 20 px toggle with no fill, Cerata's section header: the 12 px Hugeicons `arrow-down-01` chevron,
 then `Agents` at 12 px Medium 4 px after it, both `muted` and turning `text`
@@ -915,7 +915,7 @@ under the pointer.
 At the header's trailing edge, a 22 px button at radius 7 holds the 15 px
 Hugeicons `preference-horizontal` glyph in `muted` (`Customize agent rows`).
 It opens a 172 px menu 10 px above itself, right-aligned, on the usage
-bubble's fill (under Mica or Blended, the active tab tint laid opaque over
+bubble's fill (under Blended, the active tab tint laid opaque over
 the title bar color, since the compositor blur reaches only the desktop and a
 translucent fill would show the rows beneath; the menu surface under Themed),
 that toggles the runtime logo, the workspace suffix and the
@@ -2156,15 +2156,44 @@ while the window is unfocused.
 
 ## 7. Platform Materials
 
-| Platform | Backdrop | Sidebar | Terminal | Chrome |
-| --- | --- | --- | --- | --- |
-| Windows 11 build 22621 and later | Mica by default (`window_backdrop: auto`), transparent by choice; `blurred` and `acrylic` in `paneflow.json` resolve to `auto`, so blur needs `PANEFLOW_WINDOW_BACKDROP=blurred` for one launch | Reveals the backdrop when `windows_chrome_material` is on; with `windows_material_veil` (the Blended style) the backdrop switches to the Acrylic system backdrop (`DWMSBT_TRANSIENTWINDOW`, a blur of what lies behind the window, not GPUI's `Blurred` accent, which lags on drag) and the sidebar reveals the Linux theme veil over it (0.72 dark, 0.80 light) | Transparent default background when `windows_terminal_material` is on, masked to the panel; the panel inset gutters are repainted opaque only while `windows_chrome_material` is off; with `windows_material_veil` the terminal card takes the Linux 0.35 shade over the veil | Native caption glyphs in light and dark |
-| Windows 10 and older 11 | Opaque | Opaque card | Opaque | Same glyphs |
-| macOS | Transparent window surface; under Blended (`background_style`), GPUI's untinted `Blurred` view behind the whole window, dropped to Themed in fullscreen and while the system setting Reduce transparency is on | The theme veil over the blur (0.72 dark, 0.80 light) | The 0.35 shade over the veil under Blended, opaque under Themed | Traffic lights with 80 px brand padding |
-| Linux | Opaque shell by default. `linux_chrome_material` or `linux_terminal_material` makes the surface transparent and paints the shell as a theme veil (0.72 on dark themes, 0.80 on light ones, since a light veil lets a mid-tone wallpaper grey it); Paneflow requests blur only when `window_backdrop` is `blurred`, one of the two materials makes the surface transparent, and the Wayland compositor offers ext-background-effect-v1 or KDE blur, and logs once when it falls back; otherwise any blur comes from the compositor, for instance Blur my Shell on GNOME | Opaque, tinted from the title bar color; reveals the veil when `linux_chrome_material` is on | Opaque; with `linux_terminal_material` the terminal card adds a 0.35 shade over the veil, black on dark themes and white on light ones, so the terminal reads denser than the sidebar | Client-side decorations with GPUI's generic glyphs, or server-side when `window_decorations: server` |
+One key, `background_style`, picks the window backdrop on every platform:
+`themed` (the default) or `blended`. Blended has one definition everywhere:
+the system blurs what is behind the window, and Paneflow paints one theme
+veil over it. Every fill that depends on the backdrop comes from
+`src-app/src/window_chrome/veil.rs`, from three inputs:
 
-The right dock follows the Terminal column: while the terminal material is
-on, its card takes the terminal card color (`pane_card_background`), and the
+- the style, `config.resolved_background_style()`;
+- whether the window surface has alpha (`effective_style`): when it has
+  none, Blended renders as Themed;
+- `BlurSupport`, `Full` when the system blurs behind the window and `None`
+  when it cannot, where the veil thickens so the desktop reads as color and
+  not as shapes. `PANEFLOW_DEV_BLUR_SUPPORT` (`full` or `none`) forces it in
+  a debug build.
+
+| Surface | Themed | Blended, `Full` | Blended, `None` |
+| --- | --- | --- | --- |
+| Shell (sidebar, title bar, gutters) | Opaque theme color | Theme color at 0.72 (dark) or 0.80 (light) | Theme color at 0.93 (dark) or 0.95 (light) |
+| Terminal card | Opaque theme background | Black (dark) or white (light) at 0.35 over the shell veil | Opaque theme background |
+
+| Platform | System blur under Blended | Surface without alpha (Blended renders Themed) | `BlurSupport` | Chrome |
+| --- | --- | --- | --- | --- |
+| Windows 11 build 22621 and later | The Acrylic system backdrop (`DWMSBT_TRANSIENTWINDOW`), not GPUI's `Blurred` accent, which lags on drag. Windows turns it solid by itself while the window is inactive or Transparency effects is off. Under Themed the window keeps the Mica system backdrop under opaque fills | Never | `Full` | Native caption glyphs in light and dark |
+| Windows 10 and older 11 | None: the window is opaque | Always | Not consulted | Same glyphs |
+| macOS | GPUI's untinted `Blurred` view behind the whole window | In fullscreen and while the system setting Reduce transparency is on | `Full` | Traffic lights with 80 px brand padding |
+| Linux | The compositor blur Paneflow requests whenever Blended is on, through ext-background-effect-v1 or KDE blur (Mutter 51, KWin) | Never | `Full` when the Wayland registry offers either blur protocol; `None` on X11, on a compositor without one, and until the off-thread probe answers | Client-side decorations with GPUI's generic glyphs, or server-side when `window_decorations: server` |
+
+Menus, popovers and the usage bubble stay opaque under Blended: the system
+blur reaches only the desktop behind the window, never Paneflow's own rows.
+
+`window_backdrop`, `windows_terminal_material`, `windows_chrome_material`,
+`windows_material_veil`, `macos_chrome_material`, `linux_terminal_material`
+and `linux_chrome_material` are legacy keys, read only to resolve a config
+that has no `background_style` (`PaneFlowConfig::resolved_background_style`)
+and removed when Settings saves a style. A guard test in `paneflow-config`
+fails if the app sources name one of them.
+
+The right dock follows the terminal card: under Blended, its card takes the
+terminal card color (`pane_card_background`), and the
 diff rows, the editor, and the file tree paint no `base` fill
 (`RowPalette::on_material`), so the material shows through. File headers,
 sticky headers, change washes, and hunk bars keep their colors.
@@ -2176,8 +2205,8 @@ Rules that follow:
    card reading on their own.
 2. Anything drawn over the material MUST be `transparent_black` where the
    material should show and the opaque shell color where it should not. The
-   helpers in `constants.rs` decide per platform; do not branch on
-   `target_os` in render code for color.
+   veil module and the helpers in `constants.rs` decide from the backdrop; do
+   not branch on `target_os` in render code for color.
 3. Windows-gated code is linted only by the Windows job. Read `AGENTS.md`
    before adding a `#[cfg(windows)]` item to a file that has a `mod tests`.
 
@@ -2246,11 +2275,9 @@ already need the same behavior.
   `theme/builtin.rs` with both variants, a `UiColors`, and a syntax palette.
 - The `System` theme tile resolves to a concrete variant at click time; it is
   not a persistent follow-the-OS mode.
-- `window_decorations` and `window_backdrop` are read once at startup.
-- The Linux sidebar cannot reveal a native material. The translucent shell is
-  opt-in, and it is blurred only with `window_backdrop: blurred` on a Wayland
-  compositor that offers ext-background-effect-v1 or KDE blur; elsewhere,
-  without an external blur, it shows the raw wallpaper through the veil.
+- `window_decorations` is read once at startup.
+- The Wayland blur probe runs once per process: a compositor that gains or
+  loses its blur protocol while Paneflow runs is not followed.
 - `reduce_motion` stops hover interpolation, the toggle slide, the sidebar slide, the resize edge
   nudge, the resize detent settle, the Workspaces row motion, menu reveals, the empty-state and comet spinners, and the thinking matrix only; the other animations
   listed in 4.8 ignore it.

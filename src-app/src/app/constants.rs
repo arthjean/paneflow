@@ -29,87 +29,6 @@ pub(crate) fn rail_row_radius() -> Pixels {
     )
 }
 
-#[cfg(target_os = "windows")]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum WindowBackdropPreference {
-    Auto,
-    Mica,
-    Blurred,
-    Transparent,
-    Opaque,
-}
-
-#[cfg(target_os = "windows")]
-pub(crate) fn window_backdrop_preference(config_value: Option<&str>) -> WindowBackdropPreference {
-    if let Ok(value) = std::env::var("PANEFLOW_WINDOW_BACKDROP") {
-        return parse_window_backdrop_preference(&value);
-    }
-
-    config_window_backdrop_preference(config_value)
-}
-
-#[cfg(target_os = "windows")]
-fn config_window_backdrop_preference(config_value: Option<&str>) -> WindowBackdropPreference {
-    if let Some(value) = config_value.map(str::trim)
-        && (value.eq_ignore_ascii_case("blurred") || value.eq_ignore_ascii_case("acrylic"))
-    {
-        return WindowBackdropPreference::Auto;
-    }
-
-    config_value
-        .map(parse_window_backdrop_preference)
-        .unwrap_or(WindowBackdropPreference::Auto)
-}
-
-#[cfg(target_os = "windows")]
-fn parse_window_backdrop_preference(value: &str) -> WindowBackdropPreference {
-    match value.trim().to_ascii_lowercase() {
-        value if value.is_empty() || value == "auto" => WindowBackdropPreference::Auto,
-        value if value == "mica" => WindowBackdropPreference::Mica,
-        value if value == "blurred" || value == "acrylic" => WindowBackdropPreference::Blurred,
-        value if value == "transparent" => WindowBackdropPreference::Transparent,
-        value if value == "opaque" || value == "off" => WindowBackdropPreference::Opaque,
-        value => {
-            log::warn!("Invalid window_backdrop value '{value}', using 'auto'");
-            WindowBackdropPreference::Auto
-        }
-    }
-}
-
-#[cfg(target_os = "windows")]
-pub(crate) fn window_background_appearance(
-    config_value: Option<&str>,
-) -> WindowBackgroundAppearance {
-    let preference = window_backdrop_preference(config_value);
-    window_background_appearance_for_preference(preference)
-}
-
-#[cfg(target_os = "windows")]
-fn window_background_appearance_for_preference(
-    preference: WindowBackdropPreference,
-) -> WindowBackgroundAppearance {
-    match preference {
-        WindowBackdropPreference::Auto | WindowBackdropPreference::Mica => {
-            if windows_supports_system_backdrop() {
-                WindowBackgroundAppearance::MicaBackdrop
-            } else {
-                WindowBackgroundAppearance::Opaque
-            }
-        }
-        WindowBackdropPreference::Blurred => WindowBackgroundAppearance::Blurred,
-        WindowBackdropPreference::Transparent => WindowBackgroundAppearance::Transparent,
-        WindowBackdropPreference::Opaque => WindowBackgroundAppearance::Opaque,
-    }
-}
-
-#[cfg(target_os = "windows")]
-pub(crate) fn window_backdrop_uses_mica(config_value: Option<&str>) -> bool {
-    matches!(
-        window_background_appearance(config_value),
-        WindowBackgroundAppearance::MicaBackdrop
-    )
-}
-
 #[cfg(target_os = "linux")]
 pub(crate) fn initial_window_background(
     _config: &paneflow_config::schema::PaneFlowConfig,
@@ -119,9 +38,13 @@ pub(crate) fn initial_window_background(
 
 #[cfg(target_os = "windows")]
 pub(crate) fn initial_window_background(
-    config: &paneflow_config::schema::PaneFlowConfig,
+    _config: &paneflow_config::schema::PaneFlowConfig,
 ) -> WindowBackgroundAppearance {
-    window_background_appearance(config.window_backdrop.as_deref())
+    if windows_supports_system_backdrop() {
+        WindowBackgroundAppearance::MicaBackdrop
+    } else {
+        WindowBackgroundAppearance::Opaque
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -304,7 +227,7 @@ mod tests {
             serde_json::json!({}),
             serde_json::json!({ "background_style": "blended" }),
             serde_json::json!({ "background_style": "themed" }),
-            serde_json::json!({ "window_backdrop": "blurred", "linux_chrome_material": true }),
+            serde_json::Value::Object(crate::config_writer::legacy_blended_config()),
         ] {
             let config: paneflow_config::schema::PaneFlowConfig =
                 serde_json::from_value(json).expect("the config deserializes");
@@ -342,23 +265,6 @@ mod material_tests {
 
     fn opaque(color: Hsla) -> Hsla {
         Hsla { a: 1.0, ..color }
-    }
-
-    #[cfg(target_os = "windows")]
-    #[test]
-    fn legacy_blurred_config_falls_back_to_auto_after_mica_subsetting_removal() {
-        assert_eq!(
-            config_window_backdrop_preference(Some("blurred")),
-            WindowBackdropPreference::Auto
-        );
-        assert_eq!(
-            config_window_backdrop_preference(Some("acrylic")),
-            WindowBackdropPreference::Auto
-        );
-        assert_eq!(
-            parse_window_backdrop_preference("blurred"),
-            WindowBackdropPreference::Blurred
-        );
     }
 
     #[test]
@@ -427,10 +333,11 @@ mod material_tests {
 
     #[test]
     fn an_invalid_background_style_renders_every_fill_themed() {
-        let config: paneflow_config::schema::PaneFlowConfig = serde_json::from_value(
-            serde_json::json!({ "background_style": "mica", "linux_chrome_material": true }),
-        )
-        .expect("an invalid background_style still loads");
+        let mut json = crate::config_writer::legacy_blended_config();
+        json.insert("background_style".into(), serde_json::json!("mica"));
+        let config: paneflow_config::schema::PaneFlowConfig =
+            serde_json::from_value(serde_json::Value::Object(json))
+                .expect("an invalid background_style still loads");
         let solid = Hsla::from(gpui::rgb(0x141414));
 
         for blur in [BlurSupport::Full, BlurSupport::None] {
