@@ -494,3 +494,139 @@ fn turning_conversation_restore_off_offers_an_agy_conversation() {
     );
     assert_eq!(requested_record(&state), None);
 }
+
+const X_RESUME: paneflow_agent_config::RuntimeResume = paneflow_agent_config::RuntimeResume {
+    session_argv: &["x", "--resume", "{session_id}"],
+    continue_argv: None,
+    fork_argv: None,
+    session_id_pattern: "^[A-Za-z0-9_][A-Za-z0-9_-]{11}$",
+    failure_markers: &[],
+    native_argv: &[&["x", "--resume", "{session_dir}"]],
+    session_dir_parent: &["sessions", "v2"],
+};
+
+fn x_accepts_session_id(id: &str) -> bool {
+    crate::agent_sessions::is_valid_session_id(id)
+        && regex::Regex::new(X_RESUME.session_id_pattern)
+            .unwrap()
+            .is_match(id)
+}
+
+fn x_recorded_program(argv: &[String]) -> RecordedProgram {
+    match argv.first() {
+        Some(program)
+            if paneflow_config::schema::is_bare_program_name(program) && program == "x" =>
+        {
+            if matches_resume_templates(&X_RESUME, argv, x_accepts_session_id) {
+                RecordedProgram::AgentInDeclaredShape
+            } else {
+                RecordedProgram::AgentInOtherShape
+            }
+        }
+        _ => RecordedProgram::Program,
+    }
+}
+
+fn native_absolute(path: &str) -> String {
+    if cfg!(windows) && path.starts_with('/') {
+        format!("C:{}", path.replace('/', "\\"))
+    } else {
+        path.to_string()
+    }
+}
+
+fn x_restore(items: &[&str]) -> ResumeState {
+    restore_state_for(&ask(), &lost_with(candidate(items)), x_recorded_program)
+}
+
+#[test]
+fn a_session_dir_record_of_a_declared_shape_resumes_in_ask_mode_without_reading_the_disk() {
+    let folder = native_absolute("/home/u/.x/sessions/v2/9s89xjvfNpIu");
+    assert!(!std::path::Path::new(&folder).exists());
+    let state = x_restore(&["x", "--resume", &folder]);
+    assert_eq!(
+        requested_record(&state),
+        Some(RecordId::from(RECORD)),
+        "{state:?}"
+    );
+    assert!(state.banner_message().is_none());
+}
+
+#[test]
+fn a_session_dir_record_outside_the_declared_shape_is_offered_as_an_agent_shape() {
+    for folder in [
+        native_absolute("/tmp/x/sessions/v1/9s89xjvfNpIu"),
+        native_absolute("/home/u/.x/sessions/v2/../v2/9s89xjvfNpIu"),
+        native_absolute("/home/u/.x/sessions/v2/./9s89xjvfNpIu"),
+        native_absolute("/home/u/.x//sessions/v2/9s89xjvfNpIu"),
+        native_absolute("/home/u/.x/sessions//v2/9s89xjvfNpIu"),
+        native_absolute("/home/u/.x/sessions/v2/9s89xjvfNpIu/"),
+        native_absolute("/home/u/.x/sessions/v2/-s89xjvfNpIu"),
+        native_absolute("/home/u/.x/sessions/v2/9s89xjvfNpI"),
+        native_absolute("/home/u/.x/sessions/v2/9s89xjvf.pIu"),
+        native_absolute("/sessions/v2"),
+        ".x/sessions/v2/9s89xjvfNpIu".to_string(),
+    ] {
+        let state = x_restore(&["x", "--resume", &folder]);
+        assert!(
+            matches!(
+                state,
+                ResumeState::Offered {
+                    reason: OfferReason::AgentShape,
+                    ..
+                }
+            ),
+            "{folder}: {state:?}"
+        );
+    }
+}
+
+#[test]
+fn a_session_dir_record_whose_program_is_a_path_is_offered_as_untrusted() {
+    let folder = native_absolute("/home/u/.x/sessions/v2/9s89xjvfNpIu");
+    let program = native_absolute("/home/u/.local/bin/x");
+    let state = x_restore(&[&program, "--resume", &folder]);
+    assert!(
+        matches!(
+            state,
+            ResumeState::Offered {
+                reason: OfferReason::Untrusted,
+                ..
+            }
+        ),
+        "{state:?}"
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn a_windows_session_dir_record_resumes_in_ask_mode() {
+    for folder in [
+        r"C:\Users\u\.x\sessions\v2\9s89xjvfNpIu",
+        "C:/Users/u/.x/sessions/v2/9s89xjvfNpIu",
+    ] {
+        let state = x_restore(&["x", "--resume", folder]);
+        assert_eq!(
+            requested_record(&state),
+            Some(RecordId::from(RECORD)),
+            "{folder}: {state:?}"
+        );
+    }
+    for folder in [
+        r"C:\Users\u\.x\sessions\v2\..\v2\9s89xjvfNpIu",
+        r"\Users\u\.x\sessions\v2\9s89xjvfNpIu",
+        r"C:Users\u\.x\sessions\v2\9s89xjvfNpIu",
+    ] {
+        let state = x_restore(&["x", "--resume", folder]);
+        assert!(
+            matches!(
+                state,
+                ResumeState::Offered {
+                    reason: OfferReason::AgentShape,
+                    ..
+                }
+            ),
+            "{folder}: {state:?}"
+        );
+    }
+}

@@ -90,30 +90,89 @@ pub(crate) fn agent_of(argv: &[String]) -> Option<TerminalAgent> {
 
 pub(crate) fn matches_native_argv(agent: TerminalAgent, argv: &[String]) -> bool {
     crate::agent_resume::runtime_resume_of(agent).is_some_and(|resume| {
-        resume
-            .native_argv
-            .iter()
-            .any(|template| matches_template(agent, template, argv))
+        matches_resume_templates(resume, argv, |id| {
+            crate::agent_resume::accepts_session_id(agent, id)
+        })
     })
 }
 
-fn matches_template(agent: TerminalAgent, template: &[&str], argv: &[String]) -> bool {
-    template.len() == argv.len()
-        && template
-            .iter()
-            .zip(argv)
-            .all(|(expected, element)| match *expected {
-                paneflow_agent_config::SESSION_ID_PLACEHOLDER => {
-                    crate::agent_resume::accepts_session_id(agent, element)
-                }
-                paneflow_agent_config::ABSOLUTE_PATH_PLACEHOLDER => {
-                    std::path::Path::new(element).is_absolute()
-                }
-                literal => literal == element,
-            })
+fn matches_resume_templates(
+    resume: &paneflow_agent_config::RuntimeResume,
+    argv: &[String],
+    accepts_session_id: impl Fn(&str) -> bool,
+) -> bool {
+    resume.native_argv.iter().any(|template| {
+        template.len() == argv.len()
+            && template
+                .iter()
+                .zip(argv)
+                .all(|(expected, element)| match *expected {
+                    paneflow_agent_config::SESSION_ID_PLACEHOLDER => accepts_session_id(element),
+                    paneflow_agent_config::ABSOLUTE_PATH_PLACEHOLDER => {
+                        std::path::Path::new(element).is_absolute()
+                    }
+                    paneflow_agent_config::SESSION_DIR_PLACEHOLDER => {
+                        is_session_dir(element, resume.session_dir_parent, &accepts_session_id)
+                    }
+                    literal => literal == element,
+                })
+    })
+}
+
+fn is_session_dir(
+    element: &str,
+    parent: &[&str],
+    accepts_session_id: impl Fn(&str) -> bool,
+) -> bool {
+    let path = std::path::Path::new(element);
+    if parent.is_empty() || !path.is_absolute() {
+        return false;
+    }
+    let mut root_len = 0;
+    for component in path.components() {
+        match component {
+            std::path::Component::Prefix(prefix) => root_len += prefix.as_os_str().len(),
+            std::path::Component::RootDir => root_len += 1,
+            _ => break,
+        }
+    }
+    let Some(rest) = element.get(root_len..) else {
+        return false;
+    };
+    let names = rest.split(std::path::is_separator).collect::<Vec<_>>();
+    if names.iter().any(|name| matches!(*name, "" | "." | "..")) {
+        return false;
+    }
+    let Some((session_id, folders)) = names.split_last() else {
+        return false;
+    };
+    folders.ends_with(parent) && accepts_session_id(session_id)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RecordedProgram {
+    Program,
+    AgentInDeclaredShape,
+    AgentInOtherShape,
+}
+
+fn recorded_program(argv: &[String]) -> RecordedProgram {
+    match agent_of(argv) {
+        Some(agent) if matches_native_argv(agent, argv) => RecordedProgram::AgentInDeclaredShape,
+        Some(_) => RecordedProgram::AgentInOtherShape,
+        None => RecordedProgram::Program,
+    }
 }
 
 pub(crate) fn restore_state(policy: &ResumePolicy, end: &HostLinkEnd) -> ResumeState {
+    restore_state_for(policy, end, recorded_program)
+}
+
+fn restore_state_for(
+    policy: &ResumePolicy,
+    end: &HostLinkEnd,
+    recorded_program: impl Fn(&[String]) -> RecordedProgram,
+) -> ResumeState {
     if !policy.settings.mode.advertises() || !end.kind.lost_by_the_host() {
         return ResumeState::None;
     }
@@ -131,11 +190,15 @@ pub(crate) fn restore_state(policy: &ResumePolicy, end: &HostLinkEnd) -> ResumeS
     if !candidate.settled {
         return offer(OfferReason::Unsettled);
     }
-    let resumes = match agent_of(&candidate.argv) {
-        Some(_) if !policy.restore_conversations => return offer(OfferReason::AgentsDisabled),
-        Some(agent) if matches_native_argv(agent, &candidate.argv) => true,
-        Some(_) => return offer(OfferReason::AgentShape),
-        None => {
+    let resumes = match recorded_program(&candidate.argv) {
+        RecordedProgram::AgentInDeclaredShape | RecordedProgram::AgentInOtherShape
+            if !policy.restore_conversations =>
+        {
+            return offer(OfferReason::AgentsDisabled);
+        }
+        RecordedProgram::AgentInDeclaredShape => true,
+        RecordedProgram::AgentInOtherShape => return offer(OfferReason::AgentShape),
+        RecordedProgram::Program => {
             policy.settings.mode == ProgramResumeMode::Auto
                 || policy.settings.trusts(&candidate.argv)
         }
