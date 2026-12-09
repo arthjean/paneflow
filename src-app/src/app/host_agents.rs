@@ -922,6 +922,34 @@ impl PaneFlowApp {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_retitled_fx_row_recorded_before_us_002_is_dropped_and_after_it_is_finished() {
+        let recorded =
+            |text: &str| -> Value { serde_json::from_str(text).expect("a recorded row") };
+        let before = recorded(include_str!(
+            "../../tests/fixtures/fx-retitled-worker-row-before-us002.json"
+        ));
+        let after = recorded(include_str!(
+            "../../tests/fixtures/fx-retitled-worker-row-after-us002.json"
+        ));
+
+        let before_row = row_from_snapshot(&before).expect("the recorded row parses");
+        assert_eq!(before_row.runtime, None);
+        assert!(
+            projected_session(&before_row, 1, None).is_none(),
+            "before US-002 the retitled fx row was dropped"
+        );
+
+        let after_row = row_from_snapshot(&after).expect("the recorded row parses");
+        assert_eq!(
+            after_row.runtime,
+            TerminalAgent::from_runtime_id("sh.fx.cli")
+        );
+        let session = projected_session(&after_row, 1, None).expect("an fx row");
+        assert_eq!(Some(session.tool), TerminalAgent::from_binary("fx"));
+        assert_eq!(session.state, AgentState::Finished);
+    }
+
     fn stamped_entry(session: &SessionId, status: &str, updated_at_ms: u64) -> Value {
         json!({
             "session": session.to_string(),

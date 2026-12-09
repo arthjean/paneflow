@@ -114,7 +114,17 @@ impl ViewportTracker {
         view: ScreenView<'_>,
         observation: Option<RuntimeObservation>,
     ) -> ViewportEdges {
-        let observation = observation.filter(|observed| observed.confirmed_by_title(view.title));
+        let status_app = view
+            .program_status
+            .map(|report| report.app.as_str())
+            .filter(|app| !app.is_empty());
+        let observation = observation.filter(|observed| {
+            observed.confirmed_by(view.title, status_app)
+                || self
+                    .observation
+                    .as_ref()
+                    .is_some_and(|held| held.identity() == observed.identity())
+        });
         let declared_status = view
             .program_status
             .map(|report| DeclaredStatus::of(report).with_turns(view.program_turns));
@@ -506,6 +516,80 @@ mod tests {
         );
         assert_eq!(agent.observed_runtime, Some(fx_observation()));
         assert!(agent.write_due);
+    }
+
+    fn fx_view<'a>(
+        title: Option<&'a str>,
+        report: Option<&'a ProgramStatusReport>,
+    ) -> ScreenView<'a> {
+        ScreenView {
+            title,
+            program_status: report,
+            program_turns: 0,
+            program_status_capable: report.is_some(),
+        }
+    }
+
+    fn fx_report(state: ProgramStatusState, app: &str) -> ProgramStatusReport {
+        let mut report = declared(state, "");
+        report.app = app.to_string();
+        report
+    }
+
+    #[test]
+    fn an_fx_process_is_confirmed_by_its_osc_7501_app_and_held_for_its_life() {
+        let mut tracker = ViewportTracker::default();
+        let idle = fx_report(ProgramStatusState::Idle, "fx");
+        let confirmed = tracker.observe(
+            fx_view(Some("Fix the parser"), Some(&idle)),
+            Some(fx_observation()),
+        );
+        assert_eq!(confirmed.observed_runtime, Some(fx_observation()));
+
+        let held = tracker.observe(
+            fx_view(Some("Fix the parser"), None),
+            Some(fx_observation()),
+        );
+        assert_eq!(
+            held.observed_runtime,
+            Some(fx_observation()),
+            "the confirmation holds once the record is gone"
+        );
+
+        let mut next = fx_observation();
+        next.pid = 78;
+        let successor = tracker.observe(fx_view(None, None), Some(next));
+        assert_eq!(
+            successor.observed_runtime, None,
+            "a new fx process is confirmed again"
+        );
+    }
+
+    #[test]
+    fn a_title_confirmed_fx_keeps_its_identity_after_it_retitles_the_pane() {
+        let mut tracker = ViewportTracker::default();
+        tracker.observe(
+            fx_view(Some("fx v0.0.19 | repo"), None),
+            Some(fx_observation()),
+        );
+        let done = fx_report(ProgramStatusState::Done, "fx");
+        let retitled = tracker.observe(
+            fx_view(Some("Fix the parser"), Some(&done)),
+            Some(fx_observation()),
+        );
+        assert_eq!(retitled.observed_runtime, Some(fx_observation()));
+    }
+
+    #[test]
+    fn a_foreign_or_missing_app_never_confirms_an_fx_process() {
+        let mut tracker = ViewportTracker::default();
+        for app in ["jq", ""] {
+            let report = fx_report(ProgramStatusState::Working, app);
+            let edges = tracker.observe(fx_view(None, Some(&report)), Some(fx_observation()));
+            assert_eq!(edges.observed_runtime, None, "{app:?}");
+        }
+        let edges = tracker.observe(fx_view(None, None), Some(fx_observation()));
+        assert_eq!(edges.observed_runtime, None);
     }
 
     #[test]

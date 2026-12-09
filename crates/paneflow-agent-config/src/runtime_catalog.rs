@@ -189,10 +189,19 @@ impl Runtime {
         self.detection.title_prefix.is_some() || self.detection.status_app.is_some()
     }
 
-    pub fn title_confirms_identity(&self, title: Option<&str>) -> bool {
-        self.detection
+    pub fn confirms_identity(&self, title: Option<&str>, status_app: Option<&str>) -> bool {
+        if !self.needs_identity_confirmation() {
+            return true;
+        }
+        let by_title = self
+            .detection
             .title_prefix
-            .is_none_or(|prefix| title.is_some_and(|title| title.starts_with(prefix)))
+            .is_some_and(|prefix| title.is_some_and(|title| title.starts_with(prefix)));
+        let by_status = self
+            .detection
+            .status_app
+            .is_some_and(|expected| status_app == Some(expected));
+        by_title || by_status
     }
 
     pub fn has_launch_shim(&self) -> bool {
@@ -304,10 +313,15 @@ mod tests {
         let fx = runtime_by_process_alias("fx").expect("fx runtime");
         assert_eq!(fx.slug, "fx");
         assert!(!fx.has_launch_shim());
-        assert!(fx.title_confirms_identity(Some("fx v0.0.12 | paneflow")));
-        assert!(!fx.title_confirms_identity(Some("fx data.json")));
-        assert!(!fx.title_confirms_identity(Some("~/projects")));
-        assert!(!fx.title_confirms_identity(None));
+        assert!(fx.confirms_identity(Some("fx v0.0.12 | paneflow"), None));
+        assert!(!fx.confirms_identity(Some("fx data.json"), None));
+        assert!(!fx.confirms_identity(Some("~/projects"), None));
+        assert!(!fx.confirms_identity(None, None));
+        assert!(fx.confirms_identity(Some("Fix the parser"), Some("fx")));
+        assert!(fx.confirms_identity(None, Some("fx")));
+        assert!(!fx.confirms_identity(Some("Fix the parser"), Some("jq")));
+        assert!(!fx.confirms_identity(None, Some("")));
+        assert_eq!(fx.detection.status_app, Some("fx"));
         for runtime in RUNTIMES {
             for alias in runtime
                 .detection
@@ -321,7 +335,8 @@ mod tests {
             }
         }
         let codex = runtime_by_slug("codex").expect("codex");
-        assert!(codex.title_confirms_identity(None));
+        assert!(codex.confirms_identity(None, None));
+        assert!(codex.confirms_identity(None, Some("jq")));
         assert!(codex.has_launch_shim());
     }
 

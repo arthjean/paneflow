@@ -34,9 +34,9 @@ impl RuntimeObservation {
         runtime_catalog::runtime_by_id(&self.id)
     }
 
-    pub fn confirmed_by_title(&self, title: Option<&str>) -> bool {
+    pub fn confirmed_by(&self, title: Option<&str>, status_app: Option<&str>) -> bool {
         self.runtime()
-            .is_none_or(|runtime| runtime.title_confirms_identity(title))
+            .is_none_or(|runtime| runtime.confirms_identity(title, status_app))
     }
 }
 
@@ -961,8 +961,8 @@ mod tests {
         ]));
         assert!(
             viewer.as_ref().is_none_or(|observed| {
-                !observed.confirmed_by_title(None)
-                    && !observed.confirmed_by_title(Some("fx payload.json"))
+                !observed.confirmed_by(None, None)
+                    && !observed.confirmed_by(Some("fx payload.json"), None)
             }),
             "an fx process is the fx agent only once its title confirms it: {viewer:?}"
         );

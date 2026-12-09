@@ -1,0 +1,35 @@
+{
+  "session": "975330b7-b750-4bf3-ac4e-84a76473946f",
+  "generation": 1,
+  "hook_revision": 0,
+  "workspace": null,
+  "title": "Fix the parser",
+  "cwd": "/tmp",
+  "lifecycle": {
+    "state": "running"
+  },
+  "live": true,
+  "health": "live",
+  "status": "idle",
+  "state_seq": 0,
+  "activity": {
+    "tool": "fx",
+    "state": "finished",
+    "source": "terminal",
+    "pid": 32844,
+    "updated_at_ms": 1796827299695
+  },
+  "activity_source": "declared",
+  "outcome": "completed",
+  "runtime_id": "sh.fx.cli",
+  "foreground_runtime_id": "sh.fx.cli",
+  "declared_status": {
+    "state": "done",
+    "app": "fx"
+  },
+  "program_status_capable": true,
+  "unread": false,
+  "core_protocol": 1,
+  "core_build_id": "0.20.0+108cacb17ed8",
+  "updated_at_ms": 1796827299695
+}
