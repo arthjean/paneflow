@@ -47,6 +47,7 @@ enum Installer {
     Claude,
     Codex,
     ProgramResumeHook(RuntimeProgramResumeHook),
+    SkillOnly,
 }
 
 fn installer(runtime: &Runtime) -> Option<Installer> {
@@ -56,8 +57,14 @@ fn installer(runtime: &Runtime) -> Option<Installer> {
         RuntimeHookAdapter::None => runtime
             .program_resume_hook
             .filter(|_| runtime.integration.program_resume == Some(RuntimeProgramResume::Hook))
-            .map(Installer::ProgramResumeHook),
+            .map(Installer::ProgramResumeHook)
+            .or_else(|| runtime.integration.skills_dir.map(|_| Installer::SkillOnly)),
     }
+}
+
+#[must_use]
+pub fn is_skill_only(runtime: &Runtime) -> bool {
+    matches!(installer(runtime), Some(Installer::SkillOnly))
 }
 pub(crate) const EXE_SUFFIX: &str = if cfg!(windows) { ".exe" } else { "" };
 
@@ -255,6 +262,7 @@ impl ConfigPaths {
                     })
                 }
             },
+            Some(Installer::SkillOnly) => bail!("{} installs no hooks", runtime.label),
             None => bail!("{} offers detection only", runtime.label),
         }
     }
@@ -423,7 +431,7 @@ fn status_for(runtime: &'static Runtime, paths: Option<&ConfigPaths>) -> Integra
     } else if !has_installer(runtime) {
         IntegrationState::DetectionOnly
     } else if paths.is_some_and(|paths| {
-        paths.marker(runtime.slug).is_file() && owned_hooks_present(paths, runtime)
+        paths.marker(runtime.slug).is_file() && integration_files_present(paths, runtime)
     }) {
         IntegrationState::Installed
     } else {
@@ -442,6 +450,15 @@ fn status_for(runtime: &'static Runtime, paths: Option<&ConfigPaths>) -> Integra
 
 fn has_installer(runtime: &Runtime) -> bool {
     installer(runtime).is_some()
+}
+
+fn integration_files_present(paths: &ConfigPaths, runtime: &Runtime) -> bool {
+    if is_skill_only(runtime) {
+        return paths
+            .conductor_skill(runtime)
+            .is_some_and(|skill| skill.is_file());
+    }
+    owned_hooks_present(paths, runtime)
 }
 
 pub fn install_integration(
@@ -597,6 +614,9 @@ fn install_integration_at(
     if !has_installer(runtime) {
         bail!("{} offers detection only", runtime.label);
     }
+    if is_skill_only(runtime) {
+        return install_skill_only(paths, runtime, adopted_from);
+    }
     if !binaries.hook_binary.is_file() {
         bail!(
             "hook reporter is missing at {}",
@@ -625,11 +645,34 @@ fn install_integration_at(
                 program_resume_hook_command(&binaries.resume_binary(), runtime.slug, cfg!(windows));
             install_program_resume_hooks(paths.hooks_file(runtime)?, hook, &command)?;
         }
-        None => bail!("{} offers detection only", runtime.label),
+        Some(Installer::SkillOnly) | None => bail!("{} offers detection only", runtime.label),
     }
     write_marker(paths, runtime.slug, adopted_from)?;
     let mut status = status_for(runtime, Some(paths));
-    status.notes.extend(install_conductor_skill(paths, runtime));
+    status.notes.extend(
+        install_conductor_skill(paths, runtime).unwrap_or_else(|error| {
+            Some(format!(
+                "the {CONDUCTOR_SKILL} skill was not installed: {error:#}"
+            ))
+        }),
+    );
+    Ok(status)
+}
+
+fn install_skill_only(
+    paths: &ConfigPaths,
+    runtime: &'static Runtime,
+    adopted_from: Option<&str>,
+) -> Result<IntegrationStatus> {
+    if paths.conductor_skill(runtime).is_none() {
+        bail!("cannot resolve the skills directory of {}", runtime.label);
+    }
+    refuse_symlink(&paths.marker(runtime.slug))?;
+    let note = install_conductor_skill(paths, runtime)
+        .with_context(|| format!("the {CONDUCTOR_SKILL} skill was not installed"))?;
+    write_marker(paths, runtime.slug, adopted_from)?;
+    let mut status = status_for(runtime, Some(paths));
+    status.notes.extend(note);
     Ok(status)
 }
 
@@ -664,15 +707,14 @@ fn recorded_skill_fingerprint(paths: &ConfigPaths, slug: &str) -> Option<String>
         .map(str::to_owned)
 }
 
-fn install_conductor_skill(paths: &ConfigPaths, runtime: &Runtime) -> Option<String> {
-    let target = paths.conductor_skill(runtime)?;
+fn install_conductor_skill(paths: &ConfigPaths, runtime: &Runtime) -> Result<Option<String>> {
+    let Some(target) = paths.conductor_skill(runtime) else {
+        return Ok(None);
+    };
     let skill = versioned_conductor_skill();
     let result = match std::fs::read(&target) {
         Ok(existing) if existing == skill.as_bytes() => Ok(None),
-        Ok(existing)
-            if recorded_skill_fingerprint(paths, runtime.slug)
-                .is_some_and(|recorded| recorded == fingerprint(&existing)) =>
-        {
+        Ok(existing) if recorded_by_a_runtime_sharing(paths, &target, &existing) => {
             io::write_atomic(&target, skill.as_bytes()).map(|()| None)
         }
         Ok(_) => Ok(Some(format!(
@@ -685,17 +727,22 @@ fn install_conductor_skill(paths: &ConfigPaths, runtime: &Runtime) -> Option<Str
         }
         Err(error) => Err(anyhow::Error::from(error).context(format!("read {}", target.display()))),
     };
-    let result = result.and_then(|note| {
-        if note.is_none() {
-            write_skill_record(paths, runtime.slug, &target, skill.as_bytes())?;
-        }
-        Ok(note)
-    });
-    result.unwrap_or_else(|error| {
-        Some(format!(
-            "{}: the {CONDUCTOR_SKILL} skill was not installed: {error:#}",
-            target.display()
-        ))
+    let note = result.with_context(|| target.display().to_string())?;
+    if note.is_none() {
+        write_skill_record(paths, runtime.slug, &target, skill.as_bytes())
+            .with_context(|| target.display().to_string())?;
+    }
+    Ok(note)
+}
+
+fn recorded_by_a_runtime_sharing(paths: &ConfigPaths, target: &Path, existing: &[u8]) -> bool {
+    let existing = fingerprint(existing);
+    RUNTIMES.iter().any(|runtime| {
+        paths
+            .conductor_skill(runtime)
+            .is_some_and(|skill| skill == target)
+            && recorded_skill_fingerprint(paths, runtime.slug)
+                .is_some_and(|recorded| recorded == existing)
     })
 }
 
@@ -717,7 +764,9 @@ fn remove_conductor_skill(paths: &ConfigPaths, runtime: &Runtime) -> Result<Opti
         return Ok(None);
     };
     let record = paths.skill_record(runtime.slug);
+    let shared = shares_skill_with_installed_runtime(paths, runtime, &target);
     let note = match std::fs::read(&target) {
+        Ok(_) if shared => None,
         Ok(existing)
             if existing == versioned_conductor_skill().as_bytes()
                 || recorded_skill_fingerprint(paths, runtime.slug)
@@ -745,6 +794,21 @@ fn remove_conductor_skill(paths: &ConfigPaths, runtime: &Runtime) -> Result<Opti
         }
     }
     Ok(note)
+}
+
+fn shares_skill_with_installed_runtime(
+    paths: &ConfigPaths,
+    runtime: &Runtime,
+    target: &Path,
+) -> bool {
+    RUNTIMES.iter().any(|other| {
+        other.slug != runtime.slug
+            && has_installer(other)
+            && paths.marker(other.slug).is_file()
+            && paths
+                .conductor_skill(other)
+                .is_some_and(|skill| skill == target)
+    })
 }
 
 fn preflight_install(
@@ -874,6 +938,7 @@ fn remove_integration_at(paths: &ConfigPaths, slug: &str) -> Result<IntegrationS
         Some(Installer::ProgramResumeHook(_)) => {
             remove_program_resume_hooks(paths.hooks_file(runtime)?)?;
         }
+        Some(Installer::SkillOnly) => {}
         None => bail!("{} offers detection only", runtime.label),
     }
     let skill_note = remove_conductor_skill(paths, runtime)?;
@@ -927,7 +992,7 @@ fn adopt_and_refresh_runtimes_at(
         .filter(|runtime| has_installer(runtime) && included(runtime))
     {
         let marker = paths.marker(runtime.slug);
-        let adoption = if marker.exists() {
+        let adoption = if marker.exists() || is_skill_only(runtime) {
             None
         } else if owned_hooks_present(paths, runtime) {
             Some(UNMARKED_HOOKS_ADOPTION)
@@ -1501,13 +1566,13 @@ mod tests {
     }
 
     #[test]
-    fn only_claude_code_codex_and_antigravity_have_an_installer() {
+    fn only_claude_code_codex_antigravity_and_fx_have_an_installer() {
         let installers: Vec<_> = RUNTIMES
             .iter()
             .filter(|runtime| has_installer(runtime))
             .map(|runtime| runtime.slug)
             .collect();
-        assert_eq!(installers, ["claude-code", "codex", "antigravity"]);
+        assert_eq!(installers, ["claude-code", "codex", "fx", "antigravity"]);
         let (_directory, paths, binaries) = fixture();
         for slug in ["gemini", "muse-code", "opencode", "hermes", "grok"] {
             let runtime = runtime_by_slug(slug).expect("runtime");
@@ -3542,5 +3607,152 @@ mod tests {
         assert_eq!(after.post_install_step, None);
         remove_integration_at(&paths, "antigravity").expect("remove");
         assert_eq!(state(&paths).state, IntegrationState::NotInstalled);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_skill_only_install_writes_only_the_skill_and_keeps_a_modified_copy() {
+        let (directory, paths, binaries) = fixture();
+        std::fs::remove_file(&binaries.hook_binary).expect("no hook binary needed");
+        let skill = paths
+            .conductor_skill(runtime_by_slug("fx").expect("fx"))
+            .expect("fx skill path");
+        assert_eq!(
+            skill,
+            directory
+                .path()
+                .join(".agents")
+                .join("skills")
+                .join(CONDUCTOR_SKILL)
+                .join("SKILL.md")
+        );
+
+        let status = install_integration_at(&paths, "fx", &binaries, None, InstallMode::default())
+            .expect("skill-only install");
+        assert_eq!(status.state, IntegrationState::Installed);
+        assert!(status.notes.is_empty(), "{:?}", status.notes);
+        assert_eq!(
+            std::fs::read_to_string(&skill).expect("skill"),
+            versioned_conductor_skill()
+        );
+        assert!(paths.marker("fx").is_file());
+        assert!(!paths.claude_settings.exists());
+        assert!(!paths.codex_hooks.exists());
+        assert!(!binaries
+            .hook_binary
+            .with_file_name("paneflow-ai-hook.sh")
+            .exists());
+
+        std::fs::write(&skill, b"my own conductor notes\n").expect("user edit");
+        let status = install_integration_at(&paths, "fx", &binaries, None, InstallMode::default())
+            .expect("reinstall");
+        assert_eq!(status.notes.len(), 1, "{:?}", status.notes);
+        assert!(
+            status.notes[0].contains("kept your modified"),
+            "{:?}",
+            status.notes
+        );
+        assert_eq!(
+            std::fs::read(&skill).expect("kept"),
+            b"my own conductor notes\n"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_skill_only_install_fails_when_the_skill_cannot_be_written() {
+        let (directory, paths, binaries) = fixture();
+        std::fs::write(directory.path().join(".agents"), b"a file").expect("blocking file");
+        let error = install_integration_at(&paths, "fx", &binaries, None, InstallMode::default())
+            .expect_err("the skill cannot be written");
+        assert!(
+            format!("{error:#}").contains("the paneflow-conductor skill was not installed"),
+            "{error:#}"
+        );
+        assert!(!paths.marker("fx").exists());
+        assert_eq!(
+            status_for(runtime_by_slug("fx").expect("fx"), Some(&paths)).state,
+            IntegrationState::NotInstalled
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_shared_skill_stays_until_the_last_integration_that_declares_its_folder_is_removed() {
+        let (_directory, paths, binaries) = fixture();
+        let skill = paths
+            .conductor_skill(runtime_by_slug("codex").expect("codex"))
+            .expect("codex skill path");
+        install_integration_at(&paths, "codex", &binaries, None, InstallMode::default())
+            .expect("codex");
+        install_integration_at(&paths, "fx", &binaries, None, InstallMode::default()).expect("fx");
+
+        remove_integration_at(&paths, "fx").expect("remove fx");
+        assert!(skill.is_file());
+        assert!(!paths.skill_record("fx").exists());
+
+        install_integration_at(&paths, "fx", &binaries, None, InstallMode::default())
+            .expect("fx again");
+        remove_integration_at(&paths, "codex").expect("remove codex");
+        assert!(skill.is_file());
+        remove_integration_at(&paths, "fx").expect("remove fx again");
+        assert!(!skill.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fx_updates_an_older_copy_another_integration_recorded_in_the_shared_folder() {
+        let (_directory, paths, binaries) = fixture();
+        let skill = paths
+            .conductor_skill(runtime_by_slug("codex").expect("codex"))
+            .expect("codex skill path");
+        install_integration_at(&paths, "codex", &binaries, None, InstallMode::default())
+            .expect("codex");
+        let older = b"the conductor skill of an earlier Paneflow\n";
+        std::fs::write(&skill, older).expect("older copy");
+        write_skill_record(&paths, "codex", &skill, older).expect("older record");
+
+        let status = install_integration_at(&paths, "fx", &binaries, None, InstallMode::default())
+            .expect("fx");
+        assert!(status.notes.is_empty(), "{:?}", status.notes);
+        assert_eq!(
+            std::fs::read_to_string(&skill).expect("skill"),
+            versioned_conductor_skill()
+        );
+        assert!(paths.skill_record("fx").is_file());
+
+        remove_integration_at(&paths, "codex").expect("remove codex");
+        remove_integration_at(&paths, "fx").expect("remove fx");
+        assert!(!skill.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_runtime_with_neither_hooks_nor_a_skills_dir_offers_detection_only() {
+        let (_directory, paths, binaries) = fixture();
+        let error = install_integration_at(&paths, "pi", &binaries, None, InstallMode::default())
+            .expect_err("pi has no installer");
+        assert_eq!(error.to_string(), "Pi offers detection only");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn fx_integration_is_refused_on_windows() {
+        let (_directory, paths, binaries) = fixture();
+        let error = install_integration_at(&paths, "fx", &binaries, None, InstallMode::default())
+            .expect_err("fx does not run on Windows");
+        assert_eq!(
+            error.to_string(),
+            "fx integration is not supported on this platform"
+        );
+    }
+
+    #[test]
+    fn a_launch_time_upgrade_never_adopts_a_skill_only_integration() {
+        let (_directory, paths, binaries) = fixture();
+        with_launch_time_install_evidence(&paths);
+        let results = adopt_and_refresh_installed_at(&paths, &binaries, InstallMode::default());
+        assert!(results.iter().all(|(slug, _)| slug != "fx"), "{results:?}");
+        assert!(!paths.marker("fx").exists());
     }
 }

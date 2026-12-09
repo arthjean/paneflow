@@ -324,6 +324,7 @@ mod tests {
         assert!(!fx.confirms_identity(Some("Fix the parser"), Some("jq")));
         assert!(!fx.confirms_identity(None, Some("")));
         assert_eq!(fx.detection.status_app, Some("fx"));
+        assert_eq!(fx.integration.skills_dir, Some(RuntimeSkillsDir::Agents));
         for runtime in RUNTIMES {
             for alias in runtime
                 .detection

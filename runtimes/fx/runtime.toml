@@ -26,6 +26,7 @@ strip_inherited = []
 [integration]
 summary = "Paneflow shows fx's turn status from the OSC 7501 reports fx sends, and resumes its exact session from fx's OSC 7577 report."
 hook_adapter = "none"
+skills_dir = "agents"
 program_resume = "native"
 
 [resume]

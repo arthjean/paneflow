@@ -71,7 +71,8 @@ fn installable_integrations() -> impl Iterator<Item = IntegrationStatus> {
             matches!(
                 status.state,
                 IntegrationState::Installed | IntegrationState::NotInstalled
-            )
+            ) && paneflow_agent_config::runtime_by_slug(status.slug)
+                .is_some_and(|runtime| !integrations::is_skill_only(runtime))
         })
 }
 
