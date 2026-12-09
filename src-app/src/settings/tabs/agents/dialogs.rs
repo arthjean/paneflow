@@ -2,7 +2,8 @@ use gpui::{
     AnyElement, ClickEvent, Context, CursorStyle, Div, InteractiveElement, IntoElement,
     KeyDownEvent, ParentElement, SharedString, Styled, Window, div, prelude::*, px,
 };
-use paneflow_agent_integrations::IntegrationState;
+use paneflow_agent_config::{Runtime, RuntimeProgramResume};
+use paneflow_agent_integrations::{IntegrationState, IntegrationStatus};
 
 use super::{AgentAccountNamer, AgentProfileEditor, input_box_sized};
 use crate::PaneFlowApp;
@@ -23,6 +24,8 @@ const FORM_GAP: f32 = 16.;
 const ENV_GAP: f32 = 6.;
 const HOOKS_DESCRIPTION: &str = "Lets Paneflow follow this agent's status and resume its conversations, \
      and installs the conductor skill where the agent reads skills.";
+const CONDUCTOR_SKILL_DESCRIPTION: &str = "Installs Paneflow's conductor skill where this agent reads \
+     skills, so it can read and drive other panes through the paneflow CLI.";
 const LAUNCH_PRESETS_DESCRIPTION: &str =
     "A named way to start this agent with its own variables and arguments.";
 const COPY_ICON: &str = "icons/settings/copy-01.svg";
@@ -168,7 +171,7 @@ impl PaneFlowApp {
                 }
             }
         }
-        rows.extend(self.render_agent_integration_row(agent, ink, cx));
+        rows.extend(self.render_agent_integration_rows(agent, ink, cx));
         rows.push(
             kit::row(
                 ink,
@@ -342,59 +345,57 @@ impl PaneFlowApp {
         )
     }
 
-    fn render_agent_integration_row(
+    fn render_agent_integration_rows(
         &self,
         agent: TerminalAgent,
         ink: Ink,
         cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
+    ) -> Vec<AnyElement> {
         let slug = agent.runtime().slug;
         let status = self
             .integration_status
-            .as_ref()?
-            .iter()
-            .find(|status| status.slug == slug)?;
-        let installed = match status.state {
-            IntegrationState::Installed => true,
-            IntegrationState::NotInstalled => false,
-            IntegrationState::UnsupportedPlatform | IntegrationState::DetectionOnly => {
-                return None;
-            }
-        };
-        let description = match status.post_install_step.filter(|_| installed) {
-            Some(step) => step.to_string(),
-            None => HOOKS_DESCRIPTION.to_string(),
-        };
-        let control = if self.integration_busy.as_deref() == Some(slug) {
-            kit::spinner(ink)
-        } else {
-            let owned = slug.to_string();
-            kit::switch(
-                SharedString::from(format!("integration-toggle-{slug}")),
-                format!("Paneflow hooks for {}", agent.display_name()),
-                installed,
-                ink,
-            )
-            .on_activate(cx.listener(move |this, _: &ClickEvent, _w, cx| {
-                this.change_integration(owned.clone(), !installed, cx);
-            }))
-            .into_any_element()
-        };
-        let error = self
-            .integration_errors
-            .get(slug)
-            .map(|error| kit::line_in(ink.danger, error.clone()).into_any_element());
-        Some(
+            .as_ref()
+            .and_then(|statuses| statuses.iter().find(|status| status.slug == slug));
+        integration_rows(
+            agent.runtime(),
+            agent.display_name(),
+            status,
+            self.integration_errors.get(slug).map(String::as_str),
+        )
+        .into_iter()
+        .map(|row| {
+            let control = row.switch.map(|switch| {
+                if self.integration_busy.as_deref() == Some(slug) {
+                    kit::spinner(ink)
+                } else {
+                    let owned = slug.to_string();
+                    let installed = switch.on;
+                    kit::switch(
+                        SharedString::from(format!("integration-toggle-{slug}")),
+                        switch.label,
+                        installed,
+                        ink,
+                    )
+                    .on_activate(cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                        this.change_integration(owned.clone(), !installed, cx);
+                    }))
+                    .into_any_element()
+                }
+            });
+            let error = row
+                .error
+                .map(|error| kit::line_in(ink.danger, error).into_any_element());
             kit::row(
                 ink,
                 None,
-                Text::new("Hooks")
-                    .line(kit::line(ink, description))
+                Text::new(row.title)
+                    .line(kit::line(ink, row.line))
                     .maybe_line(error),
-                Some(control),
+                control,
             )
-            .into_any_element(),
-        )
+            .into_any_element()
+        })
+        .collect()
     }
 
     fn render_agent_account_namer(
@@ -836,5 +837,174 @@ fn env_value_hint(value: &str, home: Option<&std::path::Path>, ink: Ink) -> Opti
                 .text_color(ink.danger)
                 .child(format!("{name} is not set in your environment")),
         )),
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct IntegrationSwitch {
+    label: String,
+    on: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct IntegrationRow {
+    title: &'static str,
+    line: String,
+    switch: Option<IntegrationSwitch>,
+    error: Option<String>,
+}
+
+fn integration_rows(
+    runtime: &Runtime,
+    display_name: &str,
+    status: Option<&IntegrationStatus>,
+    error: Option<&str>,
+) -> Vec<IntegrationRow> {
+    let mut rows = Vec::new();
+    if runtime.integration.program_resume == Some(RuntimeProgramResume::Native) {
+        rows.push(IntegrationRow {
+            title: "Native integration",
+            line: runtime.integration.summary.to_string(),
+            switch: None,
+            error: None,
+        });
+    }
+    let Some(status) = status else {
+        return rows;
+    };
+    let installed = match status.state {
+        IntegrationState::Installed => true,
+        IntegrationState::NotInstalled => false,
+        IntegrationState::UnsupportedPlatform | IntegrationState::DetectionOnly => return rows,
+    };
+    let row = if paneflow_agent_integrations::is_skill_only(runtime) {
+        IntegrationRow {
+            title: "Conductor skill",
+            line: CONDUCTOR_SKILL_DESCRIPTION.to_string(),
+            switch: Some(IntegrationSwitch {
+                label: format!("Paneflow conductor skill for {display_name}"),
+                on: installed,
+            }),
+            error: error.map(str::to_string),
+        }
+    } else {
+        IntegrationRow {
+            title: "Hooks",
+            line: status
+                .post_install_step
+                .filter(|_| installed)
+                .unwrap_or(HOOKS_DESCRIPTION)
+                .to_string(),
+            switch: Some(IntegrationSwitch {
+                label: format!("Paneflow hooks for {display_name}"),
+                on: installed,
+            }),
+            error: error.map(str::to_string),
+        }
+    };
+    rows.push(row);
+    rows
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use paneflow_agent_config::runtime_by_slug;
+
+    fn status(slug: &str, state: IntegrationState) -> IntegrationStatus {
+        let runtime = runtime_by_slug(slug).expect("runtime");
+        IntegrationStatus {
+            id: runtime.id,
+            slug: runtime.slug,
+            label: runtime.label,
+            summary: runtime.integration.summary,
+            post_install_step: runtime.integration.post_install_step,
+            state,
+            notes: Vec::new(),
+        }
+    }
+
+    fn rows(slug: &str, state: IntegrationState, error: Option<&str>) -> Vec<IntegrationRow> {
+        let runtime = runtime_by_slug(slug).expect("runtime");
+        integration_rows(runtime, runtime.label, Some(&status(slug, state)), error)
+    }
+
+    #[test]
+    fn the_fx_card_names_its_native_integration_and_offers_the_conductor_skill() {
+        let fx = runtime_by_slug("fx").expect("fx");
+        let off = rows("fx", IntegrationState::NotInstalled, None);
+        assert_eq!(
+            off,
+            [
+                IntegrationRow {
+                    title: "Native integration",
+                    line: fx.integration.summary.to_string(),
+                    switch: None,
+                    error: None,
+                },
+                IntegrationRow {
+                    title: "Conductor skill",
+                    line: CONDUCTOR_SKILL_DESCRIPTION.to_string(),
+                    switch: Some(IntegrationSwitch {
+                        label: "Paneflow conductor skill for fx".to_string(),
+                        on: false,
+                    }),
+                    error: None,
+                },
+            ]
+        );
+        assert!(off[0].line.starts_with("Paneflow shows fx's turn status"));
+
+        let on = rows("fx", IntegrationState::Installed, None);
+        assert_eq!(on[1].switch.as_ref().map(|switch| switch.on), Some(true));
+
+        let failed = rows(
+            "fx",
+            IntegrationState::NotInstalled,
+            Some("the paneflow-conductor skill was not installed"),
+        );
+        assert_eq!(
+            failed[1].error.as_deref(),
+            Some("the paneflow-conductor skill was not installed")
+        );
+    }
+
+    #[test]
+    fn the_pi_card_names_its_native_integration_and_offers_no_switch() {
+        let pi = runtime_by_slug("pi").expect("pi");
+        assert_eq!(
+            rows("pi", IntegrationState::DetectionOnly, None),
+            [IntegrationRow {
+                title: "Native integration",
+                line: pi.integration.summary.to_string(),
+                switch: None,
+                error: None,
+            }]
+        );
+    }
+
+    #[test]
+    fn the_claude_code_and_codex_cards_keep_their_hooks_row() {
+        for (slug, label) in [("claude-code", "Claude Code"), ("codex", "Codex")] {
+            let listed = rows(slug, IntegrationState::NotInstalled, None);
+            assert_eq!(
+                listed,
+                [IntegrationRow {
+                    title: "Hooks",
+                    line: HOOKS_DESCRIPTION.to_string(),
+                    switch: Some(IntegrationSwitch {
+                        label: format!("Paneflow hooks for {label}"),
+                        on: false,
+                    }),
+                    error: None,
+                }],
+                "{slug}"
+            );
+        }
+        let codex = rows("codex", IntegrationState::Installed, None);
+        assert_eq!(
+            codex[0].line,
+            "Trust the Paneflow hooks once in Codex with /hooks."
+        );
     }
 }
