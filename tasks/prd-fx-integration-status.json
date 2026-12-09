@@ -17,10 +17,10 @@
     {
       "id": "EP-002",
       "title": "fx resumes its exact session after a host loss",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "stories_total": 4,
-      "stories_done": 0
+      "stories_done": 4
     },
     {
       "id": "EP-003",
@@ -95,52 +95,52 @@
       "id": "US-004",
       "title": "`{session_dir}` placeholder in the descriptor grammar",
       "epic": "EP-002",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-09",
+      "completed_at": "2026-12-09",
+      "reviewed_at": "2026-12-09"
     },
     {
       "id": "US-005",
       "title": "Match `{session_dir}` at restore time",
       "epic": "EP-002",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [
         "US-004"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-09",
+      "completed_at": "2026-12-09",
+      "reviewed_at": "2026-12-09"
     },
     {
       "id": "US-006",
       "title": "Declare fx's native resume",
       "epic": "EP-002",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [
         "US-004",
         "US-005"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-09",
+      "completed_at": "2026-12-09",
+      "reviewed_at": "2026-12-09"
     },
     {
       "id": "US-007",
       "title": "Prove fx resume end to end through the host",
       "epic": "EP-002",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [
         "US-006"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-09",
+      "completed_at": "2026-12-09",
+      "reviewed_at": "2026-12-09"
     },
     {
       "id": "US-008",

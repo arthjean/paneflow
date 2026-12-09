@@ -10,6 +10,8 @@
 | 1.2 | 2026-12-09 | Arthur Jean | EP-001 implemented (IN_REVIEW). Departures: (1) TD-01 said the worker is unchanged; US-003's last-but-two criterion (no second Finished after a blocked descendant clears over a root `done`) needed one: `crates/paneflow-serve/src/state.rs` now remembers the declared turn it last notified as Finished (`finished_turn`) and does not notify the same turn again; a `turns` of 0 keeps the previous behavior. (2) Confirmation applies to any runtime that declares `title_prefix` or `status_app`, not only to contested aliases, and `has_launch_shim()` is false for both keys. (3) US-002's desktop fixtures are worker rows recorded in WSL (Ubuntu 26.04) from `worker_fx_status::an_fx_row_survives_a_retitle_and_the_end_of_its_records`: the "before" row from the same tree with the `status_app` confirmation and the hold disabled, where that test fails at the retitle step with `foreground_runtime_id: null`. Linux-only host and worker tests were run in WSL, not on a Linux machine. |
 | 1.3 | 2026-12-09 | Arthur Jean | EP-001 reviewed: US-001 and US-003 DONE, US-002 stays IN_REVIEW on its last criterion only (macOS compilation of its host and worker tests), which needs the `macOS aarch64 smoke build` leg on a pushed commit; no defect found. Evidence, local and not tracked: in WSL (Ubuntu 26.04) on a clone of `5ed5fc91` plus the epic's files only, clippy `--all-targets -D warnings` on `paneflow-agent-config`, `paneflow-host` and `paneflow-serve`, 438 tests of `paneflow-agent-config` and `paneflow-serve` (the 4 of `worker_fx_status` included), the 517 tests of `paneflow-host`, and `check-helper-sizes.sh` (shim and ai-hook identical to `5ed5fc91`). Red proof of US-002's first criterion: with the hold and `status_app` disabled in `ViewportTracker::observe`, `an_fx_row_survives_a_retitle_and_the_end_of_its_records` fails at the retitle with `foreground_runtime_id: null`. On Windows: clippy on the same three crates and `paneflow-app`, 410 tests of `paneflow-agent-config` and `paneflow-serve`, 55 of the `paneflow-host` library, and the two desktop tests of US-001 and US-002. |
 | 1.4 | 2026-12-09 | Arthur Jean | US-002's last criterion (its host and worker tests compile for `aarch64-apple-darwin`) moves to US-013, which already reads the JUnit report of the `macOS aarch64 smoke build` job: only that leg, on a pushed commit, can prove it, and US-013 is where the PRD collects CI proof (Changelog 1.1). US-002, and with it EP-001, are DONE. US-007 keeps its own macOS criterion for now. |
+| 1.5 | 2026-12-09 | Arthur Jean | EP-002 implemented (IN_REVIEW). Departures: (1) US-001's summary criterion is superseded by US-006's longer summary; its catalog test now checks the shared opening only. (2) US-007's third criterion is proven by the desktop decision test on the record's exact argv shape, not inside the host test: `paneflow-app` is a binary crate without a library target. (3) US-007's last criterion (macOS compilation of its host tests) stays unchecked: only the `macOS aarch64 smoke build` leg on a pushed commit can prove it, so it joins US-013 as US-002's did; `crates/paneflow-host/tests/program_resume_launch.rs` is `#![cfg(unix)]`. (4) The fake fx of US-007 is the host's session fixture copied as `fx`; the fixture now treats `--resume` like `argv-dump`, so the restarted `fx --resume <folder>` writes its argv and stays alive. (5) The restore decision takes the recorded program's shape as a parameter (`restore_state_for`), so US-005's test runtime `x` is matched by the same code as the catalog runtimes. Evidence: on Windows, clippy `--all-targets -D warnings` on `paneflow-agent-config`, `paneflow-host` and `paneflow-app`, 114 tests of `paneflow-agent-config`, 62 `program_resume` and `conversation` tests of `paneflow-app` through nextest; in WSL (Ubuntu 26.04) on a clone of `6eaaafc8` plus this epic's files only, `cargo fmt --check`, the same clippy, the same tests plus 36 tests of `program_resume_launch` and `program_resume` (the 2 fake fx tests included), `check-helper-sizes.sh`, `check-source-hygiene.sh` and `check-test-wallclock.sh`. Red proof of US-006's fourth criterion: with the descriptor of `6eaaafc8`, `an_fx_report_naming_its_session_folder_resumes_without_a_banner_in_ask_mode` returns `Offered(AgentShape)`. |
+| 1.6 | 2026-12-09 | Arthur Jean | EP-002 reviewed: US-004 to US-007 DONE, no defect found. As for US-002 (Changelog 1.4), US-007's last criterion (its host tests compile for `aarch64-apple-darwin`) moves to US-013, which already reads the `macOS aarch64 smoke build` JUnit report for US-007: only that leg, on a pushed commit, can prove it. US-007's first criterion names `paneflow session inspect`; the command is the host's own CLI, `paneflow-host session inspect`, which the test runs. US-006's failure fixture holds fx's source text, not a capture of the real CLI: US-012 still captures it (A4). Evidence, local and not tracked: in WSL (Ubuntu 26.04) on a clone of `6eaaafc8` plus this epic's files only, `cargo fmt --check`, `check-source-hygiene.sh`, `check-test-wallclock.sh`, clippy `--all-targets -D warnings` on `paneflow-agent-config`, `paneflow-host` and `paneflow-app`, 114 tests of `paneflow-agent-config`, 36 of `program_resume_launch` and `program_resume` (the 2 fake fx tests included), 85 `program_resume`, `conversation` and `agent_resume` tests of `paneflow-app`, and `check-helper-sizes.sh` (shim 401,872 B, ai-hook 372,448 B, resume 444,984 B). Red proof of US-006's fourth criterion, rerun: with fx's descriptor of `6eaaafc8` the test fails with `Offered { .., reason: AgentShape }`, and passes with the epic's. On Windows: 33 `program_resume` and fx `conversation` tests of `paneflow-app` through nextest, `a_windows_session_dir_record_resumes_in_ask_mode` included. |
 
 ## Problem Statement
 
@@ -287,12 +289,12 @@ A Paneflow host loss brings back each fx pane in its own session without a banne
 **Dependencies:** None
 
 **Acceptance Criteria:**
-- [ ] Given a test descriptor with the template `["x", "--resume", "{session_dir}"]` and `session_dir_parent = ["sessions", "v2"]`, when the build runs, then it succeeds and the catalog exposes the template and the parent components
-- [ ] Given `{session_dir}` without `session_dir_parent`, when the build runs, then it fails naming the descriptor and the key
-- [ ] Given a `native_argv` template holding both `{session_id}` and `{session_dir}`, or neither, when the build runs, then it fails naming the descriptor
-- [ ] Given a `session_dir_parent` component that is empty, `.`, `..`, or holds a character outside `[A-Za-z0-9._-]`, when the build runs, then it fails naming the descriptor and the key
-- [ ] Given `{session_dir}` in `session_argv`, `continue_argv` or `fork_argv`, when the build runs, then it fails naming the descriptor and the key
-- [ ] Given `runtimes/README.md`, when it is read, then it documents `{session_dir}`, `session_dir_parent` and the one-placeholder rule
+- [x] Given a test descriptor with the template `["x", "--resume", "{session_dir}"]` and `session_dir_parent = ["sessions", "v2"]`, when the build runs, then it succeeds and the catalog exposes the template and the parent components
+- [x] Given `{session_dir}` without `session_dir_parent`, when the build runs, then it fails naming the descriptor and the key
+- [x] Given a `native_argv` template holding both `{session_id}` and `{session_dir}`, or neither, when the build runs, then it fails naming the descriptor
+- [x] Given a `session_dir_parent` component that is empty, `.`, `..`, or holds a character outside `[A-Za-z0-9._-]`, when the build runs, then it fails naming the descriptor and the key
+- [x] Given `{session_dir}` in `session_argv`, `continue_argv` or `fork_argv`, when the build runs, then it fails naming the descriptor and the key
+- [x] Given `runtimes/README.md`, when it is read, then it documents `{session_dir}`, `session_dir_parent` and the one-placeholder rule
 
 #### US-005: Match `{session_dir}` at restore time
 **Description:** As an fx user, I want Paneflow to trust an fx report that names a session folder, so that my session comes back without a banner.
@@ -301,14 +303,14 @@ A Paneflow host loss brings back each fx pane in its own session without a banne
 **Dependencies:** Blocked by US-004
 
 **Acceptance Criteria:**
-- [ ] Given a test runtime with the template and parent of US-004 and a settled record `x --resume /home/u/.x/sessions/v2/9s89xjvfNpIu` in `ask` mode with conversation restore on, when `restore_state` runs, then it returns `Resuming`
-- [ ] Given the same record whose folder does not exist on disk, when `restore_state` runs, then it returns `Resuming` (the decision reads no file)
-- [ ] Given `/tmp/x/sessions/v1/9s89xjvfNpIu`, when `restore_state` runs, then it returns `Offered(AgentShape)`
-- [ ] Given `/home/u/.x/sessions/v2/../v2/9s89xjvfNpIu` or a path with an empty or `.` component, when `restore_state` runs, then it returns `Offered(AgentShape)`
-- [ ] Given a relative `.x/sessions/v2/9s89xjvfNpIu`, when `restore_state` runs, then it returns `Offered(AgentShape)`
-- [ ] Given a last component the runtime's pattern rejects, when `restore_state` runs, then it returns `Offered(AgentShape)`
-- [ ] Given `argv[0]` `/home/u/.local/bin/x`, when `restore_state` runs, then it returns `Offered(Untrusted)`
-- [ ] Given Windows and `C:\Users\u\.x\sessions\v2\9s89xjvfNpIu`, when `restore_state` runs, then it returns `Resuming`
+- [x] Given a test runtime with the template and parent of US-004 and a settled record `x --resume /home/u/.x/sessions/v2/9s89xjvfNpIu` in `ask` mode with conversation restore on, when `restore_state` runs, then it returns `Resuming`
+- [x] Given the same record whose folder does not exist on disk, when `restore_state` runs, then it returns `Resuming` (the decision reads no file)
+- [x] Given `/tmp/x/sessions/v1/9s89xjvfNpIu`, when `restore_state` runs, then it returns `Offered(AgentShape)`
+- [x] Given `/home/u/.x/sessions/v2/../v2/9s89xjvfNpIu` or a path with an empty or `.` component, when `restore_state` runs, then it returns `Offered(AgentShape)`
+- [x] Given a relative `.x/sessions/v2/9s89xjvfNpIu`, when `restore_state` runs, then it returns `Offered(AgentShape)`
+- [x] Given a last component the runtime's pattern rejects, when `restore_state` runs, then it returns `Offered(AgentShape)`
+- [x] Given `argv[0]` `/home/u/.local/bin/x`, when `restore_state` runs, then it returns `Offered(Untrusted)`
+- [x] Given Windows and `C:\Users\u\.x\sessions\v2\9s89xjvfNpIu`, when `restore_state` runs, then it returns `Resuming`
 
 #### US-006: Declare fx's native resume
 **Description:** As an fx user, I want fx's descriptor to accept its own resume reports and all of its session ids, so that every fx session comes back.
@@ -317,14 +319,14 @@ A Paneflow host loss brings back each fx pane in its own session without a banne
 **Dependencies:** Blocked by US-004, US-005
 
 **Acceptance Criteria:**
-- [ ] Given the generated catalog, when fx is read, then `program_resume` is `native` and `native_argv` holds the two templates of TD-04
-- [ ] Given fx's `session_id_pattern`, when it is checked, then it accepts `9s89xjvfNpIu`, `a-b_c1234567`, `_bcdefghijkl` and `1733750400-1-0123456789abcdef`
-- [ ] Given fx's `session_id_pattern`, when it is checked, then it rejects `-bcdefghijkl`, an 11-character id and a 13-character id
-- [ ] Given a settled record `fx --resume /home/u/.fx/sessions/v2/a-b_c1234567`, when `restore_state` runs, then it returns `Resuming` (this criterion fails before the change, with `Offered(AgentShape)`)
-- [ ] Given a settled record `fx --resume a-b_c1234567`, when `restore_state` runs, then it returns `Resuming`
-- [ ] Given `runtimes/fx/fixtures/resume-failure.txt` holding fx's unknown-session output, when the conversation failure watch reads it after a resume, then it reports a failure for fx
-- [ ] Given an fx pane with no program resume record (fx before 0.0.19) whose host is lost, when the conversation restore runs, then the pane types `fx --continue`
-- [ ] Given the generated catalog, when fx's summary is read, then it reads "Paneflow shows fx's turn status from the OSC 7501 reports fx sends, and resumes its exact session from fx's OSC 7577 report."
+- [x] Given the generated catalog, when fx is read, then `program_resume` is `native` and `native_argv` holds the two templates of TD-04
+- [x] Given fx's `session_id_pattern`, when it is checked, then it accepts `9s89xjvfNpIu`, `a-b_c1234567`, `_bcdefghijkl` and `1733750400-1-0123456789abcdef`
+- [x] Given fx's `session_id_pattern`, when it is checked, then it rejects `-bcdefghijkl`, an 11-character id and a 13-character id
+- [x] Given a settled record `fx --resume /home/u/.fx/sessions/v2/a-b_c1234567`, when `restore_state` runs, then it returns `Resuming` (this criterion fails before the change, with `Offered(AgentShape)`)
+- [x] Given a settled record `fx --resume a-b_c1234567`, when `restore_state` runs, then it returns `Resuming`
+- [x] Given `runtimes/fx/fixtures/resume-failure.txt` holding fx's unknown-session output, when the conversation failure watch reads it after a resume, then it reports a failure for fx
+- [x] Given an fx pane with no program resume record (fx before 0.0.19) whose host is lost, when the conversation restore runs, then the pane types `fx --continue`
+- [x] Given the generated catalog, when fx's summary is read, then it reads "Paneflow shows fx's turn status from the OSC 7501 reports fx sends, and resumes its exact session from fx's OSC 7577 report."
 
 #### US-007: Prove fx resume end to end through the host
 **Description:** As a maintainer, I want a real host to record and restart an fx report, so that the whole path is proven, not only the decision.
@@ -333,11 +335,11 @@ A Paneflow host loss brings back each fx pane in its own session without a banne
 **Dependencies:** Blocked by US-006
 
 **Acceptance Criteria:**
-- [ ] Given a Linux pane running a fake `fx` (a process named `fx`) that writes a signed OSC 7577 report with argv `fx --resume <home>/.fx/sessions/v2/a-b_c1234567` using the pane's `OSC7577_TOKEN`, when `paneflow session inspect` runs, then the record holds that argv and the report's `cwd`
-- [ ] Given that record, when the host is killed with `SIGKILL` and the session is restored, then the pane's foreground process runs exactly that argv
-- [ ] Given that record, when the desktop decides its restore, then the state is `Resuming` and no banner is shown
-- [ ] Given a report signed with another token, when it reaches the host, then no record is stored
-- [ ] Given the host tests of this story, when the workspace is built for `aarch64-apple-darwin`, then they are compiled (gated on `cfg(unix)`, not on Linux)
+- [x] Given a Linux pane running a fake `fx` (a process named `fx`) that writes a signed OSC 7577 report with argv `fx --resume <home>/.fx/sessions/v2/a-b_c1234567` using the pane's `OSC7577_TOKEN`, when `paneflow session inspect` runs, then the record holds that argv and the report's `cwd`
+- [x] Given that record, when the host is killed with `SIGKILL` and the session is restored, then the pane's foreground process runs exactly that argv
+- [x] Given that record, when the desktop decides its restore, then the state is `Resuming` and no banner is shown (proven on the same argv shape in `src-app/src/terminal/program_resume_tests.rs`, `an_fx_report_naming_its_session_folder_resumes_without_a_banner_in_ask_mode`: `paneflow-app` has no library target a host test could call, Changelog 1.5)
+- [x] Given a report signed with another token, when it reaches the host, then no record is stored
+- Moved to US-013 (Changelog 1.6): the compilation of this story's host tests for `aarch64-apple-darwin` (gated on `cfg(unix)`, not on Linux), which only the macOS CI leg can prove.
 
 ---
 
@@ -460,6 +462,7 @@ Every workflow is green on the commit that merges.
 - [ ] Given the final commit, when its runs end, then `tests_pass` and every job it depends on in `.github/workflows/run_tests.yml` pass
 - [ ] Given the final commit, when the JUnit report of the `macOS aarch64 smoke build` job is read, then it lists the host tests of US-002 and US-007 as passed
 - [ ] Given the final commit, when the `macOS aarch64 smoke build` job builds the workspace for `aarch64-apple-darwin`, then the four tests of `crates/paneflow-serve/tests/worker_fx_status.rs` (US-002, gated on `cfg(unix)`, not on Linux) are compiled and run. Moved from US-002 (Changelog 1.4)
+- [ ] Given the final commit, when the `macOS aarch64 smoke build` job builds the workspace for `aarch64-apple-darwin`, then the fx tests of `crates/paneflow-host/tests/program_resume_launch.rs` (US-007, gated on `cfg(unix)`, not on Linux) are compiled and run. Moved from US-007 (Changelog 1.6)
 - [ ] Given a failure that a rerun turns green, when it is recorded, then it is reported as a flake with its test name and not counted as a pass (R7.3)
 
 ## Open Questions
