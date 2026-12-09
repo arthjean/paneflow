@@ -41,10 +41,10 @@
     {
       "id": "EP-005",
       "title": "Windows code path, cleanup and documentation",
-      "status": "IN_REVIEW",
+      "status": "DONE",
       "priority": "P0",
       "stories_total": 3,
-      "stories_done": 0
+      "stories_done": 3
     },
     {
       "id": "EP-006",
@@ -196,20 +196,20 @@
       "id": "US-011",
       "title": "Blended on Windows is the Acrylic system backdrop under the veil",
       "epic": "EP-005",
-      "status": "IN_REVIEW",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [
         "US-005"
       ],
       "started_at": "2026-12-08",
-      "completed_at": null,
+      "completed_at": "2026-12-09",
       "reviewed_at": "2026-12-09"
     },
     {
       "id": "US-012",
       "title": "Remove the legacy accessors and guard against their return",
       "epic": "EP-005",
-      "status": "IN_REVIEW",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [
         "US-003",
@@ -219,20 +219,20 @@
         "US-011"
       ],
       "started_at": "2026-12-08",
-      "completed_at": null,
+      "completed_at": "2026-12-09",
       "reviewed_at": "2026-12-09"
     },
     {
       "id": "US-013",
       "title": "Tracked documentation",
       "epic": "EP-005",
-      "status": "IN_REVIEW",
+      "status": "DONE",
       "priority": "P1",
       "blocked_by": [
         "US-012"
       ],
       "started_at": "2026-12-08",
-      "completed_at": null,
+      "completed_at": "2026-12-09",
       "reviewed_at": "2026-12-09"
     },
     {
