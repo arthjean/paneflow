@@ -80,6 +80,7 @@ pub struct RuntimeProgramResumeHook {
 
 pub const SESSION_ID_PLACEHOLDER: &str = "{session_id}";
 pub const ABSOLUTE_PATH_PLACEHOLDER: &str = "{absolute_path}";
+pub const SESSION_DIR_PLACEHOLDER: &str = "{session_dir}";
 
 #[derive(Debug, Clone, Copy)]
 pub struct RuntimeResume {
@@ -89,6 +90,7 @@ pub struct RuntimeResume {
     pub session_id_pattern: &'static str,
     pub failure_markers: &'static [&'static str],
     pub native_argv: &'static [&'static [&'static str]],
+    pub session_dir_parent: &'static [&'static str],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

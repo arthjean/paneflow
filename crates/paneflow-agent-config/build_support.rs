@@ -264,6 +264,7 @@ impl TryFrom<String> for SessionReader {
 
 pub const SESSION_ID_PLACEHOLDER: &str = "{session_id}";
 pub const ABSOLUTE_PATH_PLACEHOLDER: &str = "{absolute_path}";
+pub const SESSION_DIR_PLACEHOLDER: &str = "{session_dir}";
 pub const MAX_SESSION_ID_PATTERN_BYTES: usize = 1 << 20;
 
 #[derive(Debug, Clone, Deserialize)]
@@ -276,6 +277,8 @@ pub struct Resume {
     pub failure_markers: Vec<String>,
     #[serde(default)]
     pub native_argv: Vec<Vec<String>>,
+    #[serde(default)]
+    pub session_dir_parent: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -764,12 +767,18 @@ fn validate_resume(
             errors.push(format!("{}: {field} must not be empty", path.display()));
             continue;
         };
+        if argv.iter().any(|arg| arg == SESSION_DIR_PLACEHOLDER) {
+            errors.push(format!(
+                "{}: {field} must not contain {SESSION_DIR_PLACEHOLDER}: only resume.native_argv templates name a session folder",
+                path.display()
+            ));
+        }
         if program == SESSION_ID_PLACEHOLDER {
             errors.push(format!(
                 "{}: {field} must not put {SESSION_ID_PLACEHOLDER} in program position",
                 path.display()
             ));
-        } else if !command_aliases.contains(program) {
+        } else if program != SESSION_DIR_PLACEHOLDER && !command_aliases.contains(program) {
             errors.push(format!(
                 "{}: {field} program '{program}' is not one of the runtime's detection.command_aliases",
                 path.display()
@@ -792,7 +801,10 @@ fn validate_resume(
             ));
         }
         for arg in argv.iter().skip(1) {
-            if arg != SESSION_ID_PLACEHOLDER && !is_plain_argument(arg) {
+            if arg != SESSION_ID_PLACEHOLDER
+                && arg != SESSION_DIR_PLACEHOLDER
+                && !is_plain_argument(arg)
+            {
                 errors.push(format!(
                     "{}: {field} argument '{arg}' must use only ASCII letters, digits, '-', '_', '.' or '='",
                     path.display()
@@ -802,6 +814,27 @@ fn validate_resume(
     }
     for (index, argv) in resume.native_argv.iter().enumerate() {
         validate_native_argv(path, command_aliases, index, argv, errors);
+    }
+    if resume
+        .session_dir_parent
+        .iter()
+        .any(|component| !is_session_dir_component(component))
+    {
+        errors.push(format!(
+            "{}: resume.session_dir_parent components must be non-empty, not '.' or '..', and use only ASCII letters, digits, '.', '_' or '-'",
+            path.display()
+        ));
+    }
+    let names_session_dir = resume
+        .native_argv
+        .iter()
+        .flatten()
+        .any(|arg| arg == SESSION_DIR_PLACEHOLDER);
+    if names_session_dir && resume.session_dir_parent.is_empty() {
+        errors.push(format!(
+            "{}: resume.native_argv uses {SESSION_DIR_PLACEHOLDER} and requires a non-empty resume.session_dir_parent",
+            path.display()
+        ));
     }
     if let Err(error) = regex::RegexBuilder::new(&resume.session_id_pattern)
         .size_limit(MAX_SESSION_ID_PATTERN_BYTES)
@@ -836,7 +869,13 @@ fn validate_native_argv(
         errors.push(format!("{}: {field} must not be empty", path.display()));
         return;
     };
-    if program == SESSION_ID_PLACEHOLDER || program == ABSOLUTE_PATH_PLACEHOLDER {
+    if [
+        SESSION_ID_PLACEHOLDER,
+        ABSOLUTE_PATH_PLACEHOLDER,
+        SESSION_DIR_PLACEHOLDER,
+    ]
+    .contains(&program.as_str())
+    {
         errors.push(format!(
             "{}: {field} must not put {program} in program position",
             path.display()
@@ -848,9 +887,9 @@ fn validate_native_argv(
         ));
     }
     let count = |placeholder: &str| argv.iter().filter(|arg| *arg == placeholder).count();
-    if count(SESSION_ID_PLACEHOLDER) != 1 {
+    if count(SESSION_ID_PLACEHOLDER) + count(SESSION_DIR_PLACEHOLDER) != 1 {
         errors.push(format!(
-            "{}: {field} must contain {SESSION_ID_PLACEHOLDER} exactly once as a whole argument",
+            "{}: {field} must contain exactly one of {SESSION_ID_PLACEHOLDER} or {SESSION_DIR_PLACEHOLDER}, once, as a whole argument",
             path.display()
         ));
     }
@@ -863,6 +902,7 @@ fn validate_native_argv(
     for arg in argv.iter().skip(1) {
         if arg != SESSION_ID_PLACEHOLDER
             && arg != ABSOLUTE_PATH_PLACEHOLDER
+            && arg != SESSION_DIR_PLACEHOLDER
             && !is_plain_argument(arg)
         {
             errors.push(format!(
@@ -871,6 +911,13 @@ fn validate_native_argv(
             ));
         }
     }
+}
+
+fn is_session_dir_component(value: &str) -> bool {
+    !matches!(value, "" | "." | "..")
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
 }
 
 fn is_plain_argument(value: &str) -> bool {
@@ -1157,7 +1204,7 @@ pub fn generate_catalog(descriptors: &[LocatedDescriptor]) -> Result<String, Str
             continue;
         };
         output.push_str(&format!(
-            "{:?} => Some(&RuntimeResume {{ session_argv: &{}, continue_argv: {}, fork_argv: {}, session_id_pattern: {:?}, failure_markers: &{}, native_argv: &[{}] }}),\n",
+            "{:?} => Some(&RuntimeResume {{ session_argv: &{}, continue_argv: {}, fork_argv: {}, session_id_pattern: {:?}, failure_markers: &{}, native_argv: &[{}], session_dir_parent: &{} }}),\n",
             runtime.id,
             strings(&resume.session_argv),
             option_strings(resume.continue_argv.as_deref()),
@@ -1169,7 +1216,8 @@ pub fn generate_catalog(descriptors: &[LocatedDescriptor]) -> Result<String, Str
                 .iter()
                 .map(|argv| format!("&{}", strings(argv)))
                 .collect::<Vec<_>>()
-                .join(", ")
+                .join(", "),
+            strings(&resume.session_dir_parent)
         ));
     }
     output.push_str("_ => None,\n}\n}\n");
@@ -1732,7 +1780,9 @@ command = "{alias}"
             "session_argv = [\"alpha\", \"{session_id}\"]\nsession_id_pattern = \".*\"\nfailure_markers = []\nnative_argv = [[\"alpha\", \"--session\"], [\"alpha\", \"{absolute_path}\", \"{absolute_path}\", \"{session_id}\"], [\"alpha\", \"$(id)\", \"{session_id}\"]]\n",
         );
         assert!(
-            error.contains("resume.native_argv[0] must contain {session_id} exactly once"),
+            error.contains(
+                "resume.native_argv[0] must contain exactly one of {session_id} or {session_dir}"
+            ),
             "{error}"
         );
         assert!(
@@ -1747,7 +1797,7 @@ command = "{alias}"
 
     #[test]
     fn a_native_argv_with_a_placeholder_program_fails_naming_the_runtime() {
-        for program in ["{session_id}", "{absolute_path}"] {
+        for program in ["{session_id}", "{absolute_path}", "{session_dir}"] {
             let error = resume_error(&format!(
                 "session_argv = [\"alpha\", \"{{session_id}}\"]\nsession_id_pattern = \".*\"\nfailure_markers = []\nnative_argv = [[\"{program}\", \"{{session_id}}\"]]\n"
             ));
@@ -1765,6 +1815,99 @@ command = "{alias}"
                     "resume.native_argv[0] must not put {program} in program position"
                 )),
                 "{error}"
+            );
+        }
+    }
+
+    const SESSION_DIR_RESUME: &str = "session_argv = [\"alpha\", \"--resume\", \"{session_id}\"]\nsession_id_pattern = \".*\"\nfailure_markers = []\nsession_dir_parent = [\"sessions\", \"v2\"]\nnative_argv = [[\"alpha\", \"--resume\", \"{session_dir}\"]]\n";
+
+    #[test]
+    fn a_session_dir_template_with_its_parent_builds_and_is_generated() {
+        let temp = tempfile::TempDir::new().unwrap();
+        write_runtime(temp.path(), "alpha", &with_resume(SESSION_DIR_RESUME));
+        let located = discover_and_validate(temp.path()).unwrap();
+        let generated = generate_catalog(&located).unwrap();
+        assert!(
+            generated.contains(
+                "native_argv: &[&[\"alpha\", \"--resume\", \"{session_dir}\"]], session_dir_parent: &[\"sessions\", \"v2\"]"
+            ),
+            "{generated}"
+        );
+    }
+
+    #[test]
+    fn a_session_dir_template_without_its_parent_fails_naming_the_key() {
+        let error = resume_error(
+            &SESSION_DIR_RESUME.replace("session_dir_parent = [\"sessions\", \"v2\"]\n", ""),
+        );
+        assert!(error.contains("alpha"), "{error}");
+        assert!(error.contains("runtime.toml"), "{error}");
+        assert!(error.contains("resume.session_dir_parent"), "{error}");
+    }
+
+    #[test]
+    fn a_native_template_needs_exactly_one_session_placeholder() {
+        for template in [
+            "[\"alpha\", \"--resume\", \"{session_dir}\", \"{session_id}\"]",
+            "[\"alpha\", \"--resume\"]",
+            "[\"alpha\", \"{session_dir}\", \"{session_dir}\"]",
+        ] {
+            let error = resume_error(&SESSION_DIR_RESUME.replace(
+                "[[\"alpha\", \"--resume\", \"{session_dir}\"]]",
+                &format!("[{template}]"),
+            ));
+            assert!(error.contains("alpha"), "{template}: {error}");
+            assert!(error.contains("runtime.toml"), "{template}: {error}");
+            assert!(
+                error.contains(
+                    "resume.native_argv[0] must contain exactly one of {session_id} or {session_dir}"
+                ),
+                "{template}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_session_dir_parent_component_outside_the_name_rule_fails_naming_the_key() {
+        for component in ["", ".", "..", "v 2", "v/2", "v2$"] {
+            let error = resume_error(&SESSION_DIR_RESUME.replace(
+                "[\"sessions\", \"v2\"]",
+                &format!("[\"sessions\", {component:?}]"),
+            ));
+            assert!(error.contains("alpha"), "{component:?}: {error}");
+            assert!(error.contains("runtime.toml"), "{component:?}: {error}");
+            assert!(
+                error.contains("resume.session_dir_parent components"),
+                "{component:?}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_session_dir_outside_native_argv_fails_naming_the_key() {
+        for (field, line) in [
+            (
+                "resume.session_argv",
+                "session_argv = [\"alpha\", \"--resume\", \"{session_dir}\", \"{session_id}\"]",
+            ),
+            (
+                "resume.continue_argv",
+                "session_argv = [\"alpha\", \"--resume\", \"{session_id}\"]\ncontinue_argv = [\"alpha\", \"{session_dir}\"]",
+            ),
+            (
+                "resume.fork_argv",
+                "session_argv = [\"alpha\", \"--resume\", \"{session_id}\"]\nfork_argv = [\"alpha\", \"{session_dir}\", \"{session_id}\"]",
+            ),
+        ] {
+            let error = resume_error(&SESSION_DIR_RESUME.replace(
+                "session_argv = [\"alpha\", \"--resume\", \"{session_id}\"]",
+                line,
+            ));
+            assert!(error.contains("alpha"), "{field}: {error}");
+            assert!(error.contains("runtime.toml"), "{field}: {error}");
+            assert!(
+                error.contains(&format!("{field} must not contain {{session_dir}}")),
+                "{field}: {error}"
             );
         }
     }
