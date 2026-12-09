@@ -1826,6 +1826,10 @@ mod tests {
             "No OSC 7501 status received. fx reports it from version 0.0.14."
         );
         assert_eq!(
+            no_status_tooltip(TerminalAgent::Opencode),
+            "No OSC 7501 status received. OpenCode reports it from version 2.1.0."
+        );
+        assert_eq!(
             no_status_tooltip(codex()),
             format!(
                 "No OSC 7501 status received from {}.",
@@ -3484,6 +3488,18 @@ mod tests {
         assert_eq!(
             silent_agy.description(),
             Some("No OSC 7501 status received. Antigravity reports it from version 1.5.25.")
+        );
+        let mut silent_opencode = row(4, AgentRank::NoStatus, AgentRowStatus::NoStatus);
+        silent_opencode.tool = TerminalAgent::from_binary("opencode").expect("opencode runtime");
+        let silent_opencode = a11y_node(&render_agent_row(
+            &silent_opencode,
+            false,
+            ui,
+            Rc::new(|_, _, _| {}),
+        ));
+        assert_eq!(
+            silent_opencode.description(),
+            Some("No OSC 7501 status received. OpenCode reports it from version 2.1.0.")
         );
         assert_eq!(silent.is_selected(), Some(true));
 

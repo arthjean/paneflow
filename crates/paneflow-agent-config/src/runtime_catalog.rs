@@ -356,10 +356,19 @@ mod tests {
         assert_eq!(codex.display.status_since, None);
         let fx = runtime_by_slug("fx").expect("fx");
         assert_eq!(fx.display.status_since, Some("0.0.14"));
+        let opencode = runtime_by_slug("opencode").expect("opencode");
+        assert_eq!(opencode.display.status_since, Some("2.1.0"));
         assert!(fx
             .integration
             .summary
             .starts_with("Paneflow shows fx's turn status from the OSC 7501 reports fx sends"));
+    }
+
+    #[test]
+    fn opencode_runs_on_every_shipping_platform() {
+        let opencode = runtime_by_slug("opencode").expect("opencode");
+        assert_eq!(opencode.id, "ai.opencode.cli");
+        assert!(opencode.supports_current_platform());
     }
 
     #[test]

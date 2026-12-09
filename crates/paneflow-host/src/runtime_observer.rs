@@ -1035,6 +1035,23 @@ mod tests {
     }
 
     #[test]
+    fn an_opencode_executable_resolves_to_the_opencode_runtime_on_every_platform() {
+        for executable in [
+            "opencode",
+            "opencode.exe",
+            r"C:\Users\a\AppData\Roaming\npm\node_modules\@opencode\cli\bin\opencode.exe",
+            "/home/a/.bun/bin/opencode",
+        ] {
+            assert_eq!(
+                runtime_id_for_executable(executable),
+                Some("ai.opencode.cli"),
+                "{executable}"
+            );
+        }
+        assert_eq!(runtime_id_for_executable("opencode-native.exe"), None);
+    }
+
+    #[test]
     fn executable_names_normalize_across_platform_suffixes() {
         for raw in [
             r"C:\Program Files\claude\claude.exe",

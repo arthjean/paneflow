@@ -1230,6 +1230,7 @@ mod tests {
             TerminalAgent::for_this_platform().collect();
         assert_eq!(listed, expected);
         assert_eq!(listed.contains(&TerminalAgent::Fx), !cfg!(windows));
+        assert!(listed.contains(&TerminalAgent::Opencode));
     }
 
     struct AgentControlsHarness;

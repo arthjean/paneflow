@@ -2,7 +2,7 @@ schema_version = 1
 id = "ai.opencode.cli"
 slug = "opencode"
 label = "OpenCode"
-platforms = ["linux", "macos"]
+platforms = ["linux", "macos", "windows"]
 
 [display]
 order = 2
@@ -10,6 +10,7 @@ icon_asset_path = "icons/opencode-color.svg"
 icon_multicolor = false
 badge_tile = "#111111"
 visibility_config_key = "opencode_button_visible"
+status_since = "2.1.0"
 
 [detection]
 command_aliases = ["opencode"]
