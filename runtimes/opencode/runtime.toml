@@ -33,9 +33,10 @@ failure_markers = []
 reader = "opencode"
 
 [update]
-npm_package = "opencode-ai"
+npm_package = "@opencode/cli"
+npm_postinstall = true
 self_update = ["opencode", "upgrade"]
-curl_script = "https://opencode.ai/install"
+curl_script = "https://opencode.ai/v2/install"
 
 [[suggested_presets]]
 id = "opencode"

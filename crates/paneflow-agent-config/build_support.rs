@@ -291,6 +291,8 @@ pub struct Update {
     pub self_update: Option<Vec<String>>,
     pub curl_script: Option<String>,
     pub powershell_script: Option<String>,
+    #[serde(default)]
+    pub npm_postinstall: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -689,6 +691,12 @@ fn validate_update(
                 path.display()
             ));
         }
+    }
+    if update.npm_postinstall && update.npm_package.is_none() {
+        errors.push(format!(
+            "{}: update.npm_postinstall requires update.npm_package",
+            path.display()
+        ));
     }
     if let Some(package) = update
         .npm_package
@@ -1094,11 +1102,12 @@ pub fn generate_catalog(descriptors: &[LocatedDescriptor]) -> Result<String, Str
         }
         let update = runtime.update.as_ref();
         output.push_str(&format!(
-            "update: RuntimeUpdate {{ npm_package: {}, self_update: {}, curl_script: {}, powershell_script: {} }},\n",
+            "update: RuntimeUpdate {{ npm_package: {}, self_update: {}, curl_script: {}, powershell_script: {}, npm_postinstall: {} }},\n",
             option_string(update.and_then(|update| update.npm_package.as_deref())),
             option_strings(update.and_then(|update| update.self_update.as_deref())),
             option_string(update.and_then(|update| update.curl_script.as_deref())),
-            option_string(update.and_then(|update| update.powershell_script.as_deref()))
+            option_string(update.and_then(|update| update.powershell_script.as_deref())),
+            update.is_some_and(|update| update.npm_postinstall)
         ));
         output.push_str("suggested_presets: &[\n");
         for preset in &runtime.suggested_presets {
@@ -1603,7 +1612,7 @@ command = "{alias}"
             temp.path(),
             "alpha",
             &with_update(
-                "npm_package = \"@example/alpha-cli\"\nself_update = [\"alpha\", \"update\", \"--self\"]\ncurl_script = \"https://example.com/install.sh\"\npowershell_script = \"https://example.com/install.ps1\"",
+                "npm_package = \"@example/alpha-cli\"\nself_update = [\"alpha\", \"update\", \"--self\"]\ncurl_script = \"https://example.com/install.sh\"\npowershell_script = \"https://example.com/install.ps1\"\nnpm_postinstall = true",
             ),
         );
         write_runtime(
@@ -1615,13 +1624,13 @@ command = "{alias}"
         let generated = generate_catalog(&descriptors).unwrap();
         assert!(
             generated.contains(
-                "update: RuntimeUpdate { npm_package: Some(\"@example/alpha-cli\"), self_update: Some(&[\"alpha\", \"update\", \"--self\"]), curl_script: Some(\"https://example.com/install.sh\"), powershell_script: Some(\"https://example.com/install.ps1\") }"
+                "update: RuntimeUpdate { npm_package: Some(\"@example/alpha-cli\"), self_update: Some(&[\"alpha\", \"update\", \"--self\"]), curl_script: Some(\"https://example.com/install.sh\"), powershell_script: Some(\"https://example.com/install.ps1\"), npm_postinstall: true }"
             ),
             "{generated}"
         );
         assert!(
             generated.contains(
-                "update: RuntimeUpdate { npm_package: None, self_update: None, curl_script: None, powershell_script: None }"
+                "update: RuntimeUpdate { npm_package: None, self_update: None, curl_script: None, powershell_script: None, npm_postinstall: false }"
             ),
             "{generated}"
         );
@@ -1652,11 +1661,19 @@ command = "{alias}"
                 "self_update = [\"alpha\", \"up;rm\"]",
                 "argument 'up;rm' must use only",
             ),
+            (
+                "self_update = [\"alpha\", \"upgrade\"]\nnpm_postinstall = true",
+                "update.npm_postinstall requires update.npm_package",
+            ),
         ] {
             let temp = tempfile::TempDir::new().unwrap();
             write_runtime(temp.path(), "alpha", &with_update(update));
             let error = discover_and_validate(temp.path()).unwrap_err();
             assert!(error.contains(expected), "{update}: {error}");
+            assert!(
+                error.contains(&format!("alpha{}runtime.toml", std::path::MAIN_SEPARATOR)),
+                "{update}: {error}"
+            );
         }
     }
 

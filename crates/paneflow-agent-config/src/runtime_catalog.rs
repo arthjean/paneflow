@@ -166,6 +166,7 @@ pub struct RuntimeUpdate {
     pub self_update: Option<&'static [&'static str]>,
     pub curl_script: Option<&'static str>,
     pub powershell_script: Option<&'static str>,
+    pub npm_postinstall: bool,
 }
 
 include!(concat!(env!("OUT_DIR"), "/runtime_catalog.rs"));
@@ -369,6 +370,18 @@ mod tests {
         let opencode = runtime_by_slug("opencode").expect("opencode");
         assert_eq!(opencode.id, "ai.opencode.cli");
         assert!(opencode.supports_current_platform());
+    }
+
+    #[test]
+    fn opencode_updates_opencode_2_from_its_own_package_and_installer() {
+        let update = runtime_by_slug("opencode").expect("opencode").update;
+        assert_eq!(update.npm_package, Some("@opencode/cli"));
+        assert_eq!(update.curl_script, Some("https://opencode.ai/v2/install"));
+        assert_eq!(update.self_update, Some(&["opencode", "upgrade"][..]));
+        assert!(update.npm_postinstall);
+        assert_eq!(update.powershell_script, None);
+        let codex = runtime_by_slug("codex").expect("codex").update;
+        assert!(!codex.npm_postinstall);
     }
 
     #[test]

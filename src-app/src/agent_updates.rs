@@ -245,6 +245,7 @@ pub(crate) fn method_plan(
             args: args
                 .iter()
                 .map(|arg| (*arg).to_string())
+                .chain(postinstall_args(program, package, update.npm_postinstall))
                 .chain(std::iter::once(format!(
                     "{package}@{}",
                     latest.unwrap_or("latest")
@@ -267,6 +268,14 @@ pub(crate) fn method_plan(
                 .ok_or_else(|| format!("{label} has no official installer script."))?;
             Ok(script_plan(url, cfg!(windows)))
         }
+    }
+}
+
+fn postinstall_args(program: &str, package: &str, postinstall: bool) -> Vec<String> {
+    match (postinstall, program) {
+        (true, "bun") => vec!["--trust".into()],
+        (true, "pnpm") => vec![format!("--allow-build={package}")],
+        _ => Vec::new(),
     }
 }
 
@@ -362,7 +371,14 @@ pub(crate) fn plan_update(
         return Err("Installed with Chocolatey: run choco upgrade as administrator.".into());
     }
     if let Some(package) = update.npm_package
-        && let Some(plan) = package_manager_plan(executable, real, package, latest, is_dir)?
+        && let Some(plan) = package_manager_plan(
+            executable,
+            real,
+            package,
+            update.npm_postinstall,
+            latest,
+            is_dir,
+        )?
     {
         return Ok(plan);
     }
@@ -388,6 +404,7 @@ fn package_manager_plan(
     executable: &Path,
     real: &Path,
     package: &str,
+    postinstall: bool,
     latest: Option<&str>,
     is_dir: &dyn Fn(&Path) -> bool,
 ) -> Result<Option<UpdatePlan>, String> {
@@ -402,6 +419,7 @@ fn package_manager_plan(
             args: args
                 .iter()
                 .map(|arg| (*arg).to_string())
+                .chain(postinstall_args(program, package, postinstall))
                 .chain(std::iter::once(spec.clone()))
                 .collect(),
         }))
@@ -578,13 +596,130 @@ mod tests {
         self_update: Some(&["claude", "update"]),
         curl_script: Some("https://claude.ai/install.sh"),
         powershell_script: Some("https://claude.ai/install.ps1"),
+        npm_postinstall: false,
     };
     const CODEX: RuntimeUpdate = RuntimeUpdate {
         npm_package: Some("@openai/codex"),
         self_update: None,
         curl_script: None,
         powershell_script: None,
+        npm_postinstall: false,
     };
+
+    fn opencode() -> RuntimeUpdate {
+        paneflow_agent_config::runtime_by_slug("opencode")
+            .expect("opencode")
+            .update
+    }
+
+    fn opencode_explicit(method: UpdateMethod) -> Result<UpdatePlan, String> {
+        let exe = Path::new("/home/u/.local/bin/opencode");
+        method_plan(
+            method,
+            exe,
+            exe,
+            opencode(),
+            Some("2.6.0"),
+            "OpenCode",
+            &|_| false,
+        )
+    }
+
+    #[test]
+    fn opencode_package_managers_let_its_postinstall_link_the_binary() {
+        assert_eq!(
+            opencode_explicit(UpdateMethod::Npm)
+                .unwrap()
+                .display_command(),
+            "npm install -g @opencode/cli@2.6.0"
+        );
+        assert_eq!(
+            opencode_explicit(UpdateMethod::Bun)
+                .unwrap()
+                .display_command(),
+            "bun add -g --trust @opencode/cli@2.6.0"
+        );
+        assert_eq!(
+            opencode_explicit(UpdateMethod::Pnpm).unwrap().args,
+            [
+                "add",
+                "-g",
+                "--allow-build=@opencode/cli",
+                "@opencode/cli@2.6.0"
+            ]
+        );
+        assert_eq!(
+            opencode_explicit(UpdateMethod::Yarn)
+                .unwrap()
+                .display_command(),
+            "yarn global add @opencode/cli@2.6.0"
+        );
+    }
+
+    #[test]
+    fn an_opencode_bun_global_is_updated_with_trust_and_codex_without_it() {
+        let exe = "C:/Users/u/.bun/bin/opencode.exe";
+        let dirs = ["C:/Users/u/.bun/install/global/node_modules/@opencode/cli".to_string()];
+        let bun = plan_update(
+            Path::new(exe),
+            Path::new(exe),
+            opencode(),
+            Some("2.6.0"),
+            "OpenCode",
+            &|path| dirs.contains(&path.to_string_lossy().replace('\\', "/")),
+        )
+        .unwrap();
+        assert_eq!(
+            bun.display_command(),
+            "bun add -g --trust @opencode/cli@2.6.0"
+        );
+        let pnpm = plan_update(
+            Path::new("/home/u/.local/share/pnpm/opencode"),
+            Path::new("/home/u/.local/share/pnpm/global/5/node_modules/@opencode/cli/bin/opencode"),
+            opencode(),
+            Some("2.6.0"),
+            "OpenCode",
+            &|_| false,
+        )
+        .unwrap();
+        assert_eq!(
+            pnpm.args,
+            [
+                "add",
+                "-g",
+                "--allow-build=@opencode/cli",
+                "@opencode/cli@2.6.0"
+            ]
+        );
+        let codex = "C:/Users/u/.bun/bin/codex.exe";
+        let codex_plan = plan(
+            codex,
+            codex,
+            CODEX,
+            &["C:/Users/u/.bun/install/global/node_modules/@openai/codex"],
+        )
+        .unwrap();
+        assert_eq!(
+            codex_plan.display_command(),
+            "bun add -g @openai/codex@9.9.9"
+        );
+    }
+
+    #[test]
+    fn the_opencode_script_method_names_its_missing_windows_installer() {
+        let plan = opencode_explicit(UpdateMethod::Script);
+        if cfg!(windows) {
+            assert_eq!(
+                plan.unwrap_err(),
+                "OpenCode has no official installer script."
+            );
+        } else {
+            assert_eq!(
+                plan.unwrap().args,
+                ["-c", "curl -fsSL https://opencode.ai/v2/install | bash"]
+            );
+        }
+    }
 
     fn explicit(method: UpdateMethod, update: RuntimeUpdate) -> Result<UpdatePlan, String> {
         let exe = Path::new("/home/u/.local/bin/agent");
