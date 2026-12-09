@@ -217,6 +217,7 @@ pub fn launcher_runtimes(
 ) -> Vec<&'static Runtime> {
     let mut runtimes = RUNTIMES
         .iter()
+        .filter(|runtime| runtime.supports_current_platform())
         .filter(|runtime| {
             explicit_visibility(runtime.display.visibility_config_key)
                 .unwrap_or_else(|| installed(runtime))

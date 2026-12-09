@@ -2273,7 +2273,11 @@ command = "{alias}"
             catalog.path(),
             "alpha",
             &descriptor("alpha", "dev.example.alpha", "alpha-cli")
-                .replace("order = 0", "order = 99"),
+                .replace("order = 0", "order = 99")
+                .replace(
+                    "platforms = [\"linux\"]",
+                    "platforms = [\"linux\", \"macos\", \"windows\"]",
+                ),
         );
         catalog
     }
@@ -2303,6 +2307,7 @@ fn main() {{
     assert_eq!(installed.iter().map(|runtime| runtime.slug).collect::<Vec<_>>(), vec!["codex", "alpha"]);
     let hidden = launcher_runtimes(|key| (key == "alpha_button_visible").then_some(false), |_| true);
     assert!(hidden.iter().all(|runtime| runtime.slug != "alpha"));
+    assert!(launcher_runtimes(|_| Some(true), |_| true).iter().all(|runtime| runtime.supports_current_platform()));
     assert!(visibility_config_keys().any(|key| key == "alpha_button_visible"));
     assert_eq!(Agent::Alpha.0, "dev.example.alpha");
     assert_eq!(Agent::ClaudeCode.0, "com.anthropic.claude-code");

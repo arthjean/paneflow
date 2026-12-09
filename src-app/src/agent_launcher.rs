@@ -988,7 +988,11 @@ mod tests {
                 .into_iter()
                 .map(|agent| agent.runtime().id)
                 .collect::<Vec<_>>(),
-            reference.iter().map(|(id, _, _)| *id).collect::<Vec<_>>(),
+            reference
+                .iter()
+                .map(|(id, _, _)| *id)
+                .filter(|id| runtime_by_id(id).is_some_and(Runtime::supports_current_platform))
+                .collect::<Vec<_>>(),
             "launcher order"
         );
         assert_eq!(
@@ -1286,5 +1290,26 @@ mod tests {
         let claude = AgentLaunch::Builtin(TerminalAgent::from_binary("claude").unwrap());
         let refused = claude.launch_env(&config).unwrap_err();
         assert!(refused.contains("claude"), "{refused}");
+    }
+
+    #[test]
+    fn the_launcher_lists_fx_and_pi_only_where_they_run() {
+        let config: PaneFlowConfig = serde_json::from_value(serde_json::json!({
+            "fx_button_visible": true,
+            "pi_button_visible": true,
+        }))
+        .unwrap();
+        let visible = TerminalAgent::visible(&config);
+        let runs_here = !cfg!(windows);
+        assert_eq!(
+            visible.contains(&TerminalAgent::Fx),
+            runs_here,
+            "{visible:?}"
+        );
+        assert_eq!(
+            visible.contains(&TerminalAgent::Pi),
+            runs_here,
+            "{visible:?}"
+        );
     }
 }
