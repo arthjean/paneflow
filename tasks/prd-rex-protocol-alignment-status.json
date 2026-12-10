@@ -49,10 +49,10 @@
     {
       "id": "EP-006",
       "title": "Detect rules replace observation",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "stories_total": 2,
-      "stories_done": 0
+      "stories_done": 2
     },
     {
       "id": "EP-007",
@@ -393,30 +393,30 @@
       "id": "US-027",
       "title": "The host records detected programs",
       "epic": "EP-006",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [
         "US-011",
         "US-013",
         "US-014"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-10",
+      "completed_at": "2026-12-10",
+      "reviewed_at": "2026-12-10"
     },
     {
       "id": "US-028",
       "title": "Grok resumes through its detect rule",
       "epic": "EP-006",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [
         "US-020",
         "US-027"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-10",
+      "completed_at": "2026-12-10",
+      "reviewed_at": "2026-12-10"
     },
     {
       "id": "US-029",
