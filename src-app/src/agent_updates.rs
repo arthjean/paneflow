@@ -7,6 +7,8 @@ use crate::agent_launcher::TerminalAgent;
 
 const NPM_REGISTRY: &str = "https://registry.npmjs.org";
 const REGISTRY_TIMEOUT: Duration = Duration::from_secs(6);
+const LATEST_CLI_TIMEOUT: Duration = REGISTRY_TIMEOUT;
+const LATEST_CLI_STDOUT_CAP: u64 = 64 * 1024;
 const UPDATE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 const UPDATE_STDOUT_CAP: u64 = 64 * 1024;
 const PROGRESS_MAX_CHARS: usize = 120;
@@ -198,17 +200,40 @@ impl AgentUpdateState {
     pub(crate) fn runnable_plan(&self, method: UpdateMethod) -> Option<&UpdatePlan> {
         self.inspection.as_ref()?.plan(method)?.as_ref().ok()
     }
+
+    pub(crate) fn offered_update(
+        &self,
+        method: UpdateMethod,
+        installed: Option<&str>,
+    ) -> Option<(&UpdatePlan, &str)> {
+        let plan = self.runnable_plan(method)?;
+        if self.is_up_to_date(installed) {
+            return None;
+        }
+        Some((plan, self.newer_version(installed)?))
+    }
 }
 
 pub(crate) fn inspect(agent: TerminalAgent) -> AgentInspection {
-    let update = agent.runtime().update;
-    let Some(executable) = agent.real_executable() else {
+    inspect_executable(
+        agent.runtime().update,
+        agent.real_executable(),
+        agent.display_name(),
+    )
+}
+
+pub(crate) fn inspect_executable(
+    update: RuntimeUpdate,
+    executable: Option<PathBuf>,
+    label: &str,
+) -> AgentInspection {
+    let Some(executable) = executable else {
         return AgentInspection {
             min_version: update.min_version,
             ..AgentInspection::default()
         };
     };
-    let latest = update.npm_package.and_then(npm_latest_version);
+    let latest = latest_version(update, &executable);
     let real = std::fs::canonicalize(&executable).unwrap_or_else(|_| executable.clone());
     let plans = UpdateMethod::ALL
         .into_iter()
@@ -226,7 +251,7 @@ pub(crate) fn inspect(agent: TerminalAgent) -> AgentInspection {
                     &real,
                     update,
                     latest.as_deref(),
-                    agent.display_name(),
+                    label,
                     &|path| path.is_dir(),
                 ),
             };
@@ -524,6 +549,41 @@ fn quote_for_display(token: &str) -> String {
     }
 }
 
+fn latest_version(update: RuntimeUpdate, executable: &Path) -> Option<String> {
+    if let Some(package) = update.npm_package {
+        return npm_latest_version(package);
+    }
+    let (argv, pointer) = update.latest_argv.zip(update.latest_json_pointer)?;
+    cli_latest_version(executable, argv.get(1..).unwrap_or_default(), pointer)
+}
+
+fn cli_latest_version(executable: &Path, args: &[&str], pointer: &str) -> Option<String> {
+    let mut command = std::process::Command::new(executable);
+    command.args(args);
+    let output =
+        paneflow_process::run_with_timeout(command, LATEST_CLI_TIMEOUT, LATEST_CLI_STDOUT_CAP)
+            .map_err(|error| {
+                tracing::debug!(
+                    target: "paneflow_app::agent_updates",
+                    executable = %executable.display(),
+                    "latest version command failed: {error}"
+                )
+            })
+            .ok()?;
+    if !output.status.success() {
+        tracing::debug!(
+            target: "paneflow_app::agent_updates",
+            executable = %executable.display(),
+            status = %output.status,
+            "latest version command exited unsuccessfully"
+        );
+        return None;
+    }
+    let body: serde_json::Value = serde_json::from_slice(&output.stdout).ok()?;
+    let latest = body.pointer(pointer)?.as_str()?.trim();
+    (!latest.is_empty()).then(|| latest.to_string())
+}
+
 fn npm_latest_version(package: &str) -> Option<String> {
     let url = format!("{NPM_REGISTRY}/{}/latest", package.replace('/', "%2F"));
     let mut response = ureq::get(&url)
@@ -603,8 +663,253 @@ fn strip_ansi(text: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    pub(crate) enum FakeUpdateCheck<'a> {
+        Prints { stdout: &'a [u8], exit_code: u8 },
+        Hangs,
+        RecordsItsPath,
+        UpdateReadsStdin,
+    }
+
+    pub(crate) fn fake_grok(dir: &Path, check: FakeUpdateCheck<'_>) -> PathBuf {
+        let (stdout, exit_code) = match check {
+            FakeUpdateCheck::Prints { stdout, exit_code } => (stdout, exit_code),
+            _ => (&b""[..], 0),
+        };
+        std::fs::write(dir.join("out.json"), stdout).unwrap();
+        let windows = cfg!(windows);
+        let body = match check {
+            FakeUpdateCheck::Prints { .. } if windows => {
+                format!("type \"%~dp0out.json\"\r\nexit /b {exit_code}")
+            }
+            FakeUpdateCheck::Prints { .. } => {
+                format!("cat \"$(dirname \"$0\")/out.json\"\nexit {exit_code}")
+            }
+            FakeUpdateCheck::Hangs if windows => {
+                "ping -n 120 127.0.0.1 > \"%~dp0held.txt\"".to_string()
+            }
+            FakeUpdateCheck::Hangs => {
+                "echo $$ > \"$(dirname \"$0\")/pid.txt\"\nexec sleep 120".to_string()
+            }
+            FakeUpdateCheck::RecordsItsPath if windows => {
+                "echo %~f0> \"%~dp0called.txt\"\r\nexit /b 0".to_string()
+            }
+            FakeUpdateCheck::RecordsItsPath => {
+                "printf '%s' \"$0\" > \"$(dirname \"$0\")/called.txt\"\nexit 0".to_string()
+            }
+            FakeUpdateCheck::UpdateReadsStdin if windows => {
+                "set /p line=\r\necho read> \"%~dp0updated.txt\"\r\nexit /b 0".to_string()
+            }
+            FakeUpdateCheck::UpdateReadsStdin => {
+                "read line\necho read > \"$(dirname \"$0\")/updated.txt\"\nexit 0".to_string()
+            }
+        };
+        if windows {
+            let path = dir.join("grok.cmd");
+            std::fs::write(
+                &path,
+                format!(
+                    "@echo off\r\nif \"%1\"==\"--version\" (\r\necho grok 1.0.106\r\nexit /b 0\r\n)\r\n{body}\r\n"
+                ),
+            )
+            .unwrap();
+            path
+        } else {
+            let path = dir.join("grok");
+            std::fs::write(
+                &path,
+                format!(
+                    "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo grok 1.0.106; exit 0; fi\n{body}\n"
+                ),
+            )
+            .unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            path
+        }
+    }
+
+    pub(crate) fn grok_update() -> RuntimeUpdate {
+        paneflow_agent_config::runtime_by_slug("grok")
+            .expect("grok")
+            .update
+    }
+
+    pub(crate) fn inspect_fake(executable: &Path) -> AgentInspection {
+        inspect_executable(grok_update(), Some(executable.to_path_buf()), "Grok")
+    }
+
+    pub(crate) const NEWER_GROK: &[u8] = br#"{"currentVersion":"1.0.106","latestVersion":"1.0.107","updateAvailable":true,"installer":"internal","channel":"stable","autoUpdate":true,"error":null}"#;
+
+    fn latest_from(stdout: &[u8], exit_code: u8) -> Option<String> {
+        let temp = tempfile::TempDir::new().unwrap();
+        let grok = fake_grok(temp.path(), FakeUpdateCheck::Prints { stdout, exit_code });
+        inspect_fake(&grok).latest
+    }
+
+    fn card_offer(inspection: AgentInspection, method: UpdateMethod) -> Option<UpdatePlan> {
+        let state = AgentUpdateState {
+            inspection: Some(inspection),
+            phase: None,
+        };
+        state
+            .offered_update(method, Some("1.0.106"))
+            .map(|(plan, _)| plan.clone())
+    }
+
+    #[test]
+    fn grok_declares_its_latest_version_command_and_keeps_its_own_updater() {
+        let update = grok_update();
+        assert_eq!(
+            update.latest_argv,
+            Some(&["grok", "update", "--check", "--json"][..])
+        );
+        assert_eq!(update.latest_json_pointer, Some("/latestVersion"));
+        assert_eq!(update.self_update, Some(&["grok", "update"][..]));
+        assert_eq!(update.npm_package, None);
+    }
+
+    #[test]
+    fn a_newer_release_reported_by_grok_offers_its_built_in_updater() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let grok = fake_grok(
+            temp.path(),
+            FakeUpdateCheck::Prints {
+                stdout: NEWER_GROK,
+                exit_code: 0,
+            },
+        );
+        assert_eq!(
+            crate::agent_launcher::probe_version(&grok).as_deref(),
+            Some("1.0.106")
+        );
+        let inspection = inspect_fake(&grok);
+        assert_eq!(inspection.latest.as_deref(), Some("1.0.107"));
+        let automatic = card_offer(inspection.clone(), UpdateMethod::Auto).unwrap();
+        assert_eq!(automatic.via, SELF_UPDATER_VIA);
+        assert_eq!(automatic.args, ["update"]);
+        let built_in = card_offer(inspection, UpdateMethod::SelfUpdate).unwrap();
+        assert_eq!(built_in.via, SELF_UPDATER_VIA);
+        assert_eq!(UpdateMethod::SelfUpdate.label(), "Built-in updater");
+    }
+
+    #[test]
+    fn a_grok_already_on_its_latest_release_offers_no_update() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let grok = fake_grok(
+            temp.path(),
+            FakeUpdateCheck::Prints {
+                stdout: br#"{"currentVersion":"1.0.106","latestVersion":"1.0.106","updateAvailable":false}"#,
+                exit_code: 0,
+            },
+        );
+        let inspection = inspect_fake(&grok);
+        assert_eq!(inspection.latest.as_deref(), Some("1.0.106"));
+        assert_eq!(card_offer(inspection, UpdateMethod::Auto), None);
+    }
+
+    #[test]
+    fn a_latest_version_that_is_null_missing_or_not_json_is_absent() {
+        assert_eq!(latest_from(br#"{"latestVersion":null}"#, 0), None);
+        assert_eq!(latest_from(br#"{"currentVersion":"1.0.106"}"#, 0), None);
+        assert_eq!(latest_from(br#"{"latestVersion":""}"#, 0), None);
+        assert_eq!(latest_from(br#"{"latestVersion":107}"#, 0), None);
+        assert_eq!(latest_from(b"Grok is up to date (1.0.106)", 0), None);
+    }
+
+    #[test]
+    fn a_latest_version_printed_by_a_failing_command_is_ignored() {
+        assert_eq!(latest_from(NEWER_GROK, 1), None);
+    }
+
+    #[test]
+    fn a_latest_version_command_that_prints_more_than_64_kib_is_ignored() {
+        let mut stdout = br#"{"latestVersion":"1.0.107","padding":""#.to_vec();
+        stdout.extend(std::iter::repeat_n(b'x', 70 * 1024));
+        stdout.extend_from_slice(br#""}"#);
+        assert_eq!(latest_from(&stdout, 0), None);
+    }
+
+    #[test]
+    fn a_latest_version_command_that_never_exits_is_stopped() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let grok = fake_grok(temp.path(), FakeUpdateCheck::Hangs);
+        assert_eq!(inspect_fake(&grok).latest, None);
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            if fake_process_is_gone(temp.path()) {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the fake grok kept running after inspect returned"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    fn fake_process_is_gone(dir: &Path) -> bool {
+        if cfg!(windows) {
+            let held = dir.join("held.txt");
+            held.exists() && std::fs::remove_file(&held).is_ok()
+        } else {
+            let Ok(pid) = std::fs::read_to_string(dir.join("pid.txt")) else {
+                return false;
+            };
+            !std::process::Command::new("kill")
+                .args(["-0", pid.trim()])
+                .stderr(std::process::Stdio::null())
+                .status()
+                .unwrap()
+                .success()
+        }
+    }
+
+    #[test]
+    fn the_latest_version_command_runs_the_real_grok_and_not_the_paneflow_shim() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let shim_dir = temp.path().join("shim");
+        let real_dir = temp.path().join("real");
+        std::fs::create_dir_all(&shim_dir).unwrap();
+        std::fs::create_dir_all(&real_dir).unwrap();
+        fake_grok(&shim_dir, FakeUpdateCheck::RecordsItsPath);
+        std::fs::write(shim_dir.join("paneflow-ai-hook.exe"), b"").unwrap();
+        std::fs::write(shim_dir.join("paneflow-ai-hook"), b"").unwrap();
+        let real = fake_grok(&real_dir, FakeUpdateCheck::RecordsItsPath);
+        let search_path = std::env::join_paths([&shim_dir, &real_dir]).unwrap();
+        let resolved = crate::agent_launcher::real_executable_on("grok", Some(search_path));
+        inspect_executable(grok_update(), resolved, "Grok");
+        assert!(!shim_dir.join("called.txt").exists());
+        let recorded = std::fs::read_to_string(real_dir.join("called.txt")).unwrap();
+        assert_eq!(
+            std::fs::canonicalize(recorded.trim()).unwrap(),
+            std::fs::canonicalize(&real).unwrap()
+        );
+    }
+
+    #[test]
+    fn the_update_button_command_closes_stdin_so_an_updater_waiting_for_input_ends() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let grok = fake_grok(temp.path(), FakeUpdateCheck::UpdateReadsStdin);
+        let plan = method_plan(
+            UpdateMethod::SelfUpdate,
+            &grok,
+            &grok,
+            grok_update(),
+            Some("1.0.107"),
+            "Grok",
+            &|_| false,
+        )
+        .unwrap();
+        assert_eq!(plan.args, ["update"]);
+        run_update(&plan, |_| {}).unwrap();
+        assert!(temp.path().join("updated.txt").exists());
+    }
 
     const CLAUDE: RuntimeUpdate = RuntimeUpdate {
         npm_package: Some("@anthropic-ai/claude-code"),

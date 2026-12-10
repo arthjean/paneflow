@@ -324,14 +324,12 @@ impl PaneFlowApp {
         let installed = agent.cached_version();
         let method = self.selected_update_method(agent);
         let state = self.agent_updates.get(&agent);
-        let plan = state
-            .and_then(|state| state.inspection.as_ref())
-            .and_then(|inspection| inspection.plan(method));
         let newer = state.and_then(|state| state.newer_version(installed.as_deref()));
-        let up_to_date = state.is_some_and(|state| state.is_up_to_date(installed.as_deref()));
         let running = state.is_some_and(AgentUpdateState::is_running);
         let phase = state.and_then(|state| state.phase.as_ref());
-        let offers_update = plan.is_some_and(Result::is_ok) && !up_to_date && newer.is_some();
+        let offers_update = state
+            .and_then(|state| state.offered_update(method, installed.as_deref()))
+            .is_some();
 
         let status = agent_card_status(
             name,
@@ -1254,6 +1252,44 @@ pub(crate) fn input_box_sized(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_grok_whose_latest_version_command_fails_shows_no_update_and_no_error() {
+        use crate::agent_updates::tests::{FakeUpdateCheck, NEWER_GROK, fake_grok, inspect_fake};
+        let temp = tempfile::TempDir::new().unwrap();
+        let grok = fake_grok(
+            temp.path(),
+            FakeUpdateCheck::Prints {
+                stdout: NEWER_GROK,
+                exit_code: 1,
+            },
+        );
+        let installed = crate::agent_launcher::probe_version(&grok);
+        let state = AgentUpdateState {
+            inspection: Some(inspect_fake(&grok)),
+            phase: None,
+        };
+        let newer = state.newer_version(installed.as_deref());
+        assert_eq!(newer, None);
+        assert!(
+            state
+                .offered_update(UpdateMethod::Auto, installed.as_deref())
+                .is_none()
+        );
+        let status = agent_card_status(
+            "Grok",
+            installed.as_deref(),
+            TerminalAgent::Grok.runtime().update.min_version,
+            state.phase.as_ref(),
+            newer,
+        );
+        assert!(
+            status
+                .as_ref()
+                .is_none_or(|(_, tone)| !matches!(tone, StatusTone::Danger)),
+            "{status:?}"
+        );
+    }
 
     #[test]
     fn the_settings_agent_lists_hold_exactly_this_platforms_runtimes() {

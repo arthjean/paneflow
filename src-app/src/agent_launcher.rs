@@ -71,9 +71,7 @@ impl TerminalAgent {
     }
 
     pub fn real_executable(self) -> Option<std::path::PathBuf> {
-        which::which_all(self.binary())
-            .ok()?
-            .find(|candidate| !is_paneflow_shim(candidate))
+        real_executable_on(self.binary(), std::env::var_os("PATH"))
     }
 
     pub fn display_rank(self) -> usize {
@@ -336,6 +334,20 @@ fn version_cache() -> &'static Mutex<HashMap<TerminalAgent, Option<String>>> {
 
 const VERSION_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 const VERSION_PROBE_STDOUT_CAP: u64 = 4096;
+
+pub(crate) fn real_executable_on(
+    binary: &str,
+    search_path: Option<std::ffi::OsString>,
+) -> Option<std::path::PathBuf> {
+    let mut finder = which::WhichConfig::new().binary_name(binary.into());
+    if let Some(search_path) = search_path {
+        finder = finder.custom_path_list(search_path);
+    }
+    finder
+        .all_results()
+        .ok()?
+        .find(|candidate| !is_paneflow_shim(candidate))
+}
 
 fn is_paneflow_shim(candidate: &std::path::Path) -> bool {
     candidate.parent().is_some_and(|dir| {
