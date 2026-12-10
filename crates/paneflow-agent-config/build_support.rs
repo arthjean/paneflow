@@ -909,7 +909,9 @@ fn validate_native_argv(
         ));
     }
     let count = |placeholder: &str| argv.iter().filter(|arg| *arg == placeholder).count();
-    if count(SESSION_ID_PLACEHOLDER) + count(SESSION_DIR_PLACEHOLDER) != 1 {
+    let session_placeholders = count(SESSION_ID_PLACEHOLDER) + count(SESSION_DIR_PLACEHOLDER);
+    let exact = session_placeholders == 0 && count(ABSOLUTE_PATH_PLACEHOLDER) == 0;
+    if !exact && session_placeholders != 1 {
         errors.push(format!(
             "{}: {field} must contain exactly one of {SESSION_ID_PLACEHOLDER} or {SESSION_DIR_PLACEHOLDER}, once, as a whole argument",
             path.display()
@@ -1817,7 +1819,7 @@ command = "{alias}"
             "{generated}"
         );
         let error = resume_error(
-            "session_argv = [\"alpha\", \"{session_id}\"]\nsession_id_pattern = \".*\"\nfailure_markers = []\nnative_argv = [[\"alpha\", \"--session\"], [\"alpha\", \"{absolute_path}\", \"{absolute_path}\", \"{session_id}\"], [\"alpha\", \"$(id)\", \"{session_id}\"]]\n",
+            "session_argv = [\"alpha\", \"{session_id}\"]\nsession_id_pattern = \".*\"\nfailure_markers = []\nnative_argv = [[\"alpha\", \"--session\", \"{absolute_path}\"], [\"alpha\", \"{absolute_path}\", \"{absolute_path}\", \"{session_id}\"], [\"alpha\", \"$(id)\", \"{session_id}\"]]\n",
         );
         assert!(
             error.contains(
@@ -1833,6 +1835,50 @@ command = "{alias}"
             error.contains("resume.native_argv[2] argument '$(id)'"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn an_exact_native_template_without_a_placeholder_is_accepted_and_generated() {
+        let temp = tempfile::TempDir::new().unwrap();
+        write_runtime(
+            temp.path(),
+            "alpha",
+            &with_resume(
+                "session_argv = [\"alpha\", \"--session\", \"{session_id}\"]\nsession_id_pattern = \".*\"\nfailure_markers = []\nnative_argv = [[\"alpha\"], [\"alpha\", \"--session\", \"{session_id}\"]]\n",
+            ),
+        );
+        let descriptors = discover_and_validate(temp.path()).unwrap();
+        let generated = generate_catalog(&descriptors).unwrap();
+        assert!(
+            generated.contains(
+                "native_argv: &[&[\"alpha\"], &[\"alpha\", \"--session\", \"{session_id}\"]]"
+            ),
+            "{generated}"
+        );
+    }
+
+    #[test]
+    fn a_native_template_with_only_an_absolute_path_or_a_repeated_session_id_fails() {
+        let descriptor = std::path::Path::new("alpha")
+            .join("runtime.toml")
+            .display()
+            .to_string();
+        for (template, message) in [
+            (
+                "[\"alpha\", \"--session\", \"{session_id}\"], [\"alpha\", \"{absolute_path}\"]",
+                "resume.native_argv[1] must contain exactly one of {session_id} or {session_dir}",
+            ),
+            (
+                "[\"alpha\", \"{session_id}\", \"{session_id}\"]",
+                "resume.native_argv[0] must contain exactly one of {session_id} or {session_dir}",
+            ),
+        ] {
+            let error = resume_error(&format!(
+                "session_argv = [\"alpha\", \"{{session_id}}\"]\nsession_id_pattern = \".*\"\nfailure_markers = []\nnative_argv = [{template}]\n"
+            ));
+            assert!(error.contains(&descriptor), "{error}");
+            assert!(error.contains(message), "{template}: {error}");
+        }
     }
 
     #[test]
@@ -1886,10 +1932,10 @@ command = "{alias}"
     }
 
     #[test]
-    fn a_native_template_needs_exactly_one_session_placeholder() {
+    fn a_native_template_with_a_placeholder_needs_exactly_one_session_placeholder() {
         for template in [
             "[\"alpha\", \"--resume\", \"{session_dir}\", \"{session_id}\"]",
-            "[\"alpha\", \"--resume\"]",
+            "[\"alpha\", \"--resume\", \"{absolute_path}\"]",
             "[\"alpha\", \"{session_dir}\", \"{session_dir}\"]",
         ] {
             let error = resume_error(&SESSION_DIR_RESUME.replace(

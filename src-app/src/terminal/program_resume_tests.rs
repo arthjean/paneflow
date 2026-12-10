@@ -678,3 +678,72 @@ fn an_fx_report_outside_its_declared_shapes_is_offered() {
         );
     }
 }
+
+const ALPHA_RESUME: paneflow_agent_config::RuntimeResume = paneflow_agent_config::RuntimeResume {
+    session_argv: &["alpha", "--session", "{session_id}"],
+    continue_argv: None,
+    fork_argv: None,
+    session_id_pattern: "^[a-z0-9]+$",
+    failure_markers: &[],
+    native_argv: &[&["alpha"], &["alpha", "--session", "{session_id}"]],
+    session_dir_parent: &[],
+};
+
+fn alpha_recorded_program(argv: &[String]) -> RecordedProgram {
+    match argv.first() {
+        Some(program)
+            if paneflow_config::schema::is_bare_program_name(program) && program == "alpha" =>
+        {
+            let accepts = |id: &str| {
+                regex::Regex::new(ALPHA_RESUME.session_id_pattern)
+                    .unwrap()
+                    .is_match(id)
+            };
+            if matches_resume_templates(&ALPHA_RESUME, argv, accepts) {
+                RecordedProgram::AgentInDeclaredShape
+            } else {
+                RecordedProgram::AgentInOtherShape
+            }
+        }
+        _ => RecordedProgram::Program,
+    }
+}
+
+fn alpha_restore(items: &[&str]) -> ResumeState {
+    restore_state_for(&ask(), &lost_with(candidate(items)), alpha_recorded_program)
+}
+
+#[test]
+fn an_exact_template_resumes_only_the_identical_argv() {
+    for items in [&["alpha"][..], &["alpha", "--session", "abc1"][..]] {
+        let state = alpha_restore(items);
+        assert_eq!(
+            requested_record(&state),
+            Some(RecordId::from(RECORD)),
+            "{items:?}: {state:?}"
+        );
+        assert!(state.banner_message().is_none());
+    }
+    let state = alpha_restore(&["alpha", "--verbose"]);
+    assert!(
+        matches!(
+            state,
+            ResumeState::Offered {
+                reason: OfferReason::AgentShape,
+                ..
+            }
+        ),
+        "{state:?}"
+    );
+    let state = alpha_restore(&["/usr/bin/alpha"]);
+    assert!(
+        matches!(
+            state,
+            ResumeState::Offered {
+                reason: OfferReason::Untrusted,
+                ..
+            }
+        ),
+        "{state:?}"
+    );
+}
