@@ -1,0 +1,727 @@
+[PRD]
+# PRD: OSC 7501 and OSC 7577 to the letter of Rex
+
+## Changelog
+
+| Version | Date | Author | Summary |
+|---------|------|--------|---------|
+| 1.0 | 2026-12-10 | Arthur Jean | Initial PRD. Sources: the Rex documentation read in Chrome and through fetches on 2026-12-10 (R1 to R7); three read-only audits of the Paneflow code at `205d295d` (OSC 7501 presentation, OSC 7577 report handling, the restore path); `claude --help` of Claude Code 2.1.341 on the Windows machine (R8). Constraints checked against `b06cda59`. 8 epics, 32 stories. |
+
+## Problem Statement
+
+Paneflow implements both Superlogical protocols: OSC 7501 (program status) and OSC 7577 (program resume). Their philosophy, stated by Rex, is that the program that knows its state reports it, through the terminal stream, and the terminal presents it and keeps the last word. Heuristics (title parsing, screen matching, program-specific plugins) are what the protocols replace (R1, R2). Rex goes further on resume: it "doesn't trust a program's report", and explicit rules decide what restarts (R3).
+
+The audits found that parsing and verification conform, but the layers around them still guess, read the screen, use side channels and trust by name:
+
+1. **Resume reads the screen.** After a conversation resumes, the desktop polls the pane text for each runtime's `failure_markers` for 15 s, and counts a non-zero exit before any state change as a failure (`src-app/src/terminal/view/conversation.rs:15`, `:276-305`).
+2. **Resume trusts by name.** A non-agent record resumes on its own when `mode` is `auto` (any program, any flags) or when its bare `argv[0]` is in `trusted_programs`, whatever its flags (`src-app/src/terminal/program_resume.rs:171-214`, `crates/paneflow-config/src/schema/program_resume.rs:108-113`). Agent records match exact `native_argv` templates. None of Rex's checks exist: no flag keep, drop or refuse, no directory allow-list, no excluded subcommands, no check that the running process is the program the command starts, no check that it is wrapped (R3).
+3. **Resume guesses from process names.** A hook-less runtime with `continue_argv` (Grok today) is recognized by its executable name or through wrappers (`node`, `bun`, `python`, `sh -c`, `env`, `npx`), recorded with an empty id, and restored with `continue_argv` plus the launch flags from the config, dropping every flag the user typed (`crates/paneflow-host/src/runtime_observer.rs:247-297`, `src-app/src/agent_resume.rs:47-104`).
+4. **Resume travels outside the pty for Claude Code and Codex.** Their session ids arrive through the hook IPC (`ai.session_start`, `src-app/src/app/conversation_restore.rs:165-171`) and Paneflow builds the command from its catalog: the approach R2 names, custom APIs outside the terminal pty, as the one it replaces.
+5. **Resume builds shell text and retries.** The typed fallback and the "New session" button type a rendered shell command (`conversation.rs:153-166, 819-823, 1015-1017`); an unsettled record offers "Try again?" (`program_resume.rs:190, 318`). R2 forbids shell source text and asks not to retry.
+6. **Resume ignores the program's own `PATH`.** The launcher searches its own `PATH` (the shell's, after its startup files), uses a fixed extension list on Windows instead of `PATHEXT`, and only checks that an absolute `argv[0]` exists (`crates/paneflow-resume/src/launcher.rs:150-218`). Rex looks bare names up in the `PATH` the program was started with (R3).
+7. **Status presentation departs in places.** A queue overflow clears every record, `done` and `error` included (`crates/paneflow-host/src/runtime.rs:1468-1477`); the worker publishes a `Busy` state the host never published when a turn ended between two 500 ms scans (`crates/paneflow-serve/src/state.rs:903-910`); the sidebar turns `done` into Idle once seen while the host still holds `done` (`src-app/src/app/sidebar/agents.rs:18-30`); OSC 9;4 progress comes back after a prompt clears the records, without a full reset (`src-app/src/pane.rs:2786-2805`); invisible-formatting stripping misses U+061C, U+FEFF and U+2060 to U+2064 (`src-app/src/app/declared_status.rs:106-115`); only the program path rate-limits notifications (`declared_status.rs:13`); hook text (`last_result`, the hook message, the active tool) fills rows and notifications where the record's `msg` belongs (`crates/paneflow-serve/src/state.rs:1028-1040`, `src-app/src/app/host_agents.rs:355-365`); and a title prefix confirms an agent's identity (`crates/paneflow-host/src/viewport_scan.rs:112-130`).
+8. **Several OSC 7577 rules are not met to the letter.** Paths are judged with the host OS's rules instead of R2's (`crates/paneflow-program-resume/src/parse.rs:283-291`); WSL panes get no token although every pty's first process must (`crates/paneflow-host/src/program_resume.rs:37-42`); a root or elevated host accepts reports without an opt-in; removals ignore the owner's start time (`crates/paneflow-program-resume/src/store.rs:516-519, 561-565`); records carry no user; record changes wait up to 250 ms before reaching disk (`crates/paneflow-host/src/persistence.rs:692`).
+
+Every Paneflow user is affected, because every pane runs under these rules, and agent users most, since agents are the programs that report.
+
+**Why now:** Arthur asked to follow Rex's approach and philosophy to the letter. OSC 7577 is at revision 0.6 (2026-12-01), past the 0.5 that `tasks/prd-program-resume.md` was written against, and Rex now publishes its rule model (R3, R5). Claude Code reports OSC 7501 itself from 2.1.295, as do Antigravity 1.5.25, fx 0.0.14 and OpenCode 2.1.0 (`src-app/src/app/sidebar/agents_section.rs:1672-1684`), so hook text is no longer needed to present a turn. And the observation path just grew: Grok's resume (US-002 of `tasks/prd-grok-integration.md`) is the newest program restored by name.
+
+## Overview
+
+Paneflow keeps its architecture (the host is the terminal, a pure crate holds the protocol logic, a launcher runs every resume) and removes every guess around it.
+
+**One boundary (TD-01).** The two protocols own two things: the state a program is in, and the command that brings it back. Only reports that travel in the pane's terminal stream decide either. The hook IPC keeps what the protocols do not cover, naming the agent in a pane and feeding the usage ledger, and never decides a state, a message, a notification or a resume. The terminal's own machinery (the launcher's attempt reports, typed input settling an attempt, a user's restart) is not a program report and stays.
+
+**Status to the letter (EP-001, TD-08, TD-10).** A suite drives the real libghostty with R1's limit cases and the host drops whatever the engine lets through. Reports are applied without a budget that can drop them, so `done` and `error` survive any flood. The host counts `done` and `error` reports and the worker notifies on the count instead of inventing a state. One acknowledgement rule holds everywhere: the record shown is the host's record until the host drops it; seeing a row clears only its unread emphasis. OSC 9;4 stops after the first OSC 7501 report until a full reset. Unicode format characters are stripped from displayed text. One 10 s limiter covers every notification a record causes. Rows and notifications show record fields only, and no title confirms an identity.
+
+**Rules decide every resume (EP-002 to EP-004, TD-02 to TD-05).** The pure crate gains Rex's rule model: command words with the matchers `uuid`, `id`, `name`, `under(dir)` and `any`, plus `prefix`; flags kept, dropped or refused, with `none`, `1`, `optional` or `many` values; excluded subcommands; a directory allow-list; and `detect` rules with a fixed `run` command. Built-in rules live in the runtime descriptors and replace `native_argv`. User rules live in `terminal.program_resume.rules` and combine by name as Rex's do. The host records, for each owner, the facts the checks need, evaluates the chosen record at restore, resolves the program in the recorded `PATH`, and hands the launcher an absolute `program_path` with the rebuilt command. A record no rule trusts comes back as a plain shell in its directory, as in Rex: no offer banner, no "Try again?", no typed command (TD-03). `paneflow resume records` lists each record with Rex's fields and reasons, and `paneflow resume rules` checks the configuration without a host, like `rex config check`.
+
+**Agents report through the pty (EP-005, TD-06).** Claude Code and Codex move to the hook mode Antigravity already uses: their `SessionStart` hook runs `paneflow-resume`, which writes a signed OSC 7577 report to the pane's terminal. The report is the rule's command with the session id followed by every flag the user typed, so the host's rule decides what is kept, dropped or refused. A validation story first proves that both agents' hooks reach the terminal on Windows and Linux. The host-loss conversation path (session ids from the hook IPC, failure markers, typed commands, conversation banners) is removed; the sessions sidebar keeps its open and fork actions, which a user starts.
+
+**Detect rules replace observation (EP-006, TD-07).** The host records, while it runs, a foreground program that matches a `detect` rule word for word with only listed flags and no wrapper. A reporting program always wins. Grok gets a built-in detect rule whose `run` is `grok --continue`.
+
+**Letter fixes (EP-003, TD-09).** Bare names and absolute paths follow R2 on every OS. A WSL pane's first process gets its token, never forwarded through `WSLENV`. A root or elevated host sets no token without an opt-in. Owners are keyed by pid and start time. Records carry their user and resume only as that user. Every record change is written before the next report is processed.
+
+**Validation.** Code and its Windows proofs are done on Windows 11; `cfg(unix)` code is linted and its Linux tests run in WSL. EP-007 validates live on Arthur's Fedora machine. EP-008 brings every CI leg to green on the pushed branch: the macOS owner-fact readers cannot build on Windows, so the macOS CI leg is their proof, and no story needs a real Mac.
+
+**Documents this PRD departs from.** `tasks/prd-program-resume.md` TD-10 (failure markers), TD-11 (`ask`, `auto`, `trusted_programs`), TD-12 (`native_argv`), TD-13 (catalog conversations and their banners) and its Non-Goal "Paneflow as an OSC 7577 emitter"; `runtimes/README.md` (`title_prefix`, `failure_markers`, `native_argv`, the observation paragraph); `tasks/prd-grok-integration.md` US-002 (observation); `tasks/prd-fx-integration.md` (`title_prefix`); `tasks/prd-antigravity-integration.md` and `tasks/prd-opencode-integration.md` (`native_argv`, offer banners). US-029 adds a pointer to this PRD in each of their changelogs.
+
+## Non-Goals
+
+- **Agent identity from hooks, and the usage ledger.** The hook IPC still names the agent in a pane (`state.rs:464-473`) and feeds `TurnSignal` (`state.rs:686-707`). Neither protocol defines identity or usage (TD-01).
+- **Programs inside WSL reporting or resuming.** The token stops at `wsl.exe` (TD-09 b), so a Linux program in a WSL pane never reports, and its pane comes back as a shell.
+- **Resuming a record whose owner is the pane's first process.** R2 makes resumption a hint whose timing is the terminal's choice, Paneflow always starts a shell first, and no evidence shows the case occurs. The refusal stays (`crates/paneflow-host/src/host/resume.rs:301-302`).
+- **OSC 7 as a working directory source.** R2 requires an opt-in, and Paneflow offers none.
+- **Lua configuration.** Rex rules live in `init.lua` (R5); Paneflow keeps `paneflow.json` with the same model (TD-02).
+- **An action that writes a rule from the UI**, such as "Always resume nvim like this" (Q1).
+- **Windows ACLs on the manifest and the handoff file**, owned by US-028 of `tasks/prd-program-resume.md`.
+- **Detect rules for runtimes without a verified continue command**: Gemini, Amp, Copilot, Factory, Hermes, Muse and OpenClaw have no `continue_argv`.
+- **Restoring the environment or a development shell**, which R4 does not restore either.
+- **The reply terminator of the OSC 7501 query**, which R1 does not tie to the query's.
+- **The sessions sidebar's open and fork actions** (`src-app/src/app/sessions_sidebar.rs:961-963`): launches a user starts, not resumes.
+- **Changes to libghostty**: the host handles what the engine does (TD-10).
+- **User documentation on paneflow.dev**, written in the site repository after this PRD.
+
+## Quality Gates
+
+These commands must pass for every user story:
+- `cargo fmt --check` - formatting, mandatory before every commit and push
+- `cargo clippy --workspace --all-targets --locked -- -D warnings` - lints, on the Windows host and on Linux in WSL, because only the Windows leg lints `cfg(windows)` code and only Linux lints `cfg(unix)` code
+- `cargo nextest run --workspace --locked --profile ci` - the CI test runner, locally on the crates a story touches, and in full in EP-007 and EP-008
+- `bash scripts/check-source-hygiene.sh` - no comment in Rust, shell or PowerShell, nothing after a test module (R6.1, R6.3)
+- `bash scripts/check-test-wallclock.sh` - no new wall-clock budget in a test (R2.3, R7.2)
+- `bash scripts/check-helper-sizes.sh` - after nextest on Linux x86_64 in WSL, for every story that changes `paneflow-shim`, `paneflow-resume`, a runtime descriptor or the generated runtime catalog, which the helpers embed
+- `bash scripts/sandbox-matrix.sh --suite identity` - only when a story changes `crates/paneflow-peer/**` or `crates/paneflow-host/src/peer.rs`
+- `cargo deny check advisories licenses sources` - only when a story changes `Cargo.lock`
+
+## Research Findings
+
+| # | Finding | Source | Shapes |
+|---|---------|--------|--------|
+| R1 | OSC 7501 revision 0.4 (2026-10-10). A report over a limit, with bad base64 or with a control character is discarded whole. Limits: sequence 4096 B, key 16 B, `msg` 2732 B encoded and 2048 decoded, `title` 256 and 192, `app` 32, `id` 128 B in segments of 32 B over 8 levels, 256 records (64 at least) with least-recently-updated eviction. Each report replaces its record; an invalid id is ignored; the last repeated key wins; unknown keys are ignored. States idle, working, done, blocked, error, clear. On process exit or a new prompt the terminal MUST drop working and blocked; done and error survive, and "the terminal decides when to stop showing them". The terminal MAY map OSC 9;4 to the root record and SHOULD stop once it has an OSC 7501 report, "until the next full reset". The terminal MUST NOT read meaning into `msg`, SHOULD disarm bidi and invisible formatting, and SHOULD rate-limit what a record causes outside the terminal. The query reply's terminator is not tied to the query's. Title parsing, screen matching and program-specific plugins are what the protocol replaces. | [Program Status Protocol](https://www.superlogical.com/rex/docs/build/program-status), read 2026-12-10 | TD-08, TD-10 |
+| R2 | OSC 7577 revision 0.6 (2026-12-01). `argv[0]` is a bare name (no `/`, `\` or drive letter, not starting with `-`) or an absolute path; on Windows `\code`, `/code`, `C:code` and `/C:/...` are not absolute. The token goes to the first process of each pty; a multiplexer "sets its own token for each pane"; a terminal "MUST NOT pass on a token from its own environment"; a program "SHOULD NOT forward the token off the machine", and forwarding it over ssh or into a container lets programs there register commands that run on the local machine. A root or elevated terminal "SHOULD NOT accept reports without an explicit opt-in". Records are saved on every change and resume as the user they ran as. Restore runs in the user's shell after its startup files, passes each element as one argument, never builds shell source text, and does not retry a failed resume. The terminal "MAY confirm" commands and "MAY resume without asking only" those on a trust list. The specification contrasts itself with process detection and with custom APIs outside the pty. | [Program Resume Protocol](https://www.superlogical.com/rex/docs/build/program-resume), read 2026-12-10 | TD-01, TD-03, TD-09 |
+| R3 | Rex resume rules. A rule has `command`, `flags`, `dir`, `except`, `detect` and `run`. Matchers: `uuid`; `id` ("1 to 128 letters, digits and underscores"); `name` (examples `my-proj`, `1234.tty.host`, `deploy/web`, no character set given); `under(dir)` ("an absolute path inside dir, but not dir itself", compared as text, rechecked after symlinks); `any` (one non-empty argument not starting with `-`, detect only); `prefix` on `uuid`, `id` and `name`. Flags: `keep`, `drop`, `refuse` (`false` = refuse); values `none`, `1` (next argument even if it starts with `-`), `optional` (next unless it starts with `-`), `many` (up to the next `-` argument); `--name=value` carries its value. "A program started with a flag the rule doesn't list is not resumed." `except` applies to the first plain argument and requires `flags`. `dir` allows subdirectories; on Windows it ignores case and treats `/` as `\`. `run` is fixed words: "Nothing from the command line is added to it". Detect: foreground only, "Only flags the rule lists may come before, between or after its words". Untrusted reasons: `no_rule`, `program_differs`, `program_not_found`, `program_in_dir`, `wrapped` ("runs under something other than a shell, such as a sandbox"), `flag_not_listed`, `flag_value`, `word_excepted`, `flags_differ`, `extra_argument`, `dir_not_allowed`, `launch_unreadable`, `config_incomplete` (the configuration failed before it finished loading). No setting trusts every report; an untrusted record comes back "as a plain shell, in the same directory". Built-ins: `claude` (`claude --resume <uuid>`, 44 flags kept, 12 dropped, `--print` and unlisted flags refused, `except` includes `mcp`, `ultrareview`, `attach`, `agents`) and `codex` (`codex resume <uuid>`, no flags). | [Resume rules](https://www.superlogical.com/rex/docs/customize/resume-rules.md), read 2026-12-10 | TD-02 to TD-07 |
+| R4 | Rex session restore: a report plus a trust rule, a detect rule, otherwise a shell in the saved directory; a reporting program always wins; `sudo` or a wrapper means no resume; no environment or development shell is restored; an already-tried record is never resumed twice. `program_resume_records` shows `owner` (pid, name), `program`, `program_path`, `cwd`, `reported_at`, `chosen`, `trusted`, `rule`, `command` (only the program name for an untrusted record a rule names), `reported_command`, `untrusted_reason`, `source` (`detected`). Logs name the program, never the command. "Rex's hook reports the session" of Claude Code. | [Session restore](https://www.superlogical.com/rex/docs/features/session-restore.md), read 2026-12-10 | TD-03, TD-05, TD-06 |
+| R5 | Rex rules live in `init.lua`; a new name adds a rule, a built-in name is changed in place, a rule set in full replaces the built-in, `false` removes it, `resume.defaults = false` turns built-ins off. `rex config check` lists the rules in force and what the file changed, warns with a line number, ignores a bad rule, and exits 1 on an error. | [Config](https://www.superlogical.com/rex/docs/customize/config.md), read 2026-12-10 | TD-02, US-022 |
+| R6 | `rex skill setup` installs a skill and a hook (`~/.claude/settings.json`, `~/.codex/hooks.json`); the page does not say which channel the hook reports through. | [Agent skill](https://www.superlogical.com/rex/docs/automate/agent-skill.md), read 2026-12-10 | TD-06, A1 |
+| R7 | Rex positions the program as the source of its state and the terminal as its presenter. | [What is Rex](https://www.superlogical.com/rex/docs/what-is-rex), read 2026-12-10 | Problem Statement |
+| R8 | Claude Code 2.1.341 has 67 options and 19 subcommands (`claude --help`, run on the Windows machine on 2026-12-10). | Local probe | TD-06, US-018 |
+
+Code facts come from three read-only audits of `205d295d`, each tied to a file and line; the load-bearing ones were reread directly. Not verified: how the pinned libghostty enforces R1 (US-001), Windows argument quoting for `.cmd` targets (A10), and whether Claude Code and Codex hooks reach the terminal (US-023).
+
+## Technical Decisions
+
+**TD-01: the pty is the only channel that decides a state or a resume.** Options: (a) keep every side channel; (b) remove the hook IPC; (c) the pty decides the protocols' domains and the IPC keeps the rest. Chosen: (c). R1 and R2 reject program-specific plugins and custom APIs for status and resume, but define neither identity nor usage, and the usage ledger needs the transcript path the hook sends (`state.rs:686-707`). The hook IPC no longer reaches turn status, row text, notification text or resume. Terminal-internal calls are not program reports: `session.resume_attempt` comes from Paneflow's launcher, authenticated by peer identity and the attempt id (`crates/paneflow-host/src/server.rs:814-885`), and typed input settling an attempt or a user's restart is the terminal acting on its own records.
+
+**TD-02: Rex's rule model in JSON and TOML.** Options: Lua as Rex (R5), or Paneflow's JSON config. Chosen: JSON for user rules and TOML for descriptors, because `paneflow.json` is Paneflow's only configuration and descriptors are TOML. A `rules` module in `crates/paneflow-program-resume` (pure, I/O-free) holds the model and its evaluation. A rule:
+
+```json
+{
+  "command": ["claude", "--resume", {"match": "uuid"}],
+  "flags": {"--model": {"action": "keep", "values": 1}, "--continue": "drop", "--print": "refuse"},
+  "except": ["mcp", "agents"],
+  "dir": ["~/code"],
+  "detect": false,
+  "run": ["grok", "--continue"]
+}
+```
+
+A flag maps to `"keep"`, `"drop"`, `"refuse"`, `false` (refuse) or an object with `action` (default `keep`), `values` (`"none"` by default, `1`, `"optional"`, `"many"`) and `aliases` (other spellings, such as `-c` for `--continue`). Matchers are `{"match": "uuid" | "id" | "name" | "any"}` or `{"match": "under", "dir": "<dir>"}`, with an optional `"prefix"` on `uuid`, `id` and `name`. `uuid` accepts the 8-4-4-4-12 hexadecimal form in either case. `id` is R3's. `name` accepts 1 to 128 bytes of ASCII letters, digits, `.`, `_`, `-` and `/`, not starting with `-` or `/`, with no `..` component (A8). `any` and `run` are valid only with `detect: true`, and `except` only with `flags` (R3). `~` is the home of the user the host runs as. R3 names no reason for a refused flag, so Paneflow reports `flag_refused`. Built-in rules come from the descriptors: `[[resume.trust]]` tables named `<runtime id>`, `<runtime id>.2` and so on, and one optional `[resume.detect]` named `<runtime id>.detect`. User rules live in `terminal.program_resume.rules`, keyed by name. Combination follows R5 as JSON can express it: a new name adds a rule; an object under a built-in name changes it key by key and flag by flag; `false` removes it; `terminal.program_resume.defaults: false` drops every built-in; `agents.restore_conversations: false` (`crates/paneflow-config/src/schema/agent_panel.rs:49,61-62`) drops the built-in rules of agent runtimes. An invalid rule is ignored with a warning naming its JSON path, and the others apply. A `paneflow.json` that does not parse leaves no rule in force and every record untrusted with `config_incomplete`, R3's reason for a configuration that did not finish loading. Departure from Rex: the syntax, and a rule "set in full" is written as `false` plus a new name.
+
+**TD-03: an untrusted record comes back as a plain shell.** Options: (a) keep the offer banner, which R2 allows ("MAY confirm"); (b) Rex's plain shell in the saved directory. Chosen: (b). Arthur asked for Rex to the letter; R3 says Rex does not trust a report and has no prompt; and a one-click offer asks the user to approve a command a program chose. The resume offer, unsettled ("Try again?"), blocked, shared-folder and "Resume failed" banners go, with the typed fallback, the "New session" button and the typed launcher path for a live shell (`src-app/src/terminal/program_resume.rs:431-452`); the banner frame stays for write approvals (`src-app/src/app/write_approvals.rs`). A record already tried is dropped, never retried (R2, R4). `terminal.program_resume.mode` becomes `on` (default) or `off`; `ask` and `auto` are read as `on` with a warning that untrusted commands no longer run, and `trusted_programs` is ignored with a warning naming `terminal.program_resume.rules`. The key has no published documentation (`schemas/paneflow.schema.json` holds no `program_resume`; Changelog 1.3 of `tasks/prd-program-resume.md`), so few configurations depend on it. This decision rests on the thinnest evidence (Q1).
+
+**TD-04: the host records the owner's facts at admission.** Options: (a) read them at restore, when the owner is gone; (b) ask programs to report them, which R2 has no key for; (c) read them when the report is accepted. Chosen: (c). Stored per record: executable path, the environment's `PATH` and, on Windows, `PATHEXT`, the OS-read working directory, the user (uid, or token user SID), and the kind of each parent up to the pane shell. Kinds: `shell` (by executable stem, case-insensitive on Windows: `sh`, `bash`, `zsh`, `fish`, `dash`, `ksh`, `mksh`, `tcsh`, `csh`, `nu`, `xonsh`, `elvish`, `pwsh`, `powershell`, `cmd`), `paneflow` (the shim, the launcher), and `other` (anything else: `sudo`, `env`, `npx`, `tmux`, `ssh`, sandboxes) (A11). Readers: Linux `/proc/<pid>/exe`, `environ`, `cwd`; macOS `proc_pidpath`, the environment block of `KERN_PROCARGS2` (`crates/paneflow-host/src/process.rs:945-958` parses its argv), `PROC_PIDVNODEPATHINFO`; Windows `QueryFullProcessImageNameW` and the `Environment` and `CurrentDirectory` fields of the process parameters, read with the `NtQueryInformationProcess` and `ReadProcessMemory` path that reads the command line today (`process.rs:1015-1030`). A fact that cannot be read is stored as unreadable and yields `launch_unreadable`. Windows owners gain an OS-read working directory, which they lack today (`crates/paneflow-host/src/program_resume.rs:371`).
+
+**TD-05: the host evaluates rules at restore and hands the launcher a resolved path.** Options: (a) the desktop decides, as `restore_state_for` does today, without the owner facts; (b) the host decides, holding the facts and the config and outliving the desktop. Chosen: (b), and the host, not the launcher, resolves the program, because R4's listing shows `program_path`, the file a restart runs. At restore the host loads the rules, evaluates the chosen record (reported first, then detected, R4), and computes `program_path`: an absolute `argv[0]` as is; a bare name searched in the recorded `PATH`, absolute entries only, never the working directory, with the recorded `PATHEXT` on Windows or `.COM;.EXE;.BAT;.CMD` when it is absent (the launcher's list today, `launcher.rs:190-199`). Checks: `program_not_found`; `program_in_dir` when every match lies inside the working directory; `program_differs` when `program_path` is not the recorded executable or, for an interpreter (`node`, `bun`, `python*`, the observer's list at `runtime_observer.rs:247-297`), when its script argument is not `program_path`; `wrapped` when a parent between the owner and the pane shell is of kind `other`. A Paneflow shim is a terminal component: a resolution that reaches the shim runs the shim and is compared through the shim's own resolution of its runtime (`crates/paneflow-resume/src/report.rs:218-222` already finds the owner below the shim). The rebuilt command is the rule's words, then the kept flags with their values in typed order; dropped flags are left out. For agent runtimes the host then appends the launch flags Paneflow's own config defines (`agent_launcher.rs:170-177`): a report cannot raise privileges, the user's config can. The handoff carries `program_path` and the rebuilt argv; the launcher executes `program_path` (Unix `exec` with `argv[0]` as rebuilt, Windows spawn through `std::process::Command`, A10) and no longer searches `PATH`.
+
+**TD-06: Claude Code and Codex report through the pty in Antigravity's hook mode.** Options: (a) keep the hook IPC for session ids; (b) the hook writes OSC 7577 to the terminal; (c) a detect rule with `--continue`. Chosen: (b), as Antigravity does today (`runtimes/antigravity/runtime.toml:27-38`, `crates/paneflow-resume/src/report.rs`). R4 says Rex's hook reports Claude Code's session and R6 does not name its channel; the pty is the channel R2 asks for. Both descriptors get `program_resume = "hook"` and a `[program_resume_hook]` table for `SessionStart` with `session_id_field = "session_id"`. The reporter writes the runtime's first trust rule's `command` with the session id, followed by every flag of the agent's own argv in typed order, each with the values its rule entry gives it, and an unlisted flag alone; plain arguments (the prompt, a subcommand) are left out. The host's rule then keeps, drops or refuses, so a flag the rule does not list makes the record untrusted, as R3 requires. The reporter reads the argv from `PANEFLOW_AGENT_ARGV`, which the shim sets to the unpadded base64url of the NUL-joined argv it starts the agent with: no OS read of another process, and nothing secret, since the process list shows the same argv. The shim keeps `OSC7577_TOKEN` for these runtimes, as for every `program_resume` runtime (`crates/paneflow-shim/src/exec.rs:33-35`); their tools inherit it, a case R2 leaves open ("fewer rights"). Rules bound the damage, and the `claude-code` rule drops every flag that could widen what a session may do or run, unlike Rex's 44 kept flags (R3):
+
+| Action | Claude Code 2.1.341 options (R8) |
+|--------|----------------------------------|
+| keep | `--model`, `--fallback-model`, `--effort`, `--agent`, `-n`/`--name`, `--autocompact`, `--ax-screen-reader`, `--brief`, `--verbose`, `--chrome`, `--no-chrome`, `--ide`, `--prompt-suggestions`, `--disable-slash-commands`, `--restricted`, `--safe-mode`, `--strict-mcp-config`, `--disallowed-tools`/`--disallowedTools`, `--exclude-dynamic-system-prompt-sections` |
+| drop | `-c`/`--continue`, `-r`/`--resume`, `--session-id`, `--fork-session`, `--from-pr`, `--cloud`, `--desktop`, `--bg`/`--background`, `--teleport`, `--remote-control`, `--remote-control-session-name-prefix`, `-w`/`--worktree`, `--tmux`, `--file`, `--dangerously-skip-permissions`, `--allow-dangerously-skip-permissions`, `--permission-mode`, `--permission-prompts`, `--add-dir`, `--allowed-tools`/`--allowedTools`, `--tools`, `--agents`, `--mcp-config`, `--plugin-dir`, `--plugin-url`, `--settings`, `--setting-sources`, `--system-prompt`, `--system-prompt-snapshot`, `--append-system-prompt`, `--betas`, `--bare`, `-d`/`--debug`, `--debug-file`, `--environment`, `--max-budget-usd`, `--allow-account-switch`, `--json-schema`, `--forward-subagent-text`, `--include-hook-events`, `--include-partial-messages`, `--replay-user-messages`, `--input-format`, `--output-format` |
+| refuse | `-p`/`--print`, `--no-session-persistence` (no saved session to resume), `-h`/`--help`, `-v`/`--version` |
+
+Each option's `values` follows its `--help` signature: `<x>` is `1`, `<x...>` is `many`, `[x]` is `optional`, nothing is `none`. `except` lists the 19 subcommands. `codex`'s rule is `codex -c check_for_update_on_startup=false resume {uuid}` with no flags: Rex's command (R3) plus the two words the catalog's `session_argv` already passes (`runtimes/codex/runtime.toml:30`), fixed words that widen nothing. If US-023 shows a hook cannot open the terminal on a platform, the reporter hands its signed report to the shim, which starts the agent as its child, holds the pty and writes it; US-023 records the choice in the changelog.
+
+**TD-07: detect rules replace observation, recorded by the host while it runs.** Options: (a) keep the desktop's observation (today); (b) drop detection, and Grok loses its resume; (c) the host records detect matches. Chosen: (c). On each foreground observation (`runtime_observer.rs:461-490`), the host matches the foreground job's argv against the detect rules; a match is persisted as a record with `source: detected`, its argv, OS working directory and owner facts, and removed 2 s after its process exits, like a reported record (TD-06 of `tasks/prd-program-resume.md`). Matching follows R3: words exactly, only listed flags before, between or after them, `--flag=value` accepted, `except` on the first plain argument, any other argument is `extra_argument`; an interpreter counts only in the TD-05 form; a parent of kind `other` makes it `wrapped`. Restore runs `run` exactly, resolved as in TD-05. Paneflow adds one restriction Rex does not state: when two panes match one detect rule in one directory and `run` holds no session argument, neither resumes, because `--continue` opens the directory's latest conversation in both, the case the shared-folder banner covers today (`src-app/src/app/conversation_restore.rs:225-228`).
+
+**TD-08: status presentation follows the record.** (a) Options for the flood: enlarge the 256 KiB pending budget (`crates/paneflow-terminal-ghostty/src/callbacks.rs:17`), or apply reports to the record store in stream order with no budget that can drop them. Chosen: the latter; if the callback cannot own the store (A5), an overflow drops only working, blocked and idle records. (b) Options for turns: push every transition to the worker, or count. Chosen: the host counts accepted `done` and `error` reports per record, extending the turn counter (`crates/paneflow-host/src/program_status.rs:82-88`); the worker notifies once per counted report and publishes no state the host did not publish, so `pass_through_missed_turn` goes. A `blocked` record replaced before the next 500 ms scan (`viewport_scan.rs:15`) raises nothing, because the record no longer says blocked and R1 presents the current record. (c) The displayed state is the host's record; seeing a row clears only its unread emphasis; the host's typed-key acknowledgement (`runtime.rs:1580`) is the one rule that drops done and error, and the desktop's acknowledgement by sight (`declared_status.rs:273-282`) goes. (d) The host latches "OSC 7501 seen" per terminal, cleared only by RIS; while set, OSC 9;4 shows nothing. (e) Every character of Unicode's general category Cf is stripped from displayed `msg`, `title` and `app`. (f) One limiter, 10 s per pane and per kind (the program path's interval, `declared_status.rs:13`), covers every notification a record causes; the kinds are Finished (`done`), Needs input (`blocked`) and Errored (`error`). (g) Row text and notification bodies come from `msg`, else from the per-state wording (`declared_status.rs:19-24`), never from hook `last_result`, message or tool. (h) `detection.title_prefix` goes; a contested alias requires `status_app`, which reads only the record's declared `app` (`viewport_scan.rs:117-127`).
+
+**TD-09: OSC 7577 letter fixes.** (a) A bare name has no `/`, `\` or drive letter on every OS; absolute is `/` on Unix and a drive letter with a separator or a UNC path on Windows (R2). (b) Options for WSL: no token (today, breaks R2's MUST), forward through `WSLENV` (programs in the Linux VM could register commands, which R2 warns against for a container, and the host cannot validate Linux pids), or the token on `wsl.exe` only. Chosen: the last; any `OSC7577_TOKEN` entry in the inherited `WSLENV` is removed. (c) A host whose effective uid is 0, or whose Windows token is elevated (`TokenElevation`), sets no token and resumes nothing unless `terminal.program_resume.accept_elevated` is `true` (R2's opt-in). (d) Record replacement and removal key on pid and start time. (e) Each record stores its owner's user; a record of another user is never resumed and is listed with `user_differs`. (f) A record change is written with the manifest's durable atomic write (`write_atomically_with(.., durable: true)`, `crates/paneflow-host/src/manifest.rs:232-301`, which calls `sync_all`) on the session thread, before the next report is processed; other metadata keeps the 250 ms coalescing. (g) The 24 KiB store eviction (`crates/paneflow-host/src/program_resume.rs:231-245`) and an unreadable start time (`runtime.rs:1251,1486`) each log one line naming the program, never the command (R4).
+
+**TD-10: libghostty's OSC 7501 handling is tested, not assumed.** Options: trust the engine; parse the raw sequence again in the host; test the engine and drop in the callback. Chosen: the last, since the engine parses OSC 7501 natively (`native/libghostty/prebuilt/*/include/ghostty/vt/terminal.h:1306`) and `native/**` is not modified. For every case the engine accepts against R1, the host callback (`crates/paneflow-terminal-ghostty/src/callback_ffi.rs:468-520`) drops the report whole. Paneflow's cuts of `app`, `title` and `msg` to 256 and 2048 bytes (`crates/paneflow-host/src/program_status.rs:39-41`) go, since R1 discards an over-limit report instead of shortening it.
+
+## Assumptions & Constraints
+
+| # | Assumption | Risk | Validation |
+|---|------------|------|------------|
+| A1 | Claude Code and Codex hooks can open the pane's terminal (`/dev/tty`, `CONOUT$`). Antigravity's hook does on Windows (Changelog 1.9 of `tasks/prd-program-resume.md`), and `--no-daemon` keeps Codex hooks in the pane's environment (`crates/paneflow-shim/src/codex.rs:3`). macOS follows the POSIX controlling-terminal rules Linux follows. | High | US-023 on Windows and Linux; macOS accepted on the shared POSIX rules |
+| A2 | Claude Code sends a non-empty `msg` with `done`; otherwise rows and notifications show the per-state wording. | Low | US-030 records it |
+| A3 | fx reports a state at startup, before any input, so its row appears without its title. | Low | US-030 |
+| A4 | The pinned libghostty enforces R1's limits; where it does not, the host drop covers it. | Medium | US-001 |
+| A5 | The OSC 7501 callback can apply reports to the record store directly. | Medium | US-002 |
+| A6 | Another same-user process's environment and directory are readable through the PEB on Windows 11, whatever its job (Changelog 1.10 of `tasks/prd-program-resume.md`). | Medium | US-013 |
+| A7 | `KERN_PROCARGS2` exposes the environment of a same-user process on macOS. | Low | US-032 |
+| A8 | The `name` matcher's character set covers Pi's and fx's session ids; R3 gives none. | Low | US-018 |
+| A9 | A flag added by a later CLI version is unlisted, so its records become untrusted, never wrongly resumed. | Low | US-018, US-024 |
+| A10 | Rust's `std::process::Command` passes an argument to a `.cmd` or `.bat` target intact or refuses it (its batch escaping since Rust 1.77.2); the toolchain is pinned at 1.100.0. | Medium | US-020 |
+| A11 | The TD-04 shell list covers the shells users start programs from. | Low | US-030; `wrapped` in `paneflow resume records` shows a miss |
+
+Constraints:
+- EP-002 of `tasks/prd-grok-integration.md` is committed (`b06cda59`). Its EP-003 is uncommitted in the shared checkout (`src-app/src/agent_sessions.rs`, `command_sessions.rs`, `main.rs`, `grok_sessions.rs`, `runtimes/README.md`, `CHANGELOG.md`); no story edits those files before that work is committed.
+- `paneflow-resume` stays under 512 KiB and `paneflow-shim` under its cap (AGENTS.md, R5.1).
+- No comment in source code (R6.1); every OS has a working path (R3.2).
+
+## Edge Cases & Error States
+
+| Scenario | Trigger | Expected behavior | User message |
+|----------|---------|-------------------|--------------|
+| Reported and detected records in one pane | A program reports and matches a detect rule | The reported record is chosen | None |
+| Two reported records | A program and its child report | The ancestor is chosen (`store.rs:371-381`) | None |
+| Untrusted record | `nvim -S s.vim` with no rule | Plain shell in the record's directory | None; `paneflow resume records` shows `no_rule` |
+| Unlisted flag | Claude Code started with `--foo` | The report carries `--foo`; untrusted, `flag_not_listed` | None |
+| Dropped flag | Claude Code started with `--add-dir x` | Trusted; the rebuilt command omits it | None |
+| Refused flag | Claude Code started with `--no-session-persistence` | Untrusted, `flag_refused` | None |
+| Directory gone | The record's `cwd` was deleted | Plain shell in the spawn directory, record dropped, `dir_gone` logged | None |
+| Already tried | The host died before a resume settled | Record dropped, plain shell, `already_tried` logged | None |
+| Program inside the directory | Every `PATH` match is under the cwd | `program_in_dir` | None |
+| Facts unreadable | The owner exited during the read | `launch_unreadable` | None |
+| Shim in `PATH` | `claude` resolves to the Paneflow shim | The shim runs; compared through its runtime | None |
+| Two Grok panes, one folder | Both match `grok.detect` | Neither resumes | None |
+| Elevated host | Paneflow started as administrator | No token, no resume, unless `accept_elevated` | One log line |
+| `WSLENV` names the token | Inherited from the user's environment | The entry is removed for the pane | None |
+| Invalid user rule | `"flags": {"--x": "keepp"}` | Rule ignored, others apply | Warning naming the JSON path |
+| Unparseable config | `paneflow.json` is not JSON | No rule in force, `config_incomplete` | Existing config error |
+| OSC 7501 flood | Reports past the 256 KiB pending budget in one write | Last report wins per id; done and error of other ids survive | None |
+| Format characters | `msg` holds U+202E or U+2060 | Stripped before display | None |
+| OSC 9;4 after a prompt | 7501 report, prompt, then 9;4 | No chip until RIS | None |
+
+## Risks & Mitigations
+
+| Risk | Probability | Impact | Mitigation |
+|------|-------------|--------|------------|
+| Users of `nvim`, REPLs or debuggers lose the one-click offer | High | Medium | `paneflow resume records` names the reason; `terminal.program_resume.rules` restores automatic resume; Q1 |
+| A token-holding agent tool aims the next resume at another session | Medium | Medium | Rules accept only the agent's command shape; widening flags dropped, permission flags re-applied from config (TD-05, TD-06) |
+| Hooks cannot reach the terminal on a platform | Medium | High | US-023 runs before the rest of EP-005; shim relay (TD-06) |
+| A macOS hook cannot reach the terminal although Linux can | Low | Medium | Accepted on the shared POSIX rules (A1); the shim relay is the fix if a user reports it |
+| Built-in flag tables drift from new CLI versions | High | Low | A9: a new flag makes records untrusted, never wrongly resumed |
+| The PEB reader fails for some pane processes | Medium | Medium | `launch_unreadable` keeps the record untrusted; US-013 covers Store PowerShell children |
+
+## Epics & User Stories
+
+### EP-001: OSC 7501 to the letter
+
+Status presentation follows the record and R1, and nothing else.
+
+**Definition of Done:** US-001 to US-008 pass on Windows; every R1 limit has a conformance case through the real engine; with an agent in each state, rows, chips and notifications show only record fields.
+
+#### US-001: Engine conformance suite for OSC 7501 (validation)
+**Description:** As a maintainer, I want R1's parsing rules proven through the real libghostty so that Paneflow knows where the engine departs (A4).
+
+**Priority:** P0
+**Dependencies:** None
+
+**Acceptance Criteria:**
+- [ ] Given a host test writing through the real engine, when a report of exactly 4096 bytes arrives, then it reaches the record store
+- [ ] Given a report of 4097 bytes, when it arrives, then no record changes
+- [ ] Given a `msg` of 2733 encoded bytes, when it arrives, then no record changes
+- [ ] Given a `msg` that decodes to 2049 bytes within 2732 encoded, when it arrives, then no record changes
+- [ ] Given a `title` of 193 decoded bytes, when it arrives, then no record changes
+- [ ] Given an `app` of 33 bytes, when it arrives, then no record changes
+- [ ] Given an `id` with a 33-byte segment, when it arrives, then no record changes and the root record is untouched
+- [ ] Given an `id` of 9 levels, when it arrives, then no record changes
+- [ ] Given a decoded `msg` holding U+0007, when it arrives, then no record changes
+- [ ] Given an unknown state, when it arrives, then no record changes
+- [ ] Given a key repeated twice, when it arrives, then the last value is kept
+- [ ] Given an unknown key, when it arrives, then the report is applied without it
+- [ ] Given a case the engine accepts against R1, when it reaches the host callback, then the callback drops it whole and the suite names the case
+- [ ] Given an `app` of 32 bytes, a `title` of 192 decoded bytes and a `msg` of 2048, when they are stored, then none is cut
+
+#### US-002: Done and error survive any flood
+**Description:** As a user, I want a finished or failed program to stay marked when another program floods the terminal so that I do not miss a result.
+
+**Priority:** P0
+**Dependencies:** None
+
+**Acceptance Criteria:**
+- [ ] Given a record `a` in `done` and reports for `b` totalling at least twice the 256 KiB pending budget in one write, when the write is processed, then `a` is still `done`
+- [ ] Given the same flood, when it is processed, then `b` holds its last report
+- [ ] Given the same flood, when it is processed, then the progress is kept and no "every declared status and the progress were cleared" warning is logged
+- [ ] Given a RIS after the flood, when it is processed, then every record is removed
+
+#### US-003: Turn endings are counted, never invented
+**Description:** As a user, I want one notification per turn that really ended so that the sidebar never shows a state the program did not report.
+
+**Priority:** P0
+**Dependencies:** None
+
+**Acceptance Criteria:**
+- [ ] Given `working` then `done` between two scans, when the worker receives the scan, then it emits one Finished notification
+- [ ] Given the same sequence, when the worker publishes, then no `agent.state_changed` event names `busy`
+- [ ] Given `error` reported twice between two scans, when the scan arrives, then the error count rises by 2
+- [ ] Given `blocked` replaced by `working` before the next scan, when the scan arrives, then no Needs-input notification is raised
+
+#### US-004: One acknowledgement rule
+**Description:** As a user, I want the pane chip and the sidebar row to agree on whether a program is done so that I can trust either.
+
+**Priority:** P1
+**Dependencies:** None
+
+**Acceptance Criteria:**
+- [ ] Given an agent whose record is `done`, when its row is seen without input, then the row still ranks as Done and only its unread emphasis clears
+- [ ] Given a record in `error`, when the pane is seen without input, then the pane chip still shows the error
+- [ ] Given a `done` record, when the user types a key in the pane, then the row and the chip both drop the done state
+- [ ] Given a `done` record, when OSC 133 A arrives, then the record stays `done`
+
+#### US-005: OSC 9;4 stops after OSC 7501 until a full reset
+**Description:** As a user, I want OSC 9;4 progress never to hide a program's real status so that the chip is never stale.
+
+**Priority:** P1
+**Dependencies:** None
+
+**Acceptance Criteria:**
+- [ ] Given a terminal that never received OSC 7501, when OSC 9;4 sets 40 %, then the chip shows 40 %
+- [ ] Given an OSC 7501 report followed by a prompt that clears it, when OSC 9;4 sets 40 %, then no chip shows
+- [ ] Given the same terminal after RIS, when OSC 9;4 sets 40 %, then the chip shows again
+
+#### US-006: Displayed text carries no invisible formatting
+**Description:** As a user, I want no hidden character in a program's message so that a message cannot disguise itself (R1).
+
+**Priority:** P1
+**Dependencies:** None
+
+**Acceptance Criteria:**
+- [ ] Given a `msg` with U+061C, U+FEFF, U+2060, U+2064, U+202E and U+200D, when it is displayed, then none remains
+- [ ] Given a `title` or `app` with a Cf character, when it is displayed, then the character is stripped
+- [ ] Given a `msg` made only of Cf characters, when it is displayed, then the per-state wording shows instead of an empty line
+
+#### US-007: Rows and notifications show record fields under one limit
+**Description:** As a user, I want an agent's row and notifications to say what the agent reported, at most once per 10 s per pane and kind, so that Paneflow never speaks for the program.
+
+**Priority:** P1
+**Dependencies:** None
+
+**Acceptance Criteria:**
+- [ ] Given a `done` report with `msg` and a hook `last_result`, when the Finished notification fires, then its body is the `msg`
+- [ ] Given a `done` report without `msg`, when the notification fires, then its body is the per-state wording
+- [ ] Given a hook `PreToolUse` naming a tool, when the row renders, then the tool name is not shown
+- [ ] Given two agent Finished notifications for one pane 3 s apart, when they fire, then the second is suppressed
+- [ ] Given a Finished and a Needs-input notification for one pane 3 s apart, when they fire, then both show
+
+#### US-008: Agent identity without title parsing
+**Description:** As a maintainer, I want identity confirmed only by declared fields so that no title is parsed.
+
+**Priority:** P2
+**Dependencies:** None
+
+**Acceptance Criteria:**
+- [ ] Given a descriptor with `detection.title_prefix`, when the catalog builds, then it is rejected naming the key
+- [ ] Given a contested alias without `status_app`, when the catalog builds, then it is rejected
+- [ ] Given an `fx` process whose title starts with `fx v` and no OSC 7501 report, when the scan runs, then no fx row appears
+- [ ] Given the same process after a report with `app=fx`, when the scan runs, then the fx row appears
+
+---
+
+### EP-002: The resume rule engine
+
+Rex's rule model as a pure, tested library.
+
+**Definition of Done:** US-009 to US-012 pass; every R3 reason except `config_incomplete` (produced by the host, US-019) has a test that produces it; the module performs no I/O.
+
+#### US-009: Rule model, loading and combination
+**Description:** As a maintainer, I want rules loaded from descriptors and config with Rex's combination so that one model serves built-in and user rules.
+
+**Priority:** P0
+**Dependencies:** None
+
+**Acceptance Criteria:**
+- [ ] Given the TD-02 JSON rule, when it is loaded, then every field round-trips into the model
+- [ ] Given `any` or `run` in a rule without `detect: true`, when it is loaded, then it is rejected naming its JSON path
+- [ ] Given `except` without `flags`, when it is loaded, then it is rejected
+- [ ] Given a user rule named like a built-in with only `flags`, when they combine, then the built-in keeps its `command` and gains the flags
+- [ ] Given a user rule set to `false`, when they combine, then the built-in is gone
+- [ ] Given `defaults: false`, when they combine, then only user rules remain
+- [ ] Given `agents.restore_conversations: false`, when they combine, then the built-in rules of agent runtimes are gone and the others remain
+- [ ] Given one invalid user rule among three, when they combine, then two apply and one warning names the invalid one
+
+#### US-010: Trust evaluation of a reported command
+**Description:** As a maintainer, I want a reported argv judged against the rules so that only rule-shaped commands are trusted.
+
+**Priority:** P0
+**Dependencies:** Blocked by US-009
+
+**Acceptance Criteria:**
+- [ ] Given `claude --resume <uuid> --model opus` and a rule keeping `--model`, when it is evaluated, then it is trusted with that command
+- [ ] Given a dropped flag, when it is evaluated, then the rebuilt command omits it and the verdict is trusted
+- [ ] Given a refused flag, when it is evaluated, then it is untrusted with `flag_refused`
+- [ ] Given an unlisted flag, when it is evaluated, then it is untrusted with `flag_not_listed`
+- [ ] Given `--model` with `values: 1` and no next argument, when it is evaluated, then it is untrusted with `flag_value`
+- [ ] Given `--model=opus`, when it is evaluated, then the value comes from the same argument
+- [ ] Given `-c` declared as an alias of `--continue`, when it is evaluated, then it follows `--continue`'s action
+- [ ] Given a first plain argument in `except`, when it is evaluated, then it is untrusted with `word_excepted`
+- [ ] Given a `cwd` outside `dir`, when it is evaluated, then it is untrusted with `dir_not_allowed`
+- [ ] Given Windows facts, a `dir` of `C:\Code` and a `cwd` of `c:/code/app`, when it is evaluated, then the directory is allowed
+- [ ] Given no rule naming the program, when it is evaluated, then it is untrusted with `no_rule`
+- [ ] Given a rule without `flags` and a command with an extra flag, when it is evaluated, then it is untrusted with `flags_differ`
+- [ ] Given `uuid`, when `0199ABCD-0000-4000-8000-000000000000` and a 35-character string are evaluated, then the first matches and the second does not
+- [ ] Given `id`, when `a_1` and `a-1` are evaluated, then the first matches and the second does not
+- [ ] Given `name`, when `deploy/web`, `-x` and `a/../b` are evaluated, then only `deploy/web` matches
+- [ ] Given `id` with `prefix: "ses_"`, when `ses_abc` and `SES_abc` are evaluated, then only `ses_abc` matches
+- [ ] Given `under("/home/u/s")`, when `/home/u/s/x`, `/home/u/s` and `/home/u/s/../t` are evaluated, then only the first matches
+- [ ] Given random argvs (property test with `proptest`), when a trusted verdict's rebuilt command is evaluated again, then it is trusted with the same command
+
+#### US-011: Detect evaluation of a foreground argv
+**Description:** As a maintainer, I want a running program matched word for word so that only explicitly allowed commands are detected.
+
+**Priority:** P0
+**Dependencies:** Blocked by US-009
+
+**Acceptance Criteria:**
+- [ ] Given a detect rule `grok` listing `--model` and the argv `grok --model x`, when it is evaluated, then it matches and its restore command is exactly `run`
+- [ ] Given a listed flag before, between and after the words, when each is evaluated, then each matches
+- [ ] Given an unlisted argument, when it is evaluated, then it does not match, with `extra_argument`
+- [ ] Given a first plain argument in `except`, when it is evaluated, then it does not match
+- [ ] Given `any` in the command and the argument `-x`, when it is evaluated, then it does not match
+- [ ] Given a trust rule, when a foreground argv is evaluated, then it never matches
+
+#### US-012: Program checks on recorded facts
+**Description:** As a maintainer, I want Rex's program checks computed from injected facts so that the host can trust what it runs.
+
+**Priority:** P0
+**Dependencies:** Blocked by US-009
+
+**Acceptance Criteria:**
+- [ ] Given a bare name and a relative `PATH` entry holding it, when it is resolved, then the relative entry is skipped
+- [ ] Given no absolute entry holding the name, when it is resolved, then the reason is `program_not_found`
+- [ ] Given every match inside the working directory, when it is resolved, then the reason is `program_in_dir`
+- [ ] Given Windows facts with `PATHEXT=.EXE;.CMD` and only `claude.cmd`, when `claude` is resolved, then `program_path` ends in `claude.cmd`
+- [ ] Given Windows facts without `PATHEXT`, when a name is resolved, then `.COM;.EXE;.BAT;.CMD` is tried in that order
+- [ ] Given a resolved path different from the recorded executable, when it is checked, then the reason is `program_differs`
+- [ ] Given a `node` executable whose script argument is the resolved path, when it is checked, then it passes
+- [ ] Given a resolution reaching a Paneflow shim whose runtime resolves to the recorded executable, when it is checked, then it passes and `program_path` is the shim
+- [ ] Given a parent of kind `other` between the owner and the shell, when it is checked, then the reason is `wrapped`
+- [ ] Given parents of kinds `shell` and `paneflow` only, when it is checked, then it is not wrapped
+- [ ] Given an unreadable fact, when it is checked, then the reason is `launch_unreadable`
+
+---
+
+### EP-003: The host holds what the rules need
+
+Owner facts on three OS, and every OSC 7577 rule met to the letter.
+
+**Definition of Done:** US-013 to US-017 pass, Windows criteria on Windows and Linux criteria in WSL; the macOS reader criterion of US-014 stays unchecked with its deferral to US-032, since macOS code cannot build on Windows.
+
+#### US-013: Owner facts on Windows, stored and inspectable
+**Description:** As a maintainer, I want each Windows record to carry its owner's executable, environment paths, directory, user and parent kinds so that rules can be checked at restore.
+
+**Priority:** P0
+**Dependencies:** None
+
+**Acceptance Criteria:**
+- [ ] Given an accepted report on Windows, when the record is stored, then it holds the owner's executable path
+- [ ] Given the same report, when the record is stored, then it holds the owner's `PATH` and `PATHEXT`
+- [ ] Given the same report, when the record is stored, then it holds the owner's token user SID
+- [ ] Given a report without `cwd`, when the record is stored, then its directory comes from the owner with source `owner`
+- [ ] Given an owner below the shim in a PowerShell pane, when the record is stored, then its parents read `paneflow`, `shell`
+- [ ] Given a child of the Store PowerShell, when it reports, then its environment and directory are read (A6)
+- [ ] Given an owner that exits during the read, when the record is stored, then the missing facts are marked unreadable and the record is kept
+- [ ] Given `paneflow-host session inspect`, when it prints a record, then the facts appear and no environment variable other than `PATH` and `PATHEXT` does
+
+#### US-014: Owner facts on Linux and macOS
+**Description:** As a maintainer, I want the same facts read on Linux and macOS so that rules hold on every OS.
+
+**Priority:** P0
+**Dependencies:** Blocked by US-013
+
+**Acceptance Criteria:**
+- [ ] Given an accepted report on Linux (WSL), when the record is stored, then it holds the `/proc` executable, `PATH`, directory and uid
+- [ ] Given an owner below `sudo` on Linux, when the record is stored, then that parent reads `other`
+- [ ] Given the macOS readers, when their unit tests run on `aarch64-apple-darwin`, then each reads its own process's executable, `PATH`, directory and uid (deferred to US-032)
+- [ ] Given a process of another user on Linux, when its environment is read, then the fact is unreadable and nothing panics
+
+#### US-015: Reports and owners to the letter
+**Description:** As a maintainer, I want paths, owners and users judged as R2 states so that no OS-specific shortcut decides.
+
+**Priority:** P0
+**Dependencies:** None
+
+**Acceptance Criteria:**
+- [ ] Given `foo\bar` as `argv[0]` on Linux, when it is parsed, then the report is rejected
+- [ ] Given `C:code` as `argv[0]` on Linux, when it is parsed, then the report is rejected
+- [ ] Given `/code` as `argv[0]` on Windows, when it is parsed, then the report is rejected
+- [ ] Given `/C:/x` or `\code` as `cwd` on Windows, when it is parsed, then the report is rejected
+- [ ] Given `\\server\share\x` as `cwd` on Windows, when it is parsed, then it is accepted
+- [ ] Given a record owned by pid 4242 started at T1, when a report from pid 4242 started at T2 arrives, then the first record is neither replaced nor removed
+
+#### US-016: Token boundaries
+**Description:** As a user, I want the token in every pane that may use it and in none that should not so that no other system or elevated shell can register commands.
+
+**Priority:** P0
+**Dependencies:** None
+
+**Acceptance Criteria:**
+- [ ] Given a WSL pane, when it spawns, then `wsl.exe` has `OSC7577_TOKEN`
+- [ ] Given the same pane, when `echo $OSC7577_TOKEN` runs inside Linux, then it prints an empty line
+- [ ] Given an inherited `WSLENV` of `FOO/u:OSC7577_TOKEN`, when a WSL pane spawns, then its `WSLENV` is `FOO/u`
+- [ ] Given a host with an elevated token on Windows, when a pane spawns, then it has no token
+- [ ] Given the same host, when an OSC 7577 report arrives in a pane, then no record is stored
+- [ ] Given the same host with `terminal.program_resume.accept_elevated: true`, when a pane spawns, then it has a token
+- [ ] Given the uid-0 check fed uid 0 on Linux, when a pane spawns, then it has no token
+
+#### US-017: Record changes are durable at once, and evictions are logged
+**Description:** As a user, I want every record change saved before the next one so that a crash loses no report (R2).
+
+**Priority:** P1
+**Dependencies:** None
+
+**Acceptance Criteria:**
+- [ ] Given an accepted report, when the next report is processed, then the manifest on disk already holds the first record
+- [ ] Given a metadata change that is not a record, when it occurs, then it keeps the 250 ms coalescing
+- [ ] Given records past the 24 KiB store budget, when one is evicted, then one log line names its program and not its command
+- [ ] Given a pane whose start time cannot be read, when a report is dropped, then one log line says so
+
+---
+
+### EP-004: Rules decide every resume
+
+Restore runs only what a rule trusts, exactly as rebuilt, and nothing else.
+
+**Definition of Done:** US-018 to US-022 pass on Windows; after a host kill, a trusted record resumes as rebuilt and an untrusted one comes back as a plain shell with its reason listed.
+
+#### US-018: Built-in trust rules in the runtime descriptors
+**Description:** As a maintainer, I want each reporting runtime's trust rules declared in its descriptor so that one source serves the reporter and the host.
+
+**Priority:** P0
+**Dependencies:** Blocked by US-009, US-010
+
+**Acceptance Criteria:**
+- [ ] Given `runtimes/claude-code/runtime.toml`, when the catalog builds, then its rule's command is `claude --resume {uuid}`
+- [ ] Given a captured `runtimes/claude-code/fixtures/help-2.1.341.txt`, when the catalog suite runs, then every option it lists has the action TD-06's table gives it
+- [ ] Given the same fixture, when the catalog suite runs, then every option's `values` follows its signature
+- [ ] Given the same fixture, when the catalog suite runs, then `except` lists its 19 subcommands
+- [ ] Given `codex`, when the catalog builds, then its rule is `codex -c check_for_update_on_startup=false resume {uuid}` with no flags
+- [ ] Given `antigravity`, `pi`, `opencode` and `fx`, when every argv their `native_argv` templates accept today is evaluated, then each is trusted
+- [ ] Given Pi's `--agent-dir` shape, when it is evaluated, then it is untrusted with `flag_not_listed`, as it gets no automatic resume today (Changelog 1.7 of `tasks/prd-program-resume.md`)
+- [ ] Given fx's session-folder report, when it is evaluated, then it is trusted through `under(<fx sessions root>)`, the root cited from fx's source or documentation in the test
+- [ ] Given a rule whose program is not one of the runtime's `command_aliases`, when the catalog builds, then it is rejected
+
+#### US-019: User rules and mode in `paneflow.json`
+**Description:** As a user, I want to write rules and turn resume off in my config so that I decide what comes back.
+
+**Priority:** P0
+**Dependencies:** Blocked by US-009
+
+**Acceptance Criteria:**
+- [ ] Given `terminal.program_resume.rules` with a valid `nvim` rule, when the config loads, then the rule is in force
+- [ ] Given `mode: "ask"`, when the config loads, then resume is on and one warning says untrusted commands no longer run
+- [ ] Given `mode: "auto"`, when the config loads, then resume is on with the same warning
+- [ ] Given `trusted_programs`, when the config loads, then it is ignored with a warning naming `terminal.program_resume.rules`
+- [ ] Given `mode: "off"`, when a pane spawns, then it has no token and nothing is detected or resumed
+- [ ] Given a `paneflow.json` that does not parse, when the rules load, then no rule is in force and evaluating any record yields `config_incomplete`
+- [ ] Given `schemas/paneflow.schema.json`, when it is read, then it documents `mode`, `defaults`, `accept_elevated` and `rules`
+
+#### US-020: Restore runs only trusted records, as rebuilt
+**Description:** As a user, I want a lost pane to come back with exactly the trusted command, resolved in the program's own `PATH`, or as a plain shell so that nothing untrusted runs.
+
+**Priority:** P0
+**Dependencies:** Blocked by US-012, US-013, US-014, US-018, US-019
+
+**Acceptance Criteria:**
+- [ ] Given a trusted record, when Paneflow restores the lost session, then the launcher executes `program_path` with the rebuilt argv
+- [ ] Given a launcher whose own `PATH` lacks the program, when a trusted record restores, then the program still starts from `program_path`
+- [ ] Given a trusted `claude-code` record and `claude_code_bypass_permissions: true`, when it restores, then the rebuilt argv ends with Paneflow's permission flags
+- [ ] Given an untrusted record, when it restores, then the pane is a plain shell in the record's directory and no banner shows
+- [ ] Given a record whose attempt never settled, when it restores, then it is dropped, the pane is a plain shell and `already_tried` is logged
+- [ ] Given a record whose directory is gone, when it restores, then the pane is a plain shell in the spawn directory and `dir_gone` is logged
+- [ ] Given a record whose stored user differs from the host's, when it restores, then the pane is a plain shell and `user_differs` is logged
+- [ ] Given an argv element `a&b` and a `.cmd` `program_path` on Windows, when it restores, then the program receives `a&b` or the launcher reports a failure, and nothing else runs (A10)
+- [ ] Given any restore, when its log lines are read, then they name the program and never the command
+
+#### US-021: Offer, retry and typed paths removed
+**Description:** As a user, I want no resume path to ask me or type into my shell so that the rules are the only gate.
+
+**Priority:** P0
+**Dependencies:** Blocked by US-020
+
+**Acceptance Criteria:**
+- [ ] Given an unsettled record, when it restores, then no "Try again?" banner appears
+- [ ] Given a record whose directory is gone, when it restores, then no banner appears
+- [ ] Given a live shell and an untrusted record, when the pane is shown, then nothing is typed into the shell
+- [ ] Given the command palette on a restored pane, when it opens, then it offers no resume or new-session entry
+- [ ] Given a write request, when it is shown, then its banner still renders
+- [ ] Given a descriptor with `[resume] native_argv`, when the catalog builds, then it is rejected naming `[[resume.trust]]`
+
+#### US-022: `paneflow resume records` and `paneflow resume rules`
+**Description:** As a user, I want to see why a program did or did not come back and to check my rules so that I can fix them without reading logs.
+
+**Priority:** P1
+**Dependencies:** Blocked by US-020
+
+**Acceptance Criteria:**
+- [ ] Given a session with records, when `paneflow resume records --json` runs, then each record shows `owner`, `program`, `program_path`, `cwd`, `reported_at`, `chosen`, `trusted`, `rule`, `command`, `reported_command`, `untrusted_reason` and `source`
+- [ ] Given an untrusted record whose program a rule names, when it is listed, then `command` holds only the program name
+- [ ] Given no running host, when `paneflow resume records` runs, then it exits non-zero with a one-line reason
+- [ ] Given valid rules, when `paneflow resume rules` runs without a host, then it lists the rules in force, marks the parts the user's config changed, and exits 0
+- [ ] Given an invalid user rule, when `paneflow resume rules` runs, then it names the rule's JSON path and exits 1
+
+---
+
+### EP-005: Agents report their sessions through the pty
+
+Claude Code and Codex sessions become OSC 7577 records written by their hooks into the pane's terminal.
+
+**Definition of Done:** US-023 to US-026 pass on Windows; after a host kill, a Claude Code pane and a Codex pane resume their sessions from records.
+
+#### US-023: Agent hooks reach the pane terminal (validation)
+**Description:** As a maintainer, I want proof that Claude Code and Codex hooks can write to the pane's terminal so that TD-06's transport is settled (A1).
+
+**Priority:** P0
+**Dependencies:** None
+
+**Acceptance Criteria:**
+- [ ] Given Claude Code on Windows with a `SessionStart` hook running `paneflow-session-fixture`, when a session starts in a pane of a tagged debug instance, then the host receives the fixture's OSC 7577 report
+- [ ] Given Codex through the shim on Windows, when the same hook runs, then the host receives the report
+- [ ] Given Claude Code and Codex in WSL under `script`, when the same hook writes to `/dev/tty`, then the sequence appears in the captured pty stream
+- [ ] Given a hook that cannot open the terminal on a platform, when the check runs, then the failure is recorded and the shim relay becomes that platform's transport in the changelog
+
+#### US-024: The reporter writes the rule's command and the typed flags
+**Description:** As a user, I want the resumed agent to keep the flags I started it with that its rule keeps so that it comes back as I left it.
+
+**Priority:** P0
+**Dependencies:** Blocked by US-018, US-023
+
+**Acceptance Criteria:**
+- [ ] Given the shim starting `claude --model opus "fix it"`, when the agent starts, then `PANEFLOW_AGENT_ARGV` holds that argv NUL-joined in unpadded base64url
+- [ ] Given that environment and a `SessionStart` payload with `session_id`, when the reporter runs, then it writes `claude --resume <id> --model opus` signed for the owner below the shim
+- [ ] Given a typed `--foo`, when the reporter runs, then the report holds `--foo` and the host lists it untrusted with `flag_not_listed`
+- [ ] Given a typed `--add-dir x`, when the reporter runs and the host restores, then the rebuilt command omits it
+- [ ] Given a missing or malformed `PANEFLOW_AGENT_ARGV`, when the reporter runs, then it writes the rule's command alone
+- [ ] Given a `session_id` the rule's matcher refuses, when the reporter runs, then nothing is written
+
+#### US-025: Claude Code and Codex in hook mode
+**Description:** As a user, I want Paneflow's integration to install the reporter for Claude Code and Codex so that their sessions resume without setup.
+
+**Priority:** P0
+**Dependencies:** Blocked by US-024
+
+**Acceptance Criteria:**
+- [ ] Given `paneflow integrations install claude-code`, when it runs, then `~/.claude/settings.json` gains a `SessionStart` hook running `paneflow-resume` for `claude-code`
+- [ ] Given `paneflow integrations install codex`, when it runs, then `~/.codex/hooks.json` gains the same for `codex`
+- [ ] Given a user's own `SessionStart` hook already in `settings.json`, when the install runs, then it is kept
+- [ ] Given a `settings.json` that does not parse, when the install runs, then the file is unchanged and the install reports the parse error
+- [ ] Given an integration installed by an earlier Paneflow, when the worker starts, then `refresh_integrations` (`crates/paneflow-serve/src/worker.rs:252`) adds the hook without a prompt
+- [ ] Given a Claude Code or Codex pane, when the agent starts, then it keeps `OSC7577_TOKEN`
+- [ ] Given `/clear` in Claude Code, when the new session starts, then the record holds the new session's command
+
+#### US-026: The host-loss conversation path is retired
+**Description:** As a user, I want an agent's return after a host loss to depend only on its record so that no hook side channel or screen text decides it.
+
+**Priority:** P0
+**Dependencies:** Blocked by US-020, US-025
+
+**Acceptance Criteria:**
+- [ ] Given a host kill, when a Claude Code pane restores, then its session comes back through its record with no hook IPC session id read on that path
+- [ ] Given Claude Code without the reporter hook, when the host dies, then the pane comes back as a plain shell
+- [ ] Given a resumed Claude Code whose screen shows "No conversation found", when 15 s pass, then no banner appears and no failure is recorded from the screen
+- [ ] Given a descriptor with `failure_markers`, when the catalog builds, then it is rejected naming the key
+- [ ] Given the repository, when `runtimes/*/fixtures/resume-failure.txt` is listed, then no file exists
+- [ ] Given the sessions sidebar, when a user opens or forks a past session, then it starts as before
+
+---
+
+### EP-006: Detect rules replace observation
+
+Programs that do not report come back only through an explicit detect rule.
+
+**Definition of Done:** US-027 and US-028 pass on Windows; after a host kill, a Grok pane started with listed flags resumes with `grok --continue`, and one started with an unlisted flag comes back as a plain shell.
+
+#### US-027: The host records detected programs
+**Description:** As a maintainer, I want the host to record a foreground program that matches a detect rule while it runs so that a host loss can restore it.
+
+**Priority:** P0
+**Dependencies:** Blocked by US-011, US-013, US-014
+
+**Acceptance Criteria:**
+- [ ] Given a foreground `grok --model x` and a detect rule listing `--model`, when the host observes it, then the manifest holds a record with `source: detected` and its facts
+- [ ] Given that process exiting, when 2 s pass, then the record is removed
+- [ ] Given the same pane holding a reported record, when the host chooses the record to restore, then the reported record is chosen
+- [ ] Given `npx grok`, when the host observes it, then no record is stored
+- [ ] Given `sudo grok`, when the host observes it, then no record is stored
+- [ ] Given an unlisted argument, when the host observes it, then no record is stored
+
+#### US-028: Grok resumes through its detect rule
+**Description:** As a Grok user, I want Grok to come back with `grok --continue` only when its command matched its rule so that observation by name disappears.
+
+**Priority:** P0
+**Dependencies:** Blocked by US-020, US-027
+
+**Acceptance Criteria:**
+- [ ] Given a captured `grok --help` fixture at the installed version, when the catalog suite runs, then `[resume.detect]` lists every option it shows
+- [ ] Given the same fixture, when the catalog suite runs, then `except` lists every subcommand it shows
+- [ ] Given `runtimes/grok/runtime.toml`, when it is read, then `run` is `["grok", "--continue"]`
+- [ ] Given a detected Grok record, when the host dies and Paneflow restores, then the launcher runs `grok --continue` from the resolved `program_path`
+- [ ] Given two Grok panes in one directory, when they restore, then both are plain shells
+- [ ] Given a Grok pane recorded by the old observation in `session.json`, when it restores, then it is not resumed from that entry
+
+---
+
+### EP-007: Linux validation on Fedora, and documentation
+
+The whole feature live on Arthur's Fedora machine, and the repository documents updated.
+
+**Definition of Done:** US-029 to US-031 pass, with US-030's runs recorded as local evidence under `tasks/rex-alignment-evidence/` (not tracked).
+
+#### US-029: Repository documentation
+**Description:** As a contributor, I want the descriptor guide and the changelog to state the new model so that no document describes the removed paths.
+
+**Priority:** P1
+**Dependencies:** Blocked by US-008, US-021, US-026, US-028
+
+**Acceptance Criteria:**
+- [ ] Given `runtimes/README.md`, when it is read, then it documents `[[resume.trust]]` and `[resume.detect]`
+- [ ] Given `runtimes/README.md` and `AGENTS.md`, when they are searched for `native_argv`, `failure_markers`, `title_prefix` and the resume banners, then no instruction still describes them
+- [ ] Given `CHANGELOG.md`, when it is read, then the unreleased section describes rules, the removed banners and `paneflow resume`
+- [ ] Given each document in the Overview's departures, when its changelog is read, then it holds one line pointing to this PRD and the TD that supersedes it
+
+#### US-030: Live end-to-end run on Fedora
+**Description:** As a maintainer, I want every protocol path proven with real programs on Linux so that the Windows-built code holds there.
+
+**Priority:** P0
+**Dependencies:** Blocked by US-001, US-002, US-003, US-004, US-005, US-006, US-007, US-008, US-009, US-010, US-011, US-012, US-013, US-014, US-015, US-016, US-017, US-018, US-019, US-020, US-021, US-022, US-023, US-024, US-025, US-026, US-027, US-028
+
+**Acceptance Criteria:**
+- [ ] Given Claude Code, Codex, Pi, OpenCode, Antigravity and Grok in panes of a tagged debug instance, when the host is killed and Paneflow restores, then each resumes its session
+- [ ] Given `nvim` with no rule, when it restores, then the pane is a plain shell and `paneflow resume records` shows `no_rule`
+- [ ] Given a user rule for `nvim -S`, when it restores, then nvim resumes with its session file
+- [ ] Given Claude Code finishing a turn, when its record is inspected, then the evidence records whether `msg` was empty, and the notification body is `msg` when it is not (A2)
+- [ ] Given fx started in a pane, when no key has been typed, then its row appears (A3)
+- [ ] Given an agent row in `done`, when it is seen without input, then it still shows done until a key is typed
+- [ ] Given an agent started from each shell of TD-04 available on Fedora, when its record is listed, then it is not `wrapped` (A11)
+
+#### US-031: Linux-only checks
+**Description:** As a maintainer, I want the Linux readers and boundaries proven on Linux hardware so that EP-003 holds outside Windows.
+
+**Priority:** P0
+**Dependencies:** Blocked by US-014, US-016
+
+**Acceptance Criteria:**
+- [ ] Given a pane process on Fedora, when it reports, then its record holds its `/proc` executable, `PATH`, directory and uid
+- [ ] Given Paneflow run as root, when a pane spawns, then it has no token
+- [ ] Given Paneflow run as root with `accept_elevated: true`, when a pane spawns, then it has a token
+
+---
+
+### EP-008: CI to green, macOS included
+
+Every required job green on the pushed branch, which also proves the macOS readers.
+
+**Definition of Done:** US-032 passes on the branch's final commit.
+
+#### US-032: Every CI leg green
+**Description:** As a maintainer, I want every required job green on the exact commit so that the work can merge.
+
+**Priority:** P0
+**Dependencies:** Blocked by US-029, US-030, US-031
+
+**Acceptance Criteria:**
+- [ ] Given the pushed branch's final commit, when `run_tests` completes, then every required job is `success`
+- [ ] Given the macOS job, when it runs, then the owner-fact reader tests pass on `aarch64-apple-darwin`, the `KERN_PROCARGS2` environment read included (A7)
+- [ ] Given a red job, when it is fixed, then the fix is verified on the OS that failed and recorded in this PRD's changelog
+
+## Open Questions
+
+- **Q1:** Should Paneflow add an action that writes a user rule from a restored pane ("Always resume nvim like this") to make up for the removed offer (TD-03)? It goes beyond Rex. Depends on feedback after US-030.
+- **Q2:** Should `agents.restore_conversations` stay, or give way to `defaults` and per-rule `false`? Both work after US-019; removing it is a breaking config change.
+
+## Files NOT to Modify
+
+- `RULES.md`: the owner's invariants (R0.1).
+- `native/**` and `vendor/**`: the terminal engine and upstream copies (TD-10).
+- `crates/paneflow-host/src/sandbox/**`: no sandbox change.
+- `.github/workflows/**`: no change expected; US-032 changes a workflow only to fix a red job, with `bash scripts/check-workflows.sh` and zizmor.
+- `src-app/src/app/sessions_sidebar.rs` open and fork actions, and `src-app/src/app/write_approvals.rs`: launches and write approvals stay (Non-Goals).
+- The usage ledger's hook inputs (`TurnSignal`, `crates/paneflow-serve/src/state.rs:686-707`): outside TD-01.
+- The files of the uncommitted Grok EP-003 work, until it is committed (Constraints).
+- Released sections of `CHANGELOG.md`: new entries go under the unreleased heading.
+[/PRD]
