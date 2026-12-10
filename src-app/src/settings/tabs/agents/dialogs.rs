@@ -970,6 +970,30 @@ mod tests {
     }
 
     #[test]
+    fn the_grok_card_offers_only_the_conductor_skill() {
+        let grok = rows("grok", IntegrationState::NotInstalled, None);
+        assert_eq!(
+            grok,
+            [IntegrationRow {
+                title: "Conductor skill",
+                line: CONDUCTOR_SKILL_DESCRIPTION.to_string(),
+                switch: Some(IntegrationSwitch {
+                    label: "Paneflow conductor skill for Grok".to_string(),
+                    on: false,
+                }),
+                error: None,
+            }]
+        );
+        assert_eq!(
+            paneflow_agent_config::runtime_by_slug("grok")
+                .expect("grok")
+                .integration
+                .skills_dir,
+            Some(paneflow_agent_config::RuntimeSkillsDir::Agents)
+        );
+    }
+
+    #[test]
     fn the_pi_card_names_its_native_integration_and_offers_no_switch() {
         let pi = runtime_by_slug("pi").expect("pi");
         assert_eq!(

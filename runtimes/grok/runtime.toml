@@ -23,6 +23,7 @@ strip_inherited = []
 [integration]
 summary = "Paneflow detects Grok and brings back its last session in the folder with grok --continue. Grok does not report its turn status."
 hook_adapter = "none"
+skills_dir = "agents"
 
 [resume]
 session_argv = ["grok", "--resume", "{session_id}"]

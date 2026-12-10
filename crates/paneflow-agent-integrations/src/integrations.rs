@@ -1566,15 +1566,18 @@ mod tests {
     }
 
     #[test]
-    fn only_claude_code_codex_antigravity_and_fx_have_an_installer() {
+    fn only_claude_code_codex_grok_antigravity_and_fx_have_an_installer() {
         let installers: Vec<_> = RUNTIMES
             .iter()
             .filter(|runtime| has_installer(runtime))
             .map(|runtime| runtime.slug)
             .collect();
-        assert_eq!(installers, ["claude-code", "codex", "fx", "antigravity"]);
+        assert_eq!(
+            installers,
+            ["claude-code", "codex", "grok", "fx", "antigravity"]
+        );
         let (_directory, paths, binaries) = fixture();
-        for slug in ["gemini", "muse-code", "opencode", "hermes", "grok"] {
+        for slug in ["gemini", "muse-code", "opencode", "hermes"] {
             let runtime = runtime_by_slug(slug).expect("runtime");
             let summary = runtime.integration.summary.to_ascii_lowercase();
             assert!(
@@ -3756,6 +3759,115 @@ mod tests {
             .expect("grok is listed");
         assert_ne!(grok.state, IntegrationState::UnsupportedPlatform);
         assert_ne!(state_label(grok.state), "not supported on this platform");
+    }
+
+    #[test]
+    fn grok_installs_only_the_conductor_skill_in_the_agents_folder() {
+        let (directory, paths, binaries) = fixture();
+        let grok = runtime_by_slug("grok").expect("grok");
+        assert!(is_skill_only(grok));
+        let skill = paths.conductor_skill(grok).expect("grok skill path");
+        assert_eq!(
+            skill,
+            directory
+                .path()
+                .join(".agents")
+                .join("skills")
+                .join(CONDUCTOR_SKILL)
+                .join("SKILL.md")
+        );
+        let before: Vec<PathBuf> = walk(directory.path());
+
+        let status =
+            install_integration_at(&paths, "grok", &binaries, None, InstallMode::default())
+                .expect("grok install");
+        assert_eq!(status.state, IntegrationState::Installed);
+        assert!(status.notes.is_empty(), "{:?}", status.notes);
+        assert_eq!(
+            std::fs::read_to_string(&skill).expect("skill"),
+            versioned_conductor_skill()
+        );
+        let listed = list_integrations_in(&paths)
+            .into_iter()
+            .find(|status| status.slug == "grok")
+            .expect("grok is listed");
+        assert_eq!(
+            state_label(listed.state),
+            state_label(IntegrationState::Installed)
+        );
+        assert!(!directory.path().join(".grok").join("hooks").exists());
+        let written: Vec<PathBuf> = walk(directory.path())
+            .into_iter()
+            .filter(|path| !before.contains(path))
+            .collect();
+        assert!(
+            written
+                .iter()
+                .all(|path| path.starts_with(directory.path().join(".agents"))
+                    || path.starts_with(&paths.marker_home)),
+            "{written:?}"
+        );
+        assert!(
+            written
+                .iter()
+                .all(|path| !path.to_string_lossy().contains("paneflow-ai-hook.")),
+            "{written:?}"
+        );
+    }
+
+    fn walk(root: &Path) -> Vec<PathBuf> {
+        let mut found = Vec::new();
+        let mut pending = vec![root.to_path_buf()];
+        while let Some(dir) = pending.pop() {
+            for entry in std::fs::read_dir(&dir).expect("read dir").flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    pending.push(path.clone());
+                }
+                found.push(path);
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn removing_grok_keeps_the_skill_codex_still_uses() {
+        let (_directory, paths, binaries) = fixture();
+        let skill = paths
+            .conductor_skill(runtime_by_slug("grok").expect("grok"))
+            .expect("grok skill path");
+        install_integration_at(&paths, "codex", &binaries, None, InstallMode::default())
+            .expect("codex");
+        install_integration_at(&paths, "grok", &binaries, None, InstallMode::default())
+            .expect("grok");
+        remove_integration_at(&paths, "grok").expect("remove grok");
+        assert!(skill.is_file());
+        assert!(!paths.skill_record("grok").exists());
+    }
+
+    #[test]
+    fn a_grok_install_keeps_a_conductor_skill_the_user_modified() {
+        let (_directory, paths, binaries) = fixture();
+        let skill = paths
+            .conductor_skill(runtime_by_slug("grok").expect("grok"))
+            .expect("grok skill path");
+        std::fs::create_dir_all(skill.parent().expect("skill folder")).expect("skill folder");
+        std::fs::write(&skill, b"my own conductor notes\n").expect("user edit");
+        let status =
+            install_integration_at(&paths, "grok", &binaries, None, InstallMode::default())
+                .expect("grok install");
+        assert_eq!(
+            std::fs::read(&skill).expect("kept"),
+            b"my own conductor notes\n"
+        );
+        assert!(
+            status
+                .notes
+                .iter()
+                .any(|note| note.contains("kept your modified")),
+            "{:?}",
+            status.notes
+        );
     }
 
     #[test]
