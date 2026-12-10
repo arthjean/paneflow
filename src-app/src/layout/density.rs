@@ -71,7 +71,7 @@ pub(crate) enum CardFrame {
 }
 
 pub(crate) fn morph_corners(outer: Edges<bool>, comfort: f32) -> Corners<Pixels> {
-    let card = crate::app::constants::PANE_CARD_RADIUS;
+    let card = crate::app::constants::PANE_RADIUS;
     let flush = flush_corner_radii(outer);
     let blend = |from: Pixels| from + (card - from) * comfort;
     Corners {
@@ -190,9 +190,10 @@ mod tests {
         let band =
             window_corners.map(
                 |window_corners| crate::window_chrome::title_band::TitleBand {
-                    height: 40.,
+                    height: Some(40.),
                     leading_inset: 0.,
                     trailing_inset: 0.,
+                    trailing_controls_left: 0.,
                     window_corners,
                 },
             );
@@ -295,8 +296,8 @@ mod tests {
         assert_eq!(flush.top_left, crate::app::constants::PANEL_CORNER_RADIUS);
         assert_eq!(flush.top_right, px(0.));
         let card = morph_corners(inner_right, 1.0);
-        assert_eq!(card.top_right, crate::app::constants::PANE_CARD_RADIUS);
-        assert_eq!(card.top_left, crate::app::constants::PANE_CARD_RADIUS);
+        assert_eq!(card.top_right, crate::app::constants::PANE_RADIUS);
+        assert_eq!(card.top_left, crate::app::constants::PANE_RADIUS);
     }
 
     #[test]

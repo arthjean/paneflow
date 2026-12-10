@@ -7,13 +7,11 @@ use gpui::{
 };
 
 use super::agents::{AgentRank, agent_candidates, order_agents};
-use super::customize_menu::{SHIMMER_ICON, SidebarShowLine, show_option};
 use super::lane::{mark_shimmer_drawn, render_lane, render_status_badge};
 use super::*;
 use crate::agent_launcher::TerminalAgent;
 use crate::app::workspace_ops::WorkspaceFocusTarget;
 use crate::ui_primitives::AccessibleControlExt as _;
-use crate::ui_primitives::action_menu::ActionMenu;
 use crate::ui_primitives::scroll_edge_fade::{
     EdgeFadeLine, EdgeFadeSurface, edge_faded, scroll_edge_fades,
 };
@@ -48,11 +46,9 @@ const AGENTS_TOGGLE_GAP: f32 = 4.;
 const AGENTS_CHEVRON_TURN_SECS: f32 = 0.18;
 const NO_STATUS_GRACE: Duration = Duration::from_secs(3);
 const AGENTS_TOGGLE_GROUP: &str = "agents-section-toggle-group";
-const AGENTS_DISPLAY_GROUP: &str = "agents-display-group";
-const AGENTS_DISPLAY_MENU_GAP: f32 = 10.;
-const AGENT_LOGO_ICON: &str = "icons/chat-bot.svg";
-const AGENT_WORKSPACE_ICON: &str = "icons/folder.svg";
-const AGENT_ALL_SPACES_ICON: &str = "icons/palette/layers-01.svg";
+pub(super) const AGENT_LOGO_ICON: &str = "icons/chat-bot.svg";
+pub(super) const AGENT_WORKSPACE_ICON: &str = "icons/folder.svg";
+pub(super) const AGENT_ALL_SPACES_ICON: &str = "icons/palette/layers-01.svg";
 
 type PickAgent = Rc<dyn Fn(u64, &mut Window, &mut App)>;
 type ResizeAgents = Rc<dyn Fn(AgentsResizeInput, &mut Window, &mut App)>;
@@ -671,7 +667,6 @@ pub(super) fn agent_surface_location(
 fn render_agents_header(
     collapsed: bool,
     chevron_turn: f32,
-    display_button: Option<AnyElement>,
     ui: crate::theme::UiColors,
     on_toggle: impl Fn(&mut Window, &mut App) + 'static,
 ) -> gpui::Div {
@@ -716,7 +711,6 @@ fn render_agents_header(
                 .child(chevron)
                 .child("Agents"),
         )
-        .children(display_button)
 }
 
 fn render_agent_group_header(
@@ -835,17 +829,7 @@ fn render_agent_row(
 ) -> gpui::Stateful<gpui::Div> {
     let surface_id = row.surface_id;
     let group = SharedString::from(format!("agent-row-group-{surface_id}"));
-    let (resting, hovered) = if row.active {
-        (
-            Some(crate::app::constants::sidebar_tab_active_background()),
-            None,
-        )
-    } else {
-        (
-            None,
-            Some(crate::app::constants::sidebar_tab_hover_background()),
-        )
-    };
+    let (resting, hovered) = sidebar_row_fills(row.active);
     let logo = div()
         .flex_none()
         .w(px(AGENT_BADGE_WIDTH))
@@ -923,7 +907,7 @@ fn render_agent_row(
         .mx(px(SIDEBAR_ROW_MARGIN_X))
         .id(SharedString::from(format!("agent-row-{surface_id}")))
         .debug_selector(move || format!("agent-row-{surface_id}"));
-    squircle_skin(shell, group, rail_row_radius(), resting, hovered)
+    with_sidebar_row_shape(|| squircle_skin(shell, group, sidebar_row_radius(), resting, hovered))
         .role(Role::ListItem)
         .aria_label(SharedString::from(agent_row_label(row)))
         .aria_selected(row.active)
@@ -1086,7 +1070,6 @@ pub(super) struct AgentsSectionFrame<'a> {
     pub(super) scroll: &'a ScrollHandle,
     pub(super) scrollbar: Option<AnyElement>,
     pub(super) resize_handle: Option<AnyElement>,
-    pub(super) display_button: Option<AnyElement>,
     pub(super) edge_fade: EdgeFadeSurface,
 }
 
@@ -1158,7 +1141,6 @@ pub(super) fn render_agents_section(
         scroll,
         scrollbar,
         resize_handle,
-        display_button,
         edge_fade,
     } = frame;
     let section = div()
@@ -1169,13 +1151,7 @@ pub(super) fn render_agents_section(
         .flex()
         .flex_col()
         .debug_selector(|| "agents-section".into())
-        .child(render_agents_header(
-            collapsed,
-            chevron_turn,
-            display_button,
-            ui,
-            on_toggle,
-        ));
+        .child(render_agents_header(collapsed, chevron_turn, ui, on_toggle));
     if collapsed {
         return section;
     }
@@ -1293,7 +1269,6 @@ impl PaneFlowApp {
                 scroll: &scroll,
                 scrollbar,
                 resize_handle: Some(resize_handle),
-                display_button: Some(self.render_agents_display_button(ui, cx)),
                 edge_fade: self.sidebar_edge_fade_surface(window),
             },
             ui,
@@ -1466,133 +1441,12 @@ impl PaneFlowApp {
             cx,
         );
     }
-
-    fn render_agents_display_button(
-        &self,
-        ui: crate::theme::UiColors,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let open = self.agents_display_menu_open;
-        let hover = crate::app::constants::sidebar_tab_hover_background();
-        let show = self.cached_config.sidebar_show;
-        let spaces_declared = !self.cached_config.spaces.is_empty();
-        let fill = crate::app::constants::sidebar_menu_background(
-            self.cached_config.resolved_background_style(),
-            ui,
-        );
-        squircle_skin(
-            div()
-                .id("agents-display")
-                .flex_none()
-                .size(px(SIDEBAR_ACTION_BUTTON_SIZE))
-                .flex()
-                .items_center()
-                .justify_center()
-                .debug_selector(|| "agents-display".into()),
-            AGENTS_DISPLAY_GROUP,
-            px(7.),
-            open.then_some(hover),
-            (!open).then_some(hover),
-        )
-        .role(Role::Button)
-        .aria_label("Customize agent rows")
-        .aria_expanded(open)
-        .delayed_tooltip(crate::ui_primitives::text_tooltip("Customize agent rows"))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_activate(cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
-            this.agents_display_menu_open = !open;
-            cx.notify();
-        }))
-        .child(
-            svg()
-                .size(px(SIDEBAR_HEADER_ICON_WIDTH))
-                .flex_none()
-                .path("icons/preference-horizontal.svg")
-                .text_color(ui.muted),
-        )
-        .when(open, |trigger| {
-            trigger.child(render_agents_display_menu(
-                show,
-                spaces_declared,
-                fill,
-                ui,
-                cx,
-            ))
-        })
-        .into_any_element()
-    }
-}
-
-fn render_agents_display_menu(
-    show: paneflow_config::schema::SidebarShow,
-    spaces_declared: bool,
-    fill: gpui::Hsla,
-    ui: crate::theme::UiColors,
-    cx: &mut Context<PaneFlowApp>,
-) -> AnyElement {
-    let menu = ActionMenu::new()
-        .fill(fill)
-        .item(show_option(
-            "Agent logo",
-            AGENT_LOGO_ICON,
-            SidebarShowLine::AgentLogo,
-            show,
-        ))
-        .item(show_option(
-            "Workspace",
-            AGENT_WORKSPACE_ICON,
-            SidebarShowLine::AgentWorkspace,
-            show,
-        ))
-        .item(show_option(
-            "Shimmer",
-            SHIMMER_ICON,
-            SidebarShowLine::AgentShimmer,
-            show,
-        ))
-        .separator()
-        .items(spaces_declared.then(|| {
-            show_option(
-                "All spaces",
-                AGENT_ALL_SPACES_ICON,
-                SidebarShowLine::AgentAllSpaces,
-                show,
-            )
-        }));
-    let handlers = PaneFlowApp::customize_handlers(cx, |this| {
-        this.agents_display_menu_open = false;
-    });
-    gpui::deferred(crate::ui_primitives::menu_reveal(
-        "agents-display-menu-reveal",
-        div()
-            .absolute()
-            .bottom(px(SIDEBAR_ACTION_BUTTON_SIZE + AGENTS_DISPLAY_MENU_GAP))
-            .right(px(0.))
-            .occlude()
-            .child(menu.element("agents-display-menu", handlers, ui)),
-    ))
-    .with_priority(3)
-    .into_any_element()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn every_customize_agent_rows_line_points_at_an_embedded_icon() {
-        for icon in [
-            AGENT_LOGO_ICON,
-            AGENT_WORKSPACE_ICON,
-            SHIMMER_ICON,
-            AGENT_ALL_SPACES_ICON,
-        ] {
-            assert!(
-                crate::assets::Assets::get(icon).is_some(),
-                "the Customize agent rows menu points at the missing icon {icon}"
-            );
-        }
-    }
     use crate::ai_types::{AgentSession, AgentState};
     use crate::pane::Pane;
     use crate::terminal::TerminalView;
@@ -2049,7 +1903,6 @@ mod tests {
                         scroll: &self.section.scroll,
                         scrollbar: None,
                         resize_handle: Some(handle),
-                        display_button: None,
                         edge_fade: EdgeFadeSurface::Translucent,
                     },
                     crate::theme::ui_colors(),
@@ -2798,7 +2651,6 @@ mod tests {
                         scroll: &self.scroll,
                         scrollbar: None,
                         resize_handle: None,
-                        display_button: None,
                         edge_fade: EdgeFadeSurface::Translucent,
                     },
                     crate::theme::ui_colors(),
@@ -3825,7 +3677,6 @@ mod tests {
                 scroll: &ScrollHandle::new(),
                 scrollbar: None,
                 resize_handle: None,
-                display_button: None,
                 edge_fade: EdgeFadeSurface::Translucent,
             },
             crate::theme::ui_colors(),

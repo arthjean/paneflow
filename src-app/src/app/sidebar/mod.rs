@@ -354,6 +354,75 @@ impl PaneFlowApp {
         order
     }
 
+    pub(crate) fn render_sidebar_title_actions(
+        &self,
+        ui: crate::theme::UiColors,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let new_workspace_tooltip = self.shortcut_for_action("new_workspace").map_or_else(
+            || "New workspace".to_string(),
+            |key| format!("New workspace  {key}"),
+        );
+        let hover_bg = crate::app::constants::sidebar_tab_hover_background();
+        div()
+            .id("sidebar-title-actions")
+            .occlude()
+            .flex_none()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(SIDEBAR_ACTION_BUTTON_GAP))
+            .children(self.render_space_header(ui, cx))
+            .child(customize_menu::render_customize_sidebar_button(
+                customize_menu::CustomizeMenuState {
+                    open: self.sidebar_customize_menu_open,
+                    show: self.cached_config.sidebar_show,
+                    group_by: self.cached_config.resolved_sidebar_group_by(),
+                    all_expanded: self.all_workspaces_expanded(),
+                    spaces_declared: !self.cached_config.spaces.is_empty(),
+                },
+                SIDEBAR_HEADER_ICON_WIDTH,
+                ui,
+                cx,
+            ))
+            .child(
+                squircle_skin(
+                    div()
+                        .id("sidebar-new-workspace")
+                        .debug_selector(|| "sidebar-new-workspace".into())
+                        .size(px(SIDEBAR_ACTION_BUTTON_SIZE))
+                        .flex()
+                        .items_center()
+                        .justify_center(),
+                    "sidebar-new-workspace-group",
+                    px(7.),
+                    None,
+                    Some(hover_bg),
+                )
+                .role(Role::Button)
+                .aria_label("New workspace")
+                .delayed_tooltip(crate::ui_primitives::text_tooltip(new_workspace_tooltip))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_activate(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.create_workspace_with_picker(window, cx);
+                }))
+                .child(
+                    svg()
+                        .size(px(SIDEBAR_HEADER_ICON_WIDTH))
+                        .flex_none()
+                        .path("icons/folder-plus.svg")
+                        .text_color(ui.muted)
+                        .group_hover("sidebar-new-workspace-group", move |style| {
+                            style.text_color(ui.text)
+                        }),
+                ),
+            )
+            .when(self.grouped_by_status(), |actions| {
+                actions.child(self.render_sidebar_new_tab_button(ui, cx))
+            })
+            .into_any_element()
+    }
+
     pub(crate) fn render_sidebar(
         &self,
         window: &mut Window,
@@ -374,86 +443,6 @@ impl PaneFlowApp {
             .bg(self.sidebar_chrome_background())
             .flex()
             .flex_col();
-
-        let new_workspace_tooltip = self.shortcut_for_action("new_workspace").map_or_else(
-            || "New workspace".to_string(),
-            |key| format!("New workspace  {key}"),
-        );
-        sidebar = sidebar.child(
-            div()
-                .h(px(36.))
-                .flex_none()
-                .px(px(8.))
-                .pb(px(8.))
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap(px(SIDEBAR_TITLE_ROW_GAP))
-                .child(self.render_space_header(ui, cx).unwrap_or_else(|| {
-                    div()
-                        .pl(px(SIDEBAR_ROW_PADDING_X))
-                        .text_size(px(13.))
-                        .text_color(ui.muted)
-                        .child("Workspaces")
-                        .into_any_element()
-                }))
-                .child(
-                    div()
-                        .flex_none()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(SIDEBAR_ACTION_BUTTON_GAP))
-                        .child(customize_menu::render_customize_sidebar_button(
-                            customize_menu::CustomizeMenuState {
-                                open: self.sidebar_customize_menu_open,
-                                show: self.cached_config.sidebar_show,
-                                group_by: self.cached_config.resolved_sidebar_group_by(),
-                                all_expanded: self.all_workspaces_expanded(),
-                            },
-                            SIDEBAR_HEADER_ICON_WIDTH,
-                            ui,
-                            cx,
-                        ))
-                        .child({
-                            let hover_bg = crate::app::constants::sidebar_tab_hover_background();
-                            squircle_skin(
-                                div()
-                                    .id("sidebar-new-workspace")
-                                    .size(px(22.))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center(),
-                                "sidebar-new-workspace-group",
-                                px(7.),
-                                None,
-                                Some(hover_bg),
-                            )
-                            .role(Role::Button)
-                            .aria_label("New workspace")
-                            .delayed_tooltip(crate::ui_primitives::text_tooltip(
-                                new_workspace_tooltip,
-                            ))
-                            .on_activate(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                this.create_workspace_with_picker(window, cx);
-                            }))
-                            .child(
-                                svg()
-                                    .size(px(SIDEBAR_HEADER_ICON_WIDTH))
-                                    .flex_none()
-                                    .path("icons/folder-plus.svg")
-                                    .text_color(ui.muted)
-                                    .group_hover("sidebar-new-workspace-group", move |style| {
-                                        style.text_color(ui.text)
-                                    }),
-                            )
-                        })
-                        .when(self.grouped_by_status(), |actions| {
-                            actions.child(self.render_sidebar_new_tab_button(ui, cx))
-                        }),
-                ),
-        );
 
         if let Some(banner) = self.render_worker_banner(ui, cx) {
             sidebar = sidebar.child(banner);
@@ -854,13 +843,7 @@ impl PaneFlowApp {
                 .copied()
                 .unwrap_or(SIDEBAR_ROW_PADDING_Y * 2. + SIDEBAR_ROW_LINE_HEIGHT);
             list = list.child(edge_faded(
-                div()
-                    .flex_none()
-                    .w_full()
-                    .overflow_hidden()
-                    .opacity(*amount)
-                    .when(*amount < 1., |row| row.h(px(height * amount)))
-                    .child(natural),
+                sidebar_list_row(natural, *amount, height),
                 edge_fade,
             ));
         }

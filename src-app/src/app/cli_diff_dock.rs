@@ -688,7 +688,11 @@ impl PaneFlowApp {
             available_width,
             left_gutter,
             top: dock_top,
+            header_trailing_inset,
+            toolbar_clearance,
         } = slot;
+        self.diff_dock.header_trailing_inset = header_trailing_inset;
+        self.diff_dock.toolbar_clearance = toolbar_clearance;
         self.sync_files_sidebar_session(cx);
         let files_progress = self.rendered_files_sidebar_progress(window, cx);
         self.diff_dock.title_bar_zone_left = None;
@@ -849,6 +853,8 @@ pub(crate) struct DockSlot {
     pub(crate) available_width: f32,
     pub(crate) left_gutter: f32,
     pub(crate) top: gpui::Pixels,
+    pub(crate) header_trailing_inset: f32,
+    pub(crate) toolbar_clearance: f32,
 }
 
 fn title_bar_zone_left(

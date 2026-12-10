@@ -154,7 +154,7 @@ impl PaneFlowApp {
         let new_tab_trailing_space = if lane_slot.is_some() {
             SIDEBAR_TITLE_ROW_GAP
         } else {
-            0.
+            SIDEBAR_GLYPH_EDGE_SPACE
         };
         let open_new_tab = cx.listener(move |this, _: &ClickEvent, window, cx| {
             this.open_pane_palette(idx, window, cx);
@@ -194,7 +194,7 @@ impl PaneFlowApp {
             .flex_none()
             .flex()
             .flex_col()
-            .rounded(rail_row_radius())
+            .rounded(sidebar_row_radius())
             .child(row)
     }
 

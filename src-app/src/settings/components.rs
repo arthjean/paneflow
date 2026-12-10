@@ -125,32 +125,47 @@ pub fn toggle_switch(
         } else {
             gpui::accesskit::Toggled::False
         })
-        .child(toggle_pill((id, "pill").into(), on, ui))
+        .child(toggle_pill((id, "pill").into(), on, ui, SETTINGS_PILL))
 }
 
-const TOGGLE_TRACK_WIDTH: f32 = 36.;
-const TOGGLE_TRACK_HEIGHT: f32 = 22.;
-const TOGGLE_KNOB_SIZE: f32 = 18.;
-const TOGGLE_KNOB_INSET: f32 = 2.;
+#[derive(Clone, Copy)]
+pub(crate) struct PillSize {
+    pub(crate) width: f32,
+    pub(crate) height: f32,
+    pub(crate) knob: f32,
+    pub(crate) inset: f32,
+}
 
-fn toggle_pill(id: ElementId, on: bool, ui: crate::theme::UiColors) -> impl IntoElement {
+const SETTINGS_PILL: PillSize = PillSize {
+    width: 36.,
+    height: 22.,
+    knob: 18.,
+    inset: 2.,
+};
+
+pub(crate) fn toggle_pill(
+    id: ElementId,
+    on: bool,
+    ui: crate::theme::UiColors,
+    size: PillSize,
+) -> impl IntoElement {
     let track_on = switch_blue();
     let track_off = with_alpha(ui.muted, 0.30);
-    let travel = TOGGLE_TRACK_WIDTH - TOGGLE_KNOB_SIZE - 2. * TOGGLE_KNOB_INSET;
+    let travel = size.width - size.knob - 2. * size.inset;
 
     let track = div()
         .id(id)
         .relative()
-        .w(px(TOGGLE_TRACK_WIDTH))
-        .h(px(TOGGLE_TRACK_HEIGHT))
+        .w(px(size.width))
+        .h(px(size.height))
         .rounded_full()
         .animated_toggle(on, move |track, delta| {
             track.style().bg(lerp_color(track_off, track_on, delta));
             track.extend([div()
                 .absolute()
-                .top(px(TOGGLE_KNOB_INSET))
-                .left(px(TOGGLE_KNOB_INSET + travel * delta))
-                .size(px(TOGGLE_KNOB_SIZE))
+                .top(px(size.inset))
+                .left(px(size.inset + travel * delta))
+                .size(px(size.knob))
                 .rounded_full()
                 .bg(gpui::white())
                 .into_any_element()]);
@@ -581,6 +596,7 @@ pub(crate) fn modal_backdrop(
             .items_center()
             .justify_center()
             .bg(gpui::hsla(0., 0., 0., 0.55))
+            .occlude()
             .on_mouse_down(gpui::MouseButton::Left, on_dismiss)
             .child(child),
     )

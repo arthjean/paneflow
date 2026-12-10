@@ -10,7 +10,6 @@ use crate::app::attention::{AttentionLevel, SpaceAttention};
 use crate::app::menu_icons as icon;
 use crate::app::spaces::{SPACE_LIMIT_REASON, space_label, space_order};
 use crate::app::workspace_ops::WorkspaceFocusTarget;
-use crate::ui_primitives::AnimatedHoverExt;
 use crate::ui_primitives::action_menu::{ActionMenu, MenuElement, MenuGlyph, MenuItem};
 
 use super::lane::lane_visual;
@@ -19,7 +18,6 @@ use crate::ui_primitives::AccessibleControlExt as _;
 const SPACE_CONTROL_RADIUS: f32 = 7.0;
 const SPACE_MARK_SIZE: f32 = 16.0;
 const SPACE_TRIGGER_MARK_SIZE: f32 = 18.0;
-const SPACE_SELECTOR_GLYPH_SIZE: f32 = 12.0;
 const ATTENTION_MARK_WIDTH: f32 = 28.0;
 const SPACE_DIGIT_MNEMONICS: &[char] = &['1', '2', '3', '4', '5', '6', '7', '8', '9'];
 
@@ -240,14 +238,13 @@ impl PaneFlowApp {
             .collect();
         Some(
             div()
-                .flex_1()
-                .min_w_0()
+                .flex_none()
                 .flex()
                 .flex_row()
                 .items_center()
                 .gap(px(2.))
-                .child(self.render_space_trigger(&attention, ui, cx))
                 .children(self.render_space_attention_button(&hidden, ui, cx))
+                .child(self.render_space_trigger(&attention, ui, cx))
                 .into_any_element(),
         )
     }
@@ -260,58 +257,37 @@ impl PaneFlowApp {
     ) -> AnyElement {
         let open = self.sidebar_space_menu_open;
         let (name, mark) = self.space_name_and_mark(self.active_space.as_ref(), ui);
-        div()
-            .id("sidebar-space-trigger")
-            .min_w_0()
-            .h(px(SIDEBAR_ACTION_BUTTON_SIZE))
-            .pl(px(SIDEBAR_ROW_PADDING_X))
-            .pr(px(4.))
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(SIDEBAR_TITLE_ROW_GAP))
-            .role(Role::Button)
-            .aria_label(format!("Space {name}"))
-            .aria_expanded(open)
-            .delayed_tooltip(crate::ui_primitives::text_tooltip("Switch space"))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_activate(cx.listener(move |this, _: &ClickEvent, _w, cx| {
-                this.sidebar_space_menu_open = !open;
-                cx.notify();
-            }))
-            .child(
-                div()
-                    .w(px(SIDEBAR_FOLDER_SLOT_WIDTH))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(mark),
-            )
-            .child(
-                div()
-                    .min_w_0()
-                    .overflow_x_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .text_size(crate::ui_primitives::BODY_EMPHASIS)
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(ui.text)
-                    .child(name),
-            )
-            .when(open, |trigger| {
-                trigger.child(self.render_space_menu(attention, ui, cx))
-            })
-            .animated_hover_element(move |trigger, hover| {
-                let reveal = if open { 1. } else { hover };
-                trigger.extend([svg()
-                    .size(px(SPACE_SELECTOR_GLYPH_SIZE))
-                    .flex_none()
-                    .path("icons/chevrons-up-down.svg")
-                    .text_color(ui.muted.opacity(reveal))
-                    .into_any_element()]);
-            })
-            .into_any_element()
+        let hover = crate::app::constants::sidebar_tab_hover_background();
+        squircle_skin(
+            div()
+                .id("sidebar-space-trigger")
+                .debug_selector(|| "sidebar-space-trigger".into())
+                .flex_none()
+                .size(px(SIDEBAR_ACTION_BUTTON_SIZE))
+                .flex()
+                .items_center()
+                .justify_center(),
+            "sidebar-space-trigger-group",
+            px(SPACE_CONTROL_RADIUS),
+            open.then_some(hover),
+            (!open).then_some(hover),
+        )
+        .role(Role::Button)
+        .aria_label(format!("Space {name}"))
+        .aria_expanded(open)
+        .delayed_tooltip(crate::ui_primitives::text_tooltip(format!(
+            "{name} \u{b7} Switch space"
+        )))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_activate(cx.listener(move |this, _: &ClickEvent, _w, cx| {
+            this.sidebar_space_menu_open = !open;
+            cx.notify();
+        }))
+        .child(mark)
+        .when(open, |trigger| {
+            trigger.child(self.render_space_menu(attention, ui, cx))
+        })
+        .into_any_element()
     }
 
     fn render_space_attention_button(

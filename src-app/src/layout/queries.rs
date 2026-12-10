@@ -304,9 +304,10 @@ mod tests {
             ],
         );
         crate::window_chrome::title_band::set(Some(crate::window_chrome::title_band::TitleBand {
-            height: 40.,
+            height: Some(40.),
             leading_inset: 0.,
             trailing_inset: 108.,
+            trailing_controls_left: 0.,
             window_corners: gpui::Corners::default(),
         }));
         cx.update(|cx| tree.sync_card_frames(PaneDensity::COMPACT, grid_edges(false), None, cx));

@@ -131,6 +131,10 @@ pub struct SidebarShow {
     #[serde(default, deserialize_with = "lenient_value_or_default")]
     pub status: Option<bool>,
     #[serde(default, deserialize_with = "lenient_value_or_default")]
+    pub status_cards: Option<bool>,
+    #[serde(default, deserialize_with = "lenient_value_or_default")]
+    pub agent_icons: Option<bool>,
+    #[serde(default, deserialize_with = "lenient_value_or_default")]
     pub indent_guide: Option<bool>,
     #[serde(default, deserialize_with = "lenient_value_or_default")]
     pub agents: Option<bool>,
@@ -267,6 +271,14 @@ impl SidebarShow {
 
     pub fn status_enabled(&self) -> bool {
         self.status.unwrap_or(true)
+    }
+
+    pub fn status_cards_enabled(&self) -> bool {
+        self.status_cards.unwrap_or(true)
+    }
+
+    pub fn agent_icons_enabled(&self) -> bool {
+        self.agent_icons.unwrap_or(true)
     }
 
     pub fn indent_guide_enabled(&self) -> bool {

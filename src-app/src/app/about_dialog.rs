@@ -1,73 +1,164 @@
 use gpui::{
-    AnyElement, ClickEvent, Context, CursorStyle, Div, FocusHandle, FontWeight, InteractiveElement,
-    IntoElement, KeyDownEvent, ObjectFit, ParentElement, Pixels, Stateful, Styled, StyledImage,
-    Window, accesskit::Role, div, img, prelude::*, px, svg,
+    AnyElement, ClickEvent, Context, FocusHandle, FontWeight, InteractiveElement, IntoElement,
+    KeyDownEvent, ParentElement, Pixels, Styled, Window, accesskit::Role, div, prelude::*, px, svg,
 };
 
 use crate::PaneFlowApp;
-use crate::settings::components::{
-    MODAL_PADDING, ModalKey, menu_panel, menu_row, modal_backdrop, modal_card, modal_footer,
-    modal_key, secondary_button,
-};
-use crate::theme::UiColors;
+use crate::settings::components::{MODAL_PADDING, modal_backdrop, modal_card, modal_key};
 use crate::ui_primitives::AccessibleControlExt as _;
-use crate::ui_primitives::{BODY, LABEL_SM};
+use crate::ui_primitives::BODY;
+use crate::update::checker::UpdateStatus;
+use crate::window_chrome::title_bar::{SystemPackageKind, UpdatePill};
 
-const DIALOG_WIDTH: Pixels = px(400.);
+const DIALOG_WIDTH: Pixels = px(320.);
 const DIALOG_TITLE: Pixels = px(16.);
-const APP_ICON_SIZE: Pixels = px(64.);
-const CARD_RADIUS: Pixels = crate::app::constants::SETTINGS_CARD_RADIUS;
-const VERSION_CHIP_RADIUS: Pixels = px(6.);
-const LINK_ICON_SIZE: Pixels = px(14.);
+const APP_ICON_SIZE: Pixels = px(80.);
+const CARD_RADIUS: Pixels = crate::app::constants::PANE_RADIUS;
+const CLOSE_SIZE: Pixels = px(24.);
+const CLOSE_INSET: Pixels = px(12.);
+const CLOSE_RADIUS: Pixels = px(6.);
+const CLOSE_GLYPH_SIZE: Pixels = px(12.);
 const VERSION: &str = env!("CARGO_PKG_VERSION");
-
-#[derive(Clone, Copy)]
-enum AboutLink {
-    Website,
-    Source,
-    ReleaseNotes,
-}
-
-const ABOUT_LINKS: [AboutLink; 3] = [
-    AboutLink::Website,
-    AboutLink::Source,
-    AboutLink::ReleaseNotes,
+const BUILD_DATE: &str = env!("PANEFLOW_BUILD_DATE");
+const COPYRIGHT_HOLDER: &str = "Arthur Jean";
+const CHECK_FOR_UPDATES: &str = "Check for Updates";
+const CHECKING_FOR_UPDATES: &str = "Checking…";
+const UP_TO_DATE: &str = "Up to Date";
+const DISABLED_FILL_ALPHA: f32 = 0.5;
+const DISABLED_INK_ALPHA: f32 = 0.7;
+const MONTHS: [&str; 12] = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
 ];
 
-impl AboutLink {
-    fn label(self) -> &'static str {
-        match self {
-            Self::Website => "Website",
-            Self::Source => "Source code",
-            Self::ReleaseNotes => "Release notes",
-        }
-    }
+pub(crate) fn build_date_label(iso: &str) -> Option<(String, u32)> {
+    let mut parts = iso.splitn(3, '-');
+    let year: u32 = parts.next()?.parse().ok()?;
+    let month: usize = parts.next()?.parse().ok()?;
+    let day: u32 = parts.next()?.parse().ok()?;
+    let name = MONTHS.get(month.checked_sub(1)?)?;
+    (1..=31)
+        .contains(&day)
+        .then(|| (format!("{name} {day}, {year}"), year))
+}
 
-    fn icon(self) -> &'static str {
-        match self {
-            Self::Website => "icons/world.svg",
-            Self::Source => "icons/brand-github.svg",
-            Self::ReleaseNotes => "icons/file-text.svg",
-        }
-    }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AboutUpdateAction {
+    Check,
+    Install,
+}
 
-    fn url(self) -> String {
-        match self {
-            Self::Website => env!("CARGO_PKG_HOMEPAGE").to_string(),
-            Self::Source => env!("CARGO_PKG_REPOSITORY").to_string(),
-            Self::ReleaseNotes => crate::update::release_notes::changelog_url(VERSION),
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct AboutUpdateButton {
+    pub(crate) label: String,
+    pub(crate) action: Option<AboutUpdateAction>,
+    pub(crate) emphasized: bool,
+}
+
+pub(crate) fn about_update_button(
+    pill: Option<&UpdatePill>,
+    status: Option<&UpdateStatus>,
+) -> AboutUpdateButton {
+    use AboutUpdateAction::{Check, Install};
+    let (label, action, emphasized) = match pill {
+        Some(UpdatePill::Checking) => (CHECKING_FOR_UPDATES.to_string(), None, false),
+        Some(UpdatePill::UpToDate) => (UP_TO_DATE.to_string(), None, false),
+        Some(UpdatePill::CheckFailed) => ("Try Again".to_string(), Some(Check), false),
+        Some(UpdatePill::Available(version)) => {
+            (format!("Update to {version}"), Some(Install), true)
         }
+        Some(UpdatePill::Downloading) => ("Downloading…".to_string(), None, false),
+        Some(UpdatePill::Installing) => ("Installing…".to_string(), None, false),
+        Some(UpdatePill::ReadyToRestart) => ("Restart to Update".to_string(), Some(Install), true),
+        Some(UpdatePill::Restarting) => ("Restarting…".to_string(), None, false),
+        Some(UpdatePill::InstallFailed) => ("Retry Update".to_string(), Some(Install), false),
+        Some(UpdatePill::SystemManaged(SystemPackageKind::RpmOstree)) => {
+            ("Update via rpm-ostree".to_string(), Some(Install), false)
+        }
+        Some(UpdatePill::SystemManaged(SystemPackageKind::Other)) => (
+            "Update via Package Manager".to_string(),
+            Some(Install),
+            false,
+        ),
+        None if status == Some(&UpdateStatus::UpToDate) => (UP_TO_DATE.to_string(), None, false),
+        None => (CHECK_FOR_UPDATES.to_string(), Some(Check), false),
+    };
+    AboutUpdateButton {
+        label,
+        action,
+        emphasized,
     }
 }
 
-fn display_url(url: &str) -> &str {
-    url.strip_prefix("https://").unwrap_or(url)
+fn about_update_control(
+    button: &AboutUpdateButton,
+    ui: crate::theme::UiColors,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
+) -> gpui::Stateful<gpui::Div> {
+    let shell = div()
+        .id("about-check-updates")
+        .debug_selector(|| "about-check-updates".into())
+        .px(px(10.))
+        .py(px(4.))
+        .text_size(px(12.))
+        .font_weight(FontWeight::MEDIUM);
+    let label = button.label.clone();
+    if button.action.is_none() {
+        return shell
+            .rounded(crate::ui_primitives::ROW_RADIUS)
+            .bg(ui.subtle.opacity(DISABLED_FILL_ALPHA))
+            .text_color(ui.muted.opacity(DISABLED_INK_ALPHA))
+            .role(Role::Button)
+            .aria_label(label.clone())
+            .child(label);
+    }
+    let (resting, hovered, ink) = if button.emphasized {
+        let blue = gpui::Hsla::from(gpui::rgb(
+            crate::window_chrome::title_bar::UPDATE_AVAILABLE_BLUE,
+        ));
+        let hovered = gpui::Hsla {
+            l: (blue.l - 0.05).max(0.0),
+            ..blue
+        };
+        (blue, hovered, gpui::white())
+    } else {
+        (
+            ui.subtle,
+            crate::ui_primitives::lerp_color(
+                ui.subtle,
+                ui.text,
+                crate::settings::components::CONTROL_HOVER_TOWARD_TEXT,
+            ),
+            ui.text,
+        )
+    };
+    crate::ui_primitives::squircle_skin(
+        shell
+            .cursor(gpui::CursorStyle::PointingHand)
+            .text_color(ink),
+        "about-check-updates-squircle",
+        crate::ui_primitives::ROW_RADIUS,
+        Some(resting),
+        Some(hovered),
+    )
+    .accessible_control(Role::Button, label.clone())
+    .child(label)
+    .on_activate(on_click)
 }
 
 pub(crate) struct AboutDialog {
     focus: FocusHandle,
     return_focus: Option<FocusHandle>,
-    selected: Option<usize>,
 }
 
 impl PaneFlowApp {
@@ -81,7 +172,6 @@ impl PaneFlowApp {
         self.about_dialog = Some(AboutDialog {
             focus,
             return_focus,
-            selected: None,
         });
         cx.notify();
     }
@@ -96,44 +186,16 @@ impl PaneFlowApp {
         cx.notify();
     }
 
-    fn open_about_link(&mut self, link: AboutLink, cx: &mut Context<Self>) {
-        self.open_help_url(&link.url(), cx);
-    }
-
     fn handle_about_key_down(
         &mut self,
         event: &KeyDownEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(dialog) = self.about_dialog.as_mut() else {
+        if modal_key(event).is_none() {
             return;
-        };
-        let count = ABOUT_LINKS.len();
-        match event.keystroke.key.as_str() {
-            "down" => {
-                dialog.selected = Some(dialog.selected.map_or(0, |index| (index + 1) % count));
-                cx.notify();
-            }
-            "up" => {
-                dialog.selected = Some(
-                    dialog
-                        .selected
-                        .map_or(count - 1, |index| (index + count - 1) % count),
-                );
-                cx.notify();
-            }
-            _ => match modal_key(event) {
-                Some(ModalKey::Dismiss) => self.close_about_dialog(window, cx),
-                Some(ModalKey::Confirm) => {
-                    match dialog.selected.and_then(|index| ABOUT_LINKS.get(index)) {
-                        Some(&link) => self.open_about_link(link, cx),
-                        None => self.close_about_dialog(window, cx),
-                    }
-                }
-                None => return,
-            },
         }
+        self.close_about_dialog(window, cx);
         cx.stop_propagation();
     }
 
@@ -142,22 +204,59 @@ impl PaneFlowApp {
             return div().into_any_element();
         };
         let ui = crate::theme::ui_colors();
+        let built = build_date_label(BUILD_DATE);
+        let update_button = about_update_button(
+            self.update_pill().as_ref(),
+            self.self_update.update_status.as_ref(),
+        );
+        let update_action = update_button.action;
+        let line = |text: String| div().text_size(BODY).text_color(ui.muted).child(text);
+        let copyright = match &built {
+            Some((_, year)) => format!("Copyright {year} {COPYRIGHT_HOLDER}"),
+            None => format!("Copyright {COPYRIGHT_HOLDER}"),
+        };
 
-        let header = div()
+        let close = div()
+            .id("about-close")
+            .debug_selector(|| "about-close".into())
+            .absolute()
+            .top(CLOSE_INSET)
+            .right(CLOSE_INSET)
+            .size(CLOSE_SIZE)
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(CLOSE_RADIUS)
+            .hover(|style| style.bg(ui.text.opacity(0.08)))
+            .accessible_control(Role::Button, "Close")
+            .on_activate(cx.listener(|this, _: &ClickEvent, window, cx| {
+                this.close_about_dialog(window, cx);
+                cx.stop_propagation();
+            }))
+            .child(
+                svg()
+                    .size(CLOSE_GLYPH_SIZE)
+                    .flex_none()
+                    .path("icons/close.svg")
+                    .text_color(ui.muted),
+            );
+
+        let body = div()
             .flex()
             .flex_col()
             .items_center()
             .px(MODAL_PADDING)
             .pt(px(28.))
-            .child(
-                img("icons/paneflow.png")
-                    .size(APP_ICON_SIZE)
-                    .flex_none()
-                    .object_fit(ObjectFit::Contain),
-            )
+            .pb(px(24.))
+            .child(div().flex_none().size(APP_ICON_SIZE).child(
+                crate::device_svg::stretched_device_svg(
+                    crate::window_chrome::title_bar::APP_ICON,
+                    gpui::size(1., 1.),
+                ),
+            ))
             .child(
                 div()
-                    .pt(px(12.))
+                    .pt(px(8.))
                     .text_size(DIALOG_TITLE)
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(ui.text)
@@ -165,67 +264,43 @@ impl PaneFlowApp {
             )
             .child(
                 div()
-                    .pt(px(2.))
-                    .text_size(BODY)
-                    .text_color(ui.muted)
-                    .child(crate::app::welcome::WELCOME_TAGLINE),
+                    .pt(px(6.))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(2.))
+                    .child(line(format!("Version {VERSION}")))
+                    .children(
+                        built
+                            .as_ref()
+                            .map(|(date, _)| line(format!("Built on {date}"))),
+                    ),
             )
-            .child(
-                div()
-                    .mt(px(12.))
-                    .px(px(8.))
-                    .py(px(2.))
-                    .rounded(VERSION_CHIP_RADIUS)
-                    .bg(ui.subtle)
-                    .font_family("Geist Mono")
-                    .text_size(LABEL_SM)
-                    .text_color(ui.text)
-                    .child(format!("Version {VERSION}")),
-            );
-
-        let links = div()
-            .px(MODAL_PADDING)
-            .pt(px(24.))
-            .child(
-                menu_panel(div(), ui).children(ABOUT_LINKS.iter().enumerate().map(
-                    |(index, &link)| {
-                        about_link_row(ui, index, link, dialog.selected == Some(index)).on_activate(
-                            cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                this.open_about_link(link, cx);
-                                cx.stop_propagation();
-                            }),
-                        )
-                    },
-                )),
-            );
-
-        let footer = modal_footer()
-            .justify_between()
-            .gap(px(16.))
-            .child(
-                div()
-                    .min_w_0()
-                    .text_size(LABEL_SM)
-                    .text_color(ui.muted)
-                    .child(concat!("© Arthur Jean · ", env!("CARGO_PKG_LICENSE"))),
-            )
-            .child(secondary_button(
-                "about-close",
-                "Close",
+            .child(div().pt(px(16.)).child(line(copyright)))
+            .child(div().pt(px(20.)).child(about_update_control(
+                &update_button,
                 ui,
-                cx.listener(|this, _: &ClickEvent, window, cx| {
-                    this.close_about_dialog(window, cx);
+                cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    match update_action {
+                        Some(AboutUpdateAction::Check) => this.request_update_check(cx),
+                        Some(AboutUpdateAction::Install) => {
+                            this.self_update.manual_check = None;
+                            this.kickoff_self_update_install(cx);
+                        }
+                        None => {}
+                    }
                     cx.stop_propagation();
                 }),
-            ));
+            )));
 
         let card = modal_card(
             "about-dialog",
             DIALOG_WIDTH,
             CARD_RADIUS,
             ui,
-            div().child(header).child(links).child(footer),
+            div().child(body).child(close),
         )
+        .debug_selector(|| "about-dialog".into())
         .role(Role::Dialog)
         .aria_label("About Paneflow")
         .track_focus(&dialog.focus)
@@ -241,37 +316,121 @@ impl PaneFlowApp {
     }
 }
 
-fn about_link_row(ui: UiColors, index: usize, link: AboutLink, selected: bool) -> Stateful<Div> {
-    let url = link.url();
-    menu_row(("about-link", index), selected, ui)
-        .w_full()
-        .gap(px(10.))
-        .px(px(10.))
-        .cursor(CursorStyle::PointingHand)
-        .role(Role::Link)
-        .aria_label(link.label())
-        .child(
-            svg()
-                .size(LINK_ICON_SIZE)
-                .flex_none()
-                .path(link.icon())
-                .text_color(ui.muted),
-        )
-        .child(
-            div()
-                .flex_none()
-                .text_size(BODY)
-                .text_color(ui.text)
-                .child(link.label()),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .text_right()
-                .text_size(LABEL_SM)
-                .text_color(ui.muted)
-                .child(display_url(&url).to_string()),
-        )
+#[cfg(test)]
+mod tests {
+    use super::{AboutUpdateAction, AboutUpdateButton, about_update_button, build_date_label};
+    use crate::update::checker::UpdateStatus;
+    use crate::window_chrome::title_bar::{SystemPackageKind, UpdatePill};
+
+    fn button(
+        label: &str,
+        action: Option<AboutUpdateAction>,
+        emphasized: bool,
+    ) -> AboutUpdateButton {
+        AboutUpdateButton {
+            label: label.to_string(),
+            action,
+            emphasized,
+        }
+    }
+
+    #[test]
+    fn the_update_button_follows_the_update_state() {
+        use AboutUpdateAction::{Check, Install};
+        let available = UpdateStatus::Available {
+            version: "0.21.0".to_string(),
+            url: String::new(),
+            asset_url: None,
+            asset_format: None,
+        };
+        let cases = [
+            (None, None, button("Check for Updates", Some(Check), false)),
+            (
+                None,
+                Some(&UpdateStatus::Failed),
+                button("Check for Updates", Some(Check), false),
+            ),
+            (
+                None,
+                Some(&UpdateStatus::UpToDate),
+                button("Up to Date", None, false),
+            ),
+            (
+                Some(UpdatePill::UpToDate),
+                Some(&UpdateStatus::UpToDate),
+                button("Up to Date", None, false),
+            ),
+            (
+                Some(UpdatePill::Checking),
+                None,
+                button("Checking…", None, false),
+            ),
+            (
+                Some(UpdatePill::CheckFailed),
+                None,
+                button("Try Again", Some(Check), false),
+            ),
+            (
+                Some(UpdatePill::Available("0.21.0".to_string())),
+                Some(&available),
+                button("Update to 0.21.0", Some(Install), true),
+            ),
+            (
+                Some(UpdatePill::Downloading),
+                Some(&available),
+                button("Downloading…", None, false),
+            ),
+            (
+                Some(UpdatePill::Installing),
+                Some(&available),
+                button("Installing…", None, false),
+            ),
+            (
+                Some(UpdatePill::ReadyToRestart),
+                Some(&available),
+                button("Restart to Update", Some(Install), true),
+            ),
+            (
+                Some(UpdatePill::Restarting),
+                Some(&available),
+                button("Restarting…", None, false),
+            ),
+            (
+                Some(UpdatePill::InstallFailed),
+                Some(&available),
+                button("Retry Update", Some(Install), false),
+            ),
+            (
+                Some(UpdatePill::SystemManaged(SystemPackageKind::Other)),
+                Some(&available),
+                button("Update via Package Manager", Some(Install), false),
+            ),
+            (
+                Some(UpdatePill::SystemManaged(SystemPackageKind::RpmOstree)),
+                Some(&available),
+                button("Update via rpm-ostree", Some(Install), false),
+            ),
+        ];
+        for (pill, status, expected) in cases {
+            assert_eq!(
+                about_update_button(pill.as_ref(), status),
+                expected,
+                "{pill:?} {status:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_build_date_reads_as_a_us_english_date_with_its_year() {
+        assert_eq!(
+            build_date_label("2026-12-09"),
+            Some(("December 9, 2026".to_string(), 2026))
+        );
+        assert_eq!(
+            build_date_label("2027-01-31"),
+            Some(("January 31, 2027".to_string(), 2027))
+        );
+        assert_eq!(build_date_label("2026-13-01"), None);
+        assert_eq!(build_date_label("unknown"), None);
+    }
 }

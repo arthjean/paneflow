@@ -8,7 +8,7 @@ use crate::terminal::view::DisplayOnlyTerminals;
 use crate::workspace::{Workspace, next_workspace_id_in};
 use crate::{FocusWorkspacesSidebar, PaneFlowApp, TabKey};
 
-pub(super) const PINS: usize = 2;
+pub(super) const PINS: usize = 7;
 
 const MIN_RENAME_FIELD_WIDTH: f32 = 120.;
 
@@ -56,6 +56,633 @@ fn pin_the_tab_rename_field_spans_its_row_and_takes_the_typed_title(cx: &mut Tes
     cx.run_until_parked();
     let title = cx.update(|_, cx| app.read(cx).workspaces[0].tabs()[0].title().to_string());
     assert_eq!(title, "my tab");
+}
+
+#[gpui::test]
+#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
+fn pin_the_sidebar_actions_share_the_title_row_with_the_menu_and_end_at_the_sidebar_edge(
+    cx: &mut TestAppContext,
+) {
+    forget_the_previous_pin();
+    cx.executor().allow_parking();
+    cx.update(|cx| {
+        cx.set_global(DisplayOnlyTerminals);
+        cx.set_global(FakeHost::default());
+    });
+    let (app, cx) = cx.add_window_view(|_, cx| PaneFlowApp::start(Startup::Conformance, cx));
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            app.cached_config
+                .spaces
+                .push(paneflow_config::schema::SpaceConfig {
+                    id: paneflow_config::schema::SpaceId::new(),
+                    name: "Work".to_string(),
+                    color: None,
+                    avatar: None,
+                    env: Default::default(),
+                });
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    let bounds = |cx: &mut VisualTestContext, selector: &'static str| {
+        cx.debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} is painted"))
+    };
+    let menu = bounds(cx, "title-bar-main-menu-trigger");
+    let toggle = bounds(cx, "toggle-primary-sidebar");
+    let app_icon = bounds(cx, "title-bar-app-icon");
+    assert!(
+        app_icon.right() <= toggle.left(),
+        "the app icon leads the sidebar toggle: {app_icon:?} {toggle:?}"
+    );
+    assert_eq!(
+        (app_icon.size, app_icon.center().y),
+        (toggle.size, toggle.center().y),
+        "the app icon matches the toggle's size and line"
+    );
+    let (placed, _) = crate::device_svg::stretched_device_raster(
+        crate::window_chrome::title_bar::APP_ICON,
+        app_icon,
+        gpui::size(1., 1.),
+        2.,
+    )
+    .expect("the app icon rasterizes");
+    assert_eq!(placed, app_icon, "the app icon fills its square");
+    let space = bounds(cx, "sidebar-space-trigger");
+    let customize = bounds(cx, "sidebar-customize");
+    let new_workspace = bounds(cx, "sidebar-new-workspace");
+    for (name, control) in [
+        ("space", space),
+        ("customize", customize),
+        ("new workspace", new_workspace),
+    ] {
+        assert_eq!(
+            control.center().y,
+            menu.center().y,
+            "the {name} button sits on the menu's row"
+        );
+    }
+    assert!(menu.right() < space.left(), "the menu leads the row");
+    assert!(
+        space.right() <= customize.left() && customize.right() <= new_workspace.left(),
+        "space, customize, then new workspace: {space:?} {customize:?} {new_workspace:?}"
+    );
+    assert_eq!(
+        space.size.width, customize.size.width,
+        "the space switcher keeps only its avatar"
+    );
+    let sidebar_width = cx.update(|_, cx| app.read(cx).sidebar_width());
+    assert_eq!(
+        new_workspace.right(),
+        px(sidebar_width - crate::app::constants::SIDEBAR_TITLE_ACTIONS_INSET),
+        "new workspace ends at the sidebar's edge"
+    );
+}
+
+#[gpui::test]
+#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
+fn pin_rounded_panes_rise_into_the_title_row_beside_the_window_controls_card(
+    cx: &mut TestAppContext,
+) {
+    forget_the_previous_pin();
+    cx.executor().allow_parking();
+    cx.update(|cx| {
+        cx.set_global(DisplayOnlyTerminals);
+        cx.set_global(FakeHost::default());
+    });
+    let (app, cx) = cx.add_window_view(|_, cx| PaneFlowApp::start(Startup::Conformance, cx));
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            let rounded = paneflow_config::schema::InterfaceStyle::Rounded;
+            app.cached_config.interface_style = Some(rounded);
+            crate::ui_primitives::interface_style::set_interface_style(rounded, cx);
+            let ws_id = next_workspace_id_in(None);
+            let terminal = cx.new(|cx| TerminalView::new(ws_id, cx));
+            let pane = app.create_pane(terminal, ws_id, cx);
+            let idx = app.add_workspace_in(Workspace::with_id(ws_id, "alpha", pane), None, cx);
+            app.select_workspace_through_model(idx, cx);
+        });
+    });
+    cx.run_until_parked();
+    let header = cx
+        .debug_bounds("pane-tab-bar")
+        .expect("the pane header is painted");
+    let card = cx
+        .debug_bounds("window-controls-card")
+        .expect("the window controls card is painted");
+    let top = px(crate::app::constants::ROUNDED_PANE_TOP);
+    assert_eq!(
+        header.top(),
+        top,
+        "the pane header rises to the window's top"
+    );
+    let viewport = cx.update(|window, _| window.viewport_size());
+    assert_eq!(
+        (card.top(), card.right()),
+        (px(0.), viewport.width),
+        "the card sits in the window's top right corner"
+    );
+    assert_eq!(
+        card.center().y,
+        header.center().y,
+        "the card's controls share the pane header's line"
+    );
+    assert_eq!(
+        header.size.height,
+        px(crate::app::constants::ROUNDED_PANE_HEADER_HEIGHT),
+        "a Rounded pane header is compact"
+    );
+    assert!(
+        card.left() > header.left() && header.right() < card.right(),
+        "the card covers the top pane's header end: {card:?} {header:?}"
+    );
+    let sidebar_band_center = (top + px(crate::app::constants::ROUNDED_PANE_HEADER_HEIGHT)) / 2.;
+    for selector in ["title-bar-main-menu-trigger", "sidebar-new-workspace"] {
+        let control = cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} is painted"));
+        assert_eq!(
+            control.center().y,
+            sidebar_band_center,
+            "{selector} centers in the band above the sidebar, as in Classic"
+        );
+    }
+    let tab = cx.debug_bounds("pane-tab-0").expect("the tab is painted");
+    let close = cx
+        .debug_bounds("pane-tab-close-0")
+        .expect("the selected tab's close button is painted");
+    assert!(
+        tab.size.width < px(208.),
+        "a short title keeps a short tab: {tab:?}"
+    );
+    assert_eq!(
+        (close.right(), close.center().y),
+        (tab.right() - px(4.), tab.center().y),
+        "the close button nests concentrically in the tab's rounded end"
+    );
+    let badge = cx
+        .debug_bounds("pane-tab-badge-0")
+        .expect("the tab badge is painted");
+    assert_eq!(
+        (badge.size.width, badge.size.height),
+        (px(18.), px(18.)),
+        "a Rounded tab wears the round badge"
+    );
+    assert_eq!(
+        (badge.left(), badge.center().y),
+        (tab.left() + px(3.), tab.center().y),
+        "the round badge nests concentrically in the tab's leading end"
+    );
+    let toggle = cx
+        .debug_bounds("toggle-diff-dock")
+        .expect("the dock toggle is painted");
+    assert!(
+        toggle.right() < card.left() && toggle.center().y == header.center().y,
+        "the dock toggle sits outside the card, on its line: {toggle:?} {card:?}"
+    );
+    assert_eq!(
+        tab.left() - header.left(),
+        tab.top() - header.top(),
+        "the first pane tab sits as far from the card's edge as from the header's top"
+    );
+    let centers: Vec<_> = [
+        "pane-btn-split-v",
+        "pane-btn-split-h",
+        "pane-btn-detach",
+        "toggle-diff-dock",
+    ]
+    .iter()
+    .map(|selector| {
+        cx.debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} is painted"))
+            .center()
+            .x
+    })
+    .collect();
+    let steps: Vec<_> = centers.windows(2).map(|pair| pair[1] - pair[0]).collect();
+    assert_eq!(
+        steps, [steps[0]; 3],
+        "the pane actions keep their rhythm up to the dock toggle: {centers:?}"
+    );
+    if cfg!(target_os = "windows") {
+        let close = cx
+            .debug_bounds("wc-close-r")
+            .expect("the close button is painted");
+        let border = crate::app::constants::WINDOW_CONTROLS_CARD_BORDER;
+        assert_eq!(
+            (close.top(), close.right(), close.bottom()),
+            (card.top(), card.right(), card.bottom() - border),
+            "the close button fills the card up to its border"
+        );
+    }
+    let band = crate::window_chrome::title_band::active().expect("the title band is active");
+    assert!(
+        px(band.trailing_inset) >= card.size.width,
+        "the header keeps {} px clear for a {:?} wide card",
+        band.trailing_inset,
+        card.size.width
+    );
+    cx.update(|_, cx| app.update(cx, |app, cx| app.toggle_diff_dock(cx)));
+    cx.run_until_parked();
+    let dock = cx
+        .debug_bounds("diff-dock-panel")
+        .expect("the dock is painted");
+    let header = cx
+        .debug_bounds("pane-tab-bar")
+        .expect("the pane header is painted");
+    let card = cx
+        .debug_bounds("window-controls-card")
+        .expect("the window controls card is painted");
+    assert_eq!(dock.top(), top, "the dock rises with the panes");
+    assert_eq!(header.top(), top, "the panes stay risen beside the dock");
+    assert!(
+        card.left() >= dock.left() && header.right() < card.left(),
+        "the card sits over the dock, clear of the pane: {card:?} {dock:?} {header:?}"
+    );
+    cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            app.toggle_diff_dock(cx);
+            let classic = paneflow_config::schema::InterfaceStyle::Classic;
+            app.cached_config.interface_style = Some(classic);
+            crate::ui_primitives::interface_style::set_interface_style(classic, cx);
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    let centers: Vec<_> = [
+        "pane-btn-split-v",
+        "pane-btn-split-h",
+        "pane-btn-detach",
+        "toggle-diff-dock",
+    ]
+    .iter()
+    .map(|selector| {
+        cx.debug_bounds(selector)
+            .unwrap_or_else(|| panic!("Classic: {selector} is painted"))
+            .center()
+            .x
+    })
+    .collect();
+    let steps: Vec<_> = centers.windows(2).map(|pair| pair[1] - pair[0]).collect();
+    assert_eq!(
+        steps, [steps[0]; 3],
+        "Classic: the pane actions keep their rhythm up to the dock toggle: {centers:?}"
+    );
+}
+
+#[gpui::test]
+#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
+fn pin_classic_tabs_are_compact_and_nest_their_card_badge(cx: &mut TestAppContext) {
+    forget_the_previous_pin();
+    cx.executor().allow_parking();
+    cx.update(|cx| {
+        cx.set_global(DisplayOnlyTerminals);
+        cx.set_global(FakeHost::default());
+    });
+    let (app, cx) = cx.add_window_view(|_, cx| PaneFlowApp::start(Startup::Conformance, cx));
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            let classic = paneflow_config::schema::InterfaceStyle::Classic;
+            app.cached_config.interface_style = Some(classic);
+            crate::ui_primitives::interface_style::set_interface_style(classic, cx);
+            let ws_id = next_workspace_id_in(None);
+            let terminal = cx.new(|cx| TerminalView::new(ws_id, cx));
+            let pane = app.create_pane(terminal, ws_id, cx);
+            let idx = app.add_workspace_in(Workspace::with_id(ws_id, "alpha", pane), None, cx);
+            app.select_workspace_through_model(idx, cx);
+        });
+    });
+    cx.run_until_parked();
+    let header = cx
+        .debug_bounds("pane-tab-bar")
+        .expect("the pane header is painted");
+    let tab = cx.debug_bounds("pane-tab-0").expect("the tab is painted");
+    let badge = cx
+        .debug_bounds("pane-tab-badge-0")
+        .expect("the tab badge is painted");
+    let close = cx
+        .debug_bounds("pane-tab-close-0")
+        .expect("the selected tab's close button is painted");
+    assert_eq!(
+        (tab.size.height, tab.center().y),
+        (px(28.), header.center().y),
+        "a Classic tab is compact and centered on the header"
+    );
+    assert!(
+        tab.size.width < px(208.),
+        "a short title keeps a short tab: {tab:?}"
+    );
+    assert_eq!(
+        (badge.size.width, badge.size.height),
+        (px(24.), px(20.)),
+        "a Classic tab keeps its card badge"
+    );
+    assert_eq!(
+        (badge.left(), badge.center().y),
+        (tab.left() + px(5.), tab.center().y),
+        "the card badge, whose art spills 1 px past its sides, sits as far from the tab's edge as from its top"
+    );
+    assert_eq!(
+        (close.right(), close.center().y),
+        (tab.right() - px(6.), tab.center().y),
+        "the close button nests concentrically in the tab's trailing corners"
+    );
+}
+
+#[gpui::test]
+#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
+fn pin_the_app_icon_opens_the_about_dialog_in_the_window_center(cx: &mut TestAppContext) {
+    forget_the_previous_pin();
+    cx.executor().allow_parking();
+    cx.update(|cx| {
+        cx.set_global(DisplayOnlyTerminals);
+        cx.set_global(FakeHost::default());
+    });
+    let (app, cx) = cx.add_window_view(|_, cx| PaneFlowApp::start(Startup::Conformance, cx));
+    cx.run_until_parked();
+    let app_icon = cx
+        .debug_bounds("title-bar-app-icon")
+        .expect("the app icon is painted");
+    cx.simulate_click(app_icon.center(), gpui::Modifiers::default());
+    cx.run_until_parked();
+    let dialog = cx
+        .debug_bounds("about-dialog")
+        .expect("a click on the app icon opens the About dialog");
+    let viewport = cx.update(|window, _| window.viewport_size());
+    let center = dialog.center();
+    assert!(
+        (center.x - viewport.width / 2.).abs() <= px(1.)
+            && (center.y - viewport.height / 2.).abs() <= px(1.),
+        "the dialog sits in the window's center: {dialog:?} in {viewport:?}"
+    );
+    assert_eq!(dialog.size.width, px(320.), "the dialog is compact");
+    let close = cx
+        .debug_bounds("about-close")
+        .expect("the close button is painted");
+    assert!(
+        close.right() < dialog.right() && close.top() > dialog.top() && close.center().x > center.x,
+        "the close button sits in the dialog's top right corner: {close:?} {dialog:?}"
+    );
+    let check = cx
+        .debug_bounds("about-check-updates")
+        .expect("the update button is painted");
+    assert!(
+        (check.center().x - center.x).abs() <= px(1.) && check.top() > center.y,
+        "the update button is centered under the text: {check:?} {dialog:?}"
+    );
+    cx.simulate_click(close.center(), gpui::Modifiers::default());
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("about-dialog").is_none(),
+        "the close button dismisses the dialog"
+    );
+    let toggle = cx
+        .debug_bounds("toggle-primary-sidebar")
+        .expect("the sidebar toggle is painted");
+    let sidebar_visible = cx.update(|_, cx| app.read(cx).primary_sidebar_visible);
+    cx.simulate_click(app_icon.center(), gpui::Modifiers::default());
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("about-dialog").is_some(),
+        "the app icon opens the dialog again"
+    );
+    cx.simulate_click(toggle.center(), gpui::Modifiers::default());
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("about-dialog").is_none(),
+        "a click outside the dialog dismisses it"
+    );
+    assert_eq!(
+        cx.update(|_, cx| app.read(cx).primary_sidebar_visible),
+        sidebar_visible,
+        "a click outside the dialog never reaches the control behind it"
+    );
+}
+
+#[gpui::test]
+#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
+fn pin_dock_tabs_wear_their_surface_badge(cx: &mut TestAppContext) {
+    forget_the_previous_pin();
+    cx.executor().allow_parking();
+    cx.update(|cx| {
+        cx.set_global(DisplayOnlyTerminals);
+        cx.set_global(FakeHost::default());
+    });
+    let folder = tempfile::tempdir().expect("a scratch folder");
+    let file = folder.path().join("main.rs");
+    std::fs::write(&file, "fn main() {}\n").expect("the file is written");
+    let (app, cx) = cx.add_window_view(|_, cx| PaneFlowApp::start(Startup::Conformance, cx));
+    cx.run_until_parked();
+    let kinds = cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            let ws_id = next_workspace_id_in(None);
+            let terminal = cx.new(|cx| TerminalView::new(ws_id, cx));
+            let pane = app.create_pane(terminal, ws_id, cx);
+            let idx = app.add_workspace_in(Workspace::with_id(ws_id, "alpha", pane), None, cx);
+            app.select_workspace_through_model(idx, cx);
+            app.open_diff_changes_tab(cx);
+            app.open_diff_file_tab(file.clone(), window, cx);
+            app.diff_dock
+                .diff_tabs
+                .push(crate::app::diff_dock::DiffDockTab::PendingFile);
+            app.diff_dock.diff_active_tab = 0;
+            app.diff_dock.picked = true;
+            if !app.diff_dock_visible() {
+                app.toggle_diff_dock(cx);
+            }
+            app.diff_dock
+                .diff_tabs
+                .iter()
+                .map(|tab| match tab {
+                    crate::app::diff_dock::DiffDockTab::Changes => "changes",
+                    crate::app::diff_dock::DiffDockTab::File(_) => "file",
+                    crate::app::diff_dock::DiffDockTab::PendingFile => "files",
+                    _ => "other",
+                })
+                .collect::<Vec<_>>()
+        })
+    });
+    cx.run_until_parked();
+    assert_eq!(kinds, ["changes", "file", "files"]);
+    let bounds = |cx: &mut VisualTestContext, selector: String| {
+        cx.debug_bounds(Box::leak(selector.into_boxed_str()))
+    };
+    for (index, kind) in kinds.iter().enumerate() {
+        let tab = bounds(cx, format!("diff-dock-tab-{index}"))
+            .unwrap_or_else(|| panic!("the {kind} tab is painted"));
+        let label = bounds(cx, format!("diff-dock-tab-label-{index}"))
+            .unwrap_or_else(|| panic!("the {kind} label is painted"));
+        let icon = bounds(cx, format!("diff-dock-tab-icon-{index}"));
+        if *kind == "file" {
+            let icon = icon.expect("an open file keeps its icon");
+            assert!(
+                icon.right() <= label.left(),
+                "the file icon leads its label: {icon:?} {label:?}"
+            );
+        } else {
+            let icon = icon.unwrap_or_else(|| panic!("the {kind} tab wears its tile badge"));
+            let badge = cx.update(|_, _| {
+                if crate::ui_primitives::interface_style::classic() {
+                    crate::pane::tab_badge_size()
+                } else {
+                    gpui::size(
+                        px(crate::pane::ROUND_TAB_BADGE_SIZE),
+                        px(crate::pane::ROUND_TAB_BADGE_SIZE),
+                    )
+                }
+            });
+            assert_eq!(
+                icon.size, badge,
+                "the {kind} badge has a terminal tab badge's size"
+            );
+            assert!(
+                icon.right() <= label.left() && icon.left() > tab.left(),
+                "the {kind} badge leads its label inside the tab: {icon:?} {label:?} {tab:?}"
+            );
+        }
+    }
+    for tile in [
+        "icons/tiles/git-changes.svg",
+        "icons/tiles/git-changes-dark.svg",
+        "icons/tiles/files.svg",
+        "icons/tiles/files-dark.svg",
+        "icons/tiles/round/git-changes.svg",
+        "icons/tiles/round/git-changes-dark.svg",
+        "icons/tiles/round/files.svg",
+        "icons/tiles/round/files-dark.svg",
+    ] {
+        assert!(
+            <crate::assets::Assets as rust_embed::RustEmbed>::get(tile).is_some(),
+            "{tile} is embedded"
+        );
+    }
+    for style in [
+        paneflow_config::schema::InterfaceStyle::Rounded,
+        paneflow_config::schema::InterfaceStyle::Classic,
+    ] {
+        cx.update(|_, cx| {
+            app.update(cx, |app, cx| {
+                app.cached_config.interface_style = Some(style);
+                crate::ui_primitives::interface_style::set_interface_style(style, cx);
+                app.diff_dock.diff_active_tab = 1;
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        let pane_header = cx
+            .debug_bounds("pane-tab-bar")
+            .expect("the pane header is painted");
+        let pane_tab = cx
+            .debug_bounds("pane-tab-0")
+            .expect("the pane tab is painted");
+        let dock_header = cx
+            .debug_bounds("diff-dock-tab-bar")
+            .expect("the dock tab bar is painted");
+        let dock_tab = cx
+            .debug_bounds("diff-dock-tab-0")
+            .expect("the dock tab is painted");
+        assert_eq!(
+            (dock_header.top(), dock_header.size.height),
+            (pane_header.top(), pane_header.size.height),
+            "{style:?}: the dock tab bar matches the pane header"
+        );
+        assert_eq!(
+            (dock_tab.center().y, dock_tab.size.height),
+            (pane_tab.center().y, pane_tab.size.height),
+            "{style:?}: a dock tab shares the pane tab's line"
+        );
+        let first_tab = cx
+            .debug_bounds("diff-dock-tab-0")
+            .expect("the first dock tab is painted");
+        let above = first_tab.top() - dock_header.top();
+        let below = dock_header.bottom() - first_tab.bottom();
+        assert_eq!(
+            above, below,
+            "{style:?}: the dock tabs center in a bar with no divider under it"
+        );
+        if style == paneflow_config::schema::InterfaceStyle::Rounded {
+            assert_eq!(
+                first_tab.left() - dock_header.left(),
+                above,
+                "{style:?}: the first dock tab sits as far from the card's edge as from its top"
+            );
+            let centers: Vec<_> = [
+                "diff-dock-tab-new",
+                "diff-dock-agent-sessions",
+                "diff-dock-maximize",
+                "toggle-diff-dock",
+            ]
+            .iter()
+            .map(|selector| {
+                cx.debug_bounds(selector)
+                    .unwrap_or_else(|| panic!("{selector} is painted"))
+                    .center()
+                    .x
+            })
+            .collect();
+            let steps: Vec<_> = centers.windows(2).map(|pair| pair[1] - pair[0]).collect();
+            assert_eq!(
+                steps, [steps[0]; 3],
+                "the dock actions keep their rhythm up to the dock toggle: {centers:?}"
+            );
+            cx.update(|_, cx| {
+                app.update(cx, |app, cx| {
+                    app.diff_dock.diff_active_tab = 0;
+                    cx.notify();
+                })
+            });
+            cx.run_until_parked();
+            let card = cx
+                .debug_bounds("window-controls-card")
+                .expect("the window controls card is painted");
+            let options = cx
+                .debug_bounds("diff-dock-options")
+                .expect("the Changes toolbar options button is painted");
+            assert!(
+                options.right() > card.left(),
+                "the options button sits under the card's span: {options:?} {card:?}"
+            );
+            assert!(
+                options.top() >= card.bottom(),
+                "the Changes toolbar clears the window controls card: {options:?} {card:?}"
+            );
+            for file_tab in [1, 2] {
+                cx.update(|_, cx| {
+                    app.update(cx, |app, cx| {
+                        app.diff_dock.diff_active_tab = file_tab;
+                        cx.notify();
+                    })
+                });
+                cx.run_until_parked();
+                let header = cx
+                    .debug_bounds("diff-dock-file-header")
+                    .unwrap_or_else(|| panic!("tab {file_tab}: the file header is painted"));
+                assert_eq!(
+                    header.top(),
+                    card.bottom(),
+                    "tab {file_tab}: the file header starts below the card, like the Changes toolbar"
+                );
+            }
+        }
+        for selector in [
+            "diff-dock-tab-new",
+            "diff-dock-agent-sessions",
+            "diff-dock-maximize",
+        ] {
+            let button = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{style:?}: {selector} is painted"));
+            assert_eq!(
+                button.center().y,
+                first_tab.center().y,
+                "{style:?}: {selector} shares the tabs' line"
+            );
+        }
+    }
 }
 
 fn open_menus(

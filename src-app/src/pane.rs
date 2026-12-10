@@ -104,9 +104,7 @@ pub(crate) enum CardShape {
 impl From<crate::layout::CardFrame> for CardShape {
     fn from(frame: crate::layout::CardFrame) -> Self {
         match frame {
-            crate::layout::CardFrame::Card => {
-                Self::Squircle(crate::app::constants::PANE_CARD_RADIUS)
-            }
+            crate::layout::CardFrame::Card => Self::Squircle(crate::app::constants::PANE_RADIUS),
             crate::layout::CardFrame::Flush(edges) => Self::Flush(edges),
             crate::layout::CardFrame::Morph { outer, comfort } => Self::Morph {
                 radii: crate::layout::morph_corners(outer, comfort),
@@ -183,14 +181,14 @@ impl CardShape {
 
     pub(crate) fn tab_chip_radius(self) -> Option<Pixels> {
         if crate::ui_primitives::interface_style::classic() {
-            return Some(crate::ui_primitives::interface_style::CLASSIC_CONTROL);
+            return Some(px(CLASSIC_TAB_RADIUS));
         }
-        let compact = crate::app::constants::PANEL_CORNER_RADIUS - px(UNIFIED_TAB_BAR_INSET);
+        let compact = crate::app::constants::PANEL_CORNER_RADIUS - px(ROUNDED_TAB_VERTICAL_INSET);
         match self {
             Self::Squircle(_) => None,
             Self::Flush(_) => Some(compact),
             Self::Morph { comfort, .. } => {
-                Some(compact + (px(UNIFIED_TAB_HEIGHT / 2.) - compact) * comfort)
+                Some(compact + (px(unified_tab_height() / 2.) - compact) * comfort)
             }
         }
     }
@@ -255,7 +253,130 @@ const UNFOCUSED_PANE_TITLE_ALPHA: f32 = 0.65;
 const PANE_DIM_EPSILON: f32 = 0.002;
 const OVERLAY_MARGIN: f32 = 8.0;
 const UNIFIED_TAB_BAR_INSET: f32 = 6.0;
-const UNIFIED_TAB_HEIGHT: f32 = 32.0;
+pub(crate) const ROUNDED_TAB_VERTICAL_INSET: f32 = 4.0;
+
+pub(crate) fn unified_tab_bar_inset() -> f32 {
+    crate::ui_primitives::interface_style::pick(ROUNDED_TAB_VERTICAL_INSET, UNIFIED_TAB_BAR_INSET)
+}
+
+fn unified_tab_height() -> f32 {
+    crate::ui_primitives::interface_style::pick(
+        crate::app::constants::ROUNDED_PANE_HEADER_HEIGHT - 2. * ROUNDED_TAB_VERTICAL_INSET,
+        TAB_BADGE_HEIGHT + 2. * (CLASSIC_TAB_BADGE_INSET + UNIFIED_TAB_BORDER_WIDTH),
+    )
+}
+const CLASSIC_TAB_BADGE_INSET: f32 = 3.0;
+const TAB_BADGE_ART_SIDE_SPILL: f32 = 1.0;
+const CLASSIC_TAB_BADGE_LEADING_INSET: f32 = CLASSIC_TAB_BADGE_INSET + TAB_BADGE_ART_SIDE_SPILL;
+const CLASSIC_TAB_GAP: f32 = 8.0;
+const CLASSIC_TAB_CLOSE_RADIUS: f32 = 4.0;
+const CLASSIC_TAB_RADIUS: f32 =
+    TAB_BADGE_RADIUS + CLASSIC_TAB_BADGE_INSET + UNIFIED_TAB_BORDER_WIDTH;
+const CLASSIC_TAB_CLOSE_INSET: f32 =
+    CLASSIC_TAB_RADIUS - CLASSIC_TAB_CLOSE_RADIUS - UNIFIED_TAB_BORDER_WIDTH;
+const ROUNDED_TAB_EDGE_INSET: f32 = 3.0;
+const ROUNDED_TAB_GAP: f32 = 8.0;
+pub(crate) const ROUNDED_TAB_BADGE_WIDTH: f32 = 20.0;
+pub(crate) const ROUNDED_TAB_BADGE_HEIGHT: f32 = 16.0;
+pub(crate) const ROUND_TAB_BADGE_SIZE: f32 = 18.0;
+const ROUND_TAB_BADGE_INSET: f32 = 2.0;
+const ROUND_BADGES: &[(&str, &str)] = &[
+    (
+        "icons/tiles/git-changes.svg",
+        "icons/tiles/round/git-changes.svg",
+    ),
+    (
+        "icons/tiles/git-changes-dark.svg",
+        "icons/tiles/round/git-changes-dark.svg",
+    ),
+    ("icons/tiles/files.svg", "icons/tiles/round/files.svg"),
+    (
+        "icons/tiles/files-dark.svg",
+        "icons/tiles/round/files-dark.svg",
+    ),
+    ("icons/tiles/shell.svg", "icons/tiles/round/shell.svg"),
+    (
+        "icons/tiles/shell-dark.svg",
+        "icons/tiles/round/shell-dark.svg",
+    ),
+    (
+        "icons/tiles/claude-code.svg",
+        "icons/tiles/round/claude-code.svg",
+    ),
+    (
+        "icons/tiles/claude-code-dark.svg",
+        "icons/tiles/round/claude-code-dark.svg",
+    ),
+    ("icons/tiles/codex.svg", "icons/tiles/round/codex.svg"),
+    (
+        "icons/tiles/codex-dark.svg",
+        "icons/tiles/round/codex-dark.svg",
+    ),
+    ("icons/tiles/opencode.svg", "icons/tiles/round/opencode.svg"),
+    (
+        "icons/tiles/opencode-dark.svg",
+        "icons/tiles/round/opencode-dark.svg",
+    ),
+    ("icons/tiles/amp.svg", "icons/tiles/round/amp.svg"),
+    ("icons/tiles/amp-dark.svg", "icons/tiles/round/amp-dark.svg"),
+    (
+        "icons/tiles/antigravity.svg",
+        "icons/tiles/round/antigravity.svg",
+    ),
+    (
+        "icons/tiles/antigravity-dark.svg",
+        "icons/tiles/round/antigravity-dark.svg",
+    ),
+    ("icons/tiles/droid.svg", "icons/tiles/round/droid.svg"),
+    (
+        "icons/tiles/droid-dark.svg",
+        "icons/tiles/round/droid-dark.svg",
+    ),
+    ("icons/tiles/fx.svg", "icons/tiles/round/fx.svg"),
+    ("icons/tiles/fx-dark.svg", "icons/tiles/round/fx-dark.svg"),
+    ("icons/tiles/gemini.svg", "icons/tiles/round/gemini.svg"),
+    (
+        "icons/tiles/gemini-dark.svg",
+        "icons/tiles/round/gemini-dark.svg",
+    ),
+    ("icons/tiles/copilot.svg", "icons/tiles/round/copilot.svg"),
+    (
+        "icons/tiles/copilot-dark.svg",
+        "icons/tiles/round/copilot-dark.svg",
+    ),
+    ("icons/tiles/grok.svg", "icons/tiles/round/grok.svg"),
+    (
+        "icons/tiles/grok-dark.svg",
+        "icons/tiles/round/grok-dark.svg",
+    ),
+    ("icons/tiles/hermes.svg", "icons/tiles/round/hermes.svg"),
+    (
+        "icons/tiles/hermes-dark.svg",
+        "icons/tiles/round/hermes-dark.svg",
+    ),
+];
+const ROUND_DRAWN_BADGES: &[(&str, &str, &str)] = &[
+    (
+        "com.muse.code",
+        "icons/tiles/round/muse-code.svg",
+        "icons/tiles/round/muse-code-dark.svg",
+    ),
+    (
+        "ai.openclaw.cli",
+        "icons/tiles/round/openclaw.svg",
+        "icons/tiles/round/openclaw-dark.svg",
+    ),
+    (
+        "ai.opencode.cli",
+        "icons/tiles/round/opencode.svg",
+        "icons/tiles/round/opencode-dark.svg",
+    ),
+    (
+        "dev.mariozechner.pi",
+        "icons/tiles/round/pi.svg",
+        "icons/tiles/round/pi-dark.svg",
+    ),
+];
 const UNIFIED_TAB_WIDTH: f32 = 208.0;
 const UNIFIED_TAB_MIN_WIDTH: f32 = 96.0;
 const UNIFIED_TAB_ICON_ONLY_INSET: f32 = 10.0;
@@ -345,9 +466,63 @@ fn badge_art(agent: Option<crate::agent_launcher::TerminalAgent>, light: bool) -
 }
 
 pub(crate) fn tab_badge(agent: Option<crate::agent_launcher::TerminalAgent>) -> AnyElement {
-    sized_badge(
-        agent,
-        pane_colors().base.l > 0.5,
+    let light = pane_colors().base.l > 0.5;
+    if let Some(path) = round_tab_badge(agent, light) {
+        return round_badge(path);
+    }
+    sized_badge(agent, light, tab_badge_size())
+}
+
+pub(crate) fn tile_tab_badge(light_tile: &'static str, dark_tile: &'static str) -> AnyElement {
+    let light = pane_colors().base.l > 0.5;
+    let tile = if light { light_tile } else { dark_tile };
+    let round = (!crate::ui_primitives::interface_style::classic())
+        .then(|| {
+            ROUND_BADGES
+                .iter()
+                .find(|(square, _)| *square == tile)
+                .map(|(_, round)| *round)
+        })
+        .flatten();
+    match round {
+        Some(path) => round_badge(path),
+        None => icon_badge(tile, light, tab_badge_size(), gpui::size(1., 1.)),
+    }
+}
+
+fn round_badge(path: &'static str) -> AnyElement {
+    div()
+        .flex_none()
+        .size(px(ROUND_TAB_BADGE_SIZE))
+        .child(crate::device_svg::stretched_device_svg(
+            path,
+            gpui::size(1., 1.),
+        ))
+        .into_any_element()
+}
+
+pub(crate) fn round_tab_badge(
+    agent: Option<crate::agent_launcher::TerminalAgent>,
+    light: bool,
+) -> Option<&'static str> {
+    if crate::ui_primitives::interface_style::classic() {
+        return None;
+    }
+    match badge_art(agent, light) {
+        BadgeArt::Tile(tile) => ROUND_BADGES
+            .iter()
+            .find(|(square, _)| *square == tile)
+            .map(|(_, round)| *round),
+        BadgeArt::Drawn(agent) => ROUND_DRAWN_BADGES
+            .iter()
+            .find(|(id, _, _)| *id == agent.runtime().id)
+            .map(|(_, light_art, dark_art)| if light { *light_art } else { *dark_art }),
+    }
+}
+
+pub(crate) fn tab_badge_size() -> gpui::Size<Pixels> {
+    crate::ui_primitives::interface_style::pick(
+        gpui::size(px(ROUNDED_TAB_BADGE_WIDTH), px(ROUNDED_TAB_BADGE_HEIGHT)),
         gpui::size(px(TAB_BADGE_WIDTH), px(TAB_BADGE_HEIGHT)),
     )
 }
@@ -435,9 +610,9 @@ pub(crate) fn unified_tab_chip(
     let ui = pane_colors();
     let light = ui.base.l > 0.5;
     let active_border = if light {
-        ui.accent.opacity(0.14)
+        gpui::black().opacity(0.08)
     } else {
-        ui.text.opacity(0.12)
+        gpui::white().opacity(0.08)
     };
     let (active_bg, hover_bg) = if light {
         (ui.card, ui.text.opacity(0.05))
@@ -447,22 +622,25 @@ pub(crate) fn unified_tab_chip(
             crate::app::constants::sidebar_tab_hover_background(),
         )
     };
-    let active_shadow = if light {
-        gpui::BoxShadow::new(px(0.), px(1.), gpui::black().opacity(0.10)).blur_radius(px(3.))
-    } else {
-        gpui::BoxShadow::new(px(0.), px(1.), gpui::black().opacity(0.24)).blur_radius(px(2.))
-    };
     div()
         .id(id)
         .group(group)
         .flex_none()
-        .h(px(UNIFIED_TAB_HEIGHT))
+        .h(px(unified_tab_height()))
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(10.))
-        .pl(px(12.))
-        .pr(px(8.))
+        .map(|chip| {
+            if crate::ui_primitives::interface_style::classic() {
+                chip.gap(px(CLASSIC_TAB_GAP))
+                    .pl(px(CLASSIC_TAB_BADGE_LEADING_INSET))
+                    .pr(px(CLASSIC_TAB_CLOSE_INSET))
+            } else {
+                chip.gap(px(ROUNDED_TAB_GAP))
+                    .pl(px(ROUND_TAB_BADGE_INSET))
+                    .pr(px(ROUNDED_TAB_EDGE_INSET))
+            }
+        })
         .map(|chip| match radius {
             Some(radius) => chip.rounded(radius),
             None => chip.rounded_full(),
@@ -471,9 +649,7 @@ pub(crate) fn unified_tab_chip(
         .border_color(gpui::transparent_black())
         .cursor(gpui::CursorStyle::Arrow)
         .when(active, |chip| {
-            chip.bg(active_bg)
-                .border_color(active_border)
-                .shadow(vec![active_shadow])
+            chip.bg(active_bg).border_color(active_border)
         })
         .when(!active, |chip| chip.hover(|style| style.bg(hover_bg)))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -504,7 +680,7 @@ pub(crate) fn unified_tab_icon(path: &'static str, color: Hsla) -> AnyElement {
 
 pub(crate) fn unified_tab_label(color: Hsla) -> gpui::Div {
     div()
-        .flex_1()
+        .flex_initial()
         .min_w_0()
         .text_ellipsis()
         .whitespace_nowrap()
@@ -576,7 +752,7 @@ pub(crate) fn tab_close_button(
             if pill {
                 button.rounded_full()
             } else {
-                button.rounded(px(4.))
+                button.rounded(px(CLASSIC_TAB_CLOSE_RADIUS))
             }
         })
         .hover(|style| style.bg(ui.text.opacity(0.12)))
@@ -880,6 +1056,7 @@ pub struct Pane {
     shimmer_drawn: Cell<bool>,
     shimmer_ticker: Option<gpui::Task<()>>,
     tab_bar_width: Rc<Cell<f32>>,
+    tab_bar_right: Rc<Cell<f32>>,
     tab_strip_width: Rc<Cell<f32>>,
     tab_bar_identity_width: Rc<Cell<f32>>,
     tab_bar_actions_width: Rc<Cell<f32>>,
@@ -945,6 +1122,7 @@ impl Pane {
             shimmer_drawn: Cell::new(false),
             shimmer_ticker: None,
             tab_bar_width: Rc::new(Cell::new(0.)),
+            tab_bar_right: Rc::new(Cell::new(0.)),
             tab_strip_width: Rc::new(Cell::new(0.)),
             tab_bar_identity_width: Rc::new(Cell::new(0.)),
             tab_bar_actions_width: Rc::new(Cell::new(0.)),
@@ -1138,10 +1316,9 @@ impl Pane {
             return None;
         }
         let outer = match self.card_frame {
-            crate::layout::CardFrame::Card => gpui::Edges::default(),
-            crate::layout::CardFrame::Flush(_) | crate::layout::CardFrame::Morph { .. } => {
-                self.grid_edges
-            }
+            crate::layout::CardFrame::Card
+            | crate::layout::CardFrame::Flush(_)
+            | crate::layout::CardFrame::Morph { .. } => self.grid_edges,
         };
         crate::window_chrome::title_band::active().map(|band| band.header_slot(outer))
     }
@@ -1438,6 +1615,10 @@ impl Pane {
         let hover_background = crate::app::constants::sidebar_tab_hover_background();
         let button = div()
             .id(id.clone())
+            .debug_selector({
+                let id = id.clone();
+                move || id.to_string()
+            })
             .accessible_control(gpui::accesskit::Role::Button, label)
             .flex()
             .flex_none()
@@ -1890,11 +2071,24 @@ impl Pane {
         let (pad_left, pad_right) = if !unified {
             (SECTION_PX, SECTION_PX)
         } else if let Some(slot) = band_slot {
-            (UNIFIED_TAB_BAR_INSET + slot.leading, 2. + slot.trailing)
+            let bar_right = self.tab_bar_right.get();
+            let trailing =
+                if slot.trailing > 0. && slot.trailing_controls_left > 0. && bar_right > 0. {
+                    (crate::window_chrome::title_band::actions_trailing_inset(
+                        slot.trailing_controls_left,
+                        bar_right,
+                        ACTION_BUTTON_SIZE,
+                        HEADER_GAP,
+                    ) - SECTION_PX)
+                        .max(0.)
+                } else {
+                    2. + slot.trailing
+                };
+            (unified_tab_bar_inset() + slot.leading, trailing)
         } else if detached {
             (0., 2.)
         } else {
-            (UNIFIED_TAB_BAR_INSET, 2.)
+            (unified_tab_bar_inset(), 2.)
         };
         let fit = if unified && self.tab_bar_width.get() > 0. {
             let reattach_width = if detached {
@@ -1980,10 +2174,10 @@ impl Pane {
             let group = SharedString::from(format!("pane-{pane_id}-tab-{index}-group"));
             let chip_id = SharedString::from(format!("pane-{pane_id}-tab-{index}"));
             let chip = if unified {
-                let chip = unified_tab_chip(chip_id, group.clone(), active, chip_radius);
+                let chip = unified_tab_chip(chip_id, group.clone(), active, chip_radius)
+                    .debug_selector(move || format!("pane-tab-{index}"));
                 if fit.label {
-                    chip.w(px(UNIFIED_TAB_WIDTH))
-                        .max_w_full()
+                    chip.max_w(px(UNIFIED_TAB_WIDTH))
                         .min_w(px(UNIFIED_TAB_MIN_WIDTH))
                 } else {
                     chip.w(px(UNIFIED_TAB_ICON_ONLY_WIDTH))
@@ -2043,9 +2237,11 @@ impl Pane {
                 }))
                 .delayed_tooltip(crate::ui_primitives::text_tooltip(full_title))
                 .child(match (unified, surface) {
-                    (true, PaneSurface::Terminal(terminal)) => {
-                        tab_badge(terminal.read(cx).terminal.detected_agent)
-                    }
+                    (true, PaneSurface::Terminal(terminal)) => div()
+                        .flex_none()
+                        .debug_selector(move || format!("pane-tab-badge-{index}"))
+                        .child(tab_badge(terminal.read(cx).terminal.detected_agent))
+                        .into_any_element(),
                     (true, _) => unified_tab_icon(surface.kind_icon(), ui.muted),
                     (false, _) => svg()
                         .size(px(TAB_ICON_SIZE))
@@ -2056,7 +2252,11 @@ impl Pane {
                 })
                 .children(fit.label.then(|| {
                     if unified {
-                        unified_tab_label(text).child(title.clone())
+                        unified_tab_label(text)
+                            .when(!active, |label| {
+                                label.group_hover(group.clone(), |style| style.text_color(ui.text))
+                            })
+                            .child(title.clone())
                     } else {
                         div()
                             .flex_none()
@@ -2074,7 +2274,10 @@ impl Pane {
                         unified && chip_radius.is_none(),
                         &title,
                     )
-                    .map(|button| hide_until_hover(button, &group))
+                    .debug_selector(move || format!("pane-tab-close-{index}"))
+                    .when(!(unified && active), |button| {
+                        hide_until_hover(button, &group)
+                    })
                     .on_activate(cx.listener(move |this, _: &ClickEvent, _window, cx| {
                         this.close_surface(index, cx);
                         cx.stop_propagation();
@@ -2103,15 +2306,16 @@ impl Pane {
 
         let mut bar = div()
             .id("pane-tab-bar")
+            .debug_selector(|| "pane-tab-bar".into())
             .flex()
             .flex_none()
             .flex_row()
             .items_center()
             .w_full()
             .h(px(if unified {
-                band_slot.map_or(UNIFIED_TAB_HEIGHT + 2. * UNIFIED_TAB_BAR_INSET, |slot| {
-                    slot.height
-                })
+                band_slot
+                    .and_then(|slot| slot.height)
+                    .unwrap_or(crate::app::constants::pane_header_height())
             } else {
                 TAB_BAR_HEIGHT + TAB_BAR_BOTTOM_INSET
             }))
@@ -2121,7 +2325,8 @@ impl Pane {
             .gap(px(TAB_BAR_GAP))
             .relative()
             .overflow_hidden()
-            .child(width_probe(self.tab_bar_width.clone()));
+            .child(width_probe(self.tab_bar_width.clone()))
+            .child(right_edge_probe(self.tab_bar_right.clone()));
 
         if unified && self.is_detached() {
             bar = bar.child(
@@ -2679,6 +2884,20 @@ pub(crate) fn keep_active_tab_in_view(
     .absolute()
     .inset_0()
     .into_any_element()
+}
+
+fn right_edge_probe(right: Rc<Cell<f32>>) -> impl IntoElement {
+    gpui::canvas(
+        move |bounds, window, _| {
+            let measured = f32::from(bounds.right());
+            if right.replace(measured) != measured {
+                window.request_animation_frame();
+            }
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .inset_0()
 }
 
 fn width_probe(width: Rc<Cell<f32>>) -> impl IntoElement {
@@ -3253,6 +3472,36 @@ mod tests {
     }
 
     #[test]
+    fn every_agent_and_the_shell_wear_an_embedded_round_badge() {
+        use crate::ui_primitives::interface_style::{Shape, scoped};
+        scoped(Shape::Rounded, || {
+            let agents = crate::agent_launcher::TerminalAgent::all()
+                .map(Some)
+                .chain([None]);
+            for agent in agents {
+                for light in [true, false] {
+                    let round = super::round_tab_badge(agent, light)
+                        .unwrap_or_else(|| panic!("{agent:?} has no round badge"));
+                    let asset = crate::assets::Assets::get(round)
+                        .unwrap_or_else(|| panic!("`{round}` is not embedded"));
+                    assert!(asset.data.starts_with(b"<svg"), "{round}");
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn a_comfortable_pane_card_rounds_its_corners_at_eight_pixels() {
+        let shape = super::CardShape::from(crate::layout::CardFrame::Card);
+        assert!(
+            matches!(shape, super::CardShape::Squircle(radius) if radius == gpui::px(8.)),
+            "a pane card keeps a tight corner"
+        );
+        let morph = crate::layout::morph_corners(gpui::Edges::default(), 1.0);
+        assert_eq!(morph, gpui::Corners::all(gpui::px(8.)));
+    }
+
+    #[test]
     fn the_drop_veil_nests_concentrically_inside_a_comfortable_card() {
         let card = super::CardShape::Squircle(crate::app::constants::PANE_CARD_RADIUS);
         assert_eq!(
@@ -3275,7 +3524,7 @@ mod tests {
             .tab_chip_radius()
             .unwrap();
         assert_eq!(
-            radius + gpui::px(super::UNIFIED_TAB_BAR_INSET),
+            radius + gpui::px(super::ROUNDED_TAB_VERTICAL_INSET),
             crate::app::constants::PANEL_CORNER_RADIUS
         );
         assert_eq!(
@@ -3285,8 +3534,8 @@ mod tests {
     }
 
     #[test]
-    fn a_classic_tab_takes_the_classic_control_radius_whatever_the_frame() {
-        use crate::ui_primitives::interface_style::{CLASSIC_CONTROL, Shape, scoped};
+    fn a_classic_tab_rounds_concentrically_around_its_card_badge_whatever_the_frame() {
+        use crate::ui_primitives::interface_style::{Shape, scoped};
         scoped(Shape::Classic, || {
             for shape in [
                 super::CardShape::Flush(gpui::Edges::default()),
@@ -3296,7 +3545,19 @@ mod tests {
                     comfort: 0.5,
                 },
             ] {
-                assert_eq!(shape.tab_chip_radius(), Some(CLASSIC_CONTROL));
+                assert_eq!(
+                    shape.tab_chip_radius(),
+                    Some(gpui::px(
+                        super::TAB_BADGE_RADIUS
+                            + super::CLASSIC_TAB_BADGE_INSET
+                            + super::UNIFIED_TAB_BORDER_WIDTH
+                    ))
+                );
+                assert_eq!(
+                    super::unified_tab_height(),
+                    super::TAB_BADGE_HEIGHT
+                        + 2. * (super::CLASSIC_TAB_BADGE_INSET + super::UNIFIED_TAB_BORDER_WIDTH)
+                );
             }
         });
     }

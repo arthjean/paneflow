@@ -10,6 +10,7 @@ pub(crate) mod preview;
 mod render;
 #[cfg(test)]
 pub(crate) use render::render_diff_header_icon_button;
+pub(crate) use render::{DOCK_ACTION_GAP, DOCK_ACTION_SIZE};
 mod revert;
 mod surface_picker;
 mod tab_menu;
@@ -474,6 +475,7 @@ impl PaneFlowApp {
         let fills_panel = self.diff_dock_fills_panel();
         let card_background = self.diff_dock_card_background(ui);
         let in_title_bar = self.diff_dock.title_bar_zone_left.is_some();
+        let toolbar_clearance = self.diff_dock.toolbar_clearance;
         let header = (!in_title_bar).then(|| {
             render_diff_tab_strip(
                 &tabs,
@@ -483,10 +485,12 @@ impl PaneFlowApp {
                 !self.diff_dock.closed_files.is_empty(),
                 maximized,
                 false,
+                self.diff_dock.header_trailing_inset,
                 frame,
                 card_background,
                 &self.diff_dock.tab_scroll,
                 &self.diff_dock.tab_strip_width,
+                &self.diff_dock.tab_bar_edges,
                 ui,
                 cx,
             )
@@ -625,7 +629,13 @@ impl PaneFlowApp {
                 panel.child(render_diff_resize_handle(width, max_width, frame, ui, cx))
             })
             .children(header)
-            .children(toolbar)
+            .children(toolbar.map(|toolbar| {
+                div()
+                    .flex_none()
+                    .w_full()
+                    .pt(px(toolbar_clearance))
+                    .child(toolbar)
+            }))
             .child(body)
             .when(!in_title_bar, |panel| {
                 panel.child(dock_card_border(frame, card_background, ui))
@@ -654,10 +664,12 @@ impl PaneFlowApp {
             !self.diff_dock.closed_files.is_empty(),
             self.diff_dock.maximized.is_some(),
             true,
+            0.,
             crate::layout::CardFrame::Flush(gpui::Edges::default()),
             self.diff_dock_card_background(ui),
             &self.diff_dock.tab_scroll,
             &self.diff_dock.tab_strip_width,
+            &self.diff_dock.tab_bar_edges,
             ui,
             cx,
         ))
@@ -678,6 +690,7 @@ impl PaneFlowApp {
         let fills_panel = self.diff_dock_fills_panel();
         let card_background = self.diff_dock_card_background(ui);
         div()
+            .debug_selector(|| "diff-dock-panel".into())
             .relative()
             .map(|panel| {
                 if fills_panel {

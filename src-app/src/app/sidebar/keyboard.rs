@@ -242,7 +242,6 @@ impl PaneFlowApp {
             || self.sidebar_customize_menu_open
             || self.sidebar_new_tab_menu_open
             || self.sidebar_space_menu_open
-            || self.agents_display_menu_open
             || self.sidebar_selection.menu().is_some()
     }
 

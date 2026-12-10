@@ -13,19 +13,15 @@ pub(crate) const AUTOMATIONS_URL: &str = "https://paneflow.dev/docs/scripting";
 pub(crate) const TROUBLESHOOTING_URL: &str = "https://paneflow.dev/docs/troubleshooting";
 
 #[derive(Clone, Copy)]
-enum FilesMenuAction {
+enum MainMenuAction {
     NewWorkspace,
     Settings,
-}
-
-#[derive(Clone, Copy)]
-enum HelpMenuAction {
     Documentation,
     WhatsNew,
-    CheckForUpdates,
     Automations,
     Troubleshooting,
     SystemInfo,
+    CheckForUpdates,
     About,
 }
 
@@ -67,98 +63,142 @@ impl PaneFlowApp {
         self.open_external_url(url.to_string(), cx);
     }
 
-    pub(crate) fn render_title_bar_files_menu(
+    pub(crate) fn render_title_bar_menu(
         &self,
         anchor: Point<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let menu = ActionMenu::new()
-            .item(
-                MenuItem::new("New Workspace", FilesMenuAction::NewWorkspace)
-                    .icon(icon::NEW_WORKSPACE)
-                    .mnemonic('n'),
-            )
-            .item(
-                MenuItem::new("Settings", FilesMenuAction::Settings)
-                    .icon(icon::SETTINGS)
-                    .mnemonic('s'),
-            );
         let handlers = self.menu_handlers(
             cx,
-            |this, action: &FilesMenuAction, window, cx| {
-                this.title_bar_files_menu_open = None;
+            |this, action: &MainMenuAction, window, cx| {
+                this.title_bar_menu_open = None;
                 match action {
-                    FilesMenuAction::NewWorkspace => this.create_workspace_with_picker(window, cx),
-                    FilesMenuAction::Settings => this.open_settings_window(window, cx),
-                }
-            },
-            |this| this.title_bar_files_menu_open = None,
-        );
-        anchored_menu("title-bar-files-menu", menu, anchor, handlers, window, cx)
-    }
-
-    pub(crate) fn render_title_bar_help_menu(
-        &self,
-        anchor: Point<Pixels>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let menu = ActionMenu::new()
-            .item(
-                MenuItem::new("Paneflow Documentation", HelpMenuAction::Documentation)
-                    .icon(icon::DOCUMENTATION)
-                    .mnemonic('d'),
-            )
-            .item(
-                MenuItem::new("What's New", HelpMenuAction::WhatsNew)
-                    .icon(icon::WHATS_NEW)
-                    .mnemonic('w'),
-            )
-            .item(
-                MenuItem::new("Check for Updates…", HelpMenuAction::CheckForUpdates)
-                    .icon(icon::UPDATE)
-                    .mnemonic('u'),
-            )
-            .item(
-                MenuItem::new("Automations", HelpMenuAction::Automations)
-                    .icon(icon::AUTOMATIONS)
-                    .mnemonic('a'),
-            )
-            .item(
-                MenuItem::new("Troubleshooting", HelpMenuAction::Troubleshooting)
-                    .icon(icon::TROUBLESHOOTING)
-                    .mnemonic('t'),
-            )
-            .item(
-                MenuItem::new("System Info…", HelpMenuAction::SystemInfo)
-                    .icon(icon::SYSTEM_INFO)
-                    .mnemonic('i'),
-            )
-            .separator()
-            .item(
-                MenuItem::new("About Paneflow", HelpMenuAction::About)
-                    .icon(icon::ABOUT)
-                    .mnemonic('b'),
-            );
-        let handlers = self.menu_handlers(
-            cx,
-            |this, action: &HelpMenuAction, window, cx| {
-                this.title_bar_help_menu_open = None;
-                match action {
-                    HelpMenuAction::Documentation => this.open_help_url(DOCUMENTATION_URL, cx),
-                    HelpMenuAction::WhatsNew => this.open_help_url(RELEASES_URL, cx),
-                    HelpMenuAction::CheckForUpdates => this.request_update_check(cx),
-                    HelpMenuAction::Automations => this.open_help_url(AUTOMATIONS_URL, cx),
-                    HelpMenuAction::Troubleshooting => {
+                    MainMenuAction::NewWorkspace => this.create_workspace_with_picker(window, cx),
+                    MainMenuAction::Settings => this.open_settings_window(window, cx),
+                    MainMenuAction::Documentation => this.open_help_url(DOCUMENTATION_URL, cx),
+                    MainMenuAction::WhatsNew => this.open_help_url(RELEASES_URL, cx),
+                    MainMenuAction::Automations => this.open_help_url(AUTOMATIONS_URL, cx),
+                    MainMenuAction::Troubleshooting => {
                         this.open_help_url(TROUBLESHOOTING_URL, cx);
                     }
-                    HelpMenuAction::SystemInfo => this.open_system_info_dialog(window, cx),
-                    HelpMenuAction::About => this.open_about_dialog(window, cx),
+                    MainMenuAction::SystemInfo => this.open_system_info_dialog(window, cx),
+                    MainMenuAction::CheckForUpdates => this.request_update_check(cx),
+                    MainMenuAction::About => this.open_about_dialog(window, cx),
                 }
             },
-            |this| this.title_bar_help_menu_open = None,
+            |this| this.title_bar_menu_open = None,
         );
-        anchored_menu("title-bar-help-menu", menu, anchor, handlers, window, cx)
+        anchored_menu(
+            "title-bar-main-menu",
+            main_menu(),
+            anchor,
+            handlers,
+            window,
+            cx,
+        )
+    }
+}
+
+fn main_menu() -> ActionMenu<MainMenuAction> {
+    ActionMenu::new()
+        .item(
+            MenuItem::new("New Workspace", MainMenuAction::NewWorkspace)
+                .icon(icon::NEW_WORKSPACE)
+                .mnemonic('n'),
+        )
+        .item(
+            MenuItem::new("Settings", MainMenuAction::Settings)
+                .icon(icon::SETTINGS)
+                .mnemonic('s'),
+        )
+        .separator()
+        .item(
+            MenuItem::submenu("Help", help_menu())
+                .icon(icon::DOCUMENTATION)
+                .mnemonic('h'),
+        )
+        .separator()
+        .item(
+            MenuItem::new("Check for Updates…", MainMenuAction::CheckForUpdates)
+                .icon(icon::UPDATE)
+                .mnemonic('u'),
+        )
+        .item(
+            MenuItem::new("About Paneflow", MainMenuAction::About)
+                .icon(icon::ABOUT)
+                .mnemonic('a'),
+        )
+}
+
+fn help_menu() -> ActionMenu<MainMenuAction> {
+    ActionMenu::new()
+        .item(
+            MenuItem::new("Paneflow Documentation", MainMenuAction::Documentation)
+                .icon(icon::DOCUMENTATION)
+                .mnemonic('d'),
+        )
+        .item(
+            MenuItem::new("What's New", MainMenuAction::WhatsNew)
+                .icon(icon::WHATS_NEW)
+                .mnemonic('w'),
+        )
+        .item(
+            MenuItem::new("Automations", MainMenuAction::Automations)
+                .icon(icon::AUTOMATIONS)
+                .mnemonic('a'),
+        )
+        .item(
+            MenuItem::new("Troubleshooting", MainMenuAction::Troubleshooting)
+                .icon(icon::TROUBLESHOOTING)
+                .mnemonic('t'),
+        )
+        .item(
+            MenuItem::new("System Info…", MainMenuAction::SystemInfo)
+                .icon(icon::SYSTEM_INFO)
+                .mnemonic('i'),
+        )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn outline(menu: &ActionMenu<MainMenuAction>) -> Vec<String> {
+        use crate::ui_primitives::action_menu::MenuEntry;
+        menu.entries()
+            .iter()
+            .map(|entry| match entry {
+                MenuEntry::Item(item) => item.label_for_test().to_string(),
+                MenuEntry::Separator => "---".to_string(),
+                MenuEntry::Heading(label) => format!("# {label}"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_main_menu_holds_what_files_and_help_held() {
+        assert_eq!(
+            outline(&main_menu()),
+            [
+                "New Workspace",
+                "Settings",
+                "---",
+                "Help",
+                "---",
+                "Check for Updates…",
+                "About Paneflow",
+            ]
+        );
+        assert_eq!(
+            outline(&help_menu()),
+            [
+                "Paneflow Documentation",
+                "What's New",
+                "Automations",
+                "Troubleshooting",
+                "System Info…",
+            ]
+        );
     }
 }

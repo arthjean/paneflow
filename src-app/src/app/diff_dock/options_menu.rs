@@ -45,6 +45,7 @@ pub(super) fn render_diff_options_button(
     squircle_skin(
         div()
             .id("diff-dock-options")
+            .debug_selector(|| "diff-dock-options".into())
             .flex_none()
             .size(px(24.))
             .flex()

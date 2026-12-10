@@ -23,6 +23,15 @@ pub(crate) const ROW_INSET: Pixels = px(8.);
 pub(crate) const ROW_GAP: Pixels = px(8.);
 pub(crate) const GLYPH_SIZE: Pixels = px(16.);
 pub(crate) const CHECK_SIZE: Pixels = px(14.);
+pub(crate) const MENU_SWITCH: crate::settings::components::PillSize =
+    crate::settings::components::PillSize {
+        width: 26.,
+        height: 16.,
+        knob: 12.,
+        inset: 2.,
+    };
+const RADIO_DOT: Pixels = px(6.);
+const MNEMONIC_WIDTH: Pixels = px(12.);
 pub(crate) const LABEL_TEXT: Pixels = px(14.);
 pub(crate) const SHORTCUT_TEXT: Pixels = px(12.);
 pub(crate) const SEPARATOR_MARGIN: Pixels = px(4.);
@@ -191,7 +200,6 @@ pub(crate) enum MenuEntry<A> {
 
 pub(crate) struct ActionMenu<A> {
     entries: Vec<MenuEntry<A>>,
-    fill: Option<Hsla>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -228,13 +236,7 @@ impl<A: Clone + 'static> ActionMenu<A> {
     pub(crate) fn new() -> Self {
         Self {
             entries: Vec::new(),
-            fill: None,
         }
-    }
-
-    pub(crate) fn fill(mut self, fill: Hsla) -> Self {
-        self.fill = Some(fill);
-        self
     }
 
     pub(crate) fn item(mut self, item: MenuItem<A>) -> Self {
@@ -382,10 +384,14 @@ impl<A: Clone + 'static> ActionMenu<A> {
             .any(|entry| matches!(entry, MenuEntry::Item(item) if item.glyph.is_some()))
     }
 
-    fn has_checks(&self) -> bool {
+    fn end_column(&self) -> Option<Pixels> {
         self.entries()
             .iter()
-            .any(|entry| matches!(entry, MenuEntry::Item(item) if item.check != Check::None))
+            .filter_map(|entry| match entry {
+                MenuEntry::Item(item) => end_mark_width(item),
+                _ => None,
+            })
+            .reduce(Pixels::max)
     }
 
     fn row_width(&self, item: &MenuItem<A>, window: &mut Window) -> Pixels {
@@ -399,7 +405,8 @@ impl<A: Clone + 'static> ActionMenu<A> {
         }
         if let Some(key) = item.mnemonic {
             let key = SharedString::from(key.to_string());
-            parts.push(measure(window, &key, SHORTCUT_TEXT, FontWeight::MEDIUM));
+            parts
+                .push(measure(window, &key, SHORTCUT_TEXT, FontWeight::MEDIUM).max(MNEMONIC_WIDTH));
         }
         if let Some(shortcut) = &item.shortcut {
             parts.push(measure(window, shortcut, SHORTCUT_TEXT, FontWeight::MEDIUM));
@@ -407,11 +414,8 @@ impl<A: Clone + 'static> ActionMenu<A> {
         if let Some((width, _)) = &item.trailing {
             parts.push(*width);
         }
-        if item.submenu.is_some() {
-            parts.push(GLYPH_SIZE);
-        }
-        if self.has_checks() {
-            parts.push(CHECK_SIZE);
+        if let Some(column) = self.end_column() {
+            parts.push(column);
         }
         if !parts.is_empty() {
             let gaps = ROW_GAP * (parts.len() - 1) as f32;
@@ -704,7 +708,7 @@ fn render_panel<A: Clone + 'static>(
     };
     let panel_size = menu.size(window);
     let has_glyphs = menu.has_glyphs();
-    let has_checks = menu.has_checks();
+    let end_column = menu.end_column();
     let (open_index, mut open_child) = match attached {
         Some((index, child)) => (Some(index), Some(child)),
         None => (None, None),
@@ -729,7 +733,7 @@ fn render_panel<A: Clone + 'static>(
                 let layout = RowLayout {
                     highlighted: highlighted == Some(index) || open,
                     reserve_glyph: has_glyphs,
-                    reserve_check: has_checks,
+                    end_column,
                 };
                 let row = render_row(row_id, item, layout, ui);
                 let row = wire_row(row, root, submenu_of, index, state, handlers);
@@ -743,7 +747,6 @@ fn render_panel<A: Clone + 'static>(
     let keyboard_highlight = highlighted.is_some();
     let clear_state = state.clone();
     panel_shell(div().id(id), ui)
-        .when_some(menu.fill, |panel, fill| panel.bg(fill))
         .w(panel_size.width)
         .role(Role::Menu)
         .on_mouse_move(move |_: &MouseMoveEvent, _, cx| {
@@ -908,7 +911,15 @@ fn bounds_probe(bounds: BoundsCell) -> impl IntoElement {
 struct RowLayout {
     highlighted: bool,
     reserve_glyph: bool,
-    reserve_check: bool,
+    end_column: Option<Pixels>,
+}
+
+fn end_mark_width<A>(item: &MenuItem<A>) -> Option<Pixels> {
+    match item.check {
+        Check::Toggle(_) => Some(px(MENU_SWITCH.width)),
+        Check::Radio(_) => Some(GLYPH_SIZE),
+        Check::None => item.submenu.as_ref().map(|_| GLYPH_SIZE),
+    }
 }
 
 fn render_row<A>(
@@ -946,6 +957,35 @@ fn render_row<A>(
     };
     let checked = item.checked();
     let selector = item.id.clone();
+    let end_selector = selector.clone();
+    let end_mark = match item.check {
+        Check::Toggle(_) => Some(
+            crate::settings::components::toggle_pill(
+                (id.clone(), "switch").into(),
+                checked,
+                ui,
+                MENU_SWITCH,
+            )
+            .into_any_element(),
+        ),
+        Check::Radio(_) => Some(
+            div()
+                .size(RADIO_DOT)
+                .rounded_full()
+                .when(checked, |dot| {
+                    dot.bg(crate::settings::components::switch_blue())
+                })
+                .into_any_element(),
+        ),
+        Check::None => item.submenu.as_ref().map(|_| {
+            svg()
+                .size(GLYPH_SIZE)
+                .flex_none()
+                .path("icons/chevron-right.svg")
+                .text_color(with_alpha(ui.muted, GLYPH_ALPHA))
+                .into_any_element()
+        }),
+    };
     let row = div()
         .id(id)
         .when_some(selector, |row, selector| {
@@ -999,29 +1039,34 @@ fn render_row<A>(
             row.child(div().flex_none().child(render()))
         })
         .when_some(item.mnemonic, |row, key| {
-            row.child(trailing_hint(key.to_string(), ui))
+            row.child(
+                trailing_hint(key.to_string(), ui)
+                    .min_w(MNEMONIC_WIDTH)
+                    .flex()
+                    .justify_center(),
+            )
         })
         .when_some(item.shortcut.clone(), |row, shortcut| {
             row.child(trailing_hint(shortcut, ui))
         })
-        .when(item.submenu.is_some(), |row| {
+        .when_some(layout.end_column, |row, column| {
             row.child(
-                svg()
-                    .size(GLYPH_SIZE)
+                div()
+                    .w(column)
                     .flex_none()
-                    .path("icons/chevron-right.svg")
-                    .text_color(with_alpha(ui.muted, GLYPH_ALPHA)),
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .children(end_mark.map(|mark| {
+                        div()
+                            .flex_none()
+                            .flex()
+                            .when_some(end_selector, |slot, selector| {
+                                slot.debug_selector(move || format!("{selector}-end"))
+                            })
+                            .child(mark)
+                    })),
             )
-        })
-        .when(layout.reserve_check, |row| {
-            row.child(div().size(CHECK_SIZE).flex_none().when(checked, |slot| {
-                slot.child(
-                    svg()
-                        .size(CHECK_SIZE)
-                        .path("icons/menu/check.svg")
-                        .text_color(ui.text),
-                )
-            }))
         });
     if !item.enabled() {
         row.opacity(DISABLED_OPACITY)
@@ -1084,6 +1129,31 @@ mod tests {
         picked: Rc<RefCell<Vec<&'static str>>>,
         outer: FocusHandle,
         placement: Placement,
+        build: fn() -> ActionMenu<&'static str>,
+    }
+
+    fn rename_and_move() -> ActionMenu<&'static str> {
+        ActionMenu::new()
+            .item(MenuItem::new("Rename", "rename").id("rename").mnemonic('r'))
+            .item(
+                MenuItem::submenu(
+                    "Move",
+                    ActionMenu::new()
+                        .item(MenuItem::new("Left", "left").id("left"))
+                        .item(MenuItem::new("Right", "right").id("right")),
+                )
+                .id("move")
+                .mnemonic('m'),
+            )
+    }
+
+    fn with_a_switch() -> ActionMenu<&'static str> {
+        rename_and_move().item(
+            MenuItem::new("Wrap lines", "wrap")
+                .id("wrap")
+                .toggle(true)
+                .mnemonic('w'),
+        )
     }
 
     impl Render for Harness {
@@ -1092,18 +1162,7 @@ mod tests {
             if !self.open {
                 return root;
             }
-            let menu = ActionMenu::new()
-                .item(MenuItem::new("Rename", "rename").id("rename").mnemonic('r'))
-                .item(
-                    MenuItem::submenu(
-                        "Move",
-                        ActionMenu::new()
-                            .item(MenuItem::new("Left", "left").id("left"))
-                            .item(MenuItem::new("Right", "right").id("right")),
-                    )
-                    .id("move")
-                    .mnemonic('m'),
-                );
+            let menu = (self.build)();
             let picked = self.picked.clone();
             let handlers = MenuHandlers {
                 activate: Rc::new(cx.listener(move |this, action: &&'static str, _, cx| {
@@ -1147,6 +1206,19 @@ mod tests {
         harness_in(cx, size(px(800.), px(600.)), Placement::TopLeft)
     }
 
+    fn harness_with(
+        cx: &mut TestAppContext,
+        build: fn() -> ActionMenu<&'static str>,
+    ) -> &mut VisualTestContext {
+        let (view, _, cx) = harness(cx);
+        view.update(cx, |view, cx| {
+            view.build = build;
+            cx.notify();
+        });
+        redraw(cx);
+        cx
+    }
+
     fn harness_in(
         cx: &mut TestAppContext,
         window_size: gpui::Size<gpui::Pixels>,
@@ -1163,6 +1235,7 @@ mod tests {
             picked: shared,
             outer: cx.focus_handle(),
             placement,
+            build: rename_and_move,
         });
         cx.simulate_resize(window_size);
         cx.update(|window, cx| {
@@ -1187,6 +1260,33 @@ mod tests {
 
     fn outer_focused(view: &gpui::Entity<Harness>, cx: &mut VisualTestContext) -> bool {
         cx.update(|window, cx| view.read(cx).outer.is_focused(window))
+    }
+
+    #[gpui::test]
+    fn chevrons_and_switches_end_flush_with_the_row(cx: &mut TestAppContext) {
+        let cx = harness_with(cx, with_a_switch);
+        let bounds = |cx: &mut VisualTestContext, selector: &'static str| {
+            cx.debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} is drawn"))
+        };
+        let row = bounds(cx, "move");
+        let chevron = bounds(cx, "move-end");
+        let switch = bounds(cx, "wrap-end");
+        assert_eq!(
+            chevron.right(),
+            row.right() - super::ROW_INSET,
+            "a submenu chevron ends at the row's inner edge"
+        );
+        assert_eq!(
+            switch.right(),
+            row.right() - super::ROW_INSET,
+            "a switch ends at the row's inner edge"
+        );
+        assert_eq!(switch.size.width, px(super::MENU_SWITCH.width));
+        assert!(
+            cx.debug_bounds("rename-end").is_none(),
+            "a plain item draws no end mark"
+        );
     }
 
     #[gpui::test]

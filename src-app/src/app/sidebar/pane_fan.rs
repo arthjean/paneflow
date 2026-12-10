@@ -509,6 +509,7 @@ pub(super) struct FanStyle {
     pub(super) finished: Hsla,
     pub(super) dot_ring: Hsla,
     pub(super) on_screen: bool,
+    pub(super) flagged: bool,
 }
 
 impl FanStyle {
@@ -522,6 +523,19 @@ impl FanStyle {
 }
 
 pub(super) fn render_pane_fan(fan: u64, panes: &[FanPane], style: FanStyle) -> AnyElement {
+    let unflagged: Vec<FanPane>;
+    let panes = if style.flagged {
+        panes
+    } else {
+        unflagged = panes
+            .iter()
+            .map(|pane| FanPane {
+                alert: None,
+                ..*pane
+            })
+            .collect();
+        &unflagged
+    };
     let ordered = fan_order(panes);
     let slots = fan_slots(ordered.len());
     let reduce_motion = crate::ui_primitives::reduce_motion();
@@ -659,6 +673,7 @@ mod tests {
             finished: gpui::blue(),
             dot_ring: gpui::black(),
             on_screen,
+            flagged: true,
         }
     }
 
@@ -736,6 +751,32 @@ mod tests {
         assert!(fan.is_some());
         assert!(dot.is_none());
         assert!(!hops);
+    }
+
+    #[gpui::test]
+    fn with_the_cards_switch_off_an_alerted_pane_wears_no_dot_and_holds_still(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        begin_sidebar_frame(true);
+        let quiet = FanStyle {
+            flagged: false,
+            ..test_style(false)
+        };
+        for (alert, dot) in [
+            (FanAlert::NeedsInput, "sidebar-pane-fan-needs-input-dot"),
+            (FanAlert::Errored, "sidebar-pane-fan-errored-dot"),
+            (FanAlert::Finished, "sidebar-pane-fan-done-dot"),
+        ] {
+            let alerted = FanPane {
+                alert: Some(alert),
+                ..pane(false, false)
+            };
+            let (fan, shown, hops) =
+                draw_fan_with(cx, vec![pane(true, false), alerted], quiet, dot);
+            assert!(fan.is_some(), "the cards still show with {alert:?}");
+            assert!(shown.is_none(), "{alert:?} wears no dot");
+            assert!(!hops, "{alert:?} does not bounce");
+        }
     }
 
     #[gpui::test]

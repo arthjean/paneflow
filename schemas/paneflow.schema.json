@@ -131,7 +131,17 @@
         },
         "status": {
           "type": ["boolean", "null"],
-          "description": "Show agent status on workspace and tab rows: the Need you, Error and Done badges, the working matrix, the title shimmer and the status tooltip. false leaves the status to the Agents section, and a pull request takes the freed place; while the Agents section is folded or hidden, the rows show their status again. Default true.",
+          "description": "Show agent status on workspace and tab rows: the Need you, Error and Done badges, the working matrix, the title shimmer and the status tooltip. false leaves the status to the Agents section, and a pull request takes the freed place; while the Agents section is folded or hidden, the rows show their status again. Independent of status_cards. Default true.",
+          "default": true
+        },
+        "status_cards": {
+          "type": ["boolean", "null"],
+          "description": "Flag a tab's pane cards when an agent needs input, errored or finished unseen: the card wears a yellow, red or blue dot, comes to the front of the tab's cards and bounces. false keeps the cards still and unmarked. Independent of status, so both can show together. Needs agent_icons, which draws the cards. Default true.",
+          "default": true
+        },
+        "agent_icons": {
+          "type": ["boolean", "null"],
+          "description": "Show the agent icons of each tab in the workspace tree: one card per pane, the agent's logo on it. false hides them, and status_cards with them. The Agents section has its own switch, agent_logo. Default true.",
           "default": true
         },
         "indent_guide": {

@@ -7,6 +7,7 @@ use paneflow_config::schema::InterfaceStyle;
 pub(crate) enum Shape {
     Rounded,
     Surface,
+    Capsule,
     Classic,
 }
 
@@ -72,14 +73,14 @@ pub(crate) fn classic() -> bool {
 
 pub(crate) fn pick<T>(rounded: T, classic: T) -> T {
     match shape() {
-        Shape::Rounded | Shape::Surface => rounded,
+        Shape::Rounded | Shape::Surface | Shape::Capsule => rounded,
         Shape::Classic => classic,
     }
 }
 
 pub(crate) fn pick_surface<T>(rounded: T, surface: T, classic: T) -> T {
     match shape() {
-        Shape::Rounded => rounded,
+        Shape::Rounded | Shape::Capsule => rounded,
         Shape::Surface => surface,
         Shape::Classic => classic,
     }
@@ -119,6 +120,10 @@ fn surface_corner(design: Pixels, short_side: Pixels) -> Pixels {
     resolved.min(short_side / 2.).max(px(0.))
 }
 
+fn capsule_corner(design: Pixels, short_side: Pixels) -> Pixels {
+    design.min(short_side / 2.).max(px(0.))
+}
+
 fn classic_corner(design: Pixels, short_side: Pixels) -> Pixels {
     let value = f32::from(design);
     let resolved = if value >= CARD_DESIGN_RADIUS {
@@ -141,6 +146,7 @@ pub(crate) fn corner(design: Pixels, short_side: Pixels) -> Pixels {
     match shape() {
         Shape::Rounded => design,
         Shape::Surface => surface_corner(design, short_side),
+        Shape::Capsule => capsule_corner(design, short_side),
         Shape::Classic => classic_corner(design, short_side),
     }
 }
@@ -227,6 +233,23 @@ mod tests {
         assert_eq!(classic_corner(px(24.), px(10.)), px(5.));
         assert_eq!(classic_corner(px(18.), px(20.)), px(10.));
         assert_eq!(classic_corner(px(9.), px(0.)), px(0.));
+    }
+
+    #[test]
+    fn a_capsule_corner_keeps_its_design_radius_up_to_half_the_short_side() {
+        assert_eq!(capsule_corner(px(16.), px(32.)), px(16.));
+        assert_eq!(capsule_corner(px(16.), px(52.)), px(16.));
+        assert_eq!(capsule_corner(px(16.), px(24.)), px(12.));
+        assert_eq!(capsule_corner(px(8.), px(32.)), px(8.));
+        assert_eq!(capsule_corner(px(16.), px(0.)), px(0.));
+        scoped(Shape::Capsule, || {
+            assert!(circular());
+            assert!(!classic());
+            assert_eq!(corner(px(16.), px(32.)), px(16.));
+            assert_eq!(pick(1, 2), 1);
+            assert_eq!(pick_surface(1, 2, 3), 1);
+            assert_eq!(surface_shape(), Shape::Capsule);
+        });
     }
 
     #[test]

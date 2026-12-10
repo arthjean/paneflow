@@ -1454,6 +1454,28 @@ pub(crate) const COMMANDS: &[Command] = &[
         },
     },
     Command {
+        label: "Flag agents in the sidebar",
+        icon: Some(crate::app::sidebar::customize_menu::STATUS_CARDS_ICON),
+        keywords: "agents tab panes status bounce dot needs input error done appearance hide",
+        needs: Needs::Always,
+        section: Section::Sidebar,
+        kind: Kind::Toggle {
+            read: |app| app.cached_config.sidebar_show.status_cards_enabled(),
+            write: |app, next, cx| sidebar_show_toggle(app, "status_cards", next, cx),
+        },
+    },
+    Command {
+        label: "Show agent icons in the sidebar",
+        icon: Some(crate::app::sidebar::customize_menu::AGENT_ICONS_ICON),
+        keywords: "agents tab panes logo cards appearance hide",
+        needs: Needs::Always,
+        section: Section::Sidebar,
+        kind: Kind::Toggle {
+            read: |app| app.cached_config.sidebar_show.agent_icons_enabled(),
+            write: |app, next, cx| sidebar_show_toggle(app, "agent_icons", next, cx),
+        },
+    },
+    Command {
         label: "Show the indent guide in the sidebar",
         icon: Some(crate::app::sidebar::customize_menu::INDENT_GUIDE_ICON),
         keywords: "appearance tree",

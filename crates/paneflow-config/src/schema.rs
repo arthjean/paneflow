@@ -69,6 +69,8 @@ mod tests {
                 diffstat: Some(true),
                 pr: Some(true),
                 status: Some(false),
+                status_cards: Some(false),
+                agent_icons: Some(false),
                 indent_guide: Some(true),
                 agents: Some(false),
                 usage: Some(false),
@@ -532,6 +534,22 @@ mod tests {
         assert!(cfg.sidebar_show.agent_workspace_enabled());
         assert!(!cfg.sidebar_show.agent_all_spaces_enabled());
         assert!(cfg.sidebar_show.status_enabled());
+        assert!(cfg.sidebar_show.status_cards_enabled());
+
+        let cfg: PaneFlowConfig =
+            serde_json::from_str(r#"{"sidebar_show": {"status_cards": false}}"#).unwrap();
+        assert!(!cfg.sidebar_show.status_cards_enabled());
+        assert!(cfg.sidebar_show.status_enabled());
+        let cfg: PaneFlowConfig =
+            serde_json::from_str(r#"{"sidebar_show": {"status_cards": "off"}}"#).unwrap();
+        assert!(cfg.sidebar_show.status_cards_enabled());
+        let cfg: PaneFlowConfig =
+            serde_json::from_str(r#"{"sidebar_show": {"agent_icons": false}}"#).unwrap();
+        assert!(!cfg.sidebar_show.agent_icons_enabled());
+        assert!(cfg.sidebar_show.agent_logo_enabled());
+        let cfg: PaneFlowConfig =
+            serde_json::from_str(r#"{"sidebar_show": {"agent_logo": false}}"#).unwrap();
+        assert!(cfg.sidebar_show.agent_icons_enabled());
 
         let cfg: PaneFlowConfig =
             serde_json::from_str(r#"{"sidebar_show": {"status": false}}"#).unwrap();

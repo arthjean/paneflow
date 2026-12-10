@@ -866,7 +866,7 @@ impl PaneFlowApp {
             .on_key_down(cx.listener(Self::handle_pane_palette_key_down))
             .map(|card| match frame {
                 crate::layout::CardFrame::Card => card.child(squircle_fill(
-                    crate::app::constants::PANE_CARD_RADIUS,
+                    crate::app::constants::PANE_RADIUS,
                     crate::theme::active_theme().background,
                 )),
                 crate::layout::CardFrame::Flush(edges) => card.child(crate::layout::flush_fill(

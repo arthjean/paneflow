@@ -365,7 +365,7 @@ impl PaneFlowApp {
             .relative()
             .overflow_hidden()
             .child(squircle_fill(
-                crate::app::constants::PANE_CARD_RADIUS,
+                crate::app::constants::PANE_RADIUS,
                 crate::theme::active_theme().background,
             ))
             .child(column)

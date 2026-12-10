@@ -54,21 +54,15 @@ impl PaneFlowApp {
                 if !self.primary_sidebar_visible {
                     self.dismiss_transient_surfaces();
                 } else {
-                    self.title_bar_files_menu_open = None;
-                    self.title_bar_help_menu_open = None;
+                    self.title_bar_menu_open = None;
                 }
             }
             title_bar::TitleBarEvent::ToggleDiffDock => {
                 self.toggle_diff_dock(cx);
             }
-            title_bar::TitleBarEvent::ToggleFilesMenu { anchor, was_open } => {
+            title_bar::TitleBarEvent::ToggleMainMenu { anchor, was_open } => {
                 self.dismiss_transient_surfaces();
-                self.title_bar_files_menu_open = (!was_open).then_some(*anchor);
-                cx.notify();
-            }
-            title_bar::TitleBarEvent::ToggleHelpMenu { anchor, was_open } => {
-                self.dismiss_transient_surfaces();
-                self.title_bar_help_menu_open = (!was_open).then_some(*anchor);
+                self.title_bar_menu_open = (!was_open).then_some(*anchor);
                 cx.notify();
             }
         }

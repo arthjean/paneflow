@@ -237,7 +237,7 @@ pub(super) struct SelectionShape {
 
 impl SelectionShape {
     fn corners(self) -> Corners<Pixels> {
-        let radius = rail_row_radius();
+        let radius = sidebar_row_radius();
         let top = radius * (1. - self.above);
         let bottom = radius * (1. - self.below);
         Corners {
@@ -385,10 +385,21 @@ pub(super) fn sidebar_row_skin(
     resting: Option<Hsla>,
     hovered: Option<Hsla>,
 ) -> gpui::Stateful<gpui::Div> {
-    if !shape.joined() {
-        return squircle_skin(element, group, rail_row_radius(), resting, hovered);
-    }
-    let corners = shape.corners();
+    with_sidebar_row_shape(|| {
+        if !shape.joined() {
+            return squircle_skin(element, group, sidebar_row_radius(), resting, hovered);
+        }
+        sidebar_joined_row_skin(element, group, shape.corners(), resting, hovered)
+    })
+}
+
+fn sidebar_joined_row_skin(
+    element: gpui::Stateful<gpui::Div>,
+    group: SharedString,
+    corners: Corners<Pixels>,
+    resting: Option<Hsla>,
+    hovered: Option<Hsla>,
+) -> gpui::Stateful<gpui::Div> {
     let mut element = element.relative().group(group.clone());
     if let Some(resting) = resting {
         element = element.child(squircle_corners_fill(corners, resting));
@@ -410,7 +421,9 @@ pub(super) fn sidebar_selection_fill(
     ui: crate::theme::UiColors,
     shape: SelectionShape,
 ) -> AnyElement {
-    squircle_corners_fill(shape.corners(), selection_tint(ui, shape.picked))
+    with_sidebar_row_shape(|| {
+        squircle_corners_fill(shape.corners(), selection_tint(ui, shape.picked))
+    })
 }
 
 pub(super) fn sidebar_row_title_color(ui: crate::theme::UiColors, picked: f32) -> gpui::Hsla {
@@ -554,8 +567,10 @@ impl PaneFlowApp {
         ui: crate::theme::UiColors,
     ) -> Option<AnyElement> {
         (!self.sidebar_selection.cursor_ring_hidden).then(|| {
-            squircle_corners_border(shape.corners(), px(1.), ui.text.opacity(0.35))
-                .into_any_element()
+            with_sidebar_row_shape(|| {
+                squircle_corners_border(shape.corners(), px(1.), ui.text.opacity(0.35))
+                    .into_any_element()
+            })
         })
     }
 
@@ -1001,6 +1016,55 @@ impl PaneFlowApp {
 mod tests {
     use super::*;
 
+    struct LoneRow;
+
+    impl gpui::Render for LoneRow {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            let alone = SelectionShape {
+                picked: 1.,
+                ..Default::default()
+            };
+            sidebar_row_skin(
+                div().id("lone-row").w(px(200.)).h(px(32.)),
+                SharedString::from("lone-row-group"),
+                alone,
+                Some(gpui::white()),
+                None,
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn a_rounded_sidebar_row_paints_a_capsule_instead_of_a_squircle(cx: &mut gpui::TestAppContext) {
+        let (_view, cx) = cx.add_window_view(|_, _| LoneRow);
+        cx.simulate_resize(gpui::size(px(240.), px(64.)));
+        let start = crate::ui_primitives::squircle::squircle_builds();
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        assert_eq!(
+            crate::ui_primitives::squircle::squircle_builds_since(start),
+            Vec::new(),
+            "a Rounded sidebar row must paint circular capsule corners, not a continuous squircle"
+        );
+    }
+
+    #[test]
+    fn rounded_sidebar_rows_take_a_full_radius_and_classic_rows_keep_theirs() {
+        use crate::ui_primitives::interface_style::{
+            CLASSIC_CONTROL, Shape, circular, corner, scoped,
+        };
+        let row_height = px(32.);
+        let rounded =
+            with_sidebar_row_shape(|| (circular(), corner(sidebar_row_radius(), row_height)));
+        assert_eq!(rounded, (true, row_height / 2.));
+        let classic = scoped(Shape::Classic, || {
+            with_sidebar_row_shape(|| corner(sidebar_row_radius(), row_height))
+        });
+        assert_eq!(classic, CLASSIC_CONTROL);
+    }
+
     fn workspace(id: u64) -> SidebarPick {
         SidebarPick::Workspace(id)
     }
@@ -1207,7 +1271,7 @@ mod tests {
 
     #[test]
     fn a_joined_edge_loses_its_corners_as_the_join_settles() {
-        let radius = rail_row_radius();
+        let radius = sidebar_row_radius();
         let alone = SelectionShape {
             picked: 1.,
             ..Default::default()

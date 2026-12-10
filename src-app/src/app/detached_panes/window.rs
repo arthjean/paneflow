@@ -327,6 +327,7 @@ impl Render for DetachedPaneWindow {
                     "detached",
                     window.is_maximized(),
                     px(44.),
+                    None,
                     &window.window_controls(),
                     close,
                 )

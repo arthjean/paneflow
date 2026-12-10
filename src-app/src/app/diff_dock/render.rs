@@ -83,10 +83,12 @@ pub(super) fn render_diff_tab_strip(
     can_reopen: bool,
     maximized: bool,
     in_title_bar: bool,
+    trailing_reserve: f32,
     frame: CardFrame,
     card_background: Hsla,
     scroll: &gpui::ScrollHandle,
     strip_width: &std::rc::Rc<std::cell::Cell<f32>>,
+    bar_edges: &std::rc::Rc<std::cell::Cell<(f32, f32)>>,
     ui: crate::theme::UiColors,
     cx: &mut Context<PaneFlowApp>,
 ) -> AnyElement {
@@ -117,23 +119,28 @@ pub(super) fn render_diff_tab_strip(
 
     let open = new_tab_menu_open;
     let rail_hover = crate::app::constants::sidebar_tab_hover_background();
-    let divided = !in_title_bar && !matches!(tabs.get(active), Some(DiffDockTab::Changes));
 
     div()
+        .debug_selector(|| "diff-dock-tab-bar".into())
         .map(|strip| {
             if in_title_bar {
                 strip.h_full()
             } else {
-                strip.h(px(44.))
+                strip.h(px(crate::app::constants::pane_header_height()))
             }
         })
         .flex_none()
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(3.))
-        .px(px(6.))
-        .when(divided, |strip| strip.border_b_1().border_color(ui.border))
+        .gap(px(DOCK_ACTION_GAP))
+        .pl(px(crate::pane::unified_tab_bar_inset()))
+        .pr(px(if trailing_reserve > 0. {
+            trailing_reserve
+        } else {
+            6.
+        }))
+        .child(edges_probe(bar_edges.clone()))
         .child(
             div()
                 .id("diff-dock-tab-strip")
@@ -216,8 +223,9 @@ fn new_tab_trigger(open: bool, rail_hover: Hsla) -> gpui::Stateful<gpui::Div> {
     squircle_skin(
         div()
             .id("diff-dock-tab-new")
+            .debug_selector(|| "diff-dock-tab-new".into())
             .flex_none()
-            .size(px(28.))
+            .size(px(DOCK_ACTION_SIZE))
             .flex()
             .items_center()
             .justify_center()
@@ -305,6 +313,8 @@ fn render_diff_tab(
     let text = if active { ui.text } else { ui.muted };
     let group = SharedString::from(format!("diff-dock-tab-{index}-group"));
     let icon_element = match tab {
+        DiffDockTab::Changes => crate::pane::tile_tab_badge(CHANGES_BADGE, CHANGES_BADGE_DARK),
+        DiffDockTab::PendingFile => crate::pane::tile_tab_badge(FILES_BADGE, FILES_BADGE_DARK),
         DiffDockTab::Terminal(terminal) => {
             crate::pane::tab_badge(terminal.read(cx).terminal.detected_agent)
         }
@@ -350,6 +360,7 @@ fn render_diff_tab(
     };
 
     dock_tab_chip(&title, place, dirty, group.clone(), chip_radius)
+        .debug_selector(move || format!("diff-dock-tab-{index}"))
         .min_w(px(64.))
         .max_w(px(208.))
         .on_activate(cx.listener(move |this, _: &ClickEvent, window, cx| {
@@ -368,10 +379,18 @@ fn render_diff_tab(
             }
         }))
         .delayed_tooltip(crate::ui_primitives::text_tooltip(tooltip))
-        .child(icon_element)
+        .child(
+            div()
+                .flex_none()
+                .debug_selector(move || format!("diff-dock-tab-icon-{index}"))
+                .child(icon_element),
+        )
         .child(
             crate::pane::unified_tab_label(text)
-                .flex_initial()
+                .debug_selector(move || format!("diff-dock-tab-label-{index}"))
+                .when(!active, |label| {
+                    label.group_hover(group.clone(), |style| style.text_color(ui.text))
+                })
                 .child(label),
         )
         .child(
@@ -380,7 +399,7 @@ fn render_diff_tab(
                 chip_radius.is_none(),
                 &title,
             )
-            .when(!dirty && !close_armed, |button| {
+            .when(!dirty && !close_armed && !active, |button| {
                 crate::pane::hide_until_hover(button, &group)
             })
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -410,6 +429,26 @@ pub(super) fn file_icon_element(icon: &'static str, size: Pixels, color: Hsla) -
     }
 }
 
+const CHANGES_BADGE: &str = "icons/tiles/git-changes.svg";
+const CHANGES_BADGE_DARK: &str = "icons/tiles/git-changes-dark.svg";
+const FILES_BADGE: &str = "icons/tiles/files.svg";
+const FILES_BADGE_DARK: &str = "icons/tiles/files-dark.svg";
+pub(crate) const DOCK_ACTION_SIZE: f32 = 28.;
+pub(crate) const DOCK_ACTION_GAP: f32 = 3.;
+
+fn edges_probe(edges: std::rc::Rc<std::cell::Cell<(f32, f32)>>) -> impl IntoElement {
+    gpui::canvas(
+        move |bounds, window, _| {
+            let measured = (f32::from(bounds.right()), f32::from(bounds.bottom()));
+            if edges.replace(measured) != measured {
+                window.request_animation_frame();
+            }
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .inset_0()
+}
 const TAB_LABEL_MAX_CHARS: usize = 22;
 
 fn truncate_tab_label(name: &str) -> String {
@@ -431,6 +470,7 @@ pub(super) fn render_diff_file_header(
     ui: crate::theme::UiColors,
 ) -> AnyElement {
     div()
+        .debug_selector(|| "diff-dock-file-header".into())
         .flex_none()
         .h(px(40.))
         .w_full()
@@ -465,8 +505,9 @@ pub(crate) fn render_diff_header_icon_button(
     let hover = crate::app::constants::sidebar_tab_hover_background();
     let button = div()
         .id(id)
+        .debug_selector(move || id.to_string())
         .flex_none()
-        .size(px(28.))
+        .size(px(DOCK_ACTION_SIZE))
         .flex()
         .items_center()
         .justify_center();

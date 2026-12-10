@@ -1325,6 +1325,7 @@ mod tests {
                     gpui::WindowButton::Close,
                     false,
                     px(32.),
+                    None,
                     |_, _| {},
                 ))
             }),

@@ -129,7 +129,7 @@ impl PaneFlowApp {
             });
         }
         let light = ui.base.l > 0.5;
-        let tab_logo = (self.cached_config.sidebar_show.agent_logo_enabled()
+        let tab_logo = (self.cached_config.sidebar_show.agent_icons_enabled()
             && !fan_panes.is_empty())
         .then(|| {
             pane_fan::render_pane_fan(
@@ -142,6 +142,7 @@ impl PaneFlowApp {
                     finished: crate::app::constants::sidebar_finished_color(),
                     dot_ring: if light { gpui::white() } else { ui.base },
                     on_screen: is_active_tab && is_active_workspace,
+                    flagged: self.cached_config.sidebar_show.status_cards_enabled(),
                 },
             )
         });
@@ -149,16 +150,10 @@ impl PaneFlowApp {
         let row_agent_status = tab_row_agent_summary(self.tree_status(), ws, &surfaces);
         let agent_status = ai_types::workspace_agent_status(tab_sessions(), &tab_agents);
         let lane = infer_lane(row_agent_status, None);
-        let hover_bg = crate::app::constants::sidebar_tab_hover_background();
         let (resting_bg, hovered_bg) = if is_renaming {
             (None, None)
-        } else if is_active_tab && is_active_workspace {
-            (
-                Some(crate::app::constants::sidebar_tab_active_background()),
-                None,
-            )
         } else {
-            (None, Some(hover_bg))
+            sidebar_row_fills(is_active_tab && is_active_workspace)
         };
         let text_color = ui.text;
         let shimmer_title = !is_renaming
@@ -387,7 +382,7 @@ impl PaneFlowApp {
         let close_trailing_space = if lane_slot.is_some() {
             SIDEBAR_TITLE_ROW_GAP
         } else {
-            0.
+            SIDEBAR_GLYPH_EDGE_SPACE
         };
 
         let row = sidebar_row_skin(row_shell, tab_group, shape, resting_bg, hovered_bg)
@@ -424,7 +419,7 @@ impl PaneFlowApp {
             .flex()
             .flex_col()
             .relative()
-            .rounded(rail_row_radius())
+            .rounded(sidebar_row_radius())
             .gap(px(SIDEBAR_ROW_SPACING))
             .when(indent_guide, |el| el.child(render_sidebar_indent_guide(ui)))
             .child(row)
@@ -551,6 +546,8 @@ mod tests {
             diffstat: Some(diffstat),
             pr: Some(false),
             status: None,
+            status_cards: None,
+            agent_icons: None,
             indent_guide: Some(false),
             agents: None,
             usage: None,

@@ -2,9 +2,10 @@ use std::cell::Cell;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct TitleBand {
-    pub(crate) height: f32,
+    pub(crate) height: Option<f32>,
     pub(crate) leading_inset: f32,
     pub(crate) trailing_inset: f32,
+    pub(crate) trailing_controls_left: f32,
     pub(crate) window_corners: gpui::Corners<bool>,
 }
 
@@ -37,9 +38,10 @@ pub(crate) fn trailing_strip_top_right_radius(rounded: gpui::Corners<bool>) -> g
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct HeaderSlot {
-    pub(crate) height: f32,
+    pub(crate) height: Option<f32>,
     pub(crate) leading: f32,
     pub(crate) trailing: f32,
+    pub(crate) trailing_controls_left: f32,
     pub(crate) in_band: bool,
 }
 
@@ -54,6 +56,11 @@ impl TitleBand {
             },
             trailing: if outer.top && outer.right {
                 self.trailing_inset
+            } else {
+                0.
+            },
+            trailing_controls_left: if outer.top && outer.right {
+                self.trailing_controls_left
             } else {
                 0.
             },
@@ -88,6 +95,21 @@ pub(crate) fn trailing_inset(reserved_from: f32, content_right: f32) -> f32 {
     (content_right - reserved_from + CONTROL_GAP).max(0.)
 }
 
+pub(crate) fn actions_trailing_inset(
+    controls_left: f32,
+    bar_right: f32,
+    action_size: f32,
+    action_gap: f32,
+) -> f32 {
+    if controls_left <= 0. || bar_right <= 0. {
+        return 0.;
+    }
+    let toggle_center =
+        controls_left + f32::from(crate::app::constants::TITLE_BAR_CONTROL_SIZE) / 2.;
+    let last_action_center = toggle_center - (action_size + action_gap);
+    (bar_right - last_action_center - action_size / 2.).max(0.)
+}
+
 pub(crate) fn band_trailing_inset(
     reserved_from: f32,
     content_right: f32,
@@ -118,9 +140,10 @@ mod tests {
     #[test]
     fn only_a_header_in_the_top_row_makes_room_for_the_window_controls() {
         let band = TitleBand {
-            height: 40.,
+            height: Some(40.),
             leading_inset: 128.,
             trailing_inset: 157.,
+            trailing_controls_left: 0.,
             window_corners: gpui::Corners::default(),
         };
         let top_left = band.header_slot(gpui::Edges {
@@ -132,9 +155,10 @@ mod tests {
         assert_eq!(
             top_left,
             HeaderSlot {
-                height: 40.,
+                height: Some(40.),
                 leading: 128.,
                 trailing: 0.,
+                trailing_controls_left: 0.,
                 in_band: true
             }
         );
@@ -147,9 +171,10 @@ mod tests {
         assert_eq!(
             bottom_right,
             HeaderSlot {
-                height: 40.,
+                height: Some(40.),
                 leading: 0.,
                 trailing: 0.,
+                trailing_controls_left: 0.,
                 in_band: false
             }
         );

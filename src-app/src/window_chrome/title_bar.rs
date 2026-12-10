@@ -1,4 +1,5 @@
 use crate::ui_primitives::AccessibleControlExt;
+use crate::ui_primitives::TooltipDelayExt as _;
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -9,9 +10,7 @@ use gpui::{
 };
 
 use crate::{
-    app::constants::{
-        SIDEBAR_WIDTH, TITLE_BAR_CONTROL_SIZE, TITLE_BAR_EDGE_INSET, TITLE_BAR_MIN_HEIGHT,
-    },
+    app::constants::{SIDEBAR_WIDTH, TITLE_BAR_CONTROL_SIZE, TITLE_BAR_EDGE_INSET},
     ui_primitives::{AnimatedHoverExt, ROW_RADIUS, comet_spinner, lerp_color, squircle_skin},
 };
 
@@ -21,8 +20,7 @@ pub struct TitleBar {
     pub sidebar_visible: bool,
     pub diff_dock_open: Option<bool>,
     pub left_rail_width: f32,
-    pub files_menu_open: bool,
-    pub help_menu_open: bool,
+    pub main_menu_open: bool,
     pub ipc_state: crate::ipc::IpcState,
     pub update_pill: Option<UpdatePill>,
     pub cockpit: bool,
@@ -30,8 +28,7 @@ pub struct TitleBar {
     pub detached: bool,
     pub brand_extent: Rc<Cell<f32>>,
     pub trailing_origin: Rc<Cell<f32>>,
-    files_trigger_center: Rc<Cell<f32>>,
-    help_trigger_center: Rc<Cell<f32>>,
+    main_menu_trigger_center: Rc<Cell<f32>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,7 +51,7 @@ pub enum UpdatePill {
     SystemManaged(SystemPackageKind),
 }
 
-const UPDATE_AVAILABLE_BLUE: u32 = 0x1a6ff6;
+pub(crate) const UPDATE_AVAILABLE_BLUE: u32 = 0x1a6ff6;
 
 impl TitleBar {
     fn render_update_pill(&self, ui: crate::theme::UiColors) -> Option<AnyElement> {
@@ -202,8 +199,7 @@ impl TitleBar {
             sidebar_visible: true,
             diff_dock_open: None,
             left_rail_width: SIDEBAR_WIDTH,
-            files_menu_open: false,
-            help_menu_open: false,
+            main_menu_open: false,
             ipc_state: crate::ipc::IpcState::Online,
             update_pill: None,
             cockpit: false,
@@ -211,13 +207,12 @@ impl TitleBar {
             detached: false,
             brand_extent: Rc::default(),
             trailing_origin: Rc::default(),
-            files_trigger_center: Rc::default(),
-            help_trigger_center: Rc::default(),
+            main_menu_trigger_center: Rc::default(),
         }
     }
 
     pub(crate) fn render_brand(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let height = (1.75 * window.rem_size()).max(TITLE_BAR_MIN_HEIGHT);
+        let height = crate::app::constants::title_bar_height(window.rem_size());
         let ui = crate::theme::ui_colors();
         let brand_pl = if cfg!(target_os = "macos") && !window.is_fullscreen() {
             gpui::px(80.0)
@@ -225,8 +220,7 @@ impl TitleBar {
             TITLE_BAR_EDGE_INSET
         };
         let toggle_sidebar_handle = cx.entity().downgrade();
-        let toggle_files_menu_handle = cx.entity().downgrade();
-        let toggle_help_menu_handle = cx.entity().downgrade();
+        let toggle_main_menu_handle = cx.entity().downgrade();
         let control_hover_bg = crate::app::constants::sidebar_tab_active_background();
         let toggle_sidebar_resting_bg = if self.sidebar_visible {
             control_hover_bg.opacity(0.0)
@@ -253,6 +247,21 @@ impl TitleBar {
             .gap(px(4.))
             .pl(brand_pl)
             .pr(px(4.))
+            .child(
+                div()
+                    .id("title-bar-app-icon")
+                    .flex_none()
+                    .size(TITLE_BAR_CONTROL_SIZE)
+                    .debug_selector(|| "title-bar-app-icon".into())
+                    .accessible_control(gpui::accesskit::Role::Button, ABOUT_LABEL)
+                    .on_pointer_press(|_, window, cx| {
+                        window.dispatch_action(Box::new(crate::About), cx);
+                    })
+                    .child(crate::device_svg::stretched_device_svg(
+                        APP_ICON,
+                        gpui::size(1., 1.),
+                    )),
+            )
             .child(title_bar_toggle(
                 "toggle-primary-sidebar",
                 sidebar_tooltip,
@@ -268,34 +277,17 @@ impl TitleBar {
                 },
             ))
             .child(title_bar_menu_trigger(
-                "title-bar-files-menu-trigger",
-                FILES_MENU_LABEL,
-                self.files_menu_open,
-                self.files_trigger_center.clone(),
+                "title-bar-main-menu-trigger",
+                MAIN_MENU_LABEL,
+                self.main_menu_open,
+                self.main_menu_trigger_center.clone(),
                 height,
                 {
-                    let was_open = self.files_menu_open;
+                    let was_open = self.main_menu_open;
                     move |anchor, cx| {
-                        if let Some(entity) = toggle_files_menu_handle.upgrade() {
+                        if let Some(entity) = toggle_main_menu_handle.upgrade() {
                             entity.update(cx, |_this, cx| {
-                                cx.emit(TitleBarEvent::ToggleFilesMenu { anchor, was_open });
-                            });
-                        }
-                    }
-                },
-            ))
-            .child(title_bar_menu_trigger(
-                "title-bar-help-menu-trigger",
-                HELP_MENU_LABEL,
-                self.help_menu_open,
-                self.help_trigger_center.clone(),
-                height,
-                {
-                    let was_open = self.help_menu_open;
-                    move |anchor, cx| {
-                        if let Some(entity) = toggle_help_menu_handle.upgrade() {
-                            entity.update(cx, |_this, cx| {
-                                cx.emit(TitleBarEvent::ToggleHelpMenu { anchor, was_open });
+                                cx.emit(TitleBarEvent::ToggleMainMenu { anchor, was_open });
                             });
                         }
                     }
@@ -311,11 +303,41 @@ impl TitleBar {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let height = (1.75 * window.rem_size()).max(TITLE_BAR_MIN_HEIGHT);
+        let height = crate::app::constants::title_bar_height(window.rem_size());
+        self.render_trailing_sized(height, None, window, cx)
+    }
+
+    pub(crate) fn has_trailing(&self, window: &Window) -> bool {
+        self.update_pill.is_some()
+            || (!self.cockpit && self.ipc_state == crate::ipc::IpcState::Disabled)
+            || self.diff_dock_open.is_some()
+            || Self::renders_window_controls(window)
+    }
+
+    fn renders_window_controls(window: &Window) -> bool {
         let is_csd = matches!(
             crate::window_chrome::csd::decorations(window),
             Decorations::Client { .. }
         );
+        !window.is_fullscreen() && (is_csd || cfg!(target_os = "windows"))
+    }
+
+    pub(crate) fn render_trailing_sized(
+        &self,
+        height: gpui::Pixels,
+        card: Option<ControlsCard>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        use crate::app::constants::{WINDOW_CONTROLS_CARD_BORDER, WINDOW_CONTROLS_CARD_RADIUS};
+        let in_card = card.is_some();
+        let (height, caption_corner) = match card {
+            Some(card) => (
+                height - WINDOW_CONTROLS_CARD_BORDER,
+                Some(card.top_right_radius),
+            ),
+            None => (height, None),
+        };
         let ui = crate::theme::ui_colors();
         let control_hover_bg = crate::app::constants::sidebar_tab_active_background();
         let is_maximized = window.is_maximized();
@@ -328,10 +350,17 @@ impl TitleBar {
             }
         };
 
-        let render_controls = !window.is_fullscreen() && (is_csd || cfg!(target_os = "windows"));
+        let render_controls = Self::renders_window_controls(window);
 
         let right_controls = if render_controls {
-            super::csd::render_button_group("r", is_maximized, height, &supported, on_close)
+            super::csd::render_button_group(
+                "r",
+                is_maximized,
+                height,
+                caption_corner,
+                &supported,
+                on_close,
+            )
         } else {
             None
         };
@@ -404,7 +433,7 @@ impl TitleBar {
                 .items_center()
                 .gap(TITLE_BAR_EDGE_INSET)
                 .child(toggle)
-                .when(cfg!(target_os = "windows"), |trailing| {
+                .when(!in_card && cfg!(target_os = "windows"), |trailing| {
                     if right_controls_present {
                         trailing.child(div().flex_none().w(px(1.)).h(px(16.)).bg(ui.border))
                     } else {
@@ -413,6 +442,46 @@ impl TitleBar {
                 })
         });
 
+        if let Some(card) = card {
+            return div()
+                .flex_none()
+                .h_full()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(TITLE_BAR_EDGE_INSET)
+                .child(position_probe(self.trailing_origin.clone()))
+                .child(
+                    div()
+                        .flex_none()
+                        .h_full()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(TITLE_BAR_EDGE_INSET)
+                        .children(update_pill)
+                        .children(ipc_pill)
+                        .children(diff_dock_toggle),
+                )
+                .children(right_controls.map(|controls| {
+                    div()
+                        .id("window-controls-card")
+                        .debug_selector(|| "window-controls-card".into())
+                        .flex_none()
+                        .h_full()
+                        .flex()
+                        .flex_row()
+                        .items_start()
+                        .bg(card.background)
+                        .border_l(WINDOW_CONTROLS_CARD_BORDER)
+                        .border_b(WINDOW_CONTROLS_CARD_BORDER)
+                        .border_color(card.border)
+                        .rounded_bl(WINDOW_CONTROLS_CARD_RADIUS)
+                        .rounded_tr(card.top_right_radius)
+                        .child(controls)
+                }))
+                .into_any_element();
+        }
         div()
             .flex_none()
             .h_full()
@@ -430,6 +499,13 @@ impl TitleBar {
             .children(right_controls)
             .into_any_element()
     }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct ControlsCard {
+    pub(crate) background: gpui::Hsla,
+    pub(crate) border: gpui::Hsla,
+    pub(crate) top_right_radius: gpui::Pixels,
 }
 
 fn position_probe(position: Rc<Cell<f32>>) -> impl IntoElement {
@@ -451,11 +527,7 @@ pub enum TitleBarEvent {
     CloseRequested,
     ToggleSidebar,
     ToggleDiffDock,
-    ToggleFilesMenu {
-        anchor: gpui::Point<gpui::Pixels>,
-        was_open: bool,
-    },
-    ToggleHelpMenu {
+    ToggleMainMenu {
         anchor: gpui::Point<gpui::Pixels>,
         was_open: bool,
     },
@@ -465,7 +537,7 @@ impl EventEmitter<TitleBarEvent> for TitleBar {}
 
 impl Render for TitleBar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let height = (1.75 * window.rem_size()).max(TITLE_BAR_MIN_HEIGHT);
+        let height = crate::app::constants::title_bar_height(window.rem_size());
         let theme = crate::theme::active_theme();
         let is_window_active = window.is_window_active();
         let bg_color = if is_window_active {
@@ -587,8 +659,10 @@ impl Render for TitleBar {
     }
 }
 
-pub(crate) const FILES_MENU_LABEL: &str = "Files";
-pub(crate) const HELP_MENU_LABEL: &str = "Help";
+pub(crate) const MAIN_MENU_LABEL: &str = "Menu";
+pub(crate) const MAIN_MENU_ICON: &str = "icons/menu-01.svg";
+pub(crate) const APP_ICON: &str = "icons/paneflow-app-icon.svg";
+const ABOUT_LABEL: &str = "About Paneflow";
 
 fn title_bar_menu_trigger(
     id: &'static str,
@@ -609,25 +683,24 @@ fn title_bar_menu_trigger(
     let on_toggle = Rc::new(on_toggle);
     let pointer = on_toggle.clone();
     let probe = center_x.clone();
+    let glyph_group = gpui::SharedString::from(format!("{id}-glyph"));
     div()
         .id(id)
+        .debug_selector(move || id.to_string())
+        .group(glyph_group.clone())
         .relative()
         .flex_none()
-        .h(TITLE_BAR_CONTROL_SIZE)
-        .px(px(6.))
+        .size(TITLE_BAR_CONTROL_SIZE)
         .flex()
         .items_center()
-        .rounded(px(8.))
-        .text_size(px(12.))
-        .font_weight(gpui::FontWeight::NORMAL)
-        .text_color(resting_text)
+        .justify_center()
+        .rounded(px(5.))
         .role(gpui::accesskit::Role::Button)
         .aria_label(label)
         .aria_expanded(open)
+        .delayed_tooltip(crate::ui_primitives::text_tooltip(label))
         .animated_hover(move |style, delta| {
-            style
-                .bg(lerp_color(resting_bg, hover_bg, delta))
-                .text_color(lerp_color(resting_text, ui.text, delta));
+            style.bg(lerp_color(resting_bg, hover_bg, delta));
         })
         .aria_has_popup(gpui::accesskit::HasPopup::Menu)
         .on_mouse_down(MouseButton::Left, move |event, _, cx| {
@@ -638,7 +711,13 @@ fn title_bar_menu_trigger(
             on_toggle(gpui::point(px(center_x.get()), anchor_y), cx);
         })
         .child(center_probe(probe))
-        .child(label)
+        .child(
+            svg()
+                .size(px(14.))
+                .path(MAIN_MENU_ICON)
+                .text_color(resting_text)
+                .group_hover(glyph_group, move |style| style.text_color(ui.text)),
+        )
 }
 
 fn center_probe(center: Rc<Cell<f32>>) -> impl IntoElement {
@@ -660,6 +739,7 @@ fn title_bar_toggle(
 ) -> crate::ui_primitives::AnimatedHover {
     div()
         .id(id)
+        .debug_selector(move || id.to_string())
         .flex_none()
         .size(TITLE_BAR_CONTROL_SIZE)
         .flex()
@@ -828,9 +908,9 @@ mod tests {
     }
 
     #[test]
-    fn the_files_and_help_triggers_are_menu_buttons_that_report_their_menu() {
+    fn the_main_menu_trigger_is_a_menu_button_that_reports_its_menu() {
         use gpui::accesskit::{Action, HasPopup, Node, Role};
-        for label in [FILES_MENU_LABEL, HELP_MENU_LABEL] {
+        for label in [MAIN_MENU_LABEL] {
             for open in [false, true] {
                 let trigger = title_bar_menu_trigger(
                     "trigger",
@@ -875,8 +955,8 @@ mod tests {
                     div()
                         .debug_selector(|| "files-probe".into())
                         .child(title_bar_menu_trigger(
-                            "title-bar-files-menu-probe",
-                            FILES_MENU_LABEL,
+                            "title-bar-main-menu-probe",
+                            MAIN_MENU_LABEL,
                             false,
                             self.files_center.clone(),
                             px(28.),
@@ -917,16 +997,10 @@ mod tests {
             [point(drawn.center().x, px(28.))],
             "a pointer press still anchors the menu under the pointer"
         );
-        let (files, help) = cx.read(|cx| {
-            let bar = bar.read(cx);
-            (
-                bar.files_trigger_center.get(),
-                bar.help_trigger_center.get(),
-            )
-        });
+        let main = cx.read(|cx| bar.read(cx).main_menu_trigger_center.get());
         assert!(
-            files > 0. && help > files,
-            "the brand records both trigger centers, Files before Help: {files} {help}"
+            main > 0.,
+            "the brand records where its menu trigger is drawn: {main}"
         );
     }
 }

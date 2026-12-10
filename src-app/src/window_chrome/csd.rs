@@ -363,6 +363,7 @@ pub(crate) fn render_button_group(
     side: &'static str,
     is_maximized: bool,
     bar_height: Pixels,
+    corner: Option<Pixels>,
     supported: &WindowControls,
     on_close: impl Fn(&mut Window, &mut App) + Clone + 'static,
 ) -> Option<AnyElement> {
@@ -374,8 +375,15 @@ pub(crate) fn render_button_group(
             WindowButton::Close => true,
         })
         .map(|button| {
-            render_window_button(side, button, is_maximized, bar_height, on_close.clone())
-                .into_any_element()
+            render_window_button(
+                side,
+                button,
+                is_maximized,
+                bar_height,
+                corner,
+                on_close.clone(),
+            )
+            .into_any_element()
         })
         .collect();
 
@@ -438,6 +446,7 @@ pub(crate) fn render_window_button(
     button: WindowButton,
     is_maximized: bool,
     bar_height: Pixels,
+    corner: Option<Pixels>,
     on_close: impl Fn(&mut Window, &mut App) + 'static,
 ) -> crate::ui_primitives::AnimatedHover {
     let id = match button {
@@ -469,8 +478,10 @@ pub(crate) fn render_window_button(
         (CAPTION_BUTTON_SIZE, CAPTION_BUTTON_SIZE)
     };
 
+    let selector = element_id.to_string();
     let btn = div()
         .id(element_id)
+        .debug_selector(move || selector)
         .accessible_control(
             gpui::accesskit::Role::Button,
             window_button_label(button, is_maximized),
@@ -518,6 +529,9 @@ pub(crate) fn render_window_button(
     };
 
     btn.when(!is_windows, |btn| btn.rounded_full())
+        .when_some(corner.filter(|_| is_windows && is_close), |btn, corner| {
+            btn.rounded_tr(corner)
+        })
         .when(is_windows, |btn| {
             btn.font(windows_caption_font())
                 .text_size(WINDOWS_CAPTION_GLYPH_SIZE)

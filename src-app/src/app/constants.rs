@@ -3,14 +3,40 @@ use gpui::{Hsla, Pixels, WindowBackgroundAppearance, px};
 pub(crate) const SIDEBAR_MAX_WIDTH: f32 = 480.;
 const SIDEBAR_DEFAULT_SHARE_OF_MAX: f32 = 0.9;
 pub(crate) const SIDEBAR_WIDTH: f32 = SIDEBAR_MAX_WIDTH * SIDEBAR_DEFAULT_SHARE_OF_MAX;
+pub(crate) const SIDEBAR_TITLE_ACTIONS_INSET: f32 = 8.;
 pub(crate) const TITLE_BAR_EDGE_INSET: Pixels = px(8.);
 pub(crate) const TITLE_BAR_CONTROL_SPACING: Pixels = px(12.);
 pub(crate) const TITLE_BAR_CONTROL_SIZE: Pixels = px(20.);
 pub(crate) const TITLE_BAR_MIN_HEIGHT: Pixels = px(40.);
 pub(crate) const PANEL_INSET: f32 = 4.;
-pub(crate) const PANE_OUTER_GUTTER: f32 = crate::layout::PANE_GUTTER_PX - PANEL_INSET;
+pub(crate) const PANE_OUTER_GUTTER: f32 = 2.;
 pub(crate) const PANEL_CORNER_RADIUS: Pixels = WINDOW_CORNER_RADIUS;
 pub(crate) const PANE_CARD_RADIUS: Pixels = px(24.);
+pub(crate) const PANE_RADIUS: Pixels = px(8.);
+pub(crate) const ROUNDED_PANE_HEADER_HEIGHT: f32 = 32.;
+pub(crate) const CLASSIC_PANE_HEADER_HEIGHT: f32 = 44.;
+pub(crate) const ROUNDED_PANE_TOP: f32 = PANEL_INSET + PANE_OUTER_GUTTER;
+pub(crate) const WINDOW_CONTROLS_CARD_RADIUS: Pixels = WINDOW_CORNER_RADIUS;
+pub(crate) const WINDOW_CONTROLS_CARD_BORDER: Pixels = px(1.);
+
+pub(crate) fn pane_header_height() -> f32 {
+    crate::ui_primitives::interface_style::pick(
+        ROUNDED_PANE_HEADER_HEIGHT,
+        CLASSIC_PANE_HEADER_HEIGHT,
+    )
+}
+
+pub(crate) const ROUNDED_TITLE_ROW_HEIGHT: f32 = 2. * ROUNDED_PANE_TOP + ROUNDED_PANE_HEADER_HEIGHT;
+
+pub(crate) fn title_bar_height(rem_size: Pixels) -> Pixels {
+    let classic = (1.75 * rem_size).max(TITLE_BAR_MIN_HEIGHT);
+    crate::ui_primitives::interface_style::pick(classic.max(px(ROUNDED_TITLE_ROW_HEIGHT)), classic)
+}
+
+pub(crate) fn title_bar_content_top(rem_size: Pixels) -> Pixels {
+    let height = title_bar_height(rem_size);
+    crate::ui_primitives::interface_style::pick(height - px(ROUNDED_PANE_TOP), height)
+}
 pub(crate) const SETTINGS_CARD_RADIUS: Pixels = px(20.);
 pub(crate) const TOAST_RADIUS: Pixels = px(20.);
 pub(crate) const DIFF_DOCK_CONTENT_INSET: Pixels = px(8.);
