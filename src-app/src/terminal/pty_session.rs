@@ -817,11 +817,6 @@ impl TerminalState {
         results
     }
 
-    pub(crate) fn input_sent(&self) -> bool {
-        self.keyboard_input_sent
-            .load(std::sync::atomic::Ordering::Relaxed)
-    }
-
     #[cfg(test)]
     pub(crate) fn queued_input_origins_for_test(&self) -> Vec<InputOrigin> {
         self.pending_input

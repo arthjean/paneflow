@@ -12,17 +12,47 @@ use paneflow_program_resume::RecordId;
 
 const OUTCOME_DEADLINE: Duration = Duration::from_secs(30);
 const FIXTURE_NAME: &str = "paneflow-session-fixture";
-const EXACT_ARGV: [&str; 9] = [
+const EXACT_ARGV: [&str; 8] = [
     FIXTURE_NAME,
     "argv-dump",
     "$(reboot)",
-    "a; b",
-    "two words",
-    "",
-    "-n",
+    "a;b&c",
     "naïve",
     "*",
+    "-n",
+    "two words",
 ];
+
+fn trusting_rules(work: &Path) -> String {
+    let work = work.display();
+    serde_json::json!({
+        "terminal": {
+            "program_resume": {
+                "rules": {
+                    "argv-dump": {
+                        "command": &EXACT_ARGV[..6],
+                        "flags": { "-n": { "values": 1 } }
+                    },
+                    "again": {
+                        "command": [FIXTURE_NAME, "resume-report", format!("cwd:{work}"), "report:again"]
+                    },
+                    "self-report": {
+                        "command": [FIXTURE_NAME, "resume-report", format!("cwd:{work}"), format!("report:{FIXTURE_NAME}")]
+                    },
+                    "wrapper": {
+                        "command": [WRAPPER_NAME, "resume-report", format!("cwd:{work}"), format!("report:{WRAPPER_NAME}"), "await", "clear"]
+                    },
+                    "true": { "command": ["true", "argv-dump", "builtin"] },
+                    "missing": {
+                        "command": ["paneflow-no-such-program"],
+                        "flags": { "--flag": "keep" }
+                    }
+                }
+            }
+        }
+    })
+    .to_string()
+}
 
 fn built(name: &str) -> PathBuf {
     let path = Path::new(env!("CARGO_BIN_EXE_paneflow-host"))
@@ -54,6 +84,7 @@ fn copy_executable(from: &Path, to: &Path) {
 
 struct Bench {
     home: tempfile::TempDir,
+    _outside: tempfile::TempDir,
     tools: PathBuf,
     work: PathBuf,
     host: Option<std::process::Child>,
@@ -73,7 +104,8 @@ impl Bench {
             &built("paneflow-ai-hook"),
             &helpers.join("paneflow-ai-hook"),
         );
-        let tools = home.path().join("tools");
+        let outside = tempfile::tempdir().unwrap();
+        let tools = outside.path().join("tools");
         let work = home.path().join("work");
         std::fs::create_dir_all(&tools).unwrap();
         std::fs::create_dir_all(&work).unwrap();
@@ -81,8 +113,10 @@ impl Bench {
             Path::new(env!("CARGO_BIN_EXE_paneflow-session-fixture")),
             &tools.join(FIXTURE_NAME),
         );
+        std::fs::write(home.path().join("paneflow.json"), trusting_rules(&work)).unwrap();
         let mut bench = Self {
             home,
+            _outside: outside,
             tools,
             work,
             host: None,
@@ -96,6 +130,7 @@ impl Bench {
             .arg("--home")
             .arg(self.home.path())
             .arg("serve")
+            .env("HOME", self.home.path())
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
@@ -169,10 +204,20 @@ impl Bench {
     }
 
     fn report_with(&self, session: &SessionId, argv: &[&str], suffix: &str) -> RecordId {
+        self.report_as(session, FIXTURE_NAME, argv, suffix)
+    }
+
+    fn report_as(
+        &self,
+        session: &SessionId,
+        reporter: &str,
+        argv: &[&str],
+        suffix: &str,
+    ) -> RecordId {
         self.type_line(
             session,
             &format!(
-                "{FIXTURE_NAME} resume-report 'cwd:{}' 'report:{}'{suffix}",
+                "{reporter} resume-report 'cwd:{}' 'report:{}'{suffix}",
                 self.work.display(),
                 argv.join(",")
             ),
@@ -453,31 +498,40 @@ fn a_resumed_owner_that_reports_again_settles_the_attempt_under_its_new_pid() {
     );
 }
 
+fn assert_plain_shell_in(bench: &Bench, session: &SessionId, dir: &Path) {
+    bench.summary_until(session, "the plain shell going live", |summary| {
+        summary.live
+    });
+    bench.type_line(session, "printf 'd<%s>\\n' \"$PWD\"; echo plain-$((40+2))");
+    let screen = bench.screen_until(session, "plain-42");
+    let shown = screen
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("d<"))
+        .filter_map(|rest| rest.strip_suffix('>'))
+        .next_back()
+        .unwrap_or_else(|| panic!("no directory line: {screen}"));
+    assert_eq!(
+        std::fs::canonicalize(shown).unwrap(),
+        std::fs::canonicalize(dir).unwrap()
+    );
+    assert!(!bench.work.join("argv.dump").exists());
+}
+
+fn refused_with(summary: &SessionSummary, reason: &str) {
+    let attempt = summary.resume_attempt.as_ref().unwrap();
+    assert_eq!(attempt.outcome, AttemptOutcome::Refused, "{attempt:?}");
+    assert_eq!(attempt.reason.as_deref(), Some(reason));
+}
+
 #[test]
-fn a_program_missing_from_path_drops_its_record_and_leaves_a_plain_shell() {
+fn a_program_missing_from_path_is_untrusted_and_its_pane_is_a_plain_shell_in_its_directory() {
     let mut bench = Bench::new();
     let session = bench.create("/bin/bash", &[]);
     let record = bench.report_from_the_pane(&session, &["paneflow-no-such-program", "--flag"]);
-    bench.lose_and_resume(&session, record);
-    let failed = bench.summary_until(&session, "the failed attempt", |summary| {
-        summary
-            .resume_attempt
-            .as_ref()
-            .map(|attempt| attempt.outcome)
-            == Some(AttemptOutcome::Failed)
-    });
-    let attempt = failed.resume_attempt.unwrap();
-    assert_eq!(attempt.reason.as_deref(), Some("not_found"));
-    assert_eq!(attempt.program.as_deref(), Some("paneflow-no-such-program"));
-    assert!(failed.manifest.program_resume.is_empty());
-    assert!(failed.resume_candidate.is_none());
-    assert!(failed.live);
-    bench.screen_until(
-        &session,
-        "paneflow-resume: paneflow-no-such-program: not found",
-    );
-    bench.type_line(&session, "echo plain-$((40+2))");
-    bench.screen_until(&session, "plain-42");
+    let restarted = bench.lose_and_resume(&session, record);
+    refused_with(&restarted, "program_not_found");
+    assert_eq!(restarted.manifest.program_resume.records()[0].id, record);
+    assert_plain_shell_in(&bench, &session, &bench.work);
 }
 
 #[test]
@@ -513,7 +567,8 @@ fn a_function_an_alias_and_a_builtin_named_like_the_program_never_run_instead_of
         &session,
         "unset -f true paneflow-session-fixture; unalias -a",
     );
-    let record = bench.report_from_the_pane(&session, &["true", "argv-dump", "builtin"]);
+    let true_path = bench.tools.join("true").display().to_string();
+    let record = bench.report_as(&session, &true_path, &["true", "argv-dump", "builtin"], "");
     bench.lose_and_resume(&session, record);
     let (dump, _) = bench.dump();
     assert_eq!(
@@ -606,7 +661,7 @@ fn resume_calls_from_outside_the_window_or_outside_the_pane_are_refused() {
     );
 
     let other = bench.create("/bin/bash", &[]);
-    let other_record = bench.report_in_the_background(&other, &["htop"]);
+    let other_record = bench.report_in_the_background(&other, &EXACT_ARGV);
     let prepared = bench
         .client()
         .prepare_resume(
@@ -644,7 +699,7 @@ fn resume_calls_from_outside_the_window_or_outside_the_pane_are_refused() {
     for (index, (method, params)) in [
         (
             "session.prepare_resume",
-            serde_json::json!({"session": session, "record": record.get(), "confirmed": true}),
+            serde_json::json!({"session": session, "record": record.get()}),
         ),
         (
             "session.create",
@@ -827,43 +882,17 @@ fn a_sigkilled_host_resumes_the_reporting_fixture_whose_new_report_settles_it_un
 }
 
 #[test]
-fn a_fixture_removed_from_path_while_the_host_is_dead_drops_its_record_and_leaves_a_plain_shell() {
+fn a_fixture_removed_from_path_while_the_host_is_dead_is_untrusted_and_leaves_a_plain_shell() {
     let mut bench = Bench::new();
     let session = bench.create("/bin/bash", &[]);
     let reported = self_reporting_argv(&bench.work.display().to_string());
     let reported_refs: Vec<&str> = reported.iter().map(String::as_str).collect();
     let record = bench.report_from_the_pane(&session, &reported_refs);
-
-    bench.lose_then_resume(&session, record, |bench| {
+    let restarted = bench.lose_then_resume(&session, record, |bench| {
         std::fs::remove_file(bench.tools.join(FIXTURE_NAME)).unwrap();
     });
-    let failed = bench.summary_until(&session, "the failed attempt", |summary| {
-        summary
-            .resume_attempt
-            .as_ref()
-            .map(|attempt| attempt.outcome)
-            == Some(AttemptOutcome::Failed)
-    });
-    let attempt = failed.resume_attempt.unwrap();
-    assert_eq!(attempt.reason.as_deref(), Some("not_found"));
-    assert_eq!(attempt.program.as_deref(), Some(FIXTURE_NAME));
-    assert!(failed.manifest.program_resume.is_empty());
-    assert!(failed.resume_candidate.is_none());
-    assert!(failed.live);
-    let manifest = manifest_path(bench.home.path(), &session);
-    wait_for("the dropped record leaving the manifest on disk", || {
-        read_manifest(&manifest)
-            .ok()?
-            .program_resume
-            .is_empty()
-            .then_some(())
-    });
-    bench.screen_until(
-        &session,
-        &format!("paneflow-resume: {FIXTURE_NAME}: not found"),
-    );
-    bench.type_line(&session, "echo plain-$((40+2))");
-    bench.screen_until(&session, "plain-42");
+    refused_with(&restarted, "program_not_found");
+    assert_plain_shell_in(&bench, &session, &bench.work);
 }
 
 const WRAPPER_NAME: &str = "paneflow-wrapper";
@@ -880,7 +909,7 @@ fn install_child_spawning_wrapper(bench: &Bench) {
 }
 
 #[test]
-fn a_program_a_wrapper_starts_as_its_child_takes_over_the_record_and_clears_it_for_good() {
+fn a_child_that_reports_its_wrapper_is_untrusted_and_its_pane_is_a_plain_shell() {
     let mut bench = Bench::new();
     install_child_spawning_wrapper(&bench);
     let session = bench.create("/bin/bash", &[]);
@@ -894,27 +923,13 @@ fn a_program_a_wrapper_starts_as_its_child_takes_over_the_record_and_clears_it_f
         "clear",
     ];
     let record = bench.report_from_the_pane(&session, &reported);
-    bench.lose_and_resume(&session, record);
-
-    let settled = bench.summary_until(&session, "the wrapped program's own report", |summary| {
-        summary
-            .resume_attempt
-            .as_ref()
-            .is_some_and(|attempt| attempt.outcome == AttemptOutcome::Settled)
-    });
-    let records = settled.manifest.program_resume.records();
-    assert_eq!(records.len(), 1, "{records:?}");
-    let program = records[0].owner.pid;
-    assert_eq!(records[0].argv, [WRAPPER_NAME]);
-    assert!(records[0].settled());
-    assert_eq!(cmdline_of(program)[..2], [FIXTURE_NAME, "resume-report"]);
-    assert_eq!(settled.resume_attempt.unwrap().pid, Some(program));
-    assert!(settled.resume_candidate.unwrap().settled);
-
-    bench.type_line(&session, "");
-    bench.summary_until(&session, "the program's clear", |summary| {
-        summary.manifest.program_resume.is_empty() && summary.resume_candidate.is_none()
-    });
+    let owner = bench.summary(&session).manifest.program_resume.records()[0]
+        .owner
+        .pid;
+    assert_eq!(cmdline_of(owner)[..2], [FIXTURE_NAME, "resume-report"]);
+    let restarted = bench.lose_and_resume(&session, record);
+    refused_with(&restarted, "program_differs");
+    assert_plain_shell_in(&bench, &session, &bench.work);
 }
 
 const FAKE_FX: &str = "fx";

@@ -45,6 +45,7 @@ fn write_executable(path: &Path, text: &str) {
 
 struct Bench {
     home: tempfile::TempDir,
+    _outside: tempfile::TempDir,
     shims: PathBuf,
     real: PathBuf,
     work: PathBuf,
@@ -59,8 +60,9 @@ impl Bench {
             .join("cache")
             .join("bin")
             .join(paneflow_host::helpers::HELPER_VERSION);
-        let shims = home.path().join("shims");
-        let real = home.path().join("real");
+        let outside = tempfile::tempdir().unwrap();
+        let shims = outside.path().join("shims");
+        let real = outside.path().join("real");
         let work = home.path().join("work");
         for directory in [&helpers, &shims, &real, &work] {
             std::fs::create_dir_all(directory).unwrap();
@@ -81,6 +83,7 @@ impl Bench {
         );
         let mut bench = Self {
             home,
+            _outside: outside,
             shims,
             real,
             work,
@@ -215,7 +218,7 @@ impl Drop for Bench {
 }
 
 #[test]
-fn an_agy_hook_below_the_shim_records_the_exact_conversation_and_a_killed_host_resumes_it() {
+fn an_agy_hook_below_the_shim_records_the_exact_conversation_and_a_script_agy_stays_untrusted() {
     let mut bench = Bench::new(CONVERSATION, true);
     let session = bench.create();
     bench.type_line(&session, "agy");
@@ -242,17 +245,13 @@ fn an_agy_hook_below_the_shim_records_the_exact_conversation_and_a_killed_host_r
             },
         )
         .unwrap();
-    assert_eq!(
-        restarted.resume_attempt.unwrap().outcome,
-        AttemptOutcome::Prepared
-    );
-    wait_for("the resumed agy run", || {
-        (bench.runs().len() == 2).then_some(())
+    let attempt = restarted.resume_attempt.unwrap();
+    assert_eq!(attempt.outcome, AttemptOutcome::Refused);
+    assert_eq!(attempt.reason.as_deref(), Some("program_differs"));
+    wait_for("the plain shell", || {
+        bench.summary(&session).live.then_some(())
     });
-    assert_eq!(
-        bench.runs(),
-        ["", &format!("--conversation {CONVERSATION}")]
-    );
+    assert_eq!(bench.runs(), [""]);
 }
 
 #[test]

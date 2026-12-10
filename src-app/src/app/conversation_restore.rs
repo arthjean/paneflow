@@ -224,7 +224,7 @@ impl PaneFlowApp {
         }
         for surface in plan.shared_folder {
             if let Some(view) = views.get(&surface) {
-                view.update(cx, |view, _cx| view.mark_conversation_shared_folder());
+                view.update(cx, |view, _cx| view.drop_conversation_restore());
             }
         }
         for surface in plan.order {

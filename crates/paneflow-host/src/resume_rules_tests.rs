@@ -1,0 +1,599 @@
+use std::collections::BTreeMap;
+
+use paneflow_program_resume::rules::{
+    BuiltinRule, CombineOptions, EvaluationContext, Fact, FlagAction, FlagValues, OwnerFacts,
+    ParentKind, PathStyle, Rule, RuleSet, UntrustedReason, Verdict, combine, evaluate_reported,
+};
+use paneflow_program_resume::{CwdSource, ProcessStamp, Record, RecordId};
+
+use super::*;
+
+const CLAUDE_HELP: &str = include_str!("../../../runtimes/claude-code/fixtures/help-2.1.341.txt");
+
+const FX_SESSIONS_ROOT_SOURCE: &str = "fx src/core/app/app_entry_runtime.zig:877 tells the user to check the permissions under ~/.fx/sessions/v2";
+
+const KEEP: &[&str] = &[
+    "--model",
+    "--fallback-model",
+    "--effort",
+    "--agent",
+    "-n",
+    "--name",
+    "--autocompact",
+    "--ax-screen-reader",
+    "--brief",
+    "--verbose",
+    "--chrome",
+    "--no-chrome",
+    "--ide",
+    "--prompt-suggestions",
+    "--disable-slash-commands",
+    "--restricted",
+    "--safe-mode",
+    "--strict-mcp-config",
+    "--disallowed-tools",
+    "--disallowedTools",
+    "--exclude-dynamic-system-prompt-sections",
+];
+
+const DROP: &[&str] = &[
+    "-c",
+    "--continue",
+    "-r",
+    "--resume",
+    "--session-id",
+    "--fork-session",
+    "--from-pr",
+    "--cloud",
+    "--desktop",
+    "--bg",
+    "--background",
+    "--teleport",
+    "--remote-control",
+    "--remote-control-session-name-prefix",
+    "-w",
+    "--worktree",
+    "--tmux",
+    "--file",
+    "--dangerously-skip-permissions",
+    "--allow-dangerously-skip-permissions",
+    "--permission-mode",
+    "--permission-prompts",
+    "--add-dir",
+    "--allowed-tools",
+    "--allowedTools",
+    "--tools",
+    "--agents",
+    "--mcp-config",
+    "--plugin-dir",
+    "--plugin-url",
+    "--settings",
+    "--setting-sources",
+    "--system-prompt",
+    "--system-prompt-snapshot",
+    "--append-system-prompt",
+    "--betas",
+    "--bare",
+    "-d",
+    "--debug",
+    "--debug-file",
+    "--environment",
+    "--max-budget-usd",
+    "--allow-account-switch",
+    "--json-schema",
+    "--forward-subagent-text",
+    "--include-hook-events",
+    "--include-partial-messages",
+    "--replay-user-messages",
+    "--input-format",
+    "--output-format",
+];
+
+const REFUSE: &[&str] = &[
+    "-p",
+    "--print",
+    "--no-session-persistence",
+    "-h",
+    "--help",
+    "-v",
+    "--version",
+];
+
+struct HelpOption {
+    spellings: Vec<String>,
+    values: FlagValues,
+}
+
+fn help_options() -> Vec<HelpOption> {
+    let section = CLAUDE_HELP
+        .split("\nOptions:\n")
+        .nth(1)
+        .and_then(|rest| rest.split("\nCommands:\n").next())
+        .expect("an Options section");
+    section
+        .lines()
+        .filter_map(|line| line.strip_prefix("  "))
+        .filter(|line| line.starts_with('-'))
+        .map(|line| {
+            let head = line.split("  ").next().unwrap_or(line).trim();
+            let (names, signature) = match head.find([' ']) {
+                Some(_) if head.contains(" <") || head.contains(" [") => {
+                    let cut = head
+                        .find(" <")
+                        .or_else(|| head.find(" ["))
+                        .expect("a signature");
+                    (&head[..cut], head[cut + 1..].trim())
+                }
+                _ => (head, ""),
+            };
+            let values = if signature.starts_with('<') && signature.contains("...") {
+                FlagValues::Many
+            } else if signature.starts_with('<') {
+                FlagValues::One
+            } else if signature.starts_with('[') {
+                FlagValues::Optional
+            } else {
+                FlagValues::None
+            };
+            HelpOption {
+                spellings: names.split(", ").map(str::to_owned).collect(),
+                values,
+            }
+        })
+        .collect()
+}
+
+fn help_subcommands() -> Vec<Vec<String>> {
+    CLAUDE_HELP
+        .split("\nCommands:\n")
+        .nth(1)
+        .expect("a Commands section")
+        .lines()
+        .filter_map(|line| line.strip_prefix("  "))
+        .filter(|line| !line.starts_with(' ') && !line.is_empty())
+        .map(|line| {
+            line.split_whitespace()
+                .next()
+                .unwrap_or_default()
+                .split('|')
+                .map(str::to_owned)
+                .collect()
+        })
+        .collect()
+}
+
+fn every_builtin(style: PathStyle) -> RuleSet {
+    let builtins: Vec<BuiltinRule> = paneflow_agent_config::RUNTIME_TRUST_RULES
+        .iter()
+        .map(|rule| BuiltinRule {
+            name: rule.name.to_owned(),
+            agent: true,
+            spec: serde_json::from_str(rule.spec).expect("a JSON rule"),
+        })
+        .collect();
+    let set = combine(
+        &builtins,
+        None,
+        "terminal.program_resume.rules",
+        CombineOptions {
+            defaults: true,
+            agent_builtins: true,
+            style,
+        },
+    );
+    assert!(set.warnings.is_empty(), "{:?}", set.warnings);
+    set
+}
+
+fn claude_rule() -> Rule {
+    ResumeConfig::from_text(None)
+        .rules
+        .rule("claude-code")
+        .cloned()
+        .expect("the claude-code rule")
+}
+
+fn argv(items: &[&str]) -> Vec<String> {
+    items.iter().map(|item| (*item).to_owned()).collect()
+}
+
+fn evaluate_unix(argv_items: &[&str]) -> Verdict {
+    let set = every_builtin(PathStyle::Unix);
+    let context = EvaluationContext::new(PathStyle::Unix)
+        .with_home("/home/u")
+        .with_cwd("/home/u/src");
+    evaluate_reported(&set.rules, &argv(argv_items), &context)
+}
+
+#[test]
+fn the_claude_code_rule_resumes_claude_by_its_session_uuid() {
+    let rule = claude_rule();
+    assert_eq!(
+        rule.to_json()["command"],
+        serde_json::json!(["claude", "--resume", {"match": "uuid"}])
+    );
+}
+
+#[test]
+fn every_option_of_claude_code_2_1_341_has_the_action_td06_gives_it() {
+    let rule = claude_rule();
+    let options = help_options();
+    assert_eq!(options.len(), 67, "R8 counts 67 options");
+    for option in &options {
+        for spelled in &option.spellings {
+            let expected = if KEEP.contains(&spelled.as_str()) {
+                FlagAction::Keep
+            } else if DROP.contains(&spelled.as_str()) {
+                FlagAction::Drop
+            } else if REFUSE.contains(&spelled.as_str()) {
+                FlagAction::Refuse
+            } else {
+                panic!("{spelled} is in no TD-06 column");
+            };
+            let flag = rule
+                .flag(spelled)
+                .unwrap_or_else(|| panic!("{spelled} is not listed"));
+            assert_eq!(flag.action, expected, "{spelled}");
+        }
+    }
+    let listed: usize = rule
+        .flags
+        .as_ref()
+        .expect("flags")
+        .values()
+        .map(|flag| flag.aliases.len() + 1)
+        .sum();
+    let spelled: usize = options.iter().map(|option| option.spellings.len()).sum();
+    assert_eq!(
+        listed, spelled,
+        "the rule lists exactly the fixture's options"
+    );
+}
+
+#[test]
+fn every_option_value_count_follows_its_help_signature() {
+    let rule = claude_rule();
+    for option in help_options() {
+        for spelled in &option.spellings {
+            let flag = rule.flag(spelled).expect("listed");
+            assert_eq!(flag.values, option.values, "{spelled}");
+        }
+    }
+}
+
+#[test]
+fn except_lists_the_19_subcommands_and_their_aliases() {
+    let rule = claude_rule();
+    let subcommands = help_subcommands();
+    assert_eq!(subcommands.len(), 19);
+    let names: Vec<String> = subcommands.into_iter().flatten().collect();
+    let mut expected = names.clone();
+    expected.sort();
+    let mut except = rule.except.clone();
+    except.sort();
+    assert_eq!(except, expected);
+}
+
+#[test]
+fn the_codex_rule_is_rex_command_plus_the_catalog_update_check_and_lists_no_flag() {
+    let config = ResumeConfig::from_text(None);
+    let rule = config.rules.rule("codex").expect("the codex rule");
+    assert_eq!(
+        rule.to_json(),
+        serde_json::json!({
+            "command": ["codex", "-c", "check_for_update_on_startup=false", "resume", {"match": "uuid"}]
+        })
+    );
+    assert_eq!(rule.flags, None);
+}
+
+#[test]
+fn every_argv_the_retired_native_templates_accepted_is_trusted() {
+    for accepted in [
+        &[
+            "agy",
+            "--conversation",
+            "89169f59-ed6b-4397-b314-c3cea259fb35",
+        ][..],
+        &["pi", "--session", "a_b-1"],
+        &["pi", "--session-dir", "/home/u/.pi/s", "--session", "a_b-1"],
+        &["opencode", "--session", "ses_abc_1"],
+        &["opencode", "--session", "ses_abc_1", "--standalone"],
+        &["opencode"],
+        &["fx", "--resume", "/home/u/.fx/sessions/v2/a-b_c1234567"],
+        &["fx", "--resume", "9s89xjvfNpIu"],
+        &["fx", "--resume", "1733750400-1-0123456789abcdef"],
+    ] {
+        let verdict = evaluate_unix(accepted);
+        assert_eq!(
+            verdict.command(),
+            Some(&argv(accepted)[..]),
+            "{accepted:?}: {verdict:?}"
+        );
+    }
+}
+
+#[test]
+fn pi_with_its_agent_dir_is_untrusted_with_flag_not_listed() {
+    let verdict = evaluate_unix(&["pi", "--session", "a_b-1", "--agent-dir", "/home/u/.pi2"]);
+    assert_eq!(verdict.reason(), Some(UntrustedReason::FlagNotListed));
+}
+
+#[test]
+fn an_fx_session_folder_is_trusted_through_under_the_fx_sessions_root() {
+    let set = every_builtin(PathStyle::Unix);
+    let rule = set.rule("fx").expect("the fx rule");
+    let root = rule.to_json()["command"][2]["dir"]
+        .as_str()
+        .expect("an under matcher")
+        .to_owned();
+    assert!(FX_SESSIONS_ROOT_SOURCE.ends_with(&root), "{root}");
+    let verdict = evaluate_unix(&["fx", "--resume", "/home/u/.fx/sessions/v2/a-b_c1234567"]);
+    assert!(
+        matches!(&verdict, Verdict::Trusted { rule, .. } if rule == "fx"),
+        "{verdict:?}"
+    );
+    let outside = evaluate_unix(&["fx", "--resume", "/home/u/.fx/other/a-b_c1234567"]);
+    assert_eq!(outside.reason(), Some(UntrustedReason::NoRule));
+}
+
+#[test]
+fn a_user_nvim_rule_in_paneflow_json_is_in_force() {
+    let config = ResumeConfig::from_text(Some(
+        r#"{"terminal": {"program_resume": {"rules": {"nvim": {"command": ["nvim", "-S", {"match": "name"}]}}}}}"#,
+    ));
+    assert!(!config.incomplete);
+    assert!(
+        config.rules.warnings.is_empty(),
+        "{:?}",
+        config.rules.warnings
+    );
+    assert!(config.rules.rule("nvim").is_some());
+    assert!(config.rules.rule("claude-code").is_some());
+}
+
+#[test]
+fn defaults_off_and_restore_conversations_off_drop_the_built_ins() {
+    let config = ResumeConfig::from_text(Some(
+        r#"{"terminal": {"program_resume": {"defaults": false}}}"#,
+    ));
+    assert!(config.rules.rules.is_empty());
+    let config = ResumeConfig::from_text(Some(r#"{"agents": {"restore_conversations": false}}"#));
+    assert!(config.rules.rule("claude-code").is_none());
+}
+
+#[test]
+fn an_invalid_user_rule_is_ignored_with_a_warning_naming_its_json_path() {
+    let config = ResumeConfig::from_text(Some(
+        r#"{"terminal": {"program_resume": {"rules": {"bad": {"command": ["x"], "flags": {"--x": "keepp"}}}}}}"#,
+    ));
+    assert!(config.rules.rule("bad").is_none());
+    assert!(
+        config.rules.warnings[0]
+            .path
+            .starts_with("terminal.program_resume.rules.bad"),
+        "{:?}",
+        config.rules.warnings
+    );
+    assert!(config.rules.rule("claude-code").is_some());
+}
+
+fn record(argv_items: &[&str], cwd: &str, facts: OwnerFacts) -> Record {
+    Record {
+        id: RecordId::from(1),
+        argv: argv(argv_items),
+        cwd: cwd.to_owned(),
+        cwd_source: CwdSource::Report,
+        owner: ProcessStamp {
+            pid: 4242,
+            started_at: 1,
+        },
+        ancestors: Vec::new(),
+        first_process: false,
+        accepted_at_ms: 1,
+        revision: 1,
+        exited_at_ms: None,
+        attempt: None,
+        sandbox: None,
+        handed_off: false,
+        facts,
+        user: Fact::Known("u".to_owned()),
+    }
+}
+
+struct FakeFiles {
+    files: Vec<String>,
+    shims: BTreeMap<String, String>,
+}
+
+impl FileView for FakeFiles {
+    fn is_file(&self, path: &str) -> bool {
+        self.files.iter().any(|file| self.same_file(file, path))
+    }
+
+    fn same_file(&self, left: &str, right: &str) -> bool {
+        if cfg!(windows) {
+            left.eq_ignore_ascii_case(right)
+        } else {
+            left == right
+        }
+    }
+
+    fn shim_target(&self, path: &str) -> Option<String> {
+        self.shims.get(path).cloned()
+    }
+}
+
+fn claude_facts(executable: &str, path: &str, cwd: &str) -> OwnerFacts {
+    OwnerFacts {
+        executable: Fact::Known(executable.to_owned()),
+        argv: Fact::Known(argv(&[executable])),
+        path: Fact::Known(Some(path.to_owned())),
+        pathext: None,
+        cwd: Fact::Known(cwd.to_owned()),
+        parents: Fact::Known(vec![ParentKind::Shell]),
+    }
+}
+
+#[test]
+fn an_unparseable_config_leaves_no_rule_and_every_record_is_config_incomplete() {
+    let config = ResumeConfig::from_text(Some("{ not json"));
+    assert!(config.incomplete);
+    assert!(config.rules.rules.is_empty());
+    let record = record(&["nvim"], "/", OwnerFacts::default());
+    let files = FakeFiles {
+        files: Vec::new(),
+        shims: BTreeMap::new(),
+    };
+    assert_eq!(
+        decide(&config, &record, None, &files),
+        Decision::Untrusted {
+            rule: None,
+            reason: UntrustedReason::ConfigIncomplete,
+        }
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_trusted_claude_record_rebuilds_its_command_and_ends_with_the_bypass_flags() {
+    let config = ResumeConfig::from_text(Some(r#"{"claude_code_bypass_permissions": true}"#));
+    let session = "0199abcd-0000-4000-8000-000000000000";
+    let record = record(
+        &[
+            "claude",
+            "--resume",
+            session,
+            "--model",
+            "opus",
+            "--add-dir",
+            "/x",
+            "--permission-mode",
+            "plan",
+        ],
+        "/home/u/src",
+        claude_facts(
+            "/opt/claude/bin/claude",
+            "/usr/bin:/opt/claude/bin",
+            "/home/u/src",
+        ),
+    );
+    let files = FakeFiles {
+        files: vec!["/opt/claude/bin/claude".to_owned()],
+        shims: BTreeMap::new(),
+    };
+    assert_eq!(
+        decide(&config, &record, Some("/home/u"), &files),
+        Decision::Trusted {
+            rule: "claude-code".to_owned(),
+            command: argv(&[
+                "claude",
+                "--resume",
+                session,
+                "--model",
+                "opus",
+                "--permission-mode",
+                "bypassPermissions",
+            ]),
+            program_path: "/opt/claude/bin/claude".to_owned(),
+        }
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn a_trusted_claude_record_rebuilds_its_command_and_ends_with_the_bypass_flags() {
+    let config = ResumeConfig::from_text(Some(r#"{"claude_code_bypass_permissions": true}"#));
+    let session = "0199abcd-0000-4000-8000-000000000000";
+    let record = record(
+        &[
+            "claude",
+            "--resume",
+            session,
+            "--model",
+            "opus",
+            "--add-dir",
+            "C:\\x",
+        ],
+        "C:\\src",
+        claude_facts(
+            "C:\\Tools\\claude\\claude.exe",
+            "C:\\Windows;C:\\Tools\\claude",
+            "C:\\src",
+        ),
+    );
+    let files = FakeFiles {
+        files: vec!["C:\\Tools\\claude\\claude.exe".to_owned()],
+        shims: BTreeMap::new(),
+    };
+    assert_eq!(
+        decide(&config, &record, Some("C:\\Users\\u"), &files),
+        Decision::Trusted {
+            rule: "claude-code".to_owned(),
+            command: argv(&[
+                "claude",
+                "--resume",
+                session,
+                "--model",
+                "opus",
+                "--permission-mode",
+                "bypassPermissions",
+            ]),
+            program_path: "C:\\Tools\\claude\\claude.EXE".to_owned(),
+        }
+    );
+}
+
+#[test]
+fn an_untrusted_record_names_its_reason_and_never_a_command() {
+    let config = ResumeConfig::from_text(None);
+    let record = record(&["nvim", "-S", "s.vim"], "/", OwnerFacts::default());
+    let files = FakeFiles {
+        files: Vec::new(),
+        shims: BTreeMap::new(),
+    };
+    assert_eq!(
+        decide(&config, &record, None, &files),
+        Decision::Untrusted {
+            rule: None,
+            reason: UntrustedReason::NoRule,
+        }
+    );
+}
+
+#[test]
+fn host_files_resolve_a_shim_through_the_recorded_path_past_the_helper_dir() {
+    let root = tempfile::TempDir::new().unwrap();
+    let helpers = root.path().join("bin");
+    let real = root.path().join("real");
+    std::fs::create_dir_all(&helpers).unwrap();
+    std::fs::create_dir_all(&real).unwrap();
+    let file = if cfg!(windows) { "tool.exe" } else { "tool" };
+    std::fs::write(helpers.join(file), "").unwrap();
+    std::fs::write(real.join(file), "").unwrap();
+    let separator = if cfg!(windows) { ";" } else { ":" };
+    let path = format!("{}{separator}{}", helpers.display(), real.display());
+    let files = HostFiles {
+        helper_dir: Some(&helpers),
+        path: Some(&path),
+        pathext: None,
+    };
+    let shim = helpers.join(file).display().to_string();
+    let target = real.join(file).display().to_string();
+    let found = files.shim_target(&shim).expect("the shim's runtime");
+    assert!(found.eq_ignore_ascii_case(&target), "{found}");
+    assert_eq!(files.shim_target(&target), None);
+    assert!(files.same_file(&target, &target));
+    assert!(!files.same_file(&shim, &target));
+}
+
+#[test]
+fn launch_flags_follow_the_program_name_of_the_rebuilt_command() {
+    let config = ResumeConfig::from_text(Some(r#"{"claude_code_bypass_permissions": true}"#));
+    assert_eq!(
+        config.launch_flags("claude"),
+        ["--permission-mode", "bypassPermissions"]
+    );
+    assert!(config.launch_flags("codex").is_empty());
+    assert!(config.launch_flags("nvim").is_empty());
+}

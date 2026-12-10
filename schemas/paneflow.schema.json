@@ -469,6 +469,202 @@
           "description": "Answer DECRQCRA checksum requests. Off by default because a running program can checksum the screen one cell at a time and so read back everything on it, including output from other programs.",
           "default": false
         },
+        "program_resume": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "description": "Program resume (OSC 7577). When a pane's session is lost, the program that reported itself comes back only when a rule trusts its command.",
+          "additionalProperties": false,
+          "properties": {
+            "mode": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "enum": [
+                "on",
+                "off",
+                "ask",
+                "auto",
+                null
+              ],
+              "description": "on resumes trusted programs; off turns resume off and gives panes no reporting token. ask and auto are read as on, with a warning.",
+              "default": "on"
+            },
+            "defaults": {
+              "type": [
+                "boolean",
+                "null"
+              ],
+              "description": "Keep the built-in rules shipped for each agent. false leaves only the rules below.",
+              "default": true
+            },
+            "accept_elevated": {
+              "type": [
+                "boolean",
+                "null"
+              ],
+              "description": "Accept reports while Paneflow runs elevated (administrator or root).",
+              "default": false
+            },
+            "rules": {
+              "type": [
+                "object",
+                "null"
+              ],
+              "description": "Resume rules by name. A rule named like a built-in replaces the parts it sets; false removes the built-in. An invalid rule is ignored with a warning naming its JSON path.",
+              "additionalProperties": {
+                "oneOf": [
+                  {
+                    "const": false,
+                    "description": "Removes the built-in rule of that name."
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "command": {
+                        "type": "array",
+                        "minItems": 1,
+                        "description": "The command words, compared one by one: the program name, then literal words or matchers.",
+                        "items": {
+                          "oneOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "object",
+                              "description": "A matcher for one word: uuid, id (letters, digits and _), name (letters, digits and ._-/, no leading - or /), under (a path strictly inside dir), or any (detect rules only). uuid, id and name take an optional prefix.",
+                              "required": [
+                                "match"
+                              ],
+                              "additionalProperties": false,
+                              "properties": {
+                                "match": {
+                                  "enum": [
+                                    "uuid",
+                                    "id",
+                                    "name",
+                                    "under",
+                                    "any"
+                                  ]
+                                },
+                                "prefix": {
+                                  "type": "string"
+                                },
+                                "dir": {
+                                  "type": "string"
+                                }
+                              }
+                            }
+                          ]
+                        }
+                      },
+                      "flags": {
+                        "type": "object",
+                        "description": "What to do with each flag after the command words: keep it, drop it from the rebuilt command, or refuse the record. Without flags, any extra argument makes the record untrusted.",
+                        "additionalProperties": {
+                          "oneOf": [
+                            {
+                              "enum": [
+                                "keep",
+                                "drop",
+                                "refuse"
+                              ]
+                            },
+                            {
+                              "type": "object",
+                              "additionalProperties": false,
+                              "properties": {
+                                "action": {
+                                  "enum": [
+                                    "keep",
+                                    "drop",
+                                    "refuse"
+                                  ],
+                                  "default": "keep"
+                                },
+                                "values": {
+                                  "oneOf": [
+                                    {
+                                      "const": 1
+                                    },
+                                    {
+                                      "enum": [
+                                        "none",
+                                        "optional",
+                                        "many"
+                                      ]
+                                    }
+                                  ],
+                                  "default": "none"
+                                },
+                                "aliases": {
+                                  "oneOf": [
+                                    {
+                                      "type": "string"
+                                    },
+                                    {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "string"
+                                      }
+                                    }
+                                  ]
+                                }
+                              }
+                            }
+                          ]
+                        }
+                      },
+                      "except": {
+                        "oneOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          }
+                        ],
+                        "description": "First plain arguments (subcommands) that make the record untrusted. Needs flags."
+                      },
+                      "dir": {
+                        "oneOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          }
+                        ],
+                        "description": "Directories the program's working directory must be inside."
+                      },
+                      "detect": {
+                        "type": "boolean",
+                        "description": "Also restart this exact command when Paneflow sees it running, even if it never reported itself.",
+                        "default": false
+                      },
+                      "run": {
+                        "description": "With detect: true, the command to run instead of the one seen."
+                      }
+                    }
+                  }
+                ]
+              }
+            },
+            "trusted_programs": {
+              "description": "Retired: ignored with a warning. Write a rule in terminal.program_resume.rules instead.",
+              "deprecated": true
+            }
+          }
+        },
         "xt_checksum_extension": {
           "type": ["integer", "null"],
           "description": "XTCHECKSUM bits for the DECRQCRA checksum: 1 keeps the result positive, 2 skips video attributes, 4 counts blanks, 8 counts unwritten cells as spaces, 16 uses full codepoints. 0 is the DEC calculation.",

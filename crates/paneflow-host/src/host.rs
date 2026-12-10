@@ -1839,6 +1839,7 @@ impl SessionHost {
             guard.host_protocol_version = HOST_PROTOCOL_VERSION;
             guard.host_build_id = crate::protocol::host_build_id();
             guard.launch.args.clone_from(&kept_args);
+            let mut refused_cwd = None;
             let resumed = match planned {
                 Some(Ok((plan, handoff))) => {
                     let bound = match plan.record {
@@ -1855,6 +1856,18 @@ impl SessionHost {
                         None => true,
                     };
                     if bound {
+                        log::info!(
+                            "paneflow-host: session {session}: resuming {}{}",
+                            plan.handoff
+                                .argv
+                                .first()
+                                .map_or_else(String::new, |program| {
+                                    crate::resume_rules::program_name(program)
+                                }),
+                            plan.rule
+                                .as_deref()
+                                .map_or_else(String::new, |rule| format!(" under rule {rule}"))
+                        );
                         record.resume_attempt = Some(plan.report(AttemptOutcome::Prepared));
                         Some((plan, handoff))
                     } else {
@@ -1867,6 +1880,24 @@ impl SessionHost {
                     }
                 }
                 Some(Err((refusal, id))) => {
+                    let refused = id.and_then(|id| guard.program_resume.get(id));
+                    log::info!(
+                        "paneflow-host: session {session}: {} comes back as a shell: {}",
+                        refused.and_then(|record| record.argv.first()).map_or_else(
+                            || "the program".to_owned(),
+                            |program| crate::resume_rules::program_name(program)
+                        ),
+                        refusal.reason()
+                    );
+                    refused_cwd = refused
+                        .filter(|_| !refusal.drops_the_record() && !guard.launch.sandbox)
+                        .map(|record| PathBuf::from(&record.cwd))
+                        .filter(|cwd| cwd.is_dir());
+                    if refusal.drops_the_record()
+                        && let Some(id) = id
+                    {
+                        let _ = guard.program_resume.discard(id);
+                    }
                     record.resume_attempt = Some(resume::refused_report(refusal, id));
                     None
                 }
@@ -1878,6 +1909,7 @@ impl SessionHost {
             let cwd = resumed
                 .as_ref()
                 .and_then(|(plan, _)| plan.shell_cwd.clone())
+                .or(refused_cwd)
                 .unwrap_or(cwd);
             guard.cwd = cwd.display().to_string();
             guard.updated_at_ms = now_ms();

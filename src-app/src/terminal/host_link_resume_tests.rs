@@ -5,15 +5,16 @@ use paneflow_host::host::AttemptOutcome;
 use paneflow_program_resume::RecordId;
 
 use super::*;
-use crate::terminal::program_resume::{ResumePolicy, ResumeState, launcher_input, restore_state};
+use crate::terminal::program_resume::{ResumePolicy, ResumeState, restore_state};
 use crate::terminal::types::ShellQuoting;
 use crate::terminal::view::conversation::{
     AttemptVerdict, attempt_verdict, conversation_resume_request, handed_off_attempt,
-    typed_resume_input,
 };
 
 const DEADLINE: Duration = Duration::from_secs(30);
 const DUMP: &str = "paneflow-argv-dump";
+const MISSING: &str = "paneflow-missing-tool";
+const DUMP_SCRIPT: &str = "dump $(reboot) a;b&c naïve*.sh";
 const CLAUDE_ID: &str = "3922faec-860a-47b1-8f2d-e6b9488c467c";
 const BASH: &str = "/bin/bash";
 const REPORTER: &str = "#!/bin/sh\n\
@@ -21,7 +22,7 @@ printf '%s %s\\n' \"$$\" \"$OSC7577_TOKEN\" > \"$1/owner.tmp\"\n\
 mv \"$1/owner.tmp\" \"$1/owner\"\n\
 while [ ! -f \"$1/sequence\" ]; do sleep 0.05; done\n\
 cat \"$1/sequence\"\n\
-exec sleep 600\n";
+while :; do sleep 1; done\n";
 const DUMPER: &str = "#!/bin/sh\n\
 printf '%s\\0' \"$@\" > argv.dump.tmp\n\
 mv argv.dump.tmp argv.dump\n\
@@ -43,6 +44,26 @@ fn wait_for<T>(what: &str, mut probe: impl FnMut() -> Option<T>) -> T {
         assert!(Instant::now() < deadline, "{what} never happened");
         std::thread::sleep(Duration::from_millis(50));
     }
+}
+
+fn trusting_rules(work: &Path) -> String {
+    serde_json::json!({
+        "terminal": {
+            "program_resume": {
+                "rules": {
+                    "argv-dump": {
+                        "command": [DUMP, {"match": "under", "dir": work.display().to_string()}],
+                        "flags": {"-n": {"values": 1}}
+                    },
+                    "missing": {
+                        "command": [MISSING],
+                        "flags": {"--flag": "keep"}
+                    }
+                }
+            }
+        }
+    })
+    .to_string()
 }
 
 fn policy(mode: &str) -> ResumePolicy {
@@ -69,7 +90,9 @@ impl Bench {
         std::fs::create_dir_all(&tools).unwrap();
         std::fs::create_dir_all(&work).unwrap();
         write_script(&tools.join("paneflow-report"), REPORTER);
-        write_script(&tools.join(DUMP), DUMPER);
+        std::os::unix::fs::symlink("/bin/sh", tools.join(DUMP)).unwrap();
+        write_script(&work.join(DUMP_SCRIPT), DUMPER);
+        std::fs::write(home.path().join("paneflow.json"), trusting_rules(&work)).unwrap();
         let endpoint = paneflow_host::endpoint::host_endpoint_path(home.path());
         let mut bench = Self {
             home,
@@ -209,7 +232,12 @@ impl Bench {
         std::fs::create_dir(&exchange).unwrap();
         self.type_bytes(
             session,
-            format!("paneflow-report '{}'\n", exchange.as_path().display()).as_bytes(),
+            format!(
+                "{DUMP} '{}' '{}'\n",
+                self.tools.join("paneflow-report").display(),
+                exchange.as_path().display()
+            )
+            .as_bytes(),
         );
         let owner = wait_for("the reporter naming its pid and token", || {
             std::fs::read_to_string(exchange.as_path().join("owner")).ok()
@@ -273,7 +301,7 @@ impl Bench {
             panic!("a session of the lost host ends its restored pane");
         };
         assert!(end.kind.lost_by_the_host(), "{:?}", end.kind);
-        let state = restore_state(policy, &end);
+        let state = restore_state(*policy, &end);
         (end, state)
     }
 
@@ -336,124 +364,92 @@ impl Drop for Bench {
     }
 }
 
+impl Bench {
+    fn script(&self) -> String {
+        self.work.join(DUMP_SCRIPT).display().to_string()
+    }
+
+    fn lose_and_restart(&mut self, session: &SessionId) -> (ResumeState, HostedAttachment) {
+        self.lose_the_host();
+        let (end, state) = self.restore(session, &policy("on"));
+        assert_eq!(
+            state.restart_request().and_then(|request| request.record),
+            end.resume_candidate().map(|candidate| candidate.record),
+            "every record of a lost pane goes to the host"
+        );
+        let hosted = self.recover(session, &end, &state);
+        (state, hosted)
+    }
+
+    fn assert_refused_with(&self, session: &SessionId, hosted: &HostedAttachment, reason: &str) {
+        let attempt = hosted
+            .resume_attempt
+            .clone()
+            .expect("the restart reports its refusal");
+        assert_eq!(attempt.outcome, AttemptOutcome::Refused, "{attempt:?}");
+        assert_eq!(attempt.reason.as_deref(), Some(reason));
+        assert!(
+            self.client()
+                .inspect(session)
+                .unwrap()
+                .resume_candidate
+                .is_some(),
+            "an untrusted record is kept"
+        );
+        assert!(
+            !std::fs::exists(self.work.join("argv.dump")).unwrap(),
+            "nothing ran for an untrusted record"
+        );
+    }
+}
+
 #[test]
-fn auto_mode_restarts_a_lost_pane_with_its_record_and_the_program_starts() {
+fn a_lost_pane_restarts_with_its_record_and_the_trusted_program_starts() {
     let mut bench = Bench::new();
     let session = bench.create_bash();
-    let argv = [DUMP, "two words", "naïve", "", "-n"];
+    let script = bench.script();
+    let argv = [DUMP, script.as_str(), "-n", "two words"];
     let record = bench.report(&session, &argv);
-    bench.lose_the_host();
 
-    let (end, state) = bench.restore(&session, &policy("auto"));
-    assert_eq!(
-        state.restart_request().and_then(|request| request.record),
-        Some(record)
-    );
-    let hosted = bench.recover(&session, &end, &state);
+    let (state, hosted) = bench.lose_and_restart(&session);
     let attempt = hosted
         .resume_attempt
         .clone()
         .expect("the restart names its attempt");
-    assert_eq!(attempt.outcome, AttemptOutcome::Prepared);
+    assert_eq!(attempt.outcome, AttemptOutcome::Prepared, "{attempt:?}");
     assert_eq!(attempt.record, Some(record));
     let state = state.after_attempt(hosted.resume_attempt.as_ref());
     assert!(state.awaited_attempt().is_some());
-    assert_eq!(bench.dump(), argv[1..]);
+    assert_eq!(bench.dump(), ["-n", "two words"]);
     assert_eq!(bench.settle(&session, state), ResumeState::None);
 }
 
 #[test]
-fn ask_mode_offers_then_the_typed_launcher_resumes_the_exact_argv() {
+fn an_untrusted_record_is_refused_by_the_host_and_the_pane_shows_no_banner_state() {
     let mut bench = Bench::new();
     let session = bench.create_bash();
-    let argv = [DUMP, "$(reboot)", "a; b", "*"];
-    let record = bench.report(&session, &argv);
-    bench.lose_the_host();
+    bench.report(&session, &[DUMP, "/etc/hosts", "-n", "x"]);
 
-    let (end, state) = bench.restore(&session, &policy("ask"));
-    assert!(state.offers_resume(), "{state:?}");
-    assert_eq!(state.restart_request(), None);
-    let hosted = bench.recover(&session, &end, &state);
+    let (state, hosted) = bench.lose_and_restart(&session);
+    bench.assert_refused_with(&session, &hosted, "no_rule");
     assert_eq!(
-        hosted.resume_attempt, None,
-        "the plain restart prepared nothing"
+        state.after_attempt(hosted.resume_attempt.as_ref()),
+        ResumeState::None
     );
-    let state = state.after_attempt(None);
-    assert!(state.offers_resume(), "the banner stays on the plain shell");
-    assert!(
-        !std::fs::exists(bench.work.join("argv.dump")).unwrap(),
-        "nothing ran before the user accepted"
-    );
-
-    let prepared = prepare_resume_at(&bench.endpoint, &session, record).unwrap();
-    assert_eq!(prepared.record, Some(record));
-    let typed = launcher_input(
-        ShellQuoting::Posix,
-        &prepared.launcher,
-        &prepared.handoff,
-        false,
-    );
-    let text = String::from_utf8(typed.clone()).unwrap();
-    for element in &argv[1..] {
-        assert!(!text.contains(element), "{element} was typed: {text}");
-    }
-    bench.type_bytes(&session, &typed);
-    assert_eq!(bench.dump(), argv[1..]);
 }
 
 #[test]
-fn a_dismissed_record_does_not_come_back_on_the_next_restore() {
+fn a_program_missing_at_resume_is_refused_as_not_found_and_its_record_is_kept() {
     let mut bench = Bench::new();
     let session = bench.create_bash();
-    let record = bench.report(&session, &[DUMP]);
-    bench.lose_the_host();
-    let (end, state) = bench.restore(&session, &policy("ask"));
-    assert_eq!(state.dismissed_record(), Some(record));
-    bench.recover(&session, &end, &state);
+    bench.report(&session, &[MISSING, "--flag"]);
 
-    discard_resume_at(&bench.endpoint, &session, state.dismissed_record().unwrap()).unwrap();
-    let summary = bench.client().inspect(&session).unwrap();
-    assert!(summary.resume_candidate.is_none());
-    let manifest = paneflow_host::manifest::manifest_path(bench.home.path(), &session);
-    wait_for("the next host reading no record on disk", || {
-        paneflow_host::manifest::read_manifest(&manifest)
-            .ok()?
-            .program_resume
-            .is_empty()
-            .then_some(())
-    });
-    let next = restore_state(
-        &policy("ask"),
-        &end.with_resume_candidate(summary.resume_candidate),
-    );
-    assert_eq!(next, ResumeState::None);
-}
-
-#[test]
-fn a_program_missing_at_resume_fails_with_its_name_and_drops_the_record() {
-    let mut bench = Bench::new();
-    let session = bench.create_bash();
-    bench.report(&session, &["paneflow-missing-tool", "--flag"]);
-    bench.lose_the_host();
-
-    let (end, state) = bench.restore(&session, &policy("auto"));
-    let hosted = bench.recover(&session, &end, &state);
-    let state = state.after_attempt(hosted.resume_attempt.as_ref());
-    let failed = bench.settle(&session, state);
+    let (state, hosted) = bench.lose_and_restart(&session);
+    bench.assert_refused_with(&session, &hosted, "program_not_found");
     assert_eq!(
-        failed.banner_message().as_deref(),
-        Some("Could not resume `paneflow-missing-tool`: not found")
+        state.after_attempt(hosted.resume_attempt.as_ref()),
+        ResumeState::None
     );
-    wait_for("the failed record leaving the session", || {
-        bench
-            .client()
-            .inspect(&session)
-            .unwrap()
-            .manifest
-            .program_resume
-            .is_empty()
-            .then_some(())
-    });
 }
 
 fn resume_a_lost_claude_conversation_in(shell: &str) {
@@ -496,7 +492,7 @@ fn zsh_resumes_a_lost_claude_conversation_through_the_same_handoff() {
 }
 
 #[test]
-fn a_shell_without_integration_refuses_the_handoff_so_the_desktop_keeps_typing() {
+fn a_shell_without_integration_refuses_the_handoff_and_nothing_is_typed() {
     let bench = Bench::new();
     let resume = conversation_resume_request(
         &bench.conversation(),
@@ -518,35 +514,6 @@ fn a_shell_without_integration_refuses_the_handoff_so_the_desktop_keeps_typing()
 }
 
 #[test]
-fn the_offered_conversation_types_only_the_launcher_and_handoff_paths() {
-    let bench = Bench::new();
-    let session = bench.create_bash();
-    let resume = conversation_resume_request(
-        &bench.conversation(),
-        &paneflow_config::schema::PaneFlowConfig::default(),
-    )
-    .unwrap();
-    let argv = resume.argv.clone().unwrap();
-    let command = argv.join(" ");
-    let prepared = prepare_command_resume_at(
-        &bench.endpoint,
-        &session,
-        argv.clone(),
-        bench.work.display().to_string(),
-    )
-    .unwrap();
-    assert_eq!(prepared.record, None);
-    let typed = typed_resume_input(ShellQuoting::Posix, Ok(&prepared), &command);
-    let text = String::from_utf8(typed.clone()).unwrap();
-    assert!(
-        !text.contains(CLAUDE_ID),
-        "the conversation id was typed: {text}"
-    );
-    bench.type_bytes(&session, &typed);
-    assert_eq!(bench.dump(), argv[1..]);
-}
-
-#[test]
 fn a_conversation_whose_agent_is_missing_reports_a_failed_attempt() {
     let bench = Bench::new();
     let resume = paneflow_host::host::ResumeRequest {
@@ -561,6 +528,6 @@ fn a_conversation_whose_agent_is_missing_reports_a_failed_attempt() {
     let hosted = bench.create_resuming(BASH, true, resume);
     assert_eq!(
         bench.verdict(&hosted),
-        AttemptVerdict::Failed("could not start paneflow-missing-agent: not found".to_string())
+        AttemptVerdict::Failed("not_found".to_string())
     );
 }

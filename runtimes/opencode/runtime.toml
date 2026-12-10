@@ -31,11 +31,13 @@ session_argv = ["opencode", "--session", "{session_id}"]
 continue_argv = ["opencode", "--continue"]
 session_id_pattern = '^ses_[A-Za-z0-9_]+$'
 failure_markers = []
-native_argv = [
-    ["opencode", "--session", "{session_id}"],
-    ["opencode", "--session", "{session_id}", "--standalone"],
-    ["opencode"],
-]
+
+[[resume.trust]]
+command = ["opencode", "--session", { match = "id", prefix = "ses_" }]
+flags = { "--standalone" = "keep" }
+
+[[resume.trust]]
+command = ["opencode"]
 
 [sessions]
 reader = "opencode"

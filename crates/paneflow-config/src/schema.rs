@@ -164,7 +164,12 @@ mod tests {
                 open_links_in: Some(OpenLinksInConfig::Dock),
                 xt_checksum_report: Some(false),
                 xt_checksum_extension: Some(0),
-                program_resume: None,
+                program_resume: Some(serde_json::json!({
+                    "mode": "on",
+                    "defaults": true,
+                    "accept_elevated": false,
+                    "rules": {"nvim": {"command": ["nvim", {"match": "under", "dir": "~/notes"}]}}
+                })),
             }),
             agent_panel: Some(AgentPanelConfig {
                 notify_when_agent_waiting: Some(NotifyWhenAgentWaiting::PrimaryScreen),
@@ -252,6 +257,15 @@ mod tests {
             object_keys(&serialized["terminal"]),
             object_keys(&schema["properties"]["terminal"]["properties"]),
             "TerminalConfig and public JSON Schema drifted"
+        );
+        let mut program_resume_keys = object_keys(&serialized["terminal"]["program_resume"]);
+        program_resume_keys.insert("trusted_programs".to_string());
+        assert_eq!(
+            program_resume_keys,
+            object_keys(
+                &schema["properties"]["terminal"]["properties"]["program_resume"]["properties"]
+            ),
+            "terminal.program_resume and public JSON Schema drifted"
         );
         assert_eq!(
             object_keys(&serialized["agent_panel"]),

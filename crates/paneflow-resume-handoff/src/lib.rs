@@ -39,6 +39,7 @@ pub struct Handoff {
     pub attempt: String,
     pub cwd: String,
     pub cwd_source: CwdSource,
+    pub program_path: Option<String>,
     pub argv: Vec<String>,
 }
 
@@ -75,6 +76,11 @@ pub fn encode(handoff: &Handoff) -> String {
     text.push(' ');
     text.push_str(handoff.cwd_source.label());
     text.push('\n');
+    if let Some(program_path) = &handoff.program_path {
+        text.push_str("program ");
+        text.push_str(&encode_base64(program_path.as_bytes()));
+        text.push('\n');
+    }
     for arg in &handoff.argv {
         text.push_str("arg ");
         text.push_str(&encode_base64(arg.as_bytes()));
@@ -105,6 +111,7 @@ pub fn decode(text: &str) -> Result<Handoff, Invalid> {
     }
     let mut found_attempt = None;
     let mut cwd = None;
+    let mut program_path = None;
     let mut argv = Vec::new();
     for line in lines {
         let (field, value) = line
@@ -123,6 +130,12 @@ pub fn decode(text: &str) -> Result<Handoff, Invalid> {
                 let path = decode_text(path).ok_or_else(|| fail("the cwd is not valid base64"))?;
                 cwd = Some((path, source));
             }
+            "program" if program_path.is_none() => {
+                program_path = Some(
+                    decode_text(value)
+                        .ok_or_else(|| fail("the program path is not valid base64"))?,
+                );
+            }
             "arg" => argv
                 .push(decode_text(value).ok_or_else(|| fail("an argument is not valid base64"))?),
             _ => return Err(fail("the handoff holds an unknown or repeated field")),
@@ -137,6 +150,7 @@ pub fn decode(text: &str) -> Result<Handoff, Invalid> {
         attempt,
         cwd,
         cwd_source,
+        program_path,
         argv,
     })
 }
@@ -213,8 +227,25 @@ mod tests {
             attempt: "0123456789abcdef0123456789abcdef".to_owned(),
             cwd: "/home/user/src".to_owned(),
             cwd_source: CwdSource::Report,
+            program_path: None,
             argv: argv.iter().map(|arg| (*arg).to_owned()).collect(),
         }
+    }
+
+    #[test]
+    fn a_program_path_round_trips_on_its_own_line_before_the_arguments() {
+        let original = Handoff {
+            program_path: Some("C:\\Users\\a b\\claude.cmd".to_owned()),
+            ..handoff(&["claude", "a&b"])
+        };
+        let text = encode(&original);
+        assert!(
+            text.contains("\nprogram QzpcVXNlcnNcYSBiXGNsYXVkZS5jbWQ=\narg Y2xhdWRl\n"),
+            "{text}"
+        );
+        assert_eq!(decode(&text).unwrap(), original);
+        let repeated = text.replacen("\narg ", "\nprogram Y2xhdWRl\narg ", 1);
+        assert!(decode(&repeated).is_err());
     }
 
     #[test]

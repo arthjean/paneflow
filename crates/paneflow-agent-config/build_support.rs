@@ -264,8 +264,6 @@ impl TryFrom<String> for SessionReader {
 }
 
 pub const SESSION_ID_PLACEHOLDER: &str = "{session_id}";
-pub const ABSOLUTE_PATH_PLACEHOLDER: &str = "{absolute_path}";
-pub const SESSION_DIR_PLACEHOLDER: &str = "{session_dir}";
 pub const MAX_SESSION_ID_PATTERN_BYTES: usize = 1 << 20;
 
 #[derive(Debug, Clone, Deserialize)]
@@ -277,9 +275,9 @@ pub struct Resume {
     pub session_id_pattern: String,
     pub failure_markers: Vec<String>,
     #[serde(default)]
-    pub native_argv: Vec<Vec<String>>,
+    pub native_argv: Option<toml::Value>,
     #[serde(default)]
-    pub session_dir_parent: Vec<String>,
+    pub trust: Vec<toml::Value>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -642,13 +640,27 @@ fn validate_program_resume_hook(path: &Path, runtime: &Descriptor, errors: &mut 
             path.display()
         ));
     }
-    let reported_is_trusted = runtime
-        .resume
-        .as_ref()
-        .is_some_and(|resume| resume.native_argv.contains(&resume.session_argv));
+    let reported_is_trusted = runtime.resume.as_ref().is_some_and(|resume| {
+        resume
+            .trust
+            .first()
+            .and_then(|rule| rule.get("command"))
+            .and_then(toml::Value::as_array)
+            .is_some_and(|command| {
+                command.len() == resume.session_argv.len()
+                    && command
+                        .iter()
+                        .zip(&resume.session_argv)
+                        .all(|(word, expected)| match word {
+                            toml::Value::String(word) => word == expected,
+                            toml::Value::Table(_) => expected == SESSION_ID_PLACEHOLDER,
+                            _ => false,
+                        })
+            })
+    });
     if !reported_is_trusted {
         errors.push(format!(
-            "{}: integration.program_resume = \"hook\" requires resume.session_argv to match one resume.native_argv template, so Paneflow resumes every report the hook sends",
+            "{}: integration.program_resume = \"hook\" requires the first [[resume.trust]] rule's command to be resume.session_argv with a matcher in place of {SESSION_ID_PLACEHOLDER}, so Paneflow resumes every report the hook sends",
             path.display()
         ));
     }
@@ -836,18 +848,12 @@ fn validate_resume(
             errors.push(format!("{}: {field} must not be empty", path.display()));
             continue;
         };
-        if argv.iter().any(|arg| arg == SESSION_DIR_PLACEHOLDER) {
-            errors.push(format!(
-                "{}: {field} must not contain {SESSION_DIR_PLACEHOLDER}: only resume.native_argv templates name a session folder",
-                path.display()
-            ));
-        }
         if program == SESSION_ID_PLACEHOLDER {
             errors.push(format!(
                 "{}: {field} must not put {SESSION_ID_PLACEHOLDER} in program position",
                 path.display()
             ));
-        } else if program != SESSION_DIR_PLACEHOLDER && !command_aliases.contains(program) {
+        } else if !command_aliases.contains(program) {
             errors.push(format!(
                 "{}: {field} program '{program}' is not one of the runtime's detection.command_aliases",
                 path.display()
@@ -870,10 +876,7 @@ fn validate_resume(
             ));
         }
         for arg in argv.iter().skip(1) {
-            if arg != SESSION_ID_PLACEHOLDER
-                && arg != SESSION_DIR_PLACEHOLDER
-                && !is_plain_argument(arg)
-            {
+            if arg != SESSION_ID_PLACEHOLDER && !is_plain_argument(arg) {
                 errors.push(format!(
                     "{}: {field} argument '{arg}' must use only ASCII letters, digits, '-', '_', '.' or '='",
                     path.display()
@@ -881,29 +884,14 @@ fn validate_resume(
             }
         }
     }
-    for (index, argv) in resume.native_argv.iter().enumerate() {
-        validate_native_argv(path, command_aliases, index, argv, errors);
-    }
-    if resume
-        .session_dir_parent
-        .iter()
-        .any(|component| !is_session_dir_component(component))
-    {
+    if resume.native_argv.is_some() {
         errors.push(format!(
-            "{}: resume.session_dir_parent components must be non-empty, not '.' or '..', and use only ASCII letters, digits, '.', '_' or '-'",
+            "{}: resume.native_argv is retired: declare each command Paneflow may resume as a [[resume.trust]] rule",
             path.display()
         ));
     }
-    let names_session_dir = resume
-        .native_argv
-        .iter()
-        .flatten()
-        .any(|arg| arg == SESSION_DIR_PLACEHOLDER);
-    if names_session_dir && resume.session_dir_parent.is_empty() {
-        errors.push(format!(
-            "{}: resume.native_argv uses {SESSION_DIR_PLACEHOLDER} and requires a non-empty resume.session_dir_parent",
-            path.display()
-        ));
+    for (index, rule) in resume.trust.iter().enumerate() {
+        validate_trust_rule(path, command_aliases, index, rule, errors);
     }
     if let Err(error) = regex::RegexBuilder::new(&resume.session_id_pattern)
         .size_limit(MAX_SESSION_ID_PATTERN_BYTES)
@@ -926,69 +914,50 @@ fn validate_resume(
     }
 }
 
-fn validate_native_argv(
+fn validate_trust_rule(
     path: &Path,
     command_aliases: &[String],
     index: usize,
-    argv: &[String],
+    rule: &toml::Value,
     errors: &mut Vec<String>,
 ) {
-    let field = format!("resume.native_argv[{index}]");
-    let Some(program) = argv.first() else {
-        errors.push(format!("{}: {field} must not be empty", path.display()));
+    let field = format!("resume.trust[{index}]");
+    let Some(rule) = rule.as_table() else {
+        errors.push(format!("{}: {field} must be a table", path.display()));
         return;
     };
-    if [
-        SESSION_ID_PLACEHOLDER,
-        ABSOLUTE_PATH_PLACEHOLDER,
-        SESSION_DIR_PLACEHOLDER,
-    ]
-    .contains(&program.as_str())
+    if rule.contains_key("detect") || rule.contains_key("run") {
+        errors.push(format!(
+            "{}: {field} is a trust rule and must not declare detect or run",
+            path.display()
+        ));
+    }
+    let programs = match rule
+        .get("command")
+        .and_then(toml::Value::as_array)
+        .and_then(|command| command.first())
     {
-        errors.push(format!(
-            "{}: {field} must not put {program} in program position",
-            path.display()
-        ));
-    } else if !command_aliases.contains(program) {
-        errors.push(format!(
-            "{}: {field} program '{program}' is not one of the runtime's detection.command_aliases",
-            path.display()
-        ));
-    }
-    let count = |placeholder: &str| argv.iter().filter(|arg| *arg == placeholder).count();
-    let session_placeholders = count(SESSION_ID_PLACEHOLDER) + count(SESSION_DIR_PLACEHOLDER);
-    let exact = session_placeholders == 0 && count(ABSOLUTE_PATH_PLACEHOLDER) == 0;
-    if !exact && session_placeholders != 1 {
-        errors.push(format!(
-            "{}: {field} must contain exactly one of {SESSION_ID_PLACEHOLDER} or {SESSION_DIR_PLACEHOLDER}, once, as a whole argument",
-            path.display()
-        ));
-    }
-    if count(ABSOLUTE_PATH_PLACEHOLDER) > 1 {
-        errors.push(format!(
-            "{}: {field} must contain {ABSOLUTE_PATH_PLACEHOLDER} at most once",
-            path.display()
-        ));
-    }
-    for arg in argv.iter().skip(1) {
-        if arg != SESSION_ID_PLACEHOLDER
-            && arg != ABSOLUTE_PATH_PLACEHOLDER
-            && arg != SESSION_DIR_PLACEHOLDER
-            && !is_plain_argument(arg)
-        {
+        Some(toml::Value::String(program)) => vec![program.as_str()],
+        Some(toml::Value::Array(programs)) => programs
+            .iter()
+            .map(|program| program.as_str().unwrap_or_default())
+            .collect(),
+        _ => {
             errors.push(format!(
-                "{}: {field} argument '{arg}' must use only ASCII letters, digits, '-', '_', '.' or '='",
+                "{}: {field}.command must start with the program's name",
+                path.display()
+            ));
+            return;
+        }
+    };
+    for program in programs {
+        if !command_aliases.iter().any(|alias| alias == program) {
+            errors.push(format!(
+                "{}: {field}.command program '{program}' is not one of the runtime's detection.command_aliases",
                 path.display()
             ));
         }
     }
-}
-
-fn is_session_dir_component(value: &str) -> bool {
-    !matches!(value, "" | "." | "..")
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
 }
 
 fn is_plain_argument(value: &str) -> bool {
@@ -1278,23 +1247,39 @@ pub fn generate_catalog(descriptors: &[LocatedDescriptor]) -> Result<String, Str
             continue;
         };
         output.push_str(&format!(
-            "{:?} => Some(&RuntimeResume {{ session_argv: &{}, continue_argv: {}, fork_argv: {}, session_id_pattern: {:?}, failure_markers: &{}, native_argv: &[{}], session_dir_parent: &{} }}),\n",
+            "{:?} => Some(&RuntimeResume {{ session_argv: &{}, continue_argv: {}, fork_argv: {}, session_id_pattern: {:?}, failure_markers: &{} }}),\n",
             runtime.id,
             strings(&resume.session_argv),
             option_strings(resume.continue_argv.as_deref()),
             option_strings(resume.fork_argv.as_deref()),
             resume.session_id_pattern,
             strings(&resume.failure_markers),
-            resume
-                .native_argv
-                .iter()
-                .map(|argv| format!("&{}", strings(argv)))
-                .collect::<Vec<_>>()
-                .join(", "),
-            strings(&resume.session_dir_parent)
         ));
     }
     output.push_str("_ => None,\n}\n}\n");
+    output.push_str("pub static RUNTIME_TRUST_RULES: &[RuntimeTrustRule] = &[\n");
+    for located in descriptors {
+        let runtime = &located.descriptor;
+        let Some(resume) = &runtime.resume else {
+            continue;
+        };
+        for (index, rule) in resume.trust.iter().enumerate() {
+            let name = if index == 0 {
+                runtime.slug.clone()
+            } else {
+                format!("{}.{}", runtime.slug, index + 1)
+            };
+            let spec = serde_json::to_string(rule).map_err(|error| {
+                format!("{}: resume.trust[{index}]: {error}", located.path.display())
+            })?;
+            output.push_str(&format!(
+                "RuntimeTrustRule {{ runtime_id: {:?}, name: {name:?}, platforms: &{}, spec: {spec:?} }},\n",
+                runtime.id,
+                platforms(&runtime.platforms),
+            ));
+        }
+    }
+    output.push_str("];\n");
     Ok(output)
 }
 
@@ -1929,201 +1914,73 @@ command = "{alias}"
         }
     }
 
-    #[test]
-    fn native_argv_templates_are_validated_and_generated() {
-        let generated = generate_catalog(&[LocatedDescriptor {
-            path: PathBuf::from("alpha/runtime.toml"),
-            descriptor: toml::from_str(&with_resume(
-                "session_argv = [\"alpha\", \"--session\", \"{session_id}\"]\nsession_id_pattern = \".*\"\nfailure_markers = []\nnative_argv = [[\"alpha\", \"--session\", \"{session_id}\"], [\"alpha\", \"--dir\", \"{absolute_path}\", \"--session\", \"{session_id}\"]]\n",
-            ))
-            .unwrap(),
-        }])
-        .unwrap();
-        assert!(
-            generated.contains("native_argv: &[&[\"alpha\", \"--session\", \"{session_id}\"], &[\"alpha\", \"--dir\", \"{absolute_path}\", \"--session\", \"{session_id}\"]]"),
-            "{generated}"
-        );
-        let error = resume_error(
-            "session_argv = [\"alpha\", \"{session_id}\"]\nsession_id_pattern = \".*\"\nfailure_markers = []\nnative_argv = [[\"alpha\", \"--session\", \"{absolute_path}\"], [\"alpha\", \"{absolute_path}\", \"{absolute_path}\", \"{session_id}\"], [\"alpha\", \"$(id)\", \"{session_id}\"]]\n",
-        );
-        assert!(
-            error.contains(
-                "resume.native_argv[0] must contain exactly one of {session_id} or {session_dir}"
-            ),
-            "{error}"
-        );
-        assert!(
-            error.contains("resume.native_argv[1] must contain {absolute_path} at most once"),
-            "{error}"
-        );
-        assert!(
-            error.contains("resume.native_argv[2] argument '$(id)'"),
-            "{error}"
-        );
-    }
+    const TRUST_RESUME: &str = "session_argv = [\"alpha\", \"--session\", \"{session_id}\"]\nsession_id_pattern = \".*\"\nfailure_markers = []\n\n[[resume.trust]]\ncommand = [\"alpha\", \"--session\", { match = \"uuid\" }]\nflags = { \"--model\" = { action = \"keep\", values = 1 }, \"--print\" = false }\n\n[[resume.trust]]\ncommand = [\"alpha\"]\n";
 
     #[test]
-    fn an_exact_native_template_without_a_placeholder_is_accepted_and_generated() {
+    fn trust_rules_are_generated_as_json_named_after_the_slug() {
         let temp = tempfile::TempDir::new().unwrap();
-        write_runtime(
-            temp.path(),
-            "alpha",
-            &with_resume(
-                "session_argv = [\"alpha\", \"--session\", \"{session_id}\"]\nsession_id_pattern = \".*\"\nfailure_markers = []\nnative_argv = [[\"alpha\"], [\"alpha\", \"--session\", \"{session_id}\"]]\n",
-            ),
-        );
+        write_runtime(temp.path(), "alpha", &with_resume(TRUST_RESUME));
         let descriptors = discover_and_validate(temp.path()).unwrap();
         let generated = generate_catalog(&descriptors).unwrap();
         assert!(
-            generated.contains(
-                "native_argv: &[&[\"alpha\"], &[\"alpha\", \"--session\", \"{session_id}\"]]"
-            ),
+            generated.contains("RuntimeTrustRule { runtime_id: \"com.example.alpha\", name: \"alpha\", platforms: &[RuntimePlatform::Linux], spec: \"{\\\"command\\\":[\\\"alpha\\\",\\\"--session\\\",{\\\"match\\\":\\\"uuid\\\"}],\\\"flags\\\":{\\\"--model\\\":{\\\"action\\\":\\\"keep\\\",\\\"values\\\":1},\\\"--print\\\":false}}\" }"),
+            "{generated}"
+        );
+        assert!(
+            generated.contains("RuntimeTrustRule { runtime_id: \"com.example.alpha\", name: \"alpha.2\", platforms: &[RuntimePlatform::Linux], spec: \"{\\\"command\\\":[\\\"alpha\\\"]}\" }"),
             "{generated}"
         );
     }
 
     #[test]
-    fn a_native_template_with_only_an_absolute_path_or_a_repeated_session_id_fails() {
-        let descriptor = std::path::Path::new("alpha")
-            .join("runtime.toml")
-            .display()
-            .to_string();
-        for (template, message) in [
-            (
-                "[\"alpha\", \"--session\", \"{session_id}\"], [\"alpha\", \"{absolute_path}\"]",
-                "resume.native_argv[1] must contain exactly one of {session_id} or {session_dir}",
-            ),
-            (
-                "[\"alpha\", \"{session_id}\", \"{session_id}\"]",
-                "resume.native_argv[0] must contain exactly one of {session_id} or {session_dir}",
-            ),
-        ] {
-            let error = resume_error(&format!(
-                "session_argv = [\"alpha\", \"{{session_id}}\"]\nsession_id_pattern = \".*\"\nfailure_markers = []\nnative_argv = [{template}]\n"
-            ));
-            assert!(error.contains(&descriptor), "{error}");
-            assert!(error.contains(message), "{template}: {error}");
-        }
-    }
-
-    #[test]
-    fn a_native_argv_with_a_placeholder_program_fails_naming_the_runtime() {
-        for program in ["{session_id}", "{absolute_path}", "{session_dir}"] {
-            let error = resume_error(&format!(
-                "session_argv = [\"alpha\", \"{{session_id}}\"]\nsession_id_pattern = \".*\"\nfailure_markers = []\nnative_argv = [[\"{program}\", \"{{session_id}}\"]]\n"
-            ));
+    fn a_trust_rule_whose_program_is_no_command_alias_fails_naming_the_rule() {
+        for program in ["\"beta\"", "[\"alpha\", \"beta\"]"] {
+            let error = resume_error(
+                &TRUST_RESUME.replace("command = [\"alpha\"]", &format!("command = [{program}]")),
+            );
+            assert!(error.contains("alpha"), "{error}");
+            assert!(error.contains("runtime.toml"), "{error}");
             assert!(
                 error.contains(
-                    &std::path::Path::new("alpha")
-                        .join("runtime.toml")
-                        .display()
-                        .to_string()
+                    "resume.trust[1].command program 'beta' is not one of the runtime's detection.command_aliases"
                 ),
-                "{error}"
-            );
-            assert!(
-                error.contains(&format!(
-                    "resume.native_argv[0] must not put {program} in program position"
-                )),
-                "{error}"
+                "{program}: {error}"
             );
         }
     }
 
-    const SESSION_DIR_RESUME: &str = "session_argv = [\"alpha\", \"--resume\", \"{session_id}\"]\nsession_id_pattern = \".*\"\nfailure_markers = []\nsession_dir_parent = [\"sessions\", \"v2\"]\nnative_argv = [[\"alpha\", \"--resume\", \"{session_dir}\"]]\n";
-
     #[test]
-    fn a_session_dir_template_with_its_parent_builds_and_is_generated() {
-        let temp = tempfile::TempDir::new().unwrap();
-        write_runtime(temp.path(), "alpha", &with_resume(SESSION_DIR_RESUME));
-        let located = discover_and_validate(temp.path()).unwrap();
-        let generated = generate_catalog(&located).unwrap();
+    fn a_trust_rule_without_a_program_or_with_detect_fails_naming_the_rule() {
+        let error = resume_error(&TRUST_RESUME.replace("command = [\"alpha\"]", "command = []"));
         assert!(
-            generated.contains(
-                "native_argv: &[&[\"alpha\", \"--resume\", \"{session_dir}\"]], session_dir_parent: &[\"sessions\", \"v2\"]"
-            ),
-            "{generated}"
+            error.contains("resume.trust[1].command must start with the program's name"),
+            "{error}"
+        );
+        let error = resume_error(&TRUST_RESUME.replace(
+            "command = [\"alpha\"]",
+            "command = [\"alpha\"]\ndetect = true",
+        ));
+        assert!(
+            error.contains("resume.trust[1] is a trust rule and must not declare detect or run"),
+            "{error}"
         );
     }
 
     #[test]
-    fn a_session_dir_template_without_its_parent_fails_naming_the_key() {
-        let error = resume_error(
-            &SESSION_DIR_RESUME.replace("session_dir_parent = [\"sessions\", \"v2\"]\n", ""),
-        );
+    fn a_descriptor_with_native_argv_is_rejected_naming_resume_trust() {
+        let error = resume_error(&TRUST_RESUME.replace(
+            "failure_markers = []\n",
+            "failure_markers = []\nnative_argv = [[\"alpha\", \"--session\", \"{session_id}\"]]\n",
+        ));
         assert!(error.contains("alpha"), "{error}");
         assert!(error.contains("runtime.toml"), "{error}");
-        assert!(error.contains("resume.session_dir_parent"), "{error}");
+        assert!(
+            error.contains("resume.native_argv is retired: declare each command Paneflow may resume as a [[resume.trust]] rule"),
+            "{error}"
+        );
     }
 
-    #[test]
-    fn a_native_template_with_a_placeholder_needs_exactly_one_session_placeholder() {
-        for template in [
-            "[\"alpha\", \"--resume\", \"{session_dir}\", \"{session_id}\"]",
-            "[\"alpha\", \"--resume\", \"{absolute_path}\"]",
-            "[\"alpha\", \"{session_dir}\", \"{session_dir}\"]",
-        ] {
-            let error = resume_error(&SESSION_DIR_RESUME.replace(
-                "[[\"alpha\", \"--resume\", \"{session_dir}\"]]",
-                &format!("[{template}]"),
-            ));
-            assert!(error.contains("alpha"), "{template}: {error}");
-            assert!(error.contains("runtime.toml"), "{template}: {error}");
-            assert!(
-                error.contains(
-                    "resume.native_argv[0] must contain exactly one of {session_id} or {session_dir}"
-                ),
-                "{template}: {error}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_session_dir_parent_component_outside_the_name_rule_fails_naming_the_key() {
-        for component in ["", ".", "..", "v 2", "v/2", "v2$"] {
-            let error = resume_error(&SESSION_DIR_RESUME.replace(
-                "[\"sessions\", \"v2\"]",
-                &format!("[\"sessions\", {component:?}]"),
-            ));
-            assert!(error.contains("alpha"), "{component:?}: {error}");
-            assert!(error.contains("runtime.toml"), "{component:?}: {error}");
-            assert!(
-                error.contains("resume.session_dir_parent components"),
-                "{component:?}: {error}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_session_dir_outside_native_argv_fails_naming_the_key() {
-        for (field, line) in [
-            (
-                "resume.session_argv",
-                "session_argv = [\"alpha\", \"--resume\", \"{session_dir}\", \"{session_id}\"]",
-            ),
-            (
-                "resume.continue_argv",
-                "session_argv = [\"alpha\", \"--resume\", \"{session_id}\"]\ncontinue_argv = [\"alpha\", \"{session_dir}\"]",
-            ),
-            (
-                "resume.fork_argv",
-                "session_argv = [\"alpha\", \"--resume\", \"{session_id}\"]\nfork_argv = [\"alpha\", \"{session_dir}\", \"{session_id}\"]",
-            ),
-        ] {
-            let error = resume_error(&SESSION_DIR_RESUME.replace(
-                "session_argv = [\"alpha\", \"--resume\", \"{session_id}\"]",
-                line,
-            ));
-            assert!(error.contains("alpha"), "{field}: {error}");
-            assert!(error.contains("runtime.toml"), "{field}: {error}");
-            assert!(
-                error.contains(&format!("{field} must not contain {{session_dir}}")),
-                "{field}: {error}"
-            );
-        }
-    }
-
-    const HOOK_RESUME: &str = "\n[resume]\nsession_argv = [\"alpha\", \"--conversation\", \"{session_id}\"]\nsession_id_pattern = \".*\"\nfailure_markers = []\nnative_argv = [[\"alpha\", \"--conversation\", \"{session_id}\"]]\n";
+    const HOOK_RESUME: &str = "\n[resume]\nsession_argv = [\"alpha\", \"--conversation\", \"{session_id}\"]\nsession_id_pattern = \".*\"\nfailure_markers = []\n\n[[resume.trust]]\ncommand = [\"alpha\", \"--conversation\", { match = \"uuid\" }]\n";
     const HOOK_TABLE: &str = "\n[program_resume_hook]\nconfig = \"antigravity\"\nevents = [\"SessionStart\", \"PreInvocation\"]\nsession_id_field = \"conversationId\"\n";
 
     fn hook_descriptor(mode: Option<&str>, resume: &str, table: &str) -> String {
@@ -2216,10 +2073,10 @@ command = "{alias}"
     }
 
     #[test]
-    fn a_hook_mode_whose_session_argv_is_no_native_template_fails_naming_the_descriptor() {
+    fn a_hook_mode_whose_session_argv_is_not_its_first_trust_rule_fails_naming_the_descriptor() {
         let untrusted = HOOK_RESUME.replace(
-            "native_argv = [[\"alpha\", \"--conversation\", \"{session_id}\"]]",
-            "native_argv = [[\"alpha\", \"--resume\", \"{session_id}\"]]",
+            "command = [\"alpha\", \"--conversation\", { match = \"uuid\" }]",
+            "command = [\"alpha\", \"--resume\", { match = \"uuid\" }]",
         );
         let without_resume = hook_descriptor(Some("hook"), "", HOOK_TABLE);
         for text in [
@@ -2230,7 +2087,7 @@ command = "{alias}"
             assert!(error.contains(&descriptor_path()), "{error}");
             assert!(
                 error.contains(
-                    "requires resume.session_argv to match one resume.native_argv template"
+                    "requires the first [[resume.trust]] rule's command to be resume.session_argv"
                 ),
                 "{error}"
             );

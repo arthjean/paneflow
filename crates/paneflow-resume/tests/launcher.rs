@@ -129,6 +129,7 @@ impl Bench {
             attempt: ATTEMPT.to_owned(),
             cwd: cwd.display().to_string(),
             cwd_source: source,
+            program_path: None,
             argv: argv.iter().map(|arg| (*arg).to_owned()).collect(),
         });
         std::fs::write(&path, text).unwrap();

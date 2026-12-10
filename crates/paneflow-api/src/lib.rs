@@ -194,6 +194,7 @@ mod audience_tests {
             "session.restart",
             "session.prepare_resume",
             "session.discard_resume",
+            "session.resume_records",
             "session.resume_attempt",
             "session.remove",
             "session.input",

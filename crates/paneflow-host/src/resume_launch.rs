@@ -381,6 +381,7 @@ mod tests {
             attempt: attempt.to_string(),
             cwd: "/work".to_owned(),
             cwd_source: paneflow_resume_handoff::CwdSource::Report,
+            program_path: None,
             argv: strings(&["nvim", "-S", "s.vim"]),
         };
         let path = write_handoff(dir.path(), &handoff, &attempt).unwrap();

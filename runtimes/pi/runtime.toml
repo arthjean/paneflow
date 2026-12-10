@@ -27,10 +27,14 @@ program_resume = "native"
 session_argv = ["pi", "--session", "{session_id}"]
 session_id_pattern = '^[A-Za-z0-9_][A-Za-z0-9_-]*$'
 failure_markers = []
-native_argv = [
-    ["pi", "--session", "{session_id}"],
-    ["pi", "--session-dir", "{absolute_path}", "--session", "{session_id}"],
-]
+
+[[resume.trust]]
+command = ["pi", "--session", { match = "name" }]
+flags = {}
+
+[[resume.trust]]
+command = ["pi", "--session-dir", { match = "under", dir = "/" }, "--session", { match = "name" }]
+flags = {}
 
 [sessions]
 reader = "pi"

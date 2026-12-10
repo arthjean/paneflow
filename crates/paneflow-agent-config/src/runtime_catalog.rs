@@ -78,8 +78,6 @@ pub struct RuntimeProgramResumeHook {
 }
 
 pub const SESSION_ID_PLACEHOLDER: &str = "{session_id}";
-pub const ABSOLUTE_PATH_PLACEHOLDER: &str = "{absolute_path}";
-pub const SESSION_DIR_PLACEHOLDER: &str = "{session_dir}";
 
 #[derive(Debug, Clone, Copy)]
 pub struct RuntimeResume {
@@ -88,8 +86,20 @@ pub struct RuntimeResume {
     pub fork_argv: Option<&'static [&'static str]>,
     pub session_id_pattern: &'static str,
     pub failure_markers: &'static [&'static str],
-    pub native_argv: &'static [&'static [&'static str]],
-    pub session_dir_parent: &'static [&'static str],
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct RuntimeTrustRule {
+    pub runtime_id: &'static str,
+    pub name: &'static str,
+    pub platforms: &'static [RuntimePlatform],
+    pub spec: &'static str,
+}
+
+impl RuntimeTrustRule {
+    pub fn supports_current_platform(&self) -> bool {
+        self.platforms.contains(&current_platform())
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -392,13 +402,61 @@ mod tests {
             ["agy", "--conversation", "{session_id}"]
         );
         assert_eq!(
-            resume.native_argv,
-            [&["agy", "--conversation", "{session_id}"][..]]
+            trust_specs("agy"),
+            [r#"{"command":["agy","--conversation",{"match":"uuid"}]}"#]
         );
         let pattern = regex::Regex::new(resume.session_id_pattern).expect("pattern");
         assert!(pattern.is_match("89169f59-ed6b-4397-b314-c3cea259fb35"));
         assert!(!pattern.is_match("89169f59"));
         assert!(keeps_program_resume_token("agy"));
+    }
+
+    fn trust_specs(program: &str) -> Vec<&'static str> {
+        RUNTIME_TRUST_RULES
+            .iter()
+            .filter(|rule| {
+                rule.spec
+                    .starts_with(&format!("{{\"command\":[\"{program}\""))
+            })
+            .map(|rule| rule.spec)
+            .collect()
+    }
+
+    #[test]
+    fn every_trust_rule_is_named_after_its_runtime_slug_in_declaration_order() {
+        for runtime in RUNTIMES {
+            let names: Vec<&str> = RUNTIME_TRUST_RULES
+                .iter()
+                .filter(|rule| rule.runtime_id == runtime.id)
+                .map(|rule| rule.name)
+                .collect();
+            let expected: Vec<String> = (0..names.len())
+                .map(|index| match index {
+                    0 => runtime.slug.to_owned(),
+                    index => format!("{}.{}", runtime.slug, index + 1),
+                })
+                .collect();
+            assert_eq!(names, expected, "{}", runtime.slug);
+        }
+        let claude = RUNTIME_TRUST_RULES
+            .iter()
+            .find(|rule| rule.name == "claude-code")
+            .expect("claude-code rule");
+        assert!(
+            claude
+                .spec
+                .starts_with(r#"{"command":["claude","--resume",{"match":"uuid"}]"#),
+            "{}",
+            claude.spec
+        );
+        let codex = RUNTIME_TRUST_RULES
+            .iter()
+            .find(|rule| rule.name == "codex")
+            .expect("codex rule");
+        assert_eq!(
+            codex.spec,
+            r#"{"command":["codex","-c","check_for_update_on_startup=false","resume",{"match":"uuid"}]}"#
+        );
     }
 
     #[test]
@@ -414,13 +472,12 @@ mod tests {
         );
         let resume = runtime_resume(fx.id).expect("fx resume");
         assert_eq!(
-            resume.native_argv,
+            trust_specs("fx"),
             [
-                &["fx", "--resume", SESSION_DIR_PLACEHOLDER][..],
-                &["fx", "--resume", SESSION_ID_PLACEHOLDER][..],
+                r#"{"command":["fx","--resume",{"dir":"~/.fx/sessions/v2","match":"under"}]}"#,
+                r#"{"command":["fx","--resume",{"match":"name"}]}"#,
             ]
         );
-        assert_eq!(resume.session_dir_parent, ["sessions", "v2"]);
         assert_eq!(resume.failure_markers, ["fx: saved session not found."]);
         assert!(keeps_program_resume_token("fx"));
         let pattern = regex::Regex::new(resume.session_id_pattern).expect("pattern");
@@ -451,16 +508,10 @@ mod tests {
         let resume = runtime_resume(opencode.id).expect("opencode resume");
         assert_eq!(resume.continue_argv, Some(&["opencode", "--continue"][..]));
         assert_eq!(
-            resume.native_argv,
+            trust_specs("opencode"),
             [
-                &["opencode", "--session", SESSION_ID_PLACEHOLDER][..],
-                &[
-                    "opencode",
-                    "--session",
-                    SESSION_ID_PLACEHOLDER,
-                    "--standalone"
-                ][..],
-                &["opencode"][..],
+                r#"{"command":["opencode","--session",{"match":"id","prefix":"ses_"}],"flags":{"--standalone":"keep"}}"#,
+                r#"{"command":["opencode"]}"#,
             ]
         );
         assert!(keeps_program_resume_token("opencode"));

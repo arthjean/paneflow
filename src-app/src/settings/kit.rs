@@ -794,7 +794,6 @@ pub(crate) fn icon_button(
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Tone {
     Primary,
-    Accent,
     Secondary,
     Ghost,
     Danger,
@@ -805,9 +804,6 @@ pub(crate) enum Size {
     Small,
     Medium,
 }
-
-const ACCENT_HOVER_DARKEN: f32 = 0.05;
-const ACCENT_PRESSED_DARKEN: f32 = 0.10;
 
 pub(crate) fn button(
     id: impl Into<ElementId>,
@@ -837,20 +833,6 @@ pub(crate) fn button_with(
             ink.fill_ink,
             ink.fill_ink,
         ),
-        Tone::Accent => {
-            let blue = switch_blue();
-            let darker = |by: f32| Hsla {
-                l: (blue.l - by).max(0.0),
-                ..blue
-            };
-            (
-                blue,
-                darker(ACCENT_HOVER_DARKEN),
-                darker(ACCENT_PRESSED_DARKEN),
-                gpui::white(),
-                gpui::white(),
-            )
-        }
         Tone::Secondary => (
             ink.well,
             ink.well_hover,

@@ -1,0 +1,270 @@
+use std::path::{Path, PathBuf};
+
+use paneflow_config::schema::{PROGRAM_RESUME_RULES_KEY, PaneFlowConfig, ProgramResumeMode};
+use paneflow_program_resume::Record;
+use paneflow_program_resume::rules::{
+    self, BuiltinRule, CombineOptions, DEFAULT_PATHEXT, EvaluationContext, FileView, PathStyle,
+    RuleSet, UntrustedReason, Verdict,
+};
+
+#[derive(Debug, Clone)]
+pub struct ResumeConfig {
+    pub mode: ProgramResumeMode,
+    pub rules: RuleSet,
+    pub incomplete: bool,
+    config: PaneFlowConfig,
+}
+
+impl ResumeConfig {
+    pub fn load(home: &Path) -> Self {
+        let path = home.join("paneflow.json");
+        match paneflow_config::loader::read_config_string(&path) {
+            Ok(text) => Self::from_text(text.as_deref()),
+            Err(error) => {
+                log::warn!("paneflow-host: {error}; no resume rule is in force");
+                Self::incomplete()
+            }
+        }
+    }
+
+    pub fn from_text(text: Option<&str>) -> Self {
+        let Some(text) = text else {
+            return Self::from_config(PaneFlowConfig::default());
+        };
+        match paneflow_config::loader::try_parse_and_validate(text) {
+            Ok(config) => Self::from_config(config),
+            Err(error) => {
+                log::warn!("paneflow-host: invalid config: {error}; no resume rule is in force");
+                Self::incomplete()
+            }
+        }
+    }
+
+    pub fn from_config(config: PaneFlowConfig) -> Self {
+        let settings = config.program_resume_settings();
+        let agent_builtins = config
+            .agents
+            .clone()
+            .unwrap_or_default()
+            .resolved_restore_conversations();
+        let rules = rules::combine(
+            &builtin_rules(),
+            settings.rules.as_ref(),
+            PROGRAM_RESUME_RULES_KEY,
+            CombineOptions {
+                defaults: settings.defaults,
+                agent_builtins,
+                style: PathStyle::host(),
+            },
+        );
+        for warning in &rules.warnings {
+            log::warn!("paneflow-host: resume rule {warning}");
+        }
+        Self {
+            mode: settings.mode,
+            rules,
+            incomplete: false,
+            config,
+        }
+    }
+
+    fn incomplete() -> Self {
+        Self {
+            mode: ProgramResumeMode::default(),
+            rules: RuleSet::default(),
+            incomplete: true,
+            config: PaneFlowConfig::default(),
+        }
+    }
+
+    pub fn launch_flags(&self, program: &str) -> Vec<String> {
+        let name = program_name(program);
+        paneflow_agent_config::RUNTIMES
+            .iter()
+            .find(|runtime| runtime.detection.command_aliases.contains(&name.as_str()))
+            .map(|runtime| {
+                self.config
+                    .agent_launch_flags(runtime.id)
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+}
+
+pub fn builtin_rules() -> Vec<BuiltinRule> {
+    paneflow_agent_config::RUNTIME_TRUST_RULES
+        .iter()
+        .filter(|rule| rule.supports_current_platform())
+        .filter_map(|rule| match serde_json::from_str(rule.spec) {
+            Ok(spec) => Some(BuiltinRule {
+                name: rule.name.to_owned(),
+                agent: true,
+                spec,
+            }),
+            Err(error) => {
+                log::warn!(
+                    "paneflow-host: the built-in resume rule {} is not JSON ({error}); it is left out",
+                    rule.name
+                );
+                None
+            }
+        })
+        .collect()
+}
+
+pub fn program_name(program: &str) -> String {
+    let style = PathStyle::host();
+    let file_name = if style.is_absolute(program) {
+        style.file_name(program)
+    } else {
+        program
+    };
+    style.program_name(file_name, None).to_owned()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Decision {
+    Trusted {
+        rule: String,
+        command: Vec<String>,
+        program_path: String,
+    },
+    Untrusted {
+        rule: Option<String>,
+        reason: UntrustedReason,
+    },
+}
+
+pub fn decide(
+    config: &ResumeConfig,
+    record: &Record,
+    home: Option<&str>,
+    files: &dyn FileView,
+) -> Decision {
+    if config.incomplete {
+        return Decision::Untrusted {
+            rule: None,
+            reason: UntrustedReason::ConfigIncomplete,
+        };
+    }
+    let style = PathStyle::host();
+    let mut context = EvaluationContext::new(style).with_cwd(&record.cwd);
+    if let Some(home) = home {
+        context = context.with_home(home);
+    }
+    if let Some(pathext) = record.facts.pathext.as_deref() {
+        context = context.with_pathext(pathext);
+    }
+    match rules::evaluate_reported(&config.rules.rules, &record.argv, &context) {
+        Verdict::Untrusted { rule, reason } => Decision::Untrusted { rule, reason },
+        Verdict::Trusted { rule, mut command } => {
+            let Some(program) = command.first().cloned() else {
+                return Decision::Untrusted {
+                    rule: Some(rule),
+                    reason: UntrustedReason::NoRule,
+                };
+            };
+            match rules::check_program(&program, &record.facts, style, files) {
+                Err(reason) => Decision::Untrusted {
+                    rule: Some(rule),
+                    reason,
+                },
+                Ok(check) => {
+                    command.extend(config.launch_flags(&program));
+                    Decision::Trusted {
+                        rule,
+                        command,
+                        program_path: check.program_path,
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn user_home() -> Option<String> {
+    std::env::home_dir().map(|home| home.display().to_string())
+}
+
+pub struct HostFiles<'a> {
+    pub helper_dir: Option<&'a Path>,
+    pub path: Option<&'a str>,
+    pub pathext: Option<&'a str>,
+}
+
+impl<'a> HostFiles<'a> {
+    pub fn for_record(record: &'a Record, helper_dir: Option<&'a Path>) -> Self {
+        Self {
+            helper_dir,
+            path: record.facts.path.known().and_then(Option::as_deref),
+            pathext: record.facts.pathext.as_deref(),
+        }
+    }
+
+    fn in_helper_dir(&self, path: &Path) -> bool {
+        let Some(helper_dir) = self.helper_dir else {
+            return false;
+        };
+        path.parent()
+            .is_some_and(|parent| same_path(parent, helper_dir))
+    }
+}
+
+fn canonical(path: &Path) -> Option<PathBuf> {
+    std::fs::canonicalize(path).ok()
+}
+
+fn same_path(left: &Path, right: &Path) -> bool {
+    match (canonical(left), canonical(right)) {
+        (Some(left), Some(right)) if cfg!(windows) => left
+            .to_string_lossy()
+            .eq_ignore_ascii_case(&right.to_string_lossy()),
+        (Some(left), Some(right)) => left == right,
+        _ => false,
+    }
+}
+
+impl FileView for HostFiles<'_> {
+    fn is_file(&self, path: &str) -> bool {
+        Path::new(path).is_file()
+    }
+
+    fn same_file(&self, left: &str, right: &str) -> bool {
+        same_path(Path::new(left), Path::new(right))
+    }
+
+    fn shim_target(&self, path: &str) -> Option<String> {
+        let shim = Path::new(path);
+        if !self.in_helper_dir(shim) {
+            return None;
+        }
+        let style = PathStyle::host();
+        let name = program_name(path);
+        let names: Vec<String> = match style {
+            PathStyle::Unix => vec![name],
+            PathStyle::Windows => self
+                .pathext
+                .unwrap_or(DEFAULT_PATHEXT)
+                .split(';')
+                .filter(|extension| !extension.is_empty())
+                .map(|extension| format!("{name}{extension}"))
+                .collect(),
+        };
+        self.path?
+            .split(style.path_list_separator())
+            .filter(|entry| style.is_absolute(entry) && !style.has_parent_component(entry))
+            .filter(|entry| {
+                !self
+                    .helper_dir
+                    .is_some_and(|dir| same_path(Path::new(entry), dir))
+            })
+            .flat_map(|entry| names.iter().map(move |name| style.join(entry, name)))
+            .find(|candidate| Path::new(candidate).is_file())
+    }
+}
+
+#[cfg(test)]
+#[path = "resume_rules_tests.rs"]
+mod tests;

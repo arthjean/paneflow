@@ -8,7 +8,10 @@ use std::time::{Duration, Instant};
 use paneflow_host::host::{AttemptOutcome, ResumeRefusal, ResumeRequest};
 use paneflow_host::manifest::{manifest_path, now_ms, read_manifest, write_manifest};
 use paneflow_host::{ClientHello, CreateSession, HostClient, SessionId, SessionSummary};
-use paneflow_program_resume::{Action, Admission, CwdSource, Outcome, RecordCwd, RecordId, Report};
+use paneflow_program_resume::rules::{Fact, OwnerFacts, ParentKind};
+use paneflow_program_resume::{
+    Action, Admission, AttemptId, CwdSource, Outcome, RecordCwd, RecordId, Report,
+};
 
 const OUTCOME_DEADLINE: Duration = Duration::from_secs(60);
 const FIXTURE_NAME: &str = "paneflow-session-fixture";
@@ -23,6 +26,32 @@ const EXACT_ARGV: [&str; 9] = [
     "naïve",
     "*",
 ];
+const TRUSTED_WORDS: [&str; 6] = [
+    FIXTURE_NAME,
+    "argv-dump",
+    "$(reboot)",
+    "a;b&c",
+    "naïve",
+    "*",
+];
+const SPACED_FILE: &str = "two words.txt";
+
+fn trusting_rules(work: &Path) -> String {
+    let mut command: Vec<serde_json::Value> =
+        TRUSTED_WORDS.iter().map(|word| (*word).into()).collect();
+    command.push(serde_json::json!({"match": "under", "dir": work.display().to_string()}));
+    serde_json::json!({
+        "terminal": {
+            "program_resume": {
+                "rules": {
+                    "argv-dump": { "command": command },
+                    "missing": { "command": ["paneflow-missing-program", "x"] }
+                }
+            }
+        }
+    })
+    .to_string()
+}
 
 fn built(stem: &str) -> PathBuf {
     let path = Path::new(env!("CARGO_BIN_EXE_paneflow-host"))
@@ -56,6 +85,12 @@ struct Bench {
     host: Option<std::process::Child>,
 }
 
+struct Lost {
+    user: Fact<String>,
+    cwd: PathBuf,
+    unsettled: bool,
+}
+
 impl Bench {
     fn new() -> Self {
         Self::under("home")
@@ -76,6 +111,7 @@ impl Bench {
         let work = root.path().join("work");
         std::fs::create_dir_all(&tools).unwrap();
         std::fs::create_dir_all(&work).unwrap();
+        std::fs::write(home.join("paneflow.json"), trusting_rules(&work)).unwrap();
         std::fs::copy(
             env!("CARGO_BIN_EXE_paneflow-session-fixture"),
             tools.join(format!("{FIXTURE_NAME}.exe")),
@@ -92,14 +128,27 @@ impl Bench {
         bench
     }
 
+    fn host_log_path(&self) -> PathBuf {
+        self.home.join("host-test.log")
+    }
+
+    fn host_log(&self) -> String {
+        std::fs::read_to_string(self.host_log_path()).unwrap_or_default()
+    }
+
     fn start_host(&mut self) {
+        let log = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.host_log_path())
+            .unwrap();
         let process = std::process::Command::new(env!("CARGO_BIN_EXE_paneflow-host"))
             .arg("--home")
             .arg(&self.home)
             .arg("serve")
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
+            .stderr(log)
             .spawn()
             .unwrap();
         self.host = Some(process);
@@ -119,15 +168,29 @@ impl Bench {
         })
     }
 
-    fn create_cmd(&self) -> SessionId {
+    fn trusted_argv(&self) -> Vec<String> {
+        TRUSTED_WORDS
+            .iter()
+            .map(|word| (*word).to_owned())
+            .chain([self.work.join(SPACED_FILE).display().to_string()])
+            .collect()
+    }
+
+    fn search_path(&self) -> String {
+        format!("{};{}", self.tools.display(), Self::system_path())
+    }
+
+    fn system_path() -> String {
         let system_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
-        let env = BTreeMap::from([(
-            "PATH".to_owned(),
-            format!(
-                "{};{system_root}\\System32;{system_root}",
-                self.tools.display()
-            ),
-        )]);
+        format!("{system_root}\\System32;{system_root}")
+    }
+
+    fn create_cmd(&self) -> SessionId {
+        self.create_cmd_with_path(&self.search_path())
+    }
+
+    fn create_cmd_with_path(&self, path: &str) -> SessionId {
+        let env = BTreeMap::from([("PATH".to_owned(), path.to_owned())]);
         let session = self
             .client()
             .create(&CreateSession {
@@ -161,27 +224,71 @@ impl Bench {
         })
     }
 
-    fn lose_with_record(&mut self, session: &SessionId, argv: &[&str]) -> RecordId {
+    fn lose_with_record<S: AsRef<str>>(&mut self, session: &SessionId, argv: &[S]) -> RecordId {
+        let user = paneflow_host::owner_facts::user(std::process::id());
+        let cwd = self.work.clone();
+        self.lose_with_record_of(
+            session,
+            argv,
+            Lost {
+                user,
+                cwd,
+                unsettled: false,
+            },
+        )
+    }
+
+    fn lose_with_record_of<S: AsRef<str>>(
+        &mut self,
+        session: &SessionId,
+        argv: &[S],
+        lost: Lost,
+    ) -> RecordId {
+        let Lost {
+            user,
+            cwd,
+            unsettled,
+        } = lost;
         self.kill_host();
         let path = manifest_path(&self.home, session);
         let mut manifest = read_manifest(&path).unwrap();
         let report = Report {
             pid: 4_000_000,
             time: now_ms() / 1000,
-            action: Action::Argv(argv.iter().map(|element| (*element).to_owned()).collect()),
-            cwd: Some(self.work.display().to_string()),
+            action: Action::Argv(
+                argv.iter()
+                    .map(|element| element.as_ref().to_owned())
+                    .collect(),
+            ),
+            cwd: Some(cwd.display().to_string()),
         };
         let admission = Admission {
             started_at: 1,
             ancestors: Vec::new(),
             first_process: false,
             fallback_cwd: RecordCwd {
-                path: self.work.display().to_string(),
+                path: cwd.display().to_string(),
                 source: CwdSource::Spawn,
             },
             sandbox: None,
-            facts: Default::default(),
-            user: Default::default(),
+            facts: OwnerFacts {
+                executable: Fact::Known(
+                    self.tools
+                        .join(format!("{}.exe", argv[0].as_ref()))
+                        .display()
+                        .to_string(),
+                ),
+                argv: Fact::Known(
+                    argv.iter()
+                        .map(|element| element.as_ref().to_owned())
+                        .collect(),
+                ),
+                path: Fact::Known(Some(self.search_path())),
+                pathext: None,
+                cwd: Fact::Known(cwd.display().to_string()),
+                parents: Fact::Known(vec![ParentKind::Shell]),
+            },
+            user,
         };
         assert!(manifest.program_resume.apply(
             Outcome::Accepted(report),
@@ -190,6 +297,12 @@ impl Bench {
             now_ms()
         ));
         let record = manifest.program_resume.records()[0].id;
+        if unsettled {
+            manifest
+                .program_resume
+                .begin_attempt(record, AttemptId::from_bytes([7; 16]))
+                .unwrap();
+        }
         write_manifest(&self.home, &manifest).unwrap();
         self.start_host();
         self.summary_until(session, "the host noticing the lost pane", |summary| {
@@ -258,14 +371,15 @@ fn parent_of(pid: u32) -> u32 {
         .unwrap_or_else(|| panic!("process {pid} is not running"))
 }
 
-fn assert_exact_dump(dump: &[String]) {
+fn assert_exact_dump<S: AsRef<str>>(dump: &[String], expected: &[S]) {
     let program = Path::new(&dump[0]);
     assert!(program.is_absolute(), "{dump:?}");
     assert_eq!(
         program.file_stem().and_then(|stem| stem.to_str()),
         Some(FIXTURE_NAME)
     );
-    assert_eq!(&dump[1..], &EXACT_ARGV[1..]);
+    let expected: Vec<&str> = expected[1..].iter().map(AsRef::as_ref).collect();
+    assert_eq!(&dump[1..], expected.as_slice());
 }
 
 fn assert_cmd_ran_the_attempt_script(
@@ -298,7 +412,7 @@ fn assert_cmd_ran_the_attempt_script(
 fn a_lost_cmd_pane_resumes_its_record_through_a_script_with_its_exact_argv() {
     let mut bench = Bench::new();
     let session = bench.create_cmd();
-    let record = bench.lose_with_record(&session, &EXACT_ARGV);
+    let record = bench.lose_with_record(&session, &bench.trusted_argv());
     let lost = bench.summary(&session);
     let candidate = lost
         .resume_candidate
@@ -321,12 +435,12 @@ fn a_lost_cmd_pane_resumes_its_record_through_a_script_with_its_exact_argv() {
     let attempt = restarted
         .resume_attempt
         .expect("the restart names its attempt");
-    assert_eq!(attempt.outcome, AttemptOutcome::Prepared);
+    assert_eq!(attempt.outcome, AttemptOutcome::Prepared, "{attempt:?}");
     assert!(restarted.manifest.launch.args.is_empty());
     let attempt = attempt.attempt.unwrap().to_string();
 
     let (dump, pid) = bench.dump();
-    assert_exact_dump(&dump);
+    assert_exact_dump(&dump, &bench.trusted_argv());
     assert_cmd_ran_the_attempt_script(&bench, &session, pid, &attempt);
     let summary = bench.summary_until(
         &session,
@@ -353,7 +467,7 @@ fn a_lost_cmd_pane_resumes_its_record_through_a_script_with_its_exact_argv() {
 fn a_cmd_pane_under_a_home_with_a_space_and_an_accent_resumes_its_record() {
     let mut bench = Bench::under("Jérôme Dupré");
     let session = bench.create_cmd();
-    let record = bench.lose_with_record(&session, &EXACT_ARGV);
+    let record = bench.lose_with_record(&session, &bench.trusted_argv());
     let restarted = bench
         .client()
         .restart_resuming(
@@ -372,7 +486,45 @@ fn a_cmd_pane_under_a_home_with_a_space_and_an_accent_resumes_its_record() {
         .unwrap()
         .to_string();
     let (dump, pid) = bench.dump();
-    assert_exact_dump(&dump);
+    assert_exact_dump(&dump, &bench.trusted_argv());
+    assert_cmd_ran_the_attempt_script(&bench, &session, pid, &attempt);
+}
+
+#[test]
+fn a_trusted_record_starts_from_its_program_path_when_the_launchers_own_path_lacks_it() {
+    let mut bench = Bench::new();
+    let pane_path = Bench::system_path();
+    assert!(!pane_path.contains(&bench.tools.display().to_string()));
+    let session = bench.create_cmd_with_path(&pane_path);
+    let record = bench.lose_with_record(&session, &bench.trusted_argv());
+    let restarted = bench
+        .client()
+        .restart_resuming(
+            &session,
+            None,
+            &ResumeRequest {
+                record: Some(record),
+                ..ResumeRequest::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        restarted.manifest.launch.env.get("PATH"),
+        Some(&pane_path),
+        "the restarted pane, and the launcher it starts, search only the system folders"
+    );
+    let attempt = restarted
+        .resume_attempt
+        .expect("the restart names its attempt")
+        .attempt
+        .unwrap()
+        .to_string();
+    let (dump, pid) = bench.dump();
+    assert_exact_dump(&dump, &bench.trusted_argv());
+    assert!(
+        Path::new(&dump[0]).starts_with(&bench.tools),
+        "the program ran from the recorded PATH: {dump:?}"
+    );
     assert_cmd_ran_the_attempt_script(&bench, &session, pid, &attempt);
 }
 
@@ -408,7 +560,7 @@ fn a_catalog_conversation_in_a_cmd_pane_resumes_through_the_same_script() {
     assert_eq!(attempt.outcome, AttemptOutcome::Prepared);
     let attempt = attempt.attempt.unwrap().to_string();
     let (dump, pid) = bench.dump();
-    assert_exact_dump(&dump);
+    assert_exact_dump(&dump, &EXACT_ARGV);
     assert_cmd_ran_the_attempt_script(&bench, &session, pid, &attempt);
     wait_for("the started attempt's script leaving the session", || {
         bench.cmd_scripts(&session).is_empty().then_some(())
@@ -420,7 +572,7 @@ fn a_cmd_attempt_that_fails_leaves_no_script_and_a_plain_cmd_pane() {
     let mut bench = Bench::new();
     let session = bench.create_cmd();
     let record = bench.lose_with_record(&session, &["paneflow-missing-program", "x"]);
-    bench
+    let restarted = bench
         .client()
         .restart_resuming(
             &session,
@@ -431,27 +583,21 @@ fn a_cmd_attempt_that_fails_leaves_no_script_and_a_plain_cmd_pane() {
             },
         )
         .unwrap();
-    let failed = bench.summary_until(&session, "the attempt failing", |summary| {
-        summary
-            .resume_attempt
-            .as_ref()
-            .is_some_and(|attempt| attempt.outcome == AttemptOutcome::Failed)
+    let attempt = restarted.resume_attempt.unwrap();
+    assert_eq!(attempt.outcome, AttemptOutcome::Refused);
+    assert_eq!(attempt.reason.as_deref(), Some("program_not_found"));
+    let summary = bench.summary_until(&session, "the plain cmd pane going live", |summary| {
+        summary.live
     });
-    assert_eq!(
-        failed.resume_attempt.unwrap().reason.as_deref(),
-        Some("not_found")
-    );
-    assert!(failed.live);
-    wait_for("the failed attempt's script leaving the session", || {
-        bench.cmd_scripts(&session).is_empty().then_some(())
-    });
+    assert!(summary.manifest.launch.args.is_empty());
+    assert!(bench.cmd_scripts(&session).is_empty());
 }
 
 #[test]
 fn a_cmd_pane_whose_script_path_cmd_would_interpret_gets_no_delivery() {
     let mut bench = Bench::under("a&b");
     let session = bench.create_cmd();
-    let record = bench.lose_with_record(&session, &EXACT_ARGV);
+    let record = bench.lose_with_record(&session, &bench.trusted_argv());
     let candidate = bench.summary(&session).resume_candidate.unwrap();
     assert_eq!(candidate.record, record);
     assert_eq!(candidate.blocked, Some(ResumeRefusal::ShellUnsupported));
@@ -471,4 +617,254 @@ fn a_cmd_pane_whose_script_path_cmd_would_interpret_gets_no_delivery() {
     assert_eq!(attempt.reason.as_deref(), Some("shell_unsupported"));
     assert!(bench.cmd_scripts(&session).is_empty());
     assert!(!bench.work.join("argv.dump").exists());
+}
+
+#[test]
+fn resume_records_shows_each_verdict_with_its_rule_and_command() {
+    let mut bench = Bench::new();
+    let trusted = bench.create_cmd();
+    let argv = bench.trusted_argv();
+    let trusted_record = bench.lose_with_record(&trusted, &argv);
+    let missing = bench.create_cmd();
+    let missing_record = bench.lose_with_record(&missing, &["paneflow-missing-program", "x"]);
+
+    let listed = bench
+        .client()
+        .call("session.resume_records", serde_json::json!({}))
+        .unwrap();
+    let records = listed["records"].as_array().unwrap();
+    assert_eq!(records.len(), 2, "{listed}");
+    let of = |session: &SessionId| {
+        records
+            .iter()
+            .find(|record| record["session"] == session.as_str())
+            .unwrap()
+    };
+    let fixture = bench
+        .tools
+        .join(format!("{FIXTURE_NAME}.exe"))
+        .display()
+        .to_string();
+    let shown = of(&trusted);
+    for field in [
+        "owner",
+        "program",
+        "program_path",
+        "cwd",
+        "reported_at",
+        "chosen",
+        "trusted",
+        "rule",
+        "command",
+        "reported_command",
+        "untrusted_reason",
+        "source",
+    ] {
+        assert!(shown.get(field).is_some(), "{field} is missing: {shown}");
+    }
+    assert_eq!(shown["record"], serde_json::json!(trusted_record));
+    assert_eq!(shown["owner"], 4_000_000);
+    assert_eq!(shown["program"], FIXTURE_NAME);
+    assert!(
+        shown["program_path"]
+            .as_str()
+            .unwrap()
+            .eq_ignore_ascii_case(&fixture),
+        "{shown}"
+    );
+    assert_eq!(shown["cwd"], bench.work.display().to_string());
+    assert_eq!(shown["chosen"], true);
+    assert_eq!(shown["trusted"], true);
+    assert_eq!(shown["rule"], "argv-dump");
+    assert_eq!(shown["command"], serde_json::json!(argv));
+    assert_eq!(shown["reported_command"], serde_json::json!(argv));
+    assert_eq!(shown["untrusted_reason"], serde_json::Value::Null);
+    assert_eq!(shown["source"], "report");
+
+    let refused = of(&missing);
+    assert_eq!(refused["record"], serde_json::json!(missing_record));
+    assert_eq!(refused["trusted"], false);
+    assert_eq!(refused["rule"], "missing");
+    assert_eq!(
+        refused["command"],
+        serde_json::json!(["paneflow-missing-program"]),
+        "an untrusted record a rule names shows only its program name"
+    );
+    assert_eq!(
+        refused["reported_command"],
+        serde_json::json!(["paneflow-missing-program", "x"])
+    );
+    assert_eq!(refused["untrusted_reason"], "program_not_found");
+    assert_eq!(refused["program_path"], serde_json::Value::Null);
+
+    let only = bench
+        .client()
+        .call(
+            "session.resume_records",
+            serde_json::json!({"session": missing.as_str()}),
+        )
+        .unwrap();
+    assert_eq!(only["records"].as_array().unwrap().len(), 1);
+}
+
+fn session_log_lines(log: &str, session: &SessionId) -> Vec<String> {
+    log.lines()
+        .filter(|line| line.contains(session.as_str()))
+        .map(str::to_owned)
+        .collect()
+}
+
+fn restart_with_record(bench: &Bench, session: &SessionId, record: RecordId) -> SessionSummary {
+    bench
+        .client()
+        .restart_resuming(
+            session,
+            None,
+            &ResumeRequest {
+                record: Some(record),
+                ..ResumeRequest::default()
+            },
+        )
+        .unwrap()
+}
+
+#[test]
+fn a_restore_logs_the_program_and_its_rule_never_the_command() {
+    let mut bench = Bench::new();
+    let trusted = bench.create_cmd();
+    let argv = bench.trusted_argv();
+    let trusted_record = bench.lose_with_record(&trusted, &argv);
+    restart_with_record(&bench, &trusted, trusted_record);
+    let missing = bench.create_cmd();
+    let missing_record = bench.lose_with_record(&missing, &["paneflow-missing-program", "x"]);
+    restart_with_record(&bench, &missing, missing_record);
+    let log = wait_for("the host logging both restores", || {
+        let log = bench.host_log();
+        (log.contains("comes back as a shell") && log.contains(" resuming ")).then_some(log)
+    });
+    let resumed = session_log_lines(&log, &trusted);
+    assert!(
+        resumed
+            .iter()
+            .any(|line| line.ends_with(&format!("resuming {FIXTURE_NAME} under rule argv-dump"))),
+        "{resumed:?}"
+    );
+    let refused = session_log_lines(&log, &missing);
+    assert!(
+        refused.iter().any(|line| line
+            .ends_with("paneflow-missing-program comes back as a shell: program_not_found")),
+        "{refused:?}"
+    );
+    for line in resumed.iter().chain(&refused) {
+        for word in ["$(reboot)", "a;b&c", "naïve", SPACED_FILE, "program x"] {
+            assert!(!line.contains(word), "{word} reached the log: {line}");
+        }
+    }
+}
+
+#[test]
+fn a_record_of_another_user_comes_back_as_a_plain_shell_and_logs_user_differs() {
+    let mut bench = Bench::new();
+    let session = bench.create_cmd();
+    let argv = bench.trusted_argv();
+    let record = bench.lose_with_record_of(
+        &session,
+        &argv,
+        Lost {
+            user: Fact::Known("S-1-5-21-0-0-0-4242".to_owned()),
+            cwd: bench.work.clone(),
+            unsettled: false,
+        },
+    );
+    let restarted = restart_with_record(&bench, &session, record);
+    let attempt = restarted.resume_attempt.unwrap();
+    assert_eq!(attempt.outcome, AttemptOutcome::Refused);
+    assert_eq!(attempt.reason.as_deref(), Some("user_differs"));
+    let summary = bench.summary_until(&session, "the plain cmd pane going live", |summary| {
+        summary.live
+    });
+    assert!(summary.manifest.launch.args.is_empty());
+    assert!(bench.cmd_scripts(&session).is_empty());
+    let log = wait_for("the host logging the refusal", || {
+        let log = bench.host_log();
+        log.contains("user_differs").then_some(log)
+    });
+    assert!(
+        session_log_lines(&log, &session)
+            .iter()
+            .any(|line| line.ends_with(&format!(
+                "{FIXTURE_NAME} comes back as a shell: user_differs"
+            ))),
+        "{log}"
+    );
+}
+
+fn assert_plain_shell_logging(bench: &Bench, session: &SessionId, reason: &str) -> SessionSummary {
+    let summary = bench.summary_until(session, "the plain cmd pane going live", |summary| {
+        summary.live
+    });
+    assert!(summary.manifest.launch.args.is_empty());
+    assert!(bench.cmd_scripts(session).is_empty());
+    let log = wait_for("the host logging the refusal", || {
+        let log = bench.host_log();
+        log.contains(reason).then_some(log)
+    });
+    assert!(
+        session_log_lines(&log, session)
+            .iter()
+            .any(|line| line.ends_with(&format!("comes back as a shell: {reason}"))),
+        "{log}"
+    );
+    summary
+}
+
+#[test]
+fn a_record_whose_attempt_never_settled_is_dropped_and_logs_already_tried() {
+    let mut bench = Bench::new();
+    let session = bench.create_cmd();
+    let argv = bench.trusted_argv();
+    let user = paneflow_host::owner_facts::user(std::process::id());
+    let record = bench.lose_with_record_of(
+        &session,
+        &argv,
+        Lost {
+            user,
+            cwd: bench.work.clone(),
+            unsettled: true,
+        },
+    );
+    let restarted = restart_with_record(&bench, &session, record);
+    assert_eq!(
+        restarted.resume_attempt.unwrap().reason.as_deref(),
+        Some("already_tried")
+    );
+    let summary = assert_plain_shell_logging(&bench, &session, "already_tried");
+    assert!(summary.manifest.program_resume.records().is_empty());
+}
+
+#[test]
+fn a_record_whose_directory_is_gone_comes_back_in_the_spawn_directory_and_logs_dir_gone() {
+    let mut bench = Bench::new();
+    let session = bench.create_cmd();
+    let argv = bench.trusted_argv();
+    let gone = bench.work.join("gone");
+    std::fs::create_dir_all(&gone).unwrap();
+    let user = paneflow_host::owner_facts::user(std::process::id());
+    let record = bench.lose_with_record_of(
+        &session,
+        &argv,
+        Lost {
+            user,
+            cwd: gone.clone(),
+            unsettled: false,
+        },
+    );
+    std::fs::remove_dir(&gone).unwrap();
+    let restarted = restart_with_record(&bench, &session, record);
+    assert_eq!(
+        restarted.resume_attempt.unwrap().reason.as_deref(),
+        Some("dir_gone")
+    );
+    assert_plain_shell_logging(&bench, &session, "dir_gone");
+    assert!(!gone.exists());
 }

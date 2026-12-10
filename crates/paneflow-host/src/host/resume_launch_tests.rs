@@ -4,9 +4,28 @@ use paneflow_program_resume::{
     Action, Admission, AttemptId, CwdSource, Outcome, RecordCwd, RecordId, Report, SandboxStamp,
 };
 
+use paneflow_program_resume::rules::Fact;
+
 use super::*;
 
 const OUTCOME_DEADLINE: Duration = Duration::from_secs(30);
+const TRUSTED_TOOLS: [&str; 4] = ["nvim", "lazygit", "gone-tool", "htop"];
+
+fn trusting_rules() -> String {
+    serde_json::json!({
+        "terminal": {
+            "program_resume": {
+                "rules": {
+                    "nvim": { "command": ["nvim"], "flags": { "-S": { "values": 1 } } },
+                    "lazygit": { "command": ["lazygit"] },
+                    "gone-tool": { "command": ["gone-tool"] },
+                    "htop": { "command": ["htop"] }
+                }
+            }
+        }
+    })
+    .to_string()
+}
 
 fn wait_until(mut check: impl FnMut() -> bool) -> bool {
     let deadline = Instant::now() + OUTCOME_DEADLINE;
@@ -24,6 +43,7 @@ struct Bench {
     host: Arc<SessionHost>,
     rcfile: PathBuf,
     work: PathBuf,
+    tools: PathBuf,
 }
 
 impl Bench {
@@ -41,12 +61,19 @@ impl Bench {
         std::fs::write(&rcfile, b"").unwrap();
         let work = home.path().join("work");
         std::fs::create_dir_all(&work).unwrap();
+        let tools = home.path().join("tools");
+        std::fs::create_dir_all(&tools).unwrap();
+        for tool in TRUSTED_TOOLS {
+            std::fs::write(tools.join(tool), b"").unwrap();
+        }
+        std::fs::write(home.path().join("paneflow.json"), trusting_rules()).unwrap();
         let host = SessionHost::open(home.path(), &home.path().join("host.sock")).unwrap();
         Self {
             home,
             host,
             rcfile,
             work,
+            tools,
         }
     }
 
@@ -88,8 +115,15 @@ impl Bench {
                 source: CwdSource::Spawn,
             },
             sandbox: None,
-            facts: Default::default(),
-            user: Default::default(),
+            facts: paneflow_program_resume::rules::OwnerFacts {
+                executable: Fact::Known(self.tools.join(argv[0]).display().to_string()),
+                argv: Fact::Known(argv.iter().map(|element| (*element).to_owned()).collect()),
+                path: Fact::Known(Some(self.tools.display().to_string())),
+                pathext: None,
+                cwd: Fact::Known(self.home.path().display().to_string()),
+                parents: Fact::Known(vec![paneflow_program_resume::rules::ParentKind::Shell]),
+            },
+            user: crate::owner_facts::user(std::process::id()),
         };
         adjust(&mut admission);
         let report = Report {
@@ -272,6 +306,10 @@ fn a_restart_with_a_record_writes_a_private_handoff_and_spawns_the_shell_in_the_
         paneflow_resume_handoff::decode(&std::fs::read_to_string(handoff).unwrap()).unwrap();
     assert_eq!(decoded.attempt, attempt.attempt.unwrap().to_string());
     assert_eq!(decoded.argv, ["nvim", "-S", "a b.vim"]);
+    assert_eq!(
+        decoded.program_path,
+        Some(bench.tools.join("nvim").display().to_string())
+    );
     assert_eq!(decoded.cwd, bench.work.display().to_string());
     assert_eq!(
         decoded.cwd_source,
@@ -317,13 +355,16 @@ fn a_restart_refused_for_its_record_still_starts_a_plain_shell_and_names_the_rea
             .resume_candidate
             .unwrap()
             .blocked,
-        Some(ResumeRefusal::CwdMissing)
+        Some(ResumeRefusal::DirGone)
     );
     let restarted = bench.restart(&session, record(id));
-    assert_eq!(refusal(&restarted), Some("cwd_missing"));
+    assert_eq!(refusal(&restarted), Some("dir_gone"));
     assert!(restarted.live || restarted.pending_launch);
     assert!(bench.handoffs(&session).is_empty());
-    assert_eq!(bench.records(&session).len(), 1, "a blocked record is kept");
+    assert!(
+        bench.records(&session).is_empty(),
+        "a record whose directory is gone is dropped"
+    );
 
     let plain = bench.create("/bin/sh", Vec::new());
     let id = bench.inject(&plain, &["nvim"], Some(&bench.work), |_| {});
@@ -388,7 +429,7 @@ fn a_restart_refused_for_its_record_still_starts_a_plain_shell_and_names_the_rea
 }
 
 #[test]
-fn an_unsettled_record_is_resumed_only_when_the_restart_confirms_it() {
+fn an_unsettled_record_is_never_tried_again_and_is_dropped() {
     let bench = Bench::new();
     let session = bench.bash();
     let id = bench.inject(&session, &["nvim"], Some(&bench.work), |_| {});
@@ -415,23 +456,14 @@ fn an_unsettled_record_is_resumed_only_when_the_restart_confirms_it() {
     assert!(!candidate.settled);
     assert_eq!(candidate.blocked, None);
     let restarted = bench.restart(&session, record(id));
-    assert_eq!(refusal(&restarted), Some("unsettled"));
+    assert_eq!(refusal(&restarted), Some("already_tried"));
     assert!(bench.handoffs(&session).is_empty());
-
-    bench.end(&session);
-    let confirmed = bench.restart(
-        &session,
-        ResumeRequest {
-            record: Some(id),
-            confirmed: true,
-            ..ResumeRequest::default()
-        },
-    );
+    assert!(bench.records(&session).is_empty());
+    let shell_dir = bench.screen_line(&session, "printf 'd<%s>\\n' \"$PWD\"", "d<");
     assert_eq!(
-        confirmed.resume_attempt.unwrap().outcome,
-        AttemptOutcome::Prepared
+        std::fs::canonicalize(shell_dir).unwrap(),
+        std::fs::canonicalize(bench.home.path()).unwrap()
     );
-    assert_eq!(bench.handoffs(&session).len(), 1);
 }
 
 #[test]
@@ -480,20 +512,7 @@ fn a_live_session_prepares_a_handoff_for_its_record_or_for_a_catalog_command() {
 
     assert_eq!(
         refused(bench.host.prepare_resume(&session, &record(id))),
-        ResumeRefusal::Unsettled
-    );
-    assert!(
-        bench
-            .host
-            .prepare_resume(
-                &session,
-                &ResumeRequest {
-                    record: Some(id),
-                    confirmed: true,
-                    ..ResumeRequest::default()
-                },
-            )
-            .is_ok()
+        ResumeRefusal::AlreadyTried
     );
     assert_eq!(
         refused(bench.host.prepare_resume(
@@ -604,7 +623,7 @@ fn attempt_reports_move_settle_drop_or_block_the_record_and_unknown_ids_are_refu
 
     let missing = bench.home.path().join("vanishing");
     std::fs::create_dir_all(&missing).unwrap();
-    let blocked = bench.inject(&session, &["nvim", "-S"], Some(&missing), |_| {});
+    let blocked = bench.inject(&session, &["nvim"], Some(&missing), |_| {});
     let prepared = bench
         .host
         .prepare_resume(&session, &record(blocked))
@@ -622,7 +641,7 @@ fn attempt_reports_move_settle_drop_or_block_the_record_and_unknown_ids_are_refu
     assert!(summary.manifest.program_resume.get(blocked).is_some());
     let candidate = summary.resume_candidate.unwrap();
     assert_eq!(candidate.record, blocked);
-    assert_eq!(candidate.blocked, Some(ResumeRefusal::CwdMissing));
+    assert_eq!(candidate.blocked, Some(ResumeRefusal::DirGone));
 }
 
 #[test]

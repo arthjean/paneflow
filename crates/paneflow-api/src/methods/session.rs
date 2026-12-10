@@ -139,11 +139,6 @@ pub struct ResumeParams {
     pub argv: Option<Vec<String>>,
     #[schemars(description = "The absolute directory of the catalog command")]
     pub cwd: Option<String>,
-    #[schemars(
-        description = "Resume a record whose previous resume did not complete",
-        extend("default" = false)
-    )]
-    pub confirmed: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -168,11 +163,27 @@ pub struct PrepareResumeParams {
     pub argv: Option<Vec<String>>,
     #[schemars(description = "The absolute directory of the catalog command")]
     pub cwd: Option<String>,
-    #[schemars(
-        description = "Resume a record whose previous resume did not complete",
-        extend("default" = false)
-    )]
-    pub confirmed: Option<bool>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ResumeRecordsParams {
+    #[schemars(description = "List only the records of this session")]
+    pub session: Option<String>,
+}
+
+method! {
+    SessionResumeRecords {
+        name: "session.resume_records",
+        summary: "List every OSC 7577 record with the verdict a restore would reach: trusted or not, the rule, and the command it would run.",
+        owner: HOST,
+        fallback: NO_FALLBACK,
+        gate: Gate::Open,
+        audience: Audience::Anyone,
+        reply: Reply::Ready,
+        params: ResumeRecordsParams,
+        result: Fields,
+        examples: [({} => {"records": [{"session": "123e4567-e89b-42d3-a456-426614174000", "record": 3, "owner": 4242, "program": "claude", "program_path": "/usr/local/bin/claude", "cwd": "/home/u/app", "reported_at": 1, "chosen": true, "trusted": true, "rule": "claude-code", "command": ["claude", "--resume", "0199abcd-0000-4000-8000-000000000000"], "reported_command": ["claude", "--resume", "0199abcd-0000-4000-8000-000000000000"], "untrusted_reason": null, "source": "report"}]})],
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -208,7 +219,7 @@ method! {
         reply: Reply::Ready,
         params: PrepareResumeParams,
         result: Fields,
-        examples: [({"session": "123e4567-e89b-42d3-a456-426614174000", "record": 3, "confirmed": true} => {"attempt": "0123456789abcdef0123456789abcdef", "launcher": "/home/u/.paneflow/cache/bin/0.20.0/paneflow-resume", "handoff": "/home/u/.paneflow/sessions/123e4567-e89b-42d3-a456-426614174000/resume-0123456789abcdef0123456789abcdef.handoff", "record": 3})],
+        examples: [({"session": "123e4567-e89b-42d3-a456-426614174000", "record": 3} => {"attempt": "0123456789abcdef0123456789abcdef", "launcher": "/home/u/.paneflow/cache/bin/0.20.0/paneflow-resume", "handoff": "/home/u/.paneflow/sessions/123e4567-e89b-42d3-a456-426614174000/resume-0123456789abcdef0123456789abcdef.handoff", "record": 3})],
     }
 }
 

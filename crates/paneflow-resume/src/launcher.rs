@@ -69,7 +69,7 @@ pub(crate) fn run(args: &[OsString]) -> ExitCode {
         return ExitCode::from(failure.exit_code());
     }
     let path_var = std::env::var_os("PATH");
-    let program = match resolve_program(&handoff.argv[0], path_var.as_deref()) {
+    let program = match program_of(&handoff, path_var.as_deref()) {
         Resolved::Program(program) => program,
         Resolved::Failed(failure) => {
             match failure {
@@ -147,6 +147,16 @@ fn read_then_remove(file: std::fs::File, path: &Path) -> Result<String, String> 
     read.map_err(|error| format!("{}: {error}", path.display()))?;
     removed.map_err(|error| format!("{}: cannot remove it: {error}", path.display()))?;
     String::from_utf8(bytes).map_err(|_| format!("{}: not UTF-8 text", path.display()))
+}
+
+pub(crate) fn program_of(handoff: &Handoff, path_var: Option<&OsStr>) -> Resolved {
+    match handoff.program_path.as_deref() {
+        Some(program_path) if Path::new(program_path).is_absolute() => {
+            resolve_program(program_path, None)
+        }
+        Some(_) => Resolved::Failed(Failure::HandoffInvalid),
+        None => resolve_program(&handoff.argv[0], path_var),
+    }
 }
 
 pub(crate) fn resolve_program(program: &str, path_var: Option<&OsStr>) -> Resolved {
@@ -238,10 +248,7 @@ fn start(handoff: &Handoff, program: &Path) -> ExitCode {
 #[cfg(windows)]
 fn start(handoff: &Handoff, program: &Path) -> ExitCode {
     let _ = ctrlc::set_handler(|| {});
-    let mut child = match std::process::Command::new(program)
-        .args(&handoff.argv[1..])
-        .spawn()
-    {
+    let mut child = match windows_command(program, &handoff.argv).spawn() {
         Ok(child) => child,
         Err(error) => {
             eprintln!("{LAUNCHER_STEM}: {}: {error}", handoff.argv[0]);
@@ -257,6 +264,13 @@ fn start(handoff: &Handoff, program: &Path) -> ExitCode {
             ExitCode::from(1)
         }
     }
+}
+
+#[cfg(windows)]
+fn windows_command(program: &Path, argv: &[String]) -> std::process::Command {
+    let mut command = std::process::Command::new(program);
+    command.args(argv.iter().skip(1));
+    command
 }
 
 #[cfg(windows)]
@@ -287,6 +301,84 @@ mod tests {
         assert!(!is_private_handoff(true, 1000, 0o100640, 1000));
         assert!(!is_private_handoff(true, 1000, 0o100700, 1000));
         assert!(!is_private_handoff(false, 1000, 0o040600, 1000));
+    }
+
+    fn handoff(program_path: Option<&Path>, argv0: &str) -> Handoff {
+        Handoff {
+            attempt: "0123456789abcdef0123456789abcdef".to_owned(),
+            cwd: std::env::temp_dir().display().to_string(),
+            cwd_source: CwdSource::Spawn,
+            program_path: program_path.map(|path| path.display().to_string()),
+            argv: vec![argv0.to_owned()],
+        }
+    }
+
+    #[test]
+    fn a_program_path_is_run_as_given_whatever_the_launchers_own_path_holds() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let program = dir
+            .path()
+            .join(if cfg!(windows) { "tool.cmd" } else { "tool" });
+        std::fs::write(&program, "").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let empty = tempfile::TempDir::new().unwrap();
+        let path_var = empty.path().as_os_str();
+        assert_eq!(
+            program_of(&handoff(Some(&program), "tool"), Some(path_var)),
+            Resolved::Program(program.clone())
+        );
+        assert_eq!(
+            program_of(&handoff(None, "tool"), Some(path_var)),
+            Resolved::Failed(Failure::NotFound)
+        );
+        assert_eq!(
+            program_of(
+                &handoff(Some(Path::new("tool")), "tool"),
+                Some(dir.path().as_os_str())
+            ),
+            Resolved::Failed(Failure::HandoffInvalid)
+        );
+        assert_eq!(
+            program_of(&handoff(Some(&dir.path().join("gone")), "tool"), None),
+            Resolved::Failed(Failure::NotFound)
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_batch_target_receives_an_ampersand_argument_intact_or_refuses_it_and_runs_nothing_else() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let received = dir.path().join("received.txt");
+        let sentinel = dir.path().join("sentinel.txt");
+        let program = dir.path().join("echo-arg.cmd");
+        std::fs::write(
+            &program,
+            format!(
+                "@echo off\r\nsetlocal EnableDelayedExpansion\r\nset \"arg=%~1\"\r\n>\"{}\" echo(!arg!\r\n",
+                received.display()
+            ),
+        )
+        .unwrap();
+        for argument in ["a&b".to_owned(), "a&echo pwned>sentinel.txt".to_owned()] {
+            let _ = std::fs::remove_file(&received);
+            let argv = vec!["echo-arg".to_owned(), argument.clone()];
+            match windows_command(&program, &argv)
+                .current_dir(dir.path())
+                .output()
+            {
+                Ok(output) => {
+                    assert!(output.status.success(), "{output:?}");
+                    let text = std::fs::read_to_string(&received).unwrap();
+                    assert_eq!(text.trim_end(), argument);
+                }
+                Err(error) => assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput),
+            }
+            assert!(!sentinel.exists(), "{argument} ran a second command");
+        }
     }
 
     #[test]

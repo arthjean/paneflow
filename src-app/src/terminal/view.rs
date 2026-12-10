@@ -27,7 +27,7 @@ use super::path_picker::{PathPicker, PathPickerEvent};
 
 pub(crate) mod conversation;
 mod host_attach;
-mod program_resume_banner;
+mod program_resume_restart;
 
 const RENDER_WAKEUP_IMMEDIATELY: bool = true;
 const SEARCH_REGEX_TOGGLE_LABEL: &str = "Regular expression";

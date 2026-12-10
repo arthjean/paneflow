@@ -1350,6 +1350,15 @@ fn dispatch(
             let session = param_session(params)?;
             Ok(to_value(&host.inspect(&session)?))
         }
+        "session.resume_records" => {
+            let session = match params.get("session") {
+                None | Some(Value::Null) => None,
+                Some(_) => Some(param_session(params)?),
+            };
+            Ok(serde_json::json!({
+                "records": host.resume_records(session.as_ref())?,
+            }))
+        }
         "session.stop" => {
             let session = param_session(params)?;
             let generation = param_generation(params)?;

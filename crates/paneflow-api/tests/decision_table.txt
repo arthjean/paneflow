@@ -364,6 +364,11 @@ session.discard_resume host worker allowed:instance allowed:instance allowed:ins
 session.discard_resume host pane refused:principal_refused refused:principal_refused refused:principal_refused none
 session.discard_resume host external refused:principal_refused refused:principal_refused refused:principal_refused none
 session.discard_resume host unverified refused:unverified_caller refused:unverified_caller refused:unverified_caller none
+session.resume_records host window allowed:instance allowed:instance allowed:instance none
+session.resume_records host worker allowed:instance allowed:instance allowed:instance none
+session.resume_records host pane allowed:instance allowed:instance allowed:instance none
+session.resume_records host external allowed:instance allowed:instance allowed:instance none
+session.resume_records host unverified refused:unverified_caller refused:unverified_caller refused:unverified_caller none
 session.resume_attempt host window refused:principal_refused refused:principal_refused refused:principal_refused none
 session.resume_attempt host worker refused:principal_refused refused:principal_refused refused:principal_refused none
 session.resume_attempt host pane allowed:instance allowed:instance allowed:instance none

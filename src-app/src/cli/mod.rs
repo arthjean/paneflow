@@ -15,6 +15,7 @@ mod grants_cmd;
 mod headless;
 mod host_cmd;
 mod read_cmds;
+mod resume_cmd;
 pub(crate) mod router;
 mod selector;
 mod send_cmd;
@@ -58,6 +59,7 @@ const VERBS: &[&str] = &[
     "key",
     "flow",
     "host",
+    "resume",
     "serve",
     "sessions",
     "events",
@@ -498,6 +500,11 @@ enum Commands {
     Host(host_cmd::HostCommand),
     #[command(
         subcommand,
+        about = "Show why each program did or did not come back after a lost session, and check your resume rules"
+    )]
+    Resume(resume_cmd::ResumeCommand),
+    #[command(
+        subcommand,
         about = "Start, inspect or stop the per-home worker that owns agent activity and serves Controllers"
     )]
     Serve(serve_cmd::ServeCommand),
@@ -707,6 +714,16 @@ pub fn run() -> i32 {
 
     if let Commands::Host(command) = command {
         return match host_cmd::run(command) {
+            Ok(code) => code,
+            Err(e) => {
+                eprintln!("paneflow: {}", e.message);
+                e.code
+            }
+        };
+    }
+
+    if let Commands::Resume(command) = command {
+        return match resume_cmd::run(command) {
             Ok(code) => code,
             Err(e) => {
                 eprintln!("paneflow: {}", e.message);
@@ -1104,6 +1121,7 @@ fn dispatch(command: Commands, client: &CliTransport) -> Result<i32, CliError> {
         Commands::Config(command) => config_cmd::run(command),
         Commands::Grants(command) => grants_cmd::run(command),
         Commands::Host(command) => host_cmd::run(command),
+        Commands::Resume(command) => resume_cmd::run(command),
         Commands::Serve(command) => serve_cmd::run(command),
         Commands::Sessions {
             command,
@@ -1508,6 +1526,19 @@ mod tests {
         }
         let err = Cli::try_parse_from(["paneflow", "host"]).expect_err("usage");
         assert_eq!(err.exit_code(), 2);
+    }
+
+    #[test]
+    fn resume_verbs_parse_and_route_before_the_gui_socket() {
+        assert!(is_cli_verb(Some("resume")));
+        for args in [
+            vec!["paneflow", "resume", "records"],
+            vec!["paneflow", "resume", "records", "--json"],
+            vec!["paneflow", "resume", "rules", "--json"],
+        ] {
+            let cli = Cli::try_parse_from(&args).expect("parse");
+            assert!(matches!(cli.command, Some(Commands::Resume(_))), "{args:?}");
+        }
     }
 
     #[test]

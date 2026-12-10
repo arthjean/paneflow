@@ -89,23 +89,27 @@ pub struct ResumeRequest {
     pub argv: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub confirmed: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, thiserror::Error)]
 #[serde(rename_all = "snake_case")]
 pub enum ResumeRefusal {
     #[error("the directory the program reported no longer exists")]
-    CwdMissing,
+    DirGone,
     #[error("this shell cannot resume programs")]
     ShellUnsupported,
     #[error("the sandbox changed since the program reported")]
     SandboxChanged,
     #[error("the record belongs to the pane's first process")]
     FirstProcess,
-    #[error("the previous resume of this record did not complete; confirm it first")]
-    Unsettled,
+    #[error("the previous resume of this record did not complete, so it is not tried again")]
+    AlreadyTried,
+    #[error("the program ran as another user")]
+    UserDiffers,
+    #[error("terminal.program_resume.mode is off")]
+    ResumeOff,
+    #[error("no resume rule trusts the command: {0}")]
+    Untrusted(paneflow_program_resume::rules::UntrustedReason),
     #[error("no resume record has this id")]
     UnknownRecord,
     #[error("no pending resume attempt has this id")]
@@ -129,11 +133,14 @@ pub enum ResumeRefusal {
 impl ResumeRefusal {
     pub fn reason(self) -> &'static str {
         match self {
-            Self::CwdMissing => "cwd_missing",
+            Self::DirGone => "dir_gone",
             Self::ShellUnsupported => "shell_unsupported",
             Self::SandboxChanged => "sandbox_changed",
             Self::FirstProcess => "first_process",
-            Self::Unsettled => "unsettled",
+            Self::AlreadyTried => "already_tried",
+            Self::UserDiffers => "user_differs",
+            Self::ResumeOff => "resume_off",
+            Self::Untrusted(reason) => reason.as_str(),
             Self::UnknownRecord => "unknown_record",
             Self::UnknownAttempt => "unknown_attempt",
             Self::LauncherMissing => "launcher_missing",
@@ -144,16 +151,27 @@ impl ResumeRefusal {
         }
     }
 
-    pub fn blocks_the_record(self) -> bool {
-        matches!(
-            self,
-            Self::CwdMissing
-                | Self::ShellUnsupported
-                | Self::SandboxChanged
-                | Self::FirstProcess
-                | Self::Elevated
-        )
+    pub fn drops_the_record(self) -> bool {
+        matches!(self, Self::AlreadyTried | Self::DirGone)
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResumeRecordView {
+    pub session: SessionId,
+    pub record: paneflow_program_resume::RecordId,
+    pub owner: u32,
+    pub program: String,
+    pub program_path: Option<String>,
+    pub cwd: String,
+    pub reported_at: u64,
+    pub chosen: bool,
+    pub trusted: bool,
+    pub rule: Option<String>,
+    pub command: Option<Vec<String>>,
+    pub reported_command: Vec<String>,
+    pub untrusted_reason: Option<String>,
+    pub source: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

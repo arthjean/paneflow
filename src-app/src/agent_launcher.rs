@@ -168,12 +168,7 @@ impl TerminalAgent {
     }
 
     pub(crate) fn push_launch_flags(self, spec: &mut AgentCommandSpec, config: &PaneFlowConfig) {
-        if self == TerminalAgent::ClaudeCode
-            && config.claude_code_bypass_permissions.unwrap_or(false)
-        {
-            spec.push_arg("--permission-mode");
-            spec.push_arg("bypassPermissions");
-        }
+        spec.extend_args(config.agent_launch_flags(self.runtime().id));
     }
 
     fn command(self, config: &PaneFlowConfig) -> String {

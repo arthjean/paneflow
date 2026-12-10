@@ -257,12 +257,12 @@ fn mode_off_leaves_a_new_pane_without_the_token() {
 }
 
 #[test]
-fn turning_mode_off_back_to_ask_sets_the_token_in_the_next_pane() {
+fn turning_mode_off_back_to_on_sets_the_token_in_the_next_pane() {
     let host = Host::start();
     configure_program_resume(&host, "off");
     let before = host.shell();
     assert_eq!(host.pane_token(&before), "");
-    configure_program_resume(&host, "ask");
+    configure_program_resume(&host, "on");
     let after = host.shell();
     assert_eq!(host.pane_token(&after).len(), 43);
     assert_eq!(host.pane_token(&before), "");

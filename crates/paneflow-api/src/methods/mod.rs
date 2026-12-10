@@ -279,6 +279,7 @@ pub fn host_protocol_declarations() -> Vec<Descriptor> {
         Descriptor::of::<session::SessionRestart>(),
         Descriptor::of::<session::SessionPrepareResume>(),
         Descriptor::of::<session::SessionDiscardResume>(),
+        Descriptor::of::<session::SessionResumeRecords>(),
         Descriptor::of::<session::SessionResumeAttempt>(),
         Descriptor::of::<session::SessionRemove>(),
         Descriptor::of::<session::SessionInput>(),

@@ -32,12 +32,13 @@ program_resume = "native"
 session_argv = ["fx", "--resume", "{session_id}"]
 continue_argv = ["fx", "--continue"]
 session_id_pattern = '^(?:\d+-\d+-[0-9a-f]{16}|[A-Za-z0-9_][A-Za-z0-9_-]{11})$'
-session_dir_parent = ["sessions", "v2"]
 failure_markers = ["fx: saved session not found."]
-native_argv = [
-    ["fx", "--resume", "{session_dir}"],
-    ["fx", "--resume", "{session_id}"],
-]
+
+[[resume.trust]]
+command = ["fx", "--resume", { match = "under", dir = "~/.fx/sessions/v2" }]
+
+[[resume.trust]]
+command = ["fx", "--resume", { match = "name" }]
 
 [sessions]
 reader = "fx"

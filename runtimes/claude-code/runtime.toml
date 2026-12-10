@@ -34,6 +34,79 @@ fork_argv = ["claude", "--resume", "{session_id}", "--fork-session"]
 session_id_pattern = '^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$'
 failure_markers = ["No conversation found with session ID"]
 
+[[resume.trust]]
+command = ["claude", "--resume", { match = "uuid" }]
+except = ["accept-program", "agents", "attach", "auth", "auto-mode", "doctor", "gateway", "import", "install", "logs", "mcp", "plugin", "plugins", "purge", "respawn", "rm", "setup-token", "stop", "kill", "ultrareview", "update", "upgrade"]
+
+[resume.trust.flags]
+"--model" = { values = 1 }
+"--fallback-model" = { values = 1 }
+"--effort" = { values = 1 }
+"--agent" = { values = 1 }
+"--name" = { values = 1, aliases = ["-n"] }
+"--autocompact" = { values = 1 }
+"--ax-screen-reader" = { action = "keep" }
+"--brief" = { action = "keep" }
+"--verbose" = { action = "keep" }
+"--chrome" = { action = "keep" }
+"--no-chrome" = { action = "keep" }
+"--ide" = { action = "keep" }
+"--prompt-suggestions" = { values = "optional" }
+"--disable-slash-commands" = { action = "keep" }
+"--restricted" = { action = "keep" }
+"--safe-mode" = { action = "keep" }
+"--strict-mcp-config" = { action = "keep" }
+"--disallowed-tools" = { values = "many", aliases = ["--disallowedTools"] }
+"--exclude-dynamic-system-prompt-sections" = { action = "keep" }
+"--continue" = { action = "drop", aliases = ["-c"] }
+"--resume" = { action = "drop", values = "optional", aliases = ["-r"] }
+"--session-id" = { action = "drop", values = 1 }
+"--fork-session" = { action = "drop" }
+"--from-pr" = { action = "drop", values = "optional" }
+"--cloud" = { action = "drop", values = "optional" }
+"--desktop" = { action = "drop" }
+"--background" = { action = "drop", aliases = ["--bg"] }
+"--teleport" = { action = "drop", values = "optional" }
+"--remote-control" = { action = "drop", values = "optional" }
+"--remote-control-session-name-prefix" = { action = "drop", values = 1 }
+"--worktree" = { action = "drop", values = "optional", aliases = ["-w"] }
+"--tmux" = { action = "drop" }
+"--file" = { action = "drop", values = "many" }
+"--dangerously-skip-permissions" = { action = "drop" }
+"--allow-dangerously-skip-permissions" = { action = "drop" }
+"--permission-mode" = { action = "drop", values = 1 }
+"--permission-prompts" = { action = "drop", values = 1 }
+"--add-dir" = { action = "drop", values = "many" }
+"--allowed-tools" = { action = "drop", values = "many", aliases = ["--allowedTools"] }
+"--tools" = { action = "drop", values = "many" }
+"--agents" = { action = "drop", values = 1 }
+"--mcp-config" = { action = "drop", values = "many" }
+"--plugin-dir" = { action = "drop", values = 1 }
+"--plugin-url" = { action = "drop", values = 1 }
+"--settings" = { action = "drop", values = 1 }
+"--setting-sources" = { action = "drop", values = 1 }
+"--system-prompt" = { action = "drop", values = 1 }
+"--system-prompt-snapshot" = { action = "drop", values = 1 }
+"--append-system-prompt" = { action = "drop", values = 1 }
+"--betas" = { action = "drop", values = "many" }
+"--bare" = { action = "drop" }
+"--debug" = { action = "drop", values = "optional", aliases = ["-d"] }
+"--debug-file" = { action = "drop", values = 1 }
+"--environment" = { action = "drop", values = 1 }
+"--max-budget-usd" = { action = "drop", values = 1 }
+"--allow-account-switch" = { action = "drop" }
+"--json-schema" = { action = "drop", values = 1 }
+"--forward-subagent-text" = { action = "drop" }
+"--include-hook-events" = { action = "drop" }
+"--include-partial-messages" = { action = "drop" }
+"--replay-user-messages" = { action = "drop" }
+"--input-format" = { action = "drop", values = 1 }
+"--output-format" = { action = "drop", values = 1 }
+"--print" = { action = "refuse", aliases = ["-p"] }
+"--no-session-persistence" = { action = "refuse" }
+"--help" = { action = "refuse", aliases = ["-h"] }
+"--version" = { action = "refuse", aliases = ["-v"] }
+
 [sessions]
 reader = "claude"
 

@@ -4,6 +4,7 @@ use std::time::Duration;
 use std::path::PathBuf;
 
 use paneflow_config::schema::{SessionGeneration, SessionId};
+use paneflow_program_resume::rules::{Fact, UntrustedReason};
 use paneflow_program_resume::{
     AttemptFailure, AttemptId, CwdSource, EXIT_GRACE_MS, ProcessStamp, Record, RecordId,
     SandboxStamp,
@@ -12,7 +13,7 @@ use paneflow_resume_handoff::{CwdSource as HandoffSource, Handoff};
 
 use super::{
     AttemptOutcome, Durability, HostError, PreparedResume, ResumeAttemptReport, ResumeCandidate,
-    ResumeRefusal, ResumeRequest, SessionHost, SessionManifest, SessionSummary,
+    ResumeRecordView, ResumeRefusal, ResumeRequest, SessionHost, SessionManifest, SessionSummary,
 };
 use crate::manifest::now_ms;
 use crate::persistence::WriteClass;
@@ -233,7 +234,13 @@ impl<'a> ShellView<'a> {
     }
 }
 
+pub(super) struct Judged {
+    rule: Option<String>,
+    outcome: Result<(String, Vec<String>), ResumeRefusal>,
+}
+
 pub(super) struct ResumePlan {
+    pub rule: Option<String>,
     pub attempt: AttemptId,
     pub handoff: Handoff,
     pub record: Option<(RecordId, u64)>,
@@ -312,8 +319,8 @@ pub(super) fn record_block(
     if delivery.is_none() {
         return Some(ResumeRefusal::ShellUnsupported);
     }
-    if record.cwd_source == CwdSource::Report && !std::path::Path::new(&record.cwd).is_dir() {
-        return Some(ResumeRefusal::CwdMissing);
+    if !std::path::Path::new(&record.cwd).is_dir() {
+        return Some(ResumeRefusal::DirGone);
     }
     None
 }
@@ -383,18 +390,16 @@ impl SessionHost {
                     .program_resume
                     .get(id)
                     .ok_or(ResumeRefusal::UnknownRecord)?;
-                if let Some(block) = record_block(Some(delivery), manifest, record, live) {
-                    return Err(block);
-                }
-                if !record.settled() && !request.confirmed {
-                    return Err(ResumeRefusal::Unsettled);
-                }
+                let judged = self.judge_record(manifest, record, Some(delivery), live);
+                let (program_path, command) = judged.outcome?;
                 Ok(ResumePlan {
+                    rule: judged.rule,
                     handoff: Handoff {
                         attempt: attempt.to_string(),
                         cwd: record.cwd.clone(),
                         cwd_source: handoff_source(record.cwd_source),
-                        argv: record.argv.clone(),
+                        program_path: Some(program_path),
+                        argv: command,
                     },
                     attempt,
                     record: Some((id, record.revision)),
@@ -409,10 +414,12 @@ impl SessionHost {
                     return Err(ResumeRefusal::InvalidCommand);
                 }
                 Ok(ResumePlan {
+                    rule: None,
                     handoff: Handoff {
                         attempt: attempt.to_string(),
                         cwd: cwd.to_owned(),
                         cwd_source: HandoffSource::Report,
+                        program_path: None,
                         argv: argv.clone(),
                     },
                     attempt,
@@ -424,6 +431,131 @@ impl SessionHost {
             }
             _ => Err(ResumeRefusal::InvalidCommand),
         }
+    }
+
+    pub(super) fn judge_record(
+        &self,
+        manifest: &SessionManifest,
+        record: &Record,
+        delivery: Option<Delivery>,
+        live: bool,
+    ) -> Judged {
+        let refused = |reason| Judged {
+            rule: None,
+            outcome: Err(reason),
+        };
+        match self.record_gate(manifest, record, delivery, live) {
+            Err(reason) => refused(reason),
+            Ok(config) => {
+                let home = crate::resume_rules::user_home();
+                let files = crate::resume_rules::HostFiles::for_record(record, self.helper_dir());
+                match crate::resume_rules::decide(&config, record, home.as_deref(), &files) {
+                    crate::resume_rules::Decision::Trusted {
+                        rule,
+                        command,
+                        program_path,
+                    } => Judged {
+                        rule: Some(rule),
+                        outcome: Ok((program_path, command)),
+                    },
+                    crate::resume_rules::Decision::Untrusted { rule, reason } => Judged {
+                        rule,
+                        outcome: Err(ResumeRefusal::Untrusted(reason)),
+                    },
+                }
+            }
+        }
+    }
+
+    fn record_gate(
+        &self,
+        manifest: &SessionManifest,
+        record: &Record,
+        delivery: Option<Delivery>,
+        live: bool,
+    ) -> Result<crate::resume_rules::ResumeConfig, ResumeRefusal> {
+        if self.refuses_reported_programs() {
+            return Err(ResumeRefusal::Elevated);
+        }
+        let config = crate::resume_rules::ResumeConfig::load(&self.home);
+        if !config.mode.advertises() {
+            return Err(ResumeRefusal::ResumeOff);
+        }
+        if !record.settled() {
+            return Err(ResumeRefusal::AlreadyTried);
+        }
+        if let Some(block) = record_block(delivery, manifest, record, live) {
+            return Err(block);
+        }
+        match (&record.user, crate::owner_facts::user(std::process::id())) {
+            (Fact::Known(owner), Fact::Known(host)) if *owner != host => {
+                return Err(ResumeRefusal::UserDiffers);
+            }
+            (Fact::Known(_), Fact::Known(_)) => {}
+            _ => {
+                return Err(ResumeRefusal::Untrusted(UntrustedReason::LaunchUnreadable));
+            }
+        }
+        Ok(config)
+    }
+
+    pub fn resume_records(
+        &self,
+        session: Option<&SessionId>,
+    ) -> Result<Vec<ResumeRecordView>, HostError> {
+        let summaries = match session {
+            Some(session) => vec![self.inspect(session)?],
+            None => self.list(None),
+        };
+        let mut views = Vec::new();
+        for summary in summaries {
+            let manifest = &summary.manifest;
+            let live = summary.live || summary.pending_launch;
+            let view = ShellView {
+                shell: &manifest.launch.shell,
+                args: &crate::resume_launch::integration_args(
+                    &manifest.launch.shell,
+                    &manifest.launch.args,
+                ),
+                env: &manifest.launch.env,
+            };
+            let delivery = self.shell_delivery(&view, &manifest.session);
+            let chosen = manifest.program_resume.candidate().map(|record| record.id);
+            for record in manifest.program_resume.records() {
+                let judged = self.judge_record(manifest, record, delivery, live);
+                let program = record
+                    .argv
+                    .first()
+                    .map(|program| crate::resume_rules::program_name(program))
+                    .unwrap_or_default();
+                let (trusted, program_path, command, reason) = match judged.outcome {
+                    Ok((program_path, command)) => (true, Some(program_path), Some(command), None),
+                    Err(refusal) => (
+                        false,
+                        None,
+                        judged.rule.as_ref().map(|_| vec![program.clone()]),
+                        Some(refusal.reason().to_owned()),
+                    ),
+                };
+                views.push(ResumeRecordView {
+                    session: manifest.session.clone(),
+                    record: record.id,
+                    owner: record.owner.pid,
+                    program,
+                    program_path,
+                    cwd: record.cwd.clone(),
+                    reported_at: record.accepted_at_ms,
+                    chosen: chosen == Some(record.id),
+                    trusted,
+                    rule: judged.rule,
+                    command,
+                    reported_command: record.argv.clone(),
+                    untrusted_reason: reason,
+                    source: "report".to_owned(),
+                });
+            }
+        }
+        Ok(views)
     }
 
     pub(super) fn write_resume_handoff(

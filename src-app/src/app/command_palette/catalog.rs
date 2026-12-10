@@ -14,8 +14,6 @@ pub(crate) enum Needs {
     Terminal,
     TerminalSearch,
     ForkableConversation,
-    ConversationResumeOffer,
-    ConversationFailure,
     ConversationNotice,
     WriteRequest,
     Markdown,
@@ -124,8 +122,6 @@ impl Needs {
         matches!(
             self,
             Needs::TerminalSearch
-                | Needs::ConversationResumeOffer
-                | Needs::ConversationFailure
                 | Needs::ConversationNotice
                 | Needs::WriteRequest
                 | Needs::MarkdownSearch
@@ -1089,22 +1085,6 @@ pub(crate) const COMMANDS: &[Command] = &[
         kind: Kind::Action("fork_conversation"),
     },
     Command {
-        label: "Resume conversation",
-        icon: Some("icons/palette/play-circle.svg"),
-        keywords: "agent restore reopen session claude codex",
-        needs: Needs::ConversationResumeOffer,
-        section: Section::Agents,
-        kind: Kind::Action("accept_conversation_notice"),
-    },
-    Command {
-        label: "New agent session",
-        icon: Some("icons/palette/bubble-chat-add.svg"),
-        keywords: "agent resume failed restart claude codex",
-        needs: Needs::ConversationFailure,
-        section: Section::Agents,
-        kind: Kind::Action("accept_conversation_notice"),
-    },
-    Command {
         label: "Allow agent write for this session",
         icon: Some("icons/palette/checkmark-circle-02.svg"),
         keywords: "agent write request approve permit message orchestrate",
@@ -1724,6 +1704,32 @@ mod tests {
         );
         workspace.space = space;
         workspace
+    }
+
+    #[test]
+    fn the_palette_offers_no_resume_or_new_session_entry_only_the_notice_and_write_actions() {
+        let agents: Vec<&str> = COMMANDS
+            .iter()
+            .filter(|command| command.section == Section::Agents)
+            .map(|command| command.label)
+            .collect();
+        for label in &agents {
+            assert!(
+                !label.contains("Resume") && !label.contains("New agent session"),
+                "{label}"
+            );
+        }
+        for kept in [
+            "Allow agent write for this session",
+            "Deny agent write",
+            "Dismiss conversation notice",
+        ] {
+            assert!(agents.contains(&kept), "{kept} is missing: {agents:?}");
+        }
+        assert!(COMMANDS.iter().all(|command| {
+            !matches!(command.kind, Kind::Action("accept_conversation_notice"))
+                || command.needs == Needs::WriteRequest
+        }));
     }
 
     #[test]
