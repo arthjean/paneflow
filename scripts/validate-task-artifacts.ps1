@@ -11,7 +11,6 @@ function Add-Failure {
 }
 
 $tasksDir = Join-Path $Root 'tasks'
-$examplesDir = Join-Path $Root 'examples'
 
 Get-ChildItem $tasksDir -Filter '*-status.json' | Sort-Object Name | ForEach-Object {
     $statusFile = $_
@@ -94,19 +93,6 @@ Get-ChildItem $tasksDir -Filter '*-status.json' | Sort-Object Name | ForEach-Obj
 
     if ($status.prd.status -eq 'DONE' -and $prdText -match '- \[ \]') {
         Add-Failure "$($statusFile.Name): PRD is DONE but markdown still has open checklist items"
-    }
-}
-
-$flowPath = Join-Path $examplesDir 'review-pipeline.flow.toml'
-$taskPath = Join-Path $examplesDir 'TASK.md'
-if (Test-Path $flowPath) {
-    $flowText = Get-Content -Raw $flowPath
-    if ($flowText -match 'TASK\.md' -and -not (Test-Path $taskPath)) {
-        Add-Failure 'examples/review-pipeline.flow.toml references TASK.md but examples/TASK.md is missing'
-    }
-
-    if ($flowText -match 'TASK\.md' -and $flowText -match '(?m)^\s*cwd\s*=\s*"\."\s*$') {
-        Add-Failure 'examples/review-pipeline.flow.toml references TASK.md but still uses cwd = "."'
     }
 }
 

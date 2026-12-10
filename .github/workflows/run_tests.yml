@@ -97,7 +97,6 @@ jobs:
               - 'benchmarks/*.ps1'
               - 'protocol/**'
               - 'schemas/**'
-              - 'examples/**'
               - 'runtimes/**'
               - 'fuzz/**'
               - 'vendor/**'

@@ -215,11 +215,8 @@ paneflow flow run my-pipeline.flow.toml             # run it
 paneflow flow run my-pipeline.flow.toml --json      # + machine-readable report on stdout
 ```
 
-Paneflow ships a worked two-agent pipeline (cross-vendor impl -> review) at
-`examples/review-pipeline.flow.toml` in its source tree - copy it as a starting
-point. The path you pass is relative to wherever you run the command, so point at
-your own file; don't assume that example path resolves from an arbitrary pane's
-cwd.
+The path you pass is relative to wherever you run the command, so point at your
+own file.
 
 ### Send a prompt, then confirm the turn started
 

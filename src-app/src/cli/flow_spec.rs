@@ -630,16 +630,6 @@ mod tests {
     }
 
     #[test]
-    fn demo_review_pipeline_flow_is_valid() {
-        let src = include_str!("../../../examples/review-pipeline.flow.toml");
-        let plan = load(src).expect("the demo flow.toml must be a valid flow");
-        assert_eq!(plan.name, "review-pipeline");
-        let ids: Vec<&str> = plan.units.iter().map(|u| u.id.as_str()).collect();
-        assert_eq!(ids, vec!["impl", "review"]);
-        assert!(plan.requires_submit(), "the demo exercises the submit gate");
-    }
-
-    #[test]
     fn loads_a_minimal_flow() {
         let plan = load(&minimal("")).expect("valid");
         assert_eq!(plan.units.len(), 1);
