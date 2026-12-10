@@ -15,17 +15,6 @@ use paneflow_program_resume::{
 
 const OUTCOME_DEADLINE: Duration = Duration::from_secs(60);
 const FIXTURE_NAME: &str = "paneflow-session-fixture";
-const EXACT_ARGV: [&str; 9] = [
-    FIXTURE_NAME,
-    "argv-dump",
-    "$(reboot)",
-    "a; b",
-    "two words",
-    "",
-    "-n",
-    "naïve",
-    "*",
-];
 const TRUSTED_WORDS: [&str; 6] = [
     FIXTURE_NAME,
     "argv-dump",
@@ -428,7 +417,6 @@ fn a_lost_cmd_pane_resumes_its_record_through_a_script_with_its_exact_argv() {
             None,
             &ResumeRequest {
                 record: Some(record),
-                ..ResumeRequest::default()
             },
         )
         .unwrap();
@@ -475,7 +463,6 @@ fn a_cmd_pane_under_a_home_with_a_space_and_an_accent_resumes_its_record() {
             None,
             &ResumeRequest {
                 record: Some(record),
-                ..ResumeRequest::default()
             },
         )
         .unwrap();
@@ -504,7 +491,6 @@ fn a_trusted_record_starts_from_its_program_path_when_the_launchers_own_path_lac
             None,
             &ResumeRequest {
                 record: Some(record),
-                ..ResumeRequest::default()
             },
         )
         .unwrap();
@@ -529,45 +515,6 @@ fn a_trusted_record_starts_from_its_program_path_when_the_launchers_own_path_lac
 }
 
 #[test]
-fn a_catalog_conversation_in_a_cmd_pane_resumes_through_the_same_script() {
-    let mut bench = Bench::new();
-    let session = bench.create_cmd();
-    bench.kill_host();
-    bench.start_host();
-    bench.summary_until(&session, "the host noticing the lost pane", |summary| {
-        !summary.live && !summary.pending_launch
-    });
-    let restarted = bench
-        .client()
-        .restart_resuming(
-            &session,
-            None,
-            &ResumeRequest {
-                argv: Some(
-                    EXACT_ARGV
-                        .iter()
-                        .map(|element| (*element).to_owned())
-                        .collect(),
-                ),
-                cwd: Some(bench.work.display().to_string()),
-                ..ResumeRequest::default()
-            },
-        )
-        .unwrap();
-    let attempt = restarted
-        .resume_attempt
-        .expect("the restart names its attempt");
-    assert_eq!(attempt.outcome, AttemptOutcome::Prepared);
-    let attempt = attempt.attempt.unwrap().to_string();
-    let (dump, pid) = bench.dump();
-    assert_exact_dump(&dump, &EXACT_ARGV);
-    assert_cmd_ran_the_attempt_script(&bench, &session, pid, &attempt);
-    wait_for("the started attempt's script leaving the session", || {
-        bench.cmd_scripts(&session).is_empty().then_some(())
-    });
-}
-
-#[test]
 fn a_cmd_attempt_that_fails_leaves_no_script_and_a_plain_cmd_pane() {
     let mut bench = Bench::new();
     let session = bench.create_cmd();
@@ -579,7 +526,6 @@ fn a_cmd_attempt_that_fails_leaves_no_script_and_a_plain_cmd_pane() {
             None,
             &ResumeRequest {
                 record: Some(record),
-                ..ResumeRequest::default()
             },
         )
         .unwrap();
@@ -608,7 +554,6 @@ fn a_cmd_pane_whose_script_path_cmd_would_interpret_gets_no_delivery() {
             None,
             &ResumeRequest {
                 record: Some(record),
-                ..ResumeRequest::default()
             },
         )
         .unwrap();
@@ -722,7 +667,6 @@ fn restart_with_record(bench: &Bench, session: &SessionId, record: RecordId) -> 
             None,
             &ResumeRequest {
                 record: Some(record),
-                ..ResumeRequest::default()
             },
         )
         .unwrap()

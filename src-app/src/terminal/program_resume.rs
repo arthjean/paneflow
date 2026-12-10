@@ -53,14 +53,9 @@ impl ResumeState {
                 attempt: None,
             } => Some(ResumeRequest {
                 record: Some(*record),
-                ..ResumeRequest::default()
             }),
             _ => None,
         }
-    }
-
-    pub(crate) fn yields_conversation(&self) -> bool {
-        !matches!(self, Self::None)
     }
 
     pub(crate) fn awaited_attempt(&self) -> Option<&AttemptId> {

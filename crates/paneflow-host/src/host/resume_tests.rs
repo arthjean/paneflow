@@ -624,10 +624,7 @@ fn an_elevated_host_resumes_no_reported_record_unless_accept_elevated_is_set() {
         admission(1_000),
     );
     let id = records(&host, &session)[0].id;
-    let request = ResumeRequest {
-        record: Some(id),
-        ..ResumeRequest::default()
-    };
+    let request = ResumeRequest { record: Some(id) };
     let blocked = |host: &SessionHost| {
         host.inspect(&session)
             .unwrap()

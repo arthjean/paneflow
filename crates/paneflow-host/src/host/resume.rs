@@ -4,10 +4,10 @@ use std::time::Duration;
 use std::path::PathBuf;
 
 use paneflow_config::schema::{SessionGeneration, SessionId};
-use paneflow_program_resume::rules::{Fact, UntrustedReason};
+use paneflow_program_resume::rules::{Fact, ParentKind, PathStyle, UntrustedReason, Verdict};
 use paneflow_program_resume::{
     AttemptFailure, AttemptId, CwdSource, EXIT_GRACE_MS, ProcessStamp, Record, RecordId,
-    SandboxStamp,
+    RecordSource, SandboxStamp,
 };
 use paneflow_resume_handoff::{CwdSource as HandoffSource, Handoff};
 
@@ -19,6 +19,7 @@ use crate::manifest::now_ms;
 use crate::persistence::WriteClass;
 use crate::program_resume::{self, OwnerExit, PaneToken, ReportSequence};
 use crate::resume_launch::Delivery;
+use crate::runtime_observer::ForegroundCommand;
 
 pub(super) type OwnerKey = (SessionId, ProcessStamp);
 
@@ -84,6 +85,145 @@ impl SessionHost {
         {
             self.watch_resume_owner(&session, manifest, durability, owner);
             self.settle_reported_attempt(&session, owner.pid, &lineage);
+        }
+    }
+
+    pub(crate) fn detect_foreground_programs(
+        &self,
+        target: &super::ScanTarget,
+        commands: &[ForegroundCommand],
+    ) {
+        if self.refuses_reported_programs() {
+            return;
+        }
+        let config = crate::resume_rules::ResumeConfig::load(&self.home);
+        if config.incomplete
+            || !config.mode.advertises()
+            || !crate::resume_rules::has_detect_rules(&config)
+        {
+            return;
+        }
+        let home = crate::resume_rules::user_home();
+        let named: Vec<&ForegroundCommand> = commands
+            .iter()
+            .filter(|command| {
+                !matches!(
+                    crate::resume_rules::detected(
+                        &config,
+                        &command.argv,
+                        "",
+                        home.as_deref(),
+                        None
+                    ),
+                    Verdict::Untrusted { rule: None, .. }
+                )
+            })
+            .collect();
+        if named.is_empty() {
+            return;
+        }
+        let (spawn_cwd, helper_dir, generation) = {
+            let guard = target
+                .manifest
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            (
+                guard.cwd.clone(),
+                guard
+                    .launch
+                    .env
+                    .get(program_resume::HELPER_DIR_ENV)
+                    .cloned(),
+                guard.generation,
+            )
+        };
+        if generation != target.generation {
+            return;
+        }
+        let Some(origin) = pane_origin(&target.runtime, spawn_cwd, helper_dir) else {
+            return;
+        };
+        let Some(durability) = self
+            .lock_sessions()
+            .get(&target.session)
+            .map(|record| Arc::clone(&record.durability))
+        else {
+            return;
+        };
+        for command in named {
+            self.detect_foreground_program(target, &durability, &origin, &config, command);
+        }
+    }
+
+    fn detect_foreground_program(
+        &self,
+        target: &super::ScanTarget,
+        durability: &Durability,
+        origin: &program_resume::PaneOrigin,
+        config: &crate::resume_rules::ResumeConfig,
+        command: &ForegroundCommand,
+    ) {
+        let program = crate::resume_rules::program_name(&command.argv[0]);
+        let Some(admission) = program_resume::admit_pid(command.pid, origin)
+            .filter(|admission| admission.started_at == command.started_at)
+        else {
+            return;
+        };
+        let unwrapped = matches!(
+            &admission.facts.parents,
+            Fact::Known(parents) if !parents.contains(&ParentKind::Other)
+        );
+        if !unwrapped {
+            log::debug!(
+                "paneflow-host: session {}: {program} runs under a wrapper or unknown parents and is not detected",
+                target.session
+            );
+            return;
+        }
+        let home = crate::resume_rules::user_home();
+        let verdict = crate::resume_rules::detected(
+            config,
+            &command.argv,
+            &admission.fallback_cwd.path,
+            home.as_deref(),
+            admission.facts.pathext.as_deref(),
+        );
+        let Verdict::Trusted { rule, .. } = verdict else {
+            log::debug!(
+                "paneflow-host: session {}: {program} matches no detect rule ({})",
+                target.session,
+                verdict.reason().map_or("no_rule", UntrustedReason::as_str)
+            );
+            return;
+        };
+        let owner = ProcessStamp {
+            pid: command.pid,
+            started_at: command.started_at,
+        };
+        let mut changed = false;
+        self.commit(
+            &target.manifest,
+            durability,
+            Some(target.generation),
+            WriteClass::Critical,
+            |record| {
+                changed = record.program_resume.detect(
+                    owner,
+                    command.argv.clone(),
+                    admission.clone(),
+                    now_ms(),
+                );
+                if changed {
+                    program_resume::fit_store_budget(&mut record.program_resume);
+                }
+            },
+        );
+        if changed {
+            log::info!(
+                "paneflow-host: session {}: recorded {program} through the detect rule {rule}",
+                target.session
+            );
+            self.watch_resume_owner(&target.session, &target.manifest, durability, owner);
         }
     }
 
@@ -325,20 +465,6 @@ pub(super) fn record_block(
     None
 }
 
-fn valid_command(argv: &[String], cwd: &str) -> bool {
-    let Some(program) = argv.first() else {
-        return false;
-    };
-    let path = std::path::Path::new(program);
-    let named = path.is_absolute() || !(program.is_empty() || program.contains(['/', '\\']));
-    named
-        && std::path::Path::new(cwd).is_absolute()
-        && argv
-            .iter()
-            .chain([&cwd.to_owned()])
-            .all(|text| !text.contains('\0'))
-}
-
 impl SessionHost {
     pub(super) fn shell_delivery(
         &self,
@@ -366,7 +492,8 @@ impl SessionHost {
         request: &ResumeRequest,
         live: bool,
     ) -> Result<ResumePlan, ResumeRefusal> {
-        if request.record.is_some() && self.refuses_reported_programs() {
+        let id = request.record.ok_or(ResumeRefusal::InvalidCommand)?;
+        if self.refuses_reported_programs() {
             return Err(ResumeRefusal::Elevated);
         }
         let launcher = self
@@ -384,53 +511,27 @@ impl SessionHost {
             let path = PathBuf::from(cwd);
             (!sandboxed && path.is_dir()).then_some(path)
         };
-        match (request.record, request.argv.as_ref()) {
-            (Some(id), None) => {
-                let record = manifest
-                    .program_resume
-                    .get(id)
-                    .ok_or(ResumeRefusal::UnknownRecord)?;
-                let judged = self.judge_record(manifest, record, Some(delivery), live);
-                let (program_path, command) = judged.outcome?;
-                Ok(ResumePlan {
-                    rule: judged.rule,
-                    handoff: Handoff {
-                        attempt: attempt.to_string(),
-                        cwd: record.cwd.clone(),
-                        cwd_source: handoff_source(record.cwd_source),
-                        program_path: Some(program_path),
-                        argv: command,
-                    },
-                    attempt,
-                    record: Some((id, record.revision)),
-                    delivery,
-                    launcher,
-                    shell_cwd: shell_cwd(&record.cwd),
-                })
-            }
-            (None, Some(argv)) => {
-                let cwd = request.cwd.as_deref().unwrap_or_default();
-                if !valid_command(argv, cwd) {
-                    return Err(ResumeRefusal::InvalidCommand);
-                }
-                Ok(ResumePlan {
-                    rule: None,
-                    handoff: Handoff {
-                        attempt: attempt.to_string(),
-                        cwd: cwd.to_owned(),
-                        cwd_source: HandoffSource::Report,
-                        program_path: None,
-                        argv: argv.clone(),
-                    },
-                    attempt,
-                    record: None,
-                    delivery,
-                    launcher,
-                    shell_cwd: shell_cwd(cwd),
-                })
-            }
-            _ => Err(ResumeRefusal::InvalidCommand),
-        }
+        let record = manifest
+            .program_resume
+            .get(id)
+            .ok_or(ResumeRefusal::UnknownRecord)?;
+        let judged = self.judge_record(manifest, record, Some(delivery), live);
+        let (program_path, command) = judged.outcome?;
+        Ok(ResumePlan {
+            rule: judged.rule,
+            handoff: Handoff {
+                attempt: attempt.to_string(),
+                cwd: record.cwd.clone(),
+                cwd_source: handoff_source(record.cwd_source),
+                program_path: Some(program_path),
+                argv: command,
+            },
+            attempt,
+            record: Some((id, record.revision)),
+            delivery,
+            launcher,
+            shell_cwd: shell_cwd(&record.cwd),
+        })
     }
 
     pub(super) fn judge_record(
@@ -450,6 +551,20 @@ impl SessionHost {
                 let home = crate::resume_rules::user_home();
                 let files = crate::resume_rules::HostFiles::for_record(record, self.helper_dir());
                 match crate::resume_rules::decide(&config, record, home.as_deref(), &files) {
+                    crate::resume_rules::Decision::Trusted { rule, .. }
+                        if self.shares_detected_folder(
+                            manifest,
+                            record,
+                            &rule,
+                            &config,
+                            home.as_deref(),
+                        ) =>
+                    {
+                        Judged {
+                            rule: Some(rule),
+                            outcome: Err(ResumeRefusal::SharedFolder),
+                        }
+                    }
                     crate::resume_rules::Decision::Trusted {
                         rule,
                         command,
@@ -465,6 +580,72 @@ impl SessionHost {
                 }
             }
         }
+    }
+
+    fn shares_detected_folder(
+        &self,
+        manifest: &SessionManifest,
+        record: &Record,
+        rule: &str,
+        config: &crate::resume_rules::ResumeConfig,
+        home: Option<&str>,
+    ) -> bool {
+        if record.source != RecordSource::Detected
+            || !crate::resume_rules::runs_fixed_words(config, rule)
+        {
+            return false;
+        }
+        let mut others: Vec<Record> = {
+            let sessions = self.lock_sessions();
+            sessions
+                .iter()
+                .filter(|(session, _)| **session != manifest.session)
+                .flat_map(|(_, other)| {
+                    other
+                        .manifest
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .program_resume
+                        .records()
+                        .iter()
+                        .filter(|other| other.source == RecordSource::Detected)
+                        .cloned()
+                        .collect::<Vec<_>>()
+                })
+                .collect()
+        };
+        others.extend(
+            self.lock_shared_folder_records()
+                .iter()
+                .filter(|(session, _)| *session != manifest.session)
+                .map(|(_, record)| record.clone()),
+        );
+        let style = PathStyle::host();
+        others.iter().any(|other| {
+            style.same_path(&other.cwd, &record.cwd)
+                && matches!(
+                    crate::resume_rules::detected(
+                        config,
+                        &other.argv,
+                        &other.cwd,
+                        home,
+                        other.facts.pathext.as_deref(),
+                    ),
+                    Verdict::Trusted { rule: ref other_rule, .. } if other_rule == rule
+                )
+        })
+    }
+
+    pub(super) fn remember_shared_folder(&self, session: &SessionId, record: Record) {
+        let mut remembered = self.lock_shared_folder_records();
+        remembered.retain(|(held, _)| held != session);
+        remembered.push((session.clone(), record));
+    }
+
+    fn lock_shared_folder_records(&self) -> std::sync::MutexGuard<'_, Vec<(SessionId, Record)>> {
+        self.shared_folder_records
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     fn record_gate(
@@ -551,7 +732,7 @@ impl SessionHost {
                     command,
                     reported_command: record.argv.clone(),
                     untrusted_reason: reason,
-                    source: "report".to_owned(),
+                    source: record.source.as_str().to_owned(),
                 });
             }
         }

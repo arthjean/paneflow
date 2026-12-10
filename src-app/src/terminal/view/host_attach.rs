@@ -65,11 +65,10 @@ fn resume_intent(
 
 fn restore_recovery(
     armed: bool,
-    conversation_restore_pending: bool,
     end: &host_link::HostLinkEnd,
     observed: Option<paneflow_config::schema::SessionGeneration>,
 ) -> Option<(SessionIntent, bool)> {
-    if !armed || conversation_restore_pending {
+    if !armed {
         return None;
     }
     end.restore_recovery(observed)
@@ -153,12 +152,6 @@ impl TerminalView {
                             }
                             .resolve(crate::workspace::CONFINE_TIMEOUT)
                             .unwrap_or(requested);
-                        }
-                        if let Some(resume) = request.resume.as_mut()
-                            && resume.argv.is_some()
-                            && resume.cwd.is_none()
-                        {
-                            resume.cwd = Some(request.params.cwd.display().to_string());
                         }
                         (request, dir_errors)
                     })
@@ -253,7 +246,6 @@ impl TerminalView {
                             if let Some(size) = view.recorded_window_size() {
                                 view.terminal.notify_window_size(size);
                             }
-                            view.conversation_host_attached(attempt.as_ref(), cx);
                         }
                         AttachOutcome::Ended(end, final_text) => {
                             match final_text {
@@ -267,16 +259,13 @@ impl TerminalView {
                             }
                             view.needs_initial_clear
                                 .store(false, std::sync::atomic::Ordering::Relaxed);
-                            let kind = end.kind.clone();
                             view.plan_program_resume(recover, &end, cx);
                             let recovery = restore_recovery(
                                 recover,
-                                view.conversation_restore_pending(),
                                 &end,
                                 view.terminal.hosted.as_ref().map(|hosted| hosted.generation),
                             );
                             view.terminal.mark_host_link(HostLinkState::Ended(end));
-                            view.conversation_host_ended(&kind, cx);
                             if let Some((intent, fresh_identity)) = recovery {
                                 view.pending_resume = view.resume_request_for(intent);
                                 view.start_hosted_session(intent, fresh_identity, cx);
@@ -568,7 +557,7 @@ mod tests {
     }
 
     #[test]
-    fn only_the_restored_resolution_of_a_pane_without_a_pending_conversation_recovers() {
+    fn only_the_restored_resolution_of_a_pane_recovers() {
         use paneflow_config::schema::SessionGeneration;
         let lost = host_link::HostLinkEnd::from_reconnection(
             paneflow_host::SessionReconnection::Lost,
@@ -576,7 +565,7 @@ mod tests {
         );
         let missing = host_link::HostLinkEnd::missing();
         assert_eq!(
-            restore_recovery(true, false, &lost, None),
+            restore_recovery(true, &lost, None),
             Some((
                 SessionIntent::Restart {
                     expected: Some(SessionGeneration::FIRST)
@@ -585,17 +574,12 @@ mod tests {
             ))
         );
         assert_eq!(
-            restore_recovery(true, false, &missing, None),
+            restore_recovery(true, &missing, None),
             Some((SessionIntent::Create, true))
         );
         for end in [&lost, &missing] {
             assert_eq!(
-                restore_recovery(true, true, end, None),
-                None,
-                "an agent pane keeps its conversation restore as the only path"
-            );
-            assert_eq!(
-                restore_recovery(false, false, end, None),
+                restore_recovery(false, end, None),
                 None,
                 "a pane that ends after its restored resolution keeps its button"
             );

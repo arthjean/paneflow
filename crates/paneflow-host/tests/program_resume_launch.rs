@@ -294,7 +294,6 @@ impl Bench {
                 None,
                 &ResumeRequest {
                     record: Some(record),
-                    ..ResumeRequest::default()
                 },
             )
             .unwrap()
@@ -668,7 +667,6 @@ fn resume_calls_from_outside_the_window_or_outside_the_pane_are_refused() {
             &other,
             &ResumeRequest {
                 record: Some(other_record),
-                ..ResumeRequest::default()
             },
         )
         .unwrap();

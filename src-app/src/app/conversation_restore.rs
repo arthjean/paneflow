@@ -1,5 +1,4 @@
-use std::collections::{HashMap, VecDeque};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use gpui::{Context, Entity, Window};
 use paneflow_ipc_client::ai_hook::{METHOD_SESSION_END, METHOD_SESSION_START};
@@ -13,115 +12,8 @@ use crate::terminal::TerminalView;
 use crate::terminal::view::conversation::AgentSessionSignal;
 
 pub(crate) const RESUME_SPACING: Duration = Duration::from_millis(250);
-pub(crate) const RESUME_FRONT_PATIENCE: Duration = Duration::from_secs(8);
 pub(crate) const FORK_TOOLTIP: &str =
     "Opens a branch of this conversation in a split; both conversations share the same files";
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct RestoreCandidate {
-    pub(crate) surface: u64,
-    pub(crate) runtime: String,
-    pub(crate) cwd: Option<String>,
-}
-
-#[derive(Debug, Default, PartialEq, Eq)]
-pub(crate) struct RestorePlan {
-    pub(crate) order: Vec<u64>,
-    pub(crate) shared_folder: Vec<u64>,
-}
-
-pub(crate) fn plan_restore_order(candidates: Vec<RestoreCandidate>) -> RestorePlan {
-    let mut continuing: HashMap<(String, Option<String>), usize> = HashMap::new();
-    for candidate in &candidates {
-        *continuing
-            .entry((candidate.runtime.clone(), candidate.cwd.clone()))
-            .or_default() += 1;
-    }
-    let mut plan = RestorePlan::default();
-    for candidate in candidates {
-        if continuing
-            .get(&(candidate.runtime, candidate.cwd))
-            .is_some_and(|count| *count > 1)
-        {
-            plan.shared_folder.push(candidate.surface);
-        } else {
-            plan.order.push(candidate.surface);
-        }
-    }
-    plan
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum FrontState {
-    Gone,
-    Waiting,
-    Ready,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum DrainStep {
-    Idle,
-    Drop,
-    Write,
-    WaitUntil(Instant),
-}
-
-#[derive(Debug, Default)]
-pub(crate) struct ConversationRestoreQueue {
-    order: VecDeque<u64>,
-    front_since: Option<Instant>,
-    last_write: Option<Instant>,
-    wake_at: Option<Instant>,
-}
-
-impl ConversationRestoreQueue {
-    pub(crate) fn front(&self) -> Option<u64> {
-        self.order.front().copied()
-    }
-
-    pub(crate) fn step(&mut self, now: Instant, front: FrontState) -> DrainStep {
-        if self.order.is_empty() {
-            self.front_since = None;
-            return DrainStep::Idle;
-        }
-        let front_since = *self.front_since.get_or_insert(now);
-        match front {
-            FrontState::Gone => DrainStep::Drop,
-            FrontState::Ready => match self.last_write {
-                Some(last) if now < last + RESUME_SPACING => {
-                    DrainStep::WaitUntil(last + RESUME_SPACING)
-                }
-                _ => DrainStep::Write,
-            },
-            FrontState::Waiting if now.duration_since(front_since) >= RESUME_FRONT_PATIENCE => {
-                DrainStep::Drop
-            }
-            FrontState::Waiting => DrainStep::WaitUntil(front_since + RESUME_FRONT_PATIENCE),
-        }
-    }
-
-    pub(crate) fn pop(&mut self, wrote_at: Option<Instant>) {
-        self.order.pop_front();
-        self.front_since = None;
-        if wrote_at.is_some() {
-            self.last_write = wrote_at;
-        }
-    }
-
-    pub(crate) fn enqueue(&mut self, surface: u64) {
-        if !self.order.contains(&surface) {
-            self.order.push_back(surface);
-        }
-    }
-
-    fn claim_wake(&mut self, at: Instant) -> bool {
-        if self.wake_at.is_some_and(|scheduled| scheduled <= at) {
-            return false;
-        }
-        self.wake_at = Some(at);
-        true
-    }
-}
 
 fn hook_text<'a>(params: &'a Value, key: &str) -> Option<&'a str> {
     params
@@ -158,94 +50,6 @@ pub(crate) fn conversation_signal<'a>(
 }
 
 impl PaneFlowApp {
-    pub(crate) fn plan_conversation_restore(&mut self, cx: &mut Context<Self>) {
-        let mut candidates = Vec::new();
-        let mut views = HashMap::new();
-        for workspace in &self.workspaces {
-            for pane in workspace.collect_panes() {
-                for terminal in pane.read(cx).terminals() {
-                    let view = terminal.read(cx);
-                    let Some(recorded) = view.agent_session() else {
-                        continue;
-                    };
-                    if !view.conversation_restore_pending() {
-                        continue;
-                    }
-                    let surface = terminal.read(cx).surface_id();
-                    candidates.push(RestoreCandidate {
-                        surface,
-                        runtime: recorded.runtime.clone(),
-                        cwd: recorded.cwd.clone(),
-                    });
-                    views.insert(surface, terminal.clone());
-                }
-            }
-        }
-        let plan = plan_restore_order(candidates);
-        for surface in plan.shared_folder {
-            if let Some(view) = views.get(&surface) {
-                view.update(cx, |view, _cx| view.drop_conversation_restore());
-            }
-        }
-        for surface in plan.order {
-            self.conversation_restore.enqueue(surface);
-        }
-    }
-
-    pub(crate) fn conversation_ready(&mut self, surface: u64, cx: &mut Context<Self>) {
-        self.conversation_restore.enqueue(surface);
-        self.drain_conversation_restore(cx);
-    }
-
-    pub(crate) fn drain_conversation_restore(&mut self, cx: &mut Context<Self>) {
-        loop {
-            let now = Instant::now();
-            let terminal = self
-                .conversation_restore
-                .front()
-                .and_then(|surface| self.terminal_for_surface(surface));
-            let front = match terminal.as_ref().map(|terminal| terminal.read(cx)) {
-                Some(view) if view.conversation_restore_ready() => FrontState::Ready,
-                Some(view) if view.conversation_restore_pending() => FrontState::Waiting,
-                _ => FrontState::Gone,
-            };
-            match self.conversation_restore.step(now, front) {
-                DrainStep::Idle => return,
-                DrainStep::Drop => self.conversation_restore.pop(None),
-                DrainStep::WaitUntil(at) => {
-                    self.schedule_conversation_drain(at, cx);
-                    return;
-                }
-                DrainStep::Write => {
-                    let Some(terminal) = terminal else {
-                        self.conversation_restore.pop(None);
-                        continue;
-                    };
-                    self.conversation_restore.pop(Some(now));
-                    terminal.update(cx, |view, cx| view.write_conversation_resume(cx));
-                }
-            }
-        }
-    }
-
-    fn schedule_conversation_drain(&mut self, at: Instant, cx: &mut Context<Self>) {
-        if !self.conversation_restore.claim_wake(at) {
-            return;
-        }
-        cx.spawn(
-            async move |this: gpui::WeakEntity<Self>, cx: &mut gpui::AsyncApp| {
-                smol::Timer::at(at).await;
-                let _ = this.update(cx, |app, cx| {
-                    if app.conversation_restore.wake_at == Some(at) {
-                        app.conversation_restore.wake_at = None;
-                    }
-                    app.drain_conversation_restore(cx);
-                });
-            },
-        )
-        .detach();
-    }
-
     pub(crate) fn apply_conversation_signal(
         &mut self,
         method: &str,
@@ -341,26 +145,6 @@ impl PaneFlowApp {
 mod tests {
     use super::*;
 
-    fn candidate(surface: u64, runtime: &str, cwd: &str) -> RestoreCandidate {
-        RestoreCandidate {
-            surface,
-            runtime: runtime.to_string(),
-            cwd: Some(cwd.to_string()),
-        }
-    }
-
-    #[test]
-    fn a_lone_fx_resumes_and_fx_panes_sharing_a_folder_all_wait_for_the_user() {
-        let plan = plan_restore_order(vec![
-            candidate(1, "ai.x.grok", "/repo"),
-            candidate(2, "sh.fx.cli", "/repo"),
-            candidate(3, "sh.fx.cli", "/other"),
-            candidate(4, "sh.fx.cli", "/repo"),
-        ]);
-        assert_eq!(plan.order, vec![1, 3]);
-        assert_eq!(plan.shared_folder, vec![2, 4]);
-    }
-
     const CLAUDE_SESSION_START: &str = r#"{"session_id":"3922faec-860a-47b1-8f2d-e6b9488c467c","transcript_path":"C:\\Users\\Arthur\\.claude\\projects\\C--dev-paneflow\\3922faec-860a-47b1-8f2d-e6b9488c467c.jsonl","cwd":"C:\\dev\\paneflow","scratchpad_dir":"C:\\Users\\Arthur\\AppData\\Local\\Temp\\claude\\C--dev-paneflow\\3922faec-860a-47b1-8f2d-e6b9488c467c\\scratchpad","hook_event_name":"SessionStart","source":"startup","model":"claude-opus-5-5"}"#;
 
     fn compacted_session_start(tool: &str, raw: &Value) -> Value {
@@ -437,62 +221,5 @@ mod tests {
         );
         let prompt = serde_json::json!({ "tool": "codex", "hook_payload": {} });
         assert_eq!(conversation_signal("ai.prompt_submit", &prompt, None), None);
-    }
-
-    #[test]
-    fn resumes_are_written_in_order_at_least_250_ms_apart() {
-        let start = Instant::now();
-        let mut queue = ConversationRestoreQueue::default();
-        queue.enqueue(1);
-        queue.enqueue(2);
-        assert_eq!(queue.step(start, FrontState::Ready), DrainStep::Write);
-        queue.pop(Some(start));
-        assert_eq!(queue.front(), Some(2));
-        let early = start + Duration::from_millis(100);
-        assert_eq!(
-            queue.step(early, FrontState::Ready),
-            DrainStep::WaitUntil(start + RESUME_SPACING)
-        );
-        assert_eq!(
-            queue.step(start + RESUME_SPACING, FrontState::Ready),
-            DrainStep::Write
-        );
-    }
-
-    #[test]
-    fn a_pane_that_never_settles_stops_holding_the_queue() {
-        let start = Instant::now();
-        let mut queue = ConversationRestoreQueue::default();
-        queue.enqueue(7);
-        queue.enqueue(8);
-        assert_eq!(
-            queue.step(start, FrontState::Waiting),
-            DrainStep::WaitUntil(start + RESUME_FRONT_PATIENCE)
-        );
-        assert_eq!(
-            queue.step(start + RESUME_FRONT_PATIENCE, FrontState::Waiting),
-            DrainStep::Drop
-        );
-        queue.pop(None);
-        assert_eq!(queue.front(), Some(8));
-        queue.enqueue(8);
-        queue.enqueue(7);
-        assert_eq!(queue.order, VecDeque::from([8, 7]));
-    }
-
-    #[test]
-    fn a_closed_pane_is_dropped_without_a_write() {
-        let mut queue = ConversationRestoreQueue::default();
-        queue.enqueue(3);
-        assert_eq!(
-            queue.step(Instant::now(), FrontState::Gone),
-            DrainStep::Drop
-        );
-        queue.pop(None);
-        assert_eq!(
-            queue.step(Instant::now(), FrontState::Ready),
-            DrainStep::Idle
-        );
-        assert_eq!(queue.last_write, None);
     }
 }

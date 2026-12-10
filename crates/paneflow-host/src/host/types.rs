@@ -85,10 +85,6 @@ pub struct CreateSession {
 pub struct ResumeRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub record: Option<paneflow_program_resume::RecordId>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub argv: Option<Vec<String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cwd: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, thiserror::Error)]
@@ -128,6 +124,10 @@ pub enum ResumeRefusal {
         "Paneflow runs elevated and resumes no reported program unless terminal.program_resume.accept_elevated is true"
     )]
     Elevated,
+    #[error(
+        "another pane holds a program detected by the same rule in the same folder, so its fixed command would reopen the same session in both"
+    )]
+    SharedFolder,
 }
 
 impl ResumeRefusal {
@@ -148,6 +148,7 @@ impl ResumeRefusal {
             Self::HandoffUnwritable => "handoff_unwritable",
             Self::NotInPane => "not_in_pane",
             Self::Elevated => "elevated",
+            Self::SharedFolder => "shared_folder",
         }
     }
 

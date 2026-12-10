@@ -2,15 +2,18 @@ use std::collections::BTreeMap;
 
 use paneflow_program_resume::rules::{
     BuiltinRule, CombineOptions, EvaluationContext, Fact, FlagAction, FlagValues, OwnerFacts,
-    ParentKind, PathStyle, Rule, RuleSet, UntrustedReason, Verdict, combine, evaluate_reported,
+    ParentKind, PathStyle, Rule, RuleSet, UntrustedReason, Verdict, combine, evaluate_detected,
+    evaluate_reported,
 };
-use paneflow_program_resume::{CwdSource, ProcessStamp, Record, RecordId};
+use paneflow_program_resume::{CwdSource, ProcessStamp, Record, RecordId, RecordSource};
 
 use super::*;
 
 const CLAUDE_HELP: &str = include_str!("../../../runtimes/claude-code/fixtures/help-2.1.341.txt");
 
 const CODEX_HELP: &str = include_str!("../../../runtimes/codex/fixtures/help-0.175.0.txt");
+
+const GROK_HELP: &str = include_str!("../../../runtimes/grok/fixtures/help-1.0.106.txt");
 
 const CODEX_RESUME_HELP: &str =
     include_str!("../../../runtimes/codex/fixtures/resume-help-0.175.0.txt");
@@ -576,6 +579,15 @@ fn record(argv_items: &[&str], cwd: &str, facts: OwnerFacts) -> Record {
         handed_off: false,
         facts,
         user: Fact::Known("u".to_owned()),
+        source: RecordSource::Reported,
+    }
+}
+
+fn detected_record(argv_items: &[&str], cwd: &str, facts: OwnerFacts) -> Record {
+    Record {
+        cwd_source: CwdSource::Owner,
+        source: RecordSource::Detected,
+        ..record(argv_items, cwd, facts)
     }
 }
 
@@ -774,4 +786,282 @@ fn launch_flags_follow_the_program_name_of_the_rebuilt_command() {
     );
     assert!(config.launch_flags("codex").is_empty());
     assert!(config.launch_flags("nvim").is_empty());
+}
+
+fn grok_rule() -> Rule {
+    ResumeConfig::from_text(None)
+        .rules
+        .rule("grok.detect")
+        .cloned()
+        .expect("the grok.detect rule")
+}
+
+fn grok_help_options() -> Vec<HelpOption> {
+    GROK_HELP
+        .split("\nOptions:\n")
+        .nth(1)
+        .and_then(|rest| rest.split("\nCommands:\n").next())
+        .expect("an Options section")
+        .lines()
+        .map(str::trim_start)
+        .filter(|line| line.starts_with('-'))
+        .map(|line| {
+            let (names, signature) = match line.find(" <").or_else(|| line.find(" [")) {
+                Some(cut) => (&line[..cut], line[cut + 1..].trim()),
+                None => (line.trim_end(), ""),
+            };
+            let values = if signature.starts_with('[') {
+                FlagValues::Optional
+            } else if signature.starts_with('<') {
+                FlagValues::One
+            } else {
+                FlagValues::None
+            };
+            HelpOption {
+                spellings: names.split(", ").map(str::to_owned).collect(),
+                values,
+            }
+        })
+        .collect()
+}
+
+fn grok_help_subcommands() -> Vec<String> {
+    GROK_HELP
+        .split("\nCommands:\n")
+        .nth(1)
+        .expect("a Commands section")
+        .lines()
+        .filter_map(|line| line.strip_prefix("  "))
+        .filter(|line| !line.starts_with(' ') && !line.is_empty())
+        .flat_map(|line| {
+            let name = line
+                .split_whitespace()
+                .next()
+                .unwrap_or_default()
+                .to_owned();
+            let aliases = line
+                .split("[aliases: ")
+                .nth(1)
+                .and_then(|rest| rest.split(']').next())
+                .map(|aliases| aliases.split(", ").map(str::to_owned).collect::<Vec<_>>())
+                .unwrap_or_default();
+            std::iter::once(name).chain(aliases)
+        })
+        .collect()
+}
+
+#[test]
+fn the_grok_detect_rule_lists_every_option_of_grok_1_0_106_with_its_help_value_count() {
+    let rule = grok_rule();
+    let options = grok_help_options();
+    assert_eq!(options.len(), 46, "grok 1.0.106 --help shows 46 options");
+    for option in &options {
+        for spelled in &option.spellings {
+            let flag = rule
+                .flag(spelled)
+                .unwrap_or_else(|| panic!("{spelled} is not listed"));
+            assert_eq!(flag.values, option.values, "{spelled}");
+        }
+    }
+    let shown: Vec<&str> = options
+        .iter()
+        .flat_map(|option| option.spellings.iter().map(String::as_str))
+        .collect();
+    for (name, flag) in rule.flags.as_ref().expect("flags") {
+        assert!(
+            shown.contains(&name.as_str()),
+            "{name} is not in the fixture"
+        );
+        for alias in &flag.aliases {
+            assert!(
+                shown.contains(&alias.as_str()) || GROK_HELP.contains(alias.as_str()),
+                "{alias} is not in the fixture"
+            );
+        }
+    }
+    for refused in ["--single", "--cwd", "--worktree", "--help", "--version"] {
+        assert_eq!(
+            rule.flag(refused).expect("listed").action,
+            FlagAction::Refuse
+        );
+    }
+}
+
+#[test]
+fn the_grok_detect_rule_excepts_every_subcommand_grok_1_0_106_shows() {
+    let rule = grok_rule();
+    let mut expected = grok_help_subcommands();
+    assert_eq!(
+        expected.len(),
+        27,
+        "25 subcommands and the aliases disk-usage and v"
+    );
+    expected.sort();
+    let mut except = rule.except.clone();
+    except.sort();
+    assert_eq!(except, expected);
+}
+
+#[test]
+fn the_grok_detect_rule_runs_grok_continue() {
+    let rule = grok_rule();
+    assert!(rule.detect);
+    assert_eq!(rule.run, Some(argv(&["grok", "--continue"])));
+    let descriptor = include_str!("../../../runtimes/grok/runtime.toml");
+    let detect = descriptor
+        .split("[resume.detect]")
+        .nth(1)
+        .expect("a [resume.detect] table");
+    assert!(
+        detect
+            .lines()
+            .any(|line| line.trim() == r#"run = ["grok", "--continue"]"#),
+        "{detect}"
+    );
+}
+
+fn evaluate_grok(argv_items: &[&str]) -> Verdict {
+    let set = every_builtin(PathStyle::Unix);
+    let context = EvaluationContext::new(PathStyle::Unix)
+        .with_home("/home/u")
+        .with_cwd("/home/u/src");
+    evaluate_detected(&set.rules, &argv(argv_items), &context)
+}
+
+#[test]
+fn a_grok_with_listed_flags_is_detected_and_restores_exactly_grok_continue() {
+    for typed in [
+        &["grok"][..],
+        &["grok", "--model", "x"],
+        &["grok", "-m", "x", "--no-alt-screen"],
+        &["grok", "--always-approve", "--continue"],
+    ] {
+        assert_eq!(
+            evaluate_grok(typed),
+            Verdict::Trusted {
+                rule: "grok.detect".to_owned(),
+                command: argv(&["grok", "--continue"]),
+            },
+            "{typed:?}"
+        );
+    }
+}
+
+#[test]
+fn a_grok_with_an_unlisted_or_refused_argument_or_a_subcommand_is_not_detected() {
+    assert_eq!(
+        evaluate_grok(&["grok", "--frobnicate"]).reason(),
+        Some(UntrustedReason::FlagNotListed)
+    );
+    assert_eq!(
+        evaluate_grok(&["grok", "fix the build"]).reason(),
+        Some(UntrustedReason::ExtraArgument)
+    );
+    assert_eq!(
+        evaluate_grok(&["grok", "--single", "hi"]).reason(),
+        Some(UntrustedReason::FlagRefused)
+    );
+    assert_eq!(
+        evaluate_grok(&["grok", "sessions"]).reason(),
+        Some(UntrustedReason::WordExcepted)
+    );
+    assert_eq!(
+        evaluate_grok(&["npx", "grok"]).reason(),
+        Some(UntrustedReason::NoRule)
+    );
+    assert_eq!(
+        evaluate_grok(&["sudo", "grok"]).reason(),
+        Some(UntrustedReason::NoRule)
+    );
+}
+
+fn grok_paths() -> (&'static str, &'static str, &'static str, &'static str) {
+    if cfg!(windows) {
+        (
+            "C:\\Users\\u\\.grok\\bin\\grok.exe",
+            "C:\\Windows;C:\\Users\\u\\.grok\\bin",
+            "C:\\src",
+            "C:\\Users\\u",
+        )
+    } else {
+        (
+            "/home/u/.grok/bin/grok",
+            "/usr/bin:/home/u/.grok/bin",
+            "/home/u/src",
+            "/home/u",
+        )
+    }
+}
+
+fn grok_facts(parents: Vec<ParentKind>) -> OwnerFacts {
+    let (executable, path, cwd, _) = grok_paths();
+    OwnerFacts {
+        executable: Fact::Known(executable.to_owned()),
+        argv: Fact::Known(argv(&["grok", "--model", "x"])),
+        path: Fact::Known(Some(path.to_owned())),
+        pathext: cfg!(windows).then(|| ".COM;.EXE".to_owned()),
+        cwd: Fact::Known(cwd.to_owned()),
+        parents: Fact::Known(parents),
+    }
+}
+
+#[test]
+fn a_detected_grok_record_restores_grok_continue_from_its_resolved_program_path() {
+    let config = ResumeConfig::from_text(None);
+    let (executable, _, cwd, home) = grok_paths();
+    let files = FakeFiles {
+        files: vec![executable.to_owned()],
+        shims: BTreeMap::new(),
+    };
+    let record = detected_record(
+        &["grok", "--model", "x"],
+        cwd,
+        grok_facts(vec![ParentKind::Shell]),
+    );
+    let Decision::Trusted {
+        rule,
+        command,
+        program_path,
+    } = decide(&config, &record, Some(home), &files)
+    else {
+        panic!("a detected grok record is trusted");
+    };
+    assert_eq!(rule, "grok.detect");
+    assert_eq!(command, argv(&["grok", "--continue"]));
+    assert!(files.same_file(&program_path, executable), "{program_path}");
+}
+
+#[test]
+fn a_detected_grok_below_a_wrapper_or_the_same_argv_reported_is_judged_by_its_own_source() {
+    let config = ResumeConfig::from_text(None);
+    let (executable, _, cwd, home) = grok_paths();
+    let files = FakeFiles {
+        files: vec![executable.to_owned()],
+        shims: BTreeMap::new(),
+    };
+    let wrapped = detected_record(
+        &["grok", "--model", "x"],
+        cwd,
+        grok_facts(vec![ParentKind::Other, ParentKind::Shell]),
+    );
+    assert_eq!(
+        decide(&config, &wrapped, Some(home), &files),
+        Decision::Untrusted {
+            rule: Some("grok.detect".to_owned()),
+            reason: UntrustedReason::Wrapped,
+        }
+    );
+    let reported = record(
+        &["grok", "--model", "x"],
+        cwd,
+        grok_facts(vec![ParentKind::Shell]),
+    );
+    assert_eq!(
+        decide(&config, &reported, Some(home), &files),
+        Decision::Untrusted {
+            rule: None,
+            reason: UntrustedReason::NoRule,
+        },
+        "a detect rule never trusts a report"
+    );
 }

@@ -58,7 +58,6 @@ fn every_record_of_a_lost_session_goes_to_the_host_whatever_its_program_or_state
                 Some(RecordId::from(RECORD)),
                 "{mode}: {record:?}"
             );
-            assert!(state.yields_conversation());
         }
     }
 }

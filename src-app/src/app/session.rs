@@ -893,10 +893,8 @@ impl PaneFlowApp {
             });
         }
         t.update(cx, |view, _cx| {
-            view.restore_agent_session(agent_session, restore_conversations);
-            if surface.session.is_none() {
-                view.expect_fresh_shell_for_conversation();
-            } else {
+            view.restore_agent_session(agent_session);
+            if surface.session.is_some() {
                 view.recover_when_restored();
             }
         });

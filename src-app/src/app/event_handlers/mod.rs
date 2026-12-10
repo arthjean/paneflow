@@ -509,12 +509,6 @@ impl PaneFlowApp {
             terminal::TerminalEvent::AgentSessionChanged => {
                 self.save_session(cx);
             }
-            terminal::TerminalEvent::AgentDeclared => {
-                cx.notify();
-            }
-            terminal::TerminalEvent::ConversationReady => {
-                self.conversation_ready(terminal.read(cx).surface_id(), cx);
-            }
             terminal::TerminalEvent::ChildExited => {
                 self.purge_sessions_for_surface(terminal.read(cx).surface_id(), cx);
             }

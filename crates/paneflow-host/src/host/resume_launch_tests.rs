@@ -244,10 +244,7 @@ impl Drop for Bench {
 }
 
 fn record(id: RecordId) -> ResumeRequest {
-    ResumeRequest {
-        record: Some(id),
-        ..ResumeRequest::default()
-    }
+    ResumeRequest { record: Some(id) }
 }
 
 fn refusal(summary: &SessionSummary) -> Option<&str> {
@@ -467,7 +464,7 @@ fn an_unsettled_record_is_never_tried_again_and_is_dropped() {
 }
 
 #[test]
-fn a_live_session_prepares_a_handoff_for_its_record_or_for_a_catalog_command() {
+fn a_live_session_prepares_a_handoff_for_its_record_and_refuses_a_request_without_one() {
     let bench = Bench::new();
     let session = bench.bash();
     let id = bench.inject(&session, &["lazygit"], Some(&bench.work), |_| {});
@@ -484,84 +481,17 @@ fn a_live_session_prepares_a_handoff_for_its_record_or_for_a_catalog_command() {
     assert_eq!(decoded.argv, ["lazygit"]);
     assert_eq!(decoded.attempt, prepared.attempt.to_string());
 
-    let catalog = bench
-        .host
-        .prepare_resume(
-            &session,
-            &ResumeRequest {
-                argv: Some(vec!["claude".into(), "--resume".into(), "abc".into()]),
-                cwd: Some(bench.work.display().to_string()),
-                ..ResumeRequest::default()
-            },
-        )
-        .unwrap();
-    assert_eq!(catalog.record, None);
-    let decoded =
-        paneflow_resume_handoff::decode(&std::fs::read_to_string(&catalog.handoff).unwrap())
-            .unwrap();
-    assert_eq!(decoded.argv, ["claude", "--resume", "abc"]);
-    assert_eq!(decoded.cwd, bench.work.display().to_string());
     assert_eq!(
-        decoded.cwd_source,
-        paneflow_resume_handoff::CwdSource::Report
+        refused(
+            bench
+                .host
+                .prepare_resume(&session, &ResumeRequest::default())
+        ),
+        ResumeRefusal::InvalidCommand
     );
-    assert!(
-        !Path::new(&prepared.handoff).exists(),
-        "one pending handoff per session"
-    );
-
     assert_eq!(
         refused(bench.host.prepare_resume(&session, &record(id))),
         ResumeRefusal::AlreadyTried
-    );
-    assert_eq!(
-        refused(bench.host.prepare_resume(
-            &session,
-            &ResumeRequest {
-                argv: Some(vec!["./relative".into()]),
-                cwd: Some("/".into()),
-                ..ResumeRequest::default()
-            }
-        )),
-        ResumeRefusal::InvalidCommand
-    );
-}
-
-#[test]
-fn a_create_with_a_catalog_resume_starts_its_shell_with_that_handoff() {
-    let bench = Bench::new();
-    let summary = bench
-        .host
-        .create(CreateSession {
-            shell: Some("/bin/bash".into()),
-            args: vec!["--rcfile".into(), bench.rcfile.display().to_string()],
-            cwd: Some(bench.home.path().display().to_string()),
-            cols: Some(200),
-            rows: Some(50),
-            resume: Some(ResumeRequest {
-                argv: Some(vec!["codex".into(), "resume".into(), "id-1".into()]),
-                cwd: Some(bench.work.display().to_string()),
-                ..ResumeRequest::default()
-            }),
-            ..CreateSession::default()
-        })
-        .unwrap();
-    let session = summary.manifest.session.clone();
-    assert_eq!(
-        summary.resume_attempt.unwrap().outcome,
-        AttemptOutcome::Prepared
-    );
-    let seen = bench.screen_line(
-        &session,
-        "printf 'h<%s>\\n' \"$PANEFLOW_RESUME_HANDOFF\"",
-        "h<",
-    );
-    let decoded =
-        paneflow_resume_handoff::decode(&std::fs::read_to_string(&seen).unwrap()).unwrap();
-    assert_eq!(decoded.argv, ["codex", "resume", "id-1"]);
-    assert_eq!(
-        bench.host.inspect(&session).unwrap().manifest.cwd,
-        bench.work.display().to_string()
     );
 }
 

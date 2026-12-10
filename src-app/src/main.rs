@@ -374,7 +374,6 @@ struct PaneFlowApp {
     layout: crate::app::layout_bridge::LayoutBridge,
     owned_sessions: crate::app::hosted_sessions::OwnedSessions,
     resume_batch: Option<crate::app::hosted_sessions::ResumeBatch>,
-    conversation_restore: crate::app::conversation_restore::ConversationRestoreQueue,
     unsaved_dialog: Option<crate::app::unsaved_dialog::UnsavedDialog>,
     unsaved_dialog_focus: FocusHandle,
     worktree_remove_dialog: Option<crate::app::worktree_remove::WorktreeRemoveDialog>,

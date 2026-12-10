@@ -524,7 +524,6 @@ impl PaneFlowApp {
             layout: crate::app::layout_bridge::LayoutBridge::default(),
             owned_sessions: Default::default(),
             resume_batch: None,
-            conversation_restore: Default::default(),
             unsaved_dialog: None,
             unsaved_dialog_focus: cx.focus_handle(),
             worktree_remove_dialog: None,
@@ -648,7 +647,6 @@ impl PaneFlowApp {
             app.record_recent_workspaces(&restored_paths, cx);
             let restored_terminals = app.attached_terminals(cx);
             app.track_resume_batch(restored_terminals, cx);
-            app.plan_conversation_restore(cx);
         }
 
         app.note_layout_file_revision(file_revision);

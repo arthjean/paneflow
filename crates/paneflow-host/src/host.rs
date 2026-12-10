@@ -262,6 +262,7 @@ pub struct SessionHost {
     next_operation: AtomicU64,
     shutting_down: AtomicBool,
     resume_watches: Mutex<std::collections::HashSet<resume::OwnerKey>>,
+    shared_folder_records: Mutex<Vec<(SessionId, paneflow_program_resume::Record)>>,
     #[cfg(test)]
     barrier: Mutex<Option<BarrierHook>>,
     #[cfg(test)]
@@ -431,6 +432,7 @@ impl SessionHost {
             next_operation: AtomicU64::new(1),
             shutting_down: AtomicBool::new(false),
             resume_watches: Mutex::new(std::collections::HashSet::new()),
+            shared_folder_records: Mutex::new(Vec::new()),
             #[cfg(test)]
             barrier: Mutex::new(None),
             #[cfg(test)]
@@ -1893,7 +1895,12 @@ impl SessionHost {
                         .filter(|_| !refusal.drops_the_record() && !guard.launch.sandbox)
                         .map(|record| PathBuf::from(&record.cwd))
                         .filter(|cwd| cwd.is_dir());
-                    if refusal.drops_the_record()
+                    if refusal == ResumeRefusal::SharedFolder
+                        && let Some(record) = refused.cloned()
+                    {
+                        self.remember_shared_folder(session, record);
+                    }
+                    if (refusal.drops_the_record() || refusal == ResumeRefusal::SharedFolder)
                         && let Some(id) = id
                     {
                         let _ = guard.program_resume.discard(id);

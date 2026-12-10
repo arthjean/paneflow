@@ -41,6 +41,13 @@ impl RuntimeObservation {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ForegroundCommand {
+    pub pid: u32,
+    pub started_at: u64,
+    pub argv: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ForegroundRuntime {
     Unobservable,
     Observed(Option<RuntimeObservation>),
@@ -79,17 +86,40 @@ pub fn observe_foreground_runtime(
     session_leader: ProcessIdentity,
     foreground_process_group: Option<i32>,
 ) -> ForegroundRuntime {
+    observe_foreground(session_leader, foreground_process_group).0
+}
+
+fn observe_foreground(
+    session_leader: ProcessIdentity,
+    foreground_process_group: Option<i32>,
+) -> (ForegroundRuntime, Vec<ForegroundCommand>) {
     if session_leader.pid <= 1 || !session_leader.is_provably_live() {
-        return ForegroundRuntime::Unobservable;
+        return (ForegroundRuntime::Unobservable, Vec::new());
     }
     crate::work_counters::FOREGROUND_OBSERVATIONS.increment();
     let Some(job) = platform::foreground_job(session_leader.pid, foreground_process_group) else {
-        return ForegroundRuntime::Unobservable;
+        return (ForegroundRuntime::Unobservable, Vec::new());
     };
     if !session_leader.is_provably_live() {
-        return ForegroundRuntime::Unobservable;
+        return (ForegroundRuntime::Unobservable, Vec::new());
     }
-    ForegroundRuntime::Observed(identify_runtime_in_job(&job))
+    (
+        ForegroundRuntime::Observed(identify_runtime_in_job(&job)),
+        commands_of(&job),
+    )
+}
+
+fn commands_of(job: &ForegroundJob) -> Vec<ForegroundCommand> {
+    job.processes
+        .iter()
+        .filter_map(|process| {
+            Some(ForegroundCommand {
+                pid: process.pid,
+                started_at: process.started_at?,
+                argv: process.argv.clone().filter(|argv| !argv.is_empty())?,
+            })
+        })
+        .collect()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -116,6 +146,7 @@ impl ForegroundLeader {
 #[derive(Debug, Clone, Default)]
 pub struct ForegroundCache {
     held: Option<(ForegroundLeader, ForegroundRuntime)>,
+    commands: Vec<ForegroundCommand>,
 }
 
 impl ForegroundCache {
@@ -125,7 +156,8 @@ impl ForegroundCache {
         foreground_process_group: Option<i32>,
     ) -> ForegroundRuntime {
         let leader = ForegroundLeader::read(foreground_process_group);
-        self.reuse_or_observe(
+        let mut walked = None;
+        let runtime = self.reuse_or_observe(
             leader,
             || {
                 if session_leader.is_provably_live() {
@@ -135,8 +167,31 @@ impl ForegroundCache {
                 }
             },
             platform::leader_runs_alone,
-            || observe_foreground_runtime(session_leader, foreground_process_group),
-        )
+            || {
+                let (runtime, commands) =
+                    observe_foreground(session_leader, foreground_process_group);
+                walked = Some(commands);
+                runtime
+            },
+        );
+        self.keep_commands(&runtime, walked);
+        runtime
+    }
+
+    pub fn commands(&self) -> &[ForegroundCommand] {
+        &self.commands
+    }
+
+    fn keep_commands(
+        &mut self,
+        runtime: &ForegroundRuntime,
+        walked: Option<Vec<ForegroundCommand>>,
+    ) {
+        match (runtime, walked) {
+            (ForegroundRuntime::Unobservable, _) => self.commands.clear(),
+            (ForegroundRuntime::Observed(_), Some(commands)) => self.commands = commands,
+            (ForegroundRuntime::Observed(_), None) => {}
+        }
     }
 
     fn reuse_or_observe(

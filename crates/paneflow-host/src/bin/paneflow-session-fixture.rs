@@ -17,6 +17,17 @@ fn main() -> ExitCode {
             Err(code) => ExitCode::from(code),
         };
     }
+    if let Some(stem) = impersonated_stem() {
+        let outcome = if IMPERSONATED_WRAPPERS.contains(&stem.as_str()) {
+            wrap(&args)
+        } else {
+            argv_dump()
+        };
+        return match outcome {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(code) => ExitCode::from(code),
+        };
+    }
     let mode = args.first().map(String::as_str).unwrap_or("");
     let outcome = match mode {
         "idle" => idle(),
@@ -63,6 +74,26 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(code) => ExitCode::from(code),
     }
+}
+
+const IMPERSONATE_ENV: &str = "PANEFLOW_FIXTURE_IMPERSONATE";
+
+const IMPERSONATED_WRAPPERS: [&str; 2] = ["npx", "sudo"];
+
+fn impersonated_stem() -> Option<String> {
+    std::env::var_os(IMPERSONATE_ENV)?;
+    let executable = std::env::current_exe().ok()?;
+    let stem = executable.file_stem()?.to_str()?.to_ascii_lowercase();
+    (!stem.starts_with("paneflow-session-fixture")).then_some(stem)
+}
+
+fn wrap(args: &[String]) -> Result<(), u8> {
+    let (program, rest) = args.split_first().ok_or(2_u8)?;
+    let status = Command::new(program)
+        .args(rest)
+        .status()
+        .map_err(|_| 4_u8)?;
+    if status.success() { Ok(()) } else { Err(5) }
 }
 
 fn hook_session_start(reporter: &str) -> Result<(), u8> {

@@ -10,7 +10,9 @@ use crate::manifest::HostedSessionRuntime;
 use crate::process::ProcessIdentity;
 use crate::program_status::{DeclaredStatus, ReportCounts};
 use crate::runtime::ViewportScan;
-use crate::runtime_observer::{ForegroundCache, ForegroundRuntime, RuntimeObservation};
+use crate::runtime_observer::{
+    ForegroundCache, ForegroundCommand, ForegroundRuntime, RuntimeObservation,
+};
 
 pub const VIEWPORT_SCAN_INTERVAL: Duration = Duration::from_millis(500);
 
@@ -29,6 +31,7 @@ pub struct ViewportTracker {
     scanned_output_end: Option<u64>,
     terminal_signals: Option<[Option<u64>; 3]>,
     observation_settles_at: Option<Instant>,
+    detected_commands: Vec<(u32, u64)>,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -88,6 +91,24 @@ impl ViewportTracker {
             ForegroundRuntime::Observed(observation) => observation,
             ForegroundRuntime::Unobservable => None,
         }
+    }
+
+    pub fn commands_to_detect(&mut self) -> Vec<ForegroundCommand> {
+        let commands = self.foreground.commands();
+        let fresh = commands
+            .iter()
+            .filter(|command| {
+                !self
+                    .detected_commands
+                    .contains(&(command.pid, command.started_at))
+            })
+            .cloned()
+            .collect();
+        self.detected_commands = commands
+            .iter()
+            .map(|command| (command.pid, command.started_at))
+            .collect();
+        fresh
     }
 
     pub fn observation_settle_due(&self, now: Instant) -> bool {
@@ -259,6 +280,10 @@ fn scan_target(
     let output_moved = tracker.scan_due(output_end);
     let observation =
         tracker.observe_foreground(target.runtime.process(), scan.foreground_process_group);
+    let commands = tracker.commands_to_detect();
+    if !commands.is_empty() {
+        host.detect_foreground_programs(target, &commands);
+    }
     let edges = tracker.observe(ScreenView::of(&scan), observation);
     tracker.schedule_observation_settle(output_moved, now);
     tracker.record_scanned_output(output_end);

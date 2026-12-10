@@ -95,6 +95,7 @@ pub struct RuntimeTrustRule {
     pub runtime_id: &'static str,
     pub name: &'static str,
     pub platforms: &'static [RuntimePlatform],
+    pub detect: bool,
     pub spec: &'static str,
 }
 
@@ -430,6 +431,7 @@ mod tests {
             let names: Vec<&str> = RUNTIME_TRUST_RULES
                 .iter()
                 .filter(|rule| rule.runtime_id == runtime.id)
+                .filter(|rule| !rule.detect)
                 .map(|rule| rule.name)
                 .collect();
             let expected: Vec<String> = (0..names.len())
@@ -691,12 +693,22 @@ mod tests {
         assert_eq!(grok.detection.command_aliases, &["grok"]);
         assert_eq!(
             grok.integration.summary,
-            "Paneflow detects Grok and brings back its last session in the folder with grok --continue. Grok does not report its turn status."
+            "A Grok started with only the flags its detect rule lists comes back with grok --continue in its folder. Grok does not report its turn status."
         );
         assert_eq!(grok.integration.program_resume, None);
         assert!(!keeps_program_resume_token("grok"));
         let resume = runtime_resume(grok.id).expect("grok resume");
         assert_eq!(resume.continue_argv, Some(&["grok", "--continue"][..]));
+        let detect = RUNTIME_TRUST_RULES
+            .iter()
+            .find(|rule| rule.name == "grok.detect")
+            .expect("grok's detect rule");
+        assert_eq!(detect.runtime_id, grok.id);
+        assert!(detect.detect);
+        let spec: serde_json::Value = serde_json::from_str(detect.spec).expect("a JSON rule");
+        assert_eq!(spec["detect"], true);
+        assert_eq!(spec["command"], serde_json::json!(["grok"]));
+        assert_eq!(spec["run"], serde_json::json!(["grok", "--continue"]));
         assert_eq!(
             resume.fork_argv,
             Some(&["grok", "--resume", SESSION_ID_PLACEHOLDER, "--fork-session"][..])

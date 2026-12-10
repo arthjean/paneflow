@@ -295,6 +295,8 @@ pub struct Resume {
     pub native_argv: Option<toml::Value>,
     #[serde(default)]
     pub trust: Vec<toml::Value>,
+    #[serde(default)]
+    pub detect: Option<toml::Value>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -952,6 +954,9 @@ fn validate_resume(
     for (index, rule) in resume.trust.iter().enumerate() {
         validate_trust_rule(path, command_aliases, index, rule, errors);
     }
+    if let Some(rule) = &resume.detect {
+        validate_detect_rule(path, command_aliases, rule, errors);
+    }
     if let Err(error) = regex::RegexBuilder::new(&resume.session_id_pattern)
         .size_limit(MAX_SESSION_ID_PATTERN_BYTES)
         .build()
@@ -987,8 +992,56 @@ fn validate_trust_rule(
             path.display()
         ));
     }
-    let programs = match rule
-        .get("command")
+    validate_rule_programs(
+        path,
+        command_aliases,
+        &format!("{field}.command"),
+        rule.get("command"),
+        errors,
+    );
+}
+
+fn validate_detect_rule(
+    path: &Path,
+    command_aliases: &[String],
+    rule: &toml::Value,
+    errors: &mut Vec<String>,
+) {
+    let field = "resume.detect";
+    let Some(rule) = rule.as_table() else {
+        errors.push(format!("{}: {field} must be a table", path.display()));
+        return;
+    };
+    if rule.contains_key("detect") {
+        errors.push(format!(
+            "{}: {field} is a detect rule by its table and must not declare detect",
+            path.display()
+        ));
+    }
+    validate_rule_programs(
+        path,
+        command_aliases,
+        &format!("{field}.command"),
+        rule.get("command"),
+        errors,
+    );
+    validate_rule_programs(
+        path,
+        command_aliases,
+        &format!("{field}.run"),
+        rule.get("run"),
+        errors,
+    );
+}
+
+fn validate_rule_programs(
+    path: &Path,
+    command_aliases: &[String],
+    field: &str,
+    command: Option<&toml::Value>,
+    errors: &mut Vec<String>,
+) {
+    let programs = match command
         .and_then(toml::Value::as_array)
         .and_then(|command| command.first())
     {
@@ -999,7 +1052,7 @@ fn validate_trust_rule(
             .collect(),
         _ => {
             errors.push(format!(
-                "{}: {field}.command must start with the program's name",
+                "{}: {field} must start with the program's name",
                 path.display()
             ));
             return;
@@ -1008,7 +1061,7 @@ fn validate_trust_rule(
     for program in programs {
         if !command_aliases.iter().any(|alias| alias == program) {
             errors.push(format!(
-                "{}: {field}.command program '{program}' is not one of the runtime's detection.command_aliases",
+                "{}: {field} program '{program}' is not one of the runtime's detection.command_aliases",
                 path.display()
             ));
         }
@@ -1328,8 +1381,22 @@ pub fn generate_catalog(descriptors: &[LocatedDescriptor]) -> Result<String, Str
                 format!("{}: resume.trust[{index}]: {error}", located.path.display())
             })?;
             output.push_str(&format!(
-                "RuntimeTrustRule {{ runtime_id: {:?}, name: {name:?}, platforms: &{}, spec: {spec:?} }},\n",
+                "RuntimeTrustRule {{ runtime_id: {:?}, name: {name:?}, platforms: &{}, detect: false, spec: {spec:?} }},\n",
                 runtime.id,
+                platforms(&runtime.platforms),
+            ));
+        }
+        if let Some(rule) = &resume.detect {
+            let mut rule = rule.clone();
+            if let Some(table) = rule.as_table_mut() {
+                table.insert("detect".to_owned(), toml::Value::Boolean(true));
+            }
+            let spec = serde_json::to_string(&rule)
+                .map_err(|error| format!("{}: resume.detect: {error}", located.path.display()))?;
+            output.push_str(&format!(
+                "RuntimeTrustRule {{ runtime_id: {:?}, name: {:?}, platforms: &{}, detect: true, spec: {spec:?} }},\n",
+                runtime.id,
+                format!("{}.detect", runtime.slug),
                 platforms(&runtime.platforms),
             ));
         }
@@ -1978,11 +2045,11 @@ command = "{alias}"
         let descriptors = discover_and_validate(temp.path()).unwrap();
         let generated = generate_catalog(&descriptors).unwrap();
         assert!(
-            generated.contains("RuntimeTrustRule { runtime_id: \"com.example.alpha\", name: \"alpha\", platforms: &[RuntimePlatform::Linux], spec: \"{\\\"command\\\":[\\\"alpha\\\",\\\"--session\\\",{\\\"match\\\":\\\"uuid\\\"}],\\\"flags\\\":{\\\"--model\\\":{\\\"action\\\":\\\"keep\\\",\\\"values\\\":1},\\\"--print\\\":false}}\" }"),
+            generated.contains("RuntimeTrustRule { runtime_id: \"com.example.alpha\", name: \"alpha\", platforms: &[RuntimePlatform::Linux], detect: false, spec: \"{\\\"command\\\":[\\\"alpha\\\",\\\"--session\\\",{\\\"match\\\":\\\"uuid\\\"}],\\\"flags\\\":{\\\"--model\\\":{\\\"action\\\":\\\"keep\\\",\\\"values\\\":1},\\\"--print\\\":false}}\" }"),
             "{generated}"
         );
         assert!(
-            generated.contains("RuntimeTrustRule { runtime_id: \"com.example.alpha\", name: \"alpha.2\", platforms: &[RuntimePlatform::Linux], spec: \"{\\\"command\\\":[\\\"alpha\\\"]}\" }"),
+            generated.contains("RuntimeTrustRule { runtime_id: \"com.example.alpha\", name: \"alpha.2\", platforms: &[RuntimePlatform::Linux], detect: false, spec: \"{\\\"command\\\":[\\\"alpha\\\"]}\" }"),
             "{generated}"
         );
     }
@@ -2017,6 +2084,44 @@ command = "{alias}"
         ));
         assert!(
             error.contains("resume.trust[1] is a trust rule and must not declare detect or run"),
+            "{error}"
+        );
+    }
+
+    const DETECT_RESUME: &str = "session_argv = [\"alpha\", \"--session\", \"{session_id}\"]\nsession_id_pattern = \".*\"\n\n[resume.detect]\ncommand = [\"alpha\"]\nrun = [\"alpha\", \"--continue\"]\nflags = { \"--model\" = { values = 1 } }\n";
+
+    #[test]
+    fn a_detect_rule_is_generated_as_json_named_after_the_slug_with_detect_set() {
+        let temp = tempfile::TempDir::new().unwrap();
+        write_runtime(temp.path(), "alpha", &with_resume(DETECT_RESUME));
+        let descriptors = discover_and_validate(temp.path()).unwrap();
+        let generated = generate_catalog(&descriptors).unwrap();
+        assert!(
+            generated.contains("RuntimeTrustRule { runtime_id: \"com.example.alpha\", name: \"alpha.detect\", platforms: &[RuntimePlatform::Linux], detect: true, spec: \"{\\\"command\\\":[\\\"alpha\\\"],\\\"detect\\\":true,\\\"flags\\\":{\\\"--model\\\":{\\\"values\\\":1}},\\\"run\\\":[\\\"alpha\\\",\\\"--continue\\\"]}\" }"),
+            "{generated}"
+        );
+    }
+
+    #[test]
+    fn a_detect_rule_without_run_or_naming_another_program_fails_naming_the_field() {
+        let error = resume_error(&DETECT_RESUME.replace("run = [\"alpha\", \"--continue\"]\n", ""));
+        assert!(
+            error.contains("resume.detect.run must start with the program's name"),
+            "{error}"
+        );
+        let error = resume_error(&DETECT_RESUME.replace("run = [\"alpha\"", "run = [\"beta\""));
+        assert!(
+            error.contains("resume.detect.run program 'beta' is not one of the runtime's detection.command_aliases"),
+            "{error}"
+        );
+        let error = resume_error(&DETECT_RESUME.replace(
+            "command = [\"alpha\"]",
+            "command = [\"alpha\"]\ndetect = false",
+        ));
+        assert!(
+            error.contains(
+                "resume.detect is a detect rule by its table and must not declare detect"
+            ),
             "{error}"
         );
     }

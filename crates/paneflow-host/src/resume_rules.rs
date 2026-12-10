@@ -1,11 +1,11 @@
 use std::path::{Path, PathBuf};
 
 use paneflow_config::schema::{PROGRAM_RESUME_RULES_KEY, PaneFlowConfig, ProgramResumeMode};
-use paneflow_program_resume::Record;
 use paneflow_program_resume::rules::{
     self, BuiltinRule, CombineOptions, DEFAULT_PATHEXT, EvaluationContext, FileView, PathStyle,
     RuleSet, UntrustedReason, Verdict,
 };
+use paneflow_program_resume::{Record, RecordSource};
 
 #[derive(Debug, Clone)]
 pub struct ResumeConfig {
@@ -137,6 +137,48 @@ pub enum Decision {
     },
 }
 
+fn context<'a>(
+    cwd: &'a str,
+    home: Option<&'a str>,
+    pathext: Option<&'a str>,
+) -> EvaluationContext<'a> {
+    let mut context = EvaluationContext::new(PathStyle::host()).with_cwd(cwd);
+    if let Some(home) = home {
+        context = context.with_home(home);
+    }
+    if let Some(pathext) = pathext {
+        context = context.with_pathext(pathext);
+    }
+    context
+}
+
+pub fn detected(
+    config: &ResumeConfig,
+    argv: &[String],
+    cwd: &str,
+    home: Option<&str>,
+    pathext: Option<&str>,
+) -> Verdict {
+    if config.incomplete {
+        return Verdict::Untrusted {
+            rule: None,
+            reason: UntrustedReason::ConfigIncomplete,
+        };
+    }
+    rules::evaluate_detected(&config.rules.rules, argv, &context(cwd, home, pathext))
+}
+
+pub fn has_detect_rules(config: &ResumeConfig) -> bool {
+    config.rules.rules.iter().any(|rule| rule.detect)
+}
+
+pub fn runs_fixed_words(config: &ResumeConfig, rule: &str) -> bool {
+    config
+        .rules
+        .rule(rule)
+        .is_some_and(|rule| rule.detect && rule.run.is_some())
+}
+
 pub fn decide(
     config: &ResumeConfig,
     record: &Record,
@@ -150,14 +192,16 @@ pub fn decide(
         };
     }
     let style = PathStyle::host();
-    let mut context = EvaluationContext::new(style).with_cwd(&record.cwd);
-    if let Some(home) = home {
-        context = context.with_home(home);
-    }
-    if let Some(pathext) = record.facts.pathext.as_deref() {
-        context = context.with_pathext(pathext);
-    }
-    match rules::evaluate_reported(&config.rules.rules, &record.argv, &context) {
+    let context = context(&record.cwd, home, record.facts.pathext.as_deref());
+    let verdict = match record.source {
+        RecordSource::Reported => {
+            rules::evaluate_reported(&config.rules.rules, &record.argv, &context)
+        }
+        RecordSource::Detected => {
+            rules::evaluate_detected(&config.rules.rules, &record.argv, &context)
+        }
+    };
+    match verdict {
         Verdict::Untrusted { rule, reason } => Decision::Untrusted { rule, reason },
         Verdict::Trusted { rule, mut command } => {
             let Some(program) = command.first().cloned() else {
@@ -172,7 +216,9 @@ pub fn decide(
                     reason,
                 },
                 Ok(check) => {
-                    command.extend(config.launch_flags(&program));
+                    if record.source == RecordSource::Reported {
+                        command.extend(config.launch_flags(&program));
+                    }
                     Decision::Trusted {
                         rule,
                         command,

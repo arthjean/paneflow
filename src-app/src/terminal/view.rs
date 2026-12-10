@@ -1341,8 +1341,6 @@ pub enum TerminalEvent {
         body: String,
     },
     AgentSessionChanged,
-    AgentDeclared,
-    ConversationReady,
 }
 
 impl EventEmitter<TerminalEvent> for TerminalView {}

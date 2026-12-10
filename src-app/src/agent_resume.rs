@@ -1,9 +1,7 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
-use paneflow_agent_config::{
-    RuntimeHookAdapter, RuntimeResume, SESSION_ID_PLACEHOLDER, runtime_resume,
-};
+use paneflow_agent_config::{RuntimeResume, SESSION_ID_PLACEHOLDER, runtime_resume};
 use paneflow_config::schema::PaneFlowConfig;
 
 use crate::agent_launcher::{AgentCommandSpec, TerminalAgent};
@@ -44,19 +42,6 @@ pub(crate) fn accepts_session_id(agent: TerminalAgent, session_id: &str) -> bool
             .is_some_and(|pattern| pattern.is_match(session_id))
 }
 
-pub(crate) fn continues_by_observation(agent: TerminalAgent) -> bool {
-    agent.runtime().integration.hook_adapter == RuntimeHookAdapter::None
-        && runtime_resume_of(agent).is_some_and(|resume| resume.continue_argv.is_some())
-}
-
-pub(crate) fn accepts_recorded_session(agent: TerminalAgent, session_id: &str) -> bool {
-    if session_id.is_empty() {
-        continues_by_observation(agent)
-    } else {
-        accepts_session_id(agent, session_id)
-    }
-}
-
 pub(crate) fn conversation_spec(
     agent: TerminalAgent,
     template: ConversationTemplate,
@@ -64,15 +49,11 @@ pub(crate) fn conversation_spec(
     config: &PaneFlowConfig,
 ) -> Option<AgentCommandSpec> {
     let resume = runtime_resume_of(agent)?;
-    let continues = template == ConversationTemplate::Resume
-        && session_id.is_empty()
-        && continues_by_observation(agent);
     let argv = match template {
-        ConversationTemplate::Resume if continues => resume.continue_argv?,
         ConversationTemplate::Resume => resume.session_argv,
         ConversationTemplate::Fork => resume.fork_argv?,
     };
-    if !continues && !accepts_session_id(agent, session_id) {
+    if !accepts_session_id(agent, session_id) {
         tracing::warn!(
             target: "paneflow_app::agent_resume",
             runtime = agent.runtime().id,
@@ -103,15 +84,6 @@ pub(crate) fn conversation_command(
     conversation_spec(agent, template, session_id, config).map(|spec| spec.render_shell_command())
 }
 
-pub(crate) fn conversation_argv(
-    agent: TerminalAgent,
-    template: ConversationTemplate,
-    session_id: &str,
-    config: &PaneFlowConfig,
-) -> Option<Vec<String>> {
-    conversation_spec(agent, template, session_id, config).map(|spec| spec.argv())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -119,26 +91,19 @@ mod tests {
     const UUID: &str = "019dc9ea-38d7-7372-9cc4-253ce944d41b";
 
     #[test]
-    fn the_resume_argv_holds_the_same_elements_as_the_typed_command() {
+    fn a_resume_command_holds_its_session_id_and_refuses_one_outside_the_pattern() {
         let config = PaneFlowConfig::default();
-        for agent in [
-            TerminalAgent::ClaudeCode,
-            TerminalAgent::Codex,
-            TerminalAgent::Opencode,
-        ] {
-            let id = match agent {
-                TerminalAgent::Opencode => "ses_abc",
-                _ => UUID,
-            };
-            let argv = conversation_argv(agent, ConversationTemplate::Resume, id, &config)
-                .expect("a resumable runtime");
-            let command = conversation_command(agent, ConversationTemplate::Resume, id, &config)
-                .expect("a resumable runtime");
-            assert_eq!(argv.join(" "), command, "{agent:?}");
-            assert!(argv.iter().any(|element| element == id), "{agent:?}");
-        }
         assert_eq!(
-            conversation_argv(
+            conversation_command(
+                TerminalAgent::ClaudeCode,
+                ConversationTemplate::Resume,
+                UUID,
+                &config
+            ),
+            Some(format!("claude --resume {UUID}"))
+        );
+        assert_eq!(
+            conversation_command(
                 TerminalAgent::ClaudeCode,
                 ConversationTemplate::Resume,
                 "-rf",
@@ -186,55 +151,32 @@ mod tests {
     }
 
     #[test]
-    fn a_recorded_fx_conversation_without_an_id_resumes_with_continue_and_hooked_runtimes_never_do()
-    {
+    fn a_recorded_conversation_without_an_id_builds_no_command_for_any_runtime() {
         let config = PaneFlowConfig::default();
-        assert!(continues_by_observation(TerminalAgent::Fx));
-        assert!(accepts_recorded_session(TerminalAgent::Fx, ""));
-        assert_eq!(
-            conversation_command(TerminalAgent::Fx, ConversationTemplate::Resume, "", &config),
-            Some("fx --continue".to_string())
-        );
-        assert_eq!(
-            conversation_command(
-                TerminalAgent::Fx,
-                ConversationTemplate::Resume,
-                "9s89xjvfNpIu",
-                &config
-            ),
-            Some("fx --resume 9s89xjvfNpIu".to_string())
-        );
-        assert_eq!(
-            conversation_command(TerminalAgent::Fx, ConversationTemplate::Fork, "", &config),
-            None
-        );
-        for hooked in [TerminalAgent::ClaudeCode, TerminalAgent::Codex] {
-            assert!(!continues_by_observation(hooked));
-            assert!(!accepts_recorded_session(hooked, ""));
-            assert_eq!(
-                conversation_command(hooked, ConversationTemplate::Resume, "", &config),
-                None
-            );
+        for agent in [
+            TerminalAgent::Fx,
+            TerminalAgent::Grok,
+            TerminalAgent::Opencode,
+            TerminalAgent::ClaudeCode,
+            TerminalAgent::Codex,
+            TerminalAgent::Amp,
+        ] {
+            assert!(!accepts_session_id(agent, ""), "{agent:?}");
+            for template in [ConversationTemplate::Resume, ConversationTemplate::Fork] {
+                assert_eq!(
+                    conversation_command(agent, template, "", &config),
+                    None,
+                    "{agent:?}"
+                );
+            }
         }
-        assert!(!accepts_recorded_session(TerminalAgent::Amp, ""));
     }
 
     #[test]
-    fn a_recorded_grok_conversation_without_an_id_resumes_with_continue() {
+    fn a_grok_session_id_still_opens_and_forks_its_conversation() {
         let config = PaneFlowConfig::default();
         let id = "01a256a2-dd66-7080-8100-6db67b2217f8";
-        assert!(continues_by_observation(TerminalAgent::Grok));
-        assert!(accepts_recorded_session(TerminalAgent::Grok, ""));
         assert!(can_fork(TerminalAgent::Grok));
-        assert_eq!(
-            conversation_command(
-                TerminalAgent::Grok,
-                ConversationTemplate::Resume,
-                "",
-                &config
-            ),
-            Some("grok --continue".to_string())
-        );
         assert_eq!(
             conversation_command(
                 TerminalAgent::Grok,
@@ -248,41 +190,20 @@ mod tests {
             conversation_command(TerminalAgent::Grok, ConversationTemplate::Fork, id, &config),
             Some(format!("grok --resume {id} --fork-session"))
         );
-        assert_eq!(
-            conversation_command(TerminalAgent::Grok, ConversationTemplate::Fork, "", &config),
-            None
-        );
         for refused in ["my-title", "01a256a2dd6670808100-6db67b2217f8"] {
             assert!(
-                !accepts_recorded_session(TerminalAgent::Grok, refused),
-                "{refused}"
-            );
-            assert_eq!(
-                conversation_command(
-                    TerminalAgent::Grok,
-                    ConversationTemplate::Resume,
-                    refused,
-                    &config
-                ),
-                None,
+                !accepts_session_id(TerminalAgent::Grok, refused),
                 "{refused}"
             );
         }
-    }
-
-    #[test]
-    fn a_recorded_opencode_conversation_without_an_id_resumes_with_continue() {
-        let config = PaneFlowConfig::default();
-        assert!(continues_by_observation(TerminalAgent::Opencode));
-        assert!(accepts_recorded_session(TerminalAgent::Opencode, ""));
         assert_eq!(
             conversation_command(
-                TerminalAgent::Opencode,
+                TerminalAgent::Fx,
                 ConversationTemplate::Resume,
-                "",
+                "9s89xjvfNpIu",
                 &config
             ),
-            Some("opencode --continue".to_string())
+            Some("fx --resume 9s89xjvfNpIu".to_string())
         );
         assert_eq!(
             conversation_command(

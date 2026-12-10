@@ -190,9 +190,9 @@ fn anchored_directory(entry: &str, inputs: &Inputs<'_>) -> Option<String> {
 }
 
 fn first_trust_rule(runtime_id: &str) -> Option<Rule> {
-    let builtin = RUNTIME_TRUST_RULES
-        .iter()
-        .find(|rule| rule.runtime_id == runtime_id && rule.supports_current_platform())?;
+    let builtin = RUNTIME_TRUST_RULES.iter().find(|rule| {
+        rule.runtime_id == runtime_id && !rule.detect && rule.supports_current_platform()
+    })?;
     let spec = serde_json::from_str(builtin.spec).ok()?;
     Rule::from_json(builtin.name, &spec, builtin.name, PathStyle::host()).ok()
 }

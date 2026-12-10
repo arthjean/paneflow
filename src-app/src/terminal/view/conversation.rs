@@ -1,17 +1,8 @@
-use std::time::{Duration, Instant};
-
-use paneflow_config::schema::{AgentSessionRef, PaneFlowConfig};
-use paneflow_host::host::{AttemptOutcome, ResumeAttemptReport, ResumeRequest};
-use paneflow_program_resume::AttemptId;
+use paneflow_config::schema::AgentSessionRef;
 
 use super::*;
 use crate::agent_launcher::TerminalAgent;
-use crate::agent_resume::ConversationTemplate;
-use crate::terminal::host_link::HostLinkEndKind;
 
-pub(crate) const RESUME_SETTLE_QUIET: Duration = Duration::from_millis(300);
-pub(crate) const RESUME_SETTLE_CAP: Duration = Duration::from_secs(5);
-const RESUME_SETTLE_POLL: Duration = Duration::from_millis(50);
 const SIGNAL_TERMINATED_REASON: &str = "other";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,55 +60,8 @@ pub(crate) fn restorable_agent_session(
 ) -> Option<AgentSessionRef> {
     recorded.filter(|recorded| {
         TerminalAgent::from_runtime_id(&recorded.runtime)
-            .is_some_and(|agent| crate::agent_resume::accepts_recorded_session(agent, &recorded.id))
+            .is_some_and(|agent| crate::agent_resume::accepts_session_id(agent, &recorded.id))
     })
-}
-
-pub(crate) fn conversation_resume_request(
-    recorded: &AgentSessionRef,
-    config: &PaneFlowConfig,
-) -> Option<ResumeRequest> {
-    let agent = TerminalAgent::from_runtime_id(&recorded.runtime)?;
-    let argv = crate::agent_resume::conversation_argv(
-        agent,
-        ConversationTemplate::Resume,
-        &recorded.id,
-        config,
-    )?;
-    Some(ResumeRequest {
-        argv: Some(argv),
-        cwd: recorded.cwd.clone(),
-        ..ResumeRequest::default()
-    })
-}
-
-pub(crate) fn handed_off_attempt(report: Option<&ResumeAttemptReport>) -> Option<AttemptId> {
-    report
-        .filter(|report| report.outcome == AttemptOutcome::Prepared && report.record.is_none())
-        .and_then(|report| report.attempt.clone())
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum AttemptVerdict {
-    Pending,
-    Started,
-    Failed(String),
-}
-
-pub(crate) fn attempt_verdict(
-    report: Option<&ResumeAttemptReport>,
-    attempt: &AttemptId,
-) -> AttemptVerdict {
-    let Some(report) = report.filter(|report| report.attempt.as_ref() == Some(attempt)) else {
-        return AttemptVerdict::Pending;
-    };
-    match report.outcome {
-        AttemptOutcome::Prepared => AttemptVerdict::Pending,
-        AttemptOutcome::Started | AttemptOutcome::Settled => AttemptVerdict::Started,
-        AttemptOutcome::Failed | AttemptOutcome::Refused => {
-            AttemptVerdict::Failed(report.reason.clone().unwrap_or_default())
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -135,55 +79,11 @@ impl WriteRequest {
 pub(crate) const ALLOW_WRITE_LABEL: &str = "Allow for this agent session";
 pub(crate) const DENY_WRITE_LABEL: &str = "Deny";
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum ResumeWrite {
-    Skip,
-    Handoff,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum RestorePhase {
-    AwaitingHost,
-    AwaitingFreshShell,
-    AwaitingTurn,
-    Launching,
-    Settling,
-    Ready,
-}
-
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct SettleClock {
-    attached_at: Instant,
-    quiet_since: Instant,
-    generation: u64,
-}
-
-impl SettleClock {
-    pub(crate) fn new(now: Instant, generation: u64) -> Self {
-        Self {
-            attached_at: now,
-            quiet_since: now,
-            generation,
-        }
-    }
-
-    pub(crate) fn observe(&mut self, now: Instant, generation: u64, has_geometry: bool) -> bool {
-        if generation != self.generation || !has_geometry {
-            self.generation = generation;
-            self.quiet_since = now;
-        }
-        let quiet = has_geometry && now.duration_since(self.quiet_since) >= RESUME_SETTLE_QUIET;
-        quiet || now.duration_since(self.attached_at) >= RESUME_SETTLE_CAP
-    }
-}
-
 #[derive(Default)]
 pub(crate) struct Conversation {
     recorded: Option<AgentSessionRef>,
     live: bool,
-    restore: Option<RestorePhase>,
     write_request: Option<WriteRequest>,
-    watch_epoch: u64,
 }
 
 impl TerminalView {
@@ -211,57 +111,8 @@ impl TerminalView {
             && crate::agent_resume::accepts_session_id(agent, &recorded.id)
     }
 
-    pub(crate) fn restore_agent_session(
-        &mut self,
-        recorded: Option<AgentSessionRef>,
-        restore_conversations: bool,
-    ) {
-        let recorded = restorable_agent_session(recorded);
-        let continues = recorded
-            .as_ref()
-            .is_some_and(AgentSessionRef::continues_latest);
-        self.conversation.restore =
-            (restore_conversations && continues).then_some(RestorePhase::AwaitingHost);
-        self.conversation.recorded = recorded;
-    }
-
-    pub(crate) fn record_observed_conversation(
-        &mut self,
-        agent: TerminalAgent,
-        cx: &mut Context<Self>,
-    ) {
-        if !crate::agent_resume::continues_by_observation(agent) {
-            return;
-        }
-        let runtime = agent.runtime().id;
-        if self
-            .conversation
-            .recorded
-            .as_ref()
-            .is_some_and(|recorded| recorded.runtime == runtime && recorded.continues_latest())
-        {
-            return;
-        }
-        self.conversation.live = true;
-        let cwd = self.terminal.current_cwd.clone();
-        self.set_recorded_agent_session(
-            Some(AgentSessionRef {
-                runtime: runtime.to_string(),
-                id: String::new(),
-                cwd,
-            }),
-            cx,
-        );
-    }
-
-    pub(crate) fn drop_conversation_restore(&mut self) {
-        self.conversation.restore = None;
-    }
-
-    pub(crate) fn expect_fresh_shell_for_conversation(&mut self) {
-        if self.conversation.restore == Some(RestorePhase::AwaitingHost) {
-            self.conversation.restore = Some(RestorePhase::AwaitingFreshShell);
-        }
+    pub(crate) fn restore_agent_session(&mut self, recorded: Option<AgentSessionRef>) {
+        self.conversation.recorded = restorable_agent_session(recorded);
     }
 
     pub(crate) fn apply_agent_session_signal(
@@ -294,309 +145,6 @@ impl TerminalView {
             self.conversation.recorded = next;
             cx.emit(TerminalEvent::AgentSessionChanged);
         }
-    }
-
-    pub(super) fn conversation_yield_to_program_resume(&mut self) {
-        self.conversation.restore = None;
-    }
-
-    pub(crate) fn conversation_restore_pending(&self) -> bool {
-        self.conversation.restore.is_some()
-    }
-
-    pub(crate) fn conversation_restore_ready(&self) -> bool {
-        matches!(
-            self.conversation.restore,
-            Some(RestorePhase::Ready | RestorePhase::AwaitingTurn)
-        )
-    }
-
-    pub(super) fn conversation_host_attached(
-        &mut self,
-        report: Option<&ResumeAttemptReport>,
-        cx: &mut Context<Self>,
-    ) {
-        match self.conversation.restore {
-            Some(RestorePhase::AwaitingHost) => self.conversation.restore = None,
-            Some(RestorePhase::AwaitingFreshShell) => {
-                self.check_recorded_cwd(Self::fresh_shell_checked, cx);
-            }
-            Some(RestorePhase::Launching) => match handed_off_attempt(report) {
-                Some(attempt) => self.conversation_started_by_handoff(attempt, cx),
-                None => {
-                    self.conversation.restore = Some(RestorePhase::Settling);
-                    self.spawn_resume_settle(cx);
-                }
-            },
-            _ => {}
-        }
-    }
-
-    fn conversation_started_by_handoff(&mut self, attempt: AttemptId, cx: &mut Context<Self>) {
-        self.conversation.restore = None;
-        let Some(agent) = self.conversation_agent() else {
-            return;
-        };
-        let epoch = self.next_watch_epoch();
-        self.declare_launched_agent(agent);
-        cx.emit(TerminalEvent::AgentDeclared);
-        self.conversation.live = true;
-        tracing::info!(
-            target: "paneflow_app::conversation",
-            runtime = agent.runtime().id,
-            "resumed a recorded conversation through the launcher handoff"
-        );
-        self.watch_conversation_attempt(attempt, epoch, cx);
-    }
-
-    fn watch_conversation_attempt(
-        &mut self,
-        attempt: AttemptId,
-        epoch: u64,
-        cx: &mut Context<Self>,
-    ) {
-        let session = self.terminal.session_id.clone();
-        let executor = cx.background_executor().clone();
-        let deadline = Instant::now() + crate::terminal::program_resume::RESUME_OUTCOME_DEADLINE;
-        cx.spawn(
-            async move |this: gpui::WeakEntity<Self>, cx: &mut gpui::AsyncApp| {
-                loop {
-                    executor
-                        .timer(crate::terminal::program_resume::RESUME_OUTCOME_POLL)
-                        .await;
-                    let inspected = session.clone();
-                    let report = executor
-                        .spawn(async move { host_link::resume_attempt_of(&inspected) })
-                        .await
-                        .ok()
-                        .flatten();
-                    let expired = Instant::now() >= deadline;
-                    let done = this
-                        .update(cx, |view, cx| {
-                            if view.conversation.watch_epoch != epoch {
-                                return true;
-                            }
-                            view.apply_attempt_verdict(
-                                attempt_verdict(report.as_ref(), &attempt),
-                                cx,
-                            ) || expired
-                        })
-                        .unwrap_or(true);
-                    if done {
-                        break;
-                    }
-                }
-            },
-        )
-        .detach();
-    }
-
-    pub(crate) fn apply_attempt_verdict(
-        &mut self,
-        verdict: AttemptVerdict,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        match verdict {
-            AttemptVerdict::Pending => false,
-            AttemptVerdict::Started => true,
-            AttemptVerdict::Failed(reason) => {
-                self.fail_conversation_start(reason, cx);
-                true
-            }
-        }
-    }
-
-    pub(super) fn conversation_host_ended(
-        &mut self,
-        kind: &HostLinkEndKind,
-        cx: &mut Context<Self>,
-    ) {
-        if self.conversation.restore == Some(RestorePhase::Launching) {
-            self.conversation.restore = None;
-            return;
-        }
-        if self.conversation.restore != Some(RestorePhase::AwaitingHost) {
-            return;
-        }
-        if !kind.lost_by_the_host() {
-            self.conversation.restore = None;
-            return;
-        }
-        self.check_recorded_cwd(Self::reopen_for_conversation, cx);
-    }
-
-    fn check_recorded_cwd(
-        &mut self,
-        then: fn(&mut Self, Option<std::path::PathBuf>, bool, &mut Context<Self>),
-        cx: &mut Context<Self>,
-    ) {
-        let recorded_cwd = self
-            .conversation
-            .recorded
-            .as_ref()
-            .and_then(|recorded| recorded.cwd.clone())
-            .map(std::path::PathBuf::from);
-        cx.spawn(
-            async move |this: gpui::WeakEntity<Self>, cx: &mut gpui::AsyncApp| {
-                let checked = recorded_cwd.clone();
-                let exists = smol::unblock(move || checked.is_none_or(|cwd| cwd.is_dir())).await;
-                let _ = this.update(cx, |view, cx| then(view, recorded_cwd, exists, cx));
-            },
-        )
-        .detach();
-    }
-
-    fn forget_conversation_of_missing_folder(
-        &mut self,
-        cwd: &std::path::Path,
-        cx: &mut Context<Self>,
-    ) {
-        self.conversation.restore = None;
-        tracing::info!(
-            target: "paneflow_app::conversation",
-            dir_gone = true,
-            "the recorded conversation's folder no longer exists: {}",
-            cwd.display()
-        );
-        self.set_recorded_agent_session(None, cx);
-        cx.notify();
-    }
-
-    fn fresh_shell_checked(
-        &mut self,
-        recorded_cwd: Option<std::path::PathBuf>,
-        exists: bool,
-        cx: &mut Context<Self>,
-    ) {
-        if self.conversation.restore != Some(RestorePhase::AwaitingFreshShell) {
-            return;
-        }
-        match recorded_cwd {
-            Some(cwd) if !exists => self.forget_conversation_of_missing_folder(&cwd, cx),
-            _ => {
-                self.conversation.restore = Some(RestorePhase::Settling);
-                self.spawn_resume_settle(cx);
-            }
-        }
-    }
-
-    fn reopen_for_conversation(
-        &mut self,
-        recorded_cwd: Option<std::path::PathBuf>,
-        exists: bool,
-        cx: &mut Context<Self>,
-    ) {
-        if self.plan_reopen(recorded_cwd, exists, cx) {
-            self.start_hosted_session(SessionIntent::Create, true, cx);
-        }
-    }
-
-    fn plan_reopen(
-        &mut self,
-        recorded_cwd: Option<std::path::PathBuf>,
-        exists: bool,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        if self.conversation.restore != Some(RestorePhase::AwaitingHost) {
-            return false;
-        }
-        self.launch.confine_to = None;
-        self.launch.fallback_to = None;
-        match recorded_cwd {
-            Some(cwd) if !exists => {
-                self.forget_conversation_of_missing_folder(&cwd, cx);
-                self.launch.cwd = dirs::home_dir();
-                return true;
-            }
-            Some(cwd) => self.launch.cwd = Some(cwd),
-            None => {}
-        }
-        self.conversation.restore = Some(RestorePhase::AwaitingTurn);
-        cx.emit(TerminalEvent::ConversationReady);
-        false
-    }
-
-    fn spawn_resume_settle(&mut self, cx: &mut Context<Self>) {
-        let mut clock = SettleClock::new(Instant::now(), self.terminal.output_generation);
-        cx.spawn(
-            async move |this: gpui::WeakEntity<Self>, cx: &mut gpui::AsyncApp| {
-                loop {
-                    smol::Timer::after(RESUME_SETTLE_POLL).await;
-                    let settled = this.update(cx, |view, cx| {
-                        if view.conversation.restore != Some(RestorePhase::Settling) {
-                            return true;
-                        }
-                        let ready = clock.observe(
-                            Instant::now(),
-                            view.terminal.output_generation,
-                            view.recorded_window_size().is_some(),
-                        );
-                        if ready {
-                            view.conversation.restore = Some(RestorePhase::Ready);
-                            cx.emit(TerminalEvent::ConversationReady);
-                        }
-                        ready
-                    });
-                    if !matches!(settled, Ok(false)) {
-                        break;
-                    }
-                }
-            },
-        )
-        .detach();
-    }
-
-    pub(crate) fn write_conversation_resume(&mut self, cx: &mut Context<Self>) {
-        let needs_shell = self.awaits_its_turn_to_launch();
-        match self.take_resume_write() {
-            ResumeWrite::Skip => {}
-            ResumeWrite::Handoff => self.stage_conversation_handoff(cx),
-        }
-        if needs_shell {
-            self.start_hosted_session(SessionIntent::Create, true, cx);
-        }
-    }
-
-    fn awaits_its_turn_to_launch(&self) -> bool {
-        self.conversation.restore == Some(RestorePhase::AwaitingTurn)
-            && matches!(self.terminal.host_link, HostLinkState::Ended(_))
-    }
-
-    fn stage_conversation_handoff(&mut self, cx: &gpui::App) {
-        let config = crate::config_snapshot::current(cx);
-        self.pending_resume = self
-            .conversation
-            .recorded
-            .as_ref()
-            .and_then(|recorded| conversation_resume_request(recorded, &config));
-        if self.pending_resume.is_some() {
-            self.conversation.restore = Some(RestorePhase::Launching);
-        }
-    }
-
-    fn take_resume_write(&mut self) -> ResumeWrite {
-        let needs_shell = self.awaits_its_turn_to_launch();
-        if self.conversation.restore.take().is_none() || !needs_shell {
-            return ResumeWrite::Skip;
-        }
-        ResumeWrite::Handoff
-    }
-
-    fn next_watch_epoch(&mut self) -> u64 {
-        self.conversation.watch_epoch = self.conversation.watch_epoch.wrapping_add(1);
-        self.conversation.watch_epoch
-    }
-
-    fn fail_conversation_start(&mut self, reason: String, cx: &mut Context<Self>) {
-        let agent = self.conversation_agent();
-        tracing::info!(
-            target: "paneflow_app::conversation",
-            runtime = agent.map(|agent| agent.runtime().id),
-            "the recorded conversation did not resume: {reason}"
-        );
-        self.conversation.live = false;
-        self.set_recorded_agent_session(None, cx);
-        cx.notify();
     }
 
     pub(crate) fn write_request(&self) -> Option<&WriteRequest> {
@@ -782,6 +330,7 @@ pub(super) fn banner_frame(bar: gpui::Div, ui: crate::theme::UiColors) -> gpui::
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::terminal::host_link::HostLinkEndKind;
 
     const CLAUDE: &str = "com.anthropic.claude-code";
     const CODEX: &str = "com.openai.codex";
@@ -882,30 +431,6 @@ mod tests {
         assert!(logs_contain(
             "ignored a SessionStart id outside the runtime's session_id_pattern"
         ));
-    }
-
-    #[test]
-    fn the_resume_waits_for_geometry_and_300_ms_of_quiet_but_never_beyond_5_s() {
-        let start = Instant::now();
-        let mut clock = SettleClock::new(start, 0);
-        assert!(!clock.observe(start + Duration::from_millis(400), 0, false));
-        assert!(!clock.observe(start + Duration::from_millis(500), 0, true));
-        assert!(!clock.observe(start + Duration::from_millis(700), 1, true));
-        assert!(!clock.observe(start + Duration::from_millis(900), 1, true));
-        assert!(clock.observe(start + Duration::from_millis(1000), 1, true));
-
-        let mut noisy = SettleClock::new(start, 0);
-        for step in 1..100u64 {
-            let now = start + Duration::from_millis(step * 50);
-            let ready = noisy.observe(now, step, true);
-            assert_eq!(
-                ready,
-                now.duration_since(start) >= RESUME_SETTLE_CAP,
-                "{step}"
-            );
-        }
-        let mut headless = SettleClock::new(start, 0);
-        assert!(headless.observe(start + RESUME_SETTLE_CAP, 0, false));
     }
 
     #[test]
@@ -1010,48 +535,51 @@ mod tests {
     ) {
         let view = view(cx);
         view.update(cx, |view, _cx| {
-            view.restore_agent_session(recorded(CLAUDE, CLAUDE_STARTUP_ID), true);
+            view.restore_agent_session(recorded(CLAUDE, CLAUDE_STARTUP_ID));
             assert_eq!(
                 view.agent_session().cloned(),
                 recorded(CLAUDE, CLAUDE_STARTUP_ID)
             );
-            assert!(
-                !view.conversation_restore_pending(),
-                "a Claude Code session comes back through its program resume record"
-            );
             assert!(view.can_fork_conversation());
+            assert_eq!(view.pending_resume, None);
 
-            view.restore_agent_session(recorded(CODEX, CODEX_THREAD_ID), true);
-            assert!(!view.conversation_restore_pending());
-
-            view.restore_agent_session(recorded(CLAUDE, "-rf"), true);
+            view.restore_agent_session(recorded(CLAUDE, "-rf"));
             assert_eq!(view.agent_session(), None);
             assert!(!view.can_fork_conversation());
 
-            view.restore_agent_session(recorded(GROK, ""), true);
-            assert!(view.conversation_restore_pending());
-            view.restore_agent_session(recorded(GROK, ""), false);
-            assert!(!view.conversation_restore_pending());
+            view.restore_agent_session(recorded(GROK, "01a256a2-dd66-7080-8100-6db67b2217f8"));
+            assert!(view.can_fork_conversation());
+            assert_eq!(view.pending_resume, None);
         });
     }
 
     #[gpui::test]
-    fn a_ready_conversation_on_a_live_shell_types_nothing_and_shows_no_banner(
+    fn a_pane_recorded_by_the_old_observation_in_session_json_is_not_resumed_from_that_entry(
         cx: &mut gpui::TestAppContext,
     ) {
-        let view = view(cx);
-        view.update(cx, |view, cx| {
-            view.restore_agent_session(recorded(GROK, ""), true);
-            view.conversation.restore = Some(RestorePhase::Ready);
-            view.terminal.write_to_pty(b"ls".to_vec());
-            view.write_conversation_resume(cx);
-            assert!(!view.conversation_restore_pending());
-            assert_eq!(view.pending_resume, None);
+        for runtime in [GROK, "sh.fx.cli", "ai.opencode.cli"] {
+            let surface: paneflow_config::schema::SurfaceDefinition =
+                serde_json::from_value(serde_json::json!({
+                    "type": "terminal",
+                    "cwd": "C:\\dev\\paneflow",
+                    "agent_session": {"runtime": runtime, "id": "", "cwd": "C:\\dev\\paneflow"},
+                }))
+                .expect("a session.json surface written before EP-006");
+            assert!(surface.agent_session.is_some(), "{runtime}");
             assert_eq!(
-                view.terminal.queued_raw_input_for_test(),
-                vec![b"ls".to_vec()]
+                restorable_agent_session(surface.agent_session.clone()),
+                None,
+                "{runtime}"
             );
-        });
+            let view = view(cx);
+            view.update(cx, |view, _cx| {
+                view.restore_agent_session(surface.agent_session.clone());
+                assert_eq!(view.agent_session(), None, "{runtime}");
+                assert!(!view.can_fork_conversation(), "{runtime}");
+                assert_eq!(view.pending_resume, None, "{runtime}");
+                assert!(view.terminal.queued_raw_input_for_test().is_empty());
+            });
+        }
     }
 
     #[gpui::test]
@@ -1060,9 +588,8 @@ mod tests {
     ) {
         let view = view(cx);
         let backend = view.read_with(cx, |view, _| view.terminal.session_backend());
-        view.update(cx, |view, cx| {
-            view.restore_agent_session(recorded(CLAUDE, CLAUDE_STARTUP_ID), true);
-            view.conversation_host_attached(Some(&report(AttemptOutcome::Prepared, None)), cx);
+        view.update(cx, |view, _cx| {
+            view.restore_agent_session(recorded(CLAUDE, CLAUDE_STARTUP_ID));
         });
         backend.write_output_for_test(
             format!("No conversation found with session ID: {CLAUDE_STARTUP_ID}\r\n").as_bytes(),
@@ -1079,496 +606,7 @@ mod tests {
         });
     }
 
-    const ATTEMPT: &str = "0123456789abcdef0123456789abcdef";
-
-    fn attempt() -> AttemptId {
-        AttemptId::parse(ATTEMPT).expect("a 32-hex attempt id")
-    }
-
-    fn report(outcome: AttemptOutcome, reason: Option<&str>) -> ResumeAttemptReport {
-        ResumeAttemptReport {
-            attempt: Some(attempt()),
-            record: None,
-            outcome,
-            reason: reason.map(str::to_string),
-            program: Some("claude".to_string()),
-            pid: None,
-        }
-    }
-
-    fn lost_end() -> host_link::HostLinkEnd {
-        host_link::HostLinkEnd::from_reconnection(
-            paneflow_host::host::SessionReconnection::Lost,
-            paneflow_config::schema::SessionGeneration::FIRST,
-        )
-    }
-
-    fn count_ready(
-        view: &gpui::Entity<TerminalView>,
-        cx: &mut gpui::TestAppContext,
-    ) -> (std::rc::Rc<std::cell::Cell<usize>>, gpui::Subscription) {
-        let hits = std::rc::Rc::new(std::cell::Cell::new(0usize));
-        let sink = hits.clone();
-        let subscription = cx.update(|cx| {
-            cx.subscribe(view, move |_, event: &TerminalEvent, _| {
-                if matches!(event, TerminalEvent::ConversationReady) {
-                    sink.set(sink.get() + 1);
-                }
-            })
-        });
-        (hits, subscription)
-    }
-
-    #[gpui::test]
-    fn a_lost_claude_conversation_stages_no_desktop_handoff_and_types_nothing(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let view = view(cx);
-        let folder = tempfile::tempdir().expect("a conversation folder");
-        view.update(cx, |view, cx| {
-            view.restore_agent_session(
-                Some(AgentSessionRef {
-                    runtime: CLAUDE.to_string(),
-                    id: CLAUDE_STARTUP_ID.to_string(),
-                    cwd: Some(folder.path().display().to_string()),
-                }),
-                true,
-            );
-            view.terminal
-                .mark_host_link(HostLinkState::Ended(lost_end()));
-            assert!(!view.plan_reopen(Some(folder.path().to_path_buf()), true, cx));
-            assert_eq!(view.conversation.restore, None);
-            assert!(!view.awaits_its_turn_to_launch());
-            assert_eq!(view.pending_resume, None);
-            assert!(view.terminal.queued_raw_input_for_test().is_empty());
-        });
-    }
-
-    #[gpui::test]
-    fn a_lost_grok_conversation_waits_its_turn_then_stages_a_create_handoff_and_types_nothing(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let view = view(cx);
-        let (ready, _subscription) = count_ready(&view, cx);
-        let folder = tempfile::tempdir().expect("a conversation folder");
-        let cwd = folder.path().display().to_string();
-        view.update(cx, |view, cx| {
-            view.restore_agent_session(
-                Some(AgentSessionRef {
-                    runtime: GROK.to_string(),
-                    id: String::new(),
-                    cwd: Some(cwd.clone()),
-                }),
-                true,
-            );
-            view.terminal
-                .mark_host_link(HostLinkState::Ended(lost_end()));
-            assert!(
-                !view.plan_reopen(Some(folder.path().to_path_buf()), true, cx),
-                "no shell starts before the conversation's turn"
-            );
-            assert_eq!(view.conversation.restore, Some(RestorePhase::AwaitingTurn));
-            assert!(view.conversation_restore_ready());
-            assert_eq!(view.launch.cwd.as_deref(), Some(folder.path()));
-            assert!(view.awaits_its_turn_to_launch());
-            assert_eq!(view.take_resume_write(), ResumeWrite::Handoff);
-            view.conversation.restore = Some(RestorePhase::AwaitingTurn);
-            view.stage_conversation_handoff(cx);
-            assert_eq!(
-                view.pending_resume,
-                Some(ResumeRequest {
-                    argv: Some(vec!["grok".to_string(), "--continue".to_string()]),
-                    cwd: Some(cwd.clone()),
-                    ..ResumeRequest::default()
-                })
-            );
-            assert_eq!(view.conversation.restore, Some(RestorePhase::Launching));
-            assert!(view.terminal.queued_raw_input_for_test().is_empty());
-        });
-        cx.run_until_parked();
-        assert_eq!(ready.get(), 1, "the pane asks the queue for its turn once");
-    }
-
-    #[gpui::test]
-    fn a_missing_conversation_folder_shows_no_banner_and_stages_no_handoff(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let view = view(cx);
-        let missing = std::path::PathBuf::from("/gone/project");
-        view.update(cx, |view, cx| {
-            view.restore_agent_session(recorded(GROK, ""), true);
-            assert!(
-                view.plan_reopen(Some(missing.clone()), false, cx),
-                "a plain shell starts at once"
-            );
-            assert!(!view.conversation_restore_pending());
-            assert_eq!(view.agent_session(), None);
-            assert_eq!(view.pending_resume, None);
-        });
-    }
-
-    #[gpui::test]
-    fn a_handed_off_resume_skips_the_quiet_wait(cx: &mut gpui::TestAppContext) {
-        let view = view(cx);
-        view.update(cx, |view, cx| {
-            view.restore_agent_session(recorded(GROK, ""), true);
-            view.conversation.restore = Some(RestorePhase::Launching);
-            view.terminal.detected_agent = None;
-            view.conversation_host_attached(Some(&report(AttemptOutcome::Prepared, None)), cx);
-            assert_eq!(
-                view.conversation.restore, None,
-                "the launcher starts at the first prompt, so nothing settles or waits"
-            );
-            assert!(view.conversation_is_live());
-            assert_eq!(view.terminal.detected_agent, Some(TerminalAgent::Grok));
-            assert!(view.terminal.queued_raw_input_for_test().is_empty());
-        });
-    }
-
-    #[gpui::test]
-    fn a_refused_handoff_types_nothing_once_the_shell_settles(cx: &mut gpui::TestAppContext) {
-        let view = view(cx);
-        view.update(cx, |view, cx| {
-            view.restore_agent_session(recorded(GROK, ""), true);
-            view.conversation.restore = Some(RestorePhase::Launching);
-            let refused = ResumeAttemptReport {
-                attempt: None,
-                reason: Some("shell_unsupported".to_string()),
-                program: None,
-                ..report(AttemptOutcome::Refused, None)
-            };
-            view.conversation_host_attached(Some(&refused), cx);
-            assert_eq!(view.conversation.restore, Some(RestorePhase::Settling));
-            view.conversation.restore = Some(RestorePhase::Ready);
-            assert!(!view.awaits_its_turn_to_launch());
-            assert_eq!(view.take_resume_write(), ResumeWrite::Skip);
-        });
-    }
-
-    #[gpui::test]
-    fn a_launcher_failure_forgets_the_conversation_like_a_failed_resume(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let view = view(cx);
-        view.update(cx, |view, cx| {
-            view.restore_agent_session(recorded(GROK, ""), true);
-            assert!(!view.apply_attempt_verdict(
-                attempt_verdict(Some(&report(AttemptOutcome::Prepared, None)), &attempt()),
-                cx
-            ));
-            let failed = report(AttemptOutcome::Failed, Some("not_found"));
-            assert!(view.apply_attempt_verdict(attempt_verdict(Some(&failed), &attempt()), cx));
-            assert_eq!(view.agent_session(), None);
-        });
-    }
-
-    #[test]
-    fn an_attempt_verdict_ignores_other_attempts_and_counts_a_settled_start_as_started() {
-        let other = ResumeAttemptReport {
-            attempt: AttemptId::parse("ffffffffffffffffffffffffffffffff").ok(),
-            ..report(AttemptOutcome::Failed, Some("not_found"))
-        };
-        assert_eq!(
-            attempt_verdict(Some(&other), &attempt()),
-            AttemptVerdict::Pending
-        );
-        assert_eq!(attempt_verdict(None, &attempt()), AttemptVerdict::Pending);
-        for outcome in [AttemptOutcome::Started, AttemptOutcome::Settled] {
-            assert_eq!(
-                attempt_verdict(Some(&report(outcome, None)), &attempt()),
-                AttemptVerdict::Started
-            );
-        }
-        assert_eq!(
-            handed_off_attempt(Some(&report(AttemptOutcome::Prepared, None))),
-            Some(attempt())
-        );
-        let program_record = ResumeAttemptReport {
-            record: Some(paneflow_program_resume::RecordId::from(3)),
-            ..report(AttemptOutcome::Prepared, None)
-        };
-        assert_eq!(handed_off_attempt(Some(&program_record)), None);
-        assert_eq!(handed_off_attempt(None), None);
-    }
-
-    const FX: &str = "sh.fx.cli";
-
-    #[gpui::test]
-    fn an_observed_fx_is_recorded_as_a_conversation_to_continue_until_it_returns_to_the_shell(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let view = view(cx);
-        let (changes, _subscription) = count_changes(&view, cx);
-        view.update(cx, |view, cx| {
-            view.terminal.current_cwd = Some("/home/u/project".to_string());
-            view.record_observed_conversation(TerminalAgent::Fx, cx);
-            view.record_observed_conversation(TerminalAgent::Fx, cx);
-            assert_eq!(
-                view.agent_session().cloned(),
-                Some(AgentSessionRef {
-                    runtime: FX.to_string(),
-                    id: String::new(),
-                    cwd: Some("/home/u/project".to_string()),
-                })
-            );
-            assert!(view.conversation_is_live());
-            assert!(!view.can_fork_conversation());
-            view.record_observed_conversation(TerminalAgent::Amp, cx);
-            assert_eq!(
-                view.agent_session()
-                    .map(|recorded| recorded.runtime.as_str()),
-                Some(FX),
-                "a runtime without continue_argv records nothing"
-            );
-            view.apply_agent_session_signal(AgentSessionSignal::ReturnedToShell, cx);
-            assert_eq!(view.agent_session(), None);
-        });
-        cx.run_until_parked();
-        assert_eq!(changes.get(), 2);
-    }
-
-    #[gpui::test]
-    fn a_lone_fx_restored_after_a_host_loss_stages_fx_continue_and_types_nothing(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let view = view(cx);
-        view.update(cx, |view, cx| {
-            view.restore_agent_session(recorded(FX, ""), true);
-            assert!(view.conversation_restore_pending());
-            view.terminal
-                .mark_host_link(HostLinkState::Ended(lost_end()));
-            view.conversation.restore = Some(RestorePhase::AwaitingTurn);
-            view.stage_conversation_handoff(cx);
-            assert_eq!(
-                view.pending_resume
-                    .as_ref()
-                    .and_then(|request| request.argv.clone()),
-                Some(vec!["fx".to_string(), "--continue".to_string()])
-            );
-            assert!(view.terminal.queued_raw_input_for_test().is_empty());
-        });
-    }
-
-    #[gpui::test]
-    fn an_fx_sharing_its_folder_drops_its_restore_shows_no_banner_and_types_nothing(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let view = view(cx);
-        view.update(cx, |view, cx| {
-            view.restore_agent_session(recorded(FX, ""), true);
-            view.drop_conversation_restore();
-            assert!(!view.conversation_restore_pending());
-            view.write_conversation_resume(cx);
-            assert_eq!(view.pending_resume, None);
-            assert!(view.terminal.queued_raw_input_for_test().is_empty());
-        });
-    }
-
-    const OPENCODE: &str = "ai.opencode.cli";
-
-    #[gpui::test]
-    fn an_opencode_seen_by_the_host_is_recorded_as_the_latest_session_of_its_folder(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let session = paneflow_config::schema::SessionId::new();
-        let row = crate::app::host_agents::row_from_snapshot(&serde_json::json!({
-            "session": session.to_string(),
-            "live": true,
-            "foreground_runtime_id": OPENCODE,
-        }))
-        .expect("a worker row");
-        let observed = crate::app::host_agents::host_observed_agent(Some(&row));
-        assert_eq!(observed, Some(TerminalAgent::Opencode));
-        let view = view(cx);
-        view.update(cx, |view, cx| {
-            view.terminal.current_cwd = Some("/home/u/project".to_string());
-            view.record_observed_conversation(observed.expect("opencode"), cx);
-            assert_eq!(
-                view.agent_session().cloned(),
-                Some(AgentSessionRef {
-                    runtime: OPENCODE.to_string(),
-                    id: String::new(),
-                    cwd: Some("/home/u/project".to_string()),
-                })
-            );
-        });
-    }
-
-    #[gpui::test]
-    fn a_lone_opencode_restored_after_a_host_loss_stages_opencode_continue_and_types_nothing(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let view = view(cx);
-        view.update(cx, |view, cx| {
-            view.restore_agent_session(recorded(OPENCODE, ""), true);
-            assert!(view.conversation_restore_pending());
-            view.terminal
-                .mark_host_link(HostLinkState::Ended(lost_end()));
-            view.conversation.restore = Some(RestorePhase::AwaitingTurn);
-            view.stage_conversation_handoff(cx);
-            assert_eq!(
-                view.pending_resume
-                    .as_ref()
-                    .and_then(|request| request.argv.clone()),
-                Some(vec!["opencode".to_string(), "--continue".to_string()])
-            );
-            assert!(view.terminal.queued_raw_input_for_test().is_empty());
-        });
-    }
-
-    #[gpui::test]
-    fn an_opencode_sharing_its_folder_shows_no_banner_and_types_nothing(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let plan = crate::app::conversation_restore::plan_restore_order(
-            [1, 2]
-                .into_iter()
-                .map(
-                    |surface| crate::app::conversation_restore::RestoreCandidate {
-                        surface,
-                        runtime: OPENCODE.to_string(),
-                        cwd: Some("/repo".to_string()),
-                    },
-                )
-                .collect(),
-        );
-        assert!(plan.order.is_empty());
-        assert_eq!(plan.shared_folder, vec![1, 2]);
-        for _ in plan.shared_folder {
-            let view = view(cx);
-            view.update(cx, |view, cx| {
-                view.restore_agent_session(recorded(OPENCODE, ""), true);
-                view.drop_conversation_restore();
-                assert!(!view.conversation_restore_pending());
-                view.write_conversation_resume(cx);
-                assert!(view.terminal.queued_raw_input_for_test().is_empty());
-            });
-        }
-    }
-
-    #[gpui::test]
-    fn an_opencode_record_with_conversation_restore_off_types_nothing(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let view = view(cx);
-        view.update(cx, |view, cx| {
-            view.restore_agent_session(recorded(OPENCODE, ""), false);
-            assert!(!view.conversation_restore_pending());
-            view.write_conversation_resume(cx);
-            assert!(view.terminal.queued_raw_input_for_test().is_empty());
-        });
-    }
-
     const GROK: &str = "ai.x.grok-cli";
-
-    #[gpui::test]
-    fn a_grok_seen_by_the_host_is_recorded_as_the_latest_session_of_its_folder(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let session = paneflow_config::schema::SessionId::new();
-        let row = crate::app::host_agents::row_from_snapshot(&serde_json::json!({
-            "session": session.to_string(),
-            "live": true,
-            "foreground_runtime_id": GROK,
-        }))
-        .expect("a worker row");
-        let observed = crate::app::host_agents::host_observed_agent(Some(&row));
-        assert_eq!(observed, Some(TerminalAgent::Grok));
-        let view = view(cx);
-        view.update(cx, |view, cx| {
-            view.terminal.current_cwd = Some("/home/u/project".to_string());
-            view.record_observed_conversation(observed.expect("grok"), cx);
-            assert_eq!(
-                view.agent_session().cloned(),
-                Some(AgentSessionRef {
-                    runtime: GROK.to_string(),
-                    id: String::new(),
-                    cwd: Some("/home/u/project".to_string()),
-                })
-            );
-        });
-    }
-
-    #[gpui::test]
-    fn a_lone_grok_restored_after_a_host_loss_stages_grok_continue_and_types_nothing(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let view = view(cx);
-        view.update(cx, |view, cx| {
-            view.restore_agent_session(recorded(GROK, ""), true);
-            assert!(view.conversation_restore_pending());
-            view.terminal
-                .mark_host_link(HostLinkState::Ended(lost_end()));
-            view.conversation.restore = Some(RestorePhase::AwaitingTurn);
-            view.stage_conversation_handoff(cx);
-            assert_eq!(
-                view.pending_resume
-                    .as_ref()
-                    .and_then(|request| request.argv.clone()),
-                Some(vec!["grok".to_string(), "--continue".to_string()])
-            );
-            assert!(view.terminal.queued_raw_input_for_test().is_empty());
-        });
-    }
-
-    #[gpui::test]
-    fn a_grok_pane_offers_fork_only_once_it_knows_its_session_id(cx: &mut gpui::TestAppContext) {
-        let view = view(cx);
-        view.update(cx, |view, _cx| {
-            view.restore_agent_session(recorded(GROK, ""), true);
-            assert!(!view.can_fork_conversation());
-            view.restore_agent_session(
-                recorded(GROK, "01a256a2-dd66-7080-8100-6db67b2217f8"),
-                true,
-            );
-            assert!(view.can_fork_conversation());
-        });
-    }
-
-    #[gpui::test]
-    fn two_grok_panes_sharing_a_folder_show_no_banner_and_type_nothing(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let plan = crate::app::conversation_restore::plan_restore_order(
-            [1, 2]
-                .into_iter()
-                .map(
-                    |surface| crate::app::conversation_restore::RestoreCandidate {
-                        surface,
-                        runtime: GROK.to_string(),
-                        cwd: Some("/repo".to_string()),
-                    },
-                )
-                .collect(),
-        );
-        assert!(plan.order.is_empty());
-        assert_eq!(plan.shared_folder, vec![1, 2]);
-        for _ in plan.shared_folder {
-            let view = view(cx);
-            view.update(cx, |view, cx| {
-                view.restore_agent_session(recorded(GROK, ""), true);
-                view.drop_conversation_restore();
-                assert!(!view.conversation_restore_pending());
-                view.write_conversation_resume(cx);
-                assert!(view.terminal.queued_raw_input_for_test().is_empty());
-            });
-        }
-    }
-
-    #[gpui::test]
-    fn a_missing_folder_after_a_host_stop_skips_the_resume_without_a_banner(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let view = view(cx);
-        let missing = std::path::PathBuf::from("/gone/project");
-        view.update(cx, |view, cx| {
-            view.restore_agent_session(recorded(GROK, ""), true);
-            view.expect_fresh_shell_for_conversation();
-            view.fresh_shell_checked(Some(missing.clone()), false, cx);
-            assert!(!view.conversation_restore_pending());
-            assert_eq!(view.agent_session(), None);
-        });
-    }
 
     #[gpui::test]
     fn a_write_request_takes_the_notice_actions_until_the_human_decides(

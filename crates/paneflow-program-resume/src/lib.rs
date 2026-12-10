@@ -15,7 +15,7 @@ pub use parse::{
 pub use store::{
     Admission, Attempt, AttemptError, AttemptFailure, AttemptId, AttemptPhase, CwdSource,
     EXIT_GRACE_MS, InvalidAttemptId, MAX_RECORDS, ProcessStamp, Record, RecordCwd, RecordId,
-    RecordStore, ResumeInput, SandboxStamp,
+    RecordSource, RecordStore, ResumeInput, SandboxStamp,
 };
 pub use token::{InvalidToken, TOKEN_MAX_LEN, TOKEN_MIN_LEN, Token};
 pub use verify::{

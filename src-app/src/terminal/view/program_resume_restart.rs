@@ -26,9 +26,6 @@ impl TerminalView {
     }
 
     pub(crate) fn apply_restore_state(&mut self, state: ResumeState) {
-        if state.yields_conversation() {
-            self.conversation_yield_to_program_resume();
-        }
         self.program_resume = state;
     }
 
@@ -111,13 +108,11 @@ impl TerminalView {
 
 #[cfg(test)]
 mod tests {
-    use paneflow_config::schema::{AgentSessionRef, SessionGeneration};
+    use paneflow_config::schema::SessionGeneration;
     use paneflow_host::host::{ResumeCandidate, SessionReconnection};
     use paneflow_program_resume::{CwdSource, RecordId};
 
     use super::*;
-
-    const GROK: &str = "ai.x.grok-cli";
 
     fn candidate(argv: &[&str]) -> ResumeCandidate {
         ResumeCandidate {
@@ -141,23 +136,10 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_record_takes_the_pane_from_its_catalog_conversation(cx: &mut gpui::TestAppContext) {
+    fn a_record_takes_the_pane_on_a_restart(cx: &mut gpui::TestAppContext) {
         let view = cx.update(|cx| cx.new(|cx| TerminalView::display_only_for_test(1, cx)));
         view.update(cx, |view, cx| {
-            view.restore_agent_session(
-                Some(AgentSessionRef {
-                    runtime: GROK.to_string(),
-                    id: String::new(),
-                    cwd: None,
-                }),
-                true,
-            );
-            assert!(view.conversation_restore_pending());
             view.plan_program_resume(true, &lost(candidate(&["pi", "--session", "abc_1"])), cx);
-            assert!(
-                !view.conversation_restore_pending(),
-                "the catalog conversation is not resumed beside the record"
-            );
             let request = view
                 .resume_request_for(SessionIntent::Restart {
                     expected: Some(SessionGeneration::FIRST),

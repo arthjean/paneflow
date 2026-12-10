@@ -163,6 +163,23 @@ impl fmt::Display for AttemptError {
 
 impl std::error::Error for AttemptError {}
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecordSource {
+    #[default]
+    Reported,
+    Detected,
+}
+
+impl RecordSource {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Reported => "report",
+            Self::Detected => "detected",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Record {
     pub id: RecordId,
@@ -188,6 +205,14 @@ pub struct Record {
     pub facts: OwnerFacts,
     #[serde(default)]
     pub user: Fact<String>,
+    #[serde(default, skip_serializing_if = "RecordSource::is_reported")]
+    pub source: RecordSource,
+}
+
+impl RecordSource {
+    fn is_reported(&self) -> bool {
+        *self == Self::Reported
+    }
 }
 
 impl Record {
@@ -205,6 +230,7 @@ impl Record {
             accepted_at_ms: self.accepted_at_ms,
             settled: self.settled(),
             first_process: self.first_process,
+            source: self.source,
         }
     }
 
@@ -223,6 +249,8 @@ pub struct ResumeInput {
     pub accepted_at_ms: u64,
     pub settled: bool,
     pub first_process: bool,
+    #[serde(default)]
+    pub source: RecordSource,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -385,12 +413,38 @@ impl RecordStore {
         self.records
             .iter()
             .filter(|record| {
-                !self
-                    .records
-                    .iter()
-                    .any(|other| other.id != record.id && record.descends_from(other))
+                !self.records.iter().any(|other| {
+                    other.id != record.id
+                        && other.source == record.source
+                        && record.descends_from(other)
+                })
             })
-            .max_by_key(|record| record.revision)
+            .max_by_key(|record| (record.source == RecordSource::Reported, record.revision))
+    }
+
+    #[must_use]
+    pub fn detect(
+        &mut self,
+        owner: ProcessStamp,
+        argv: Vec<String>,
+        admission: Admission,
+        now_ms: u64,
+    ) -> bool {
+        if argv.is_empty() || admission.started_at != owner.started_at {
+            return false;
+        }
+        if self.records.iter().any(|record| {
+            record.owner == owner
+                && (record.source == RecordSource::Reported
+                    || record.attempt.is_some()
+                    || (record.argv == argv && record.cwd == admission.fallback_cwd.path))
+        }) {
+            return false;
+        }
+        self.records.retain(|record| record.owner != owner);
+        let cwd = admission.fallback_cwd.clone();
+        self.push(owner, argv, cwd, admission, RecordSource::Detected, now_ms);
+        true
     }
 
     pub fn resume_input(&self) -> Option<ResumeInput> {
@@ -538,6 +592,26 @@ impl RecordStore {
             record.owner != owner
                 && !(record.handed_off && admission.ancestors.contains(&record.owner))
         });
+        let cwd = match cwd {
+            Some(path) => RecordCwd {
+                path,
+                source: CwdSource::Report,
+            },
+            None => admission.fallback_cwd.clone(),
+        };
+        self.push(owner, argv, cwd, admission, RecordSource::Reported, now_ms);
+        true
+    }
+
+    fn push(
+        &mut self,
+        owner: ProcessStamp,
+        argv: Vec<String>,
+        cwd: RecordCwd,
+        admission: Admission,
+        source: RecordSource,
+        now_ms: u64,
+    ) {
         if self.records.len() >= MAX_RECORDS
             && let Some(oldest) = self
                 .records
@@ -548,13 +622,6 @@ impl RecordStore {
         {
             self.records.remove(oldest);
         }
-        let cwd = match cwd {
-            Some(path) => RecordCwd {
-                path,
-                source: CwdSource::Report,
-            },
-            None => admission.fallback_cwd,
-        };
         let id = RecordId(self.next_id);
         self.next_id = self.next_id.saturating_add(1);
         let revision = self.take_revision();
@@ -574,8 +641,8 @@ impl RecordStore {
             handed_off: false,
             facts: admission.facts,
             user: admission.user,
+            source,
         });
-        true
     }
 
     fn remove_owner(&mut self, owner: ProcessStamp) -> bool {
@@ -1548,5 +1615,86 @@ mod tests {
         assert!(store.discard_all());
         assert!(store.is_empty());
         assert!(!store.is_pristine());
+    }
+
+    fn detect(store: &mut RecordStore, pid: u32, argv: &[&str]) -> bool {
+        store.detect(
+            stamp(pid),
+            argv.iter().map(|arg| (*arg).to_owned()).collect(),
+            admission(stamp(pid).started_at, vec![]),
+            NOW_MS,
+        )
+    }
+
+    #[test]
+    fn a_detected_program_is_stored_as_detected_with_its_owner_directory() {
+        let mut store = RecordStore::new();
+        assert!(detect(&mut store, 4242, &["grok", "--model", "x"]));
+        let record = &store.records()[0];
+        assert_eq!(record.source, RecordSource::Detected);
+        assert_eq!(record.argv, ["grok", "--model", "x"]);
+        assert_eq!(record.cwd, "/home/user");
+        assert_eq!(record.cwd_source, CwdSource::Owner);
+        assert!(
+            !detect(&mut store, 4242, &["grok", "--model", "x"]),
+            "the same detection again changes nothing"
+        );
+        let json = serde_json::to_value(&store).unwrap();
+        assert_eq!(json["records"][0]["source"], "detected");
+        let back: RecordStore = serde_json::from_value(json).unwrap();
+        assert_eq!(back.records()[0].source, RecordSource::Detected);
+    }
+
+    #[test]
+    fn a_record_saved_before_sources_existed_reads_as_reported() {
+        let mut store = RecordStore::new();
+        assert!(accept(&mut store, argv_report(4242, &["nvim"]), vec![]));
+        let json = serde_json::to_value(&store).unwrap();
+        assert!(json["records"][0].get("source").is_none());
+        let back: RecordStore = serde_json::from_value(json).unwrap();
+        assert_eq!(back.records()[0].source, RecordSource::Reported);
+    }
+
+    #[test]
+    fn a_reported_record_is_chosen_over_a_newer_detected_one() {
+        let mut store = RecordStore::new();
+        assert!(accept(&mut store, argv_report(5151, &["nvim"]), vec![]));
+        assert!(detect(&mut store, 4242, &["grok"]));
+        let chosen = store.candidate().unwrap();
+        assert_eq!(chosen.source, RecordSource::Reported);
+        assert_eq!(chosen.argv, ["nvim"]);
+        assert_eq!(store.resume_input().unwrap().source, RecordSource::Reported);
+    }
+
+    #[test]
+    fn a_program_that_reported_is_never_also_detected() {
+        let mut store = RecordStore::new();
+        assert!(accept(&mut store, argv_report(4242, &["grok"]), vec![]));
+        assert!(!detect(&mut store, 4242, &["grok"]));
+        assert_eq!(store.records().len(), 1);
+        assert_eq!(store.records()[0].source, RecordSource::Reported);
+    }
+
+    #[test]
+    fn a_report_from_a_detected_owner_replaces_its_detected_record() {
+        let mut store = RecordStore::new();
+        assert!(detect(&mut store, 4242, &["grok"]));
+        assert!(accept(
+            &mut store,
+            argv_report(4242, &["grok", "x"]),
+            vec![]
+        ));
+        assert_eq!(store.records().len(), 1);
+        assert_eq!(store.records()[0].source, RecordSource::Reported);
+    }
+
+    #[test]
+    fn a_detected_record_leaves_two_seconds_after_its_owner_exits() {
+        let mut store = RecordStore::new();
+        assert!(detect(&mut store, 4242, &["grok"]));
+        assert!(store.owner_exited(stamp(4242), NOW_MS));
+        assert!(!store.remove_exited(NOW_MS + EXIT_GRACE_MS - 1));
+        assert!(store.remove_exited(NOW_MS + EXIT_GRACE_MS));
+        assert!(store.is_empty());
     }
 }

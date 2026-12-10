@@ -21,7 +21,7 @@ script_path_signatures = []
 strip_inherited = []
 
 [integration]
-summary = "Paneflow detects Grok and brings back its last session in the folder with grok --continue. Grok does not report its turn status."
+summary = "A Grok started with only the flags its detect rule lists comes back with grok --continue in its folder. Grok does not report its turn status."
 hook_adapter = "none"
 skills_dir = "agents"
 
@@ -30,6 +30,59 @@ session_argv = ["grok", "--resume", "{session_id}"]
 continue_argv = ["grok", "--continue"]
 fork_argv = ["grok", "--resume", "{session_id}", "--fork-session"]
 session_id_pattern = '^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$'
+
+[resume.detect]
+command = ["grok"]
+run = ["grok", "--continue"]
+except = ["agent", "clone", "completions", "dashboard", "doctor", "du", "disk-usage", "export", "help", "inspect", "leader", "login", "logout", "mcp", "memory", "models", "plugin", "sessions", "setup", "trace", "update", "usage", "version", "v", "worker", "worktree", "wrap"]
+
+[resume.detect.flags]
+"--agent" = { values = 1 }
+"--model" = { values = 1, aliases = ["-m"] }
+"--reasoning-effort" = { values = 1, aliases = ["--effort"] }
+"--debug" = { action = "keep" }
+"--debug-file" = { values = 1 }
+"--disable-web-search" = { action = "keep" }
+"--disallowed-tools" = { values = 1 }
+"--deny" = { values = 1, aliases = ["--disallowedTools"] }
+"--fullscreen" = { action = "keep" }
+"--leader-socket" = { values = 1 }
+"--minimal" = { action = "keep" }
+"--no-alt-screen" = { action = "keep" }
+"--no-memory" = { action = "keep" }
+"--no-plan" = { action = "keep" }
+"--no-subagents" = { action = "keep" }
+"--oauth" = { action = "keep" }
+"--verbatim" = { action = "keep" }
+"--continue" = { action = "drop", aliases = ["-c"] }
+"--resume" = { action = "drop", values = "optional", aliases = ["-r"] }
+"--session-id" = { action = "drop", values = 1, aliases = ["-s"] }
+"--fork-session" = { action = "drop" }
+"--restore-code" = { action = "drop" }
+"--add-dir" = { action = "drop", values = 1 }
+"--agents" = { action = "drop", values = 1 }
+"--allow" = { action = "drop", values = 1, aliases = ["--allowedTools", "--allowed-tools"] }
+"--always-approve" = { action = "drop" }
+"--permission-mode" = { action = "drop", values = 1 }
+"--sandbox" = { action = "drop", values = 1 }
+"--tools" = { action = "drop", values = 1 }
+"--rules" = { action = "drop", values = 1 }
+"--system-prompt" = { action = "drop", values = 1 }
+"--system-prompt-file" = { action = "drop", values = 1 }
+"--system-prompt-override" = { action = "drop", values = 1 }
+"--cwd" = { action = "refuse", values = 1 }
+"--worktree" = { action = "refuse", values = "optional", aliases = ["-w"] }
+"--worktree-ref" = { action = "refuse", values = 1, aliases = ["--ref"] }
+"--single" = { action = "refuse", values = "optional", aliases = ["-p"] }
+"--prompt-file" = { action = "refuse", values = 1 }
+"--prompt-json" = { action = "refuse", values = 1 }
+"--output-format" = { action = "refuse", values = 1 }
+"--json-schema" = { action = "refuse", values = 1 }
+"--max-turns" = { action = "refuse", values = 1 }
+"--memory-flush" = { action = "refuse" }
+"--include-partial-messages" = { action = "refuse" }
+"--help" = { action = "refuse", aliases = ["-h"] }
+"--version" = { action = "refuse", aliases = ["-v"] }
 
 [sessions]
 reader = "grok"

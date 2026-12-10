@@ -241,7 +241,6 @@ fn an_agy_hook_below_the_shim_records_the_exact_conversation_and_a_script_agy_st
             None,
             &ResumeRequest {
                 record: Some(record.id),
-                ..ResumeRequest::default()
             },
         )
         .unwrap();
