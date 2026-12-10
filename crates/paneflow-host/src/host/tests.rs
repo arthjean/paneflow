@@ -113,7 +113,7 @@ fn a_title_the_shell_sets_keeps_the_name_the_pane_was_created_with() {
 
 #[cfg(unix)]
 #[test]
-fn a_process_named_fx_becomes_an_agent_only_once_its_title_confirms_it() {
+fn a_process_named_fx_becomes_an_agent_only_once_it_reports_app_fx() {
     let home = tempfile::tempdir().unwrap();
     let endpoint = home.path().join("host.sock");
     let host = SessionHost::open(home.path(), &endpoint).unwrap();
@@ -136,14 +136,18 @@ fn a_process_named_fx_becomes_an_agent_only_once_its_title_confirms_it() {
     host.input(
         &session,
         Some(SessionGeneration::FIRST),
-        format!("{}\n", process_named("fx", 4)).into_bytes(),
+        format!(
+            "printf '\\033]2;fx v0.0.12 | paneflow\\007'; {}\n",
+            process_named("fx", 4)
+        )
+        .into_bytes(),
     )
     .unwrap();
     let started = Instant::now();
     while started.elapsed() < Duration::from_secs(3) {
         assert!(
             !observed_fx(&host),
-            "the fx JSON viewer has no fx title and must not become an agent row"
+            "an fx process titled like the agent reports no app and must not become an agent row"
         );
         std::thread::sleep(Duration::from_millis(100));
     }
@@ -152,7 +156,7 @@ fn a_process_named_fx_becomes_an_agent_only_once_its_title_confirms_it() {
         &session,
         Some(SessionGeneration::FIRST),
         format!(
-            "printf '\\033]2;fx v0.0.12 | paneflow\\007'; {}\n",
+            "printf '\\033]7501;state=idle:app=fx\\007'; {}\n",
             process_named("fx", 4)
         )
         .into_bytes(),
@@ -160,7 +164,7 @@ fn a_process_named_fx_becomes_an_agent_only_once_its_title_confirms_it() {
     .unwrap();
     assert!(
         wait_until(Duration::from_secs(15), || observed_fx(&host)),
-        "the fx agent title confirms the runtime"
+        "an OSC 7501 report with app=fx confirms the runtime"
     );
     host.stop(&session, None).unwrap();
 }
