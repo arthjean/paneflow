@@ -337,6 +337,7 @@ fn finished_manifest(
         generation_started_at_ms: None,
         declared_status: None,
         program_status_capable: false,
+        program_status_reported: false,
         runtime: None,
         final_output: None,
         program_resume: Default::default(),
@@ -385,6 +386,7 @@ fn summary_at(workspace: Option<&WorkspaceId>, live: bool, updated_at_ms: u64) -
             generation_started_at_ms: None,
             declared_status: None,
             program_status_capable: false,
+            program_status_reported: false,
             runtime: None,
             final_output: None,
             program_resume: Default::default(),
@@ -1412,6 +1414,7 @@ fn unverified_record(host: &SessionHost, reason: &str) -> SessionId {
         generation_started_at_ms: None,
         declared_status: None,
         program_status_capable: false,
+        program_status_reported: false,
         runtime: None,
         final_output: None,
         program_resume: Default::default(),
@@ -1741,6 +1744,7 @@ fn unlaunched_record(host: &SessionHost, session: &SessionId) -> SessionRecord {
         generation_started_at_ms: None,
         declared_status: None,
         program_status_capable: false,
+        program_status_reported: false,
         runtime: None,
         final_output: None,
         program_resume: Default::default(),
@@ -3062,7 +3066,7 @@ fn a_program_exit_retires_its_declared_blocker_everywhere_it_is_published() {
         app: String::new(),
         title: String::new(),
         message: message.to_string(),
-        turns: 0,
+        ..crate::program_status::DeclaredStatus::default()
     };
     host.commit_scan(&target, |record| {
         record.declared_status = Some(declared("blocked", "Apply?"));

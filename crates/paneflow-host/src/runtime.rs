@@ -123,7 +123,10 @@ pub struct ViewportScan {
     pub progress: Option<&'static str>,
     pub program_status: Option<ghostty::ProgramStatusReport>,
     pub program_turns: u64,
+    pub program_finished: u64,
+    pub program_errors: u64,
     pub program_status_capable: bool,
+    pub program_status_reported: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -864,8 +867,6 @@ struct Session {
     cell: CellSize,
     title: Option<String>,
     progress: Option<&'static str>,
-    program_status: crate::program_status::ProgramStatusRecords,
-    program_status_capable: bool,
     resume_origin: Option<crate::program_resume::PaneOrigin>,
     pty_wired: bool,
     reader_eof: bool,
@@ -1179,8 +1180,6 @@ fn start(
         cell,
         title: None,
         progress: None,
-        program_status: crate::program_status::ProgramStatusRecords::default(),
-        program_status_capable: false,
         resume_origin,
         pty_wired: false,
         reader_eof: false,
@@ -1428,9 +1427,6 @@ impl Session {
         for event in terminal.drain_events() {
             match event {
                 ghostty::BackendEvent::WritePty(bytes) => {
-                    if answers_program_status_query(&bytes) {
-                        self.program_status_capable = true;
-                    }
                     if let Err(error) = write_pty(&mut self.writer, &self.shared, bytes) {
                         log::debug!("paneflow-host: terminal reply to the PTY failed: {error}");
                     }
@@ -1448,32 +1444,15 @@ impl Session {
                 ghostty::BackendEvent::Progress(report) => {
                     self.progress = progress_wire(report.state);
                 }
-                ghostty::BackendEvent::ProgramStatus(report) => {
-                    self.program_status.apply(report);
-                    self.program_status_capable = true;
-                }
                 ghostty::BackendEvent::SemanticPrompt { kind, .. } => {
                     if kind == ghostty::SemanticPromptKind::PromptStart {
-                        self.program_status.release_finished_program();
-                        self.program_status_capable = false;
                         crate::viewport_scan::note_prompt_start();
                     }
                 }
                 ghostty::BackendEvent::Reset => {
-                    self.program_status.clear();
                     self.progress = None;
                     self.title = None;
                     (self.observer)(RuntimeNotice::Title(String::new()));
-                }
-                ghostty::BackendEvent::ProgramStatusOverflow {
-                    dropped_events,
-                    dropped_bytes,
-                } => {
-                    log::warn!(
-                        "paneflow-host: {dropped_events} program status event(s) ({dropped_bytes} bytes) exceeded the pending budget; every declared status and the progress were cleared"
-                    );
-                    self.program_status.clear();
-                    self.progress = None;
                 }
                 ghostty::BackendEvent::ClipboardStore(_)
                 | ghostty::BackendEvent::DesktopNotification { .. } => {}
@@ -1502,7 +1481,13 @@ impl Session {
             }
         }
         if self.exit.is_some() {
-            self.program_status.release_finished_program();
+            self.release_finished_program();
+        }
+    }
+
+    fn release_finished_program(&mut self) {
+        if let Some(terminal) = self.terminal.as_mut() {
+            terminal.program_status_mut().release_finished_program();
         }
     }
 
@@ -1576,8 +1561,10 @@ impl Session {
                     self.shared
                         .input_at_ms
                         .store(crate::manifest::now_ms(), Ordering::Release);
-                    if origin == InputOrigin::Typed {
-                        self.program_status.acknowledge_seen();
+                    if origin == InputOrigin::Typed
+                        && let Some(terminal) = self.terminal.as_mut()
+                    {
+                        terminal.program_status_mut().acknowledge_input();
                     }
                 }
                 let _ = reply.send(result);
@@ -1615,18 +1602,22 @@ impl Session {
 
     fn viewport_scan(&mut self) -> Result<ViewportScan, RuntimeError> {
         let foreground_process_group = self.foreground_process_group();
-        if self.terminal.is_none() {
+        let Some(terminal) = self.terminal.as_ref() else {
             return Err(RuntimeError::NotLive);
-        }
+        };
+        let records = terminal.program_status();
         Ok(ViewportScan {
             foreground_process_group,
             cols: self.cols,
             rows: self.rows,
             title: self.title.clone(),
-            progress: self.progress,
-            program_status: self.program_status.published(),
-            program_turns: self.program_status.turns(),
-            program_status_capable: self.program_status_capable,
+            progress: self.progress.filter(|_| !records.has_reported()),
+            program_status: records.published(),
+            program_turns: records.turns(),
+            program_finished: records.finished(),
+            program_errors: records.errors(),
+            program_status_capable: records.is_capable(),
+            program_status_reported: records.has_reported(),
         })
     }
 
@@ -1799,7 +1790,7 @@ impl Session {
         #[cfg(target_os = "macos")]
         self.process_tree.root_reaped();
         self.exit = Some(outcome.clone());
-        self.program_status.release_finished_program();
+        self.release_finished_program();
         if self.descendants_unresolved == 0 {
             self.shared.set_unverified(None);
         } else {
@@ -2168,12 +2159,6 @@ fn note_bell(rang_at: &AtomicU64, now_ms: u64) -> bool {
 
 fn is_user_input(bytes: &[u8]) -> bool {
     !matches!(bytes, b"\x1b[I" | b"\x1b[O")
-}
-
-const PROGRAM_STATUS_QUERY_ANSWER: &[u8] = b"\x1b]7501;?";
-
-fn answers_program_status_query(bytes: &[u8]) -> bool {
-    bytes.starts_with(PROGRAM_STATUS_QUERY_ANSWER)
 }
 
 #[cfg(test)]
@@ -2730,6 +2715,12 @@ mod tests {
         (session, messages, replies)
     }
 
+    impl Session {
+        fn records(&self) -> std::cell::Ref<'_, ghostty::program_status::ProgramStatusRecords> {
+            self.terminal.as_ref().expect("terminal").program_status()
+        }
+    }
+
     fn scanned_status(session: &mut Session) -> Option<(ghostty::ProgramStatusState, String)> {
         session
             .viewport_scan()
@@ -2767,7 +2758,6 @@ mod tests {
         let answers: Vec<Vec<u8>> = replies.try_iter().collect();
         assert_eq!(answers.len(), 1, "{answers:?}");
         assert!(answers[0].starts_with(b"\x1b]7501;?:states="));
-        assert!(answers_program_status_query(&answers[0]));
         assert!(scanned_capability(&mut session));
     }
 
@@ -2782,8 +2772,6 @@ mod tests {
             Vec::<Vec<u8>>::new()
         );
         assert!(!scanned_capability(&mut session));
-        assert!(!answers_program_status_query(b"echo 7501"));
-        assert!(!answers_program_status_query(b"\x1b[6n"));
     }
 
     #[test]
@@ -2802,14 +2790,14 @@ mod tests {
         session.feed(b"\x1b]7501;?\x1b\\\x1b]7501;state=working\x1b\\");
 
         session.feed(b"\x1bc");
-        assert!(session.program_status.is_empty());
+        assert!(session.records().is_empty());
         assert!(scanned_capability(&mut session), "RIS keeps the capability");
 
         session.feed(b"\x1b]7501;state=working\x1b\\");
         let (reply, reset) = sync_channel(1);
         session.handle(Command::Reset(reply));
         assert_eq!(reset.recv().expect("reply"), Ok(()));
-        assert!(session.program_status.is_empty());
+        assert!(session.records().is_empty());
         assert!(scanned_capability(&mut session), "a manual reset keeps it");
 
         session.feed(b"\x1b[H\x1b[2J\x1b[3J\x1b]7501;state=clear\x1b\\");
@@ -2876,7 +2864,7 @@ mod tests {
 
     fn record_states(session: &Session) -> Vec<(String, ghostty::ProgramStatusState)> {
         let mut states: Vec<_> = session
-            .program_status
+            .records()
             .reports()
             .map(|report| (report.id.clone(), report.state))
             .collect();
@@ -2901,7 +2889,7 @@ mod tests {
     fn a_program_exit_releases_working_blocked_and_idle_but_keeps_done_and_error() {
         let (mut session, _messages, _replies) = status_session();
         session.feed(EVERY_DECLARED_STATE);
-        assert_eq!(session.program_status.len(), 5);
+        assert_eq!(session.records().len(), 5);
 
         session.record_exit(ExitOutcome {
             code: 0,
@@ -2967,7 +2955,7 @@ mod tests {
         let (mut session, _messages, _replies) = status_session();
         session.feed(b"\x1b]7501;state=done:id=build\x1b\\\x1b]7501;state=clear\x1b\\");
 
-        assert!(session.program_status.is_empty());
+        assert!(session.records().is_empty());
         assert_eq!(scanned_status(&mut session), None);
     }
 
@@ -2987,10 +2975,11 @@ mod tests {
 
     fn assert_reset_to_defaults(session: &mut Session, titles: &Mutex<Vec<String>>) {
         let scan = session.viewport_scan().expect("scan");
+        assert_eq!(session.progress, None);
         assert_eq!(scan.progress, None);
         assert_eq!(scan.program_status, None);
         assert_eq!(scan.title, None);
-        assert!(session.program_status.is_empty());
+        assert!(session.records().is_empty());
         assert_eq!(
             titles.lock().unwrap().as_slice(),
             ["vim notes.md".to_string(), String::new()],
@@ -3004,7 +2993,8 @@ mod tests {
         let (mut session, _messages, _replies) = status_session_observed(observer);
         session.feed(TITLED_WORKING_PROGRAM);
         let scan = session.viewport_scan().expect("scan");
-        assert_eq!(scan.progress, Some("indeterminate"));
+        assert_eq!(session.progress, Some("indeterminate"));
+        assert_eq!(scan.progress, None, "OSC 9;4 stops once OSC 7501 arrived");
         assert_eq!(scan.title.as_deref(), Some("vim notes.md"));
         assert!(scan.program_status.is_some());
 
@@ -3018,7 +3008,7 @@ mod tests {
         let (observer, titles) = observed_titles();
         let (mut session, _messages, _replies) = status_session_observed(observer);
         session.feed(TITLED_WORKING_PROGRAM);
-        assert!(session.program_status.current().is_some());
+        assert!(session.records().current().is_some());
 
         let (reply, reset) = sync_channel(1);
         session.handle(Command::Reset(reply));
@@ -3081,51 +3071,104 @@ mod tests {
             paced.feed(report);
         }
 
-        assert!(!burst.program_status.is_empty());
+        assert!(!burst.records().is_empty());
         assert_eq!(record_states(&burst), record_states(&paced));
-        assert_eq!(
-            burst.program_status.current(),
-            paced.program_status.current()
-        );
+        assert_eq!(burst.records().current(), paced.records().current());
     }
 
-    #[test]
-    fn a_status_overflow_clears_every_record_and_the_progress() {
-        let (mut session, _messages, _replies) = status_session();
-        let message = "eHh4".repeat(500);
-        let mut flood = b"\x1b]9;4;3\x07\x1b]7501;state=done:id=kept\x07".to_vec();
-        for index in 0..400 {
-            flood.extend_from_slice(
-                format!("\x1b]7501;state=working:id=job{index}:msg={message}\x07").as_bytes(),
-            );
-        }
-
-        session.feed(&flood);
-
-        assert!(session.program_status.is_empty());
-        let scan = session.viewport_scan().expect("scan");
-        assert_eq!(scan.progress, None);
-        assert_eq!(scan.program_status, None);
-    }
-
-    #[test]
-    fn a_report_that_follows_an_overflow_never_outlives_the_report_it_lost() {
-        let (mut session, _messages, _replies) = status_session();
+    fn flood_of_b() -> Vec<u8> {
         let message = "eHh4".repeat(500);
         let mut flood = Vec::new();
-        for index in 0..400 {
+        while flood.len() < 2 * 256 * 1024 {
             flood.extend_from_slice(
-                format!("\x1b]7501;state=working:id=job{index}:msg={message}\x07").as_bytes(),
+                format!("\x1b]7501;state=working:id=b:msg={message}\x07").as_bytes(),
             );
         }
-        flood.extend_from_slice(b"\x1b]7501;state=working:id=late\x07");
-        flood.extend_from_slice(
-            format!("\x1b]7501;state=done:id=late:msg={message}\x07").as_bytes(),
+        flood.extend_from_slice(b"\x1b]7501;state=blocked:id=b:msg=TGFzdA==\x07");
+        flood
+    }
+
+    #[test]
+    fn done_and_error_survive_a_flood_of_another_id_in_one_write() {
+        let (mut session, _messages, _replies) = status_session();
+        session
+            .feed(b"\x1b]9;4;1;40\x07\x1b]7501;state=done:id=a\x07\x1b]7501;state=error:id=e\x07");
+        let progress = session.progress;
+        assert!(progress.is_some());
+
+        session.feed(&flood_of_b());
+
+        assert_eq!(
+            record_states(&session),
+            vec![
+                ("a".into(), ghostty::ProgramStatusState::Done),
+                ("b".into(), ghostty::ProgramStatusState::Blocked),
+                ("e".into(), ghostty::ProgramStatusState::Error),
+            ]
+        );
+        assert_eq!(
+            session.records().get("b").map(|b| b.message.clone()),
+            Some("Last".to_string())
+        );
+        assert_eq!(
+            session.progress, progress,
+            "a flood never clears the progress"
         );
 
-        session.feed(&flood);
+        session.feed(b"\x1bc");
+        assert!(session.records().is_empty());
+    }
 
-        assert_eq!(record_states(&session), Vec::new());
+    #[test]
+    fn two_errors_between_two_scans_raise_the_error_count_by_two() {
+        let (mut session, _messages, _replies) = status_session();
+        let before = session.viewport_scan().expect("scan").program_errors;
+
+        session.feed(b"\x1b]7501;state=error\x07\x1b]7501;state=error\x07");
+
+        let scan = session.viewport_scan().expect("scan");
+        assert_eq!(scan.program_errors, before + 2);
+        assert_eq!(scan.program_finished, 0);
+    }
+
+    #[test]
+    fn a_turn_between_two_scans_is_counted_once_as_finished() {
+        let (mut session, _messages, _replies) = status_session();
+
+        session.feed(b"\x1b]7501;state=working\x07\x1b]7501;state=done\x07");
+
+        let scan = session.viewport_scan().expect("scan");
+        assert_eq!((scan.program_turns, scan.program_finished), (1, 1));
+    }
+
+    fn scanned_progress(session: &mut Session) -> Option<&'static str> {
+        session.viewport_scan().expect("scan").progress
+    }
+
+    #[test]
+    fn progress_stops_after_a_status_report_until_a_full_reset() {
+        let (mut session, _messages, _replies) = status_session();
+        let reported = |session: &mut Session| {
+            session
+                .viewport_scan()
+                .expect("scan")
+                .program_status_reported
+        };
+        session.feed(b"\x1b]9;4;1;40\x07");
+        assert!(scanned_progress(&mut session).is_some());
+        assert!(!reported(&mut session));
+
+        session.feed(b"\x1b]7501;state=working\x07\x1b]133;A\x07\x1b]9;4;1;40\x07");
+        assert!(
+            session.records().is_empty(),
+            "the prompt cleared the record"
+        );
+        assert_eq!(scanned_progress(&mut session), None);
+        assert!(reported(&mut session), "the desktop chip reads this latch");
+
+        session.feed(b"\x1bc\x1b]9;4;1;40\x07");
+        assert!(scanned_progress(&mut session).is_some());
+        assert!(!reported(&mut session));
     }
 
     #[test]
@@ -3137,8 +3180,8 @@ mod tests {
         }
 
         assert_eq!(
-            session.program_status.len(),
-            crate::program_status::MAX_PROGRAM_STATUS_RECORDS
+            session.records().len(),
+            ghostty::program_status::MAX_PROGRAM_STATUS_RECORDS
         );
         assert!(started.elapsed() < Duration::from_secs(10));
         assert_eq!(

@@ -195,6 +195,8 @@ pub struct AgentSnapshotEntry {
     #[serde(default)]
     pub program_status_capable: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub program_status_reported: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub sandboxed: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub sandbox_unix_scope: bool,

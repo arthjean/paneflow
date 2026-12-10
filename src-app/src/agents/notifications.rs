@@ -105,19 +105,47 @@ impl DesktopNotification {
         message: Option<&str>,
         space: Option<&str>,
     ) -> Self {
+        Self::attention_for(
+            &format!("{runtime_label} needs input"),
+            workspace_title,
+            pane_title,
+            message,
+            space,
+        )
+    }
+
+    pub(crate) fn failed_for(
+        runtime_label: &str,
+        workspace_title: &str,
+        pane_title: Option<&str>,
+        message: Option<&str>,
+        space: Option<&str>,
+    ) -> Self {
+        Self::attention_for(
+            &format!("{runtime_label} failed"),
+            workspace_title,
+            pane_title,
+            message,
+            space,
+        )
+    }
+
+    fn attention_for(
+        headline: &str,
+        workspace_title: &str,
+        pane_title: Option<&str>,
+        message: Option<&str>,
+        space: Option<&str>,
+    ) -> Self {
         let workspace = notification_detail(workspace_title);
         let pane = pane_title
             .and_then(notification_detail)
             .filter(|pane| Some(pane) != workspace.as_ref());
         Self {
             summary: match (pane, workspace) {
-                (Some(pane), Some(workspace)) => {
-                    format!("{runtime_label} needs input in {pane} ({workspace})")
-                }
-                (Some(origin), None) | (None, Some(origin)) => {
-                    format!("{runtime_label} needs input in {origin}")
-                }
-                (None, None) => format!("{runtime_label} needs input"),
+                (Some(pane), Some(workspace)) => format!("{headline} in {pane} ({workspace})"),
+                (Some(origin), None) | (None, Some(origin)) => format!("{headline} in {origin}"),
+                (None, None) => headline.to_string(),
             },
             body: attention_notification_body(workspace_title, message, space),
             urgency: DesktopNotificationUrgency::Critical,

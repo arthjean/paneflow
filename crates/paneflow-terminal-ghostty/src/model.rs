@@ -507,7 +507,6 @@ pub enum BackendEvent {
     Title(String),
     WorkingDirectory(String),
     Progress(ProgressReport),
-    ProgramStatus(ProgramStatusReport),
     SemanticPrompt {
         kind: SemanticPromptKind,
         prompt_kind: PromptKind,
@@ -529,10 +528,6 @@ pub enum BackendEvent {
         bytes: usize,
     },
     EffectsOverflow {
-        dropped_events: usize,
-        dropped_bytes: usize,
-    },
-    ProgramStatusOverflow {
         dropped_events: usize,
         dropped_bytes: usize,
     },

@@ -13,7 +13,6 @@ crates/paneflow-host/src/host/tests.rs checkpoint_staging_admits_two_captures_an
 crates/paneflow-host/src/host/tests.rs host_status_bounds_the_memory_reads_of_sixty_four_silent_sessions 1
 crates/paneflow-host/src/host/tests.rs shutdown_deadline_is_shared_by_stalled_stops_and_keeps_inspection_responsive 2
 crates/paneflow-host/src/persistence.rs a_metadata_write_starts_within_the_flush_bound 1
-crates/paneflow-host/src/program_status.rs ten_thousand_distinct_ids_stay_bounded_and_fast 1
 crates/paneflow-host/src/runtime.rs a_child_that_stops_reading_its_input_never_starves_the_control_path 2
 crates/paneflow-host/src/runtime.rs a_short_lived_descendant_is_discovered_within_a_second_of_its_output 1
 crates/paneflow-host/src/runtime.rs ten_thousand_distinct_status_ids_keep_the_host_bounded 1

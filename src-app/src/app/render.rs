@@ -201,7 +201,6 @@ impl Render for PaneFlowApp {
         crate::work_counters::count(&crate::work_counters::ROOT_RENDERS);
         startup_trace::on_app_render(window);
         let sidebar_view = self.sidebar_view(cx);
-        self.acknowledge_seen_declared_errors(cx);
         crate::terminal::link_fallback::sync_workspace_roots(
             self.workspaces
                 .iter()

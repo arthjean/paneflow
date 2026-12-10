@@ -1602,12 +1602,11 @@ mod tests {
         assert!(
             !events.iter().any(|event| matches!(
                 event,
-                ghostty::BackendEvent::WritePty(_)
-                    | ghostty::BackendEvent::ProgramStatus(_)
-                    | ghostty::BackendEvent::SemanticPrompt { .. }
+                ghostty::BackendEvent::WritePty(_) | ghostty::BackendEvent::SemanticPrompt { .. }
             )),
             "{events:?}"
         );
+        assert!(terminal.program_status().is_empty());
     }
 
     #[test]

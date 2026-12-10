@@ -1051,6 +1051,7 @@ impl SessionHost {
                     generation_started_at_ms: summary.manifest.generation_started_at_ms,
                     declared_status: summary.manifest.declared_status,
                     program_status_capable: summary.manifest.program_status_capable,
+                    program_status_reported: summary.manifest.program_status_reported,
                     observed_runtime: summary
                         .manifest
                         .runtime
@@ -1526,6 +1527,7 @@ impl SessionHost {
             generation_started_at_ms: Some(created),
             declared_status: None,
             program_status_capable: false,
+            program_status_reported: false,
             runtime: None,
             final_output: None,
             program_resume: Default::default(),
@@ -1823,6 +1825,7 @@ impl SessionHost {
             guard.generation_started_at_ms = Some(now_ms());
             guard.declared_status = None;
             guard.program_status_capable = false;
+            guard.program_status_reported = false;
             guard.runtime = None;
             guard.host_protocol_version = HOST_PROTOCOL_VERSION;
             guard.host_build_id = crate::protocol::host_build_id();

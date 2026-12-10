@@ -96,6 +96,7 @@ fn still_running(home: &Path, session: &SessionId, workspace: &WorkspaceId) {
         generation_started_at_ms: Some(1),
         declared_status: None,
         program_status_capable: false,
+        program_status_reported: false,
         runtime: None,
         final_output: None,
         program_resume: Default::default(),

@@ -60,8 +60,6 @@ pub struct Detection {
     pub process_aliases: Vec<String>,
     pub script_path_signatures: Vec<String>,
     #[serde(default)]
-    pub title_prefix: Option<String>,
-    #[serde(default)]
     pub status_app: Option<String>,
 }
 
@@ -457,11 +455,10 @@ fn validate(descriptors: &[LocatedDescriptor]) -> Result<(), String> {
                     ));
                 }
                 if CONTESTED_ALIASES.contains(&alias.as_str())
-                    && runtime.detection.title_prefix.is_none()
                     && runtime.detection.status_app.is_none()
                 {
                     errors.push(format!(
-                        "{}: {field} alias '{alias}' is also the name of another program and requires detection.title_prefix or detection.status_app to confirm the runtime from its terminal title or its OSC 7501 app",
+                        "{}: {field} alias '{alias}' is also the name of another program and requires detection.status_app to confirm the runtime from its OSC 7501 app",
                         path.display()
                     ));
                 }
@@ -476,17 +473,6 @@ fn validate(descriptors: &[LocatedDescriptor]) -> Result<(), String> {
                     }
                 }
             }
-        }
-        if runtime
-            .detection
-            .title_prefix
-            .as_deref()
-            .is_some_and(|prefix| prefix.trim().is_empty())
-        {
-            errors.push(format!(
-                "{}: detection.title_prefix must not be blank",
-                path.display()
-            ));
         }
         if runtime
             .detection
@@ -1127,11 +1113,10 @@ pub fn generate_catalog(descriptors: &[LocatedDescriptor]) -> Result<String, Str
             option_string(runtime.display.status_since.as_deref())
         ));
         output.push_str(&format!(
-            "detection: RuntimeDetection {{ command_aliases: &{}, process_aliases: &{}, script_path_signatures: &{}, title_prefix: {}, status_app: {} }},\n",
+            "detection: RuntimeDetection {{ command_aliases: &{}, process_aliases: &{}, script_path_signatures: &{}, status_app: {} }},\n",
             strings(&runtime.detection.command_aliases),
             strings(&runtime.detection.process_aliases),
             strings(&runtime.detection.script_path_signatures),
-            option_string(runtime.detection.title_prefix.as_deref()),
             option_string(runtime.detection.status_app.as_deref())
         ));
         output.push_str(&format!(
@@ -2400,43 +2385,18 @@ command = "{alias}"
     }
 
     #[test]
-    fn a_contested_alias_is_refused_unless_a_title_prefix_confirms_the_runtime() {
+    fn a_descriptor_that_declares_a_title_prefix_is_refused_naming_the_key() {
         let temp = tempfile::TempDir::new().unwrap();
-        write_runtime(
-            temp.path(),
-            "alpha",
-            &descriptor("alpha", "com.example.alpha", "fx"),
-        );
-        let error = discover_and_validate(temp.path()).unwrap_err();
-        assert!(
-            error.contains(
-                "alias 'fx' is also the name of another program and requires detection.title_prefix"
-            ),
-            "{error}"
-        );
-
-        let confirmed = descriptor("alpha", "com.example.alpha", "fx").replace(
+        let titled = descriptor("alpha", "com.example.alpha", "fx").replace(
             "script_path_signatures = []",
-            "script_path_signatures = []\ntitle_prefix = \"fx v\"",
+            "script_path_signatures = []\ntitle_prefix = \"fx v\"\nstatus_app = \"fx\"",
         );
-        write_runtime(temp.path(), "alpha", &confirmed);
-        let descriptors = discover_and_validate(temp.path()).unwrap();
-        let generated = generate_catalog(&descriptors).unwrap();
-        assert!(
-            generated.contains("title_prefix: Some(\"fx v\")"),
-            "{generated}"
-        );
+        write_runtime(temp.path(), "alpha", &titled);
 
-        write_runtime(
-            temp.path(),
-            "alpha",
-            &confirmed.replace("title_prefix = \"fx v\"", "title_prefix = \" \""),
-        );
         let error = discover_and_validate(temp.path()).unwrap_err();
-        assert!(
-            error.contains("detection.title_prefix must not be blank"),
-            "{error}"
-        );
+
+        assert!(error.contains("alpha"), "{error}");
+        assert!(error.contains("title_prefix"), "{error}");
     }
 
     #[test]
@@ -2450,7 +2410,7 @@ command = "{alias}"
         let descriptors = discover_and_validate(temp.path()).unwrap();
         let generated = generate_catalog(&descriptors).unwrap();
         assert!(
-            generated.contains("title_prefix: None, status_app: Some(\"fx\")"),
+            generated.contains("status_app: Some(\"fx\")"),
             "{generated}"
         );
 
@@ -2461,10 +2421,7 @@ command = "{alias}"
         );
         let error = discover_and_validate(temp.path()).unwrap_err();
         assert!(error.contains("alpha"), "{error}");
-        assert!(
-            error.contains("detection.title_prefix or detection.status_app"),
-            "{error}"
-        );
+        assert!(error.contains("requires detection.status_app"), "{error}");
 
         for invalid in ["", "f x", "fx/cli", "fx;", "é"] {
             write_runtime(

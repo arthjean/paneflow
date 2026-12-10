@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use crate::PaneFlowApp;
 use crate::agent_launcher::TerminalAgent;
 use crate::ai_types::{AgentSession, AgentStateSource};
+use crate::app::declared_status::NotificationKind;
 
 const CLIENT_NAME: &str = "paneflow-desktop";
 const FRAME_QUEUE_SLOTS: usize = 512;
@@ -67,6 +68,7 @@ pub(crate) struct HostAgentRow {
     pub(crate) provider_session_id: Option<String>,
     pub(crate) declared_status: Option<paneflow_host::program_status::DeclaredStatus>,
     pub(crate) program_status_capable: bool,
+    pub(crate) program_status_reported: bool,
 }
 
 #[derive(Default)]
@@ -79,6 +81,7 @@ pub(crate) struct HostAgentView {
     disconnect_reason: Option<String>,
     applied_snapshot: Option<(Vec<Value>, Vec<String>)>,
     pub(crate) declared_watch: crate::app::declared_status::DeclaredWatch,
+    pub(crate) notification_limiter: crate::app::declared_status::NotificationLimiter,
 }
 
 impl HostAgentView {
@@ -147,6 +150,7 @@ impl HostAgentView {
 pub(crate) enum WorkerNotificationKind {
     Finished,
     NeedsInput,
+    Errored,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -162,6 +166,7 @@ impl WorkerNotification {
         let kind = match notify.get("kind").and_then(Value::as_str)? {
             "finished" => WorkerNotificationKind::Finished,
             "needs_input" => WorkerNotificationKind::NeedsInput,
+            "errored" => WorkerNotificationKind::Errored,
             _ => return None,
         };
         Some(Self {
@@ -199,6 +204,7 @@ fn row_from_event(session: &SessionId, frame: &Value) -> Option<HostAgentRow> {
         "unread": frame.get("unread").cloned().unwrap_or(Value::Null),
         "declared_status": frame.get("declared_status").cloned().unwrap_or(Value::Null),
         "program_status_capable": frame.get("program_status_capable").cloned().unwrap_or(Value::Null),
+        "program_status_reported": frame.get("program_status_reported").cloned().unwrap_or(Value::Null),
     }))
 }
 
@@ -288,6 +294,10 @@ pub(crate) fn row_from_snapshot(entry: &Value) -> Option<HostAgentRow> {
             .get("program_status_capable")
             .and_then(Value::as_bool)
             .unwrap_or_default(),
+        program_status_reported: entry
+            .get("program_status_reported")
+            .and_then(Value::as_bool)
+            .unwrap_or_default(),
     })
 }
 
@@ -357,12 +367,18 @@ fn projected_session(
     } else {
         AgentStateSource::Terminal
     };
-    session.active_tool_name = row.active_tool_name.clone();
-    session.message = row.message.clone();
-    session.last_result = row.last_result.clone();
+    session.active_tool_name = None;
+    session.message = row
+        .declared_status
+        .as_ref()
+        .and_then(|declared| crate::app::declared_status::one_line(&declared.message));
     session.last_event_at_ms = row.last_event_at_ms;
     session.state_seq = row.state_seq;
     session.program_status_capable = row.program_status_capable;
+    session.reported_done = row
+        .declared_status
+        .as_ref()
+        .is_some_and(|declared| declared.state == "done");
     session.surface_id = Some(surface_id);
     session.waiting_since =
         (state == AgentState::WaitingForInput).then(|| waiting_since_instant(row.waiting_since_ms));
@@ -853,6 +869,18 @@ impl PaneFlowApp {
         surface_id: u64,
         cx: &mut Context<Self>,
     ) {
+        let kind = match decision.kind {
+            WorkerNotificationKind::Finished => NotificationKind::Finished,
+            WorkerNotificationKind::NeedsInput => NotificationKind::NeedsInput,
+            WorkerNotificationKind::Errored => NotificationKind::Errored,
+        };
+        if !self
+            .host_agents
+            .notification_limiter
+            .allow(surface_id, kind, std::time::Instant::now())
+        {
+            return;
+        }
         let visible = self.surfaces_under_user_eye(workspace_id, cx);
         let pane_title = self.surface_pane_title(surface_id, cx);
         let config = self.cached_config.clone();
@@ -885,6 +913,15 @@ impl PaneFlowApp {
             }
             WorkerNotificationKind::NeedsInput => {
                 crate::agents::notifications::DesktopNotification::needs_input_for(
+                    &decision.runtime_label,
+                    &workspace.title,
+                    pane_title.as_deref(),
+                    decision.body.as_deref(),
+                    space,
+                )
+            }
+            WorkerNotificationKind::Errored => {
+                crate::agents::notifications::DesktopNotification::failed_for(
                     &decision.runtime_label,
                     &workspace.title,
                     pane_title.as_deref(),
@@ -1369,7 +1406,7 @@ mod tests {
                 app: "terraform".to_string(),
                 title: String::new(),
                 message: "Apply the plan?".to_string(),
-                turns: 0,
+                ..Default::default()
             },
         });
         worker.apply_core_snapshot(&[host_row]);
@@ -1477,10 +1514,13 @@ mod tests {
         assert_eq!(projected.state, AgentState::WaitingForInput);
         assert_eq!(projected.source, AgentStateSource::Hook);
         assert_eq!(
-            projected.active_tool_name.as_deref(),
-            Some("AskUserQuestion")
+            projected.active_tool_name, None,
+            "a hook's tool name never reaches the row"
         );
-        assert_eq!(projected.message.as_deref(), Some("Pick one"));
+        assert_eq!(
+            projected.message, None,
+            "only the record's msg reaches the row"
+        );
         assert_eq!(projected.last_event_at_ms, Some(2));
     }
 

@@ -459,7 +459,7 @@ pub(crate) unsafe extern "C" fn program_status(
     unsafe {
         with_state(userdata, |state| {
             if let Some(report) = program_status_report(report) {
-                state.push(BackendEvent::ProgramStatus(report));
+                state.apply_program_status(report);
             }
         });
     }
@@ -683,6 +683,69 @@ mod tests {
             len: oversized.len(),
         };
         assert!(unsafe { program_status_report(&report) }.is_none());
+    }
+
+    fn ghostty_string(text: &str) -> sys::GhosttyString {
+        sys::GhosttyString {
+            ptr: text.as_ptr(),
+            len: text.len(),
+        }
+    }
+
+    fn delivered_through_the_callback(id: &str, app: &str, title: &str, message: &str) -> bool {
+        let state = unsafe {
+            CallbackState::new(
+                WindowSize::new(80, 24, 8, 16).unwrap(),
+                ColorScheme::Dark,
+                std::ptr::null(),
+            )
+        }
+        .unwrap();
+        let mut report =
+            status_report(sys::GhosttyProgramStatusState_GHOSTTY_PROGRAM_STATUS_STATE_DONE);
+        report.id = ghostty_string(id);
+        report.app = ghostty_string(app);
+        report.title = ghostty_string(title);
+        report.message = ghostty_string(message);
+        unsafe {
+            program_status(
+                std::ptr::null_mut(),
+                (&state as *const CallbackState).cast_mut().cast(),
+                &report,
+            );
+        }
+        !state.program_status().is_empty()
+    }
+
+    #[test]
+    fn the_callback_drops_whole_every_report_an_engine_could_pass_against_r1() {
+        let segment = "s".repeat(32);
+        let cases: [(&str, String, String, String, String); 9] = [
+            ("id segment of 33 bytes", "s".repeat(33), String::new(), String::new(), String::new()),
+            ("id of 9 levels", "a/b/c/d/e/f/g/h/i".into(), String::new(), String::new(), String::new()),
+            ("id of 129 bytes", format!("{segment}/{segment}/{segment}/{segment}/"), String::new(), String::new(), String::new()),
+            ("id with an empty segment", "a//b".into(), String::new(), String::new(), String::new()),
+            ("app of 33 bytes", String::new(), "a".repeat(33), String::new(), String::new()),
+            ("app with a space", String::new(), "a b".into(), String::new(), String::new()),
+            ("title of 193 bytes", String::new(), String::new(), "t".repeat(193), String::new()),
+            ("msg of 2049 bytes", String::new(), String::new(), String::new(), "m".repeat(2049)),
+            ("msg with U+0007", String::new(), String::new(), String::new(), "a\u{7}b".into()),
+        ];
+        let passed: Vec<&str> = cases
+            .iter()
+            .filter(|(_, id, app, title, message)| {
+                delivered_through_the_callback(id, app, title, message)
+            })
+            .map(|(name, ..)| *name)
+            .collect();
+        assert!(passed.is_empty(), "the callback kept: {passed:?}");
+
+        assert!(delivered_through_the_callback(
+            &format!("{segment}/{segment}/{segment}/{}", "s".repeat(29)),
+            &"a".repeat(32),
+            &"t".repeat(192),
+            &"m".repeat(2048),
+        ));
     }
 
     #[test]

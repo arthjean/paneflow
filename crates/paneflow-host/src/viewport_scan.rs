@@ -8,7 +8,7 @@ use paneflow_terminal_ghostty::ProgramStatusReport;
 use crate::host::{ScanTarget, SessionHost};
 use crate::manifest::HostedSessionRuntime;
 use crate::process::ProcessIdentity;
-use crate::program_status::DeclaredStatus;
+use crate::program_status::{DeclaredStatus, ReportCounts};
 use crate::runtime::ViewportScan;
 use crate::runtime_observer::{ForegroundCache, ForegroundRuntime, RuntimeObservation};
 
@@ -21,6 +21,7 @@ const OBSERVATION_SETTLE: Duration = Duration::from_millis(1_500);
 pub struct ViewportTracker {
     declared_status: Option<DeclaredStatus>,
     program_status_capable: bool,
+    program_status_reported: bool,
     scanned_input_at_ms: Option<u64>,
     scanned_resets: u64,
     observation: Option<RuntimeObservation>,
@@ -34,8 +35,9 @@ pub struct ViewportTracker {
 pub struct ScreenView<'a> {
     pub title: Option<&'a str>,
     pub program_status: Option<&'a ProgramStatusReport>,
-    pub program_turns: u64,
+    pub program_counts: ReportCounts,
     pub program_status_capable: bool,
+    pub program_status_reported: bool,
 }
 
 impl<'a> ScreenView<'a> {
@@ -43,8 +45,13 @@ impl<'a> ScreenView<'a> {
         Self {
             title: scan.title.as_deref(),
             program_status: scan.program_status.as_ref(),
-            program_turns: scan.program_turns,
+            program_counts: ReportCounts {
+                turns: scan.program_turns,
+                finished: scan.program_finished,
+                errors: scan.program_errors,
+            },
             program_status_capable: scan.program_status_capable,
+            program_status_reported: scan.program_status_reported,
         }
     }
 }
@@ -53,6 +60,7 @@ impl<'a> ScreenView<'a> {
 pub struct ViewportEdges {
     pub declared_status: Option<DeclaredStatus>,
     pub program_status_capable: bool,
+    pub program_status_reported: bool,
     pub observed_runtime: Option<RuntimeObservation>,
     pub write_due: bool,
 }
@@ -119,7 +127,7 @@ impl ViewportTracker {
             .map(|report| report.app.as_str())
             .filter(|app| !app.is_empty());
         let observation = observation.filter(|observed| {
-            observed.confirmed_by(view.title, status_app)
+            observed.confirmed_by(status_app)
                 || self
                     .observation
                     .as_ref()
@@ -127,19 +135,22 @@ impl ViewportTracker {
         });
         let declared_status = view
             .program_status
-            .map(|report| DeclaredStatus::of(report).with_turns(view.program_turns));
+            .map(|report| DeclaredStatus::of(report).with_counts(view.program_counts));
 
         let write_due = declared_status != self.declared_status
             || view.program_status_capable != self.program_status_capable
+            || view.program_status_reported != self.program_status_reported
             || observation != self.observation;
 
         self.declared_status.clone_from(&declared_status);
         self.program_status_capable = view.program_status_capable;
+        self.program_status_reported = view.program_status_reported;
         self.observation.clone_from(&observation);
 
         ViewportEdges {
             declared_status,
             program_status_capable: view.program_status_capable,
+            program_status_reported: view.program_status_reported,
             observed_runtime: observation,
             write_due,
         }
@@ -258,6 +269,7 @@ fn scan_target(
     host.commit_scan(target, |record| {
         record.declared_status = edges.declared_status;
         record.program_status_capable = edges.program_status_capable;
+        record.program_status_reported = edges.program_status_reported;
         let launch_binding = record
             .runtime
             .as_ref()
@@ -330,7 +342,7 @@ mod tests {
                 app: "terraform".to_string(),
                 title: String::new(),
                 message: "Apply the plan?".to_string(),
-                turns: 0,
+                ..DeclaredStatus::default()
             })
         );
         assert!(edges.write_due);
@@ -359,7 +371,10 @@ mod tests {
             tracker.observe(
                 ScreenView {
                     program_status: Some(&done),
-                    program_turns: turns,
+                    program_counts: ReportCounts {
+                        turns,
+                        ..ReportCounts::default()
+                    },
                     ..ScreenView::default()
                 },
                 None,
@@ -383,6 +398,7 @@ mod tests {
             tracker.observe(
                 ScreenView {
                     program_status_capable: capable,
+                    program_status_reported: false,
                     ..ScreenView::default()
                 },
                 None,
@@ -490,28 +506,16 @@ mod tests {
     }
 
     #[test]
-    fn an_fx_process_whose_title_is_not_the_agent_title_is_not_an_agent() {
+    fn an_fx_process_titled_like_the_agent_is_no_agent_until_it_reports_app_fx() {
         let mut tracker = ViewportTracker::default();
-        for title in [None, Some("fx data.json"), Some("~/projects/paneflow")] {
-            let edges = tracker.observe(
-                ScreenView {
-                    title,
-                    program_status: None,
-                    program_turns: 0,
-                    program_status_capable: false,
-                },
-                Some(fx_observation()),
-            );
+        for title in [None, Some("fx data.json"), Some("fx v0.0.12 | paneflow")] {
+            let edges = tracker.observe(fx_view(title, None), Some(fx_observation()));
             assert_eq!(edges.observed_runtime, None, "{title:?}");
         }
 
+        let working = fx_report(ProgramStatusState::Working, "fx");
         let agent = tracker.observe(
-            ScreenView {
-                title: Some("fx v0.0.12 | paneflow"),
-                program_status: None,
-                program_turns: 0,
-                program_status_capable: false,
-            },
+            fx_view(Some("fx v0.0.12 | paneflow"), Some(&working)),
             Some(fx_observation()),
         );
         assert_eq!(agent.observed_runtime, Some(fx_observation()));
@@ -525,8 +529,9 @@ mod tests {
         ScreenView {
             title,
             program_status: report,
-            program_turns: 0,
+            program_counts: ReportCounts::default(),
             program_status_capable: report.is_some(),
+            program_status_reported: false,
         }
     }
 
@@ -563,21 +568,6 @@ mod tests {
             successor.observed_runtime, None,
             "a new fx process is confirmed again"
         );
-    }
-
-    #[test]
-    fn a_title_confirmed_fx_keeps_its_identity_after_it_retitles_the_pane() {
-        let mut tracker = ViewportTracker::default();
-        tracker.observe(
-            fx_view(Some("fx v0.0.19 | repo"), None),
-            Some(fx_observation()),
-        );
-        let done = fx_report(ProgramStatusState::Done, "fx");
-        let retitled = tracker.observe(
-            fx_view(Some("Fix the parser"), Some(&done)),
-            Some(fx_observation()),
-        );
-        assert_eq!(retitled.observed_runtime, Some(fx_observation()));
     }
 
     #[test]

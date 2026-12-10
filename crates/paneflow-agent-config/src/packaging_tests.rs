@@ -131,10 +131,7 @@ fn a_fixture_runtime_without_a_wix_entry_fails_naming_its_alias() {
     let expected = shim_files(
         descriptors
             .iter()
-            .filter(|located| {
-                located.descriptor.detection.title_prefix.is_none()
-                    && located.descriptor.detection.status_app.is_none()
-            })
+            .filter(|located| located.descriptor.detection.status_app.is_none())
             .map(|located| located.descriptor.detection.command_aliases[0].as_str()),
     );
     let (wix, script) = packaged_lists();

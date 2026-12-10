@@ -13,6 +13,7 @@ mod limits;
 mod model;
 #[cfg(ghostty_native)]
 mod osc7;
+pub mod program_status;
 mod search;
 
 macro_rules! native_modules {

@@ -2783,9 +2783,20 @@ enum ChipTone {
 }
 
 fn header_chip(terminal: &crate::terminal::TerminalState) -> Option<(ChipTone, SharedString)> {
+    chip_for(
+        terminal.declared_status.as_ref(),
+        terminal.progress,
+        terminal.program_status_reported,
+    )
+}
+
+fn chip_for(
+    declared: Option<&paneflow_host::program_status::DeclaredStatus>,
+    progress: Option<crate::terminal::types::ProgressReport>,
+    program_status_reported: bool,
+) -> Option<(ChipTone, SharedString)> {
     use crate::app::declared_status::{DeclaredChip, DeclaredState, declared_chip};
 
-    let declared = terminal.declared_status.as_ref();
     match declared_chip(declared) {
         DeclaredChip::Show { label, error } => {
             let tone = if error {
@@ -2798,7 +2809,8 @@ fn header_chip(terminal: &crate::terminal::TerminalState) -> Option<(ChipTone, S
             Some((tone, label))
         }
         DeclaredChip::Hidden => None,
-        DeclaredChip::Fallback => terminal.progress.and_then(|report| {
+        DeclaredChip::Fallback if program_status_reported => None,
+        DeclaredChip::Fallback => progress.and_then(|report| {
             progress_chip_label(report).map(|label| (progress_chip_tone(report.state), label))
         }),
     }
@@ -3386,6 +3398,36 @@ mod tests {
         assert_eq!(search_hits_label(1), "1 hit");
         assert_eq!(search_hits_label(2), "2 hits");
         assert_eq!(search_hits_label(12), "12 hits");
+    }
+
+    #[test]
+    fn osc_9_4_shows_until_an_osc_7501_report_and_again_after_a_full_reset() {
+        use crate::terminal::types::{ProgressReport, ProgressState};
+
+        let forty = Some(ProgressReport {
+            state: ProgressState::Set,
+            percent: Some(40),
+        });
+
+        let never_reported = super::chip_for(None, forty, false);
+        assert_eq!(
+            never_reported
+                .map(|(_, label)| label.to_string())
+                .as_deref(),
+            Some("40%")
+        );
+
+        assert_eq!(
+            super::chip_for(None, forty, true),
+            None,
+            "a report and a clearing prompt latch it"
+        );
+
+        let after_ris = super::chip_for(None, forty, false);
+        assert_eq!(
+            after_ris.map(|(_, label)| label.to_string()).as_deref(),
+            Some("40%")
+        );
     }
 
     #[test]

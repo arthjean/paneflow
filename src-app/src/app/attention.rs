@@ -165,11 +165,9 @@ impl PaneFlowApp {
                     if surface_has_agent(ws, surface_id, row) {
                         continue;
                     }
-                    let Some(level) = self
-                        .host_agents
-                        .declared_watch
-                        .attention(surface_id, view.terminal.declared_status.as_ref())
-                    else {
+                    let Some(level) = crate::app::declared_status::declared_attention(
+                        view.terminal.declared_status.as_ref(),
+                    ) else {
                         continue;
                     };
                     items.push(AttentionItem {

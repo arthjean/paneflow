@@ -283,7 +283,10 @@ fn case_unread_raised_and_acknowledged(
         .expect("the completion reaches the core-owned PTY");
     let settled = next_event_with_status(stream, "idle");
     assert_eq!(settled["notify"]["kind"], "finished");
-    assert_eq!(settled["notify"]["body"], "2 files changed");
+    assert_eq!(
+        settled["notify"]["body"], "Done",
+        "a done without msg names the state, never a hook's last result"
+    );
     assert_eq!(
         settled["unread"], true,
         "a finished notification raises unread on the session it settles: {settled}"

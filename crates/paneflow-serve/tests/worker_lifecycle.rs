@@ -345,7 +345,10 @@ fn the_worker_owns_the_home_reduces_for_controllers_and_rebuilds_after_a_restart
     assert_eq!(settled["outcome"], "completed");
     assert_eq!(settled["notify"]["kind"], "finished");
     assert_eq!(settled["notify"]["runtime_label"], "Claude Code");
-    assert_eq!(settled["notify"]["body"], "2 files changed");
+    assert_eq!(
+        settled["notify"]["body"], "Done",
+        "the record names the ending, never a hook's last result"
+    );
 
     let history = control
         .request(

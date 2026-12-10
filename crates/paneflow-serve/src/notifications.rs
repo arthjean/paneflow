@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 pub enum Notice {
     Finished,
     NeedsInput,
+    Errored,
 }
 
 pub const MAX_NOTIFICATION_BODY_CHARS: usize = 200;
@@ -15,6 +16,7 @@ pub const ACTIVITY_LOG_CAPACITY: usize = 256;
 
 pub const KIND_FINISHED: &str = "finished";
 pub const KIND_NEEDS_INPUT: &str = "needs_input";
+pub const KIND_ERRORED: &str = "errored";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Notification {
@@ -118,6 +120,7 @@ pub fn notification_for(
     let kind = match notice {
         Notice::Finished => KIND_FINISHED,
         Notice::NeedsInput => KIND_NEEDS_INPUT,
+        Notice::Errored => KIND_ERRORED,
     };
     Some(Notification {
         kind,

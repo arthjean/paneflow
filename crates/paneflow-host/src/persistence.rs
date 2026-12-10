@@ -719,6 +719,7 @@ mod tests {
             generation_started_at_ms: None,
             declared_status: None,
             program_status_capable: false,
+            program_status_reported: false,
             runtime: None,
             final_output: None,
             program_resume: Default::default(),

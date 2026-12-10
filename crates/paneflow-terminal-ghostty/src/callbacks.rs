@@ -14,8 +14,8 @@ const MAX_PENDING_CLIPBOARD_EVENTS: usize = 32;
 const BELL_INTERVAL: Duration = Duration::from_millis(250);
 const MAX_PENDING_NOTIFICATION_EVENTS: usize = 16;
 const MAX_PENDING_UNKNOWN_SEQUENCE_EVENTS: usize = 32;
-const MAX_PENDING_PROGRAM_STATUS_BYTES: usize = 256 * 1024;
-const PROGRAM_STATUS_EVENT_OVERHEAD_BYTES: usize = std::mem::size_of::<BackendEvent>();
+const MAX_PENDING_SEMANTIC_PROMPT_EVENTS: usize = 64;
+const PROGRAM_STATUS_QUERY_ANSWER: &[u8] = b"\x1b]7501;?";
 
 const _: sys::GhosttyTerminalWritePtyFn = Some(crate::callback_ffi::write_pty);
 const _: sys::GhosttyTerminalBellFn = Some(crate::callback_ffi::bell);
@@ -73,7 +73,8 @@ pub(crate) struct CallbackState {
     last_bell_at: Cell<Option<Instant>>,
     pending_notification_events: Cell<usize>,
     pending_unknown_sequence_events: Cell<usize>,
-    pending_program_status_bytes: Cell<usize>,
+    pending_semantic_prompt_events: Cell<usize>,
+    program_status: RefCell<crate::program_status::ProgramStatusRecords>,
     size: Cell<WindowSize>,
     color_scheme: Cell<ColorScheme>,
     last_working_directory: RefCell<Option<String>>,
@@ -111,7 +112,8 @@ impl CallbackState {
             last_bell_at: Cell::new(None),
             pending_notification_events: Cell::new(0),
             pending_unknown_sequence_events: Cell::new(0),
-            pending_program_status_bytes: Cell::new(0),
+            pending_semantic_prompt_events: Cell::new(0),
+            program_status: RefCell::new(crate::program_status::ProgramStatusRecords::default()),
             size: Cell::new(size),
             color_scheme: Cell::new(color_scheme),
             last_working_directory: RefCell::new(None),
@@ -251,6 +253,9 @@ impl CallbackState {
         let mut events = self.events.borrow_mut();
         match event {
             BackendEvent::WritePty(bytes) => {
+                if bytes.starts_with(PROGRAM_STATUS_QUERY_ANSWER) {
+                    self.program_status.borrow_mut().mark_capable();
+                }
                 let pending = self.pending_write_pty_bytes.get();
                 let Some(total) = pending.checked_add(bytes.len()) else {
                     push_overflow(&mut events, 1, bytes.len());
@@ -285,6 +290,9 @@ impl CallbackState {
                 events.push_back(BackendEvent::WorkingDirectory(cwd));
             }
             BackendEvent::Progress(report) => {
+                if self.program_status.borrow().has_reported() {
+                    return;
+                }
                 events.retain(|event| !matches!(event, BackendEvent::Progress(_)));
                 events.push_back(BackendEvent::Progress(report));
             }
@@ -328,16 +336,16 @@ impl CallbackState {
                     });
                 }
             }
-            BackendEvent::ProgramStatus(report) => {
-                let payload = report_bytes(&report);
-                self.admit_program_status(&mut events, BackendEvent::ProgramStatus(report), payload);
-            }
-            event @ BackendEvent::SemanticPrompt { .. } => {
-                self.admit_program_status(&mut events, event, 0);
+            event @ BackendEvent::SemanticPrompt { kind, .. } => {
+                if kind == crate::SemanticPromptKind::PromptStart {
+                    self.program_status.borrow_mut().prompt_started();
+                }
+                self.admit_semantic_prompt(&mut events, event);
             }
             BackendEvent::Reset => {
+                self.program_status.borrow_mut().full_reset();
                 events.retain(|event| !is_superseded_by_reset(event));
-                self.pending_program_status_bytes.set(0);
+                self.pending_semantic_prompt_events.set(0);
                 events.push_back(BackendEvent::Reset);
             }
             BackendEvent::CallbackPanicked => {
@@ -362,31 +370,41 @@ impl CallbackState {
                 dropped_events,
                 dropped_bytes,
             } => push_overflow(&mut events, dropped_events, dropped_bytes),
-            BackendEvent::ProgramStatusOverflow {
-                dropped_events,
-                dropped_bytes,
-            } => push_program_status_overflow(&mut events, dropped_events, dropped_bytes),
         }
     }
 
-    fn admit_program_status(
-        &self,
-        events: &mut VecDeque<BackendEvent>,
-        event: BackendEvent,
-        payload_bytes: usize,
-    ) {
+    fn admit_semantic_prompt(&self, events: &mut VecDeque<BackendEvent>, event: BackendEvent) {
         if events.back() == Some(&event) {
             return;
         }
-        let cost = payload_bytes.saturating_add(PROGRAM_STATUS_EVENT_OVERHEAD_BYTES);
-        let total = self.pending_program_status_bytes.get().saturating_add(cost);
-        if total > MAX_PENDING_PROGRAM_STATUS_BYTES {
-            self.pending_program_status_bytes.set(usize::MAX);
-            push_program_status_overflow(events, 1, payload_bytes);
+        let pending = self.pending_semantic_prompt_events.get();
+        if pending >= MAX_PENDING_SEMANTIC_PROMPT_EVENTS {
+            push_overflow(events, 1, 0);
             return;
         }
-        self.pending_program_status_bytes.set(total);
+        self.pending_semantic_prompt_events.set(pending + 1);
         events.push_back(event);
+    }
+
+    pub(crate) fn apply_program_status(&self, report: crate::ProgramStatusReport) {
+        let mut records = self.program_status.borrow_mut();
+        if crate::program_status::departure_from_r1(&report).is_some() {
+            records.drop_departure();
+            return;
+        }
+        records.apply(report);
+    }
+
+    pub(crate) fn program_status(
+        &self,
+    ) -> std::cell::Ref<'_, crate::program_status::ProgramStatusRecords> {
+        self.program_status.borrow()
+    }
+
+    pub(crate) fn program_status_mut(
+        &self,
+    ) -> std::cell::RefMut<'_, crate::program_status::ProgramStatusRecords> {
+        self.program_status.borrow_mut()
     }
 
     pub(crate) fn drain(&self) -> Vec<BackendEvent> {
@@ -394,7 +412,7 @@ impl CallbackState {
         self.pending_clipboard_events.set(0);
         self.pending_notification_events.set(0);
         self.pending_unknown_sequence_events.set(0);
-        self.pending_program_status_bytes.set(0);
+        self.pending_semantic_prompt_events.set(0);
         self.events.borrow_mut().drain(..).collect()
     }
 }
@@ -402,34 +420,8 @@ impl CallbackState {
 fn is_superseded_by_reset(event: &BackendEvent) -> bool {
     matches!(
         event,
-        BackendEvent::ProgramStatus(_) | BackendEvent::SemanticPrompt { .. } | BackendEvent::Reset
+        BackendEvent::SemanticPrompt { .. } | BackendEvent::Reset
     )
-}
-
-fn report_bytes(report: &crate::ProgramStatusReport) -> usize {
-    report.id.len() + report.app.len() + report.title.len() + report.message.len()
-}
-
-fn push_program_status_overflow(
-    events: &mut VecDeque<BackendEvent>,
-    dropped_events: usize,
-    dropped_bytes: usize,
-) {
-    if let Some(BackendEvent::ProgramStatusOverflow {
-        dropped_events: pending_events,
-        dropped_bytes: pending_bytes,
-    }) = events
-        .iter_mut()
-        .find(|event| matches!(event, BackendEvent::ProgramStatusOverflow { .. }))
-    {
-        *pending_events = pending_events.saturating_add(dropped_events);
-        *pending_bytes = pending_bytes.saturating_add(dropped_bytes);
-    } else {
-        events.push_back(BackendEvent::ProgramStatusOverflow {
-            dropped_events,
-            dropped_bytes,
-        });
-    }
 }
 
 fn push_overflow(events: &mut VecDeque<BackendEvent>, dropped_events: usize, dropped_bytes: usize) {
@@ -672,57 +664,75 @@ mod tests {
         assert_eq!(state.drain(), [BackendEvent::Bell]);
     }
 
-    fn minimal_report(id: usize) -> BackendEvent {
-        BackendEvent::ProgramStatus(crate::ProgramStatusReport {
+    fn done_report(id: usize) -> crate::ProgramStatusReport {
+        crate::ProgramStatusReport {
             state: crate::ProgramStatusState::Done,
             kind: None,
             progress: None,
-            id: id.to_string(),
+            id: format!("job{id}"),
             app: String::new(),
             title: String::new(),
             message: String::new(),
-        })
+        }
     }
 
     #[test]
-    fn a_status_overflow_is_told_apart_from_other_effect_overflows() {
+    fn a_report_flood_is_applied_in_full_and_never_queues_an_event() {
         let state = state();
-        for _ in 0..=MAX_PENDING_CLIPBOARD_EVENTS {
-            state.push(BackendEvent::ClipboardStore("x".into()));
+        for id in 0..10_000 {
+            state.apply_program_status(done_report(id));
+        }
+
+        assert!(state.drain().is_empty());
+        let records = state.program_status();
+        assert_eq!(
+            records.len(),
+            crate::program_status::MAX_PROGRAM_STATUS_RECORDS
+        );
+        assert_eq!(records.finished(), 10_000);
+        assert!(records.get("job9999").is_some());
+    }
+
+    #[test]
+    fn a_report_past_a_limit_of_r1_is_dropped_whole_by_the_callback() {
+        let state = state();
+        let mut report = done_report(1);
+        report.app = "a".repeat(crate::program_status::MAX_APP_BYTES + 1);
+        state.apply_program_status(report);
+
+        assert!(state.program_status().is_empty());
+        assert!(!state.program_status().has_reported());
+        assert_eq!(state.program_status().dropped_departures(), 1);
+    }
+
+    #[test]
+    fn a_semantic_prompt_flood_is_bounded_and_overflows_explicitly() {
+        let state = state();
+        for index in 0..=MAX_PENDING_SEMANTIC_PROMPT_EVENTS {
+            state.push(BackendEvent::Title(index.to_string()));
+            state.push(BackendEvent::SemanticPrompt {
+                kind: crate::SemanticPromptKind::CommandEnd,
+                prompt_kind: crate::PromptKind::Primary,
+                exit_code: None,
+            });
         }
         let events = state.drain();
+
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(event, BackendEvent::SemanticPrompt { .. }))
+                .count(),
+            MAX_PENDING_SEMANTIC_PROMPT_EVENTS
+        );
         assert!(events.contains(&BackendEvent::EffectsOverflow {
             dropped_events: 1,
-            dropped_bytes: 1,
+            dropped_bytes: 0,
         }));
-        assert!(
-            !events
-                .iter()
-                .any(|event| matches!(event, BackendEvent::ProgramStatusOverflow { .. }))
-        );
-
-        let admitted = MAX_PENDING_PROGRAM_STATUS_BYTES / (PROGRAM_STATUS_EVENT_OVERHEAD_BYTES + 4);
-        for id in 0..admitted + 3 {
-            state.push(minimal_report(1_000 + id));
-        }
-        let events = state.drain();
-        assert!(
-            !events
-                .iter()
-                .any(|event| matches!(event, BackendEvent::EffectsOverflow { .. }))
-        );
-        assert_eq!(
-            events.last(),
-            Some(&BackendEvent::ProgramStatusOverflow {
-                dropped_events: 3,
-                dropped_bytes: 12,
-            })
-        );
-        assert_eq!(events.len(), admitted + 1);
     }
 
     #[test]
-    fn a_repeated_status_event_is_queued_once() {
+    fn a_repeated_semantic_prompt_is_queued_once() {
         let state = state();
         let prompt = BackendEvent::SemanticPrompt {
             kind: crate::SemanticPromptKind::PromptStart,
@@ -732,10 +742,40 @@ mod tests {
         for _ in 0..100_000 {
             state.push(prompt.clone());
         }
-        state.push(minimal_report(7));
+        state.push(BackendEvent::Bell);
         state.push(prompt.clone());
 
-        assert_eq!(state.drain(), [prompt.clone(), minimal_report(7), prompt]);
+        assert_eq!(
+            state.drain(),
+            [prompt.clone(), BackendEvent::Bell, prompt]
+        );
+    }
+
+    #[test]
+    fn progress_stops_after_a_status_report_until_a_full_reset() {
+        let state = state();
+        let forty = BackendEvent::Progress(crate::ProgressReport {
+            state: crate::ProgressState::Set,
+            percent: Some(40),
+        });
+        state.push(forty.clone());
+        assert_eq!(state.drain(), std::slice::from_ref(&forty));
+
+        state.apply_program_status(done_report(1));
+        state.push(BackendEvent::SemanticPrompt {
+            kind: crate::SemanticPromptKind::PromptStart,
+            prompt_kind: crate::PromptKind::Primary,
+            exit_code: None,
+        });
+        state.push(forty.clone());
+        assert!(
+            !state.drain().contains(&forty),
+            "a prompt does not end the mapping stop"
+        );
+
+        state.push(BackendEvent::Reset);
+        state.push(forty.clone());
+        assert_eq!(state.drain(), [BackendEvent::Reset, forty]);
     }
 
     #[test]

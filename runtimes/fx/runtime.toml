@@ -17,7 +17,6 @@ status_since = "0.0.14"
 command_aliases = ["fx"]
 process_aliases = ["fx"]
 script_path_signatures = []
-title_prefix = "fx v"
 status_app = "fx"
 
 [environment]

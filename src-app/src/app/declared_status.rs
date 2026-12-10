@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
-use gpui::{App, Context, Entity, SharedString};
+use gpui::{Context, Entity, SharedString};
 use paneflow_host::program_status::DeclaredStatus;
 
 use crate::PaneFlowApp;
@@ -10,7 +10,7 @@ use crate::app::host_agents::{HostAgentRow, host_observed_agent};
 use crate::terminal::TerminalView;
 use crate::workspace::Workspace;
 
-pub(crate) const BLOCKED_NOTIFICATION_INTERVAL: Duration = Duration::from_secs(10);
+pub(crate) const NOTIFICATION_INTERVAL: Duration = Duration::from_secs(10);
 
 const CHIP_MAX_CHARS: usize = 48;
 
@@ -104,14 +104,7 @@ fn kind_label(kind: Option<&str>) -> Option<&'static str> {
 }
 
 fn is_hidden_control(c: char) -> bool {
-    matches!(c,
-        '\u{202A}'..='\u{202E}'
-        | '\u{2066}'..='\u{2069}'
-        | '\u{200B}'..='\u{200F}'
-        | '\u{2028}'
-        | '\u{2029}'
-        | '\u{206A}'..='\u{206F}'
-    )
+    paneflow_host::program_status::is_format_character(c) || matches!(c, '\u{2028}' | '\u{2029}')
 }
 
 pub(crate) fn one_line(raw: &str) -> Option<String> {
@@ -192,18 +185,56 @@ pub(crate) fn surface_has_agent(
             .any(|session| session.surface_id == Some(surface_id))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum NotificationKind {
+    Finished,
+    NeedsInput,
+    Errored,
+}
+
+impl NotificationKind {
+    fn of(state: DeclaredState) -> Option<Self> {
+        match state {
+            DeclaredState::Blocked => Some(Self::NeedsInput),
+            DeclaredState::Error => Some(Self::Errored),
+            DeclaredState::Idle | DeclaredState::Working | DeclaredState::Done => None,
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct NotificationLimiter {
+    last: HashMap<(u64, NotificationKind), Instant>,
+}
+
+impl NotificationLimiter {
+    pub(crate) fn allow(&mut self, surface_id: u64, kind: NotificationKind, now: Instant) -> bool {
+        let last = self.last.entry((surface_id, kind));
+        match last {
+            std::collections::hash_map::Entry::Occupied(mut held)
+                if now.saturating_duration_since(*held.get()) >= NOTIFICATION_INTERVAL =>
+            {
+                held.insert(now);
+                true
+            }
+            std::collections::hash_map::Entry::Occupied(_) => false,
+            std::collections::hash_map::Entry::Vacant(free) => {
+                free.insert(now);
+                true
+            }
+        }
+    }
+
+    fn retain(&mut self, live: &HashSet<u64>) {
+        self.last
+            .retain(|(surface_id, _), _| live.contains(surface_id));
+    }
+}
+
 #[derive(Debug)]
 struct Watched {
     state: Option<DeclaredState>,
     since: Instant,
-    notified_at: Option<Instant>,
-    acknowledged: bool,
-}
-
-impl Watched {
-    fn awaits_acknowledgment(&self) -> bool {
-        self.state == Some(DeclaredState::Error) && !self.acknowledged
-    }
 }
 
 #[derive(Debug, Default)]
@@ -218,30 +249,19 @@ impl DeclaredWatch {
         state: Option<DeclaredState>,
         notifiable: bool,
         now: Instant,
-    ) -> bool {
+    ) -> Option<NotificationKind> {
         let watched = self.surfaces.entry(surface_id).or_insert(Watched {
             state: None,
             since: now,
-            notified_at: None,
-            acknowledged: false,
         });
         let entered = watched.state != state;
         if entered {
             watched.state = state;
             watched.since = now;
-            watched.acknowledged = false;
         }
-        if !(entered && notifiable && state.and_then(DeclaredState::attention).is_some()) {
-            return false;
-        }
-        if watched
-            .notified_at
-            .is_some_and(|at| now.saturating_duration_since(at) < BLOCKED_NOTIFICATION_INTERVAL)
-        {
-            return false;
-        }
-        watched.notified_at = Some(now);
-        true
+        state
+            .and_then(NotificationKind::of)
+            .filter(|_| entered && notifiable)
     }
 
     pub(crate) fn since(&self, surface_id: u64) -> Option<Instant> {
@@ -249,36 +269,6 @@ impl DeclaredWatch {
             .get(&surface_id)
             .filter(|watched| watched.state.is_some())
             .map(|watched| watched.since)
-    }
-
-    pub(crate) fn attention(
-        &self,
-        surface_id: u64,
-        status: Option<&DeclaredStatus>,
-    ) -> Option<AttentionLevel> {
-        declared_attention(status)
-            .filter(|level| !(*level == AttentionLevel::Error && self.acknowledged(surface_id)))
-    }
-
-    fn acknowledged(&self, surface_id: u64) -> bool {
-        self.surfaces
-            .get(&surface_id)
-            .is_some_and(|watched| watched.acknowledged)
-    }
-
-    fn awaits_acknowledgment(&self) -> bool {
-        self.surfaces.values().any(Watched::awaits_acknowledgment)
-    }
-
-    fn acknowledge_seen(&mut self, visible: &HashSet<u64>) -> bool {
-        let mut acknowledged = false;
-        for (surface_id, watched) in &mut self.surfaces {
-            if watched.awaits_acknowledgment() && visible.contains(surface_id) {
-                watched.acknowledged = true;
-                acknowledged = true;
-            }
-        }
-        acknowledged
     }
 
     fn retain(&mut self, live: &HashSet<u64>) {
@@ -302,17 +292,27 @@ impl PaneFlowApp {
                     live.insert(surface_id);
                     let row = self.host_agents.row(&terminal.read(cx).terminal.session_id);
                     let declared = row.and_then(|row| row.declared_status.clone());
+                    let reported = row.is_some_and(|row| row.program_status_reported);
                     let state = declared.as_ref().and_then(DeclaredState::of);
                     let agentless = !surface_has_agent(&self.workspaces[ws_idx], surface_id, row);
-                    if self
+                    if let Some(kind) = self
                         .host_agents
                         .declared_watch
                         .observe(surface_id, state, agentless, now)
+                        && self
+                            .host_agents
+                            .notification_limiter
+                            .allow(surface_id, kind, now)
                     {
                         attention.push((ws_idx, surface_id, terminal.clone()));
                     }
-                    if terminal.read(cx).terminal.declared_status != declared {
-                        terminal.update(cx, |view, _| view.terminal.declared_status = declared);
+                    if terminal.read(cx).terminal.declared_status != declared
+                        || terminal.read(cx).terminal.program_status_reported != reported
+                    {
+                        terminal.update(cx, |view, _| {
+                            view.terminal.declared_status = declared;
+                            view.terminal.program_status_reported = reported;
+                        });
                         pane_changed = true;
                     }
                 }
@@ -322,22 +322,10 @@ impl PaneFlowApp {
             }
         }
         self.host_agents.declared_watch.retain(&live);
+        self.host_agents.notification_limiter.retain(&live);
         for (ws_idx, surface_id, terminal) in attention {
             self.notify_declared_attention(ws_idx, surface_id, &terminal, cx);
         }
-    }
-
-    pub(crate) fn acknowledge_seen_declared_errors(&mut self, cx: &App) -> bool {
-        if !self.host_agents.declared_watch.awaits_acknowledgment() {
-            return false;
-        }
-        let visible: HashSet<u64> = self
-            .workspaces
-            .iter()
-            .filter_map(|workspace| self.surfaces_under_user_eye(workspace.id, cx))
-            .flatten()
-            .collect();
-        self.host_agents.declared_watch.acknowledge_seen(&visible)
     }
 
     fn notify_declared_attention(
@@ -388,7 +376,7 @@ mod tests {
             app: String::new(),
             title: String::new(),
             message: String::new(),
-            turns: 0,
+            ..DeclaredStatus::default()
         }
     }
 
@@ -589,20 +577,39 @@ mod tests {
         );
     }
 
+    fn sent(
+        watch: &mut DeclaredWatch,
+        limiter: &mut NotificationLimiter,
+        surface_id: u64,
+        state: DeclaredState,
+        now: Instant,
+    ) -> bool {
+        watch
+            .observe(surface_id, Some(state), true, now)
+            .is_some_and(|kind| limiter.allow(surface_id, kind, now))
+    }
+
     #[test]
     fn a_blocked_entry_notifies_once_and_the_watch_forgets_a_removed_record() {
         let mut watch = DeclaredWatch::default();
         let start = Instant::now();
-        assert!(!watch.observe(7, Some(DeclaredState::Working), true, start));
-        assert!(watch.observe(7, Some(DeclaredState::Blocked), true, start));
-        assert!(
-            !watch.observe(7, Some(DeclaredState::Blocked), true, start),
+        assert_eq!(
+            watch.observe(7, Some(DeclaredState::Working), true, start),
+            None
+        );
+        assert_eq!(
+            watch.observe(7, Some(DeclaredState::Blocked), true, start),
+            Some(NotificationKind::NeedsInput)
+        );
+        assert_eq!(
+            watch.observe(7, Some(DeclaredState::Blocked), true, start),
+            None,
             "a status that does not change never notifies again"
         );
         assert_eq!(watch.since(7), Some(start));
 
         let later = start + Duration::from_secs(1);
-        assert!(!watch.observe(7, None, true, later));
+        assert_eq!(watch.observe(7, None, true, later), None);
         assert_eq!(
             watch.since(7),
             None,
@@ -611,30 +618,40 @@ mod tests {
     }
 
     #[test]
-    fn at_most_one_notification_per_pane_every_ten_seconds() {
-        let mut watch = DeclaredWatch::default();
+    fn two_notifications_of_one_kind_for_one_pane_three_seconds_apart_send_one() {
+        let mut limiter = NotificationLimiter::default();
         let start = Instant::now();
-        let mut sent = 0;
-        for step in 0..10_u64 {
-            let now = start + Duration::from_secs(step);
-            sent += usize::from(watch.observe(1, Some(DeclaredState::Working), true, now));
-            sent += usize::from(watch.observe(1, Some(DeclaredState::Blocked), true, now));
-        }
-        assert_eq!(sent, 1);
-        let after = start + BLOCKED_NOTIFICATION_INTERVAL;
-        watch.observe(1, Some(DeclaredState::Working), true, after);
-        assert!(watch.observe(1, Some(DeclaredState::Blocked), true, after));
+        let three_seconds = start + Duration::from_secs(3);
+
+        assert!(limiter.allow(1, NotificationKind::Finished, start));
+        assert!(!limiter.allow(1, NotificationKind::Finished, three_seconds));
+        assert!(limiter.allow(1, NotificationKind::Finished, start + NOTIFICATION_INTERVAL));
         assert!(
-            watch.observe(2, Some(DeclaredState::Blocked), true, start),
+            limiter.allow(2, NotificationKind::Finished, three_seconds),
             "another pane keeps its own budget"
         );
     }
 
     #[test]
+    fn a_finished_and_a_needs_input_for_one_pane_three_seconds_apart_both_show() {
+        let mut limiter = NotificationLimiter::default();
+        let start = Instant::now();
+
+        assert!(limiter.allow(1, NotificationKind::Finished, start));
+        assert!(limiter.allow(
+            1,
+            NotificationKind::NeedsInput,
+            start + Duration::from_secs(3)
+        ));
+        assert!(limiter.allow(1, NotificationKind::Errored, start + Duration::from_secs(3)));
+    }
+
+    #[test]
     fn a_hundred_alternations_in_one_second_send_one_notification_and_keep_the_final_state() {
         let mut watch = DeclaredWatch::default();
+        let mut limiter = NotificationLimiter::default();
         let start = Instant::now();
-        let mut sent = 0;
+        let mut count = 0;
         let mut last = None;
         for flip in 0..200_u64 {
             let state = if flip % 2 == 0 {
@@ -644,26 +661,19 @@ mod tests {
             };
             last = Some(state);
             let now = start + Duration::from_millis(flip * 5);
-            sent += usize::from(watch.observe(3, Some(state), true, now));
+            count += usize::from(sent(&mut watch, &mut limiter, 3, state, now));
         }
-        assert_eq!(sent, 1);
-        assert_eq!(last, Some(DeclaredState::Working));
+        assert_eq!(count, 1);
         assert_eq!(
             watch.surfaces.get(&3).and_then(|watched| watched.state),
             last,
             "attention reads the final state"
         );
-        let mut working = status("working");
-        working.app = "terraform".to_string();
-        assert_eq!(declared_attention(Some(&working)), None);
     }
 
     #[test]
     fn an_agent_pane_is_tracked_but_never_notified_by_the_program_path() {
-        let mut watch = DeclaredWatch::default();
         let now = Instant::now();
-        assert!(!watch.observe(4, Some(DeclaredState::Blocked), false, now));
-        assert_eq!(watch.since(4), Some(now));
         for state in [
             DeclaredState::Idle,
             DeclaredState::Working,
@@ -672,49 +682,27 @@ mod tests {
             DeclaredState::Error,
         ] {
             let mut watch = DeclaredWatch::default();
-            assert!(!watch.observe(5, Some(state), false, now), "{state:?}");
+            assert_eq!(watch.observe(5, Some(state), false, now), None, "{state:?}");
+            assert_eq!(watch.since(5), Some(now));
         }
     }
 
     #[test]
     fn only_blocked_and_error_notify_when_a_program_enters_them() {
-        for (state, notifies) in [
-            (DeclaredState::Idle, false),
-            (DeclaredState::Working, false),
-            (DeclaredState::Blocked, true),
-            (DeclaredState::Done, false),
-            (DeclaredState::Error, true),
+        for (state, kind) in [
+            (DeclaredState::Idle, None),
+            (DeclaredState::Working, None),
+            (DeclaredState::Blocked, Some(NotificationKind::NeedsInput)),
+            (DeclaredState::Done, None),
+            (DeclaredState::Error, Some(NotificationKind::Errored)),
         ] {
             let mut watch = DeclaredWatch::default();
             assert_eq!(
                 watch.observe(1, Some(state), true, Instant::now()),
-                notifies,
+                kind,
                 "{state:?}"
             );
         }
-    }
-
-    #[test]
-    fn blocked_and_error_share_one_notification_every_ten_seconds() {
-        let mut watch = DeclaredWatch::default();
-        let start = Instant::now();
-        assert!(watch.observe(1, Some(DeclaredState::Blocked), true, start));
-        assert!(
-            !watch.observe(
-                1,
-                Some(DeclaredState::Error),
-                true,
-                start + Duration::from_secs(1)
-            ),
-            "an error inside the blocked window stays silent"
-        );
-        let after = start + BLOCKED_NOTIFICATION_INTERVAL;
-        watch.observe(1, Some(DeclaredState::Working), true, after);
-        assert!(watch.observe(1, Some(DeclaredState::Error), true, after));
-        assert!(
-            !watch.observe(1, Some(DeclaredState::Blocked), true, after),
-            "a blocked inside the error window stays silent"
-        );
     }
 
     #[test]
@@ -787,72 +775,32 @@ mod tests {
     #[test]
     fn fifty_errors_in_one_second_send_one_notification_and_keep_the_error() {
         let mut watch = DeclaredWatch::default();
+        let mut limiter = NotificationLimiter::default();
         let start = Instant::now();
-        let mut sent = 0;
-        let mut last = status("error");
+        let mut count = 0;
         for step in 0..50_u64 {
-            last = status("error");
-            last.app = "cargo".to_string();
-            last.message = format!("failure {step}");
-            let state = DeclaredState::of(&last);
             let now = start + Duration::from_millis(step * 20);
-            sent += usize::from(watch.observe(6, state, true, now));
+            watch.observe(6, Some(DeclaredState::Working), true, now);
+            count += usize::from(sent(&mut watch, &mut limiter, 6, DeclaredState::Error, now));
         }
-        assert_eq!(sent, 1);
-        assert_eq!(watch.attention(6, Some(&last)), Some(AttentionLevel::Error));
-    }
-
-    #[test]
-    fn a_seen_error_stops_raising_attention_without_a_new_host_event() {
-        let mut watch = DeclaredWatch::default();
-        let failed = status("error");
-        watch.observe(7, Some(DeclaredState::Error), true, Instant::now());
-        assert!(watch.attention(7, Some(&failed)).is_some());
-
-        assert!(watch.acknowledge_seen(&HashSet::from([7])));
-        assert_eq!(watch.attention(7, Some(&failed)), None);
-        assert!(
-            !watch.acknowledge_seen(&HashSet::from([7])),
-            "an acknowledged entry is not acknowledged twice"
-        );
-        assert!(!watch.awaits_acknowledgment());
-    }
-
-    #[test]
-    fn a_blocked_entry_is_never_acknowledged_by_sight() {
-        let mut watch = DeclaredWatch::default();
-        let blocked = status("blocked");
-        watch.observe(7, Some(DeclaredState::Blocked), true, Instant::now());
-        assert!(!watch.acknowledge_seen(&HashSet::from([7])));
-        assert!(watch.attention(7, Some(&blocked)).is_some());
-    }
-
-    #[test]
-    fn an_acknowledgment_falls_as_soon_as_the_declared_state_changes() {
-        let mut watch = DeclaredWatch::default();
-        let failed = status("error");
-        let start = Instant::now();
-        watch.observe(7, Some(DeclaredState::Error), true, start);
-        watch.acknowledge_seen(&HashSet::from([7]));
-        assert_eq!(watch.attention(7, Some(&failed)), None);
-
-        watch.observe(7, Some(DeclaredState::Working), true, start);
-        watch.observe(7, Some(DeclaredState::Error), true, start);
-        assert!(
-            watch.attention(7, Some(&failed)).is_some(),
-            "a new error after a working raises attention again"
+        assert_eq!(count, 1);
+        assert_eq!(
+            declared_attention(Some(&status("error"))),
+            Some(AttentionLevel::Error)
         );
     }
 
     #[test]
-    fn acknowledging_an_error_keeps_the_chip_on_error() {
+    fn an_error_seen_without_input_keeps_its_attention_and_its_chip() {
         let mut watch = DeclaredWatch::default();
         let mut failed = status("error");
         failed.title = "cargo test".to_string();
-        let before = failed.clone();
         watch.observe(7, Some(DeclaredState::Error), true, Instant::now());
-        watch.acknowledge_seen(&HashSet::from([7]));
-        assert_eq!(failed, before);
+
+        assert_eq!(
+            declared_attention(Some(&failed)),
+            Some(AttentionLevel::Error)
+        );
         assert_eq!(
             declared_chip(Some(&failed)),
             DeclaredChip::Show {
@@ -860,35 +808,34 @@ mod tests {
                 error: true,
             }
         );
+        let source = include_str!("declared_status.rs");
+        let production = source
+            .split("#[cfg(test)]")
+            .next()
+            .expect("production part");
+        assert!(
+            !production.contains("acknowledge_seen"),
+            "no path acknowledges a record by sight"
+        );
     }
 
     #[test]
-    fn an_error_never_on_screen_keeps_raising_attention() {
-        let mut watch = DeclaredWatch::default();
-        let failed = status("error");
-        watch.observe(7, Some(DeclaredState::Error), true, Instant::now());
-        assert!(!watch.acknowledge_seen(&HashSet::from([8])));
-        assert!(!watch.acknowledge_seen(&HashSet::new()));
-        assert!(watch.awaits_acknowledgment());
-        assert!(watch.attention(7, Some(&failed)).is_some());
-    }
+    fn a_message_of_format_characters_only_shows_the_state_wording() {
+        let mut blocked = status("blocked");
+        blocked.app = "\u{2060}cargo\u{FEFF}".to_string();
+        blocked.message = "\u{061C}\u{FEFF}\u{2060}\u{2064}\u{202E}\u{200D}".to_string();
 
-    #[test]
-    fn an_error_in_a_detached_pane_keeps_raising_attention_while_the_main_window_has_focus() {
-        use crate::app::agent_status::pane_on_screen;
+        let (summary, body) = blocked_notification_text(&blocked, "");
 
-        let mut watch = DeclaredWatch::default();
-        let failed = status("error");
-        watch.observe(7, Some(DeclaredState::Error), true, Instant::now());
-        let panes = [(7_u64, Some(false), true), (8, None, true)];
-        let visible: HashSet<u64> = panes
-            .iter()
-            .filter(|(_, detached, in_active_tab)| pane_on_screen(*detached, true, *in_active_tab))
-            .map(|(surface_id, _, _)| *surface_id)
-            .collect();
-        assert_eq!(visible, HashSet::from([8]));
-        assert!(!watch.acknowledge_seen(&visible));
-        assert!(watch.attention(7, Some(&failed)).is_some());
+        assert_eq!(summary, "cargo needs input");
+        assert_eq!(body, BLOCKED_WITHOUT_MESSAGE);
+        assert_eq!(
+            declared_chip(Some(&blocked)),
+            DeclaredChip::Show {
+                label: "blocked".into(),
+                error: false,
+            }
+        );
     }
 
     #[test]

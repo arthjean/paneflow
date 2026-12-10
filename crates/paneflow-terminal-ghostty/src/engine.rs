@@ -162,6 +162,18 @@ impl DisplayTerminal {
         self.callbacks.drain()
     }
 
+    pub fn program_status(
+        &self,
+    ) -> std::cell::Ref<'_, crate::program_status::ProgramStatusRecords> {
+        self.callbacks.program_status()
+    }
+
+    pub fn program_status_mut(
+        &mut self,
+    ) -> std::cell::RefMut<'_, crate::program_status::ProgramStatusRecords> {
+        self.callbacks.program_status_mut()
+    }
+
     pub fn modes(&self) -> Result<Modes> {
         Ok(Modes {
             alternate_screen: self.mode(47)? || self.mode(1047)? || self.mode(1049)?,

@@ -141,6 +141,8 @@ pub struct SessionManifest {
     pub declared_status: Option<crate::program_status::DeclaredStatus>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub program_status_capable: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub program_status_reported: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtime: Option<HostedSessionRuntime>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -449,6 +451,7 @@ mod tests {
             generation_started_at_ms: None,
             declared_status: None,
             program_status_capable: false,
+            program_status_reported: false,
             runtime: None,
             final_output: None,
             program_resume: Default::default(),
@@ -463,16 +466,18 @@ mod tests {
     fn a_manifest_with_a_full_declared_message_stays_under_its_cap() {
         let home = tempfile::tempdir().unwrap();
         let mut manifest = sample(SessionId::new());
-        let message = "\u{1}".repeat(crate::program_status::MAX_DECLARED_MESSAGE_BYTES);
-        let label = "\u{1}".repeat(crate::program_status::MAX_DECLARED_LABEL_BYTES);
+        let message = "\u{1}".repeat(paneflow_terminal_ghostty::program_status::MAX_MESSAGE_BYTES);
+        let label = "\u{1}".repeat(paneflow_terminal_ghostty::program_status::MAX_TITLE_BYTES);
         manifest.declared_status = Some(crate::program_status::DeclaredStatus {
             state: "blocked".to_string(),
             kind: Some("permission".to_string()),
             progress: Some(100),
-            app: label.clone(),
+            app: "a".repeat(paneflow_terminal_ghostty::program_status::MAX_APP_BYTES),
             title: label,
             message,
             turns: u64::MAX,
+            finished: u64::MAX,
+            errors: u64::MAX,
         });
 
         let path = write_manifest(home.path(), &manifest).unwrap();
@@ -694,16 +699,18 @@ mod tests {
     fn a_full_declared_status_beside_a_deep_record_at_its_budget_still_writes() {
         let home = tempfile::tempdir().unwrap();
         let mut manifest = sample(SessionId::new());
-        let message = "\u{1}".repeat(crate::program_status::MAX_DECLARED_MESSAGE_BYTES);
-        let label = "\u{1}".repeat(crate::program_status::MAX_DECLARED_LABEL_BYTES);
+        let message = "\u{1}".repeat(paneflow_terminal_ghostty::program_status::MAX_MESSAGE_BYTES);
+        let label = "\u{1}".repeat(paneflow_terminal_ghostty::program_status::MAX_TITLE_BYTES);
         manifest.declared_status = Some(crate::program_status::DeclaredStatus {
             state: "blocked".to_string(),
             kind: Some("permission".to_string()),
             progress: Some(100),
-            app: label.clone(),
+            app: "a".repeat(paneflow_terminal_ghostty::program_status::MAX_APP_BYTES),
             title: label,
             message,
             turns: u64::MAX,
+            finished: u64::MAX,
+            errors: u64::MAX,
         });
         let ancestors: Vec<paneflow_program_resume::ProcessStamp> = (0..1024u32)
             .map(|index| paneflow_program_resume::ProcessStamp {

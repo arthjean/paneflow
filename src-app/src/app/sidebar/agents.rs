@@ -20,7 +20,7 @@ impl AgentRank {
         match session.state {
             AgentState::WaitingForInput => Self::Blocked,
             AgentState::Errored => Self::Errored,
-            AgentState::Finished if unread => Self::Done,
+            AgentState::Finished if unread || session.reported_done => Self::Done,
             AgentState::Thinking => Self::Working,
             AgentState::Finished if session.program_status_capable => Self::Idle,
             AgentState::Finished => Self::NoStatus,
@@ -210,6 +210,25 @@ mod tests {
             ]
             .map(|rank| rank as u8),
             [0, 1, 2, 3, 4, 5]
+        );
+    }
+
+    #[test]
+    fn a_done_record_seen_without_input_still_ranks_done_until_a_key_drops_it() {
+        let mut done = session(AgentState::Finished, true);
+        done.reported_done = true;
+        assert_eq!(AgentRank::of(&done, true), AgentRank::Done);
+        assert_eq!(
+            AgentRank::of(&done, false),
+            AgentRank::Done,
+            "seeing the row clears its unread emphasis, never the state"
+        );
+
+        done.reported_done = false;
+        assert_eq!(
+            AgentRank::of(&done, false),
+            AgentRank::Idle,
+            "a typed key removed the record"
         );
     }
 

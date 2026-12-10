@@ -41,14 +41,8 @@ fn feed(terminal: &mut DisplayTerminal, bytes: &[u8]) -> Vec<BackendEvent> {
     terminal.drain_events()
 }
 
-fn reports(events: &[BackendEvent]) -> Vec<ProgramStatusReport> {
-    events
-        .iter()
-        .filter_map(|event| match event {
-            BackendEvent::ProgramStatus(report) => Some(report.clone()),
-            _ => None,
-        })
-        .collect()
+fn reports(terminal: &DisplayTerminal) -> Vec<ProgramStatusReport> {
+    terminal.program_status().reports().cloned().collect()
 }
 
 fn replies(events: &[BackendEvent]) -> Vec<Vec<u8>> {
@@ -64,13 +58,13 @@ fn replies(events: &[BackendEvent]) -> Vec<Vec<u8>> {
 #[test]
 fn a_full_report_reaches_the_wrapper_with_every_field_copied() {
     let mut terminal = terminal(true);
-    let events = feed(
+    feed(
         &mut terminal,
         b"\x1b]7501;state=blocked:kind=permission:progress=42:id=tf/plan:app=terraform:title=UGxhbg==:msg=QXBwbHk/\x1b\\",
     );
 
     assert_eq!(
-        reports(&events),
+        reports(&terminal),
         [ProgramStatusReport {
             state: ProgramStatusState::Blocked,
             kind: Some(ProgramStatusKind::Permission),
@@ -86,10 +80,10 @@ fn a_full_report_reaches_the_wrapper_with_every_field_copied() {
 #[test]
 fn a_report_without_progress_or_kind_maps_both_to_none() {
     let mut terminal = terminal(true);
-    let events = feed(&mut terminal, b"\x1b]7501;state=done\x1b\\");
+    feed(&mut terminal, b"\x1b]7501;state=done\x1b\\");
 
     assert_eq!(
-        reports(&events),
+        reports(&terminal),
         [ProgramStatusReport {
             state: ProgramStatusState::Done,
             kind: None,
@@ -105,23 +99,23 @@ fn a_report_without_progress_or_kind_maps_both_to_none() {
 #[test]
 fn an_unknown_blocked_kind_becomes_none() {
     let mut terminal = terminal(true);
-    let events = feed(
+    feed(
         &mut terminal,
         b"\x1b]7501;state=blocked:kind=telepathy\x1b\\",
     );
 
-    let reports = reports(&events);
+    let reports = reports(&terminal);
     assert_eq!(reports.len(), 1);
     assert_eq!(reports[0].state, ProgramStatusState::Blocked);
     assert_eq!(reports[0].kind, None);
 }
 
 #[test]
-fn a_message_that_decodes_to_invalid_utf8_produces_no_event() {
+fn a_message_that_decodes_to_invalid_utf8_produces_no_record() {
     let mut terminal = terminal(true);
-    let events = feed(&mut terminal, b"\x1b]7501;state=done:msg=/w==\x1b\\");
+    feed(&mut terminal, b"\x1b]7501;state=done:msg=/w==\x1b\\");
 
-    assert!(reports(&events).is_empty(), "{events:?}");
+    assert!(reports(&terminal).is_empty());
 }
 
 #[test]
@@ -136,14 +130,14 @@ fn only_a_terminal_with_program_status_answers_the_support_query() {
 }
 
 #[test]
-fn a_full_reset_supersedes_pending_status_events_and_is_reported_last() {
+fn a_full_reset_removes_every_record_and_is_reported_last() {
     let mut terminal = terminal(true);
     let events = feed(
         &mut terminal,
-        b"\x1b]7501;state=working:app=cargo\x1b\\\x1b]133;A\x1b\\\x1bc",
+        b"\x1b]7501;state=done:app=cargo\x1b\\\x1b]133;A\x1b\\\x1bc",
     );
 
-    assert!(reports(&events).is_empty(), "{events:?}");
+    assert!(reports(&terminal).is_empty(), "{events:?}");
     assert!(
         !events
             .iter()
@@ -164,7 +158,7 @@ fn a_soft_reset_keeps_program_status_and_raises_no_reset() {
         !events.contains(&BackendEvent::Reset),
         "DECSTR must not reach the reset callback: {events:?}"
     );
-    let reports = reports(&events);
+    let reports = reports(&terminal);
     assert_eq!(reports.len(), 1, "{events:?}");
     assert_eq!(reports[0].state, ProgramStatusState::Working);
     assert_eq!(reports[0].app, "cargo");
@@ -193,7 +187,7 @@ fn an_embedder_reset_is_reported_like_a_program_reset() {
     terminal.reset();
     let events = terminal.drain_events();
 
-    assert!(reports(&events).is_empty(), "{events:?}");
+    assert!(reports(&terminal).is_empty(), "{events:?}");
     assert_eq!(events, [BackendEvent::Reset]);
 }
 
@@ -228,7 +222,7 @@ fn semantic_prompts_are_not_reported_without_program_status() {
 }
 
 #[test]
-fn a_read_chunk_of_minimal_reports_loses_no_status_event() {
+fn a_read_chunk_of_minimal_reports_loses_no_report() {
     let mut terminal = terminal(true);
     let mut chunk = Vec::new();
     let mut sent = 0;
@@ -238,37 +232,66 @@ fn a_read_chunk_of_minimal_reports_loses_no_status_event() {
     }
     let events = feed(&mut terminal, &chunk);
 
-    assert_eq!(reports(&events).len(), sent);
+    assert_eq!(terminal.program_status().finished(), sent);
     assert!(
-        !events.iter().any(|event| matches!(
-            event,
-            BackendEvent::ProgramStatusOverflow { .. } | BackendEvent::EffectsOverflow { .. }
-        )),
-        "{sent} minimal reports fit the pending budget"
+        !events
+            .iter()
+            .any(|event| matches!(event, BackendEvent::EffectsOverflow { .. })),
+        "{events:?}"
+    );
+}
+
+const PENDING_BUDGET_BEFORE_THE_STORE_MOVED: usize = 256 * 1024;
+
+fn flood_of_b(message: &str) -> Vec<u8> {
+    let mut flood = Vec::new();
+    let mut index = 0;
+    while flood.len() < 2 * PENDING_BUDGET_BEFORE_THE_STORE_MOVED {
+        flood.extend_from_slice(
+            format!(
+                "\x1b]7501;state=working:id=b:progress={}:msg={message}\x1b\\",
+                index % 100
+            )
+            .as_bytes(),
+        );
+        index += 1;
+    }
+    flood.extend_from_slice(b"\x1b]7501;state=blocked:id=b:kind=question:msg=TGFzdA==\x1b\\");
+    flood
+}
+
+#[test]
+fn a_done_record_survives_a_flood_of_another_id_in_one_write() {
+    let mut terminal = terminal(true);
+    feed(&mut terminal, b"\x1b]7501;state=done:id=a\x1b\\");
+    let message = "eHh4".repeat(500);
+
+    let events = feed(&mut terminal, &flood_of_b(&message));
+
+    let records = terminal.program_status();
+    assert_eq!(
+        records.get("a").map(|report| report.state),
+        Some(ProgramStatusState::Done)
+    );
+    let b = records.get("b").expect("b holds its last report");
+    assert_eq!(b.state, ProgramStatusState::Blocked);
+    assert_eq!(b.kind, Some(ProgramStatusKind::Question));
+    assert_eq!(b.message, "Last");
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, BackendEvent::EffectsOverflow { .. })),
+        "{events:?}"
     );
 }
 
 #[test]
-fn a_status_flood_beyond_the_byte_budget_overflows_with_its_own_signal() {
+fn a_full_reset_after_a_flood_removes_every_record() {
     let mut terminal = terminal(true);
-    let message = "eHh4".repeat(500);
-    let mut flood = Vec::new();
-    for index in 0..400 {
-        flood.extend_from_slice(
-            format!("\x1b]7501;state=working:id=job{index}:msg={message}\x1b\\").as_bytes(),
-        );
-    }
-    let events = feed(&mut terminal, &flood);
+    feed(&mut terminal, b"\x1b]7501;state=error:id=a\x1b\\");
+    feed(&mut terminal, &flood_of_b(&"eHh4".repeat(500)));
 
-    let admitted = reports(&events).len();
-    assert!(admitted > 0 && admitted < 400, "{admitted}");
-    assert!(events.iter().any(|event| matches!(
-        event,
-        BackendEvent::ProgramStatusOverflow { dropped_events, .. } if *dropped_events == 400 - admitted
-    )));
-    assert!(
-        !events
-            .iter()
-            .any(|event| matches!(event, BackendEvent::EffectsOverflow { .. }))
-    );
+    feed(&mut terminal, b"\x1bc");
+
+    assert!(terminal.program_status().is_empty());
 }

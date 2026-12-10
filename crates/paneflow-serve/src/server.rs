@@ -601,6 +601,7 @@ impl Worker {
             "unread": session["unread"],
             "declared_status": session["declared_status"],
             "program_status_capable": session["program_status_capable"],
+            "program_status_reported": session["program_status_reported"],
             "updated_at_ms": session["updated_at_ms"],
             "notify": projection
                 .notification
