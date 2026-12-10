@@ -343,8 +343,12 @@ impl TerminalView {
     }
 
     pub(crate) fn can_fork_conversation(&self) -> bool {
-        self.conversation_agent()
-            .is_some_and(crate::agent_resume::can_fork)
+        let (Some(agent), Some(recorded)) = (self.conversation_agent(), self.agent_session())
+        else {
+            return false;
+        };
+        crate::agent_resume::can_fork(agent)
+            && crate::agent_resume::accepts_session_id(agent, &recorded.id)
     }
 
     pub(crate) fn restore_agent_session(
@@ -1421,6 +1425,31 @@ mod tests {
     }
 
     #[test]
+    fn each_captured_grok_failure_raises_the_banner() {
+        let start = Instant::now();
+        let screen = fixture("grok");
+        let markers = crate::agent_resume::runtime_resume_of(TerminalAgent::Grok)
+            .expect("grok resume")
+            .failure_markers;
+        assert_eq!(markers.len(), 2);
+        for marker in markers {
+            assert!(screen.contains(marker), "{marker}");
+            let alone = screen
+                .lines()
+                .filter(|line| {
+                    line.contains(marker) || !markers.iter().any(|other| line.contains(other))
+                })
+                .collect::<Vec<_>>()
+                .join("\r\n");
+            let watch = FailureWatch::new(start, 0, TerminalAgent::Grok);
+            assert_eq!(
+                watch.marker_in(start + Duration::from_secs(2), &alone),
+                Some(*marker)
+            );
+        }
+    }
+
+    #[test]
     fn a_marker_after_15_s_or_before_the_command_never_raises_the_banner() {
         let start = Instant::now();
         let screen = fixture("claude-code");
@@ -2148,6 +2177,101 @@ mod tests {
             view.write_conversation_resume(cx);
             assert!(view.terminal.queued_raw_input_for_test().is_empty());
         });
+    }
+
+    const GROK: &str = "ai.x.grok-cli";
+
+    #[gpui::test]
+    fn a_grok_seen_by_the_host_is_recorded_as_the_latest_session_of_its_folder(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let session = paneflow_config::schema::SessionId::new();
+        let row = crate::app::host_agents::row_from_snapshot(&serde_json::json!({
+            "session": session.to_string(),
+            "live": true,
+            "foreground_runtime_id": GROK,
+        }))
+        .expect("a worker row");
+        let observed = crate::app::host_agents::host_observed_agent(Some(&row));
+        assert_eq!(observed, Some(TerminalAgent::Grok));
+        let view = view(cx);
+        view.update(cx, |view, cx| {
+            view.terminal.current_cwd = Some("/home/u/project".to_string());
+            view.record_observed_conversation(observed.expect("grok"), cx);
+            assert_eq!(
+                view.agent_session().cloned(),
+                Some(AgentSessionRef {
+                    runtime: GROK.to_string(),
+                    id: String::new(),
+                    cwd: Some("/home/u/project".to_string()),
+                })
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn a_lone_grok_restored_after_a_host_loss_types_grok_continue(cx: &mut gpui::TestAppContext) {
+        let view = view(cx);
+        view.update(cx, |view, cx| {
+            view.restore_agent_session(recorded(GROK, ""), true);
+            assert!(view.conversation_restore_pending());
+            assert_eq!(
+                view.conversation_resume_command(cx),
+                Some((TerminalAgent::Grok, "grok --continue".to_string()))
+            );
+            view.conversation.restore = Some(RestorePhase::Ready);
+            assert_eq!(view.take_resume_write(), ResumeWrite::Type);
+        });
+    }
+
+    #[gpui::test]
+    fn a_grok_pane_offers_fork_only_once_it_knows_its_session_id(cx: &mut gpui::TestAppContext) {
+        let view = view(cx);
+        view.update(cx, |view, _cx| {
+            view.restore_agent_session(recorded(GROK, ""), true);
+            assert!(!view.can_fork_conversation());
+            view.restore_agent_session(
+                recorded(GROK, "01a256a2-dd66-7080-8100-6db67b2217f8"),
+                true,
+            );
+            assert!(view.can_fork_conversation());
+        });
+    }
+
+    #[gpui::test]
+    fn two_grok_panes_sharing_a_folder_show_the_banner_and_type_nothing(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let plan = crate::app::conversation_restore::plan_restore_order(
+            [1, 2]
+                .into_iter()
+                .map(
+                    |surface| crate::app::conversation_restore::RestoreCandidate {
+                        surface,
+                        runtime: GROK.to_string(),
+                        id: String::new(),
+                        cwd: Some("/repo".to_string()),
+                        location: format!("pane {surface} of main"),
+                    },
+                )
+                .collect(),
+        );
+        assert!(plan.order.is_empty());
+        assert_eq!(plan.shared_folder, vec![1, 2]);
+        for _ in plan.shared_folder {
+            let view = view(cx);
+            view.update(cx, |view, cx| {
+                view.restore_agent_session(recorded(GROK, ""), true);
+                view.mark_conversation_shared_folder();
+                view.conversation.restore = Some(RestorePhase::Ready);
+                view.write_conversation_resume(cx);
+                assert_eq!(
+                    view.conversation_banner(),
+                    Some(&ConversationBanner::SharedFolder { agent: "Grok" })
+                );
+                assert!(view.terminal.queued_raw_input_for_test().is_empty());
+            });
+        }
     }
 
     #[gpui::test]

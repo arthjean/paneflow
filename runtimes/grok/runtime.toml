@@ -21,13 +21,15 @@ script_path_signatures = []
 strip_inherited = []
 
 [integration]
-summary = "Paneflow shows Grok's turn status when Grok reports it through OSC 7501."
+summary = "Paneflow detects Grok and brings back its last session in the folder with grok --continue. Grok does not report its turn status."
 hook_adapter = "none"
 
 [resume]
 session_argv = ["grok", "--resume", "{session_id}"]
-session_id_pattern = '^[A-Za-z0-9_][A-Za-z0-9_-]*$'
-failure_markers = []
+continue_argv = ["grok", "--continue"]
+fork_argv = ["grok", "--resume", "{session_id}", "--fork-session"]
+session_id_pattern = '^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$'
+failure_markers = ["No saved copy of session", "No session found for current directory"]
 
 [sessions]
 reader = "grok"

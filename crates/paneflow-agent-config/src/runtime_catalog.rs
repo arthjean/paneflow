@@ -590,7 +590,7 @@ mod tests {
             })
             .map(|runtime| runtime.slug)
             .collect::<Vec<_>>();
-        assert_eq!(forkable, vec!["claude-code", "codex"]);
+        assert_eq!(forkable, vec!["claude-code", "codex", "grok"]);
         let claude = runtime_resume("com.anthropic.claude-code").expect("claude resume");
         assert_eq!(
             claude.fork_argv,
@@ -626,6 +626,55 @@ mod tests {
                 ][..]
             )
         );
+    }
+
+    #[test]
+    fn grok_runs_on_every_platform_under_its_real_process_names_and_continues_its_folder() {
+        let grok = runtime_by_slug("grok").expect("grok");
+        assert_eq!(grok.id, "ai.x.grok-cli");
+        assert_eq!(
+            grok.platforms,
+            &[
+                RuntimePlatform::Linux,
+                RuntimePlatform::Macos,
+                RuntimePlatform::Windows
+            ]
+        );
+        assert!(grok.supports_current_platform());
+        assert_eq!(
+            grok.detection.process_aliases,
+            &["grok", "gork", "xai-grok-pager"]
+        );
+        assert_eq!(grok.detection.command_aliases, &["grok"]);
+        assert_eq!(
+            grok.integration.summary,
+            "Paneflow detects Grok and brings back its last session in the folder with grok --continue. Grok does not report its turn status."
+        );
+        assert_eq!(grok.integration.program_resume, None);
+        assert!(!keeps_program_resume_token("grok"));
+        let resume = runtime_resume(grok.id).expect("grok resume");
+        assert_eq!(resume.continue_argv, Some(&["grok", "--continue"][..]));
+        assert_eq!(
+            resume.fork_argv,
+            Some(&["grok", "--resume", SESSION_ID_PLACEHOLDER, "--fork-session"][..])
+        );
+        assert_eq!(
+            resume.failure_markers,
+            [
+                "No saved copy of session",
+                "No session found for current directory"
+            ]
+        );
+        let pattern = regex::Regex::new(resume.session_id_pattern).expect("pattern");
+        for id in [
+            "01a256a2-dd66-7080-8100-6db67b2217f8",
+            "01A256A2-DD66-7080-8100-6DB67B2217F8",
+        ] {
+            assert!(pattern.is_match(id), "{id}");
+        }
+        for id in ["my-title", "01a256a2dd6670808100-6db67b2217f8", ""] {
+            assert!(!pattern.is_match(id), "{id}");
+        }
     }
 
     #[test]

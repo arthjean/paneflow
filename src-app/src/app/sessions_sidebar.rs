@@ -1006,6 +1006,18 @@ mod tests {
     }
 
     #[test]
+    fn a_grok_sidebar_entry_with_a_title_shaped_id_types_nothing() {
+        let cfg = paneflow_config::schema::PaneFlowConfig::default();
+        let grok =
+            crate::agent_sessions::session_agent_of(crate::agent_launcher::TerminalAgent::Grok);
+        assert_eq!(resume_command(grok, "my-title", &cfg), None);
+        assert_eq!(
+            resume_command(grok, "01A256A2-DD66-7080-8100-6DB67B2217F8", &cfg),
+            Some("grok --resume 01A256A2-DD66-7080-8100-6DB67B2217F8".to_string())
+        );
+    }
+
+    #[test]
     fn resume_command_renders_expected_agent_commands() {
         let cfg = paneflow_config::schema::PaneFlowConfig::default();
         let id = "019dc9ea-38d7-7372-9cc4-253ce944d41b";

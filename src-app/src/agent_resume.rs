@@ -64,7 +64,9 @@ pub(crate) fn conversation_spec(
     config: &PaneFlowConfig,
 ) -> Option<AgentCommandSpec> {
     let resume = runtime_resume_of(agent)?;
-    let continues = session_id.is_empty() && continues_by_observation(agent);
+    let continues = template == ConversationTemplate::Resume
+        && session_id.is_empty()
+        && continues_by_observation(agent);
     let argv = match template {
         ConversationTemplate::Resume if continues => resume.continue_argv?,
         ConversationTemplate::Resume => resume.session_argv,
@@ -215,6 +217,57 @@ mod tests {
             );
         }
         assert!(!accepts_recorded_session(TerminalAgent::Amp, ""));
+    }
+
+    #[test]
+    fn a_recorded_grok_conversation_without_an_id_resumes_with_continue() {
+        let config = PaneFlowConfig::default();
+        let id = "01a256a2-dd66-7080-8100-6db67b2217f8";
+        assert!(continues_by_observation(TerminalAgent::Grok));
+        assert!(accepts_recorded_session(TerminalAgent::Grok, ""));
+        assert!(can_fork(TerminalAgent::Grok));
+        assert_eq!(
+            conversation_command(
+                TerminalAgent::Grok,
+                ConversationTemplate::Resume,
+                "",
+                &config
+            ),
+            Some("grok --continue".to_string())
+        );
+        assert_eq!(
+            conversation_command(
+                TerminalAgent::Grok,
+                ConversationTemplate::Resume,
+                id,
+                &config
+            ),
+            Some(format!("grok --resume {id}"))
+        );
+        assert_eq!(
+            conversation_command(TerminalAgent::Grok, ConversationTemplate::Fork, id, &config),
+            Some(format!("grok --resume {id} --fork-session"))
+        );
+        assert_eq!(
+            conversation_command(TerminalAgent::Grok, ConversationTemplate::Fork, "", &config),
+            None
+        );
+        for refused in ["my-title", "01a256a2dd6670808100-6db67b2217f8"] {
+            assert!(
+                !accepts_recorded_session(TerminalAgent::Grok, refused),
+                "{refused}"
+            );
+            assert_eq!(
+                conversation_command(
+                    TerminalAgent::Grok,
+                    ConversationTemplate::Resume,
+                    refused,
+                    &config
+                ),
+                None,
+                "{refused}"
+            );
+        }
     }
 
     #[test]
