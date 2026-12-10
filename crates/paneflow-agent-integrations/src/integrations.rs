@@ -3748,6 +3748,17 @@ mod tests {
     }
 
     #[test]
+    fn grok_is_listed_as_supported_on_every_platform() {
+        let (_directory, paths, _binaries) = fixture();
+        let grok = list_integrations_in(&paths)
+            .into_iter()
+            .find(|status| status.slug == "grok")
+            .expect("grok is listed");
+        assert_ne!(grok.state, IntegrationState::UnsupportedPlatform);
+        assert_ne!(state_label(grok.state), "not supported on this platform");
+    }
+
+    #[test]
     fn a_launch_time_upgrade_never_adopts_a_skill_only_integration() {
         let (_directory, paths, binaries) = fixture();
         with_launch_time_install_evidence(&paths);

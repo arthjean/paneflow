@@ -513,6 +513,7 @@ mod tests {
                 "claude-code",
                 "codex",
                 "opencode",
+                "grok",
                 "amp",
                 "gemini",
                 "github-copilot",

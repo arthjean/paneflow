@@ -1264,6 +1264,7 @@ mod tests {
         assert_eq!(listed, expected);
         assert_eq!(listed.contains(&TerminalAgent::Fx), !cfg!(windows));
         assert!(listed.contains(&TerminalAgent::Opencode));
+        assert!(listed.contains(&TerminalAgent::Grok));
     }
 
     struct AgentControlsHarness;

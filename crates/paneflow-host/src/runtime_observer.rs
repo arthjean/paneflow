@@ -1052,6 +1052,27 @@ mod tests {
     }
 
     #[test]
+    fn grok_executables_resolve_to_the_grok_runtime_under_their_real_names() {
+        for executable in [
+            "GROK.EXE",
+            "gork.exe",
+            "xai-grok-pager.exe",
+            r"C:\Users\a\.grok\bin\grok.exe",
+            "/home/a/.grok/bin/grok",
+            "/opt/grok/xai-grok-pager",
+        ] {
+            assert_eq!(
+                runtime_id_for_executable(executable),
+                Some("ai.x.grok-cli"),
+                "{executable}"
+            );
+        }
+        for executable in ["agent.exe", "agent", "grok-build", "grok-build.exe"] {
+            assert_eq!(runtime_id_for_executable(executable), None, "{executable}");
+        }
+    }
+
+    #[test]
     fn executable_names_normalize_across_platform_suffixes() {
         for raw in [
             r"C:\Program Files\claude\claude.exe",

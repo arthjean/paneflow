@@ -1295,15 +1295,17 @@ mod tests {
     }
 
     #[test]
-    fn the_launcher_lists_fx_and_pi_only_where_they_run_and_opencode_everywhere() {
+    fn the_launcher_lists_fx_and_pi_only_where_they_run_and_opencode_and_grok_everywhere() {
         let config: PaneFlowConfig = serde_json::from_value(serde_json::json!({
             "fx_button_visible": true,
             "pi_button_visible": true,
             "opencode_button_visible": true,
+            "grok_button_visible": true,
         }))
         .unwrap();
         let visible = TerminalAgent::visible(&config);
         assert!(visible.contains(&TerminalAgent::Opencode), "{visible:?}");
+        assert!(visible.contains(&TerminalAgent::Grok), "{visible:?}");
         let runs_here = !cfg!(windows);
         assert_eq!(
             visible.contains(&TerminalAgent::Fx),

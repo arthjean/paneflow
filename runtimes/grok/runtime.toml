@@ -2,7 +2,7 @@ schema_version = 1
 id = "ai.x.grok-cli"
 slug = "grok"
 label = "Grok"
-platforms = ["linux", "macos"]
+platforms = ["linux", "macos", "windows"]
 
 [display]
 order = 5
@@ -14,7 +14,7 @@ visibility_config_key = "grok_button_visible"
 
 [detection]
 command_aliases = ["grok"]
-process_aliases = ["grok", "grok-build"]
+process_aliases = ["grok", "gork", "xai-grok-pager"]
 script_path_signatures = []
 
 [environment]
