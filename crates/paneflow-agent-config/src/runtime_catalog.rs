@@ -450,6 +450,36 @@ mod tests {
     }
 
     #[test]
+    fn opencode_resumes_its_reports_natively_and_continues_the_folder_otherwise() {
+        let opencode = runtime_by_slug("opencode").expect("opencode");
+        assert_eq!(
+            opencode.integration.program_resume,
+            Some(RuntimeProgramResume::Native)
+        );
+        assert_eq!(
+            opencode.integration.summary,
+            "Paneflow shows OpenCode's turn status from its OSC 7501 reports. After a host loss it resumes the session OpenCode reports through OSC 7577, or the folder's latest session when OpenCode sent no report."
+        );
+        let resume = runtime_resume(opencode.id).expect("opencode resume");
+        assert_eq!(resume.continue_argv, Some(&["opencode", "--continue"][..]));
+        assert_eq!(
+            resume.native_argv,
+            [
+                &["opencode", "--session", SESSION_ID_PLACEHOLDER][..],
+                &[
+                    "opencode",
+                    "--session",
+                    SESSION_ID_PLACEHOLDER,
+                    "--standalone"
+                ][..],
+                &["opencode"][..],
+            ]
+        );
+        assert!(keeps_program_resume_token("opencode"));
+        assert!(!keeps_program_resume_token("opencode-native"));
+    }
+
+    #[test]
     fn fx_runs_on_linux_and_macos_only() {
         let fx = runtime_by_slug("fx").expect("fx");
         assert!(!fx.supports(RuntimePlatform::Windows));

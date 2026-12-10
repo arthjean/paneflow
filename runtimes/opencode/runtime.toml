@@ -22,14 +22,20 @@ script_path_signatures = []
 strip_inherited = []
 
 [integration]
-summary = "Paneflow shows OpenCode's turn status when OpenCode reports it through OSC 7501."
+summary = "Paneflow shows OpenCode's turn status from its OSC 7501 reports. After a host loss it resumes the session OpenCode reports through OSC 7577, or the folder's latest session when OpenCode sent no report."
 hook_adapter = "none"
+program_resume = "native"
 
 [resume]
 session_argv = ["opencode", "--session", "{session_id}"]
 continue_argv = ["opencode", "--continue"]
 session_id_pattern = '^ses_[A-Za-z0-9_]+$'
 failure_markers = []
+native_argv = [
+    ["opencode", "--session", "{session_id}"],
+    ["opencode", "--session", "{session_id}", "--standalone"],
+    ["opencode"],
+]
 
 [sessions]
 reader = "opencode"

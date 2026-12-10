@@ -747,3 +747,48 @@ fn an_exact_template_resumes_only_the_identical_argv() {
         "{state:?}"
     );
 }
+
+const OPENCODE_SESSION: &str = "ses_0123456789abABCDEFGHIJKLMN";
+
+#[test]
+fn an_opencode_report_of_a_declared_shape_resumes_without_a_banner_in_ask_mode() {
+    for record in [
+        candidate(&["opencode", "--session", OPENCODE_SESSION]),
+        candidate(&["opencode", "--session", OPENCODE_SESSION, "--standalone"]),
+        candidate(&["opencode"]),
+    ] {
+        let state = restore_state(&ask(), &lost_with(record));
+        assert_eq!(
+            requested_record(&state),
+            Some(RecordId::from(RECORD)),
+            "{state:?}"
+        );
+        assert!(state.banner_message().is_none());
+    }
+}
+
+#[test]
+fn an_opencode_report_outside_its_declared_shapes_is_offered() {
+    for record in [
+        candidate(&[
+            "opencode",
+            "--session",
+            OPENCODE_SESSION,
+            "--server",
+            "http://127.0.0.1:4096",
+        ]),
+        candidate(&["opencode", "--session", "-x"]),
+    ] {
+        let state = restore_state(&ask(), &lost_with(record));
+        assert!(
+            matches!(
+                state,
+                ResumeState::Offered {
+                    reason: OfferReason::AgentShape,
+                    ..
+                }
+            ),
+            "{state:?}"
+        );
+    }
+}

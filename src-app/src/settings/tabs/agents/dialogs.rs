@@ -984,6 +984,25 @@ mod tests {
     }
 
     #[test]
+    fn the_opencode_card_shows_its_native_integration_summary() {
+        let opencode = runtime_by_slug("opencode").expect("opencode");
+        let state = paneflow_agent_integrations::list_integrations()
+            .into_iter()
+            .find(|status| status.slug == opencode.slug)
+            .expect("opencode is listed")
+            .state;
+        assert_eq!(
+            rows("opencode", state, None),
+            [IntegrationRow {
+                title: "Native integration",
+                line: "Paneflow shows OpenCode's turn status from its OSC 7501 reports. After a host loss it resumes the session OpenCode reports through OSC 7577, or the folder's latest session when OpenCode sent no report.".to_string(),
+                switch: None,
+                error: None,
+            }]
+        );
+    }
+
+    #[test]
     fn the_claude_code_and_codex_cards_keep_their_hooks_row() {
         for (slug, label) in [("claude-code", "Claude Code"), ("codex", "Codex")] {
             let listed = rows(slug, IntegrationState::NotInstalled, None);
