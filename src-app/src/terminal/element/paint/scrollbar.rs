@@ -3,7 +3,6 @@ use std::sync::Arc;
 use gpui::{BorderStyle, Bounds, Corners, Edges, Hsla, Pixels, Point, Window, fill, px, quad};
 
 use super::super::LayoutState;
-use super::super::geometry::CellGeometry;
 use crate::terminal::scrollbar_reveal::ScrollbarPresence;
 
 fn grid_height(bounds: Bounds<Pixels>) -> Pixels {
@@ -86,7 +85,7 @@ pub fn paint_match_ticks(
     cache: &super::super::SharedLayoutCache,
     color: Hsla,
     layout: &LayoutState,
-    geom: &CellGeometry,
+    track: ScrollbarTrack,
     bounds: Bounds<Pixels>,
     window: &mut Window,
 ) {
@@ -94,7 +93,7 @@ pub fn paint_match_ticks(
         return;
     }
     let grid_height = grid_height(bounds);
-    let visible_rows = (grid_height / geom.line_height).floor().max(1.0) as usize;
+    let visible_rows = (grid_height / track.line_height).floor().max(1.0) as usize;
     let total_lines = layout.history_size + visible_rows;
     let track_height = grid_height.as_f32();
     let strip_width = px(SCROLLBAR_THUMB_REST);
@@ -109,7 +108,7 @@ pub fn paint_match_ticks(
             Bounds::new(
                 Point {
                     x: strip_left,
-                    y: geom.origin.y + px(y),
+                    y: track.top + px(y),
                 },
                 gpui::Size {
                     width: strip_width,
@@ -191,13 +190,20 @@ impl ScrollbarMetrics {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ScrollbarTrack {
+    pub(crate) top: Pixels,
+    pub(crate) line_height: Pixels,
+    pub(crate) painted_offset_rows: f32,
+}
+
 pub(crate) fn scrollbar_metrics(
     history_size: usize,
     display_offset: usize,
-    geom: &CellGeometry,
+    track: ScrollbarTrack,
     bounds: Bounds<Pixels>,
 ) -> Option<ScrollbarMetrics> {
-    let line_height = geom.line_height;
+    let line_height = track.line_height;
     let visible_rows = (grid_height(bounds) / line_height).floor().max(1.0) as usize;
     let total_lines = history_size + visible_rows;
     if history_size == 0 || total_lines == 0 {
@@ -210,14 +216,14 @@ pub(crate) fn scrollbar_metrics(
     let thumb_height = (track_height * visible_ratio)
         .max(px(SCROLLBAR_MIN_THUMB))
         .min(track_height);
-    let scroll_ratio = display_offset as f32 / history_size as f32;
+    let scroll_ratio = (track.painted_offset_rows / history_size as f32).clamp(0.0, 1.0);
     let thumb_y = track_height - thumb_height - (track_height - thumb_height) * scroll_ratio;
     Some(ScrollbarMetrics {
         strip_left,
         strip_width,
-        track_top: geom.origin.y,
+        track_top: track.top,
         track_height,
-        thumb_top: geom.origin.y + thumb_y,
+        thumb_top: track.top + thumb_y,
         thumb_height,
         display_offset,
         history_size,
@@ -227,15 +233,13 @@ pub(crate) fn scrollbar_metrics(
 pub fn paint_scrollbar(
     layout: &LayoutState,
     presence: ScrollbarPresence,
-    geom: &CellGeometry,
-    bounds: Bounds<Pixels>,
+    metrics: Option<ScrollbarMetrics>,
     window: &mut Window,
 ) {
-    if !presence.is_visible() || layout.history_size == 0 {
+    if !presence.is_visible() {
         return;
     }
-    let Some(metrics) = scrollbar_metrics(layout.history_size, layout.display_offset, geom, bounds)
-    else {
+    let Some(metrics) = metrics else {
         return;
     };
     if presence.expansion > 0.0 {

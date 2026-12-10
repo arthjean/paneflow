@@ -2062,10 +2062,29 @@ impl Render for TerminalView {
                 .on_drop(cx.listener(Self::handle_tree_drop))
         });
 
+        let scrollbar_drag_follower = self.scrollbar_drag.is_some().then(|| {
+            let follow = cx.listener(Self::follow_scrollbar_drag);
+            gpui::canvas(
+                |_, _, _| {},
+                move |_, _, window, _| {
+                    window.on_mouse_event(
+                        move |event: &gpui::MouseMoveEvent, phase, window, cx| {
+                            if phase == gpui::DispatchPhase::Bubble {
+                                follow(event, window, cx);
+                            }
+                        },
+                    );
+                },
+            )
+            .absolute()
+            .size_0()
+        });
+
         div()
             .size_full()
             .relative()
             .child(el)
+            .children(scrollbar_drag_follower)
             .children(tree_drop)
             .children(self.path_picker.as_ref().map(|slot| slot.picker.clone()))
     }
@@ -3089,6 +3108,56 @@ mod tests {
     }
 
     #[gpui::test]
+    fn the_scrollbar_thumb_follows_every_glide_frame_on_a_fixed_track(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (terminal, cx) = scrolled_history_terminal(cx);
+        use_policy(&terminal, cx, paneflow_scroll::Platform::LinuxX11);
+        let painted_metrics = |cx: &mut gpui::VisualTestContext| {
+            terminal.update(cx, |_, cx| cx.notify());
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            terminal.read_with(cx, |view, _| {
+                view.scrollbar_metrics
+                    .lock()
+                    .unwrap()
+                    .expect("scrollback has a scrollbar")
+            })
+        };
+        let start = painted_metrics(cx);
+        notch_at(&terminal, cx, 0, 3.0);
+        let mut targets = Vec::new();
+        let mut thumbs = vec![start.thumb_top];
+        for frame in 1..400 {
+            let Some(target) = frame_at(&terminal, cx, frame * FRAME_US) else {
+                break;
+            };
+            let metrics = painted_metrics(cx);
+            assert_eq!(
+                metrics.track_top, start.track_top,
+                "frame {frame}: the track stays put while the content glides"
+            );
+            targets.push(target.rows_from_top);
+            thumbs.push(metrics.thumb_top);
+            if !terminal.read_with(cx, |view, _| view.scroll_motion.is_active()) {
+                break;
+            }
+        }
+        assert!(
+            thumbs.windows(2).all(|pair| pair[1] <= pair[0]),
+            "gliding up never moves the thumb down: {thumbs:?}"
+        );
+        let fractional = targets.iter().filter(|row| row.fract() != 0.0).count();
+        let mut distinct = thumbs.clone();
+        distinct.dedup();
+        assert!(
+            fractional > 3 && distinct.len() > 3 + 1 + fractional / 2,
+            "the thumb moves between rows, not only when one is crossed: \
+             {} positions over {fractional} fractional frames, {thumbs:?}",
+            distinct.len()
+        );
+    }
+
+    #[gpui::test]
     fn a_program_that_reads_the_wheel_gets_whole_lines_and_no_glide(cx: &mut gpui::TestAppContext) {
         let (terminal, cx) = scrolled_history_terminal(cx);
         use_policy(&terminal, cx, paneflow_scroll::Platform::LinuxX11);
@@ -3924,6 +3993,61 @@ mod tests {
         assert!(frame_at(&terminal, cx, 3 * FRAME_US).is_none());
         cx.simulate_mouse_up(up, gpui::MouseButton::Left, gpui::Modifiers::default());
         assert_eq!(published(&terminal, cx), dragged, "the glide never resumes");
+    }
+
+    #[gpui::test]
+    fn a_thumb_drag_keeps_following_the_pointer_beyond_the_window(cx: &mut gpui::TestAppContext) {
+        let (terminal, cx) = scrolled_history_terminal(cx);
+        terminal.update(cx, |view, cx| {
+            view.scrollbar_reveal.touch(std::time::Instant::now());
+            cx.notify();
+        });
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.simulate_next_frame(cx);
+        });
+        let metrics = terminal.read_with(cx, |view, _| {
+            view.scrollbar_metrics
+                .lock()
+                .unwrap()
+                .expect("scrollback has a scrollbar")
+        });
+        let x = metrics.strip_left + metrics.strip_width / 2.0;
+        let on_thumb = gpui::point(x, metrics.thumb_top + metrics.thumb_height / 2.0);
+        let history = published(&terminal, cx).history;
+        assert!(published(&terminal, cx).display_offset < history);
+        cx.simulate_mouse_down(
+            on_thumb,
+            gpui::MouseButton::Left,
+            gpui::Modifiers::default(),
+        );
+        let above_the_window = gpui::point(x, gpui::px(-400.0));
+        cx.simulate_mouse_move(
+            above_the_window,
+            Some(gpui::MouseButton::Left),
+            gpui::Modifiers::default(),
+        );
+        eventually(cx, history, |cx| published(&terminal, cx).display_offset);
+        let left_of_the_window = gpui::point(gpui::px(-300.0), gpui::px(5000.0));
+        cx.simulate_mouse_move(
+            left_of_the_window,
+            Some(gpui::MouseButton::Left),
+            gpui::Modifiers::default(),
+        );
+        eventually(cx, 0, |cx| published(&terminal, cx).display_offset);
+        cx.simulate_mouse_up(
+            left_of_the_window,
+            gpui::MouseButton::Left,
+            gpui::Modifiers::default(),
+        );
+        assert!(terminal.read_with(cx, |view, _| view.scrollbar_drag.is_none()));
+        cx.simulate_mouse_move(above_the_window, None, gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(
+            published(&terminal, cx).display_offset,
+            0,
+            "a released thumb no longer follows the pointer"
+        );
     }
 
     #[gpui::test]

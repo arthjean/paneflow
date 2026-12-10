@@ -227,7 +227,10 @@ impl PaneFlowApp {
                 let due = start + Duration::from_micros(event.t_us);
                 let now = Instant::now();
                 if due > now {
-                    cx.background_executor().timer(due - now).await;
+                    let wait = due - now;
+                    cx.background_executor()
+                        .spawn(async move { std::thread::sleep(wait) })
+                        .await;
                 }
                 let input = crate::scroll_probe::replay_scroll_event(event, center);
                 let delivered = cx.update_window(window.into(), |_, window, cx| {

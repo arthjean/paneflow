@@ -65,10 +65,10 @@
     {
       "id": "EP-008",
       "title": "Windows Hardware Proof",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P1",
       "stories_total": 2,
-      "stories_done": 0
+      "stories_done": 2
     },
     {
       "id": "EP-009",
@@ -518,20 +518,20 @@
       "id": "US-032",
       "title": "PowerShell port of the check script",
       "epic": "EP-008",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P1",
       "blocked_by": [
         "US-005"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-09",
+      "completed_at": "2026-12-09",
+      "reviewed_at": "2026-12-09"
     },
     {
       "id": "US-033",
       "title": "Windows certification run",
       "epic": "EP-008",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P1",
       "blocked_by": [
         "US-032",
@@ -543,9 +543,9 @@
         "US-028",
         "US-029"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-09",
+      "completed_at": "2026-12-09",
+      "reviewed_at": "2026-12-09"
     }
   ]
 }

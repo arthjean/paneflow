@@ -1866,6 +1866,12 @@ impl Element for TerminalElement {
             &layout,
             self.frame_metrics.metrics.cell_height_px(),
         );
+        let row_height = self.frame_metrics.metrics.cell_height_px();
+        let scrollbar_track = paint::scrollbar::ScrollbarTrack {
+            top: snap_px(origin.y),
+            line_height: row_height,
+            painted_offset_rows: layout.display_offset as f32 + shift.painted / row_height,
+        };
         origin.x = snap_px(origin.x);
         origin.y = snap_px(origin.y + shift.painted);
         *self
@@ -1970,30 +1976,25 @@ impl Element for TerminalElement {
                 paint::cursor::paint_cursor(&layout, &geom, base_font, font_size, window, cx);
             }
 
-            paint::scrollbar::paint_scrollbar(
-                &layout,
-                self.scrollbar_presence,
-                &geom,
+            let metrics = paint::scrollbar::scrollbar_metrics(
+                layout.history_size,
+                layout.display_offset,
+                scrollbar_track,
                 bounds,
-                window,
             );
+
+            paint::scrollbar::paint_scrollbar(&layout, self.scrollbar_presence, metrics, window);
 
             paint::scrollbar::paint_match_ticks(
                 &self.search_rail_lines,
                 &self.layout_cache,
                 crate::theme::ui_colors().vc_modified,
                 &layout,
-                &geom,
+                scrollbar_track,
                 bounds,
                 window,
             );
 
-            let metrics = paint::scrollbar::scrollbar_metrics(
-                layout.history_size,
-                layout.display_offset,
-                &geom,
-                bounds,
-            );
             *self
                 .scrollbar_metrics
                 .lock()

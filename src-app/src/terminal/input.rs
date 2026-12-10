@@ -804,6 +804,31 @@ impl TerminalView {
         cx.notify();
     }
 
+    pub(super) fn follow_scrollbar_drag(
+        &mut self,
+        event: &MouseMoveEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(mut drag) = self.scrollbar_drag else {
+            return;
+        };
+        if event.pressed_button == Some(MouseButton::Left) {
+            let target = Self::scrollbar_drag_target(drag, event.position.y);
+            let step = target as i64 - drag.last_target as i64;
+            if target != drag.last_target && self.apply_scrollbar_drag_delta(step) {
+                drag.last_target = target;
+                self.scrollbar_drag = Some(drag);
+                cx.notify();
+            }
+        } else {
+            self.scrollbar_drag = None;
+            self.scrollbar_reveal
+                .set_dragging(false, std::time::Instant::now());
+            cx.notify();
+        }
+    }
+
     pub(super) fn handle_mouse_move(
         &mut self,
         event: &MouseMoveEvent,
@@ -814,21 +839,7 @@ impl TerminalView {
         if self.scrollbar_set_hovered(over_scrollbar) {
             cx.notify();
         }
-        if let Some(mut drag) = self.scrollbar_drag {
-            if event.pressed_button == Some(MouseButton::Left) {
-                let target = Self::scrollbar_drag_target(drag, event.position.y);
-                let step = target as i64 - drag.last_target as i64;
-                if target != drag.last_target && self.apply_scrollbar_drag_delta(step) {
-                    drag.last_target = target;
-                    self.scrollbar_drag = Some(drag);
-                    cx.notify();
-                }
-            } else {
-                self.scrollbar_drag = None;
-                self.scrollbar_reveal
-                    .set_dragging(false, std::time::Instant::now());
-                cx.notify();
-            }
+        if self.scrollbar_drag.is_some() {
             return;
         }
 

@@ -259,7 +259,7 @@ Where a Paneflow parameter coincides with a zgx value, the Parameters table name
 | A9 | Event arrival time approximates hardware time well enough; `ScrollEvent` has no timestamp and GPUI core is not vendored | Low | US-010 metrics |
 | A10 | The Xvfb run shows integration faults (race, clamping, lost rows, idle frames) even though Xvfb does not run at 120 or 144 Hz; frame-rate claims at 120 and 144 Hz rest on the crate tests only | Medium | US-005 (records the measured frame interval) |
 | A11 | Jitter of 0%, 25% and 50% of the event interval covers real hand-driven input (zgx's measurements of hand input are the reading material behind these levels) | Low | US-008 real traces, when recorded |
-| A12 | `debug.scroll_replay` leaves the pane in the same state as the view's scroll handler on macOS and Windows, as A6 establishes on Linux | Medium | First criterion of US-031 and US-033. Confirmed on macOS 2026-12-06 (Apple M4, macOS 27.2.1): `a_replayed_notch_leaves_the_same_display_offset_as_the_view_handler` passes there, and the native-display check's replays rest where the probe expects. Windows open (US-033) |
+| A12 | `debug.scroll_replay` leaves the pane in the same state as the view's scroll handler on macOS and Windows, as A6 establishes on Linux | Medium | First criterion of US-031 and US-033. Confirmed on macOS 2026-12-06 (Apple M4, macOS 27.2.1): `a_replayed_notch_leaves_the_same_display_offset_as_the_view_handler` passes there, and the native-display check's replays rest where the probe expects. Confirmed on Windows 11 2026-12-09 by the same test, once the replay kept its timing (EP-008 notes) |
 | A13 | The idle render spread of one per 30 s, measured on a release build, also holds for the debug build the check runs; both I1 windows come from the same run | Low | US-005 (reports both windows) |
 
 Constraints:
@@ -628,6 +628,7 @@ Terminal panes follow one absolute target, never stutter or lose rows, glide on 
 - [x] Given a single notch with multiplier 0.5, when it settles, then it rests 2 rows from its start (1.5 rounded half away from zero, D15).
 - [x] Given a glide toward the top of history, when it reaches the top, then it rests at the top with no bounce.
 - [x] Given a glide that crosses rows, when each row is crossed, then the scrollbar reveal is touched as today.
+- [x] Given a glide, when each frame is painted, then the scrollbar track stays put and the thumb moves with the painted position, never against it. Added on 2026-12-09 (Changelog): `the_scrollbar_thumb_follows_every_glide_frame_on_a_fixed_track`.
 - [x] Given a glided notch at rest and the same distance reached instantly, when agent-desktop screenshots both, then the pixel oracle reports 0 differing pixels in the pane.
 - [x] Given a program that reads the wheel, when a notch arrives, then no glide frame is requested.
 
@@ -929,10 +930,10 @@ On Windows 11, notches glide and rest on a whole row, precision touchpads are ev
 **Dependencies:** Blocked by US-005
 
 **Acceptance Criteria:**
-- [ ] Given `scripts/check-scroll-smoothness.ps1` on Windows, when it runs, then it builds and starts the debug desktop and host on the interactive desktop with an isolated `PANEFLOW_HOME`.
-- [ ] Given the PowerShell check, when the suite finishes, then the report has the same fields as the bash report.
-- [ ] Given the PowerShell check, when the run ends, then it stops only the host, worker and PIDs it started (never by process name).
-- [ ] Given the desktop fails to start, when the script detects it, then it exits non-zero with the desktop log tail and writes no report.
+- [x] Given `scripts/check-scroll-smoothness.ps1` on Windows, when it runs, then it builds and starts the debug desktop and host on the interactive desktop with an isolated `PANEFLOW_HOME`. `suite.log` in `tasks/evidence/smooth-scroll/2026-12-09-windows/` (local, untracked evidence): `cargo build --locked -p paneflow-app -p paneflow-host -p paneflow-scroll`, then the desktop on the native Windows display with the home `%TEMP%\paneflow-scroll-check.<id>\home`; the desktop log shows the host and the worker started for that home. The script first clears every `PANEFLOW_*` variable it inherited from a pane, so it never reaches the installed app.
+- [x] Given the PowerShell check, when the suite finishes, then the report has the same fields as the bash report: `suite/report.json` holds every top-level field of the bash report (`date` to `failed`, `os_momentum` with `replayed`, `physical_touchpad` and `verified_by`), with the same per-trace shape (`name`, `replay`, `verdict`, `unscored`, `checks`, `failures`, `pass`). It adds one field, `focus` (see the notes).
+- [x] Given the PowerShell check, when the run ends, then it stops only the host, worker and PIDs it started (never by process name). `Stop-Instance` closes the desktop by the PID it started (`CloseMainWindow`, then `Stop-Process -Id`), then runs `paneflow serve stop` and `paneflow host stop --force` with its own `PANEFLOW_HOME`. After each of the runs below no process of the run was left (checked by executable path and by the home in the command line); another agent's dev instance under `~/.paneflow-dev` ran the whole time and was never touched.
+- [x] Given the desktop fails to start, when the script detects it, then it exits non-zero with the desktop log tail and writes no report. Stand-in: a watcher stops the desktop by PID right after it starts. `desktop-fails.log` (killed before it wrote anything: exit 1, "the desktop exited before it answered", the empty log stated as such) and `desktop-fails-late.log` (killed once its log held its first two lines: exit 1 with those lines); `report.json` absent both times.
 
 #### US-033: Windows certification run
 **Description:** As Arthur, I want the Windows behavior proven by an agent on my Windows boot, so that my only action is starting the session.
@@ -941,16 +942,31 @@ On Windows 11, notches glide and rest on a whole row, precision touchpads are ev
 **Dependencies:** Blocked by US-032, US-006, US-022, US-023, US-024, US-025, US-028, US-029
 
 **Acceptance Criteria:**
-- [ ] Given one replayed notch and one notch delivered by a view test's simulated `ScrollEvent` on Windows, when both settle on the same content, then they leave the same display offset (validates A12 on Windows).
-- [ ] Given `scripts/check-scroll-smoothness.ps1`, when an agent runs it on Arthur's Windows 11 boot, then it writes a Windows report with M1 to M8 and I1 for the suite.
-- [ ] Given the Windows policy, when notch trains (multiples of 120) are replayed, then M2 is at most P3.
-- [ ] Given the Windows policy, when a notch train rests, then M4 = 0.
-- [ ] Given replayed precision-touchpad strokes with OS inertia, when scored, then M1 = 0.
-- [ ] Given replayed OS inertia, when it ends, then the view rests on a whole row.
-- [ ] Given `reduce_motion` on, when the suite replays, then no intermediate frame is painted.
-- [ ] Given agent-desktop on the interactive desktop, when `mouse-wheel --headed` turns one notch over the pane, then the probe shows a glide that rests on a whole row.
-- [ ] Given every `#[cfg(windows)]` item added by this PRD, when the `Windows x86_64 libghostty check` leg runs clippy, then it reports no `items_after_test_module` finding.
-- [ ] Given the machine has no precision touchpad, when the report is written, then it states that touchpad behavior was verified by replay only.
+- [x] Given one replayed notch and one notch delivered by a view test's simulated `ScrollEvent` on Windows, when both settle on the same content, then they leave the same display offset (validates A12 on Windows). `terminal::view::tests::a_replayed_notch_leaves_the_same_display_offset_as_the_view_handler` passes on Windows 11 (`a12-replay-equivalence.log`).
+- [x] Given `scripts/check-scroll-smoothness.ps1`, when an agent runs it on Arthur's Windows 11 boot, then it writes a Windows report with M1 to M8 and I1 for the suite. `suite/report.json` (Windows 11 Pro 26300, RTX 4070 Ti SUPER, 240 Hz display, on `5ed5fc91` plus the uncommitted EP-008 changes, window focused): 37 of 37 traces pass (the 28 of the suite and 9 `stroke-momentum-*`), M1, M3, M4, M5, M7 and M8 are 0 and M6 is 1 on every trace, frame interval median 4.19 ms over 10,834 samples, I1 0 before and 0 after over 30 s.
+- [x] Given the Windows policy, when notch trains (multiples of 120) are replayed, then M2 is at most P3: 0.079 to 0.312 on the 18 notch trains.
+- [x] Given the Windows policy, when a notch train rests, then M4 = 0 (all 19 `notch-*` traces).
+- [x] Given replayed precision-touchpad strokes with OS inertia, when scored, then M1 = 0 (all 9 `stroke-momentum-*` traces; M2 0.139 to 0.210 on them, 0.086 to 0.217 on the plain strokes).
+- [x] Given replayed OS inertia, when it ends, then the view rests on a whole row: on every momentum trace the rest position equals the expected distance (1,196 px = 52 rows of 23 px on `stroke-momentum-125hz-jitter0`), M3 = 0 and M4 = 0.
+- [x] Given `reduce_motion` on, when the suite replays, then no intermediate frame is painted. `reduce-motion/report.json`: 37 of 37, `off_quantum_frames` = 0 on every trace, `notch_in_one_frame` and `no_intermediate_frame` true on every notch, every notch M3 = 0 and M6 = 1.
+- [x] Given agent-desktop on the interactive desktop, when `mouse-wheel --headed` turns one notch over the pane, then the probe shows a glide that rests on a whole row: `suite/report.json` `headed_wheel`: delivered to the focused debug window, painted 138 to 207 px (3 rows of 23 px) over 72 frames, 70 of them off a row, last frame on a row.
+- [x] Given every `#[cfg(windows)]` item added by this PRD, when the `Windows x86_64 libghostty check` leg runs clippy, then it reports no `items_after_test_module` finding. *Deferred to `review-epic`: only that CI leg on a pushed commit proves it. Locally: no commit of this PRD adds a `cfg(windows)` or `target_os = "windows"` line (checked per commit with `git show`), EP-008 adds none, and `cargo clippy --locked -p paneflow-app -p paneflow-scroll --all-targets -- -D warnings` on Windows passes with no warning (`clippy-windows.log`).* *(Review 2026-12-09: the leg passed on `ca569bdc` (run 48277831456), whose Rust sources are those of `5ed5fc91`: the two commits since touch only `tasks/`. EP-008 changes three lines inside one function body of `scroll_replay.rs`, which adds no item and moves none, so the item order the lint reads is the one the leg checked. The same clippy, run on the Windows MSVC target in an isolated copy of `HEAD` plus the EP-008 files, passes with `-D warnings`. The leg itself runs on the EP-008 change once it is pushed.)*
+- [x] Given the machine has no precision touchpad, when the report is written, then it states that touchpad behavior was verified by replay only: `os_momentum.verified_by` is "replay only: this machine has no precision touchpad" (`Get-PnpDevice` lists no touchpad).
+
+Implementation notes (EP-008, 2026-12-09, IN_REVIEW):
+
+- Technical correction (harness, found by the first run): on Windows `debug.scroll_replay` delivered its events late and in clumps. It waited with GPUI's `background_executor().timer`, whose Windows threadpool timer fires on the 15.6 ms system tick unless `timeBeginPeriod(1)` is active, so a 60 ms train came out every 62.5 ms and a 125 Hz stroke arrived as pairs of events about 50 us apart every 15.6 ms. The first full run then failed 17 of the 18 strokes on M2 alone (0.37 to 0.81), while the model alone, replayed at 60 to 240 Hz, stayed at 0.24 at most. The replay now waits with `std::thread::sleep` on a background thread (`src-app/src/app/ipc_handler/scroll_replay.rs`), which Windows serves with a high-resolution waitable timer: in the final run the 60 ms train arrives every 59.0 ms (median), the 25 ms train every 25.4 ms and the 125 Hz stroke every 8.3 ms. The view's own scroll handling is unchanged.
+- Observed, not changed (GPUI behavior, Arthur to decide): GPUI paints a window that is not active at most every 33.3 ms (`inactive_frame_interval` in `gpui/src/platform.rs`), unless it receives input at 60 events per second or more. A wheel notch over an unfocused Paneflow window, which Windows delivers by default, therefore glides at 30 Hz, while a touchpad stroke, which sends more than 60 events per second, keeps the display's rate. Paneflow cannot lift it: `RequestFrameOptions::require_presentation` is set by the platform, not by the app. The check script gains `-FocusWindow`, which raises and focuses the debug window through agent-desktop before the suite, and the report records the focus before and after it (`focus`); the certification runs used it. An unfocused run passes every metric too, at 30 Hz.
+- Harness (Windows-specific): the script starts the desktop through a hidden `cmd.exe` that redirects its output, because `Start-Process -RedirectStandardError` ties the desktop to the PowerShell session and kept `-KeepRunning` from returning. The script waits for the pane's shell prompt before typing the numbered lines: sent earlier, the text was lost once (`text-sent-before-the-prompt.log`).
+- Not verified here: the `Windows x86_64 libghostty check` CI leg (needs a pushed commit), the Linux Xvfb check and `benchmarks/gates.sh` (Linux x86_64 only). The only product change of the epic is the debug-only replay wait.
+
+Review (2026-12-09, EP-008): US-032 and US-033 are DONE; EP-008 is DONE. Reviewed on Arthur's Windows 11 machine. Another session was editing the sidebar in the shared checkout and it no longer compiled, so the gates ran in an isolated copy of `HEAD` plus the EP-008 files, with its own target directory.
+
+- Fixed (US-032, harness): the script changed the caller's PowerShell session. It removed every `PANEFLOW_*` variable it inherited, then set `PANEFLOW_HOME` to its temporary home (deleted at the end) and `PANEFLOW_IPC_SCRIPTING=1`, and left the session in the repository root. Run as `.\scripts\check-scroll-smoothness.ps1` from a pane's shell, it left that shell without its pane markers and with a `PANEFLOW_HOME` that no longer existed, so the next `paneflow` command reached an empty home. The script now saves the caller's `PANEFLOW_*` variables and location and restores them in an outer `finally`, on every exit. Red then green: with `PANEFLOW_SURFACE_ID` and `PANEFLOW_HOME` set and `cargo` off the `PATH`, the previous script exited 2 and left both empty and the location moved; the fixed one exits 2 and leaves both and the location as they were. A full run of the fixed script (`-Only '^notch-lone$' -SkipPixels -IdleSeconds 2`) passed, kept the caller's `PANEFLOW_SURFACE_ID`, left neither `PANEFLOW_HOME` nor `PANEFLOW_IPC_SCRIPTING` set, and left no process of the run (`tasks/evidence/smooth-scroll/2026-12-09-windows-review/`, local, untracked evidence).
+- Checked against the evidence: both reports pass 37 of 37 with the values the criteria cite; the notch trains' M2 peaks at 0.312 (`notch-train-gap120ms-jitter50`), under P3 = 0.35; the reduce-motion run's 33 raw failures are all M2, M3 or M6 of touchpad strokes, which that run leaves unscored; both pixel captures come from agent-desktop.
+- Checked without finding: `debug.scroll_replay` is registered only under `cfg(debug_assertions)`, so the blocking `std::thread::sleep` never reaches a release build. Each wait takes one background thread until the next event is due and is awaited in sequence, so a replay holds at most one thread at a time. Every exit of the script after the desktop starts goes through `Stop-Instance`, which stops by PID and through the home's own `serve stop` and `host stop`.
+- Observed, not changed (NON_BLOCKING): the first run that failed 17 of 18 strokes on M2 with GPUI's timer was not kept, so the replay fix's red is recorded in prose only. A unit test cannot hold it without a wall-clock budget (R2.3).
+- Not verified here: the Linux Xvfb check and `benchmarks/gates.sh` (Linux x86_64 only). The replay wait also changes Linux replays, from GPUI's timer to `nanosleep`. Local gates were targeted (`paneflow-app` and `paneflow-scroll`), not the workspace suite; CI runs the full matrix on the push.
 
 ---
 
@@ -1023,6 +1039,18 @@ US-008 left EP-001 on 2026-12-03 so the harness could go to review without waiti
 - `.github/workflows/**`: no CI change is needed; gates run through `benchmarks/gates.sh`.
 - `app_reads_the_wheel` and the mouse-report and arrow encoding in `src-app/src/terminal/input.rs`: the translation for programs that read the wheel must stay identical.
 ## Changelog
+
+- 2026-12-09 (scrollbar fix): the terminal scrollbar stepped during a glide while the content moved smoothly.
+  - The track was anchored to the grid origin after the glide shift, so it moved with the content by up to one row and snapped back when a row was crossed.
+  - The thumb was placed from the published whole row only, so it stood still between rows and then jumped by the travel divided by the history (2.6 px with 200 rows of history, about 10 px with 50).
+  - The track now sits on the unshifted origin, and the thumb follows the painted position, the published row plus the painted shift; the same metrics serve the click and the drag on the scrollbar. A criterion is added to US-019 beside the reveal one.
+
+- 2026-12-09 (EP-008 review): EP-008 DONE. The PowerShell check now restores the caller's `PANEFLOW_*` variables and location when it ends; the `items_after_test_module` criterion of US-033 is proven by the Windows leg on `ca569bdc`, whose Rust equals `HEAD`, since EP-008 adds no item.
+
+- 2026-12-09 (EP-008): Windows hardware proof on Arthur's Windows 11 machine, US-032 and US-033 IN_REVIEW.
+  - `scripts/check-scroll-smoothness.ps1` ports the check to PowerShell, with `-FocusWindow` because GPUI paints an inactive window at 30 Hz.
+  - `debug.scroll_replay` waits with a precise sleep, so Windows replays keep their timing instead of the 15.6 ms timer tick.
+  - The `items_after_test_module` criterion of US-033 waits for the Windows CI leg in `review-epic`.
 
 - 2026-12-08: the architecture document was deleted on 2026-12-08. The US-016 and US-017 criteria on it are dropped beside them, and the citations of its sections are removed.
 
