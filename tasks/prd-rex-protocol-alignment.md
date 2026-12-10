@@ -8,6 +8,8 @@
 | 1.0 | 2026-12-10 | Arthur Jean | Initial PRD. Sources: the Rex documentation read in Chrome and through fetches on 2026-12-10 (R1 to R7); three read-only audits of the Paneflow code at `205d295d` (OSC 7501 presentation, OSC 7577 report handling, the restore path); `claude --help` of Claude Code 2.1.341 on the Windows machine (R8). Constraints checked against `b06cda59`. 8 epics, 32 stories. |
 | 1.1 | 2026-12-10 | Arthur Jean | EP-001 implemented. US-001: the conformance suite lives in the engine wrapper crate (`crates/paneflow-terminal-ghostty/tests/program_status_conformance.rs`), not a host-crate test, because the record store moved into the libghostty callback state (A5 confirmed); the pinned engine departs from R1 on no case tested. US-002: reports are applied in the callback, so the 256 KiB pending budget, its overflow event and its warning are gone; the host keeps its OSC 9;4 state through a flood. US-003: an error ending is a notification kind of its own (`errored`); a done without `msg` notifies with the per-state wording ("Done", "Needs input", "Failed"). US-005: the host publishes `program_status_reported` and the desktop chip reads it, since the desktop engine never parses OSC 7501. US-008: `detection.title_prefix` is removed from the descriptor schema, so serde names the key when a descriptor declares it; `runtimes/README.md` updated. The moved records test `ten_thousand_distinct_ids_stay_bounded` dropped its 1 s wall-clock assertion and its allowlist entry (R2.3). |
 | 1.2 | 2026-12-10 | Arthur Jean | EP-001 reviewed and certified. Two defects fixed. (1) The worker reset its notified ending counts to zero whenever the host published no record (a typed key had dropped `done`) or no agent was identified yet, so the next report, which carries the host's cumulative counts, raised a second Finished or Errored notification: the worker now keeps its counts while no record is published, counts endings without an agent so a program's earlier reports are never the agent's, and takes a notification body from `msg` only while the record is in the state the notification names (US-003, US-007; `state.rs` `a_record_a_key_dropped_never_turns_the_next_report_into_another_ending`, `endings_reported_before_an_agent_is_identified_never_notify_for_it`, `a_turn_ended_before_the_scan_saw_it_never_borrows_the_next_record_message`). (2) The US-001 suite read records through the callback guard, so it could not tell a report the engine drops from one the guard drops: the records now count the reports the guard drops (`dropped_departures`), and `the_engine_passes_no_report_that_departs_from_r1` names every case that reached the callback. |
+| 1.3 | 2026-12-10 | Arthur Jean | EP-002 implemented as the public `rules` module of `crates/paneflow-program-resume` (pure: injected facts and a `FileView` trait, no I/O; tests in `tests/rules_{load,trust,detect,program}.rs`). The resume-rules page re-read on 2026-12-10 gives no revision or date and adds details R3 left out, all implemented: a command element can be a list of alternatives (program names or words); a reported prompt and anything after a bare `--` are dropped, never refused; trailing empty arguments are ignored in detection; `under` in a detect rule also matches a path relative to the working directory; on Windows a path counts as its program name ignoring case and a `PATHEXT` extension; a rule naming a path is tried before one naming the program; `program_in_dir` does not apply when a match inside the directory is the running program; a mistake in a change to a built-in leaves the whole built-in out, and a change to a built-in that `defaults: false` or `agents.restore_conversations: false` turned off is warned about and not applied. Departures: (1) the TD-02 example pairs `run` with `detect: false`, which US-009's second criterion rejects, so the round-trip test uses `detect: true`; (2) in detection an unlisted flag gives `flag_not_listed` and an argument past the rule's words gives `extra_argument`, a word that does not match gives `no_rule`; (3) Rex's second `flags_differ` case (a saved command holding a flag the rule now drops) concerns stored records and is left to the host (EP-004, EP-006). Validation: 170 tests of the crate on Windows and in WSL (Ubuntu), clippy `-D warnings` on both. |
+| 1.4 | 2026-12-10 | Arthur Jean | EP-002 reviewed and certified. Three defects fixed, each with a test that failed first. (1) `PathStyle::program_name` cut a file name at a byte offset, so a non-ASCII program name (`éaé`, a reported argv or a recorded executable) panicked on Windows in `evaluate_reported`, `evaluate_detected`, `is_shell`, `is_interpreter` and the `PATH` candidates: it now slices only on a character boundary (`rules_trust.rs` `a_program_name_that_is_not_ascii_is_judged_without_panicking`, `rules_program.rs` `shells_and_interpreters_are_named_by_their_stem`). (2) In a detect rule, `under` joined any argument Windows does not call absolute onto the working directory, so a rooted path (`\Windows\System32\config`, `/etc/x`) or a drive-relative one (`D:secret`) counted as inside `dir`: only a truly relative argument is joined now (`rules_detect.rs` `a_windows_rooted_or_drive_relative_path_is_never_under_the_working_directory`). (3) Rex's resume-rules page says a Windows path counts as its program name only when it starts with a drive letter; a UNC path matched by name and now does not (`a_windows_path_counts_as_its_program_name_only_from_a_drive_letter`). Two Rex details left open: R3's `wrapped` also exempts a parent that is the program itself (a program that restarts itself, such as Gemini CLI), which TD-04's three parent kinds cannot express, so EP-003 decides how the host classifies such a parent; and `values: 1` takes the next argument even when it starts with `-`, as R3 says, so a kept `--model --print` is trusted with `--print` as the model, safe only while the restored program parses a required value the same way. |
 
 ## Problem Statement
 
@@ -321,14 +323,14 @@ Rex's rule model as a pure, tested library.
 **Dependencies:** None
 
 **Acceptance Criteria:**
-- [ ] Given the TD-02 JSON rule, when it is loaded, then every field round-trips into the model
-- [ ] Given `any` or `run` in a rule without `detect: true`, when it is loaded, then it is rejected naming its JSON path
-- [ ] Given `except` without `flags`, when it is loaded, then it is rejected
-- [ ] Given a user rule named like a built-in with only `flags`, when they combine, then the built-in keeps its `command` and gains the flags
-- [ ] Given a user rule set to `false`, when they combine, then the built-in is gone
-- [ ] Given `defaults: false`, when they combine, then only user rules remain
-- [ ] Given `agents.restore_conversations: false`, when they combine, then the built-in rules of agent runtimes are gone and the others remain
-- [ ] Given one invalid user rule among three, when they combine, then two apply and one warning names the invalid one
+- [x] Given the TD-02 JSON rule, when it is loaded, then every field round-trips into the model (`rules_load.rs` `every_field_of_the_td02_rule_round_trips_into_the_model`, with `detect: true`, since the TD-02 example pairs `run` with `detect: false`, which the next criterion rejects; `every_matcher_flag_form_and_alternative_round_trips`)
+- [x] Given `any` or `run` in a rule without `detect: true`, when it is loaded, then it is rejected naming its JSON path (`any_or_run_without_detect_is_rejected_naming_its_json_path`, `mistakes_are_named_at_their_json_path`)
+- [x] Given `except` without `flags`, when it is loaded, then it is rejected (`except_without_flags_is_rejected`)
+- [x] Given a user rule named like a built-in with only `flags`, when they combine, then the built-in keeps its `command` and gains the flags (`a_user_rule_named_like_a_built_in_with_only_flags_keeps_the_command_and_gains_the_flags`)
+- [x] Given a user rule set to `false`, when they combine, then the built-in is gone (`a_user_rule_set_to_false_removes_the_built_in`)
+- [x] Given `defaults: false`, when they combine, then only user rules remain (`defaults_false_leaves_only_user_rules`)
+- [x] Given `agents.restore_conversations: false`, when they combine, then the built-in rules of agent runtimes are gone and the others remain (`restore_conversations_off_drops_the_agent_built_ins_and_keeps_the_others` (the flag is `CombineOptions::agent_builtins`; US-019 reads the key))
+- [x] Given one invalid user rule among three, when they combine, then two apply and one warning names the invalid one (`one_invalid_user_rule_among_three_is_ignored_with_one_warning_naming_it`)
 
 #### US-010: Trust evaluation of a reported command
 **Description:** As a maintainer, I want a reported argv judged against the rules so that only rule-shaped commands are trusted.
@@ -337,24 +339,24 @@ Rex's rule model as a pure, tested library.
 **Dependencies:** Blocked by US-009
 
 **Acceptance Criteria:**
-- [ ] Given `claude --resume <uuid> --model opus` and a rule keeping `--model`, when it is evaluated, then it is trusted with that command
-- [ ] Given a dropped flag, when it is evaluated, then the rebuilt command omits it and the verdict is trusted
-- [ ] Given a refused flag, when it is evaluated, then it is untrusted with `flag_refused`
-- [ ] Given an unlisted flag, when it is evaluated, then it is untrusted with `flag_not_listed`
-- [ ] Given `--model` with `values: 1` and no next argument, when it is evaluated, then it is untrusted with `flag_value`
-- [ ] Given `--model=opus`, when it is evaluated, then the value comes from the same argument
-- [ ] Given `-c` declared as an alias of `--continue`, when it is evaluated, then it follows `--continue`'s action
-- [ ] Given a first plain argument in `except`, when it is evaluated, then it is untrusted with `word_excepted`
-- [ ] Given a `cwd` outside `dir`, when it is evaluated, then it is untrusted with `dir_not_allowed`
-- [ ] Given Windows facts, a `dir` of `C:\Code` and a `cwd` of `c:/code/app`, when it is evaluated, then the directory is allowed
-- [ ] Given no rule naming the program, when it is evaluated, then it is untrusted with `no_rule`
-- [ ] Given a rule without `flags` and a command with an extra flag, when it is evaluated, then it is untrusted with `flags_differ`
-- [ ] Given `uuid`, when `0199ABCD-0000-4000-8000-000000000000` and a 35-character string are evaluated, then the first matches and the second does not
-- [ ] Given `id`, when `a_1` and `a-1` are evaluated, then the first matches and the second does not
-- [ ] Given `name`, when `deploy/web`, `-x` and `a/../b` are evaluated, then only `deploy/web` matches
-- [ ] Given `id` with `prefix: "ses_"`, when `ses_abc` and `SES_abc` are evaluated, then only `ses_abc` matches
-- [ ] Given `under("/home/u/s")`, when `/home/u/s/x`, `/home/u/s` and `/home/u/s/../t` are evaluated, then only the first matches
-- [ ] Given random argvs (property test with `proptest`), when a trusted verdict's rebuilt command is evaluated again, then it is trusted with the same command
+- [x] Given `claude --resume <uuid> --model opus` and a rule keeping `--model`, when it is evaluated, then it is trusted with that command (`rules_trust.rs` `a_kept_flag_is_trusted_with_the_reported_command`)
+- [x] Given a dropped flag, when it is evaluated, then the rebuilt command omits it and the verdict is trusted (`a_dropped_flag_and_a_prompt_are_left_out_of_a_trusted_command`)
+- [x] Given a refused flag, when it is evaluated, then it is untrusted with `flag_refused` (`a_refused_flag_is_flag_refused`)
+- [x] Given an unlisted flag, when it is evaluated, then it is untrusted with `flag_not_listed` (`an_unlisted_flag_is_flag_not_listed`)
+- [x] Given `--model` with `values: 1` and no next argument, when it is evaluated, then it is untrusted with `flag_value` (`a_flag_without_its_value_is_flag_value`)
+- [x] Given `--model=opus`, when it is evaluated, then the value comes from the same argument (`a_value_given_with_equals_comes_from_the_same_argument`)
+- [x] Given `-c` declared as an alias of `--continue`, when it is evaluated, then it follows `--continue`'s action (`an_alias_follows_the_action_of_its_flag`)
+- [x] Given a first plain argument in `except`, when it is evaluated, then it is untrusted with `word_excepted` (`an_excepted_first_plain_argument_is_word_excepted`)
+- [x] Given a `cwd` outside `dir`, when it is evaluated, then it is untrusted with `dir_not_allowed` (`a_cwd_outside_dir_is_dir_not_allowed`)
+- [x] Given Windows facts, a `dir` of `C:\Code` and a `cwd` of `c:/code/app`, when it is evaluated, then the directory is allowed (`a_windows_dir_ignores_case_and_slash_direction`)
+- [x] Given no rule naming the program, when it is evaluated, then it is untrusted with `no_rule` (`no_rule_naming_the_program_is_no_rule`)
+- [x] Given a rule without `flags` and a command with an extra flag, when it is evaluated, then it is untrusted with `flags_differ` (`a_rule_without_flags_and_an_extra_flag_is_flags_differ`)
+- [x] Given `uuid`, when `0199ABCD-0000-4000-8000-000000000000` and a 35-character string are evaluated, then the first matches and the second does not (`uuid_matches_the_8_4_4_4_12_form_in_either_case`)
+- [x] Given `id`, when `a_1` and `a-1` are evaluated, then the first matches and the second does not (`id_matches_letters_digits_and_underscores`)
+- [x] Given `name`, when `deploy/web`, `-x` and `a/../b` are evaluated, then only `deploy/web` matches (`name_rejects_a_dash_a_root_and_a_parent_component`)
+- [x] Given `id` with `prefix: "ses_"`, when `ses_abc` and `SES_abc` are evaluated, then only `ses_abc` matches (`a_prefix_must_match_exactly_case_included`)
+- [x] Given `under("/home/u/s")`, when `/home/u/s/x`, `/home/u/s` and `/home/u/s/../t` are evaluated, then only the first matches (`under_matches_a_path_strictly_inside_its_dir_as_text`)
+- [x] Given random argvs (property test with `proptest`), when a trusted verdict's rebuilt command is evaluated again, then it is trusted with the same command (`a_trusted_command_is_trusted_again_with_the_same_command` (proptest))
 
 #### US-011: Detect evaluation of a foreground argv
 **Description:** As a maintainer, I want a running program matched word for word so that only explicitly allowed commands are detected.
@@ -363,12 +365,12 @@ Rex's rule model as a pure, tested library.
 **Dependencies:** Blocked by US-009
 
 **Acceptance Criteria:**
-- [ ] Given a detect rule `grok` listing `--model` and the argv `grok --model x`, when it is evaluated, then it matches and its restore command is exactly `run`
-- [ ] Given a listed flag before, between and after the words, when each is evaluated, then each matches
-- [ ] Given an unlisted argument, when it is evaluated, then it does not match, with `extra_argument`
-- [ ] Given a first plain argument in `except`, when it is evaluated, then it does not match
-- [ ] Given `any` in the command and the argument `-x`, when it is evaluated, then it does not match
-- [ ] Given a trust rule, when a foreground argv is evaluated, then it never matches
+- [x] Given a detect rule `grok` listing `--model` and the argv `grok --model x`, when it is evaluated, then it matches and its restore command is exactly `run` (`rules_detect.rs` `a_matching_argv_restores_exactly_run`)
+- [x] Given a listed flag before, between and after the words, when each is evaluated, then each matches (`listed_flags_may_come_before_between_and_after_the_words`)
+- [x] Given an unlisted argument, when it is evaluated, then it does not match, with `extra_argument` (`an_unlisted_argument_is_extra_argument`; an unlisted flag gives `flag_not_listed` (`an_unlisted_flag_is_flag_not_listed`))
+- [x] Given a first plain argument in `except`, when it is evaluated, then it does not match (`an_excepted_first_plain_argument_does_not_match`)
+- [x] Given `any` in the command and the argument `-x`, when it is evaluated, then it does not match (`any_refuses_an_argument_that_starts_with_a_dash`)
+- [x] Given a trust rule, when a foreground argv is evaluated, then it never matches (`a_trust_rule_never_matches_a_foreground_argv`)
 
 #### US-012: Program checks on recorded facts
 **Description:** As a maintainer, I want Rex's program checks computed from injected facts so that the host can trust what it runs.
@@ -377,17 +379,17 @@ Rex's rule model as a pure, tested library.
 **Dependencies:** Blocked by US-009
 
 **Acceptance Criteria:**
-- [ ] Given a bare name and a relative `PATH` entry holding it, when it is resolved, then the relative entry is skipped
-- [ ] Given no absolute entry holding the name, when it is resolved, then the reason is `program_not_found`
-- [ ] Given every match inside the working directory, when it is resolved, then the reason is `program_in_dir`
-- [ ] Given Windows facts with `PATHEXT=.EXE;.CMD` and only `claude.cmd`, when `claude` is resolved, then `program_path` ends in `claude.cmd`
-- [ ] Given Windows facts without `PATHEXT`, when a name is resolved, then `.COM;.EXE;.BAT;.CMD` is tried in that order
-- [ ] Given a resolved path different from the recorded executable, when it is checked, then the reason is `program_differs`
-- [ ] Given a `node` executable whose script argument is the resolved path, when it is checked, then it passes
-- [ ] Given a resolution reaching a Paneflow shim whose runtime resolves to the recorded executable, when it is checked, then it passes and `program_path` is the shim
-- [ ] Given a parent of kind `other` between the owner and the shell, when it is checked, then the reason is `wrapped`
-- [ ] Given parents of kinds `shell` and `paneflow` only, when it is checked, then it is not wrapped
-- [ ] Given an unreadable fact, when it is checked, then the reason is `launch_unreadable`
+- [x] Given a bare name and a relative `PATH` entry holding it, when it is resolved, then the relative entry is skipped (`rules_program.rs` `a_relative_path_entry_is_skipped`)
+- [x] Given no absolute entry holding the name, when it is resolved, then the reason is `program_not_found` (`no_absolute_entry_holding_the_name_is_program_not_found`)
+- [x] Given every match inside the working directory, when it is resolved, then the reason is `program_in_dir` (`every_match_inside_the_working_directory_is_program_in_dir`)
+- [x] Given Windows facts with `PATHEXT=.EXE;.CMD` and only `claude.cmd`, when `claude` is resolved, then `program_path` ends in `claude.cmd` (`windows_resolution_uses_the_recorded_pathext`)
+- [x] Given Windows facts without `PATHEXT`, when a name is resolved, then `.COM;.EXE;.BAT;.CMD` is tried in that order (`windows_resolution_without_pathext_tries_com_exe_bat_cmd_in_order`)
+- [x] Given a resolved path different from the recorded executable, when it is checked, then the reason is `program_differs` (`a_resolved_path_other_than_the_recorded_executable_is_program_differs`)
+- [x] Given a `node` executable whose script argument is the resolved path, when it is checked, then it passes (`a_node_executable_running_the_resolved_script_passes`)
+- [x] Given a resolution reaching a Paneflow shim whose runtime resolves to the recorded executable, when it is checked, then it passes and `program_path` is the shim (`a_shim_whose_runtime_resolves_to_the_recorded_executable_passes_as_the_shim`)
+- [x] Given a parent of kind `other` between the owner and the shell, when it is checked, then the reason is `wrapped` (`a_parent_of_kind_other_is_wrapped`)
+- [x] Given parents of kinds `shell` and `paneflow` only, when it is checked, then it is not wrapped (`shell_and_paneflow_parents_are_not_wrapped`)
+- [x] Given an unreadable fact, when it is checked, then the reason is `launch_unreadable` (`an_unreadable_fact_is_launch_unreadable`)
 
 ---
 
