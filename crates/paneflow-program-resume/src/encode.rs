@@ -33,7 +33,7 @@ pub fn osc_sequence(body: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::verify::{Outcome, ReplayGuard, classify};
+    use crate::verify::{Outcome, ReplayGuard, classify_in};
 
     const NOW: u64 = 1_795_543_200;
 
@@ -77,7 +77,13 @@ mod tests {
         ] {
             let body = signed_body(&report, &token());
             assert_eq!(
-                classify(body.as_bytes(), &token(), NOW, &ReplayGuard::default()),
+                classify_in(
+                    body.as_bytes(),
+                    &token(),
+                    NOW,
+                    &ReplayGuard::default(),
+                    crate::rules::PathStyle::Unix
+                ),
                 Outcome::Accepted(report)
             );
         }

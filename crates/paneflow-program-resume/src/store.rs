@@ -4,6 +4,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use crate::parse::{Action, Report};
+use crate::rules::{Fact, OwnerFacts};
 use crate::verify::{Outcome, ReplayGuard};
 
 pub const MAX_RECORDS: usize = 16;
@@ -59,6 +60,8 @@ pub struct Admission {
     pub first_process: bool,
     pub fallback_cwd: RecordCwd,
     pub sandbox: Option<SandboxStamp>,
+    pub facts: OwnerFacts,
+    pub user: Fact<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -181,6 +184,10 @@ pub struct Record {
     pub sandbox: Option<SandboxStamp>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub handed_off: bool,
+    #[serde(default)]
+    pub facts: OwnerFacts,
+    #[serde(default)]
+    pub user: Fact<String>,
 }
 
 impl Record {
@@ -241,7 +248,7 @@ struct SavedStore {
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum SavedRecord {
-    Readable(Record),
+    Readable(Box<Record>),
     Unreadable(serde::de::IgnoredAny),
 }
 
@@ -251,7 +258,7 @@ impl From<SavedStore> for RecordStore {
             .records
             .into_iter()
             .filter_map(|saved| match saved {
-                SavedRecord::Readable(record) => Some(record),
+                SavedRecord::Readable(record) => Some(*record),
                 SavedRecord::Unreadable(_) => None,
             })
             .collect();
@@ -261,7 +268,7 @@ impl From<SavedStore> for RecordStore {
         let mut records: Vec<Record> = newest_first
             .into_iter()
             .filter(|record| !record.argv.is_empty())
-            .filter(|record| ids.insert(record.id) && owners.insert(record.owner.pid))
+            .filter(|record| ids.insert(record.id) && owners.insert(record.owner))
             .take(MAX_RECORDS)
             .collect();
         records.reverse();
@@ -312,19 +319,25 @@ impl RecordStore {
         &mut self,
         outcome: Outcome,
         admit: impl FnOnce(&Report) -> Option<Admission>,
+        started_at: impl FnOnce(u32) -> Option<u64>,
         now_ms: u64,
     ) -> bool {
+        let owner_of =
+            |pid: u32| started_at(pid).map(|started_at| ProcessStamp { pid, started_at });
         match outcome {
             Outcome::Ignored(_) | Outcome::Rejected { owner: None, .. } => false,
             Outcome::Rejected {
                 owner: Some(pid), ..
-            } => self.reject(pid),
+            } => owner_of(pid).is_some_and(|owner| self.reject(owner)),
             Outcome::Accepted(report) => match admit(&report) {
-                None => self.reject(report.pid),
+                None => owner_of(report.pid).is_some_and(|owner| self.reject(owner)),
                 Some(admission) => match report.action {
                     Action::Clear => {
                         self.replay.note(report.pid, report.time, now_ms / 1000);
-                        self.remove_owner(report.pid)
+                        self.remove_owner(ProcessStamp {
+                            pid: report.pid,
+                            started_at: admission.started_at,
+                        })
                     }
                     Action::Argv(_) => self.insert(report, admission, now_ms),
                 },
@@ -333,8 +346,8 @@ impl RecordStore {
     }
 
     #[must_use]
-    pub fn reject(&mut self, pid: u32) -> bool {
-        self.remove_owner(pid)
+    pub fn reject(&mut self, owner: ProcessStamp) -> bool {
+        self.remove_owner(owner)
     }
 
     #[must_use]
@@ -416,6 +429,8 @@ impl RecordStore {
         attempt: &AttemptId,
         owner: ProcessStamp,
         ancestors: Vec<ProcessStamp>,
+        facts: OwnerFacts,
+        user: Fact<String>,
     ) -> Result<RecordId, AttemptError> {
         let index = self
             .prepared_attempt(attempt)
@@ -431,7 +446,7 @@ impl RecordStore {
             return Ok(reported);
         }
         self.records
-            .retain(|record| record.id == id || record.owner.pid != owner.pid);
+            .retain(|record| record.id == id || record.owner != owner);
         let revision = self.take_revision();
         let record = self
             .records
@@ -440,6 +455,8 @@ impl RecordStore {
             .ok_or(AttemptError::UnknownAttempt)?;
         record.owner = owner;
         record.ancestors = ancestors;
+        record.facts = facts;
+        record.user = user;
         record.first_process = false;
         record.handed_off = true;
         record.exited_at_ms = None;
@@ -513,8 +530,12 @@ impl RecordStore {
             return false;
         };
         self.replay.note(pid, time, now_ms / 1000);
+        let owner = ProcessStamp {
+            pid,
+            started_at: admission.started_at,
+        };
         self.records.retain(|record| {
-            record.owner.pid != pid
+            record.owner != owner
                 && !(record.handed_off && admission.ancestors.contains(&record.owner))
         });
         if self.records.len() >= MAX_RECORDS
@@ -542,10 +563,7 @@ impl RecordStore {
             argv,
             cwd: cwd.path,
             cwd_source: cwd.source,
-            owner: ProcessStamp {
-                pid,
-                started_at: admission.started_at,
-            },
+            owner,
             ancestors: admission.ancestors,
             first_process: admission.first_process,
             accepted_at_ms: now_ms,
@@ -554,13 +572,15 @@ impl RecordStore {
             attempt: None,
             sandbox: admission.sandbox,
             handed_off: false,
+            facts: admission.facts,
+            user: admission.user,
         });
         true
     }
 
-    fn remove_owner(&mut self, pid: u32) -> bool {
+    fn remove_owner(&mut self, owner: ProcessStamp) -> bool {
         let before = self.records.len();
-        self.records.retain(|record| record.owner.pid != pid);
+        self.records.retain(|record| record.owner != owner);
         self.records.len() != before
     }
 
@@ -575,6 +595,7 @@ impl RecordStore {
 mod tests {
     use super::*;
     use crate::parse::Malformation;
+    use crate::rules::ParentKind;
     use crate::verify::IgnoreReason;
 
     const NOW_MS: u64 = 1_795_543_200_000;
@@ -599,6 +620,8 @@ mod tests {
                 source: CwdSource::Owner,
             },
             sandbox: None,
+            facts: OwnerFacts::default(),
+            user: Fact::Unreadable,
         }
     }
 
@@ -609,11 +632,16 @@ mod tests {
         }
     }
 
+    fn started_now(pid: u32) -> Option<u64> {
+        Some(stamp(pid).started_at)
+    }
+
     fn accept(store: &mut RecordStore, report: Report, ancestors: Vec<ProcessStamp>) -> bool {
         let started_at = stamp(report.pid).started_at;
         store.apply(
             Outcome::Accepted(report),
             |_| Some(admission(started_at, ancestors)),
+            started_now,
             NOW_MS,
         )
     }
@@ -669,7 +697,7 @@ mod tests {
             action: Action::Clear,
             cwd: None,
         };
-        assert!(store.apply(Outcome::Accepted(clear), |_| None, NOW_MS));
+        assert!(store.apply(Outcome::Accepted(clear), |_| None, started_now, NOW_MS));
         assert_eq!(argv_of(&store), [vec!["lazygit"]]);
     }
 
@@ -682,7 +710,7 @@ mod tests {
             owner: Some(4242),
             reason: Malformation::RelativeProgram,
         };
-        assert!(store.apply(rejected, |_| None, NOW_MS));
+        assert!(store.apply(rejected, |_| None, started_now, NOW_MS));
         assert_eq!(argv_of(&store), [vec!["lazygit"]]);
     }
 
@@ -695,7 +723,7 @@ mod tests {
             owner: None,
             reason: Malformation::BadPid,
         };
-        assert!(!store.apply(rejected, |_| None, NOW_MS));
+        assert!(!store.apply(rejected, |_| None, started_now, NOW_MS));
         assert_eq!(store, before);
     }
 
@@ -706,6 +734,7 @@ mod tests {
         let changed = store.apply(
             Outcome::Accepted(argv_report(4242, &["nvim", "-S", "x"])),
             |_| None,
+            started_now,
             NOW_MS,
         );
         assert!(changed);
@@ -721,6 +750,7 @@ mod tests {
         let changed = store.apply(
             Outcome::Ignored(IgnoreReason::MacMismatch),
             |_| unreachable!("an ignored outcome admits nothing"),
+            started_now,
             NOW_MS,
         );
         assert!(!changed);
@@ -869,7 +899,13 @@ mod tests {
             .expect("the record exists");
         assert!(store.resume_input().is_some_and(|input| !input.settled));
         store
-            .attempt_started(&attempt_id(1), stamp(5000), vec![stamp(100)])
+            .attempt_started(
+                &attempt_id(1),
+                stamp(5000),
+                vec![stamp(100)],
+                OwnerFacts::default(),
+                Fact::Unreadable,
+            )
             .expect("the attempt is prepared");
         let input = store.resume_input().expect("the record stays");
         assert!(!input.settled);
@@ -886,7 +922,13 @@ mod tests {
             .begin_attempt(id, attempt_id(1))
             .expect("the record exists");
         store
-            .attempt_started(&attempt_id(1), stamp(5000), vec![])
+            .attempt_started(
+                &attempt_id(1),
+                stamp(5000),
+                vec![],
+                OwnerFacts::default(),
+                Fact::Unreadable,
+            )
             .expect("the attempt is prepared");
         let saved = serde_json::to_string(&store).expect("the store serializes");
         let restored: RecordStore = serde_json::from_str(&saved).expect("the store reads back");
@@ -903,7 +945,13 @@ mod tests {
             .expect("the record exists");
         assert!(!store.settle_on_input());
         store
-            .attempt_started(&attempt_id(1), stamp(5000), vec![])
+            .attempt_started(
+                &attempt_id(1),
+                stamp(5000),
+                vec![],
+                OwnerFacts::default(),
+                Fact::Unreadable,
+            )
             .expect("the attempt is prepared");
         assert!(store.settle_on_input());
         assert!(store.resume_input().is_some_and(|input| input.settled));
@@ -918,7 +966,13 @@ mod tests {
             .begin_attempt(id, attempt_id(1))
             .expect("the record exists");
         store
-            .attempt_started(&attempt_id(1), stamp(5000), vec![])
+            .attempt_started(
+                &attempt_id(1),
+                stamp(5000),
+                vec![],
+                OwnerFacts::default(),
+                Fact::Unreadable,
+            )
             .expect("the attempt is prepared");
         assert!(accept(
             &mut store,
@@ -930,7 +984,7 @@ mod tests {
     }
 
     #[test]
-    fn a_started_attempt_takes_over_a_stale_record_of_the_new_pid() {
+    fn a_started_attempt_leaves_the_record_of_an_earlier_process_with_its_pid() {
         let mut store = RecordStore::new();
         assert!(accept(&mut store, argv_report(4242, &["nvim"]), vec![]));
         assert!(accept(&mut store, argv_report(5000, &["stale"]), vec![]));
@@ -943,11 +997,106 @@ mod tests {
             started_at: 77,
         };
         assert_eq!(
-            store.attempt_started(&attempt_id(1), reused, vec![]),
+            store.attempt_started(
+                &attempt_id(1),
+                reused,
+                vec![],
+                OwnerFacts::default(),
+                Fact::Unreadable
+            ),
             Ok(id)
         );
+        assert_eq!(argv_of(&store), [vec!["nvim"], vec!["stale"]]);
+        assert_eq!(store.get(id).map(|record| record.owner), Some(reused));
+    }
+
+    #[test]
+    fn a_report_of_a_reused_pid_neither_replaces_nor_removes_the_first_owner_record() {
+        let mut store = RecordStore::new();
+        let first = ProcessStamp {
+            pid: 4242,
+            started_at: 1,
+        };
+        let later = ProcessStamp {
+            pid: 4242,
+            started_at: 2,
+        };
+        let started = |owner: ProcessStamp| move |_: u32| Some(owner.started_at);
+        assert!(store.apply(
+            Outcome::Accepted(argv_report(4242, &["nvim"])),
+            |_| Some(admission(first.started_at, vec![])),
+            started(first),
+            NOW_MS
+        ));
+        assert!(store.apply(
+            Outcome::Accepted(argv_report(4242, &["lazygit"])),
+            |_| Some(admission(later.started_at, vec![])),
+            started(later),
+            NOW_MS
+        ));
+        assert_eq!(argv_of(&store), [vec!["nvim"], vec!["lazygit"]]);
+        let rejected = Outcome::Rejected {
+            owner: Some(4242),
+            reason: Malformation::RelativeProgram,
+        };
+        assert!(store.apply(rejected.clone(), |_| None, started(later), NOW_MS));
         assert_eq!(argv_of(&store), [vec!["nvim"]]);
-        assert_eq!(store.records()[0].owner, reused);
+        let clear = Report {
+            pid: 4242,
+            time: NOW_SECS,
+            action: Action::Clear,
+            cwd: None,
+        };
+        assert!(!store.apply(
+            Outcome::Accepted(clear),
+            |_| Some(admission(later.started_at, vec![])),
+            started(later),
+            NOW_MS
+        ));
+        assert!(!store.apply(rejected, |_| None, |_| None, NOW_MS));
+        assert_eq!(store.records().len(), 1);
+        assert_eq!(store.records()[0].owner, first);
+    }
+
+    #[test]
+    fn owner_facts_survive_a_save_and_an_older_record_reads_them_as_unreadable() {
+        let mut store = RecordStore::new();
+        let mut admitted = admission(1, vec![]);
+        admitted.facts = OwnerFacts {
+            executable: Fact::Known("/usr/bin/nvim".into()),
+            argv: Fact::Known(vec!["nvim".into()]),
+            path: Fact::Known(Some("/usr/bin:/bin".into())),
+            pathext: None,
+            cwd: Fact::Known("/home/user".into()),
+            parents: Fact::Known(vec![ParentKind::Paneflow, ParentKind::Shell]),
+        };
+        admitted.user = Fact::Known("1000".into());
+        assert!(store.apply(
+            Outcome::Accepted(argv_report(4242, &["nvim"])),
+            |_| Some(admitted.clone()),
+            started_now,
+            NOW_MS
+        ));
+        let json = serde_json::to_value(&store).expect("the store serializes");
+        assert_eq!(
+            json["records"][0]["facts"]["parents"],
+            serde_json::json!({"known": ["paneflow", "shell"]})
+        );
+        let read: RecordStore = serde_json::from_value(json.clone()).expect("the store reads back");
+        assert_eq!(read.records()[0].facts, admitted.facts);
+        assert_eq!(read.records()[0].user, admitted.user);
+        let mut older = json;
+        older["records"][0]
+            .as_object_mut()
+            .expect("a record is an object")
+            .remove("facts");
+        older["records"][0]
+            .as_object_mut()
+            .expect("a record is an object")
+            .remove("user");
+        let read: RecordStore = serde_json::from_value(older).expect("an older store reads back");
+        assert_eq!(read.records()[0].facts, OwnerFacts::default());
+        assert_eq!(read.records()[0].user, Fact::Unreadable);
     }
 
     #[test]
@@ -965,7 +1114,13 @@ mod tests {
         ));
         let fresh = store.records()[1].id;
         assert_eq!(
-            store.attempt_started(&attempt_id(1), stamp(5000), vec![stamp(100)]),
+            store.attempt_started(
+                &attempt_id(1),
+                stamp(5000),
+                vec![stamp(100)],
+                OwnerFacts::default(),
+                Fact::Unreadable
+            ),
             Ok(fresh)
         );
         assert_eq!(argv_of(&store), [vec!["nvim", "-S", "fresh.vim"]]);
@@ -989,7 +1144,13 @@ mod tests {
             .begin_attempt(id, attempt_id(1))
             .expect("the record exists");
         store
-            .attempt_started(&attempt_id(1), stamp(5000), vec![stamp(100)])
+            .attempt_started(
+                &attempt_id(1),
+                stamp(5000),
+                vec![stamp(100)],
+                OwnerFacts::default(),
+                Fact::Unreadable,
+            )
             .expect("the attempt is prepared");
         assert!(store.records()[0].handed_off);
         assert!(accept(
@@ -1015,6 +1176,7 @@ mod tests {
                 stamp(5001).started_at,
                 vec![stamp(5000), stamp(100)]
             )),
+            started_now,
             NOW_MS + 1000
         ));
         assert!(
@@ -1036,7 +1198,13 @@ mod tests {
             .begin_attempt(id, attempt_id(1))
             .expect("the record exists");
         store
-            .attempt_started(&attempt_id(1), stamp(5000), vec![])
+            .attempt_started(
+                &attempt_id(1),
+                stamp(5000),
+                vec![],
+                OwnerFacts::default(),
+                Fact::Unreadable,
+            )
             .expect("the attempt is prepared");
         assert!(accept(
             &mut store,
@@ -1066,7 +1234,13 @@ mod tests {
             .begin_attempt(id, attempt_id(1))
             .expect("the record exists");
         store
-            .attempt_started(&attempt_id(1), stamp(5000), vec![])
+            .attempt_started(
+                &attempt_id(1),
+                stamp(5000),
+                vec![],
+                OwnerFacts::default(),
+                Fact::Unreadable,
+            )
             .expect("the attempt is prepared");
         let saved = serde_json::to_string(&store).unwrap();
         let read: RecordStore = serde_json::from_str(&saved).unwrap();
@@ -1085,11 +1259,12 @@ mod tests {
         assert!(!store.apply(
             Outcome::Accepted(clear(4242)),
             |_| Some(admission(1, vec![])),
+            started_now,
             NOW_MS
         ));
         assert_eq!(store.replay_guard().last_accepted(4242), Some(NOW_SECS));
         for pid in 10_000..10_100 {
-            assert!(!store.apply(Outcome::Accepted(clear(pid)), |_| None, NOW_MS));
+            assert!(!store.apply(Outcome::Accepted(clear(pid)), |_| None, started_now, NOW_MS));
             assert_eq!(store.replay_guard().last_accepted(pid), None);
         }
     }
@@ -1125,7 +1300,13 @@ mod tests {
             .begin_attempt(id, attempt_id(1))
             .expect("the record exists");
         store
-            .attempt_started(&attempt_id(1), stamp(5000), vec![])
+            .attempt_started(
+                &attempt_id(1),
+                stamp(5000),
+                vec![],
+                OwnerFacts::default(),
+                Fact::Unreadable,
+            )
             .expect("the attempt is prepared");
         assert_eq!(
             store.attempt_failed(&attempt_id(1), AttemptFailure::NotExecutable),
@@ -1146,6 +1327,7 @@ mod tests {
         assert!(store.apply(
             Outcome::Accepted(argv_report(4242, &["nvim"])),
             |_| Some(admitted),
+            started_now,
             NOW_MS
         ));
         assert_eq!(store.records()[0].sandbox.as_ref(), Some(&stamp));
@@ -1163,7 +1345,13 @@ mod tests {
             Err(AttemptError::UnknownRecord)
         );
         assert_eq!(
-            store.attempt_started(&attempt_id(2), stamp(5000), vec![]),
+            store.attempt_started(
+                &attempt_id(2),
+                stamp(5000),
+                vec![],
+                OwnerFacts::default(),
+                Fact::Unreadable
+            ),
             Err(AttemptError::UnknownAttempt)
         );
         assert_eq!(
@@ -1175,10 +1363,22 @@ mod tests {
             .begin_attempt(id, attempt_id(1))
             .expect("the record exists");
         store
-            .attempt_started(&attempt_id(1), stamp(5000), vec![])
+            .attempt_started(
+                &attempt_id(1),
+                stamp(5000),
+                vec![],
+                OwnerFacts::default(),
+                Fact::Unreadable,
+            )
             .expect("the attempt is prepared");
         assert_eq!(
-            store.attempt_started(&attempt_id(1), stamp(6000), vec![]),
+            store.attempt_started(
+                &attempt_id(1),
+                stamp(6000),
+                vec![],
+                OwnerFacts::default(),
+                Fact::Unreadable
+            ),
             Err(AttemptError::UnknownAttempt)
         );
     }

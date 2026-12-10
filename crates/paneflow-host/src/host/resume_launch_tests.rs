@@ -88,6 +88,8 @@ impl Bench {
                 source: CwdSource::Spawn,
             },
             sandbox: None,
+            facts: Default::default(),
+            user: Default::default(),
         };
         adjust(&mut admission);
         let report = Report {
@@ -106,6 +108,7 @@ impl Bench {
                 assert!(record.program_resume.apply(
                     Outcome::Accepted(report),
                     |_| Some(admission),
+                    paneflow_peer::process_start_time,
                     now_ms()
                 ));
             }

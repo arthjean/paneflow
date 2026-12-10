@@ -1,10 +1,20 @@
+use serde::{Deserialize, Serialize};
+
 use super::path::DEFAULT_PATHEXT;
 use super::{PathStyle, UntrustedReason};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Fact<T> {
     Known(T),
+    #[default]
     Unreadable,
+}
+
+impl<T> From<Option<T>> for Fact<T> {
+    fn from(value: Option<T>) -> Self {
+        value.map_or(Self::Unreadable, Self::Known)
+    }
 }
 
 impl<T> Fact<T> {
@@ -16,20 +26,27 @@ impl<T> Fact<T> {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ParentKind {
     Shell,
     Paneflow,
     Other,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OwnerFacts {
+    #[serde(default)]
     pub executable: Fact<String>,
+    #[serde(default)]
     pub argv: Fact<Vec<String>>,
+    #[serde(default)]
     pub path: Fact<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pathext: Option<String>,
+    #[serde(default)]
     pub cwd: Fact<String>,
+    #[serde(default)]
     pub parents: Fact<Vec<ParentKind>>,
 }
 

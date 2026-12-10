@@ -651,6 +651,14 @@ fn a_served_host_hides_the_token_from_its_log_and_cli_and_its_records_survive_a_
         serde_json::json!(["nvim", "a\\u{202E}b", "-S"])
     );
     assert!(
+        record["facts"]["argv"]["known"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|element| element == "report:nvim,a\\u{202E}b,-S"),
+        "{inspected}"
+    );
+    assert!(
         record["cwd"]
             .as_str()
             .is_some_and(|cwd| cwd.starts_with('/'))

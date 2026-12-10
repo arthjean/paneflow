@@ -1,0 +1,670 @@
+use paneflow_program_resume::rules::{Fact, OwnerFacts, ParentKind, PathStyle, is_shell};
+
+const PANEFLOW_PROGRAMS: [&str; 3] = ["paneflow", "paneflow-resume", "paneflow-shim"];
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SearchPaths {
+    pub path: Option<String>,
+    pub pathext: Option<String>,
+}
+
+pub fn environment_variables(pid: u32) -> Option<Vec<String>> {
+    os::environment_variables(pid)
+}
+
+pub fn read(pid: u32, parents: Fact<Vec<ParentKind>>) -> OwnerFacts {
+    let environment = os::environment_variables(pid)
+        .map(|variables| search_paths(variables.iter().map(String::as_str), PathStyle::host()));
+    OwnerFacts {
+        executable: os::executable(pid).into(),
+        argv: crate::process::process_argv(pid).into(),
+        path: environment.as_ref().map(|paths| paths.path.clone()).into(),
+        pathext: environment.and_then(|paths| paths.pathext),
+        cwd: os::cwd(pid).into(),
+        parents,
+    }
+}
+
+pub fn user(pid: u32) -> Fact<String> {
+    os::user(pid).into()
+}
+
+pub fn search_paths<'a>(
+    variables: impl IntoIterator<Item = &'a str>,
+    style: PathStyle,
+) -> SearchPaths {
+    let mut paths = SearchPaths::default();
+    for variable in variables {
+        let Some((key, value)) = variable.split_once('=').filter(|(key, _)| !key.is_empty()) else {
+            continue;
+        };
+        let named = |wanted: &str| match style {
+            PathStyle::Unix => key == wanted,
+            PathStyle::Windows => key.eq_ignore_ascii_case(wanted),
+        };
+        if named("PATH") {
+            paths.path = Some(value.to_owned());
+        } else if style == PathStyle::Windows && named("PATHEXT") {
+            paths.pathext = Some(value.to_owned());
+        }
+    }
+    paths
+}
+
+pub fn parent_kind(
+    executable: Option<&str>,
+    name: Option<&str>,
+    helper_dir: Option<&str>,
+    style: PathStyle,
+) -> ParentKind {
+    let Some(program) = executable.or(name).filter(|program| !program.is_empty()) else {
+        return ParentKind::Other;
+    };
+    let in_helper_dir = executable.zip(helper_dir).is_some_and(|(executable, dir)| {
+        let parent = &executable[..executable.len() - style.file_name(executable).len()];
+        style.is_absolute(executable) && style.is_absolute(dir) && style.same_path(dir, parent)
+    });
+    let stem = style.program_name(style.file_name(program), None);
+    let paneflow_program = PANEFLOW_PROGRAMS
+        .iter()
+        .any(|known| style.same_name(stem, known));
+    if in_helper_dir || paneflow_program {
+        ParentKind::Paneflow
+    } else if is_shell(program, style) {
+        ParentKind::Shell
+    } else {
+        ParentKind::Other
+    }
+}
+
+pub fn parents_of(chain: &[paneflow_peer::Ancestor], helper_dir: Option<&str>) -> Vec<ParentKind> {
+    chain
+        .iter()
+        .map(|ancestor| {
+            let executable = ancestor
+                .executable
+                .as_deref()
+                .and_then(std::path::Path::to_str);
+            parent_kind(
+                executable,
+                ancestor.name.as_deref(),
+                helper_dir,
+                PathStyle::host(),
+            )
+        })
+        .collect()
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn procargs2_environment(buffer: &[u8]) -> Option<Vec<String>> {
+    let argc = usize::try_from(i32::from_ne_bytes(buffer.get(..4)?.try_into().ok()?)).ok()?;
+    let rest = &buffer[4..];
+    let mut cursor = rest.iter().position(|byte| *byte == 0)?;
+    while rest.get(cursor) == Some(&0) {
+        cursor += 1;
+    }
+    for _ in 0..argc {
+        let end = rest.get(cursor..)?.iter().position(|byte| *byte == 0)?;
+        cursor = cursor.checked_add(end + 1)?;
+    }
+    let mut variables = Vec::new();
+    while let Some(suffix) = rest.get(cursor..) {
+        let end = suffix
+            .iter()
+            .position(|byte| *byte == 0)
+            .unwrap_or(suffix.len());
+        if end == 0 {
+            break;
+        }
+        variables.push(String::from_utf8_lossy(&suffix[..end]).into_owned());
+        cursor = cursor.checked_add(end + 1)?;
+    }
+    Some(variables)
+}
+
+#[cfg(target_os = "linux")]
+mod os {
+    const DELETED_SUFFIX: &str = " (deleted)";
+
+    pub fn executable(pid: u32) -> Option<String> {
+        let path = std::fs::read_link(format!("/proc/{pid}/exe")).ok()?;
+        let path = path.to_str()?;
+        (path.starts_with('/') && !path.ends_with(DELETED_SUFFIX)).then(|| path.to_owned())
+    }
+
+    pub fn environment_variables(pid: u32) -> Option<Vec<String>> {
+        let bytes = std::fs::read(format!("/proc/{pid}/environ")).ok()?;
+        let variables: Vec<String> = bytes
+            .split(|byte| *byte == 0)
+            .filter(|variable| !variable.is_empty())
+            .map(|variable| String::from_utf8_lossy(variable).into_owned())
+            .collect();
+        Some(variables)
+    }
+
+    pub fn cwd(pid: u32) -> Option<String> {
+        let path = std::fs::read_link(format!("/proc/{pid}/cwd")).ok()?;
+        let path = path.to_str()?;
+        (path.starts_with('/') && !path.ends_with(DELETED_SUFFIX)).then(|| path.to_owned())
+    }
+
+    pub fn user(pid: u32) -> Option<String> {
+        use std::os::unix::fs::MetadataExt as _;
+        std::fs::metadata(format!("/proc/{pid}"))
+            .ok()
+            .map(|metadata| metadata.uid().to_string())
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod os {
+    const PATH_BUFFER_BYTES: usize = 4 * 1024;
+
+    pub fn executable(pid: u32) -> Option<String> {
+        let pid = libc::c_int::try_from(pid).ok()?;
+        let mut buffer = vec![0u8; PATH_BUFFER_BYTES];
+        let written = unsafe {
+            libc::proc_pidpath(
+                pid,
+                buffer.as_mut_ptr().cast::<libc::c_void>(),
+                buffer.len() as u32,
+            )
+        };
+        let written = usize::try_from(written)
+            .ok()
+            .filter(|written| *written > 0)?;
+        buffer.truncate(written);
+        let path = String::from_utf8(buffer).ok()?;
+        path.starts_with('/').then_some(path)
+    }
+
+    pub fn environment_variables(pid: u32) -> Option<Vec<String>> {
+        let buffer = crate::process::kernel_process_arguments(pid)?;
+        super::procargs2_environment(&buffer)
+    }
+
+    pub fn cwd(pid: u32) -> Option<String> {
+        let pid = libc::c_int::try_from(pid).ok()?;
+        let mut info = std::mem::MaybeUninit::<libc::proc_vnodepathinfo>::zeroed();
+        let size = std::mem::size_of::<libc::proc_vnodepathinfo>() as libc::c_int;
+        let written = unsafe {
+            libc::proc_pidinfo(
+                pid,
+                libc::PROC_PIDVNODEPATHINFO,
+                0,
+                info.as_mut_ptr().cast::<libc::c_void>(),
+                size,
+            )
+        };
+        if written != size {
+            return None;
+        }
+        let info = unsafe { info.assume_init() };
+        let bytes: Vec<u8> = info
+            .pvi_cdir
+            .vip_path
+            .iter()
+            .flatten()
+            .map(|byte| *byte as u8)
+            .take_while(|byte| *byte != 0)
+            .collect();
+        let path = String::from_utf8(bytes).ok()?;
+        path.starts_with('/').then_some(path)
+    }
+
+    pub fn user(pid: u32) -> Option<String> {
+        let pid = libc::c_int::try_from(pid).ok()?;
+        let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::zeroed();
+        let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+        let written = unsafe {
+            libc::proc_pidinfo(
+                pid,
+                libc::PROC_PIDTBSDINFO,
+                0,
+                info.as_mut_ptr().cast::<libc::c_void>(),
+                size,
+            )
+        };
+        (written == size).then(|| unsafe { info.assume_init() }.pbi_uid.to_string())
+    }
+}
+
+#[cfg(windows)]
+mod os {
+    use std::ffi::c_void;
+    use std::mem;
+    use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle};
+
+    use paneflow_program_resume::rules::PathStyle;
+    use windows_sys::Wdk::System::Threading::{NtQueryInformationProcess, ProcessBasicInformation};
+    use windows_sys::Win32::Foundation::{HANDLE, LocalFree, UNICODE_STRING};
+    use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
+    use windows_sys::Win32::Security::{GetTokenInformation, TOKEN_QUERY, TOKEN_USER, TokenUser};
+    use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, OpenProcessToken, PEB, PROCESS_BASIC_INFORMATION, PROCESS_NAME_WIN32,
+        PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_VM_READ, QueryFullProcessImageNameW,
+    };
+
+    const MAX_ENVIRONMENT_BYTES: usize = 1024 * 1024;
+    const MAX_DIRECTORY_BYTES: usize = 64 * 1024;
+    #[cfg(target_pointer_width = "64")]
+    const ENVIRONMENT_SIZE_OFFSET: usize = 0x3F0;
+    #[cfg(target_pointer_width = "32")]
+    const ENVIRONMENT_SIZE_OFFSET: usize = 0x290;
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct ParametersHead {
+        maximum_length: u32,
+        length: u32,
+        flags: u32,
+        debug_flags: u32,
+        console_handle: *mut c_void,
+        console_flags: u32,
+        standard_input: *mut c_void,
+        standard_output: *mut c_void,
+        standard_error: *mut c_void,
+        current_directory: UNICODE_STRING,
+        current_directory_handle: *mut c_void,
+        dll_path: UNICODE_STRING,
+        image_path_name: UNICODE_STRING,
+        command_line: UNICODE_STRING,
+        environment: *mut c_void,
+    }
+
+    #[cfg(target_pointer_width = "64")]
+    const _: () = {
+        assert!(mem::offset_of!(ParametersHead, current_directory) == 0x38);
+        assert!(mem::offset_of!(ParametersHead, command_line) == 0x70);
+        assert!(mem::offset_of!(ParametersHead, environment) == 0x80);
+    };
+
+    fn open(pid: u32, access: u32) -> Option<OwnedHandle> {
+        if pid == 0 {
+            return None;
+        }
+        let handle = unsafe { OpenProcess(access, 0, pid) };
+        (!handle.is_null()).then(|| unsafe { OwnedHandle::from_raw_handle(handle) })
+    }
+
+    pub fn executable(pid: u32) -> Option<String> {
+        let process = open(pid, PROCESS_QUERY_LIMITED_INFORMATION)?;
+        let mut buffer = vec![0u16; 32 * 1024];
+        let mut length = buffer.len() as u32;
+        let ok = unsafe {
+            QueryFullProcessImageNameW(
+                process.as_raw_handle(),
+                PROCESS_NAME_WIN32,
+                buffer.as_mut_ptr(),
+                &mut length,
+            )
+        };
+        (ok != 0).then(|| String::from_utf16_lossy(&buffer[..length as usize]))
+    }
+
+    fn read_remote<T: Copy>(handle: HANDLE, address: usize) -> Option<T> {
+        let mut value: T = unsafe { mem::zeroed() };
+        let mut read = 0usize;
+        let ok = unsafe {
+            ReadProcessMemory(
+                handle,
+                address as *const c_void,
+                (&mut value as *mut T).cast(),
+                mem::size_of::<T>(),
+                &mut read,
+            )
+        };
+        (ok != 0 && read == mem::size_of::<T>()).then_some(value)
+    }
+
+    fn read_wide(handle: HANDLE, address: usize, bytes: usize) -> Option<Vec<u16>> {
+        if address == 0 || bytes == 0 || !bytes.is_multiple_of(2) {
+            return None;
+        }
+        let mut units = vec![0u16; bytes / 2];
+        let mut read = 0usize;
+        let ok = unsafe {
+            ReadProcessMemory(
+                handle,
+                address as *const c_void,
+                units.as_mut_ptr().cast(),
+                bytes,
+                &mut read,
+            )
+        };
+        (ok != 0 && read == bytes).then_some(units)
+    }
+
+    fn with_parameters<T>(
+        pid: u32,
+        read: impl FnOnce(HANDLE, usize, &ParametersHead) -> Option<T>,
+    ) -> Option<T> {
+        let process = open(pid, PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ)?;
+        let handle = process.as_raw_handle();
+        let mut info: PROCESS_BASIC_INFORMATION = unsafe { mem::zeroed() };
+        let status = unsafe {
+            NtQueryInformationProcess(
+                handle,
+                ProcessBasicInformation,
+                (&mut info as *mut PROCESS_BASIC_INFORMATION).cast(),
+                mem::size_of::<PROCESS_BASIC_INFORMATION>() as u32,
+                std::ptr::null_mut(),
+            )
+        };
+        if status < 0 || info.PebBaseAddress.is_null() {
+            return None;
+        }
+        let peb: PEB = read_remote(handle, info.PebBaseAddress as usize)?;
+        let address = peb.ProcessParameters as usize;
+        if address == 0 {
+            return None;
+        }
+        let head: ParametersHead = read_remote(handle, address)?;
+        read(handle, address, &head)
+    }
+
+    pub fn environment_variables(pid: u32) -> Option<Vec<String>> {
+        with_parameters(pid, |handle, address, head| {
+            if (head.length as usize) < ENVIRONMENT_SIZE_OFFSET + mem::size_of::<usize>() {
+                return None;
+            }
+            let size: usize = read_remote(handle, address + ENVIRONMENT_SIZE_OFFSET)?;
+            let size = size.min(MAX_ENVIRONMENT_BYTES) & !1;
+            let block = read_wide(handle, head.environment as usize, size)?;
+            let variables: Vec<String> = block
+                .split(|unit| *unit == 0)
+                .take_while(|variable| !variable.is_empty())
+                .map(String::from_utf16_lossy)
+                .collect();
+            Some(variables)
+        })
+    }
+
+    pub fn cwd(pid: u32) -> Option<String> {
+        with_parameters(pid, |handle, _, head| {
+            let directory = head.current_directory;
+            let bytes = usize::from(directory.Length);
+            if bytes > MAX_DIRECTORY_BYTES {
+                return None;
+            }
+            let units = read_wide(handle, directory.Buffer as usize, bytes)?;
+            let path = trim_directory(String::from_utf16_lossy(&units));
+            PathStyle::Windows.is_absolute(&path).then_some(path)
+        })
+    }
+
+    pub(super) fn trim_directory(mut path: String) -> String {
+        while path.len() > 3 && path.ends_with(['\\', '/']) {
+            path.pop();
+        }
+        path
+    }
+
+    pub fn user(pid: u32) -> Option<String> {
+        let process = open(pid, PROCESS_QUERY_LIMITED_INFORMATION)?;
+        let mut token: HANDLE = std::ptr::null_mut();
+        if unsafe { OpenProcessToken(process.as_raw_handle(), TOKEN_QUERY, &mut token) } == 0 {
+            return None;
+        }
+        let token = unsafe { OwnedHandle::from_raw_handle(token) };
+        let mut needed = 0u32;
+        unsafe {
+            GetTokenInformation(
+                token.as_raw_handle(),
+                TokenUser,
+                std::ptr::null_mut(),
+                0,
+                &mut needed,
+            )
+        };
+        if needed == 0 {
+            return None;
+        }
+        let mut buffer = vec![0u64; (needed as usize).div_ceil(8)];
+        let ok = unsafe {
+            GetTokenInformation(
+                token.as_raw_handle(),
+                TokenUser,
+                buffer.as_mut_ptr().cast(),
+                (buffer.len() * 8) as u32,
+                &mut needed,
+            )
+        };
+        if ok == 0 {
+            return None;
+        }
+        let sid = unsafe { (*buffer.as_ptr().cast::<TOKEN_USER>()).User.Sid };
+        let mut text: *mut u16 = std::ptr::null_mut();
+        if unsafe { ConvertSidToStringSidW(sid, &mut text) } == 0 || text.is_null() {
+            return None;
+        }
+        let length = (0..)
+            .take_while(|&offset| unsafe { *text.add(offset) } != 0)
+            .count();
+        let rendered =
+            String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(text, length) });
+        unsafe { LocalFree(text.cast()) };
+        Some(rendered)
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+mod os {
+    pub fn executable(_pid: u32) -> Option<String> {
+        None
+    }
+
+    pub fn environment_variables(_pid: u32) -> Option<Vec<String>> {
+        None
+    }
+
+    pub fn cwd(_pid: u32) -> Option<String> {
+        None
+    }
+
+    pub fn user(_pid: u32) -> Option<String> {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_path_and_pathext_are_kept_from_an_environment() {
+        let unix = search_paths(
+            [
+                "HOME=/home/user",
+                "PATH=/usr/bin:/bin",
+                "Path=/x",
+                "PATHEXT=.EXE",
+            ],
+            PathStyle::Unix,
+        );
+        assert_eq!(
+            unix,
+            SearchPaths {
+                path: Some("/usr/bin:/bin".into()),
+                pathext: None,
+            }
+        );
+        let windows = search_paths(
+            [
+                "=C:=C:\\work",
+                "Path=C:\\Windows;C:\\bin",
+                "PATHEXT=.COM;.EXE",
+                "SECRET=x",
+            ],
+            PathStyle::Windows,
+        );
+        assert_eq!(
+            windows,
+            SearchPaths {
+                path: Some("C:\\Windows;C:\\bin".into()),
+                pathext: Some(".COM;.EXE".into()),
+            }
+        );
+        assert_eq!(
+            search_paths(["HOME=/root"], PathStyle::Unix),
+            SearchPaths::default()
+        );
+    }
+
+    #[test]
+    fn a_parent_is_a_shell_a_paneflow_component_or_other() {
+        let windows = PathStyle::Windows;
+        let bin = r"C:\Users\me\.paneflow\bin";
+        let kind = |executable: &str| parent_kind(Some(executable), None, Some(bin), windows);
+        assert_eq!(
+            kind(r"C:\Program Files\PowerShell\7\pwsh.exe"),
+            ParentKind::Shell
+        );
+        assert_eq!(
+            kind(r"C:\WINDOWS\System32\WindowsPowerShell\v1.0\PowerShell.EXE"),
+            ParentKind::Shell
+        );
+        assert_eq!(kind(r"C:\Windows\System32\cmd.exe"), ParentKind::Shell);
+        assert_eq!(
+            kind(r"c:\users\ME\.paneflow\BIN\claude.exe"),
+            ParentKind::Paneflow
+        );
+        assert_eq!(
+            kind(r"C:\Program Files\Paneflow\paneflow-resume.exe"),
+            ParentKind::Paneflow
+        );
+        assert_eq!(kind(r"C:\Program Files\nodejs\node.exe"), ParentKind::Other);
+        assert_eq!(
+            kind(r"C:\Users\me\.paneflow\bin\sub\x.exe"),
+            ParentKind::Other
+        );
+        let unix = PathStyle::Unix;
+        let kind = |executable: &str| {
+            parent_kind(Some(executable), None, Some("/home/me/.paneflow/bin"), unix)
+        };
+        for shell in [
+            "/bin/sh",
+            "/usr/bin/bash",
+            "/bin/zsh",
+            "/usr/bin/fish",
+            "/bin/dash",
+            "/bin/ksh",
+            "/bin/mksh",
+            "/bin/tcsh",
+            "/bin/csh",
+            "/usr/bin/nu",
+            "/usr/bin/xonsh",
+            "/usr/bin/elvish",
+            "/usr/bin/pwsh",
+        ] {
+            assert_eq!(kind(shell), ParentKind::Shell, "{shell}");
+        }
+        for other in [
+            "/usr/bin/sudo",
+            "/usr/bin/env",
+            "/usr/bin/tmux",
+            "/usr/bin/ssh",
+            "/usr/bin/Bash",
+        ] {
+            assert_eq!(kind(other), ParentKind::Other, "{other}");
+        }
+        assert_eq!(kind("/home/me/.paneflow/bin/claude"), ParentKind::Paneflow);
+        assert_eq!(
+            parent_kind(None, Some("bash"), None, unix),
+            ParentKind::Shell
+        );
+        assert_eq!(parent_kind(None, None, None, unix), ParentKind::Other);
+    }
+
+    #[test]
+    fn the_environment_follows_the_arguments_of_a_procargs2_buffer() {
+        let mut buffer = 2i32.to_ne_bytes().to_vec();
+        buffer
+            .extend_from_slice(b"/usr/bin/nvim\0\0\0nvim\0-S\0PATH=/usr/bin\0HOME=/Users/me\0\0\0");
+        assert_eq!(
+            procargs2_environment(&buffer),
+            Some(vec!["PATH=/usr/bin".into(), "HOME=/Users/me".into()])
+        );
+        let mut short = 3i32.to_ne_bytes().to_vec();
+        short.extend_from_slice(b"/bin/sh\0sh\0");
+        assert_eq!(procargs2_environment(&short), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_windows_directory_loses_its_trailing_separator_except_at_a_root() {
+        assert_eq!(os::trim_directory(r"C:\work\".into()), r"C:\work");
+        assert_eq!(os::trim_directory(r"C:\".into()), r"C:\");
+        assert_eq!(
+            os::trim_directory(r"\\server\share\".into()),
+            r"\\server\share"
+        );
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    #[test]
+    fn the_facts_of_this_process_are_read() {
+        let pid = std::process::id();
+        let facts = read(pid, Fact::Known(Vec::new()));
+        let executable = std::env::current_exe().unwrap();
+        let read_executable = facts.executable.known().unwrap();
+        assert!(
+            PathStyle::host().same_path(read_executable, executable.to_str().unwrap())
+                || std::fs::canonicalize(read_executable).ok()
+                    == std::fs::canonicalize(&executable).ok(),
+            "{read_executable} is not {}",
+            executable.display()
+        );
+        assert_eq!(
+            facts.path.known().cloned().flatten(),
+            std::env::var("PATH").ok()
+        );
+        #[cfg(windows)]
+        assert_eq!(facts.pathext, std::env::var("PATHEXT").ok());
+        let cwd = facts.cwd.known().unwrap();
+        assert_eq!(
+            std::fs::canonicalize(cwd).unwrap(),
+            std::fs::canonicalize(std::env::current_dir().unwrap()).unwrap()
+        );
+        assert!(facts.argv.known().is_some_and(|argv| !argv.is_empty()));
+        let user = user(pid);
+        #[cfg(unix)]
+        assert_eq!(user, Fact::Known(unsafe { libc::getuid() }.to_string()));
+        #[cfg(windows)]
+        assert_eq!(
+            user,
+            Fact::Known(crate::sandbox::current_user_sid().unwrap())
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_environment_of_another_users_process_is_unreadable() {
+        if unsafe { libc::geteuid() } == 0 {
+            println!("skipped: root reads every process environment");
+            return;
+        }
+        let facts = read(1, Fact::Unreadable);
+        assert_eq!(facts.path, Fact::Unreadable);
+        assert_eq!(facts.pathext, None);
+        assert_eq!(user(1), Fact::Known("0".to_owned()));
+    }
+
+    #[test]
+    fn an_exited_process_has_every_fact_unreadable() {
+        #[cfg(windows)]
+        let mut child = std::process::Command::new("cmd")
+            .args(["/C", "exit 0"])
+            .spawn()
+            .unwrap();
+        #[cfg(unix)]
+        let mut child = std::process::Command::new("true").spawn().unwrap();
+        let pid = child.id();
+        child.wait().unwrap();
+        drop(child);
+        let facts = read(pid, Fact::Unreadable);
+        assert_eq!(facts, OwnerFacts::default());
+        assert_eq!(user(pid), Fact::Unreadable);
+    }
+}

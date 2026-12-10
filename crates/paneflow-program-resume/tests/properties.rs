@@ -3,13 +3,23 @@
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD};
 use paneflow_program_resume::{
-    Action, MAX_CONTENT_BYTES, Outcome, ReplayGuard, Token, classify, parse, sequence_body, sign,
+    Action, MAX_CONTENT_BYTES, Outcome, ReplayGuard, Token, classify_in, parse, sequence_body, sign,
 };
 use proptest::collection::vec;
 use proptest::option;
 use proptest::prelude::*;
 
 const NOW: u64 = 1_795_543_200;
+
+fn classify(body: &[u8], token: &Token, now: u64, guard: &ReplayGuard) -> Outcome {
+    classify_in(
+        body,
+        token,
+        now,
+        guard,
+        paneflow_program_resume::rules::PathStyle::Unix,
+    )
+}
 
 fn token() -> Token {
     Token::new("dummy-token-replace-me").expect("the specification token is valid")

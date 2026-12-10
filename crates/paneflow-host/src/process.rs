@@ -976,7 +976,7 @@ fn parse_procargs2(buffer: &[u8]) -> Option<Vec<String>> {
 }
 
 #[cfg(target_os = "macos")]
-fn kernel_process_arguments(pid: u32) -> Option<Vec<u8>> {
+pub(crate) fn kernel_process_arguments(pid: u32) -> Option<Vec<u8>> {
     let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid as libc::c_int];
     let mut size: libc::size_t = 0;
     if unsafe {

@@ -65,9 +65,14 @@ impl SessionHost {
             manifest,
             durability,
             Some(generation),
-            WriteClass::Metadata,
+            WriteClass::Critical,
             |record| {
-                changed = record.program_resume.apply(outcome, |_| admission, now);
+                changed = record.program_resume.apply(
+                    outcome,
+                    |_| admission,
+                    paneflow_peer::process_start_time,
+                    now,
+                );
                 if changed {
                     program_resume::fit_store_budget(&mut record.program_resume);
                 }
@@ -156,7 +161,7 @@ impl SessionHost {
         }
         let now = now_ms();
         let mut marked = false;
-        self.commit(manifest, durability, None, WriteClass::Metadata, |record| {
+        self.commit(manifest, durability, None, WriteClass::Critical, |record| {
             marked = record.program_resume.owner_exited(owner, now);
         });
         marked
@@ -171,7 +176,7 @@ impl SessionHost {
             return;
         }
         let now = now_ms();
-        self.commit(manifest, durability, None, WriteClass::Metadata, |record| {
+        self.commit(manifest, durability, None, WriteClass::Critical, |record| {
             let _ = record.program_resume.remove_exited(now);
         });
     }
@@ -354,6 +359,9 @@ impl SessionHost {
         request: &ResumeRequest,
         live: bool,
     ) -> Result<ResumePlan, ResumeRefusal> {
+        if request.record.is_some() && self.refuses_reported_programs() {
+            return Err(ResumeRefusal::Elevated);
+        }
         let launcher = self
             .helper_dir()
             .map(crate::resume_launch::launcher_path)
@@ -466,13 +474,23 @@ impl SessionHost {
             owner_pid: record.owner.pid,
             accepted_at_ms: record.accepted_at_ms,
             settled: record.settled(),
-            blocked: record_block(
-                self.shell_delivery(&view, &manifest.session),
-                manifest,
-                record,
-                live,
-            ),
+            blocked: self
+                .refuses_reported_programs()
+                .then_some(ResumeRefusal::Elevated)
+                .or_else(|| {
+                    record_block(
+                        self.shell_delivery(&view, &manifest.session),
+                        manifest,
+                        record,
+                        live,
+                    )
+                }),
         })
+    }
+
+    fn refuses_reported_programs(&self) -> bool {
+        self.elevated.load(std::sync::atomic::Ordering::Acquire)
+            && !self.current_spawn_settings().accept_elevated
     }
 
     pub(super) fn with_resume_candidate(&self, mut summary: SessionSummary) -> SessionSummary {
@@ -625,16 +643,24 @@ impl SessionHost {
                 if pending.outcome != AttemptOutcome::Prepared {
                     return Err(HostError::ResumeRefused(ResumeRefusal::UnknownAttempt));
                 }
-                let (spawn_cwd, generation) = {
+                let (spawn_cwd, helper_dir, generation) = {
                     let guard = manifest
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    (guard.cwd.clone(), guard.generation)
+                    (
+                        guard.cwd.clone(),
+                        guard
+                            .launch
+                            .env
+                            .get(crate::program_resume::HELPER_DIR_ENV)
+                            .cloned(),
+                        guard.generation,
+                    )
                 };
                 let origin = runtime
                     .as_deref()
                     .filter(|runtime| runtime.is_live())
-                    .and_then(|runtime| pane_origin(runtime, spawn_cwd))
+                    .and_then(|runtime| pane_origin(runtime, spawn_cwd, helper_dir))
                     .ok_or(HostError::ResumeRefused(ResumeRefusal::NotInPane))?;
                 let admission = crate::program_resume::admit_pid(pid, &origin)
                     .ok_or(HostError::ResumeRefused(ResumeRefusal::NotInPane))?;
@@ -652,7 +678,13 @@ impl SessionHost {
                         |current| {
                             moved = current
                                 .program_resume
-                                .attempt_started(attempt, owner, admission.ancestors.clone())
+                                .attempt_started(
+                                    attempt,
+                                    owner,
+                                    admission.ancestors.clone(),
+                                    admission.facts.clone(),
+                                    admission.user.clone(),
+                                )
                                 .is_ok();
                         },
                     );
@@ -721,7 +753,7 @@ impl SessionHost {
             &manifest,
             &durability,
             None,
-            WriteClass::Metadata,
+            WriteClass::Critical,
             |current| {
                 let _ = current.program_resume.settle_on_input();
             },
@@ -757,6 +789,7 @@ pub fn parse_attempt_failure(reason: &str) -> Option<AttemptFailure> {
 fn pane_origin(
     runtime: &crate::runtime::SessionRuntime,
     spawn_cwd: String,
+    helper_dir: Option<String>,
 ) -> Option<crate::program_resume::PaneOrigin> {
     let process = runtime.process();
     Some(crate::program_resume::PaneOrigin {
@@ -767,6 +800,7 @@ fn pane_origin(
         process_session: runtime.process_session(),
         spawn_cwd,
         sandbox: None,
+        helper_dir,
         #[cfg(windows)]
         job: runtime.pane_job(),
     })

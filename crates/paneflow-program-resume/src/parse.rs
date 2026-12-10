@@ -1,7 +1,7 @@
-use std::path::Path;
-
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD};
+
+use crate::rules::PathStyle;
 
 pub const OSC_NUMBER: &[u8] = b"7577";
 pub const MAX_CONTENT_BYTES: usize = 4096;
@@ -85,6 +85,10 @@ pub fn sequence_body(content: &[u8]) -> Option<&[u8]> {
 }
 
 pub fn parse(body: &[u8]) -> Result<Report, Malformed> {
+    parse_in(body, PathStyle::host())
+}
+
+pub fn parse_in(body: &[u8], style: PathStyle) -> Result<Report, Malformed> {
     let segments: Vec<&[u8]> = body.split(|byte| *byte == b':').collect();
     let pid = agreed_value(&segments, b"pid", parse_pid);
     let time = agreed_value(&segments, b"time", parse_time);
@@ -125,10 +129,10 @@ pub fn parse(body: &[u8]) -> Result<Report, Malformed> {
         (None, None) => return Err(fail(Malformation::MissingArgv)),
         (None, Some(b"1")) => Action::Clear,
         (None, Some(_)) => return Err(fail(Malformation::BadClear)),
-        (Some(raw), None) => Action::Argv(decode_argv(raw).map_err(fail)?),
+        (Some(raw), None) => Action::Argv(decode_argv(raw, style).map_err(fail)?),
     };
     let cwd = value(b"cwd")
-        .map(|raw| decode_cwd(raw).map_err(fail))
+        .map(|raw| decode_cwd(raw, style).map_err(fail))
         .transpose()?;
     Ok(Report {
         pid,
@@ -240,7 +244,7 @@ fn decode_text(raw: &[u8]) -> Result<String, Malformation> {
     Ok(text)
 }
 
-fn decode_argv(raw: &[u8]) -> Result<Vec<String>, Malformation> {
+fn decode_argv(raw: &[u8], style: PathStyle) -> Result<Vec<String>, Malformation> {
     if raw.is_empty() {
         return Err(Malformation::EmptyArgv);
     }
@@ -249,45 +253,31 @@ fn decode_argv(raw: &[u8]) -> Result<Vec<String>, Malformation> {
         .map(decode_text)
         .collect::<Result<Vec<_>, _>>()?;
     match argv.first() {
-        Some(program) => check_program(program)?,
+        Some(program) => check_program(program, style)?,
         None => return Err(Malformation::EmptyArgv),
     }
     Ok(argv)
 }
 
-fn decode_cwd(raw: &[u8]) -> Result<String, Malformation> {
+fn decode_cwd(raw: &[u8], style: PathStyle) -> Result<String, Malformation> {
     let cwd = decode_text(raw)?;
-    if is_absolute(&cwd) {
+    if style.is_absolute(&cwd) {
         Ok(cwd)
     } else {
         Err(Malformation::RelativeCwd)
     }
 }
 
-fn check_program(program: &str) -> Result<(), Malformation> {
+fn check_program(program: &str, style: PathStyle) -> Result<(), Malformation> {
     if program.is_empty() {
         Err(Malformation::EmptyProgram)
-    } else if !names_a_path(program) {
-        if program.starts_with('-') {
-            Err(Malformation::DashProgram)
-        } else {
-            Ok(())
-        }
-    } else if is_absolute(program) {
+    } else if style.is_bare_name(program) || style.is_absolute(program) {
         Ok(())
+    } else if program.starts_with('-') {
+        Err(Malformation::DashProgram)
     } else {
         Err(Malformation::RelativeProgram)
     }
-}
-
-fn names_a_path(program: &str) -> bool {
-    program
-        .chars()
-        .any(|char| char == '/' || std::path::is_separator(char) || (cfg!(windows) && char == ':'))
-}
-
-fn is_absolute(path: &str) -> bool {
-    path.starts_with('/') || Path::new(path).is_absolute()
 }
 
 #[cfg(test)]
@@ -328,7 +318,8 @@ mod tests {
 
     #[test]
     fn the_lazygit_example_carries_its_cwd() {
-        let report = parse(LAZYGIT.as_bytes()).expect("the lazygit example parses");
+        let report =
+            parse_in(LAZYGIT.as_bytes(), PathStyle::Unix).expect("the lazygit example parses");
         assert_eq!(report.argv(), Some(&["lazygit".to_owned()][..]));
         assert_eq!(report.cwd.as_deref(), Some("/home/user/src/project"));
     }
@@ -406,7 +397,8 @@ mod tests {
             "pid=74877:time=1795543200:argv={}",
             encoded("/usr/bin/nvim")
         ));
-        let report = parse(body.as_bytes()).expect("an absolute program parses");
+        let report =
+            parse_in(body.as_bytes(), PathStyle::Unix).expect("an absolute program parses");
         assert_eq!(report.argv(), Some(&["/usr/bin/nvim".to_owned()][..]));
     }
 
@@ -501,8 +493,9 @@ mod tests {
 
     #[test]
     fn need_naming_implemented_keys_parses() {
-        let report = parse(
+        let report = parse_in(
             with_mac("pid=74877:time=1795543200:argv=bnZpbQ==:cwd=Lw==:need=cwd,argv").as_bytes(),
+            PathStyle::Unix,
         )
         .expect("need lists keys Paneflow implements");
         assert_eq!(report.cwd.as_deref(), Some("/"));
@@ -555,6 +548,109 @@ mod tests {
                     String::new()
                 ][..]
             )
+        );
+    }
+
+    fn program_refusal(program: &str, style: PathStyle) -> Option<Malformation> {
+        let body = with_mac(&format!(
+            "pid=74877:time=1795543200:argv={}",
+            encoded(program)
+        ));
+        parse_in(body.as_bytes(), style)
+            .err()
+            .map(|refused| refused.kind)
+    }
+
+    fn cwd_refusal(cwd: &str, style: PathStyle) -> Option<Malformation> {
+        let body = with_mac(&format!(
+            "pid=74877:time=1795543200:argv=bnZpbQ==:cwd={}",
+            encoded(cwd)
+        ));
+        parse_in(body.as_bytes(), style)
+            .err()
+            .map(|refused| refused.kind)
+    }
+
+    #[test]
+    fn a_backslash_or_a_drive_letter_names_a_relative_program_on_unix() {
+        for program in [r"foo\bar", "C:code", r"C:\x\code.exe", "./run.sh"] {
+            assert_eq!(
+                program_refusal(program, PathStyle::Unix),
+                Some(Malformation::RelativeProgram),
+                "{program}"
+            );
+        }
+        assert_eq!(program_refusal("/usr/bin/nvim", PathStyle::Unix), None);
+        assert_eq!(program_refusal("foo:bar", PathStyle::Unix), None);
+    }
+
+    #[test]
+    fn only_a_drive_path_or_a_unc_path_is_an_absolute_program_on_windows() {
+        for program in ["/code", r"\code", "C:code", "/C:/x/code.exe", r"foo\bar"] {
+            assert_eq!(
+                program_refusal(program, PathStyle::Windows),
+                Some(Malformation::RelativeProgram),
+                "{program}"
+            );
+        }
+        for program in [
+            r"C:\x\code.exe",
+            "C:/x/code.exe",
+            r"\\server\share\code.exe",
+            "code",
+        ] {
+            assert_eq!(
+                program_refusal(program, PathStyle::Windows),
+                None,
+                "{program}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_rooted_or_drive_relative_cwd_is_refused_on_windows_and_a_unc_cwd_parses() {
+        for cwd in ["/C:/x", r"\code", "/code", "C:code"] {
+            assert_eq!(
+                cwd_refusal(cwd, PathStyle::Windows),
+                Some(Malformation::RelativeCwd),
+                "{cwd}"
+            );
+        }
+        for cwd in [r"\\server\share\x", r"C:\x"] {
+            assert_eq!(cwd_refusal(cwd, PathStyle::Windows), None, "{cwd}");
+        }
+        assert_eq!(
+            cwd_refusal(r"C:\x", PathStyle::Unix),
+            Some(Malformation::RelativeCwd)
+        );
+        assert_eq!(cwd_refusal("/home/user", PathStyle::Unix), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_host_parser_judges_paths_with_the_unix_rules() {
+        let body = with_mac(&format!(
+            "pid=74877:time=1795543200:argv={}",
+            encoded(r"foo\bar")
+        ));
+        assert_eq!(refusal(&body).kind, Malformation::RelativeProgram);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_host_parser_judges_paths_with_the_windows_rules() {
+        let body = with_mac(&format!(
+            "pid=74877:time=1795543200:argv={}",
+            encoded("/code")
+        ));
+        assert_eq!(refusal(&body).kind, Malformation::RelativeProgram);
+        let body = with_mac(&format!(
+            "pid=74877:time=1795543200:argv=bnZpbQ==:cwd={}",
+            encoded(r"\\server\share\x")
+        ));
+        assert_eq!(
+            parse(body.as_bytes()).unwrap().cwd.as_deref(),
+            Some(r"\\server\share\x")
         );
     }
 

@@ -639,10 +639,13 @@ mod tests {
                 source: paneflow_program_resume::CwdSource::Spawn,
             },
             sandbox: None,
+            facts: Default::default(),
+            user: Default::default(),
         };
         assert!(manifest.program_resume.apply(
             paneflow_program_resume::Outcome::Accepted(report),
             |_| Some(admission),
+            paneflow_peer::process_start_time,
             1_795_543_200_000,
         ));
         manifest
@@ -736,10 +739,13 @@ mod tests {
                     source: paneflow_program_resume::CwdSource::Spawn,
                 },
                 sandbox: None,
+                facts: Default::default(),
+                user: Default::default(),
             };
             let _ = store.apply(
                 paneflow_program_resume::Outcome::Accepted(report),
                 |_| Some(admission),
+                paneflow_peer::process_start_time,
                 1_795_543_200_000,
             );
             crate::program_resume::fit_store_budget(&mut store);

@@ -16,7 +16,7 @@ const NEOVIM_ARGV: [&str; 3] = [
     "/home/user/.local/state/nvim/sessions/8f2c1d.vim",
 ];
 const RESUME_WRAP_ARGV: [&str; 3] = ["resume-wrap", "ssh", "devbox"];
-const LAZYGIT_CWD: &str = "/home/user/src/project";
+const LAZYGIT_CWD: &str = r"C:\Users\user\src\project";
 const SPECIFICATION_TIME: u64 = 1_795_543_200;
 
 fn fixture() -> PathBuf {
@@ -232,7 +232,7 @@ fn a_report_of_4000_bytes_crosses_conpty_whole_and_is_accepted() {
 }
 
 #[test]
-fn a_wsl_pane_never_gets_the_token() {
+fn a_wsl_pane_gets_the_token_like_any_other_pane() {
     let host = Host::start();
     let shells = tempfile::tempdir().unwrap();
     let system_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
@@ -240,8 +240,8 @@ fn a_wsl_pane_never_gets_the_token() {
     std::fs::copy(Path::new(&system_root).join(r"System32\cmd.exe"), &wsl).unwrap();
     let session = host.create(&wsl.display().to_string(), &["/Q", "/D"]);
     assert_eq!(
-        host.token_line(&session, "echo tok[%OSC7577_TOKEN%]"),
-        "%OSC7577_TOKEN%"
+        host.token_line(&session, "echo tok[%OSC7577_TOKEN%]").len(),
+        43
     );
     let cmd = host.create("cmd.exe", &["/Q", "/D"]);
     assert_eq!(host.token_line(&cmd, "echo tok[%OSC7577_TOKEN%]").len(), 43);

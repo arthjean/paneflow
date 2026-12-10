@@ -180,10 +180,13 @@ impl Bench {
                 source: CwdSource::Spawn,
             },
             sandbox: None,
+            facts: Default::default(),
+            user: Default::default(),
         };
         assert!(manifest.program_resume.apply(
             Outcome::Accepted(report),
             |_| Some(admission),
+            paneflow_peer::process_start_time,
             now_ms()
         ));
         let record = manifest.program_resume.records()[0].id;

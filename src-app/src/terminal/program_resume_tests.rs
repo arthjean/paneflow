@@ -133,6 +133,7 @@ fn a_blocked_summary_blocks_the_pane_and_requests_nothing() {
         ResumeRefusal::CwdMissing,
         ResumeRefusal::ShellUnsupported,
         ResumeRefusal::SandboxChanged,
+        ResumeRefusal::Elevated,
     ] {
         let mut blocked = candidate(&["htop"]);
         blocked.blocked = Some(refusal);

@@ -343,6 +343,20 @@ fn escape_record(record: &mut Value) {
     if let Some(cwd) = record.get_mut("cwd") {
         escape_text(cwd);
     }
+    for owner_field in ["facts", "user"] {
+        if let Some(value) = record.get_mut(owner_field) {
+            escape_every_text(value);
+        }
+    }
+}
+
+fn escape_every_text(value: &mut Value) {
+    match value {
+        Value::String(_) => escape_text(value),
+        Value::Array(items) => items.iter_mut().for_each(escape_every_text),
+        Value::Object(fields) => fields.values_mut().for_each(escape_every_text),
+        Value::Null | Value::Bool(_) | Value::Number(_) => {}
+    }
 }
 
 fn escape_store(store: Option<&mut Value>) {

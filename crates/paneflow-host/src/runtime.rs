@@ -20,6 +20,7 @@ use crate::stream::OutputStream;
 const READ_CHUNK_BYTES: usize = 32 * 1024;
 const PTY_INBOX_BYTES: usize = 2 * 1024 * 1024;
 const DRAIN_SLICE_BYTES: usize = 64 * 1024;
+const WSLENV: &str = "WSLENV";
 const CONTROL_QUEUE_SLOTS: usize = 64;
 const INPUT_QUEUE_SLOTS: usize = 64;
 pub const MAX_INPUT_QUEUE_BYTES: usize = 2 * 1024 * 1024;
@@ -868,6 +869,7 @@ struct Session {
     title: Option<String>,
     progress: Option<&'static str>,
     resume_origin: Option<crate::program_resume::PaneOrigin>,
+    resume_unavailable: Option<String>,
     pty_wired: bool,
     reader_eof: bool,
     exit: Option<ExitOutcome>,
@@ -1153,6 +1155,18 @@ fn start(
     if let Some(token) = &spec.program_resume {
         command.env(crate::program_resume::TOKEN_ENV, token.expose());
     }
+    if let Some(wslenv) = command
+        .get_env(WSLENV)
+        .and_then(|value| value.to_str())
+        .map(str::to_owned)
+    {
+        let kept = crate::program_resume::without_token_entries(&wslenv);
+        if kept.is_empty() {
+            command.env_remove(WSLENV);
+        } else if kept != wslenv {
+            command.env(WSLENV, kept);
+        }
+    }
     #[cfg(debug_assertions)]
     if let Some(delay) = spec
         .env
@@ -1169,6 +1183,8 @@ fn start(
     shared.contain(child_pid, spec.session.as_ref());
     drop(pair.slave);
     let resume_origin = resume_origin(&spec, child_pid, shared);
+    let resume_unavailable = (spec.program_resume.is_some() && resume_origin.is_none())
+        .then(|| crate::program_resume::unreadable_start_time_notice(child_pid));
     let mut session = Session {
         terminal: Some(terminal),
         writer: None,
@@ -1181,6 +1197,7 @@ fn start(
         title: None,
         progress: None,
         resume_origin,
+        resume_unavailable,
         pty_wired: false,
         reader_eof: false,
         exit: None,
@@ -1259,6 +1276,7 @@ fn resume_origin(
             .sandbox
             .as_ref()
             .map(crate::program_resume::sandbox_stamp),
+        helper_dir: spec.env.get(crate::program_resume::HELPER_DIR_ENV).cloned(),
         #[cfg(windows)]
         job: shared.pane_job(),
     })
@@ -1470,6 +1488,8 @@ impl Session {
                                 origin: origin.clone(),
                             },
                         ));
+                    } else if let Some(notice) = self.resume_unavailable.take() {
+                        log::warn!("{notice}");
                     }
                 }
                 ghostty::BackendEvent::UnknownSequence { .. }
@@ -3453,7 +3473,7 @@ mod tests {
             pid: 4242,
             time: crate::manifest::now_ms() / 1000,
             action: paneflow_program_resume::Action::Argv(vec!["nvim".into(), "-S".into()]),
-            cwd: Some("/work".into()),
+            cwd: Some(if cfg!(windows) { r"C:\work" } else { "/work" }.into()),
         };
         let body = paneflow_program_resume::signed_body(&report, token.token());
         terminal
@@ -3489,6 +3509,7 @@ mod tests {
                 sandbox: None,
                 #[cfg(windows)]
                 job: None,
+                helper_dir: None,
             },
         };
         assert_eq!(

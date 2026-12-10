@@ -2,7 +2,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use sha2::{Digest, Sha256};
 
-use crate::parse::{MAC_HEX_LEN, MAX_BODY_BYTES, Malformation, Report, is_mac_hex, parse};
+use crate::parse::{MAC_HEX_LEN, MAX_BODY_BYTES, Malformation, Report, is_mac_hex, parse_in};
+use crate::rules::PathStyle;
 use crate::token::Token;
 
 pub const TIME_WINDOW_SECS: u64 = 60;
@@ -75,6 +76,16 @@ pub fn sign(signed: &[u8], token: &Token) -> String {
 }
 
 pub fn classify(body: &[u8], token: &Token, now_secs: u64, guard: &ReplayGuard) -> Outcome {
+    classify_in(body, token, now_secs, guard, PathStyle::host())
+}
+
+pub fn classify_in(
+    body: &[u8],
+    token: &Token,
+    now_secs: u64,
+    guard: &ReplayGuard,
+    style: PathStyle,
+) -> Outcome {
     if body.len() > MAX_BODY_BYTES {
         return Outcome::Ignored(IgnoreReason::TooLong);
     }
@@ -87,7 +98,7 @@ pub fn classify(body: &[u8], token: &Token, now_secs: u64, guard: &ReplayGuard) 
     if !constant_time_eq(&digest(signed, token), &received) {
         return Outcome::Ignored(IgnoreReason::MacMismatch);
     }
-    let parsed = parse(body);
+    let parsed = parse_in(body, style);
     let (pid, time) = match &parsed {
         Ok(report) => (Some(report.pid), Some(report.time)),
         Err(malformed) => (malformed.pid, malformed.time),
@@ -185,7 +196,13 @@ mod tests {
     }
 
     fn classify_now(body: &str) -> Outcome {
-        classify(body.as_bytes(), &token(), NOW, &ReplayGuard::default())
+        classify_in(
+            body.as_bytes(),
+            &token(),
+            NOW,
+            &ReplayGuard::default(),
+            PathStyle::Unix,
+        )
     }
 
     #[test]

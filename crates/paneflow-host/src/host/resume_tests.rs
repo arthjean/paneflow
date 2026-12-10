@@ -5,7 +5,6 @@ use paneflow_program_resume::{
 };
 
 use super::*;
-#[cfg(unix)]
 use crate::program_resume::{PaneOrigin, PaneToken, ReportSequence};
 
 const OUTCOME_DEADLINE: Duration = Duration::from_secs(30);
@@ -58,7 +57,6 @@ fn records(host: &SessionHost, session: &SessionId) -> Vec<Record> {
         .to_vec()
 }
 
-#[cfg(unix)]
 fn on_disk(host: &SessionHost, session: &SessionId) -> SessionManifest {
     crate::manifest::read_manifest(&crate::manifest::manifest_path(host.home(), session)).unwrap()
 }
@@ -82,6 +80,8 @@ fn admission(started_at: u64) -> Admission {
             source: CwdSource::Spawn,
         },
         sandbox: None,
+        facts: Default::default(),
+        user: Default::default(),
     }
 }
 
@@ -96,6 +96,7 @@ fn inject(host: &SessionHost, session: &SessionId, report: Report, admitted: Adm
             let _ = record.program_resume.apply(
                 Outcome::Accepted(report),
                 |_| Some(admitted),
+                paneflow_peer::process_start_time,
                 now_ms(),
             );
         }
@@ -113,11 +114,22 @@ fn own_origin() -> PaneOrigin {
         process_session: paneflow_peer::process_session(pid),
         spawn_cwd: "/".into(),
         sandbox: None,
+        helper_dir: None,
     }
 }
 
 #[cfg(unix)]
 fn ingest(host: &SessionHost, session: &SessionId, token: &PaneToken, report: &Report) {
+    ingest_from(host, session, token, report, own_origin());
+}
+
+fn ingest_from(
+    host: &SessionHost,
+    session: &SessionId,
+    token: &PaneToken,
+    report: &Report,
+    origin: PaneOrigin,
+) {
     let (manifest, durability) = handles(host, session);
     let generation = manifest.lock().unwrap().generation;
     let body = paneflow_program_resume::signed_body(report, token.token());
@@ -129,7 +141,7 @@ fn ingest(host: &SessionHost, session: &SessionId, token: &PaneToken, report: &R
         ReportSequence {
             content: format!("7577;{body}").into_bytes(),
             truncated: false,
-            origin: own_origin(),
+            origin,
         },
     );
 }
@@ -159,13 +171,63 @@ fn dead_process() -> ProcessStamp {
     ProcessStamp { pid, started_at }
 }
 
+struct PaneOwner {
+    origin: PaneOrigin,
+    _child: Option<std::process::Child>,
+}
+
+impl Drop for PaneOwner {
+    fn drop(&mut self) {
+        if let Some(child) = self._child.as_mut() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
 #[cfg(unix)]
+fn pane_owner() -> PaneOwner {
+    PaneOwner {
+        origin: own_origin(),
+        _child: None,
+    }
+}
+
+#[cfg(windows)]
+fn pane_owner() -> PaneOwner {
+    let child = std::process::Command::new("cmd")
+        .args(["/D", "/C", "pause"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let pid = child.id();
+    PaneOwner {
+        origin: PaneOrigin {
+            leader: ProcessStamp {
+                pid,
+                started_at: crate::process::process_start_time(pid).unwrap(),
+            },
+            process_session: None,
+            spawn_cwd: "C:\\".into(),
+            sandbox: None,
+            helper_dir: None,
+            job: Some(Arc::new(
+                paneflow_peer::PaneJob::contain(pid, None).unwrap(),
+            )),
+        },
+        _child: Some(child),
+    }
+}
+
 #[test]
-fn a_report_from_a_reused_pid_replaces_the_record_of_the_process_that_had_it() {
+fn a_report_from_a_reused_pid_keeps_the_record_of_the_process_that_had_it() {
     let home = tempfile::tempdir().unwrap();
     let host = open_host(home.path());
     let session = host.create(shell_request()).unwrap().manifest.session;
-    let (mut child, real) = sleeper();
+    let owner = pane_owner();
+    let real = owner.origin.leader;
     inject(
         &host,
         &session,
@@ -174,31 +236,62 @@ fn a_report_from_a_reused_pid_replaces_the_record_of_the_process_that_had_it() {
     );
     let stale = records(&host, &session);
     assert_eq!(stale.len(), 1);
-    assert_eq!(stale[0].owner.started_at, real.started_at - 1);
     let token = PaneToken::generate().unwrap();
-    ingest(
+    ingest_from(
         &host,
         &session,
         &token,
         &command_report(real.pid, &["nvim"]),
+        owner.origin.clone(),
     );
-    let replaced = records(&host, &session);
-    assert_eq!(replaced.len(), 1);
-    assert_eq!(replaced[0].argv, ["nvim"]);
-    assert_eq!(replaced[0].owner, real);
-    assert_ne!(replaced[0].id, stale[0].id);
-    let _ = child.kill();
-    let _ = child.wait();
+    let both = records(&host, &session);
+    assert_eq!(both.len(), 2);
+    let kept = both.iter().find(|record| record.id == stale[0].id).unwrap();
+    assert_eq!(kept.argv, ["previous"]);
+    assert_eq!(kept.owner.started_at, real.started_at - 1);
+    let added = both.iter().find(|record| record.id != stale[0].id).unwrap();
+    assert_eq!(added.argv, ["nvim"]);
+    assert_eq!(added.owner, real);
     host.stop(&session, None).unwrap();
 }
 
-#[cfg(unix)]
 #[test]
-fn two_reports_before_the_writer_runs_become_one_metadata_write_from_no_runtime_file_write() {
+fn each_accepted_report_is_on_disk_before_the_next_one_is_processed() {
     let home = tempfile::tempdir().unwrap();
     let host = open_host(home.path());
     let session = host.create(shell_request()).unwrap().manifest.session;
-    let (_, durability) = handles(&host, &session);
+    let owner = pane_owner();
+    let token = PaneToken::generate().unwrap();
+    let pid = owner.origin.leader.pid;
+    ingest_from(
+        &host,
+        &session,
+        &token,
+        &command_report(pid, &["first"]),
+        owner.origin.clone(),
+    );
+    let after_first = on_disk(&host, &session);
+    assert_eq!(after_first.program_resume.records().len(), 1);
+    assert_eq!(after_first.program_resume.records()[0].argv, ["first"]);
+    ingest_from(
+        &host,
+        &session,
+        &token,
+        &command_report(pid, &["second"]),
+        owner.origin.clone(),
+    );
+    let after_second = on_disk(&host, &session);
+    assert_eq!(after_second.program_resume.records().len(), 1);
+    assert_eq!(after_second.program_resume.records()[0].argv, ["second"]);
+    host.stop(&session, None).unwrap();
+}
+
+#[test]
+fn two_metadata_changes_that_are_not_records_become_one_write() {
+    let home = tempfile::tempdir().unwrap();
+    let host = open_host(home.path());
+    let session = host.create(shell_request()).unwrap().manifest.session;
+    let (manifest, durability) = handles(&host, &session);
     assert!(wait_until(|| host.persistence.report().queued_jobs == 0));
     let (started_tx, started_rx) = std::sync::mpsc::channel();
     let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
@@ -208,22 +301,23 @@ fn two_reports_before_the_writer_runs_become_one_metadata_write_from_no_runtime_
         Ok(())
     });
     started_rx.recv_timeout(OUTCOME_DEADLINE).unwrap();
-    let token = PaneToken::generate().unwrap();
-    let pid = std::process::id();
-    ingest(&host, &session, &token, &command_report(pid, &["first"]));
-    ingest(&host, &session, &token, &command_report(pid, &["second"]));
-    assert_eq!(records(&host, &session)[0].argv, ["second"]);
+    let before = on_disk(&host, &session).cwd;
+    for cwd in ["first-metadata", "second-metadata"] {
+        assert!(host.commit(
+            &manifest,
+            &durability,
+            None,
+            WriteClass::Metadata,
+            |record| record.cwd = cwd.into(),
+        ));
+    }
     assert_eq!(host.persistence.report().queued_jobs, 1);
-    assert!(on_disk(&host, &session).program_resume.is_empty());
+    assert_eq!(on_disk(&host, &session).cwd, before);
     let written = durability.written_revision();
     release_tx.send(()).unwrap();
-    assert!(wait_until(|| {
-        on_disk(&host, &session)
-            .program_resume
-            .records()
-            .first()
-            .is_some_and(|record| record.argv == ["second"])
-    }));
+    assert!(wait_until(
+        || on_disk(&host, &session).cwd == "second-metadata"
+    ));
     assert_eq!(durability.written_revision(), written + 2);
     host.stop(&session, None).unwrap();
 }
@@ -314,5 +408,243 @@ fn a_windows_pane_sees_its_token_now_that_conpty_carries_osc_7577() {
     let manifest =
         std::fs::read_to_string(crate::manifest::manifest_path(home.path(), &session)).unwrap();
     assert!(!manifest.contains(&token));
+    host.stop(&session, None).unwrap();
+}
+
+fn echoed(host: &SessionHost, session: &SessionId, label: &str, variable: &str) -> String {
+    #[cfg(windows)]
+    let line = format!("echo {label}[%{variable}%]end\r\n");
+    #[cfg(unix)]
+    let line = format!("printf '{label}[%s]end\\n' \"${variable}\"\n");
+    host.input(session, None, line.into_bytes()).unwrap();
+    let prefix = format!("{label}[");
+    let mut value = None;
+    assert!(wait_until(|| host.text(session).is_ok_and(|text| {
+        value = text
+            .text
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix(prefix.as_str()))
+            .filter_map(|rest| rest.strip_suffix("]end"))
+            .next_back()
+            .map(|found| {
+                if found.contains('%') {
+                    String::new()
+                } else {
+                    found.to_owned()
+                }
+            });
+        value.is_some()
+    })));
+    value.unwrap()
+}
+
+fn write_accept_elevated(home: &Path, accept: bool) {
+    std::fs::write(
+        home.join("paneflow.json"),
+        format!(r#"{{"terminal": {{"program_resume": {{"accept_elevated": {accept}}}}}}}"#),
+    )
+    .unwrap();
+}
+
+#[test]
+fn an_elevated_host_gives_a_pane_no_token_unless_accept_elevated_is_set() {
+    let home = tempfile::tempdir().unwrap();
+    let host = open_host(home.path());
+    host.elevated.store(true, Ordering::Release);
+    let refused = host.create(shell_request()).unwrap().manifest.session;
+    assert_eq!(echoed(&host, &refused, "tok", "OSC7577_TOKEN"), "");
+    write_accept_elevated(home.path(), true);
+    let accepted = host.create(shell_request()).unwrap().manifest.session;
+    assert_eq!(echoed(&host, &accepted, "tok", "OSC7577_TOKEN").len(), 43);
+    write_accept_elevated(home.path(), false);
+    host.elevated.store(false, Ordering::Release);
+    let plain = host.create(shell_request()).unwrap().manifest.session;
+    assert_eq!(echoed(&host, &plain, "tok", "OSC7577_TOKEN").len(), 43);
+    for session in [refused, accepted, plain] {
+        host.stop(&session, None).unwrap();
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_wsl_pane_gets_a_token_that_wslenv_never_forwards() {
+    let home = tempfile::tempdir().unwrap();
+    let bin = tempfile::tempdir().unwrap();
+    let wsl = bin.path().join("wsl.exe");
+    std::fs::copy(
+        std::path::PathBuf::from(std::env::var("SystemRoot").unwrap()).join(r"System32\cmd.exe"),
+        &wsl,
+    )
+    .unwrap();
+    let host = open_host(home.path());
+    let mut request = shell_request();
+    request.shell = Some(wsl.display().to_string());
+    request.env.insert(
+        "WSLENV".into(),
+        "PANEFLOW_SURFACE_ID/u:OSC7577_TOKEN/u:osc7577_token".into(),
+    );
+    let session = host.create(request).unwrap().manifest.session;
+    assert_eq!(echoed(&host, &session, "tok", "OSC7577_TOKEN").len(), 43);
+    assert_eq!(
+        echoed(&host, &session, "wslenv", "WSLENV"),
+        "PANEFLOW_SURFACE_ID/u"
+    );
+    host.stop(&session, None).unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn a_real_wsl_pane_keeps_its_token_out_of_linux() {
+    let wsl =
+        std::path::PathBuf::from(std::env::var("SystemRoot").unwrap()).join(r"System32\wsl.exe");
+    let has_distribution = wsl.exists()
+        && std::process::Command::new(&wsl)
+            .args(["-e", "true"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success());
+    if !has_distribution {
+        println!("skipped: no WSL distribution runs on this machine");
+        return;
+    }
+    let home = tempfile::tempdir().unwrap();
+    let host = open_host(home.path());
+    let mut request = shell_request();
+    request.shell = Some(wsl.display().to_string());
+    request.args = vec!["-e".into(), "sh".into()];
+    request
+        .env
+        .insert("WSLENV".into(), "OSC7577_TOKEN/u".into());
+    let session = host.create(request).unwrap().manifest.session;
+    host.input(
+        &session,
+        None,
+        b"printf 'linux[%s]end\\n' \"$OSC7577_TOKEN\"\n".to_vec(),
+    )
+    .unwrap();
+    let mut seen = None;
+    assert!(wait_until(|| host.text(&session).is_ok_and(|text| {
+        seen = text
+            .text
+            .lines()
+            .filter(|line| !line.contains("printf"))
+            .filter_map(|line| line.split_once("linux[").map(|(_, rest)| rest))
+            .filter_map(|rest| rest.trim_end().strip_suffix("]end"))
+            .next_back()
+            .map(str::to_owned);
+        seen.is_some()
+    })));
+    assert_eq!(seen.as_deref(), Some(""));
+    host.stop(&session, None).unwrap();
+}
+
+#[test]
+fn session_inspect_shows_the_owner_facts_and_no_other_environment_variable() {
+    const SECRET: &str = "inspect-must-not-show-3f9c2a71";
+    let home = tempfile::tempdir().unwrap();
+    let host = open_host(home.path());
+    let session = host.create(shell_request()).unwrap().manifest.session;
+    #[cfg(windows)]
+    let mut command = {
+        let mut command = std::process::Command::new("cmd");
+        command.args(["/D", "/C", "pause"]);
+        command
+    };
+    #[cfg(unix)]
+    let mut command = {
+        let mut command = std::process::Command::new("sleep");
+        command.arg("60");
+        command
+    };
+    let mut child = command
+        .env("PANEFLOW_INSPECT_SECRET", SECRET)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let pid = child.id();
+    #[cfg(windows)]
+    let origin = crate::program_resume::PaneOrigin {
+        leader: ProcessStamp {
+            pid,
+            started_at: crate::process::process_start_time(pid).unwrap(),
+        },
+        process_session: None,
+        spawn_cwd: "C:\\".into(),
+        sandbox: None,
+        helper_dir: None,
+        job: Some(Arc::new(
+            paneflow_peer::PaneJob::contain(pid, None).unwrap(),
+        )),
+    };
+    #[cfg(unix)]
+    let origin = own_origin();
+    let admitted = crate::program_resume::admit_pid(pid, &origin).unwrap();
+    inject(&host, &session, command_report(pid, &["nvim"]), admitted);
+    let summary = serde_json::to_value(host.inspect(&session).unwrap()).unwrap();
+    let record = &summary["program_resume"]["records"][0];
+    let keys: Vec<&str> = record["facts"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    #[cfg(windows)]
+    assert_eq!(
+        keys,
+        ["argv", "cwd", "executable", "parents", "path", "pathext"]
+    );
+    #[cfg(unix)]
+    assert_eq!(keys, ["argv", "cwd", "executable", "parents", "path"]);
+    assert!(record["facts"]["executable"]["known"].is_string());
+    assert_eq!(
+        record["facts"]["path"]["known"].as_str(),
+        std::env::var("PATH").ok().as_deref()
+    );
+    assert!(record["facts"]["cwd"]["known"].is_string());
+    assert!(record["user"]["known"].is_string());
+    assert!(!summary.to_string().contains(SECRET));
+    let _ = child.kill();
+    let _ = child.wait();
+    host.stop(&session, None).unwrap();
+}
+
+#[test]
+fn an_elevated_host_resumes_no_reported_record_unless_accept_elevated_is_set() {
+    let home = tempfile::tempdir().unwrap();
+    let host = open_host(home.path());
+    let session = host.create(shell_request()).unwrap().manifest.session;
+    inject(
+        &host,
+        &session,
+        command_report(4242, &["nvim"]),
+        admission(1_000),
+    );
+    let id = records(&host, &session)[0].id;
+    let request = ResumeRequest {
+        record: Some(id),
+        ..ResumeRequest::default()
+    };
+    let blocked = |host: &SessionHost| {
+        host.inspect(&session)
+            .unwrap()
+            .resume_candidate
+            .and_then(|candidate| candidate.blocked)
+    };
+    host.elevated.store(true, Ordering::Release);
+    assert_eq!(blocked(&host), Some(ResumeRefusal::Elevated));
+    assert!(matches!(
+        host.prepare_resume(&session, &request),
+        Err(HostError::ResumeRefused(ResumeRefusal::Elevated))
+    ));
+    assert_eq!(records(&host, &session).len(), 1);
+    write_accept_elevated(home.path(), true);
+    assert_ne!(blocked(&host), Some(ResumeRefusal::Elevated));
+    assert!(!matches!(
+        host.prepare_resume(&session, &request),
+        Err(HostError::ResumeRefused(ResumeRefusal::Elevated))
+    ));
     host.stop(&session, None).unwrap();
 }

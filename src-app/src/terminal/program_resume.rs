@@ -373,6 +373,7 @@ fn refusal_named(reason: &str) -> Option<ResumeRefusal> {
         ResumeRefusal::InvalidCommand,
         ResumeRefusal::HandoffUnwritable,
         ResumeRefusal::NotInPane,
+        ResumeRefusal::Elevated,
     ]
     .into_iter()
     .find(|refusal| refusal.reason() == reason)

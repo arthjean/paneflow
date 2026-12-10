@@ -4,6 +4,7 @@ use std::time::Duration;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use paneflow_peer::LineageReader as _;
+use paneflow_program_resume::rules::{Fact, OwnerFacts, ParentKind, PathStyle};
 use paneflow_program_resume::{
     Action, Admission, CwdSource, IgnoreReason, Outcome, ProcessStamp, RecordCwd, RecordStore,
     Report, SandboxStamp, Token,
@@ -16,8 +17,7 @@ pub const MAX_STORE_BYTES: usize = 24 * 1024;
 pub const OWNER_WATCH_STACK_BYTES: usize = 128 * 1024;
 const TOKEN_ENTROPY_BYTES: usize = 32;
 const OWNER_POLL: Duration = Duration::from_secs(1);
-#[cfg(target_os = "linux")]
-const DELETED_CWD_SUFFIX: &str = " (deleted)";
+pub const HELPER_DIR_ENV: &str = "PANEFLOW_BIN_DIR";
 
 #[derive(Clone)]
 pub struct PaneToken(Token);
@@ -32,13 +32,6 @@ impl PaneToken {
             return None;
         }
         Token::new(URL_SAFE_NO_PAD.encode(entropy)).ok().map(Self)
-    }
-
-    pub fn for_shell(shell: &str) -> Option<Self> {
-        if is_wsl_shell(shell) {
-            return None;
-        }
-        Self::generate()
     }
 
     pub fn token(&self) -> &Token {
@@ -64,14 +57,67 @@ impl fmt::Debug for PaneToken {
     }
 }
 
-pub fn is_wsl_shell(shell: &str) -> bool {
-    shell.rsplit(['/', '\\']).next().is_some_and(|name| {
-        name.eq_ignore_ascii_case("wsl.exe") || name.eq_ignore_ascii_case("wsl")
-    })
-}
-
 pub fn is_token_env_key(key: &str) -> bool {
     key.eq_ignore_ascii_case(TOKEN_ENV)
+}
+
+pub fn without_token_entries(wslenv: &str) -> String {
+    wslenv
+        .split(':')
+        .filter(|entry| {
+            let name = entry.split_once('/').map_or(*entry, |(name, _)| name);
+            !entry.is_empty() && !is_token_env_key(name)
+        })
+        .collect::<Vec<_>>()
+        .join(":")
+}
+
+pub fn is_root_uid(uid: u32) -> bool {
+    uid == 0
+}
+
+pub fn token_allowed(elevated: bool, accept_elevated: bool) -> bool {
+    !elevated || accept_elevated
+}
+
+#[cfg(unix)]
+pub fn host_is_elevated() -> bool {
+    is_root_uid(unsafe { libc::geteuid() })
+}
+
+#[cfg(windows)]
+pub fn host_is_elevated() -> bool {
+    use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle};
+    use windows_sys::Win32::Security::{
+        GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation,
+    };
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+    let mut token = std::ptr::null_mut();
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+        log::warn!(
+            "paneflow-host: the process token cannot be read; treating the host as elevated"
+        );
+        return true;
+    }
+    let token = unsafe { OwnedHandle::from_raw_handle(token) };
+    let mut elevation = TOKEN_ELEVATION { TokenIsElevated: 0 };
+    let mut written = 0u32;
+    let ok = unsafe {
+        GetTokenInformation(
+            token.as_raw_handle(),
+            TokenElevation,
+            (&mut elevation as *mut TOKEN_ELEVATION).cast(),
+            std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+            &mut written,
+        )
+    };
+    ok == 0 || elevation.TokenIsElevated != 0
+}
+
+#[cfg(not(any(unix, windows)))]
+pub fn host_is_elevated() -> bool {
+    true
 }
 
 #[derive(Debug, Clone)]
@@ -80,6 +126,7 @@ pub struct PaneOrigin {
     pub process_session: Option<u32>,
     pub spawn_cwd: String,
     pub sandbox: Option<SandboxStamp>,
+    pub helper_dir: Option<String>,
     #[cfg(windows)]
     pub job: Option<std::sync::Arc<paneflow_peer::PaneJob>>,
 }
@@ -99,6 +146,7 @@ impl PartialEq for PaneOrigin {
             && self.process_session == other.process_session
             && self.spawn_cwd == other.spawn_cwd
             && self.sandbox == other.sandbox
+            && self.helper_dir == other.helper_dir
     }
 }
 
@@ -178,14 +226,15 @@ pub fn admit_pid(pid: u32, origin: &PaneOrigin) -> Option<Admission> {
         return None;
     }
     let first_process = report.pid == origin.leader.pid && started_at == origin.leader.started_at;
-    let ancestors = if first_process {
-        Vec::new()
+    let (ancestors, parents) = if first_process {
+        (Vec::new(), Fact::Known(Vec::new()))
     } else {
-        ancestors_of(report.pid, started_at, origin.leader)
+        ancestors_of(report.pid, started_at, origin)
     };
-    let fallback_cwd = match owner_cwd(report.pid) {
+    let (facts, user) = owner_facts_of(report.pid, started_at, parents);
+    let fallback_cwd = match facts.cwd.known() {
         Some(path) => RecordCwd {
-            path,
+            path: path.clone(),
             source: CwdSource::Owner,
         },
         None => RecordCwd {
@@ -199,7 +248,24 @@ pub fn admit_pid(pid: u32, origin: &PaneOrigin) -> Option<Admission> {
         first_process,
         fallback_cwd,
         sandbox: origin.sandbox.clone(),
+        facts,
+        user,
     })
+}
+
+pub fn owner_facts_of(
+    pid: u32,
+    started_at: u64,
+    parents: Fact<Vec<ParentKind>>,
+) -> (OwnerFacts, Fact<String>) {
+    let facts = crate::owner_facts::read(pid, parents);
+    let user = crate::owner_facts::user(pid);
+    if paneflow_peer::process_start_time(pid) == Some(started_at) {
+        (facts, user)
+    } else {
+        log::debug!("paneflow-host: OSC 7577 owner {pid} ended while its facts were read");
+        (OwnerFacts::default(), Fact::Unreadable)
+    }
 }
 
 pub fn sandbox_stamp(plan: &crate::sandbox::SandboxPlan) -> SandboxStamp {
@@ -228,39 +294,70 @@ pub fn store_bytes_in_manifest(store: &RecordStore) -> usize {
         .map_or(usize::MAX, |bytes| bytes.len())
 }
 
-pub fn fit_store_budget(store: &mut RecordStore) {
+pub fn fit_store_budget(store: &mut RecordStore) -> Vec<String> {
+    let mut notices = Vec::new();
     while store_bytes_in_manifest(store) > MAX_STORE_BYTES {
-        let Some(oldest) = store
+        let Some((oldest, notice)) = store
             .records()
             .iter()
             .min_by_key(|record| record.revision)
-            .map(|record| record.id)
+            .map(|record| (record.id, eviction_notice(&record.argv)))
         else {
-            return;
+            break;
         };
         if !store.discard(oldest) {
-            return;
+            break;
         }
+        log::warn!("{notice}");
+        notices.push(notice);
     }
+    notices
 }
 
-fn ancestors_of(pid: u32, started_at: u64, leader: ProcessStamp) -> Vec<ProcessStamp> {
+pub fn eviction_notice(argv: &[String]) -> String {
+    let program = argv
+        .first()
+        .map_or("", |program| PathStyle::host().file_name(program));
+    format!(
+        "paneflow-host: OSC 7577 record of {program} evicted: the session's records passed {MAX_STORE_BYTES} bytes"
+    )
+}
+
+pub fn unreadable_start_time_notice(pid: u32) -> String {
+    format!(
+        "paneflow-host: the start time of pane process {pid} cannot be read; its OSC 7577 reports are dropped"
+    )
+}
+
+fn ancestors_of(
+    pid: u32,
+    started_at: u64,
+    origin: &PaneOrigin,
+) -> (Vec<ProcessStamp>, Fact<Vec<ParentKind>>) {
     let stamp = paneflow_peer::LeaderStamp {
-        pid: leader.pid,
-        started_at: leader.started_at,
+        pid: origin.leader.pid,
+        started_at: origin.leader.started_at,
     };
     match paneflow_peer::LiveLineage.lineage(pid, started_at, stamp) {
-        paneflow_peer::Lineage::ToLeader(chain) => chain
-            .into_iter()
-            .skip(1)
-            .map(|ancestor| ProcessStamp {
-                pid: ancestor.pid,
-                started_at: ancestor.started_at,
-            })
-            .collect(),
+        paneflow_peer::Lineage::ToLeader(chain) => {
+            let parents = &chain[1.min(chain.len())..];
+            (
+                parents
+                    .iter()
+                    .map(|ancestor| ProcessStamp {
+                        pid: ancestor.pid,
+                        started_at: ancestor.started_at,
+                    })
+                    .collect(),
+                Fact::Known(crate::owner_facts::parents_of(
+                    parents,
+                    origin.helper_dir.as_deref(),
+                )),
+            )
+        }
         paneflow_peer::Lineage::Broken { reason } => {
             log::debug!("paneflow-host: the parents of OSC 7577 owner {pid} are unknown: {reason}");
-            Vec::new()
+            (Vec::new(), Fact::Unreadable)
         }
     }
 }
@@ -329,47 +426,6 @@ fn runs_as_this_user(pid: u32) -> bool {
 #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 fn runs_as_this_user(_pid: u32) -> bool {
     false
-}
-
-#[cfg(target_os = "linux")]
-fn owner_cwd(pid: u32) -> Option<String> {
-    let path = std::fs::read_link(format!("/proc/{pid}/cwd")).ok()?;
-    let path = path.to_str()?;
-    (path.starts_with('/') && !path.ends_with(DELETED_CWD_SUFFIX)).then(|| path.to_owned())
-}
-
-#[cfg(target_os = "macos")]
-fn owner_cwd(pid: u32) -> Option<String> {
-    let pid = libc::c_int::try_from(pid).ok()?;
-    let mut info = std::mem::MaybeUninit::<libc::proc_vnodepathinfo>::zeroed();
-    let size = std::mem::size_of::<libc::proc_vnodepathinfo>() as libc::c_int;
-    let written = unsafe {
-        libc::proc_pidinfo(
-            pid,
-            libc::PROC_PIDVNODEPATHINFO,
-            0,
-            info.as_mut_ptr().cast::<libc::c_void>(),
-            size,
-        )
-    };
-    if written != size {
-        return None;
-    }
-    let info = unsafe { info.assume_init() };
-    let raw = &info.pvi_cdir.vip_path;
-    let bytes: Vec<u8> = raw
-        .iter()
-        .flatten()
-        .map(|byte| *byte as u8)
-        .take_while(|byte| *byte != 0)
-        .collect();
-    let path = String::from_utf8(bytes).ok()?;
-    path.starts_with('/').then_some(path)
-}
-
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn owner_cwd(_pid: u32) -> Option<String> {
-    None
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -455,6 +511,7 @@ mod tests {
             sandbox: None,
             #[cfg(windows)]
             job: None,
+            helper_dir: None,
         }
     }
 
@@ -483,26 +540,28 @@ mod tests {
     }
 
     #[test]
-    fn a_wsl_shell_never_gets_a_token_whatever_its_path_or_casing() {
-        for shell in [
-            "wsl",
-            "wsl.exe",
-            "WSL.EXE",
-            r"C:\Windows\System32\wsl.exe",
-            "/mnt/c/Windows/System32/wsl.exe",
-        ] {
-            assert!(is_wsl_shell(shell), "{shell}");
-            assert!(PaneToken::for_shell(shell).is_none(), "{shell}");
-        }
-        assert!(!is_wsl_shell("/bin/bash"));
-        assert!(!is_wsl_shell("pwsh.exe"));
+    fn every_token_entry_leaves_wslenv_whatever_its_flags_or_casing() {
+        assert_eq!(without_token_entries("FOO/u:OSC7577_TOKEN"), "FOO/u");
+        assert_eq!(
+            without_token_entries("osc7577_token/u:FOO/u:OSC7577_TOKEN/up:BAR"),
+            "FOO/u:BAR"
+        );
+        assert_eq!(without_token_entries("OSC7577_TOKEN"), "");
+        assert_eq!(
+            without_token_entries("PANEFLOW_BIN_DIR/up"),
+            "PANEFLOW_BIN_DIR/up"
+        );
     }
 
     #[test]
-    fn every_platform_advertises_the_token_to_a_shell_that_is_not_wsl() {
-        for shell in ["/bin/sh", "pwsh.exe", "powershell.exe", "cmd.exe"] {
-            assert!(PaneToken::for_shell(shell).is_some(), "{shell}");
-        }
+    fn an_elevated_or_root_host_sets_a_token_only_with_the_opt_in() {
+        assert!(token_allowed(false, false));
+        assert!(!token_allowed(true, false));
+        assert!(token_allowed(true, true));
+        assert!(is_root_uid(0));
+        assert!(!is_root_uid(1000));
+        assert!(!token_allowed(is_root_uid(0), false));
+        assert!(token_allowed(is_root_uid(0), true));
     }
 
     #[test]
@@ -550,6 +609,8 @@ mod tests {
                 source: CwdSource::Spawn,
             },
             sandbox: None,
+            facts: Default::default(),
+            user: Default::default(),
         };
         assert_eq!(
             accepted_owner(&Outcome::Accepted(report.clone()), Some(&admission)),
@@ -585,13 +646,28 @@ mod tests {
                 source: CwdSource::Spawn,
             },
             sandbox: None,
+            facts: Default::default(),
+            user: Default::default(),
         };
         let long = "x".repeat(3000);
         for pid in 1..=12 {
-            let report = report_of(pid, &["nvim", &long, &long]);
-            let _ = store.apply(Outcome::Accepted(report), |_| Some(admission(pid)), 1_000);
+            let report = report_of(pid, &["/opt/editors/nvim", "--listen-secret", &long, &long]);
+            let _ = store.apply(
+                Outcome::Accepted(report),
+                |_| Some(admission(pid)),
+                paneflow_peer::process_start_time,
+                1_000,
+            );
         }
-        fit_store_budget(&mut store);
+        let notices = fit_store_budget(&mut store);
+        assert!(!notices.is_empty());
+        for notice in &notices {
+            assert!(notice.contains("record of nvim evicted"), "{notice}");
+            assert!(!notice.contains("/opt/editors"), "{notice}");
+            assert!(!notice.contains("--listen-secret"), "{notice}");
+            assert!(!notice.contains(&long), "{notice}");
+        }
+        assert_eq!(notices.len() + store.records().len(), 12);
         let bytes = store_bytes_in_manifest(&store);
         assert!(bytes <= MAX_STORE_BYTES, "{bytes}");
         assert!(!store.is_empty());
@@ -602,6 +678,51 @@ mod tests {
             .collect();
         assert!(owners.contains(&12));
         assert!(!owners.contains(&1));
+    }
+
+    #[test]
+    fn an_owner_gone_during_the_read_leaves_its_facts_unreadable_and_its_record_kept() {
+        let mut child = short_lived_child();
+        let pid = child.id();
+        let started_at = paneflow_peer::process_start_time(pid).unwrap();
+        child.wait().unwrap();
+        drop(child);
+        let (facts, user) = owner_facts_of(pid, started_at, Fact::Known(vec![ParentKind::Shell]));
+        assert_eq!(facts, OwnerFacts::default());
+        assert_eq!(user, Fact::Unreadable);
+        let mut store = RecordStore::default();
+        let admitted = Admission {
+            started_at,
+            ancestors: Vec::new(),
+            first_process: false,
+            fallback_cwd: RecordCwd {
+                path: "/spawn".into(),
+                source: CwdSource::Spawn,
+            },
+            sandbox: None,
+            facts,
+            user,
+        };
+        assert!(store.apply(
+            Outcome::Accepted(report_of(pid, &["nvim"])),
+            |_| Some(admitted),
+            paneflow_peer::process_start_time,
+            1_000,
+        ));
+        let record = &store.records()[0];
+        assert_eq!(record.argv, ["nvim"]);
+        assert_eq!(record.facts.executable, Fact::Unreadable);
+        assert_eq!(record.facts.path, Fact::Unreadable);
+        assert_eq!(record.facts.cwd, Fact::Unreadable);
+        assert_eq!(record.user, Fact::Unreadable);
+    }
+
+    #[test]
+    fn a_dropped_report_names_the_pane_process_whose_start_time_is_unreadable() {
+        let notice = unreadable_start_time_notice(4242);
+        assert!(notice.contains("4242"), "{notice}");
+        assert!(notice.contains("dropped"), "{notice}");
+        assert_eq!(notice.lines().count(), 1);
     }
 
     fn short_lived_child() -> std::process::Child {
@@ -686,6 +807,7 @@ mod tests {
                 spawn_cwd: r"C:\spawn".into(),
                 sandbox: None,
                 job: Some(std::sync::Arc::new(job)),
+                helper_dir: None,
             },
             child,
         }
@@ -709,7 +831,177 @@ mod tests {
         let admission = admit(&report_of(pane.child.id(), &["agy"]), &pane.origin).unwrap();
         assert!(admission.first_process);
         assert_eq!(admission.started_at, pane.origin.leader.started_at);
-        assert_eq!(admission.fallback_cwd.source, CwdSource::Spawn);
+        assert_eq!(admission.fallback_cwd.source, CwdSource::Owner);
+        assert_eq!(admission.facts.parents, Fact::Known(Vec::new()));
+    }
+
+    #[cfg(windows)]
+    fn same_directory(left: &str, right: &std::path::Path) -> bool {
+        std::fs::canonicalize(left).ok() == std::fs::canonicalize(right).ok()
+    }
+
+    #[cfg(windows)]
+    struct TreeGuard(std::process::Child);
+
+    #[cfg(windows)]
+    impl Drop for TreeGuard {
+        fn drop(&mut self) {
+            let _ = std::process::Command::new("taskkill")
+                .args(["/PID", &self.0.id().to_string(), "/T", "/F"])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    #[cfg(windows)]
+    fn pane_running(
+        program: &std::path::Path,
+        args: &[&str],
+        cwd: &std::path::Path,
+        helper_dir: Option<String>,
+    ) -> (PaneOrigin, TreeGuard) {
+        let child = std::process::Command::new(program)
+            .args(args)
+            .current_dir(cwd)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        let job = paneflow_peer::PaneJob::contain(pid, None).unwrap();
+        let origin = PaneOrigin {
+            leader: ProcessStamp {
+                pid,
+                started_at: paneflow_peer::process_start_time(pid).unwrap(),
+            },
+            process_session: None,
+            spawn_cwd: r"C:\spawn".into(),
+            sandbox: None,
+            helper_dir,
+            job: Some(std::sync::Arc::new(job)),
+        };
+        (origin, TreeGuard(child))
+    }
+
+    #[cfg(windows)]
+    fn descendant_named(root: u32, image: &str) -> u32 {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while std::time::Instant::now() < deadline {
+            let entries = crate::process::windows_process_entries_named().unwrap();
+            let parent_of = |pid: u32| {
+                entries
+                    .iter()
+                    .find(|entry| entry.pid == pid)
+                    .map(|entry| entry.parent_pid)
+            };
+            let found = entries.iter().find(|entry| {
+                entry.name.eq_ignore_ascii_case(image) && {
+                    let mut current = entry.parent_pid;
+                    let mut hops = 0;
+                    while current != root && current != 0 && hops < 16 {
+                        current = parent_of(current).unwrap_or(0);
+                        hops += 1;
+                    }
+                    current == root
+                }
+            });
+            if let Some(entry) = found {
+                return entry.pid;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        panic!("no {image} started below process {root}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_windows_owner_below_the_shim_in_a_powershell_pane_carries_its_facts() {
+        let scratch = tempfile::tempdir().unwrap();
+        let bin = scratch.path().join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        let system =
+            std::path::PathBuf::from(std::env::var("SystemRoot").unwrap()).join("System32");
+        let shim = bin.join("claude.exe");
+        std::fs::copy(system.join("cmd.exe"), &shim).unwrap();
+        let command = format!("& '{}' /D /C ping -n 60 127.0.0.1", shim.display());
+        let (origin, _tree) = pane_running(
+            &system.join(r"WindowsPowerShell\v1.0\powershell.exe"),
+            &["-NoProfile", "-NonInteractive", "-Command", &command],
+            scratch.path(),
+            Some(bin.display().to_string()),
+        );
+        let owner = descendant_named(origin.leader.pid, "PING.EXE");
+        let admission = admit_pid(owner, &origin).unwrap();
+        assert!(!admission.first_process);
+        assert_eq!(
+            admission.facts.parents,
+            Fact::Known(vec![ParentKind::Paneflow, ParentKind::Shell])
+        );
+        let executable = admission.facts.executable.known().unwrap();
+        assert!(
+            executable.eq_ignore_ascii_case(&system.join("PING.EXE").display().to_string()),
+            "{executable}"
+        );
+        assert_eq!(
+            admission.facts.path.known().cloned().flatten(),
+            std::env::var("PATH").ok()
+        );
+        assert_eq!(admission.facts.pathext, std::env::var("PATHEXT").ok());
+        assert_eq!(
+            admission.user,
+            Fact::Known(crate::sandbox::current_user_sid().unwrap())
+        );
+        assert_eq!(admission.fallback_cwd.source, CwdSource::Owner);
+        assert!(same_directory(&admission.fallback_cwd.path, scratch.path()));
+        assert_eq!(
+            admission.facts.cwd.known(),
+            Some(&admission.fallback_cwd.path)
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_child_of_the_store_powershell_has_its_environment_and_directory_read() {
+        let Some(store_pwsh) = std::env::var_os("LOCALAPPDATA")
+            .map(|local| {
+                std::path::PathBuf::from(local)
+                    .join(r"Microsoft\WindowsApps\Microsoft.PowerShell_8wekyb3d8bbwe\pwsh.exe")
+            })
+            .filter(|alias| alias.exists())
+        else {
+            println!("skipped: the Microsoft Store PowerShell is not installed on this machine");
+            return;
+        };
+        let scratch = tempfile::tempdir().unwrap();
+        let (origin, _tree) = pane_running(
+            &store_pwsh,
+            &[
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "ping -n 60 127.0.0.1",
+            ],
+            scratch.path(),
+            None,
+        );
+        let owner = descendant_named(origin.leader.pid, "PING.EXE");
+        let admission = admit_pid(owner, &origin).unwrap();
+        assert!(
+            admission.facts.path.known().cloned().flatten().is_some(),
+            "{:?}",
+            admission.facts
+        );
+        assert!(admission.facts.pathext.is_some());
+        assert_eq!(admission.fallback_cwd.source, CwdSource::Owner);
+        assert!(same_directory(&admission.fallback_cwd.path, scratch.path()));
+        assert_eq!(
+            admission.facts.parents,
+            Fact::Known(vec![ParentKind::Shell])
+        );
     }
 
     #[cfg(windows)]

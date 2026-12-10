@@ -21,6 +21,7 @@ pub mod helpers;
 pub mod host;
 pub mod maintenance;
 pub mod manifest;
+pub mod owner_facts;
 pub mod owner_watch;
 pub mod pane_endpoint;
 pub mod pane_grants;

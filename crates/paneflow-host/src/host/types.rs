@@ -120,6 +120,10 @@ pub enum ResumeRefusal {
     HandoffUnwritable,
     #[error("the reported process is not a live process of this pane")]
     NotInPane,
+    #[error(
+        "Paneflow runs elevated and resumes no reported program unless terminal.program_resume.accept_elevated is true"
+    )]
+    Elevated,
 }
 
 impl ResumeRefusal {
@@ -136,13 +140,18 @@ impl ResumeRefusal {
             Self::InvalidCommand => "invalid_command",
             Self::HandoffUnwritable => "handoff_unwritable",
             Self::NotInPane => "not_in_pane",
+            Self::Elevated => "elevated",
         }
     }
 
     pub fn blocks_the_record(self) -> bool {
         matches!(
             self,
-            Self::CwdMissing | Self::ShellUnsupported | Self::SandboxChanged | Self::FirstProcess
+            Self::CwdMissing
+                | Self::ShellUnsupported
+                | Self::SandboxChanged
+                | Self::FirstProcess
+                | Self::Elevated
         )
     }
 }

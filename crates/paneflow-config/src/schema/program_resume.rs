@@ -41,6 +41,7 @@ impl ProgramResumeMode {
 pub struct ProgramResumeSettings {
     pub mode: ProgramResumeMode,
     pub trusted_programs: Vec<String>,
+    pub accept_elevated: bool,
     errors: Vec<String>,
 }
 
@@ -73,6 +74,13 @@ impl ProgramResumeSettings {
             Some(other) => settings.errors.push(format!(
                 "invalid config key {PROGRAM_RESUME_KEY}.mode: {other} is not one of {}; using ask",
                 ProgramResumeMode::ACCEPTED
+            )),
+        }
+        match fields.get("accept_elevated") {
+            None | Some(Value::Null) => {}
+            Some(Value::Bool(accept)) => settings.accept_elevated = *accept,
+            Some(other) => settings.errors.push(format!(
+                "invalid config key {PROGRAM_RESUME_KEY}.accept_elevated: {other} is not true or false; an elevated Paneflow accepts no report"
             )),
         }
         match fields.get("trusted_programs") {
@@ -137,6 +145,17 @@ mod tests {
         crate::loader::try_parse_and_validate(json)
             .expect("config loads")
             .program_resume_settings()
+    }
+
+    #[test]
+    fn accept_elevated_is_off_unless_set_to_true() {
+        assert!(!load("{}").accept_elevated);
+        let accepted = load(r#"{"terminal": {"program_resume": {"accept_elevated": true}}}"#);
+        assert!(accepted.accept_elevated);
+        assert!(accepted.errors().is_empty());
+        let invalid = load(r#"{"terminal": {"program_resume": {"accept_elevated": "yes"}}}"#);
+        assert!(!invalid.accept_elevated);
+        assert!(invalid.errors()[0].contains("accept_elevated"));
     }
 
     #[test]
