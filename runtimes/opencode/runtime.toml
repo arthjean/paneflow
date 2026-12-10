@@ -27,6 +27,7 @@ hook_adapter = "none"
 
 [resume]
 session_argv = ["opencode", "--session", "{session_id}"]
+continue_argv = ["opencode", "--continue"]
 session_id_pattern = '^ses_[A-Za-z0-9_]+$'
 failure_markers = []
 

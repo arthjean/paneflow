@@ -214,7 +214,32 @@ mod tests {
                 None
             );
         }
-        assert!(!accepts_recorded_session(TerminalAgent::Opencode, ""));
+        assert!(!accepts_recorded_session(TerminalAgent::Amp, ""));
+    }
+
+    #[test]
+    fn a_recorded_opencode_conversation_without_an_id_resumes_with_continue() {
+        let config = PaneFlowConfig::default();
+        assert!(continues_by_observation(TerminalAgent::Opencode));
+        assert!(accepts_recorded_session(TerminalAgent::Opencode, ""));
+        assert_eq!(
+            conversation_command(
+                TerminalAgent::Opencode,
+                ConversationTemplate::Resume,
+                "",
+                &config
+            ),
+            Some("opencode --continue".to_string())
+        );
+        assert_eq!(
+            conversation_command(
+                TerminalAgent::Opencode,
+                ConversationTemplate::Resume,
+                "ses_0123456789abABCDEFGHIJKLMN",
+                &config
+            ),
+            Some("opencode --session ses_0123456789abABCDEFGHIJKLMN".to_string())
+        );
     }
 
     #[test]
