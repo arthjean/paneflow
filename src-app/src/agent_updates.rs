@@ -613,6 +613,8 @@ mod tests {
         powershell_script: Some("https://claude.ai/install.ps1"),
         npm_postinstall: false,
         min_version: None,
+        latest_argv: None,
+        latest_json_pointer: None,
     };
     const CODEX: RuntimeUpdate = RuntimeUpdate {
         npm_package: Some("@openai/codex"),
@@ -621,6 +623,8 @@ mod tests {
         powershell_script: None,
         npm_postinstall: false,
         min_version: None,
+        latest_argv: None,
+        latest_json_pointer: None,
     };
 
     fn opencode() -> RuntimeUpdate {

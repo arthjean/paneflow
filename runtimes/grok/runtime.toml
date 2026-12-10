@@ -36,6 +36,8 @@ reader = "grok"
 
 [update]
 self_update = ["grok", "update"]
+latest_argv = ["grok", "update", "--check", "--json"]
+latest_json_pointer = "/latestVersion"
 
 [[suggested_presets]]
 id = "grok"

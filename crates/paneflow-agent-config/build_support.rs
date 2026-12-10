@@ -294,6 +294,8 @@ pub struct Update {
     #[serde(default)]
     pub npm_postinstall: bool,
     pub min_version: Option<String>,
+    pub latest_argv: Option<Vec<String>>,
+    pub latest_json_pointer: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -672,6 +674,7 @@ fn validate_update(
     update: &Update,
     errors: &mut Vec<String>,
 ) {
+    validate_latest_source(path, command_aliases, update, errors);
     if update.npm_package.is_none()
         && update.self_update.is_none()
         && update.curl_script.is_none()
@@ -741,6 +744,64 @@ fn validate_update(
             ));
         }
     }
+}
+
+fn validate_latest_source(
+    path: &Path,
+    command_aliases: &[String],
+    update: &Update,
+    errors: &mut Vec<String>,
+) {
+    if update.latest_argv.is_some() != update.latest_json_pointer.is_some() {
+        errors.push(format!(
+            "{}: update.latest_argv and update.latest_json_pointer must be declared together",
+            path.display()
+        ));
+    }
+    if update.npm_package.is_some() && update.latest_argv.is_some() {
+        errors.push(format!(
+            "{}: update.npm_package and update.latest_argv cannot both be declared: each runtime reads its latest version from one source",
+            path.display()
+        ));
+    }
+    if let Some(pointer) = update
+        .latest_json_pointer
+        .as_ref()
+        .filter(|pointer| !is_json_pointer(pointer))
+    {
+        errors.push(format!(
+            "{}: update.latest_json_pointer '{}' must be a JSON pointer that starts with '/' and uses only printable ASCII",
+            path.display(),
+            pointer.escape_default()
+        ));
+    }
+    let Some(argv) = &update.latest_argv else {
+        return;
+    };
+    match argv.first() {
+        None => errors.push(format!(
+            "{}: update.latest_argv must not be empty",
+            path.display()
+        )),
+        Some(program) if !command_aliases.contains(program) => errors.push(format!(
+            "{}: update.latest_argv program '{program}' is not one of the runtime's detection.command_aliases",
+            path.display()
+        )),
+        Some(_) => {}
+    }
+    for arg in argv.iter().skip(1) {
+        if !is_plain_argument(arg) {
+            errors.push(format!(
+                "{}: update.latest_argv argument '{}' must use only ASCII letters, digits, '-', '_', '.' or '='",
+                path.display(),
+                arg.escape_default()
+            ));
+        }
+    }
+}
+
+fn is_json_pointer(pointer: &str) -> bool {
+    pointer.starts_with('/') && pointer.bytes().all(|byte| matches!(byte, b' '..=b'~'))
 }
 
 fn is_script_url(url: &str) -> bool {
@@ -1115,13 +1176,15 @@ pub fn generate_catalog(descriptors: &[LocatedDescriptor]) -> Result<String, Str
         }
         let update = runtime.update.as_ref();
         output.push_str(&format!(
-            "update: RuntimeUpdate {{ npm_package: {}, self_update: {}, curl_script: {}, powershell_script: {}, npm_postinstall: {}, min_version: {} }},\n",
+            "update: RuntimeUpdate {{ npm_package: {}, self_update: {}, curl_script: {}, powershell_script: {}, npm_postinstall: {}, min_version: {}, latest_argv: {}, latest_json_pointer: {} }},\n",
             option_string(update.and_then(|update| update.npm_package.as_deref())),
             option_strings(update.and_then(|update| update.self_update.as_deref())),
             option_string(update.and_then(|update| update.curl_script.as_deref())),
             option_string(update.and_then(|update| update.powershell_script.as_deref())),
             update.is_some_and(|update| update.npm_postinstall),
-            option_string(update.and_then(|update| update.min_version.as_deref()))
+            option_string(update.and_then(|update| update.min_version.as_deref())),
+            option_strings(update.and_then(|update| update.latest_argv.as_deref())),
+            option_string(update.and_then(|update| update.latest_json_pointer.as_deref()))
         ));
         output.push_str("suggested_presets: &[\n");
         for preset in &runtime.suggested_presets {
@@ -1638,13 +1701,13 @@ command = "{alias}"
         let generated = generate_catalog(&descriptors).unwrap();
         assert!(
             generated.contains(
-                "update: RuntimeUpdate { npm_package: Some(\"@example/alpha-cli\"), self_update: Some(&[\"alpha\", \"update\", \"--self\"]), curl_script: Some(\"https://example.com/install.sh\"), powershell_script: Some(\"https://example.com/install.ps1\"), npm_postinstall: true, min_version: Some(\"2.0.0\") }"
+                "update: RuntimeUpdate { npm_package: Some(\"@example/alpha-cli\"), self_update: Some(&[\"alpha\", \"update\", \"--self\"]), curl_script: Some(\"https://example.com/install.sh\"), powershell_script: Some(\"https://example.com/install.ps1\"), npm_postinstall: true, min_version: Some(\"2.0.0\"), latest_argv: None, latest_json_pointer: None }"
             ),
             "{generated}"
         );
         assert!(
             generated.contains(
-                "update: RuntimeUpdate { npm_package: None, self_update: None, curl_script: None, powershell_script: None, npm_postinstall: false, min_version: None }"
+                "update: RuntimeUpdate { npm_package: None, self_update: None, curl_script: None, powershell_script: None, npm_postinstall: false, min_version: None, latest_argv: None, latest_json_pointer: None }"
             ),
             "{generated}"
         );
@@ -1696,6 +1759,83 @@ command = "{alias}"
                 error.contains(&format!("alpha{}runtime.toml", std::path::MAIN_SEPARATOR)),
                 "{update}: {error}"
             );
+        }
+    }
+
+    #[test]
+    fn a_latest_version_command_is_generated_with_its_json_pointer() {
+        let temp = tempfile::TempDir::new().unwrap();
+        write_runtime(
+            temp.path(),
+            "alpha",
+            &with_update(
+                "self_update = [\"alpha\", \"update\"]\nlatest_argv = [\"alpha\", \"update\", \"--check\", \"--json\"]\nlatest_json_pointer = \"/latestVersion\"",
+            ),
+        );
+        let descriptors = discover_and_validate(temp.path()).unwrap();
+        let generated = generate_catalog(&descriptors).unwrap();
+        assert!(
+            generated.contains(
+                "latest_argv: Some(&[\"alpha\", \"update\", \"--check\", \"--json\"]), latest_json_pointer: Some(\"/latestVersion\") }"
+            ),
+            "{generated}"
+        );
+    }
+
+    #[test]
+    fn a_latest_version_command_is_rejected_unless_complete_plain_and_alone() {
+        let both = ["update.latest_argv", "update.latest_json_pointer"];
+        let argv = ["update.latest_argv"];
+        let pointer = ["update.latest_json_pointer"];
+        let exclusive = ["update.npm_package", "update.latest_argv"];
+        let cases: [(&str, &[&str]); 8] = [
+            (
+                "self_update = [\"alpha\", \"update\"]\nlatest_argv = [\"alpha\", \"update\", \"--check\"]",
+                &both,
+            ),
+            (
+                "self_update = [\"alpha\", \"update\"]\nlatest_json_pointer = \"/latestVersion\"",
+                &both,
+            ),
+            (
+                "self_update = [\"alpha\", \"update\"]\nlatest_argv = [\"npm\", \"view\"]\nlatest_json_pointer = \"/latestVersion\"",
+                &argv,
+            ),
+            (
+                "self_update = [\"alpha\", \"update\"]\nlatest_argv = [\"alpha\", \"check;rm\"]\nlatest_json_pointer = \"/latestVersion\"",
+                &argv,
+            ),
+            (
+                "self_update = [\"alpha\", \"update\"]\nlatest_argv = [\"alpha\", \"check\"]\nlatest_json_pointer = \"latestVersion\"",
+                &pointer,
+            ),
+            (
+                "self_update = [\"alpha\", \"update\"]\nlatest_argv = [\"alpha\", \"check\"]\nlatest_json_pointer = \"/latest\\u0001Version\"",
+                &pointer,
+            ),
+            (
+                "npm_package = \"alpha\"\nlatest_argv = [\"alpha\", \"check\"]\nlatest_json_pointer = \"/latestVersion\"",
+                &exclusive,
+            ),
+            (
+                "self_update = [\"alpha\", \"update\"]\nlatest_argv = [\"alpha\", \"check\"]\nlatest_json_pointer = \"/derni\u{e8}re\"",
+                &pointer,
+            ),
+        ];
+        for (update, keys) in cases {
+            let temp = tempfile::TempDir::new().unwrap();
+            write_runtime(temp.path(), "alpha", &with_update(update));
+            let error = discover_and_validate(temp.path()).unwrap_err();
+            let line = error.lines().find(|line| line.contains("latest_"));
+            assert!(line.is_some(), "{update}: {error}");
+            let line = line.unwrap();
+            assert!(
+                line.contains(&format!("alpha{}runtime.toml", std::path::MAIN_SEPARATOR)),
+                "{update}: {line}"
+            );
+            for key in keys {
+                assert!(line.contains(key), "{update}: {line} lacks {key}");
+            }
         }
     }
 

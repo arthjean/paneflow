@@ -168,6 +168,8 @@ pub struct RuntimeUpdate {
     pub powershell_script: Option<&'static str>,
     pub npm_postinstall: bool,
     pub min_version: Option<&'static str>,
+    pub latest_argv: Option<&'static [&'static str]>,
+    pub latest_json_pointer: Option<&'static str>,
 }
 
 include!(concat!(env!("OUT_DIR"), "/runtime_catalog.rs"));
