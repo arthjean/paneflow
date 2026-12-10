@@ -236,3 +236,46 @@ fn an_upgrade_from_the_bridge_keeps_the_hooks_and_purges_every_entry_0_20_0_wrot
         "{missing:?}"
     );
 }
+
+#[test]
+fn a_release_refresh_removes_the_grok_hook_file_of_paneflow_0_16_and_a_debug_one_keeps_it() {
+    let upgrade = Upgrade::new();
+    let hooks = upgrade.user.join(".grok").join("hooks");
+    let file = hooks.join("paneflow.json");
+    let lease = hooks
+        .join(".paneflow-hook-leases")
+        .join("e27cac298e0af373")
+        .join("31812-ThreadId(1)-1.lease");
+    let helper = upgrade.paneflow.join("bin").join("paneflow-ai-hook");
+    let events = paneflow_agent_integrations::legacy_grok_hooks::LEGACY_GROK_HOOK_EVENTS;
+    let entries: Vec<String> = events
+        .iter()
+        .map(|event| {
+            format!(
+                r#""{event}":[{{"hooks":[{{"command":"{} {event}","timeout":5,"type":"command"}}]}}]"#,
+                helper.display()
+            )
+        })
+        .collect();
+    write(&file, &format!(r#"{{"hooks":{{{}}}}}"#, entries.join(",")));
+    write(&lease, "");
+    write(&hooks.join("herdr.json"), r#"{"hooks":{}}"#);
+
+    let debug = paneflow_serve::worker::refresh_integrations_as(&upgrade.paneflow, true);
+    assert!(file.is_file(), "a debug worker keeps it: {debug:?}");
+    assert!(lease.is_file());
+
+    let release = paneflow_serve::worker::refresh_integrations_as(&upgrade.paneflow, false);
+    assert!(!file.exists(), "{release:?}");
+    assert!(!hooks.join(".paneflow-hook-leases").exists(), "{release:?}");
+    assert_eq!(
+        std::fs::read_to_string(hooks.join("herdr.json")).unwrap(),
+        r#"{"hooks":{}}"#
+    );
+    let info = lines(&release, log::Level::Info);
+    assert!(
+        info.iter()
+            .any(|line| line.contains(&file.display().to_string())),
+        "{release:?}"
+    );
+}

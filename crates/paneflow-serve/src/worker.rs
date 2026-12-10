@@ -256,6 +256,18 @@ pub fn refresh_integrations(home: &Path) {
 }
 
 pub fn refresh_integrations_as(home: &Path, debug_build: bool) -> Vec<(log::Level, String)> {
+    refresh_integrations_for(
+        home,
+        paneflow_agent_config::home_dir().as_deref(),
+        debug_build,
+    )
+}
+
+pub fn refresh_integrations_for(
+    home: &Path,
+    user_home: Option<&Path>,
+    debug_build: bool,
+) -> Vec<(log::Level, String)> {
     let mut logs = remove_legacy_project_hooks(home);
     if debug_build {
         logs.push((
@@ -265,6 +277,14 @@ pub fn refresh_integrations_as(home: &Path, debug_build: bool) -> Vec<(log::Leve
         return logs;
     }
     logs.extend(purge_legacy_mcp_entries(home));
+    if let Some(user_home) = user_home {
+        logs.extend(
+            paneflow_agent_integrations::legacy_grok_hooks::remove_legacy_grok_hooks(user_home)
+                .lines()
+                .into_iter()
+                .map(|line| (log::Level::Info, format!("paneflow-serve: {line}"))),
+        );
+    }
     let binaries = match crate::integrations::resolve_binaries(home) {
         Ok(binaries) => binaries,
         Err(missing) => {
@@ -802,6 +822,22 @@ mod tests {
             std::fs::read_to_string(untracked.path().join(".claude").join("settings.local.json"))
                 .unwrap();
         assert!(untouched.contains("paneflow-ai-hook"));
+    }
+
+    #[test]
+    fn a_debug_refresh_keeps_the_grok_hook_file_of_paneflow_0_16() {
+        let home = tempfile::tempdir().unwrap();
+        let user = tempfile::tempdir().unwrap();
+        let hooks = user.path().join(".grok").join("hooks");
+        std::fs::create_dir_all(&hooks).unwrap();
+        let file = hooks.join("paneflow.json");
+        std::fs::write(
+            &file,
+            br#"{"hooks":{"Stop":[{"hooks":[{"command":"/x/paneflow-ai-hook Stop","timeout":5,"type":"command"}]}]}}"#,
+        )
+        .unwrap();
+        let logs = refresh_integrations_for(home.path(), Some(user.path()), true);
+        assert!(file.is_file(), "{logs:?}");
     }
 
     #[test]

@@ -4,6 +4,7 @@ pub mod cli;
 pub mod hooks;
 pub mod integrations;
 pub mod io;
+pub mod legacy_grok_hooks;
 pub mod legacy_mcp;
 pub mod merge;
 

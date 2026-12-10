@@ -15,6 +15,7 @@ use paneflow_agent_config::{
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
+use crate::legacy_grok_hooks;
 use crate::legacy_mcp::{self, LegacyMcpFile, PurgeReport};
 use crate::{io, merge};
 
@@ -473,6 +474,7 @@ pub fn install_integration(
         binaries,
         InstallMode::for_this_build(force),
         &legacy_mcp::default_home_files(),
+        paneflow_agent_config::home_dir().as_deref(),
     )
     .map_err(format_error)
 }
@@ -483,11 +485,20 @@ fn install_purging_at(
     binaries: &IntegrationBinaries,
     mode: InstallMode,
     legacy: &[LegacyMcpFile],
+    user_home: Option<&Path>,
 ) -> Result<IntegrationStatus> {
     let purged = purge_home_legacy_mcp(paths, legacy);
+    let grok_hooks = legacy_grok_hook_notes(user_home);
     let mut status = install_integration_at(paths, slug, binaries, None, mode)?;
     status.notes.extend(purge_notes(purged));
+    status.notes.extend(grok_hooks);
     Ok(status)
+}
+
+fn legacy_grok_hook_notes(user_home: Option<&Path>) -> Vec<String> {
+    user_home
+        .map(|home| legacy_grok_hooks::remove_legacy_grok_hooks(home).lines())
+        .unwrap_or_default()
 }
 
 fn purge_home_legacy_mcp(paths: &ConfigPaths, legacy: &[LegacyMcpFile]) -> PurgeReport {
@@ -500,10 +511,13 @@ fn remove_purging_at(
     paths: &ConfigPaths,
     slug: &str,
     legacy: &[LegacyMcpFile],
+    user_home: Option<&Path>,
 ) -> Result<IntegrationStatus> {
     let purged = purge_home_legacy_mcp(paths, legacy);
+    let grok_hooks = legacy_grok_hook_notes(user_home);
     let mut status = remove_integration_at(paths, slug)?;
     status.notes.extend(purge_notes(purged));
+    status.notes.extend(grok_hooks);
     Ok(status)
 }
 
@@ -855,7 +869,13 @@ fn preflight_install(
 
 pub fn remove_integration(slug: &str) -> Result<IntegrationStatus, String> {
     let paths = ConfigPaths::current().map_err(format_error)?;
-    remove_purging_at(&paths, slug, &legacy_mcp::default_home_files()).map_err(format_error)
+    remove_purging_at(
+        &paths,
+        slug,
+        &legacy_mcp::default_home_files(),
+        paneflow_agent_config::home_dir().as_deref(),
+    )
+    .map_err(format_error)
 }
 
 pub fn run_integrations_cli(args: &[String], binaries: Option<IntegrationBinaries>) -> i32 {
@@ -3277,6 +3297,7 @@ mod tests {
             &binaries,
             InstallMode::default(),
             &others,
+            None,
         )
         .expect("install");
 
@@ -3301,7 +3322,7 @@ mod tests {
             .expect("install");
         let others = seed_legacy_entries(&paths);
 
-        let status = remove_purging_at(&paths, "codex", &others).expect("remove");
+        let status = remove_purging_at(&paths, "codex", &others, None).expect("remove");
 
         assert_eq!(status.state, IntegrationState::NotInstalled);
         assert_no_bridge_entry(&paths, &others);
@@ -3868,6 +3889,46 @@ mod tests {
             "{:?}",
             status.notes
         );
+    }
+
+    #[test]
+    fn a_grok_install_removes_the_hook_file_paneflow_0_16_left_behind() {
+        let (directory, paths, binaries) = fixture();
+        let user = directory.path().join("user");
+        let hooks = user.join(".grok").join("hooks");
+        std::fs::create_dir_all(&hooks).expect("hooks folder");
+        let file = hooks.join("paneflow.json");
+        std::fs::write(
+            &file,
+            br#"{"hooks":{"Stop":[{"hooks":[{"command":"/x/paneflow-ai-hook Stop","timeout":5,"type":"command"}]}]}}"#,
+        )
+        .expect("legacy file");
+        let status = install_purging_at(
+            &paths,
+            "grok",
+            &binaries,
+            InstallMode::default(),
+            &[],
+            Some(&user),
+        )
+        .expect("grok install");
+        assert!(!file.exists());
+        assert!(
+            status
+                .notes
+                .iter()
+                .any(|note| note.contains(&file.display().to_string())),
+            "{:?}",
+            status.notes
+        );
+
+        std::fs::write(
+            &file,
+            br#"{"hooks":{"Stop":[{"hooks":[{"command":"/x/paneflow-ai-hook Stop","type":"command"}]}]}}"#,
+        )
+        .expect("legacy file again");
+        remove_purging_at(&paths, "grok", &[], Some(&user)).expect("grok remove");
+        assert!(!file.exists());
     }
 
     #[test]
