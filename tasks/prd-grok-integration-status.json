@@ -1,0 +1,253 @@
+{
+  "prd": {
+    "file": "tasks/prd-grok-integration.md",
+    "title": "Grok on every platform, and a native OSC 7501 and OSC 7577 emitter for Grok Build",
+    "created_at": "2026-12-09",
+    "status": "IN_PROGRESS"
+  },
+  "epics": [
+    {
+      "id": "EP-001",
+      "title": "Grok recognized and resumed on every platform",
+      "status": "DONE",
+      "priority": "P0",
+      "stories_total": 2,
+      "stories_done": 2
+    },
+    {
+      "id": "EP-002",
+      "title": "A complete Grok card in Settings › Agents",
+      "status": "TODO",
+      "priority": "P1",
+      "stories_total": 4,
+      "stories_done": 0
+    },
+    {
+      "id": "EP-003",
+      "title": "Grok sessions read from disk",
+      "status": "TODO",
+      "priority": "P1",
+      "stories_total": 1,
+      "stories_done": 0
+    },
+    {
+      "id": "EP-004",
+      "title": "Native OSC 7501 and OSC 7577 in a local Grok Build branch",
+      "status": "TODO",
+      "priority": "P0",
+      "stories_total": 5,
+      "stories_done": 0
+    },
+    {
+      "id": "EP-005",
+      "title": "Linux validation (final)",
+      "status": "TODO",
+      "priority": "P0",
+      "stories_total": 2,
+      "stories_done": 0
+    },
+    {
+      "id": "EP-006",
+      "title": "CI on every target, macOS included (final)",
+      "status": "TODO",
+      "priority": "P0",
+      "stories_total": 1,
+      "stories_done": 0
+    }
+  ],
+  "stories": [
+    {
+      "id": "US-001",
+      "title": "Declare Windows and Grok's real process names",
+      "epic": "EP-001",
+      "status": "DONE",
+      "priority": "P0",
+      "blocked_by": [],
+      "started_at": "2026-12-10",
+      "completed_at": "2026-12-10",
+      "reviewed_at": "2026-12-10"
+    },
+    {
+      "id": "US-002",
+      "title": "Resume Grok with --continue after a host loss",
+      "epic": "EP-001",
+      "status": "DONE",
+      "priority": "P0",
+      "blocked_by": [
+        "US-001"
+      ],
+      "started_at": "2026-12-10",
+      "completed_at": "2026-12-10",
+      "reviewed_at": "2026-12-10"
+    },
+    {
+      "id": "US-003",
+      "title": "Declare a latest-version command in [update]",
+      "epic": "EP-002",
+      "status": "TODO",
+      "priority": "P1",
+      "blocked_by": [],
+      "started_at": null,
+      "completed_at": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "US-004",
+      "title": "Read an agent's latest version from its own CLI",
+      "epic": "EP-002",
+      "status": "TODO",
+      "priority": "P1",
+      "blocked_by": [
+        "US-003"
+      ],
+      "started_at": null,
+      "completed_at": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "US-005",
+      "title": "Install the conductor skill for Grok",
+      "epic": "EP-002",
+      "status": "TODO",
+      "priority": "P1",
+      "blocked_by": [
+        "US-001"
+      ],
+      "started_at": null,
+      "completed_at": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "US-006",
+      "title": "Remove the Grok hook file that Paneflow 0.16 and earlier left behind",
+      "epic": "EP-002",
+      "status": "TODO",
+      "priority": "P1",
+      "blocked_by": [],
+      "started_at": null,
+      "completed_at": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "US-007",
+      "title": "A native Grok session reader",
+      "epic": "EP-003",
+      "status": "TODO",
+      "priority": "P1",
+      "blocked_by": [
+        "US-002"
+      ],
+      "started_at": null,
+      "completed_at": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "US-008",
+      "title": "Build and run Grok Build from source",
+      "epic": "EP-004",
+      "status": "TODO",
+      "priority": "P0",
+      "blocked_by": [],
+      "started_at": null,
+      "completed_at": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "US-009",
+      "title": "Emit OSC 7501 program status from Grok's TUI",
+      "epic": "EP-004",
+      "status": "TODO",
+      "priority": "P0",
+      "blocked_by": [
+        "US-008"
+      ],
+      "started_at": null,
+      "completed_at": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "US-010",
+      "title": "Emit OSC 7577 program resume reports and keep the token from children",
+      "epic": "EP-004",
+      "status": "TODO",
+      "priority": "P0",
+      "blocked_by": [
+        "US-008"
+      ],
+      "started_at": null,
+      "completed_at": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "US-011",
+      "title": "Validate the prototype end to end in Paneflow on Windows",
+      "epic": "EP-004",
+      "status": "TODO",
+      "priority": "P0",
+      "blocked_by": [
+        "US-002",
+        "US-009",
+        "US-010"
+      ],
+      "started_at": null,
+      "completed_at": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "US-012",
+      "title": "Prepare the reference patch and the request for xAI",
+      "epic": "EP-004",
+      "status": "TODO",
+      "priority": "P1",
+      "blocked_by": [
+        "US-011"
+      ],
+      "started_at": null,
+      "completed_at": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "US-013",
+      "title": "Validate released Grok on Linux",
+      "epic": "EP-005",
+      "status": "TODO",
+      "priority": "P0",
+      "blocked_by": [
+        "US-002",
+        "US-004",
+        "US-005",
+        "US-006",
+        "US-007"
+      ],
+      "started_at": null,
+      "completed_at": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "US-014",
+      "title": "Validate the prototype on Linux",
+      "epic": "EP-005",
+      "status": "TODO",
+      "priority": "P1",
+      "blocked_by": [
+        "US-011"
+      ],
+      "started_at": null,
+      "completed_at": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "US-015",
+      "title": "Bring every workflow to green",
+      "epic": "EP-006",
+      "status": "TODO",
+      "priority": "P0",
+      "blocked_by": [
+        "US-013"
+      ],
+      "started_at": null,
+      "completed_at": null,
+      "reviewed_at": null
+    }
+  ]
+}
