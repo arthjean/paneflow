@@ -9,10 +9,10 @@
     {
       "id": "EP-001",
       "title": "OSC 7501 to the letter",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "stories_total": 8,
-      "stories_done": 0
+      "stories_done": 8
     },
     {
       "id": "EP-002",
@@ -76,89 +76,89 @@
       "id": "US-001",
       "title": "Engine conformance suite for OSC 7501 (validation)",
       "epic": "EP-001",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-10",
+      "completed_at": "2026-12-10",
+      "reviewed_at": "2026-12-10"
     },
     {
       "id": "US-002",
       "title": "Done and error survive any flood",
       "epic": "EP-001",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-10",
+      "completed_at": "2026-12-10",
+      "reviewed_at": "2026-12-10"
     },
     {
       "id": "US-003",
       "title": "Turn endings are counted, never invented",
       "epic": "EP-001",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-10",
+      "completed_at": "2026-12-10",
+      "reviewed_at": "2026-12-10"
     },
     {
       "id": "US-004",
       "title": "One acknowledgement rule",
       "epic": "EP-001",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P1",
       "blocked_by": [],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-10",
+      "completed_at": "2026-12-10",
+      "reviewed_at": "2026-12-10"
     },
     {
       "id": "US-005",
       "title": "OSC 9;4 stops after OSC 7501 until a full reset",
       "epic": "EP-001",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P1",
       "blocked_by": [],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-10",
+      "completed_at": "2026-12-10",
+      "reviewed_at": "2026-12-10"
     },
     {
       "id": "US-006",
       "title": "Displayed text carries no invisible formatting",
       "epic": "EP-001",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P1",
       "blocked_by": [],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-10",
+      "completed_at": "2026-12-10",
+      "reviewed_at": "2026-12-10"
     },
     {
       "id": "US-007",
       "title": "Rows and notifications show record fields under one limit",
       "epic": "EP-001",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P1",
       "blocked_by": [],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-10",
+      "completed_at": "2026-12-10",
+      "reviewed_at": "2026-12-10"
     },
     {
       "id": "US-008",
       "title": "Agent identity without title parsing",
       "epic": "EP-001",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P2",
       "blocked_by": [],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-10",
+      "completed_at": "2026-12-10",
+      "reviewed_at": "2026-12-10"
     },
     {
       "id": "US-009",

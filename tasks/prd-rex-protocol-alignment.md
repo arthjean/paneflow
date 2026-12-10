@@ -6,6 +6,8 @@
 | Version | Date | Author | Summary |
 |---------|------|--------|---------|
 | 1.0 | 2026-12-10 | Arthur Jean | Initial PRD. Sources: the Rex documentation read in Chrome and through fetches on 2026-12-10 (R1 to R7); three read-only audits of the Paneflow code at `205d295d` (OSC 7501 presentation, OSC 7577 report handling, the restore path); `claude --help` of Claude Code 2.1.341 on the Windows machine (R8). Constraints checked against `b06cda59`. 8 epics, 32 stories. |
+| 1.1 | 2026-12-10 | Arthur Jean | EP-001 implemented. US-001: the conformance suite lives in the engine wrapper crate (`crates/paneflow-terminal-ghostty/tests/program_status_conformance.rs`), not a host-crate test, because the record store moved into the libghostty callback state (A5 confirmed); the pinned engine departs from R1 on no case tested. US-002: reports are applied in the callback, so the 256 KiB pending budget, its overflow event and its warning are gone; the host keeps its OSC 9;4 state through a flood. US-003: an error ending is a notification kind of its own (`errored`); a done without `msg` notifies with the per-state wording ("Done", "Needs input", "Failed"). US-005: the host publishes `program_status_reported` and the desktop chip reads it, since the desktop engine never parses OSC 7501. US-008: `detection.title_prefix` is removed from the descriptor schema, so serde names the key when a descriptor declares it; `runtimes/README.md` updated. The moved records test `ten_thousand_distinct_ids_stay_bounded` dropped its 1 s wall-clock assertion and its allowlist entry (R2.3). |
+| 1.2 | 2026-12-10 | Arthur Jean | EP-001 reviewed and certified. Two defects fixed. (1) The worker reset its notified ending counts to zero whenever the host published no record (a typed key had dropped `done`) or no agent was identified yet, so the next report, which carries the host's cumulative counts, raised a second Finished or Errored notification: the worker now keeps its counts while no record is published, counts endings without an agent so a program's earlier reports are never the agent's, and takes a notification body from `msg` only while the record is in the state the notification names (US-003, US-007; `state.rs` `a_record_a_key_dropped_never_turns_the_next_report_into_another_ending`, `endings_reported_before_an_agent_is_identified_never_notify_for_it`, `a_turn_ended_before_the_scan_saw_it_never_borrows_the_next_record_message`). (2) The US-001 suite read records through the callback guard, so it could not tell a report the engine drops from one the guard drops: the records now count the reports the guard drops (`dropped_departures`), and `the_engine_passes_no_report_that_departs_from_r1` names every case that reached the callback. |
 
 ## Problem Statement
 
@@ -42,7 +44,7 @@ Paneflow keeps its architecture (the host is the terminal, a pure crate holds th
 
 **Letter fixes (EP-003, TD-09).** Bare names and absolute paths follow R2 on every OS. A WSL pane's first process gets its token, never forwarded through `WSLENV`. A root or elevated host sets no token without an opt-in. Owners are keyed by pid and start time. Records carry their user and resume only as that user. Every record change is written before the next report is processed.
 
-**Validation.** Code and its Windows proofs are done on Windows 11; `cfg(unix)` code is linted and its Linux tests run in WSL. EP-007 validates live on Arthur's Fedora machine. EP-008 brings every CI leg to green on the pushed branch: the macOS owner-fact readers cannot build on Windows, so the macOS CI leg is their proof, and no story needs a real Mac.
+**Validation.** Code and its Windows proofs are done on Windows 11; `cfg(unix)` code is linted and its Linux tests run in WSL. EP-007 validates live on Arthur's Fedora machine. Every visual pass is run by the implementing agent itself, never handed to Arthur: the stories whose criteria are seen on screen (US-004 to US-008, US-021, US-023, US-030) are checked with the `agent-desktop` skill, which reads the window's accessibility tree, clicks, types and takes screenshots, on a tagged debug instance (`scripts/dev.sh --tag <name>`, `dev.ps1 -Tag <name>`) and never on the installed app. The agent targets the window of the PID it started, brings it to the front and checks it before any input, and stops the instance through its home's `stop` commands. A screenshot of each visual criterion goes into the story's local evidence. EP-008 brings every CI leg to green on the pushed branch: the macOS owner-fact readers cannot build on Windows, so the macOS CI leg is their proof, and no story needs a real Mac.
 
 **Documents this PRD departs from.** `tasks/prd-program-resume.md` TD-10 (failure markers), TD-11 (`ask`, `auto`, `trusted_programs`), TD-12 (`native_argv`), TD-13 (catalog conversations and their banners) and its Non-Goal "Paneflow as an OSC 7577 emitter"; `runtimes/README.md` (`title_prefix`, `failure_markers`, `native_argv`, the observation paragraph); `tasks/prd-grok-integration.md` US-002 (observation); `tasks/prd-fx-integration.md` (`title_prefix`); `tasks/prd-antigravity-integration.md` and `tasks/prd-opencode-integration.md` (`native_argv`, offer banners). US-029 adds a pointer to this PRD in each of their changelogs.
 
@@ -86,6 +88,8 @@ These commands must pass for every user story:
 | R6 | `rex skill setup` installs a skill and a hook (`~/.claude/settings.json`, `~/.codex/hooks.json`); the page does not say which channel the hook reports through. | [Agent skill](https://www.superlogical.com/rex/docs/automate/agent-skill.md), read 2026-12-10 | TD-06, A1 |
 | R7 | Rex positions the program as the source of its state and the terminal as its presenter. | [What is Rex](https://www.superlogical.com/rex/docs/what-is-rex), read 2026-12-10 | Problem Statement |
 | R8 | Claude Code 2.1.341 has 67 options and 19 subcommands (`claude --help`, run on the Windows machine on 2026-12-10). | Local probe | TD-06, US-018 |
+
+Rex is the reference for every decision below, and its pages change: OSC 7577 went from revision 0.5, which `tasks/prd-program-resume.md` cites, to 0.6. Before implementing a story that rests on R1 to R6, re-read the cited page with the `chrome-browser` skill (Claude in Chrome), or a plain fetch for an agent without it. When the revision, the date or a quoted rule differs from what is cited here, record the change in the Changelog and in the TD it affects before writing code.
 
 Code facts come from three read-only audits of `205d295d`, each tied to a file and line; the load-bearing ones were reread directly. Not verified: how the pinned libghostty enforces R1 (US-001), Windows argument quoting for `.cmd` targets (A10), and whether Claude Code and Codex hooks reach the terminal (US-023).
 
@@ -152,6 +156,7 @@ Constraints:
 - EP-002 of `tasks/prd-grok-integration.md` is committed (`b06cda59`). Its EP-003 is uncommitted in the shared checkout (`src-app/src/agent_sessions.rs`, `command_sessions.rs`, `main.rs`, `grok_sessions.rs`, `runtimes/README.md`, `CHANGELOG.md`); no story edits those files before that work is committed.
 - `paneflow-resume` stays under 512 KiB and `paneflow-shim` under its cap (AGENTS.md, R5.1).
 - No comment in source code (R6.1); every OS has a working path (R3.2).
+- No story is blocked as human-only: live and visual passes run through the `agent-desktop` skill on a tagged debug instance (Overview, Validation).
 
 ## Edge Cases & Error States
 
@@ -203,20 +208,20 @@ Status presentation follows the record and R1, and nothing else.
 **Dependencies:** None
 
 **Acceptance Criteria:**
-- [ ] Given a host test writing through the real engine, when a report of exactly 4096 bytes arrives, then it reaches the record store
-- [ ] Given a report of 4097 bytes, when it arrives, then no record changes
-- [ ] Given a `msg` of 2733 encoded bytes, when it arrives, then no record changes
-- [ ] Given a `msg` that decodes to 2049 bytes within 2732 encoded, when it arrives, then no record changes
-- [ ] Given a `title` of 193 decoded bytes, when it arrives, then no record changes
-- [ ] Given an `app` of 33 bytes, when it arrives, then no record changes
-- [ ] Given an `id` with a 33-byte segment, when it arrives, then no record changes and the root record is untouched
-- [ ] Given an `id` of 9 levels, when it arrives, then no record changes
-- [ ] Given a decoded `msg` holding U+0007, when it arrives, then no record changes
-- [ ] Given an unknown state, when it arrives, then no record changes
-- [ ] Given a key repeated twice, when it arrives, then the last value is kept
-- [ ] Given an unknown key, when it arrives, then the report is applied without it
-- [ ] Given a case the engine accepts against R1, when it reaches the host callback, then the callback drops it whole and the suite names the case
-- [ ] Given an `app` of 32 bytes, a `title` of 192 decoded bytes and a `msg` of 2048, when they are stored, then none is cut
+- [x] Given a host test writing through the real engine, when a report of exactly 4096 bytes arrives, then it reaches the record store (reworded in practice: the suite is `crates/paneflow-terminal-ghostty/tests/program_status_conformance.rs`, through the real `DisplayTerminal`, because US-002 moved the record store into the engine wrapper's callback state; see Changelog 1.1)
+- [x] Given a report of 4097 bytes, when it arrives, then no record changes
+- [x] Given a `msg` of 2733 encoded bytes, when it arrives, then no record changes
+- [x] Given a `msg` that decodes to 2049 bytes within 2732 encoded, when it arrives, then no record changes
+- [x] Given a `title` of 193 decoded bytes, when it arrives, then no record changes
+- [x] Given an `app` of 33 bytes, when it arrives, then no record changes
+- [x] Given an `id` with a 33-byte segment, when it arrives, then no record changes and the root record is untouched
+- [x] Given an `id` of 9 levels, when it arrives, then no record changes
+- [x] Given a decoded `msg` holding U+0007, when it arrives, then no record changes
+- [x] Given an unknown state, when it arrives, then no record changes
+- [x] Given a key repeated twice, when it arrives, then the last value is kept
+- [x] Given an unknown key, when it arrives, then the report is applied without it
+- [x] Given a case the engine accepts against R1, when it reaches the host callback, then the callback drops it whole and the suite names the case (the pinned engine passes no such case, `the_engine_passes_no_report_that_departs_from_r1`, which since Changelog 1.2 reads the guard's `dropped_departures` count so a case the engine passes is named rather than hidden by the guard; the callback guard is proven with nine named cases in `callback_ffi.rs` `the_callback_drops_whole_every_report_an_engine_could_pass_against_r1`)
+- [x] Given an `app` of 32 bytes, a `title` of 192 decoded bytes and a `msg` of 2048, when they are stored, then none is cut
 
 #### US-002: Done and error survive any flood
 **Description:** As a user, I want a finished or failed program to stay marked when another program floods the terminal so that I do not miss a result.
@@ -225,10 +230,10 @@ Status presentation follows the record and R1, and nothing else.
 **Dependencies:** None
 
 **Acceptance Criteria:**
-- [ ] Given a record `a` in `done` and reports for `b` totalling at least twice the 256 KiB pending budget in one write, when the write is processed, then `a` is still `done`
-- [ ] Given the same flood, when it is processed, then `b` holds its last report
-- [ ] Given the same flood, when it is processed, then the progress is kept and no "every declared status and the progress were cleared" warning is logged
-- [ ] Given a RIS after the flood, when it is processed, then every record is removed
+- [x] Given a record `a` in `done` and reports for `b` totalling at least twice the 256 KiB pending budget in one write, when the write is processed, then `a` is still `done`
+- [x] Given the same flood, when it is processed, then `b` holds its last report
+- [x] Given the same flood, when it is processed, then the progress is kept and no "every declared status and the progress were cleared" warning is logged (the host keeps its OSC 9;4 state and the warning no longer exists: reports are applied in the callback, so no pending budget can overflow; the published progress follows the US-005 latch)
+- [x] Given a RIS after the flood, when it is processed, then every record is removed
 
 #### US-003: Turn endings are counted, never invented
 **Description:** As a user, I want one notification per turn that really ended so that the sidebar never shows a state the program did not report.
@@ -237,10 +242,10 @@ Status presentation follows the record and R1, and nothing else.
 **Dependencies:** None
 
 **Acceptance Criteria:**
-- [ ] Given `working` then `done` between two scans, when the worker receives the scan, then it emits one Finished notification
-- [ ] Given the same sequence, when the worker publishes, then no `agent.state_changed` event names `busy`
-- [ ] Given `error` reported twice between two scans, when the scan arrives, then the error count rises by 2
-- [ ] Given `blocked` replaced by `working` before the next scan, when the scan arrives, then no Needs-input notification is raised
+- [x] Given `working` then `done` between two scans, when the worker receives the scan, then it emits one Finished notification (and no second one when a typed key drops the record before the next turn, Changelog 1.2)
+- [x] Given the same sequence, when the worker publishes, then no `agent.state_changed` event names `busy`
+- [x] Given `error` reported twice between two scans, when the scan arrives, then the error count rises by 2 (the error ending is its own notification kind, `errored`, shown as "<runtime> failed")
+- [x] Given `blocked` replaced by `working` before the next scan, when the scan arrives, then no Needs-input notification is raised
 
 #### US-004: One acknowledgement rule
 **Description:** As a user, I want the pane chip and the sidebar row to agree on whether a program is done so that I can trust either.
@@ -249,10 +254,10 @@ Status presentation follows the record and R1, and nothing else.
 **Dependencies:** None
 
 **Acceptance Criteria:**
-- [ ] Given an agent whose record is `done`, when its row is seen without input, then the row still ranks as Done and only its unread emphasis clears
-- [ ] Given a record in `error`, when the pane is seen without input, then the pane chip still shows the error
-- [ ] Given a `done` record, when the user types a key in the pane, then the row and the chip both drop the done state
-- [ ] Given a `done` record, when OSC 133 A arrives, then the record stays `done`
+- [x] Given an agent whose record is `done`, when its row is seen without input, then the row still ranks as Done and only its unread emphasis clears (`sidebar/agents.rs` `a_done_record_seen_without_input_still_ranks_done_until_a_key_drops_it`; the desktop acknowledgement by sight is removed)
+- [x] Given a record in `error`, when the pane is seen without input, then the pane chip still shows the error (screenshot `us004-error.png`, local evidence in `tasks/rex-ep001-evidence/`, not tracked)
+- [x] Given a `done` record, when the user types a key in the pane, then the row and the chip both drop the done state (screenshots `us004-done-before-key.png`, `us004-done-after-key.png`)
+- [x] Given a `done` record, when OSC 133 A arrives, then the record stays `done` (screenshot `us006-cf.png`: the shell prompt after the report keeps the done chip)
 
 #### US-005: OSC 9;4 stops after OSC 7501 until a full reset
 **Description:** As a user, I want OSC 9;4 progress never to hide a program's real status so that the chip is never stale.
@@ -261,9 +266,9 @@ Status presentation follows the record and R1, and nothing else.
 **Dependencies:** None
 
 **Acceptance Criteria:**
-- [ ] Given a terminal that never received OSC 7501, when OSC 9;4 sets 40 %, then the chip shows 40 %
-- [ ] Given an OSC 7501 report followed by a prompt that clears it, when OSC 9;4 sets 40 %, then no chip shows
-- [ ] Given the same terminal after RIS, when OSC 9;4 sets 40 %, then the chip shows again
+- [x] Given a terminal that never received OSC 7501, when OSC 9;4 sets 40 %, then the chip shows 40 % (`pane.rs` `osc_9_4_shows_until_an_osc_7501_report_and_again_after_a_full_reset`)
+- [x] Given an OSC 7501 report followed by a prompt that clears it, when OSC 9;4 sets 40 %, then no chip shows (the host publishes `program_status_reported` and the desktop chip reads it; screenshots `us005-after-reports.png`, `us006-cfonly.png`)
+- [x] Given the same terminal after RIS, when OSC 9;4 sets 40 %, then the chip shows again (screenshot `us005-after-ris.png`)
 
 #### US-006: Displayed text carries no invisible formatting
 **Description:** As a user, I want no hidden character in a program's message so that a message cannot disguise itself (R1).
@@ -272,9 +277,9 @@ Status presentation follows the record and R1, and nothing else.
 **Dependencies:** None
 
 **Acceptance Criteria:**
-- [ ] Given a `msg` with U+061C, U+FEFF, U+2060, U+2064, U+202E and U+200D, when it is displayed, then none remains
-- [ ] Given a `title` or `app` with a Cf character, when it is displayed, then the character is stripped
-- [ ] Given a `msg` made only of Cf characters, when it is displayed, then the per-state wording shows instead of an empty line
+- [x] Given a `msg` with U+061C, U+FEFF, U+2060, U+2064, U+202E and U+200D, when it is displayed, then none remains (screenshot `us006-cf.png`; one shared Cf table, `paneflow_host::program_status::is_format_character`)
+- [x] Given a `title` or `app` with a Cf character, when it is displayed, then the character is stripped (screenshot `us006-cf.png`, where `app` and `title` carried U+2060 and U+FEFF)
+- [x] Given a `msg` made only of Cf characters, when it is displayed, then the per-state wording shows instead of an empty line (screenshot `us006-cfonly-held.png`; `a_message_of_format_characters_only_shows_the_state_wording`)
 
 #### US-007: Rows and notifications show record fields under one limit
 **Description:** As a user, I want an agent's row and notifications to say what the agent reported, at most once per 10 s per pane and kind, so that Paneflow never speaks for the program.
@@ -283,11 +288,11 @@ Status presentation follows the record and R1, and nothing else.
 **Dependencies:** None
 
 **Acceptance Criteria:**
-- [ ] Given a `done` report with `msg` and a hook `last_result`, when the Finished notification fires, then its body is the `msg`
-- [ ] Given a `done` report without `msg`, when the notification fires, then its body is the per-state wording
-- [ ] Given a hook `PreToolUse` naming a tool, when the row renders, then the tool name is not shown
-- [ ] Given two agent Finished notifications for one pane 3 s apart, when they fire, then the second is suppressed
-- [ ] Given a Finished and a Needs-input notification for one pane 3 s apart, when they fire, then both show
+- [x] Given a `done` report with `msg` and a hook `last_result`, when the Finished notification fires, then its body is the `msg` (`state.rs` `a_declared_turn_runs_busy_and_its_done_notifies_finished_once`)
+- [x] Given a `done` report without `msg`, when the notification fires, then its body is the per-state wording ("Done"; `controller_conformance.rs` and `worker_lifecycle.rs` assert it end to end)
+- [x] Given a hook `PreToolUse` naming a tool, when the row renders, then the tool name is not shown (`host_agents.rs` projection test: no hook tool name or message reaches the row; no screenshot, because a hooked agent in a debug home needs its hooks installed in the user's own agent config)
+- [x] Given two agent Finished notifications for one pane 3 s apart, when they fire, then the second is suppressed (one limiter per pane and kind, shared by worker and program notifications: `two_notifications_of_one_kind_for_one_pane_three_seconds_apart_send_one`)
+- [x] Given a Finished and a Needs-input notification for one pane 3 s apart, when they fire, then both show (`a_finished_and_a_needs_input_for_one_pane_three_seconds_apart_both_show`)
 
 #### US-008: Agent identity without title parsing
 **Description:** As a maintainer, I want identity confirmed only by declared fields so that no title is parsed.
@@ -296,10 +301,10 @@ Status presentation follows the record and R1, and nothing else.
 **Dependencies:** None
 
 **Acceptance Criteria:**
-- [ ] Given a descriptor with `detection.title_prefix`, when the catalog builds, then it is rejected naming the key
-- [ ] Given a contested alias without `status_app`, when the catalog builds, then it is rejected
-- [ ] Given an `fx` process whose title starts with `fx v` and no OSC 7501 report, when the scan runs, then no fx row appears
-- [ ] Given the same process after a report with `app=fx`, when the scan runs, then the fx row appears
+- [x] Given a descriptor with `detection.title_prefix`, when the catalog builds, then it is rejected naming the key (`a_descriptor_that_declares_a_title_prefix_is_refused_naming_the_key`: the key left the schema, so serde names it)
+- [x] Given a contested alias without `status_app`, when the catalog builds, then it is rejected (`a_contested_alias_is_confirmed_by_its_declared_status_app_and_the_app_is_validated`)
+- [x] Given an `fx` process whose title starts with `fx v` and no OSC 7501 report, when the scan runs, then no fx row appears (`an_fx_process_titled_like_the_agent_is_no_agent_until_it_reports_app_fx`; screenshot `us008-fx-title-only.png`)
+- [x] Given the same process after a report with `app=fx`, when the scan runs, then the fx row appears (same host test; fx declares only Linux and macOS, so no fx row can appear on Windows (`us008-fx-reported.png` shows the report applied and no row); the row is seen live on Fedora in US-030)
 
 ---
 
