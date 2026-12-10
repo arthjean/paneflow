@@ -1,6 +1,7 @@
 mod display;
 mod encode;
 mod parse;
+pub mod rules;
 mod store;
 mod token;
 mod verify;
