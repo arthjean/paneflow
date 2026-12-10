@@ -12,7 +12,36 @@ pub struct ResumeConfig {
     pub mode: ProgramResumeMode,
     pub rules: RuleSet,
     pub incomplete: bool,
+    pub handoffs: Vec<ExecHandoff>,
     config: PaneFlowConfig,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExecHandoff {
+    pub aliases: Vec<String>,
+    pub exec_into: Vec<String>,
+}
+
+pub fn catalog_handoffs() -> Vec<ExecHandoff> {
+    paneflow_agent_config::RUNTIMES
+        .iter()
+        .filter_map(|runtime| {
+            let resume = paneflow_agent_config::runtime_resume(runtime.id)?;
+            (!resume.exec_into.is_empty()).then(|| ExecHandoff {
+                aliases: runtime
+                    .detection
+                    .command_aliases
+                    .iter()
+                    .map(|alias| (*alias).to_owned())
+                    .collect(),
+                exec_into: resume
+                    .exec_into
+                    .iter()
+                    .map(|name| (*name).to_owned())
+                    .collect(),
+            })
+        })
+        .collect()
 }
 
 impl ResumeConfig {
@@ -64,6 +93,7 @@ impl ResumeConfig {
             mode: settings.mode,
             rules,
             incomplete: false,
+            handoffs: catalog_handoffs(),
             config,
         }
     }
@@ -73,8 +103,24 @@ impl ResumeConfig {
             mode: ProgramResumeMode::default(),
             rules: RuleSet::default(),
             incomplete: true,
+            handoffs: Vec::new(),
             config: PaneFlowConfig::default(),
         }
+    }
+
+    pub fn exec_into(&self, program: &str) -> Vec<&str> {
+        let style = PathStyle::host();
+        let name = program_name(program);
+        self.handoffs
+            .iter()
+            .filter(|handoff| {
+                handoff
+                    .aliases
+                    .iter()
+                    .any(|alias| style.same_name(alias, &name))
+            })
+            .flat_map(|handoff| handoff.exec_into.iter().map(String::as_str))
+            .collect()
     }
 
     pub fn launch_flags(&self, program: &str) -> Vec<String> {
@@ -210,7 +256,8 @@ pub fn decide(
                     reason: UntrustedReason::NoRule,
                 };
             };
-            match rules::check_program(&program, &record.facts, style, files) {
+            let exec_into = config.exec_into(record.argv.first().map_or(&program, String::as_str));
+            match rules::check_program(&program, &record.facts, style, files, &exec_into) {
                 Err(reason) => Decision::Untrusted {
                     rule: Some(rule),
                     reason,
@@ -262,6 +309,16 @@ fn canonical(path: &Path) -> Option<PathBuf> {
     std::fs::canonicalize(path).ok()
 }
 
+fn without_verbatim_prefix(path: &str) -> String {
+    if let Some(rest) = path.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = path.strip_prefix(r"\\?\") {
+        rest.to_owned()
+    } else {
+        path.to_owned()
+    }
+}
+
 fn same_path(left: &Path, right: &Path) -> bool {
     match (canonical(left), canonical(right)) {
         (Some(left), Some(right)) if cfg!(windows) => left
@@ -279,6 +336,12 @@ impl FileView for HostFiles<'_> {
 
     fn same_file(&self, left: &str, right: &str) -> bool {
         same_path(Path::new(left), Path::new(right))
+    }
+
+    fn real_path(&self, path: &str) -> Option<String> {
+        let canonical = canonical(Path::new(path))?;
+        let text = canonical.to_str()?;
+        Some(without_verbatim_prefix(text))
     }
 
     fn shim_target(&self, path: &str) -> Option<String> {

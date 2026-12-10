@@ -4,7 +4,7 @@ use std::time::Duration;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use paneflow_peer::LineageReader as _;
-use paneflow_program_resume::rules::{Fact, OwnerFacts, ParentKind, PathStyle};
+use paneflow_program_resume::rules::{Fact, OwnerFacts, ParentKind, ParentProgram, PathStyle};
 use paneflow_program_resume::{
     Action, Admission, CwdSource, IgnoreReason, Outcome, ProcessStamp, RecordCwd, RecordStore,
     Report, SandboxStamp, Token,
@@ -226,12 +226,15 @@ pub fn admit_pid(pid: u32, origin: &PaneOrigin) -> Option<Admission> {
         return None;
     }
     let first_process = report.pid == origin.leader.pid && started_at == origin.leader.started_at;
-    let (ancestors, parents) = if first_process {
-        (Vec::new(), Fact::Known(Vec::new()))
+    let (ancestors, parents, parent_programs) = if first_process {
+        (Vec::new(), Fact::Known(Vec::new()), Vec::new())
     } else {
         ancestors_of(report.pid, started_at, origin)
     };
-    let (facts, user) = owner_facts_of(report.pid, started_at, parents);
+    let (mut facts, user) = owner_facts_of(report.pid, started_at, parents);
+    if facts.parents.known().is_some() {
+        facts.parent_programs = parent_programs;
+    }
     let fallback_cwd = match facts.cwd.known() {
         Some(path) => RecordCwd {
             path: path.clone(),
@@ -333,7 +336,11 @@ fn ancestors_of(
     pid: u32,
     started_at: u64,
     origin: &PaneOrigin,
-) -> (Vec<ProcessStamp>, Fact<Vec<ParentKind>>) {
+) -> (
+    Vec<ProcessStamp>,
+    Fact<Vec<ParentKind>>,
+    Vec<Fact<ParentProgram>>,
+) {
     let stamp = paneflow_peer::LeaderStamp {
         pid: origin.leader.pid,
         started_at: origin.leader.started_at,
@@ -353,11 +360,12 @@ fn ancestors_of(
                     parents,
                     origin.helper_dir.as_deref(),
                 )),
+                crate::owner_facts::parent_programs_of(parents),
             )
         }
         paneflow_peer::Lineage::Broken { reason } => {
             log::debug!("paneflow-host: the parents of OSC 7577 owner {pid} are unknown: {reason}");
-            (Vec::new(), Fact::Unreadable)
+            (Vec::new(), Fact::Unreadable, Vec::new())
         }
     }
 }
@@ -587,6 +595,61 @@ mod tests {
                 std::env::current_dir().unwrap()
             );
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_parent_started_as_an_interpreter_with_a_script_is_recorded_with_both() {
+        let scratch = tempfile::tempdir().unwrap();
+        let script = scratch.path().join("launcher.sh");
+        let pid_file = scratch.path().join("owner.pid");
+        std::fs::write(&script, "sleep 60 &\necho $! > \"$1\"\nwait\n").unwrap();
+        let mut launcher = std::process::Command::new("/bin/sh")
+            .arg(&script)
+            .arg(&pid_file)
+            .stdin(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let owner: u32 = loop {
+            if let Some(pid) = std::fs::read_to_string(&pid_file)
+                .ok()
+                .and_then(|text| text.trim().parse().ok())
+            {
+                break pid;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the launcher never started its child"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
+        let admission = admit_pid(owner, &own_origin());
+        let _ = std::process::Command::new("kill")
+            .arg(owner.to_string())
+            .status();
+        let _ = launcher.kill();
+        let _ = launcher.wait();
+        let admission = admission.unwrap();
+        let Some(Fact::Known(parent)) = admission.facts.parent_programs.first() else {
+            panic!("the launcher's program is recorded: {:?}", admission.facts);
+        };
+        assert_eq!(parent.script.as_deref(), script.to_str());
+        assert!(
+            std::path::Path::new(&parent.executable).is_absolute()
+                && std::path::Path::new(&parent.executable).is_file(),
+            "{}",
+            parent.executable
+        );
+        #[cfg(target_os = "linux")]
+        assert_eq!(
+            std::path::Path::new(&parent.executable),
+            std::fs::canonicalize("/bin/sh").unwrap()
+        );
+        assert_eq!(
+            admission.facts.parent_programs.len(),
+            admission.facts.parents.known().unwrap().len()
+        );
     }
 
     #[test]
@@ -863,8 +926,20 @@ mod tests {
         cwd: &std::path::Path,
         helper_dir: Option<String>,
     ) -> (PaneOrigin, TreeGuard) {
+        pane_running_with(program, args, cwd, helper_dir, &[])
+    }
+
+    #[cfg(windows)]
+    fn pane_running_with(
+        program: &std::path::Path,
+        args: &[&str],
+        cwd: &std::path::Path,
+        helper_dir: Option<String>,
+        environment: &[(&str, &str)],
+    ) -> (PaneOrigin, TreeGuard) {
         let child = std::process::Command::new(program)
             .args(args)
+            .envs(environment.iter().copied())
             .current_dir(cwd)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
@@ -961,6 +1036,42 @@ mod tests {
             admission.facts.cwd.known(),
             Some(&admission.fallback_cwd.path)
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_windows_parent_started_as_an_interpreter_with_a_script_is_recorded_with_both() {
+        let scratch = tempfile::tempdir().unwrap();
+        let script = scratch.path().join("launcher.ps1");
+        std::fs::write(&script, "ping -n 60 127.0.0.1\n").unwrap();
+        let system =
+            std::path::PathBuf::from(std::env::var("SystemRoot").unwrap()).join("System32");
+        let powershell = system.join(r"WindowsPowerShell\v1.0\powershell.exe");
+        let script_text = script.display().to_string();
+        let (origin, _tree) = pane_running_with(
+            &powershell,
+            &["-NoProfile", "-NonInteractive", "-File", &script_text],
+            scratch.path(),
+            None,
+            &[("PSExecutionPolicyPreference", "Bypass")],
+        );
+        let owner = descendant_named(origin.leader.pid, "PING.EXE");
+        let admission = admit_pid(owner, &origin).unwrap();
+        assert_eq!(
+            admission.facts.parents,
+            Fact::Known(vec![ParentKind::Shell])
+        );
+        let Some(Fact::Known(parent)) = admission.facts.parent_programs.first() else {
+            panic!("the launcher's program is recorded: {:?}", admission.facts);
+        };
+        assert!(
+            parent
+                .executable
+                .eq_ignore_ascii_case(&powershell.display().to_string()),
+            "{}",
+            parent.executable
+        );
+        assert_eq!(parent.script.as_deref(), Some(script_text.as_str()));
     }
 
     #[cfg(windows)]

@@ -88,6 +88,7 @@ pub struct RuntimeResume {
     pub continue_argv: Option<&'static [&'static str]>,
     pub fork_argv: Option<&'static [&'static str]>,
     pub session_id_pattern: &'static str,
+    pub exec_into: &'static [&'static str],
 }
 
 #[derive(Debug, Clone, Copy)]

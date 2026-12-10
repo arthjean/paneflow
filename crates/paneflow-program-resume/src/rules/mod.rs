@@ -13,8 +13,8 @@ pub use evaluate::{EvaluationContext, Verdict, evaluate_detected, evaluate_repor
 pub use load::RuleError;
 pub use path::{DEFAULT_PATHEXT, PathStyle};
 pub use program::{
-    Fact, FileView, OwnerFacts, ParentKind, ProgramCheck, check_program, is_interpreter, is_shell,
-    resolve_program,
+    Fact, FileView, OwnerFacts, ParentKind, ParentProgram, ProgramCheck, check_program,
+    first_plain_argument, is_interpreter, is_shell, resolve_program,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -1,4 +1,6 @@
-use paneflow_program_resume::rules::{Fact, OwnerFacts, ParentKind, PathStyle, is_shell};
+use paneflow_program_resume::rules::{
+    Fact, OwnerFacts, ParentKind, ParentProgram, PathStyle, is_shell,
+};
 
 const PANEFLOW_PROGRAMS: [&str; 3] = ["paneflow", "paneflow-resume", "paneflow-shim"];
 
@@ -22,6 +24,7 @@ pub fn read(pid: u32, parents: Fact<Vec<ParentKind>>) -> OwnerFacts {
         pathext: environment.and_then(|paths| paths.pathext),
         cwd: os::cwd(pid).into(),
         parents,
+        parent_programs: Vec::new(),
     }
 }
 
@@ -93,6 +96,28 @@ pub fn parents_of(chain: &[paneflow_peer::Ancestor], helper_dir: Option<&str>) -
             )
         })
         .collect()
+}
+
+pub fn parent_programs_of(chain: &[paneflow_peer::Ancestor]) -> Vec<Fact<ParentProgram>> {
+    chain.iter().map(parent_program).collect()
+}
+
+fn parent_program(ancestor: &paneflow_peer::Ancestor) -> Fact<ParentProgram> {
+    let Some(executable) = ancestor
+        .executable
+        .as_deref()
+        .and_then(std::path::Path::to_str)
+        .filter(|executable| PathStyle::host().is_absolute(executable))
+    else {
+        return Fact::Unreadable;
+    };
+    let Some(argv) = crate::process::process_argv(ancestor.pid) else {
+        return Fact::Unreadable;
+    };
+    if paneflow_peer::process_start_time(ancestor.pid) != Some(ancestor.started_at) {
+        return Fact::Unreadable;
+    }
+    Fact::Known(ParentProgram::from_argv(executable.to_owned(), &argv))
 }
 
 #[cfg(any(target_os = "macos", test))]
@@ -649,6 +674,65 @@ mod tests {
         assert_eq!(facts.path, Fact::Unreadable);
         assert_eq!(facts.pathext, None);
         assert_eq!(user(1), Fact::Known("0".to_owned()));
+    }
+
+    fn ancestor(pid: u32, executable: &str) -> paneflow_peer::Ancestor {
+        paneflow_peer::Ancestor {
+            pid,
+            started_at: paneflow_peer::process_start_time(pid).unwrap_or(1),
+            name: None,
+            executable: Some(std::path::PathBuf::from(executable)),
+        }
+    }
+
+    #[test]
+    fn a_live_parent_records_its_executable_and_its_first_plain_argument() {
+        let pid = std::process::id();
+        let executable = std::env::current_exe().unwrap().display().to_string();
+        let programs = parent_programs_of(&[ancestor(pid, &executable)]);
+        let argv = crate::process::process_argv(pid).unwrap();
+        assert_eq!(
+            programs,
+            vec![Fact::Known(ParentProgram::from_argv(
+                executable.clone(),
+                &argv
+            ))]
+        );
+    }
+
+    #[test]
+    fn a_parent_whose_command_line_cannot_be_read_has_its_program_unknown_and_keeps_its_kind() {
+        #[cfg(windows)]
+        let (mut child, shell) = (
+            std::process::Command::new("cmd")
+                .args(["/D", "/C", "ping -n 30 127.0.0.1 >NUL"])
+                .spawn()
+                .unwrap(),
+            r"C:\Windows\System32\cmd.exe",
+        );
+        #[cfg(unix)]
+        let (mut child, shell) = (
+            std::process::Command::new("sh")
+                .args(["-c", "sleep 30; true"])
+                .spawn()
+                .unwrap(),
+            "/bin/sh",
+        );
+        let pid = child.id();
+        let exited = ancestor(pid, shell);
+        child.kill().unwrap();
+        child.wait().unwrap();
+        drop(child);
+        assert_eq!(
+            parent_programs_of(std::slice::from_ref(&exited)),
+            vec![Fact::Unreadable]
+        );
+        assert_eq!(parents_of(&[exited], None), vec![ParentKind::Shell]);
+        let unnamed = paneflow_peer::Ancestor {
+            executable: None,
+            ..ancestor(std::process::id(), "")
+        };
+        assert_eq!(parent_programs_of(&[unnamed]), vec![Fact::Unreadable]);
     }
 
     #[test]

@@ -122,6 +122,7 @@ impl Bench {
                 pathext: None,
                 cwd: Fact::Known(self.home.path().display().to_string()),
                 parents: Fact::Known(vec![paneflow_program_resume::rules::ParentKind::Shell]),
+                parent_programs: Vec::new(),
             },
             user: crate::owner_facts::user(std::process::id()),
         };

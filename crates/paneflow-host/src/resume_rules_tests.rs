@@ -612,6 +612,10 @@ impl FileView for FakeFiles {
     fn shim_target(&self, path: &str) -> Option<String> {
         self.shims.get(path).cloned()
     }
+
+    fn real_path(&self, path: &str) -> Option<String> {
+        Some(path.to_owned())
+    }
 }
 
 fn claude_facts(executable: &str, path: &str, cwd: &str) -> OwnerFacts {
@@ -622,6 +626,7 @@ fn claude_facts(executable: &str, path: &str, cwd: &str) -> OwnerFacts {
         pathext: None,
         cwd: Fact::Known(cwd.to_owned()),
         parents: Fact::Known(vec![ParentKind::Shell]),
+        parent_programs: Vec::new(),
     }
 }
 
@@ -1002,6 +1007,7 @@ fn grok_facts(parents: Vec<ParentKind>) -> OwnerFacts {
         pathext: cfg!(windows).then(|| ".COM;.EXE".to_owned()),
         cwd: Fact::Known(cwd.to_owned()),
         parents: Fact::Known(parents),
+        parent_programs: Vec::new(),
     }
 }
 
@@ -1064,4 +1070,127 @@ fn a_detected_grok_below_a_wrapper_or_the_same_argv_reported_is_judged_by_its_ow
         },
         "a detect rule never trusts a report"
     );
+}
+
+fn handoff_paths() -> (&'static str, &'static str, &'static str, &'static str) {
+    if cfg!(windows) {
+        (
+            "C:\\opt\\root\\bin\\x.exe",
+            "C:\\opt\\root\\lib\\x-rs.exe",
+            "C:\\opt\\root\\bin",
+            "C:\\work",
+        )
+    } else {
+        (
+            "/opt/root/bin/x",
+            "/opt/root/lib/x-rs",
+            "/opt/root/bin",
+            "/srv/work",
+        )
+    }
+}
+
+fn handoff_record() -> Record {
+    let (_, owner, path, cwd) = handoff_paths();
+    let reported = [
+        "x",
+        "--resume",
+        "0f4b5995-1d01-4a39-9a41-0e025a6f0d88",
+        "--fast",
+    ];
+    record(
+        &reported,
+        cwd,
+        OwnerFacts {
+            executable: Fact::Known(owner.to_owned()),
+            argv: Fact::Known(argv(&["x"])),
+            path: Fact::Known(Some(path.to_owned())),
+            pathext: None,
+            cwd: Fact::Known(cwd.to_owned()),
+            parents: Fact::Known(vec![ParentKind::Shell]),
+            parent_programs: Vec::new(),
+        },
+    )
+}
+
+fn user_rule_naming_x() -> ResumeConfig {
+    ResumeConfig::from_text(Some(
+        r#"{"terminal": {"program_resume": {"rules": {"mine": {"command": ["x", "--resume", {"match": "uuid"}], "flags": {"--fast": "keep"}}}}}}"#,
+    ))
+}
+
+#[test]
+fn a_user_rule_naming_a_runtime_alias_gets_the_runtime_exec_handoff() {
+    let (program, _, _, _) = handoff_paths();
+    let files = FakeFiles {
+        files: vec![program.to_owned()],
+        shims: BTreeMap::new(),
+    };
+    let record = handoff_record();
+    let mut config = user_rule_naming_x();
+    assert!(
+        config.rules.warnings.is_empty(),
+        "{:?}",
+        config.rules.warnings
+    );
+    assert_eq!(
+        decide(&config, &record, None, &files),
+        Decision::Untrusted {
+            rule: Some("mine".to_owned()),
+            reason: UntrustedReason::ProgramDiffers,
+        }
+    );
+    config.handoffs = vec![ExecHandoff {
+        aliases: vec!["y".to_owned()],
+        exec_into: vec!["x-rs".to_owned()],
+    }];
+    assert_eq!(
+        decide(&config, &record, None, &files),
+        Decision::Untrusted {
+            rule: Some("mine".to_owned()),
+            reason: UntrustedReason::ProgramDiffers,
+        }
+    );
+    config.handoffs.push(ExecHandoff {
+        aliases: vec!["x".to_owned()],
+        exec_into: vec!["x-rs".to_owned()],
+    });
+    let Decision::Trusted {
+        rule,
+        command,
+        program_path,
+    } = decide(&config, &record, None, &files)
+    else {
+        panic!("the declared handoff passes the owner check");
+    };
+    assert_eq!(rule, "mine");
+    assert_eq!(
+        command,
+        argv(&[
+            "x",
+            "--resume",
+            "0f4b5995-1d01-4a39-9a41-0e025a6f0d88",
+            "--fast"
+        ])
+    );
+    assert!(files.same_file(&program_path, program), "{program_path}");
+}
+
+#[test]
+fn the_catalog_exec_handoffs_name_every_runtime_that_declares_one() {
+    let handoffs = catalog_handoffs();
+    for runtime in paneflow_agent_config::RUNTIMES {
+        let declared = paneflow_agent_config::runtime_resume(runtime.id)
+            .map_or(&[][..], |resume| resume.exec_into);
+        let listed = handoffs.iter().find(|handoff| {
+            handoff
+                .aliases
+                .iter()
+                .any(|alias| runtime.detection.command_aliases.contains(&alias.as_str()))
+        });
+        match listed {
+            Some(handoff) => assert_eq!(handoff.exec_into, declared, "{}", runtime.id),
+            None => assert!(declared.is_empty(), "{}", runtime.id),
+        }
+    }
 }

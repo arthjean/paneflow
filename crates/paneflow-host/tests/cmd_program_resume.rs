@@ -276,6 +276,7 @@ impl Bench {
                 pathext: None,
                 cwd: Fact::Known(cwd.display().to_string()),
                 parents: Fact::Known(vec![ParentKind::Shell]),
+                parent_programs: Vec::new(),
             },
             user,
         };

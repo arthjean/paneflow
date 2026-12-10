@@ -684,3 +684,93 @@ fn a_served_host_hides_the_token_from_its_log_and_cli_and_its_records_survive_a_
     assert!(log.contains("OSC 7577 accepted"), "{log}");
     assert!(!log.contains(&token));
 }
+
+struct Launcher {
+    _scratch: tempfile::TempDir,
+    work: tempfile::TempDir,
+    bin: PathBuf,
+}
+
+fn launcher_that_execs_a_copy_at(inside_root: bool) -> Launcher {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path().join("root");
+    let bin = root.join("bin");
+    let target_dir = if inside_root {
+        root.join("lib")
+    } else {
+        scratch.path().join("elsewhere")
+    };
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::create_dir_all(&target_dir).unwrap();
+    let target = target_dir.join("x-rs");
+    std::fs::copy(fixture(), &target).unwrap();
+    let launcher = bin.join("x");
+    std::fs::write(
+        &launcher,
+        format!("#!/bin/bash\nexec -a x '{}' \"$@\"\n", target.display()),
+    )
+    .unwrap();
+    std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755)).unwrap();
+    Launcher {
+        _scratch: scratch,
+        work: tempfile::tempdir().unwrap(),
+        bin,
+    }
+}
+
+fn decide_exec_handoff(inside_root: bool) -> paneflow_host::resume_rules::Decision {
+    let launcher = launcher_that_execs_a_copy_at(inside_root);
+    let host = Host::start();
+    let session = host.create("/bin/sh", Vec::new(), launcher.work.path());
+    host.type_line(
+        &session,
+        &format!(
+            "PATH='{}':\"$PATH\" x resume-report 'report:x' await",
+            launcher.bin.display()
+        ),
+    );
+    let record = host.records_until(&session, |records| records.len() == 1)[0].clone();
+    assert_eq!(argv(&record), ["x"]);
+    assert!(
+        Path::new(&record.cwd).ends_with(launcher.work.path().file_name().unwrap()),
+        "{}",
+        record.cwd
+    );
+    let mut config = paneflow_host::resume_rules::ResumeConfig::from_text(Some(
+        r#"{"terminal": {"program_resume": {"rules": {"x": {"command": ["x"]}}}}}"#,
+    ));
+    config.handoffs = vec![paneflow_host::resume_rules::ExecHandoff {
+        aliases: vec!["x".to_owned()],
+        exec_into: vec!["x-rs".to_owned()],
+    }];
+    let files = paneflow_host::resume_rules::HostFiles::for_record(&record, None);
+    let decision = paneflow_host::resume_rules::decide(&config, &record, None, &files);
+    host.type_line(&session, "");
+    decision
+}
+
+#[test]
+fn a_launcher_that_execs_a_declared_program_inside_its_install_folder_is_trusted() {
+    let decision = decide_exec_handoff(true);
+    assert!(
+        matches!(
+            &decision,
+            paneflow_host::resume_rules::Decision::Trusted { rule, command, .. }
+                if rule == "x" && command == &["x".to_owned()]
+        ),
+        "{decision:?}"
+    );
+}
+
+#[test]
+fn a_launcher_that_execs_a_declared_program_outside_its_install_folder_is_program_differs() {
+    let decision = decide_exec_handoff(false);
+    assert_eq!(
+        decision,
+        paneflow_host::resume_rules::Decision::Untrusted {
+            rule: Some("x".to_owned()),
+            reason: paneflow_program_resume::rules::UntrustedReason::ProgramDiffers,
+        }
+    );
+}

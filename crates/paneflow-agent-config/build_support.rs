@@ -297,6 +297,8 @@ pub struct Resume {
     pub trust: Vec<toml::Value>,
     #[serde(default)]
     pub detect: Option<toml::Value>,
+    #[serde(default)]
+    pub exec_into: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -565,6 +567,7 @@ fn validate(descriptors: &[LocatedDescriptor]) -> Result<(), String> {
                 resume,
                 &mut errors,
             );
+            validate_exec_into(path, runtime, resume, &mut errors);
         }
         validate_program_resume_hook(path, runtime, &mut errors);
         if let Some(update) = &runtime.update {
@@ -887,6 +890,33 @@ fn is_npm_package_name(name: &str) -> bool {
             .split_once('/')
             .is_some_and(|(scope, package)| plain(scope) && plain(package)),
         None => plain(name),
+    }
+}
+
+fn validate_exec_into(
+    path: &Path,
+    runtime: &Descriptor,
+    resume: &Resume,
+    errors: &mut Vec<String>,
+) {
+    if resume.exec_into.is_empty() {
+        return;
+    }
+    if runtime.integration.program_resume.is_none() {
+        errors.push(format!(
+            "{}: runtime '{}': resume.exec_into requires integration.program_resume, since only a reporting program is judged by its owner",
+            path.display(),
+            runtime.slug
+        ));
+    }
+    for name in &resume.exec_into {
+        if name.is_empty() || name.contains(['/', '\\']) {
+            errors.push(format!(
+                "{}: runtime '{}': resume.exec_into entry {name:?} must be a non-empty executable name without a path separator",
+                path.display(),
+                runtime.slug
+            ));
+        }
     }
 }
 
@@ -1356,12 +1386,13 @@ pub fn generate_catalog(descriptors: &[LocatedDescriptor]) -> Result<String, Str
             continue;
         };
         output.push_str(&format!(
-            "{:?} => Some(&RuntimeResume {{ session_argv: &{}, continue_argv: {}, fork_argv: {}, session_id_pattern: {:?} }}),\n",
+            "{:?} => Some(&RuntimeResume {{ session_argv: &{}, continue_argv: {}, fork_argv: {}, session_id_pattern: {:?}, exec_into: &{} }}),\n",
             runtime.id,
             strings(&resume.session_argv),
             option_strings(resume.continue_argv.as_deref()),
             option_strings(resume.fork_argv.as_deref()),
             resume.session_id_pattern,
+            strings(&resume.exec_into),
         ));
     }
     output.push_str("_ => None,\n}\n}\n");
@@ -2628,5 +2659,63 @@ fn main() {{
             "{}",
             String::from_utf8_lossy(&run.stderr)
         );
+    }
+
+    const EXEC_RESUME: &str =
+        "session_argv = [\"alpha\", \"--resume\", \"{session_id}\"]\nsession_id_pattern = \".*\"\n";
+
+    fn exec_into_descriptor(native: bool, exec_into: &str) -> String {
+        let text = with_resume(&format!("{EXEC_RESUME}exec_into = {exec_into}\n"));
+        if native {
+            text.replace(
+                "hook_adapter = \"none\"",
+                "hook_adapter = \"none\"\nprogram_resume = \"native\"",
+            )
+        } else {
+            text
+        }
+    }
+
+    #[test]
+    fn a_declared_exec_handoff_is_exposed_by_the_generated_catalog() {
+        let temp = tempfile::TempDir::new().unwrap();
+        write_runtime(
+            temp.path(),
+            "alpha",
+            &exec_into_descriptor(true, "[\"x-rs\"]"),
+        );
+        let descriptors = discover_and_validate(temp.path()).unwrap();
+        let generated = generate_catalog(&descriptors).unwrap();
+        assert!(generated.contains("exec_into: &[\"x-rs\"]"), "{generated}");
+        let temp = tempfile::TempDir::new().unwrap();
+        write_runtime(temp.path(), "alpha", &with_resume(EXEC_RESUME));
+        let descriptors = discover_and_validate(temp.path()).unwrap();
+        let generated = generate_catalog(&descriptors).unwrap();
+        assert!(generated.contains("exec_into: &[]"), "{generated}");
+    }
+
+    #[test]
+    fn an_exec_handoff_without_program_resume_fails_naming_the_runtime_and_the_key() {
+        let temp = tempfile::TempDir::new().unwrap();
+        write_runtime(
+            temp.path(),
+            "alpha",
+            &exec_into_descriptor(false, "[\"x-rs\"]"),
+        );
+        let error = discover_and_validate(temp.path()).unwrap_err();
+        assert!(error.contains("runtime 'alpha'"), "{error}");
+        assert!(error.contains("resume.exec_into"), "{error}");
+        assert!(error.contains("integration.program_resume"), "{error}");
+    }
+
+    #[test]
+    fn an_empty_or_pathlike_exec_handoff_name_fails_naming_the_runtime_and_the_key() {
+        for names in ["[\"\"]", "[\"lib/x-rs\"]", "[\"lib\\\\x-rs\"]"] {
+            let temp = tempfile::TempDir::new().unwrap();
+            write_runtime(temp.path(), "alpha", &exec_into_descriptor(true, names));
+            let error = discover_and_validate(temp.path()).unwrap_err();
+            assert!(error.contains("runtime 'alpha'"), "{names}: {error}");
+            assert!(error.contains("resume.exec_into entry"), "{names}: {error}");
+        }
     }
 }

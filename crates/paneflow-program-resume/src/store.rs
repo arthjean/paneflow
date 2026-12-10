@@ -1136,6 +1136,7 @@ mod tests {
             pathext: None,
             cwd: Fact::Known("/home/user".into()),
             parents: Fact::Known(vec![ParentKind::Paneflow, ParentKind::Shell]),
+            parent_programs: Vec::new(),
         };
         admitted.user = Fact::Known("1000".into());
         assert!(store.apply(

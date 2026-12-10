@@ -598,7 +598,17 @@ fn session_inspect_shows_the_owner_facts_and_no_other_environment_variable() {
         ["argv", "cwd", "executable", "parents", "path", "pathext"]
     );
     #[cfg(unix)]
-    assert_eq!(keys, ["argv", "cwd", "executable", "parents", "path"]);
+    assert_eq!(
+        keys,
+        [
+            "argv",
+            "cwd",
+            "executable",
+            "parent_programs",
+            "parents",
+            "path"
+        ]
+    );
     assert!(record["facts"]["executable"]["known"].is_string());
     assert_eq!(
         record["facts"]["path"]["known"].as_str(),
