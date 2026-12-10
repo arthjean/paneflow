@@ -10,6 +10,8 @@
 | 1.2 | 2026-12-10 | Arthur Jean | EP-001 reviewed and certified. Two defects fixed. (1) The worker reset its notified ending counts to zero whenever the host published no record (a typed key had dropped `done`) or no agent was identified yet, so the next report, which carries the host's cumulative counts, raised a second Finished or Errored notification: the worker now keeps its counts while no record is published, counts endings without an agent so a program's earlier reports are never the agent's, and takes a notification body from `msg` only while the record is in the state the notification names (US-003, US-007; `state.rs` `a_record_a_key_dropped_never_turns_the_next_report_into_another_ending`, `endings_reported_before_an_agent_is_identified_never_notify_for_it`, `a_turn_ended_before_the_scan_saw_it_never_borrows_the_next_record_message`). (2) The US-001 suite read records through the callback guard, so it could not tell a report the engine drops from one the guard drops: the records now count the reports the guard drops (`dropped_departures`), and `the_engine_passes_no_report_that_departs_from_r1` names every case that reached the callback. |
 | 1.3 | 2026-12-10 | Arthur Jean | EP-002 implemented as the public `rules` module of `crates/paneflow-program-resume` (pure: injected facts and a `FileView` trait, no I/O; tests in `tests/rules_{load,trust,detect,program}.rs`). The resume-rules page re-read on 2026-12-10 gives no revision or date and adds details R3 left out, all implemented: a command element can be a list of alternatives (program names or words); a reported prompt and anything after a bare `--` are dropped, never refused; trailing empty arguments are ignored in detection; `under` in a detect rule also matches a path relative to the working directory; on Windows a path counts as its program name ignoring case and a `PATHEXT` extension; a rule naming a path is tried before one naming the program; `program_in_dir` does not apply when a match inside the directory is the running program; a mistake in a change to a built-in leaves the whole built-in out, and a change to a built-in that `defaults: false` or `agents.restore_conversations: false` turned off is warned about and not applied. Departures: (1) the TD-02 example pairs `run` with `detect: false`, which US-009's second criterion rejects, so the round-trip test uses `detect: true`; (2) in detection an unlisted flag gives `flag_not_listed` and an argument past the rule's words gives `extra_argument`, a word that does not match gives `no_rule`; (3) Rex's second `flags_differ` case (a saved command holding a flag the rule now drops) concerns stored records and is left to the host (EP-004, EP-006). Validation: 170 tests of the crate on Windows and in WSL (Ubuntu), clippy `-D warnings` on both. |
 | 1.4 | 2026-12-10 | Arthur Jean | EP-002 reviewed and certified. Three defects fixed, each with a test that failed first. (1) `PathStyle::program_name` cut a file name at a byte offset, so a non-ASCII program name (`éaé`, a reported argv or a recorded executable) panicked on Windows in `evaluate_reported`, `evaluate_detected`, `is_shell`, `is_interpreter` and the `PATH` candidates: it now slices only on a character boundary (`rules_trust.rs` `a_program_name_that_is_not_ascii_is_judged_without_panicking`, `rules_program.rs` `shells_and_interpreters_are_named_by_their_stem`). (2) In a detect rule, `under` joined any argument Windows does not call absolute onto the working directory, so a rooted path (`\Windows\System32\config`, `/etc/x`) or a drive-relative one (`D:secret`) counted as inside `dir`: only a truly relative argument is joined now (`rules_detect.rs` `a_windows_rooted_or_drive_relative_path_is_never_under_the_working_directory`). (3) Rex's resume-rules page says a Windows path counts as its program name only when it starts with a drive letter; a UNC path matched by name and now does not (`a_windows_path_counts_as_its_program_name_only_from_a_drive_letter`). Two Rex details left open: R3's `wrapped` also exempts a parent that is the program itself (a program that restarts itself, such as Gemini CLI), which TD-04's three parent kinds cannot express, so EP-003 decides how the host classifies such a parent; and `values: 1` takes the next argument even when it starts with `-`, as R3 says, so a kept `--model --print` is trusted with `--print` as the model, safe only while the restored program parses a required value the same way. |
+| 1.5 | 2026-12-10 | Arthur Jean | EP-003 implemented, handed off at `IN_REVIEW`. Owner facts are read by `crates/paneflow-host/src/owner_facts.rs` (Windows PEB through `NtQueryInformationProcess`, Linux `/proc`, macOS `proc_pidpath` and `KERN_PROCARGS2`) and stored on each record as the EP-002 `OwnerFacts` plus `user`; a fact read after the owner's start time changed is marked unreadable and the record is kept. A parent is `paneflow` when its executable sits in the pane's `PANEFLOW_BIN_DIR` or is named `paneflow`, `paneflow-resume` or `paneflow-shim`; a parent that is the program itself (the 1.4 open question) stays `other`, left to EP-004. Departures: (1) four existing tests encoded behavior this epic replaces and were rewritten, not weakened: a report from a reused pid now keeps the earlier owner's record (US-015), two accepted reports are two durable writes and the coalescing test now covers non-record metadata (US-017), a WSL pane now gets the token (US-016), and the Windows ConPTY test and one runtime test now use a Windows `cwd`, since R2 rejects `/home/...` on Windows; (2) `attempt_started` no longer drops a record of the same pid with another start time; (3) defect found by the Linux run: `paneflow-host session inspect` escaped `argv` and `cwd` but printed the owner facts raw, so a bidi control in the owner's command line reached the terminal; every string under `facts` and `user` is now escaped. The macOS reader criterion of US-014 stays unchecked (US-032). Validation: Windows fmt, workspace clippy, 854 tests of the touched crates; WSL (Ubuntu 26.04) workspace clippy and 231 targeted tests; source hygiene and wall-clock checks. |
+| 1.6 | 2026-12-10 | Arthur Jean | EP-003 reviewed and certified. One defect fixed, with a test that failed first: an elevated host without `accept_elevated` gave its panes no token but still resumed the OSC 7577 records an earlier, non-elevated run had stored, so a command a program registered would have run elevated, against TD-09 (c) ("resumes nothing") and the "Elevated host" edge case. The host now refuses such a record with the new `ResumeRefusal::Elevated` (`elevated`), both in the restart plan and in the candidate it publishes, so the desktop shows the pane as blocked and starts a plain shell; a criterion recording it is added to US-016. Scope: only record resumes, since TD-09 (c) is about accepting reports; the catalog conversation path, which builds its command from hook session ids and which US-026 removes, is unchanged. Left open, not blocking: the 16-record cap of the store evicts its oldest record without a log line (TD-09 (g) names only the 24 KiB budget); a parent named `paneflow`, `paneflow-resume` or `paneflow-shim` counts as a Paneflow component wherever it lives, so a same-named wrapper outside `PANEFLOW_BIN_DIR` would not be `wrapped` (EP-004 may require the helper directory); and the Linux user is the owner of `/proc/<pid>`, which is root for a non-dumpable process, whose environment is unreadable anyway. Outside the epic, fixed because it turned the Linux suite red: `host::tests::a_process_named_fx_becomes_an_agent_only_once_its_title_confirms_it` (`#[cfg(unix)]`, so EP-001's Windows review never ran it) still expected the title removed by US-008 to confirm fx; it is now `a_process_named_fx_becomes_an_agent_only_once_it_reports_app_fx`, which titles the process like the agent, checks no row appears, then confirms fx with an OSC 7501 `app=fx` report; no production code changed. The macOS reader criterion of US-014 stays unchecked, deferred to US-032 as the Definition of Done allows. Validation: Windows fmt, workspace clippy, nextest of the three touched crates (841 passed), the desktop `terminal::program_resume` tests (34); WSL (Ubuntu 26.04) on a clone of `8f3ce49a` plus the epic's files, fmt, workspace clippy, nextest of the same crates (892 passed), the desktop tests (33), source hygiene and wall-clock checks. |
 
 ## Problem Statement
 
@@ -406,14 +408,14 @@ Owner facts on three OS, and every OSC 7577 rule met to the letter.
 **Dependencies:** None
 
 **Acceptance Criteria:**
-- [ ] Given an accepted report on Windows, when the record is stored, then it holds the owner's executable path
-- [ ] Given the same report, when the record is stored, then it holds the owner's `PATH` and `PATHEXT`
-- [ ] Given the same report, when the record is stored, then it holds the owner's token user SID
-- [ ] Given a report without `cwd`, when the record is stored, then its directory comes from the owner with source `owner`
-- [ ] Given an owner below the shim in a PowerShell pane, when the record is stored, then its parents read `paneflow`, `shell`
-- [ ] Given a child of the Store PowerShell, when it reports, then its environment and directory are read (A6)
-- [ ] Given an owner that exits during the read, when the record is stored, then the missing facts are marked unreadable and the record is kept
-- [ ] Given `paneflow-host session inspect`, when it prints a record, then the facts appear and no environment variable other than `PATH` and `PATHEXT` does
+- [x] Given an accepted report on Windows, when the record is stored, then it holds the owner's executable path
+- [x] Given the same report, when the record is stored, then it holds the owner's `PATH` and `PATHEXT`
+- [x] Given the same report, when the record is stored, then it holds the owner's token user SID
+- [x] Given a report without `cwd`, when the record is stored, then its directory comes from the owner with source `owner`
+- [x] Given an owner below the shim in a PowerShell pane, when the record is stored, then its parents read `paneflow`, `shell`
+- [x] Given a child of the Store PowerShell, when it reports, then its environment and directory are read (A6)
+- [x] Given an owner that exits during the read, when the record is stored, then the missing facts are marked unreadable and the record is kept
+- [x] Given `paneflow-host session inspect`, when it prints a record, then the facts appear and no environment variable other than `PATH` and `PATHEXT` does
 
 #### US-014: Owner facts on Linux and macOS
 **Description:** As a maintainer, I want the same facts read on Linux and macOS so that rules hold on every OS.
@@ -422,10 +424,10 @@ Owner facts on three OS, and every OSC 7577 rule met to the letter.
 **Dependencies:** Blocked by US-013
 
 **Acceptance Criteria:**
-- [ ] Given an accepted report on Linux (WSL), when the record is stored, then it holds the `/proc` executable, `PATH`, directory and uid
-- [ ] Given an owner below `sudo` on Linux, when the record is stored, then that parent reads `other`
-- [ ] Given the macOS readers, when their unit tests run on `aarch64-apple-darwin`, then each reads its own process's executable, `PATH`, directory and uid (deferred to US-032)
-- [ ] Given a process of another user on Linux, when its environment is read, then the fact is unreadable and nothing panics
+- [x] Given an accepted report on Linux (WSL), when the record is stored, then it holds the `/proc` executable, `PATH`, directory and uid
+- [x] Given an owner below `sudo` on Linux, when the record is stored, then that parent reads `other` (proven where the kind is decided, `owner_facts::parent_kind` and `parents_of` in WSL; no test runs a real `sudo`, which needs a password)
+- [ ] Given the macOS readers, when their unit tests run on `aarch64-apple-darwin`, then each reads its own process's executable, `PATH`, directory and uid (deferred to US-032) Unchecked: macOS code cannot build on Windows.
+- [x] Given a process of another user on Linux, when its environment is read, then the fact is unreadable and nothing panics
 
 #### US-015: Reports and owners to the letter
 **Description:** As a maintainer, I want paths, owners and users judged as R2 states so that no OS-specific shortcut decides.
@@ -434,12 +436,12 @@ Owner facts on three OS, and every OSC 7577 rule met to the letter.
 **Dependencies:** None
 
 **Acceptance Criteria:**
-- [ ] Given `foo\bar` as `argv[0]` on Linux, when it is parsed, then the report is rejected
-- [ ] Given `C:code` as `argv[0]` on Linux, when it is parsed, then the report is rejected
-- [ ] Given `/code` as `argv[0]` on Windows, when it is parsed, then the report is rejected
-- [ ] Given `/C:/x` or `\code` as `cwd` on Windows, when it is parsed, then the report is rejected
-- [ ] Given `\\server\share\x` as `cwd` on Windows, when it is parsed, then it is accepted
-- [ ] Given a record owned by pid 4242 started at T1, when a report from pid 4242 started at T2 arrives, then the first record is neither replaced nor removed
+- [x] Given `foo\bar` as `argv[0]` on Linux, when it is parsed, then the report is rejected
+- [x] Given `C:code` as `argv[0]` on Linux, when it is parsed, then the report is rejected
+- [x] Given `/code` as `argv[0]` on Windows, when it is parsed, then the report is rejected
+- [x] Given `/C:/x` or `\code` as `cwd` on Windows, when it is parsed, then the report is rejected
+- [x] Given `\\server\share\x` as `cwd` on Windows, when it is parsed, then it is accepted
+- [x] Given a record owned by pid 4242 started at T1, when a report from pid 4242 started at T2 arrives, then the first record is neither replaced nor removed
 
 #### US-016: Token boundaries
 **Description:** As a user, I want the token in every pane that may use it and in none that should not so that no other system or elevated shell can register commands.
@@ -448,13 +450,14 @@ Owner facts on three OS, and every OSC 7577 rule met to the letter.
 **Dependencies:** None
 
 **Acceptance Criteria:**
-- [ ] Given a WSL pane, when it spawns, then `wsl.exe` has `OSC7577_TOKEN`
-- [ ] Given the same pane, when `echo $OSC7577_TOKEN` runs inside Linux, then it prints an empty line
-- [ ] Given an inherited `WSLENV` of `FOO/u:OSC7577_TOKEN`, when a WSL pane spawns, then its `WSLENV` is `FOO/u`
-- [ ] Given a host with an elevated token on Windows, when a pane spawns, then it has no token
-- [ ] Given the same host, when an OSC 7577 report arrives in a pane, then no record is stored
-- [ ] Given the same host with `terminal.program_resume.accept_elevated: true`, when a pane spawns, then it has a token
-- [ ] Given the uid-0 check fed uid 0 on Linux, when a pane spawns, then it has no token
+- [x] Given a WSL pane, when it spawns, then `wsl.exe` has `OSC7577_TOKEN`
+- [x] Given the same pane, when `echo $OSC7577_TOKEN` runs inside Linux, then it prints an empty line
+- [x] Given an inherited `WSLENV` of `FOO/u:OSC7577_TOKEN`, when a WSL pane spawns, then its `WSLENV` is `FOO/u` (the desktop hands the inherited `WSLENV` to the host in the spawn environment; the host strips every token entry from the final environment, whatever its source)
+- [x] Given a host with an elevated token on Windows, when a pane spawns, then it has no token
+- [x] Given the same host, when an OSC 7577 report arrives in a pane, then no record is stored (a pane spawned without a token has no report origin, so the runtime drops every report before ingestion)
+- [x] Given the same host with `terminal.program_resume.accept_elevated: true`, when a pane spawns, then it has a token
+- [x] Given the uid-0 check fed uid 0 on Linux, when a pane spawns, then it has no token
+- [x] Given the same elevated host and a record stored by an earlier run, when the desktop restores or a restart names the record, then it is refused with `elevated` and the pane is a plain shell, unless `accept_elevated` is `true` (added at review: TD-09 (c) says an elevated host "resumes nothing", which no criterion carried; `resume_tests.rs` `an_elevated_host_resumes_no_reported_record_unless_accept_elevated_is_set`, `program_resume_tests.rs` `a_blocked_summary_blocks_the_pane_and_requests_nothing`)
 
 #### US-017: Record changes are durable at once, and evictions are logged
 **Description:** As a user, I want every record change saved before the next one so that a crash loses no report (R2).
@@ -463,10 +466,10 @@ Owner facts on three OS, and every OSC 7577 rule met to the letter.
 **Dependencies:** None
 
 **Acceptance Criteria:**
-- [ ] Given an accepted report, when the next report is processed, then the manifest on disk already holds the first record
-- [ ] Given a metadata change that is not a record, when it occurs, then it keeps the 250 ms coalescing
-- [ ] Given records past the 24 KiB store budget, when one is evicted, then one log line names its program and not its command
-- [ ] Given a pane whose start time cannot be read, when a report is dropped, then one log line says so
+- [x] Given an accepted report, when the next report is processed, then the manifest on disk already holds the first record
+- [x] Given a metadata change that is not a record, when it occurs, then it keeps the 250 ms coalescing
+- [x] Given records past the 24 KiB store budget, when one is evicted, then one log line names its program and not its command
+- [x] Given a pane whose start time cannot be read, when a report is dropped, then one log line says so (the notice is taken once per pane at the drop site; no test makes a live start time unreadable)
 
 ---
 

@@ -25,10 +25,10 @@
     {
       "id": "EP-003",
       "title": "The host holds what the rules need",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "stories_total": 5,
-      "stories_done": 0
+      "stories_done": 5
     },
     {
       "id": "EP-004",
@@ -214,58 +214,58 @@
       "id": "US-013",
       "title": "Owner facts on Windows, stored and inspectable",
       "epic": "EP-003",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-10",
+      "completed_at": "2026-12-10",
+      "reviewed_at": "2026-12-10"
     },
     {
       "id": "US-014",
       "title": "Owner facts on Linux and macOS",
       "epic": "EP-003",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [
         "US-013"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-10",
+      "completed_at": "2026-12-10",
+      "reviewed_at": "2026-12-10"
     },
     {
       "id": "US-015",
       "title": "Reports and owners to the letter",
       "epic": "EP-003",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-10",
+      "completed_at": "2026-12-10",
+      "reviewed_at": "2026-12-10"
     },
     {
       "id": "US-016",
       "title": "Token boundaries",
       "epic": "EP-003",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-10",
+      "completed_at": "2026-12-10",
+      "reviewed_at": "2026-12-10"
     },
     {
       "id": "US-017",
       "title": "Record changes are durable at once, and evictions are logged",
       "epic": "EP-003",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P1",
       "blocked_by": [],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-10",
+      "completed_at": "2026-12-10",
+      "reviewed_at": "2026-12-10"
     },
     {
       "id": "US-018",
