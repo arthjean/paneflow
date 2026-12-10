@@ -395,7 +395,7 @@ pub(crate) fn read_sessions_for_cwd_with_omitted(
             crate::command_sessions::read_gemini_sessions_for_cwd(agent, cwd)
         }
         RuntimeSessionReader::Grok => {
-            crate::command_sessions::read_grok_sessions_for_cwd(agent, cwd)
+            crate::grok_sessions::read_sessions_for_cwd_with_omitted(agent, cwd)
         }
         RuntimeSessionReader::Fx => crate::command_sessions::read_fx_sessions_for_cwd(agent, cwd),
     }

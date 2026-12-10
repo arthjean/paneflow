@@ -45,6 +45,7 @@ use paneflow_git::command as git_command;
 mod git_command_tests;
 #[cfg(test)]
 use paneflow_git::fixture as git_fixture;
+mod grok_sessions;
 mod host_bootstrap;
 mod ipc;
 mod ipc_events;
