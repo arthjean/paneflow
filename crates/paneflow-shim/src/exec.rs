@@ -18,6 +18,7 @@ pub(crate) fn run_real(
     args: &[OsString],
     chain: &Chain,
     reports: bool,
+    typed_argv: Option<String>,
 ) -> (ExitCode, Option<i32>) {
     let mut cmd = std::process::Command::new(path);
     cmd.args(args)
@@ -33,6 +34,10 @@ pub(crate) fn run_real(
     if !paneflow_agent_config::keeps_program_resume_token(tool) {
         cmd.env_remove(PROGRAM_RESUME_TOKEN_ENV);
     }
+    match typed_argv {
+        Some(argv) => cmd.env(paneflow_agent_config::agent_argv::AGENT_ARGV_ENV, argv),
+        None => cmd.env_remove(paneflow_agent_config::agent_argv::AGENT_ARGV_ENV),
+    };
 
     #[cfg(unix)]
     unsafe {

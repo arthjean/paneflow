@@ -425,6 +425,65 @@ fn a_lost_pane_restarts_with_its_record_and_the_trusted_program_starts() {
 }
 
 #[test]
+fn a_pane_following_its_host_when_the_host_dies_ends_with_its_record_to_resume() {
+    use crate::terminal::ghostty_session::{GhosttySession, GhosttyUiEvent};
+    use crate::terminal::types::TerminalWindowSize;
+
+    let mut bench = Bench::new();
+    let session = bench.create_bash();
+    let script = bench.script();
+    let record = bench.report(&session, &[DUMP, script.as_str(), "-n", "two words"]);
+
+    let hello = ClientHello::local("paneflow-desktop-test");
+    let mut client = wait_for("the host answering the follower", || {
+        HostClient::connect(&bench.endpoint, &hello).ok()
+    });
+    let generation = client.inspect(&session).unwrap().manifest.generation;
+    let attached = client.attach(&session, Some(generation)).unwrap();
+    let (attachment, checkpoint) = HostAttachment::from_checkpoint(
+        bench.endpoint.clone(),
+        hello,
+        session.clone(),
+        attached.host_instance,
+        attached.checkpoint,
+    );
+    let (mirror, pending, mut events) =
+        GhosttySession::pending(TerminalWindowSize::new(200, 50, 8, 16));
+    mirror
+        .start_attached(pending, attachment, checkpoint, 1_000)
+        .unwrap();
+    mirror.promote();
+    drop(client);
+
+    bench.lose_the_host();
+    let end = wait_for("the follower ending its pane", || {
+        while let Ok(event) = events.try_recv() {
+            if let GhosttyUiEvent::HostLink(HostLinkState::Ended(end)) = event {
+                return Some(end);
+            }
+        }
+        None
+    });
+    assert!(end.kind.lost_by_the_host(), "{:?}", end.kind);
+    assert_eq!(
+        end.resume_candidate().map(|candidate| candidate.record),
+        Some(record),
+        "a pane whose host died while it followed comes back through its record"
+    );
+    assert_eq!(
+        restore_state(policy("on"), &end)
+            .restart_request()
+            .and_then(|request| request.record),
+        Some(record)
+    );
+    let Some((SessionIntent::Restart { expected: Some(_) }, false)) = end.restore_recovery(None)
+    else {
+        panic!("{:?} restarts under the same id", end.kind);
+    };
+    mirror.shutdown();
+}
+
+#[test]
 fn an_untrusted_record_is_refused_by_the_host_and_the_pane_shows_no_banner_state() {
     let mut bench = Bench::new();
     let session = bench.create_bash();

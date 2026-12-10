@@ -68,6 +68,8 @@ pub enum RuntimeProgramResume {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RuntimeProgramResumeHookConfig {
     Antigravity,
+    Claude,
+    Codex,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -75,6 +77,7 @@ pub struct RuntimeProgramResumeHook {
     pub config: RuntimeProgramResumeHookConfig,
     pub events: &'static [&'static str],
     pub session_id_field: &'static str,
+    pub ignored_cwds: &'static [&'static str],
 }
 
 pub const SESSION_ID_PLACEHOLDER: &str = "{session_id}";
@@ -85,7 +88,6 @@ pub struct RuntimeResume {
     pub continue_argv: Option<&'static [&'static str]>,
     pub fork_argv: Option<&'static [&'static str]>,
     pub session_id_pattern: &'static str,
-    pub failure_markers: &'static [&'static str],
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -453,9 +455,12 @@ mod tests {
             .iter()
             .find(|rule| rule.name == "codex")
             .expect("codex rule");
-        assert_eq!(
-            codex.spec,
-            r#"{"command":["codex","-c","check_for_update_on_startup=false","resume",{"match":"uuid"}]}"#
+        assert!(
+            codex.spec.starts_with(
+                r#"{"command":["codex","-c","check_for_update_on_startup=false","resume",{"match":"uuid"}],"flags":{"#
+            ),
+            "{}",
+            codex.spec
         );
     }
 
@@ -478,7 +483,6 @@ mod tests {
                 r#"{"command":["fx","--resume",{"match":"name"}]}"#,
             ]
         );
-        assert_eq!(resume.failure_markers, ["fx: saved session not found."]);
         assert!(keeps_program_resume_token("fx"));
         let pattern = regex::Regex::new(resume.session_id_pattern).expect("pattern");
         for id in [
@@ -697,13 +701,6 @@ mod tests {
             resume.fork_argv,
             Some(&["grok", "--resume", SESSION_ID_PLACEHOLDER, "--fork-session"][..])
         );
-        assert_eq!(
-            resume.failure_markers,
-            [
-                "No saved copy of session",
-                "No session found for current directory"
-            ]
-        );
         let pattern = regex::Regex::new(resume.session_id_pattern).expect("pattern");
         for id in [
             "01a256a2-dd66-7080-8100-6db67b2217f8",
@@ -717,40 +714,19 @@ mod tests {
     }
 
     #[test]
-    fn captured_resume_failures_contain_a_declared_marker_and_normal_screens_do_not() {
+    fn no_runtime_keeps_a_captured_resume_failure() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("..")
             .join("..")
             .join("runtimes");
-        for slug in ["claude-code", "codex"] {
-            let runtime = runtime_by_slug(slug).expect("runtime");
-            let resume = runtime_resume(runtime.id).expect("resume");
-            assert!(!resume.failure_markers.is_empty(), "{slug}");
-            let fixtures = root.join(slug).join("fixtures");
-            let failure = std::fs::read_to_string(fixtures.join("resume-failure.txt"))
-                .expect("resume failure fixture");
+        for runtime in RUNTIMES {
+            let fixtures = root.join(runtime.slug).join("fixtures");
             assert!(
-                resume
-                    .failure_markers
-                    .iter()
-                    .any(|marker| failure.contains(marker)),
-                "{slug} resume failure fixture"
+                !fixtures.join("resume-failure.txt").exists(),
+                "{}",
+                runtime.slug
             );
-            let mut normal_screens = 0;
-            for entry in std::fs::read_dir(fixtures.join("screens")).expect("screen corpus") {
-                let path = entry.expect("corpus entry").path();
-                let screen = std::fs::read_to_string(&path).expect("capture");
-                normal_screens += 1;
-                assert!(
-                    !resume
-                        .failure_markers
-                        .iter()
-                        .any(|marker| screen.contains(marker)),
-                    "{slug} {} false positive",
-                    path.display()
-                );
-            }
-            assert!(normal_screens >= 3, "{slug} corpus");
+            assert!(!fixtures.join("screens").exists(), "{}", runtime.slug);
         }
     }
 }

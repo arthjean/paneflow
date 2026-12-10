@@ -914,15 +914,18 @@ fn end_from_host(client: &mut HostClient, attachment: &HostAttachment) -> HostLi
     match client.inspect(&attachment.session) {
         Ok(summary) => {
             let generation = summary.manifest.generation;
+            let candidate = summary.resume_candidate.clone();
             if generation != attachment.generation {
-                return HostLinkEnd::from_reconnection(summary.reconnection(&owner), generation);
+                return HostLinkEnd::from_reconnection(summary.reconnection(&owner), generation)
+                    .with_resume_candidate(candidate);
             }
             match summary.reconnection(&owner) {
                 paneflow_host::SessionReconnection::Live
                 | paneflow_host::SessionReconnection::Starting => HostLinkEnd::attach_refused(
                     "The local host stopped streaming this session.".to_string(),
                 ),
-                other => HostLinkEnd::from_reconnection(other, generation),
+                other => HostLinkEnd::from_reconnection(other, generation)
+                    .with_resume_candidate(candidate),
             }
         }
         Err(error) if error.code() == Some(paneflow_host::protocol::ERR_SESSION_NOT_FOUND) => {
@@ -976,7 +979,7 @@ fn follow_host_output(
             }
         };
         if client.identity().host_instance != attachment.host_instance {
-            finish_host_link(&link, &mailbox, HostLinkEnd::host_replaced());
+            finish_host_link(&link, &mailbox, end_from_host(&mut client, &attachment));
             return;
         }
         if need_checkpoint {

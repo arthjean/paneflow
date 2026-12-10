@@ -4,10 +4,10 @@ use std::io::{Read, Write};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use paneflow_agent_config::{
-    runtime_by_slug, runtime_resume, RuntimeProgramResume, SESSION_ID_PLACEHOLDER,
-};
+use paneflow_agent_config::agent_argv::{decode_agent_argv, AGENT_ARGV_ENV};
+use paneflow_agent_config::{runtime_by_slug, RuntimeProgramResume, RUNTIME_TRUST_RULES};
 use paneflow_peer::{Ancestor, LeaderStamp, Lineage, LineageReader};
+use paneflow_program_resume::rules::{FlagValues, PathStyle, Rule, Word};
 use paneflow_program_resume::{osc_sequence, signed_body, Action, Report, Token};
 use serde_json::Value;
 
@@ -32,6 +32,9 @@ enum Skip {
     UnreadablePayload,
     NoSessionId,
     InvalidSessionId,
+    NoTrustRule,
+    SessionIdRefused,
+    IgnoredCwd(String),
 }
 
 impl fmt::Display for Skip {
@@ -58,6 +61,14 @@ impl fmt::Display for Skip {
             Self::InvalidSessionId => {
                 formatter.write_str("the payload session id is empty or has a control character")
             }
+            Self::NoTrustRule => formatter.write_str("the runtime declares no trust rule here"),
+            Self::SessionIdRefused => {
+                formatter.write_str("the payload session id does not fit the trust rule")
+            }
+            Self::IgnoredCwd(cwd) => write!(
+                formatter,
+                "the session runs in {cwd}, a directory the runtime keeps for its own sessions"
+            ),
         }
     }
 }
@@ -67,6 +78,9 @@ struct Inputs<'a> {
     pub token: Option<&'a str>,
     pub shim_pid: Option<&'a str>,
     pub payload: Option<&'a [u8]>,
+    pub agent_argv: Option<&'a str>,
+    pub home: Option<&'a str>,
+    pub variable: fn(&str) -> Option<String>,
     pub now_secs: u64,
 }
 
@@ -104,7 +118,7 @@ fn sequence(inputs: &Inputs<'_>, processes: &impl Processes) -> Result<String, S
     let hook = runtime
         .program_resume_hook
         .ok_or_else(|| Skip::UnknownRuntime(slug.to_owned()))?;
-    let resume = runtime_resume(runtime.id).ok_or_else(|| Skip::UnknownRuntime(slug.to_owned()))?;
+    let rule = first_trust_rule(runtime.id).ok_or(Skip::NoTrustRule)?;
     let token = Token::new(inputs.token.ok_or(Skip::NoToken)?).map_err(|_| Skip::InvalidToken)?;
     let shim = inputs
         .shim_pid
@@ -139,22 +153,23 @@ fn sequence(inputs: &Inputs<'_>, processes: &impl Processes) -> Result<String, S
     if session_id.is_empty() || session_id.chars().any(char::is_control) {
         return Err(Skip::InvalidSessionId);
     }
-    let argv = resume
-        .session_argv
-        .iter()
-        .map(|element| {
-            if *element == SESSION_ID_PLACEHOLDER {
-                session_id.to_owned()
-            } else {
-                (*element).to_owned()
-            }
-        })
-        .collect();
+    let mut argv = rule_command(&rule, session_id, inputs.home).ok_or(Skip::SessionIdRefused)?;
+    if let Some(typed) = inputs.agent_argv.and_then(decode_agent_argv) {
+        argv.extend(typed_flags(&rule, &typed));
+    }
     let cwd = payload
         .get("cwd")
         .and_then(Value::as_str)
         .filter(|cwd| Path::new(cwd).is_absolute() && !cwd.chars().any(char::is_control))
         .map(str::to_owned);
+    if let Some(cwd) = cwd.as_deref().filter(|cwd| {
+        hook.ignored_cwds
+            .iter()
+            .filter_map(|entry| anchored_directory(entry, inputs))
+            .any(|dir| PathStyle::host().is_at_or_inside(&dir, cwd))
+    }) {
+        return Err(Skip::IgnoredCwd(cwd.to_owned()));
+    }
     let report = Report {
         pid: owner.pid,
         time: inputs.now_secs,
@@ -164,20 +179,91 @@ fn sequence(inputs: &Inputs<'_>, processes: &impl Processes) -> Result<String, S
     Ok(osc_sequence(&signed_body(&report, &token)))
 }
 
+fn anchored_directory(entry: &str, inputs: &Inputs<'_>) -> Option<String> {
+    let style = PathStyle::host();
+    if entry.starts_with("~/") {
+        return style.expand_home(entry, inputs.home);
+    }
+    let (name, rest) = entry.strip_prefix('$')?.split_once('/')?;
+    let base = (inputs.variable)(name)?;
+    Some(style.join(&base, rest))
+}
+
+fn first_trust_rule(runtime_id: &str) -> Option<Rule> {
+    let builtin = RUNTIME_TRUST_RULES
+        .iter()
+        .find(|rule| rule.runtime_id == runtime_id && rule.supports_current_platform())?;
+    let spec = serde_json::from_str(builtin.spec).ok()?;
+    Rule::from_json(builtin.name, &spec, builtin.name, PathStyle::host()).ok()
+}
+
+fn rule_command(rule: &Rule, session_id: &str, home: Option<&str>) -> Option<Vec<String>> {
+    rule.command
+        .iter()
+        .map(|word| match word {
+            Word::Literal(words) => words.first().cloned(),
+            Word::Match(matcher) => matcher
+                .matches(session_id, PathStyle::host(), home)
+                .then(|| session_id.to_owned()),
+        })
+        .collect()
+}
+
+fn typed_flags(rule: &Rule, typed: &[String]) -> Vec<String> {
+    let mut flags = Vec::new();
+    let mut arguments = typed.iter().skip(1).peekable();
+    while let Some(argument) = arguments.next() {
+        if argument == "--" {
+            break;
+        }
+        if !argument.starts_with('-') || argument == "-" {
+            continue;
+        }
+        flags.push(argument.clone());
+        if argument.starts_with("--") && argument.contains('=') {
+            continue;
+        }
+        let values = rule
+            .flag(argument)
+            .map_or(FlagValues::None, |flag| flag.values);
+        match values {
+            FlagValues::None => {}
+            FlagValues::One => flags.extend(arguments.next().cloned()),
+            FlagValues::Optional => {
+                if let Some(value) = arguments.next_if(|value| !value.starts_with('-')) {
+                    flags.push(value.clone());
+                }
+            }
+            FlagValues::Many => {
+                while let Some(value) = arguments.next_if(|value| !value.starts_with('-')) {
+                    flags.push(value.clone());
+                }
+            }
+        }
+    }
+    flags
+}
+
 pub(crate) fn run(slug: Option<&OsStr>) {
     let token = std::env::var(TOKEN_ENV).ok();
     let shim_pid = std::env::var(SHIM_PID_ENV).ok();
+    let agent_argv = std::env::var(AGENT_ARGV_ENV).ok();
+    let home = home_dir();
     let payload = token.as_ref().and_then(|_| read_payload());
     let inputs = Inputs {
         slug,
         token: token.as_deref(),
         shim_pid: shim_pid.as_deref(),
         payload: payload.as_deref(),
+        agent_argv: agent_argv.as_deref(),
+        home: home.as_deref(),
+        variable: |name| std::env::var(name).ok().filter(|value| !value.is_empty()),
         now_secs: now_secs(),
     };
     match sequence(&inputs, &LiveProcesses) {
         Ok(report) => {
-            if let Err(error) = write_to_terminal(&report) {
+            let shim = shim_pid.as_deref().and_then(|pid| pid.parse().ok());
+            if let Err(error) = write_to_terminal(&report, shim) {
                 diagnose(format_args!(
                     "program-resume: terminal write failed: {error}"
                 ));
@@ -185,6 +271,11 @@ pub(crate) fn run(slug: Option<&OsStr>) {
         }
         Err(skip) => diagnose(format_args!("program-resume: no report: {skip}")),
     }
+}
+
+fn home_dir() -> Option<String> {
+    let variable = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    std::env::var(variable).ok().filter(|home| !home.is_empty())
 }
 
 fn read_payload() -> Option<Vec<u8>> {
@@ -245,8 +336,8 @@ fn now_secs() -> u64 {
         .map_or(0, |elapsed| elapsed.as_secs())
 }
 
-fn write_to_terminal(sequence: &str) -> std::io::Result<()> {
-    let mut terminal = open_terminal()?;
+fn write_to_terminal(sequence: &str, shim: Option<u32>) -> std::io::Result<()> {
+    let mut terminal = open_terminal(shim)?;
     let written = terminal.write(sequence.as_bytes())?;
     if written == sequence.len() {
         Ok(())
@@ -259,7 +350,7 @@ fn write_to_terminal(sequence: &str) -> std::io::Result<()> {
 }
 
 #[cfg(unix)]
-fn open_terminal() -> std::io::Result<std::fs::File> {
+fn open_terminal(_shim: Option<u32>) -> std::io::Result<std::fs::File> {
     use std::os::unix::fs::OpenOptionsExt;
     std::fs::OpenOptions::new()
         .write(true)
@@ -268,12 +359,31 @@ fn open_terminal() -> std::io::Result<std::fs::File> {
 }
 
 #[cfg(windows)]
-fn open_terminal() -> std::io::Result<std::fs::File> {
+fn open_terminal(shim: Option<u32>) -> std::io::Result<std::fs::File> {
+    if let Some(shim) = shim {
+        attach_console_of(shim)?;
+    }
     std::fs::OpenOptions::new().write(true).open("CONOUT$")
 }
 
+#[cfg(windows)]
+fn attach_console_of(pid: u32) -> std::io::Result<()> {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn FreeConsole() -> i32;
+        fn AttachConsole(process_id: u32) -> i32;
+    }
+    unsafe {
+        FreeConsole();
+    }
+    if unsafe { AttachConsole(pid) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 #[cfg(not(any(unix, windows)))]
-fn open_terminal() -> std::io::Result<std::fs::File> {
+fn open_terminal(_shim: Option<u32>) -> std::io::Result<std::fs::File> {
     Err(std::io::Error::new(
         std::io::ErrorKind::Unsupported,
         "no terminal device on this operating system",
@@ -350,6 +460,9 @@ mod tests {
                 token: Some(TOKEN),
                 shim_pid: Some("40"),
                 payload: Some(payload),
+                agent_argv: None,
+                home: None,
+                variable: |_| None,
                 now_secs: NOW,
             },
             processes,
@@ -474,6 +587,9 @@ mod tests {
             token: Some(TOKEN),
             shim_pid,
             payload: Some(&body),
+            agent_argv: None,
+            home: None,
+            variable: |_| None,
             now_secs: NOW,
         };
         assert_eq!(sequence(&base(None), &agy()), Err(Skip::NoShim));
@@ -503,6 +619,9 @@ mod tests {
             token,
             shim_pid: Some("40"),
             payload: Some(&body),
+            agent_argv: None,
+            home: None,
+            variable: |_| None,
             now_secs: NOW,
         };
         assert_eq!(
@@ -520,6 +639,278 @@ mod tests {
         assert_eq!(
             sequence(&with("pi", Some(TOKEN)), &agy()),
             Err(Skip::UnknownRuntime("pi".into()))
+        );
+    }
+
+    const CLAUDE: u32 = 51;
+
+    fn claude() -> Fake {
+        chain_with_owner(process(CLAUDE, "claude", "/opt/claude/bin/claude"))
+    }
+
+    fn claude_report(agent_argv: Option<&str>, session_id: &str) -> Result<String, Skip> {
+        let body = payload(serde_json::json!({"session_id": session_id}));
+        sequence(
+            &Inputs {
+                slug: Some(OsStr::new("claude-code")),
+                token: Some(TOKEN),
+                shim_pid: Some("40"),
+                payload: Some(&body),
+                agent_argv,
+                home: None,
+                variable: |_| None,
+                now_secs: NOW,
+            },
+            &claude(),
+        )
+    }
+
+    fn typed(argv: &[&str]) -> String {
+        paneflow_agent_config::agent_argv::encode_agent_argv(argv).unwrap()
+    }
+
+    fn reported_argv(sequence: &str) -> Vec<String> {
+        match report_of(sequence).action {
+            Action::Argv(argv) => argv,
+            Action::Clear => panic!("a clear report"),
+        }
+    }
+
+    fn verdict(argv: &[String]) -> paneflow_program_resume::rules::Verdict {
+        let rule = first_trust_rule("com.anthropic.claude-code").unwrap();
+        paneflow_program_resume::rules::evaluate_reported(
+            &[rule],
+            argv,
+            &paneflow_program_resume::rules::EvaluationContext::new(PathStyle::host()),
+        )
+    }
+
+    #[test]
+    fn a_claude_report_is_the_rule_command_and_the_flags_the_user_typed() {
+        let sequence =
+            claude_report(Some(&typed(&["claude", "--model", "opus", "fix it"])), UUID).unwrap();
+        assert_eq!(report_of(&sequence).pid, CLAUDE);
+        let argv = reported_argv(&sequence);
+        assert_eq!(argv, ["claude", "--resume", UUID, "--model", "opus"]);
+        assert_eq!(verdict(&argv).command(), Some(&argv[..]));
+    }
+
+    #[test]
+    fn an_unlisted_flag_is_reported_alone_and_leaves_the_record_untrusted() {
+        let argv = reported_argv(
+            &claude_report(Some(&typed(&["claude", "--foo", "bar", "--verbose"])), UUID).unwrap(),
+        );
+        assert_eq!(argv, ["claude", "--resume", UUID, "--foo", "--verbose"]);
+        assert_eq!(
+            verdict(&argv).reason(),
+            Some(paneflow_program_resume::rules::UntrustedReason::FlagNotListed)
+        );
+    }
+
+    #[test]
+    fn a_dropped_flag_is_reported_with_its_values_and_left_out_of_the_rebuilt_command() {
+        let argv = reported_argv(
+            &claude_report(
+                Some(&typed(&[
+                    "claude",
+                    "--add-dir",
+                    "x",
+                    "y",
+                    "--model=opus",
+                    "-p",
+                    "--",
+                    "--version",
+                ])),
+                UUID,
+            )
+            .unwrap(),
+        );
+        assert_eq!(
+            argv,
+            [
+                "claude",
+                "--resume",
+                UUID,
+                "--add-dir",
+                "x",
+                "y",
+                "--model=opus",
+                "-p"
+            ]
+        );
+        let without_print = &argv[..argv.len() - 1];
+        assert_eq!(
+            verdict(without_print).command(),
+            Some(&["claude", "--resume", UUID, "--model=opus"].map(String::from)[..])
+        );
+        assert_eq!(
+            verdict(&argv).reason(),
+            Some(paneflow_program_resume::rules::UntrustedReason::FlagRefused)
+        );
+    }
+
+    #[test]
+    fn a_missing_or_malformed_agent_argv_reports_the_rule_command_alone() {
+        for agent_argv in [None, Some(""), Some("not base64!"), Some("AA")] {
+            let argv = reported_argv(&claude_report(agent_argv, UUID).unwrap());
+            assert_eq!(argv, ["claude", "--resume", UUID], "{agent_argv:?}");
+        }
+    }
+
+    #[test]
+    fn a_session_id_the_rule_matcher_refuses_writes_nothing() {
+        for id in [
+            "not-a-uuid",
+            "-89169f59-ed6b-4397-b314-c3cea259fb35",
+            "89169f59",
+        ] {
+            assert_eq!(
+                claude_report(Some(&typed(&["claude"])), id),
+                Err(Skip::SessionIdRefused),
+                "{id}"
+            );
+        }
+    }
+
+    fn codex_sequence(
+        agent_argv: &str,
+        cwd: &str,
+        variable: fn(&str) -> Option<String>,
+    ) -> Result<String, Skip> {
+        let body = payload(serde_json::json!({"session_id": UUID, "cwd": cwd}));
+        let processes = chain_with_owner(process(CLAUDE, "codex", "/opt/codex/bin/codex"));
+        sequence(
+            &Inputs {
+                slug: Some(OsStr::new("codex")),
+                token: Some(TOKEN),
+                shim_pid: Some("40"),
+                payload: Some(&body),
+                agent_argv: Some(agent_argv),
+                home: Some(USER_HOME),
+                variable,
+                now_secs: NOW,
+            },
+            &processes,
+        )
+    }
+
+    fn codex_report(agent_argv: &str) -> Vec<String> {
+        reported_argv(&codex_sequence(agent_argv, PROJECT, |_| None).unwrap())
+    }
+
+    const USER_HOME: &str = if cfg!(windows) {
+        r"C:\Users\u"
+    } else {
+        "/home/u"
+    };
+
+    const PROJECT: &str = if cfg!(windows) {
+        r"C:\Users\u\src\app"
+    } else {
+        "/home/u/src/app"
+    };
+
+    #[test]
+    fn a_session_codex_starts_in_its_memories_directory_writes_no_report() {
+        let memories = if cfg!(windows) {
+            r"C:\Users\U\.codex\Memories"
+        } else {
+            "/home/u/.codex/memories"
+        };
+        assert_eq!(
+            codex_sequence(&typed(&["codex"]), memories, |_| None),
+            Err(Skip::IgnoredCwd(memories.to_owned()))
+        );
+        let relocated = if cfg!(windows) {
+            r"D:\codex-home\memories\rollouts"
+        } else {
+            "/srv/codex-home/memories/rollouts"
+        };
+        let codex_home = |name: &str| {
+            (name == "CODEX_HOME").then(|| {
+                if cfg!(windows) {
+                    r"D:\codex-home".to_owned()
+                } else {
+                    "/srv/codex-home".to_owned()
+                }
+            })
+        };
+        assert_eq!(
+            codex_sequence(&typed(&["codex"]), relocated, codex_home),
+            Err(Skip::IgnoredCwd(relocated.to_owned()))
+        );
+        assert!(codex_sequence(&typed(&["codex"]), relocated, |_| None).is_ok());
+        let sibling = if cfg!(windows) {
+            r"C:\Users\u\.codex\memories-archive"
+        } else {
+            "/home/u/.codex/memories-archive"
+        };
+        assert!(codex_sequence(&typed(&["codex"]), sibling, |_| None).is_ok());
+    }
+
+    #[test]
+    fn a_codex_report_is_its_rule_command_with_the_session() {
+        assert_eq!(
+            codex_report(&typed(&["codex", "fix it"])),
+            [
+                "codex",
+                "-c",
+                "check_for_update_on_startup=false",
+                "resume",
+                UUID
+            ]
+        );
+    }
+
+    #[test]
+    fn a_codex_typed_with_a_model_and_a_sandbox_resumes_with_its_model_only() {
+        let argv = codex_report(&typed(&[
+            "codex",
+            "-m",
+            "gpt-5.5",
+            "-s",
+            "read-only",
+            "-c",
+            "model_reasoning_effort=high",
+            "fix it",
+        ]));
+        assert_eq!(
+            argv,
+            [
+                "codex",
+                "-c",
+                "check_for_update_on_startup=false",
+                "resume",
+                UUID,
+                "-m",
+                "gpt-5.5",
+                "-s",
+                "read-only",
+                "-c",
+                "model_reasoning_effort=high",
+            ]
+        );
+        let rule = first_trust_rule("com.openai.codex").unwrap();
+        let verdict = paneflow_program_resume::rules::evaluate_reported(
+            &[rule],
+            &argv,
+            &paneflow_program_resume::rules::EvaluationContext::new(PathStyle::host()),
+        );
+        assert_eq!(
+            verdict.command(),
+            Some(
+                &[
+                    "codex",
+                    "-c",
+                    "check_for_update_on_startup=false",
+                    "resume",
+                    UUID,
+                    "-m",
+                    "gpt-5.5",
+                ]
+                .map(str::to_owned)[..]
+            ),
+            "{verdict:?}"
         );
     }
 }

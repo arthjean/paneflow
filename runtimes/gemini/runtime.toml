@@ -27,7 +27,6 @@ hook_adapter = "none"
 [resume]
 session_argv = ["gemini", "--resume", "{session_id}"]
 session_id_pattern = '^[A-Za-z0-9_][A-Za-z0-9_-]*$'
-failure_markers = []
 
 [sessions]
 reader = "gemini"

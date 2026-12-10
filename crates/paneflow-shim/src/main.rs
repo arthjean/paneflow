@@ -105,6 +105,7 @@ fn main() -> ExitCode {
         };
     };
 
+    let typed_argv = agent_argv(tool, &args);
     let (args, preassigned) = match tool {
         "codex" => (codex::pane_session_args(args, in_pane_session()), None),
         "claude" if claude_preassign_enabled() && claude::starts_fresh_session(&args) => {
@@ -130,7 +131,7 @@ fn main() -> ExitCode {
             sent_back: sent_back.is_some(),
         },
     );
-    let (code, agent_exit) = run_real(tool, &real, &args, &chain, reports);
+    let (code, agent_exit) = run_real(tool, &real, &args, &chain, reports, typed_argv);
 
     if reports {
         let interrupted_exit = agent_exit.is_some_and(is_interrupt_exit_code);
@@ -141,6 +142,16 @@ fn main() -> ExitCode {
     }
 
     code
+}
+
+fn agent_argv(tool: &str, typed: &[OsString]) -> Option<String> {
+    if !paneflow_agent_config::keeps_program_resume_token(tool) {
+        return None;
+    }
+    let argv: Vec<&std::ffi::OsStr> = std::iter::once(std::ffi::OsStr::new(tool))
+        .chain(typed.iter().map(OsString::as_os_str))
+        .collect();
+    paneflow_agent_config::agent_argv::encode_agent_argv(&argv)
 }
 
 fn pane_session() -> String {
@@ -259,6 +270,25 @@ mod chain_tests;
 #[cfg(test)]
 #[path = "tests/refusal.rs"]
 mod refusal_tests;
+
+#[cfg(test)]
+mod agent_argv_tests {
+    use std::ffi::OsString;
+
+    #[test]
+    fn a_reporting_agent_gets_the_argv_the_user_typed() {
+        let typed: Vec<OsString> = ["--model", "opus", "fix it"]
+            .into_iter()
+            .map(OsString::from)
+            .collect();
+        let encoded = super::agent_argv("claude", &typed).unwrap();
+        assert_eq!(
+            paneflow_agent_config::agent_argv::decode_agent_argv(&encoded).unwrap(),
+            ["claude", "--model", "opus", "fix it"]
+        );
+        assert_eq!(super::agent_argv("grok", &typed), None);
+    }
+}
 
 #[cfg(test)]
 mod session_start_tests {

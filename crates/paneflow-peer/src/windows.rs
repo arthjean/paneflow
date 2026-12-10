@@ -274,6 +274,7 @@ impl PaneJob {
     }
 }
 
+#[cfg(test)]
 fn in_any_job(process: HANDLE) -> io::Result<bool> {
     let mut member = 0;
     if unsafe { IsProcessInJob(process, std::ptr::null_mut(), &mut member) } == 0 {
@@ -345,20 +346,7 @@ pub(crate) fn classify(pid: u32, started_at: u64, leaders: &[PaneLeader]) -> Mem
             }
         }
     }
-    let left_every_job = match in_any_job(process.as_raw_handle()) {
-        Ok(in_a_job) => !in_a_job,
-        Err(error) => {
-            return Membership::Unverified {
-                reason: format!("IsProcessInJob({pid}) for any job failed: {error}"),
-            };
-        }
-    };
-    let walkable: Vec<PaneLeader> = leaders
-        .iter()
-        .filter(|leader| left_every_job || leader.job.is_none())
-        .cloned()
-        .collect();
-    if walkable.is_empty() {
+    if leaders.is_empty() {
         return Membership::NotInPane;
     }
     let parents = match parents() {
@@ -371,7 +359,7 @@ pub(crate) fn classify(pid: u32, started_at: u64, leaders: &[PaneLeader]) -> Mem
     };
     let mut current = (pid, started_at);
     for _ in 0..MAX_ANCESTORS {
-        if let Some(leader) = leader_at(&walkable, current.0, current.1) {
+        if let Some(leader) = leader_at(leaders, current.0, current.1) {
             return Membership::pane(leader);
         }
         let Some(&parent) = parents.get(&current.0) else {
@@ -938,23 +926,27 @@ mod tests {
     }
 
     #[test]
-    fn a_process_in_another_job_or_outside_the_shell_lineage_is_never_walked_to_the_pane() {
+    fn a_child_in_a_job_of_its_own_is_found_through_its_parents_and_a_stranger_never_is() {
         let (shell, shell_process) = outside_every_job();
         let shell_started = crate::process_start_time(shell).unwrap();
         let job = Arc::new(job_allowing_breakaway(&shell_process));
         let (rejobbed, rejobbed_process) = broken_away_child_of(&shell_process);
         let rejobbed_started = crate::process_start_time(rejobbed).unwrap();
-        let _other_job = job_allowing_breakaway(&rejobbed_process);
+        let _own_job = job_allowing_breakaway(&rejobbed_process);
+        assert!(in_any_job(rejobbed_process.0.as_raw_handle()).unwrap());
+        assert!(!job.holds(rejobbed_process.0.as_raw_handle()).unwrap());
         assert_eq!(
             classify(
                 rejobbed,
                 rejobbed_started,
                 &[leader(shell, shell_started, Some(Arc::clone(&job)))]
             ),
-            Membership::NotInPane
+            pane(),
+            "a program that puts itself in a job of its own, as Bun does, is still a process of its shell's pane"
         );
-        let (stranger, _stranger_process) = outside_every_job();
+        let (stranger, stranger_process) = outside_every_job();
         let stranger_started = crate::process_start_time(stranger).unwrap();
+        let _stranger_job = job_allowing_breakaway(&stranger_process);
         assert_eq!(
             classify(
                 stranger,

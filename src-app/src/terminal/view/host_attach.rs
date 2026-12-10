@@ -332,17 +332,31 @@ impl TerminalView {
     }
 
     pub(crate) fn resume_hosted_session(&mut self, cx: &mut Context<Self>) {
+        let Some((intent, fresh_identity)) = self.plan_user_restart(cx) else {
+            return;
+        };
+        self.start_hosted_session(intent, fresh_identity, cx);
+    }
+
+    pub(super) fn plan_user_restart(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Option<(SessionIntent, bool)> {
         let observed = self
             .terminal
             .hosted
             .as_ref()
             .map(|hosted| hosted.generation);
-        let Some((intent, fresh_identity)) =
-            resume_intent(&self.terminal.host_link, self.session_intent, observed)
-        else {
-            return;
-        };
-        self.start_hosted_session(intent, fresh_identity, cx);
+        let (intent, fresh_identity) =
+            resume_intent(&self.terminal.host_link, self.session_intent, observed)?;
+        if let HostLinkState::Ended(end) = &self.terminal.host_link {
+            let end = end.clone();
+            self.plan_program_resume(true, &end, cx);
+            if let Some(request) = self.resume_request_for(intent) {
+                self.pending_resume = Some(request);
+            }
+        }
+        Some((intent, fresh_identity))
     }
 
     pub(crate) fn launched_under(&self, root: &std::path::Path) -> bool {

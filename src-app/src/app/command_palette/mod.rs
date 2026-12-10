@@ -45,7 +45,6 @@ pub(crate) struct PaletteContext {
     terminal: bool,
     terminal_search: bool,
     conversation_fork: bool,
-    conversation_notice: bool,
     write_request: bool,
     markdown: bool,
     markdown_search: bool,
@@ -167,7 +166,6 @@ impl PaneFlowApp {
                     terminal: true,
                     terminal_search: view.search_active(),
                     conversation_fork: view.can_fork_conversation(),
-                    conversation_notice: view.conversation_banner().is_some(),
                     write_request: view.write_request().is_some(),
                     ..PaletteContext::default()
                 }
@@ -193,7 +191,6 @@ impl PaneFlowApp {
             Needs::Terminal => self.command_palette_context.terminal,
             Needs::TerminalSearch => self.command_palette_context.terminal_search,
             Needs::ForkableConversation => self.command_palette_context.conversation_fork,
-            Needs::ConversationNotice => self.command_palette_context.conversation_notice,
             Needs::WriteRequest => self.command_palette_context.write_request,
             Needs::Markdown => self.command_palette_context.markdown,
             Needs::MarkdownSearch => self.command_palette_context.markdown_search,

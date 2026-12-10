@@ -30,7 +30,6 @@ session_argv = ["grok", "--resume", "{session_id}"]
 continue_argv = ["grok", "--continue"]
 fork_argv = ["grok", "--resume", "{session_id}", "--fork-session"]
 session_id_pattern = '^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$'
-failure_markers = ["No saved copy of session", "No session found for current directory"]
 
 [sessions]
 reader = "grok"

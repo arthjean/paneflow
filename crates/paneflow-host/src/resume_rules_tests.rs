@@ -10,6 +10,60 @@ use super::*;
 
 const CLAUDE_HELP: &str = include_str!("../../../runtimes/claude-code/fixtures/help-2.1.341.txt");
 
+const CODEX_HELP: &str = include_str!("../../../runtimes/codex/fixtures/help-0.175.0.txt");
+
+const CODEX_RESUME_HELP: &str =
+    include_str!("../../../runtimes/codex/fixtures/resume-help-0.175.0.txt");
+
+const CODEX_KEEP: &[&str] = &[
+    "--no-daemon",
+    "-m",
+    "--model",
+    "-p",
+    "--profile",
+    "--enable",
+    "--disable",
+    "--oss",
+    "--local-provider",
+    "--search",
+    "--no-alt-screen",
+    "--strict-config",
+];
+
+const CODEX_DROP: &[&str] = &[
+    "-c",
+    "--config",
+    "-i",
+    "--image",
+    "-s",
+    "--sandbox",
+    "-a",
+    "--ask-for-approval",
+    "--approve-for-me",
+    "--dangerously-bypass-approvals-and-sandbox",
+    "--dangerously-bypass-hook-trust",
+    "-C",
+    "--cd",
+    "--worktree",
+    "--add-dir",
+    "--last",
+    "--all",
+    "--include-non-interactive",
+];
+
+const CODEX_REFUSE: &[&str] = &[
+    "--remote",
+    "--remote-auth-token-env",
+    "--cloud",
+    "--env",
+    "-h",
+    "--help",
+    "-V",
+    "--version",
+];
+
+const CODEX_SESSION: &str = "019b2f5e-8c1a-7d40-9e3b-5a6c7d8e9f01";
+
 const FX_SESSIONS_ROOT_SOURCE: &str = "fx src/core/app/app_entry_runtime.zig:877 tells the user to check the permissions under ~/.fx/sessions/v2";
 
 const KEEP: &[&str] = &[
@@ -162,6 +216,33 @@ fn help_subcommands() -> Vec<Vec<String>> {
         .collect()
 }
 
+fn codex_help_options(help: &str) -> Vec<HelpOption> {
+    help.split("\nOptions:\n")
+        .nth(1)
+        .expect("an Options section")
+        .lines()
+        .map(str::trim_start)
+        .filter(|line| line.starts_with('-') && !line.starts_with("- "))
+        .map(|line| {
+            let (names, signature) = match line.find(" <") {
+                Some(cut) => (&line[..cut], line[cut + 1..].trim()),
+                None => (line.trim_end(), ""),
+            };
+            let values = if signature.ends_with("...") {
+                FlagValues::Many
+            } else if signature.starts_with('<') {
+                FlagValues::One
+            } else {
+                FlagValues::None
+            };
+            HelpOption {
+                spellings: names.split(", ").map(str::to_owned).collect(),
+                values,
+            }
+        })
+        .collect()
+}
+
 fn every_builtin(style: PathStyle) -> RuleSet {
     let builtins: Vec<BuiltinRule> = paneflow_agent_config::RUNTIME_TRUST_RULES
         .iter()
@@ -275,16 +356,113 @@ fn except_lists_the_19_subcommands_and_their_aliases() {
 }
 
 #[test]
-fn the_codex_rule_is_rex_command_plus_the_catalog_update_check_and_lists_no_flag() {
+fn the_codex_rule_is_rex_command_plus_the_catalog_update_check() {
     let config = ResumeConfig::from_text(None);
     let rule = config.rules.rule("codex").expect("the codex rule");
     assert_eq!(
-        rule.to_json(),
-        serde_json::json!({
-            "command": ["codex", "-c", "check_for_update_on_startup=false", "resume", {"match": "uuid"}]
-        })
+        rule.to_json()["command"],
+        serde_json::json!(["codex", "-c", "check_for_update_on_startup=false", "resume", {"match": "uuid"}])
     );
-    assert_eq!(rule.flags, None);
+}
+
+#[test]
+fn every_option_of_codex_0_175_0_has_its_action_and_its_help_value_count() {
+    let config = ResumeConfig::from_text(None);
+    let rule = config.rules.rule("codex").expect("the codex rule");
+    let mut options = codex_help_options(CODEX_HELP);
+    for option in codex_help_options(CODEX_RESUME_HELP) {
+        if !options
+            .iter()
+            .any(|known| known.spellings == option.spellings)
+        {
+            options.push(option);
+        }
+    }
+    assert_eq!(
+        options.len(),
+        29,
+        "codex 0.175.0 and its resume list 29 options"
+    );
+    for option in &options {
+        for spelled in &option.spellings {
+            let expected = if CODEX_KEEP.contains(&spelled.as_str()) {
+                FlagAction::Keep
+            } else if CODEX_DROP.contains(&spelled.as_str()) {
+                FlagAction::Drop
+            } else if CODEX_REFUSE.contains(&spelled.as_str()) {
+                FlagAction::Refuse
+            } else {
+                panic!("{spelled} is in no column");
+            };
+            let flag = rule
+                .flag(spelled)
+                .unwrap_or_else(|| panic!("{spelled} is not listed"));
+            assert_eq!(flag.action, expected, "{spelled}");
+            assert_eq!(flag.values, option.values, "{spelled}");
+        }
+    }
+    let listed: usize = rule
+        .flags
+        .as_ref()
+        .expect("flags")
+        .values()
+        .map(|flag| flag.aliases.len() + 1)
+        .sum();
+    let spelled: usize = options.iter().map(|option| option.spellings.len()).sum();
+    assert_eq!(listed, spelled, "the rule lists exactly the help's options");
+}
+
+#[test]
+fn a_codex_report_keeps_its_model_and_daemon_choice_and_drops_its_sandbox() {
+    let verdict = evaluate_unix(&[
+        "codex",
+        "-c",
+        "check_for_update_on_startup=false",
+        "resume",
+        CODEX_SESSION,
+        "--model",
+        "gpt-5.5",
+        "--sandbox",
+        "read-only",
+        "-c",
+        "model_reasoning_effort=high",
+        "--no-daemon",
+    ]);
+    assert_eq!(
+        verdict.command(),
+        Some(
+            &argv(&[
+                "codex",
+                "-c",
+                "check_for_update_on_startup=false",
+                "resume",
+                CODEX_SESSION,
+                "--model",
+                "gpt-5.5",
+                "--no-daemon",
+            ])[..]
+        ),
+        "{verdict:?}"
+    );
+}
+
+#[test]
+fn a_codex_report_of_a_remote_or_cloud_session_is_refused() {
+    for flags in [&["--remote", "ws://devbox:4500"][..], &["--cloud"]] {
+        let mut words = vec![
+            "codex",
+            "-c",
+            "check_for_update_on_startup=false",
+            "resume",
+            CODEX_SESSION,
+        ];
+        words.extend_from_slice(flags);
+        assert_eq!(
+            evaluate_unix(&words).reason(),
+            Some(UntrustedReason::FlagRefused),
+            "{flags:?}"
+        );
+    }
 }
 
 #[test]

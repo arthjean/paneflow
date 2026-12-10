@@ -117,8 +117,7 @@ mod tests {
 
     use super::*;
 
-    const CLAUDE: &str = "com.anthropic.claude-code";
-    const CLAUDE_ID: &str = "3922faec-860a-47b1-8f2d-e6b9488c467c";
+    const GROK: &str = "ai.x.grok-cli";
 
     fn candidate(argv: &[&str]) -> ResumeCandidate {
         ResumeCandidate {
@@ -147,8 +146,8 @@ mod tests {
         view.update(cx, |view, cx| {
             view.restore_agent_session(
                 Some(AgentSessionRef {
-                    runtime: CLAUDE.to_string(),
-                    id: CLAUDE_ID.to_string(),
+                    runtime: GROK.to_string(),
+                    id: String::new(),
                     cwd: None,
                 }),
                 true,
@@ -159,7 +158,6 @@ mod tests {
                 !view.conversation_restore_pending(),
                 "the catalog conversation is not resumed beside the record"
             );
-            assert_eq!(view.conversation_banner(), None);
             let request = view
                 .resume_request_for(SessionIntent::Restart {
                     expected: Some(SessionGeneration::FIRST),
@@ -205,6 +203,36 @@ mod tests {
         view.update(cx, |view, cx| {
             view.program_resume_attached(None, cx);
             assert_eq!(view.program_resume(), &ResumeState::None);
+        });
+    }
+
+    #[gpui::test]
+    fn restarting_a_pane_its_host_lost_while_it_ran_resumes_its_record(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let view = cx.update(|cx| cx.new(|cx| TerminalView::display_only_for_test(1, cx)));
+        view.update(cx, |view, cx| {
+            view.terminal
+                .mark_host_link(HostLinkState::Ended(lost(candidate(&[
+                    "claude", "--resume", "a",
+                ]))));
+            let planned = view.plan_user_restart(cx);
+            assert_eq!(
+                planned,
+                Some((
+                    SessionIntent::Restart {
+                        expected: Some(SessionGeneration::FIRST)
+                    },
+                    false
+                ))
+            );
+            assert_eq!(
+                view.pending_resume
+                    .as_ref()
+                    .and_then(|request| request.record),
+                Some(RecordId::from(3)),
+                "the Restart the pane offers carries its record to the host"
+            );
         });
     }
 

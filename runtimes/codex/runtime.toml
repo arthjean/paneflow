@@ -24,6 +24,7 @@ strip_inherited = ["CODEX_CI", "CODEX_SHELL", "CODEX_THREAD_ID", "CODEX_TUI_RECO
 summary = "Installs Paneflow hooks in Codex's global hooks file so its conversations can be resumed; its turn status comes from OSC 7501."
 post_install_step = "Trust the Paneflow hooks once in Codex with /hooks."
 hook_adapter = "codex"
+program_resume = "hook"
 skills_dir = "agents"
 
 [resume]
@@ -31,10 +32,46 @@ session_argv = ["codex", "-c", "check_for_update_on_startup=false", "resume", "{
 continue_argv = ["codex", "-c", "check_for_update_on_startup=false", "resume", "--last"]
 fork_argv = ["codex", "-c", "check_for_update_on_startup=false", "fork", "{session_id}"]
 session_id_pattern = '^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$'
-failure_markers = ["No saved session found with ID"]
 
 [[resume.trust]]
 command = ["codex", "-c", "check_for_update_on_startup=false", "resume", { match = "uuid" }]
+
+[resume.trust.flags]
+"--no-daemon" = { action = "keep" }
+"--model" = { values = 1, aliases = ["-m"] }
+"--profile" = { values = 1, aliases = ["-p"] }
+"--enable" = { values = 1 }
+"--disable" = { values = 1 }
+"--oss" = { action = "keep" }
+"--local-provider" = { values = 1 }
+"--search" = { action = "keep" }
+"--no-alt-screen" = { action = "keep" }
+"--strict-config" = { action = "keep" }
+"--config" = { action = "drop", values = 1, aliases = ["-c"] }
+"--image" = { action = "drop", values = "many", aliases = ["-i"] }
+"--sandbox" = { action = "drop", values = 1, aliases = ["-s"] }
+"--ask-for-approval" = { action = "drop", values = 1, aliases = ["-a"] }
+"--approve-for-me" = { action = "drop" }
+"--dangerously-bypass-approvals-and-sandbox" = { action = "drop" }
+"--dangerously-bypass-hook-trust" = { action = "drop" }
+"--cd" = { action = "drop", values = 1, aliases = ["-C"] }
+"--worktree" = { action = "drop" }
+"--add-dir" = { action = "drop", values = 1 }
+"--last" = { action = "drop" }
+"--all" = { action = "drop" }
+"--include-non-interactive" = { action = "drop" }
+"--remote" = { action = "refuse", values = 1 }
+"--remote-auth-token-env" = { action = "refuse", values = 1 }
+"--cloud" = { action = "refuse" }
+"--env" = { action = "refuse", values = 1 }
+"--help" = { action = "refuse", aliases = ["-h"] }
+"--version" = { action = "refuse", aliases = ["-V"] }
+
+[program_resume_hook]
+config = "codex"
+events = ["SessionStart"]
+session_id_field = "session_id"
+ignored_cwds = ["$CODEX_HOME/memories", "~/.codex/memories"]
 
 [sessions]
 reader = "codex"

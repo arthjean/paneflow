@@ -4,10 +4,19 @@ use std::time::Duration;
 
 const USAGE: &str = "paneflow-session-fixture <idle|declare|echo|flood <bytes>|stream <bytes-per-second> <seconds>|history <lines>|delayed-exit <ms> <code>|blocked-stdin|descendants <count> <parent-ms>|descendants-orphan <count> <parent-ms>|split-sequences|whoami <host|worker|window> <endpoint> [engine|desktop|control|worker]|call <host|worker|window> <endpoint> <engine|desktop|control|worker> <method> <params>|setsid-whoami <args>|orphan-whoami <args>|escape-whoami <args>|outlive-host <socket>|resume-report <step>...|argv-dump <arg>...|--resume <arg>...|--session <arg>...>";
 
+const HOOK_REPORTER_ENV: &str = "PANEFLOW_FIXTURE_HOOK_REPORTER";
+const HOOK_SESSION_ENV: &str = "PANEFLOW_FIXTURE_HOOK_SESSION";
+
 const FLOOD_CHUNK: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ\r\n";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Ok(reporter) = std::env::var(HOOK_REPORTER_ENV) {
+        return match hook_session_start(&reporter) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(code) => ExitCode::from(code),
+        };
+    }
     let mode = args.first().map(String::as_str).unwrap_or("");
     let outcome = match mode {
         "idle" => idle(),
@@ -54,6 +63,38 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(code) => ExitCode::from(code),
     }
+}
+
+fn hook_session_start(reporter: &str) -> Result<(), u8> {
+    let session = std::env::var(HOOK_SESSION_ENV).map_err(|_| 2_u8)?;
+    let cwd = std::env::current_dir().map_err(|_| 3_u8)?;
+    let payload = serde_json::json!({
+        "session_id": session,
+        "cwd": cwd.display().to_string(),
+        "hook_event_name": "SessionStart",
+    });
+    let mut command = Command::new(reporter);
+    command
+        .args(["program-resume", "claude-code"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    let mut child = command.spawn().map_err(|_| 4_u8)?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(payload.to_string().as_bytes())
+            .map_err(|_| 5_u8)?;
+    }
+    child.wait().map_err(|_| 6_u8)?;
+    println!("hook ran");
+    std::thread::sleep(Duration::from_secs(600));
+    Ok(())
 }
 
 fn argv_dump() -> Result<(), u8> {

@@ -14,7 +14,6 @@ pub(crate) enum Needs {
     Terminal,
     TerminalSearch,
     ForkableConversation,
-    ConversationNotice,
     WriteRequest,
     Markdown,
     MarkdownSearch,
@@ -121,10 +120,7 @@ impl Needs {
     pub(crate) fn is_contextual(self) -> bool {
         matches!(
             self,
-            Needs::TerminalSearch
-                | Needs::ConversationNotice
-                | Needs::WriteRequest
-                | Needs::MarkdownSearch
+            Needs::TerminalSearch | Needs::WriteRequest | Needs::MarkdownSearch
         )
     }
 }
@@ -1101,14 +1097,6 @@ pub(crate) const COMMANDS: &[Command] = &[
         kind: Kind::Action("dismiss_conversation_notice"),
     },
     Command {
-        label: "Dismiss conversation notice",
-        icon: Some("icons/palette/notification-off-01.svg"),
-        keywords: "agent banner resume close hide",
-        needs: Needs::ConversationNotice,
-        section: Section::Agents,
-        kind: Kind::Action("dismiss_conversation_notice"),
-    },
-    Command {
         label: "Find in this pane",
         icon: Some("icons/palette/search-01.svg"),
         keywords: "search terminal",
@@ -1707,7 +1695,7 @@ mod tests {
     }
 
     #[test]
-    fn the_palette_offers_no_resume_or_new_session_entry_only_the_notice_and_write_actions() {
+    fn the_palette_offers_no_resume_or_new_session_entry_only_the_write_actions() {
         let agents: Vec<&str> = COMMANDS
             .iter()
             .filter(|command| command.section == Section::Agents)
@@ -1719,16 +1707,18 @@ mod tests {
                 "{label}"
             );
         }
-        for kept in [
-            "Allow agent write for this session",
-            "Deny agent write",
-            "Dismiss conversation notice",
-        ] {
+        for kept in ["Allow agent write for this session", "Deny agent write"] {
             assert!(agents.contains(&kept), "{kept} is missing: {agents:?}");
         }
+        assert!(
+            !agents.contains(&"Dismiss conversation notice"),
+            "no conversation notice is left to dismiss: {agents:?}"
+        );
         assert!(COMMANDS.iter().all(|command| {
-            !matches!(command.kind, Kind::Action("accept_conversation_notice"))
-                || command.needs == Needs::WriteRequest
+            !matches!(
+                command.kind,
+                Kind::Action("accept_conversation_notice" | "dismiss_conversation_notice")
+            ) || command.needs == Needs::WriteRequest
         }));
     }
 

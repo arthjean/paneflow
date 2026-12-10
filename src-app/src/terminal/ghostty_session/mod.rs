@@ -1175,6 +1175,7 @@ impl GhosttySession {
             .flatten()
     }
 
+    #[cfg(test)]
     pub(super) fn screen_text(&self) -> Option<String> {
         self.request_within(WHOLE_BUFFER_TIMEOUT, RuntimeMessage::ScreenText)
             .and_then(Result::ok)

@@ -26,7 +26,6 @@ program_resume = "native"
 [resume]
 session_argv = ["pi", "--session", "{session_id}"]
 session_id_pattern = '^[A-Za-z0-9_][A-Za-z0-9_-]*$'
-failure_markers = []
 
 [[resume.trust]]
 command = ["pi", "--session", { match = "name" }]

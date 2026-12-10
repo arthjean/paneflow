@@ -1,5 +1,6 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
+pub mod agent_argv;
 pub mod claude_hooks;
 pub mod delivery;
 mod hook_command;

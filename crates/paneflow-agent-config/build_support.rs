@@ -115,18 +115,30 @@ impl TryFrom<String> for ProgramResumeReporting {
     }
 }
 
-pub const ACCEPTED_PROGRAM_RESUME_HOOK_CONFIGS: &str = "antigravity";
+pub const ACCEPTED_PROGRAM_RESUME_HOOK_CONFIGS: &str = "antigravity, claude, codex";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "String")]
 pub enum ProgramResumeHookConfig {
     Antigravity,
+    Claude,
+    Codex,
 }
 
 impl ProgramResumeHookConfig {
     fn variant(self) -> &'static str {
         match self {
             Self::Antigravity => "Antigravity",
+            Self::Claude => "Claude",
+            Self::Codex => "Codex",
+        }
+    }
+
+    fn hook_adapter(self) -> HookAdapter {
+        match self {
+            Self::Antigravity => HookAdapter::None,
+            Self::Claude => HookAdapter::Claude,
+            Self::Codex => HookAdapter::Codex,
         }
     }
 }
@@ -137,6 +149,8 @@ impl TryFrom<String> for ProgramResumeHookConfig {
     fn try_from(value: String) -> Result<Self, Self::Error> {
         match value.as_str() {
             "antigravity" => Ok(Self::Antigravity),
+            "claude" => Ok(Self::Claude),
+            "codex" => Ok(Self::Codex),
             other => Err(format!(
                 "program_resume_hook.config '{other}' is not a hook configuration Paneflow installs; accepted configurations: {ACCEPTED_PROGRAM_RESUME_HOOK_CONFIGS}"
             )),
@@ -150,6 +164,8 @@ pub struct ProgramResumeHook {
     pub config: ProgramResumeHookConfig,
     pub events: Vec<String>,
     pub session_id_field: String,
+    #[serde(default)]
+    pub ignored_cwds: Vec<String>,
 }
 
 pub const ACCEPTED_SKILLS_DIRS: &str = "claude, agents";
@@ -273,7 +289,8 @@ pub struct Resume {
     pub continue_argv: Option<Vec<String>>,
     pub fork_argv: Option<Vec<String>>,
     pub session_id_pattern: String,
-    pub failure_markers: Vec<String>,
+    #[serde(default)]
+    pub failure_markers: Option<toml::Value>,
     #[serde(default)]
     pub native_argv: Option<toml::Value>,
     #[serde(default)]
@@ -591,6 +608,33 @@ fn validate(descriptors: &[LocatedDescriptor]) -> Result<(), String> {
     }
 }
 
+fn is_anchored_directory(entry: &str) -> bool {
+    let rest = match entry.strip_prefix("~/") {
+        Some(rest) => rest,
+        None => {
+            let Some(variable) = entry.strip_prefix('$') else {
+                return false;
+            };
+            let Some((name, rest)) = variable.split_once('/') else {
+                return false;
+            };
+            let name_is_valid = !name.is_empty()
+                && !name.starts_with(|first: char| first.is_ascii_digit())
+                && name
+                    .bytes()
+                    .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_');
+            if !name_is_valid {
+                return false;
+            }
+            rest
+        }
+    };
+    !rest.is_empty()
+        && rest
+            .split('/')
+            .all(|component| !component.is_empty() && component != "." && component != "..")
+}
+
 fn validate_program_resume_hook(path: &Path, runtime: &Descriptor, errors: &mut Vec<String>) {
     let mode = runtime.integration.program_resume;
     let Some(hook) = &runtime.program_resume_hook else {
@@ -606,6 +650,13 @@ fn validate_program_resume_hook(path: &Path, runtime: &Descriptor, errors: &mut 
         errors.push(format!(
             "{}: [program_resume_hook] requires integration.program_resume = \"hook\"",
             path.display()
+        ));
+    }
+    if hook.config.hook_adapter() != runtime.integration.hook_adapter {
+        errors.push(format!(
+            "{}: program_resume_hook.config '{}' belongs to another integration.hook_adapter",
+            path.display(),
+            hook.config.variant().to_ascii_lowercase()
         ));
     }
     if hook.events.is_empty() {
@@ -639,6 +690,14 @@ fn validate_program_resume_hook(path: &Path, runtime: &Descriptor, errors: &mut 
             "{}: program_resume_hook.session_id_field must be a field name of ASCII letters, digits or '_'",
             path.display()
         ));
+    }
+    for cwd in &hook.ignored_cwds {
+        if !is_anchored_directory(cwd) {
+            errors.push(format!(
+                "{}: program_resume_hook.ignored_cwds entry '{cwd}' must start with '~/' or '$NAME/' (NAME of uppercase ASCII letters, digits or '_') and name a directory below it",
+                path.display()
+            ));
+        }
     }
     let reported_is_trusted = runtime.resume.as_ref().is_some_and(|resume| {
         resume
@@ -902,13 +961,9 @@ fn validate_resume(
             path.display()
         ));
     }
-    if resume
-        .failure_markers
-        .iter()
-        .any(|marker| marker.trim().is_empty())
-    {
+    if resume.failure_markers.is_some() {
         errors.push(format!(
-            "{}: resume.failure_markers must not contain empty markers",
+            "{}: resume.failure_markers is retired: Paneflow never reads the screen to judge a resume",
             path.display()
         ));
     }
@@ -1114,10 +1169,11 @@ pub fn generate_catalog(descriptors: &[LocatedDescriptor]) -> Result<String, Str
         ));
         match &runtime.program_resume_hook {
             Some(hook) => output.push_str(&format!(
-                "program_resume_hook: Some(RuntimeProgramResumeHook {{ config: RuntimeProgramResumeHookConfig::{}, events: &{}, session_id_field: {:?} }}),\n",
+                "program_resume_hook: Some(RuntimeProgramResumeHook {{ config: RuntimeProgramResumeHookConfig::{}, events: &{}, session_id_field: {:?}, ignored_cwds: &{} }}),\n",
                 hook.config.variant(),
                 strings(&hook.events),
-                hook.session_id_field
+                hook.session_id_field,
+                strings(&hook.ignored_cwds)
             )),
             None => output.push_str("program_resume_hook: None,\n"),
         }
@@ -1247,13 +1303,12 @@ pub fn generate_catalog(descriptors: &[LocatedDescriptor]) -> Result<String, Str
             continue;
         };
         output.push_str(&format!(
-            "{:?} => Some(&RuntimeResume {{ session_argv: &{}, continue_argv: {}, fork_argv: {}, session_id_pattern: {:?}, failure_markers: &{} }}),\n",
+            "{:?} => Some(&RuntimeResume {{ session_argv: &{}, continue_argv: {}, fork_argv: {}, session_id_pattern: {:?} }}),\n",
             runtime.id,
             strings(&resume.session_argv),
             option_strings(resume.continue_argv.as_deref()),
             option_strings(resume.fork_argv.as_deref()),
             resume.session_id_pattern,
-            strings(&resume.failure_markers),
         ));
     }
     output.push_str("_ => None,\n}\n}\n");
@@ -1629,7 +1684,7 @@ command = "{alias}"
     fn a_resume_section_with_alias_programs_and_a_valid_pattern_is_generated() {
         let temp = tempfile::TempDir::new().unwrap();
         let text = with_resume(
-            "session_argv = [\"alpha\", \"--resume\", \"{session_id}\"]\ncontinue_argv = [\"alpha\", \"--continue\"]\nfork_argv = [\"alpha\", \"fork\", \"{session_id}\"]\nsession_id_pattern = \"^[0-9a-f-]{36}$\"\nfailure_markers = [\"No session\"]\n",
+            "session_argv = [\"alpha\", \"--resume\", \"{session_id}\"]\ncontinue_argv = [\"alpha\", \"--continue\"]\nfork_argv = [\"alpha\", \"fork\", \"{session_id}\"]\nsession_id_pattern = \"^[0-9a-f-]{36}$\"\n",
         );
         write_runtime(temp.path(), "alpha", &text);
         let descriptors = discover_and_validate(temp.path()).unwrap();
@@ -1914,7 +1969,7 @@ command = "{alias}"
         }
     }
 
-    const TRUST_RESUME: &str = "session_argv = [\"alpha\", \"--session\", \"{session_id}\"]\nsession_id_pattern = \".*\"\nfailure_markers = []\n\n[[resume.trust]]\ncommand = [\"alpha\", \"--session\", { match = \"uuid\" }]\nflags = { \"--model\" = { action = \"keep\", values = 1 }, \"--print\" = false }\n\n[[resume.trust]]\ncommand = [\"alpha\"]\n";
+    const TRUST_RESUME: &str = "session_argv = [\"alpha\", \"--session\", \"{session_id}\"]\nsession_id_pattern = \".*\"\n\n[[resume.trust]]\ncommand = [\"alpha\", \"--session\", { match = \"uuid\" }]\nflags = { \"--model\" = { action = \"keep\", values = 1 }, \"--print\" = false }\n\n[[resume.trust]]\ncommand = [\"alpha\"]\n";
 
     #[test]
     fn trust_rules_are_generated_as_json_named_after_the_slug() {
@@ -1969,8 +2024,8 @@ command = "{alias}"
     #[test]
     fn a_descriptor_with_native_argv_is_rejected_naming_resume_trust() {
         let error = resume_error(&TRUST_RESUME.replace(
-            "failure_markers = []\n",
-            "failure_markers = []\nnative_argv = [[\"alpha\", \"--session\", \"{session_id}\"]]\n",
+            "session_id_pattern = \".*\"\n",
+            "session_id_pattern = \".*\"\nnative_argv = [[\"alpha\", \"--session\", \"{session_id}\"]]\n",
         ));
         assert!(error.contains("alpha"), "{error}");
         assert!(error.contains("runtime.toml"), "{error}");
@@ -1980,7 +2035,7 @@ command = "{alias}"
         );
     }
 
-    const HOOK_RESUME: &str = "\n[resume]\nsession_argv = [\"alpha\", \"--conversation\", \"{session_id}\"]\nsession_id_pattern = \".*\"\nfailure_markers = []\n\n[[resume.trust]]\ncommand = [\"alpha\", \"--conversation\", { match = \"uuid\" }]\n";
+    const HOOK_RESUME: &str = "\n[resume]\nsession_argv = [\"alpha\", \"--conversation\", \"{session_id}\"]\nsession_id_pattern = \".*\"\n\n[[resume.trust]]\ncommand = [\"alpha\", \"--conversation\", { match = \"uuid\" }]\n";
     const HOOK_TABLE: &str = "\n[program_resume_hook]\nconfig = \"antigravity\"\nevents = [\"SessionStart\", \"PreInvocation\"]\nsession_id_field = \"conversationId\"\n";
 
     fn hook_descriptor(mode: Option<&str>, resume: &str, table: &str) -> String {
@@ -2022,7 +2077,7 @@ command = "{alias}"
             "{generated}"
         );
         assert!(
-            generated.contains("program_resume_hook: Some(RuntimeProgramResumeHook { config: RuntimeProgramResumeHookConfig::Antigravity, events: &[\"SessionStart\", \"PreInvocation\"], session_id_field: \"conversationId\" })"),
+            generated.contains("program_resume_hook: Some(RuntimeProgramResumeHook { config: RuntimeProgramResumeHookConfig::Antigravity, events: &[\"SessionStart\", \"PreInvocation\"], session_id_field: \"conversationId\", ignored_cwds: &[] })"),
             "{generated}"
         );
         assert!(
@@ -2053,7 +2108,94 @@ command = "{alias}"
             "{error}"
         );
         assert!(
-            error.contains("accepted configurations: antigravity"),
+            error.contains("accepted configurations: antigravity, claude, codex"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_hook_config_of_another_hook_adapter_fails_naming_the_descriptor() {
+        for config in ["claude", "codex"] {
+            let table = HOOK_TABLE.replace("\"antigravity\"", &format!("\"{config}\""));
+            let error = hook_error(&hook_descriptor(Some("hook"), HOOK_RESUME, &table));
+            assert!(error.contains(&descriptor_path()), "{error}");
+            assert!(
+                error.contains(&format!(
+                    "program_resume_hook.config '{config}' belongs to another integration.hook_adapter"
+                )),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_claude_hook_config_compiles_beside_the_claude_hook_adapter() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let table = HOOK_TABLE
+            .replace("\"antigravity\"", "\"claude\"")
+            .replace(
+                "[\"SessionStart\", \"PreInvocation\"]",
+                "[\"SessionStart\"]",
+            )
+            .replace("\"conversationId\"", "\"session_id\"");
+        let text = hook_descriptor(Some("hook"), HOOK_RESUME, &table)
+            .replace("hook_adapter = \"none\"", "hook_adapter = \"claude\"");
+        write_runtime(temp.path(), "alpha", &text);
+        let descriptors = discover_and_validate(temp.path()).unwrap();
+        let generated = generate_catalog(&descriptors).unwrap();
+        assert!(
+            generated.contains("program_resume_hook: Some(RuntimeProgramResumeHook { config: RuntimeProgramResumeHookConfig::Claude, events: &[\"SessionStart\"], session_id_field: \"session_id\", ignored_cwds: &[] })"),
+            "{generated}"
+        );
+    }
+
+    #[test]
+    fn ignored_hook_cwds_compile_when_anchored_and_are_rejected_otherwise() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let table = format!(
+            "{HOOK_TABLE}ignored_cwds = [\"$CODEX_HOME/memories\", \"~/.codex/memories\"]\n"
+        );
+        write_runtime(
+            temp.path(),
+            "alpha",
+            &hook_descriptor(Some("hook"), HOOK_RESUME, &table),
+        );
+        let generated = generate_catalog(&discover_and_validate(temp.path()).unwrap()).unwrap();
+        assert!(
+            generated
+                .contains("ignored_cwds: &[\"$CODEX_HOME/memories\", \"~/.codex/memories\"] })"),
+            "{generated}"
+        );
+        for entry in [
+            "memories",
+            "/home/u/.codex/memories",
+            "~/",
+            "~/../memories",
+            "$codex_home/memories",
+            "$CODEX_HOME",
+            "$1CODEX/memories",
+            "~/.codex//memories",
+        ] {
+            let table = format!("{HOOK_TABLE}ignored_cwds = [{entry:?}]\n");
+            let error = hook_error(&hook_descriptor(Some("hook"), HOOK_RESUME, &table));
+            assert!(
+                error.contains(&format!(
+                    "program_resume_hook.ignored_cwds entry '{entry}' must start with '~/' or '$NAME/'"
+                )),
+                "{entry}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_descriptor_with_failure_markers_is_rejected_naming_the_key() {
+        let error = resume_error(&TRUST_RESUME.replace(
+            "session_id_pattern = \".*\"\n",
+            "session_id_pattern = \".*\"\nfailure_markers = [\"No session\"]\n",
+        ));
+        assert!(error.contains("runtime.toml"), "{error}");
+        assert!(
+            error.contains("resume.failure_markers is retired: Paneflow never reads the screen to judge a resume"),
             "{error}"
         );
     }
@@ -2145,7 +2287,7 @@ command = "{alias}"
     #[test]
     fn a_resume_program_outside_the_command_aliases_is_refused() {
         let error = resume_error(
-            "session_argv = [\"sh\", \"-c\", \"{session_id}\"]\nsession_id_pattern = \".*\"\nfailure_markers = []\n",
+            "session_argv = [\"sh\", \"-c\", \"{session_id}\"]\nsession_id_pattern = \".*\"\n",
         );
         assert!(
             error.contains("resume.session_argv program 'sh'"),
@@ -2157,7 +2299,7 @@ command = "{alias}"
     #[test]
     fn a_session_id_in_program_position_is_refused() {
         let error = resume_error(
-            "session_argv = [\"alpha\", \"{session_id}\"]\nfork_argv = [\"{session_id}\", \"alpha\"]\nsession_id_pattern = \".*\"\nfailure_markers = []\n",
+            "session_argv = [\"alpha\", \"{session_id}\"]\nfork_argv = [\"{session_id}\", \"alpha\"]\nsession_id_pattern = \".*\"\n",
         );
         assert!(
             error.contains("resume.fork_argv must not put {session_id} in program position"),
@@ -2168,7 +2310,7 @@ command = "{alias}"
     #[test]
     fn an_invalid_session_id_pattern_is_refused() {
         let error = resume_error(
-            "session_argv = [\"alpha\", \"{session_id}\"]\nsession_id_pattern = \"(unclosed\"\nfailure_markers = []\n",
+            "session_argv = [\"alpha\", \"{session_id}\"]\nsession_id_pattern = \"(unclosed\"\n",
         );
         assert!(
             error.contains("resume.session_id_pattern is not a valid regex"),
@@ -2179,7 +2321,7 @@ command = "{alias}"
     #[test]
     fn a_template_without_exactly_one_session_id_or_with_shell_syntax_is_refused() {
         let error = resume_error(
-            "session_argv = [\"alpha\", \"--resume\"]\ncontinue_argv = [\"alpha\", \"{session_id}\", \"$(id)\"]\nsession_id_pattern = \".*\"\nfailure_markers = []\n",
+            "session_argv = [\"alpha\", \"--resume\"]\ncontinue_argv = [\"alpha\", \"{session_id}\", \"$(id)\"]\nsession_id_pattern = \".*\"\n",
         );
         assert!(
             error.contains("resume.session_argv must contain {session_id} exactly once"),

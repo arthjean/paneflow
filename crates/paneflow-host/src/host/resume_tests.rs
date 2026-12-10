@@ -585,12 +585,13 @@ fn session_inspect_shows_the_owner_facts_and_no_other_environment_variable() {
     inject(&host, &session, command_report(pid, &["nvim"]), admitted);
     let summary = serde_json::to_value(host.inspect(&session).unwrap()).unwrap();
     let record = &summary["program_resume"]["records"][0];
-    let keys: Vec<&str> = record["facts"]
+    let mut keys: Vec<&str> = record["facts"]
         .as_object()
         .unwrap()
         .keys()
         .map(String::as_str)
         .collect();
+    keys.sort_unstable();
     #[cfg(windows)]
     assert_eq!(
         keys,

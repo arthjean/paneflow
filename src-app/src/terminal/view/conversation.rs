@@ -11,9 +11,7 @@ use crate::terminal::host_link::HostLinkEndKind;
 
 pub(crate) const RESUME_SETTLE_QUIET: Duration = Duration::from_millis(300);
 pub(crate) const RESUME_SETTLE_CAP: Duration = Duration::from_secs(5);
-pub(crate) const RESUME_FAILURE_WINDOW: Duration = Duration::from_secs(15);
 const RESUME_SETTLE_POLL: Duration = Duration::from_millis(50);
-const RESUME_FAILURE_POLL: Duration = Duration::from_millis(500);
 const SIGNAL_TERMINATED_REASON: &str = "other";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -138,21 +136,6 @@ pub(crate) const ALLOW_WRITE_LABEL: &str = "Allow for this agent session";
 pub(crate) const DENY_WRITE_LABEL: &str = "Deny";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum ConversationBanner {
-    AlreadyResumed { location: String },
-}
-
-impl ConversationBanner {
-    pub(crate) fn message(&self) -> String {
-        match self {
-            Self::AlreadyResumed { location } => {
-                format!("Conversation already resumed in {location}")
-            }
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
 enum ResumeWrite {
     Skip,
     Handoff,
@@ -160,7 +143,7 @@ enum ResumeWrite {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum RestorePhase {
-    AwaitingHost { duplicate_of: Option<String> },
+    AwaitingHost,
     AwaitingFreshShell,
     AwaitingTurn,
     Launching,
@@ -194,59 +177,12 @@ impl SettleClock {
     }
 }
 
-#[derive(Debug, Clone)]
-pub(crate) struct FailureWatch {
-    agent: TerminalAgent,
-    started_at: Instant,
-    baseline: usize,
-    markers: &'static [&'static str],
-    transition_seen: bool,
-}
-
-impl FailureWatch {
-    pub(crate) fn new(started_at: Instant, baseline: usize, agent: TerminalAgent) -> Self {
-        Self {
-            agent,
-            started_at,
-            baseline,
-            markers: crate::agent_resume::runtime_resume_of(agent)
-                .map_or(&[], |resume| resume.failure_markers),
-            transition_seen: false,
-        }
-    }
-
-    pub(crate) fn expired(&self, now: Instant) -> bool {
-        now.duration_since(self.started_at) > RESUME_FAILURE_WINDOW
-    }
-
-    pub(crate) fn marker_in(&self, now: Instant, text: &str) -> Option<&'static str> {
-        if self.expired(now) {
-            return None;
-        }
-        let fresh = text.get(self.baseline..).unwrap_or(text);
-        self.markers
-            .iter()
-            .copied()
-            .find(|marker| fresh.contains(marker))
-    }
-
-    pub(crate) fn exit_failed(&self, now: Instant, code: i32) -> bool {
-        code != 0 && !self.transition_seen && !self.expired(now)
-    }
-
-    pub(crate) fn note_transition(&mut self) {
-        self.transition_seen = true;
-    }
-}
-
 #[derive(Default)]
 pub(crate) struct Conversation {
     recorded: Option<AgentSessionRef>,
     live: bool,
     restore: Option<RestorePhase>,
-    banner: Option<ConversationBanner>,
     write_request: Option<WriteRequest>,
-    watch: Option<FailureWatch>,
     watch_epoch: u64,
 }
 
@@ -266,10 +202,6 @@ impl TerminalView {
         self.conversation.live
     }
 
-    pub(crate) fn conversation_banner(&self) -> Option<&ConversationBanner> {
-        self.conversation.banner.as_ref()
-    }
-
     pub(crate) fn can_fork_conversation(&self) -> bool {
         let (Some(agent), Some(recorded)) = (self.conversation_agent(), self.agent_session())
         else {
@@ -285,8 +217,11 @@ impl TerminalView {
         restore_conversations: bool,
     ) {
         let recorded = restorable_agent_session(recorded);
-        self.conversation.restore = (restore_conversations && recorded.is_some())
-            .then_some(RestorePhase::AwaitingHost { duplicate_of: None });
+        let continues = recorded
+            .as_ref()
+            .is_some_and(AgentSessionRef::continues_latest);
+        self.conversation.restore =
+            (restore_conversations && continues).then_some(RestorePhase::AwaitingHost);
         self.conversation.recorded = recorded;
     }
 
@@ -324,7 +259,7 @@ impl TerminalView {
     }
 
     pub(crate) fn expect_fresh_shell_for_conversation(&mut self) {
-        if let Some(RestorePhase::AwaitingHost { duplicate_of: None }) = self.conversation.restore {
+        if self.conversation.restore == Some(RestorePhase::AwaitingHost) {
             self.conversation.restore = Some(RestorePhase::AwaitingFreshShell);
         }
     }
@@ -339,9 +274,6 @@ impl TerminalView {
                 return;
             }
             self.conversation.live = true;
-            if let Some(watch) = self.conversation.watch.as_mut() {
-                watch.note_transition();
-            }
         }
         if matches!(
             signal,
@@ -361,16 +293,6 @@ impl TerminalView {
         if next != self.conversation.recorded {
             self.conversation.recorded = next;
             cx.emit(TerminalEvent::AgentSessionChanged);
-        }
-    }
-
-    pub(crate) fn mark_conversation_duplicate(&mut self, location: String, cx: &mut Context<Self>) {
-        if let Some(RestorePhase::AwaitingHost { duplicate_of }) =
-            self.conversation.restore.as_mut()
-        {
-            *duplicate_of = Some(location);
-        } else if self.conversation.restore == Some(RestorePhase::AwaitingFreshShell) {
-            self.mark_conversation_live_owner(location, cx);
         }
     }
 
@@ -395,7 +317,7 @@ impl TerminalView {
         cx: &mut Context<Self>,
     ) {
         match self.conversation.restore {
-            Some(RestorePhase::AwaitingHost { .. }) => self.conversation.restore = None,
+            Some(RestorePhase::AwaitingHost) => self.conversation.restore = None,
             Some(RestorePhase::AwaitingFreshShell) => {
                 self.check_recorded_cwd(Self::fresh_shell_checked, cx);
             }
@@ -424,7 +346,6 @@ impl TerminalView {
             runtime = agent.runtime().id,
             "resumed a recorded conversation through the launcher handoff"
         );
-        self.arm_failure_watch(agent, 0, epoch, cx);
         self.watch_conversation_attempt(attempt, epoch, cx);
     }
 
@@ -494,19 +415,11 @@ impl TerminalView {
             self.conversation.restore = None;
             return;
         }
-        let Some(RestorePhase::AwaitingHost { duplicate_of }) = self.conversation.restore.clone()
-        else {
-            return;
-        };
-        if !kind.lost_by_the_host() {
-            self.conversation.restore = None;
+        if self.conversation.restore != Some(RestorePhase::AwaitingHost) {
             return;
         }
-        if let Some(location) = duplicate_of {
+        if !kind.lost_by_the_host() {
             self.conversation.restore = None;
-            self.conversation.banner = Some(ConversationBanner::AlreadyResumed { location });
-            self.set_recorded_agent_session(None, cx);
-            self.start_hosted_session(SessionIntent::Create, true, cx);
             return;
         }
         self.check_recorded_cwd(Self::reopen_for_conversation, cx);
@@ -584,10 +497,7 @@ impl TerminalView {
         exists: bool,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !matches!(
-            self.conversation.restore,
-            Some(RestorePhase::AwaitingHost { .. })
-        ) {
+        if self.conversation.restore != Some(RestorePhase::AwaitingHost) {
             return false;
         }
         self.launch.confine_to = None;
@@ -672,104 +582,13 @@ impl TerminalView {
         ResumeWrite::Handoff
     }
 
-    pub(crate) fn mark_conversation_live_owner(
-        &mut self,
-        location: String,
-        cx: &mut Context<Self>,
-    ) {
-        let needs_shell = self.awaits_its_turn_to_launch();
-        self.conversation.restore = None;
-        self.conversation.banner = Some(ConversationBanner::AlreadyResumed { location });
-        self.set_recorded_agent_session(None, cx);
-        if needs_shell {
-            self.start_hosted_session(SessionIntent::Create, true, cx);
-        }
-        cx.notify();
-    }
-
-    pub(crate) fn watch_conversation_start(
-        &mut self,
-        agent: TerminalAgent,
-        cx: &mut Context<Self>,
-    ) {
-        let epoch = self.next_watch_epoch();
-        self.arm_failure_watch(agent, 0, epoch, cx);
-    }
-
     fn next_watch_epoch(&mut self) -> u64 {
         self.conversation.watch_epoch = self.conversation.watch_epoch.wrapping_add(1);
-        self.conversation.watch = None;
         self.conversation.watch_epoch
     }
 
-    fn arm_failure_watch(
-        &mut self,
-        agent: TerminalAgent,
-        baseline: usize,
-        epoch: u64,
-        cx: &mut Context<Self>,
-    ) {
-        self.conversation.watch = Some(FailureWatch::new(Instant::now(), baseline, agent));
-        let backend = self.terminal.session_backend();
-        cx.spawn(
-            async move |this: gpui::WeakEntity<Self>, cx: &mut gpui::AsyncApp| {
-                loop {
-                    smol::Timer::after(RESUME_FAILURE_POLL).await;
-                    let scan_backend = backend.clone();
-                    let text = smol::unblock(move || scan_backend.screen_text())
-                        .await
-                        .unwrap_or_default();
-                    let done = this.update(cx, |view, cx| {
-                        if view.conversation.watch_epoch != epoch {
-                            return true;
-                        }
-                        let Some(watch) = view.conversation.watch.as_ref() else {
-                            return true;
-                        };
-                        let now = Instant::now();
-                        if let Some(marker) = watch.marker_in(now, &text) {
-                            view.fail_conversation_start(marker.to_string(), cx);
-                            return true;
-                        }
-                        if watch.expired(now) {
-                            view.conversation.watch = None;
-                            return true;
-                        }
-                        false
-                    });
-                    if !matches!(done, Ok(false)) {
-                        break;
-                    }
-                }
-            },
-        )
-        .detach();
-    }
-
-    pub(crate) fn note_conversation_transition(&mut self) {
-        if let Some(watch) = self.conversation.watch.as_mut() {
-            watch.note_transition();
-        }
-    }
-
-    pub(crate) fn note_conversation_exit(&mut self, code: i32, cx: &mut Context<Self>) {
-        if self
-            .conversation
-            .watch
-            .as_ref()
-            .is_some_and(|watch| watch.exit_failed(Instant::now(), code))
-        {
-            self.fail_conversation_start(format!("exit code {code}"), cx);
-        }
-    }
-
     fn fail_conversation_start(&mut self, reason: String, cx: &mut Context<Self>) {
-        let agent = self
-            .conversation
-            .watch
-            .take()
-            .map(|watch| watch.agent)
-            .or_else(|| self.conversation_agent());
+        let agent = self.conversation_agent();
         tracing::info!(
             target: "paneflow_app::conversation",
             runtime = agent.map(|agent| agent.runtime().id),
@@ -809,12 +628,7 @@ impl TerminalView {
     }
 
     pub(crate) fn dismiss_conversation_banner(&mut self, cx: &mut Context<Self>) {
-        if self.decide_write_request(false, cx) {
-            return;
-        }
-        if self.conversation.banner.take().is_some() {
-            cx.notify();
-        }
+        self.decide_write_request(false, cx);
     }
 
     pub(super) fn render_conversation_banner(
@@ -822,29 +636,17 @@ impl TerminalView {
         ui: crate::theme::UiColors,
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
-        if let Some(request) = self.conversation.write_request.as_ref() {
-            return Some(write_request_banner(
-                request.message(),
-                ui,
-                cx.listener(|this, _: &gpui::ClickEvent, _, cx| {
-                    this.decide_write_request(true, cx);
-                }),
-                cx.listener(|this, _: &gpui::ClickEvent, _, cx| {
-                    this.decide_write_request(false, cx);
-                }),
-            ));
-        }
-        let banner = self.conversation.banner.as_ref()?;
-        let buttons = vec![banner_button(
-            "conversation-banner-dismiss",
-            "Dismiss",
-            crate::settings::kit::Tone::Secondary,
+        let request = self.conversation.write_request.as_ref()?;
+        Some(write_request_banner(
+            request.message(),
             ui,
             cx.listener(|this, _: &gpui::ClickEvent, _, cx| {
-                this.dismiss_conversation_banner(cx);
+                this.decide_write_request(true, cx);
             }),
-        )];
-        Some(banner_frame(banner_bar(banner.message(), ui, buttons), ui))
+            cx.listener(|this, _: &gpui::ClickEvent, _, cx| {
+                this.decide_write_request(false, cx);
+            }),
+        ))
     }
 }
 
@@ -1106,87 +908,6 @@ mod tests {
         assert!(headless.observe(start + RESUME_SETTLE_CAP, 0, false));
     }
 
-    fn fixture(slug: &str) -> String {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("..")
-            .join("runtimes")
-            .join(slug)
-            .join("fixtures")
-            .join("resume-failure.txt");
-        std::fs::read_to_string(path).expect("resume failure fixture")
-    }
-
-    #[test]
-    fn captured_resume_failures_are_recognized_within_15_s() {
-        let start = Instant::now();
-        for (agent, slug) in [
-            (TerminalAgent::ClaudeCode, "claude-code"),
-            (TerminalAgent::Codex, "codex"),
-            (TerminalAgent::Fx, "fx"),
-        ] {
-            let watch = FailureWatch::new(start, 0, agent);
-            let screen = fixture(slug);
-            let marker = watch
-                .marker_in(start + Duration::from_secs(2), &screen)
-                .expect("captured failure is recognized");
-            assert!(screen.contains(marker), "{slug}");
-        }
-    }
-
-    #[test]
-    fn each_captured_grok_failure_is_recognized() {
-        let start = Instant::now();
-        let screen = fixture("grok");
-        let markers = crate::agent_resume::runtime_resume_of(TerminalAgent::Grok)
-            .expect("grok resume")
-            .failure_markers;
-        assert_eq!(markers.len(), 2);
-        for marker in markers {
-            assert!(screen.contains(marker), "{marker}");
-            let alone = screen
-                .lines()
-                .filter(|line| {
-                    line.contains(marker) || !markers.iter().any(|other| line.contains(other))
-                })
-                .collect::<Vec<_>>()
-                .join("\r\n");
-            let watch = FailureWatch::new(start, 0, TerminalAgent::Grok);
-            assert_eq!(
-                watch.marker_in(start + Duration::from_secs(2), &alone),
-                Some(*marker)
-            );
-        }
-    }
-
-    #[test]
-    fn a_marker_after_15_s_or_before_the_command_never_raises_the_banner() {
-        let start = Instant::now();
-        let screen = fixture("claude-code");
-        let late = FailureWatch::new(start, 0, TerminalAgent::ClaudeCode);
-        assert_eq!(
-            late.marker_in(
-                start + RESUME_FAILURE_WINDOW + Duration::from_millis(1),
-                &screen
-            ),
-            None
-        );
-        let history = format!("{screen}$ claude --resume {CLAUDE_STARTUP_ID}\r\n");
-        let fresh = FailureWatch::new(start, screen.len(), TerminalAgent::ClaudeCode);
-        assert_eq!(fresh.marker_in(start, &history), None);
-    }
-
-    #[test]
-    fn a_non_zero_exit_fails_only_before_any_state_transition() {
-        let start = Instant::now();
-        let mut watch = FailureWatch::new(start, 0, TerminalAgent::Codex);
-        let soon = start + Duration::from_secs(1);
-        assert!(watch.exit_failed(soon, 1));
-        assert!(!watch.exit_failed(soon, 0));
-        assert!(!watch.exit_failed(start + Duration::from_secs(16), 1));
-        watch.note_transition();
-        assert!(!watch.exit_failed(soon, 1));
-    }
-
     #[test]
     fn only_a_session_the_host_lost_triggers_a_reopen() {
         assert!(HostLinkEndKind::Missing.lost_by_the_host());
@@ -1284,7 +1005,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_restored_surface_keeps_its_conversation_and_queues_a_resume_only_when_enabled(
+    fn a_restored_hook_session_is_kept_for_fork_but_never_resumed_by_the_desktop(
         cx: &mut gpui::TestAppContext,
     ) {
         let view = view(cx);
@@ -1294,27 +1015,23 @@ mod tests {
                 view.agent_session().cloned(),
                 recorded(CLAUDE, CLAUDE_STARTUP_ID)
             );
-            assert!(view.conversation_restore_pending());
+            assert!(
+                !view.conversation_restore_pending(),
+                "a Claude Code session comes back through its program resume record"
+            );
             assert!(view.can_fork_conversation());
 
-            view.restore_agent_session(recorded(CLAUDE, CLAUDE_STARTUP_ID), false);
-            assert_eq!(
-                view.agent_session().cloned(),
-                recorded(CLAUDE, CLAUDE_STARTUP_ID)
-            );
+            view.restore_agent_session(recorded(CODEX, CODEX_THREAD_ID), true);
             assert!(!view.conversation_restore_pending());
 
             view.restore_agent_session(recorded(CLAUDE, "-rf"), true);
             assert_eq!(view.agent_session(), None);
-            assert!(!view.conversation_restore_pending());
             assert!(!view.can_fork_conversation());
 
-            view.restore_agent_session(recorded("ai.opencode.cli", "ses_abc"), true);
+            view.restore_agent_session(recorded(GROK, ""), true);
             assert!(view.conversation_restore_pending());
-            assert!(
-                !view.can_fork_conversation(),
-                "OpenCode declares no fork_argv"
-            );
+            view.restore_agent_session(recorded(GROK, ""), false);
+            assert!(!view.conversation_restore_pending());
         });
     }
 
@@ -1324,11 +1041,10 @@ mod tests {
     ) {
         let view = view(cx);
         view.update(cx, |view, cx| {
-            view.restore_agent_session(recorded(CLAUDE, CLAUDE_STARTUP_ID), true);
+            view.restore_agent_session(recorded(GROK, ""), true);
             view.conversation.restore = Some(RestorePhase::Ready);
             view.terminal.write_to_pty(b"ls".to_vec());
             view.write_conversation_resume(cx);
-            assert_eq!(view.conversation_banner(), None);
             assert!(!view.conversation_restore_pending());
             assert_eq!(view.pending_resume, None);
             assert_eq!(
@@ -1339,62 +1055,28 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_failed_resume_forgets_the_conversation_and_shows_no_banner(cx: &mut gpui::TestAppContext) {
-        let view = view(cx);
-        let (changes, _subscription) = count_changes(&view, cx);
-        view.update(cx, |view, cx| {
-            view.restore_agent_session(recorded(CLAUDE, CLAUDE_STARTUP_ID), true);
-            view.conversation.watch = Some(FailureWatch::new(
-                Instant::now(),
-                0,
-                TerminalAgent::ClaudeCode,
-            ));
-            view.note_conversation_exit(1, cx);
-            assert_eq!(view.agent_session(), None);
-            assert_eq!(view.conversation_banner(), None);
-            view.accept_conversation_banner(cx);
-            assert!(view.terminal.queued_raw_input_for_test().is_empty());
-        });
-        cx.run_until_parked();
-        assert_eq!(changes.get(), 1);
-    }
-
-    #[gpui::test]
-    fn the_failure_watch_reads_the_pane_without_selecting_its_content(
+    fn a_missing_conversation_on_screen_neither_fails_the_session_nor_raises_a_banner(
         cx: &mut gpui::TestAppContext,
     ) {
-        cx.executor().allow_parking();
         let view = view(cx);
         let backend = view.read_with(cx, |view, _| view.terminal.session_backend());
-        backend.write_output_for_test(
-            format!(
-                "claude --resume\r\nNo conversation found with session ID: 0000\r\n{}",
-                "filler\r\n".repeat(60)
-            )
-            .as_bytes(),
-        );
         view.update(cx, |view, cx| {
             view.restore_agent_session(recorded(CLAUDE, CLAUDE_STARTUP_ID), true);
-            view.watch_conversation_start(TerminalAgent::ClaudeCode, cx);
+            view.conversation_host_attached(Some(&report(AttemptOutcome::Prepared, None)), cx);
         });
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while view.read_with(cx, |view, _| view.agent_session().is_some()) {
-            assert!(
-                Instant::now() < deadline,
-                "the failure watch never read the pane"
+        backend.write_output_for_test(
+            format!("No conversation found with session ID: {CLAUDE_STARTUP_ID}\r\n").as_bytes(),
+        );
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            assert_eq!(
+                view.agent_session().cloned(),
+                recorded(CLAUDE, CLAUDE_STARTUP_ID),
+                "the screen never judges a resume"
             );
-            cx.run_until_parked();
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        assert_eq!(
-            view.read_with(cx, |view, _| view.conversation_banner().cloned()),
-            None
-        );
-        assert_eq!(
-            backend.selection_range(),
-            None,
-            "reading the pane must not leave its whole content selected"
-        );
+            assert_eq!(view.write_request(), None);
+            assert_eq!(backend.selection_range(), None);
+        });
     }
 
     const ATTEMPT: &str = "0123456789abcdef0123456789abcdef";
@@ -1438,7 +1120,32 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_lost_claude_conversation_waits_its_turn_then_stages_a_create_handoff_and_types_nothing(
+    fn a_lost_claude_conversation_stages_no_desktop_handoff_and_types_nothing(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let view = view(cx);
+        let folder = tempfile::tempdir().expect("a conversation folder");
+        view.update(cx, |view, cx| {
+            view.restore_agent_session(
+                Some(AgentSessionRef {
+                    runtime: CLAUDE.to_string(),
+                    id: CLAUDE_STARTUP_ID.to_string(),
+                    cwd: Some(folder.path().display().to_string()),
+                }),
+                true,
+            );
+            view.terminal
+                .mark_host_link(HostLinkState::Ended(lost_end()));
+            assert!(!view.plan_reopen(Some(folder.path().to_path_buf()), true, cx));
+            assert_eq!(view.conversation.restore, None);
+            assert!(!view.awaits_its_turn_to_launch());
+            assert_eq!(view.pending_resume, None);
+            assert!(view.terminal.queued_raw_input_for_test().is_empty());
+        });
+    }
+
+    #[gpui::test]
+    fn a_lost_grok_conversation_waits_its_turn_then_stages_a_create_handoff_and_types_nothing(
         cx: &mut gpui::TestAppContext,
     ) {
         let view = view(cx);
@@ -1448,8 +1155,8 @@ mod tests {
         view.update(cx, |view, cx| {
             view.restore_agent_session(
                 Some(AgentSessionRef {
-                    runtime: CLAUDE.to_string(),
-                    id: CLAUDE_STARTUP_ID.to_string(),
+                    runtime: GROK.to_string(),
+                    id: String::new(),
                     cwd: Some(cwd.clone()),
                 }),
                 true,
@@ -1467,19 +1174,10 @@ mod tests {
             assert_eq!(view.take_resume_write(), ResumeWrite::Handoff);
             view.conversation.restore = Some(RestorePhase::AwaitingTurn);
             view.stage_conversation_handoff(cx);
-            let config = crate::config_snapshot::current(cx);
-            let argv = crate::agent_resume::conversation_argv(
-                TerminalAgent::ClaudeCode,
-                ConversationTemplate::Resume,
-                CLAUDE_STARTUP_ID,
-                &config,
-            )
-            .expect("Claude resumes by id");
-            assert_eq!(argv[..3], ["claude", "--resume", CLAUDE_STARTUP_ID]);
             assert_eq!(
                 view.pending_resume,
                 Some(ResumeRequest {
-                    argv: Some(argv),
+                    argv: Some(vec!["grok".to_string(), "--continue".to_string()]),
                     cwd: Some(cwd.clone()),
                     ..ResumeRequest::default()
                 })
@@ -1498,12 +1196,11 @@ mod tests {
         let view = view(cx);
         let missing = std::path::PathBuf::from("/gone/project");
         view.update(cx, |view, cx| {
-            view.restore_agent_session(recorded(CLAUDE, CLAUDE_STARTUP_ID), true);
+            view.restore_agent_session(recorded(GROK, ""), true);
             assert!(
                 view.plan_reopen(Some(missing.clone()), false, cx),
                 "a plain shell starts at once"
             );
-            assert_eq!(view.conversation_banner(), None);
             assert!(!view.conversation_restore_pending());
             assert_eq!(view.agent_session(), None);
             assert_eq!(view.pending_resume, None);
@@ -1511,14 +1208,10 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_handed_off_resume_skips_the_quiet_wait_and_still_catches_a_missing_conversation(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        cx.executor().allow_parking();
+    fn a_handed_off_resume_skips_the_quiet_wait(cx: &mut gpui::TestAppContext) {
         let view = view(cx);
-        let backend = view.read_with(cx, |view, _| view.terminal.session_backend());
         view.update(cx, |view, cx| {
-            view.restore_agent_session(recorded(CLAUDE, CLAUDE_STARTUP_ID), true);
+            view.restore_agent_session(recorded(GROK, ""), true);
             view.conversation.restore = Some(RestorePhase::Launching);
             view.terminal.detected_agent = None;
             view.conversation_host_attached(Some(&report(AttemptOutcome::Prepared, None)), cx);
@@ -1527,36 +1220,16 @@ mod tests {
                 "the launcher starts at the first prompt, so nothing settles or waits"
             );
             assert!(view.conversation_is_live());
-            assert_eq!(
-                view.terminal.detected_agent,
-                Some(TerminalAgent::ClaudeCode)
-            );
-            assert!(
-                view.conversation.watch.is_some(),
-                "the failure watch is armed"
-            );
+            assert_eq!(view.terminal.detected_agent, Some(TerminalAgent::Grok));
             assert!(view.terminal.queued_raw_input_for_test().is_empty());
         });
-        backend.write_output_for_test(
-            b"No conversation found with session ID: 3922faec-860a-47b1-8f2d-e6b9488c467c\r\n",
-        );
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while view.read_with(cx, |view, _| view.agent_session().is_some()) {
-            assert!(Instant::now() < deadline, "the failure watch never fired");
-            cx.run_until_parked();
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        assert_eq!(
-            view.read_with(cx, |view, _| view.conversation_banner().cloned()),
-            None
-        );
     }
 
     #[gpui::test]
     fn a_refused_handoff_types_nothing_once_the_shell_settles(cx: &mut gpui::TestAppContext) {
         let view = view(cx);
         view.update(cx, |view, cx| {
-            view.restore_agent_session(recorded(CLAUDE, CLAUDE_STARTUP_ID), true);
+            view.restore_agent_session(recorded(GROK, ""), true);
             view.conversation.restore = Some(RestorePhase::Launching);
             let refused = ResumeAttemptReport {
                 attempt: None,
@@ -1578,15 +1251,13 @@ mod tests {
     ) {
         let view = view(cx);
         view.update(cx, |view, cx| {
-            view.restore_agent_session(recorded(CLAUDE, CLAUDE_STARTUP_ID), true);
+            view.restore_agent_session(recorded(GROK, ""), true);
             assert!(!view.apply_attempt_verdict(
                 attempt_verdict(Some(&report(AttemptOutcome::Prepared, None)), &attempt()),
                 cx
             ));
-            assert_eq!(view.conversation_banner(), None);
             let failed = report(AttemptOutcome::Failed, Some("not_found"));
             assert!(view.apply_attempt_verdict(attempt_verdict(Some(&failed), &attempt()), cx));
-            assert_eq!(view.conversation_banner(), None);
             assert_eq!(view.agent_session(), None);
         });
     }
@@ -1688,7 +1359,6 @@ mod tests {
             view.drop_conversation_restore();
             assert!(!view.conversation_restore_pending());
             view.write_conversation_resume(cx);
-            assert_eq!(view.conversation_banner(), None);
             assert_eq!(view.pending_resume, None);
             assert!(view.terminal.queued_raw_input_for_test().is_empty());
         });
@@ -1757,9 +1427,7 @@ mod tests {
                     |surface| crate::app::conversation_restore::RestoreCandidate {
                         surface,
                         runtime: OPENCODE.to_string(),
-                        id: String::new(),
                         cwd: Some("/repo".to_string()),
-                        location: format!("pane {surface} of main"),
                     },
                 )
                 .collect(),
@@ -1773,7 +1441,6 @@ mod tests {
                 view.drop_conversation_restore();
                 assert!(!view.conversation_restore_pending());
                 view.write_conversation_resume(cx);
-                assert_eq!(view.conversation_banner(), None);
                 assert!(view.terminal.queued_raw_input_for_test().is_empty());
             });
         }
@@ -1869,9 +1536,7 @@ mod tests {
                     |surface| crate::app::conversation_restore::RestoreCandidate {
                         surface,
                         runtime: GROK.to_string(),
-                        id: String::new(),
                         cwd: Some("/repo".to_string()),
-                        location: format!("pane {surface} of main"),
                     },
                 )
                 .collect(),
@@ -1885,45 +1550,9 @@ mod tests {
                 view.drop_conversation_restore();
                 assert!(!view.conversation_restore_pending());
                 view.write_conversation_resume(cx);
-                assert_eq!(view.conversation_banner(), None);
                 assert!(view.terminal.queued_raw_input_for_test().is_empty());
             });
         }
-    }
-
-    #[gpui::test]
-    fn a_duplicate_conversation_is_not_resumed_twice(cx: &mut gpui::TestAppContext) {
-        let view = view(cx);
-        view.update(cx, |view, cx| {
-            view.restore_agent_session(recorded(CLAUDE, CLAUDE_STARTUP_ID), true);
-            view.mark_conversation_duplicate("pane 1 of main".to_string(), cx);
-            assert_eq!(
-                view.conversation.restore,
-                Some(RestorePhase::AwaitingHost {
-                    duplicate_of: Some("pane 1 of main".to_string())
-                })
-            );
-        });
-    }
-
-    #[gpui::test]
-    fn a_duplicate_restored_after_a_host_stop_opens_a_shell_without_resuming(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let view = view(cx);
-        view.update(cx, |view, cx| {
-            view.restore_agent_session(recorded(CLAUDE, CLAUDE_STARTUP_ID), true);
-            view.expect_fresh_shell_for_conversation();
-            view.mark_conversation_duplicate("pane 1 of main".to_string(), cx);
-            assert!(!view.conversation_restore_pending());
-            assert_eq!(view.agent_session(), None);
-            assert_eq!(
-                view.conversation_banner(),
-                Some(&ConversationBanner::AlreadyResumed {
-                    location: "pane 1 of main".to_string()
-                })
-            );
-        });
     }
 
     #[gpui::test]
@@ -1933,12 +1562,11 @@ mod tests {
         let view = view(cx);
         let missing = std::path::PathBuf::from("/gone/project");
         view.update(cx, |view, cx| {
-            view.restore_agent_session(recorded(CLAUDE, CLAUDE_STARTUP_ID), true);
+            view.restore_agent_session(recorded(GROK, ""), true);
             view.expect_fresh_shell_for_conversation();
             view.fresh_shell_checked(Some(missing.clone()), false, cx);
             assert!(!view.conversation_restore_pending());
             assert_eq!(view.agent_session(), None);
-            assert_eq!(view.conversation_banner(), None);
         });
     }
 
@@ -1948,9 +1576,6 @@ mod tests {
     ) {
         let view = view(cx);
         view.update(cx, |view, cx| {
-            view.conversation.banner = Some(ConversationBanner::AlreadyResumed {
-                location: "pane 1 of main".to_string(),
-            });
             let request = |id| WriteRequest {
                 id,
                 source: "conductor".to_string(),
@@ -1962,21 +1587,10 @@ mod tests {
             );
             view.dismiss_conversation_banner(cx);
             assert_eq!(view.write_request(), None, "dismissing denies the write");
-            assert!(
-                matches!(
-                    view.conversation_banner(),
-                    Some(ConversationBanner::AlreadyResumed { .. })
-                ),
-                "a decision leaves the resume notice in place"
-            );
 
             view.show_write_request(Some(request(8)), cx);
             view.accept_conversation_banner(cx);
             assert_eq!(view.write_request(), None, "accepting allows the write");
-            assert!(matches!(
-                view.conversation_banner(),
-                Some(ConversationBanner::AlreadyResumed { .. })
-            ));
             assert!(view.terminal.queued_raw_input_for_test().is_empty());
         });
     }

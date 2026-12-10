@@ -44,6 +44,7 @@ impl Upgrade {
             }
         }
         write(&hook_helper(&paneflow), "hook");
+        write(&paneflow.join("bin").join("paneflow-resume"), "resume");
         write(
             &paneflow_home::config_path_in(&paneflow),
             &format!(

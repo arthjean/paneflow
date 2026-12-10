@@ -45,6 +45,7 @@ fn the_integrations_and_hooks_verbs_work_without_a_bridge_and_purge_the_old_entr
     }
     let hook_binary: PathBuf = paneflow.join("bin").join("paneflow-ai-hook");
     write(&hook_binary, "hook");
+    write(&paneflow.join("bin").join("paneflow-resume"), "resume");
     assert!(!paneflow.join("bin").join("paneflow-mcp").exists());
     let binaries = || {
         Some(IntegrationBinaries {

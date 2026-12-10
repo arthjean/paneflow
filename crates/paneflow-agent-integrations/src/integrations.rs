@@ -262,6 +262,8 @@ impl ConfigPaths {
                         anyhow!("cannot resolve the home directory for {}", runtime.label)
                     })
                 }
+                RuntimeProgramResumeHookConfig::Claude => Ok(&self.claude_settings),
+                RuntimeProgramResumeHookConfig::Codex => Ok(&self.codex_hooks),
             },
             Some(Installer::SkillOnly) => bail!("{} installs no hooks", runtime.label),
             None => bail!("{} offers detection only", runtime.label),
@@ -637,9 +639,7 @@ fn install_integration_at(
             binaries.hook_binary.display()
         );
     }
-    if matches!(installer(runtime), Some(Installer::ProgramResumeHook(_)))
-        && !binaries.resume_binary().is_file()
-    {
+    if runtime.program_resume_hook.is_some() && !binaries.resume_binary().is_file() {
         bail!(
             "resume reporter is missing at {}",
             binaries.resume_binary().display()
@@ -649,10 +649,10 @@ fn install_integration_at(
     let unix_reporter = write_unix_reporter(&binaries.hook_binary)?;
     match installer(runtime) {
         Some(Installer::Claude) => {
-            install_claude_hooks(paths, &unix_reporter, binaries)?;
+            install_claude_hooks(paths, &unix_reporter, binaries, runtime)?;
         }
         Some(Installer::Codex) => {
-            install_codex_hooks(paths, &unix_reporter, binaries)?;
+            install_codex_hooks(paths, &unix_reporter, binaries, runtime)?;
         }
         Some(Installer::ProgramResumeHook(hook)) => {
             let command =
@@ -1173,15 +1173,36 @@ fn plan_limits_enabled(config_file: &Path) -> bool {
         .unwrap_or(true)
 }
 
+struct SessionReporter<'a> {
+    binary: PathBuf,
+    slug: &'a str,
+    events: &'a [&'a str],
+}
+
+fn session_reporter<'a>(
+    runtime: &'a Runtime,
+    binaries: &IntegrationBinaries,
+) -> Option<SessionReporter<'a>> {
+    runtime.program_resume_hook.map(|hook| SessionReporter {
+        binary: binaries.resume_binary(),
+        slug: runtime.slug,
+        events: hook.events,
+    })
+}
+
 fn install_claude_hooks(
     paths: &ConfigPaths,
     unix_reporter: &Path,
     binaries: &IntegrationBinaries,
+    runtime: &Runtime,
 ) -> Result<()> {
     io::with_config_lock(&paths.claude_settings, || {
         let mut root = merge::read_json_or_default(&paths.claude_settings)?;
         let reporter = reporter_for_current_platform(unix_reporter, &binaries.hook_binary);
         reconcile_claude_hooks(&mut root, reporter, paths.agent_prompts)?;
+        if let Some(session) = session_reporter(runtime, binaries) {
+            add_claude_session_reporter(&mut root, &session)?;
+        }
         let status_line = paths
             .plan_limits
             .then(|| status_line_command(reporter, paneflow_agent_config::home_dir().as_deref()));
@@ -1195,6 +1216,7 @@ fn install_codex_hooks(
     paths: &ConfigPaths,
     unix_reporter: &Path,
     binaries: &IntegrationBinaries,
+    runtime: &Runtime,
 ) -> Result<()> {
     io::with_config_lock(&paths.codex_hooks, || {
         let mut root = merge::read_json_or_default(&paths.codex_hooks)?;
@@ -1204,6 +1226,9 @@ fn install_codex_hooks(
             &binaries.hook_binary,
             paths.agent_prompts,
         )?;
+        if let Some(session) = session_reporter(runtime, binaries) {
+            add_codex_session_reporter(&mut root, &session)?;
+        }
         io::write_if_changed_unlocked(&paths.codex_hooks, &merge::json_to_bytes(&root)?)?;
         Ok(())
     })
@@ -1361,6 +1386,40 @@ fn reconcile_claude_hooks(root: &mut Value, reporter: &Path, agent_prompts: bool
     Ok(())
 }
 
+fn add_claude_session_reporter(root: &mut Value, session: &SessionReporter<'_>) -> Result<()> {
+    let hooks = hooks_object(root)?;
+    for event in session.events {
+        hook_entries(hooks, event)?.push(json!({
+            MANAGED_MARKER: true,
+            "hooks": [{
+                "type": "command",
+                "command": session.binary.display().to_string(),
+                "args": [PROGRAM_RESUME_ARG, session.slug],
+                "timeout": HOOK_TIMEOUT_SECS,
+                "async": false,
+            }],
+        }));
+    }
+    Ok(())
+}
+
+fn add_codex_session_reporter(root: &mut Value, session: &SessionReporter<'_>) -> Result<()> {
+    let hooks = hooks_object(root)?;
+    let binary = session.binary.display().to_string();
+    for event in session.events {
+        hook_entries(hooks, event)?.push(json!({
+            MANAGED_MARKER: true,
+            "hooks": [{
+                "type": "command",
+                "command": format!("{} {PROGRAM_RESUME_ARG} {}", sh_command_word(&binary), session.slug),
+                "command_windows": format!("{} {PROGRAM_RESUME_ARG} {}", cmd_command_word(&binary), session.slug),
+                "timeout": HOOK_TIMEOUT_SECS,
+            }],
+        }));
+    }
+    Ok(())
+}
+
 fn sweep_owned_hooks(hooks: &mut serde_json::Map<String, Value>, event: &str) -> Result<()> {
     let Some(entries) = hooks.get_mut(event) else {
         return Ok(());
@@ -1504,7 +1563,7 @@ fn strip_owned_handlers(entries: &mut Vec<Value>) {
 }
 
 fn is_paneflow_reporter_command(command: &str) -> bool {
-    command.contains("paneflow-ai-hook")
+    command.contains(HOOK_HELPER) || command.contains(RESUME_HELPER)
 }
 
 pub fn remove_legacy_project_hooks(
@@ -1876,6 +1935,7 @@ mod tests {
         let spaced_binaries = IntegrationBinaries {
             hook_binary: hook_binary.clone(),
         };
+        std::fs::write(spaced_binaries.resume_binary(), b"resume").expect("resume binary");
         install_integration_at(
             &paths,
             "codex",
@@ -1892,8 +1952,8 @@ mod tests {
         let groups = quoted["hooks"]["SessionStart"].as_array().unwrap();
         assert_eq!(
             groups.len(),
-            1,
-            "the old handler was replaced, not duplicated"
+            2,
+            "the old handlers were replaced, not duplicated"
         );
         let hook = &groups[0]["hooks"][0];
         assert_eq!(
@@ -2487,6 +2547,120 @@ mod tests {
         assert!(settings["hooks"]["Stop"].is_array());
         assert!(!paths.claude_global.exists());
         assert!(!paths.skill_record("claude-code").exists());
+    }
+
+    fn session_reporter_groups(root: &Value, key: &str) -> Vec<Value> {
+        root["hooks"]["SessionStart"]
+            .as_array()
+            .expect("SessionStart")
+            .iter()
+            .filter(|group| {
+                group["hooks"][0][key]
+                    .as_str()
+                    .is_some_and(|command| command.contains(RESUME_HELPER))
+            })
+            .cloned()
+            .collect()
+    }
+
+    fn user_session_start_hook() -> Value {
+        json!({"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "my-session-hook"}]}]}})
+    }
+
+    #[test]
+    fn the_claude_install_adds_a_session_start_reporter_and_keeps_the_users_own_hook() {
+        let (_directory, paths, binaries) = fixture();
+        write_settings(&paths, &user_session_start_hook());
+        install_claude(&paths, &binaries);
+        install_claude(&paths, &binaries);
+        let root = read_settings(&paths);
+        let reporters = session_reporter_groups(&root, "command");
+        assert_eq!(reporters.len(), 1, "{root}");
+        let hook = &reporters[0]["hooks"][0];
+        assert_eq!(
+            hook["command"],
+            binaries.resume_binary().display().to_string()
+        );
+        assert_eq!(hook["args"], json!(["program-resume", "claude-code"]));
+        assert!(root["hooks"]["SessionStart"]
+            .as_array()
+            .expect("SessionStart")
+            .iter()
+            .any(|group| group["hooks"][0]["command"] == "my-session-hook"));
+        remove_integration_at(&paths, "claude-code").expect("remove");
+        let removed = read_settings(&paths);
+        assert!(!removed.to_string().contains(RESUME_HELPER), "{removed}");
+        assert_eq!(
+            removed["hooks"]["SessionStart"][0]["hooks"][0]["command"],
+            "my-session-hook"
+        );
+    }
+
+    #[test]
+    fn the_codex_install_adds_a_session_start_reporter_for_both_shells() {
+        let (_directory, paths, binaries) = fixture();
+        install_integration_at(&paths, "codex", &binaries, None, InstallMode::default())
+            .expect("install");
+        let root: Value =
+            serde_json::from_slice(&std::fs::read(&paths.codex_hooks).expect("hooks"))
+                .expect("JSON");
+        let reporters = session_reporter_groups(&root, "command");
+        assert_eq!(reporters.len(), 1, "{root}");
+        let binary = binaries.resume_binary().display().to_string();
+        let hook = &reporters[0]["hooks"][0];
+        assert_eq!(
+            hook["command"],
+            format!("{} program-resume codex", sh_command_word(&binary))
+        );
+        assert_eq!(
+            hook["command_windows"],
+            format!("{} program-resume codex", cmd_command_word(&binary))
+        );
+    }
+
+    #[test]
+    fn a_settings_file_that_does_not_parse_is_left_unchanged_and_named() {
+        let (_directory, paths, binaries) = fixture();
+        std::fs::create_dir_all(paths.claude_settings.parent().expect("parent"))
+            .expect("config directory");
+        std::fs::write(&paths.claude_settings, b"{ not json").expect("invalid settings");
+        let error = install_integration_at(
+            &paths,
+            "claude-code",
+            &binaries,
+            None,
+            InstallMode::default(),
+        )
+        .expect_err("an unparsable settings file is refused");
+        assert!(format!("{error:#}").contains("settings.json"), "{error:#}");
+        assert_eq!(
+            std::fs::read(&paths.claude_settings).expect("settings"),
+            b"{ not json"
+        );
+    }
+
+    #[test]
+    fn a_refresh_adds_the_session_reporter_to_an_earlier_install() {
+        let (_directory, paths, binaries) = fixture();
+        install_claude(&paths, &binaries);
+        let mut earlier = read_settings(&paths);
+        earlier["hooks"]["SessionStart"]
+            .as_array_mut()
+            .expect("SessionStart")
+            .retain(|group| !group.to_string().contains(RESUME_HELPER));
+        write_settings(&paths, &earlier);
+        assert!(session_reporter_groups(&read_settings(&paths), "command").is_empty());
+        let results = adopt_and_refresh_installed_at(&paths, &binaries, InstallMode::default());
+        assert!(
+            results
+                .iter()
+                .any(|(slug, result)| slug == "claude-code" && result.is_ok()),
+            "{results:?}"
+        );
+        assert_eq!(
+            session_reporter_groups(&read_settings(&paths), "command").len(),
+            1
+        );
     }
 
     fn user_stop_hook() -> Value {
@@ -3185,8 +3359,13 @@ mod tests {
         assert_ne!(root, native);
         reconcile_claude_hooks(&mut root, Path::new(&reporter), false)
             .expect("the previous release's own reconcile, which writes native entries");
+        let mut previous = native.clone();
+        previous["hooks"]["SessionStart"]
+            .as_array_mut()
+            .expect("SessionStart")
+            .retain(|group| !group.to_string().contains(RESUME_HELPER));
         assert_eq!(
-            root, native,
+            root, previous,
             "the managed marker lets either release replace the other's entries"
         );
     }

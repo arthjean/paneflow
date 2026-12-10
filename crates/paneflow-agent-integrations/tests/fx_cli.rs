@@ -52,6 +52,7 @@ fn the_integrations_cli_installs_only_the_conductor_skill_for_fx() {
     let hook_binary = paneflow.join("bin").join("paneflow-ai-hook");
     std::fs::create_dir_all(hook_binary.parent().unwrap()).unwrap();
     std::fs::write(&hook_binary, "hook").unwrap();
+    std::fs::write(paneflow.join("bin").join("paneflow-resume"), "resume").unwrap();
     let binaries = || {
         Some(IntegrationBinaries {
             hook_binary: hook_binary.clone(),
@@ -87,6 +88,7 @@ fn the_integrations_cli_installs_only_the_conductor_skill_for_fx() {
         [
             PathBuf::from("paneflow-home/agent-config.lock"),
             PathBuf::from("paneflow-home/bin/paneflow-ai-hook"),
+            PathBuf::from("paneflow-home/bin/paneflow-resume"),
             PathBuf::from("paneflow-home/integrations/fx.json"),
             PathBuf::from("paneflow-home/integrations/fx.paneflow-conductor.json"),
             PathBuf::from("user/.agents/skills/paneflow-conductor/SKILL.md"),

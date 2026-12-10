@@ -124,23 +124,6 @@ impl HostAgentView {
         changed
     }
 
-    pub(crate) fn live_session_with_provider_id(
-        &self,
-        tool: TerminalAgent,
-        provider_session_id: &str,
-        except: &SessionId,
-    ) -> Option<SessionId> {
-        self.rows
-            .values()
-            .find(|row| {
-                row.live
-                    && row.tool == Some(tool)
-                    && &row.session != except
-                    && row.provider_session_id.as_deref() == Some(provider_session_id)
-            })
-            .map(|row| row.session.clone())
-    }
-
     pub(crate) fn row(&self, session: &SessionId) -> Option<&HostAgentRow> {
         self.rows.get(session)
     }

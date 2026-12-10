@@ -1,4 +1,0 @@
-Session "00000000-0000-7000-8000-000000000000" not found locally, restoring conversation from remote...
-  [0.000s] 🔎 Fetching session record — Loading restore metadata from the registry
-Error: No saved copy of session 00000000-0000-7000-8000-000000000000 was found remotely. Check the id, or run `grok --resume` to pick a session.
-Error: No session found for current directory. Use 'grok' to start a new session.

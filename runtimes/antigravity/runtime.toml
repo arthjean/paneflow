@@ -29,7 +29,6 @@ program_resume = "hook"
 [resume]
 session_argv = ["agy", "--conversation", "{session_id}"]
 session_id_pattern = '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
-failure_markers = []
 
 [[resume.trust]]
 command = ["agy", "--conversation", { match = "uuid" }]
