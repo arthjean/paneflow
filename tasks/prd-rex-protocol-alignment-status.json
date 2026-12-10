@@ -33,10 +33,10 @@
     {
       "id": "EP-004",
       "title": "Rules decide every resume",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "stories_total": 5,
-      "stories_done": 0
+      "stories_done": 5
     },
     {
       "id": "EP-005",
@@ -271,34 +271,34 @@
       "id": "US-018",
       "title": "Built-in trust rules in the runtime descriptors",
       "epic": "EP-004",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [
         "US-009",
         "US-010"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-10",
+      "completed_at": "2026-12-10",
+      "reviewed_at": "2026-12-10"
     },
     {
       "id": "US-019",
       "title": "User rules and mode in `paneflow.json`",
       "epic": "EP-004",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [
         "US-009"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-10",
+      "completed_at": "2026-12-10",
+      "reviewed_at": "2026-12-10"
     },
     {
       "id": "US-020",
       "title": "Restore runs only trusted records, as rebuilt",
       "epic": "EP-004",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [
         "US-012",
@@ -307,35 +307,35 @@
         "US-018",
         "US-019"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-10",
+      "completed_at": "2026-12-10",
+      "reviewed_at": "2026-12-10"
     },
     {
       "id": "US-021",
       "title": "Offer, retry and typed paths removed",
       "epic": "EP-004",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [
         "US-020"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-10",
+      "completed_at": "2026-12-10",
+      "reviewed_at": "2026-12-10"
     },
     {
       "id": "US-022",
       "title": "`paneflow resume records` and `paneflow resume rules`",
       "epic": "EP-004",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P1",
       "blocked_by": [
         "US-020"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-10",
+      "completed_at": "2026-12-10",
+      "reviewed_at": "2026-12-10"
     },
     {
       "id": "US-023",

@@ -12,6 +12,8 @@
 | 1.4 | 2026-12-10 | Arthur Jean | EP-002 reviewed and certified. Three defects fixed, each with a test that failed first. (1) `PathStyle::program_name` cut a file name at a byte offset, so a non-ASCII program name (`éaé`, a reported argv or a recorded executable) panicked on Windows in `evaluate_reported`, `evaluate_detected`, `is_shell`, `is_interpreter` and the `PATH` candidates: it now slices only on a character boundary (`rules_trust.rs` `a_program_name_that_is_not_ascii_is_judged_without_panicking`, `rules_program.rs` `shells_and_interpreters_are_named_by_their_stem`). (2) In a detect rule, `under` joined any argument Windows does not call absolute onto the working directory, so a rooted path (`\Windows\System32\config`, `/etc/x`) or a drive-relative one (`D:secret`) counted as inside `dir`: only a truly relative argument is joined now (`rules_detect.rs` `a_windows_rooted_or_drive_relative_path_is_never_under_the_working_directory`). (3) Rex's resume-rules page says a Windows path counts as its program name only when it starts with a drive letter; a UNC path matched by name and now does not (`a_windows_path_counts_as_its_program_name_only_from_a_drive_letter`). Two Rex details left open: R3's `wrapped` also exempts a parent that is the program itself (a program that restarts itself, such as Gemini CLI), which TD-04's three parent kinds cannot express, so EP-003 decides how the host classifies such a parent; and `values: 1` takes the next argument even when it starts with `-`, as R3 says, so a kept `--model --print` is trusted with `--print` as the model, safe only while the restored program parses a required value the same way. |
 | 1.5 | 2026-12-10 | Arthur Jean | EP-003 implemented, handed off at `IN_REVIEW`. Owner facts are read by `crates/paneflow-host/src/owner_facts.rs` (Windows PEB through `NtQueryInformationProcess`, Linux `/proc`, macOS `proc_pidpath` and `KERN_PROCARGS2`) and stored on each record as the EP-002 `OwnerFacts` plus `user`; a fact read after the owner's start time changed is marked unreadable and the record is kept. A parent is `paneflow` when its executable sits in the pane's `PANEFLOW_BIN_DIR` or is named `paneflow`, `paneflow-resume` or `paneflow-shim`; a parent that is the program itself (the 1.4 open question) stays `other`, left to EP-004. Departures: (1) four existing tests encoded behavior this epic replaces and were rewritten, not weakened: a report from a reused pid now keeps the earlier owner's record (US-015), two accepted reports are two durable writes and the coalescing test now covers non-record metadata (US-017), a WSL pane now gets the token (US-016), and the Windows ConPTY test and one runtime test now use a Windows `cwd`, since R2 rejects `/home/...` on Windows; (2) `attempt_started` no longer drops a record of the same pid with another start time; (3) defect found by the Linux run: `paneflow-host session inspect` escaped `argv` and `cwd` but printed the owner facts raw, so a bidi control in the owner's command line reached the terminal; every string under `facts` and `user` is now escaped. The macOS reader criterion of US-014 stays unchecked (US-032). Validation: Windows fmt, workspace clippy, 854 tests of the touched crates; WSL (Ubuntu 26.04) workspace clippy and 231 targeted tests; source hygiene and wall-clock checks. |
 | 1.6 | 2026-12-10 | Arthur Jean | EP-003 reviewed and certified. One defect fixed, with a test that failed first: an elevated host without `accept_elevated` gave its panes no token but still resumed the OSC 7577 records an earlier, non-elevated run had stored, so a command a program registered would have run elevated, against TD-09 (c) ("resumes nothing") and the "Elevated host" edge case. The host now refuses such a record with the new `ResumeRefusal::Elevated` (`elevated`), both in the restart plan and in the candidate it publishes, so the desktop shows the pane as blocked and starts a plain shell; a criterion recording it is added to US-016. Scope: only record resumes, since TD-09 (c) is about accepting reports; the catalog conversation path, which builds its command from hook session ids and which US-026 removes, is unchanged. Left open, not blocking: the 16-record cap of the store evicts its oldest record without a log line (TD-09 (g) names only the 24 KiB budget); a parent named `paneflow`, `paneflow-resume` or `paneflow-shim` counts as a Paneflow component wherever it lives, so a same-named wrapper outside `PANEFLOW_BIN_DIR` would not be `wrapped` (EP-004 may require the helper directory); and the Linux user is the owner of `/proc/<pid>`, which is root for a non-dumpable process, whose environment is unreadable anyway. Outside the epic, fixed because it turned the Linux suite red: `host::tests::a_process_named_fx_becomes_an_agent_only_once_its_title_confirms_it` (`#[cfg(unix)]`, so EP-001's Windows review never ran it) still expected the title removed by US-008 to confirm fx; it is now `a_process_named_fx_becomes_an_agent_only_once_it_reports_app_fx`, which titles the process like the agent, checks no row appears, then confirms fx with an OSC 7501 `app=fx` report; no production code changed. The macOS reader criterion of US-014 stays unchecked, deferred to US-032 as the Definition of Done allows. Validation: Windows fmt, workspace clippy, nextest of the three touched crates (841 passed), the desktop `terminal::program_resume` tests (34); WSL (Ubuntu 26.04) on a clone of `8f3ce49a` plus the epic's files, fmt, workspace clippy, nextest of the same crates (892 passed), the desktop tests (33), source hygiene and wall-clock checks. |
+| 1.7 | 2026-12-10 | Arthur Jean | EP-004 implemented, handed off at `IN_REVIEW`. The host decides every resume: `crates/paneflow-host/src/resume_rules.rs` loads the built-in rules generated from each descriptor's `[[resume.trust]]` and the user's `terminal.program_resume`, and `host/resume.rs` gates a record (elevated, mode off, unsettled, first process, sandbox, shell, directory, user) before the rules rebuild its command; the desktop sends every record of a lost session to the host and paints no resume banner. Departures: (1) the built-in rules are named after the runtime slug (`claude-code`, `codex`, ...), not the program; (2) Pi's rule matches its session file with `under("/")` and `flags = {}`, opencode keeps `--standalone`, fx's root is `~/.fx/sessions/v2`; (3) an untrusted record is kept and its pane comes back as a plain shell in the record's directory, while `already_tried` and `dir_gone` drop it; (4) the `confirmed` flag of `session.resume` and `session.prepare_resume` is removed, since no path asks the user any more; (5) a program missing at resume is refused when the host decides, as `program_not_found`, and its record is kept; (6) `check_program` trusts a record only when its program resolves in the recorded `PATH` to the owner's executable, or the owner is node, bun or python running it, so a wrapper's child or a shell script program is `program_differs`; the Linux desktop test therefore links a tool to `/bin/sh` and keeps its script under the rule's `under` directory; since TD-05 skips a `PATH` match inside the working directory whenever another exists, the Linux host benches `program_resume_launch` and `hook_program_resume` now keep their tools outside the pane's directory, where they used to sit and were resolved past (`true` came back as `/usr/bin/true`, and the wrapper and script `agy` cases read `program_in_dir`); (7) a rule's literal word cannot be empty, start with `-` or hold whitespace, so the exact-argv tests use none; (8) the catalog conversation path (a command built from hook session ids) stays until US-026; (9) a failed resume no longer shows a banner: the host logs it (`<program> comes back as a shell: <reason>`), and the shared-folder banner is gone too, such a pane skipping its restore; (10) typed resume is removed for every program, so a shell without integration gets nothing; (11) `paneflow resume records` reads the new host method `session.resume_records` (audience anyone, open gate; `crates/paneflow-api/tests/decision_table.txt` regenerated); (12) `src-app/src/terminal/view/program_resume_banner.rs` is renamed `program_resume_restart.rs`; (13) the fx Linux host test sets `HOME`, which the `under(~/...)` root reads. Outside the epic, left as found: `agent_launcher::tests::fx_is_offered_on_linux_and_macos_and_never_on_windows` and `launch_presets_follow_catalog_platforms_without_hiding_presentation` fail on Windows because `20f93ca1` lists Windows in Grok's descriptor, which this epic does not touch, while both tests still expect seven built-in agents there. Validation: Windows fmt, workspace clippy, nextest of the seven touched crates (1049 passed) and of `cmd_program_resume` (10), 174 targeted desktop tests (the two Grok tests above fail); WSL (Ubuntu 26.04) on a clone of `087024f3` plus the epic's files, fmt, workspace clippy, nextest of the host, resume, rules, config and agent-config crates (1055, the three bench failures fixed and their 40 tests rerun green), 156 targeted desktop tests, helper sizes; source hygiene and wall-clock checks. |
+| 1.8 | 2026-12-10 | Arthur Jean | EP-004 reviewed and certified. One defect fixed, with a test that failed first in its intent: `paneflow resume records` printed the reported `cwd`, the program, the session and the rule raw, so a bidi control a program put in its OSC 7577 `cwd` (the parser refuses control characters, not U+202E) reached the terminal, the case Changelog 1.5 fixed for `paneflow-host session inspect`; each field now goes through `escape_for_display` (`cli::resume_cmd::tests::a_record_line_shows_reported_text_with_its_controls_disarmed`). Proof added: US-020's second criterion was proven only at the launcher's `program_of`; `cmd_program_resume::a_trusted_record_starts_from_its_program_path_when_the_launchers_own_path_lacks_it` now restores a record in a cmd pane whose `PATH` holds only the system folders and checks the program ran from the recorded `PATH`. Cleanup: `paneflow_config::schema::is_bare_program_name`, left without a caller once `trusted_programs` went, is removed with its test. US-021's on-screen criteria rest on the deleted banner code and the GPUI draw test `any_record_goes_to_the_host_and_the_pane_paints_no_resume_banner`; no agent-desktop screenshot was taken. Outside the epic, left as found: the two Grok tests named in 1.7 still fail on Windows. Validation on Windows: fmt, workspace clippy `-D warnings`, nextest of the seven touched crates (1053 passed), 383 targeted desktop tests (381 passed, the two Grok tests failed), source hygiene and wall-clock checks. The review changed no `cfg(unix)` code, so the WSL run of 1.7 stands. |
 
 ## Problem Statement
 
@@ -486,15 +488,15 @@ Restore runs only what a rule trusts, exactly as rebuilt, and nothing else.
 **Dependencies:** Blocked by US-009, US-010
 
 **Acceptance Criteria:**
-- [ ] Given `runtimes/claude-code/runtime.toml`, when the catalog builds, then its rule's command is `claude --resume {uuid}`
-- [ ] Given a captured `runtimes/claude-code/fixtures/help-2.1.341.txt`, when the catalog suite runs, then every option it lists has the action TD-06's table gives it
-- [ ] Given the same fixture, when the catalog suite runs, then every option's `values` follows its signature
-- [ ] Given the same fixture, when the catalog suite runs, then `except` lists its 19 subcommands
-- [ ] Given `codex`, when the catalog builds, then its rule is `codex -c check_for_update_on_startup=false resume {uuid}` with no flags
-- [ ] Given `antigravity`, `pi`, `opencode` and `fx`, when every argv their `native_argv` templates accept today is evaluated, then each is trusted
-- [ ] Given Pi's `--agent-dir` shape, when it is evaluated, then it is untrusted with `flag_not_listed`, as it gets no automatic resume today (Changelog 1.7 of `tasks/prd-program-resume.md`)
-- [ ] Given fx's session-folder report, when it is evaluated, then it is trusted through `under(<fx sessions root>)`, the root cited from fx's source or documentation in the test
-- [ ] Given a rule whose program is not one of the runtime's `command_aliases`, when the catalog builds, then it is rejected
+- [x] Given `runtimes/claude-code/runtime.toml`, when the catalog builds, then its rule's command is `claude --resume {uuid}`
+- [x] Given a captured `runtimes/claude-code/fixtures/help-2.1.341.txt`, when the catalog suite runs, then every option it lists has the action TD-06's table gives it
+- [x] Given the same fixture, when the catalog suite runs, then every option's `values` follows its signature
+- [x] Given the same fixture, when the catalog suite runs, then `except` lists its 19 subcommands
+- [x] Given `codex`, when the catalog builds, then its rule is `codex -c check_for_update_on_startup=false resume {uuid}` with no flags
+- [x] Given `antigravity`, `pi`, `opencode` and `fx`, when every argv their `native_argv` templates accept today is evaluated, then each is trusted (1.7: the rules are named after the runtime slug; Pi's rule matches its session file with `under("/")` and `flags = {}`, opencode keeps `--standalone`)
+- [x] Given Pi's `--agent-dir` shape, when it is evaluated, then it is untrusted with `flag_not_listed`, as it gets no automatic resume today (Changelog 1.7 of `tasks/prd-program-resume.md`)
+- [x] Given fx's session-folder report, when it is evaluated, then it is trusted through `under(<fx sessions root>)`, the root cited from fx's source or documentation in the test (1.7: the root is `~/.fx/sessions/v2`)
+- [x] Given a rule whose program is not one of the runtime's `command_aliases`, when the catalog builds, then it is rejected
 
 #### US-019: User rules and mode in `paneflow.json`
 **Description:** As a user, I want to write rules and turn resume off in my config so that I decide what comes back.
@@ -503,13 +505,13 @@ Restore runs only what a rule trusts, exactly as rebuilt, and nothing else.
 **Dependencies:** Blocked by US-009
 
 **Acceptance Criteria:**
-- [ ] Given `terminal.program_resume.rules` with a valid `nvim` rule, when the config loads, then the rule is in force
-- [ ] Given `mode: "ask"`, when the config loads, then resume is on and one warning says untrusted commands no longer run
-- [ ] Given `mode: "auto"`, when the config loads, then resume is on with the same warning
-- [ ] Given `trusted_programs`, when the config loads, then it is ignored with a warning naming `terminal.program_resume.rules`
-- [ ] Given `mode: "off"`, when a pane spawns, then it has no token and nothing is detected or resumed
-- [ ] Given a `paneflow.json` that does not parse, when the rules load, then no rule is in force and evaluating any record yields `config_incomplete`
-- [ ] Given `schemas/paneflow.schema.json`, when it is read, then it documents `mode`, `defaults`, `accept_elevated` and `rules`
+- [x] Given `terminal.program_resume.rules` with a valid `nvim` rule, when the config loads, then the rule is in force
+- [x] Given `mode: "ask"`, when the config loads, then resume is on and one warning says untrusted commands no longer run
+- [x] Given `mode: "auto"`, when the config loads, then resume is on with the same warning
+- [x] Given `trusted_programs`, when the config loads, then it is ignored with a warning naming `terminal.program_resume.rules`
+- [x] Given `mode: "off"`, when a pane spawns, then it has no token and nothing is detected or resumed
+- [x] Given a `paneflow.json` that does not parse, when the rules load, then no rule is in force and evaluating any record yields `config_incomplete`
+- [x] Given `schemas/paneflow.schema.json`, when it is read, then it documents `mode`, `defaults`, `accept_elevated` and `rules`
 
 #### US-020: Restore runs only trusted records, as rebuilt
 **Description:** As a user, I want a lost pane to come back with exactly the trusted command, resolved in the program's own `PATH`, or as a plain shell so that nothing untrusted runs.
@@ -518,15 +520,15 @@ Restore runs only what a rule trusts, exactly as rebuilt, and nothing else.
 **Dependencies:** Blocked by US-012, US-013, US-014, US-018, US-019
 
 **Acceptance Criteria:**
-- [ ] Given a trusted record, when Paneflow restores the lost session, then the launcher executes `program_path` with the rebuilt argv
-- [ ] Given a launcher whose own `PATH` lacks the program, when a trusted record restores, then the program still starts from `program_path`
-- [ ] Given a trusted `claude-code` record and `claude_code_bypass_permissions: true`, when it restores, then the rebuilt argv ends with Paneflow's permission flags
-- [ ] Given an untrusted record, when it restores, then the pane is a plain shell in the record's directory and no banner shows
-- [ ] Given a record whose attempt never settled, when it restores, then it is dropped, the pane is a plain shell and `already_tried` is logged
-- [ ] Given a record whose directory is gone, when it restores, then the pane is a plain shell in the spawn directory and `dir_gone` is logged
-- [ ] Given a record whose stored user differs from the host's, when it restores, then the pane is a plain shell and `user_differs` is logged
-- [ ] Given an argv element `a&b` and a `.cmd` `program_path` on Windows, when it restores, then the program receives `a&b` or the launcher reports a failure, and nothing else runs (A10)
-- [ ] Given any restore, when its log lines are read, then they name the program and never the command
+- [x] Given a trusted record, when Paneflow restores the lost session, then the launcher executes `program_path` with the rebuilt argv
+- [x] Given a launcher whose own `PATH` lacks the program, when a trusted record restores, then the program still starts from `program_path`
+- [x] Given a trusted `claude-code` record and `claude_code_bypass_permissions: true`, when it restores, then the rebuilt argv ends with Paneflow's permission flags
+- [x] Given an untrusted record, when it restores, then the pane is a plain shell in the record's directory and no banner shows (1.7: an untrusted record is kept, so `paneflow resume records` can still show it; a refused record whose program is missing is `program_not_found`, decided before the launch)
+- [x] Given a record whose attempt never settled, when it restores, then it is dropped, the pane is a plain shell and `already_tried` is logged (1.7: a `dir_gone` record is dropped the same way)
+- [x] Given a record whose directory is gone, when it restores, then the pane is a plain shell in the spawn directory and `dir_gone` is logged
+- [x] Given a record whose stored user differs from the host's, when it restores, then the pane is a plain shell and `user_differs` is logged
+- [x] Given an argv element `a&b` and a `.cmd` `program_path` on Windows, when it restores, then the program receives `a&b` or the launcher reports a failure, and nothing else runs (A10)
+- [x] Given any restore, when its log lines are read, then they name the program and never the command
 
 #### US-021: Offer, retry and typed paths removed
 **Description:** As a user, I want no resume path to ask me or type into my shell so that the rules are the only gate.
@@ -535,12 +537,12 @@ Restore runs only what a rule trusts, exactly as rebuilt, and nothing else.
 **Dependencies:** Blocked by US-020
 
 **Acceptance Criteria:**
-- [ ] Given an unsettled record, when it restores, then no "Try again?" banner appears
-- [ ] Given a record whose directory is gone, when it restores, then no banner appears
-- [ ] Given a live shell and an untrusted record, when the pane is shown, then nothing is typed into the shell
-- [ ] Given the command palette on a restored pane, when it opens, then it offers no resume or new-session entry
-- [ ] Given a write request, when it is shown, then its banner still renders
-- [ ] Given a descriptor with `[resume] native_argv`, when the catalog builds, then it is rejected naming `[[resume.trust]]`
+- [x] Given an unsettled record, when it restores, then no "Try again?" banner appears
+- [x] Given a record whose directory is gone, when it restores, then no banner appears
+- [x] Given a live shell and an untrusted record, when the pane is shown, then nothing is typed into the shell (1.7: typed resume is gone for every program; a shell without integration gets nothing, and a pane whose conversation folder another pane shares skips its restore instead of showing a banner)
+- [x] Given the command palette on a restored pane, when it opens, then it offers no resume or new-session entry (1.7: the two palette icons only these entries used are deleted)
+- [x] Given a write request, when it is shown, then its banner still renders
+- [x] Given a descriptor with `[resume] native_argv`, when the catalog builds, then it is rejected naming `[[resume.trust]]`
 
 #### US-022: `paneflow resume records` and `paneflow resume rules`
 **Description:** As a user, I want to see why a program did or did not come back and to check my rules so that I can fix them without reading logs.
@@ -549,11 +551,11 @@ Restore runs only what a rule trusts, exactly as rebuilt, and nothing else.
 **Dependencies:** Blocked by US-020
 
 **Acceptance Criteria:**
-- [ ] Given a session with records, when `paneflow resume records --json` runs, then each record shows `owner`, `program`, `program_path`, `cwd`, `reported_at`, `chosen`, `trusted`, `rule`, `command`, `reported_command`, `untrusted_reason` and `source`
-- [ ] Given an untrusted record whose program a rule names, when it is listed, then `command` holds only the program name
-- [ ] Given no running host, when `paneflow resume records` runs, then it exits non-zero with a one-line reason
-- [ ] Given valid rules, when `paneflow resume rules` runs without a host, then it lists the rules in force, marks the parts the user's config changed, and exits 0
-- [ ] Given an invalid user rule, when `paneflow resume rules` runs, then it names the rule's JSON path and exits 1
+- [x] Given a session with records, when `paneflow resume records --json` runs, then each record shows `owner`, `program`, `program_path`, `cwd`, `reported_at`, `chosen`, `trusted`, `rule`, `command`, `reported_command`, `untrusted_reason` and `source`
+- [x] Given an untrusted record whose program a rule names, when it is listed, then `command` holds only the program name (1.7: backed by the new host method `session.resume_records`)
+- [x] Given no running host, when `paneflow resume records` runs, then it exits non-zero with a one-line reason
+- [x] Given valid rules, when `paneflow resume rules` runs without a host, then it lists the rules in force, marks the parts the user's config changed, and exits 0
+- [x] Given an invalid user rule, when `paneflow resume rules` runs, then it names the rule's JSON path and exits 1
 
 ---
 
