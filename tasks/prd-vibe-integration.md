@@ -1,0 +1,535 @@
+[PRD]
+# PRD: Mistral Vibe integration through declared identity and open terminal protocols
+
+## Changelog
+
+| Version | Date | Author | Change |
+|---|---|---|---|
+| 1.0 | 2026-12-10 | Arthur Jean | Initial PRD, from the Paneflow code at `0e025a6f`, the Mistral Vibe code at `56f94359` (tag `v3.2.2`), a live probe of vibe 3.2.2 on Windows 11, and the Rex documentation. A launcher-aware owner check for resume reports, a Mistral Vibe descriptor with turn status and exact resume, a complete Settings › Agents row, vibe sessions in the sessions sidebar, a proven upstream change for OSC 7501 on Windows, then a Fedora validation epic and a final CI epic that proves macOS. 7 epics, 18 stories. Departures: `tasks/prd-rex-protocol-alignment.md` TD-04 and TD-05 and its Changelog 1.7 point 6 (three parent kinds, an owner must be the program or its interpreter), `runtimes/README.md` (`display.status_since` is a single version, session readers are a closed list), and the exploration report of 2026-12-10, which planned an upstream pull request that Mistral Vibe does not accept (F11). See TD-01, TD-02, TD-03 and TD-07. |
+| 1.1 | 2026-12-10 | Arthur Jean | EP-001 implemented (IN_REVIEW). `OwnerFacts.parent_programs` records, per parent, its executable and its first argument that does not start with `-` (`ParentProgram`), read at admission and checked against the parent's start time; `check_program` takes the runtime's `exec_into` names and a new `FileView::real_path`; `[resume] exec_into` is generated into `RuntimeResume.exec_into` and the host looks it up from the report's argv[0] through `ResumeConfig.handoffs`. Departures: (1) the US-001 Linux test uses `/bin/sh <script>` and the Windows test `powershell.exe -File <script>`, real interpreters available on every runner, instead of `python`; (2) the US-004 host tests run the session host in process and judge the stored record with `resume_rules::decide` and an injected `ExecHandoff` for `x`, since no catalog runtime is named `x`; the restore through a killed host with the real catalog is US-008; (3) locally, clippy ran on the three touched crates (`paneflow-program-resume`, `paneflow-host`, `paneflow-agent-config`) on Windows and in WSL rather than on the workspace, and `check-helper-sizes.sh` was not run (every runtime gains an empty `exec_into` slice); both are left to CI in EP-007; (4) the US-001 macOS criterion stays open until the macOS CI leg runs it; (5) the `runtimes/README.md` entry for `exec_into` waits for US-029 of `tasks/prd-rex-protocol-alignment.md` (still TODO), per the Constraint. An exec handoff now fails when the owner's real path cannot be resolved. |
+| 1.2 | 2026-12-10 | Arthur Jean | EP-001 reviewed and DONE. One blocking defect fixed: the direct parent vouched for its owner through any branch of `runs`, so a parent whose executable is the program file itself made its child the program. Paneflow's own shim, when it is not recognized as one (outside the host's helper folder), then trusted a `/bin/sh` script below it, and the existing Linux test `hook_program_resume::an_agy_hook_below_the_shim_records_the_exact_conversation_and_a_script_agy_stays_untrusted` failed (`Prepared` instead of `Refused`). The direct parent now counts as the program only when it is an interpreter whose script is the program (`parent_interprets` in `program.rs`); a parent that is the program file still exempts itself from `wrapped`. Regression test `rules_program::a_program_file_that_spawns_a_script_owner_does_not_vouch_for_it`, red then green. This departs from TD-01's wording ("when its direct parent does"): every launcher TD-01 targets is interpreted (vibe's Python, npm's node script), and a native launcher that spawns its program declares it through `exec_into` (TD-02). The macOS run of US-001's admission test moves to US-018, like US-004's. Gates of the review: `cargo fmt --check`, clippy on the three touched crates on Windows and in WSL Ubuntu 26.04, the engine and catalog suites and the resume tests of `paneflow-host` on both, `check-helper-sizes.sh` in WSL (shim 403,904 B, ai-hook 372,480 B, resume 488,032 B, all under their caps), source hygiene and wall-clock. Workspace clippy was not run locally (no `src-app` code changed; EP-007 runs it). |
+
+## Problem Statement
+
+Paneflow users who run Mistral Vibe (`vibe`, Mistral AI's coding agent CLI) in a pane get nothing from Paneflow: no agent row, no turn status, no session resume after a host loss, no Settings row. The catalog has no `runtimes/vibe/` descriptor, and `crates/paneflow-agent-config/src/runtime_catalog.rs:298` asserts 14 runtimes.
+
+vibe already speaks both of Paneflow's protocols. It sends OSC 7501 status reports with `app=vibe` (F1) and signed OSC 7577 resume reports (F2). A descriptor alone does not fix the resume, because Paneflow would refuse every vibe report on every OS:
+
+1. **Linux and macOS.** vibe's Python launcher replaces itself with the native `vibe-rs` binary through `os.execvpe` (F4). The process that sends the report is `vibe-rs`, while the report names the launcher `vibe`. `check_program` accepts an owner only when it is the program's own file or an interpreter running it (`crates/paneflow-program-resume/src/rules/program.rs:172-228`), so the report fails with `program_differs`.
+2. **Windows.** The launcher spawns instead of replacing itself. The live chain, measured on 2026-12-10, is `vibe.exe` (uv's trampoline) → `python.exe` → `python.exe` → `vibe-rs.exe` (F5). The owner `vibe-rs.exe` fails with `program_differs`, and the three parents above it are `Other`, which also fails with `wrapped` (`program.rs:223-226`).
+3. **Windows status.** vibe sends OSC 7501 only on Unix (`vibe/cli-rust/src/program_status.rs:7-10`), so a Windows pane would show no turn state.
+
+Claude Code, Codex, Antigravity, OpenCode, Pi and fx users get a live row and an exact resume. Paneflow is a cockpit for coding agents, and following and resuming the agent is that promise.
+
+**Why now:** the Rex protocol alignment work (`tasks/prd-rex-protocol-alignment.md`, EP-001 to EP-006 DONE) put every resume decision behind one rule engine, so the launcher shape is now the single blocker. The same gap blocks a program that restarts itself, such as Gemini CLI, which that PRD recorded but could not express (its Changelog 1.4).
+
+## Overview
+
+The integration follows Rex's model: the program declares, the terminal presents, and a trust rule bounds what Paneflow runs without asking. Rex states that a rule naming a program by name trusts a report whose path leads to the running program or to a launcher of it (F15). Paneflow's owner check does not yet implement the launcher half.
+
+1. **A launcher-aware owner check (EP-001).** Generic, with no vibe name in the engine. The host records, for each parent of a reporting process, its executable and the first argument after its flags. At restore, a parent that runs the program (the program's own file, or an interpreter whose script is the program) counts as the program itself: it is not a wrapper, and its direct child may report for it (TD-01). For an exec handoff (on Unix, a launcher that replaces itself), a runtime declares in its descriptor the executable names its launcher becomes, and the owner must lie inside the launcher's install folder (TD-02).
+2. **The Mistral Vibe descriptor (EP-002).** Identity, OSC 7501 status, OSC 7577 resume with a trust rule that drops every approval, trust and folder-access flag (TD-05), a Windows launch shim, and a status version that can differ per platform, so the Windows tooltip tells the truth (TD-03). A live run on this Windows machine proves the resume.
+3. **Settings › Agents (EP-003).** Icons, the visibility key, the generic skill-only integration (vibe reads `~/.agents/skills` on every OS, F9), and an Update button backed by PyPI and uv, the two sources vibe's own updater uses (F8, TD-06).
+4. **Sessions sidebar (EP-004).** A file reader on vibe's session store, with the filters vibe applies to its own picker (F10, TD-08).
+5. **Upstream (EP-005).** A local branch of vibe proves that sending OSC 7501 on Windows works in Paneflow, and a French draft of the upstream request waits for Arthur's approval. Mistral Vibe accepts issues and discussions, not pull requests (F11, TD-07).
+6. **Validation and CI (EP-006, EP-007).** Real vibe on Arthur's Fedora machine, then every CI workflow green. macOS is proven by the CI leg that runs the whole test suite on `macos-15` (F14): vibe's launcher has no macOS-specific branch (F4), and every Unix test of this PRD is gated on `cfg(unix)`, so no check needs the Scaleway Mac.
+
+## Non-Goals
+
+- **Any change to the installed vibe.** `%APPDATA%\uv\tools\mistral-vibe` and `~\.local\bin\vibe.exe` stay as installed. EP-005 builds its own `vibe-rs.exe` and runs it directly.
+- **Pushing anything to Mistral's repository.** EP-005 ends with a draft. Posting it needs Arthur's explicit approval, outside this PRD.
+- **Trusting argv[0].** Any process can set its own argv[0], so an exec handoff is proven only by the executable's real path (TD-02).
+- **Rewriting the restart command's program.** Paneflow restarts the program the report names, as it does for every runtime (`crates/paneflow-program-resume/src/rules/evaluate.rs:214`), even when vibe names its launcher by absolute path (F3).
+- **Interpreter flags that take a value.** `runs` reads the first argument that does not start with `-` (`program.rs:191-195`), so `python -X utf8 script.py` reads `utf8`. vibe's chain has no such flag (F5), and the limitation predates this PRD.
+- **A hook adapter for vibe.** vibe needs no hook for status or resume.
+- **vibe usage meters.** No local usage source was found in vibe's CLI.
+- **pip, pipx or a curl script as update methods.** vibe's own updater knows only uv and Homebrew (F8). Any other install gets the existing message "Update Mistral Vibe with the installer you used." (`src-app/src/agent_updates.rs:440`).
+- **Legacy (pre-unified) vibe session folders.** vibe imports them on its own (`vibe/app_server/_legacy_import.py`), and their ids follow another scheme (F10).
+- **vibe's own presentation on Windows** (dropping its bell and title spinner once the terminal confirms OSC 7501). It depends on vibe reading the terminal's reply from console input, which is vibe's work (F1).
+- **WSL panes.** WSLENV never forwards the pane token into Linux (`crates/paneflow-host/src/program_resume.rs:64`, test `a_wsl_pane_gets_a_token_that_wslenv_never_forwards`), so a vibe inside WSL cannot sign a report.
+- **Public documentation on paneflow.dev.** It is written by hand in the site repository.
+- **vibe-acp and the Zed integration.** Out of Paneflow's scope.
+
+## Quality Gates
+
+These commands must pass for every user story:
+- `cargo fmt --check` - formatting, mandatory before every commit and push
+- `cargo clippy --workspace --all-targets --locked -- -D warnings` - lints, on the Windows host and on Linux in WSL
+- `cargo nextest run --workspace --locked --profile ci` - the CI test runner, on the crates a story touches locally, and in full in EP-007
+- `bash scripts/check-source-hygiene.sh` - no comment in Rust, shell or PowerShell, nothing after a test module (R6.1, R6.3)
+- `bash scripts/check-test-wallclock.sh` - no new wall-clock budget in a test (R2.3, R7.2)
+- `bash scripts/check-helper-sizes.sh` - after nextest on Linux x86_64, for every story that changes the generated runtime catalog, which `paneflow-shim` embeds (R5.1)
+- `cargo deny check advisories licenses sources` - only when a story changes `Cargo.lock`
+- `cargo fmt --manifest-path vibe/cli-rust/Cargo.toml --check` - EP-005 only, run in `C:\dev\mistral-vibe`
+- `cargo clippy --manifest-path vibe/cli-rust/Cargo.toml --all-targets --no-default-features -- -D warnings` and `cargo clippy --manifest-path vibe/cli-rust/Cargo.toml --all-targets -- -D warnings` - EP-005 only, the two clippy runs of vibe's `Makefile` `lint_test`
+- `cargo nextest run --manifest-path vibe/cli-rust/Cargo.toml --no-default-features -E "not binary(units)"` and `cargo test --manifest-path vibe/cli-rust/Cargo.toml --no-default-features --test units` - EP-005 only, vibe's Rust tests (`Makefile` `test_rust`)
+
+## Research Findings
+
+- **F1. OSC 7501 in vibe.** vibe appends `:app=vibe` to every report (`vibe/cli-rust/src/program_status.rs:131`). `supported()` is `cfg!(unix) && stdout().is_terminal()` (`program_status.rs:7-10`), unchanged since the v3.0.0 squash commit `a0c78d0a`, with no recorded reason. A report is sent when reports are enabled from `supported()` (`main.rs:360`) and the tab status is on (`terminal_notifier.rs:145`), which the setting `experimental_enable_tab_status` controls, `true` by default (`vibe/core/config/vibe_schema.py:1643`). The `ESC ] 7501 ; ?` query is also gated on `supported()` (`program_status/detection.rs:23`), and its reply only switches vibe's own presentation, its bell and title (`terminal_notifier.rs:244-250`). The reply is read from raw input bytes (`terminal_input_filter.rs:96`), the likely reason Windows is gated, since console input arrives as key events.
+- **F2. OSC 7577 in vibe.** Reports are sent on every OS whose stdout is a terminal (`vibe/cli-rust/src/program_resume/mod.rs:26`). The token is read and removed from the environment before any thread or child starts (`main.rs:20-21`). The argv is `<invocation> --resume <id>` followed by kept flags (`invocation/mod.rs:111-185` and the end of `append_missing_canonical`): `--agent V`, `--approval-policy V`, `--smart-approve`, `--auto-approve` (or `--yolo` as typed), `--enabled-tools V` and `--disabled-tools V` once per tool, `--trust`, and `--add-dir <dir>` once per workspace root (flag declared at `cli.rs:190-192`). A flag typed as `--flag=value` is kept as typed. `--model` and `--thinking` appear only without `--resume`, and `--resume` is left out when the session is not saved (`program_resume/mod.rs:132-156`).
+- **F3. The reported program name.** `VIBE_INVOCATION_BIN` from the launcher, else argv[0], else the current executable (`invocation/mod.rs:41-80`). The launcher sets the bare name only when the first executable of that name on `PATH` is the same file, and the absolute path otherwise (`vibe/cli/launcher.py:101-140`). Paneflow's shim folder precedes the real vibe on a pane's `PATH`, so inside Paneflow vibe names its launcher by absolute path: `C:\Users\Arthur\.local\bin\vibe.exe` on Windows, `~/.local/bin/vibe` for a uv install on Linux. Paneflow keeps the reported program in the restart command (`crates/paneflow-program-resume/src/rules/evaluate.rs:214`).
+- **F4. vibe's launcher.** On Unix it runs `os.execvpe(binary, [invocation, *args], env)`: the reporting process is `vibe-rs` with the launcher's pid. On Windows it runs `subprocess.run([vibe-rs.exe, *args])`. There is no macOS-specific branch (`vibe/cli/launcher.py`).
+- **F5. Live Windows chain.** Probe of 2026-12-10, vibe 3.2.2 installed by uv, every process stopped by PID afterwards. `C:\Users\Arthur\.local\bin\vibe.exe` (uv's trampoline, a 47,104-byte copy, not a link) → `%APPDATA%\uv\tools\mistral-vibe\Scripts\python.exe` (command line `python.exe "C:\Users\Arthur\.local\bin\vibe.exe"`) → the base `python.exe` 3.14 (same command line) → `...\Lib\site-packages\vibe\_bin\vibe-rs.exe` (command line: its own path only) → `vibe-app-server.exe` → two `python.exe`.
+- **F6. Paneflow's owner check.** `runs` (`program.rs:172`) accepts the program's own file, or an interpreter (`node`, `bun`, `python*`, `program.rs:95-104`) whose first argument not starting with `-` is that file. `check_program` (`program.rs:199-228`) returns `program_differs` otherwise, and `wrapped` when any parent is `ParentKind::Other`. `OwnerFacts` is defined in the pure crate (`program.rs:38-51`) and holds parent kinds only; the host fills it (`crates/paneflow-host/src/owner_facts.rs:15, 80`) from the lineage that `crates/paneflow-host/src/program_resume.rs:332-363` reads at admission.
+- **F7. Install layouts.** uv keeps tools in `$XDG_DATA_HOME/uv/tools`, else `~/.local/share/uv/tools`, with `UV_TOOL_DIR` as override, and links executables into `~/.local/bin` on Unix but copies them on Windows (docs.astral.sh/uv/reference/storage). On this Windows machine the tool folder is `%APPDATA%\uv\tools` and holds `mistral-vibe\uv-receipt.toml`, whose `entrypoints[].install-path` names `C:/Users/Arthur/.local/bin/vibe.exe` (observed). The receipt is undocumented (uv-tool crate source). vibe's `scripts/install.sh` installs with uv on Linux and macOS. Homebrew's `mistral-vibe` formula (3.1.2) uses `virtualenv_install_with_resources` (homebrew-core formula source).
+- **F8. vibe's own updater.** It runs `uv tool upgrade mistral-vibe`, then `brew upgrade mistral-vibe` (`vibe/cli-rust/src/update_notifier/update.rs:19`), and notes that `uv tool upgrade` exits 0 on "Nothing to upgrade" (`update.rs:300`). It polls PyPI's Simple API, `https://pypi.org/simple/mistral-vibe/`, and picks the highest version that has a non-yanked file (`update_notifier/gateway.rs:13, 168, 266-292`; PEP 691 defines the JSON form). `vibe update` is `--check-upgrade`, an interactive check (`cli.rs:203-215`). `vibe --version` prints `vibe 3.2.2` (observed).
+- **F9. Skills.** vibe reads `~/.agents/skills` on every OS (`vibe/core/paths/_agents_home.py`, `vibe/app_server/_local_skills.py:91`).
+- **F10. Sessions.** The store is `$VIBE_HOME/logs/session/unified/<id>/`, with `~/.vibe` as default home, `VIBE_HOME` as override, and the config key `session_logging.save_dir` as another override (`vibe/core/paths/_vibe_home.py:18`, `vibe/utils/vibe_home.py:8-14`, `vibe/core/config/models.py:120-138`). A folder without a `CURRENT` file is not listed (`mistralai_vibe_local_harness/vibe/_session_catalog.py:1218-1220`). New ids are UUID-shaped lowercase hex (`_session_id.py`), and the store accepts `^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$` (`_storage.py:263`). `meta.json` holds `session_id`, `start_time`, `end_time`, `environment.working_directory`, `origin_directory`, `title`, `bumped_at` and `parent_session_id` (observed in the 3 local sessions; `vibe/core/types.py:115`). vibe's picker orders by `bumped_at`, then by the update time (`vibe/cli-rust/src/sessions_page/row.rs:101-104`). vibe keeps a session whose folder equals the asked folder or its origin folder (`_host.py:5805`), and drops a subagent session (`_host.py:5801-5804`), whose identity has `kind = "subagent"` (`_subagents/_models.py:90-95`) and is cached as `entry.identity` in `listing-summary.json`, a file vibe caps at 1 MiB (`_session_catalog.py:80-81, 415-439`).
+- **F11. Upstream contributions.** "Mistral Vibe does not accept pull requests from the community." Bugs go to an issue, improvements to an Ideas discussion (`CONTRIBUTING.md:5-7, 293-295`).
+- **F12. Icons.** icons.paneflow.dev serves `/mistral.svg` and `/mistral-dark.svg` (index read on 2026-12-10). vibe ships its own monochrome mark, `distribution/zed/icons/mistral_vibe.svg` (28x28), under the repository's Apache-2.0 license.
+- **F13. Paneflow catalog facts.** A `program_resume` runtime keeps the pane token through its launch shim (`crates/paneflow-agent-config/build_support.rs:1335-1347`, `crates/paneflow-shim/src/exec.rs:34-35`). Every runtime without identity confirmation gets a launch shim (`runtime_catalog.rs:218`). Session readers are a closed enum (`runtime_catalog.rs:109-117`, `build_support.rs:273-276`). Windows ships its shims from two lists (`packaging/wix/main.wxs:151-165`, `scripts/stage-windows-helpers.ps1:25-39`). `display.status_since` is one version (`build_support.rs:53, 524-529`), shown by `no_status_tooltip` (`src-app/src/app/sidebar/agents_section.rs:519-527`). `plan_update` covers npm managers, Homebrew and self-update (`src-app/src/agent_updates.rs:393-441`). Install detection checks `command_aliases[0]` on `PATH` (`src-app/src/agent_launcher.rs:189`). Visibility keys live in `schemas/paneflow.schema.json` and the default list of `crates/paneflow-config/src/schema.rs:131-143`. A session reader logs an unreadable file and skips it (`src-app/src/agent_sessions.rs:722`); the sidebar's only count is "N older sessions hidden", for sessions past the cap (`src-app/src/app/sessions_sidebar.rs:898-903`).
+- **F14. CI on macOS.** The `macOS aarch64 smoke build` job runs `cargo nextest run --workspace --locked --profile ci --target aarch64-apple-darwin` on `macos-15` (`.github/workflows/run_tests.yml:659-662`). Its JUnit report is uploaded only on failure (`run_tests.yml:669`), and the `ci` profile keeps nextest's default output, which prints one `PASS` line per test in the job log (`.config/nextest.toml`).
+- **F15. Rex.** A rule that names the program by name trusts a report whose path leads to the running program or to a launcher of it, such as npm's node script; `wrapped` exempts a parent that is the program itself (superlogical.com/rex, read for the exploration report of 2026-12-10).
+
+## Technical Decisions
+
+**TD-01. A parent that runs the program counts as the program (spawning launchers).**
+Options considered: (a) a per-runtime list of wrapper executables (`python.exe`, uv's trampoline); (b) accept any owner with the program somewhere among its ancestors; (c) record what each parent runs and judge it at restore.
+Choice: (c). `OwnerFacts` (`program.rs:38-51`) gains a `#[serde(default)]` field holding, for each parent, its executable and its first argument that does not start with `-`, which the host fills at admission. At restore, a parent runs the program when `runs` (`program.rs:172`) accepts it against the resolved program. Such a parent is the program itself, so it is not `wrapped`. The owner passes the program check when it runs the program itself, or when its direct parent is an interpreter whose script is the program (review of 1.2: a direct parent whose executable is the program file does not vouch for its child; a native launcher declares its program through TD-02).
+Evidence: (a) depends on the installer (uv, pip, pipx, Homebrew each place other wrappers) and on the OS. (b) would let any descendant of the program report, so a tool subprocess two levels down could name the session. (c) reuses the existing `runs` test, matches Rex's wording (F15), and also covers Gemini CLI's self-restart, where a `node` parent runs the same script as its `node` child. A record written before this change has no parent programs and keeps today's verdict.
+Departs from: `tasks/prd-rex-protocol-alignment.md` TD-04 and TD-05 (three parent kinds) and its Changelog 1.7 point 6.
+
+**TD-02. An exec handoff is declared by the runtime and bounded by the install folder.**
+On Unix, vibe's launcher replaces itself with `vibe-rs` (F4), so no parent runs the program and TD-01 cannot apply.
+Options considered: (a) trust the owner's argv[0]; (b) accept any owner inside the launcher's install folder; (c) accept an owner by its executable name alone; (d) require a declared name and the install folder together.
+Choice: (d). A new descriptor key, `[resume] exec_into = ["vibe-rs"]`, lists the executable names a runtime's launcher may become. The host passes the declarations to `check_program`, keyed by the program name of the report's argv[0] against each runtime's `command_aliases`, so a user rule that names `vibe` gets them too. The owner passes when its executable's file name is declared and its real path lies inside the install folder: the parent of the folder that holds the real file of the resolved program, after the Paneflow shim is skipped (`shim_target`). A filesystem or drive root is never an install folder.
+Evidence: (a) is set by the process itself. (b) is too wide where the install folder is shared, as `~/.local` is for `pip install --user`. (c) would trust a `vibe-rs` anywhere. With (d), every layout vibe documents holds `vibe-rs` inside the folder: uv `~/.local/share/uv/tools/mistral-vibe/bin/vibe` (folder `.../mistral-vibe`), Homebrew `Cellar/mistral-vibe/<version>/libexec/bin/vibe` (folder `.../libexec`), pipx and `pip --user` likewise (F7). The Linux layout is verified live in US-017 (A1).
+Security note: the owner check is a consistency check, not a boundary against a hostile process in the same pane, since a token holder can already name any process of the pane. vibe removes the token from its environment before starting any child (F2).
+
+**TD-03. The status version can differ per platform.**
+`display.status_since` accepts either one version, as today, or a table per platform, such as `{ linux = "3.0.0", macos = "3.0.0" }`. A platform missing from the table gets the tooltip "{label} does not report its status on {OS name}." instead of "reports it from version ...".
+Evidence: vibe never sends OSC 7501 on Windows (F1), so the current tooltip would state a falsehood on Windows. When Mistral ships the change, adding `windows = "<version>"` is a one-line descriptor edit.
+Departs from: `runtimes/README.md`, which documents a single version.
+
+**TD-04. The descriptor's values.**
+`id = "ai.mistral.vibe"`, `slug = "vibe"`, `label = "Mistral Vibe"`, all three platforms, `display.order = 7` (free between 6 and 8), `command_aliases = ["vibe"]`, `process_aliases = ["vibe", "vibe-rs"]`, no `title_prefix` or `status_app` (`vibe` is not a contested alias, `build_support.rs:66`), `hook_adapter = "none"`, `skills_dir = "agents"`, `program_resume = "native"`, `session_argv = ["vibe", "--resume", "{session_id}"]`, `session_id_pattern = '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'`, no `continue_argv`, `exec_into = ["vibe-rs"]`, `status_since = { linux = "3.0.0", macos = "3.0.0" }`, and `[sessions] reader = "vibe"`.
+Evidence: on Unix the foreground process is named `vibe-rs` after the exec (F4), so detection needs both names. The label is the product's own name (vibe's README, its Zed icon `mistral_vibe.svg`, the `mistral-vibe` package); "Vibe" alone is a common word. New ids are UUID-shaped lowercase hex (F10). `vibe --continue` exists, but Paneflow only types a continue command for runtimes without native reports. The v3.0.0 squash commit `a0c78d0a` holds the OSC 7501 code (F1).
+
+**TD-05. The trust rule keeps tool removal and drops every approval, trust and folder-access flag.**
+Rule: `command = ["vibe", "--resume", { match = "uuid" }]`. Flags: `--disabled-tools` kept (one value per occurrence); `--agent`, `--approval-policy`, `--enabled-tools`, `--add-dir` (one value each), `--smart-approve`, `--auto-approve` (alias `--yolo`) and `--trust` dropped.
+Options considered: keep vibe's whole reported command, or keep everything but `--auto-approve`.
+Evidence: what Paneflow runs without asking must not raise privilege. Claude Code's rule already drops `--dangerously-skip-permissions`, `--permission-mode`, `--allowed-tools`, `--tools`, `--agents` and `--add-dir` (`runtimes/claude-code/runtime.toml:75-82`). `--agent` cannot be kept, because an approval policy name given to `--agent` selects that policy (`vibe/cli-rust/src/cli.rs:127-130`). `--enabled-tools` adds tools in an interactive session, and `--add-dir` grants file access to another folder. `--disabled-tools` only removes tools. A flag the rule does not list rejects the whole report (`crates/paneflow-program-resume/src/rules/flags.rs:22`), so every flag of F2 must be listed. A user who wants `--agent` kept can write a user rule of the same name (`crates/paneflow-program-resume/src/rules/combine.rs`). See Open Questions.
+
+**TD-06. Latest version from PyPI's Simple API, update through uv.**
+`[update] pypi_package = "mistral-vibe"` adds a second registry beside `npm_package`. Paneflow asks `https://pypi.org/simple/mistral-vibe/` for the PEP 691 JSON form and takes the highest version that has a non-yanked file and is not a pre-release (PEP 440 `a`, `b`, `rc`, `dev`). A new `UpdateMethod::Uv` runs `uv tool upgrade mistral-vibe`, chosen automatically when the real path of the found `vibe` lies inside the uv tool folder of its package, or when that package's `uv-receipt.toml` lists it as an entry point's `install-path`. A receipt that cannot be read or parsed is ignored. Homebrew keeps its existing path rule.
+Options considered: the PyPI JSON API's `info.version` (the docs never define whether it can name a pre-release or a yanked release); `vibe update` as self-update (it is an interactive check, F8); vibe's `install.sh` as script (it installs a second copy beside a pip install).
+Evidence: the Simple API is what vibe's own updater reads, and the two commands are the two vibe itself runs (F8). Unlike vibe, Paneflow skips pre-releases: a stable install is never offered one. The receipt check is needed on Windows, where uv copies the executable instead of linking it (F7).
+
+**TD-07. Upstream: a proven local change and an issue, not a pull request.**
+EP-005 makes two edits on a local branch: `supported()` becomes `stdout().is_terminal()` on every OS, and `Detection::query` gains its own `cfg!(unix)` gate so the `7501;?` query stays Unix-only (`program_status/detection.rs:23`). It proves them with a locally built `vibe-rs.exe` inside Paneflow, and drafts the request in French for Arthur.
+Evidence: Mistral Vibe accepts issues and discussions, not pull requests (F11). Sending reports does not depend on the query's reply (F1). Keeping the query on Unix avoids a reply that vibe cannot read from Windows console input.
+Departs from: the exploration report of 2026-12-10, which planned a pull request.
+
+**TD-08. The session reader reads vibe's files.**
+vibe has no command that lists sessions as JSON; its picker gets them from its app server. The `vibe` reader walks `<save_dir>/unified/*/meta.json`, where `save_dir` comes from `VIBE_HOME` and `session_logging.save_dir` as vibe resolves them (F10). A session is listed when its folder holds `CURRENT`, its `meta.json` holds a string `session_id` that matches the descriptor's pattern and a string `environment.working_directory`, and it is not a subagent session (`entry.identity.kind == "subagent"` in its `listing-summary.json`; a missing summary does not exclude it, so a subagent session that vibe never listed or flushed, and therefore has no summary yet, is listed: `_session_catalog.py:1086-1098, 1290-1300`). `parent_session_id` is not the test, because a fork carries it too. It matches the workspace folder against `environment.working_directory` or `origin_directory` with `cwd_matches` (`src-app/src/agent_sessions.rs:451`), which also normalizes case and separators on Windows where vibe compares exact strings. It orders sessions by `bumped_at`, else `end_time`, else `start_time`, newest first, like vibe's picker. It bounds the walk like the Grok reader (`src-app/src/grok_sessions.rs`, 10,000 entries), and reads no `meta.json` above 1 MiB, a bound Paneflow sets itself from vibe's cap for its own listing rows (F10). A session that fails any test is skipped and logged, like every other reader's unreadable file (F13).
+
+## Edge Cases & Error States
+
+| Scenario | Trigger | Expected behavior | User message |
+|---|---|---|---|
+| Unsaved session | Session logging off, so the report has no `--resume` (F2) | No rule matches; Paneflow does not run it without asking | The existing untrusted-report banner |
+| Launcher named by absolute path | Paneflow's shim precedes vibe on `PATH` (F3) | The restart command runs that path; the pane's environment still holds the token | None |
+| `vibe-rs` outside the install folder | A development override of the binary | `program_differs`; not resumed without asking | The existing untrusted-report banner |
+| Record from an older Paneflow | Owner facts without parent programs | Today's verdict, unchanged | None |
+| A parent's command line unreadable | The parent exited, or access was denied | That parent is judged by its kind only, as today | The existing untrusted-report banner if it is `Other` |
+| Approval or access flags in the report | `--auto-approve`, `--yolo`, `--agent`, `--trust`, `--add-dir` | Resumed without them | None |
+| vibe's tab status off | `experimental_enable_tab_status = false` (F1) | No OSC 7501 on any OS; the row has no turn state | The "no status" tooltip |
+| Update while vibe runs on Windows | uv cannot replace files in use | The update fails and the next check still offers it | uv's error, as for other methods |
+| Nothing to upgrade | `uv tool upgrade` exits 0 without upgrading (F8) | The installed version is read again; no new version is claimed | None |
+| PyPI unreachable or malformed | Network error, bad JSON | No update offered | None |
+| Latest is a pre-release or yanked | PyPI lists `3.3.0rc1` or a yanked file | Not offered | None |
+| `VIBE_HOME` set only in a shell | Paneflow's environment lacks it | The reader reads `~/.vibe` and may list nothing | None (limitation, A6) |
+| Unreadable session | Missing `CURRENT`, malformed `meta.json`, more than 1 MiB | Skipped and logged | None |
+| Windows without the upstream change | vibe sends no OSC 7501 | The row exists, without turn state | "Mistral Vibe does not report its status on Windows." |
+| Skill install with hook helpers missing | The helper extraction fails | The skill is still installed, because it needs no helper | None |
+
+## Risks & Mitigations
+
+| Risk | Probability | Impact | Mitigation |
+|---|---|---|---|
+| A vibe release moves `vibe-rs` outside the install folder | Low | Unix resume falls back to the banner | US-017 checks the real layout; the folder rule is generic, so a fix is a descriptor or rule change |
+| A vibe release reports a flag the rule does not list | Medium | Every resume falls back to the banner | The rule follows F2; US-009 and US-017 resume real sessions |
+| uv changes its receipt format | Medium | Windows uv installs show "the installer you used" | The real-path check covers Unix; an unreadable receipt is ignored (TD-06) |
+| vibe changes `meta.json` | Medium | The sidebar lists no vibe session | Only two fields are required (TD-08), a fixture in vibe 3.2.2's shape (US-014), and an empty list rather than an error |
+| Mistral does not take the Windows change | Medium | No turn state on Windows | The tooltip says so (TD-03); Arthur decides on posting the request (US-016) |
+| Conflict with the Rex PRD's README rewrite | High | Merge conflict in `runtimes/README.md` | Edit the README after `tasks/prd-rex-protocol-alignment.md` US-029 lands (Assumptions) |
+| The descriptor grows the shim past R5.1 | Low | Helper size gate fails | `check-helper-sizes.sh` on every catalog story |
+
+## Assumptions & Constraints
+
+- **A1 (high risk).** On Linux and macOS, the reporting `vibe-rs` lies inside the install folder of TD-02 for uv and Homebrew installs. Verified on Windows only (F5, where TD-01 applies instead); US-017 checks a uv install on Fedora. macOS is argued from the launcher (F4) and the Homebrew formula (F7), not observed.
+- **A2.** `uv tool upgrade mistral-vibe` keeps the Python version recorded at install (`python = "3.14"` in the receipt) and never waits for input. The uv docs leave both open; US-013 runs it for real on Windows and US-017 on Fedora.
+- **A3.** Paneflow's pinned ConPTY passes vibe's OSC 7577 and OSC 7501 to the host, as it does for Claude Code and Codex. US-009 checks OSC 7577, and US-015 checks OSC 7501.
+- **A4.** vibe 3.2.2 still writes the fields of F10 in `meta.json`; observed only on sessions from October. US-009 records the keys of a 3.2.2 session.
+- **A5.** Arthur's Mistral account runs real turns on both machines.
+- **A6.** `VIBE_HOME` is read from Paneflow's own environment. A home set only inside one shell is not seen by the sidebar.
+- **A7.** A restart that runs vibe's launcher by absolute path, outside Paneflow's shim (F3), still receives the pane token, which lives in the pane's environment. US-009 and US-017 check that the restarted vibe reports again.
+- **Constraint.** `runtimes/README.md` is rewritten by US-029 of `tasks/prd-rex-protocol-alignment.md` (TODO). The documentation of `exec_into`, the per-platform `status_since` and the `vibe` reader goes in after that rewrite, or into it if it has not landed.
+- **Constraint.** Concurrent agent sessions share this worktree: commit from a temporary index with an explicit file list, never stage a directory, never stash.
+- **Constraint.** Never stop a Paneflow process by name; stop a dev instance through its home's `stop` commands or by PID.
+
+## Epics & User Stories
+
+### EP-001: A launcher and its program pass the owner check
+
+A resume report from a process that a launcher spawned, or that a launcher became, passes the program check, on every OS, with no runtime name in the engine.
+
+**Definition of Done:** the Windows vibe chain of F5 and a Unix exec handoff both reach `Trusted`, an older record keeps every verdict its existing tests expect, and a wrapper that runs another program is still `wrapped`.
+
+#### US-001: Record what each parent runs
+**Description:** As the host, I want to record each parent's executable and its first argument after its flags when I admit a report, so that a later restore can tell a launcher from a wrapper.
+
+**Priority:** P0
+**Dependencies:** None
+
+**Acceptance Criteria:**
+- [x] Given a report from a process whose parent was started as `<interpreter> <script>`, when the host admits it on Linux, then the stored owner facts hold that parent's executable path and the script path (`program_resume::tests::a_parent_started_as_an_interpreter_with_a_script_is_recorded_with_both`, `cfg(unix)`, with `/bin/sh <script>` as the interpreter, passed in WSL Ubuntu 26.04)
+- Moved to US-018 (Changelog 1.2): the macOS run of the same `cfg(unix)` test, on the `macOS aarch64 smoke build` leg
+- [x] Given the same report, when the host admits it on Windows, then the stored owner facts hold the same two values (`program_resume::tests::a_windows_parent_started_as_an_interpreter_with_a_script_is_recorded_with_both`, `powershell.exe -File <script>`, passed on Windows 11)
+- [x] Given a parent started as `python -u script.py`, when it is recorded, then the stored argument is `script.py`, the first argument that does not start with `-`
+- [x] Given a stored record written before this change, when the host loads it, then it loads without error and its parent programs read as unknown
+- [x] Given a parent whose command line cannot be read, when the host admits the report, then that parent's program is recorded as unknown and its kind is recorded as before
+- [x] Given any parent, when its facts are stored, then none of its other arguments is stored
+
+#### US-002: A parent that runs the program counts as the program
+**Description:** As a user of a CLI that a launcher spawns, I want Paneflow to accept its report when its parent runs the program, so that the session resumes without a banner.
+
+**Priority:** P0
+**Dependencies:** Blocked by US-001
+
+**Acceptance Criteria:**
+- [x] Given the owner facts of F5 (owner `vibe-rs.exe`, parents `python.exe` with script `C:\Users\Arthur\.local\bin\vibe.exe` twice, then `vibe.exe`, then a Paneflow shim, then `pwsh.exe`), when `check_program` judges `C:\Users\Arthur\.local\bin\vibe.exe`, then it returns the program path and no error
+- [x] Given a `node` owner running `gemini.js` whose parent is a `node` running the same `gemini.js`, when `check_program` judges `gemini`, then it does not return `wrapped`
+- [x] Given an owner whose direct parent does not run the program but whose grandparent does, when `check_program` judges it, then it returns `program_differs`
+- [x] Given a parent that runs another program (`python other.py`) between the owner and the shell, when `check_program` judges it, then it returns `wrapped`
+- [x] Given an owner `/bin/sh <script>` whose direct parent's executable is the resolved program file itself, when `check_program` judges it, then it returns `program_differs` (added by the review, Changelog 1.2: `rules_program::a_program_file_that_spawns_a_script_owner_does_not_vouch_for_it`, and the existing `hook_program_resume::an_agy_hook_below_the_shim_records_the_exact_conversation_and_a_script_agy_stays_untrusted`, passed in WSL)
+- [x] Given the owner facts of every `check_program` test that exists at `0e025a6f`, without parent programs, when they run after this change, then each returns the verdict its test expects
+
+#### US-003: Judge an exec handoff by declared name and install folder
+**Description:** As the resume engine, I want to accept an owner whose executable a runtime declared and that lies inside its launcher's install folder, so that a launcher that replaces itself on Unix can be trusted.
+
+**Priority:** P0
+**Dependencies:** Blocked by US-002
+
+**Acceptance Criteria:**
+- [x] Given the declared name `x-rs`, an owner `<root>/lib/x-rs`, and a resolved program whose real file is `<root>/bin/x`, when `check_program` judges it, then it returns the program path and no error
+- [x] Given the same declaration and an owner named `x-rs` outside `<root>`, when `check_program` judges it, then it returns `program_differs`
+- [x] Given the same declaration and an owner `<root>/lib/other`, when `check_program` judges it, then it returns `program_differs`
+- [x] Given no declaration for the program, when `check_program` judges an owner `<root>/lib/x-rs`, then it returns `program_differs`
+- [x] Given a resolved program `/usr/x`, whose install folder would be `/`, when `check_program` judges an owner `/lib/x-rs` declared for it, then it returns `program_differs`
+- [x] Given a resolved program `C:\x.exe`, whose install folder would be a drive root, when `check_program` judges an owner `C:\lib\x-rs.exe` declared for it, then it returns `program_differs`
+- [x] Given a resolved program that is Paneflow's shim, when the install folder is computed, then it is computed from the shim's target, not from the shim
+
+#### US-004: Declare an exec handoff in the catalog
+**Description:** As a maintainer, I want a runtime to declare the executables its launcher becomes, and the host to use the declaration at restore, so that the handoff needs no code per runtime.
+
+**Priority:** P0
+**Dependencies:** Blocked by US-003
+
+**Acceptance Criteria:**
+- [x] Given a descriptor with `[resume] exec_into = ["x-rs"]`, when the catalog is built, then the generated catalog exposes those names for that runtime
+- [x] Given `exec_into` on a runtime without `program_resume`, when the catalog is built, then the build fails and names the runtime and the key
+- [x] Given `exec_into` holding an empty name or a name with a path separator, when the catalog is built, then the build fails and names the runtime and the key
+- [x] Given a user rule in `paneflow.json` that names `x` with other arguments, when it matches a report, then the declaration of the runtime whose `command_aliases` holds `x` applies to its owner check
+- [x] Given a `cfg(unix)` host test where a shell script named `x` execs a fixture copied as `<root>/lib/x-rs` with argv[0] `x`, and the fixture sends a signed report, when the host decides the restore, then the verdict is `Trusted` (Linux in WSL; the macOS `PASS` line is EP-007's US-018)
+- [x] Given the same host test with the fixture copied outside `<root>`, when the host decides the restore, then the verdict is `program_differs` (Linux in WSL; macOS in US-018)
+- [x] Given the host tests of this story, when their gate is read, then it is `cfg(unix)`, not a Linux-only gate
+
+---
+
+### EP-002: Mistral Vibe in the catalog, with status and exact resume
+
+A vibe pane gets its agent row, its turn status where vibe reports it, and its exact session back after a host loss, on Linux, macOS and Windows.
+
+**Definition of Done:** the catalog lists Mistral Vibe on all three platforms, a fake vibe resumes end to end through the host on Unix, and real vibe 3.2.2 resumes after a host kill on this Windows machine without a banner.
+
+#### US-005: A status version per platform
+**Description:** As a user, I want the "no status" tooltip to say whether an agent reports its status on my OS, so that it never promises a report that will not come.
+
+**Priority:** P1
+**Dependencies:** None
+
+**Acceptance Criteria:**
+- [ ] Given `status_since = { linux = "3.0.0", macos = "3.0.0" }` on a runtime labeled `X`, when the catalog is built, then it builds and the runtime reports version 3.0.0 on Linux and macOS
+- [ ] Given that table on Windows, when the sidebar shows the runtime with no status, then the tooltip reads "X does not report its status on Windows."
+- [ ] Given `status_since = "0.0.14"`, as fx declares, when the sidebar shows fx with no status, then the tooltip is the same as at `0e025a6f`
+- [ ] Given a table naming a platform the descriptor's `platforms` does not list, when the catalog is built, then the build fails and names the runtime and the key
+- [ ] Given a table value that is not an `X.Y.Z` version, when the catalog is built, then the build fails and names the runtime and the key
+
+#### US-006: Declare Mistral Vibe's descriptor
+**Description:** As a vibe user, I want Paneflow to know vibe, so that my pane gets an agent row, a turn status and a trusted resume.
+
+**Priority:** P0
+**Dependencies:** Blocked by US-004, US-005
+
+**Acceptance Criteria:**
+- [ ] Given `runtimes/vibe/runtime.toml` with the values of TD-04 and TD-05, when the catalog is built, then it lists 15 runtimes
+- [ ] Given the catalog's runtime count test, when it runs, then it asserts 15
+- [ ] Given a pane whose foreground process is named `vibe-rs`, when the host observes it, then the pane's runtime is Mistral Vibe
+- [ ] Given an OSC 7501 report `state=working` with `app=vibe` from that pane, when the worker publishes the pane, then its row shows Mistral Vibe thinking
+- [ ] Given a report `vibe --resume <uuid> --disabled-tools bash --auto-approve --agent explore --add-dir /tmp/other`, when the engine evaluates it with the built-in rules, then it is `Trusted`
+- [ ] Given that report, when its command is built, then it is `vibe --resume <uuid> --disabled-tools bash`
+- [ ] Given a report `vibe --resume <uuid> --yolo --trust --approval-policy auto-approve --smart-approve --enabled-tools bash`, when it is evaluated, then the command is `vibe --resume <uuid>`
+- [ ] Given a report `vibe --resume <uuid> --agent=explore --disabled-tools=bash`, when it is evaluated, then the command is `vibe --resume <uuid> --disabled-tools=bash`
+- [ ] Given a report `vibe --resume not-a-uuid`, when it is evaluated, then it is not `Trusted`
+- [ ] Given a report `vibe --agent explore` without `--resume`, when it is evaluated, then it is not `Trusted`
+- [ ] Given a report `vibe --resume <uuid> --unknown-flag`, when it is evaluated, then it is not `Trusted`
+- [ ] Given a report whose argv[0] is `C:\Users\Arthur\.local\bin\vibe.exe` or `/home/u/.local/bin/vibe`, when it is evaluated, then it matches the built-in rule and the command starts with that same path
+- [ ] Given the catalog, when the launch shim's token policy is generated, then `keeps_program_resume_token("vibe")` is true
+
+#### US-007: A Windows launch shim for vibe
+**Description:** As a Windows user, I want Paneflow's `vibe.exe` shim installed, so that a vibe started in a pane carries the pane's markers and token like the other agents.
+
+**Priority:** P0
+**Dependencies:** Blocked by US-006
+
+**Acceptance Criteria:**
+- [ ] Given `packaging/wix/main.wxs`, when it is read, then it installs `vibe.exe` beside the other agent shims
+- [ ] Given `scripts/stage-windows-helpers.ps1`, when it runs, then it stages `vibe.exe` beside the other agent shims
+- [ ] Given a pane where Paneflow's helper folder precedes `~\.local\bin` on `PATH`, when the user types `vibe`, then the real vibe starts and receives `OSC7577_TOKEN`
+- [ ] Given no other `vibe.exe` on `PATH`, when the shim runs, then it exits with its existing not-found error and starts nothing
+- [ ] Given a test that compares the two Windows lists with the catalog's runtimes that support Windows and have a launch shim (`runtime_catalog.rs:218`), when a runtime is missing from either list, then the test fails and names it
+
+#### US-008: Prove vibe's resume end to end through the host
+**Description:** As a maintainer, I want vibe's resume proven through the real host on Unix and through the restore decision on Windows, so that the chain does not rest on the engine's unit tests alone.
+
+**Priority:** P0
+**Dependencies:** Blocked by US-006, US-007
+
+**Acceptance Criteria:**
+- [ ] Given a `cfg(unix)` host test where a script `<root>/bin/vibe` execs the session fixture copied as `<root>/lib/python3.14/site-packages/vibe/_bin/vibe-rs` with argv[0] `vibe`, and the fixture reports `<root>/bin/vibe --resume <uuid>`, when the host is killed and the session restored, then the restarted command is `<root>/bin/vibe --resume <uuid>`
+- [ ] Given that restore, when the pane is shown, then no banner is offered
+- [ ] Given the same test with the fixture copied outside `<root>`, when the session is restored, then the restore is offered behind the banner and nothing runs
+- [ ] Given a Windows restore decision test on the owner facts of F5 and the report `C:\Users\Arthur\.local\bin\vibe.exe --resume <uuid>`, when it runs on Windows, then the decision is to resume that command in the default ask mode without a banner
+
+#### US-009: Validate Mistral Vibe on Windows
+**Description:** As a maintainer, I want real vibe 3.2.2 proven on this Windows machine, so that Windows does not rest on recorded process trees.
+
+**Priority:** P0
+**Dependencies:** Blocked by US-008
+
+**Acceptance Criteria:**
+- [ ] Given a debug Paneflow on its own tagged home (`scripts/dev.ps1 -Tag vibe`), when `vibe` runs in a pane, then the sidebar shows a Mistral Vibe row
+- [ ] Given that row with no OSC 7501 received, when its status is hovered, then the tooltip reads "Mistral Vibe does not report its status on Windows."
+- [ ] Given a vibe pane after one saved turn, when the dev host is stopped by its PID with `Stop-Process -Id <pid> -Force` and the app relaunched, then the pane runs `C:\Users\Arthur\.local\bin\vibe.exe --resume <id>`
+- [ ] Given that restore, when the pane is shown, then no banner is offered
+- [ ] Given that restarted vibe, when it opens, then it shows the earlier exchange
+- [ ] Given that restarted vibe, when the dev host is stopped and the app relaunched a second time, then the pane resumes the same session again (A7)
+- [ ] Given a vibe started with `--auto-approve`, when the same restore runs, then the restarted command holds no `--auto-approve`
+- [ ] Given a vibe whose session logging is off in its config, when the same restore runs, then the pane runs nothing without the user's click
+- [ ] Given the session of the third criterion, when its `meta.json` is read, then its key names are recorded in this PRD's Changelog (A4)
+
+---
+
+### EP-003: A complete Mistral Vibe row in Settings › Agents
+
+Mistral Vibe gets its icons, its launcher button, its skill integration and an Update button, on every OS.
+
+**Definition of Done:** the Settings card shows Mistral Vibe with its icon, its native integration row, a working skill switch on Windows and Unix, and an Update button that plans `uv tool upgrade mistral-vibe` for a uv install.
+
+#### US-010: Icons and visibility key
+**Description:** As a user, I want Mistral Vibe to look like itself in the launcher and in Settings, and to hide its button like any other agent's.
+
+**Priority:** P1
+**Dependencies:** Blocked by US-006
+
+**Acceptance Criteria:**
+- [ ] Given `src-app/assets/icons/tiles/vibe.svg`, when it is compared with icons.paneflow.dev's `/mistral.svg`, then they are byte for byte identical
+- [ ] Given `src-app/assets/icons/tiles/vibe-dark.svg`, when it is compared with icons.paneflow.dev's `/mistral-dark.svg`, then they are byte for byte identical
+- [ ] Given `src-app/assets/agents/vibe.svg`, when its paths are compared with vibe's `distribution/zed/icons/mistral_vibe.svg`, then they draw the same glyph, filled with `currentColor`
+- [ ] Given the commit that adds `agents/vibe.svg`, when its message is read, then it names the source file and its Apache-2.0 license
+- [ ] Given `vibe_button_visible: false` in `paneflow.json`, when the launcher is drawn, then it holds no Mistral Vibe button
+- [ ] Given `vibe_button_visible: false`, when the config is validated against `schemas/paneflow.schema.json`, then it is valid
+- [ ] Given `vibe_button_visible: "yes"`, when the config is loaded, then validation reports the key and the button keeps its default visibility
+
+#### US-011: Skill-only integration on Windows
+**Description:** As a Windows user, I want `paneflow integrations install vibe` to install the conductor skill where vibe reads it, so that vibe can drive Paneflow.
+
+**Priority:** P1
+**Dependencies:** Blocked by US-006
+
+**Acceptance Criteria:**
+- [ ] Given Windows, when `paneflow integrations install vibe` runs, then `%USERPROFILE%\.agents\skills\paneflow-conductor\SKILL.md` exists
+- [ ] Given that install, when the command ends, then it exits 0
+- [ ] Given that install, when `paneflow integrations uninstall vibe` runs, then the skill folder is removed unless another runtime's record still uses it
+- [ ] Given a skills folder that cannot be written, when the install runs, then it exits non-zero
+- [ ] Given that failure, when its error is read, then it names the folder
+- [ ] Given that failure, when the integration markers are read, then none was written for vibe
+- [ ] Given hook helpers that fail to extract, when the user turns on vibe's integration in Settings, then the skill is still installed, which closes the gap left open in `tasks/prd-fx-integration.md` Changelog 1.8
+- [ ] Given the Settings card, when Mistral Vibe is shown, then it has a native integration row and a skill row
+
+#### US-012: Latest version from PyPI
+**Description:** As a user, I want Paneflow to know vibe's latest release, so that the Update button appears when one exists.
+
+**Priority:** P1
+**Dependencies:** Blocked by US-006
+
+**Acceptance Criteria:**
+- [ ] Given `[update] pypi_package = "mistral-vibe"`, when the catalog is built, then the runtime exposes the package
+- [ ] Given a runtime declaring both `npm_package` and `pypi_package`, when the catalog is built, then the build fails and names both keys
+- [ ] Given a recorded PEP 691 response listing `3.2.1`, `3.2.2` and `3.3.0rc1`, when the latest version is computed, then it is `3.2.2`
+- [ ] Given a response whose highest version has only yanked files, when the latest version is computed, then the next highest version with a non-yanked file is chosen
+- [ ] Given a network error, when the latest version is requested, then no version is returned and no update is offered
+- [ ] Given a body that is not the expected JSON, when the latest version is requested, then no version is returned and no update is offered
+- [ ] Given `vibe --version` printing `vibe 3.2.2`, when the installed version is read, then it is `3.2.2`
+- [ ] Given the request, when it is sent, then its `Accept` header is `application/vnd.pypi.simple.v1+json` and its URL holds no user data
+
+#### US-013: Update through uv
+**Description:** As a user who installed vibe with uv, I want the Update button to run `uv tool upgrade mistral-vibe`, so that I update vibe the way it was installed.
+
+**Priority:** P1
+**Dependencies:** Blocked by US-012
+
+**Acceptance Criteria:**
+- [ ] Given a `vibe` whose real path lies under `<uv tool dir>/mistral-vibe/`, when the update is planned, then the method is uv and the command is `uv tool upgrade mistral-vibe`
+- [ ] Given a Windows `vibe.exe` copy that `<uv tool dir>/mistral-vibe/uv-receipt.toml` lists as an entry point's `install-path`, when the update is planned, then the method is uv
+- [ ] Given `UV_TOOL_DIR` set, when the uv tool folder is resolved, then it is that folder
+- [ ] Given `UV_TOOL_DIR` unset on Linux or macOS, when the uv tool folder is resolved, then it is `$XDG_DATA_HOME/uv/tools` when `XDG_DATA_HOME` is set, else `~/.local/share/uv/tools`
+- [ ] Given `UV_TOOL_DIR` unset on Windows, when the uv tool folder is resolved, then it is `%APPDATA%\uv\tools`
+- [ ] Given a `vibe` under a Homebrew `Cellar/mistral-vibe/` path, when the update is planned, then the command is `brew upgrade mistral-vibe`
+- [ ] Given a `vibe` neither uv nor Homebrew installed, when the update is planned, then it is refused with "Update Mistral Vibe with the installer you used."
+- [ ] Given a malformed receipt and no other match, when the update is planned, then it is refused as in the previous criterion
+- [ ] Given the update command, when it runs, then its stdin is closed, as for every other method
+- [ ] Given an older vibe installed with uv on this Windows machine and PyPI's latest newer, when the Update button runs in a debug Paneflow on its own tagged home, then `uv tool upgrade mistral-vibe` upgrades vibe without input (A2)
+- [ ] Given that upgrade, when the installed version is read again, then the row shows the new version and offers no update
+
+---
+
+### EP-004: Mistral Vibe sessions in the sessions sidebar
+
+The sessions sidebar lists the vibe sessions of the workspace folder, and opening one resumes it.
+
+**Definition of Done:** a workspace with vibe sessions lists them newest first, and opening one types `vibe --resume <id>` into its pane.
+
+#### US-014: A vibe session reader
+**Description:** As a vibe user, I want my recent vibe sessions in the sidebar, so that I can reopen one without vibe's picker.
+
+**Priority:** P2
+**Dependencies:** Blocked by US-006, US-009
+
+**Acceptance Criteria:**
+- [ ] Given `reader = "vibe"`, when the catalog is built, then it builds
+- [ ] Given an unknown reader, when the catalog is built, then its error lists `vibe` among the accepted readers
+- [ ] Given a fixture store in the shape of vibe 3.2.2's files, with synthetic ids, titles and folders only, when it is committed, then it holds no title or path from Arthur's real sessions
+- [ ] Given that fixture under a test `VIBE_HOME`, when the reader runs for the workspace folder, then it lists each session of that folder with its id
+- [ ] Given a listed session with a `title`, when it is shown, then the title is its summary
+- [ ] Given sessions with `bumped_at`, with only `end_time`, and with only `start_time`, when they are listed, then they are ordered newest first by `bumped_at`, else `end_time`, else `start_time`
+- [ ] Given a session whose `origin_directory` is the workspace folder and whose `working_directory` is not, when the reader runs, then it is listed
+- [ ] Given `session_logging.save_dir` in `$VIBE_HOME/config.toml`, when the reader runs, then it reads that folder's `unified` store instead
+- [ ] Given a session folder without `CURRENT`, when the reader runs, then that session is skipped and logged
+- [ ] Given a `meta.json` that is not JSON or lacks a string `session_id` or `environment.working_directory`, when the reader runs, then that session is skipped and logged
+- [ ] Given a `meta.json` above 1 MiB, when the reader runs, then it is not read, and that session is skipped and logged
+- [ ] Given an id the descriptor's pattern rejects, when the reader runs, then that session is skipped and logged
+- [ ] Given a session whose `listing-summary.json` holds `entry.identity.kind = "subagent"`, when the reader runs, then it is not listed
+- [ ] Given a Windows store whose `working_directory` differs from the workspace folder only by case or separators, when the reader runs, then the session is listed
+- [ ] Given a store with more entries than the walk budget, when the reader runs, then it stops at the budget and returns what it read
+- [ ] Given a listed session, when it is opened from the sidebar, then the pane receives `vibe --resume <id>`
+
+---
+
+### EP-005: Upstream: vibe reports its status on Windows
+
+A local vibe branch proves that vibe can send OSC 7501 on Windows inside Paneflow, and Arthur gets a ready request to send to Mistral.
+
+**Definition of Done:** a locally built `vibe-rs.exe` shows Thinking and Finished in a debug Paneflow, vibe's own gates pass on the branch, and the French draft exists. Nothing is pushed or posted.
+
+#### US-015: Prove the change on a local vibe branch
+**Description:** As a Windows vibe user, I want vibe to report its turn state on Windows, so that the sidebar shows Thinking and Finished.
+
+**Priority:** P1
+**Dependencies:** Blocked by US-009
+
+**Acceptance Criteria:**
+- [ ] Given a local branch of `C:\dev\mistral-vibe` from `56f94359`, when `program_status::supported()` is read, then it is `stdout().is_terminal()` on every OS
+- [ ] Given Windows, when vibe starts, then it does not send the `ESC ] 7501 ; ?` query
+- [ ] Given vibe's stdout redirected to a file, when a turn runs, then the file holds no OSC 7501 sequence
+- [ ] Given vibe's own test suite on the branch, when it runs on Windows, then a test proves each of the first two criteria
+- [ ] Given the locally built `vibe-rs.exe` run directly in a debug Paneflow on its own tagged home, with `VIBE_INVOCATION_BIN` set to `vibe.exe` and `VIBE_APP_SERVER_BIN` set to the installed app server, when a turn runs, then the row shows Thinking during the turn
+- [ ] Given that turn, when it ends, then the row shows Finished
+- [ ] Given `experimental_enable_tab_status = false` in vibe's config, when the same turn runs, then the row shows no turn state
+- [ ] Given the installed vibe under `%APPDATA%\uv\tools\mistral-vibe`, when the story ends, then its files are unchanged
+- [ ] Given the branch, when the story ends, then it exists only locally: nothing was pushed
+
+#### US-016: Draft the upstream request
+**Description:** As Arthur, I want a short request for Mistral in French first, so that I can approve it before anything is posted.
+
+**Priority:** P2
+**Dependencies:** Blocked by US-015
+
+**Acceptance Criteria:**
+- [ ] Given F11, when the draft is written, then it is an issue or an Ideas discussion, not a pull request, and it says why
+- [ ] Given the draft, when it is read, then it states the two edits of TD-07 and the evidence of US-015
+- [ ] Given the draft, when it is saved, then it is French, under `tasks/vibe-upstream/` (local evidence, not tracked), with no English version until Arthur approves the French one
+- [ ] Given the story, when it ends, then nothing was posted to GitHub or any other service
+
+---
+
+### EP-006: Linux validation (final)
+
+Every live check with real vibe, on Arthur's Fedora dual boot, in a debug instance on its own tagged home.
+
+**Definition of Done:** every US-017 check is recorded with its result in this PRD's Changelog, and a failed check has set its story back to IN_REVIEW with the reason.
+
+#### US-017: Validate Mistral Vibe on Fedora
+**Description:** As a maintainer, I want each behavior proven with real vibe on Linux, so that the Unix resume does not rest on a fixture alone.
+
+**Priority:** P0
+**Dependencies:** Blocked by US-008, US-010, US-011, US-013, US-014
+
+**Acceptance Criteria:**
+- [ ] Given vibe installed with `uv tool install mistral-vibe` on Fedora, when the real path of `vibe-rs` is read, then it lies inside the install folder of TD-02 (A1)
+- [ ] Given a vibe pane, when a turn runs, then the row shows Thinking during it
+- [ ] Given that turn, when it ends, then the row shows Finished
+- [ ] Given a vibe pane after one saved turn, when the dev host is killed with `kill -KILL <pid>` and the app relaunched, then the pane runs `<path of the vibe launcher> --resume <id>`
+- [ ] Given that restore, when the pane is shown, then no banner is offered
+- [ ] Given that restarted vibe, when it opens, then it shows the earlier exchange
+- [ ] Given that restarted vibe, when the dev host is killed and the app relaunched a second time, then the pane resumes the same session again (A7)
+- [ ] Given a vibe started with `--yolo`, when the same restore runs, then the restarted command holds no `--yolo`
+- [ ] Given `paneflow integrations install vibe`, when vibe lists its skills, then `paneflow-conductor` is among them
+- [ ] Given a workspace with vibe sessions, when the sessions sidebar opens, then it lists them newest first
+- [ ] Given a listed session, when it is opened, then vibe resumes it
+- [ ] Given an installed version older than PyPI's latest, when the Update button runs, then `uv tool upgrade mistral-vibe` upgrades vibe without input
+- [ ] Given that upgrade, when `uv tool list --show-python` or the receipt is read, then the Python version is the one recorded before it (A2)
+- [ ] Given the launcher and Settings, when Mistral Vibe is shown, then its icon is the one of US-010
+- [ ] Given any check that fails, when the result is recorded, then the story it disproves is set back to IN_REVIEW with the reason
+
+---
+
+### EP-007: CI (final)
+
+Every workflow is green on the commit that merges, and the macOS leg proves the Unix tests on Apple silicon.
+
+**Definition of Done:** every required workflow of the pull request passes on its final commit, and the log of the macOS leg shows a `PASS` line for each Unix test of US-004 and US-008.
+
+#### US-018: Bring every workflow to green, macOS included
+**Description:** As a maintainer, I want the whole change proven by CI on every shipping target, so that it merges without a red job and without a hand check on a Mac.
+
+**Priority:** P0
+**Dependencies:** Blocked by US-017
+
+**Acceptance Criteria:**
+- [ ] Given each CI run of the branch, when its result is recorded in this PRD's Changelog, then the record lists every failed job of that run and the commit that fixed it
+- [ ] Given the final commit, when its runs end, then `tests_pass` and every job it depends on in `.github/workflows/run_tests.yml` pass
+- [ ] Given the final commit, when the log of the `macOS aarch64 smoke build` job is read with `gh run view --log`, then it shows a `PASS` line for each exec handoff host test of US-004 and for `program_resume::tests::a_parent_started_as_an_interpreter_with_a_script_is_recorded_with_both` of US-001
+- [ ] Given the same log, when it is read, then it shows a `PASS` line for each vibe host test of US-008
+- [ ] Given the final commit, when the log of the `Windows x86_64 libghostty check` job is read, then it shows a `PASS` line for each Windows test of US-002, US-007, US-008 and US-011
+- [ ] Given a failure that a rerun turns green, when it is recorded, then it is reported as a flake with its test name and not counted as a pass (R7.3)
+
+## Open Questions
+
+- **Keep `--agent` when its value is not an approval policy?** It needs a value-conditional flag action that the rule grammar lacks. Until then a user rule can keep it. Nothing in this PRD depends on the answer.
+- **A dedicated Mistral Vibe tile.** The tile is Mistral's brand mark from icons.paneflow.dev; a Vibe tile would need to be added to that site first.
+- **A second rule `["vibe"]`.** It would restart an unsaved session fresh without asking. A fresh start resumes nothing, so this PRD leaves it out.
+- **Windows status version.** Once Mistral ships the change, `status_since` gains `windows = "<version>"`.
+- **Legacy session folders** in the sidebar, if users of vibe 2.x ask for them.
+
+## Files NOT to Modify
+
+- `RULES.md`: the owner's invariants (R0.1).
+- `vendor/**` and `native/**`: upstream copies and the terminal engine.
+- `crates/paneflow-shim/src/exec.rs`: the token policy is generated from the catalog and does not change.
+- Released sections of `CHANGELOG.md`: a new entry goes under the unreleased heading.
+- The installed vibe (`%APPDATA%\uv\tools\mistral-vibe`, `C:\Users\Arthur\.local\bin\vibe.exe`, and the uv install on Fedora outside the Update button's own run): the user's working copy.
+- `C:\dev\mistral-vibe` outside a local branch: EP-005 works on its own branch and never pushes.
+[/PRD]
