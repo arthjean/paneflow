@@ -1022,3 +1022,78 @@ fn a_fake_fx_report_signed_with_another_token_stores_no_record() {
     );
     assert!(summary.resume_candidate.is_none());
 }
+
+const FAKE_OPENCODE: &str = "opencode";
+const OPENCODE_SESSION: &str = "ses_0123456789abABCDEFGHIJKLMN";
+
+fn install_fake_opencode(bench: &Bench) {
+    copy_executable(
+        Path::new(env!("CARGO_BIN_EXE_paneflow-session-fixture")),
+        &bench.tools.join(FAKE_OPENCODE),
+    );
+}
+
+#[test]
+fn a_killed_host_restarts_the_session_a_fake_opencode_reported_with_its_pane_token() {
+    let mut bench = Bench::new();
+    install_fake_opencode(&bench);
+    let session = bench.create("/bin/bash", &[]);
+    let work = bench.work.display().to_string();
+    let reported = [FAKE_OPENCODE, "--session", OPENCODE_SESSION];
+    bench.type_line(
+        &session,
+        &format!(
+            "{FAKE_OPENCODE} resume-report 'cwd:{work}' 'report:{}'",
+            reported.join(",")
+        ),
+    );
+    let manifest = manifest_path(bench.home.path(), &session);
+    let record = wait_for("the opencode record reaching the manifest", || {
+        read_manifest(&manifest)
+            .ok()?
+            .program_resume
+            .records()
+            .first()
+            .map(|record| record.id)
+    });
+
+    let inspected = inspect_with_the_cli(&bench, &session);
+    let stored = &inspected["program_resume"]["records"][0];
+    assert_eq!(stored["argv"], serde_json::json!(reported));
+    assert_eq!(stored["cwd"], serde_json::json!(work));
+
+    let restarted = bench.lose_and_resume(&session, record);
+    assert_eq!(
+        restarted.resume_attempt.unwrap().outcome,
+        AttemptOutcome::Prepared
+    );
+    let (dump, pid) = bench.dump();
+    let expected: Vec<Vec<u8>> = reported
+        .iter()
+        .map(|element| element.as_bytes().to_vec())
+        .collect();
+    assert_eq!(dump, expected);
+    assert_eq!(cmdline_of(pid), reported);
+}
+
+#[test]
+fn a_fake_opencode_report_signed_with_another_token_stores_no_record() {
+    let bench = Bench::new();
+    install_fake_opencode(&bench);
+    let session = bench.create("/bin/bash", &[]);
+    bench.type_line(
+        &session,
+        &format!(
+            "{FAKE_OPENCODE} resume-report 'cwd:{}' 'forged:{FAKE_OPENCODE},--session,{OPENCODE_SESSION}'",
+            bench.work.display()
+        ),
+    );
+    bench.screen_until(&session, "fixture step 1 forged");
+    let summary = bench.summary(&session);
+    assert!(
+        summary.manifest.program_resume.is_empty(),
+        "{:?}",
+        summary.manifest.program_resume.records()
+    );
+    assert!(summary.resume_candidate.is_none());
+}

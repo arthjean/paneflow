@@ -246,3 +246,27 @@ fn a_wsl_pane_never_gets_the_token() {
     let cmd = host.create("cmd.exe", &["/Q", "/D"]);
     assert_eq!(host.token_line(&cmd, "echo tok[%OSC7577_TOKEN%]").len(), 43);
 }
+
+#[test]
+fn a_fixture_named_opencode_exe_reports_opencode_through_conpty() {
+    let host = Host::start();
+    let tools = tempfile::tempdir().unwrap();
+    let opencode = tools.path().join("opencode.exe");
+    std::fs::copy(fixture(), &opencode).unwrap();
+    let session = host.powershell();
+    host.type_line(
+        &session,
+        &format!(
+            "& '{}' resume-report 'report:opencode' 'await' 'exit'",
+            opencode.display()
+        ),
+    );
+    let records = host.records_until(&session, |records| {
+        records
+            .first()
+            .is_some_and(|record| argv(record) == ["opencode"])
+    });
+    assert_eq!(records.len(), 1);
+    host.type_line(&session, "");
+    host.screen_until(&session, "fixture step 2 exit");
+}

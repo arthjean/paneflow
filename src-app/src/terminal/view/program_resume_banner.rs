@@ -295,6 +295,44 @@ mod tests {
     }
 
     #[gpui::test]
+    fn an_opencode_native_record_runs_instead_of_opencode_continue(cx: &mut gpui::TestAppContext) {
+        let view = cx.update(|cx| cx.new(|cx| TerminalView::display_only_for_test(1, cx)));
+        view.update(cx, |view, cx| {
+            view.restore_agent_session(
+                Some(AgentSessionRef {
+                    runtime: "ai.opencode.cli".to_string(),
+                    id: String::new(),
+                    cwd: Some("/home/user/project".to_string()),
+                }),
+                true,
+            );
+            assert!(view.conversation_restore_pending());
+            view.plan_program_resume(
+                true,
+                &lost(candidate(&[
+                    "opencode",
+                    "--session",
+                    "ses_0123456789abABCDEFGHIJKLMN",
+                ])),
+                cx,
+            );
+            assert!(!view.conversation_restore_pending());
+            assert_eq!(view.program_resume().banner_message(), None);
+            let request = view
+                .resume_request_for(SessionIntent::Restart {
+                    expected: Some(SessionGeneration::FIRST),
+                })
+                .expect("the restart runs the reported argv");
+            assert_eq!(request.record, Some(RecordId::from(3)));
+            view.write_conversation_resume(cx);
+            assert!(
+                view.terminal.queued_raw_input_for_test().is_empty(),
+                "opencode --continue is never typed beside the record"
+            );
+        });
+    }
+
+    #[gpui::test]
     fn a_pane_not_armed_for_recovery_keeps_its_conversation_and_resumes_nothing(
         cx: &mut gpui::TestAppContext,
     ) {
