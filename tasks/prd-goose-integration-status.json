@@ -33,10 +33,10 @@
     {
       "id": "EP-004",
       "title": "goose reports its resume command (local branch)",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P1",
       "stories_total": 1,
-      "stories_done": 0
+      "stories_done": 1
     },
     {
       "id": "EP-005",
@@ -153,12 +153,12 @@
       "id": "US-007",
       "title": "Emit OSC 7577 from goose-cli",
       "epic": "EP-004",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P1",
       "blocked_by": [],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-11",
+      "completed_at": "2026-12-11",
+      "reviewed_at": "2026-12-11"
     },
     {
       "id": "US-008",
