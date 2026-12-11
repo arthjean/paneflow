@@ -2,6 +2,7 @@ mod builtin;
 mod model;
 mod palette;
 mod signal;
+mod system_accent;
 mod watcher;
 
 pub use builtin::{

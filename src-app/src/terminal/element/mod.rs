@@ -44,9 +44,9 @@ use sprites::{Sprite, is_private_use, sprite_for};
 
 use crate::terminal::scroll_motion::ScrollTarget;
 use crate::terminal::scrollbar_reveal::ScrollbarPresence;
-#[cfg(test)]
 pub(crate) use color::apca_contrast;
 pub(crate) use color::ensure_minimum_contrast;
+pub(crate) use oklab::mix_in_oklab;
 pub(crate) use paint::scrollbar::{ScrollbarMetrics, ScrollbarPage};
 #[cfg(test)]
 pub(crate) use paint::{PaintStep, take_paint_steps};
@@ -683,6 +683,7 @@ pub struct TerminalElement {
     last_keystroke_at: Option<std::time::Instant>,
     layout_cache: SharedLayoutCache,
     scroll_target: Option<ScrollTarget>,
+    copy_flash: Option<f32>,
 }
 
 impl TerminalElement {
@@ -741,9 +742,15 @@ impl TerminalElement {
             alt_screen,
             layout_cache,
             scroll_target,
+            copy_flash: None,
             #[cfg(debug_assertions)]
             last_keystroke_at,
         }
+    }
+
+    pub fn with_copy_flash(mut self, progress: Option<f32>) -> Self {
+        self.copy_flash = progress;
+        self
     }
 
     fn build_layout(
@@ -1940,6 +1947,9 @@ impl Element for TerminalElement {
                 );
 
                 paint::selection::paint_selection(&layout, &geom, window);
+                if let Some(progress) = self.copy_flash {
+                    paint::selection::paint_copy_flash(&layout, &geom, progress, window);
+                }
 
                 paint::overlay::paint_search_highlights(&layout, &geom, window);
 

@@ -385,6 +385,10 @@ impl TerminalView {
 
         let keystroke = &event.keystroke;
 
+        if !keystroke.is_modifier_key() {
+            self.dismiss_selection_for_typing();
+        }
+
         if keystroke.key == "end"
             && !keystroke.modifiers.shift
             && !keystroke.modifiers.control
@@ -1197,15 +1201,16 @@ impl TerminalView {
             async move |this: gpui::WeakEntity<Self>, cx: &mut gpui::AsyncApp| {
                 let copy = cx
                     .background_executor()
-                    .spawn(async move { backend.take_selection_for_copy() })
+                    .spawn(async move { backend.selection_for_copy() })
                     .await;
-                let _ = this.update(cx, |_view, cx| {
+                let _ = this.update(cx, |view, cx| {
                     match copy {
                         SelectionCopy::Empty => {}
                         SelectionCopy::Text(text) => {
                             #[cfg(target_os = "linux")]
                             cx.write_to_primary(ClipboardItem::new_string(text.clone()));
                             cx.write_to_clipboard(ClipboardItem::new_string(text));
+                            view.start_copy_flash();
                             cx.emit(TerminalEvent::SelectionCopied);
                         }
                         SelectionCopy::TooLarge { limit } => {
@@ -1230,6 +1235,8 @@ impl TerminalView {
         }
         if let Some(text) = self.terminal.session_backend().selection_text() {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
+            self.start_copy_flash();
+            cx.notify();
         }
     }
 

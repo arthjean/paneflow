@@ -3,19 +3,25 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use parking_lot::Mutex;
 
 use super::builtin::{paneflow_dark, theme_by_name};
-use super::model::{TerminalTheme, apply_surface_overrides};
+use super::model::{TerminalTheme, apply_surface_overrides, with_accent_selection};
 
 static ACTIVE_THEME: Mutex<Option<TerminalTheme>> = Mutex::new(None);
 static THEME_GENERATION: AtomicU64 = AtomicU64::new(0);
 
 fn resolve_theme_name(name: Option<&str>) -> TerminalTheme {
-    if let Some(name) = name {
-        if let Some(theme) = theme_by_name(name) {
-            return apply_surface_overrides(theme);
+    let theme = match name.map(|name| (name, theme_by_name(name))) {
+        Some((_, Some(theme))) => theme,
+        Some((name, None)) => {
+            log::warn!("Unknown theme '{}', using default", name);
+            paneflow_dark()
         }
-        log::warn!("Unknown theme '{}', using default", name);
+        None => paneflow_dark(),
+    };
+    let theme = apply_surface_overrides(theme);
+    match super::system_accent::accent() {
+        Some(accent) => with_accent_selection(theme, accent),
+        None => theme,
     }
-    apply_surface_overrides(paneflow_dark())
 }
 
 fn install_theme(active: &mut Option<TerminalTheme>, theme: TerminalTheme) -> TerminalTheme {

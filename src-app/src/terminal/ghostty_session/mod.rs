@@ -856,7 +856,7 @@ impl GhosttySession {
         filter_copyable_selection_text(kind, self.selection_range(), text)
     }
 
-    pub(super) fn take_selection_for_copy(&self) -> SelectionCopy {
+    pub(super) fn selection_for_copy(&self) -> SelectionCopy {
         let text = match self.request(RuntimeMessage::SelectionText) {
             Some(Err(ghostty::GhosttyError::LimitExceeded { limit, .. })) => {
                 return SelectionCopy::TooLarge { limit };
@@ -865,7 +865,6 @@ impl GhosttySession {
         };
         let kind = self.lock_gesture().kind;
         let copied = filter_copyable_selection_text(kind, self.selection_range(), text);
-        self.clear_selection();
         match copied.filter(|text| !text.is_empty()) {
             Some(text) => SelectionCopy::Text(text),
             None => SelectionCopy::Empty,

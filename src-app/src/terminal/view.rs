@@ -364,6 +364,7 @@ pub struct TerminalView {
         std::collections::HashMap<String, paneflow_terminal_ghostty::KeyInput>,
     pub(super) ghostty_pending_text_key:
         Option<(gpui::Keystroke, paneflow_terminal_ghostty::KeyAction, bool)>,
+    pub(super) copy_flash_started: Option<std::time::Instant>,
     pub(super) hovered_cell: Option<Point>,
     pub(super) ctrl_hovered_link: Option<HyperlinkZone>,
     pub(super) link_modifier_held: bool,
@@ -901,6 +902,7 @@ impl TerminalView {
             focus_subscriptions: None,
             ghostty_pressed_keys: std::collections::HashMap::new(),
             ghostty_pending_text_key: None,
+            copy_flash_started: None,
             hovered_cell: None,
             ctrl_hovered_link: None,
             link_modifier_held: false,
@@ -1042,7 +1044,31 @@ impl HostedLaunch {
     }
 }
 
+pub(super) const COPY_FLASH_DURATION: std::time::Duration = std::time::Duration::from_millis(450);
+
 impl TerminalView {
+    pub(super) fn start_copy_flash(&mut self) {
+        self.copy_flash_started =
+            (!crate::ui_primitives::reduce_motion()).then(std::time::Instant::now);
+    }
+
+    fn copy_flash_progress(&mut self) -> Option<f32> {
+        let elapsed = self.copy_flash_started?.elapsed();
+        if elapsed >= COPY_FLASH_DURATION {
+            self.copy_flash_started = None;
+            return None;
+        }
+        Some(elapsed.as_secs_f32() / COPY_FLASH_DURATION.as_secs_f32())
+    }
+
+    pub(super) fn dismiss_selection_for_typing(&mut self) {
+        let backend = self.terminal.session_backend();
+        if backend.has_selection() {
+            backend.clear_selection();
+            self.copy_flash_started = None;
+        }
+    }
+
     pub fn set_marked_text(&mut self, text: String, cx: &mut Context<Self>) {
         self.ime_marked_text = text;
         {
@@ -1899,6 +1925,10 @@ impl Render for TerminalView {
         if scroll_frame.request_frame {
             window.request_animation_frame();
         }
+        let copy_flash = self.copy_flash_progress();
+        if copy_flash.is_some() {
+            window.request_animation_frame();
+        }
         let scroll_target = scroll_frame.target;
         let scrollbar_presence = self.scrollbar_presence(window, cx);
 
@@ -1932,7 +1962,8 @@ impl Render for TerminalView {
             scroll_target,
             #[cfg(debug_assertions)]
             keystroke_at,
-        );
+        )
+        .with_copy_flash(copy_flash);
 
         let terminal_body = terminal_element;
 
@@ -5472,6 +5503,75 @@ mod tests {
             }),
             "a refused copy keeps the selection"
         );
+    }
+
+    #[gpui::test]
+    fn a_copied_selection_stays_lit_until_the_next_keystroke(cx: &mut gpui::TestAppContext) {
+        let (terminal, _host, cx) = hosted_terminal(cx);
+        focus_terminal(&terminal, cx);
+        terminal.update(cx, |view, _cx| {
+            view.terminal.write_output(b"copy me\r\n");
+        });
+        settle_until(cx, "the output", |cx| {
+            terminal.read_with(cx, |view, _| {
+                view.terminal
+                    .session_backend()
+                    .line_text_at(Point::new(0, 0))
+                    .is_some_and(|line| line.text.starts_with("copy me"))
+            })
+        });
+        let (events, _subscription) = record_events(&terminal, cx);
+        terminal.update(cx, |view, _cx| {
+            let backend = view.terminal.session_backend();
+            backend.press_selection(
+                crate::terminal::types::SelectionKind::Simple,
+                Point::new(0, 0),
+                (0.0, 0.0),
+            );
+            backend.drag_selection(
+                Point::new(0, 3),
+                (1.0, 1.0),
+                backend.selection_geometry(view.cell_width.as_f32(), view.line_height.as_f32()),
+                false,
+            );
+        });
+        settle_until(cx, "the selection", |cx| {
+            terminal.read_with(cx, |view, _| {
+                view.terminal.session_backend().selection_range().is_some()
+            })
+        });
+
+        let release = gpui::MouseUpEvent {
+            button: MouseButton::Left,
+            position: gpui::point(gpui::px(-10.0), gpui::px(-10.0)),
+            modifiers: gpui::Modifiers::default(),
+            click_count: 1,
+        };
+        cx.update(|window, cx| {
+            terminal.update(cx, |view, cx| view.handle_mouse_up(&release, window, cx));
+        });
+        cx.run_until_parked();
+        assert_eq!(*events.borrow(), vec!["copied".to_owned()]);
+        terminal.read_with(cx, |view, _| {
+            assert!(
+                view.terminal.session_backend().selection_range().is_some(),
+                "the copied selection stays on screen"
+            );
+            assert!(
+                view.copy_flash_started.is_some(),
+                "the copy starts its flash"
+            );
+        });
+
+        cx.simulate_keystrokes("x");
+        settle_until(cx, "the selection to clear", |cx| {
+            terminal.read_with(cx, |view, _| {
+                view.terminal.session_backend().selection_range().is_none()
+            })
+        });
+        terminal.read_with(cx, |view, _| {
+            assert!(view.copy_flash_started.is_none());
+        });
     }
 
     #[gpui::test]

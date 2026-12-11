@@ -1,6 +1,8 @@
 use gpui::{Hsla, Rgba};
 
-use crate::terminal::element::{SELECTION_MIN_APCA_CONTRAST, ensure_minimum_contrast};
+use crate::terminal::element::{
+    SELECTION_MIN_APCA_CONTRAST, apca_contrast, ensure_minimum_contrast, mix_in_oklab,
+};
 
 #[derive(Clone, Copy, PartialEq)]
 pub struct TerminalTheme {
@@ -395,6 +397,7 @@ pub(super) fn ha(hex: u32, alpha: f32) -> Hsla {
 const CHROME_BACKGROUND_HEX: u32 = 0x141414;
 const TERMINAL_BACKGROUND_HEX: u32 = 0x181818;
 const SELECTION_QUANTIZATION_MARGIN: f32 = 1.0;
+const ACCENT_SELECTION_WHITE_MIX: f32 = 0.485;
 const BORDER_HEX: u32 = 0x252525;
 
 pub(super) fn is_light_theme(theme: &TerminalTheme) -> bool {
@@ -403,13 +406,31 @@ pub(super) fn is_light_theme(theme: &TerminalTheme) -> bool {
 
 impl TerminalTheme {
     pub(crate) fn recompute_selection_foreground(&mut self) {
-        self.selection_foreground = ensure_minimum_contrast(
-            self.foreground,
-            self.background.blend(self.selection),
-            SELECTION_MIN_APCA_CONTRAST + SELECTION_QUANTIZATION_MARGIN,
-            None,
-        );
+        let painted = self.background.blend(self.selection);
+        let floor = SELECTION_MIN_APCA_CONTRAST + SELECTION_QUANTIZATION_MARGIN;
+        let inverse = Hsla {
+            a: 1.0,
+            ..self.background
+        };
+        let ink = if apca_contrast(self.foreground, painted).abs() < floor
+            && apca_contrast(inverse, painted).abs() >= floor
+        {
+            inverse
+        } else {
+            self.foreground
+        };
+        self.selection_foreground = ensure_minimum_contrast(ink, painted, floor, None);
     }
+}
+
+pub(super) fn with_accent_selection(mut theme: TerminalTheme, accent: Hsla) -> TerminalTheme {
+    theme.selection = mix_in_oklab(
+        Hsla { a: 1.0, ..accent },
+        gpui::white(),
+        ACCENT_SELECTION_WHITE_MIX,
+    );
+    theme.recompute_selection_foreground();
+    theme
 }
 
 pub(super) fn apply_surface_overrides(mut theme: TerminalTheme) -> TerminalTheme {
@@ -552,7 +573,6 @@ pub fn ui_colors_with(theme: &TerminalTheme) -> UiColors {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::terminal::element::apca_contrast;
     use crate::theme::builtin::{
         claude_dark, claude_light, cursor_dark, cursor_light, paneflow_dark, paneflow_light,
         tailwind_dark, tailwind_light, theme_by_name, vercel_dark, vercel_light,
@@ -687,6 +707,55 @@ mod tests {
         for (name, _) in crate::theme::builtin::THEMES {
             let theme = theme_by_name(name).expect("bundled theme not found");
             assert_selection_invariant(&theme, name);
+        }
+    }
+
+    fn channels(color: Hsla) -> [i32; 3] {
+        let rgba = Rgba::from(color);
+        [rgba.r, rgba.g, rgba.b].map(|channel| (channel * 255.0).round() as i32)
+    }
+
+    #[test]
+    fn the_accent_selection_reproduces_the_fill_rex_paints_from_the_same_accent() {
+        let theme = with_accent_selection(apply_surface_overrides(cursor_dark()), h(0x5c75a1));
+        let painted = channels(theme.background.blend(theme.selection));
+        for (channel, expected) in painted.iter().zip([0xa8, 0xb6, 0xcf]) {
+            assert!(
+                (channel - expected).abs() <= 1,
+                "painted selection {painted:?} differs from #a8b6cf"
+            );
+        }
+        assert_eq!(theme.selection.a, 1.0);
+    }
+
+    #[test]
+    fn a_light_accent_selection_inks_the_selected_text_with_the_background() {
+        let theme = with_accent_selection(apply_surface_overrides(cursor_dark()), h(0x5c75a1));
+        assert_eq!(
+            theme.selection_foreground,
+            Hsla {
+                a: 1.0,
+                ..theme.background
+            }
+        );
+    }
+
+    #[test]
+    fn every_accent_selection_keeps_the_selected_text_legible() {
+        let accents = [
+            0x5c75a1, 0x0078d4, 0xffb900, 0x107c10, 0xe81123, 0x000000, 0xffffff,
+        ];
+        for (label, base) in [
+            ("Paneflow Dark", apply_surface_overrides(paneflow_dark())),
+            ("Paneflow Light", apply_surface_overrides(paneflow_light())),
+            ("Cursor Dark", apply_surface_overrides(cursor_dark())),
+            ("Cursor Light", apply_surface_overrides(cursor_light())),
+            ("Tailwind Light", apply_surface_overrides(tailwind_light())),
+        ] {
+            for accent in accents {
+                let theme = with_accent_selection(base, h(accent));
+                assert_selection_invariant(&theme, &format!("{label} with accent {accent:06x}"));
+            }
         }
     }
 

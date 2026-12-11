@@ -164,6 +164,18 @@ pub(super) fn oklch_to_hsla_in_gamut(color: Oklch, alpha: f32) -> Hsla {
     Hsla::from(oklab_to_srgb(clip_chroma_to_gamut(color).to_oklab(), alpha))
 }
 
+pub(crate) fn mix_in_oklab(from: Hsla, to: Hsla, amount: f32) -> Hsla {
+    let amount = amount.clamp(0.0, 1.0);
+    let start = hsla_to_oklab(from);
+    let end = hsla_to_oklab(to);
+    let mixed = Oklab {
+        l: start.l + (end.l - start.l) * amount,
+        a: start.a + (end.a - start.a) * amount,
+        b: start.b + (end.b - start.b) * amount,
+    };
+    Hsla::from(oklab_to_srgb(mixed, from.a + (to.a - from.a) * amount))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

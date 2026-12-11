@@ -202,12 +202,16 @@ impl TerminalSessionBackend {
         self.ghostty.select_all_text()
     }
 
-    pub(crate) fn take_selection_for_copy(&self) -> SelectionCopy {
-        self.ghostty.take_selection_for_copy()
+    pub(crate) fn selection_for_copy(&self) -> SelectionCopy {
+        self.ghostty.selection_for_copy()
     }
 
     pub(crate) fn clear_selection(&self) {
         self.ghostty.clear_selection();
+    }
+
+    pub(crate) fn has_selection(&self) -> bool {
+        self.ghostty.selection_range().is_some()
     }
 
     pub(crate) fn request_osc8_hyperlink_at(&self, point: Point) -> bool {
