@@ -841,6 +841,23 @@ mod tests {
     }
 
     #[test]
+    fn the_goose_launcher_button_runs_goose() {
+        let config = PaneFlowConfig::default();
+        let goose = TerminalAgent::from_runtime_id("org.aaif.goose").expect("goose");
+        let spec = goose.launch_spec(&config);
+        assert_eq!(spec.program, "goose");
+        assert!(spec.args.is_empty());
+        let launch = AgentLaunch::all(&config)
+            .into_iter()
+            .find(|launch| launch.agent() == goose)
+            .expect("goose launcher button");
+        assert_eq!(
+            launch.launch_command(&config),
+            crate::terminal::shell::clear_then("goose", None)
+        );
+    }
+
+    #[test]
     fn the_goose_version_line_reads_as_its_release() {
         assert_eq!(parse_version(" 1.63.0\n").as_deref(), Some("1.63.0"));
     }

@@ -959,6 +959,37 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn an_installed_goose_plans_goose_update_and_shows_no_latest_version() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let goose = temp
+            .path()
+            .join(if cfg!(windows) { "goose.exe" } else { "goose" });
+        std::fs::write(&goose, b"goose").unwrap();
+        let runtime = paneflow_agent_config::runtime_by_slug("goose").expect("goose");
+        let inspection = inspect_executable(runtime.update, Some(goose.clone()), runtime.label);
+        assert_eq!(inspection.latest, None);
+        let methods: Vec<UpdateMethod> = inspection.plans.iter().map(|(m, _)| *m).collect();
+        assert_eq!(methods, [UpdateMethod::Auto, UpdateMethod::SelfUpdate]);
+        for method in [UpdateMethod::Auto, UpdateMethod::SelfUpdate] {
+            let plan = inspection.plan(method).unwrap().as_ref().unwrap();
+            assert_eq!(plan.via, SELF_UPDATER_VIA);
+            assert_eq!(plan.program, goose.to_string_lossy());
+            assert_eq!(plan.args, ["update"]);
+        }
+        let state = AgentUpdateState {
+            inspection: Some(inspection),
+            phase: None,
+        };
+        assert_eq!(state.newer_version(Some("1.63.0")), None);
+        assert!(!state.is_up_to_date(Some("1.63.0")));
+        assert!(
+            state
+                .offered_update(UpdateMethod::Auto, Some("1.63.0"))
+                .is_none()
+        );
+    }
+
+    #[test]
     fn a_grok_already_on_its_latest_release_offers_no_update() {
         let temp = tempfile::TempDir::new().unwrap();
         let grok = fake_grok(

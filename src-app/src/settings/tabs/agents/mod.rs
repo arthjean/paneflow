@@ -57,7 +57,13 @@ fn installed_agents() -> impl Iterator<Item = TerminalAgent> {
 }
 
 fn missing_agents() -> impl Iterator<Item = TerminalAgent> {
-    TerminalAgent::for_this_platform().filter(|agent| !agent.is_installed())
+    agents_missing_from(TerminalAgent::is_installed)
+}
+
+fn agents_missing_from(
+    installed: impl Fn(TerminalAgent) -> bool,
+) -> impl Iterator<Item = TerminalAgent> {
+    TerminalAgent::for_this_platform().filter(move |agent| !installed(*agent))
 }
 
 fn profile_base(entry: &AgentProfileConfig) -> Option<TerminalAgent> {
@@ -1321,6 +1327,39 @@ mod tests {
         assert_eq!(listed.contains(&TerminalAgent::Fx), !cfg!(windows));
         assert!(listed.contains(&TerminalAgent::Opencode));
         assert!(listed.contains(&TerminalAgent::Grok));
+    }
+
+    #[test]
+    fn a_goose_switch_installs_without_the_hook_helpers() {
+        let failed_extraction = || Err(anyhow::anyhow!("no space left on device"));
+        let goose =
+            integration_binaries("goose", failed_extraction).expect("goose needs no helper");
+        assert_eq!(goose.hook_binary, std::path::PathBuf::new());
+    }
+
+    #[test]
+    fn a_goose_off_the_path_is_listed_under_more_agents_with_no_update() {
+        let goose = TerminalAgent::from_runtime_id("org.aaif.goose").expect("goose");
+        let missing = crate::agent_updates::inspect_executable(
+            goose.runtime().update,
+            None,
+            goose.display_name(),
+        );
+        assert!(missing.plans.is_empty());
+        assert_eq!(missing.latest, None);
+        let state = AgentUpdateState {
+            inspection: Some(missing),
+            phase: None,
+        };
+        assert!(state.runnable_plan(UpdateMethod::Auto).is_none());
+        let on_empty_path = |agent: TerminalAgent| {
+            crate::agent_launcher::real_executable_on(
+                agent.binary(),
+                Some(std::ffi::OsString::from("")),
+            )
+            .is_some()
+        };
+        assert!(agents_missing_from(on_empty_path).any(|agent| agent == goose));
     }
 
     struct AgentControlsHarness;

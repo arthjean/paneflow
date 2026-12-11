@@ -1656,7 +1656,7 @@ mod tests {
     }
 
     #[test]
-    fn only_claude_code_codex_grok_vibe_fx_and_antigravity_have_an_installer() {
+    fn only_claude_code_codex_grok_vibe_goose_fx_and_antigravity_have_an_installer() {
         let installers: Vec<_> = RUNTIMES
             .iter()
             .filter(|runtime| has_installer(runtime))
@@ -1664,7 +1664,15 @@ mod tests {
             .collect();
         assert_eq!(
             installers,
-            ["claude-code", "codex", "grok", "vibe", "fx", "antigravity"]
+            [
+                "claude-code",
+                "codex",
+                "grok",
+                "vibe",
+                "goose",
+                "fx",
+                "antigravity"
+            ]
         );
         let (_directory, paths, binaries) = fixture();
         for slug in ["gemini", "muse-code", "opencode", "hermes"] {
@@ -3979,6 +3987,78 @@ mod tests {
         assert!(!paths.marker("vibe").exists());
         assert_eq!(
             status_for(vibe, Some(&paths)).state,
+            IntegrationState::NotInstalled
+        );
+    }
+
+    #[test]
+    fn the_goose_switch_installs_and_removes_the_conductor_skill_in_the_agents_folder() {
+        let (directory, paths, binaries) = fixture();
+        std::fs::remove_file(&binaries.hook_binary).expect("no hook binary needed");
+        let goose = runtime_by_slug("goose").expect("goose");
+        assert!(is_skill_only(goose));
+        assert!(!needs_hook_helpers("goose"));
+        let skill = directory
+            .path()
+            .join(".agents")
+            .join("skills")
+            .join(CONDUCTOR_SKILL)
+            .join("SKILL.md");
+        assert_eq!(paths.conductor_skill(goose), Some(skill.clone()));
+        assert_eq!(
+            status_for(goose, Some(&paths)).state,
+            IntegrationState::NotInstalled
+        );
+
+        let status = install_integration_at(
+            &paths,
+            "goose",
+            &IntegrationBinaries::default(),
+            None,
+            InstallMode::default(),
+        )
+        .expect("skill-only install");
+        assert!(status.notes.is_empty(), "{:?}", status.notes);
+        assert!(skill.is_file());
+        assert_eq!(
+            status_for(goose, Some(&paths)).state,
+            IntegrationState::Installed
+        );
+
+        remove_integration_at(&paths, "goose").expect("remove goose");
+        assert!(!skill.exists());
+        assert!(!skill.parent().expect("skill folder").exists());
+        assert_eq!(
+            status_for(goose, Some(&paths)).state,
+            IntegrationState::NotInstalled
+        );
+    }
+
+    #[test]
+    fn a_goose_install_over_an_agents_skills_file_fails_and_writes_nothing() {
+        let (directory, paths, _binaries) = fixture();
+        let agents = directory.path().join(".agents");
+        std::fs::create_dir_all(&agents).expect("agents folder");
+        let skills = agents.join("skills");
+        std::fs::write(&skills, b"a file").expect("blocking file");
+        let error = install_integration_at(
+            &paths,
+            "goose",
+            &IntegrationBinaries::default(),
+            None,
+            InstallMode::default(),
+        )
+        .expect_err("the skill cannot be written");
+        let message = format!("{error:#}");
+        assert!(
+            message.contains("the paneflow-conductor skill was not installed"),
+            "{message}"
+        );
+        assert_eq!(std::fs::read(&skills).expect("file kept"), b"a file");
+        assert!(!paths.marker("goose").exists());
+        assert!(!paths.skill_record("goose").exists());
+        assert_eq!(
+            status_for(runtime_by_slug("goose").expect("goose"), Some(&paths)).state,
             IntegrationState::NotInstalled
         );
     }

@@ -731,6 +731,21 @@ mod tests {
     }
 
     #[test]
+    fn goose_installs_its_skill_in_the_agents_folder_and_updates_itself() {
+        let goose = runtime_by_slug("goose").expect("goose");
+        assert_eq!(goose.integration.skills_dir, Some(RuntimeSkillsDir::Agents));
+        let update = goose.update;
+        assert_eq!(update.self_update, Some(&["goose", "update"][..]));
+        assert_eq!(update.npm_package, None);
+        assert_eq!(update.pypi_package, None);
+        assert_eq!(update.latest_argv, None);
+        assert_eq!(update.curl_script, None);
+        assert_eq!(update.powershell_script, None);
+        assert_eq!(goose.suggested_presets[0].id, "goose");
+        assert_eq!(goose.suggested_presets[0].command, "goose");
+    }
+
+    #[test]
     fn opencode_resumes_its_reports_natively_and_continues_the_folder_otherwise() {
         let opencode = runtime_by_slug("opencode").expect("opencode");
         assert_eq!(
