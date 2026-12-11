@@ -21,6 +21,13 @@ pub struct RuntimeObservation {
 }
 
 impl RuntimeObservation {
+    pub fn process(&self) -> ProcessIdentity {
+        ProcessIdentity {
+            pid: self.pid,
+            started_at: self.pid_started_at,
+        }
+    }
+
     pub fn identity(&self) -> String {
         format!(
             "{}:{}:{}",

@@ -83,14 +83,17 @@ impl ViewportTracker {
         &mut self,
         session_leader: ProcessIdentity,
         foreground_process_group: Option<i32>,
+        program_status_capable: bool,
     ) -> Option<RuntimeObservation> {
-        match self
+        let walked = self
             .foreground
-            .observe(session_leader, foreground_process_group)
-        {
-            ForegroundRuntime::Observed(observation) => observation,
-            ForegroundRuntime::Unobservable => None,
-        }
+            .observe(session_leader, foreground_process_group);
+        held_unless_disproved(
+            self.observation.as_ref(),
+            walked,
+            program_status_capable,
+            |held| held.process().is_provably_live(),
+        )
     }
 
     pub fn commands_to_detect(&mut self) -> Vec<ForegroundCommand> {
@@ -176,6 +179,21 @@ impl ViewportTracker {
             write_due,
         }
     }
+}
+
+fn held_unless_disproved(
+    held: Option<&RuntimeObservation>,
+    walked: ForegroundRuntime,
+    program_status_capable: bool,
+    provably_live: impl FnOnce(&RuntimeObservation) -> bool,
+) -> Option<RuntimeObservation> {
+    let walk_may_miss_it = match walked {
+        ForegroundRuntime::Observed(Some(observation)) => return Some(observation),
+        ForegroundRuntime::Observed(None) => program_status_capable,
+        ForegroundRuntime::Unobservable => true,
+    };
+    held.filter(|held| walk_may_miss_it && provably_live(held))
+        .cloned()
 }
 
 pub fn spawn(host: &Arc<SessionHost>) {
@@ -278,8 +296,11 @@ fn scan_target(
     };
     let tracker = trackers.entry(key).or_default();
     let output_moved = tracker.scan_due(output_end);
-    let observation =
-        tracker.observe_foreground(target.runtime.process(), scan.foreground_process_group);
+    let observation = tracker.observe_foreground(
+        target.runtime.process(),
+        scan.foreground_process_group,
+        scan.program_status_capable,
+    );
     let commands = tracker.commands_to_detect();
     if !commands.is_empty() {
         host.detect_foreground_programs(target, &commands);
@@ -605,6 +626,47 @@ mod tests {
         }
         let edges = tracker.observe(fx_view(None, None), Some(fx_observation()));
         assert_eq!(edges.observed_runtime, None);
+    }
+
+    #[test]
+    fn a_walk_that_no_longer_reaches_a_live_agent_keeps_its_identity_until_disproved() {
+        let held = claude_observation();
+        let live = |_: &RuntimeObservation| true;
+        let gone = |_: &RuntimeObservation| false;
+        let mut other = claude_observation();
+        other.pid += 1;
+
+        assert_eq!(
+            held_unless_disproved(Some(&held), ForegroundRuntime::Unobservable, false, live),
+            Some(held.clone())
+        );
+        assert_eq!(
+            held_unless_disproved(Some(&held), ForegroundRuntime::Observed(None), true, live),
+            Some(held.clone())
+        );
+        assert_eq!(
+            held_unless_disproved(
+                Some(&held),
+                ForegroundRuntime::Observed(Some(other.clone())),
+                true,
+                live
+            ),
+            Some(other)
+        );
+        assert_eq!(
+            held_unless_disproved(Some(&held), ForegroundRuntime::Observed(None), false, live),
+            None,
+            "a shell prompt since the report releases the identity"
+        );
+        assert_eq!(
+            held_unless_disproved(Some(&held), ForegroundRuntime::Unobservable, true, gone),
+            None,
+            "an agent process that is gone releases the identity"
+        );
+        assert_eq!(
+            held_unless_disproved(None, ForegroundRuntime::Unobservable, true, live),
+            None
+        );
     }
 
     #[test]
