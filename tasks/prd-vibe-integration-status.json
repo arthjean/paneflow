@@ -33,10 +33,10 @@
     {
       "id": "EP-004",
       "title": "Mistral Vibe sessions in the sessions sidebar",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P2",
       "stories_total": 1,
-      "stories_done": 0
+      "stories_done": 1
     },
     {
       "id": "EP-005",
@@ -235,15 +235,15 @@
       "id": "US-014",
       "title": "A vibe session reader",
       "epic": "EP-004",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P2",
       "blocked_by": [
         "US-006",
         "US-009"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-11",
+      "completed_at": "2026-12-11",
+      "reviewed_at": "2026-12-11"
     },
     {
       "id": "US-015",
