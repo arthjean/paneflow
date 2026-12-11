@@ -45,6 +45,9 @@ command = ["vibe", "--resume", { match = "uuid" }]
 "--auto-approve" = { action = "drop", aliases = ["--yolo"] }
 "--trust" = { action = "drop" }
 
+[sessions]
+reader = "vibe"
+
 [update]
 pypi_package = "mistral-vibe"
 

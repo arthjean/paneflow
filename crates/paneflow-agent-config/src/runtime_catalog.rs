@@ -164,6 +164,7 @@ pub enum RuntimeSessionReader {
     Pi,
     Gemini,
     Grok,
+    Vibe,
     Fx,
 }
 
@@ -176,6 +177,7 @@ impl RuntimeSessionReader {
             Self::Pi => "pi",
             Self::Gemini => "gemini",
             Self::Grok => "grok",
+            Self::Vibe => "vibe",
             Self::Fx => "fx",
         }
     }
@@ -616,6 +618,12 @@ mod tests {
         assert_eq!(vibe.display.visibility_config_key, "vibe_button_visible");
         assert_eq!(vibe.update.pypi_package, Some("mistral-vibe"));
         assert_eq!(vibe.update.npm_package, None);
+        assert_eq!(
+            vibe.sessions.map(|sessions| sessions.reader),
+            Some(RuntimeSessionReader::Vibe)
+        );
+        assert_eq!(RuntimeSessionReader::Vibe.name(), "vibe");
+        assert!(!RuntimeSessionReader::Vibe.summarizes());
         for platform in [
             RuntimePlatform::Linux,
             RuntimePlatform::Macos,

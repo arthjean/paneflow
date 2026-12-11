@@ -1,0 +1,29 @@
+{
+  "session_id": "1a2b3c4d-0000-4000-8000-00000000000d",
+  "parent_session_id": "1a2b3c4d-0000-4000-8000-00000000000a",
+  "start_time": "2026-11-04T09:00:00.000000+00:00",
+  "end_time": "2026-11-04T10:00:00.000000+00:00",
+  "git_commit": null,
+  "git_branch": "main",
+  "environment": {
+    "working_directory": "@WORKSPACE@"
+  },
+  "origin_directory": "@WORKSPACE@",
+  "username": "fixture",
+  "child_sessions": [],
+  "loops": [],
+  "title": "Run the lint subagent",
+  "title_source": "generated",
+  "bumped_at": "2026-11-04T10:00:00.000000+00:00",
+  "pinned_at": null,
+  "archived_at": null,
+  "unseen_at": null,
+  "seen_at": null,
+  "experiments": null,
+  "config": {
+    "active_model": "fixture-model",
+    "model_name": "fixture-model"
+  },
+  "import_provenance": null,
+  "created_worktree": null
+}

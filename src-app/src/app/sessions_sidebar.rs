@@ -1056,6 +1056,11 @@ mod tests {
                 format!("grok --resume {id}"),
             ),
             (
+                crate::agent_sessions::session_agent_of(crate::agent_launcher::TerminalAgent::Vibe),
+                id,
+                format!("vibe --resume {id}"),
+            ),
+            (
                 crate::agent_sessions::session_agent_of(
                     crate::agent_launcher::TerminalAgent::Gemini,
                 ),

@@ -253,7 +253,7 @@ impl TryFrom<String> for HookAdapter {
     }
 }
 
-pub const ACCEPTED_SESSION_READERS: &str = "claude, codex, opencode, pi, gemini, grok, fx";
+pub const ACCEPTED_SESSION_READERS: &str = "claude, codex, opencode, pi, gemini, grok, vibe, fx";
 pub const VISIBILITY_CONFIG_KEY_SUFFIX: &str = "_button_visible";
 
 #[derive(Debug, Clone, Deserialize)]
@@ -271,6 +271,7 @@ pub enum SessionReader {
     Pi,
     Gemini,
     Grok,
+    Vibe,
     Fx,
 }
 
@@ -283,6 +284,7 @@ impl SessionReader {
             Self::Pi => "Pi",
             Self::Gemini => "Gemini",
             Self::Grok => "Grok",
+            Self::Vibe => "Vibe",
             Self::Fx => "Fx",
         }
     }
@@ -299,6 +301,7 @@ impl TryFrom<String> for SessionReader {
             "pi" => Ok(Self::Pi),
             "gemini" => Ok(Self::Gemini),
             "grok" => Ok(Self::Grok),
+            "vibe" => Ok(Self::Vibe),
             "fx" => Ok(Self::Fx),
             other => Err(format!(
                 "sessions.reader '{other}' is not a session reader; accepted readers: {ACCEPTED_SESSION_READERS}"
@@ -2715,7 +2718,7 @@ command = "{alias}"
         assert!(error.contains("runtime.toml"), "{error}");
         assert!(error.contains("sessions.reader 'inconnu'"), "{error}");
         assert!(
-            error.contains("accepted readers: claude, codex, opencode, pi, gemini, grok, fx"),
+            error.contains("accepted readers: claude, codex, opencode, pi, gemini, grok, vibe, fx"),
             "{error}"
         );
     }

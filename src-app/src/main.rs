@@ -92,6 +92,7 @@ pub mod theme;
 mod tmux_compat;
 mod ui_primitives;
 mod update;
+mod vibe_sessions;
 mod widgets;
 mod window_chrome;
 mod window_state;
