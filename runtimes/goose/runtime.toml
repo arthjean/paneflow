@@ -32,6 +32,9 @@ session_argv = ["goose", "session", "--resume", "--session-id", "{session_id}"]
 continue_argv = ["goose", "session", "--resume"]
 session_id_pattern = '^[0-9]{8}_[0-9]+$'
 
+[sessions]
+reader = "goose"
+
 [update]
 self_update = ["goose", "update"]
 

@@ -1000,6 +1000,8 @@ mod tests {
             "ses_1f80d49aeffeaKV4Lq4mc0c3cu"
         } else if agent.reader() == paneflow_agent_config::RuntimeSessionReader::Fx {
             "a-b_c1234567"
+        } else if agent.reader() == paneflow_agent_config::RuntimeSessionReader::Goose {
+            "20261211_3"
         } else {
             "019dc9ea-38d7-7372-9cc4-253ce944d41b"
         }
@@ -1066,6 +1068,13 @@ mod tests {
                 ),
                 id,
                 format!("gemini --resume {id}"),
+            ),
+            (
+                crate::agent_sessions::session_agent_of(
+                    crate::agent_launcher::TerminalAgent::Goose,
+                ),
+                "20261211_3",
+                "goose session --resume --session-id 20261211_3".to_string(),
             ),
             (
                 crate::agent_sessions::session_agent_of(crate::agent_launcher::TerminalAgent::Fx),

@@ -165,6 +165,7 @@ pub enum RuntimeSessionReader {
     Gemini,
     Grok,
     Vibe,
+    Goose,
     Fx,
 }
 
@@ -178,6 +179,7 @@ impl RuntimeSessionReader {
             Self::Gemini => "gemini",
             Self::Grok => "grok",
             Self::Vibe => "vibe",
+            Self::Goose => "goose",
             Self::Fx => "fx",
         }
     }
@@ -728,6 +730,12 @@ mod tests {
         }
         assert!(trust_specs("goose").is_empty());
         assert!(!keeps_program_resume_token("goose"));
+        assert_eq!(
+            goose.sessions.map(|sessions| sessions.reader),
+            Some(RuntimeSessionReader::Goose)
+        );
+        assert_eq!(RuntimeSessionReader::Goose.name(), "goose");
+        assert!(!RuntimeSessionReader::Goose.summarizes());
     }
 
     #[test]

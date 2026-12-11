@@ -1025,7 +1025,7 @@ mod tests {
                 "gemini_button_visible",
                 Some("gemini"),
             ),
-            ("org.aaif.goose", "goose_button_visible", None),
+            ("org.aaif.goose", "goose_button_visible", Some("goose")),
             ("com.github.copilot-cli", "copilot_button_visible", None),
             ("com.factory.droid", "factory_button_visible", None),
             ("ai.openclaw.cli", "openclaw_button_visible", None),
@@ -1075,6 +1075,7 @@ mod tests {
                 "ai.x.grok-cli",
                 "ai.mistral.vibe",
                 "com.google.gemini-cli",
+                "org.aaif.goose",
                 "sh.fx.cli",
             ],
             "session sidebar groups keep the order of the former SessionAgent enum"
