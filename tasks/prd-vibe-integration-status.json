@@ -17,10 +17,10 @@
     {
       "id": "EP-002",
       "title": "Mistral Vibe in the catalog, with status and exact resume",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "stories_total": 5,
-      "stories_done": 0
+      "stories_done": 5
     },
     {
       "id": "EP-003",
@@ -118,66 +118,66 @@
       "id": "US-005",
       "title": "A status version per platform",
       "epic": "EP-002",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P1",
       "blocked_by": [],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-11",
+      "completed_at": "2026-12-11",
+      "reviewed_at": "2026-12-11"
     },
     {
       "id": "US-006",
       "title": "Declare Mistral Vibe's descriptor",
       "epic": "EP-002",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [
         "US-004",
         "US-005"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-11",
+      "completed_at": "2026-12-11",
+      "reviewed_at": "2026-12-11"
     },
     {
       "id": "US-007",
       "title": "A Windows launch shim for vibe",
       "epic": "EP-002",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [
         "US-006"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-11",
+      "completed_at": "2026-12-11",
+      "reviewed_at": "2026-12-11"
     },
     {
       "id": "US-008",
       "title": "Prove vibe's resume end to end through the host",
       "epic": "EP-002",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [
         "US-006",
         "US-007"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-11",
+      "completed_at": "2026-12-11",
+      "reviewed_at": "2026-12-11"
     },
     {
       "id": "US-009",
       "title": "Validate Mistral Vibe on Windows",
       "epic": "EP-002",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [
         "US-008"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-11",
+      "completed_at": "2026-12-11",
+      "reviewed_at": "2026-12-11"
     },
     {
       "id": "US-010",
