@@ -25,10 +25,10 @@
     {
       "id": "EP-003",
       "title": "goose sessions in the sessions sidebar",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P2",
       "stories_total": 1,
-      "stories_done": 0
+      "stories_done": 1
     },
     {
       "id": "EP-004",
@@ -140,14 +140,14 @@
       "id": "US-006",
       "title": "A goose session reader",
       "epic": "EP-003",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P2",
       "blocked_by": [
         "US-001"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-11",
+      "completed_at": "2026-12-11",
+      "reviewed_at": "2026-12-11"
     },
     {
       "id": "US-007",
