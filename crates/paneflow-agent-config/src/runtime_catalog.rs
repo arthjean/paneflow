@@ -226,6 +226,7 @@ pub struct Runtime {
 #[derive(Debug, Clone, Copy)]
 pub struct RuntimeUpdate {
     pub npm_package: Option<&'static str>,
+    pub pypi_package: Option<&'static str>,
     pub self_update: Option<&'static [&'static str]>,
     pub curl_script: Option<&'static str>,
     pub powershell_script: Option<&'static str>,
@@ -604,6 +605,17 @@ mod tests {
         assert_eq!(vibe.id, "ai.mistral.vibe");
         assert_eq!(vibe.label, "Mistral Vibe");
         assert_eq!(vibe.display.order, 7);
+        assert_eq!(vibe.display.icon_asset_path, "agents/vibe.svg");
+        assert_eq!(
+            vibe.display.badge_icon,
+            Some(RuntimeBadgeIcon {
+                light: "icons/tiles/vibe.svg",
+                dark: "icons/tiles/vibe-dark.svg",
+            })
+        );
+        assert_eq!(vibe.display.visibility_config_key, "vibe_button_visible");
+        assert_eq!(vibe.update.pypi_package, Some("mistral-vibe"));
+        assert_eq!(vibe.update.npm_package, None);
         for platform in [
             RuntimePlatform::Linux,
             RuntimePlatform::Macos,

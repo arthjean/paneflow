@@ -823,6 +823,11 @@
       "description": "Show the built-in 'fx' command button on Linux and macOS. Null/omitted auto-detects the CLI binary.",
       "default": null
     },
+    "vibe_button_visible": {
+      "type": ["boolean", "null"],
+      "description": "Show the built-in 'Mistral Vibe' command button. Null/omitted auto-detects the CLI binary.",
+      "default": null
+    },
     "agent_panel": {
       "type": ["object", "null"],
       "description": "Agents-view notification settings.",
@@ -852,10 +857,10 @@
         },
         "update_methods": {
           "type": "object",
-          "description": "How Settings > Agents updates each agent's CLI, keyed by runtime slug (claude-code, codex, ...). An agent left out, or set to auto, is updated with the tool that installed it. self runs the agent's own updater, npm, bun, pnpm and yarn install its npm package globally with that tool, and script reruns its official installer (PowerShell on Windows, curl elsewhere).",
+          "description": "How Settings > Agents updates each agent's CLI, keyed by runtime slug (claude-code, codex, ...). An agent left out, or set to auto, is updated with the tool that installed it. self runs the agent's own updater, npm, bun, pnpm and yarn install its npm package globally with that tool, uv upgrades its PyPI package with uv tool upgrade, and script reruns its official installer (PowerShell on Windows, curl elsewhere).",
           "additionalProperties": {
             "type": "string",
-            "enum": ["auto", "self", "npm", "bun", "pnpm", "yarn", "script"]
+            "enum": ["auto", "self", "npm", "bun", "pnpm", "yarn", "uv", "script"]
           },
           "default": {}
         },

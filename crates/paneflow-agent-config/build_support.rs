@@ -333,6 +333,7 @@ pub struct Resume {
 #[serde(deny_unknown_fields)]
 pub struct Update {
     pub npm_package: Option<String>,
+    pub pypi_package: Option<String>,
     pub self_update: Option<Vec<String>>,
     pub curl_script: Option<String>,
     pub powershell_script: Option<String>,
@@ -786,12 +787,29 @@ fn validate_update(
 ) {
     validate_latest_source(path, command_aliases, update, errors);
     if update.npm_package.is_none()
+        && update.pypi_package.is_none()
         && update.self_update.is_none()
         && update.curl_script.is_none()
         && update.powershell_script.is_none()
     {
         errors.push(format!(
-            "{}: [update] declares no npm_package, self_update, curl_script or powershell_script",
+            "{}: [update] declares no npm_package, pypi_package, self_update, curl_script or powershell_script",
+            path.display()
+        ));
+    }
+    if update.npm_package.is_some() && update.pypi_package.is_some() {
+        errors.push(format!(
+            "{}: update.npm_package and update.pypi_package cannot both be declared: each runtime reads its latest version from one registry",
+            path.display()
+        ));
+    }
+    if let Some(package) = update
+        .pypi_package
+        .as_ref()
+        .filter(|package| !is_pypi_package_name(package))
+    {
+        errors.push(format!(
+            "{}: update.pypi_package '{package}' is not a PyPI project name",
             path.display()
         ));
     }
@@ -868,11 +886,16 @@ fn validate_latest_source(
             path.display()
         ));
     }
-    if update.npm_package.is_some() && update.latest_argv.is_some() {
-        errors.push(format!(
-            "{}: update.npm_package and update.latest_argv cannot both be declared: each runtime reads its latest version from one source",
-            path.display()
-        ));
+    for (field, declared) in [
+        ("update.npm_package", update.npm_package.is_some()),
+        ("update.pypi_package", update.pypi_package.is_some()),
+    ] {
+        if declared && update.latest_argv.is_some() {
+            errors.push(format!(
+                "{}: {field} and update.latest_argv cannot both be declared: each runtime reads its latest version from one source",
+                path.display()
+            ));
+        }
     }
     if let Some(pointer) = update
         .latest_json_pointer
@@ -921,6 +944,17 @@ fn is_script_url(url: &str) -> bool {
                 .bytes()
                 .all(|byte| byte.is_ascii_graphic() && !b"\"'`$;|&<>\\".contains(&byte))
     })
+}
+
+fn is_pypi_package_name(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= 128
+        && bytes[0].is_ascii_alphanumeric()
+        && bytes[bytes.len() - 1].is_ascii_alphanumeric()
+        && bytes
+            .iter()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(byte))
 }
 
 fn is_npm_package_name(name: &str) -> bool {
@@ -1340,8 +1374,9 @@ pub fn generate_catalog(descriptors: &[LocatedDescriptor]) -> Result<String, Str
         }
         let update = runtime.update.as_ref();
         output.push_str(&format!(
-            "update: RuntimeUpdate {{ npm_package: {}, self_update: {}, curl_script: {}, powershell_script: {}, npm_postinstall: {}, min_version: {}, latest_argv: {}, latest_json_pointer: {} }},\n",
+            "update: RuntimeUpdate {{ npm_package: {}, pypi_package: {}, self_update: {}, curl_script: {}, powershell_script: {}, npm_postinstall: {}, min_version: {}, latest_argv: {}, latest_json_pointer: {} }},\n",
             option_string(update.and_then(|update| update.npm_package.as_deref())),
+            option_string(update.and_then(|update| update.pypi_package.as_deref())),
             option_strings(update.and_then(|update| update.self_update.as_deref())),
             option_string(update.and_then(|update| update.curl_script.as_deref())),
             option_string(update.and_then(|update| update.powershell_script.as_deref())),
@@ -1895,13 +1930,13 @@ command = "{alias}"
         let generated = generate_catalog(&descriptors).unwrap();
         assert!(
             generated.contains(
-                "update: RuntimeUpdate { npm_package: Some(\"@example/alpha-cli\"), self_update: Some(&[\"alpha\", \"update\", \"--self\"]), curl_script: Some(\"https://example.com/install.sh\"), powershell_script: Some(\"https://example.com/install.ps1\"), npm_postinstall: true, min_version: Some(\"2.0.0\"), latest_argv: None, latest_json_pointer: None }"
+                "update: RuntimeUpdate { npm_package: Some(\"@example/alpha-cli\"), pypi_package: None, self_update: Some(&[\"alpha\", \"update\", \"--self\"]), curl_script: Some(\"https://example.com/install.sh\"), powershell_script: Some(\"https://example.com/install.ps1\"), npm_postinstall: true, min_version: Some(\"2.0.0\"), latest_argv: None, latest_json_pointer: None }"
             ),
             "{generated}"
         );
         assert!(
             generated.contains(
-                "update: RuntimeUpdate { npm_package: None, self_update: None, curl_script: None, powershell_script: None, npm_postinstall: false, min_version: None, latest_argv: None, latest_json_pointer: None }"
+                "update: RuntimeUpdate { npm_package: None, pypi_package: None, self_update: None, curl_script: None, powershell_script: None, npm_postinstall: false, min_version: None, latest_argv: None, latest_json_pointer: None }"
             ),
             "{generated}"
         );
@@ -1912,7 +1947,7 @@ command = "{alias}"
         for (update, expected) in [
             (
                 "",
-                "declares no npm_package, self_update, curl_script or powershell_script",
+                "declares no npm_package, pypi_package, self_update, curl_script or powershell_script",
             ),
             (
                 "curl_script = \"http://example.com/install.sh\"",
@@ -2030,6 +2065,60 @@ command = "{alias}"
             for key in keys {
                 assert!(line.contains(key), "{update}: {line} lacks {key}");
             }
+        }
+    }
+
+    #[test]
+    fn a_pypi_package_is_generated_as_the_runtime_update_registry() {
+        let temp = tempfile::TempDir::new().unwrap();
+        write_runtime(
+            temp.path(),
+            "alpha",
+            &with_update("pypi_package = \"alpha-cli\""),
+        );
+        let descriptors = discover_and_validate(temp.path()).unwrap();
+        let generated = generate_catalog(&descriptors).unwrap();
+        assert!(
+            generated.contains(
+                "update: RuntimeUpdate { npm_package: None, pypi_package: Some(\"alpha-cli\"), self_update: None"
+            ),
+            "{generated}"
+        );
+    }
+
+    #[test]
+    fn a_pypi_package_is_rejected_beside_an_npm_package_or_when_it_is_not_a_project_name() {
+        let cases: [(&str, &[&str]); 4] = [
+            (
+                "npm_package = \"alpha\"\npypi_package = \"alpha\"",
+                &["update.npm_package", "update.pypi_package"],
+            ),
+            (
+                "pypi_package = \"alpha cli\"",
+                &["update.pypi_package 'alpha cli' is not a PyPI project name"],
+            ),
+            (
+                "pypi_package = \"-alpha\"",
+                &["update.pypi_package '-alpha' is not a PyPI project name"],
+            ),
+            (
+                "pypi_package = \"alpha\"\nlatest_argv = [\"alpha\", \"check\"]\nlatest_json_pointer = \"/latestVersion\"",
+                &["update.pypi_package", "update.latest_argv"],
+            ),
+        ];
+        for (update, keys) in cases {
+            let temp = tempfile::TempDir::new().unwrap();
+            write_runtime(temp.path(), "alpha", &with_update(update));
+            let error = discover_and_validate(temp.path()).unwrap_err();
+            let line = error
+                .lines()
+                .find(|line| keys.iter().all(|key| line.contains(key)));
+            assert!(line.is_some(), "{update}: {error}");
+            assert!(
+                line.unwrap()
+                    .contains(&format!("alpha{}runtime.toml", std::path::MAIN_SEPARATOR)),
+                "{update}: {error}"
+            );
         }
     }
 

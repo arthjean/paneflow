@@ -67,6 +67,11 @@ fn installer(runtime: &Runtime) -> Option<Installer> {
 pub fn is_skill_only(runtime: &Runtime) -> bool {
     matches!(installer(runtime), Some(Installer::SkillOnly))
 }
+
+#[must_use]
+pub fn needs_hook_helpers(slug: &str) -> bool {
+    !integration_runtime(slug).is_ok_and(is_skill_only)
+}
 pub(crate) const EXE_SUFFIX: &str = if cfg!(windows) { ".exe" } else { "" };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -104,7 +109,7 @@ pub struct IntegrationStatus {
     pub notes: Vec<String>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct IntegrationBinaries {
     pub hook_binary: PathBuf,
 }
@@ -887,9 +892,15 @@ pub fn run_integrations_cli(args: &[String], binaries: Option<IntegrationBinarie
             0
         }
         Some("install") if args.len() == 2 || (args.len() == 3 && args[2] == FORCE_FLAG) => {
-            let Some(binaries) = binaries else {
-                eprintln!("paneflow integrations: embedded integration binaries are unavailable");
-                return 1;
+            let binaries = match binaries {
+                Some(binaries) => binaries,
+                None if !needs_hook_helpers(&args[1]) => IntegrationBinaries::default(),
+                None => {
+                    eprintln!(
+                        "paneflow integrations: embedded integration binaries are unavailable"
+                    );
+                    return 1;
+                }
             };
             match install_integration(&args[1], &binaries, args.len() == 3) {
                 Ok(status) => {
@@ -1645,7 +1656,7 @@ mod tests {
     }
 
     #[test]
-    fn only_claude_code_codex_grok_antigravity_and_fx_have_an_installer() {
+    fn only_claude_code_codex_grok_vibe_fx_and_antigravity_have_an_installer() {
         let installers: Vec<_> = RUNTIMES
             .iter()
             .filter(|runtime| has_installer(runtime))
@@ -1653,7 +1664,7 @@ mod tests {
             .collect();
         assert_eq!(
             installers,
-            ["claude-code", "codex", "grok", "fx", "antigravity"]
+            ["claude-code", "codex", "grok", "vibe", "fx", "antigravity"]
         );
         let (_directory, paths, binaries) = fixture();
         for slug in ["gemini", "muse-code", "opencode", "hermes"] {
@@ -3927,6 +3938,96 @@ mod tests {
         remove_integration_at(&paths, "codex").expect("remove codex");
         remove_integration_at(&paths, "fx").expect("remove fx");
         assert!(!skill.exists());
+    }
+
+    #[test]
+    fn vibe_installs_only_the_conductor_skill_in_the_agents_folder_without_the_hook_helpers() {
+        let (directory, paths, binaries) = fixture();
+        std::fs::remove_file(&binaries.hook_binary).expect("no hook binary needed");
+        let vibe = runtime_by_slug("vibe").expect("vibe");
+        assert!(is_skill_only(vibe));
+        assert!(!needs_hook_helpers("vibe"));
+        assert!(needs_hook_helpers("codex"));
+        let skill = directory
+            .path()
+            .join(".agents")
+            .join("skills")
+            .join(CONDUCTOR_SKILL)
+            .join("SKILL.md");
+        assert_eq!(paths.conductor_skill(vibe), Some(skill.clone()));
+
+        let status = install_integration_at(
+            &paths,
+            "vibe",
+            &IntegrationBinaries::default(),
+            None,
+            InstallMode::default(),
+        )
+        .expect("skill-only install");
+        assert_eq!(status.state, IntegrationState::Installed);
+        assert!(status.notes.is_empty(), "{:?}", status.notes);
+        assert_eq!(
+            std::fs::read_to_string(&skill).expect("skill"),
+            versioned_conductor_skill()
+        );
+        assert!(paths.marker("vibe").is_file());
+        assert!(!paths.claude_settings.exists());
+        assert!(!paths.codex_hooks.exists());
+
+        remove_integration_at(&paths, "vibe").expect("remove vibe");
+        assert!(!skill.exists());
+        assert!(!paths.marker("vibe").exists());
+        assert_eq!(
+            status_for(vibe, Some(&paths)).state,
+            IntegrationState::NotInstalled
+        );
+    }
+
+    #[test]
+    fn removing_vibe_keeps_the_skill_while_codex_still_records_it() {
+        let (_directory, paths, binaries) = fixture();
+        let skill = paths
+            .conductor_skill(runtime_by_slug("vibe").expect("vibe"))
+            .expect("vibe skill path");
+        install_integration_at(&paths, "codex", &binaries, None, InstallMode::default())
+            .expect("codex");
+        install_integration_at(&paths, "vibe", &binaries, None, InstallMode::default())
+            .expect("vibe");
+        remove_integration_at(&paths, "vibe").expect("remove vibe");
+        assert!(skill.is_file());
+        assert!(!paths.skill_record("vibe").exists());
+        remove_integration_at(&paths, "codex").expect("remove codex");
+        assert!(!skill.exists());
+    }
+
+    #[test]
+    fn a_vibe_install_into_an_unwritable_skills_folder_fails_naming_it_and_writes_no_marker() {
+        let (directory, paths, _binaries) = fixture();
+        let agents = directory.path().join(".agents");
+        std::fs::write(&agents, b"a file").expect("blocking file");
+        let error = install_integration_at(
+            &paths,
+            "vibe",
+            &IntegrationBinaries::default(),
+            None,
+            InstallMode::default(),
+        )
+        .expect_err("the skill cannot be written");
+        let message = format!("{error:#}");
+        assert!(
+            message.contains("the paneflow-conductor skill was not installed"),
+            "{message}"
+        );
+        assert!(
+            message.contains(&agents.join("skills").display().to_string()),
+            "{message}"
+        );
+        assert!(!paths.marker("vibe").exists());
+        assert!(!paths.skill_record("vibe").exists());
+        assert_eq!(
+            status_for(runtime_by_slug("vibe").expect("vibe"), Some(&paths)).state,
+            IntegrationState::NotInstalled
+        );
     }
 
     #[cfg(unix)]

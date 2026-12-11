@@ -970,6 +970,43 @@ mod tests {
     }
 
     #[test]
+    fn the_mistral_vibe_card_names_its_native_integration_and_offers_the_conductor_skill() {
+        let vibe = runtime_by_slug("vibe").expect("vibe");
+        let live = paneflow_agent_integrations::list_integrations()
+            .into_iter()
+            .find(|status| status.slug == "vibe")
+            .expect("vibe is listed");
+        assert!(
+            matches!(
+                live.state,
+                IntegrationState::Installed | IntegrationState::NotInstalled
+            ),
+            "{:?}",
+            live.state
+        );
+        assert_eq!(
+            rows("vibe", IntegrationState::NotInstalled, None),
+            [
+                IntegrationRow {
+                    title: "Native integration",
+                    line: vibe.integration.summary.to_string(),
+                    switch: None,
+                    error: None,
+                },
+                IntegrationRow {
+                    title: "Conductor skill",
+                    line: CONDUCTOR_SKILL_DESCRIPTION.to_string(),
+                    switch: Some(IntegrationSwitch {
+                        label: "Paneflow conductor skill for Mistral Vibe".to_string(),
+                        on: false,
+                    }),
+                    error: None,
+                },
+            ]
+        );
+    }
+
+    #[test]
     fn the_grok_card_offers_only_the_conductor_skill() {
         let grok = rows("grok", IntegrationState::NotInstalled, None);
         assert_eq!(

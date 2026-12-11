@@ -8,6 +8,8 @@ platforms = ["linux", "macos", "windows"]
 order = 7
 icon_asset_path = "agents/vibe.svg"
 icon_multicolor = false
+badge_icon_light = "icons/tiles/vibe.svg"
+badge_icon_dark = "icons/tiles/vibe-dark.svg"
 visibility_config_key = "vibe_button_visible"
 status_since = { linux = "3.0.0", macos = "3.0.0" }
 
@@ -42,6 +44,9 @@ command = ["vibe", "--resume", { match = "uuid" }]
 "--smart-approve" = { action = "drop" }
 "--auto-approve" = { action = "drop", aliases = ["--yolo"] }
 "--trust" = { action = "drop" }
+
+[update]
+pypi_package = "mistral-vibe"
 
 [[suggested_presets]]
 id = "vibe"

@@ -314,7 +314,11 @@ pub(crate) fn run() {
     }
 
     if is_integrations_subcommand {
-        let binaries = if args.get(2).map(String::as_str) == Some("install") {
+        let binaries = if args.get(2).map(String::as_str) == Some("install")
+            && args
+                .get(3)
+                .is_none_or(|slug| paneflow_agent_integrations::needs_hook_helpers(slug))
+        {
             extract_integration_binaries("paneflow integrations")
         } else {
             None

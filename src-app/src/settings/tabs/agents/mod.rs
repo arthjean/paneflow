@@ -602,13 +602,11 @@ impl PaneFlowApp {
             let action_slug = slug.clone();
             let result = smol::unblock(move || {
                 if install {
-                    let hook_binary = crate::ai_hooks::extract::ensure_home_helpers_extracted()
-                        .map_err(|error| format!("hook extraction failed: {error:#}"))?;
-                    paneflow_agent_integrations::install_integration(
+                    let binaries = integration_binaries(
                         &action_slug,
-                        &paneflow_agent_integrations::IntegrationBinaries { hook_binary },
-                        false,
-                    )
+                        crate::ai_hooks::extract::ensure_home_helpers_extracted,
+                    )?;
+                    paneflow_agent_integrations::install_integration(&action_slug, &binaries, false)
                 } else {
                     paneflow_agent_integrations::remove_integration(&action_slug)
                 }
@@ -1249,9 +1247,31 @@ pub(crate) fn input_box_sized(
     .child(input)
 }
 
+fn integration_binaries(
+    slug: &str,
+    extract_helpers: impl FnOnce() -> anyhow::Result<std::path::PathBuf>,
+) -> Result<paneflow_agent_integrations::IntegrationBinaries, String> {
+    if !paneflow_agent_integrations::needs_hook_helpers(slug) {
+        return Ok(paneflow_agent_integrations::IntegrationBinaries::default());
+    }
+    let hook_binary =
+        extract_helpers().map_err(|error| format!("hook extraction failed: {error:#}"))?;
+    Ok(paneflow_agent_integrations::IntegrationBinaries { hook_binary })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_skill_only_switch_installs_without_the_hook_helpers_and_a_hooks_switch_needs_them() {
+        let failed_extraction = || Err(anyhow::anyhow!("no space left on device"));
+        let vibe = integration_binaries("vibe", failed_extraction).expect("vibe needs no helper");
+        assert_eq!(vibe.hook_binary, std::path::PathBuf::new());
+        let codex = integration_binaries("codex", failed_extraction).unwrap_err();
+        assert!(codex.contains("hook extraction failed"), "{codex}");
+        assert!(codex.contains("no space left on device"), "{codex}");
+    }
 
     #[test]
     fn a_grok_whose_latest_version_command_fails_shows_no_update_and_no_error() {

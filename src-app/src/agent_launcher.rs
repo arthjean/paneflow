@@ -803,6 +803,26 @@ mod tests {
     }
 
     #[test]
+    fn a_hidden_mistral_vibe_button_is_left_out_of_the_launcher() {
+        let vibe = TerminalAgent::from_runtime_id("ai.mistral.vibe").expect("vibe");
+        assert_eq!(vibe.visibility_config_key(), "vibe_button_visible");
+        let shown =
+            paneflow_config::loader::try_parse_and_validate(r#"{ "vibe_button_visible": true }"#)
+                .expect("shown");
+        assert!(TerminalAgent::visible(&shown).contains(&vibe));
+        let hidden =
+            paneflow_config::loader::try_parse_and_validate(r#"{ "vibe_button_visible": false }"#)
+                .expect("hidden");
+        assert!(!TerminalAgent::visible(&hidden).contains(&vibe));
+        assert!(!vibe.is_visible(&hidden));
+    }
+
+    #[test]
+    fn the_mistral_vibe_version_line_reads_as_its_release() {
+        assert_eq!(parse_version("vibe 3.2.2\n").as_deref(), Some("3.2.2"));
+    }
+
+    #[test]
     fn icon_paths_are_embedded_assets() {
         for agent in TerminalAgent::all() {
             let p = agent.icon_path();
@@ -938,7 +958,7 @@ mod tests {
 
     #[test]
     fn catalog_tables_match_the_pre_catalog_reference() {
-        let reference: [(&str, &str, Option<&str>); 14] = [
+        let reference: [(&str, &str, Option<&str>); 15] = [
             (
                 "com.anthropic.claude-code",
                 "claude_code_button_visible",
@@ -954,6 +974,7 @@ mod tests {
             ("ai.hermes.agent", "hermes_agent_button_visible", None),
             ("ai.x.grok-cli", "grok_button_visible", Some("grok")),
             ("com.sourcegraph.amp", "amp_button_visible", None),
+            ("ai.mistral.vibe", "vibe_button_visible", None),
             (
                 "com.google.gemini-cli",
                 "gemini_button_visible",
@@ -1174,12 +1195,13 @@ mod tests {
                 .all(|agent| agent.supports_current_platform())
         );
         if cfg!(windows) {
-            assert_eq!(builtins.len(), 7);
+            assert_eq!(builtins.len(), 9);
             assert_eq!(
                 TerminalAgent::from_tag("grok").map(TerminalAgent::display_name),
                 Some("Grok")
             );
-            assert!(!builtins.contains(&TerminalAgent::Grok));
+            assert!(builtins.contains(&TerminalAgent::Grok));
+            assert!(!builtins.contains(&TerminalAgent::Fx));
         } else {
             assert_eq!(builtins.len(), TerminalAgent::all().count());
         }
@@ -1240,7 +1262,9 @@ mod tests {
                 "claude-code",
                 "codex",
                 "opencode",
+                "grok",
                 "amp",
+                "vibe",
                 "gemini",
                 "github-copilot",
                 "antigravity"

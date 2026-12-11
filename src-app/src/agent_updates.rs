@@ -6,6 +6,9 @@ use paneflow_agent_config::RuntimeUpdate;
 use crate::agent_launcher::TerminalAgent;
 
 const NPM_REGISTRY: &str = "https://registry.npmjs.org";
+const PYPI_SIMPLE_INDEX: &str = "https://pypi.org/simple";
+const PYPI_SIMPLE_JSON: &str = "application/vnd.pypi.simple.v1+json";
+const UV_RECEIPT: &str = "uv-receipt.toml";
 const REGISTRY_TIMEOUT: Duration = Duration::from_secs(6);
 const LATEST_CLI_TIMEOUT: Duration = REGISTRY_TIMEOUT;
 const LATEST_CLI_STDOUT_CAP: u64 = 64 * 1024;
@@ -39,17 +42,19 @@ pub(crate) enum UpdateMethod {
     Bun,
     Pnpm,
     Yarn,
+    Uv,
     Script,
 }
 
 impl UpdateMethod {
-    pub(crate) const ALL: [Self; 7] = [
+    pub(crate) const ALL: [Self; 8] = [
         Self::Auto,
         Self::SelfUpdate,
         Self::Npm,
         Self::Bun,
         Self::Pnpm,
         Self::Yarn,
+        Self::Uv,
         Self::Script,
     ];
 
@@ -61,6 +66,7 @@ impl UpdateMethod {
             Self::Bun => "bun",
             Self::Pnpm => "pnpm",
             Self::Yarn => "yarn",
+            Self::Uv => "uv",
             Self::Script => "script",
         }
     }
@@ -80,6 +86,7 @@ impl UpdateMethod {
             Self::Bun => "bun",
             Self::Pnpm => "pnpm",
             Self::Yarn => "Yarn",
+            Self::Uv => "uv",
             Self::Script if cfg!(windows) => "PowerShell installer",
             Self::Script => "curl installer",
         }
@@ -90,6 +97,7 @@ impl UpdateMethod {
             Self::Auto => true,
             Self::SelfUpdate => update.self_update.is_some(),
             Self::Npm | Self::Bun | Self::Pnpm | Self::Yarn => update.npm_package.is_some(),
+            Self::Uv => update.pypi_package.is_some(),
             Self::Script => script_url(update).is_some(),
         }
     }
@@ -101,6 +109,7 @@ impl UpdateMethod {
             Self::Bun => &["bun"],
             Self::Pnpm => &["pnpm"],
             Self::Yarn => &["yarn"],
+            Self::Uv => &["uv"],
             Self::Script if cfg!(windows) => &["powershell"],
             Self::Script => &["curl", "bash"],
         }
@@ -303,6 +312,10 @@ pub(crate) fn method_plan(
         UpdateMethod::Bun => global("bun", "bun", &["add", "-g"]),
         UpdateMethod::Pnpm => global("pnpm", "pnpm", &["add", "-g"]),
         UpdateMethod::Yarn => global("Yarn", "yarn", &["global", "add"]),
+        UpdateMethod::Uv => update
+            .pypi_package
+            .map(uv_plan)
+            .ok_or_else(|| format!("{label} is not published on PyPI.")),
         UpdateMethod::Script => {
             let url = script_url(update)
                 .ok_or_else(|| format!("{label} has no official installer script."))?;
@@ -398,6 +411,31 @@ pub(crate) fn plan_update(
     label: &str,
     is_dir: &dyn Fn(&Path) -> bool,
 ) -> Result<UpdatePlan, String> {
+    let uv_tools = uv_tool_dir(
+        |name| std::env::var_os(name),
+        paneflow_agent_config::home_dir(),
+        cfg!(windows),
+    );
+    plan_update_with_uv_tools(
+        executable,
+        real,
+        update,
+        latest,
+        label,
+        is_dir,
+        uv_tools.as_deref(),
+    )
+}
+
+fn plan_update_with_uv_tools(
+    executable: &Path,
+    real: &Path,
+    update: RuntimeUpdate,
+    latest: Option<&str>,
+    label: &str,
+    is_dir: &dyn Fn(&Path) -> bool,
+    uv_tools: Option<&Path>,
+) -> Result<UpdatePlan, String> {
     let launcher = normalized(executable);
     let target = normalized(real);
     let anywhere = |needle: &str| launcher.contains(needle) || target.contains(needle);
@@ -409,6 +447,11 @@ pub(crate) fn plan_update(
     }
     if anywhere("/chocolatey/") {
         return Err("Installed with Chocolatey: run choco upgrade as administrator.".into());
+    }
+    if let (Some(package), Some(tools)) = (update.pypi_package, uv_tools)
+        && uv_tool_owns(executable, real, &tools.join(package))
+    {
+        return Ok(uv_plan(package));
     }
     if let Some(package) = update.npm_package
         && let Some(plan) = package_manager_plan(
@@ -438,6 +481,70 @@ pub(crate) fn plan_update(
         return Ok(self_update_plan(executable, argv));
     }
     Err(format!("Update {label} with the installer you used."))
+}
+
+fn uv_plan(package: &str) -> UpdatePlan {
+    UpdatePlan {
+        via: "uv",
+        program: "uv".into(),
+        args: vec!["tool".into(), "upgrade".into(), package.into()],
+    }
+}
+
+pub(crate) fn uv_tool_dir(
+    env: impl Fn(&str) -> Option<std::ffi::OsString>,
+    home: Option<PathBuf>,
+    windows: bool,
+) -> Option<PathBuf> {
+    let set = |name: &str| {
+        env(name)
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+    };
+    if let Some(dir) = set("UV_TOOL_DIR") {
+        return Some(dir);
+    }
+    if windows {
+        return set("APPDATA").map(|appdata| appdata.join("uv").join("tools"));
+    }
+    set("XDG_DATA_HOME")
+        .or_else(|| home.map(|home| home.join(".local").join("share")))
+        .map(|data| data.join("uv").join("tools"))
+}
+
+fn uv_tool_owns(executable: &Path, real: &Path, tool: &Path) -> bool {
+    let tool_real = std::fs::canonicalize(tool).unwrap_or_else(|_| tool.to_path_buf());
+    let inside = [tool, tool_real.as_path()].into_iter().any(|tool| {
+        let prefix = format!("{}/", comparable(tool).trim_end_matches('/'));
+        comparable(real).starts_with(&prefix)
+    });
+    inside
+        || std::fs::read_to_string(tool.join(UV_RECEIPT))
+            .ok()
+            .is_some_and(|receipt| receipt_lists(&receipt, &[executable, real]))
+}
+
+fn receipt_lists(receipt: &str, candidates: &[&Path]) -> bool {
+    let Ok(receipt) = receipt.parse::<toml::Table>() else {
+        return false;
+    };
+    let wanted: Vec<String> = candidates.iter().map(|path| comparable(path)).collect();
+    receipt
+        .get("tool")
+        .and_then(|tool| tool.get("entrypoints"))
+        .and_then(toml::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry.get("install-path")?.as_str())
+        .any(|path| wanted.contains(&comparable(Path::new(path))))
+}
+
+fn comparable(path: &Path) -> String {
+    let text = normalized(path);
+    text.strip_prefix("//?/unc/")
+        .map(|rest| format!("//{rest}"))
+        .or_else(|| text.strip_prefix("//?/").map(str::to_string))
+        .unwrap_or(text)
 }
 
 fn package_manager_plan(
@@ -553,6 +660,9 @@ fn latest_version(update: RuntimeUpdate, executable: &Path) -> Option<String> {
     if let Some(package) = update.npm_package {
         return npm_latest_version(package);
     }
+    if let Some(package) = update.pypi_package {
+        return pypi_latest_version(PYPI_SIMPLE_INDEX, package);
+    }
     let (argv, pointer) = update.latest_argv.zip(update.latest_json_pointer)?;
     cli_latest_version(executable, argv.get(1..).unwrap_or_default(), pointer)
 }
@@ -596,6 +706,56 @@ fn npm_latest_version(package: &str) -> Option<String> {
         .ok()?;
     let body: serde_json::Value = response.body_mut().read_json().ok()?;
     body.get("version")?.as_str().map(str::to_string)
+}
+
+fn pypi_project_url(index: &str, package: &str) -> String {
+    format!("{}/{package}/", index.trim_end_matches('/'))
+}
+
+fn pypi_latest_version(index: &str, package: &str) -> Option<String> {
+    let mut response = ureq::get(&pypi_project_url(index, package))
+        .config()
+        .timeout_global(Some(REGISTRY_TIMEOUT))
+        .build()
+        .header("Accept", PYPI_SIMPLE_JSON)
+        .call()
+        .map_err(|error| tracing::debug!(target: "paneflow_app::agent_updates", %package, "PyPI lookup failed: {error}"))
+        .ok()?;
+    let body = response.body_mut().read_to_vec().ok()?;
+    latest_stable_release(&body)
+}
+
+fn latest_stable_release(body: &[u8]) -> Option<String> {
+    let body: serde_json::Value = serde_json::from_slice(body).ok()?;
+    body.get("files")?
+        .as_array()?
+        .iter()
+        .filter(|file| {
+            file.get("yanked")
+                .is_none_or(|yanked| matches!(yanked, serde_json::Value::Bool(false)))
+        })
+        .filter_map(|file| distribution_version(file.get("filename")?.as_str()?))
+        .filter(|version| is_stable_release(version))
+        .max_by_key(|version| version_numbers(version))
+        .map(str::to_string)
+}
+
+fn distribution_version(filename: &str) -> Option<&str> {
+    if let Some(stem) = filename.strip_suffix(".whl") {
+        return stem.split('-').nth(1);
+    }
+    filename
+        .strip_suffix(".tar.gz")
+        .or_else(|| filename.strip_suffix(".zip"))?
+        .rsplit('-')
+        .next()
+}
+
+fn is_stable_release(version: &str) -> bool {
+    version
+        .split('.')
+        .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+        && version_numbers(version).is_some()
 }
 
 pub(crate) fn version_is_newer(candidate: &str, installed: &str) -> bool {
@@ -911,8 +1071,323 @@ pub(crate) mod tests {
         assert!(temp.path().join("updated.txt").exists());
     }
 
+    fn vibe_update() -> RuntimeUpdate {
+        paneflow_agent_config::runtime_by_slug("vibe")
+            .expect("vibe")
+            .update
+    }
+
+    fn pypi_file(filename: &str, yanked: serde_json::Value) -> serde_json::Value {
+        serde_json::json!({ "filename": filename, "url": format!("https://files.example/{filename}"), "hashes": {}, "yanked": yanked })
+    }
+
+    fn simple_page(files: &[serde_json::Value]) -> Vec<u8> {
+        serde_json::to_vec(&serde_json::json!({
+            "meta": { "api-version": "1.4" },
+            "name": "mistral-vibe",
+            "files": files,
+        }))
+        .unwrap()
+    }
+
+    fn serve_once(response: Vec<u8>) -> (String, std::thread::JoinHandle<String>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let handle = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = Vec::new();
+            let mut buffer = [0u8; 1024];
+            while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                let read = stream.read(&mut buffer).unwrap();
+                if read == 0 {
+                    break;
+                }
+                request.extend_from_slice(&buffer[..read]);
+            }
+            stream.write_all(&response).unwrap();
+            String::from_utf8_lossy(&request).into_owned()
+        });
+        (format!("http://{address}/simple"), handle)
+    }
+
+    fn http_ok(content_type: &str, body: &[u8]) -> Vec<u8> {
+        let mut response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        )
+        .into_bytes();
+        response.extend_from_slice(body);
+        response
+    }
+
+    #[test]
+    fn mistral_vibe_declares_its_pypi_package_and_the_uv_method() {
+        let update = vibe_update();
+        assert_eq!(update.pypi_package, Some("mistral-vibe"));
+        assert!(UpdateMethod::Uv.declared(update));
+        assert!(!UpdateMethod::Npm.declared(update));
+        assert!(!UpdateMethod::Uv.declared(CODEX));
+        assert_eq!(UpdateMethod::Uv.label(), "uv");
+    }
+
+    #[test]
+    fn the_latest_pypi_release_skips_pre_releases_and_yanked_files() {
+        let page = simple_page(&[
+            pypi_file(
+                "mistral_vibe-3.2.1-py3-none-any.whl",
+                serde_json::json!(false),
+            ),
+            pypi_file("mistral_vibe-3.2.2.tar.gz", serde_json::json!(false)),
+            pypi_file(
+                "mistral_vibe-3.2.2-cp312-abi3-win_amd64.whl",
+                serde_json::json!(false),
+            ),
+            pypi_file(
+                "mistral_vibe-3.3.0rc1-py3-none-any.whl",
+                serde_json::json!(false),
+            ),
+        ]);
+        assert_eq!(latest_stable_release(&page).as_deref(), Some("3.2.2"));
+
+        let yanked_top = simple_page(&[
+            pypi_file(
+                "mistral_vibe-3.2.1-py3-none-any.whl",
+                serde_json::json!(false),
+            ),
+            pypi_file(
+                "mistral_vibe-3.2.2-py3-none-any.whl",
+                serde_json::json!(false),
+            ),
+            pypi_file(
+                "mistral_vibe-3.2.3-py3-none-any.whl",
+                serde_json::json!(true),
+            ),
+            pypi_file(
+                "mistral_vibe-3.2.3.tar.gz",
+                serde_json::json!("broken metadata"),
+            ),
+        ]);
+        assert_eq!(latest_stable_release(&yanked_top).as_deref(), Some("3.2.2"));
+        assert_eq!(latest_stable_release(b"<html>mistral-vibe</html>"), None);
+        assert_eq!(latest_stable_release(br#"{"files": "none"}"#), None);
+    }
+
+    #[test]
+    fn the_pypi_request_asks_for_the_simple_json_form_of_the_public_project_page() {
+        assert_eq!(
+            pypi_project_url(PYPI_SIMPLE_INDEX, "mistral-vibe"),
+            "https://pypi.org/simple/mistral-vibe/"
+        );
+        let page = simple_page(&[pypi_file(
+            "mistral_vibe-3.2.2-py3-none-any.whl",
+            serde_json::json!(false),
+        )]);
+        let (index, request) = serve_once(http_ok(PYPI_SIMPLE_JSON, &page));
+        assert_eq!(
+            pypi_latest_version(&index, "mistral-vibe").as_deref(),
+            Some("3.2.2")
+        );
+        let request = request.join().unwrap().to_ascii_lowercase();
+        assert!(
+            request.starts_with("get /simple/mistral-vibe/ http/1.1\r\n"),
+            "{request}"
+        );
+        assert!(
+            request.contains("\r\naccept: application/vnd.pypi.simple.v1+json\r\n"),
+            "{request}"
+        );
+    }
+
+    #[test]
+    fn a_pypi_body_that_is_not_the_expected_json_or_a_network_error_offers_no_update() {
+        let (index, request) = serve_once(http_ok("text/html", b"<html>mistral-vibe</html>"));
+        assert_eq!(pypi_latest_version(&index, "mistral-vibe"), None);
+        request.join().unwrap();
+
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = closed.local_addr().unwrap();
+        drop(closed);
+        assert_eq!(
+            pypi_latest_version(&format!("http://{address}/simple"), "mistral-vibe"),
+            None
+        );
+
+        let state = AgentUpdateState {
+            inspection: Some(AgentInspection {
+                executable: Some(PathBuf::from("/home/u/.local/bin/vibe")),
+                latest: None,
+                min_version: None,
+                plans: vec![(UpdateMethod::Auto, Ok(uv_plan("mistral-vibe")))],
+            }),
+            phase: None,
+        };
+        assert_eq!(
+            state.offered_update(UpdateMethod::Auto, Some("3.2.2")),
+            None
+        );
+    }
+
+    fn vibe_plan(executable: &Path, real: &Path, uv_tools: &Path) -> Result<UpdatePlan, String> {
+        plan_update_with_uv_tools(
+            executable,
+            real,
+            vibe_update(),
+            Some("3.2.3"),
+            "Mistral Vibe",
+            &|_| false,
+            Some(uv_tools),
+        )
+    }
+
+    #[test]
+    fn a_vibe_whose_real_file_lies_in_its_uv_tool_folder_is_updated_with_uv() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let tools = temp.path().join("uv").join("tools");
+        let real = tools.join("mistral-vibe").join("bin").join("vibe");
+        std::fs::create_dir_all(real.parent().unwrap()).unwrap();
+        std::fs::write(&real, b"launcher").unwrap();
+        let link = temp.path().join(".local").join("bin").join("vibe");
+        let plan = vibe_plan(&link, &real, &tools).unwrap();
+        assert_eq!(plan.via, "uv");
+        assert_eq!(plan.display_command(), "uv tool upgrade mistral-vibe");
+        assert_eq!(
+            method_plan(
+                UpdateMethod::Uv,
+                &link,
+                &real,
+                vibe_update(),
+                None,
+                "Mistral Vibe",
+                &|_| false
+            )
+            .unwrap(),
+            plan
+        );
+    }
+
+    #[test]
+    fn a_vibe_copy_that_the_uv_receipt_lists_as_an_entry_point_is_updated_with_uv() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let tools = temp.path().join("uv").join("tools");
+        let tool = tools.join("mistral-vibe");
+        std::fs::create_dir_all(&tool).unwrap();
+        let copy = temp.path().join(".local").join("bin").join("vibe.exe");
+        std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
+        std::fs::write(&copy, b"trampoline").unwrap();
+        let install_path = copy.to_string_lossy().replace('\\', "/");
+        std::fs::write(
+            tool.join(UV_RECEIPT),
+            format!(
+                "[tool]\nrequirements = [{{ name = \"mistral-vibe\" }}]\npython = \"3.14\"\nentrypoints = [\n    {{ name = \"vibe\", install-path = \"{install_path}\", from = \"mistral-vibe\" }},\n]\n"
+            ),
+        )
+        .unwrap();
+        let plan = vibe_plan(&copy, &copy, &tools).unwrap();
+        assert_eq!(plan.display_command(), "uv tool upgrade mistral-vibe");
+
+        std::fs::write(tool.join(UV_RECEIPT), b"[tool\nentrypoints = ").unwrap();
+        assert_eq!(
+            vibe_plan(&copy, &copy, &tools).unwrap_err(),
+            "Update Mistral Vibe with the installer you used."
+        );
+    }
+
+    #[test]
+    fn a_vibe_installed_by_neither_uv_nor_homebrew_is_refused_and_homebrew_keeps_its_rule() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let tools = temp.path().join("uv").join("tools");
+        let pip = Path::new("/home/u/.local/bin/vibe");
+        assert_eq!(
+            vibe_plan(pip, pip, &tools).unwrap_err(),
+            "Update Mistral Vibe with the installer you used."
+        );
+        let brew = Path::new("/opt/homebrew/Cellar/mistral-vibe/3.2.2/libexec/bin/vibe");
+        let plan = vibe_plan(Path::new("/opt/homebrew/bin/vibe"), brew, &tools).unwrap();
+        assert_eq!(plan.display_command(), "brew upgrade mistral-vibe");
+    }
+
+    #[test]
+    fn the_uv_tool_folder_follows_uv_tool_dir_then_the_platform_default() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            move |name: &str| {
+                pairs
+                    .iter()
+                    .find(|(key, _)| *key == name)
+                    .map(|(_, value)| std::ffi::OsString::from(value))
+            }
+        };
+        let home = Some(PathBuf::from("/home/u"));
+        assert_eq!(
+            uv_tool_dir(
+                env(&[("UV_TOOL_DIR", "/opt/uv-tools"), ("XDG_DATA_HOME", "/data")]),
+                home.clone(),
+                false
+            ),
+            Some(PathBuf::from("/opt/uv-tools"))
+        );
+        assert_eq!(
+            uv_tool_dir(
+                env(&[
+                    ("UV_TOOL_DIR", "D:\\tools"),
+                    ("APPDATA", "C:\\Users\\u\\AppData\\Roaming")
+                ]),
+                home.clone(),
+                true
+            ),
+            Some(PathBuf::from("D:\\tools"))
+        );
+        assert_eq!(
+            uv_tool_dir(env(&[("XDG_DATA_HOME", "/data")]), home.clone(), false),
+            Some(PathBuf::from("/data").join("uv").join("tools"))
+        );
+        assert_eq!(
+            uv_tool_dir(
+                env(&[("UV_TOOL_DIR", ""), ("XDG_DATA_HOME", "")]),
+                home.clone(),
+                false
+            ),
+            Some(
+                PathBuf::from("/home/u")
+                    .join(".local")
+                    .join("share")
+                    .join("uv")
+                    .join("tools")
+            )
+        );
+        assert_eq!(
+            uv_tool_dir(
+                env(&[
+                    ("APPDATA", "C:\\Users\\u\\AppData\\Roaming"),
+                    ("XDG_DATA_HOME", "/data")
+                ]),
+                home,
+                true
+            ),
+            Some(
+                PathBuf::from("C:\\Users\\u\\AppData\\Roaming")
+                    .join("uv")
+                    .join("tools")
+            )
+        );
+    }
+
+    #[test]
+    fn the_uv_update_runs_with_stdin_closed() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let fake_uv = fake_grok(temp.path(), FakeUpdateCheck::UpdateReadsStdin);
+        let plan = UpdatePlan {
+            program: fake_uv.to_string_lossy().into_owned(),
+            ..uv_plan("mistral-vibe")
+        };
+        assert_eq!(plan.args, ["tool", "upgrade", "mistral-vibe"]);
+        run_update(&plan, |_| {}).unwrap();
+        assert!(temp.path().join("updated.txt").exists());
+    }
+
     const CLAUDE: RuntimeUpdate = RuntimeUpdate {
         npm_package: Some("@anthropic-ai/claude-code"),
+        pypi_package: None,
         self_update: Some(&["claude", "update"]),
         curl_script: Some("https://claude.ai/install.sh"),
         powershell_script: Some("https://claude.ai/install.ps1"),
@@ -923,6 +1398,7 @@ pub(crate) mod tests {
     };
     const CODEX: RuntimeUpdate = RuntimeUpdate {
         npm_package: Some("@openai/codex"),
+        pypi_package: None,
         self_update: None,
         curl_script: None,
         powershell_script: None,
@@ -1110,6 +1586,30 @@ pub(crate) mod tests {
         }
         assert_eq!(UpdateMethod::from_id(Some("brew")), UpdateMethod::Auto);
         assert_eq!(UpdateMethod::from_id(None), UpdateMethod::Auto);
+    }
+
+    #[test]
+    fn the_public_schema_accepts_every_update_method_settings_can_save() {
+        let schema_path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../schemas/paneflow.schema.json");
+        let schema: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(schema_path).expect("schema"))
+                .expect("schema JSON");
+        let mut accepted: Vec<&str> =
+            schema["properties"]["agents"]["properties"]["update_methods"]["additionalProperties"]
+                ["enum"]
+                .as_array()
+                .expect("update_methods enum")
+                .iter()
+                .filter_map(serde_json::Value::as_str)
+                .collect();
+        let mut saved: Vec<&str> = UpdateMethod::ALL
+            .into_iter()
+            .map(UpdateMethod::id)
+            .collect();
+        accepted.sort_unstable();
+        saved.sort_unstable();
+        assert_eq!(accepted, saved);
     }
 
     #[test]

@@ -122,6 +122,9 @@ pub fn try_parse_and_validate(json: &str) -> Result<PaneFlowConfig, ConfigError>
         Some(Value::String(_)) | None => {}
         Some(_) => warn!("config schema version is not a string; ignoring it"),
     }
+    for error in agent_button_visibility_errors(&root) {
+        warn!("{error}");
+    }
 
     let mut config: PaneFlowConfig = serde_json::from_value(Value::Object(root))?;
     if let Some(error) = config.ipc_section().error() {
@@ -146,6 +149,16 @@ pub fn try_parse_and_validate(json: &str) -> Result<PaneFlowConfig, ConfigError>
     }
 
     Ok(config)
+}
+
+pub fn agent_button_visibility_errors(root: &Map<String, Value>) -> Vec<String> {
+    root.iter()
+        .filter(|(key, _)| key.ends_with(crate::schema::AGENT_BUTTON_VISIBILITY_SUFFIX))
+        .filter(|(_, value)| !matches!(value, Value::Bool(_) | Value::Null))
+        .map(|(key, value)| {
+            format!("config key `{key}` must be true, false or null, not {value}; the button keeps its default visibility")
+        })
+        .collect()
 }
 #[cfg(test)]
 #[path = "loader_tests/core.rs"]

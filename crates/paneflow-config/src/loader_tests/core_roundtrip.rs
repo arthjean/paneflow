@@ -341,6 +341,32 @@ fn test_resolved_ratios_fallback_equal() {
 }
 
 #[test]
+fn a_mistral_vibe_visibility_that_is_not_a_boolean_is_reported_and_left_at_its_default() {
+    let json = r#"{ "vibe_button_visible": "yes", "fx_button_visible": false }"#;
+    let root: serde_json::Map<String, serde_json::Value> = serde_json::from_str(json).unwrap();
+    let errors = crate::loader::agent_button_visibility_errors(&root);
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(errors[0].contains("`vibe_button_visible`"), "{errors:?}");
+    assert!(errors[0].contains("\"yes\""), "{errors:?}");
+    let config = crate::loader::try_parse_and_validate(json).unwrap();
+    assert_eq!(config.agent_button_visible("vibe_button_visible"), None);
+    assert_eq!(
+        config.agent_button_visible("fx_button_visible"),
+        Some(false)
+    );
+
+    let valid = r#"{ "vibe_button_visible": false, "vibe_button_visible_x": 1 }"#;
+    let root: serde_json::Map<String, serde_json::Value> = serde_json::from_str(valid).unwrap();
+    assert!(crate::loader::agent_button_visibility_errors(&root).is_empty());
+    assert_eq!(
+        crate::loader::try_parse_and_validate(valid)
+            .unwrap()
+            .agent_button_visible("vibe_button_visible"),
+        Some(false)
+    );
+}
+
+#[test]
 fn agent_button_visibility_reads_any_catalog_key_and_ignores_other_values() {
     let config = crate::loader::try_parse_and_validate(
         r#"{
