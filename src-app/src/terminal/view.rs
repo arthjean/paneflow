@@ -255,6 +255,13 @@ pub(super) struct ScrollbarDrag {
     pub(super) last_target: usize,
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct ScrollbarPaging {
+    pub(super) direction: super::element::ScrollbarPage,
+    pub(super) pointer_y: gpui::Pixels,
+    pub(super) generation: u64,
+}
+
 struct PathPickerSlot {
     picker: gpui::Entity<PathPicker>,
     _events: gpui::Subscription,
@@ -306,6 +313,8 @@ pub struct TerminalView {
     layout_cache: crate::terminal::element::SharedLayoutCache,
     pub(super) scrollbar_metrics: Arc<Mutex<Option<super::element::ScrollbarMetrics>>>,
     pub(super) scrollbar_drag: Option<ScrollbarDrag>,
+    pub(super) scrollbar_paging: Option<ScrollbarPaging>,
+    pub(super) scrollbar_paging_generation: u64,
     pub(super) scrollbar_reveal: super::scrollbar_reveal::ScrollbarReveal,
     pub(super) scrollbar_hide_scheduled: bool,
     progress_expiry_armed: bool,
@@ -839,6 +848,8 @@ impl TerminalView {
             layout_cache: Arc::default(),
             scrollbar_metrics: Arc::new(Mutex::new(None)),
             scrollbar_drag: None,
+            scrollbar_paging: None,
+            scrollbar_paging_generation: 0,
             scrollbar_reveal: super::scrollbar_reveal::ScrollbarReveal::default(),
             scrollbar_hide_scheduled: false,
             progress_expiry_armed: false,
@@ -1179,7 +1190,7 @@ impl TerminalView {
 
 impl TerminalView {
     fn pointer_style(&self, mouse_position: gpui::Point<gpui::Pixels>) -> gpui::CursorStyle {
-        if self.scrollbar_drag.is_some() || self.scrollbar_gutter_contains(mouse_position) {
+        if self.scrollbar_grabbed() || self.scrollbar_gutter_contains(mouse_position) {
             gpui::CursorStyle::Arrow
         } else if self.ctrl_hovered_link.is_some() {
             gpui::CursorStyle::PointingHand
@@ -1768,6 +1779,7 @@ impl Render for TerminalView {
                 self.release_ghostty_pressed_keys();
                 self.selecting = false;
                 self.scrollbar_drag = None;
+                self.scrollbar_paging = None;
                 self.settle_smooth_scroll();
                 self.app_scroll_remainder = 0.0;
                 self.hovered_cell = None;
@@ -2060,7 +2072,7 @@ impl Render for TerminalView {
                 .on_drop(cx.listener(Self::handle_tree_drop))
         });
 
-        let scrollbar_drag_follower = self.scrollbar_drag.is_some().then(|| {
+        let scrollbar_drag_follower = self.scrollbar_grabbed().then(|| {
             let follow = cx.listener(Self::follow_scrollbar_drag);
             gpui::canvas(
                 |_, _, _| {},
@@ -3991,6 +4003,69 @@ mod tests {
         assert!(frame_at(&terminal, cx, 3 * FRAME_US).is_none());
         cx.simulate_mouse_up(up, gpui::MouseButton::Left, gpui::Modifiers::default());
         assert_eq!(published(&terminal, cx), dragged, "the glide never resumes");
+    }
+
+    #[gpui::test]
+    fn a_track_click_pages_toward_the_pointer_and_an_alt_click_jumps_to_it(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (terminal, cx) = scrolled_history_terminal(cx);
+        let track_top_metrics = |terminal: &Entity<TerminalView>,
+                                 cx: &mut gpui::VisualTestContext| {
+            terminal.update(cx, |view, cx| {
+                view.scrollbar_reveal.touch(std::time::Instant::now());
+                cx.notify();
+            });
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                window.simulate_next_frame(cx);
+            });
+            terminal.read_with(cx, |view, _| {
+                view.scrollbar_metrics
+                    .lock()
+                    .unwrap()
+                    .expect("scrollback has a scrollbar")
+            })
+        };
+        let history = published(&terminal, cx).history;
+        let before = published(&terminal, cx).display_offset;
+        let metrics = track_top_metrics(&terminal, cx);
+        let above_the_thumb = gpui::point(
+            metrics.strip_left + metrics.strip_width / 2.0,
+            metrics.track_top,
+        );
+        cx.simulate_mouse_down(
+            above_the_thumb,
+            gpui::MouseButton::Left,
+            gpui::Modifiers::default(),
+        );
+        cx.simulate_mouse_up(
+            above_the_thumb,
+            gpui::MouseButton::Left,
+            gpui::Modifiers::default(),
+        );
+        eventually(cx, true, |cx| {
+            published(&terminal, cx).display_offset > before
+        });
+        let paged = published(&terminal, cx).display_offset;
+        assert!(
+            paged < history,
+            "a plain track click moves one page, not to the spot: {paged} of {history}"
+        );
+        assert!(terminal.read_with(cx, |view, _| !view.scrollbar_grabbed()));
+
+        let metrics = track_top_metrics(&terminal, cx);
+        let alt = gpui::Modifiers {
+            alt: true,
+            ..gpui::Modifiers::default()
+        };
+        let above_the_thumb = gpui::point(
+            metrics.strip_left + metrics.strip_width / 2.0,
+            metrics.track_top,
+        );
+        cx.simulate_mouse_down(above_the_thumb, gpui::MouseButton::Left, alt);
+        cx.simulate_mouse_up(above_the_thumb, gpui::MouseButton::Left, alt);
+        eventually(cx, history, |cx| published(&terminal, cx).display_offset);
     }
 
     #[gpui::test]

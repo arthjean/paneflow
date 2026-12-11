@@ -47,7 +47,7 @@ use crate::terminal::scrollbar_reveal::ScrollbarPresence;
 #[cfg(test)]
 pub(crate) use color::apca_contrast;
 pub(crate) use color::ensure_minimum_contrast;
-pub(crate) use paint::scrollbar::ScrollbarMetrics;
+pub(crate) use paint::scrollbar::{ScrollbarMetrics, ScrollbarPage};
 #[cfg(test)]
 pub(crate) use paint::{PaintStep, take_paint_steps};
 
@@ -1552,7 +1552,11 @@ pub(crate) fn layout_from_snapshot_cached(
         #[cfg(test)]
         dimensions: dims,
         background_color,
-        scrollbar_thumb: theme.scrollbar_thumb,
+        scrollbar_thumb: Hsla {
+            a: 1.0,
+            ..theme.background
+        }
+        .blend(theme.scrollbar_thumb),
         scrollbar_track: theme.scrollbar_track,
         exited,
         exit_signal,

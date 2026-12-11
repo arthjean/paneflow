@@ -24,6 +24,8 @@ use super::pty_session::{BackendInputResult, SelectionCopy};
 use super::{TerminalEvent, TerminalView};
 
 const SCROLLBAR_HIT_SLOP: gpui::Pixels = gpui::px(2.0);
+const SCROLLBAR_PAGE_REPEAT_DELAY: std::time::Duration = std::time::Duration::from_millis(300);
+const SCROLLBAR_PAGE_REPEAT_INTERVAL: std::time::Duration = std::time::Duration::from_millis(50);
 fn app_reads_the_wheel(modes: Modes) -> bool {
     modes.intersects(Modes::MOUSE_MODE)
         || modes.contains(Modes::ALT_SCREEN | Modes::ALTERNATE_SCROLL)
@@ -707,6 +709,98 @@ impl TerminalView {
         true
     }
 
+    pub(super) fn scrollbar_grabbed(&self) -> bool {
+        self.scrollbar_drag.is_some() || self.scrollbar_paging.is_some()
+    }
+
+    fn scroll_scrollbar_page(&mut self, direction: super::element::ScrollbarPage) -> bool {
+        self.stop_scroll_motion();
+        let backend = self.terminal.session_backend();
+        let moved = match direction {
+            super::element::ScrollbarPage::Up => backend.scroll_page_up(),
+            super::element::ScrollbarPage::Down => backend.scroll_page_down(),
+        };
+        if moved {
+            self.terminal.dirty = true;
+        }
+        moved
+    }
+
+    fn start_scrollbar_paging(
+        &mut self,
+        direction: super::element::ScrollbarPage,
+        pointer_y: gpui::Pixels,
+        cx: &mut Context<Self>,
+    ) {
+        self.scrollbar_paging_generation = self.scrollbar_paging_generation.wrapping_add(1);
+        let generation = self.scrollbar_paging_generation;
+        self.scrollbar_paging = Some(super::view::ScrollbarPaging {
+            direction,
+            pointer_y,
+            generation,
+        });
+        self.scroll_scrollbar_page(direction);
+        self.scrollbar_reveal
+            .set_dragging(true, std::time::Instant::now());
+        cx.notify();
+        cx.spawn(
+            async move |this: gpui::WeakEntity<Self>, cx: &mut gpui::AsyncApp| {
+                cx.background_executor()
+                    .timer(SCROLLBAR_PAGE_REPEAT_DELAY)
+                    .await;
+                while this
+                    .update(cx, |view, cx| view.repeat_scrollbar_page(generation, cx))
+                    .unwrap_or(false)
+                {
+                    cx.background_executor()
+                        .timer(SCROLLBAR_PAGE_REPEAT_INTERVAL)
+                        .await;
+                }
+            },
+        )
+        .detach();
+    }
+
+    pub(super) fn repeat_scrollbar_page(
+        &mut self,
+        generation: u64,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(paging) = self
+            .scrollbar_paging
+            .filter(|paging| paging.generation == generation)
+        else {
+            return false;
+        };
+        let metrics = {
+            *self
+                .scrollbar_metrics
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+        };
+        let Some(metrics) = metrics else {
+            return false;
+        };
+        if metrics.page_toward(paging.pointer_y) == Some(paging.direction)
+            && self.scroll_scrollbar_page(paging.direction)
+        {
+            cx.notify();
+        }
+        true
+    }
+
+    fn end_scrollbar_paging(
+        &mut self,
+        position: gpui::Point<gpui::Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        self.scrollbar_paging = None;
+        self.scrollbar_set_hovered(self.scrollbar_gutter_contains(position));
+        self.scrollbar_reveal
+            .set_dragging(false, std::time::Instant::now());
+        cx.notify();
+    }
+
     fn scrollbar_drag_target(drag: super::view::ScrollbarDrag, pointer_y: gpui::Pixels) -> usize {
         let usable = drag.metrics.thumb_travel().max(gpui::px(1.0));
         let dy = (pointer_y - drag.anchor_y) / usable;
@@ -727,6 +821,12 @@ impl TerminalView {
             && let Some(metrics) = self.scrollbar_hit(event.position)
         {
             self.stop_scroll_motion();
+            if !event.modifiers.alt
+                && let Some(direction) = metrics.page_toward(event.position.y)
+            {
+                self.start_scrollbar_paging(direction, event.position.y, cx);
+                return;
+            }
             let mut last_target = metrics.display_offset;
             let anchor_offset = if metrics.y_on_thumb(event.position.y) {
                 metrics.display_offset
@@ -810,6 +910,15 @@ impl TerminalView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(mut paging) = self.scrollbar_paging {
+            if event.pressed_button == Some(MouseButton::Left) {
+                paging.pointer_y = event.position.y;
+                self.scrollbar_paging = Some(paging);
+            } else {
+                self.end_scrollbar_paging(event.position, cx);
+            }
+            return;
+        }
         let Some(mut drag) = self.scrollbar_drag else {
             return;
         };
@@ -839,7 +948,7 @@ impl TerminalView {
         if self.scrollbar_set_hovered(over_scrollbar) {
             cx.notify();
         }
-        if self.scrollbar_drag.is_some() {
+        if self.scrollbar_grabbed() {
             return;
         }
 
@@ -1008,6 +1117,10 @@ impl TerminalView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.scrollbar_paging.is_some() && event.button == MouseButton::Left {
+            self.end_scrollbar_paging(event.position, cx);
+            return;
+        }
         if let Some(drag) = self.scrollbar_drag
             && event.button == MouseButton::Left
         {

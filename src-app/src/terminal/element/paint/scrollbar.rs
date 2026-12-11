@@ -12,10 +12,8 @@ fn grid_height(bounds: Bounds<Pixels>) -> Pixels {
 const TICK_PX: f32 = 2.0;
 const SCROLLBAR_INSET: f32 = 2.0;
 const SCROLLBAR_GUTTER: f32 = 10.0;
-const SCROLLBAR_THUMB_REST: f32 = 6.0;
+const SCROLLBAR_THUMB_WIDTH: f32 = 6.0;
 const SCROLLBAR_MIN_THUMB: f32 = 24.0;
-const SCROLLBAR_THUMB_RADIUS: f32 = 3.0;
-const SCROLLBAR_HOVER_BOOST: f32 = 1.6;
 
 fn gutter_left(bounds: Bounds<Pixels>) -> Pixels {
     bounds.origin.x + bounds.size.width - px(SCROLLBAR_INSET + SCROLLBAR_GUTTER)
@@ -96,7 +94,7 @@ pub fn paint_match_ticks(
     let visible_rows = (grid_height / track.line_height).floor().max(1.0) as usize;
     let total_lines = layout.history_size + visible_rows;
     let track_height = grid_height.as_f32();
-    let strip_width = px(SCROLLBAR_THUMB_REST);
+    let strip_width = px(SCROLLBAR_THUMB_WIDTH);
     let strip_left = bounds.origin.x + bounds.size.width - px(SCROLLBAR_INSET) - strip_width;
     let offsets = cache
         .lock()
@@ -161,33 +159,51 @@ impl ScrollbarMetrics {
         abs_y >= self.thumb_top && abs_y <= self.thumb_top + self.thumb_height
     }
 
+    fn lane_left(&self) -> Pixels {
+        self.strip_left + self.strip_width - px(SCROLLBAR_THUMB_WIDTH)
+    }
+
     pub(crate) fn track_bounds(&self) -> Bounds<Pixels> {
         Bounds::new(
             Point {
-                x: self.strip_left,
+                x: self.lane_left(),
                 y: self.track_top,
             },
             gpui::Size {
-                width: self.strip_width,
+                width: px(SCROLLBAR_THUMB_WIDTH),
                 height: self.track_height,
             },
         )
     }
 
-    pub(crate) fn thumb_bounds(&self, expansion: f32) -> Bounds<Pixels> {
-        let expansion = expansion.clamp(0.0, 1.0);
-        let width = SCROLLBAR_THUMB_REST + (SCROLLBAR_GUTTER - SCROLLBAR_THUMB_REST) * expansion;
+    pub(crate) fn thumb_bounds(&self) -> Bounds<Pixels> {
         Bounds::new(
             Point {
-                x: self.strip_left + self.strip_width - px(width),
+                x: self.lane_left(),
                 y: self.thumb_top,
             },
             gpui::Size {
-                width: px(width),
+                width: px(SCROLLBAR_THUMB_WIDTH),
                 height: self.thumb_height,
             },
         )
     }
+
+    pub(crate) fn page_toward(&self, abs_y: Pixels) -> Option<ScrollbarPage> {
+        if abs_y < self.thumb_top {
+            Some(ScrollbarPage::Up)
+        } else if abs_y > self.thumb_top + self.thumb_height {
+            Some(ScrollbarPage::Down)
+        } else {
+            None
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ScrollbarPage {
+    Up,
+    Down,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -242,21 +258,21 @@ pub fn paint_scrollbar(
     let Some(metrics) = metrics else {
         return;
     };
-    if presence.expansion > 0.0 {
+    let capsule = Corners::all(px(SCROLLBAR_THUMB_WIDTH / 2.0));
+    if presence.track > 0.0 {
         window.paint_quad(quad(
             metrics.track_bounds(),
-            Corners::all(px(SCROLLBAR_GUTTER / 2.0)),
-            with_alpha(layout.scrollbar_track, presence.alpha * presence.expansion),
+            capsule,
+            with_alpha(layout.scrollbar_track, presence.alpha * presence.track),
             Edges::default(),
             gpui::transparent_black(),
             BorderStyle::default(),
         ));
     }
-    let thumb_boost = 1.0 + (SCROLLBAR_HOVER_BOOST - 1.0) * presence.expansion;
     window.paint_quad(quad(
-        metrics.thumb_bounds(presence.expansion),
-        Corners::all(px(SCROLLBAR_THUMB_RADIUS)),
-        with_alpha(layout.scrollbar_thumb, presence.alpha * thumb_boost),
+        metrics.thumb_bounds(),
+        capsule,
+        with_alpha(layout.scrollbar_thumb, presence.alpha),
         Edges::default(),
         gpui::transparent_black(),
         BorderStyle::default(),
@@ -295,20 +311,28 @@ mod tests {
     }
 
     #[test]
-    fn thumb_rests_flush_right_and_fills_the_gutter_when_expanded() {
+    fn thumb_and_track_share_one_thin_lane_flush_right() {
         let m = metrics(0.0, 400.0, 100);
-        let rest = m.thumb_bounds(0.0);
-        assert_eq!(
-            rest.origin.x,
-            px(788.0 + SCROLLBAR_GUTTER - SCROLLBAR_THUMB_REST)
-        );
-        assert_eq!(rest.size.width, px(SCROLLBAR_THUMB_REST));
-        let expanded = m.thumb_bounds(1.0);
-        assert_eq!(expanded.origin.x, px(788.0));
-        assert_eq!(expanded.size.width, px(SCROLLBAR_GUTTER));
-        let half = m.thumb_bounds(0.5);
-        assert_eq!(half.size.width, px(8.0));
-        assert_eq!(m.track_bounds().size.height, px(400.0));
+        let lane_left = px(788.0 + SCROLLBAR_GUTTER - SCROLLBAR_THUMB_WIDTH);
+        let thumb = m.thumb_bounds();
+        assert_eq!(thumb.origin.x, lane_left);
+        assert_eq!(thumb.size.width, px(SCROLLBAR_THUMB_WIDTH));
+        let track = m.track_bounds();
+        assert_eq!(track.origin.x, lane_left);
+        assert_eq!(track.size.width, px(SCROLLBAR_THUMB_WIDTH));
+        assert_eq!(track.size.height, px(400.0));
+    }
+
+    #[test]
+    fn a_track_click_pages_toward_the_pointer_until_the_thumb_reaches_it() {
+        let mut m = metrics(0.0, 400.0, 1000);
+        m.thumb_top = px(100.0);
+        m.thumb_height = px(40.0);
+        assert_eq!(m.page_toward(px(20.0)), Some(ScrollbarPage::Up));
+        assert_eq!(m.page_toward(px(300.0)), Some(ScrollbarPage::Down));
+        assert_eq!(m.page_toward(px(100.0)), None);
+        assert_eq!(m.page_toward(px(120.0)), None);
+        assert_eq!(m.page_toward(px(140.0)), None);
     }
 
     #[test]

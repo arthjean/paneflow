@@ -2,12 +2,12 @@ use std::time::{Duration, Instant};
 
 pub(crate) const SCROLLBAR_HOLD: Duration = Duration::from_millis(1000);
 pub(crate) const SCROLLBAR_FADE: Duration = Duration::from_millis(200);
-pub(crate) const SCROLLBAR_EXPAND: Duration = Duration::from_millis(120);
+pub(crate) const SCROLLBAR_TRACK_FADE: Duration = Duration::from_millis(120);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct ScrollbarPresence {
     pub(crate) alpha: f32,
-    pub(crate) expansion: f32,
+    pub(crate) track: f32,
     pub(crate) hide_after: Option<Duration>,
     pub(crate) animating: bool,
 }
@@ -15,7 +15,7 @@ pub(crate) struct ScrollbarPresence {
 impl ScrollbarPresence {
     pub(crate) const HIDDEN: Self = Self {
         alpha: 0.0,
-        expansion: 0.0,
+        track: 0.0,
         hide_after: None,
         animating: false,
     };
@@ -29,8 +29,8 @@ impl ScrollbarPresence {
 pub(crate) struct ScrollbarReveal {
     last_activity: Option<Instant>,
     hovered: bool,
-    expansion_changed_at: Option<Instant>,
-    expansion_from: f32,
+    track_changed_at: Option<Instant>,
+    track_from: f32,
     dragging: bool,
 }
 
@@ -57,8 +57,8 @@ impl ScrollbarReveal {
 
     fn retarget(&mut self, hovered: bool, dragging: bool, now: Instant) {
         if self.is_pinned() != (hovered || dragging) {
-            self.expansion_from = self.expansion(now, false).0;
-            self.expansion_changed_at = Some(now);
+            self.track_from = self.track(now, false).0;
+            self.track_changed_at = Some(now);
         }
         self.hovered = hovered;
         self.dragging = dragging;
@@ -66,13 +66,13 @@ impl ScrollbarReveal {
     }
 
     pub(crate) fn presence(&self, now: Instant, reduce_motion: bool) -> ScrollbarPresence {
-        let (expansion, expanding) = self.expansion(now, reduce_motion);
+        let (track, revealing_track) = self.track(now, reduce_motion);
         if self.is_pinned() {
             return ScrollbarPresence {
                 alpha: 1.0,
-                expansion,
+                track,
                 hide_after: None,
-                animating: expanding,
+                animating: revealing_track,
             };
         }
         let Some(last_activity) = self.last_activity else {
@@ -91,28 +91,28 @@ impl ScrollbarReveal {
         };
         ScrollbarPresence {
             alpha,
-            expansion,
+            track,
             hide_after,
-            animating: expanding || fading,
+            animating: revealing_track || fading,
         }
     }
 
-    fn expansion(&self, now: Instant, reduce_motion: bool) -> (f32, bool) {
+    fn track(&self, now: Instant, reduce_motion: bool) -> (f32, bool) {
         let target = if self.is_pinned() { 1.0 } else { 0.0 };
-        let Some(changed_at) = self.expansion_changed_at else {
+        let Some(changed_at) = self.track_changed_at else {
             return (target, false);
         };
         if reduce_motion {
             return (target, false);
         }
         let elapsed = now.saturating_duration_since(changed_at);
-        let duration = SCROLLBAR_EXPAND.mul_f32((target - self.expansion_from).abs());
+        let duration = SCROLLBAR_TRACK_FADE.mul_f32((target - self.track_from).abs());
         if elapsed >= duration {
             return (target, false);
         }
         let progress = ease_out_quint(elapsed.as_secs_f32() / duration.as_secs_f32());
         (
-            self.expansion_from + (target - self.expansion_from) * progress,
+            self.track_from + (target - self.track_from) * progress,
             true,
         )
     }
@@ -173,7 +173,7 @@ mod tests {
     }
 
     #[test]
-    fn hover_pins_the_scrollbar_and_expands_it_over_time() {
+    fn hover_pins_the_scrollbar_and_fades_its_track_in() {
         let base = Instant::now();
         let mut reveal = ScrollbarReveal::default();
         assert!(reveal.set_hovered(true, base));
@@ -181,19 +181,19 @@ mod tests {
 
         let mid = reveal.presence(at(base, 60), false);
         assert_eq!(mid.alpha, 1.0);
-        assert!(mid.expansion > 0.0 && mid.expansion < 1.0, "{mid:?}");
+        assert!(mid.track > 0.0 && mid.track < 1.0, "{mid:?}");
         assert!(mid.animating);
 
         let settled = reveal.presence(at(base, 5000), false);
-        assert_eq!(settled.expansion, 1.0);
+        assert_eq!(settled.track, 1.0);
         assert_eq!(settled.alpha, 1.0);
         assert_eq!(settled.hide_after, None);
         assert!(!settled.animating);
 
         assert!(reveal.set_hovered(false, at(base, 5000)));
-        let collapsing = reveal.presence(at(base, 5060), false);
-        assert!(collapsing.expansion > 0.0 && collapsing.expansion < 1.0);
-        assert_eq!(collapsing.alpha, 1.0);
+        let fading_track = reveal.presence(at(base, 5060), false);
+        assert!(fading_track.track > 0.0 && fading_track.track < 1.0);
+        assert_eq!(fading_track.alpha, 1.0);
         let released = reveal.presence(at(base, 7000), false);
         assert_eq!(released, ScrollbarPresence::HIDDEN);
     }
@@ -210,39 +210,39 @@ mod tests {
     }
 
     #[test]
-    fn reduce_motion_snaps_the_expansion() {
+    fn reduce_motion_snaps_the_track() {
         let base = Instant::now();
         let mut reveal = ScrollbarReveal::default();
         reveal.set_hovered(true, base);
         let presence = reveal.presence(at(base, 1), true);
-        assert_eq!(presence.expansion, 1.0);
+        assert_eq!(presence.track, 1.0);
         assert_eq!(presence.hide_after, None);
         assert!(!presence.animating);
     }
 
     #[test]
-    fn reversing_hover_preserves_the_current_width() {
+    fn reversing_hover_preserves_the_current_track_fade() {
         let base = Instant::now();
         let mut reveal = ScrollbarReveal::default();
         reveal.set_hovered(true, base);
-        let before_exit = reveal.presence(at(base, 10), false).expansion;
+        let before_exit = reveal.presence(at(base, 10), false).track;
         reveal.set_hovered(false, at(base, 10));
-        assert_eq!(reveal.presence(at(base, 10), false).expansion, before_exit);
-        let before_entry = reveal.presence(at(base, 20), false).expansion;
+        assert_eq!(reveal.presence(at(base, 10), false).track, before_exit);
+        let before_entry = reveal.presence(at(base, 20), false).track;
         reveal.set_hovered(true, at(base, 20));
-        assert_eq!(reveal.presence(at(base, 20), false).expansion, before_entry);
+        assert_eq!(reveal.presence(at(base, 20), false).track, before_entry);
     }
 
     #[test]
-    fn leaving_the_gutter_during_drag_does_not_restart_expansion() {
+    fn leaving_the_gutter_during_drag_does_not_restart_the_track_fade() {
         let base = Instant::now();
         let mut reveal = ScrollbarReveal::default();
         reveal.set_hovered(true, base);
         reveal.set_dragging(true, at(base, 200));
         reveal.set_hovered(false, at(base, 300));
-        assert_eq!(reveal.presence(at(base, 300), false).expansion, 1.0);
+        assert_eq!(reveal.presence(at(base, 300), false).track, 1.0);
         reveal.set_dragging(false, at(base, 400));
-        assert_eq!(reveal.presence(at(base, 400), false).expansion, 1.0);
-        assert_eq!(reveal.presence(at(base, 600), false).expansion, 0.0);
+        assert_eq!(reveal.presence(at(base, 400), false).track, 1.0);
+        assert_eq!(reveal.presence(at(base, 600), false).track, 0.0);
     }
 }
