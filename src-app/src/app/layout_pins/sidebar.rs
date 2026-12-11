@@ -228,7 +228,10 @@ fn pin_rounded_panes_rise_into_the_title_row_beside_the_window_controls_card(
         .expect("the tab badge is painted");
     assert_eq!(
         (badge.size.width, badge.size.height),
-        (px(18.), px(18.)),
+        (
+            px(crate::pane::ROUND_TAB_BADGE_SIZE),
+            px(crate::pane::ROUND_TAB_BADGE_SIZE)
+        ),
         "a Rounded tab wears the round badge"
     );
     assert_eq!(

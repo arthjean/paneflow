@@ -13,9 +13,10 @@ const CAPTION_BUTTONS: [WindowButton; 3] = [
     WindowButton::Maximize,
     WindowButton::Close,
 ];
-const CAPTION_BUTTON_SIZE: Pixels = px(24.);
+const CAPTION_BUTTON_SIZE: Pixels = px(20.);
 const CAPTION_GROUP_INSET: Pixels = px(10.);
-const WINDOWS_CAPTION_GLYPH_SIZE: Pixels = px(10.);
+const WINDOWS_CAPTION_BUTTON_WIDTH: Pixels = px(40.);
+const WINDOWS_CAPTION_GLYPH_SIZE: Pixels = px(9.);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct ClientDecorationGeometry {
@@ -473,7 +474,7 @@ pub(crate) fn render_window_button(
     let is_windows = cfg!(target_os = "windows");
     let is_close = matches!(button, WindowButton::Close);
     let (button_width, button_height) = if is_windows {
-        (px(46.), bar_height)
+        (WINDOWS_CAPTION_BUTTON_WIDTH, bar_height)
     } else {
         (CAPTION_BUTTON_SIZE, CAPTION_BUTTON_SIZE)
     };
@@ -551,7 +552,7 @@ pub(crate) fn render_window_button(
                     .into_any_element()
             } else {
                 svg()
-                    .size(px(14.))
+                    .size(px(crate::app::constants::CHROME_ICON_SIZE))
                     .flex_none()
                     .path(icon_path)
                     .text_color(color)

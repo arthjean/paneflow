@@ -243,7 +243,7 @@ fn pane_card_fill(radius: Pixels, color: Hsla, border: Option<Hsla>) -> AnyEleme
 const CARD_BORDER_WIDTH: Pixels = px(1.);
 const HEADER_GAP: f32 = 7.0;
 const SECTION_PX: f32 = crate::app::constants::PANE_CONTENT_INSET_X;
-const ACTION_BUTTON_SIZE: f32 = 22.0;
+const ACTION_BUTTON_SIZE: f32 = 20.0;
 
 const HEADER_GROUP: &str = "pane-header-group";
 const HEADER_HOVER_MS: u64 = 120;
@@ -253,7 +253,7 @@ const UNFOCUSED_PANE_TITLE_ALPHA: f32 = 0.65;
 const PANE_DIM_EPSILON: f32 = 0.002;
 const OVERLAY_MARGIN: f32 = 8.0;
 const UNIFIED_TAB_BAR_INSET: f32 = 6.0;
-pub(crate) const ROUNDED_TAB_VERTICAL_INSET: f32 = 4.0;
+pub(crate) const ROUNDED_TAB_VERTICAL_INSET: f32 = 3.0;
 
 pub(crate) fn unified_tab_bar_inset() -> f32 {
     crate::ui_primitives::interface_style::pick(ROUNDED_TAB_VERTICAL_INSET, UNIFIED_TAB_BAR_INSET)
@@ -278,7 +278,7 @@ const ROUNDED_TAB_EDGE_INSET: f32 = 3.0;
 const ROUNDED_TAB_GAP: f32 = 8.0;
 pub(crate) const ROUNDED_TAB_BADGE_WIDTH: f32 = 20.0;
 pub(crate) const ROUNDED_TAB_BADGE_HEIGHT: f32 = 16.0;
-pub(crate) const ROUND_TAB_BADGE_SIZE: f32 = 18.0;
+pub(crate) const ROUND_TAB_BADGE_SIZE: f32 = 16.0;
 const ROUND_TAB_BADGE_INSET: f32 = 2.0;
 const ROUND_BADGES: &[(&str, &str)] = &[
     (
@@ -1548,7 +1548,12 @@ impl Pane {
         self.action_button_shell(
             SharedString::from(id),
             label,
-            crate::settings::components::render_logo(icon_path, false, px(14.), ui.muted),
+            crate::settings::components::render_logo(
+                icon_path,
+                false,
+                px(crate::app::constants::CHROME_ICON_SIZE),
+                ui.muted,
+            ),
             ui.muted,
             Some(ui.text),
             handler,
@@ -2422,7 +2427,11 @@ impl Pane {
                 svg()
                     .size(px(TAB_ICON_SIZE))
                     .when(unified, |icon| {
-                        icon.size(px(if self.is_detached() { 20. } else { 14. }))
+                        icon.size(px(if self.is_detached() {
+                            20.
+                        } else {
+                            crate::app::constants::CHROME_ICON_SIZE
+                        }))
                     })
                     .flex_none()
                     .path("icons/plus.svg")

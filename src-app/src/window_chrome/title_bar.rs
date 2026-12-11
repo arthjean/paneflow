@@ -713,7 +713,7 @@ fn title_bar_menu_trigger(
         .child(center_probe(probe))
         .child(
             svg()
-                .size(px(14.))
+                .size(px(crate::app::constants::CHROME_ICON_SIZE))
                 .path(MAIN_MENU_ICON)
                 .text_color(resting_text)
                 .group_hover(glyph_group, move |style| style.text_color(ui.text)),
@@ -751,7 +751,12 @@ fn title_bar_toggle(
         })
         .accessible_control(gpui::accesskit::Role::Button, label)
         .on_pointer_press(move |_, _, cx| on_press(cx))
-        .child(svg().size(px(14.)).path(icon).text_color(icon_color))
+        .child(
+            svg()
+                .size(px(crate::app::constants::CHROME_ICON_SIZE))
+                .path(icon)
+                .text_color(icon_color),
+        )
 }
 
 #[cfg(test)]

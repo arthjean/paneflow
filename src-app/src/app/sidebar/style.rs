@@ -29,7 +29,7 @@ pub(crate) const GEIST_X_HEIGHT_EM: f32 = 0.532;
 pub(crate) const GEIST_CAP_HEIGHT_EM: f32 = 0.710;
 pub(super) const SIDEBAR_ROW_SPACING: f32 = 2.0;
 pub(super) const SIDEBAR_GROUP_SPACING: f32 = SIDEBAR_ROW_SPACING + SIDEBAR_TITLE_ROW_GAP;
-pub(super) const SIDEBAR_HEADER_ICON_WIDTH: f32 = 15.0;
+pub(super) const SIDEBAR_HEADER_ICON_WIDTH: f32 = crate::app::constants::CHROME_ICON_SIZE;
 pub(super) const SIDEBAR_WORKSPACE_FOLDER_ICON_WIDTH: f32 = 15.0;
 pub(super) const SIDEBAR_TITLE_TOOLTIP_MIN_CHARS: usize = 13;
 
