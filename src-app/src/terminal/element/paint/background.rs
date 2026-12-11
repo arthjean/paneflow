@@ -18,6 +18,21 @@ impl GridEdges {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SideEdges {
+    pub left: Pixels,
+    pub right: Pixels,
+}
+
+impl SideEdges {
+    pub fn of(bounds: Bounds<Pixels>) -> Self {
+        Self {
+            left: bounds.origin.x,
+            right: bounds.origin.x + bounds.size.width,
+        }
+    }
+}
+
 pub fn paint_base_fill(layout: &LayoutState, bounds: Bounds<Pixels>, window: &mut Window) {
     if layout.background_color.a > 0.0 {
         window.paint_quad(fill(bounds, layout.background_color));
@@ -49,9 +64,32 @@ fn rect_vertical_span(
     (top, bottom)
 }
 
+fn rect_horizontal_span(
+    col_start: usize,
+    col_end: usize,
+    col_count: usize,
+    x_boundaries: &[Pixels],
+    sides: SideEdges,
+) -> (Pixels, Pixels) {
+    let left = x_boundaries[col_start];
+    let right = x_boundaries[col_end];
+    let left = if col_start == 0 {
+        sides.left.min(left)
+    } else {
+        left
+    };
+    let right = if col_end == col_count {
+        sides.right.max(right)
+    } else {
+        right
+    };
+    (left, right)
+}
+
 pub fn paint_cell_backgrounds(
     layout: &LayoutState,
     edges: Option<GridEdges>,
+    sides: SideEdges,
     x_boundaries: &[Pixels],
     y_boundaries: &[Pixels],
     window: &mut Window,
@@ -84,8 +122,7 @@ pub fn paint_cell_backgrounds(
         let line_start = rect.line as usize;
         let line_end = line_end_signed as usize;
 
-        let x = x_boundaries[rect.col];
-        let right = x_boundaries[col_end];
+        let (x, right) = rect_horizontal_span(rect.col, col_end, col_count, x_boundaries, sides);
         let (y, bottom) = rect_vertical_span(line_start, line_end, row_count, y_boundaries, edges);
 
         let rect_bounds = Bounds::new(
@@ -206,6 +243,52 @@ mod tests {
             rect_vertical_span(2, 3, ROWS, &y, Some(EDGES)),
             (px(53.0), px(73.0)),
             "a last row pushed past the inset keeps its full height"
+        );
+    }
+
+    const SIDES: SideEdges = SideEdges {
+        left: px(0.0),
+        right: px(100.0),
+    };
+
+    fn columns(origin_x: f32, cols: usize) -> Vec<Pixels> {
+        (0..=cols)
+            .map(|col| px(origin_x + 8.0 * col as f32))
+            .collect()
+    }
+
+    #[test]
+    fn a_row_spanning_every_column_fills_both_side_paddings() {
+        let x = columns(10.0, 10);
+        assert_eq!(
+            rect_horizontal_span(0, 10, 10, &x, SIDES),
+            (px(0.0), px(100.0))
+        );
+    }
+
+    #[test]
+    fn only_the_edge_that_a_rect_touches_reaches_its_padding() {
+        let x = columns(10.0, 10);
+        assert_eq!(
+            rect_horizontal_span(0, 4, 10, &x, SIDES),
+            (px(0.0), px(42.0))
+        );
+        assert_eq!(
+            rect_horizontal_span(6, 10, 10, &x, SIDES),
+            (px(58.0), px(100.0))
+        );
+        assert_eq!(
+            rect_horizontal_span(2, 8, 10, &x, SIDES),
+            (px(26.0), px(74.0))
+        );
+    }
+
+    #[test]
+    fn a_grid_wider_than_its_bounds_is_never_narrowed() {
+        let x = columns(-4.0, 14);
+        assert_eq!(
+            rect_horizontal_span(0, 14, 14, &x, SIDES),
+            (px(-4.0), px(108.0))
         );
     }
 

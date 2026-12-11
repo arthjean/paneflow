@@ -1911,6 +1911,8 @@ impl Element for TerminalElement {
                 paint::record_step(paint::PaintStep::BackgroundLayer);
                 paint::background::paint_base_fill(&layout, bounds, window);
 
+                let sides = paint::background::SideEdges::of(bounds);
+
                 if shift.painted != px(0.0) {
                     for (row, offset) in overscan_row_offsets(&layout) {
                         let row_geom = CellGeometry::new(
@@ -1920,13 +1922,14 @@ impl Element for TerminalElement {
                             },
                             self.frame_metrics.metrics,
                         );
-                        paint_overscan_row(row, &row_geom, base_font, font_size, window, cx);
+                        paint_overscan_row(row, &row_geom, sides, base_font, font_size, window, cx);
                     }
                 }
 
                 paint::background::paint_cell_backgrounds(
                     &layout,
                     Some(paint::background::GridEdges::inset_within(bounds)),
+                    sides,
                     &cell_x_bounds,
                     &cell_y_bounds,
                     window,
@@ -2141,6 +2144,7 @@ fn probe_scroll_frame(
 fn paint_overscan_row(
     layout: &LayoutState,
     geom: &CellGeometry,
+    sides: paint::background::SideEdges,
     base_font: &Font,
     font_size: Pixels,
     window: &mut Window,
@@ -2148,7 +2152,14 @@ fn paint_overscan_row(
 ) {
     let cell_x_bounds = geom.x_boundaries(layout.desired_cols);
     let cell_y_bounds = geom.y_boundaries(layout.desired_rows);
-    paint::background::paint_cell_backgrounds(layout, None, &cell_x_bounds, &cell_y_bounds, window);
+    paint::background::paint_cell_backgrounds(
+        layout,
+        None,
+        sides,
+        &cell_x_bounds,
+        &cell_y_bounds,
+        window,
+    );
     paint::background::paint_block_quads(layout, &cell_x_bounds, &cell_y_bounds, window);
     paint::sprites::paint_sprites(layout, geom, window, cx);
     paint::decorations::paint_decorations(layout, geom, window, cx);
