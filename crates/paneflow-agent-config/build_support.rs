@@ -91,7 +91,7 @@ pub struct Detection {
     pub status_app: Option<String>,
 }
 
-pub const CONTESTED_ALIASES: &[&str] = &["fx"];
+pub const CONTESTED_ALIASES: &[&str] = &["fx", "goose"];
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -2810,6 +2810,21 @@ command = "{alias}"
                 "{invalid}: {error}"
             );
         }
+    }
+
+    #[test]
+    fn goose_is_a_contested_alias_and_a_goose_descriptor_without_its_status_app_is_refused() {
+        assert!(CONTESTED_ALIASES.contains(&"goose"));
+        assert!(CONTESTED_ALIASES.contains(&"fx"));
+        let temp = tempfile::TempDir::new().unwrap();
+        write_runtime(
+            temp.path(),
+            "goose",
+            &descriptor("goose", "org.aaif.goose", "goose"),
+        );
+        let error = discover_and_validate(temp.path()).unwrap_err();
+        assert!(error.contains("alias 'goose'"), "{error}");
+        assert!(error.contains("requires detection.status_app"), "{error}");
     }
 
     fn fixture_catalog_with_an_added_runtime() -> tempfile::TempDir {

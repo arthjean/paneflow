@@ -348,8 +348,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn catalog_has_fifteen_complete_runtime_packages() {
-        assert_eq!(RUNTIMES.len(), 15);
+    fn catalog_has_sixteen_complete_runtime_packages() {
+        assert_eq!(RUNTIMES.len(), 16);
         for runtime in RUNTIMES {
             assert!(
                 !runtime.detection.command_aliases.is_empty(),
@@ -675,6 +675,62 @@ mod tests {
     }
 
     #[test]
+    fn goose_is_confirmed_by_its_own_status_reports_on_every_platform() {
+        let goose = runtime_by_slug("goose").expect("goose");
+        assert_eq!(goose.id, "org.aaif.goose");
+        assert_eq!(goose.label, "goose");
+        for platform in [
+            RuntimePlatform::Linux,
+            RuntimePlatform::Macos,
+            RuntimePlatform::Windows,
+        ] {
+            assert!(goose.supports(platform), "{platform:?}");
+            assert_eq!(
+                goose.display.status_since.on(platform),
+                RuntimeStatusSupport::Since("1.56.0")
+            );
+        }
+        assert_eq!(goose.detection.command_aliases, &["goose"]);
+        assert_eq!(goose.detection.process_aliases, &["goose"]);
+        assert_eq!(goose.detection.status_app, Some("goose"));
+        assert!(goose.needs_identity_confirmation());
+        assert!(!goose.has_launch_shim());
+        assert_eq!(goose.integration.hook_adapter, RuntimeHookAdapter::None);
+        assert_eq!(goose.integration.program_resume, None);
+        assert_eq!(goose.display.icon_asset_path, "agents/goose.svg");
+        assert_eq!(
+            goose.display.badge_icon,
+            Some(RuntimeBadgeIcon {
+                light: "icons/tiles/goose.svg",
+                dark: "icons/tiles/goose-dark.svg",
+            })
+        );
+        assert_eq!(goose.display.visibility_config_key, "goose_button_visible");
+        let resume = runtime_resume(goose.id).expect("goose resume");
+        assert_eq!(
+            resume.session_argv,
+            &[
+                "goose",
+                "session",
+                "--resume",
+                "--session-id",
+                "{session_id}"
+            ]
+        );
+        assert_eq!(
+            resume.continue_argv,
+            Some(&["goose", "session", "--resume"][..])
+        );
+        let pattern = regex::Regex::new(resume.session_id_pattern).expect("pattern");
+        assert!(pattern.is_match("20261211_3"));
+        for id in ["2026121_3", "20261211_", "20261211-3", "my-session"] {
+            assert!(!pattern.is_match(id), "{id}");
+        }
+        assert!(trust_specs("goose").is_empty());
+        assert!(!keeps_program_resume_token("goose"));
+    }
+
+    #[test]
     fn opencode_resumes_its_reports_natively_and_continues_the_folder_otherwise() {
         let opencode = runtime_by_slug("opencode").expect("opencode");
         assert_eq!(
@@ -736,6 +792,7 @@ mod tests {
                 "amp",
                 "vibe",
                 "gemini",
+                "goose",
                 "github-copilot",
                 "antigravity"
             ]
@@ -795,6 +852,7 @@ mod tests {
                 "grok",
                 "vibe",
                 "gemini",
+                "goose",
                 "fx",
                 "antigravity"
             ]

@@ -818,6 +818,34 @@ mod tests {
     }
 
     #[test]
+    fn a_hidden_goose_button_is_left_out_of_the_launcher() {
+        let goose = TerminalAgent::from_runtime_id("org.aaif.goose").expect("goose");
+        assert_eq!(goose.visibility_config_key(), "goose_button_visible");
+        assert_eq!(goose.icon_path(), "agents/goose.svg");
+        let shown =
+            paneflow_config::loader::try_parse_and_validate(r#"{ "goose_button_visible": true }"#)
+                .expect("shown");
+        assert!(TerminalAgent::visible(&shown).contains(&goose));
+        let hidden =
+            paneflow_config::loader::try_parse_and_validate(r#"{ "goose_button_visible": false }"#)
+                .expect("hidden");
+        assert!(!TerminalAgent::visible(&hidden).contains(&goose));
+        assert!(!goose.is_visible(&hidden));
+        let invalid =
+            paneflow_config::loader::try_parse_and_validate(r#"{ "goose_button_visible": "yes" }"#)
+                .expect("an invalid visibility still loads");
+        assert_eq!(
+            goose.is_visible(&invalid),
+            goose.is_visible(&PaneFlowConfig::default())
+        );
+    }
+
+    #[test]
+    fn the_goose_version_line_reads_as_its_release() {
+        assert_eq!(parse_version(" 1.63.0\n").as_deref(), Some("1.63.0"));
+    }
+
+    #[test]
     fn the_mistral_vibe_version_line_reads_as_its_release() {
         assert_eq!(parse_version("vibe 3.2.2\n").as_deref(), Some("3.2.2"));
     }
@@ -958,7 +986,7 @@ mod tests {
 
     #[test]
     fn catalog_tables_match_the_pre_catalog_reference() {
-        let reference: [(&str, &str, Option<&str>); 15] = [
+        let reference: [(&str, &str, Option<&str>); 16] = [
             (
                 "com.anthropic.claude-code",
                 "claude_code_button_visible",
@@ -974,12 +1002,13 @@ mod tests {
             ("ai.hermes.agent", "hermes_agent_button_visible", None),
             ("ai.x.grok-cli", "grok_button_visible", Some("grok")),
             ("com.sourcegraph.amp", "amp_button_visible", None),
-            ("ai.mistral.vibe", "vibe_button_visible", None),
+            ("ai.mistral.vibe", "vibe_button_visible", Some("vibe")),
             (
                 "com.google.gemini-cli",
                 "gemini_button_visible",
                 Some("gemini"),
             ),
+            ("org.aaif.goose", "goose_button_visible", None),
             ("com.github.copilot-cli", "copilot_button_visible", None),
             ("com.factory.droid", "factory_button_visible", None),
             ("ai.openclaw.cli", "openclaw_button_visible", None),
@@ -1027,6 +1056,7 @@ mod tests {
                 "ai.opencode.cli",
                 "dev.mariozechner.pi",
                 "ai.x.grok-cli",
+                "ai.mistral.vibe",
                 "com.google.gemini-cli",
                 "sh.fx.cli",
             ],
@@ -1195,7 +1225,7 @@ mod tests {
                 .all(|agent| agent.supports_current_platform())
         );
         if cfg!(windows) {
-            assert_eq!(builtins.len(), 9);
+            assert_eq!(builtins.len(), 10);
             assert_eq!(
                 TerminalAgent::from_tag("grok").map(TerminalAgent::display_name),
                 Some("Grok")
@@ -1266,6 +1296,7 @@ mod tests {
                 "amp",
                 "vibe",
                 "gemini",
+                "goose",
                 "github-copilot",
                 "antigravity"
             ]

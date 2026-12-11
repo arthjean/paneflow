@@ -1,0 +1,36 @@
+schema_version = 1
+id = "org.aaif.goose"
+slug = "goose"
+label = "goose"
+platforms = ["linux", "macos", "windows"]
+
+[display]
+order = 9
+icon_asset_path = "agents/goose.svg"
+icon_multicolor = false
+badge_icon_light = "icons/tiles/goose.svg"
+badge_icon_dark = "icons/tiles/goose-dark.svg"
+visibility_config_key = "goose_button_visible"
+status_since = "1.56.0"
+
+[detection]
+command_aliases = ["goose"]
+process_aliases = ["goose"]
+script_path_signatures = []
+status_app = "goose"
+
+[environment]
+strip_inherited = []
+
+[integration]
+summary = "Paneflow shows goose's turn status from the OSC 7501 reports goose sends in its interactive sessions."
+hook_adapter = "none"
+
+[resume]
+session_argv = ["goose", "session", "--resume", "--session-id", "{session_id}"]
+continue_argv = ["goose", "session", "--resume"]
+session_id_pattern = '^[0-9]{8}_[0-9]+$'
+
+[[suggested_presets]]
+id = "goose"
+command = "goose"

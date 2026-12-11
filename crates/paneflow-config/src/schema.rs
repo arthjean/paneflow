@@ -142,6 +142,7 @@ mod tests {
                 "muse_button_visible",
                 "fx_button_visible",
                 "vibe_button_visible",
+                "goose_button_visible",
             ]
             .into_iter()
             .map(|key| (key.to_string(), true))
@@ -392,6 +393,21 @@ mod tests {
         assert!(types.contains(&serde_json::json!("boolean")));
         assert!(types.contains(&serde_json::json!("null")));
         assert!(!types.contains(&serde_json::json!("string")));
+    }
+
+    #[test]
+    fn the_public_schema_accepts_a_boolean_goose_visibility_and_refuses_a_string() {
+        let schema_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../schemas/paneflow.schema.json");
+        let schema: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(schema_path).unwrap()).unwrap();
+        let types = schema["properties"]["goose_button_visible"]["type"]
+            .as_array()
+            .expect("goose_button_visible is declared with its types");
+        assert_eq!(
+            types,
+            &vec![serde_json::json!("boolean"), serde_json::json!("null")]
+        );
     }
 
     #[test]

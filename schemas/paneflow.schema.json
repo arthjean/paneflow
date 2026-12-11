@@ -828,6 +828,11 @@
       "description": "Show the built-in 'Mistral Vibe' command button. Null/omitted auto-detects the CLI binary.",
       "default": null
     },
+    "goose_button_visible": {
+      "type": ["boolean", "null"],
+      "description": "Show the built-in 'goose' command button. Null/omitted auto-detects the CLI binary.",
+      "default": null
+    },
     "agent_panel": {
       "type": ["object", "null"],
       "description": "Agents-view notification settings.",
