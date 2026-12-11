@@ -1385,3 +1385,91 @@ fn a_windows_vibe_report_from_its_python_launcher_chain_resumes_with_the_default
         assert!(files.same_file(&program_path, LAUNCHER), "{program_path}");
     }
 }
+
+const GOOSE_SESSION: &str = "20261211_3";
+
+fn assert_goose_trusted(verdict: &Verdict, command: &[&str]) {
+    assert!(
+        matches!(verdict, Verdict::Trusted { rule, .. } if rule == "goose"),
+        "{verdict:?}"
+    );
+    assert_eq!(verdict.command(), Some(&argv(command)[..]), "{verdict:?}");
+}
+
+#[test]
+fn a_goose_report_of_its_exact_session_is_trusted_and_restarts_that_argv() {
+    let reported = [
+        "goose",
+        "session",
+        "--resume",
+        "--session-id",
+        GOOSE_SESSION,
+    ];
+    assert_goose_trusted(&evaluate_unix(&reported), &reported);
+    assert_goose_trusted(&evaluate_windows(&reported), &reported);
+}
+
+#[test]
+fn a_goose_report_with_an_extra_flag_is_refused_as_flags_differ() {
+    for verdict in [
+        evaluate_unix(&[
+            "goose",
+            "session",
+            "--resume",
+            "--session-id",
+            GOOSE_SESSION,
+            "--with-extension",
+            "npx x",
+        ]),
+        evaluate_windows(&[
+            "goose",
+            "session",
+            "--resume",
+            "--session-id",
+            GOOSE_SESSION,
+            "--with-extension",
+            "npx x",
+        ]),
+    ] {
+        assert_eq!(
+            verdict,
+            Verdict::Untrusted {
+                rule: Some("goose".to_owned()),
+                reason: UntrustedReason::FlagsDiffer,
+            }
+        );
+    }
+}
+
+#[test]
+fn a_goose_report_without_its_session_id_or_of_another_subcommand_is_not_trusted() {
+    for reported in [
+        &["goose", "session", "--resume"][..],
+        &["goose", "run", "--session-id", GOOSE_SESSION][..],
+        &["goose", "session", "--resume", "--session-id", "../x"][..],
+        &["goose", "session", "--session-id", GOOSE_SESSION][..],
+    ] {
+        for verdict in [evaluate_unix(reported), evaluate_windows(reported)] {
+            assert!(
+                !matches!(verdict, Verdict::Trusted { .. }),
+                "{reported:?}: {verdict:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_goose_named_by_its_path_matches_the_rule_and_restarts_that_path() {
+    let unix = "/home/u/.local/bin/goose";
+    let unix_report = [unix, "session", "--resume", "--session-id", GOOSE_SESSION];
+    assert_goose_trusted(&evaluate_unix(&unix_report), &unix_report);
+    let windows = "C:\\Users\\Arthur\\.local\\bin\\goose.exe";
+    let windows_report = [
+        windows,
+        "session",
+        "--resume",
+        "--session-id",
+        GOOSE_SESSION,
+    ];
+    assert_goose_trusted(&evaluate_windows(&windows_report), &windows_report);
+}

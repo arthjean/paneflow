@@ -2,7 +2,7 @@ use std::io::{Read, Write};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::Duration;
 
-const USAGE: &str = "paneflow-session-fixture <idle|declare|echo|flood <bytes>|stream <bytes-per-second> <seconds>|history <lines>|delayed-exit <ms> <code>|blocked-stdin|descendants <count> <parent-ms>|descendants-orphan <count> <parent-ms>|split-sequences|whoami <host|worker|window> <endpoint> [engine|desktop|control|worker]|call <host|worker|window> <endpoint> <engine|desktop|control|worker> <method> <params>|setsid-whoami <args>|orphan-whoami <args>|escape-whoami <args>|outlive-host <socket>|resume-report <step>...|argv-dump <arg>...|--resume <arg>...|--session <arg>...>";
+const USAGE: &str = "paneflow-session-fixture <idle|declare|echo|flood <bytes>|stream <bytes-per-second> <seconds>|history <lines>|delayed-exit <ms> <code>|blocked-stdin|descendants <count> <parent-ms>|descendants-orphan <count> <parent-ms>|split-sequences|whoami <host|worker|window> <endpoint> [engine|desktop|control|worker]|call <host|worker|window> <endpoint> <engine|desktop|control|worker> <method> <params>|setsid-whoami <args>|orphan-whoami <args>|escape-whoami <args>|outlive-host <socket>|resume-report <step>...|argv-dump <arg>...|--resume <arg>...|--session <arg>...|session <arg>...>";
 
 const HOOK_REPORTER_ENV: &str = "PANEFLOW_FIXTURE_HOOK_REPORTER";
 const HOOK_SESSION_ENV: &str = "PANEFLOW_FIXTURE_HOOK_SESSION";
@@ -64,7 +64,7 @@ fn main() -> ExitCode {
         "orphan-relay" => orphan_relay(&args[1..]),
         "outlive-host" => outlive_host(&args[1..]),
         "resume-report" => resume_report(&args[1..]),
-        "argv-dump" | "--resume" | "--session" => argv_dump(),
+        "argv-dump" | "--resume" | "--session" | "session" => argv_dump(),
         _ => {
             eprintln!("{USAGE}");
             Err(2)

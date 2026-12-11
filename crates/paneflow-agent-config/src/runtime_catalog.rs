@@ -698,7 +698,14 @@ mod tests {
         assert!(goose.needs_identity_confirmation());
         assert!(!goose.has_launch_shim());
         assert_eq!(goose.integration.hook_adapter, RuntimeHookAdapter::None);
-        assert_eq!(goose.integration.program_resume, None);
+        assert_eq!(
+            goose.integration.program_resume,
+            Some(RuntimeProgramResume::Native)
+        );
+        assert_eq!(
+            goose.integration.summary,
+            "Paneflow shows goose's turn status from the OSC 7501 reports goose sends in its interactive sessions, and resumes its exact session from goose's OSC 7577 report."
+        );
         assert_eq!(goose.display.icon_asset_path, "agents/goose.svg");
         assert_eq!(
             goose.display.badge_icon,
@@ -728,8 +735,11 @@ mod tests {
         for id in ["2026121_3", "20261211_", "20261211-3", "my-session"] {
             assert!(!pattern.is_match(id), "{id}");
         }
-        assert!(trust_specs("goose").is_empty());
-        assert!(!keeps_program_resume_token("goose"));
+        assert_eq!(
+            trust_specs("goose"),
+            [r#"{"command":["goose","session","--resume","--session-id",{"match":"id"}]}"#]
+        );
+        assert!(keeps_program_resume_token("goose"));
         assert_eq!(
             goose.sessions.map(|sessions| sessions.reader),
             Some(RuntimeSessionReader::Goose)
@@ -882,9 +892,11 @@ mod tests {
         );
         let fx = runtime_resume("sh.fx.cli").expect("fx resume");
         assert_eq!(fx.continue_argv, Some(&["fx", "--continue"][..]));
-        assert!(runtime_by_slug("fx").is_some_and(|runtime| runtime
-            .sessions
-            .is_some_and(|sessions| sessions.reader == RuntimeSessionReader::Fx)));
+        assert!(runtime_by_slug("fx").is_some_and(|runtime| {
+            runtime
+                .sessions
+                .is_some_and(|sessions| sessions.reader == RuntimeSessionReader::Fx)
+        }));
         let forkable = RUNTIMES
             .iter()
             .filter(|runtime| {

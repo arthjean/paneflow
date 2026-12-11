@@ -1007,28 +1007,37 @@ mod tests {
     }
 
     #[test]
-    fn the_goose_card_offers_the_conductor_skill_switch_and_shows_its_install_error() {
+    fn the_goose_card_names_its_native_integration_and_offers_the_conductor_skill_switch() {
+        let goose = runtime_by_slug("goose").expect("goose");
         assert_eq!(
             rows("goose", IntegrationState::NotInstalled, None),
-            [IntegrationRow {
-                title: "Conductor skill",
-                line: CONDUCTOR_SKILL_DESCRIPTION.to_string(),
-                switch: Some(IntegrationSwitch {
-                    label: "Paneflow conductor skill for goose".to_string(),
-                    on: false,
-                }),
-                error: None,
-            }]
+            [
+                IntegrationRow {
+                    title: "Native integration",
+                    line: goose.integration.summary.to_string(),
+                    switch: None,
+                    error: None,
+                },
+                IntegrationRow {
+                    title: "Conductor skill",
+                    line: CONDUCTOR_SKILL_DESCRIPTION.to_string(),
+                    switch: Some(IntegrationSwitch {
+                        label: "Paneflow conductor skill for goose".to_string(),
+                        on: false,
+                    }),
+                    error: None,
+                },
+            ]
         );
         let on = rows("goose", IntegrationState::Installed, None);
-        assert_eq!(on[0].switch.as_ref().map(|switch| switch.on), Some(true));
+        assert_eq!(on[1].switch.as_ref().map(|switch| switch.on), Some(true));
         let failed = rows(
             "goose",
             IntegrationState::NotInstalled,
             Some("the paneflow-conductor skill was not installed"),
         );
         assert_eq!(
-            failed[0].error.as_deref(),
+            failed[1].error.as_deref(),
             Some("the paneflow-conductor skill was not installed")
         );
     }

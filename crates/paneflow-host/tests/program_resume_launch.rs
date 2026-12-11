@@ -1224,3 +1224,130 @@ fn a_fake_vibe_binary_outside_its_launcher_install_folder_is_untrusted_and_nothi
     assert_plain_shell_in(&bench, &session, &bench.work);
     assert!(!vibe.launched_as.exists());
 }
+
+const FAKE_GOOSE: &str = "goose";
+const GOOSE_SESSION: &str = "20261211_3";
+const GOOSE_RESUME: [&str; 5] = [
+    FAKE_GOOSE,
+    "session",
+    "--resume",
+    "--session-id",
+    GOOSE_SESSION,
+];
+
+fn install_fake_goose(bench: &Bench) {
+    copy_executable(
+        Path::new(env!("CARGO_BIN_EXE_paneflow-session-fixture")),
+        &bench.tools.join(FAKE_GOOSE),
+    );
+}
+
+fn report_through_the_fake_goose(
+    bench: &Bench,
+    session: &SessionId,
+    cwd: &Path,
+    after: &str,
+) -> RecordId {
+    bench.type_line(
+        session,
+        &format!(
+            "{FAKE_GOOSE} resume-report 'cwd:{}' 'report:{}'{after}",
+            cwd.display(),
+            GOOSE_RESUME.join(",")
+        ),
+    );
+    let manifest = manifest_path(bench.home.path(), session);
+    let record = wait_for("the goose record reaching the manifest", || {
+        read_manifest(&manifest)
+            .ok()?
+            .program_resume
+            .records()
+            .first()
+            .map(|record| record.id)
+    });
+    let stored = bench.summary(session).manifest.program_resume.records()[0].clone();
+    assert_eq!(stored.argv, GOOSE_RESUME);
+    assert_eq!(stored.cwd, cwd.display().to_string());
+    assert_eq!(
+        cmdline_of(stored.owner.pid)[..2],
+        [FAKE_GOOSE, "resume-report"]
+    );
+    record
+}
+
+#[test]
+fn a_killed_host_restarts_the_exact_session_a_fake_goose_reported_in_its_folder_without_a_banner() {
+    let mut bench = Bench::new();
+    install_fake_goose(&bench);
+    let session = bench.create("/bin/bash", &[]);
+    let record = report_through_the_fake_goose(&bench, &session, &bench.work, "");
+
+    let restarted = bench.lose_and_resume(&session, record);
+    let attempt = restarted.resume_attempt.expect("a resume attempt");
+    assert_eq!(attempt.outcome, AttemptOutcome::Prepared, "{attempt:?}");
+    assert_eq!(attempt.reason, None, "{attempt:?}");
+    assert_eq!(restarted.manifest.cwd, bench.work.display().to_string());
+    let (dump, pid) = bench.dump();
+    let expected: Vec<Vec<u8>> = GOOSE_RESUME
+        .iter()
+        .map(|element| element.as_bytes().to_vec())
+        .collect();
+    assert_eq!(dump, expected);
+    assert_eq!(cmdline_of(pid), GOOSE_RESUME);
+}
+
+#[test]
+fn a_fake_goose_that_sent_clear_comes_back_as_a_plain_shell_after_a_killed_host() {
+    let mut bench = Bench::new();
+    install_fake_goose(&bench);
+    let session = bench.create("/bin/bash", &[]);
+    report_through_the_fake_goose(&bench, &session, &bench.work, " await clear");
+    bench.type_line(&session, "");
+    bench.summary_until(&session, "the clear removing the goose record", |summary| {
+        summary.manifest.program_resume.is_empty()
+    });
+
+    bench.kill_host();
+    bench.start_host();
+    let lost = bench.summary(&session);
+    assert!(!lost.live);
+    assert!(lost.resume_candidate.is_none(), "{lost:?}");
+    let restarted = bench.client().restart(&session, None).unwrap();
+    assert!(restarted.resume_attempt.is_none(), "{restarted:?}");
+    assert_plain_shell_in(&bench, &session, bench.home.path());
+}
+
+#[test]
+fn a_fake_goose_record_whose_folder_was_deleted_runs_nothing_after_a_killed_host() {
+    let mut bench = Bench::new();
+    install_fake_goose(&bench);
+    let gone = bench.work.join("gone");
+    std::fs::create_dir_all(&gone).unwrap();
+    let session = bench.create("/bin/bash", &[]);
+    let record = report_through_the_fake_goose(&bench, &session, &gone, "");
+
+    bench.kill_host();
+    std::fs::remove_dir(&gone).unwrap();
+    bench.start_host();
+    let lost = bench.summary(&session);
+    assert!(!lost.live);
+    let candidate = lost.resume_candidate.expect("the record stays a candidate");
+    assert_eq!(candidate.record, record);
+    assert_eq!(
+        candidate.blocked,
+        Some(paneflow_host::host::ResumeRefusal::DirGone)
+    );
+    let restarted = bench
+        .client()
+        .restart_resuming(
+            &session,
+            None,
+            &ResumeRequest {
+                record: Some(record),
+            },
+        )
+        .unwrap();
+    refused_with(&restarted, "dir_gone");
+    assert_plain_shell_in(&bench, &session, bench.home.path());
+    assert!(!gone.exists());
+}
