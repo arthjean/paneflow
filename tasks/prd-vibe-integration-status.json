@@ -25,10 +25,10 @@
     {
       "id": "EP-003",
       "title": "A complete Mistral Vibe row in Settings › Agents",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P1",
       "stories_total": 4,
-      "stories_done": 0
+      "stories_done": 4
     },
     {
       "id": "EP-004",
@@ -183,53 +183,53 @@
       "id": "US-010",
       "title": "Icons and visibility key",
       "epic": "EP-003",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P1",
       "blocked_by": [
         "US-006"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-11",
+      "completed_at": "2026-12-11",
+      "reviewed_at": "2026-12-11"
     },
     {
       "id": "US-011",
       "title": "Skill-only integration on Windows",
       "epic": "EP-003",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P1",
       "blocked_by": [
         "US-006"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-11",
+      "completed_at": "2026-12-11",
+      "reviewed_at": "2026-12-11"
     },
     {
       "id": "US-012",
       "title": "Latest version from PyPI",
       "epic": "EP-003",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P1",
       "blocked_by": [
         "US-006"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-11",
+      "completed_at": "2026-12-11",
+      "reviewed_at": "2026-12-11"
     },
     {
       "id": "US-013",
       "title": "Update through uv",
       "epic": "EP-003",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P1",
       "blocked_by": [
         "US-012"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-11",
+      "completed_at": "2026-12-11",
+      "reviewed_at": "2026-12-11"
     },
     {
       "id": "US-014",
