@@ -17,10 +17,10 @@
     {
       "id": "EP-002",
       "title": "A complete goose row in Settings › Agents",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P1",
       "stories_total": 1,
-      "stories_done": 0
+      "stories_done": 1
     },
     {
       "id": "EP-003",
@@ -127,14 +127,14 @@
       "id": "US-005",
       "title": "Skill, update and preset for goose",
       "epic": "EP-002",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P1",
       "blocked_by": [
         "US-002"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-11",
+      "completed_at": "2026-12-11",
+      "reviewed_at": "2026-12-11"
     },
     {
       "id": "US-006",
