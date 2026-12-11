@@ -1,0 +1,473 @@
+[PRD]
+# PRD: goose integration through its own OSC 7501 reports and an upstream OSC 7577
+
+## Changelog
+
+| Version | Date | Author | Change |
+|---|---|---|---|
+| 1.0 | 2026-12-11 | Arthur Jean | Initial PRD, from the Paneflow code at `f3f8c3ac`, the goose code at `90c4ba604` (version 1.63.0, tag `v1.63.0`), goose 1.63.0 installed on this Windows machine, the Rex documentation read in Chrome on 2026-12-11 (Program Status, Program Resume, Resume Rules), and the exploration report of 2026-12-11 (local, `C:\Users\Arthur\AppData\Local\Temp\claude\s\892135359502\scratchpad\goose-report\index.html`, published as a private artifact). Turn status first (EP-001), then the Settings row, the sessions sidebar, a local goose branch that emits OSC 7577, Paneflow's resume of it, the upstream issue and pull request, a Fedora validation epic and a final CI epic. 8 epics, 15 stories. Departures: `runtimes/README.md` still documents the retired `[resume] native_argv` (TD-04); its fix stays with US-029 of `tasks/prd-rex-protocol-alignment.md`. |
+| 1.1 | 2026-12-11 | Arthur Jean | EP-001 implemented, IN_REVIEW. Departures: (1) `runtimes/goose/runtime.toml` carries `[[suggested_presets]]` from US-001, because the catalog build refuses a descriptor without it; (2) runtime id `org.aaif.goose`, display order 9 (after Gemini); (3) `agents/goose.svg` crops its view box to `100 100 400 400`, the tiles draw the glyph at `translate(14.7 2) scale(0.15)` on `#f4f4f2` (light) and `#101010` (dark); (4) `agent_launcher::tests::catalog_tables_match_the_pre_catalog_reference` already failed at `f3f8c3ac` (it predates the Vibe session reader of `26b35927`): its reference now names the `vibe` reader and the Vibe session group; (5) `worker_fx_status::an_fx_row_survives_a_retitle_and_the_end_of_its_records` fails at `f3f8c3ac` in WSL before and after this epic (the fx title no longer confirms the runtime): out of scope, left as found. US-004 ran live on Windows 11 with goose 1.63.0 (`chatgpt_codex`, session `20261211_5`) in a debug build on `~/.paneflow-dev-goose`. |
+| 1.2 | 2026-12-11 | Arthur Jean | EP-001 reviewed and DONE, no finding. The epic diff (the files above, `runtimes/goose/` and the three SVGs) was certified apart from the concurrent host, sidebar and `icon_fit` changes of the same worktree. Linux: a WSL clone at `f3f8c3ac` plus the epic files only passed `cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, the 7 `worker_goose_status` tests (then 5 more runs, all green), `paneflow-agent-config` and `paneflow-config` (341), the `agent_launcher` tests (36) and `check-helper-sizes.sh` (shim 404,032 B, ai-hook 372,672 B, resume 492,216 B). Windows: the same suites (340 and 36), clippy of the four touched crates, source hygiene and the wall-clock check. The glyph path of `agents/goose.svg` and both tiles was compared byte for byte with `glyph.svg` at `90c4ba604`. US-004 was replayed live on goose 1.63.0 in a fresh workspace (session `20261211_9`): Thinking, then Need you on the shell approval, then Done, with the goose icon in the sidebar; no goose row with `GOOSE_CLI_PROGRAM_STATUS=false`, with `goose run -t` or with `timeout.exe` renamed `goose.exe`; `goose --version` still ` 1.63.0`, `config.yaml` last written before the story. goose's approval menu ignores `paneflow send --submit`, so the approval key was typed with agent-desktop into the debug window. |
+
+## Problem Statement
+
+Paneflow users who run goose (the open source coding agent of the Agentic AI Foundation, `aaif-goose/goose`) in a pane get nothing from Paneflow: no agent row, no turn status, no Settings row, no sessions in the sidebar and no resume after a host loss. The catalog has no `runtimes/goose/` descriptor, and `crates/paneflow-agent-config/src/runtime_catalog.rs:352` asserts 15 runtimes.
+
+goose already speaks half of Paneflow's protocols. Its interactive CLI writes OSC 7501 reports with `app=goose` by default since `v1.56.0`: `working` when a turn starts, `done`, `error` or `idle` when it ends, `blocked:kind=permission` while a tool waits for approval, `blocked:kind=question` while goose asks the user, and `idle` at every prompt (F1, F2). Paneflow takes a turn state only from OSC 7501 (F9), so the status costs Paneflow a descriptor and nothing in goose.
+
+goose does not emit OSC 7577 (F3). Without it, Paneflow cannot bring a goose pane back to its own session after a host loss: `goose session --resume` without an id reopens the most recent session of the whole machine (F4), which is the wrong one as soon as two panes run goose.
+
+**Why now:** the Rex protocol alignment (`tasks/prd-rex-protocol-alignment.md`, EP-001 to EP-006 DONE) made OSC 7501 the only source of turn state and put every resume behind one rule engine, and the Mistral Vibe integration (`tasks/prd-vibe-integration.md`) proved the pattern for an agent that reports natively. goose is the next agent on the announced list, and the only one that already reports its status without any Paneflow code on its side.
+
+## Overview
+
+The integration follows Rex's model: the program declares its state and its resume command, the terminal presents them, and a trust rule bounds what Paneflow runs without asking (F8).
+
+1. **Turn status (EP-001, P0).** A `runtimes/goose/runtime.toml` descriptor on Linux, macOS and Windows, with `detection.status_app = "goose"` because `goose` is also the name of another command-line program (TD-02), and `status_since = "1.56.0"` (TD-03). Icons and the visibility key ship in the same epic, so a release cut after it never draws goose without its icon. A worker test proves each state on Unix, and real goose 1.63.0 proves it on this Windows machine.
+2. **Settings › Agents (EP-002).** The Conductor skill switch through `skills_dir = "agents"` (goose reads `~/.agents/skills/`, F11), the update through `goose update` (F12), and a launch preset.
+3. **Sessions sidebar (EP-003).** A reader that runs `goose session list --format json`, as the OpenCode reader does (TD-08).
+4. **goose reports its resume command (EP-004).** A local branch of `C:\dev\goose` adds a `program_resume` module beside `program_status`: it removes `OSC7577_TOKEN` from goose's own environment at the top of `main`, reports `goose session --resume --session-id <id>` with the session's folder as `cwd`, reports again after `/new`, and sends `clear` when the user ends the session (TD-07). Nothing is pushed.
+5. **Paneflow resumes goose (EP-005).** The descriptor declares `program_resume = "native"` and a trust rule; a host test proves the restore on Unix with a fake goose, and the locally built goose proves it on Windows.
+6. **Upstream (EP-006).** goose requires an issue that reaches **Ready** on its board before any pull request (F13). The epic drafts that issue in French for Arthur, who writes and posts it himself, then opens the pull request only once the issue is Ready and Arthur asks for it (TD-06).
+7. **Validation and CI (EP-007, EP-008).** Real goose on Arthur's Fedora machine, then every CI workflow green. macOS is covered by the CI leg that runs the Unix tests on `macos-15`: nothing in this PRD has macOS-specific code.
+
+The status (EP-001 to EP-003) does not depend on goose accepting anything. The resume (EP-005) works with any goose that emits OSC 7577, so it lands before the upstream change is released and stays latent until then.
+
+## Research Findings
+
+| ID | Finding | Source |
+|---|---|---|
+| F1 | goose-cli writes `ESC ] 7501 ; state=<s>[:kind=<k>]:app=goose[:msg=<base64>] ESC \` to stdout, only when the output format is text, stdout is a terminal, and the config key `GOOSE_CLI_PROGRAM_STATUS` is true, its default. The module has no `cfg`. | `C:\dev\goose\crates\goose-cli\src\session\program_status.rs:35-41,68-98` |
+| F2 | Emission points: `idle` at each prompt unless the last report was `done` or `error` (`mod.rs:676`); `working` when a turn starts (`:1384`); `blocked:kind=permission` with the tool name, then `working` (`:1416-1423`); `done`, `error` or `idle` (cancelled) at the end of a turn (`:1690-1701`); `blocked:kind=question` around an elicitation (`:2403-2415`); `clear` on a normal exit and `error` on a failed one (`:614-622`). Only `interactive()` enables it (`:606`), so `goose run` sends nothing. First release: `v1.56.0` (`git tag --contains 5eca48621`, PR #12928). | `C:\dev\goose\crates\goose-cli\src\session\mod.rs` |
+| F3 | No occurrence of `7577` or `OSC7577_TOKEN` in `crates/` or `ui/`. | grep at `90c4ba604` |
+| F4 | `goose session --resume` (`-r`) with `--session-id <id>` (alias `--id`) or `-n/--name` resumes that session; `--resume` alone resumes the most recent one; `--session-id` without `--resume` is refused; `--fork` copies a session. | `C:\dev\goose\crates\goose-cli\src\cli.rs:93-104,461-463,940-980` |
+| F5 | A new session id is generated by goose as `YYYYMMDD_N` (UTC date, then a counter), before the first turn. `create_session_with_id` (`:480`) accepts any id, but only tests call it, so production code generates only that shape at `90c4ba604`. | `C:\dev\goose\crates\goose\src\session\session_manager.rs:1865-1873` |
+| F6 | On resume, goose compares the current folder with the session's stored `working_dir`; when they differ, the interactive CLI asks a yes/no question before switching. From the stored folder, no question is asked. | `C:\dev\goose\crates\goose-cli\src\session\builder.rs:515-561` |
+| F7 | `goose session list --format json` prints a JSON array of sessions with `id`, `name`, `working_dir`, `session_type` (snake case: `user`, `scheduled`, ...), `created_at`, `updated_at`, `last_message_at`, `message_count`. It lists `user` and `scheduled` sessions only. `-w/--working_dir` filters by case-insensitive substring. | `C:\dev\goose\crates\goose-cli\src\commands\session.rs:194-240`, `session_manager.rs:60-108,2599-2602`, `cli.rs` `List` |
+| F8 | Rex: OSC 7501 records are replaced whole by each report and dropped on process exit or a new prompt; OSC 7577 reports carry `pid`, `time`, base64 `argv`, optional `cwd` and a `mac` that is the SHA-256 of the body, `:` and the pane token; a reporting program removes the token from its children; it sends `clear` when the user ends it and never on SIGHUP or SIGTERM; it reports again when its resume command changes. | [Program Status](https://www.superlogical.com/rex/docs/build/program-status), [Program Resume](https://www.superlogical.com/rex/docs/build/program-resume), [Resume Rules](https://www.superlogical.com/rex/docs/customize/resume-rules) |
+| F9 | The worker maps a declared `error` to `Errored` whether or not the process runs, `working` to `Busy` and `blocked` to `Attention` while it runs, and every other state (`idle`, `done`, `clear`) to `Idle`. A `Finished` notice is raised only when a new `done` report arrives, an `Errored` notice when a new `error` arrives, so `idle` after a cancelled turn raises none. A hook never moves the state, and a declaration counts only while a runtime is identified. | `crates/paneflow-serve/src/state.rs:379-396,416-428,1669` |
+| F10 | A runtime whose alias is in `CONTESTED_ALIASES` must declare `detection.status_app`; such a runtime is confirmed only by an OSC 7501 report carrying that `app`, and gets no launch shim. The list holds `fx` only. | `crates/paneflow-agent-config/build_support.rs:94,508-514`; `crates/paneflow-host/src/viewport_scan.rs:149-159`; `runtimes/README.md:5-7` |
+| F11 | goose loads skills from `~/.agents/skills/`, `~/.agents/plugins/*/skills/` and the project's `.agents/skills/`. | `C:\dev\goose\crates\goose\src\agents\state_machine\ops_skills.rs:10-14` |
+| F12 | `goose update` downloads the release archive for the running OS, Windows included (`goose-x86_64-pc-windows-msvc.zip`). goose is not published on npm or PyPI, and has no command that prints its latest version as JSON. | `C:\dev\goose\crates\goose-cli\src\commands\update.rs:55-71,308,355-358` |
+| F13 | goose's contribution process: open an issue, written by the human, describing the problem and at most a solution direction, never detailed code; no implementation or pull request before the issue reaches **Ready** on the Goose Issues board; a pull request that does not link a Ready issue is closed; every Codex review comment gets a fix or a one-line answer. | `C:\dev\goose\CONTRIBUTING.md` "How to Contribute", "From Issue to Pull Request", "AI Code Reviews"; `.github/pull_request_template.md` |
+| F14 | goose-cli spawns children from many sites with no common builder (developer shell tool, MCP stdio extensions, hooks run through `sh -c`, `GOOSE_STATUS_HOOK`, the editor, CLI providers); all inherit goose's environment. The workspace is edition 2021, so `std::env::remove_var` is safe to call, and the top of `fn main` runs before any thread. `sha2` and `base64` are already dependencies of goose-cli. `/new` is the only path that changes `self.session_id` inside one process. Interactive mode installs no SIGHUP or SIGTERM handler. | `C:\dev\goose\crates\goose-cli\src\main.rs:37-49`; `session/mod.rs:1148-1188`; `Cargo.toml:8,31,80`; `crates/goose-cli/Cargo.toml:58,73`; `crates/goose/src/hooks/mod.rs:1088-1101` |
+| F15 | goose's gates: toolchain 1.99.0; `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --locked` (with `RUST_MIN_STACK=8388608` and `GOOSE_DISABLE_KEYRING=1`), and a Windows `cargo build --target x86_64-pc-windows-msvc` in CI. | `C:\dev\goose\rust-toolchain.toml:2`; `Justfile:8-15`; `.github/workflows/ci.yml:83,101-108,289,344` |
+| F16 | goose 1.63.0 is installed at `C:\Users\Arthur\.local\bin\goose.exe`; `goose --version` prints ` 1.63.0`, which `parse_version` reads as `1.63.0`. Its config and sessions live under `%APPDATA%\Block\goose\`. | `goose --version` on 2026-12-11; `src-app/src/agent_launcher.rs:361-380` |
+| F17 | A rule without `flags` trusts a report whose argv is exactly the rule's command and refuses any extra argument (`flags_differ`). The `id` matcher accepts 1 to 128 letters, digits and underscores. | `crates/paneflow-program-resume/src/rules/evaluate.rs:213-218`; `rules/load.rs:250-252`; Resume Rules (F8) |
+| F18 | OSC 7577 reports cross ConPTY whole on Windows, and Claude Code's native OSC 7501 is shown on Windows with a single `status_since`. | `crates/paneflow-host/tests/program_resume_windows.rs:153,208`; `runtimes/claude-code/runtime.toml` |
+| F19 | Paneflow accepts an OSC 7577 sequence of up to 4096 bytes; Rex requires a terminal to accept at least 2048, and Paneflow's own test pins that minimum. | `crates/paneflow-program-resume/src/parse.rs:7`; `crates/paneflow-program-resume/src/verify.rs:455-458`; Program Resume (F8) |
+
+## Technical Decisions
+
+**TD-01. Status comes from goose's own OSC 7501, and nothing else.** goose already reports every state Paneflow shows (F1, F2), and Paneflow reads only OSC 7501 (F9). No hook, no `GOOSE_STATUS_HOOK` (it reports only `thinking` and `waiting`, with no turn end and no permission state), no title or screen reading. Considered and rejected: a goose plugin hook, which would add Paneflow code for a state goose already reports.
+
+**TD-02. `goose` is a contested alias.** `goose` is also the command of pressly's database migration tool, a widely installed Go CLI (assumption A2: not measured on a machine). Adding `goose` to `CONTESTED_ALIASES` forces `status_app = "goose"`, so a process named `goose` becomes the agent only after a report with `app=goose`, which goose sends at its first prompt (F2). Consequences accepted: goose gets no launch shim (F10), so nothing changes in `packaging/wix/main.wxs` or `scripts/stage-windows-helpers.ps1`; and a goose run with `GOOSE_CLI_PROGRAM_STATUS=false` gets no agent row at all, as an fx without reports does today.
+
+**TD-03. `status_since = "1.56.0"`, one version for all three platforms.** The module has no `cfg` (F1), goose enables VT processing on Windows (`main.rs:38-39`), and OSC sequences cross ConPTY to libghostty (F18). US-004 proves it live on Windows before the epic is certified.
+
+**TD-04. Resume command, trust rule and session pattern.** goose chooses the exact argv it reports, so the report is always `goose session --resume --session-id <id>` with `cwd` set to the session's stored folder, which avoids goose's folder question at restore (F6). The trust rule has no `flags`, so any extra argument in a report is refused (F17):
+
+```toml
+[resume]
+session_argv = ["goose", "session", "--resume", "--session-id", "{session_id}"]
+continue_argv = ["goose", "session", "--resume"]
+session_id_pattern = '^[0-9]{8}_[0-9]+$'
+
+[[resume.trust]]
+command = ["goose", "session", "--resume", "--session-id", { match = "id" }]
+```
+
+The pattern is narrower than the `id` matcher on purpose: the sidebar (EP-003) checks ids against it, and goose generates only that shape (F5). The flags a user typed (`--with-extension`, `--container`, `--provider` ...) are never restored by a report; goose keeps the session's extensions in the session itself (`extension_data`, `session_manager.rs:94`). `runtimes/README.md` still describes `[resume] native_argv`, which the build refuses (`build_support.rs:1063-1065`): this PRD departs from it and leaves its fix to US-029 of `tasks/prd-rex-protocol-alignment.md`.
+
+**TD-05. Native OSC 7577 in goose, not a plugin hook, not a detect rule.** A goose plugin hook on `SessionStart` could run `paneflow-resume program-resume goose`, but goose runs every hook through `sh -c` with no Windows branch (`hooks/mod.rs:1088-1101`), so on Windows it fails without a visible error when `sh` is not on `PATH`; it also needs a fourth `RuntimeProgramResumeHookConfig` variant and an installer for `~/.agents/plugins/`. A detect rule cannot know the session id and would reopen the most recent session of the machine (F4). Native emission is Rex's model (F8), needs no file in the user's home, and serves every terminal that implements the protocol.
+
+**TD-06. The upstream path follows goose's rules, so no direct pull request.** F13 closes any pull request that does not link a Ready issue. The PRD therefore: (1) proves the change on a local branch first (EP-004, EP-005), so the issue can state verified behavior; (2) drafts the issue in French for Arthur, with the problem, who it affects, the Rex specification, the evidence and a solution direction without code, because goose asks the human to write the issue; Arthur writes the English version and posts it; (3) opens the pull request only when the issue is Ready and Arthur asks for it in chat. Each outward step is Arthur's (posting, pushing).
+
+**TD-07. Shape of the goose change.** All anchors are verified in F14.
+- `main` (`main.rs:37`) removes `OSC7577_TOKEN` from goose's environment as its first statement, before the `goose-cli-main` thread starts at `main.rs:41`, and keeps the value in a process-wide cell; with many spawn sites and no common builder, this is the only single choke point, and it covers every child (Rex: a reporting program removes the token from its children).
+- A pure function builds the report body and its `mac` (`sha2`, `base64`), unit-tested like `program_status::encode`.
+- `interactive()` reports right after `program_status::enable`, and `handle_new` reports again after `self.session_id` changes.
+- The `result.is_ok()` branch of `interactive()` sends `clear` (the paths the user chooses: `/exit`, `/quit`, `exit`, Ctrl+D, Ctrl+C twice); no signal handler is added, so SIGHUP and SIGTERM never send it.
+- The same gate as OSC 7501 (text output, stdout terminal) plus a config key `GOOSE_CLI_PROGRAM_RESUME`, true by default; without a token nothing is written.
+- A whole sequence stays within 2048 bytes, the minimum every Rex terminal accepts (F19), not Paneflow's 4096, so the report works in any terminal; above it goose sends `clear`, because a stale record would resume the wrong session.
+
+**TD-08. Sessions through goose's own JSON listing.** `goose session list --format json` (F7), run through `command_sessions::run_list_command` as `opencode_sessions.rs` does, keeps Paneflow free of SQLite and of goose's storage layout. The reader keeps `session_type == "user"` sessions whose `working_dir` is the workspace folder, compared exactly (case and separators ignored on Windows), because goose's own `-w` filter matches substrings.
+
+**TD-09. Settings row.** `skills_dir = "agents"` for the Conductor skill (F11), as Mistral Vibe declares it. `[update] self_update = ["goose", "update"]` (F12), with no latest-version source: goose has neither a package registry entry nor a JSON version command, so the card behaves as Hermes Agent's does (`runtimes/hermes/runtime.toml`). No usage rows: `UsageAgent` covers subscription accounts, and goose uses the provider the user configures.
+
+**TD-10. Icons.** `agents/goose.svg` reproduces the path of goose's own `ui/desktop/src/images/glyph.svg` (Apache-2.0, `C:\dev\goose\LICENSE`), filled with `currentColor`; the commit names the source file and the license, as `d22fc273` did for Mistral Vibe. The two tiles take the geometry of `src-app/assets/icons/tiles/vibe.svg` (a `0 0 120 94` view box and its rounded clip path) and draw the glyph path inside it, the glyph `#101010` on a light tile in `goose.svg` and white on a dark tile in `goose-dark.svg`. icons.paneflow.dev has no goose mark to copy, so the glyph is the only first-party source; a later dedicated tile replaces both files without touching the descriptor.
+
+## Non-Goals
+
+- **goose Desktop** (the Electron app under `ui/`). It does not run in a terminal pane.
+- **`goose run` status.** goose sends no OSC 7501 outside interactive mode (F2), which is correct under Rex: a headless run has no turn to show.
+- **Any change to the installed goose** (`C:\Users\Arthur\.local\bin\goose.exe`, `%APPDATA%\Block\goose\config\`, and the sessions that existed before this work). EP-004 builds its own `goose.exe` and runs it directly. The live stories (US-004, US-006, US-010, US-014) create new goose sessions, which goose stores beside the user's; they never edit or delete an existing one.
+- **A goose plugin or hook installed by Paneflow** (TD-05).
+- **Restoring the flags a goose was started with** (TD-04).
+- **goose usage meters** (TD-09).
+- **A latest-version source for goose** (GitHub Releases API or similar). It would be the catalog's first non-package source; Hermes Agent lives without one.
+- **Pushing, posting or opening anything on GitHub without Arthur's explicit go** (TD-06).
+- **Public documentation on paneflow.dev.** It is written by hand in the site repository.
+- **`runtimes/README.md`.** Its update belongs to US-029 of `tasks/prd-rex-protocol-alignment.md`.
+- **WSL panes.** WSLENV never forwards the pane token into Linux (`a_wsl_pane_gets_a_token_that_wslenv_never_forwards`), so a goose inside WSL cannot sign a report.
+
+## Quality Gates
+
+These commands must pass for every user story:
+- `cargo fmt --check` - formatting, mandatory before every commit and push
+- `cargo clippy --workspace --all-targets --locked -- -D warnings` - lints, on the Windows host and on Linux in WSL
+- `cargo nextest run --workspace --locked --profile ci` - the CI test runner, on the crates a story touches locally, and in full in EP-008
+- `bash scripts/check-source-hygiene.sh` - no comment in Rust, shell or PowerShell, nothing after a test module (R6.1, R6.3)
+- `bash scripts/check-test-wallclock.sh` - no new wall-clock budget in a test (R2.3, R7.2)
+- `bash scripts/check-helper-sizes.sh` - after nextest on Linux x86_64, for every story that changes the generated runtime catalog, which `paneflow-shim` embeds (R5.1)
+- `cargo deny check advisories licenses sources` - only when a story changes `Cargo.lock`
+- `cargo fmt --check` - EP-004 only, run in `C:\dev\goose` with its pinned toolchain 1.99.0
+- `cargo clippy --workspace --all-targets -- -D warnings` - EP-004 only, in `C:\dev\goose`
+- `cargo test --locked -p goose-cli` - EP-004 only, in `C:\dev\goose`, with `RUST_MIN_STACK=8388608` and `GOOSE_DISABLE_KEYRING=1` as goose's CI sets them; on Linux in WSL when a test does not build on Windows, recorded in the Changelog
+
+## Assumptions & Constraints
+
+| ID | Assumption | Risk | Validated by |
+|---|---|---|---|
+| A1 | goose's OSC 7501 reaches libghostty through ConPTY on Windows unchanged. | High: Windows status depends on it | US-004 |
+| A2 | Another program named `goose` (pressly's migration tool) is installed often enough to matter. | Low: the guard costs nothing when absent | Accepted without validation |
+| A3 | A goose provider is configured on this Windows machine and on Fedora for live turns (the Windows config holds `chatgpt_codex`, `gemini_oauth` and `xai_oauth` folders). | Medium: live stories stop without it | US-004, US-014 |
+| A4 | goose's OSC 7501 encoding stays as in F1 in later releases. | Low | Unix tests of US-003 pin the shape Paneflow reads |
+| A5 | goose maintainers accept native OSC 7577. | High for the resume reaching users; none for the status | US-012 (issue triage) |
+| A6 | goose's own tests build on Windows. | Medium: Mistral Vibe's did not | US-007, else WSL (Quality Gates) |
+| A7 | On Windows, goose stores a session's `working_dir` as the path the user's shell gave it, so it equals the workspace folder once case and separators are ignored (TD-08). | Medium: sessions would be missing from the sidebar | US-006 (live criterion) |
+
+Constraints: R3.2 (every shipping target), R5.1 (the shim embeds the catalog), R6.1 (no comments), R8.1 and R8.2 (no AI attribution, `Refs #`), and goose's CONTRIBUTING (F13) for everything in `C:\dev\goose`.
+
+## Edge Cases & Error States
+
+| Scenario | Trigger | Expected behavior |
+|---|---|---|
+| Another `goose` program | `goose up` of the migration tool in a pane | No agent row: no report carries `app=goose` (TD-02) |
+| Status turned off | `GOOSE_CLI_PROGRAM_STATUS=false` | No agent row (TD-02) |
+| Headless run | `goose run -t "..."` | No status, no row |
+| Cancelled turn | Ctrl+C during a turn | `idle`, the row leaves Thinking without a Finished notice |
+| New session inside goose | `/new` | goose reports the new resume command; the restore reopens the new session |
+| User ends goose | `/exit`, Ctrl+D | goose sends `clear`; the restore brings back a plain shell |
+| Terminal goes away | host killed | no `clear`; the record stays and the restore resumes goose |
+| Session folder deleted | `cwd` of the record no longer exists | no resume (Rex Restoring, existing engine behavior) |
+| A report with extra arguments | a goose build that appends a flag | refused, `flags_differ` (F17) |
+| goose not on PATH | sidebar listing | no goose sessions, logged, no error shown (`run_list_command`) |
+
+## Risks & Mitigations
+
+| Risk | Probability | Impact | Mitigation |
+|---|---|---|---|
+| goose declines OSC 7577 or asks for another design | Medium | Resume stays latent | Status epics do not depend on it; EP-005 works with any goose that reports the TD-04 form; the issue carries the design discussion (TD-06) |
+| A goose child still sees the token | Low | A child could register a command | Removal at the top of `main` before any thread (TD-07); US-010 checks it from the shell tool |
+| goose changes its session id shape | Low | Sidebar and rule refuse new ids | US-006 logs and skips a rejected id; the pattern lives in one descriptor |
+| Windows ConPTY alters OSC 7501 | Low (F18) | No Windows status | US-004 before certification |
+
+## Epics & User Stories
+
+### EP-001: goose turn status in every pane
+
+A goose pane gets its agent row, its icon and its live turn status on Linux, macOS and Windows.
+
+**Definition of Done:** the catalog lists goose on all three platforms with 16 runtimes, the worker tests of US-003 pass on Unix, and real goose 1.63.0 shows Thinking, Waiting and Finished in a debug Paneflow on this Windows machine.
+
+#### US-001: Declare goose's descriptor and its contested alias
+**Description:** As a goose user, I want Paneflow to know goose, so that my pane gets an agent row and a turn status.
+
+**Priority:** P0
+**Dependencies:** None
+
+**Acceptance Criteria:**
+- [x] Given `runtimes/goose/runtime.toml` with `platforms = ["linux", "macos", "windows"]`, `command_aliases = ["goose"]`, `process_aliases = ["goose"]`, `status_app = "goose"`, `status_since = "1.56.0"`, `hook_adapter = "none"` and the `[resume]` table of TD-04 without `[[resume.trust]]` and without `program_resume`, when the catalog is built, then it builds
+- [x] Given the catalog's runtime count test, when it runs, then it asserts 16
+- [x] Given `CONTESTED_ALIASES`, when it is read, then it holds `goose` beside `fx`
+- [x] Given a goose descriptor without `status_app`, when the catalog is built, then the build fails naming the alias `goose`
+- [x] Given the catalog, when the Windows packaging test compares its shim lists with the shimmed runtimes, then it passes with `packaging/wix/main.wxs` and `scripts/stage-windows-helpers.ps1` unchanged. *(1.1: the descriptor also carries `[[suggested_presets]]` `goose`, which the catalog build requires; US-005 keeps its own preset criterion.)*
+- [x] Given the catalog tests that list the agents per platform and the agents with a resume, when they run, then they include goose
+
+#### US-002: goose icons and visibility key
+**Description:** As a user, I want goose to look like itself in the launcher and in Settings, and to hide its button like any other agent's.
+
+**Priority:** P0
+**Dependencies:** Blocked by US-001
+
+**Acceptance Criteria:**
+- [x] Given `src-app/assets/agents/goose.svg`, when its `path` elements are read, then their `d` attributes equal those of `C:\dev\goose\ui\desktop\src\images\glyph.svg` at `90c4ba604` and their fill is `currentColor` *(1.1: checked by a byte comparison with `glyph.svg` at `90c4ba604`, not by a repository test, since no test can read `C:\dev\goose`; the view box is cropped to `100 100 400 400` around the glyph)*
+- [x] Given `src-app/assets/agents/goose.svg`, when `agent_launcher::tests::icon_paths_are_embedded_assets` and `every_badge_icon_is_an_embedded_svg` run, then both pass with goose in the catalog
+- [x] Given `src-app/assets/icons/tiles/goose.svg` and `goose-dark.svg`, when they are read, then each has the view box `0 0 120 94` and holds the `d` attribute of `glyph.svg`
+- [x] Given those tiles, when the descriptor names them as `badge_icon_light` and `badge_icon_dark`, then the catalog builds
+- [x] Given `goose_button_visible: false` in `paneflow.json`, when the launcher is drawn, then it holds no goose button
+- [x] Given `goose_button_visible: false`, when the config is validated against `schemas/paneflow.schema.json`, then it is valid
+- [x] Given `goose_button_visible: "yes"`, when the config is loaded, then validation reports the key and the button keeps its default visibility
+
+#### US-003: Prove goose's states through the worker
+**Description:** As a maintainer, I want each goose state proven through the real worker, so that the row does not rest on the catalog alone.
+
+**Priority:** P0
+**Dependencies:** Blocked by US-001
+
+**Acceptance Criteria:**
+- [x] Given a `cfg(unix)` worker test where a foreground process named `goose` reports `state=idle:app=goose`, when the worker publishes the pane, then its row's runtime is goose, its status is `Idle`, and no notice is raised
+- [x] Given that process, when it reports `state=working:app=goose`, then the row's status is `Busy`
+- [x] Given that process, when it reports `state=blocked:kind=permission:app=goose:msg=<base64 of "shell">`, then the row's status is `Attention`
+- [x] Given that process after `working`, when it reports `state=done:app=goose`, then the row's status is `Idle` and one `Finished` notice is raised
+- [x] Given that process after `working`, when it reports `state=idle:app=goose` (a cancelled turn), then the row's status is `Idle` and no notice is raised
+- [x] Given that process, when it reports `state=error:app=goose`, then the row's status is `Errored` and one `Errored` notice is raised
+- [x] Given a foreground process named `goose` that sends no OSC 7501 report, when the worker publishes the pane, then the pane has no goose row
+- [x] Given a foreground process named `goose` that reports `state=working:app=other`, when the worker publishes the pane, then the pane has no goose row
+
+#### US-004: Validate goose's status on Windows
+**Description:** As a maintainer, I want real goose 1.63.0 proven on this Windows machine, so that Windows does not rest on ConPTY assumptions (A1).
+
+**Priority:** P0
+**Dependencies:** Blocked by US-002, US-003
+
+**Acceptance Criteria:**
+- [x] Given a debug Paneflow on its own tagged home (`scripts/dev.ps1 -Tag goose`), when `goose session` reaches its first prompt in a pane, then the sidebar shows a goose row with the goose icon
+- [x] Given that pane, when a prompt is submitted, then the row shows Thinking during the turn *(1.1: read as `thinking` through `paneflow status`, sampled every 1.5 s)*
+- [x] Given goose in approve mode, when a turn asks to run a shell command, then the row shows waiting for input until the prompt is answered
+- [x] Given that turn, when it ends, then the row shows Finished *(1.1: the sidebar labels it "Done")*
+- [x] Given `GOOSE_CLI_PROGRAM_STATUS=false` in the pane's environment, when goose runs a turn, then the pane has no goose row
+- [x] Given `goose run -t "<prompt>"` in a pane, when it runs, then the pane has no goose row
+- [x] Given a fixture executable renamed `goose.exe` that prints nothing, when it runs in a pane, then the pane has no goose row
+- [x] Given the installed goose, when the story ends, then `goose --version` still prints ` 1.63.0` and `%APPDATA%\Block\goose\config\config.yaml` is unchanged
+
+---
+
+### EP-002: A complete goose row in Settings › Agents
+
+goose gets its Settings card: version, Conductor skill switch, Update button and launch preset.
+
+**Definition of Done:** the Settings card of a debug build on Windows shows goose 1.63.0, its Conductor skill switch installs and removes `~/.agents/skills/paneflow-conductor`, its Update plan runs `goose update`, and the goose launcher button opens a pane running `goose`.
+
+#### US-005: Skill, update and preset for goose
+**Description:** As a goose user, I want goose's Settings card to match the other agents', so that I can install the Conductor skill, update goose and launch it from Paneflow.
+
+**Priority:** P1
+**Dependencies:** Blocked by US-002
+
+**Acceptance Criteria:**
+- [ ] Given `skills_dir = "agents"` in the descriptor, when the integration status is read on a home without the skill, then it is `NotInstalled`
+- [ ] Given that status, when the Conductor skill switch is turned on, then `~/.agents/skills/paneflow-conductor/SKILL.md` exists
+- [ ] Given the skill written by the switch, when the integration status is read again, then it is `Installed`
+- [ ] Given the installed skill, when the switch is turned off, then the folder is removed and the status is `NotInstalled`
+- [ ] Given an `.agents/skills` path that is a file, when the switch is turned on, then the card shows the install error and no file is written
+- [ ] Given `[update] self_update = ["goose", "update"]`, when the card inspects an installed goose, then the self-update plan runs `goose update` and no latest version is shown
+- [ ] Given the probe of `C:\Users\Arthur\.local\bin\goose.exe`, when the card is drawn, then it reads goose 1.63.0
+- [ ] Given the first `[[suggested_presets]]` entry `id = "goose"`, `command = "goose"`, when the launcher button is clicked, then the pane runs `goose`
+- [ ] Given goose not on `PATH`, when Settings › Agents is drawn, then goose is listed under "More agents" with no Update button
+
+---
+
+### EP-003: goose sessions in the sessions sidebar
+
+The sessions sidebar lists the goose sessions of the workspace folder, and opening one resumes it.
+
+**Definition of Done:** a workspace with goose sessions lists them newest first, and opening one types `goose session --resume --session-id <id>` into its pane.
+
+#### US-006: A goose session reader
+**Description:** As a goose user, I want my recent goose sessions in the sidebar, so that I can reopen one without goose's own commands.
+
+**Priority:** P2
+**Dependencies:** Blocked by US-001
+
+**Acceptance Criteria:**
+- [ ] Given `[sessions] reader = "goose"`, when the catalog is built, then it builds and the runtime's reader is `RuntimeSessionReader::Goose`
+- [ ] Given an unknown reader, when the catalog is built, then its error lists `goose` among the accepted readers
+- [ ] Given a committed fixture in the shape of `goose session list --format json` 1.63.0, with synthetic ids, names and folders only, when the reader parses it for the workspace folder, then it lists each `user` session of that folder with its id and its name as summary
+- [ ] Given sessions with and without `last_message_at`, when they are listed, then they are ordered newest first by `last_message_at`, else `updated_at`
+- [ ] Given a `scheduled` session in the workspace folder, when the reader runs, then it is not listed
+- [ ] Given a session whose `working_dir` is a subfolder of the workspace, when the reader runs, then it is not listed
+- [ ] Given a Windows session whose `working_dir` differs from the workspace folder only by case or separators, when the reader runs, then it is listed
+- [ ] Given an id that `session_id_pattern` rejects, when the reader runs, then that session is skipped and logged
+- [ ] Given output that is not a JSON array, when the reader runs, then it returns no session and logs the cause
+- [ ] Given a listed session, when it is opened from the sidebar, then the pane receives `goose session --resume --session-id <id>`
+- [ ] Given the installed goose 1.63.0 on Windows and a session started by `goose session` in a debug Paneflow workspace folder, when the sidebar is opened, then that session is listed (A7)
+
+---
+
+### EP-004: goose reports its resume command (local branch)
+
+A local branch of goose emits OSC 7577 as Rex specifies, passes goose's own gates, and is never pushed by this epic.
+
+**Definition of Done:** the branch `local/osc7577` of `C:\dev\goose` passes goose's gates (Quality Gates); unit tests prove the report encoding and the mac; the process criteria of US-007 (token removal, `/new`, exit, redirection, the config key, the size rule) are proven by running the built goose in a pane of a tagged debug Paneflow and reading the pane's records with `paneflow host status`, or the redirected file's bytes; and nothing is pushed.
+
+#### US-007: Emit OSC 7577 from goose-cli
+**Description:** As a goose user in a terminal that supports Program Resume, I want goose to report how to resume my exact session, so that a restarted terminal brings it back.
+
+**Priority:** P1
+**Dependencies:** None
+
+**Acceptance Criteria:**
+- [ ] Given a local branch `local/osc7577` from `90c4ba604`, when a unit test of `crates/goose-cli/src/session/program_resume.rs` builds a report for pid 42, time 1795543200, id `20261211_3`, folder `/work` and a token, then the sequence is `ESC ] 7577 ; pid=42:time=1795543200:argv=<b64 goose>,<b64 session>,<b64 --resume>,<b64 --session-id>,<b64 20261211_3>:cwd=<b64 /work>:mac=<sha256 hex of body + ":" + token> ESC \`
+- [ ] Given the token `dummy-token-replace-me` and the body `pid=74877:time=1795543200:clear=1`, when the mac is computed, then it is `c30603369f98fef581a4098be889175b0c74f0641e49f8b25f4326cb38f97c93`, the value of Rex's specification example
+- [ ] Given `OSC7577_TOKEN` set when goose starts, when any child process of goose reads its environment, then the variable is absent
+- [ ] Given no `OSC7577_TOKEN`, when an interactive session starts, then goose writes no OSC 7577 sequence
+- [ ] Given a token and an interactive session on a terminal, when the session starts, then goose writes one report naming its session id
+- [ ] Given that session, when the user runs `/new`, then goose writes a report naming the new id
+- [ ] Given that session, when the user ends it with `/exit` or Ctrl+D, then goose writes a `clear` report
+- [ ] Given stdout redirected to a file, when an interactive session starts, then the file holds no OSC 7577 sequence
+- [ ] Given `GOOSE_CLI_PROGRAM_RESUME=false`, when a session starts with a token, then goose writes no OSC 7577 sequence
+- [ ] Given a session folder whose base64 would make the whole sequence exceed 2048 bytes (TD-07, F19), when goose would report, then it sends `clear` instead
+- [ ] Given the branch, when the story ends, then it exists only locally and the installed goose is unchanged
+
+---
+
+### EP-005: Paneflow resumes goose's exact session
+
+Paneflow trusts goose's reports and brings each goose pane back to its own session after a host loss.
+
+**Definition of Done:** the catalog declares goose's native resume, a fake goose resumes end to end through the host on Unix, and the goose built in US-007 resumes after a host kill on this Windows machine without a banner and without goose's folder question.
+
+#### US-008: Declare goose's native resume
+**Description:** As a goose user, I want Paneflow to trust goose's own resume reports, so that my session comes back after a host loss.
+
+**Priority:** P1
+**Dependencies:** Blocked by US-001
+
+**Acceptance Criteria:**
+- [ ] Given `program_resume = "native"` and the `[[resume.trust]]` rule of TD-04, when the catalog is built, then it builds
+- [ ] Given the catalog, when the shim token policy is generated, then `keeps_program_resume_token("goose")` is true
+- [ ] Given a report `goose session --resume --session-id 20261211_3`, when the engine evaluates it with the built-in rules, then it is `Trusted` and its command is the same argv
+- [ ] Given a report `goose session --resume --session-id 20261211_3 --with-extension "npx x"`, when it is evaluated, then it is not `Trusted` (`flags_differ`)
+- [ ] Given a report `goose session --resume`, when it is evaluated, then it is not `Trusted`
+- [ ] Given a report `goose run --session-id 20261211_3`, when it is evaluated, then it is not `Trusted`
+- [ ] Given a report whose argv[0] is `C:\Users\Arthur\.local\bin\goose.exe` or `/home/u/.local/bin/goose`, when it is evaluated, then it matches the built-in rule
+
+#### US-009: Prove goose's resume through the host on Unix
+**Description:** As a maintainer, I want goose's resume proven through the real host, so that the chain does not rest on the engine's unit tests alone.
+
+**Priority:** P1
+**Dependencies:** Blocked by US-008
+
+**Acceptance Criteria:**
+- [ ] Given a `cfg(unix)` host test where the session fixture, copied as `goose`, reports `goose session --resume --session-id 20261211_3` with a `cwd`, when the host is killed and the session restored, then the restarted command is that argv in that folder
+- [ ] Given that restore, when the pane is shown, then no banner is offered
+- [ ] Given the same fixture after it sends `clear`, when the host is killed and the session restored, then the pane comes back as a plain shell
+- [ ] Given a report whose `cwd` folder was deleted before the restore, when the session is restored, then nothing runs
+
+#### US-010: Validate goose's resume on Windows
+**Description:** As a maintainer, I want the goose of US-007 proven on this Windows machine, so that the resume does not rest on fixtures.
+
+**Priority:** P1
+**Dependencies:** Blocked by US-004, US-007, US-008
+
+**Acceptance Criteria:**
+- [ ] Given a debug Paneflow on `~/.paneflow-dev-goose` and the `goose.exe` built from `local/osc7577`, run by its absolute path, when a session has completed one turn, then `paneflow host status` lists a trusted goose record naming that session id
+- [ ] Given that pane, when the dev host is stopped by its PID and the app relaunched, then the pane runs `goose session --resume --session-id <id>` and shows the earlier exchange
+- [ ] Given that restore, when the pane is shown, then no Paneflow banner and no goose working-directory question appear
+- [ ] Given the restarted goose, when the host is stopped and the app relaunched a second time, then the same session comes back again
+- [ ] Given the restarted goose, when its shell tool runs `if defined OSC7577_TOKEN (echo present) else (echo absent)` in `cmd`, then it prints `absent`
+- [ ] Given a pane where the user ended goose with `/exit`, when the host is stopped and the app relaunched, then the pane comes back as a plain shell
+- [ ] Given two panes in two folders each running the built goose, when the host is stopped and the app relaunched, then each pane resumes its own session
+
+---
+
+### EP-006: Upstream: goose reports its resume command
+
+Arthur gets a ready issue for goose and, once the issue is Ready, a pull request that implements it.
+
+US-012 and US-013 each wait for an outside event (the issue reaching **Ready**, a goose release). `/implement-epic` sets such a story `BLOCKED` with the event as its reason; once the event has happened, the story's own work fits one session. A change a goose maintainer asks for after US-012 is done is handled by a new run of US-012, not by reopening EP-004.
+
+**Definition of Done:** the French draft exists under `tasks/goose-upstream/` (local evidence, not tracked); the pull request is open on `aaif-goose/goose` linking a Ready issue, or US-012 is `BLOCKED` with the issue's board state as the reason; and US-013 records the goose release that ships the change, or is `BLOCKED` with the pull request's state as the reason.
+
+#### US-011: Draft the upstream issue
+**Description:** As Arthur, I want a short issue for goose in French first, so that I can understand it and write the English version myself, as goose asks.
+
+**Priority:** P1
+**Dependencies:** Blocked by US-010
+
+**Acceptance Criteria:**
+- [ ] Given F13, when the draft is written, then it is a feature request that describes the problem (a terminal cannot bring a goose session back after a restart), who it affects and why it matters, before any solution
+- [ ] Given the draft, when it is read, then it links the Rex Program Resume specification and names goose's existing OSC 7501 support (PR #12928) as the sibling
+- [ ] Given the draft, when it is read, then its solution direction names the report, the token removal and the `clear` rule in prose, with no code
+- [ ] Given the draft, when it is read, then its verification plan states the evidence of US-007 and US-010
+- [ ] Given the draft, when it is saved, then it is French, under `tasks/goose-upstream/issue.md`
+- [ ] Given the draft, when it is searched, then it holds no fenced code block and no Rust identifier of the US-007 branch
+- [ ] Given `tasks/goose-upstream/`, when the story ends, then it holds no English version of the issue (Arthur writes it after approving the French one)
+- [ ] Given the story, when it ends, then nothing was posted to GitHub or any other service
+
+#### US-012: Open the pull request once the issue is Ready
+**Description:** As Arthur, I want the pull request opened as soon as goose accepts the design, so that the resume reaches goose users without delay.
+
+**Priority:** P1
+**Dependencies:** Blocked by US-011
+
+**Acceptance Criteria:**
+- [ ] Given the issue Arthur posted, when its status on the Goose Issues board is not **Ready**, then the story is `BLOCKED` with that status as the reason and no branch is pushed
+- [ ] Given a Ready issue and Arthur's go in chat, when the branch is prepared, then it is rebased on goose's current `main`, its scope matches the issue, and design changes the issue asked for are applied
+- [ ] Given that branch, when goose's gates run on it, then they pass (Quality Gates)
+- [ ] Given the pull request, when it is opened, then its title is a Conventional Commit, its body follows goose's template with `Fixes #<issue>`, and its Testing section states the verification plan's results
+- [ ] Given the commits, when they are read, then they carry Arthur's identity and no AI attribution or `Co-authored-by` trailer
+- [ ] Given the Codex review comments posted on the opened pull request, when the story ends, then each has a fix or a one-line answer
+
+#### US-013: Record the goose release that emits OSC 7577
+**Description:** As a maintainer, I want the first goose release with OSC 7577 recorded, so that the Settings card and the docs can say from which version goose resumes.
+
+**Priority:** P2
+**Dependencies:** Blocked by US-012
+
+**Acceptance Criteria:**
+- [ ] Given the merged upstream pull request, when goose publishes a release that contains it, then its version is recorded in this PRD's Changelog and in the descriptor's `[integration] summary`
+- [ ] Given no merged pull request, when this PRD is otherwise DONE, then this story is `BLOCKED` with the issue's state as the reason
+
+---
+
+### EP-007: Linux validation (final)
+
+Real goose on Arthur's Fedora machine confirms the status and the resume on Linux.
+
+**Definition of Done:** every US-014 check passes on Fedora and is recorded in this PRD's Changelog; a check that fails sets its story back to IN_REVIEW with the reason, and the epic is not done until that story passes the check again.
+
+#### US-014: Validate goose on Fedora
+**Description:** As a maintainer, I want goose proven on Linux with a real install, so that Linux does not rest on fixtures and WSL.
+
+**Priority:** P1
+**Dependencies:** Blocked by US-005, US-006, US-010
+
+**Acceptance Criteria:**
+- [ ] Given a debug Paneflow on a tagged home on Fedora and goose 1.56.0 or later, when a turn runs, then the row shows Thinking, then Finished
+- [ ] Given a permission prompt, when it is shown, then the row shows waiting for input
+- [ ] Given the goose of `local/osc7577` built on Fedora, when the host is killed and the session restored, then the pane runs `goose session --resume --session-id <id>`
+- [ ] Given a workspace with goose sessions, when the sidebar is opened, then it lists them newest first
+- [ ] Given Settings › Agents, when goose's card is drawn, then it shows the installed goose version
+- [ ] Given goose's card, when the Conductor skill switch is turned on, then `~/.agents/skills/paneflow-conductor/SKILL.md` exists
+- [ ] Given a check that fails, when the story ends, then the failing story is set back to IN_REVIEW with the reason in the Changelog
+
+---
+
+### EP-008: CI (final)
+
+Every workflow of the pull request passes on its final commit, macOS included.
+
+**Definition of Done:** every required workflow of the pull request passes on its final commit, and the log of the macOS leg shows a `PASS` line for each Unix test of US-003 and US-009.
+
+#### US-015: Bring every workflow to green, macOS included
+**Description:** As a maintainer, I want CI green on the final commit, so that the epics' local validation holds on every shipping target.
+
+**Priority:** P0
+**Dependencies:** Blocked by US-001 to US-010, US-014
+
+**Acceptance Criteria:**
+- [ ] Given the pull request's final commit, when its workflows finish, then every required job passes
+- [ ] Given the macOS leg's log, when it is read, then each Unix test of US-003 and US-009 has a `PASS` line
+- [ ] Given a failing job, when it is fixed, then the fix lands as its own commit with a test that failed first where it is a bug (R7.1)
+- [ ] Given `.config/nextest.toml`, when the story ends, then its quarantine holds no goose test (R7.3)
+
+## Open Questions
+
+1. **A dedicated goose tile.** TD-10 ships the glyph on the standard tile; a designed tile on icons.paneflow.dev would replace both files later.
+2. **A `GOOSE_CLI_PROGRAM_RESUME` key.** goose's maintainers may prefer to reuse `GOOSE_CLI_PROGRAM_STATUS` or no switch at all; the issue discussion decides (TD-06).
+3. **Scheduled sessions in the sidebar.** goose lists them (F7); this PRD leaves them out as non-interactive runs. Reconsider if users ask.
+
+## Files NOT to Modify
+
+- `RULES.md`: the owner's invariants (R0.1).
+- `vendor/**` and `native/**`: upstream copies and the terminal engine.
+- `runtimes/README.md`: its update belongs to US-029 of `tasks/prd-rex-protocol-alignment.md` (TD-04).
+- `crates/paneflow-shim/src/exec.rs`: the token policy is generated from the catalog.
+- `packaging/wix/main.wxs` and `scripts/stage-windows-helpers.ps1`: goose gets no shim (TD-02).
+- Released sections of `CHANGELOG.md`: a new entry goes under the unreleased heading.
+- The installed goose (`C:\Users\Arthur\.local\bin\goose.exe`, `%APPDATA%\Block\goose\config\`, and the goose install on Fedora) and every goose session that existed before this work: the user's working copy and history. New sessions the live stories create are allowed.
+- `C:\dev\goose` outside the local branch `local/osc7577`: EP-004 works on its own branch, and only US-012 pushes, on Arthur's go.
+[/PRD]
