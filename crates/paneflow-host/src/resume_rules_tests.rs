@@ -1194,3 +1194,194 @@ fn the_catalog_exec_handoffs_name_every_runtime_that_declares_one() {
         }
     }
 }
+
+const VIBE_SESSION: &str = "0f4b5995-1d01-4a39-9a41-0e025a6f0d88";
+
+fn evaluate_windows(argv_items: &[&str]) -> Verdict {
+    let builtins: Vec<BuiltinRule> = paneflow_agent_config::RUNTIME_TRUST_RULES
+        .iter()
+        .filter(|rule| {
+            rule.platforms
+                .contains(&paneflow_agent_config::RuntimePlatform::Windows)
+        })
+        .map(|rule| BuiltinRule {
+            name: rule.name.to_owned(),
+            agent: true,
+            spec: serde_json::from_str(rule.spec).expect("a JSON rule"),
+        })
+        .collect();
+    let set = combine(
+        &builtins,
+        None,
+        "terminal.program_resume.rules",
+        CombineOptions {
+            defaults: true,
+            agent_builtins: true,
+            style: PathStyle::Windows,
+        },
+    );
+    assert!(set.warnings.is_empty(), "{:?}", set.warnings);
+    let context = EvaluationContext::new(PathStyle::Windows)
+        .with_home("C:\\Users\\u")
+        .with_cwd("C:\\Users\\u\\src");
+    evaluate_reported(&set.rules, &argv(argv_items), &context)
+}
+
+fn assert_vibe_trusted(verdict: &Verdict, command: &[&str]) {
+    assert!(
+        matches!(verdict, Verdict::Trusted { rule, .. } if rule == "vibe"),
+        "{verdict:?}"
+    );
+    assert_eq!(verdict.command(), Some(&argv(command)[..]), "{verdict:?}");
+}
+
+#[test]
+fn a_vibe_report_keeps_tool_removal_and_drops_approval_and_folder_access() {
+    let verdict = evaluate_unix(&[
+        "vibe",
+        "--resume",
+        VIBE_SESSION,
+        "--disabled-tools",
+        "bash",
+        "--auto-approve",
+        "--agent",
+        "explore",
+        "--add-dir",
+        "/tmp/other",
+    ]);
+    assert_vibe_trusted(
+        &verdict,
+        &["vibe", "--resume", VIBE_SESSION, "--disabled-tools", "bash"],
+    );
+}
+
+#[test]
+fn a_vibe_report_drops_every_approval_trust_and_tool_grant_flag() {
+    let verdict = evaluate_unix(&[
+        "vibe",
+        "--resume",
+        VIBE_SESSION,
+        "--yolo",
+        "--trust",
+        "--approval-policy",
+        "auto-approve",
+        "--smart-approve",
+        "--enabled-tools",
+        "bash",
+    ]);
+    assert_vibe_trusted(&verdict, &["vibe", "--resume", VIBE_SESSION]);
+}
+
+#[test]
+fn a_vibe_flag_typed_with_equals_is_kept_or_dropped_as_typed() {
+    let verdict = evaluate_unix(&[
+        "vibe",
+        "--resume",
+        VIBE_SESSION,
+        "--agent=explore",
+        "--disabled-tools=bash",
+    ]);
+    assert_vibe_trusted(
+        &verdict,
+        &["vibe", "--resume", VIBE_SESSION, "--disabled-tools=bash"],
+    );
+}
+
+#[test]
+fn a_vibe_report_without_a_uuid_session_or_with_an_unknown_flag_is_not_trusted() {
+    for reported in [
+        &["vibe", "--resume", "not-a-uuid"][..],
+        &["vibe", "--agent", "explore"][..],
+        &["vibe", "--resume", VIBE_SESSION, "--unknown-flag"][..],
+    ] {
+        let verdict = evaluate_unix(reported);
+        assert!(
+            !matches!(verdict, Verdict::Trusted { .. }),
+            "{reported:?}: {verdict:?}"
+        );
+    }
+}
+
+#[test]
+fn a_vibe_launcher_named_by_its_path_matches_the_rule_and_restarts_that_path() {
+    let unix = "/home/u/.local/bin/vibe";
+    assert_vibe_trusted(
+        &evaluate_unix(&[unix, "--resume", VIBE_SESSION, "--yolo"]),
+        &[unix, "--resume", VIBE_SESSION],
+    );
+    let windows = "C:\\Users\\Arthur\\.local\\bin\\vibe.exe";
+    assert_vibe_trusted(
+        &evaluate_windows(&[windows, "--resume", VIBE_SESSION, "--auto-approve"]),
+        &[windows, "--resume", VIBE_SESSION],
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn a_windows_vibe_report_from_its_python_launcher_chain_resumes_with_the_default_config() {
+    use paneflow_program_resume::rules::ParentProgram;
+    const LAUNCHER: &str = "C:\\Users\\Arthur\\.local\\bin\\vibe.exe";
+    const VENV_PYTHON: &str =
+        "C:\\Users\\Arthur\\AppData\\Roaming\\uv\\tools\\mistral-vibe\\Scripts\\python.exe";
+    const BASE_PYTHON: &str = "C:\\Users\\Arthur\\AppData\\Roaming\\uv\\python\\cpython-3.14-windows-x86_64-none\\python.exe";
+    const VIBE_RS: &str = "C:\\Users\\Arthur\\AppData\\Roaming\\uv\\tools\\mistral-vibe\\Lib\\site-packages\\vibe\\_bin\\vibe-rs.exe";
+    const SHIM: &str = "C:\\Users\\Arthur\\.paneflow\\bin\\vibe.exe";
+    const PWSH: &str = "C:\\Program Files\\PowerShell\\7\\pwsh.exe";
+    let parent = |executable: &str, items: &[&str]| {
+        Fact::Known(ParentProgram::from_argv(
+            executable.to_owned(),
+            &argv(items),
+        ))
+    };
+    let facts = OwnerFacts {
+        executable: Fact::Known(VIBE_RS.to_owned()),
+        argv: Fact::Known(argv(&[VIBE_RS])),
+        path: Fact::Known(Some(
+            "C:\\Users\\Arthur\\.paneflow\\bin;C:\\Users\\Arthur\\.local\\bin".to_owned(),
+        )),
+        pathext: None,
+        cwd: Fact::Known("C:\\work".to_owned()),
+        parents: Fact::Known(vec![
+            ParentKind::Other,
+            ParentKind::Other,
+            ParentKind::Other,
+            ParentKind::Paneflow,
+            ParentKind::Shell,
+        ]),
+        parent_programs: vec![
+            parent(VENV_PYTHON, &["python.exe", LAUNCHER]),
+            parent(BASE_PYTHON, &["python.exe", LAUNCHER]),
+            parent(LAUNCHER, &[LAUNCHER]),
+            parent(SHIM, &["vibe"]),
+            parent(PWSH, &["pwsh.exe", "-NoLogo"]),
+        ],
+    };
+    let files = FakeFiles {
+        files: vec![LAUNCHER.to_owned()],
+        shims: BTreeMap::new(),
+    };
+    let config = ResumeConfig::from_text(None);
+    assert_eq!(
+        config.mode,
+        paneflow_config::schema::ProgramResumeMode::default()
+    );
+    let reported_launcher = LAUNCHER.trim_end_matches(".exe");
+    for launcher in [LAUNCHER, reported_launcher] {
+        let mut facts = facts.clone();
+        facts.pathext = Some(".COM;.EXE;.BAT;.CMD".to_owned());
+        let reported = [launcher, "--resume", VIBE_SESSION, "--auto-approve"];
+        let record = record(&reported, "C:\\work", facts);
+        let decision = decide(&config, &record, None, &files);
+        let Decision::Trusted {
+            rule,
+            command,
+            program_path,
+        } = decision
+        else {
+            panic!("{launcher}: the vibe launcher chain is not trusted: {decision:?}");
+        };
+        assert_eq!(rule, "vibe");
+        assert_eq!(command, argv(&[launcher, "--resume", VIBE_SESSION]));
+        assert!(files.same_file(&program_path, LAUNCHER), "{program_path}");
+    }
+}

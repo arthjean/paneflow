@@ -646,3 +646,34 @@ fn the_install_folder_follows_the_real_file_of_a_linked_launcher() {
         Err(UntrustedReason::ProgramDiffers)
     );
 }
+
+#[test]
+fn an_absolute_windows_path_without_an_extension_resolves_through_the_recorded_pathext() {
+    let files = Files::with(&[VIBE_LAUNCHER]);
+    let mut owner = windows_vibe_chain();
+    owner.pathext = Some(".COM;.EXE;.BAT;.CMD".to_owned());
+    let reported = VIBE_LAUNCHER.trim_end_matches(".exe");
+    let resolved = resolve_program(reported, &owner, PathStyle::Windows, &files).unwrap();
+    assert!(same(&resolved, VIBE_LAUNCHER), "{resolved}");
+    let checked = check_program(reported, &owner, PathStyle::Windows, &files, &[]).unwrap();
+    assert!(same(&checked.program_path, VIBE_LAUNCHER), "{checked:?}");
+    assert_eq!(
+        resolve_program(
+            "C:\\Users\\Arthur\\.local\\bin\\missing",
+            &owner,
+            PathStyle::Windows,
+            &files
+        ),
+        Err(UntrustedReason::ProgramNotFound)
+    );
+}
+
+#[test]
+fn an_absolute_unix_path_is_resolved_only_as_written() {
+    let files = Files::with(&["/opt/x/bin/x.exe"]);
+    let owner = facts("/opt/x/bin/x.exe", "/usr/bin", "/home/u");
+    assert_eq!(
+        resolve_program("/opt/x/bin/x", &owner, PathStyle::Unix, &files),
+        Err(UntrustedReason::ProgramNotFound)
+    );
+}

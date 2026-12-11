@@ -22,7 +22,57 @@ pub struct RuntimeDisplay {
     pub badge_logo: Option<u32>,
     pub badge_icon: Option<RuntimeBadgeIcon>,
     pub visibility_config_key: &'static str,
-    pub status_since: Option<&'static str>,
+    pub status_since: RuntimeStatusSince,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RuntimeStatusSince {
+    Unknown,
+    Everywhere(&'static str),
+    PerPlatform {
+        linux: Option<&'static str>,
+        macos: Option<&'static str>,
+        windows: Option<&'static str>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RuntimeStatusSupport {
+    Unknown,
+    Since(&'static str),
+    NotReported,
+}
+
+impl RuntimeStatusSince {
+    pub fn on(self, platform: RuntimePlatform) -> RuntimeStatusSupport {
+        match self {
+            Self::Unknown => RuntimeStatusSupport::Unknown,
+            Self::Everywhere(version) => RuntimeStatusSupport::Since(version),
+            Self::PerPlatform {
+                linux,
+                macos,
+                windows,
+            } => match platform {
+                RuntimePlatform::Linux => linux,
+                RuntimePlatform::Macos => macos,
+                RuntimePlatform::Windows => windows,
+            }
+            .map_or(
+                RuntimeStatusSupport::NotReported,
+                RuntimeStatusSupport::Since,
+            ),
+        }
+    }
+}
+
+impl RuntimePlatform {
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::Linux => "Linux",
+            Self::Macos => "macOS",
+            Self::Windows => "Windows",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -295,8 +345,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn catalog_has_fourteen_complete_runtime_packages() {
-        assert_eq!(RUNTIMES.len(), 14);
+    fn catalog_has_fifteen_complete_runtime_packages() {
+        assert_eq!(RUNTIMES.len(), 15);
         for runtime in RUNTIMES {
             assert!(
                 !runtime.detection.command_aliases.is_empty(),
@@ -351,17 +401,64 @@ mod tests {
     }
 
     #[test]
+    fn a_status_version_per_platform_reports_only_the_platforms_it_names() {
+        let table = RuntimeStatusSince::PerPlatform {
+            linux: Some("3.0.0"),
+            macos: Some("3.0.0"),
+            windows: None,
+        };
+        assert_eq!(
+            table.on(RuntimePlatform::Linux),
+            RuntimeStatusSupport::Since("3.0.0")
+        );
+        assert_eq!(
+            table.on(RuntimePlatform::Macos),
+            RuntimeStatusSupport::Since("3.0.0")
+        );
+        assert_eq!(
+            table.on(RuntimePlatform::Windows),
+            RuntimeStatusSupport::NotReported
+        );
+        for platform in [
+            RuntimePlatform::Linux,
+            RuntimePlatform::Macos,
+            RuntimePlatform::Windows,
+        ] {
+            assert_eq!(
+                RuntimeStatusSince::Everywhere("0.0.14").on(platform),
+                RuntimeStatusSupport::Since("0.0.14")
+            );
+            assert_eq!(
+                RuntimeStatusSince::Unknown.on(platform),
+                RuntimeStatusSupport::Unknown
+            );
+        }
+    }
+
+    #[test]
     fn claude_code_names_the_version_that_reports_osc_7501_and_no_version_is_invented() {
         let claude = runtime_by_slug("claude-code").expect("claude");
-        assert_eq!(claude.display.status_since, Some("2.1.295"));
+        assert_eq!(
+            claude.display.status_since,
+            RuntimeStatusSince::Everywhere("2.1.295")
+        );
         let antigravity = runtime_by_slug("antigravity").expect("antigravity");
-        assert_eq!(antigravity.display.status_since, Some("1.5.25"));
+        assert_eq!(
+            antigravity.display.status_since,
+            RuntimeStatusSince::Everywhere("1.5.25")
+        );
         let codex = runtime_by_slug("codex").expect("codex");
-        assert_eq!(codex.display.status_since, None);
+        assert_eq!(codex.display.status_since, RuntimeStatusSince::Unknown);
         let fx = runtime_by_slug("fx").expect("fx");
-        assert_eq!(fx.display.status_since, Some("0.0.14"));
+        assert_eq!(
+            fx.display.status_since,
+            RuntimeStatusSince::Everywhere("0.0.14")
+        );
         let opencode = runtime_by_slug("opencode").expect("opencode");
-        assert_eq!(opencode.display.status_since, Some("2.1.0"));
+        assert_eq!(
+            opencode.display.status_since,
+            RuntimeStatusSince::Everywhere("2.1.0")
+        );
         assert!(fx
             .integration
             .summary
@@ -502,6 +599,62 @@ mod tests {
     }
 
     #[test]
+    fn mistral_vibe_resumes_its_reports_natively_and_names_its_launcher_handoff() {
+        let vibe = runtime_by_slug("vibe").expect("vibe");
+        assert_eq!(vibe.id, "ai.mistral.vibe");
+        assert_eq!(vibe.label, "Mistral Vibe");
+        assert_eq!(vibe.display.order, 7);
+        for platform in [
+            RuntimePlatform::Linux,
+            RuntimePlatform::Macos,
+            RuntimePlatform::Windows,
+        ] {
+            assert!(vibe.supports(platform), "{platform:?}");
+        }
+        assert_eq!(vibe.detection.command_aliases, &["vibe"]);
+        assert_eq!(vibe.detection.process_aliases, &["vibe", "vibe-rs"]);
+        assert_eq!(
+            runtime_by_process_alias("vibe-rs").map(|runtime| runtime.id),
+            Some(vibe.id)
+        );
+        assert!(vibe.has_launch_shim());
+        assert_eq!(vibe.integration.hook_adapter, RuntimeHookAdapter::None);
+        assert_eq!(vibe.integration.skills_dir, Some(RuntimeSkillsDir::Agents));
+        assert_eq!(
+            vibe.integration.program_resume,
+            Some(RuntimeProgramResume::Native)
+        );
+        assert_eq!(
+            vibe.display.status_since.on(RuntimePlatform::Linux),
+            RuntimeStatusSupport::Since("3.0.0")
+        );
+        assert_eq!(
+            vibe.display.status_since.on(RuntimePlatform::Macos),
+            RuntimeStatusSupport::Since("3.0.0")
+        );
+        assert_eq!(
+            vibe.display.status_since.on(RuntimePlatform::Windows),
+            RuntimeStatusSupport::NotReported
+        );
+        let resume = runtime_resume(vibe.id).expect("vibe resume");
+        assert_eq!(resume.session_argv, &["vibe", "--resume", "{session_id}"]);
+        assert_eq!(resume.continue_argv, None);
+        assert_eq!(resume.exec_into, &["vibe-rs"]);
+        let pattern = regex::Regex::new(resume.session_id_pattern).expect("pattern");
+        assert!(pattern.is_match("0f4b5995-1d01-4a39-9a41-0e025a6f0d88"));
+        for id in [
+            "0F4B5995-1D01-4A39-9A41-0E025A6F0D88",
+            "not-a-uuid",
+            "0f4b5995-1d01-4a39-9a41-0e025a6f0d8",
+        ] {
+            assert!(!pattern.is_match(id), "{id}");
+        }
+        assert_eq!(trust_specs("vibe").len(), 1);
+        assert!(keeps_program_resume_token("vibe"));
+        assert!(!keeps_program_resume_token("vibe-rs"));
+    }
+
+    #[test]
     fn opencode_resumes_its_reports_natively_and_continues_the_folder_otherwise() {
         let opencode = runtime_by_slug("opencode").expect("opencode");
         assert_eq!(
@@ -561,6 +714,7 @@ mod tests {
                 "opencode",
                 "grok",
                 "amp",
+                "vibe",
                 "gemini",
                 "github-copilot",
                 "antigravity"
@@ -619,6 +773,7 @@ mod tests {
                 "opencode",
                 "pi",
                 "grok",
+                "vibe",
                 "gemini",
                 "fx",
                 "antigravity"

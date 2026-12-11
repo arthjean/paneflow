@@ -1110,3 +1110,117 @@ fn a_fake_opencode_report_signed_with_another_token_stores_no_record() {
     );
     assert!(summary.resume_candidate.is_none());
 }
+
+const VIBE_SESSION: &str = "0f4b5995-1d01-4a39-9a41-0e025a6f0d88";
+
+struct FakeVibe {
+    _root: tempfile::TempDir,
+    launcher: String,
+    launched_as: PathBuf,
+}
+
+fn install_fake_vibe(bench: &Bench, inside_root: bool) -> FakeVibe {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path().join("root");
+    let bin = root.join("bin");
+    let binary_dir = if inside_root {
+        root.join("lib")
+            .join("python3.14")
+            .join("site-packages")
+            .join("vibe")
+            .join("_bin")
+    } else {
+        scratch.path().join("elsewhere")
+    };
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::create_dir_all(&binary_dir).unwrap();
+    let binary = binary_dir.join("vibe-rs");
+    copy_executable(
+        Path::new(env!("CARGO_BIN_EXE_paneflow-session-fixture")),
+        &binary,
+    );
+    let launched_as = bench.work.join("launcher.argv0");
+    let launcher = bin.join("vibe");
+    std::fs::write(
+        &launcher,
+        format!(
+            "#!/bin/bash\nprintf '%s' \"$0\" > '{}'\nexec -a vibe '{}' \"$@\"\n",
+            launched_as.display(),
+            binary.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755)).unwrap();
+    FakeVibe {
+        launcher: launcher.display().to_string(),
+        launched_as,
+        _root: scratch,
+    }
+}
+
+fn report_through_the_fake_vibe(bench: &Bench, vibe: &FakeVibe) -> (SessionId, RecordId) {
+    let session = bench.create("/bin/bash", &[]);
+    let reported = [vibe.launcher.as_str(), "--resume", VIBE_SESSION];
+    bench.type_line(
+        &session,
+        &format!(
+            "'{}' resume-report 'cwd:{}' 'report:{}'",
+            vibe.launcher,
+            bench.work.display(),
+            reported.join(",")
+        ),
+    );
+    let manifest = manifest_path(bench.home.path(), &session);
+    let record = wait_for("the vibe record reaching the manifest", || {
+        read_manifest(&manifest)
+            .ok()?
+            .program_resume
+            .records()
+            .first()
+            .map(|record| record.id)
+    });
+    let stored = bench.summary(&session).manifest.program_resume.records()[0].clone();
+    assert_eq!(stored.argv, reported);
+    assert_eq!(cmdline_of(stored.owner.pid)[..2], ["vibe", "resume-report"]);
+    std::fs::remove_file(&vibe.launched_as).unwrap();
+    (session, record)
+}
+
+#[test]
+fn a_killed_host_restarts_a_fake_vibe_launcher_that_execs_its_binary_inside_its_install_folder() {
+    let mut bench = Bench::new();
+    let vibe = install_fake_vibe(&bench, true);
+    let (session, record) = report_through_the_fake_vibe(&bench, &vibe);
+
+    let restarted = bench.lose_and_resume(&session, record);
+    let attempt = restarted.resume_attempt.expect("a resume attempt");
+    assert_eq!(attempt.outcome, AttemptOutcome::Prepared, "{attempt:?}");
+    assert_eq!(attempt.reason, None, "{attempt:?}");
+    let (dump, pid) = bench.dump();
+    assert_eq!(
+        dump,
+        [
+            b"vibe".to_vec(),
+            b"--resume".to_vec(),
+            VIBE_SESSION.as_bytes().to_vec()
+        ]
+    );
+    assert_eq!(cmdline_of(pid), ["vibe", "--resume", VIBE_SESSION]);
+    assert_eq!(
+        std::fs::read_to_string(&vibe.launched_as).unwrap(),
+        vibe.launcher
+    );
+}
+
+#[test]
+fn a_fake_vibe_binary_outside_its_launcher_install_folder_is_untrusted_and_nothing_runs() {
+    let mut bench = Bench::new();
+    let vibe = install_fake_vibe(&bench, false);
+    let (session, record) = report_through_the_fake_vibe(&bench, &vibe);
+
+    let restarted = bench.lose_and_resume(&session, record);
+    refused_with(&restarted, "program_differs");
+    assert_plain_shell_in(&bench, &session, &bench.work);
+    assert!(!vibe.launched_as.exists());
+}

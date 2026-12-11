@@ -176,11 +176,10 @@ fn resolve(
         return Err(UntrustedReason::LaunchUnreadable);
     }
     if style.is_absolute(program) {
-        return if files.is_file(program) {
-            Ok(program.to_owned())
-        } else {
-            Err(UntrustedReason::ProgramNotFound)
-        };
+        return candidate_names(program, style, facts.pathext.as_deref())
+            .into_iter()
+            .find(|candidate| files.is_file(candidate))
+            .ok_or(UntrustedReason::ProgramNotFound);
     }
     if !style.is_bare_name(program) {
         return Err(UntrustedReason::ProgramNotFound);

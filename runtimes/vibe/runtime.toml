@@ -1,0 +1,48 @@
+schema_version = 1
+id = "ai.mistral.vibe"
+slug = "vibe"
+label = "Mistral Vibe"
+platforms = ["linux", "macos", "windows"]
+
+[display]
+order = 7
+icon_asset_path = "agents/vibe.svg"
+icon_multicolor = false
+visibility_config_key = "vibe_button_visible"
+status_since = { linux = "3.0.0", macos = "3.0.0" }
+
+[detection]
+command_aliases = ["vibe"]
+process_aliases = ["vibe", "vibe-rs"]
+script_path_signatures = []
+
+[environment]
+strip_inherited = []
+
+[integration]
+summary = "Paneflow shows Mistral Vibe's turn status from the OSC 7501 reports vibe sends on Linux and macOS, and resumes its exact session from vibe's OSC 7577 report."
+hook_adapter = "none"
+skills_dir = "agents"
+program_resume = "native"
+
+[resume]
+session_argv = ["vibe", "--resume", "{session_id}"]
+session_id_pattern = '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+exec_into = ["vibe-rs"]
+
+[[resume.trust]]
+command = ["vibe", "--resume", { match = "uuid" }]
+
+[resume.trust.flags]
+"--disabled-tools" = { action = "keep", values = 1 }
+"--agent" = { action = "drop", values = 1 }
+"--approval-policy" = { action = "drop", values = 1 }
+"--enabled-tools" = { action = "drop", values = 1 }
+"--add-dir" = { action = "drop", values = 1 }
+"--smart-approve" = { action = "drop" }
+"--auto-approve" = { action = "drop", aliases = ["--yolo"] }
+"--trust" = { action = "drop" }
+
+[[suggested_presets]]
+id = "vibe"
+command = "vibe"

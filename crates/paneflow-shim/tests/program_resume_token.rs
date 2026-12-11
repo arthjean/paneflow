@@ -144,3 +144,9 @@ fn a_hook_reported_agent_keeps_the_token_for_its_hooks() {
     let fixture = Fixture::new(&["agy"]).real("agy", &token_dump("agy"));
     assert_eq!(fixture.run("agy").trim(), format!("agy<{TOKEN}>"));
 }
+
+#[test]
+fn vibe_reports_natively_and_keeps_the_token() {
+    let fixture = Fixture::new(&["vibe"]).real("vibe", &token_dump("vibe"));
+    assert_eq!(fixture.run("vibe").trim(), format!("vibe<{TOKEN}>"));
+}

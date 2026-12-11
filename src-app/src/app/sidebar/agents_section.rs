@@ -517,12 +517,24 @@ fn agents_resize_ceiling(natural: f32, available: f32) -> f32 {
 }
 
 pub(super) fn no_status_tooltip(tool: TerminalAgent) -> String {
-    match tool.runtime().display.status_since {
-        Some(version) => format!(
-            "No OSC 7501 status received. {} reports it from version {version}.",
-            tool.display_name()
+    no_status_tooltip_on(tool, paneflow_agent_config::current_platform())
+}
+
+fn no_status_tooltip_on(
+    tool: TerminalAgent,
+    platform: paneflow_agent_config::RuntimePlatform,
+) -> String {
+    use paneflow_agent_config::RuntimeStatusSupport;
+    let label = tool.display_name();
+    match tool.runtime().display.status_since.on(platform) {
+        RuntimeStatusSupport::Since(version) => {
+            format!("No OSC 7501 status received. {label} reports it from version {version}.")
+        }
+        RuntimeStatusSupport::NotReported => format!(
+            "{label} does not report its status on {}.",
+            platform.display_name()
         ),
-        None => format!("No OSC 7501 status received from {}.", tool.display_name()),
+        RuntimeStatusSupport::Unknown => format!("No OSC 7501 status received from {label}."),
     }
 }
 
@@ -1663,6 +1675,33 @@ mod tests {
         assert!(36. + agents_content_height(&groups) + 4. > 330.);
         assert_eq!(agents_section_height(&groups, false, None), 330.);
         assert_eq!(agents_section_height(&groups, true, None), 36.);
+    }
+
+    #[test]
+    fn the_no_status_tooltip_says_when_an_agent_never_reports_on_this_platform() {
+        use paneflow_agent_config::RuntimePlatform;
+        let vibe = TerminalAgent::from_binary("vibe").expect("vibe runtime");
+        assert_eq!(
+            no_status_tooltip_on(vibe, RuntimePlatform::Windows),
+            "Mistral Vibe does not report its status on Windows."
+        );
+        for platform in [RuntimePlatform::Linux, RuntimePlatform::Macos] {
+            assert_eq!(
+                no_status_tooltip_on(vibe, platform),
+                "No OSC 7501 status received. Mistral Vibe reports it from version 3.0.0."
+            );
+        }
+        let fx = TerminalAgent::from_binary("fx").expect("fx runtime");
+        for platform in [
+            RuntimePlatform::Linux,
+            RuntimePlatform::Macos,
+            RuntimePlatform::Windows,
+        ] {
+            assert_eq!(
+                no_status_tooltip_on(fx, platform),
+                "No OSC 7501 status received. fx reports it from version 0.0.14."
+            );
+        }
     }
 
     #[test]

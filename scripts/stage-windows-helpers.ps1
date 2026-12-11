@@ -30,6 +30,7 @@ foreach ($name in @(
   'hermes.exe',
   'grok.exe',
   'amp.exe',
+  'vibe.exe',
   'gemini.exe',
   'copilot.exe',
   'droid.exe',

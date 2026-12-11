@@ -108,3 +108,15 @@ fn a_real_binary_behind_two_helper_dirs_is_the_one_that_runs() {
         "real-claude --version"
     );
 }
+
+#[test]
+fn a_vibe_shim_without_a_real_vibe_on_path_fails_with_127_and_starts_nothing() {
+    let root = tempfile::TempDir::new().unwrap();
+    let shim = root.path().join(format!("vibe{EXE}"));
+    std::fs::copy(SHIM, &shim).unwrap();
+
+    let (code, stderr, _) = run(&shim, &[root.path()]);
+
+    assert_eq!(code, Some(127), "{stderr}");
+    assert!(stderr.contains("'vibe'"), "{stderr}");
+}

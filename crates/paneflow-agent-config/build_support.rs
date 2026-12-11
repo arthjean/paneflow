@@ -26,7 +26,7 @@ pub struct Descriptor {
     pub suggested_presets: Vec<SuggestedPreset>,
 }
 
-#[derive(Debug, Clone, Copy, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Platform {
     Linux,
@@ -50,7 +50,35 @@ pub struct Display {
     #[serde(default)]
     pub badge_icon_dark: Option<String>,
     pub visibility_config_key: String,
-    pub status_since: Option<String>,
+    pub status_since: Option<StatusSince>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+pub enum StatusSince {
+    Everywhere(String),
+    PerPlatform(StatusSinceTable),
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StatusSinceTable {
+    #[serde(default)]
+    pub linux: Option<String>,
+    #[serde(default)]
+    pub macos: Option<String>,
+    #[serde(default)]
+    pub windows: Option<String>,
+}
+
+impl StatusSinceTable {
+    fn entries(&self) -> [(Platform, Option<&str>); 3] {
+        [
+            (Platform::Linux, self.linux.as_deref()),
+            (Platform::Macos, self.macos.as_deref()),
+            (Platform::Windows, self.windows.as_deref()),
+        ]
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -521,16 +549,36 @@ fn validate(descriptors: &[LocatedDescriptor]) -> Result<(), String> {
                 ));
             }
         }
-        if runtime
-            .display
-            .status_since
-            .as_deref()
-            .is_some_and(|version| !is_release_version(version))
-        {
-            errors.push(format!(
-                "{}: display.status_since must be a X.Y.Z version or omitted",
-                path.display()
-            ));
+        match &runtime.display.status_since {
+            None => {}
+            Some(StatusSince::Everywhere(version)) => {
+                if !is_release_version(version) {
+                    errors.push(format!(
+                        "{}: display.status_since must be a X.Y.Z version, a table of X.Y.Z versions per platform, or omitted",
+                        path.display()
+                    ));
+                }
+            }
+            Some(StatusSince::PerPlatform(table)) => {
+                for (platform, version) in table.entries() {
+                    let Some(version) = version else {
+                        continue;
+                    };
+                    let name = platform_key(platform);
+                    if !runtime.platforms.contains(&platform) {
+                        errors.push(format!(
+                            "{}: display.status_since.{name} names a platform that platforms does not list",
+                            path.display()
+                        ));
+                    }
+                    if !is_release_version(version) {
+                        errors.push(format!(
+                            "{}: display.status_since.{name} must be a X.Y.Z version",
+                            path.display()
+                        ));
+                    }
+                }
+            }
         }
         if !runtime.display.icon_asset_path.starts_with("icons/")
             && !runtime.display.icon_asset_path.starts_with("agents/")
@@ -1149,6 +1197,29 @@ fn is_status_app(value: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
 }
 
+fn platform_key(platform: Platform) -> &'static str {
+    match platform {
+        Platform::Linux => "linux",
+        Platform::Macos => "macos",
+        Platform::Windows => "windows",
+    }
+}
+
+fn status_since(value: Option<&StatusSince>) -> String {
+    match value {
+        None => "RuntimeStatusSince::Unknown".to_string(),
+        Some(StatusSince::Everywhere(version)) => {
+            format!("RuntimeStatusSince::Everywhere({version:?})")
+        }
+        Some(StatusSince::PerPlatform(table)) => format!(
+            "RuntimeStatusSince::PerPlatform {{ linux: {}, macos: {}, windows: {} }}",
+            option_string(table.linux.as_deref()),
+            option_string(table.macos.as_deref()),
+            option_string(table.windows.as_deref())
+        ),
+    }
+}
+
 fn is_release_version(value: &str) -> bool {
     let parts: Vec<&str> = value.split('.').collect();
     parts.len() == 3
@@ -1217,7 +1288,7 @@ pub fn generate_catalog(descriptors: &[LocatedDescriptor]) -> Result<String, Str
             runtime.display.icon_asset_path,
             runtime.display.icon_multicolor,
             runtime.display.visibility_config_key,
-            option_string(runtime.display.status_since.as_deref())
+            status_since(runtime.display.status_since.as_ref())
         ));
         output.push_str(&format!(
             "detection: RuntimeDetection {{ command_aliases: &{}, process_aliases: &{}, script_path_signatures: &{}, status_app: {} }},\n",
@@ -1977,13 +2048,13 @@ command = "{alias}"
         let generated = generate_catalog(&descriptors).unwrap();
         assert!(
             generated.contains(
-                "visibility_config_key: \"alpha_button_visible\", status_since: Some(\"2.1.295\")"
+                "visibility_config_key: \"alpha_button_visible\", status_since: RuntimeStatusSince::Everywhere(\"2.1.295\")"
             ),
             "{generated}"
         );
         assert!(
             generated
-                .contains("visibility_config_key: \"beta_button_visible\", status_since: None"),
+                .contains("visibility_config_key: \"beta_button_visible\", status_since: RuntimeStatusSince::Unknown"),
             "{generated}"
         );
     }
@@ -2064,6 +2135,79 @@ command = "{alias}"
             assert!(error.contains("alpha"), "{invalid}: {error}");
             assert!(error.contains("runtime.toml"), "{invalid}: {error}");
             assert!(error.contains("display.status_since"), "{invalid}: {error}");
+        }
+    }
+
+    fn with_status_since(platforms: &str, value: &str) -> String {
+        descriptor("alpha", "com.example.alpha", "alpha")
+            .replace(
+                "platforms = [\"linux\"]",
+                &format!("platforms = {platforms}"),
+            )
+            .replace(
+                "visibility_config_key = \"alpha_button_visible\"",
+                &format!(
+                    "visibility_config_key = \"alpha_button_visible\"\nstatus_since = {value}"
+                ),
+            )
+    }
+
+    #[test]
+    fn a_status_since_table_generates_one_version_per_listed_platform() {
+        let temp = tempfile::TempDir::new().unwrap();
+        write_runtime(
+            temp.path(),
+            "alpha",
+            &with_status_since(
+                "[\"linux\", \"macos\", \"windows\"]",
+                "{ linux = \"3.0.0\", macos = \"3.0.0\" }",
+            ),
+        );
+        let descriptors = discover_and_validate(temp.path()).unwrap();
+        let generated = generate_catalog(&descriptors).unwrap();
+        assert!(
+            generated.contains(
+                "status_since: RuntimeStatusSince::PerPlatform { linux: Some(\"3.0.0\"), macos: Some(\"3.0.0\"), windows: None }"
+            ),
+            "{generated}"
+        );
+    }
+
+    #[test]
+    fn a_status_since_table_naming_an_unlisted_platform_fails_naming_the_runtime_and_the_key() {
+        let temp = tempfile::TempDir::new().unwrap();
+        write_runtime(
+            temp.path(),
+            "alpha",
+            &with_status_since("[\"linux\"]", "{ linux = \"3.0.0\", windows = \"3.0.0\" }"),
+        );
+        let error = discover_and_validate(temp.path()).unwrap_err();
+        assert!(error.contains("alpha"), "{error}");
+        assert!(error.contains("runtime.toml"), "{error}");
+        assert!(error.contains("display.status_since.windows"), "{error}");
+        assert!(!error.contains("display.status_since.linux"), "{error}");
+    }
+
+    #[test]
+    fn a_status_since_table_value_that_is_not_a_release_version_fails_naming_the_runtime_and_the_key(
+    ) {
+        for invalid in ["3.0", "v3.0.0", "3.0.0-rc1", "latest"] {
+            let temp = tempfile::TempDir::new().unwrap();
+            write_runtime(
+                temp.path(),
+                "alpha",
+                &with_status_since(
+                    "[\"linux\", \"macos\"]",
+                    &format!("{{ linux = \"3.0.0\", macos = \"{invalid}\" }}"),
+                ),
+            );
+            let error = discover_and_validate(temp.path()).unwrap_err();
+            assert!(error.contains("alpha"), "{invalid}: {error}");
+            assert!(error.contains("runtime.toml"), "{invalid}: {error}");
+            assert!(
+                error.contains("display.status_since.macos"),
+                "{invalid}: {error}"
+            );
         }
     }
 
