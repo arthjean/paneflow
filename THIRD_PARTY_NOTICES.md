@@ -73,7 +73,8 @@ SVG file directly under `icons/` and under `caption/`, `dock/`, `menu/`,
 `workspace/`, except the brand and agent marks (`brand-*.svg`,
 `claude-color.svg`, `codex.svg`, `editor-*.svg`, `hermesagent.svg`,
 `opencode-color.svg`, `pi-coding-agent.svg`, `menu/vscode.svg`,
-`menu/webstorm.svg`), the app icon `paneflow-app-icon.svg`, the spinner
+`menu/webstorm.svg`), the app icons `paneflow-app-icon.svg` and
+`paneflow-app-icon-large.svg`, the spinner
 `comet.svg`, and `filter-circle.svg` and `filter-circle-outline.svg`, which
 are Paneflow's own drawings in the Lucide style. Lucide derives some of its
 icons from Feather (https://feathericons.com), and those also carry the

@@ -17,55 +17,32 @@ commit the regenerated outputs under `assets/icons/`, `assets/PaneFlow.icns`,
 | `paneflow-icon-1024-simplified.png` | no | Portable artwork for sizes <= 128, used wherever the portable master is: the runtime icon is its 128 px render. |
 | `paneflow-icon-template-1024.png` | no | macOS menubar Template image. Pure black silhouette on alpha, no chrome, no fill. AppKit applies the system tint at runtime. |
 
-## The Windows icon
+## The mouse icon
 
-Windows installs its own icon: the Paneflow mark with no tile, a tall pane
-joined to the top right pane and a separate smoked gray pane below them, in
-prismatic glass on a transparent canvas, the mark spanning about 87% of it. A
-Windows app icon carries no plate, so the mark stands alone in the taskbar.
-`paneflow-icon-windows-1024.png` is a 1024 px render of
-`paneflow-windows-glass-joined-graphite-prism.svg` from the private
-`pf-icons-library` repository. It has no simplified master: its flat glass
-panes survive the reduction to 16 px.
+Every platform installs the same mark: a mouse head with a small left ear, a
+large right ear and a hollow eye, in soft 3D, painted with one concentric
+gradient lit peach at the top right of the large ear and cooling through
+coral, pink and lavender to periwinkle at the snout (the "Lavande pêche"
+palette, taken from the sky of the paneflow.dev hero). It is a raster
+illustration with no vector source. Its 1254 px original was cropped to the
+mark, its alpha raised so the body is fully opaque (the render left it at
+253), and centered on a transparent square.
 
-## The Linux icon
+| Master | Content |
+|---|---|
+| `paneflow-icon-1024.png` | The mark full-bleed (1020 px of 1024). The script insets it to 83.33% for the runtime icon. |
+| `paneflow-icon-linux-1024.png` | The same file. The script applies the 87.5% keyline: GNOME draws free-form app icons, so the mark carries no plate. |
+| `paneflow-icon-windows-1024.png` | The mark spanning 87% of a transparent canvas, emitted with no inset. A Windows app icon carries no plate. |
+| `paneflow-icon-macos-1024.png` | The mark at 74% on an opaque white tile that fades to `#f3eefc` at the bottom. macOS draws every app icon on a plate, and the ICNS cuts the tile with its rounded mask. |
 
-Linux installs the same glass mark on a plate: the two prismatic panes and the
-smoked gray pane with their colored halos, on a dark tile lit violet at the top
-right and night blue at the bottom left. `paneflow-icon-linux-1024.png` is the
-tile of `paneflow-macos-glass-mesh-graphite-glow.svg` from the private
-`pf-icons-library` repository, rendered full-bleed with headless Chrome (its
-`viewBox` cropped to the tile, `100 100 824 824`, so the tile spans 2 to 1021
-px of the canvas), because the source relies on SVG filters. It has no
-simplified master: its flat glass panes survive the reduction to 16 px.
+No master has a simplified twin: the mark has no fine detail, and its eye
+still reads at 16 px.
 
-## The macOS icon
-
-macOS installs the Linux icon: `paneflow-icon-macos-1024.png` is the same file
-as `paneflow-icon-linux-1024.png`. The two platforms differ only in how the
-script plates it, the 87.5% keyline on Linux and the 80.47% body under the
-rounded mask in the ICNS. It has no simplified master.
-
-The macOS mask cuts no pixel of the tile: its corners are rounder than the
-22.37% rounded rectangle `resize_macos_png` applies. Keep that property when
-changing the macOS artwork, or the mask trims its rim highlight.
-
-## The Duo icon
-
-The portable masters `paneflow-icon-1024.png` and
-`paneflow-icon-1024-simplified.png` still hold Duo, the previous installed
-icon: a screen in a brushed aluminum frame, split into a lit pane that carries
-a shell prompt and an empty pane drawn as a dotted outline. They feed only the
-embedded runtime icon `src-app/assets/icons/paneflow.png`. Duo is a raster
-illustration with no vector source, scaled so the frame spans 2 to 1021 px of
-the canvas.
-
-The screen is a dot matrix with a pitch of about 13 px at 1024. Below 256 px
-that pitch beats against the pixel grid and a Lanczos reduction shows wavy
-moire across the lit pane. The `-simplified` master is the same file with a
-Gaussian blur of 5.5 px inside the black bezel, which removes the dots and
-keeps the panes, the prompt and the frame sharp. `scripts/build-icons.sh`
-reads it for every output of 128 px or less.
+The title bar and the About dialog draw the mark from
+`src-app/assets/icons/paneflow-app-icon.svg` (a 48 px render, enough for the
+16 px glyph at 3x) and `paneflow-app-icon-large.svg` (a 256 px render inset
+to 80%, for the 80 px box). Each SVG only wraps its PNG as a base64 `<image>`,
+which resvg decodes, so the title bar keeps rasterizing at device pixels.
 
 ## Glass vector sources
 
@@ -200,7 +177,9 @@ Linux binaries, and every `*-linux-*.png` out of the Windows and macOS ones,
 which never read them.
 
 `duo-64.png`, `duo-96.png` and `duo-128.png` are the Settings preview of the
-Duo icon, downscaled from the simplified Duo master.
+Duo icon, downscaled from the simplified Duo master. That master and the
+portable Duo master left the repository when the mouse became the installed
+icon; git history keeps them.
 
 Render each SVG source at the size its name states, never from a larger
 render: a downscale breaks the pixel fit the size-specific drawings exist for.
@@ -245,7 +224,7 @@ neighbours on this machine actually render at:
 | Icon | Tile in a 64 px canvas | Body |
 |---|---|---|
 | Obsidian (`MacTahoe-dark/obsidian.svg`) | `56x56+4+4` | 87.5% |
-| Paneflow (this master) | `56x56+4+4` | 87.5% |
+| Glass, the previous master | `56x56+4+4` | 87.5% |
 | ChatGPT (`/usr/share/pixmaps/chatgpt.png`) | `~52x52+6+6` | 80.5% |
 
 Keep this master full-bleed. A pre-plated one would compound its own margin

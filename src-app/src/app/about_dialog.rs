@@ -254,7 +254,7 @@ impl PaneFlowApp {
             .pb(px(24.))
             .child(div().flex_none().size(APP_ICON_SIZE).child(
                 crate::device_svg::stretched_device_svg(
-                    crate::window_chrome::title_bar::APP_ICON,
+                    crate::window_chrome::title_bar::APP_ICON_LARGE,
                     gpui::size(1., 1.),
                 ),
             ))

@@ -695,10 +695,8 @@ impl Render for TitleBar {
 
 pub(crate) const MAIN_MENU_LABEL: &str = "Menu";
 pub(crate) const MAIN_MENU_ICON: &str = "icons/menu-01.svg";
-#[cfg(windows)]
-pub(crate) const APP_ICON: &str = "icons/paneflow-app-icon-windows.svg";
-#[cfg(not(windows))]
 pub(crate) const APP_ICON: &str = "icons/paneflow-app-icon.svg";
+pub(crate) const APP_ICON_LARGE: &str = "icons/paneflow-app-icon-large.svg";
 const ABOUT_LABEL: &str = "About Paneflow";
 
 fn title_bar_menu_trigger(
