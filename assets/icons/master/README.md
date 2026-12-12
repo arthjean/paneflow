@@ -38,11 +38,13 @@ mark, its alpha raised so the body is fully opaque (the render left it at
 No master has a simplified twin: the mark has no fine detail, and its eye
 still reads at 16 px.
 
-The title bar and the About dialog draw the mark from
-`src-app/assets/icons/paneflow-app-icon.svg` (a 48 px render, enough for the
-16 px glyph at 3x) and `paneflow-app-icon-large.svg` (a 256 px render inset
-to 80%, for the 80 px box). Each SVG only wraps its PNG as a base64 `<image>`,
-which resvg decodes, so the title bar keeps rasterizing at device pixels.
+The About dialog draws the mark from
+`src-app/assets/icons/paneflow-app-icon-large.svg`, a 256 px render inset to
+80% for its 80 px box, wrapped as a base64 `<image>` that resvg decodes. The
+title bar does not: its 16 px glyph, `src-app/assets/icons/paneflow-app-icon.svg`,
+is the tileless glass mark `paneflow-windows-glass-mesh-graphite-prism.svg`
+from the private `pf-icons-library` repository, copied as is, on every
+platform.
 
 ## Glass vector sources
 
