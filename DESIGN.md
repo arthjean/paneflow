@@ -340,7 +340,8 @@ theme load until it clears APCA Lc 45 against the selection background.
 | Tint | Dark | Light | Where |
 | --- | --- | --- | --- |
 | Pane tab active | `overlay_tint_color` at 0.16 | same | `sidebar_tab_active_background` |
-| Sidebar row hover and active, pane tab hover | `overlay_tint_color` at 0.10: an active sidebar tab or agent row rests in the hover color and does not change on hover | same | `sidebar_tab_hover_background`, through `sidebar_row_fills` in the sidebar |
+| Sidebar row hover and active, Classic pane tab hover | `overlay_tint_color` at 0.10: an active sidebar tab or agent row rests in the hover color and does not change on hover | same | `sidebar_tab_hover_background`, through `sidebar_row_fills` in the sidebar |
+| Rounded pane tab hover | `text_color` at 0.08 on the tab's own capsule, faded in over 80 ms ease-out cubic, on every tab, active included; the tab's icon gives way to Lucide `move` at 13 px in `text_color` while the pointer rests on it. Ported from Rex's pane header handle (`Pane__handle`) | same | `rounded_tab_hover_fill`, `move_glyph_on_hover` |
 | Tab icon card | title bar color blended with the active tint, then darkened 0.10 | darkened 0.05 | `sidebar_tab_icon_card_background` |
 | Menu item selected | `overlay_tint_color` at 0.10 | same | `select_item` |
 | Menu item hover | `overlay_tint_color` at 0.05 | same | `select_item` |

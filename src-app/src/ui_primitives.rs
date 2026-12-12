@@ -227,6 +227,19 @@ impl AnimatedHover {
         self
     }
 
+    #[cfg(test)]
+    pub(crate) fn background_at(mut self, progress: f32) -> Option<Hsla> {
+        if let Some(animator) = self.style_animator.as_ref() {
+            animator(&mut AnimatedStyle(self.element.style()), progress);
+        }
+        if let Some(animator) = self.element_animator.take() {
+            animator(&mut AnimatedElement(&mut self.element), progress);
+        }
+        match self.element.style().background.clone()? {
+            gpui::Fill::Color(background) => background.as_solid(),
+        }
+    }
+
     pub(crate) fn popup_trigger(element: Stateful<Div>, popup: gpui::accesskit::HasPopup) -> Self {
         AnimatedHover {
             element,

@@ -694,25 +694,76 @@ type TabCloseBuilder = Box<dyn FnOnce(f32) -> gpui::Stateful<gpui::Div>>;
 
 fn revealing_pane_tab(
     chip: gpui::Stateful<gpui::Div>,
-    active: bool,
     close: Option<TabCloseBuilder>,
 ) -> crate::ui_primitives::AnimatedHover {
     use crate::ui_primitives::AnimatedHoverExt as _;
-    let hover_bg = unified_tab_hover_background();
     chip.gap(px(0.))
         .animated_hover_element(move |chip, progress| {
-            if !active {
-                chip.style().bg(crate::ui_primitives::lerp_color(
-                    hover_bg.opacity(0.),
-                    hover_bg,
-                    progress,
-                ));
-            }
             if let Some(close) = close {
                 chip.extend([revealed_tab_close(close(progress), progress)]);
             }
         })
         .with_motion(CLOSE_REVEAL_MOTION, crate::ui_primitives::ease_out_cubic)
+}
+
+fn rounded_tab_hover_fill(
+    id: SharedString,
+    radius: Option<Pixels>,
+) -> crate::ui_primitives::AnimatedHover {
+    use crate::ui_primitives::AnimatedHoverExt as _;
+    let fill = Hsla {
+        a: ROUNDED_TAB_HOVER_FILL_ALPHA,
+        ..pane_colors().text_color
+    };
+    div()
+        .id(id)
+        .absolute()
+        .inset(px(-1.))
+        .map(|layer| match radius {
+            Some(radius) => layer.rounded(radius),
+            None => layer.rounded_full(),
+        })
+        .animated_hover_bg(fill.opacity(0.), fill)
+        .with_motion(
+            ROUNDED_TAB_HOVER_FILL_MOTION,
+            crate::ui_primitives::ease_out_cubic,
+        )
+}
+
+fn move_glyph_on_hover(icon: AnyElement, group: &SharedString, color: Hsla) -> AnyElement {
+    div()
+        .flex_none()
+        .relative()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_center()
+                .group_hover(group.clone(), |style| style.opacity(0.))
+                .child(icon),
+        )
+        .child(
+            div()
+                .debug_selector(|| PANE_TAB_MOVE_GLYPH.into())
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .opacity(0.)
+                .group_hover(group.clone(), |style| style.opacity(1.))
+                .child(
+                    svg()
+                        .size(px(MOVE_GLYPH_SIZE))
+                        .flex_none()
+                        .path(MOVE_GLYPH)
+                        .text_color(color),
+                ),
+        )
+        .into_any_element()
 }
 
 fn revealed_tab_close(close: gpui::Stateful<gpui::Div>, progress: f32) -> AnyElement {
@@ -738,6 +789,16 @@ pub(crate) fn tab_close_glyph_reveal(progress: f32) -> gpui::Transformation {
 }
 
 const CLOSE_REVEAL_MOTION: std::time::Duration = std::time::Duration::from_millis(150);
+
+const ROUNDED_TAB_HOVER_FILL_ALPHA: f32 = 0.08;
+
+const ROUNDED_TAB_HOVER_FILL_MOTION: std::time::Duration = std::time::Duration::from_millis(80);
+
+const MOVE_GLYPH: &str = "icons/move.svg";
+
+const MOVE_GLYPH_SIZE: f32 = 13.0;
+
+const PANE_TAB_MOVE_GLYPH: &str = "pane-tab-move-glyph";
 
 const CLOSE_REVEAL_START_SCALE: f32 = 0.5;
 
@@ -2254,7 +2315,9 @@ impl Pane {
             let chip_id = SharedString::from(format!("pane-{pane_id}-tab-{index}"));
             let chip = if unified {
                 let chip = if reveal_close {
+                    let fill_id = SharedString::from(format!("{chip_id}-hover-fill"));
                     unified_tab_frame(chip_id, group.clone(), chip_radius)
+                        .child(rounded_tab_hover_fill(fill_id, chip_radius))
                 } else {
                     unified_tab_chip(
                         chip_id,
@@ -2337,19 +2400,26 @@ impl Pane {
                     cx.stop_propagation();
                 }))
                 .delayed_tooltip(crate::ui_primitives::text_tooltip(full_title))
-                .child(match (unified, surface) {
-                    (true, PaneSurface::Terminal(terminal)) => div()
-                        .flex_none()
-                        .debug_selector(move || format!("pane-tab-badge-{index}"))
-                        .child(tab_badge(terminal.read(cx).terminal.detected_agent))
-                        .into_any_element(),
-                    (true, _) => unified_tab_icon(surface.kind_icon(), ui.text_muted_color),
-                    (false, _) => svg()
-                        .size(px(TAB_ICON_SIZE))
-                        .flex_none()
-                        .path(surface.kind_icon())
-                        .text_color(ui.text_muted_color)
-                        .into_any_element(),
+                .child({
+                    let icon = match (unified, surface) {
+                        (true, PaneSurface::Terminal(terminal)) => div()
+                            .flex_none()
+                            .debug_selector(move || format!("pane-tab-badge-{index}"))
+                            .child(tab_badge(terminal.read(cx).terminal.detected_agent))
+                            .into_any_element(),
+                        (true, _) => unified_tab_icon(surface.kind_icon(), ui.text_muted_color),
+                        (false, _) => svg()
+                            .size(px(TAB_ICON_SIZE))
+                            .flex_none()
+                            .path(surface.kind_icon())
+                            .text_color(ui.text_muted_color)
+                            .into_any_element(),
+                    };
+                    if reveal_close {
+                        move_glyph_on_hover(icon, &group, ui.text_color)
+                    } else {
+                        icon
+                    }
                 })
                 .children(fit.label.then(|| {
                     if unified {
@@ -2404,12 +2474,8 @@ impl Pane {
                     )
             });
             let chip = if reveal_close {
-                revealing_pane_tab(
-                    chip,
-                    active,
-                    close.map(|close| Box::new(close) as TabCloseBuilder),
-                )
-                .into_any_element()
+                revealing_pane_tab(chip, close.map(|close| Box::new(close) as TabCloseBuilder))
+                    .into_any_element()
             } else {
                 chip.children(close.map(|close| {
                     close(1.).when(!(unified && active), |button| {
@@ -3922,6 +3988,52 @@ mod tests {
     }
 
     #[test]
+    fn a_rounded_pane_tab_hovers_to_the_text_color_at_eight_percent_as_rex_does() {
+        use crate::ui_primitives::interface_style::{Shape, scoped};
+        let channels = |color: gpui::Hsla| {
+            let color = gpui::Rgba::from(color);
+            [color.r, color.g, color.b, color.a]
+        };
+        scoped(Shape::Rounded, || {
+            let text = crate::theme::active_palette().text_color;
+            let wanted = gpui::Hsla { a: 0.08, ..text };
+            for radius in [None, Some(gpui::px(6.))] {
+                let fill = || super::rounded_tab_hover_fill("fill".into(), radius);
+                let hovered = fill()
+                    .background_at(1.)
+                    .expect("a hovered tab paints a fill");
+                for (painted, wanted) in channels(hovered).into_iter().zip(channels(wanted)) {
+                    assert!(
+                        (painted - wanted).abs() < 1e-4,
+                        "hovered fill {hovered:?}, text_color at 0.08 {wanted:?}"
+                    );
+                }
+                let resting = fill()
+                    .background_at(0.)
+                    .expect("a resting tab keeps a fill");
+                assert_eq!(resting.a, 0., "a resting tab shows the bar through");
+            }
+        });
+    }
+
+    #[test]
+    fn the_move_glyph_a_hovered_rounded_tab_shows_is_lucide_move() {
+        let svg = <crate::assets::Assets as rust_embed::RustEmbed>::get(super::MOVE_GLYPH)
+            .expect("the move glyph is embedded");
+        let svg = String::from_utf8_lossy(&svg.data).into_owned();
+        for path in [
+            "M12 2v20",
+            "m15 19-3 3-3-3",
+            "m19 9 3 3-3 3",
+            "M2 12h20",
+            "m5 9-3 3 3 3",
+            "m9 5 3-3 3 3",
+        ] {
+            assert!(svg.contains(path), "move.svg lacks {path}");
+        }
+    }
+
+    #[test]
     fn the_pane_plus_is_a_named_button_that_reports_its_menu() {
         use crate::ui_primitives::AccessibleControlExt as _;
         use gpui::accesskit::{Action, Node, Role};
@@ -4016,7 +4128,6 @@ mod tests {
                     super::unified_tab_frame("chip".into(), "group".into(), None)
                         .debug_selector(|| "reveal-chip".into())
                         .child(div().w(px(60.)).h(px(12.))),
-                    false,
                     Some(Box::new(|progress| {
                         super::tab_close_button("close".into(), true, "zsh").child(
                             gpui::svg()
