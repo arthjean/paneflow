@@ -69,25 +69,25 @@ mod tests {
     #[test]
     fn installing_the_same_theme_twice_bumps_the_generation_once() {
         let _g = SERIAL_TEST_GUARD.lock().unwrap_or_else(|e| e.into_inner());
-        set_active_theme(Some("Basalt Shore"));
+        set_active_theme(Some("Tidepool"));
         let before = theme_generation();
-        set_active_theme(Some("Basalt Shore"));
+        set_active_theme(Some("Tidepool"));
         assert_eq!(theme_generation(), before);
-        set_active_theme(Some("Abyssal Trench"));
+        set_active_theme(Some("Lapis"));
         assert_eq!(theme_generation(), before + 1);
     }
 
     #[test]
     fn an_invalid_config_on_disk_never_changes_the_active_theme() {
         let _g = SERIAL_TEST_GUARD.lock().unwrap_or_else(|e| e.into_inner());
-        set_active_theme(Some("Abyssal Trench"));
+        set_active_theme(Some("Lapis"));
         let before = theme_generation();
         let dir = tempfile::tempdir().expect("config dir");
         let path = dir.path().join("paneflow.json");
         std::fs::write(&path, "{ \"theme\": ").expect("invalid config");
         let loaded = paneflow_config::loader::load_config_from_path(&path);
         assert_eq!(loaded.theme, None, "an invalid file loads as defaults");
-        assert!(active_palette() == resolve_theme_name(Some("Abyssal Trench")));
+        assert!(active_palette() == resolve_theme_name(Some("Lapis")));
         assert_eq!(theme_generation(), before);
     }
 

@@ -21,7 +21,7 @@ share a lineage, not a stylesheet.
 | --- | --- |
 | `DESIGN.md` | Visual thesis, tokens, geometry, motion, component contracts, states, validation gate |
 | `AGENTS.md` | Engineering gates, cross-platform rules, commit conventions, no-comment policy |
-| `src-app/src/theme/` | Concrete palette values for the 43 bundled themes |
+| `src-app/src/theme/` | Concrete palette values for the 33 bundled themes |
 | `src-app/src/ui_primitives.rs`, `src-app/src/settings/components.rs`, `src-app/src/app/constants.rs` | The shared primitives and constants every surface must consume |
 | [paneflow.dev/docs](https://paneflow.dev/docs) | User-facing vocabulary (Agents, Workspaces, Settings pages) |
 
@@ -291,9 +291,9 @@ consumer and is not carried.
 | `added_background_color`, `deleted_background_color` | Row washes in the diff for a theme that sets `own_diff_washes`; every other theme washes rows with the change color at 0.07 over `background` | added, deleted at 0.12 | `#2da44e`, `#cf222e` at 0.16 |
 | `added_word_color`, `deleted_word_color` | Word washes inside a changed diff row for a theme that sets `own_diff_washes` | added, deleted at 0.40 | `#2da44e`, `#cf222e` at 0.40 |
 
-The other 41 themes are the palettes Rex ships beside its defaults, read from
-the same binary (`src-app/src/theme/catalog.rs`): 14 light and 27 dark, named
-as Rex names them, in Rex's alphabetical order, each tagged with the
+The other 31 themes are palettes Rex ships beside its defaults, read from
+the same binary (`src-app/src/theme/catalog.rs`): 8 light and 23 dark, each
+under a Paneflow name of its own, in alphabetical order, and tagged with the
 appearance Rex files it under. Each takes every key its Rex file sets; what a
 file leaves out comes from the Default of its appearance, as Rex does
 (`outline_color`, `highlight_color`, `selection_background`,
@@ -310,17 +310,17 @@ Rex's palettes do not all meet the APCA floors the theme tests hold (Lc 60
 for text, 45 for muted text, accents, status colors and ANSI colors on the
 background): muted text on most dark themes reads at Lc 31 to 37. Each color
 that falls short is moved in OKLab lightness only, at the same hue and chroma,
-just far enough to clear its floor, so the theme keeps its look (117 values
-across the 41 themes: `text_muted_color` in 27, 80 ANSI colors, mostly bright
-black and, on light themes, white, 5 accents, one `text_color`, one
+just far enough to clear its floor, so the theme keeps its look (94 values
+across the 31 themes: `text_muted_color` in 23, 63 ANSI colors, mostly bright
+black and, on light themes, white, 4 accents, one `text_color`, one
 `tooltip_text_color` and one `danger_color`). A dark theme whose ANSI black
 sits a hair above its background is pulled onto it instead, so it stays the
-background endpoint the contrast table exempts. The two Silver Point themes
+background endpoint the contrast table exempts. The two Pewter themes
 also lower their word wash (0.35 and 0.30) so the changed word stays legible.
-Silver Point Light, a theme of greys, also darkens its green, blue and cyan
+Pewter Light, a theme of greys, also darkens its green, blue and cyan
 from `#8e8e8e` to `#858585`, so the 256-color cube built from them keeps
-indexed text above Lc 45. On ten light themes one cube red (index 124) still
-reads at Lc 42 to 44 before the render-time contrast correction, the single
+indexed text above Lc 45. On five light themes one cube red (index 124) still
+reads at Lc 42 to 43 before the render-time contrast correction, the single
 exception the corpus test allows.
 
 A config that names a retired theme (`Vercel`, `Claude`, `Cursor`, `Tailwind`,

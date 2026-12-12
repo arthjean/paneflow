@@ -322,7 +322,7 @@ pub struct DiffColors {
 mod tests {
     use super::*;
     use crate::theme::builtin::{THEMES, default_dark, default_light, theme_by_name};
-    use crate::theme::catalog::{alpine_milk, basalt_shore, silver_point_dark, silver_point_light};
+    use crate::theme::catalog::{gesso, pewter_dark, pewter_light, tidepool};
 
     fn every_palette() -> Vec<ColorPalette> {
         THEMES.iter().map(|(_, palette)| palette()).collect()
@@ -518,7 +518,7 @@ mod tests {
     }
 
     #[test]
-    fn the_theme_list_holds_every_rex_palette_once_with_default_first() {
+    fn the_theme_list_holds_each_palette_once_with_default_first() {
         let names: Vec<&str> = THEMES.iter().map(|(name, _)| *name).collect();
         assert_eq!(names[..2], ["Default Dark", "Default Light"]);
         let mut unique = names.clone();
@@ -526,19 +526,15 @@ mod tests {
         unique.dedup();
         assert_eq!(unique.len(), names.len());
         let light = every_palette().iter().filter(|p| p.is_light()).count();
-        assert_eq!((names.len(), light), (43, 15));
+        assert_eq!((names.len(), light), (33, 9));
         let mut rest = names[2..].to_vec();
         rest.sort_unstable();
-        assert_eq!(
-            rest,
-            names[2..],
-            "the catalog follows Rex's alphabetical order"
-        );
+        assert_eq!(rest, names[2..], "the catalog is in alphabetical order");
     }
 
     #[test]
-    fn basalt_shore_carries_rex_basalt_shore_with_its_dim_greys_made_legible() {
-        let p = basalt_shore();
+    fn tidepool_keeps_its_dim_greys_made_legible() {
+        let p = tidepool();
         assert_eq!(p.appearance, PaletteAppearance::Dark);
         for (label, color, hex) in [
             ("background", p.background, 0x14181a),
@@ -580,7 +576,7 @@ mod tests {
     }
 
     #[test]
-    fn rex_palettes_take_what_they_leave_out_from_the_default_of_their_appearance() {
+    fn catalog_palettes_take_what_they_leave_out_from_the_default_of_their_appearance() {
         for theme in every_palette().into_iter().skip(2) {
             let base = if theme.is_light() {
                 default_light()
@@ -668,10 +664,10 @@ mod tests {
         for base in [
             default_dark(),
             default_light(),
-            basalt_shore(),
-            alpine_milk(),
-            silver_point_dark(),
-            silver_point_light(),
+            tidepool(),
+            gesso(),
+            pewter_dark(),
+            pewter_light(),
         ] {
             for accent in accents {
                 let theme = with_accent_selection(base, h(accent));
@@ -1084,7 +1080,7 @@ mod tests {
     fn the_role_table_covers_every_bundled_theme_and_both_polarities() {
         let variants = bundled_themes();
         assert_eq!(variants.len(), THEMES.len());
-        assert_eq!(variants.iter().filter(|(_, t)| t.is_light()).count(), 15);
+        assert_eq!(variants.iter().filter(|(_, t)| t.is_light()).count(), 9);
         for (_, theme) in &variants {
             assert_eq!(ui_role_rows(theme).len(), 17);
             assert_eq!(ansi_slots(theme).len(), 16);
@@ -1098,49 +1094,39 @@ mod tests {
     #[test]
     fn only_a_palette_background_endpoint_is_exempt_from_the_ansi_rows() {
         let pinned: &[(&str, &[&str])] = &[
+            ("Amethyst", &["black"]),
+            ("Borealis", &["black"]),
+            ("Broadsheet", &["bright_white"]),
+            ("Cacao", &["black"]),
+            ("Caldera", &["black"]),
+            ("Celadon", &["bright_white"]),
+            ("Dahlia", &["black"]),
             ("Default Dark", &["black"]),
             ("Default Light", &[]),
-            ("Abyssal Trench", &["black"]),
-            ("Alpine Milk", &["bright_white"]),
-            ("Basalt Shore", &["black"]),
-            ("Buttercream Diner", &["bright_white"]),
-            ("Cathode Amber", &["black"]),
-            ("Charcoal Atelier", &["black"]),
-            ("Cinder Peak", &["black"]),
-            ("Coastal Linen", &["bright_white"]),
-            ("Cobalt Foundry", &["black"]),
-            ("Ember Hollow", &["black"]),
-            ("Glacier Mint", &["bright_white"]),
-            ("Heliotrope Haze", &["black"]),
-            ("Ink Meridian", &["black"]),
-            ("Ivory Gallery", &["bright_white"]),
-            ("Juniper Smoke", &["black"]),
-            ("Lavender Postcard", &["bright_white"]),
-            ("Merino Dark", &["black"]),
-            ("Merino Light", &[]),
-            ("Midnight Tundra", &["black"]),
-            ("Misty Forest", &["black"]),
-            ("Moss Cathedral", &["black"]),
-            ("Neon Arcade", &["black"]),
-            ("Newsprint Fog", &["bright_white"]),
-            ("Nocturne Rose", &["black"]),
-            ("Orchard Breeze", &["bright_white"]),
-            ("Oxblood Library", &["black"]),
-            ("Peach Veranda", &["bright_white"]),
-            ("Petrol Lagoon", &["black"]),
-            ("Phosphor Archive", &["black"]),
-            ("Polar Aurora", &["black"]),
-            ("Porcelain Morning", &["bright_white"]),
-            ("Roasted Umber", &["black"]),
-            ("Saffron Nightfall", &["black"]),
-            ("Silver Point Dark", &["black"]),
-            ("Silver Point Light", &["bright_white"]),
-            ("Sonoran Dusk", &["black"]),
-            ("Static Noir", &["black"]),
-            ("Sunlit Parchment", &["bright_white"]),
-            ("Terracotta Noon", &["bright_white"]),
-            ("Velvet Dusk", &["black"]),
-            ("Whitby Bay", &["black"]),
+            ("Dune", &["bright_white"]),
+            ("Easel", &["black"]),
+            ("Fathom", &["black"]),
+            ("Fennel", &["bright_white"]),
+            ("Fern", &["black"]),
+            ("Floe", &["black"]),
+            ("Gesso", &["bright_white"]),
+            ("Hearth", &["black"]),
+            ("Holo", &["black"]),
+            ("Jet", &["black"]),
+            ("Keel", &["black"]),
+            ("Lantern", &["black"]),
+            ("Lapis", &["black"]),
+            ("Mesa", &["black"]),
+            ("Orchid", &["black"]),
+            ("Pewter Dark", &["black"]),
+            ("Pewter Light", &["bright_white"]),
+            ("Radar", &["black"]),
+            ("Reef", &["black"]),
+            ("Sage", &["black"]),
+            ("Squall", &["black"]),
+            ("Tidepool", &["black"]),
+            ("Vellum", &["bright_white"]),
+            ("Wisteria", &["bright_white"]),
         ];
         let variants = bundled_themes();
         assert_eq!(pinned.len(), variants.len());

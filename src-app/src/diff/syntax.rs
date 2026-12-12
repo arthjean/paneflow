@@ -356,7 +356,7 @@ mod tests {
         assert_neutral_roles(crate::theme::default_light());
     }
     #[test]
-    fn every_rex_palette_uses_neutral_roles() {
+    fn every_catalog_palette_uses_neutral_roles() {
         for palette in crate::theme::palettes() {
             assert_neutral_roles(*palette);
         }

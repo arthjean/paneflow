@@ -1,10 +1,5 @@
-Alpine Milk lsd-la.ansi idx 124 Lc 43.2
-Buttercream Diner lsd-la.ansi idx 124 Lc 42.3
-Coastal Linen lsd-la.ansi idx 124 Lc 42.0
-Glacier Mint lsd-la.ansi idx 124 Lc 43.1
-Lavender Postcard lsd-la.ansi idx 124 Lc 42.4
-Orchard Breeze lsd-la.ansi idx 124 Lc 42.6
-Peach Veranda lsd-la.ansi idx 124 Lc 41.9
-Porcelain Morning lsd-la.ansi idx 124 Lc 43.1
-Sunlit Parchment lsd-la.ansi idx 124 Lc 44.3
-Terracotta Noon lsd-la.ansi idx 124 Lc 42.2
+Celadon lsd-la.ansi idx 124 Lc 43.1
+Dune lsd-la.ansi idx 124 Lc 42.0
+Fennel lsd-la.ansi idx 124 Lc 42.6
+Gesso lsd-la.ansi idx 124 Lc 43.2
+Wisteria lsd-la.ansi idx 124 Lc 42.4
