@@ -395,6 +395,7 @@ fn settings_page_heading(section: SettingsSection) -> Stateful<Div> {
 fn settings_page_panel(section: SettingsSection) -> Stateful<Div> {
     div()
         .id("settings-panel")
+        .debug_selector(|| "settings-panel".into())
         .role(Role::TabPanel)
         .aria_label(section_title(section))
 }

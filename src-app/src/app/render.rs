@@ -323,7 +323,10 @@ impl Render for PaneFlowApp {
         let grid_edges = crate::layout::grid_edges(!self.diff_dock_beside_grid());
         let panes_in_title_band = !settings_open && terminal_surface_mounted;
         let rounded_panes_up = panes_in_title_band && !flush_shell;
-        let panel_top = if rounded_panes_up {
+        let settings_panel_up = settings_open && !flush_shell;
+        let panel_in_title_band = panes_in_title_band || settings_panel_up;
+        let panel_up = rounded_panes_up || settings_panel_up;
+        let panel_top = if panel_up {
             px(panel_inset)
         } else {
             content_top
@@ -340,7 +343,7 @@ impl Render for PaneFlowApp {
         let flush_window_corners = crate::window_chrome::title_band::window_corners_under_the_panel(
             rounded_window_corners,
             crate::window_chrome::title_band::OpenWindowEdges {
-                top: panes_in_title_band,
+                top: panel_in_title_band,
                 left: primary_sidebar_width <= 0.,
                 right: right_rail_width <= 0.,
             },
@@ -415,7 +418,14 @@ impl Render for PaneFlowApp {
         };
         let pane_dragging = self.pane_drag_in_progress();
         let main_content = if self.settings_section.is_some() {
-            self.render_settings_content_panel(window, cx)
+            div()
+                .flex()
+                .flex_col()
+                .size_full()
+                .when(settings_panel_up, |page| {
+                    page.child(div().flex_none().h(content_top - px(panel_inset)))
+                })
+                .child(self.render_settings_content_panel(window, cx))
                 .into_any_element()
         } else if let Some(ws) = self.active_workspace() {
             if let Some(root) = &ws.active_tab().root {
@@ -785,11 +795,12 @@ impl Render for PaneFlowApp {
                             .relative()
                             .flex()
                             .flex_col()
-                            .when(!panes_in_title_band, |column| {
+                            .when(!panel_in_title_band, |column| {
                                 column.child(div().h(content_top).flex_none())
                             })
                             .child(
                                 div()
+                                    .debug_selector(|| "main-panel".into())
                                     .flex_1()
                                     .min_h_0()
                                     .relative()
@@ -797,7 +808,7 @@ impl Render for PaneFlowApp {
                                     .flex_col()
                                     .overflow_hidden()
                                     .bg(panel_bg)
-                                    .when(rounded_panes_up, |panel| panel.mt(px(panel_inset)))
+                                    .when(panel_up, |panel| panel.mt(px(panel_inset)))
                                     .ml(px(main_panel_left_inset))
                                     .mr(px(panel_inset))
                                     .mb(px(panel_inset))

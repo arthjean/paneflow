@@ -8,7 +8,7 @@ use crate::terminal::view::DisplayOnlyTerminals;
 use crate::workspace::{Workspace, next_workspace_id_in};
 use crate::{FocusWorkspacesSidebar, PaneFlowApp, TabKey};
 
-pub(super) const PINS: usize = 7;
+pub(super) const PINS: usize = 8;
 
 const MIN_RENAME_FIELD_WIDTH: f32 = 120.;
 
@@ -414,6 +414,57 @@ fn pin_rounded_panes_rise_into_the_title_row_beside_the_window_controls_card(
         steps, [steps[0]; 5],
         "Classic: the pane actions keep their rhythm up to the dock toggle: {centers:?}"
     );
+}
+
+#[gpui::test]
+#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
+fn pin_the_rounded_settings_page_rises_into_the_title_row_and_keeps_its_content_in_place(
+    cx: &mut TestAppContext,
+) {
+    forget_the_previous_pin();
+    cx.executor().allow_parking();
+    cx.update(|cx| {
+        cx.set_global(DisplayOnlyTerminals);
+        cx.set_global(FakeHost::default());
+    });
+    let (app, cx) = cx.add_window_view(|_, cx| PaneFlowApp::start(Startup::Conformance, cx));
+    cx.run_until_parked();
+    for style in [
+        paneflow_config::schema::InterfaceStyle::Rounded,
+        paneflow_config::schema::InterfaceStyle::Classic,
+    ] {
+        cx.update(|window, cx| {
+            app.update(cx, |app, cx| {
+                app.cached_config.interface_style = Some(style);
+                crate::ui_primitives::interface_style::set_interface_style(style, cx);
+                app.open_settings_at(crate::SettingsSection::Appearance, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        let content_top =
+            cx.update(|window, _| crate::app::constants::title_bar_content_top(window.rem_size()));
+        let panel = cx
+            .debug_bounds("main-panel")
+            .expect("the main panel is painted");
+        let page = cx
+            .debug_bounds("settings-panel")
+            .expect("the settings page is painted");
+        let card_top = if style == paneflow_config::schema::InterfaceStyle::Rounded {
+            px(crate::app::constants::PANEL_INSET)
+        } else {
+            content_top
+        };
+        assert_eq!(
+            panel.top(),
+            card_top,
+            "{style:?}: the settings card's top edge"
+        );
+        assert_eq!(
+            page.top(),
+            content_top,
+            "{style:?}: the settings content stays below the title row"
+        );
+    }
 }
 
 #[gpui::test]
