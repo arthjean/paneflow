@@ -18,6 +18,12 @@ use crate::theme::PaletteAppearance;
 use crate::ui_primitives::{AccessibleControlExt, AnimatedHover, AnimatedHoverExt, lerp_color};
 
 const THEME_TILE_WIDTH: f32 = 120.;
+const THEME_STRIP_NOTCH: f32 = 40.;
+const THEME_STRIP_LINES_PER_NOTCH: f32 = if cfg!(target_os = "macos") { 1. } else { 3. };
+const THEME_STRIP_GLIDE_SECONDS: f32 = 0.2;
+const THEME_STRIP_GLIDE_RATE: f32 = 5.;
+const THEME_STRIP_GLIDE_SNAP: f32 = 0.05;
+const THEME_STRIP_MOVED_ELSEWHERE: f32 = 0.5;
 const THEME_TILE_HEIGHT: f32 = 68.;
 const THEME_TILE_RADIUS: f32 = 6.;
 const THEME_TILE_GAP: f32 = 12.;
@@ -304,6 +310,7 @@ impl PaneFlowApp {
     ) -> gpui::AnyElement {
         let chosen = self.chosen_theme(appearance);
         let handle = self.theme_strips.handle(appearance).clone();
+        let glide = self.theme_strips.glide(appearance).clone();
         let mut row = div().flex().flex_row().gap(px(THEME_TILE_GAP));
         for palette in crate::theme::palettes_with_appearance(appearance) {
             let name = palette.name;
@@ -313,12 +320,7 @@ impl PaneFlowApp {
                 }),
             ));
         }
-        let strip = div()
-            .id(("theme-strip", appearance_index(appearance)))
-            .w_full()
-            .overflow_x_scroll()
-            .track_scroll(&handle)
-            .child(row);
+        let strip = theme_strip_scroller(appearance, &handle, &glide, row);
 
         let mut header = div().flex().flex_row().items_center().gap(px(8.)).child(
             div()
@@ -337,14 +339,15 @@ impl PaneFlowApp {
             .pt(px(THEME_STRIP_PADDING))
             .pb(px(THEME_STRIP_PADDING_BOTTOM))
             .on_drag_move::<ThemeStripThumb>(cx.listener(
-                move |this, event: &gpui::DragMoveEvent<ThemeStripThumb>, _window, cx| {
+                move |this, event: &gpui::DragMoveEvent<ThemeStripThumb>, window, cx| {
                     if event.drag(cx).0 != appearance {
                         return;
                     }
-                    if this
-                        .theme_strips
-                        .drag_to(appearance, event.event.position.x)
-                    {
+                    if this.theme_strips.drag_to(
+                        appearance,
+                        event.event.position.x,
+                        window.scale_factor(),
+                    ) {
                         cx.notify();
                     }
                 },
@@ -820,6 +823,172 @@ fn appearance_index(appearance: PaletteAppearance) -> usize {
     }
 }
 
+fn theme_strip_scroller(
+    appearance: PaletteAppearance,
+    handle: &gpui::ScrollHandle,
+    glide: &StripGlide,
+    row: gpui::Div,
+) -> gpui::Div {
+    div()
+        .relative()
+        .w_full()
+        .child(theme_strip_wheel_layer(handle.clone(), glide.clone()))
+        .child(
+            div()
+                .id(("theme-strip", appearance_index(appearance)))
+                .w_full()
+                .flex()
+                .overflow_x_scroll()
+                .track_scroll(handle)
+                .child(row.flex_none()),
+        )
+}
+
+fn theme_strip_wheel_layer(handle: gpui::ScrollHandle, glide: StripGlide) -> impl IntoElement {
+    gpui::canvas(
+        {
+            let (handle, glide) = (handle.clone(), glide.clone());
+            move |bounds, window, _| {
+                if glide.settle_at(&handle, std::time::Instant::now(), window.scale_factor()) {
+                    window.request_animation_frame();
+                }
+                window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal)
+            }
+        },
+        move |_, hitbox, window, _| {
+            let view = window.current_view();
+            let (handle, glide) = (handle.clone(), glide.clone());
+            window.on_mouse_event(move |event: &gpui::ScrollEvent, phase, window, cx| {
+                if phase != gpui::DispatchPhase::Capture || !hitbox.should_handle_scroll(window) {
+                    return;
+                }
+                if glide.wheel_at(
+                    &handle,
+                    event.delta,
+                    std::time::Instant::now(),
+                    crate::ui_primitives::reduce_motion(),
+                    window.scale_factor(),
+                ) {
+                    cx.stop_propagation();
+                    cx.notify(view);
+                }
+            });
+        },
+    )
+    .absolute()
+    .top_0()
+    .right_0()
+    .bottom_0()
+    .left_0()
+}
+
+#[derive(Clone, Copy, Debug)]
+struct StripFlight {
+    position: f32,
+    target: f32,
+    at: std::time::Instant,
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct StripGlide(std::rc::Rc<std::cell::RefCell<Option<StripFlight>>>);
+
+fn strip_scrolled(handle: &gpui::ScrollHandle) -> f32 {
+    -f32::from(handle.offset().x)
+}
+
+fn strip_reach(handle: &gpui::ScrollHandle) -> f32 {
+    f32::from(handle.max_offset().x).max(0.)
+}
+
+fn on_device_pixels(scrolled: f32, handle: &gpui::ScrollHandle, scale: f32) -> f32 {
+    let scale = if scale > 0. { scale } else { 1. };
+    let reach = (strip_reach(handle) * scale).floor();
+    (scrolled * scale).round().clamp(0., reach) / scale
+}
+
+fn place_strip(handle: &gpui::ScrollHandle, scrolled: f32, scale: f32) {
+    let at = on_device_pixels(scrolled, handle, scale);
+    handle.set_offset(gpui::point(px(-at), handle.offset().y));
+}
+
+impl StripGlide {
+    fn wheel_at(
+        &self,
+        handle: &gpui::ScrollHandle,
+        delta: gpui::ScrollDelta,
+        now: std::time::Instant,
+        reduce_motion: bool,
+        scale: f32,
+    ) -> bool {
+        let reach = strip_reach(handle);
+        if reach <= 0. {
+            return false;
+        }
+        let (distance, glides) = match delta {
+            gpui::ScrollDelta::Lines(lines) => {
+                let along = if lines.x != 0. { lines.x } else { lines.y };
+                (
+                    -along / THEME_STRIP_LINES_PER_NOTCH * THEME_STRIP_NOTCH,
+                    true,
+                )
+            }
+            gpui::ScrollDelta::Pixels(pixels) => {
+                if pixels.x.abs() <= pixels.y.abs() {
+                    return false;
+                }
+                (-f32::from(pixels.x), false)
+            }
+        };
+        if distance == 0. {
+            return false;
+        }
+        let mut flight = self.0.borrow_mut();
+        let current = strip_scrolled(handle);
+        let target = (flight.map_or(current, |flight| flight.target) + distance).clamp(0., reach);
+        if glides && !reduce_motion {
+            let position = flight.map_or(current, |flight| flight.position);
+            *flight = Some(StripFlight {
+                position,
+                target,
+                at: now,
+            });
+        } else {
+            *flight = None;
+            place_strip(handle, target, scale);
+        }
+        true
+    }
+
+    fn settle_at(&self, handle: &gpui::ScrollHandle, now: std::time::Instant, scale: f32) -> bool {
+        let mut slot = self.0.borrow_mut();
+        let Some(mut flight) = *slot else {
+            return false;
+        };
+        let shown = on_device_pixels(flight.position, handle, scale);
+        if (strip_scrolled(handle) - shown).abs() > THEME_STRIP_MOVED_ELSEWHERE {
+            *slot = None;
+            return false;
+        }
+        let elapsed = now.saturating_duration_since(flight.at).as_secs_f32();
+        let pull = 1. - (-THEME_STRIP_GLIDE_RATE * elapsed / THEME_STRIP_GLIDE_SECONDS).exp();
+        flight.target = flight.target.min(strip_reach(handle));
+        flight.position += (flight.target - flight.position) * pull;
+        flight.at = now;
+        let landed = (flight.target - flight.position).abs() <= THEME_STRIP_GLIDE_SNAP;
+        if landed {
+            flight.position = flight.target;
+        }
+        place_strip(handle, flight.position, scale);
+        *slot = (!landed).then_some(flight);
+        !landed
+    }
+
+    #[cfg(test)]
+    fn is_moving(&self) -> bool {
+        self.0.borrow().is_some()
+    }
+}
+
 fn theme_tile(
     palette: crate::theme::ColorPalette,
     selected: bool,
@@ -915,7 +1084,6 @@ fn theme_tile(
         .flex()
         .flex_col()
         .gap(px(THEME_TILE_NAME_GAP))
-        .cursor(CursorStyle::PointingHand)
         .accessible_control(gpui::accesskit::Role::RadioButton, name)
         .aria_toggled(if selected {
             gpui::accesskit::Toggled::True
@@ -953,6 +1121,8 @@ struct ThemeStripThumbBox {
 pub(crate) struct ThemeStrips {
     light: gpui::ScrollHandle,
     dark: gpui::ScrollHandle,
+    light_glide: StripGlide,
+    dark_glide: StripGlide,
     drag: Option<ThemeStripDrag>,
 }
 
@@ -961,6 +1131,13 @@ impl ThemeStrips {
         match appearance {
             PaletteAppearance::Light => &self.light,
             PaletteAppearance::Dark => &self.dark,
+        }
+    }
+
+    fn glide(&self, appearance: PaletteAppearance) -> &StripGlide {
+        match appearance {
+            PaletteAppearance::Light => &self.light_glide,
+            PaletteAppearance::Dark => &self.dark_glide,
         }
     }
 
@@ -985,7 +1162,12 @@ impl ThemeStrips {
         });
     }
 
-    fn drag_to(&mut self, appearance: PaletteAppearance, mouse_x: gpui::Pixels) -> bool {
+    fn drag_to(
+        &mut self,
+        appearance: PaletteAppearance,
+        mouse_x: gpui::Pixels,
+        scale: f32,
+    ) -> bool {
         let Some(drag) = self.drag.filter(|drag| drag.appearance == appearance) else {
             return false;
         };
@@ -997,9 +1179,8 @@ impl ThemeStrips {
         let max_offset = f32::from(handle.max_offset().x);
         let travel = (viewport - thumb.width).max(1.);
         let moved = f32::from(mouse_x - drag.start_mouse_x);
-        let offset =
-            (f32::from(drag.start_offset_x) - moved * max_offset / travel).clamp(-max_offset, 0.);
-        handle.set_offset(gpui::point(px(offset), handle.offset().y));
+        let offset = f32::from(drag.start_offset_x) - moved * max_offset / travel;
+        place_strip(handle, -offset, scale);
         true
     }
 }
@@ -1114,6 +1295,179 @@ impl AppIconPicker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct ThemeStripHarness {
+        page: gpui::ScrollHandle,
+        page_glide: crate::widgets::smooth_scroll::SmoothScroll,
+        strip: gpui::ScrollHandle,
+        glide: StripGlide,
+    }
+
+    impl Render for ThemeStripHarness {
+        fn render(&mut self, _: &mut gpui::Window, _: &mut Context<Self>) -> impl IntoElement {
+            let ui = crate::theme::active_palette();
+            let ink = Ink::of(ui);
+            let mut row = div().flex().flex_row().gap(px(THEME_TILE_GAP));
+            for palette in crate::theme::palettes_with_appearance(PaletteAppearance::Dark) {
+                row = row.child(theme_tile(*palette, false, ui, ink));
+            }
+            div()
+                .size_full()
+                .relative()
+                .child(
+                    div()
+                        .id("page")
+                        .absolute()
+                        .top_0()
+                        .right_0()
+                        .bottom_0()
+                        .left_0()
+                        .overflow_y_scroll()
+                        .track_scroll(&self.page)
+                        .flex()
+                        .flex_col()
+                        .child(div().w(px(300.)).flex_none().child(theme_strip_scroller(
+                            PaletteAppearance::Dark,
+                            &self.strip,
+                            &self.glide,
+                            row,
+                        )))
+                        .child(div().h(px(4000.)).flex_none()),
+                )
+                .child(self.page_glide.wheel_layer(self.page.clone()))
+        }
+    }
+
+    fn strip_harness(
+        cx: &mut gpui::TestAppContext,
+    ) -> (
+        gpui::ScrollHandle,
+        gpui::ScrollHandle,
+        StripGlide,
+        &mut gpui::VisualTestContext,
+    ) {
+        let page = gpui::ScrollHandle::new();
+        let strip = gpui::ScrollHandle::new();
+        let glide = StripGlide::default();
+        let (_view, cx) = cx.add_window_view({
+            let (page, strip, glide) = (page.clone(), strip.clone(), glide.clone());
+            move |_, _| ThemeStripHarness {
+                page,
+                page_glide: crate::widgets::smooth_scroll::SmoothScroll::named("test-page"),
+                strip,
+                glide,
+            }
+        });
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        (page, strip, glide, cx)
+    }
+
+    fn notch_over_the_strip(cx: &mut gpui::VisualTestContext, delta: gpui::ScrollDelta) {
+        cx.simulate_event(gpui::ScrollEvent {
+            position: gpui::point(px(100.), px(30.)),
+            delta,
+            touch_phase: gpui::TouchPhase::Moved,
+            ..Default::default()
+        });
+    }
+
+    #[gpui::test]
+    fn a_wheel_notch_over_a_theme_strip_glides_it_forty_pixels_and_leaves_the_page(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (page, strip, glide, cx) = strip_harness(cx);
+        assert!(
+            strip.max_offset().x > px(0.),
+            "the dark themes overflow a 300 px card, so the strip can scroll"
+        );
+        notch_over_the_strip(
+            cx,
+            gpui::ScrollDelta::Lines(gpui::point(0., -THEME_STRIP_LINES_PER_NOTCH)),
+        );
+        assert_eq!(page.offset().y, px(0.), "the page keeps its place");
+        assert!(glide.is_moving(), "the notch starts a glide");
+        let first_frame = std::time::Instant::now() + std::time::Duration::from_millis(16);
+        assert!(glide.settle_at(&strip, first_frame, 1.));
+        let partway = strip_scrolled(&strip);
+        assert!(
+            partway > 0. && partway < THEME_STRIP_NOTCH,
+            "one frame in, the strip is between its start and the notch: {partway}"
+        );
+        assert!(!glide.settle_at(&strip, first_frame + std::time::Duration::from_secs(1), 1.));
+        assert_eq!(strip_scrolled(&strip), THEME_STRIP_NOTCH);
+    }
+
+    fn on_whole_device_pixels(strip: &gpui::ScrollHandle, scale: f32) -> bool {
+        let device = strip_scrolled(strip) * scale;
+        (device - device.round()).abs() < 1e-3
+    }
+
+    #[gpui::test]
+    fn a_theme_strip_rests_and_glides_on_whole_device_pixels(cx: &mut gpui::TestAppContext) {
+        let (_page, strip, glide, cx) = strip_harness(cx);
+        let scale = cx.update(|window, _| window.scale_factor());
+        notch_over_the_strip(
+            cx,
+            gpui::ScrollDelta::Pixels(gpui::point(px(-25.4), px(0.))),
+        );
+        assert!(
+            on_whole_device_pixels(&strip, scale),
+            "a fractional trackpad delta must not leave the tiles between pixels: {}",
+            strip_scrolled(&strip)
+        );
+        notch_over_the_strip(
+            cx,
+            gpui::ScrollDelta::Lines(gpui::point(0., -THEME_STRIP_LINES_PER_NOTCH)),
+        );
+        let frame = std::time::Instant::now() + std::time::Duration::from_millis(13);
+        glide.settle_at(&strip, frame, scale);
+        assert!(
+            on_whole_device_pixels(&strip, scale),
+            "a glide frame must land on a whole device pixel: {}",
+            strip_scrolled(&strip)
+        );
+    }
+
+    #[gpui::test]
+    fn notches_in_flight_add_up_from_the_target(cx: &mut gpui::TestAppContext) {
+        let (_page, strip, glide, cx) = strip_harness(cx);
+        for _ in 0..2 {
+            notch_over_the_strip(
+                cx,
+                gpui::ScrollDelta::Lines(gpui::point(0., -THEME_STRIP_LINES_PER_NOTCH)),
+            );
+        }
+        let later = std::time::Instant::now() + std::time::Duration::from_secs(1);
+        glide.settle_at(&strip, later, 1.);
+        assert_eq!(strip_scrolled(&strip), 2. * THEME_STRIP_NOTCH);
+    }
+
+    #[gpui::test]
+    fn a_vertical_trackpad_swipe_over_a_theme_strip_scrolls_the_page(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (page, strip, glide, cx) = strip_harness(cx);
+        notch_over_the_strip(cx, gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-60.))));
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        assert!(!glide.is_moving());
+        assert_eq!(strip_scrolled(&strip), 0.);
+        assert!(page.offset().y < px(0.), "the page takes a vertical swipe");
+    }
+
+    #[gpui::test]
+    fn a_sideways_trackpad_swipe_moves_a_theme_strip_at_once(cx: &mut gpui::TestAppContext) {
+        let (page, strip, glide, cx) = strip_harness(cx);
+        notch_over_the_strip(cx, gpui::ScrollDelta::Pixels(gpui::point(px(-25.), px(0.))));
+        assert!(!glide.is_moving(), "a trackpad drives the strip directly");
+        assert_eq!(strip_scrolled(&strip), 25.);
+        assert_eq!(page.offset().y, px(0.));
+    }
 
     #[test]
     fn every_app_icon_tile_builds_with_a_single_tooltip() {

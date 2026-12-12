@@ -1691,7 +1691,15 @@ down, every theme of that appearance sits in one horizontal row of tiles
 colors, an 8 by 16 cursor bar and the first eight ANSI colors as 10 px dots on
 a 12 px pitch, all 9 px in from the tile's edge, and the name 5 px below at
 12 px, Semibold in the primary ink when selected, the secondary ink otherwise.
-The row scrolls sideways; 15 px under the names a 6 px thumb in
+A tile keeps the default arrow cursor.
+The row scrolls sideways as Rex's scroll areas do: a wheel notch, vertical or
+horizontal, moves the row's target 40 px and the row glides there with
+`1 - exp(-5 dt / 0.2 s)` of the remaining distance per frame (a 40 ms time
+constant), landing once within 0.05 px; every position the row takes, a glide frame,
+a trackpad swipe or a thumb drag, is rounded to a whole device pixel so the
+tile edges stay sharp; notches in flight add to the target,
+a sideways trackpad swipe moves the row directly, a vertical one scrolls the
+page, and reduced motion jumps. 15 px under the names a 6 px thumb in
 `scrollbar_bar_color` (`scrollbar_active_color` on hover) shows the position and
 drags. A card pads 16, 12 at the bottom. Picking a tile sets the theme of that
 appearance (`light_theme` or `dark_theme`) without changing the mode, so the
