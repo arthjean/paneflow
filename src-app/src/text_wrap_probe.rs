@@ -123,15 +123,18 @@ mod tests {
     use gpui::{SharedString, TestAppContext};
 
     use super::*;
-    use crate::ui_primitives::{LABEL_SM, single_line_label, tooltip_shell};
+    use crate::ui_primitives::{
+        LABEL_SM, TOOLTIP_INSET_X, TOOLTIP_TEXT, single_line_label, tooltip_shell,
+    };
 
-    const TOOLTIP_TEXT: Pixels = px(14.);
-    const TOOLTIP_PAD_X: Pixels = px(16.);
+    fn tooltip_pad_x() -> Pixels {
+        TOOLTIP_INSET_X * 2.
+    }
 
     #[gpui::test]
     fn a_tooltip_breaks_paths_branches_and_urls_after_their_separators(cx: &mut TestAppContext) {
         let cx = cx.add_empty_window();
-        assert_wrap_cases(cx, TOOLTIP_TEXT, TOOLTIP_PAD_X, StyledText::new, |text| {
+        assert_wrap_cases(cx, TOOLTIP_TEXT, tooltip_pad_x(), StyledText::new, |text| {
             tooltip_shell().child(text).into_any_element()
         });
     }
@@ -181,7 +184,7 @@ mod tests {
             token.push_str(unit);
         }
         for columns in [7usize, 11, 16, 23] {
-            let width = TOOLTIP_TEXT * (NOOP_ADVANCE_EM * columns as f32) + TOOLTIP_PAD_X;
+            let width = TOOLTIP_TEXT * (NOOP_ADVANCE_EM * columns as f32) + tooltip_pad_x();
             let lines = wrapped_lines(cx, StyledText::new(token.clone()), width, |text| {
                 tooltip_shell().child(text).into_any_element()
             });
@@ -198,7 +201,7 @@ mod tests {
             ("aaa こんにちは。", "aaa こんにちは", "aaa こんにち", "は。"),
             ("aaa 「引用」です", "aaa 「引用", "aaa 「引", "用」です"),
         ] {
-            let width = noop_width(fits, TOOLTIP_TEXT) + TOOLTIP_PAD_X;
+            let width = noop_width(fits, TOOLTIP_TEXT) + tooltip_pad_x();
             let lines = wrapped_lines(cx, StyledText::new(text), width, |text| {
                 tooltip_shell().child(text).into_any_element()
             });

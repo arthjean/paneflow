@@ -655,28 +655,38 @@ pub(crate) fn dismiss_button(
     )
 }
 
-pub(crate) const TOOLTIP_SHOW_DELAY: Duration = Duration::from_millis(800);
+pub(crate) const TOOLTIP_SHOW_DELAY: Duration = Duration::from_millis(500);
 
 pub(crate) trait TooltipDelayExt: Sized {
     fn delayed_tooltip(
         self,
-        build_tooltip: impl Fn(&mut Window, &mut App) -> AnyView + 'static,
+        build_tooltip: impl Fn(Option<Bounds<Pixels>>, &mut Window, &mut App) -> AnyView + 'static,
     ) -> Self;
 }
 
-impl<E: StatefulInteractiveElement> TooltipDelayExt for E {
+impl<E: StatefulInteractiveElement + ParentElement> TooltipDelayExt for E {
     fn delayed_tooltip(
         self,
-        build_tooltip: impl Fn(&mut Window, &mut App) -> AnyView + 'static,
+        build_tooltip: impl Fn(Option<Bounds<Pixels>>, &mut Window, &mut App) -> AnyView + 'static,
     ) -> Self {
-        self.capture_any_mouse_down(|event, _window, _cx| {
+        let trigger = std::rc::Rc::new(std::cell::Cell::new(None));
+        let measured = trigger.clone();
+        self.child(
+            gpui::canvas(
+                move |bounds, _window, _cx| measured.set(Some(bounds)),
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .inset_0(),
+        )
+        .capture_any_mouse_down(|event, _window, _cx| {
             LAST_PRESS.set(Some(event.position));
         })
         .tooltip(move |window, cx| {
             if pointer_still_since_press(LAST_PRESS.get(), window.mouse_position()) {
                 cx.new(|_| SuppressedTooltip).into()
             } else {
-                build_tooltip(window, cx)
+                build_tooltip(trigger.get(), window, cx)
             }
         })
         .tooltip_show_delay(TOOLTIP_SHOW_DELAY)
@@ -711,11 +721,10 @@ impl Render for SuppressedTooltip {
 pub(crate) struct Press;
 
 pub(crate) trait AccessibleControlExt: StatefulInteractiveElement + Sized {
-    fn accessible_control(
-        self,
-        role: gpui::accesskit::Role,
-        label: impl Into<SharedString>,
-    ) -> Self {
+    fn accessible_control(self, role: gpui::accesskit::Role, label: impl Into<SharedString>) -> Self
+    where
+        Self: ParentElement,
+    {
         let label: SharedString = label.into();
         debug_assert!(
             !label.trim().is_empty(),
@@ -770,64 +779,90 @@ pub(crate) fn accessible_press() -> gpui::ClickEvent {
     gpui::ClickEvent::Keyboard(gpui::KeyboardClickEvent::default())
 }
 
-pub(crate) const TOOLTIP_RADIUS: Pixels = px(14.);
-pub(crate) const TOOLTIP_MAX_WIDTH: Pixels = px(400.);
+pub(crate) const TOOLTIP_RADIUS: Pixels = px(4.);
+pub(crate) const TOOLTIP_MAX_WIDTH: Pixels = px(480.);
+pub(crate) const TOOLTIP_BORDER: Pixels = px(1.);
+pub(crate) const TOOLTIP_INSET_X: Pixels = px(6.);
+pub(crate) const TOOLTIP_INSET_Y: Pixels = px(2.);
+pub(crate) const TOOLTIP_TEXT: Pixels = px(12.);
+pub(crate) const TOOLTIP_LINE: Pixels = px(16.);
+pub(crate) const TOOLTIP_GAP: Pixels = px(4.);
+pub(crate) const TOOLTIP_WINDOW_MARGIN: Pixels = px(4.);
+const TOOLTIP_POINTER_HEIGHT: Pixels = px(16.);
+const TOOLTIP_SHADOW_BLUR: Pixels = px(4.);
+const TOOLTIP_SHADOW_SPREAD: Pixels = px(2.);
+const TOOLTIP_SHADOW_ALPHA: f32 = 0.05;
 
 pub(crate) fn tooltip_shell() -> Div {
     let palette = crate::theme::active_palette();
     div()
-        .relative()
         .max_w(TOOLTIP_MAX_WIDTH)
-        .px(px(8.))
-        .py(px(6.))
+        .px(TOOLTIP_INSET_X - TOOLTIP_BORDER)
+        .py(TOOLTIP_INSET_Y - TOOLTIP_BORDER)
+        .rounded(TOOLTIP_RADIUS)
+        .border(TOOLTIP_BORDER)
+        .border_color(palette.tooltip_border_color)
+        .bg(palette.tooltip_background_color)
+        .shadow(vec![gpui::BoxShadow {
+            color: gpui::black().opacity(TOOLTIP_SHADOW_ALPHA),
+            offset: gpui::point(px(0.), px(0.)),
+            blur_radius: TOOLTIP_SHADOW_BLUR,
+            spread_radius: TOOLTIP_SHADOW_SPREAD,
+            inset: false,
+        }])
+        .font_family(action_menu::FONT_FAMILY)
+        .font_weight(FontWeight::NORMAL)
+        .text_size(TOOLTIP_TEXT)
+        .line_height(TOOLTIP_LINE)
         .text_color(palette.tooltip_text_color)
-        .text_sm()
-        .child(squircle::squircle_fill_beneath_border(
-            TOOLTIP_RADIUS,
-            palette.tooltip_background_color,
-            px(1.),
-            palette.tooltip_border_color,
-        ))
-        .child(squircle::squircle_border(
-            TOOLTIP_RADIUS,
-            px(1.),
-            palette.tooltip_border_color,
-        ))
-}
-
-pub(crate) const TOOLTIP_POINTER_CLEARANCE_X: Pixels = px(8.);
-pub(crate) const TOOLTIP_POINTER_CLEARANCE_Y: Pixels = px(12.);
-
-fn clear_of_the_pointer(shell: Div) -> Div {
-    div()
-        .px(TOOLTIP_POINTER_CLEARANCE_X)
-        .py(TOOLTIP_POINTER_CLEARANCE_Y)
-        .child(shell)
 }
 
 pub(crate) struct PaneflowTooltip {
-    pub(crate) label: SharedString,
+    label: SharedString,
+    trigger: Bounds<Pixels>,
+}
+
+impl PaneflowTooltip {
+    pub(crate) fn new(
+        label: impl Into<SharedString>,
+        trigger: Option<Bounds<Pixels>>,
+        window: &Window,
+    ) -> Self {
+        let trigger = trigger.unwrap_or_else(|| {
+            Bounds::new(
+                window.mouse_position(),
+                gpui::size(px(0.), TOOLTIP_POINTER_HEIGHT),
+            )
+        });
+        Self {
+            label: label.into(),
+            trigger,
+        }
+    }
 }
 
 impl Render for PaneflowTooltip {
     fn render(&mut self, _w: &mut Window, _cx: &mut gpui::Context<Self>) -> impl IntoElement {
-        clear_of_the_pointer(
-            tooltip_shell()
-                .debug_selector(|| "paneflow-tooltip".into())
-                .child(self.label.clone()),
-        )
+        gpui::anchored()
+            .attach(self.trigger, gpui::Anchor::BottomCenter)
+            .anchor(gpui::Anchor::TopCenter)
+            .offset(gpui::point(px(0.), TOOLTIP_GAP))
+            .snap_to_window_with_margin(TOOLTIP_WINDOW_MARGIN)
+            .child(
+                tooltip_shell()
+                    .debug_selector(|| "paneflow-tooltip".into())
+                    .child(self.label.clone()),
+            )
     }
 }
 
 pub(crate) fn text_tooltip(
     label: impl Into<SharedString>,
-) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+) -> impl Fn(Option<Bounds<Pixels>>, &mut Window, &mut App) -> AnyView + 'static {
     let label: SharedString = label.into();
-    move |_w, cx| {
-        cx.new(|_| PaneflowTooltip {
-            label: label.clone(),
-        })
-        .into()
+    move |trigger, window, cx| {
+        let tooltip = PaneflowTooltip::new(label.clone(), trigger, window);
+        cx.new(|_| tooltip).into()
     }
 }
 
@@ -1808,12 +1843,10 @@ mod tests {
                     .w(px(100.))
                     .h(px(30.))
                     .on_click(|_, _, _| {})
-                    .delayed_tooltip(move |_window, cx| {
+                    .delayed_tooltip(move |trigger, window, cx| {
                         built.set(built.get() + 1);
-                        cx.new(|_| PaneflowTooltip {
-                            label: "Customize sidebar".into(),
-                        })
-                        .into()
+                        let tooltip = PaneflowTooltip::new("Customize sidebar", trigger, window);
+                        cx.new(|_| tooltip).into()
                     }),
             )
         }
@@ -1887,17 +1920,17 @@ mod tests {
             TOOLTIP_MAX_WIDTH
         );
         assert!(
-            bounds.size.height > px(40.),
+            bounds.size.height >= TOOLTIP_LINE * 2.,
             "a path longer than the maximum width wraps onto a second line, got {:?}",
             bounds.size.height
         );
     }
 
-    struct PointerTooltipHarness {
+    struct AnchoredTooltipHarness {
         trigger: Bounds<Pixels>,
     }
 
-    impl Render for PointerTooltipHarness {
+    impl Render for AnchoredTooltipHarness {
         fn render(
             &mut self,
             _window: &mut Window,
@@ -1905,7 +1938,7 @@ mod tests {
         ) -> impl IntoElement {
             div().size_full().relative().child(
                 div()
-                    .id("pointer-tooltip-trigger")
+                    .id("anchored-tooltip-trigger")
                     .absolute()
                     .left(self.trigger.origin.x)
                     .top(self.trigger.origin.y)
@@ -1917,12 +1950,12 @@ mod tests {
         }
     }
 
-    fn tooltip_shown_at(
+    fn tooltip_shown_for(
         cx: &mut TestAppContext,
         trigger: Bounds<Pixels>,
         pointer: gpui::Point<Pixels>,
     ) -> Bounds<Pixels> {
-        let (_view, cx) = cx.add_window_view(move |_, _| PointerTooltipHarness { trigger });
+        let (_view, cx) = cx.add_window_view(move |_, _| AnchoredTooltipHarness { trigger });
         cx.simulate_resize(size(px(400.), px(300.)));
         cx.update(|window, cx| window.draw(cx).clear(cx));
         cx.simulate_mouse_move(pointer, None, Modifiers::default());
@@ -1934,38 +1967,46 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_tooltip_opens_below_and_beside_the_pointer_without_touching_it(cx: &mut TestAppContext) {
-        let pointer = point(px(60.), px(52.));
-        let tooltip = tooltip_shown_at(
-            cx,
-            Bounds::new(point(px(40.), px(40.)), size(px(24.), px(24.))),
-            pointer,
+    fn a_tooltip_opens_centered_under_its_trigger_wherever_the_pointer_enters(
+        cx: &mut TestAppContext,
+    ) {
+        let trigger = Bounds::new(point(px(160.), px(40.)), size(px(24.), px(24.)));
+        let tooltip = tooltip_shown_for(cx, trigger, point(px(162.), px(42.)));
+        assert_eq!(
+            tooltip.top(),
+            trigger.bottom() + TOOLTIP_GAP,
+            "the tooltip at {tooltip:?} does not sit {TOOLTIP_GAP:?} under its trigger {trigger:?}"
         );
         assert!(
-            tooltip.top() >= pointer.y + TOOLTIP_POINTER_CLEARANCE_Y,
-            "the tooltip at {tooltip:?} starts too close under the pointer {pointer:?}"
+            (tooltip.center().x - trigger.center().x).abs() <= px(1.),
+            "the tooltip at {tooltip:?} is not centered on its trigger {trigger:?}"
         );
-        assert!(
-            tooltip.left() >= pointer.x + TOOLTIP_POINTER_CLEARANCE_X,
-            "the tooltip at {tooltip:?} starts too close beside the pointer {pointer:?}"
+        assert_eq!(
+            tooltip.size.height,
+            TOOLTIP_LINE + TOOLTIP_INSET_Y * 2.,
+            "a one-line tooltip is its line plus the vertical inset"
         );
     }
 
     #[gpui::test]
-    fn a_tooltip_that_flips_above_the_pointer_keeps_the_same_clearance(cx: &mut TestAppContext) {
-        let pointer = point(px(380.), px(288.));
-        let tooltip = tooltip_shown_at(
-            cx,
-            Bounds::new(point(px(360.), px(276.)), size(px(24.), px(24.))),
-            pointer,
+    fn a_tooltip_without_room_below_opens_above_its_trigger(cx: &mut TestAppContext) {
+        let trigger = Bounds::new(point(px(200.), px(276.)), size(px(24.), px(24.)));
+        let tooltip = tooltip_shown_for(cx, trigger, point(px(210.), px(288.)));
+        assert_eq!(
+            tooltip.bottom(),
+            trigger.top() - TOOLTIP_GAP,
+            "the tooltip at {tooltip:?} does not sit {TOOLTIP_GAP:?} above its trigger {trigger:?}"
         );
-        assert!(
-            tooltip.bottom() <= pointer.y - TOOLTIP_POINTER_CLEARANCE_Y,
-            "the flipped tooltip at {tooltip:?} covers the pointer row {pointer:?}"
-        );
-        assert!(
-            tooltip.right() <= pointer.x - TOOLTIP_POINTER_CLEARANCE_X,
-            "the flipped tooltip at {tooltip:?} covers the pointer {pointer:?}"
+    }
+
+    #[gpui::test]
+    fn a_tooltip_at_the_window_edge_keeps_its_margin(cx: &mut TestAppContext) {
+        let trigger = Bounds::new(point(px(0.), px(40.)), size(px(24.), px(24.)));
+        let tooltip = tooltip_shown_for(cx, trigger, point(px(10.), px(50.)));
+        assert_eq!(
+            tooltip.left(),
+            TOOLTIP_WINDOW_MARGIN,
+            "the tooltip at {tooltip:?} is not held {TOOLTIP_WINDOW_MARGIN:?} inside the window"
         );
     }
 

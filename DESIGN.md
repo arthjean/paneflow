@@ -89,7 +89,7 @@ shell neutrals hue-free`). The accent appears on links, selected metadata,
 focus, one primary action, and nothing larger. Hover and selection are
 translucent washes of the text color, not colored fills.
 
-**Continuous.** Rows, cards, menus, and tooltips use the same continuous corner
+**Continuous.** Rows, cards, and menus use the same continuous corner
 approximation (`src-app/src/ui_primitives/squircle.rs`), so a hovered row and
 the card around it read as one material. Separators are gone between chips
 and tabs. The curve follows the Unpeel reference described in 5.2.
@@ -217,7 +217,7 @@ hides the workspace name while Settings is open.
 | Pane palette | Fills an empty tab, titled `New pane` | A centered 260 px column on an 8 px squircle (`PANE_RADIUS`) of the terminal background: 13 px Semibold title, an optional branch row 28 tall, preset rows 34 tall with a 14 px agent mark, gap 2, list capped at 420 tall, inline error at 11 px | `src-app/src/app/pane_palette.rs` |
 | Diff dock surface picker | Fills a fresh dock | A centered list 320 wide at most, padding 24: a 13 px Semibold title 12 above three 32 px rows, row gap 2, a 16 px muted icon, content gap 10, the keycap of the row's digit at the right | `src-app/src/app/diff_dock/surface_picker.rs` |
 | Menus and selects | Deferred, anchored under the trigger | Radius 8, list padding 4, item height 28: the menu contract of 5.6, the same in every interface style | `src-app/src/ui_primitives/action_menu.rs`, `src-app/src/settings/components.rs` |
-| Tooltip | After 800 ms | Squircle 14 on the title bar color with a 1 px border | `src-app/src/ui_primitives.rs` |
+| Tooltip | After 500 ms of hover, 4 px under the trigger and centered on it, flipped above when the window has no room below, held 4 px inside the window | Rex's tooltip, read from its binary: radius 4 on `tooltip_background_color` with a 1 px `tooltip_border_color` edge, 6 px horizontal and 2 px vertical inset, Geist 12 px on a 16 px line in `tooltip_text_color`, wrapping past 480 px, a shadow of 4 px blur and 2 px spread in black at 0.05; no fade | `src-app/src/ui_primitives.rs` |
 | Terminal search | Top right of the pane, 8 px inset | Squircle 14 on `surface_hover_color` with a 1 px `divider_color`, 325 by 36, padding 14 left and 4 right, gap 8: the field, a `.*` mark only while regex mode is on, the match count, a 1 px divider, then previous, next and close as 28 px icon buttons | `src-app/src/terminal/view.rs` |
 | File finder | `secondary-p` outside a terminal or a text field, docked like the command palette | The command palette panel of 5.7 at 560 wide: the search field, then up to 200 files with a 14 px language icon and the matched characters in Semibold, each path elided from its start so the file name stays visible, the list never running past the window's bottom edge, or one muted 29 px status row (`No matching files.`, `Indexing files…`, `Showing the first 100,000 files.`); an empty query lists the files of this workspace opened from the dock, by frecency | `src-app/src/app/file_finder.rs` |
 | Path picker | Anchored to the terminal cursor: under it, or above it with the field last when the space below cannot hold ten rows | The command palette panel of 5.7 at 420 wide, ten rows before the list scrolls | `src-app/src/terminal/path_picker/` |
@@ -409,7 +409,8 @@ activity registers use their own ramp, never the level colors: level 0 is
 | Usage register cell | 2 | round | none; 8 px cells, 2 px gap |
 | Primary sidebar inline hover actions | 6 | continuous corner approximation | no border |
 | Sidebar row glyphs revealed on hover (workspace new tab, tab close) | the row radius minus the 6 px inset: 10 (full) in Rounded, 2 in Classic | a 20 px target around the 11 px glyph, filled `sidebar_tab_active_background` on hover, 6 px from the row's top, bottom and trailing edge so it sits concentric with the row; with no lane slot the glyph keeps 3.5 px (`SIDEBAR_GLYPH_EDGE_SPACE`) after it for that inset | no border |
-| Tab icon cards, shared row skin, secondary button, tooltip, terminal search, title bar update pill, sidebar update banner, toast action button | 14 | squircle | tab icon card, tooltip and terminal search, 1 px `divider_color` |
+| Tab icon cards, shared row skin, secondary button, terminal search, title bar update pill, sidebar update banner, toast action button | 14 | squircle | tab icon card and terminal search, 1 px `divider_color` |
+| Tooltip | 4 | round | 1 px `tooltip_border_color` |
 | Theme tile | 6 | round, clipped | 1 px `divider_color` of the active theme; 2 px of the tile palette's own `accent_color` when selected |
 | App icon tile | 18 | round, concentric with the 64 px icon plate through a 2 px gap | 2 px `text_color` at 0 at rest, 0.32 on hover, 0.85 when selected; tiles sit 6 px apart, in a wrapping row 10 px under the setting text; a tile carries no label, its name is the tooltip |
 | Filter field, settings control, select trigger, title bar menu trigger | 8 | round | none |
@@ -421,7 +422,7 @@ activity registers use their own ramp, never the level colors: level 0 is
 
 Squircle means `squircle_fill` and `squircle_border` from
 `src-app/src/ui_primitives/squircle.rs`, applied through `squircle_skin`,
-`menu_surface`, or `tooltip_shell`. Plain `rounded()` is for
+or `menu_surface`. Plain `rounded()` is for
 small circular controls and the explicitly round surfaces in the table.
 
 A squircle is built where it paints. Each fill, border, band and stroke is
@@ -592,7 +593,7 @@ middle) leads each Settings › Usage tile, and the 44 px size is reserved.
 | Comet spinner | 700 ms loop | linear rotate | `comet_spinner` on `icons/comet.svg`: a ring stroked at 0.12 of its size whose opacity ramps linearly from 0 to 1 clockwise from the top, with a round head at the top; every busy state of the title bar update pill. Static under reduced motion |
 | Sidebar thinking matrix | 720 ms cycle | stepped | 3 by 3 dots of 3 px, gap 1, trailing opacities 0.81, 0.49, 0.26 over a 0.06 base |
 | Startup splash | 2600 ms shimmer, 900 ms minimum on screen | linear | Letters at 0.54 alpha, shimmer to 0.82 |
-| Tooltip | 800 ms delay | none | `delayed_tooltip`. `accessible_control` already calls it with the control's label, and GPUI panics in a debug build on a second tooltip for one element: a control built with `accessible_control` takes no other tooltip, and a test that builds the element catches the mistake (`every_app_icon_tile_builds_with_a_single_tooltip`) |
+| Tooltip | 500 ms delay from the moment the pointer enters, unchanged by movement over the trigger | none | `delayed_tooltip`. `accessible_control` already calls it with the control's label, and GPUI panics in a debug build on a second tooltip for one element: a control built with `accessible_control` takes no other tooltip, and a test that builds the element catches the mistake (`every_app_icon_tile_builds_with_a_single_tooltip`) |
 
 Both spinners turn through GPUI's `TimedTransformation::rotation`
 (`ui_primitives::spin`): the glyph is painted once and the window turns it in
@@ -697,7 +698,7 @@ and the composer at radius 12; a menu at radius 14 with 6 px of padding.
 | --- | --- | --- |
 | 20 and above | 12 | Settings card, dialog, toast, and a pane card outside the edge-to-edge shell |
 | 16 to 19 | 14 | Menu, select popup, path picker panel |
-| 8 to 15 | 6 under 26 px of height, 8 from 26 px | Buttons, sidebar controls, tooltips, inputs, terminal search, tab icon cards |
+| 8 to 15 | 6 under 26 px of height, 8 from 26 px | Buttons, sidebar controls, inputs, terminal search, tab icon cards |
 | Under 8 | The design radius, capped at 6 | Header controls, inline actions, badges, chips |
 
 A corner never exceeds half the short side of its surface. Fills and borders
