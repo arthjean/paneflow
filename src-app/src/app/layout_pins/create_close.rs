@@ -11,7 +11,7 @@ use crate::{
     SplitHorizontally, SplitVertically, ToggleZoom, UndoClosePane,
 };
 
-pub(super) const PINS: usize = 29 + if cfg!(unix) { 3 } else { 0 };
+pub(super) const PINS: usize = 30 + if cfg!(unix) { 3 } else { 0 };
 
 fn split_v(rig: &mut Rig<'_>) {
     rig.act(|app, window, cx| app.handle_split_v(&SplitVertically, window, cx));
@@ -880,25 +880,46 @@ fn pin_focus_select_and_rename_move_no_session(cx: &mut TestAppContext) {
 
 #[gpui::test]
 #[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
-fn pin_returning_to_a_new_pane_tab_gives_its_launcher_the_keyboard(cx: &mut TestAppContext) {
+fn pin_the_new_tab_action_opens_a_shell_without_the_launcher(cx: &mut TestAppContext) {
     let mut rig = Rig::mount(cx);
-    rig.workspace("alpha");
+    let ws = rig.workspace("alpha");
     rig.focus("a");
+    rig.requests();
     rig.act(|app, window, cx| app.handle_new_tab(&NewTab, window, cx));
-    let launcher_focused = |rig: &mut Rig| {
-        let app = rig.app.clone();
-        rig.cx
-            .update(|window, cx| app.read(cx).pane_palette_focus.is_focused(window))
-    };
-    assert!(launcher_focused(&mut rig));
+    rig.cx.run_until_parked();
+    assert!(
+        rig.act(|app, _, _| app.pane_palette.is_none()),
+        "a new tab starts a shell instead of the launcher"
+    );
+    assert_eq!(rig.requests(), ["create b"]);
+    assert_eq!(rig.shape(ws, 1), "b");
+    assert_eq!(rig.focused().as_deref(), Some("b"));
     rig.act(|app, window, cx| app.handle_previous_tab(&PreviousTab, window, cx));
     assert_eq!(rig.focused().as_deref(), Some("a"));
     rig.act(|app, window, cx| app.handle_next_tab(&NextTab, window, cx));
     rig.cx.run_until_parked();
-    assert!(
-        launcher_focused(&mut rig),
-        "the New pane launcher of the shown tab holds the keyboard"
+    assert_eq!(rig.focused().as_deref(), Some("b"));
+}
+
+#[gpui::test]
+#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
+fn pin_the_pane_header_split_opens_a_shell_without_the_launcher(cx: &mut TestAppContext) {
+    let mut rig = Rig::mount(cx);
+    let ws = rig.workspace("alpha");
+    rig.focus("a");
+    rig.requests();
+    rig.emit(
+        "a",
+        PaneEvent::Split(crate::layout::SplitDirection::Vertical),
     );
+    assert!(
+        rig.act(|app, _, _| app.pane_palette.is_none()),
+        "a split starts a shell instead of the launcher"
+    );
+    assert_eq!(rig.requests(), ["create b"]);
+    assert_eq!(rig.shape(ws, 0), "V(0.500 a, 0.500 b)");
+    rig.act(|app, window, cx| app.settle_layout_focus(window, cx));
+    assert_eq!(rig.focused().as_deref(), Some("b"));
 }
 
 #[gpui::test]

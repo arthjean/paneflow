@@ -2411,12 +2411,24 @@ impl Pane {
                 .when(unified, |button| {
                     button.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 })
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, _: &MouseDownEvent, _window, cx| {
+                        if menu_open {
+                            this.new_tab_menu = None;
+                            cx.notify();
+                        } else {
+                            cx.emit(PaneEvent::OpenNewTabMenu);
+                        }
+                        cx.stop_propagation();
+                    }),
+                )
                 .on_activate(cx.listener(move |this, _: &ClickEvent, _window, cx| {
                     if menu_open {
                         this.new_tab_menu = None;
                         cx.notify();
                     } else {
-                        cx.emit(PaneEvent::OpenNewTabMenu);
+                        cx.emit(PaneEvent::NewTab);
                     }
                     cx.stop_propagation();
                 }))

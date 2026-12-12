@@ -20,6 +20,7 @@ use crate::widgets::text_input::TextInput;
 
 pub(crate) const PALETTE_TITLE: &str = "New pane";
 pub(crate) const PALETTE_TAB_TITLE: &str = "New tab";
+pub(crate) const SHELL_PRESET_LABEL: &str = "Terminal";
 const NEW_BRANCH_TITLE: &str = "New branch";
 const NEW_BRANCH_ROW: &str = "New branch…";
 
@@ -179,7 +180,7 @@ impl PaneFlowApp {
 
     pub(crate) fn pane_palette_presets(&self, ws_idx: usize) -> Vec<Preset> {
         let mut presets = vec![Preset {
-            label: "Terminal".to_string(),
+            label: SHELL_PRESET_LABEL.to_string(),
             source: PresetSource::Shell,
         }];
         presets.extend(
@@ -202,55 +203,6 @@ impl PaneFlowApp {
     fn pane_palette_ws_idx(&self) -> Option<usize> {
         let ws_id = self.pane_palette.as_ref()?.ws_id;
         self.workspaces.iter().position(|ws| ws.id == ws_id)
-    }
-
-    pub(crate) fn open_pane_palette(
-        &mut self,
-        ws_idx: usize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(ws) = self.workspaces.get(ws_idx) else {
-            return;
-        };
-        let ws_id = ws.id;
-        self.commit_rename(cx);
-        self.dismiss_transient_surfaces();
-        let restore_focus = crate::FocusReturn::capture(window, cx);
-
-        let opened = self.open_tab_through_model(
-            ws_idx,
-            PALETTE_TAB_TITLE.to_string(),
-            None,
-            None,
-            false,
-            cx,
-        );
-        let Some(tab_id) = opened.ok().and_then(|tab| self.layout_app_tab_id(tab)) else {
-            self.show_toast("Tab limit reached for this workspace", cx);
-            return;
-        };
-        if let Some(ws) = self.workspaces.get_mut(ws_idx) {
-            ws.sidebar_expanded = true;
-        }
-
-        self.spawn_worktree_listing(ws_idx, cx);
-        self.pane_palette = Some(PanePaletteState {
-            ws_id,
-            placement: PalettePlacement::Tab { tab_id },
-            selected: 0,
-            error: None,
-            restore_focus,
-            scroll: ScrollHandle::new(),
-            branch_picker_open: false,
-            new_branch: None,
-            pending_launch: None,
-            rebound: false,
-        });
-        let tab_idx = self.workspaces[ws_idx].active_tab_idx();
-        self.focus_workspace_tab(ws_idx, tab_idx, window, cx);
-        window.focus(&self.pane_palette_focus, cx);
-        cx.notify();
     }
 
     pub(crate) fn ensure_pane_palette_for_empty_workspace(&mut self, cx: &mut Context<Self>) {

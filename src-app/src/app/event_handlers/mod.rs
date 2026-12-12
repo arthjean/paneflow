@@ -2,7 +2,6 @@ use gpui::{App, AppContext, Context, Entity};
 use paneflow_config::schema::TerminalSurfaceProfile;
 
 use crate::app::close_policy::CloseTarget;
-use crate::layout::MAX_PANES;
 use crate::pane::{self, Pane};
 use crate::pane_drag::DropEdge;
 use crate::terminal::{self, TerminalView};
@@ -319,38 +318,15 @@ impl PaneFlowApp {
                 cx.notify();
             }
             pane::PaneEvent::Split(direction) => {
-                let direction = *direction;
-                let Some((ws_idx, tab_idx)) =
-                    self.workspaces.iter().enumerate().find_map(|(idx, ws)| {
-                        ws.tabs()
-                            .iter()
-                            .position(|tab| {
-                                tab.root
-                                    .as_ref()
-                                    .is_some_and(|root| root.contains_leaf(&pane))
-                            })
-                            .map(|t| (idx, t))
-                    })
-                else {
-                    return;
-                };
-                if self.workspaces[ws_idx]
-                    .tabs()
-                    .get(tab_idx)
-                    .is_some_and(|tab| tab.is_zoomed())
-                {
-                    self.show_toast("Unzoom before splitting panes", cx);
-                    return;
+                if let Err(message) = self.split_pane_through_model(
+                    &pane,
+                    *direction,
+                    TerminalSurfaceProfile::Normal,
+                    crate::app::workspace_ops::SurfaceLaunch::default(),
+                    cx,
+                ) {
+                    self.show_toast(message, cx);
                 }
-                if self.workspaces[ws_idx]
-                    .tabs()
-                    .get(tab_idx)
-                    .is_none_or(|tab| tab.root.is_none() || !tab.can_add_pane())
-                {
-                    self.show_toast(format!("Maximum pane count reached ({MAX_PANES})"), cx);
-                    return;
-                }
-                self.open_split_palette(pane, direction, cx);
             }
         }
     }

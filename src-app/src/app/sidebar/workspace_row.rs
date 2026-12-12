@@ -154,7 +154,7 @@ impl PaneFlowApp {
         });
         let lane_shown = lane_slot.is_some();
         let open_new_tab = cx.listener(move |this, _: &ClickEvent, window, cx| {
-            this.open_pane_palette(idx, window, cx);
+            this.open_shell_tab(idx, window, cx);
             cx.stop_propagation();
         });
         let toggle_expanded = cx.listener(move |this, _: &ClickEvent, _window, cx| {

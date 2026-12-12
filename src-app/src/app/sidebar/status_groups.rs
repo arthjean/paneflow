@@ -204,7 +204,7 @@ impl PaneFlowApp {
     fn open_new_tab_in(&mut self, ws_id: u64, window: &mut Window, cx: &mut Context<Self>) {
         self.sidebar_new_tab_menu_open = false;
         if let Some(ws_idx) = self.workspaces.iter().position(|ws| ws.id == ws_id) {
-            self.open_pane_palette(ws_idx, window, cx);
+            self.open_shell_tab(ws_idx, window, cx);
         }
         cx.notify();
     }

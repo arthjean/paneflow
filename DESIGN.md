@@ -999,7 +999,7 @@ open, one 32 px row reads `No tabs open` at 13 px `text_muted_color`, inset 15.
 
 `New tab`, shown only while grouped by status, is the third header button,
 after `New workspace`, on the hover tint and the same tint while its menu is
-open. It opens the launcher in a new tab of a workspace: at once when the
+open. It opens a shell in a new tab of a workspace: at once when the
 active space has one workspace, the folder picker when it has none, and
 otherwise through a 208 px menu 32 px below the button, right-aligned: the
 caption `New tab in` at 12 px Medium `text_muted_color`, then one row per workspace of

@@ -98,8 +98,29 @@ impl PaneFlowApp {
         cx: &mut Context<Self>,
     ) {
         if let Some(idx) = self.shown_workspace_idx() {
-            self.open_pane_palette(idx, window, cx);
+            self.open_shell_tab(idx, window, cx);
         }
+    }
+
+    pub(crate) fn open_shell_tab(
+        &mut self,
+        ws_idx: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.commit_rename(cx);
+        self.dismiss_transient_surfaces();
+        if self.pane_palette_fills_active_tab(ws_idx) {
+            self.pane_palette = None;
+        }
+        self.open_tab_with_surface(
+            ws_idx,
+            crate::app::pane_palette::SHELL_PRESET_LABEL.to_string(),
+            TerminalSurfaceProfile::Normal,
+            SurfaceLaunch::default(),
+            window,
+            cx,
+        );
     }
 
     pub(crate) fn handle_next_tab(

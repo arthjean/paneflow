@@ -1,7 +1,6 @@
 use gpui::TestAppContext;
 
 use super::{Rig, assert_isolated_home, isolated_child};
-use crate::NewTab;
 use crate::agent_launcher::TerminalAgent;
 use crate::app::pane_palette::Preset;
 use crate::layout::SplitDirection;
@@ -11,7 +10,7 @@ use crate::tmux_compat::teams::LEADER;
 
 pub(super) const FILTER: &str = "app::layout_pins::team_tokens::";
 const TEAM_LABEL: &str = "Claude Code (team)";
-const PINS: usize = 4;
+const PINS: usize = 2;
 
 #[cfg(unix)]
 fn stand_in_claude(dir: &std::path::Path) {
@@ -104,30 +103,6 @@ fn assert_the_lead_holds_a_team_token(rig: &mut Rig<'_>, lead: &str) {
         Some(LEADER),
         "the token names a team Paneflow issued"
     );
-}
-
-#[gpui::test]
-#[ignore = "run by every_team_entry_point_gives_its_lead_a_team_token"]
-fn pin_the_new_tab_action_opens_a_team_lead_with_a_token(cx: &mut TestAppContext) {
-    let (mut rig, ws, _) = mount_with_the_team_preset(cx);
-    let index = team_index(&mut rig, ws);
-    rig.act(|app, window, cx| {
-        app.handle_new_tab(&NewTab, window, cx);
-        app.pane_palette_launch(index, window, cx);
-    });
-    assert_the_lead_holds_a_team_token(&mut rig, "b");
-}
-
-#[gpui::test]
-#[ignore = "run by every_team_entry_point_gives_its_lead_a_team_token"]
-fn pin_the_sidebar_new_tab_opens_a_team_lead_with_a_token(cx: &mut TestAppContext) {
-    let (mut rig, ws, _) = mount_with_the_team_preset(cx);
-    let index = team_index(&mut rig, ws);
-    rig.act(|app, window, cx| {
-        app.open_pane_palette(ws, window, cx);
-        app.pane_palette_launch(index, window, cx);
-    });
-    assert_the_lead_holds_a_team_token(&mut rig, "b");
 }
 
 #[gpui::test]

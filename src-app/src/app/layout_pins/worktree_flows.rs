@@ -75,6 +75,15 @@ fn bound_worktree(rig: &mut Rig<'_>, ws: usize) -> Option<PathBuf> {
     rig.act(move |app, _, _| app.workspaces[ws].tabs()[0].worktree.clone())
 }
 
+fn open_new_branch_tab(rig: &mut Rig<'_>, ws: usize) {
+    rig.act(move |app, window, cx| {
+        app.open_tab_through_model(ws, "New tab".to_string(), None, None, false, cx)
+            .expect("an empty tab opens");
+        let tab = app.workspaces[ws].tabs().len() - 1;
+        app.open_new_branch_for_tab(ws, tab, window, cx);
+    });
+}
+
 fn launch_from_palette(rig: &mut Rig<'_>, branch: &str) {
     let branch = branch.to_string();
     rig.act(move |app, window, cx| {
@@ -281,11 +290,11 @@ fn pin_a_new_branch_titles_its_tab_unless_the_user_named_it(cx: &mut TestAppCont
         rig.act(move |app, _, _| app.workspaces[ws].tabs()[tab].title().to_string())
     };
 
-    rig.act(|app, window, cx| app.open_pane_palette(ws, window, cx));
+    open_new_branch_tab(&mut rig, ws);
     launch_from_palette(&mut rig, "mouse-one");
     assert_eq!(title(&mut rig, 1), "mouse-one");
 
-    rig.act(|app, window, cx| app.open_pane_palette(ws, window, cx));
+    open_new_branch_tab(&mut rig, ws);
     launch_from_palette(&mut rig, "");
     let detached = rig
         .act(|app, _, _| app.workspaces[ws].tabs()[2].worktree.clone())
@@ -417,7 +426,7 @@ fn pin_the_new_branch_form_refuses_a_switch_under_an_agent_of_another_workspace_
     let second = project_titled(&mut rig, "beta", &repo);
     mark_agent_working(&mut rig, second);
 
-    rig.act(move |app, window, cx| app.open_pane_palette(first, window, cx));
+    open_new_branch_tab(&mut rig, first);
     rig.act(|app, window, cx| {
         app.pane_palette_open_new_branch(window, cx);
         let draft = app
