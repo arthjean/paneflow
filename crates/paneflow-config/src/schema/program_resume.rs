@@ -215,7 +215,9 @@ mod tests {
         assert_eq!(settings.rules, None);
         assert_eq!(
             settings.errors(),
-            ["config key terminal.program_resume.trusted_programs is ignored: write a rule in terminal.program_resume.rules for each program that should come back"]
+            [
+                "config key terminal.program_resume.trusted_programs is ignored: write a rule in terminal.program_resume.rules for each program that should come back"
+            ]
         );
         assert!(logs_contain("terminal.program_resume.rules"));
     }
@@ -232,7 +234,9 @@ mod tests {
         assert_eq!(settings.mode, ProgramResumeMode::On);
         assert_eq!(
             settings.errors(),
-            ["invalid config key terminal.program_resume.mode: \"sometimes\" is not one of on, off; using on"]
+            [
+                "invalid config key terminal.program_resume.mode: \"sometimes\" is not one of on, off; using on"
+            ]
         );
         assert!(logs_contain(
             "invalid config key terminal.program_resume.mode: \"sometimes\""
