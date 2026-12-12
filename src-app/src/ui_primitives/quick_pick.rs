@@ -8,7 +8,7 @@ use gpui::{
 };
 
 use crate::settings::components::{MENU_RADIUS, select_menu_surface, surface_edge, with_alpha};
-use crate::theme::UiColors;
+use crate::theme::ColorPalette;
 use crate::ui_primitives::interface_style::{CLASSIC_CONTROL, classic, pick};
 use crate::ui_primitives::squircle::{squircle_border, squircle_fill_beneath_border};
 
@@ -37,18 +37,21 @@ pub(crate) struct RowColors {
     pub(crate) muted: Hsla,
 }
 
-pub(crate) fn row_colors(selected: bool, ui: UiColors) -> RowColors {
+pub(crate) fn row_colors(selected: bool, ui: ColorPalette) -> RowColors {
     if selected && !classic() {
         return RowColors {
-            fill: crate::theme::selection_color(),
-            label: crate::theme::on_selection_color(),
-            muted: crate::theme::on_selection_muted(),
+            fill: ui.selection_background,
+            label: ui.selection_foreground,
+            muted: crate::theme::on_selection_muted(&ui),
         };
     }
     RowColors {
-        fill: with_alpha(ui.text, pick(HIGHLIGHT_WASH, CLASSIC_HIGHLIGHT_WASH)),
-        label: ui.text,
-        muted: ui.muted,
+        fill: with_alpha(
+            ui.overlay_tint_color,
+            pick(HIGHLIGHT_WASH, CLASSIC_HIGHLIGHT_WASH),
+        ),
+        label: ui.text_color,
+        muted: ui.text_muted_color,
     }
 }
 
@@ -71,7 +74,7 @@ pub(crate) fn panel_radius() -> Pixels {
 pub(crate) fn shell(
     panel: Stateful<Div>,
     width: Pixels,
-    ui: UiColors,
+    ui: ColorPalette,
     field: AnyElement,
     list: AnyElement,
 ) -> Stateful<Div> {
@@ -184,7 +187,7 @@ pub(crate) fn expose_option<E: StatefulInteractiveElement>(row: E, option: PickO
 pub(crate) fn empty_notice(
     id: impl Into<ElementId>,
     message: impl Into<SharedString>,
-    ui: UiColors,
+    ui: ColorPalette,
 ) -> Stateful<Div> {
     let message: SharedString = message.into();
     div()
@@ -196,7 +199,7 @@ pub(crate) fn empty_notice(
         .flex()
         .items_center()
         .text_size(px(LABEL_SIZE))
-        .text_color(ui.muted)
+        .text_color(ui.text_muted_color)
         .child(message)
 }
 
@@ -207,15 +210,18 @@ mod tests {
 
     #[test]
     fn classic_rows_swap_the_selection_fill_for_a_neutral_wash() {
-        let ui = crate::theme::ui_colors();
-        assert_eq!(row_colors(true, ui).fill, crate::theme::selection_color());
+        let ui = crate::theme::active_palette();
+        assert_eq!(row_colors(true, ui).fill, ui.selection_background);
         assert_eq!(row_radius(), ROW_RADIUS);
         assert_eq!((row_height(), row_spacing()), (ROW_HEIGHT, ROW_SPACING));
         assert_eq!(panel_radius(), PANEL_RADIUS);
         scoped(Shape::Classic, || {
             let colors = row_colors(true, ui);
-            assert_eq!(colors.fill, with_alpha(ui.text, CLASSIC_HIGHLIGHT_WASH));
-            assert_eq!(colors.label, ui.text);
+            assert_eq!(
+                colors.fill,
+                with_alpha(ui.overlay_tint_color, CLASSIC_HIGHLIGHT_WASH)
+            );
+            assert_eq!(colors.label, ui.text_color);
             assert_eq!(row_radius(), CLASSIC_CONTROL);
             assert_eq!((row_height(), row_spacing()), (36., 0.));
             assert_eq!(panel_radius(), MENU_RADIUS);
@@ -224,10 +230,10 @@ mod tests {
 
     #[test]
     fn the_command_palette_scope_keeps_the_rounded_rows_in_the_classic_style() {
-        let ui = crate::theme::ui_colors();
+        let ui = crate::theme::active_palette();
         scoped(Shape::Classic, || {
             with_rounded_shape(|| {
-                assert_eq!(row_colors(true, ui).fill, crate::theme::selection_color());
+                assert_eq!(row_colors(true, ui).fill, ui.selection_background);
             });
         });
     }

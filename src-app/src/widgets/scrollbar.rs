@@ -6,7 +6,7 @@ use gpui::{
     Window, div, px,
 };
 
-use crate::theme::UiColors;
+use crate::theme::ColorPalette;
 use crate::ui_primitives::AnimatedHoverExt;
 
 pub trait ScrollableHandle {
@@ -96,7 +96,11 @@ pub struct ScrollbarMetrics {
     pub thumb_top: f32,
 }
 
-fn metrics_from(viewport_h: f32, max_off_y: f32, off_y: f32) -> Option<ScrollbarMetrics> {
+pub(crate) fn metrics_from(
+    viewport_h: f32,
+    max_off_y: f32,
+    off_y: f32,
+) -> Option<ScrollbarMetrics> {
     if viewport_h <= 0.0 || max_off_y < NO_OVERFLOW_EPSILON {
         return None;
     }
@@ -159,7 +163,7 @@ pub fn drag_offset<H: ScrollableHandle>(
 
 pub fn render<H: ScrollableHandle>(
     handle: &H,
-    ui: UiColors,
+    ui: ColorPalette,
     estimate: Option<(f32, f32)>,
     track_id: impl Into<ElementId>,
     thumb_id: impl Into<ElementId>,
@@ -186,8 +190,8 @@ pub fn render<H: ScrollableHandle>(
         ..
     } = metrics_from(viewport_h, max_off_y, off_y)?;
 
-    let thumb_bg = ui.muted;
-    let thumb_hover_bg = ui.text;
+    let thumb_bg = ui.scrollbar_bar_color;
+    let thumb_hover_bg = ui.scrollbar_active_color;
 
     Some(
         div()

@@ -160,10 +160,10 @@ pub(crate) fn workspace_agent_targets(
 
 fn agent_logo(tool: TerminalAgent) -> MenuGlyph {
     MenuGlyph::Element(Rc::new(move || {
-        let ui = crate::theme::ui_colors();
+        let ui = crate::theme::active_palette();
         let tint = tool
             .accent()
-            .map_or(ui.text, |tint| gpui::Hsla::from(rgb(tint)));
+            .map_or(ui.text_color, |tint| gpui::Hsla::from(rgb(tint)));
         crate::settings::components::render_logo(
             tool.icon_path(),
             tool.icon_multicolor(),

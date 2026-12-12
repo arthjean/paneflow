@@ -143,7 +143,7 @@ impl EditorControls {
     }
 
     fn menu(&self, cx: &mut Context<Self>) -> AnyElement {
-        let ui = crate::theme::ui_colors();
+        let ui = crate::theme::active_palette();
         let display = editor_display(cx);
         let menu = ActionMenu::new()
             .item(
@@ -193,7 +193,7 @@ impl EventEmitter<WordWrapToggled> for EditorControls {}
 
 impl Render for EditorControls {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let ui = crate::theme::ui_colors();
+        let ui = crate::theme::active_palette();
         let hover = crate::app::constants::icon_button_background();
         let open = self.open;
         div()
@@ -232,7 +232,11 @@ impl Render for EditorControls {
                     .path("icons/dock/sliders-horizontal.svg")
                     .size(px(16.))
                     .flex_none()
-                    .text_color(if open { ui.text } else { ui.muted }),
+                    .text_color(if open {
+                        ui.text_color
+                    } else {
+                        ui.text_muted_color
+                    }),
             )
             .when(open, |button| button.child(self.menu(cx)))
     }

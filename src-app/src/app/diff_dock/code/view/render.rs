@@ -7,7 +7,7 @@ impl CodeView {
     fn render_load_error(
         &self,
         message: String,
-        ui: crate::theme::UiColors,
+        ui: crate::theme::ColorPalette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let panel =
@@ -33,11 +33,11 @@ impl CodeView {
                     .items_center()
                     .rounded(px(6.))
                     .border_1()
-                    .border_color(ui.border)
+                    .border_color(ui.divider_color)
                     .cursor(CursorStyle::PointingHand)
-                    .hover(|style| style.bg(ui.subtle))
+                    .hover(|style| style.bg(ui.surface_hover_color))
                     .text_size(crate::ui_primitives::BODY)
-                    .text_color(ui.text)
+                    .text_color(ui.text_color)
                     .on_activate(cx.listener(|this, _: &ClickEvent, _window, cx| {
                         let path = this.path.clone();
                         this.open(path, cx);
@@ -49,7 +49,7 @@ impl CodeView {
 
     pub(super) fn banners(
         &self,
-        ui: crate::theme::UiColors,
+        ui: crate::theme::ColorPalette,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let mut out: Vec<AnyElement> = Vec::new();
@@ -63,7 +63,7 @@ impl CodeView {
                 .py_1p5()
                 .text_xs()
                 .border_b_1()
-                .border_color(ui.border)
+                .border_color(ui.divider_color)
         };
         let message = |text: SharedString| div().flex_1().min_w_0().child(text);
         if let Some(reason) = self
@@ -75,11 +75,15 @@ impl CodeView {
             out.push(
                 row()
                     .bg(if flashing {
-                        ui.vc_conflict.opacity(0.22)
+                        ui.conflict_color.opacity(0.22)
                     } else {
-                        ui.overlay
+                        ui.chrome_color
                     })
-                    .text_color(if flashing { ui.text } else { ui.muted })
+                    .text_color(if flashing {
+                        ui.text_color
+                    } else {
+                        ui.text_muted_color
+                    })
                     .debug_selector(|| READ_ONLY_BANNER.into())
                     .child(message(read_only_text(reason).into()))
                     .into_any_element(),
@@ -88,8 +92,8 @@ impl CodeView {
         match self.disk {
             DiskState::Conflict => out.push(
                 row()
-                    .bg(ui.vc_conflict.opacity(0.16))
-                    .text_color(ui.text)
+                    .bg(ui.conflict_color.opacity(0.16))
+                    .text_color(ui.text_color)
                     .child(
                         div()
                             .flex_1()
@@ -123,8 +127,8 @@ impl CodeView {
             ),
             DiskState::Deleted => out.push(
                 row()
-                    .bg(ui.vc_conflict.opacity(0.16))
-                    .text_color(ui.text)
+                    .bg(ui.conflict_color.opacity(0.16))
+                    .text_color(ui.text_color)
                     .child(message(
                         "This file was deleted on disk. Saving recreates it.".into(),
                     ))
@@ -137,8 +141,8 @@ impl CodeView {
         {
             out.push(
                 row()
-                    .bg(ui.overlay)
-                    .text_color(ui.text)
+                    .bg(ui.chrome_color)
+                    .text_color(ui.text_color)
                     .child(
                         div()
                             .flex_1()
@@ -173,7 +177,7 @@ impl CodeView {
             );
         }
         if let Some(notice) = server_notice(self.language_server_link()) {
-            let mut banner = row().bg(ui.overlay).text_color(ui.text).child(
+            let mut banner = row().bg(ui.chrome_color).text_color(ui.text_color).child(
                 div()
                     .flex_1()
                     .min_w_0()
@@ -193,8 +197,8 @@ impl CodeView {
         if let Some(error) = &self.save_error {
             out.push(
                 row()
-                    .bg(ui.vc_deleted.opacity(0.16))
-                    .text_color(ui.text)
+                    .bg(ui.deleted_color.opacity(0.16))
+                    .text_color(ui.text_color)
                     .child(message(
                         format!("{error} Your edits are still here.").into(),
                     ))
@@ -208,8 +212,8 @@ impl CodeView {
         {
             out.push(
                 row()
-                    .bg(ui.overlay)
-                    .text_color(ui.muted)
+                    .bg(ui.chrome_color)
+                    .text_color(ui.text_muted_color)
                     .child(message(TOO_COMPLEX_BANNER.into()))
                     .into_any_element(),
             );
@@ -226,7 +230,7 @@ impl Render for CodeView {
         self.sync_theme();
         self.fill_visible_highlights(window);
         self.start_lexical(cx);
-        let ui = crate::theme::ui_colors();
+        let ui = crate::theme::active_palette();
 
         if let Some(preview) = self.render_preview(ui, cx) {
             return preview;
@@ -265,7 +269,7 @@ impl Render for CodeView {
             CODE_KEY_CONTEXT
         };
         let find_bar = self.render_find_bar(ui, cx);
-        let theme = crate::theme::active_theme();
+        let theme = crate::theme::active_palette();
         let focused = self.focus.is_focused(window);
         let element = CodeElement::new(
             cx.entity(),
@@ -274,13 +278,13 @@ impl Render for CodeView {
                     .is_blended(),
             ),
             CodeColors {
-                scrollbar_thumb: theme.scrollbar_thumb,
+                scrollbar_thumb: theme.scrollbar_bar_color,
                 cursor: theme.cursor,
-                selection: theme.selection,
+                selection: theme.terminal_selection_background,
                 selection_fg: theme.selection_foreground,
-                marker_added: ui.vc_added,
-                marker_modified: ui.vc_modified,
-                marker_deleted: ui.vc_deleted,
+                marker_added: ui.added_color,
+                marker_modified: ui.modified_color,
+                marker_deleted: ui.deleted_color,
             },
             self.scroll.clone(),
             self.h_offset,
@@ -513,7 +517,7 @@ pub(super) fn server_notice(
 pub(super) fn conflict_button(
     id: &'static str,
     label: &'static str,
-    ui: crate::theme::UiColors,
+    ui: crate::theme::ColorPalette,
     on_press: impl Fn(&Press, &mut Window, &mut App) + 'static,
 ) -> gpui::Stateful<gpui::Div> {
     let on_press = Rc::new(on_press);
@@ -528,11 +532,11 @@ pub(super) fn conflict_button(
         .py_0p5()
         .rounded_sm()
         .border_1()
-        .border_color(ui.border)
-        .bg(ui.surface)
-        .text_color(ui.text)
+        .border_color(ui.divider_color)
+        .bg(ui.surface_color)
+        .text_color(ui.text_color)
         .cursor_pointer()
-        .hover(|style| style.bg(ui.overlay))
+        .hover(|style| style.bg(ui.chrome_color))
         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
             pointer(&Press, window, cx)
         })
@@ -585,7 +589,7 @@ mod tests {
         use gpui::Element as _;
         use gpui::accesskit::{Action, Node, Role};
 
-        let ui = crate::theme::ui_colors();
+        let ui = crate::theme::active_palette();
         for (id, label) in [
             ("code-language-server-start", "Start"),
             ("code-language-server-not-now", "Not now"),

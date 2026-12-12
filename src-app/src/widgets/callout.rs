@@ -1,4 +1,4 @@
-use crate::theme::ui_colors;
+use crate::theme::active_palette;
 use gpui::{
     AnyElement, FontWeight, Hsla, IntoElement, ParentElement, SharedString, Styled, div, hsla, px,
     svg,
@@ -46,7 +46,7 @@ impl Callout {
     }
 
     pub(crate) fn render(self) -> AnyElement {
-        let ui = ui_colors();
+        let ui = active_palette();
         let accent: Hsla = match self.severity {
             CalloutSeverity::Warning => warning_hue(),
         };
@@ -66,12 +66,15 @@ impl Callout {
         let title_element = div()
             .text_size(px(14.))
             .font_weight(FontWeight::SEMIBOLD)
-            .text_color(ui.text)
+            .text_color(ui.text_color)
             .child(self.title);
 
-        let description_element = self
-            .description
-            .map(|text| div().text_size(px(13.)).text_color(ui.muted).child(text));
+        let description_element = self.description.map(|text| {
+            div()
+                .text_size(px(13.))
+                .text_color(ui.text_muted_color)
+                .child(text)
+        });
 
         let mut content = div()
             .flex()
@@ -96,7 +99,7 @@ impl Callout {
             .rounded(px(8.))
             .border_1()
             .border_color(accent)
-            .bg(ui.surface);
+            .bg(ui.surface_color);
         if let Some(icon) = icon_element {
             row = row.child(div().mt(px(2.)).child(icon));
         }

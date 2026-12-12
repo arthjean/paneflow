@@ -471,60 +471,59 @@ pub fn build_file_row_caches(files: &[FileDiff], syntax: Option<&DiffSyntax>) ->
         .collect()
 }
 
-pub fn palette(ui: crate::theme::UiColors) -> RowPalette {
+pub fn palette(ui: crate::theme::ColorPalette) -> RowPalette {
     let diff = ui.diff_colors();
-    let light = ui.base.l > 0.5;
-    let wash = |color: Hsla| ui.base.blend(color.opacity(LINE_WASH_ALPHA));
+    let light = ui.background.l > 0.5;
+    let wash = |color: Hsla| ui.background.blend(color.opacity(LINE_WASH_ALPHA));
     let word = |color: Hsla| color.opacity(if light { 0.15 } else { 0.20 });
-    let (add_bg, del_bg, add_gutter_bg, del_gutter_bg, word_add, word_del) =
-        if ui.use_theme_diff_washes {
-            (
-                diff.added_background,
-                diff.deleted_background,
-                diff.added_gutter_background,
-                diff.deleted_gutter_background,
-                ui.vc_word_added,
-                ui.vc_word_deleted,
-            )
-        } else {
-            (
-                wash(diff.added),
-                wash(diff.deleted),
-                wash(diff.added),
-                wash(diff.deleted),
-                word(diff.added),
-                word(diff.deleted),
-            )
-        };
+    let (add_bg, del_bg, add_gutter_bg, del_gutter_bg, word_add, word_del) = if ui.own_diff_washes {
+        (
+            diff.added_background,
+            diff.deleted_background,
+            diff.added_gutter_background,
+            diff.deleted_gutter_background,
+            ui.added_word_color,
+            ui.deleted_word_color,
+        )
+    } else {
+        (
+            wash(diff.added),
+            wash(diff.deleted),
+            wash(diff.added),
+            wash(diff.deleted),
+            word(diff.added),
+            word(diff.deleted),
+        )
+    };
     RowPalette {
-        text: ui.text,
-        muted: ui.muted,
-        header_bg: ui.base,
-        header_hover_edge: ui.text.opacity(0.24),
+        text: ui.text_color,
+        muted: ui.text_muted_color,
+        header_bg: ui.background,
+        header_hover_edge: ui.text_color.opacity(0.24),
         add_bg,
         del_bg,
         add_fg: diff.added,
         del_fg: diff.deleted,
-        number: ui.text.opacity(0.65),
+        number: ui.text_color.opacity(0.65),
         gutter_add: diff.added,
         gutter_del: diff.deleted,
         icon_added: diff.added,
-        icon_modified: ui.vc_modified.opacity(0.65),
+        icon_modified: ui.modified_color.opacity(0.65),
         icon_deleted: diff.deleted,
-        separator_bg: ui.text.opacity(0.03),
-        separator_fg: ui.text.opacity(0.5),
+        separator_bg: ui.text_color.opacity(0.03),
+        separator_fg: ui.text_color.opacity(0.5),
         add_bar: diff.added,
         del_bar: diff.deleted,
         del_bar_gap: ui
-            .base
+            .background
             .blend(diff.deleted.opacity(if light { 0.5 } else { 0.3 })),
-        phantom_bg: ui.base,
-        phantom_hatch: ui.text.opacity(0.10),
-        context_bg: ui.base,
-        gutter_bg: ui.base,
+        phantom_bg: ui.background,
+        phantom_hatch: ui.text_color.opacity(0.10),
+        context_bg: ui.background,
+        gutter_bg: ui.background,
         add_gutter_bg,
         del_gutter_bg,
-        cursor_line_bg: ui.text.opacity(0.05),
+        cursor_line_bg: ui.text_color.opacity(0.05),
         add_bg_muted: diff.added.opacity(MUTED_WASH_ALPHA),
         del_bg_muted: diff.deleted.opacity(MUTED_WASH_ALPHA),
         add_bar_muted: diff.added.opacity(MUTED_BAR_ALPHA),
@@ -532,7 +531,7 @@ pub fn palette(ui: crate::theme::UiColors) -> RowPalette {
         word_add,
         word_del,
         chip_bg: crate::app::constants::sidebar_tab_hover_background(),
-        chip_fg: ui.text,
+        chip_fg: ui.text_color,
     }
 }
 
@@ -1358,7 +1357,7 @@ mod tests {
 
     #[test]
     fn a_material_clears_only_the_base_fills_of_the_palette() {
-        let ui = crate::theme::ui_colors_with(&crate::theme::paneflow_dark());
+        let ui = crate::theme::default_dark();
         let base = palette(ui);
         let clear = gpui::transparent_black();
 

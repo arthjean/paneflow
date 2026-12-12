@@ -8,7 +8,7 @@ use gpui::{
 
 use crate::PaneFlowApp;
 use crate::app::files_tree::{FileNode, node_name, read_dir_listing};
-use crate::theme::UiColors;
+use crate::theme::ColorPalette;
 use crate::ui_primitives::action_menu::{ActionMenu, MenuGlyph, MenuItem};
 use crate::ui_primitives::{AccessibleControlExt, AnimatedHoverExt};
 
@@ -101,7 +101,7 @@ pub(crate) fn crumb_trail(root: &Path, file: Option<&Path>) -> Vec<Crumb> {
 
 pub(super) fn render_tree_toggle(
     open: bool,
-    ui: UiColors,
+    ui: ColorPalette,
     cx: &mut Context<PaneFlowApp>,
 ) -> AnyElement {
     let hover = crate::app::constants::icon_button_background();
@@ -139,7 +139,11 @@ pub(super) fn render_tree_toggle(
                 .path("icons/dock/folder-tree.svg")
                 .size(px(16.))
                 .flex_none()
-                .text_color(if open { ui.text } else { ui.muted }),
+                .text_color(if open {
+                    ui.text_color
+                } else {
+                    ui.text_muted_color
+                }),
         )
         .into_any_element()
 }
@@ -149,7 +153,7 @@ pub(super) fn render_file_breadcrumbs(
     ignore_root: PathBuf,
     menu_dir: Option<PathBuf>,
     scroll: &ScrollHandle,
-    ui: UiColors,
+    ui: ColorPalette,
     cx: &mut Context<PaneFlowApp>,
 ) -> AnyElement {
     let count = trail.len();
@@ -211,7 +215,7 @@ pub(super) fn render_file_breadcrumbs(
                             .path("icons/dock/arrow-right-01.svg")
                             .size(px(12.))
                             .flex_none()
-                            .text_color(ui.muted),
+                            .text_color(ui.text_muted_color),
                     ),
             );
         }
@@ -225,7 +229,11 @@ pub(super) fn render_file_breadcrumbs(
             .items_center()
             .rounded(px(4.))
             .whitespace_nowrap()
-            .text_color(if last { ui.text } else { ui.muted })
+            .text_color(if last {
+                ui.text_color
+            } else {
+                ui.text_muted_color
+            })
             .child(crumb.label.clone());
         let label = if crumb.is_dir {
             let path = crumb.path.clone();
@@ -256,7 +264,7 @@ pub(super) fn render_file_breadcrumbs(
         .px(px(12.))
         .overflow_hidden()
         .text_size(px(12.))
-        .text_color(ui.muted)
+        .text_color(ui.text_muted_color)
         .child(row)
         .into_any_element()
 }
@@ -272,7 +280,7 @@ impl PaneFlowApp {
     pub(super) fn render_dock_crumbs(
         &mut self,
         file: Option<&Path>,
-        ui: UiColors,
+        ui: ColorPalette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let root = self.dock_tree_root();
@@ -398,7 +406,7 @@ impl PaneFlowApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let ui = crate::theme::ui_colors();
+        let ui = crate::theme::active_palette();
         let actions = crumb_menu_items(menu, ui);
         let handlers = self.menu_handlers(
             cx,
@@ -423,7 +431,7 @@ impl PaneFlowApp {
     }
 }
 
-fn crumb_menu_items(menu: &CrumbMenu, ui: UiColors) -> ActionMenu<CrumbAction> {
+fn crumb_menu_items(menu: &CrumbMenu, ui: ColorPalette) -> ActionMenu<CrumbAction> {
     let mut actions = ActionMenu::new();
     if menu.stack.len() > 1
         && let Some(previous) = menu.stack.get(menu.stack.len() - 2)
@@ -459,7 +467,7 @@ fn crumb_menu_items(menu: &CrumbMenu, ui: UiColors) -> ActionMenu<CrumbAction> {
                     let icon = crate::file_icons::file_icon_path(&name);
                     MenuItem::new(name.clone(), CrumbAction::Open(node.path.clone())).glyph(Some(
                         MenuGlyph::Element(Rc::new(move || {
-                            super::render::file_icon_element(icon, px(14.), ui.muted)
+                            super::render::file_icon_element(icon, px(14.), ui.text_muted_color)
                         })),
                     ))
                 };
@@ -559,7 +567,7 @@ mod tests {
 
     #[test]
     fn the_folder_menu_states_its_loading_empty_and_missing_states() {
-        let ui = crate::theme::ui_colors_with(&crate::theme::paneflow_dark());
+        let ui = crate::theme::default_dark();
         let root = vec![PathBuf::from("/repo/src")];
         assert_eq!(
             entry_labels(&crumb_menu_items(
@@ -583,7 +591,7 @@ mod tests {
 
     #[test]
     fn a_nested_folder_menu_offers_the_way_back_and_lists_its_entries() {
-        let ui = crate::theme::ui_colors_with(&crate::theme::paneflow_dark());
+        let ui = crate::theme::default_dark();
         let listing = CrumbListing::Ready(vec![
             node("/repo/src/app", true),
             node("/repo/src/main.rs", false),

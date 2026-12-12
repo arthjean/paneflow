@@ -272,7 +272,12 @@ pub fn paint_scrollbar(
     window.paint_quad(quad(
         metrics.thumb_bounds(),
         capsule,
-        with_alpha(layout.scrollbar_thumb, presence.alpha),
+        with_alpha(
+            layout
+                .scrollbar_thumb
+                .blend(with_alpha(layout.scrollbar_thumb_active, presence.track)),
+            presence.alpha,
+        ),
         Edges::default(),
         gpui::transparent_black(),
         BorderStyle::default(),

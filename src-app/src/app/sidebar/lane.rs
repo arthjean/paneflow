@@ -75,7 +75,7 @@ pub(super) fn pull_request_tooltip(pr: PullRequest) -> SharedString {
     format!("Pull request #{} {state}", pr.number).into()
 }
 
-pub(super) fn lane_visual(lane: Lane, ui: crate::theme::UiColors) -> (gpui::Hsla, AnyElement) {
+pub(super) fn lane_visual(lane: Lane, ui: crate::theme::ColorPalette) -> (gpui::Hsla, AnyElement) {
     let icon = |path: &'static str, color: gpui::Hsla| {
         svg()
             .size(px(SIDEBAR_LANE_GLYPH_SIZE))
@@ -91,10 +91,12 @@ pub(super) fn lane_visual(lane: Lane, ui: crate::theme::UiColors) -> (gpui::Hsla
                 (color, icon("icons/bell.svg", color))
             }
             SidebarAgentState::Errored => {
-                (ui.agent_error, icon("icons/x_circle.svg", ui.agent_error))
+                (ui.danger_color, icon("icons/x_circle.svg", ui.danger_color))
             }
             SidebarAgentState::Thinking => {
-                let color = summary.tint.map_or(ui.muted, |tint| rgb(tint).into());
+                let color = summary
+                    .tint
+                    .map_or(ui.text_muted_color, |tint| rgb(tint).into());
                 (color, render_comet_trail_loader(color))
             }
             SidebarAgentState::Finished => {
@@ -123,7 +125,7 @@ pub(super) fn render_lane(
     lane: Lane,
     row_key: &str,
     tooltip: SharedString,
-    ui: crate::theme::UiColors,
+    ui: crate::theme::ColorPalette,
 ) -> AnyElement {
     let (color, glyph) = lane_visual(lane, ui);
     let slot = div()
@@ -169,7 +171,7 @@ pub(super) fn render_lane(
 }
 
 pub(super) fn render_status_badge(label: String, key: &str, color: gpui::Hsla) -> AnyElement {
-    let tint = if crate::theme::active_theme().background.l > 0.5 {
+    let tint = if crate::theme::active_palette().background.l > 0.5 {
         STATUS_BADGE_TINT_LIGHT
     } else {
         STATUS_BADGE_TINT_DARK
@@ -205,7 +207,7 @@ pub(super) fn render_lane_slot(
     lane: Option<Lane>,
     row_key: &str,
     tooltip: impl FnOnce(SidebarAgentSummary) -> SharedString,
-    ui: crate::theme::UiColors,
+    ui: crate::theme::ColorPalette,
 ) -> AnyElement {
     match lane {
         Some(lane) => {
@@ -461,7 +463,7 @@ mod tests {
 
     #[test]
     fn the_working_matrix_takes_the_runtime_accent_and_falls_back_to_muted() {
-        let ui = crate::theme::ui_colors();
+        let ui = crate::theme::active_palette();
         let accent = crate::agent_launcher::TerminalAgent::ClaudeCode
             .accent()
             .expect("Claude Code declares an accent");
@@ -474,7 +476,7 @@ mod tests {
         };
         let accent_color: gpui::Hsla = rgb(accent).into();
         assert_eq!(lane_visual(working(Some(accent)), ui).0, accent_color);
-        assert_eq!(lane_visual(working(None), ui).0, ui.muted);
+        assert_eq!(lane_visual(working(None), ui).0, ui.text_muted_color);
     }
 
     #[test]

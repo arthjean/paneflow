@@ -451,7 +451,7 @@ impl TerminalView {
 
     pub(super) fn render_host_link_bar(
         &self,
-        ui: crate::theme::UiColors,
+        ui: crate::theme::ColorPalette,
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
         let (text, action, secondary) = match &self.terminal.host_link {
@@ -478,7 +478,7 @@ impl TerminalView {
                 div()
                     .min_w_0()
                     .text_xs()
-                    .text_color(ui.muted)
+                    .text_color(ui.text_muted_color)
                     .truncate()
                     .child(text),
             );
@@ -518,7 +518,7 @@ impl TerminalView {
                         div().id("host-link-bar").max_w(gpui::px(420.0)),
                         "host-link-bar",
                         crate::ui_primitives::ROW_RADIUS,
-                        Some(ui.overlay),
+                        Some(ui.chrome_color),
                         None,
                     )
                     .child(bar),

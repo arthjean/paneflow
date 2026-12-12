@@ -43,8 +43,8 @@ impl EditorScrollbar {
         let paint = self.clone();
         let paint_handle = scroll.clone();
         let owner = cx.entity().downgrade();
-        let ui = crate::theme::ui_colors();
-        let thumb_color = crate::theme::active_theme().scrollbar_thumb;
+        let ui = crate::theme::active_palette();
+        let thumb_color = ui.scrollbar_bar_color;
         div()
             .id("editor-vertical-scrollbar")
             .w(px(SCROLLBAR_SIZE))
@@ -102,14 +102,14 @@ impl EditorScrollbar {
                             Corners::default(),
                             gpui::transparent_black(),
                             edges,
-                            ui.border,
+                            ui.divider_color,
                             BorderStyle::Solid,
                         ));
                         if let Some(thumb) = track.thumb {
                             let color = if paint.drag.get().is_some() {
-                                thumb_color.blend(ui.text.opacity(0.2))
+                                ui.scrollbar_active_color
                             } else if paint.hovered.get() {
-                                thumb_color.blend(ui.text.opacity(0.1))
+                                thumb_color.blend(ui.scrollbar_active_color.opacity(0.5))
                             } else {
                                 thumb_color
                             };
@@ -118,7 +118,7 @@ impl EditorScrollbar {
                                 Corners::default(),
                                 color,
                                 edges,
-                                ui.border,
+                                ui.divider_color,
                                 BorderStyle::Solid,
                             ));
                         }

@@ -3,37 +3,20 @@ use std::sync::Arc;
 use gpui::Hsla;
 use parking_lot::Mutex;
 
-use super::model::{TerminalTheme, is_light_theme};
-use super::watcher::{active_theme, theme_generation};
+use super::model::ColorPalette;
+use super::watcher::{active_palette, theme_generation};
 
 pub use crate::terminal::palette::PALETTE_LEN;
 
 const ANSI_SLOTS: usize = 16;
 
-pub(crate) fn ansi_slots(theme: &TerminalTheme) -> [Hsla; ANSI_SLOTS] {
-    [
-        theme.black,
-        theme.red,
-        theme.green,
-        theme.yellow,
-        theme.blue,
-        theme.magenta,
-        theme.cyan,
-        theme.white,
-        theme.bright_black,
-        theme.bright_red,
-        theme.bright_green,
-        theme.bright_yellow,
-        theme.bright_blue,
-        theme.bright_magenta,
-        theme.bright_cyan,
-        theme.bright_white,
-    ]
+pub(crate) fn ansi_slots(theme: &ColorPalette) -> [Hsla; ANSI_SLOTS] {
+    theme.colors
 }
 
 #[must_use]
-pub fn palette_is_harmonious(theme: &TerminalTheme) -> bool {
-    is_light_theme(theme)
+pub fn palette_is_harmonious(theme: &ColorPalette) -> bool {
+    theme.is_light()
 }
 
 pub struct ThemePalette {
@@ -43,12 +26,12 @@ pub struct ThemePalette {
 
 impl ThemePalette {
     #[must_use]
-    pub fn from_theme(theme: &TerminalTheme) -> Self {
+    pub fn from_theme(theme: &ColorPalette) -> Self {
         Self::with_generation(theme, theme_generation())
     }
 
     #[must_use]
-    pub fn with_generation(theme: &TerminalTheme, generation: u64) -> Self {
+    pub fn with_generation(theme: &ColorPalette, generation: u64) -> Self {
         let mut entries = crate::terminal::palette::generated_palette(theme);
         for (entry, color) in entries.iter_mut().zip(ansi_slots(theme)) {
             *entry = color;
@@ -71,7 +54,7 @@ impl ThemePalette {
 }
 
 struct CachedPalette {
-    theme: TerminalTheme,
+    theme: ColorPalette,
     palette: Arc<ThemePalette>,
 }
 
@@ -79,7 +62,7 @@ static PALETTE_CACHE: Mutex<Option<CachedPalette>> = Mutex::new(None);
 
 fn install_into(
     cache: &mut Option<CachedPalette>,
-    theme: &TerminalTheme,
+    theme: &ColorPalette,
     generation: u64,
 ) -> Arc<ThemePalette> {
     if let Some(cached) = cache.as_ref()
@@ -96,12 +79,12 @@ fn install_into(
     palette
 }
 
-pub(super) fn install_palette(theme: &TerminalTheme, generation: u64) -> Arc<ThemePalette> {
+pub(super) fn install_palette(theme: &ColorPalette, generation: u64) -> Arc<ThemePalette> {
     install_into(&mut PALETTE_CACHE.lock(), theme, generation)
 }
 
 #[must_use]
-pub fn active_palette() -> Arc<ThemePalette> {
+pub fn active_ansi_table() -> Arc<ThemePalette> {
     let generation = theme_generation();
     {
         let cache = PALETTE_CACHE.lock();
@@ -111,14 +94,14 @@ pub fn active_palette() -> Arc<ThemePalette> {
             return Arc::clone(&cached.palette);
         }
     }
-    let theme = active_theme();
+    let theme = active_palette();
     install_palette(&theme, theme_generation())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::theme::{PRESETS, theme_by_name};
+    use crate::theme::{PaletteAppearance, palettes_with_appearance, theme_by_name};
 
     fn quantized(color: Hsla) -> (u8, u8, u8) {
         let rgba = gpui::Rgba::from(color);
@@ -126,176 +109,166 @@ mod tests {
         (channel(rgba.r), channel(rgba.g), channel(rgba.b))
     }
 
-    fn preset_theme(name: &str) -> TerminalTheme {
+    fn preset_theme(name: &str) -> ColorPalette {
         theme_by_name(name).unwrap_or_else(|| panic!("preset {name} must exist"))
     }
 
-    fn cube_anchors(theme: &TerminalTheme) -> [(u8, &'static str, Hsla); 8] {
+    fn cube_anchors(theme: &ColorPalette) -> [(u8, &'static str, Hsla); 8] {
         [
-            (16, "ansi_background", theme.ansi_background),
-            (21, "blue", theme.blue),
-            (46, "green", theme.green),
-            (51, "cyan", theme.cyan),
-            (196, "red", theme.red),
-            (201, "magenta", theme.magenta),
-            (226, "yellow", theme.yellow),
+            (16, "ansi_background", theme.background),
+            (21, "blue", theme.colors[4]),
+            (46, "green", theme.colors[2]),
+            (51, "cyan", theme.colors[6]),
+            (196, "red", theme.colors[1]),
+            (201, "magenta", theme.colors[5]),
+            (226, "yellow", theme.colors[3]),
             (231, "foreground", theme.foreground),
         ]
     }
 
     #[test]
     fn the_sixteen_ansi_slots_are_carried_verbatim() {
-        for preset in PRESETS {
-            for name in [preset.light, preset.dark] {
-                let theme = preset_theme(name);
-                let palette = ThemePalette::from_theme(&theme);
-                for (index, slot) in ansi_slots(&theme).into_iter().enumerate() {
-                    let index = u8::try_from(index).expect("ansi slot fits a u8");
-                    assert_eq!(
-                        palette.color(index),
-                        slot,
-                        "{name}: palette slot {index} must equal the theme ANSI color"
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn the_cube_corners_follow_the_generated_palette() {
-        for preset in PRESETS {
-            for name in [preset.light, preset.dark] {
-                let theme = preset_theme(name);
-                let generated = crate::terminal::palette::generated_palette(&theme);
-                let palette = ThemePalette::from_theme(&theme);
-                for (index, source) in generated.iter().enumerate().skip(ANSI_SLOTS) {
-                    let slot = u8::try_from(index).expect("palette index fits a u8");
-                    let stored = quantized(palette.color(slot));
-                    let source = quantized(*source);
-                    let drift = [
-                        i16::from(stored.0) - i16::from(source.0),
-                        i16::from(stored.1) - i16::from(source.1),
-                        i16::from(stored.2) - i16::from(source.2),
-                    ];
-                    assert!(
-                        drift.iter().all(|delta| delta.abs() <= 1),
-                        "{name}: palette slot {index} must come from generate_palette, stored {stored:?} against {source:?}"
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn every_cube_anchor_carries_its_theme_seed() {
-        for preset in PRESETS {
-            for name in [preset.light, preset.dark] {
-                let theme = preset_theme(name);
-                let palette = ThemePalette::from_theme(&theme);
-                for (index, slot, seed) in cube_anchors(&theme) {
-                    let stored = quantized(palette.color(index));
-                    let expected = quantized(seed);
-                    let drift = [
-                        i16::from(stored.0) - i16::from(expected.0),
-                        i16::from(stored.1) - i16::from(expected.1),
-                        i16::from(stored.2) - i16::from(expected.2),
-                    ];
-                    assert!(
-                        drift.iter().all(|delta| delta.abs() <= 1),
-                        "{name}: cube anchor {index} must carry the theme {slot}, stored {stored:?} against {expected:?}"
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn the_grey_ramp_runs_monotonically_from_background_to_foreground() {
-        for preset in PRESETS {
-            for name in [preset.light, preset.dark] {
-                let theme = preset_theme(name);
-                let palette = ThemePalette::from_theme(&theme);
-                let descending = theme.foreground.l < theme.ansi_background.l;
-                for index in 232u8..255 {
-                    let current = palette.color(index).l;
-                    let next = palette.color(index + 1).l;
-                    let against = if descending {
-                        next > current
-                    } else {
-                        next < current
-                    };
-                    assert!(
-                        !against,
-                        "{name}: grey ramp {index} to {} must move toward the foreground, {current} then {next}",
-                        index + 1
-                    );
-                }
-                let span = (palette.color(255).l - palette.color(232).l).abs();
-                assert!(
-                    span > 0.05,
-                    "{name}: the grey ramp must span a visible lightness range, got {span}"
+        for (name, _) in crate::theme::THEMES {
+            let theme = preset_theme(name);
+            let palette = ThemePalette::from_theme(&theme);
+            for (index, slot) in ansi_slots(&theme).into_iter().enumerate() {
+                let index = u8::try_from(index).expect("ansi slot fits a u8");
+                assert_eq!(
+                    palette.color(index),
+                    slot,
+                    "{name}: palette slot {index} must equal the theme ANSI color"
                 );
             }
         }
     }
 
     #[test]
+    fn the_cube_corners_follow_the_generated_palette() {
+        for (name, _) in crate::theme::THEMES {
+            let theme = preset_theme(name);
+            let generated = crate::terminal::palette::generated_palette(&theme);
+            let palette = ThemePalette::from_theme(&theme);
+            for (index, source) in generated.iter().enumerate().skip(ANSI_SLOTS) {
+                let slot = u8::try_from(index).expect("palette index fits a u8");
+                let stored = quantized(palette.color(slot));
+                let source = quantized(*source);
+                let drift = [
+                    i16::from(stored.0) - i16::from(source.0),
+                    i16::from(stored.1) - i16::from(source.1),
+                    i16::from(stored.2) - i16::from(source.2),
+                ];
+                assert!(
+                    drift.iter().all(|delta| delta.abs() <= 1),
+                    "{name}: palette slot {index} must come from generate_palette, stored {stored:?} against {source:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn every_cube_anchor_carries_its_theme_seed() {
+        for (name, _) in crate::theme::THEMES {
+            let theme = preset_theme(name);
+            let palette = ThemePalette::from_theme(&theme);
+            for (index, slot, seed) in cube_anchors(&theme) {
+                let stored = quantized(palette.color(index));
+                let expected = quantized(seed);
+                let drift = [
+                    i16::from(stored.0) - i16::from(expected.0),
+                    i16::from(stored.1) - i16::from(expected.1),
+                    i16::from(stored.2) - i16::from(expected.2),
+                ];
+                assert!(
+                    drift.iter().all(|delta| delta.abs() <= 1),
+                    "{name}: cube anchor {index} must carry the theme {slot}, stored {stored:?} against {expected:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_grey_ramp_runs_monotonically_from_background_to_foreground() {
+        for (name, _) in crate::theme::THEMES {
+            let theme = preset_theme(name);
+            let palette = ThemePalette::from_theme(&theme);
+            let descending = theme.foreground.l < theme.background.l;
+            for index in 232u8..255 {
+                let current = palette.color(index).l;
+                let next = palette.color(index + 1).l;
+                let against = if descending {
+                    next > current
+                } else {
+                    next < current
+                };
+                assert!(
+                    !against,
+                    "{name}: grey ramp {index} to {} must move toward the foreground, {current} then {next}",
+                    index + 1
+                );
+            }
+            let span = (palette.color(255).l - palette.color(232).l).abs();
+            assert!(
+                span > 0.05,
+                "{name}: the grey ramp must span a visible lightness range, got {span}"
+            );
+        }
+    }
+
+    #[test]
     fn light_presets_run_the_cube_from_background_to_foreground() {
-        for preset in PRESETS {
-            let theme = preset_theme(preset.light);
+        for theme in palettes_with_appearance(PaletteAppearance::Light).copied() {
             assert!(
                 palette_is_harmonious(&theme),
                 "{}: light presets must generate a harmonious palette",
-                preset.light
+                theme.name
             );
             let palette = ThemePalette::from_theme(&theme);
             assert_eq!(
                 quantized(palette.color(16)),
-                quantized(theme.ansi_background),
+                quantized(theme.background),
                 "{}: cube origin must be the theme background",
-                preset.light
+                theme.name
             );
             assert_eq!(
                 quantized(palette.color(231)),
                 quantized(theme.foreground),
                 "{}: cube opposite corner must be the theme foreground",
-                preset.light
+                theme.name
             );
             assert!(
                 palette.color(232).l > palette.color(255).l,
                 "{}: the grey ramp must run from the light background to the dark foreground",
-                preset.light
+                theme.name
             );
         }
     }
 
     #[test]
     fn dark_presets_keep_the_dark_to_light_cube_orientation() {
-        for preset in PRESETS {
-            let theme = preset_theme(preset.dark);
+        for theme in palettes_with_appearance(PaletteAppearance::Dark).copied() {
             assert!(
                 !palette_is_harmonious(&theme),
                 "{}: dark presets must not harmonize the cube",
-                preset.dark
+                theme.name
             );
             let palette = ThemePalette::from_theme(&theme);
             assert!(
                 palette.color(16).l < palette.color(231).l,
                 "{}: cube origin must stay darker than its opposite corner",
-                preset.dark
+                theme.name
             );
             assert!(
                 palette.color(232).l < palette.color(255).l,
                 "{}: the grey ramp must run dark to light",
-                preset.dark
+                theme.name
             );
         }
     }
 
     #[test]
     fn a_degenerate_theme_builds_a_constant_grey_ramp() {
-        let mut theme = preset_theme("Paneflow Dark");
-        theme.foreground = theme.ansi_background;
+        let mut theme = preset_theme("Default Dark");
+        theme.foreground = theme.background;
         let palette = ThemePalette::from_theme(&theme);
         let first = quantized(palette.color(232));
         for index in 232u8..=255 {
@@ -310,8 +283,8 @@ mod tests {
 
     #[test]
     fn a_generation_is_built_once_and_a_new_one_rebuilds() {
-        let light = preset_theme("Paneflow Light");
-        let dark = preset_theme("Paneflow Dark");
+        let light = preset_theme("Default Light");
+        let dark = preset_theme("Default Dark");
         let mut cache = None;
 
         let first = install_into(&mut cache, &light, 7);
@@ -337,8 +310,8 @@ mod tests {
 
     #[test]
     fn the_active_palette_is_installed_for_the_active_theme() {
-        let palette = active_palette();
-        let theme = active_theme();
+        let palette = active_ansi_table();
+        let theme = active_palette();
         if palette.generation() == theme_generation() {
             for (index, slot) in ansi_slots(&theme).into_iter().enumerate() {
                 let index = u8::try_from(index).expect("ansi slot fits a u8");

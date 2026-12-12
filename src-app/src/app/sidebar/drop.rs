@@ -50,10 +50,10 @@ impl PaneFlowApp {
         key: usize,
         slot: SidebarDropSlot,
         spacing: f32,
-        ui: crate::theme::UiColors,
+        ui: crate::theme::ColorPalette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let color = ui.accent;
+        let color = ui.accent_color;
         let group = SharedString::from(format!("drop-slot-{key}"));
         let mut band = div()
             .id(SharedString::from(format!("drop-band-{key}")))
@@ -116,7 +116,7 @@ impl PaneFlowApp {
     }
 
     pub(super) fn render_sidebar_drop_placeholder(cx: &mut Context<Self>) -> impl IntoElement {
-        let tint = crate::theme::ui_colors().text;
+        let tint = crate::theme::active_palette().text_color;
         div()
             .absolute()
             .top(px(SIDEBAR_DROP_PLACEHOLDER_MARGIN))

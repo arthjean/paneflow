@@ -13,6 +13,8 @@ fn test_serialization_roundtrip() {
         default_shell: Some("/bin/fish".to_string()),
         theme: Some("One Dark".to_string()),
         theme_mode: Some("dark".to_string()),
+        light_theme: Some("Alpine Milk".to_string()),
+        dark_theme: Some("Basalt Shore".to_string()),
         commands: vec![CommandDefinition {
             name: "test".to_string(),
             description: Some("A test command".to_string()),

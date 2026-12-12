@@ -700,7 +700,7 @@ impl PaneFlowApp {
             return body;
         }
         let flush_shell = self.flush_shell();
-        let ui = crate::theme::ui_colors();
+        let ui = crate::theme::active_palette();
         let grid = self.rendered_pane_grid_layout(window);
         let fills_panel = grid != PaneGridLayout::Flex;
         let outer_gutter = density.outer_gutter_px();
@@ -822,7 +822,7 @@ impl PaneFlowApp {
                                 .top_0()
                                 .bottom_0()
                                 .w(px(1.))
-                                .bg(ui.border),
+                                .bg(ui.divider_color),
                         )
                     });
                 match reveal {

@@ -62,7 +62,7 @@ impl PaneFlowApp {
         ws_idx: usize,
         tab_idx: usize,
         cursor: bool,
-        ui: crate::theme::UiColors,
+        ui: crate::theme::ColorPalette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let ws = &self.workspaces[ws_idx];
@@ -128,7 +128,7 @@ impl PaneFlowApp {
                 alert,
             });
         }
-        let light = ui.base.l > 0.5;
+        let light = ui.background.l > 0.5;
         let tab_logo = (self.cached_config.sidebar_show.agent_icons_enabled()
             && !fan_panes.is_empty())
         .then(|| {
@@ -138,9 +138,9 @@ impl PaneFlowApp {
                 pane_fan::FanStyle {
                     light,
                     needs_input: crate::app::constants::sidebar_needs_input_color(),
-                    errored: ui.agent_error,
+                    errored: ui.danger_color,
                     finished: crate::app::constants::sidebar_finished_color(),
-                    dot_ring: if light { gpui::white() } else { ui.base },
+                    dot_ring: if light { gpui::white() } else { ui.background },
                     on_screen: is_active_tab && is_active_workspace,
                     flagged: self.cached_config.sidebar_show.status_cards_enabled(),
                     lifted: self.sidebar_tab_drag.is_lifted(
@@ -162,7 +162,11 @@ impl PaneFlowApp {
         } else {
             sidebar_row_fills(focused_tab)
         };
-        let text_color = if focused_tab { ui.text } else { ui.muted };
+        let text_color = if focused_tab {
+            ui.text_color
+        } else {
+            ui.text_muted_color
+        };
         let tab_group = SharedString::from(format!("tab-row-group-{tab_id}"));
         let shimmer_title = !is_renaming
             && self.sidebar_filter_input.read(cx).value().trim().is_empty()
@@ -199,7 +203,9 @@ impl PaneFlowApp {
             } else {
                 title_text
                     .text_color(text_color)
-                    .group_hover(tab_group.clone(), move |style| style.text_color(ui.text))
+                    .group_hover(tab_group.clone(), move |style| {
+                        style.text_color(ui.text_color)
+                    })
                     .child(self.sidebar_filter_label(title.clone(), cx))
             }
         };
@@ -227,7 +233,7 @@ impl PaneFlowApp {
                 .text_ellipsis()
                 .text_size(px(14.))
                 .line_height(px(SIDEBAR_ROW_LINE_HEIGHT))
-                .text_color(ui.muted)
+                .text_color(ui.text_muted_color)
                 .child(self.sidebar_filter_label(tab_row_workspace_suffix(&ws.title), cx))
         });
         let titled = match workspace_suffix {
@@ -483,7 +489,7 @@ impl PaneFlowApp {
         if !checkout_diffstat_visible(show, &stats) {
             return None;
         }
-        Some(render_diffstat_counts(&stats, crate::theme::ui_colors()).into_any_element())
+        Some(render_diffstat_counts(&stats, crate::theme::active_palette()).into_any_element())
     }
 
     fn render_tab_branch_label(
@@ -517,7 +523,7 @@ impl PaneFlowApp {
         pr: Option<PullRequest>,
         cx: &gpui::App,
     ) -> AnyElement {
-        let ui = crate::theme::ui_colors();
+        let ui = crate::theme::active_palette();
         let branch_tooltip = match pr {
             Some(pr) => Some(format!("{label}\n{}", lane::pull_request_tooltip(pr))),
             None => {
@@ -546,7 +552,7 @@ impl PaneFlowApp {
                     })
                     .text_color(match pr {
                         Some(pr) => pr.state.color(ui),
-                        None => ui.muted,
+                        None => ui.text_muted_color,
                     }),
             )
             .child(
@@ -558,7 +564,7 @@ impl PaneFlowApp {
                     .text_ellipsis()
                     .text_size(px(14.))
                     .line_height(px(SIDEBAR_ROW_LINE_HEIGHT))
-                    .text_color(ui.muted)
+                    .text_color(ui.text_muted_color)
                     .child(self.sidebar_filter_label(label, cx)),
             )
             .into_any_element()

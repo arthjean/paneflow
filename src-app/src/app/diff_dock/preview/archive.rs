@@ -592,7 +592,7 @@ impl ArchiveView {
         matches!(self.state, ArchiveState::Loading)
     }
 
-    fn render_crumbs(&self, ui: crate::theme::UiColors, cx: &mut Context<Self>) -> AnyElement {
+    fn render_crumbs(&self, ui: crate::theme::ColorPalette, cx: &mut Context<Self>) -> AnyElement {
         let root = self
             .path
             .file_name()
@@ -607,14 +607,14 @@ impl ArchiveView {
             .gap(px(4.))
             .px(px(8.))
             .border_b_1()
-            .border_color(ui.border)
+            .border_color(ui.divider_color)
             .overflow_hidden()
             .text_size(crate::ui_primitives::BODY);
         let labels = std::iter::once(root).chain(self.dir.iter().cloned());
         let last = self.dir.len();
         for (depth, label) in labels.enumerate() {
             if depth > 0 {
-                row = row.child(div().text_color(ui.muted).child("/"));
+                row = row.child(div().text_color(ui.text_muted_color).child("/"));
             }
             let current = depth == last;
             row = row.child(
@@ -624,11 +624,15 @@ impl ArchiveView {
                     .px(px(4.))
                     .rounded(px(4.))
                     .whitespace_nowrap()
-                    .text_color(if current { ui.text } else { ui.muted })
+                    .text_color(if current {
+                        ui.text_color
+                    } else {
+                        ui.text_muted_color
+                    })
                     .when(!current, |crumb| {
                         crumb
                             .cursor(CursorStyle::PointingHand)
-                            .hover(|style| style.bg(ui.subtle))
+                            .hover(|style| style.bg(ui.surface_hover_color))
                             .on_activate(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                 this.go_to(depth, cx);
                             }))
@@ -665,7 +669,7 @@ fn cell(text: impl Into<SharedString>, width: Option<f32>, color: gpui::Hsla) ->
 
 impl Render for ArchiveView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let ui = crate::theme::ui_colors();
+        let ui = crate::theme::active_palette();
         let ArchiveState::Ready(listing) = &self.state else {
             let label = if matches!(self.state, ArchiveState::Loading) {
                 LOADING_LABEL
@@ -694,7 +698,7 @@ impl Render for ArchiveView {
         let list = uniform_list("archive-rows", count, move |range: Range<usize>, _, _| {
             range
                 .map(|index| {
-                    let hover = ui.subtle;
+                    let hover = ui.surface_hover_color;
                     if has_back && index == 0 {
                         let entity = entity.clone();
                         return div()
@@ -715,9 +719,9 @@ impl Render for ArchiveView {
                                 svg()
                                     .size(px(14.))
                                     .path("icons/palette/arrow-left-02.svg")
-                                    .text_color(ui.muted),
+                                    .text_color(ui.text_muted_color),
                             )
-                            .child(div().text_color(ui.text).child(BACK_LABEL))
+                            .child(div().text_color(ui.text_color).child(BACK_LABEL))
                             .into_any_element();
                     }
                     let row = &list_rows[index - usize::from(has_back)];
@@ -748,19 +752,19 @@ impl Render for ArchiveView {
                                     } else {
                                         "icons/palette/file-01.svg"
                                     })
-                                    .text_color(ui.muted),
+                                    .text_color(ui.text_muted_color),
                             ),
                         )
-                        .child(cell(row.name.clone(), None, ui.text))
+                        .child(cell(row.name.clone(), None, ui.text_color))
                         .child(cell(
                             row.size.map(format_size).unwrap_or_default(),
                             Some(SIZE_COLUMN),
-                            ui.muted,
+                            ui.text_muted_color,
                         ))
                         .child(cell(
                             row.modified.clone().unwrap_or_default(),
                             Some(MODIFIED_COLUMN),
-                            ui.muted,
+                            ui.text_muted_color,
                         ))
                         .into_any_element()
                 })
@@ -777,12 +781,12 @@ impl Render for ArchiveView {
             .flex_row()
             .items_center()
             .border_b_1()
-            .border_color(ui.border)
+            .border_color(ui.divider_color)
             .font_weight(gpui::FontWeight::SEMIBOLD)
             .child(div().flex_none().w(px(22.)))
-            .child(cell("Name", None, ui.muted))
-            .child(cell("Size", Some(SIZE_COLUMN), ui.muted))
-            .child(cell("Modified", Some(MODIFIED_COLUMN), ui.muted));
+            .child(cell("Name", None, ui.text_muted_color))
+            .child(cell("Size", Some(SIZE_COLUMN), ui.text_muted_color))
+            .child(cell("Modified", Some(MODIFIED_COLUMN), ui.text_muted_color));
         div()
             .id("archive-view")
             .track_focus(&self.focus)
@@ -797,9 +801,9 @@ impl Render for ArchiveView {
                     .py_1p5()
                     .text_xs()
                     .border_b_1()
-                    .border_color(ui.border)
-                    .bg(ui.overlay)
-                    .text_color(ui.muted)
+                    .border_color(ui.divider_color)
+                    .bg(ui.chrome_color)
+                    .text_color(ui.text_muted_color)
                     .child(truncated_banner())
             }))
             .child(crumbs)

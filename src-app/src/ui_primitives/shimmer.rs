@@ -24,8 +24,8 @@ pub(crate) fn shimmer_glint(text: Hsla) -> Hsla {
     extreme.opacity(text.a)
 }
 
-pub(crate) fn working_title_shimmer(ui: crate::theme::UiColors) -> (Hsla, Hsla) {
-    (ui.muted, shimmer_glint(ui.text))
+pub(crate) fn working_title_shimmer(ui: crate::theme::ColorPalette) -> (Hsla, Hsla) {
+    (ui.text_muted_color, shimmer_glint(ui.text_color))
 }
 
 #[cfg(test)]
@@ -349,12 +349,12 @@ mod tests {
 
     #[test]
     fn a_working_title_rests_muted_and_glints_to_the_extreme_of_the_text_color() {
-        let ui = crate::theme::ui_colors();
+        let ui = crate::theme::active_palette();
         let (base, peak) = working_title_shimmer(ui);
-        assert_eq!(base, ui.muted);
-        assert_eq!(peak, shimmer_glint(ui.text));
+        assert_eq!(base, ui.text_muted_color);
+        assert_eq!(peak, shimmer_glint(ui.text_color));
         assert_ne!(
-            base, ui.text,
+            base, ui.text_color,
             "the resting title steps back from the text color"
         );
     }

@@ -7,7 +7,7 @@ use gpui::{
 use paneflow_agent_config::usage::model::UsageLevel;
 
 use crate::settings::components::with_alpha;
-use crate::theme::UiColors;
+use crate::theme::ColorPalette;
 
 const MIN_DIAMETER: f32 = 8.;
 const CONCENTRIC_GAP: f32 = 3.;
@@ -75,11 +75,11 @@ pub(crate) fn drawable(diameter: f32, stroke: f32) -> bool {
     diameter >= MIN_DIAMETER && stroke > 0. && stroke < diameter / 2.
 }
 
-pub(crate) fn level_color(level: UsageLevel, ui: UiColors) -> Hsla {
+pub(crate) fn level_color(level: UsageLevel, ui: ColorPalette) -> Hsla {
     match level {
-        UsageLevel::Normal => ui.accent,
+        UsageLevel::Normal => ui.accent_color,
         UsageLevel::Warn => crate::widgets::callout::warning_hue(),
-        UsageLevel::Critical => ui.agent_error,
+        UsageLevel::Critical => ui.danger_color,
     }
 }
 
@@ -91,7 +91,7 @@ struct Gauge {
     color: Hsla,
 }
 
-pub(crate) fn ring(size: RingSize, value: f64, level: UsageLevel, ui: UiColors) -> AnyElement {
+pub(crate) fn ring(size: RingSize, value: f64, level: UsageLevel, ui: ColorPalette) -> AnyElement {
     let gauge = Gauge {
         radius: (size.diameter() - size.stroke()) / 2.,
         stroke: size.stroke(),
@@ -105,7 +105,7 @@ pub(crate) fn concentric_rings(
     size: RingSize,
     outer: (f64, UsageLevel),
     inner: (f64, UsageLevel),
-    ui: UiColors,
+    ui: ColorPalette,
 ) -> AnyElement {
     let stroke = size.stroke();
     let outer_radius = (size.diameter() - stroke) / 2.;
@@ -126,9 +126,9 @@ pub(crate) fn concentric_rings(
     ring_canvas(size, gauges, ui)
 }
 
-fn ring_canvas(size: RingSize, gauges: Vec<Gauge>, ui: UiColors) -> AnyElement {
+fn ring_canvas(size: RingSize, gauges: Vec<Gauge>, ui: ColorPalette) -> AnyElement {
     let diameter = size.diameter();
-    let track = with_alpha(ui.text, TRACK_ALPHA);
+    let track = with_alpha(ui.text_color, TRACK_ALPHA);
     div()
         .flex_none()
         .size(px(diameter))
@@ -375,7 +375,7 @@ mod tests {
             _window: &mut Window,
             _cx: &mut gpui::Context<Self>,
         ) -> impl IntoElement {
-            let ui = crate::theme::ui_colors();
+            let ui = crate::theme::active_palette();
             div()
                 .flex()
                 .child(ring(RingSize::Small, self.value, UsageLevel::Normal, ui))
@@ -448,7 +448,7 @@ mod tests {
 
     #[test]
     fn test_the_concentric_variant_builds_for_every_size() {
-        let ui = crate::theme::ui_colors();
+        let ui = crate::theme::active_palette();
         for size in [RingSize::Small, RingSize::Medium, RingSize::Large] {
             let _ = concentric_rings(
                 size,

@@ -81,10 +81,10 @@ fn lexical_lines_of(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::theme::paneflow_dark;
+    use crate::theme::default_dark;
 
     fn syntax() -> DiffSyntax {
-        DiffSyntax::from_theme(&paneflow_dark())
+        DiffSyntax::from_theme(&default_dark())
     }
 
     #[test]

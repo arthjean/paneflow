@@ -121,13 +121,16 @@ pub(super) fn layout_mark(
 pub(super) fn agent_logo(
     agent: TerminalAgent,
     size: f32,
-    ui: crate::theme::UiColors,
+    ui: crate::theme::ColorPalette,
 ) -> AnyElement {
     render_logo(
         agent.icon_path(),
         agent.icon_multicolor(),
         px(size),
-        agent.accent().map(|c| rgb(c).into()).unwrap_or(ui.text),
+        agent
+            .accent()
+            .map(|c| rgb(c).into())
+            .unwrap_or(ui.text_color),
     )
 }
 
@@ -147,15 +150,15 @@ pub(super) fn pane_agent(surface: &SurfaceDefinition) -> Option<TerminalAgent> {
 pub(super) fn pane_icon(
     surface: &SurfaceDefinition,
     size: f32,
-    ui: crate::theme::UiColors,
+    ui: crate::theme::ColorPalette,
 ) -> AnyElement {
     match pane_kind(surface) {
         PaneKind::Agent => match pane_agent(surface) {
             Some(agent) => agent_logo(agent, size, ui),
-            None => glyph(AGENT_GLYPH, size, ui.muted),
+            None => glyph(AGENT_GLYPH, size, ui.text_muted_color),
         },
-        PaneKind::Command => glyph(COMMAND_GLYPH, size, ui.muted),
-        PaneKind::Empty => glyph(SHELL_GLYPH, size, ui.muted),
+        PaneKind::Command => glyph(COMMAND_GLYPH, size, ui.text_muted_color),
+        PaneKind::Empty => glyph(SHELL_GLYPH, size, ui.text_muted_color),
     }
 }
 
@@ -173,7 +176,7 @@ pub(super) fn template_agents(workspace: &WorkspaceDefinition) -> Vec<TerminalAg
 
 pub(super) fn welcome_preview(
     agent: Option<TerminalAgent>,
-    ui: crate::theme::UiColors,
+    ui: crate::theme::ColorPalette,
 ) -> AnyElement {
     let tile = |content: AnyElement| {
         div()
@@ -184,12 +187,12 @@ pub(super) fn welcome_preview(
             .items_center()
             .justify_center()
             .rounded(px(PREVIEW_TILE_RADIUS))
-            .bg(with_alpha(ui.text, 0.07))
+            .bg(with_alpha(ui.overlay_tint_color, 0.07))
             .child(content)
     };
     let main = match agent {
         Some(agent) => agent_logo(agent, PREVIEW_AGENT, ui),
-        None => glyph(AGENT_GLYPH, PREVIEW_AGENT, ui.muted),
+        None => glyph(AGENT_GLYPH, PREVIEW_AGENT, ui.text_muted_color),
     };
     div()
         .flex_none()
@@ -200,7 +203,7 @@ pub(super) fn welcome_preview(
         .flex_row()
         .gap(px(PREVIEW_GAP))
         .rounded(px(PREVIEW_TILE_RADIUS + PREVIEW_INSET))
-        .bg(with_alpha(ui.text, 0.04))
+        .bg(with_alpha(ui.overlay_tint_color, 0.04))
         .child(tile(main))
         .child(
             div()
@@ -209,8 +212,12 @@ pub(super) fn welcome_preview(
                 .flex()
                 .flex_col()
                 .gap(px(PREVIEW_GAP))
-                .child(tile(glyph(COMMAND_GLYPH, PREVIEW_GLYPH, ui.muted)))
-                .child(tile(glyph(SHELL_GLYPH, PREVIEW_GLYPH, ui.muted))),
+                .child(tile(glyph(
+                    COMMAND_GLYPH,
+                    PREVIEW_GLYPH,
+                    ui.text_muted_color,
+                )))
+                .child(tile(glyph(SHELL_GLYPH, PREVIEW_GLYPH, ui.text_muted_color))),
         )
         .into_any_element()
 }

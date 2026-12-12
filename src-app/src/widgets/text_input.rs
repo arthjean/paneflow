@@ -1044,8 +1044,13 @@ impl Element for TextElement {
 
 impl Render for TextInput {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let ui = crate::theme::ui_colors();
-        let selection = hsla(ui.accent.h, ui.accent.s, ui.accent.l, 0.28);
+        let ui = crate::theme::active_palette();
+        let selection = hsla(
+            ui.accent_color.h,
+            ui.accent_color.s,
+            ui.accent_color.l,
+            0.28,
+        );
         if self.focus_handle.is_focused(window) != self.focused_since.is_some() {
             self.focused_since = self.focus_handle.is_focused(window).then(Instant::now);
         }
@@ -1101,9 +1106,9 @@ impl Render for TextInput {
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .child(TextElement {
                 input: cx.entity(),
-                caret_color: ui.text,
+                caret_color: ui.text_color,
                 selection_color: selection,
-                placeholder_color: ui.muted,
+                placeholder_color: ui.text_muted_color,
             })
     }
 }

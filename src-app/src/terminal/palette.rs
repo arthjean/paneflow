@@ -1,7 +1,7 @@
 use gpui::Hsla;
 use paneflow_terminal_ghostty as ghostty;
 
-use crate::theme::{TerminalTheme, ansi_slots, palette_is_harmonious};
+use crate::theme::{ColorPalette, ansi_slots, palette_is_harmonious};
 
 pub const PALETTE_LEN: usize = ghostty::PALETTE_LEN;
 
@@ -23,7 +23,7 @@ fn hsla_from_ghostty(color: ghostty::Rgb) -> Hsla {
     })
 }
 
-pub(crate) fn engine_palette(theme: &TerminalTheme) -> [ghostty::Rgb; PALETTE_LEN] {
+pub(crate) fn engine_palette(theme: &ColorPalette) -> [ghostty::Rgb; PALETTE_LEN] {
     let mut base = ghostty::default_palette();
     for (slot, color) in ansi_slots(theme).into_iter().enumerate() {
         base[slot] = ghostty_rgb(color);
@@ -31,13 +31,13 @@ pub(crate) fn engine_palette(theme: &TerminalTheme) -> [ghostty::Rgb; PALETTE_LE
     ghostty::generate_palette(
         Some(&base),
         &ghostty::PaletteMask::default(),
-        ghostty_rgb(theme.ansi_background),
+        ghostty_rgb(theme.background),
         ghostty_rgb(theme.foreground),
         palette_is_harmonious(theme),
     )
 }
 
 #[must_use]
-pub fn generated_palette(theme: &TerminalTheme) -> [Hsla; PALETTE_LEN] {
+pub fn generated_palette(theme: &ColorPalette) -> [Hsla; PALETTE_LEN] {
     engine_palette(theme).map(hsla_from_ghostty)
 }

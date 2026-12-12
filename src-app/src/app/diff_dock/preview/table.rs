@@ -275,7 +275,7 @@ impl TableView {
         widths: &[f32],
         number_w: f32,
         header: bool,
-        ui: crate::theme::UiColors,
+        ui: crate::theme::ColorPalette,
     ) -> AnyElement {
         let mut row = div()
             .flex()
@@ -283,7 +283,7 @@ impl TableView {
             .h(px(ROW_HEIGHT))
             .flex_none()
             .border_b_1()
-            .border_color(ui.border)
+            .border_color(ui.divider_color)
             .child(
                 div()
                     .flex_none()
@@ -293,7 +293,7 @@ impl TableView {
                     .flex()
                     .items_center()
                     .justify_end()
-                    .text_color(ui.muted)
+                    .text_color(ui.text_muted_color)
                     .children(number.map(|number| SharedString::from(number.to_string()))),
             );
         for (column, width) in widths.iter().enumerate() {
@@ -307,14 +307,14 @@ impl TableView {
                     .flex()
                     .items_center()
                     .border_l_1()
-                    .border_color(ui.border)
+                    .border_color(ui.divider_color)
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .text_ellipsis()
                     .text_color(if header {
-                        ui.text
+                        ui.text_color
                     } else {
-                        ui.text.opacity(0.92)
+                        ui.text_color.opacity(0.92)
                     })
                     .when_header(header)
                     .child(text),
@@ -340,7 +340,7 @@ impl HeaderCell for gpui::Div {
 
 impl Render for TableView {
     fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        let ui = crate::theme::ui_colors();
+        let ui = crate::theme::active_palette();
         let font_size = crate::ui_primitives::BODY;
         let font = window.text_style().font();
         let font_id = window.text_system().resolve_font(&font);
@@ -396,9 +396,9 @@ impl Render for TableView {
                 .py_1p5()
                 .text_xs()
                 .border_b_1()
-                .border_color(ui.border)
-                .bg(ui.overlay)
-                .text_color(ui.muted)
+                .border_color(ui.divider_color)
+                .bg(ui.chrome_color)
+                .text_color(ui.text_muted_color)
                 .child(hidden_columns_banner(table.hidden_columns))
         });
         let mut scroller = div()
@@ -424,7 +424,7 @@ impl Render for TableView {
                         .h_full()
                         .flex()
                         .flex_col()
-                        .child(div().flex_none().bg(ui.overlay).child(header))
+                        .child(div().flex_none().bg(ui.chrome_color).child(header))
                         .child(list),
                 ),
             )

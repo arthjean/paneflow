@@ -20,7 +20,7 @@ fn welcome_row(
     icon: &'static str,
     label: impl Into<SharedString>,
     shortcut: Option<String>,
-    ui: crate::theme::UiColors,
+    ui: crate::theme::ColorPalette,
 ) -> Stateful<gpui::Div> {
     let label: SharedString = label.into();
     let row = select_item(SharedString::from(id.to_string()), false, ui)
@@ -45,7 +45,7 @@ fn welcome_row(
                         .size(px(14.))
                         .flex_none()
                         .path(icon)
-                        .text_color(ui.muted),
+                        .text_color(ui.text_muted_color),
                 )
                 .child(
                     div()
@@ -53,7 +53,7 @@ fn welcome_row(
                         .overflow_x_hidden()
                         .whitespace_nowrap()
                         .text_ellipsis()
-                        .text_color(ui.text)
+                        .text_color(ui.text_color)
                         .child(label),
                 ),
         )
@@ -63,13 +63,13 @@ fn welcome_row(
                     .flex_none()
                     .pl(px(8.))
                     .text_size(px(11.))
-                    .text_color(ui.muted)
+                    .text_color(ui.text_muted_color)
                     .child(key),
             )
         })
 }
 
-fn welcome_section_header(label: &'static str, ui: crate::theme::UiColors) -> impl IntoElement {
+fn welcome_section_header(label: &'static str, ui: crate::theme::ColorPalette) -> impl IntoElement {
     div()
         .flex()
         .flex_row()
@@ -82,10 +82,10 @@ fn welcome_section_header(label: &'static str, ui: crate::theme::UiColors) -> im
                 .flex_none()
                 .text_size(px(11.))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(ui.muted)
+                .text_color(ui.text_muted_color)
                 .child(label),
         )
-        .child(div().flex_1().h(px(1.)).bg(ui.border))
+        .child(div().flex_1().h(px(1.)).bg(ui.divider_color))
 }
 
 impl PaneFlowApp {
@@ -153,7 +153,7 @@ impl PaneFlowApp {
     }
 
     fn render_welcome_get_started(&self, cx: &mut Context<Self>) -> AnyElement {
-        let ui = crate::theme::ui_colors();
+        let ui = crate::theme::active_palette();
         let open_key = self
             .shortcut_for_action("new_workspace")
             .map(str::to_string);
@@ -208,7 +208,7 @@ impl PaneFlowApp {
     }
 
     fn render_welcome_recents(&self, cx: &mut Context<Self>) -> AnyElement {
-        let ui = crate::theme::ui_colors();
+        let ui = crate::theme::active_palette();
         let mut section = div()
             .flex()
             .flex_col()
@@ -237,7 +237,7 @@ impl PaneFlowApp {
     }
 
     fn render_welcome_configure(&self, cx: &mut Context<Self>) -> AnyElement {
-        let ui = crate::theme::ui_colors();
+        let ui = crate::theme::active_palette();
         div()
             .flex()
             .flex_col()
@@ -285,7 +285,7 @@ impl PaneFlowApp {
     }
 
     pub(crate) fn render_welcome(&self, cx: &mut Context<Self>) -> AnyElement {
-        let ui = crate::theme::ui_colors();
+        let ui = crate::theme::active_palette();
         let has_recents = !self.recent_workspaces.is_empty();
         let headline = if has_recents {
             "Welcome back to Paneflow"
@@ -315,13 +315,13 @@ impl PaneFlowApp {
                         div()
                             .text_size(px(16.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(ui.text)
+                            .text_color(ui.text_color)
                             .child(headline),
                     )
                     .child(
                         div()
                             .text_size(px(11.))
-                            .text_color(ui.muted)
+                            .text_color(ui.text_muted_color)
                             .child(WELCOME_TAGLINE),
                     ),
             );
@@ -353,7 +353,7 @@ impl PaneFlowApp {
                         div()
                             .px(px(4.))
                             .text_size(px(11.))
-                            .text_color(ui.muted)
+                            .text_color(ui.text_muted_color)
                             .child(self.installed_agent_summary()),
                     ),
             );
@@ -366,7 +366,7 @@ impl PaneFlowApp {
             .overflow_hidden()
             .child(squircle_fill(
                 crate::app::constants::PANE_RADIUS,
-                crate::theme::active_theme().background,
+                crate::theme::active_palette().background,
             ))
             .child(column)
             .into_any_element()
@@ -390,7 +390,7 @@ mod tests {
 
     #[test]
     fn a_welcome_row_is_a_button_named_after_its_label_with_its_shortcut() {
-        let ui = crate::theme::ui_colors();
+        let ui = crate::theme::active_palette();
         let open = exposed(
             &welcome_row(
                 "welcome-open-folder",

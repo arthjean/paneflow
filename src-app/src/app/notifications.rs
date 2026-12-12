@@ -12,7 +12,7 @@ use crate::app::constants::{
 use crate::settings::components::{
     floating_shadow, inverse_fill, raised_button, select_menu_surface, surface_edge, with_alpha,
 };
-use crate::theme::UiColors;
+use crate::theme::ColorPalette;
 use crate::ui_primitives::AccessibleControlExt as _;
 use crate::ui_primitives::interface_style::{circular, frame_corner};
 use crate::ui_primitives::squircle::squircle_fill;
@@ -128,7 +128,7 @@ const FRAMED_TOAST_INSET_X: f32 = 14.;
 const FRAMED_TOAST_INSET_Y: f32 = 10.;
 const FRAMED_TOAST_ICON_SIZE: f32 = 16.;
 
-fn toast_message(message: SharedString, framed: bool, ui: UiColors) -> gpui::Div {
+fn toast_message(message: SharedString, framed: bool, ui: ColorPalette) -> gpui::Div {
     div()
         .flex_1()
         .min_w_0()
@@ -136,7 +136,7 @@ fn toast_message(message: SharedString, framed: bool, ui: UiColors) -> gpui::Div
         .when(framed, |message| {
             message.font_weight(gpui::FontWeight::MEDIUM)
         })
-        .text_color(ui.text)
+        .text_color(ui.text_color)
         .child(message)
 }
 
@@ -318,7 +318,7 @@ impl PaneFlowApp {
         &self,
         idx: usize,
         action: &ToastAction,
-        ui: UiColors,
+        ui: ColorPalette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let label = action.label();
@@ -343,13 +343,13 @@ impl PaneFlowApp {
                 .px(px(10.))
                 .flex()
                 .items_center()
-                .text_color(ui.text)
+                .text_color(ui.text_color)
                 .text_size(px(12.))
                 .font_weight(gpui::FontWeight::MEDIUM),
             group,
             ROW_RADIUS,
-            Some(with_alpha(ui.text, 0.08)),
-            Some(with_alpha(ui.text, 0.12)),
+            Some(with_alpha(ui.text_color, 0.08)),
+            Some(with_alpha(ui.text_color, 0.12)),
         )
         .role(gpui::accesskit::Role::Button)
         .aria_label(label)
@@ -362,7 +362,7 @@ impl PaneFlowApp {
     pub(crate) fn render_toast(
         &self,
         toast: &Toast,
-        ui: UiColors,
+        ui: ColorPalette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let framed = circular();
@@ -387,7 +387,7 @@ impl PaneFlowApp {
                         .size(px(if framed { FRAMED_TOAST_ICON_SIZE } else { 15. }))
                         .flex_none()
                         .path("icons/triangle-alert.svg")
-                        .text_color(ui.agent_error),
+                        .text_color(ui.danger_color),
                 )
             })
             .child(toast_message(
@@ -414,7 +414,7 @@ impl PaneFlowApp {
             .max_w(max_w)
             .min_w(px(220.))
             .text_sm()
-            .text_color(ui.text)
+            .text_color(ui.text_color)
             .cursor(CursorStyle::Arrow);
         let toast_el = if framed {
             frame
@@ -446,7 +446,7 @@ impl PaneFlowApp {
         } else {
             frame
                 .overflow_hidden()
-                .child(squircle_fill(TOAST_RADIUS, ui.subtle))
+                .child(squircle_fill(TOAST_RADIUS, ui.surface_hover_color))
                 .child(
                     div()
                         .flex()
@@ -682,7 +682,7 @@ mod tests {
                 super::toast_message(
                     "The folder of Terminal is gone; new terminals open in your home folder until it comes back.".into(),
                     false,
-                    crate::theme::ui_colors(),
+                    crate::theme::active_palette(),
                 )
                 .debug_selector(|| "toast-message".into()),
             )

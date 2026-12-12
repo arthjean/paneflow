@@ -77,8 +77,8 @@ fn compact_divider_line(dir: SplitDirection, density: PaneDensity) -> gpui::Div 
     let line = div()
         .relative()
         .flex_shrink_0()
-        .bg(crate::theme::ui_colors()
-            .border
+        .bg(crate::theme::active_palette()
+            .divider_color
             .opacity(density.divider_line_alpha()));
     match dir {
         SplitDirection::Horizontal => line.h(px(density.divider_px())).w_full(),

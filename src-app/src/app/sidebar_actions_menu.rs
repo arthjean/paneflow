@@ -24,7 +24,7 @@ impl PaneFlowApp {
     }
 
     fn render_sidebar_check_failed_banner(&self, cx: &mut Context<Self>) -> AnyElement {
-        let ui = crate::theme::ui_colors();
+        let ui = crate::theme::active_palette();
         let control_radius = px(7.);
         let retry = squircle_skin(
             div()
@@ -36,11 +36,11 @@ impl PaneFlowApp {
                 .items_center()
                 .text_size(px(12.))
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(ui.text),
+                .text_color(ui.text_color),
             "sidebar-update-check-retry-group",
             control_radius,
-            Some(with_alpha(ui.text, 0.08)),
-            Some(with_alpha(ui.text, 0.12)),
+            Some(with_alpha(ui.text_color, 0.08)),
+            Some(with_alpha(ui.text_color, 0.12)),
         )
         .role(gpui::accesskit::Role::Button)
         .aria_label("Retry update check")
@@ -50,11 +50,16 @@ impl PaneFlowApp {
             cx.stop_propagation();
             this.request_update_check(cx);
         }));
-        let dismiss = dismiss_button("sidebar-update-check-dismiss", "Dismiss", ui.muted, ui.text)
-            .on_activate(cx.listener(|this, _: &ClickEvent, window, cx| {
-                cx.stop_propagation();
-                this.handle_dismiss_update(&crate::DismissUpdate, window, cx);
-            }));
+        let dismiss = dismiss_button(
+            "sidebar-update-check-dismiss",
+            "Dismiss",
+            ui.text_muted_color,
+            ui.text_color,
+        )
+        .on_activate(cx.listener(|this, _: &ClickEvent, window, cx| {
+            cx.stop_propagation();
+            this.handle_dismiss_update(&crate::DismissUpdate, window, cx);
+        }));
         squircle_skin(
             div()
                 .id("sidebar-update-check-failed")
@@ -77,7 +82,7 @@ impl PaneFlowApp {
                 .size(px(14.))
                 .flex_none()
                 .path("icons/triangle-alert.svg")
-                .text_color(ui.vc_deleted),
+                .text_color(ui.deleted_color),
         )
         .child(render_update_plain_label("Update check failed", ui))
         .child(retry)
@@ -89,7 +94,7 @@ impl PaneFlowApp {
         if self.ipc_status.state() != crate::ipc::IpcState::Disabled {
             return None;
         }
-        let ui = crate::theme::ui_colors();
+        let ui = crate::theme::active_palette();
         Some(
             div()
                 .id("sidebar-ipc-banner")
@@ -99,8 +104,8 @@ impl PaneFlowApp {
                 .py(px(6.))
                 .rounded(px(6.))
                 .border_1()
-                .border_color(ui.border)
-                .bg(ui.subtle)
+                .border_color(ui.divider_color)
+                .bg(ui.surface_hover_color)
                 .flex()
                 .flex_row()
                 .items_center()
@@ -110,13 +115,13 @@ impl PaneFlowApp {
                         .size(px(14.))
                         .flex_none()
                         .path("icons/triangle-alert.svg")
-                        .text_color(ui.muted),
+                        .text_color(ui.text_muted_color),
                 )
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
-                        .text_color(ui.text)
+                        .text_color(ui.text_color)
                         .text_size(px(12.))
                         .font_weight(FontWeight::MEDIUM)
                         .truncate()
@@ -142,7 +147,7 @@ impl PaneFlowApp {
         window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let ui = crate::theme::ui_colors();
+        let ui = crate::theme::active_palette();
         let active_bg = crate::app::constants::sidebar_tab_active_background();
         let hover_bg = crate::app::constants::sidebar_tab_hover_background();
         let settings_open = self.settings_section.is_some();
@@ -224,7 +229,7 @@ impl PaneFlowApp {
                 .size(px(18.))
                 .flex_none()
                 .path("icons/settings.svg")
-                .text_color(ui.muted),
+                .text_color(ui.text_muted_color),
         );
 
         let usage = self.sidebar_usage_view();
@@ -269,13 +274,13 @@ impl PaneFlowApp {
     }
 }
 
-fn render_update_plain_label(label: &str, ui: crate::theme::UiColors) -> AnyElement {
+fn render_update_plain_label(label: &str, ui: crate::theme::ColorPalette) -> AnyElement {
     div()
         .flex_1()
         .min_w_0()
         .text_size(px(12.))
         .font_weight(FontWeight::MEDIUM)
-        .text_color(ui.text)
+        .text_color(ui.text_color)
         .truncate()
         .child(label.to_string())
         .into_any_element()

@@ -1202,10 +1202,10 @@ mod tests {
     use super::super::lexical::INITIAL_LEXICAL_ROWS;
     use super::*;
     use crate::diff::{MAX_HIGHLIGHT_BYTES, MAX_MARKDOWN_HIGHLIGHT_BYTES, highlight_lines};
-    use crate::theme::paneflow_dark;
+    use crate::theme::default_dark;
 
     fn syntax() -> DiffSyntax {
-        DiffSyntax::from_theme(&paneflow_dark())
+        DiffSyntax::from_theme(&default_dark())
     }
 
     fn doc(name: &str, text: &str) -> CodeDocument {

@@ -54,39 +54,55 @@ pub enum UpdatePill {
 pub(crate) const UPDATE_AVAILABLE_BLUE: u32 = 0x1a6ff6;
 
 impl TitleBar {
-    fn render_update_pill(&self, ui: crate::theme::UiColors) -> Option<AnyElement> {
+    fn render_update_pill(&self, ui: crate::theme::ColorPalette) -> Option<AnyElement> {
         let pill = self.update_pill.clone()?;
         let white = gpui::white();
         let blue = gpui::Hsla::from(gpui::rgb(UPDATE_AVAILABLE_BLUE));
         let (label, fill, ink): (String, gpui::Hsla, gpui::Hsla) = match &pill {
-            UpdatePill::Checking => ("Checking for updates…".to_string(), ui.subtle, ui.text),
+            UpdatePill::Checking => (
+                "Checking for updates…".to_string(),
+                ui.surface_hover_color,
+                ui.text_color,
+            ),
             UpdatePill::UpToDate => (
                 "Paneflow is up to date".to_string(),
-                ui.vc_added.opacity(0.12),
-                ui.vc_added,
+                ui.added_color.opacity(0.12),
+                ui.added_color,
             ),
             UpdatePill::CheckFailed => (
                 "Retry update check".to_string(),
-                ui.vc_deleted.opacity(0.12),
-                ui.vc_deleted,
+                ui.deleted_color.opacity(0.12),
+                ui.deleted_color,
             ),
             UpdatePill::Available(version) => (format!("v{version} available"), blue, white),
-            UpdatePill::Downloading => ("Downloading update…".to_string(), ui.subtle, ui.text),
-            UpdatePill::Installing => ("Installing update…".to_string(), ui.subtle, ui.text),
+            UpdatePill::Downloading => (
+                "Downloading update…".to_string(),
+                ui.surface_hover_color,
+                ui.text_color,
+            ),
+            UpdatePill::Installing => (
+                "Installing update…".to_string(),
+                ui.surface_hover_color,
+                ui.text_color,
+            ),
             UpdatePill::ReadyToRestart | UpdatePill::Restarting => {
                 ("Restart to update".to_string(), blue, white)
             }
             UpdatePill::InstallFailed => (
                 "Retry update".to_string(),
-                ui.vc_deleted.opacity(0.12),
-                ui.vc_deleted,
+                ui.deleted_color.opacity(0.12),
+                ui.deleted_color,
             ),
-            UpdatePill::SystemManaged(SystemPackageKind::RpmOstree) => {
-                ("Update via rpm-ostree".to_string(), ui.subtle, ui.text)
-            }
-            UpdatePill::SystemManaged(SystemPackageKind::Other) => {
-                ("Update via package manager".to_string(), ui.subtle, ui.text)
-            }
+            UpdatePill::SystemManaged(SystemPackageKind::RpmOstree) => (
+                "Update via rpm-ostree".to_string(),
+                ui.surface_hover_color,
+                ui.text_color,
+            ),
+            UpdatePill::SystemManaged(SystemPackageKind::Other) => (
+                "Update via package manager".to_string(),
+                ui.surface_hover_color,
+                ui.text_color,
+            ),
         };
 
         let hovered = match &pill {
@@ -94,8 +110,10 @@ impl TitleBar {
                 l: (fill.l - 0.05).max(0.0),
                 ..fill
             }),
-            UpdatePill::CheckFailed | UpdatePill::InstallFailed => Some(ui.vc_deleted.opacity(0.2)),
-            UpdatePill::SystemManaged(_) => Some(ui.surface),
+            UpdatePill::CheckFailed | UpdatePill::InstallFailed => {
+                Some(ui.deleted_color.opacity(0.2))
+            }
+            UpdatePill::SystemManaged(_) => Some(ui.surface_color),
             UpdatePill::Checking
             | UpdatePill::UpToDate
             | UpdatePill::Downloading
@@ -148,7 +166,7 @@ impl TitleBar {
                     .size(px(12.))
                     .flex_none()
                     .path("icons/tool.svg")
-                    .text_color(ui.muted)
+                    .text_color(ui.text_muted_color)
                     .into_any_element(),
             ),
             UpdatePill::CheckFailed | UpdatePill::InstallFailed => Some(
@@ -213,7 +231,7 @@ impl TitleBar {
 
     pub(crate) fn render_brand(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let height = crate::app::constants::title_bar_height(window.rem_size());
-        let ui = crate::theme::ui_colors();
+        let ui = crate::theme::active_palette();
         let brand_pl = if cfg!(target_os = "macos") && !window.is_fullscreen() {
             gpui::px(80.0)
         } else {
@@ -280,7 +298,7 @@ impl TitleBar {
                         ),
                         header_button_size(),
                         !self.sidebar_visible,
-                        ui.muted,
+                        ui.text_muted_color,
                         move |cx| {
                             if let Some(entity) = toggle_sidebar_handle.upgrade() {
                                 entity.update(cx, |_this, cx| {
@@ -356,7 +374,7 @@ impl TitleBar {
             ),
             None => (height, gpui::Corners::default()),
         };
-        let ui = crate::theme::ui_colors();
+        let ui = crate::theme::active_palette();
         let is_maximized = window.is_maximized();
         let supported = window.window_controls();
 
@@ -397,9 +415,9 @@ impl TitleBar {
                     .h(px(24.))
                     .rounded(px(6.))
                     .border_1()
-                    .border_color(ui.border)
-                    .bg(ui.subtle)
-                    .text_color(ui.text)
+                    .border_color(ui.divider_color)
+                    .bg(ui.surface_hover_color)
+                    .text_color(ui.text_color)
                     .text_size(px(11.))
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .child(
@@ -407,7 +425,7 @@ impl TitleBar {
                             .size(px(11.))
                             .flex_none()
                             .path("icons/triangle-alert.svg")
-                            .text_color(ui.muted),
+                            .text_color(ui.text_muted_color),
                     )
                     .child("IPC offline")
             });
@@ -431,7 +449,7 @@ impl TitleBar {
                 ),
                 header_button_size(),
                 open,
-                ui.muted,
+                ui.text_muted_color,
                 move |cx| {
                     if let Some(entity) = toggle_diff_dock_handle.upgrade() {
                         entity.update(cx, |_this, cx| {
@@ -451,7 +469,7 @@ impl TitleBar {
                 .child(toggle)
                 .when(!in_card && cfg!(target_os = "windows"), |trailing| {
                     if right_controls_present {
-                        trailing.child(div().flex_none().w(px(1.)).h(px(16.)).bg(ui.border))
+                        trailing.child(div().flex_none().w(px(1.)).h(px(16.)).bg(ui.divider_color))
                     } else {
                         trailing.mr(TITLE_BAR_EDGE_INSET)
                     }
@@ -554,19 +572,19 @@ impl EventEmitter<TitleBarEvent> for TitleBar {}
 impl Render for TitleBar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let height = crate::app::constants::title_bar_height(window.rem_size());
-        let theme = crate::theme::active_theme();
+        let theme = crate::theme::active_palette();
         let is_window_active = window.is_window_active();
         let bg_color = if is_window_active {
-            theme.title_bar_background
+            theme.title_bar_color
         } else {
-            theme.title_bar_inactive_background
+            theme.title_bar_inactive_color
         };
         let chrome_bg = crate::app::constants::cockpit_chrome_background(
             bg_color,
             self.cockpit_material_active,
         );
 
-        let ui = crate::theme::ui_colors();
+        let ui = crate::theme::active_palette();
         let left_rail = div()
             .flex_none()
             .w(px(self.left_rail_width))
@@ -600,14 +618,14 @@ impl Render for TitleBar {
                             .w(px(3.))
                             .h(px(3.))
                             .rounded_full()
-                            .bg(ui.muted)
+                            .bg(ui.text_muted_color)
                             .flex_none(),
                     )
                     .child(
                         div()
                             .text_size(px(12.))
                             .font_weight(gpui::FontWeight::MEDIUM)
-                            .text_color(ui.muted)
+                            .text_color(ui.text_muted_color)
                             .truncate()
                             .child(name.clone()),
                     ),
@@ -669,7 +687,7 @@ impl Render for TitleBar {
                     .right_0()
                     .bottom_0()
                     .h(px(1.))
-                    .bg(ui.border),
+                    .bg(ui.divider_color),
             )
         })
     }
@@ -691,8 +709,12 @@ fn title_bar_menu_trigger(
     anchor_y: gpui::Pixels,
     on_toggle: impl Fn(gpui::Point<gpui::Pixels>, &mut gpui::App) + 'static,
 ) -> crate::ui_primitives::AnimatedHover {
-    let ui = crate::theme::ui_colors();
-    let resting_text = if open { ui.text } else { ui.muted };
+    let ui = crate::theme::active_palette();
+    let resting_text = if open {
+        ui.text_color
+    } else {
+        ui.text_muted_color
+    };
     let on_toggle = Rc::new(on_toggle);
     let pointer = on_toggle.clone();
     let probe = center_x.clone();
@@ -726,7 +748,7 @@ fn title_bar_menu_trigger(
                 .size(px(crate::app::constants::SIDEBAR_HEADER_ICON_SIZE))
                 .flex_none()
                 .text_color(resting_text)
-                .group_hover(glyph_group, move |style| style.text_color(ui.text)),
+                .group_hover(glyph_group, move |style| style.text_color(ui.text_color)),
         )
 }
 
@@ -783,14 +805,14 @@ mod tests {
             ("toggle-primary-sidebar", "Hide sidebar"),
             ("toggle-diff-dock", "Show Changes dock"),
         ] {
-            let ui = crate::theme::ui_colors();
+            let ui = crate::theme::active_palette();
             let toggle = title_bar_toggle(
                 id,
                 label.into(),
                 ("icons/sidebar.svg", crate::app::constants::CHROME_ICON_SIZE),
                 header_button_size(),
                 false,
-                ui.muted,
+                ui.text_muted_color,
                 |_| {},
             );
             let role = gpui::Element::a11y_role(&toggle);

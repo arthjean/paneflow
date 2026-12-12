@@ -95,7 +95,7 @@ impl PaneFlowApp {
         &self,
         width: f32,
         progress: f32,
-        ui: crate::theme::UiColors,
+        ui: crate::theme::ColorPalette,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -118,13 +118,13 @@ impl PaneFlowApp {
     fn render_files_tree_handle(
         &self,
         width: f32,
-        ui: crate::theme::UiColors,
+        ui: crate::theme::ColorPalette,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let focused = self.files_tree_resize_focus.is_focused(window);
         let dragging = self.files_tree_resize.is_some();
-        let accent = with_alpha(ui.text, 0.35);
+        let accent = with_alpha(ui.text_color, 0.35);
         let line = div()
             .absolute()
             .top_0()
@@ -134,7 +134,7 @@ impl PaneFlowApp {
             .bg(if focused || dragging {
                 accent
             } else {
-                ui.border
+                ui.divider_color
             })
             .group_hover(FILES_TREE_HANDLE_GROUP, move |style| style.bg(accent));
         let focus = self.files_tree_resize_focus.clone();

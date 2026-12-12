@@ -31,13 +31,16 @@ fn branch_prompt_card(checkout: &str) -> gpui::Stateful<gpui::Div> {
         .aria_description(SharedString::from(branch_prompt_explanation(checkout)))
 }
 
-fn branch_prompt_refusal(message: String, ui: crate::theme::UiColors) -> gpui::Stateful<gpui::Div> {
+fn branch_prompt_refusal(
+    message: String,
+    ui: crate::theme::ColorPalette,
+) -> gpui::Stateful<gpui::Div> {
     div()
         .id("branch-prompt-refusal")
         .role(Role::Status)
         .aria_label(SharedString::from(message.clone()))
         .text_size(px(11.))
-        .text_color(ui.vc_deleted)
+        .text_color(ui.deleted_color)
         .child(message)
 }
 
@@ -155,7 +158,7 @@ impl PaneFlowApp {
         let Some(prompt) = self.branch_prompt.as_ref() else {
             return div().into_any_element();
         };
-        let ui = crate::theme::ui_colors();
+        let ui = crate::theme::active_palette();
         let running = prompt.running;
         let checkout = prompt
             .path
@@ -172,7 +175,7 @@ impl PaneFlowApp {
             .child(
                 div()
                     .text_size(px(11.))
-                    .text_color(ui.muted)
+                    .text_color(ui.text_muted_color)
                     .child(SharedString::from(branch_prompt_explanation(&checkout))),
             )
             .child(
@@ -196,11 +199,11 @@ impl PaneFlowApp {
             .px(px(16.))
             .py(px(10.))
             .border_t_1()
-            .border_color(ui.border)
+            .border_color(ui.divider_color)
             .child(
                 div()
                     .text_size(px(10.))
-                    .text_color(ui.muted)
+                    .text_color(ui.text_muted_color)
                     .child("Enter creates · Esc cancels"),
             )
             .child(
@@ -210,11 +213,15 @@ impl PaneFlowApp {
                     .rounded(px(5.))
                     .text_size(px(12.))
                     .bg(if running {
-                        ui.subtle
+                        ui.surface_hover_color
                     } else {
-                        ui.accent.opacity(0.15)
+                        ui.accent_color.opacity(0.15)
                     })
-                    .text_color(if running { ui.muted } else { ui.accent })
+                    .text_color(if running {
+                        ui.text_muted_color
+                    } else {
+                        ui.accent_color
+                    })
                     .when(!running, |d| d.cursor_pointer())
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_activate(cx.listener(|this, _: &ClickEvent, _w, cx| {
@@ -235,9 +242,9 @@ impl PaneFlowApp {
             .w(px(420.))
             .flex()
             .flex_col()
-            .bg(ui.overlay)
+            .bg(ui.chrome_color)
             .border_1()
-            .border_color(ui.border)
+            .border_color(ui.divider_color)
             .rounded(px(10.))
             .overflow_hidden()
             .child(
@@ -247,7 +254,7 @@ impl PaneFlowApp {
                     .pb(px(6.))
                     .text_size(px(13.))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(ui.text)
+                    .text_color(ui.text_color)
                     .child(BRANCH_PROMPT_TITLE),
             )
             .child(body)
@@ -301,7 +308,7 @@ mod tests {
 
     #[test]
     fn a_refused_branch_is_a_status_that_reads_its_reason() {
-        let ui = crate::theme::ui_colors();
+        let ui = crate::theme::active_palette();
         let reason = "An agent is working in this checkout; create a worktree instead";
         let (role, node) = exposed(&branch_prompt_refusal(reason.to_string(), ui));
         assert_eq!((role, node.label()), (Role::Status, Some(reason)));

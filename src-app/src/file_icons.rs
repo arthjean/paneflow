@@ -42,11 +42,11 @@ pub(crate) enum IconVariant {
 
 impl IconVariant {
     pub(crate) fn current() -> Self {
-        Self::for_ui(crate::theme::ui_colors())
+        Self::for_ui(crate::theme::active_palette())
     }
 
-    pub(crate) fn for_ui(ui: crate::theme::UiColors) -> Self {
-        if ui.base.l > 0.5 {
+    pub(crate) fn for_ui(ui: crate::theme::ColorPalette) -> Self {
+        if ui.background.l > 0.5 {
             Self::Light
         } else {
             Self::Dark
@@ -272,16 +272,10 @@ mod tests {
 
     #[test]
     fn a_light_theme_takes_the_light_icons_and_a_dark_theme_the_dark_ones() {
-        let light = crate::theme::app_theme_by_name("Paneflow Light").expect("bundled light theme");
-        let dark = crate::theme::app_theme_by_name("Paneflow Dark").expect("bundled dark theme");
-        assert_eq!(
-            IconVariant::for_ui(crate::theme::ui_colors_with(&light)),
-            IconVariant::Light
-        );
-        assert_eq!(
-            IconVariant::for_ui(crate::theme::ui_colors_with(&dark)),
-            IconVariant::Dark
-        );
+        let light = crate::theme::theme_by_name("Default Light").expect("bundled light theme");
+        let dark = crate::theme::theme_by_name("Default Dark").expect("bundled dark theme");
+        assert_eq!(IconVariant::for_ui(light), IconVariant::Light);
+        assert_eq!(IconVariant::for_ui(dark), IconVariant::Dark);
     }
 
     #[test]

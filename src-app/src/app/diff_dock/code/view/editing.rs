@@ -542,7 +542,7 @@ mod tests {
         let document = build_document(path.clone(), "locked\n", true);
         let mut highlighter = CodeHighlighter::new(
             &document,
-            DiffSyntax::from_theme(&crate::theme::paneflow_dark()),
+            DiffSyntax::from_theme(&crate::theme::default_dark()),
         );
         highlighter.parse_initial_blocking(&document);
         let state = CodeLoadState::Ready(Box::new(LoadedCode {
@@ -620,7 +620,7 @@ mod tests {
             let (doc, live) = view.state.editable().expect("document and highlighter");
             live.requery_rows(doc, 0..doc.line_count());
             let mut oracle =
-                CodeHighlighter::new(doc, DiffSyntax::from_theme(&crate::theme::paneflow_dark()));
+                CodeHighlighter::new(doc, DiffSyntax::from_theme(&crate::theme::default_dark()));
             oracle.parse_initial_blocking(doc);
             oracle.requery_rows(doc, 0..doc.line_count());
             assert!(live.is_enabled(), "the grammar is loaded");
@@ -761,7 +761,7 @@ mod tests {
         let (doc, live) = view.state.editable().expect("document and highlighter");
         live.settle_deferred_parse_for_test(doc);
         let mut oracle =
-            CodeHighlighter::new(doc, DiffSyntax::from_theme(&crate::theme::paneflow_dark()));
+            CodeHighlighter::new(doc, DiffSyntax::from_theme(&crate::theme::default_dark()));
         oracle.settle_lexical_for_test(doc);
         assert!(live.lexical_is_ready(), "layer 1 is in step with the text");
         for row in 0..doc.line_count() {
@@ -857,7 +857,7 @@ mod tests {
                 "the idle scan reached the end of the file"
             );
             let mut oracle =
-                CodeHighlighter::new(doc, DiffSyntax::from_theme(&crate::theme::paneflow_dark()));
+                CodeHighlighter::new(doc, DiffSyntax::from_theme(&crate::theme::default_dark()));
             oracle.settle_lexical_for_test(doc);
             for row in [0, 1, 5, 19_999] {
                 assert_eq!(

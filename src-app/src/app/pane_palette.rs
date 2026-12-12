@@ -786,7 +786,7 @@ impl PaneFlowApp {
         let Some(palette) = self.pane_palette.as_ref() else {
             return div().into_any_element();
         };
-        let ui = crate::theme::ui_colors();
+        let ui = crate::theme::active_palette();
         let presets = self
             .pane_palette_ws_idx()
             .map(|ws_idx| self.pane_palette_presets(ws_idx))
@@ -802,7 +802,7 @@ impl PaneFlowApp {
             .justify_center()
             .text_size(px(13.))
             .font_weight(gpui::FontWeight::SEMIBOLD)
-            .text_color(ui.text)
+            .text_color(ui.text_color)
             .child(palette_title(draft_open));
         if draft_open {
             title = title.child(
@@ -818,7 +818,9 @@ impl PaneFlowApp {
                     .items_center()
                     .justify_center()
                     .cursor(CursorStyle::PointingHand)
-                    .hover(move |style| style.bg(crate::ui_primitives::icon_button_wash(ui.text)))
+                    .hover(move |style| {
+                        style.bg(crate::ui_primitives::icon_button_wash(ui.text_color))
+                    })
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_activate(cx.listener(|this, _: &ClickEvent, window, cx| {
                         this.pane_palette_close_new_branch(window, cx);
@@ -829,7 +831,7 @@ impl PaneFlowApp {
                             .path("icons/chevron-left.svg")
                             .size(px(12.))
                             .flex_none()
-                            .text_color(ui.muted),
+                            .text_color(ui.text_muted_color),
                     ),
             );
         }
@@ -868,16 +870,16 @@ impl PaneFlowApp {
             .map(|card| match frame {
                 crate::layout::CardFrame::Card => card.child(squircle_fill(
                     crate::app::constants::PANE_RADIUS,
-                    crate::theme::active_theme().background,
+                    crate::theme::active_palette().background,
                 )),
                 crate::layout::CardFrame::Flush(edges) => card.child(crate::layout::flush_fill(
                     edges,
-                    crate::theme::active_theme().background,
+                    crate::theme::active_palette().background,
                 )),
                 crate::layout::CardFrame::Morph { outer, comfort } => {
                     card.child(crate::ui_primitives::squircle::squircle_corners_fill(
                         crate::layout::morph_corners(outer, comfort),
-                        crate::theme::active_theme().background,
+                        crate::theme::active_palette().background,
                     ))
                 }
             })
@@ -896,7 +898,7 @@ impl PaneFlowApp {
                     crate::layout::CardFrame::Card | crate::layout::CardFrame::Morph { .. } => None,
                     crate::layout::CardFrame::Flush(edges) => Some(edges),
                 },
-                |card, edges| card.child(crate::layout::flush_border(edges, ui.border)),
+                |card, edges| card.child(crate::layout::flush_border(edges, ui.divider_color)),
             )
             .into_any_element()
     }
@@ -936,7 +938,7 @@ impl PaneFlowApp {
     fn render_palette_branch_row(
         &self,
         palette: &PanePaletteState,
-        ui: crate::theme::UiColors,
+        ui: crate::theme::ColorPalette,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let (ws_idx, tab_idx) = self.pane_palette_tab(palette)?;
@@ -1030,13 +1032,13 @@ impl PaneFlowApp {
                                     .size(px(12.))
                                     .flex_none()
                                     .path("icons/plus.svg")
-                                    .text_color(ui.text),
+                                    .text_color(ui.text_color),
                             )
                             .child(
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .text_color(ui.text)
+                                    .text_color(ui.text_color)
                                     .child(NEW_BRANCH_ROW),
                             ),
                     )
@@ -1070,7 +1072,7 @@ impl PaneFlowApp {
         &self,
         draft: &NewBranchDraft,
         ws_idx: usize,
-        ui: crate::theme::UiColors,
+        ui: crate::theme::ColorPalette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let base_label = draft.base.clone().unwrap_or_else(|| "HEAD".to_string());
@@ -1095,14 +1097,14 @@ impl PaneFlowApp {
                 .size(px(11.))
                 .flex_none()
                 .path("icons/git-branch-sidebar.svg")
-                .text_color(ui.muted),
+                .text_color(ui.text_muted_color),
         )
         .child(
             div()
                 .flex_1()
                 .min_w_0()
                 .text_size(px(11.))
-                .text_color(ui.text)
+                .text_color(ui.text_color)
                 .child(draft.name.clone()),
         )
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
@@ -1121,13 +1123,15 @@ impl PaneFlowApp {
             .items_center()
             .gap(px(6.))
             .rounded(px(6.))
-            .when(base_open, |row| row.bg(with_alpha(ui.text, 0.05)))
-            .hover(|style| style.bg(with_alpha(ui.text, 0.05)))
+            .when(base_open, |row| {
+                row.bg(with_alpha(ui.overlay_tint_color, 0.05))
+            })
+            .hover(|style| style.bg(with_alpha(ui.overlay_tint_color, 0.05)))
             .child(
                 div()
                     .flex_none()
                     .text_size(px(11.))
-                    .text_color(ui.muted)
+                    .text_color(ui.text_muted_color)
                     .child("from"),
             )
             .child(
@@ -1138,7 +1142,7 @@ impl PaneFlowApp {
                     .whitespace_nowrap()
                     .text_ellipsis()
                     .text_size(px(11.))
-                    .text_color(ui.text)
+                    .text_color(ui.text_color)
                     .child(base_label.clone()),
             )
             .child(
@@ -1146,7 +1150,7 @@ impl PaneFlowApp {
                     .size(px(11.))
                     .flex_none()
                     .path("icons/chevron-down.svg")
-                    .text_color(ui.muted),
+                    .text_color(ui.text_muted_color),
             )
             .cursor(CursorStyle::PointingHand)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -1213,14 +1217,14 @@ impl PaneFlowApp {
                             .overflow_x_hidden()
                             .whitespace_nowrap()
                             .text_ellipsis()
-                            .text_color(ui.text)
+                            .text_color(ui.text_color)
                             .child(branch),
                     )
                     .child(div().w(px(13.)).flex_none().child(if selected {
                         svg()
                             .size(px(13.))
                             .path("icons/check.svg")
-                            .text_color(ui.text)
+                            .text_color(ui.text_color)
                             .into_any_element()
                     } else {
                         div().size(px(13.)).into_any_element()
@@ -1286,7 +1290,7 @@ impl PaneFlowApp {
                         .whitespace_nowrap()
                         .text_ellipsis()
                         .text_size(px(10.))
-                        .text_color(ui.muted)
+                        .text_color(ui.text_muted_color)
                         .child(path),
                 )
             })
@@ -1304,7 +1308,7 @@ impl PaneFlowApp {
                     .px(px(8.))
                     .text_size(px(10.))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(ui.muted)
+                    .text_color(ui.text_muted_color)
                     .child("Open with"),
             );
         crate::ui_primitives::menu_reveal("palette-new-branch-form-reveal", form)
@@ -1315,7 +1319,7 @@ impl PaneFlowApp {
         option: BranchOption,
         ws_idx: usize,
         tab_idx: usize,
-        ui: crate::theme::UiColors,
+        ui: crate::theme::ColorPalette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let BranchOption {
@@ -1348,7 +1352,7 @@ impl PaneFlowApp {
         idx: usize,
         preset: &Preset,
         palette: &PanePaletteState,
-        ui: crate::theme::UiColors,
+        ui: crate::theme::ColorPalette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         palette_preset_row(idx, preset, idx == palette.selected, ui)
@@ -1363,7 +1367,7 @@ impl PaneFlowApp {
 
 const PRESET_NOT_INSTALLED: &str = "not installed";
 
-fn palette_refusal(message: String, ui: crate::theme::UiColors) -> Stateful<Div> {
+fn palette_refusal(message: String, ui: crate::theme::ColorPalette) -> Stateful<Div> {
     div()
         .id("pane-palette-refusal")
         .role(Role::Status)
@@ -1371,7 +1375,7 @@ fn palette_refusal(message: String, ui: crate::theme::UiColors) -> Stateful<Div>
         .pt(px(10.))
         .max_w(px(PICKER_WIDTH))
         .text_size(px(11.))
-        .text_color(ui.vc_deleted)
+        .text_color(ui.deleted_color)
         .child(message)
 }
 
@@ -1379,14 +1383,16 @@ fn palette_preset_row(
     idx: usize,
     preset: &Preset,
     selected: bool,
-    ui: crate::theme::UiColors,
+    ui: crate::theme::ColorPalette,
 ) -> Stateful<Div> {
     let launchable = preset.ensure_launchable().is_ok();
     let icon = crate::settings::components::render_logo(
         preset.icon_path(),
         preset.icon_multicolor(),
         px(14.),
-        preset.accent().map_or(ui.text, |c| gpui::rgb(c).into()),
+        preset
+            .accent()
+            .map_or(ui.text_color, |c| gpui::rgb(c).into()),
     );
     select_item(
         SharedString::from(format!("pane-palette-row-{idx}")),
@@ -1409,7 +1415,11 @@ fn palette_preset_row(
             .overflow_x_hidden()
             .whitespace_nowrap()
             .text_ellipsis()
-            .text_color(if launchable { ui.text } else { ui.muted })
+            .text_color(if launchable {
+                ui.text_color
+            } else {
+                ui.text_muted_color
+            })
             .child(preset.label.clone()),
     )
     .when(!launchable, |row| {
@@ -1417,7 +1427,7 @@ fn palette_preset_row(
             div()
                 .flex_none()
                 .text_size(px(10.))
-                .text_color(ui.muted)
+                .text_color(ui.text_muted_color)
                 .child(PRESET_NOT_INSTALLED),
         )
     })
@@ -1426,9 +1436,9 @@ fn palette_preset_row(
 fn palette_branch_trigger(
     current: String,
     open: bool,
-    ui: crate::theme::UiColors,
+    ui: crate::theme::ColorPalette,
 ) -> Stateful<Div> {
-    let fill = with_alpha(ui.text, 0.05);
+    let fill = with_alpha(ui.text_color, 0.05);
     squircle_skin(
         div()
             .id("palette-branch")
@@ -1454,7 +1464,7 @@ fn palette_branch_trigger(
             .size(px(11.))
             .flex_none()
             .path("icons/git-branch-sidebar.svg")
-            .text_color(ui.muted),
+            .text_color(ui.text_muted_color),
     )
     .child(
         div()
@@ -1464,7 +1474,7 @@ fn palette_branch_trigger(
             .whitespace_nowrap()
             .text_ellipsis()
             .text_size(px(11.))
-            .text_color(ui.text)
+            .text_color(ui.text_color)
             .child(current),
     )
     .child(
@@ -1472,11 +1482,11 @@ fn palette_branch_trigger(
             .size(px(11.))
             .flex_none()
             .path("icons/chevron-down.svg")
-            .text_color(ui.muted),
+            .text_color(ui.text_muted_color),
     )
 }
 
-fn palette_worktree_switch(worktree: bool, ui: crate::theme::UiColors) -> Stateful<Div> {
+fn palette_worktree_switch(worktree: bool, ui: crate::theme::ColorPalette) -> Stateful<Div> {
     div()
         .id("palette-new-branch-worktree")
         .role(Role::Switch)
@@ -1490,21 +1500,21 @@ fn palette_worktree_switch(worktree: bool, ui: crate::theme::UiColors) -> Statef
         .items_center()
         .gap(px(6.))
         .rounded(px(6.))
-        .hover(|style| style.bg(with_alpha(ui.text, 0.05)))
+        .hover(|style| style.bg(with_alpha(ui.overlay_tint_color, 0.05)))
         .cursor(CursorStyle::PointingHand)
         .child(
             div()
                 .flex_1()
                 .min_w_0()
                 .text_size(px(11.))
-                .text_color(ui.text)
+                .text_color(ui.text_color)
                 .child("Worktree"),
         )
         .child(
             div()
                 .flex_none()
                 .text_size(px(10.))
-                .text_color(ui.muted)
+                .text_color(ui.text_muted_color)
                 .child(worktree_mode(worktree)),
         )
         .child(compact_toggle(worktree, ui))
@@ -1514,7 +1524,7 @@ fn palette_branch_option_row(
     label: String,
     selected: bool,
     needs_checkout: bool,
-    ui: crate::theme::UiColors,
+    ui: crate::theme::ColorPalette,
 ) -> Stateful<Div> {
     menu_row(
         SharedString::from(format!("palette-branch-option-{label}")),
@@ -1531,20 +1541,20 @@ fn palette_branch_option_row(
             .overflow_x_hidden()
             .whitespace_nowrap()
             .text_ellipsis()
-            .text_color(ui.text)
+            .text_color(ui.text_color)
             .child(label),
     )
     .child(div().w(px(13.)).flex_none().child(if selected {
         svg()
             .size(px(13.))
             .path("icons/check.svg")
-            .text_color(ui.text)
+            .text_color(ui.text_color)
             .into_any_element()
     } else if needs_checkout {
         svg()
             .size(px(13.))
             .path("icons/folder-plus.svg")
-            .text_color(with_alpha(ui.muted, 0.7))
+            .text_color(with_alpha(ui.text_muted_color, 0.7))
             .into_any_element()
     } else {
         div().size(px(13.)).into_any_element()
@@ -1575,11 +1585,11 @@ fn toggled(on: bool) -> Toggled {
     if on { Toggled::True } else { Toggled::False }
 }
 
-fn compact_toggle(on: bool, ui: crate::theme::UiColors) -> impl IntoElement {
+fn compact_toggle(on: bool, ui: crate::theme::ColorPalette) -> impl IntoElement {
     let track_bg = if on {
         gpui::Hsla::from(gpui::rgb(0x339cff))
     } else {
-        with_alpha(ui.muted, 0.30)
+        with_alpha(ui.text_muted_color, 0.30)
     };
     div()
         .flex_none()
@@ -1611,7 +1621,7 @@ mod tests {
 
     #[test]
     fn each_palette_preset_row_is_a_button_named_after_its_preset() {
-        let ui = crate::theme::ui_colors();
+        let ui = crate::theme::active_palette();
         let preset = Preset {
             label: "Terminal".to_string(),
             source: PresetSource::Shell,
@@ -1624,7 +1634,7 @@ mod tests {
 
     #[test]
     fn a_refused_launch_is_a_status_that_reads_its_reason() {
-        let ui = crate::theme::ui_colors();
+        let ui = crate::theme::active_palette();
         let reason = "invalid config key agents.hermes.sandbox: Sandbox 'paneflow' is not available on macos; the agent profile hermes does not start";
         let (role, node) = exposed(&palette_refusal(reason.to_string(), ui));
         assert_eq!(role, Role::Status);
@@ -1633,7 +1643,7 @@ mod tests {
 
     #[test]
     fn the_branch_row_is_a_button_that_names_the_branch_and_reports_its_menu() {
-        let ui = crate::theme::ui_colors();
+        let ui = crate::theme::active_palette();
         for open in [false, true] {
             let (role, node) = exposed(&palette_branch_trigger("main".to_string(), open, ui));
             assert_eq!(role, Role::Button);
@@ -1644,7 +1654,7 @@ mod tests {
 
     #[test]
     fn each_branch_option_is_a_radio_menu_item_checked_when_selected() {
-        let ui = crate::theme::ui_colors();
+        let ui = crate::theme::active_palette();
         for selected in [false, true] {
             let (role, node) = exposed(&palette_branch_option_row(
                 "feature/x".to_string(),
@@ -1661,7 +1671,7 @@ mod tests {
 
     #[test]
     fn the_new_branch_worktree_row_is_a_switch_that_reports_its_mode() {
-        let ui = crate::theme::ui_colors();
+        let ui = crate::theme::active_palette();
         for worktree in [false, true] {
             let (role, node) = exposed(&palette_worktree_switch(worktree, ui));
             assert_eq!(role, Role::Switch);

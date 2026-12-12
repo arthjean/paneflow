@@ -13,7 +13,7 @@ pub(crate) fn paint(
     thumb_color: Hsla,
     window: &mut Window,
 ) {
-    let ui = crate::theme::ui_colors();
+    let ui = crate::theme::active_palette();
     for part in [
         NavigationPart::Vertical,
         NavigationPart::Horizontal,
@@ -37,7 +37,7 @@ pub(crate) fn paint(
                     } else {
                         Edges::default()
                     },
-                    ui.border,
+                    ui.divider_color,
                     BorderStyle::Solid,
                 ));
             }
@@ -46,9 +46,9 @@ pub(crate) fn paint(
             }
             if let Some(thumb) = track.thumb {
                 let color = if state.dragging(part) {
-                    thumb_color.blend(ui.text.opacity(0.2))
+                    thumb_color.blend(ui.text_color.opacity(0.2))
                 } else if state.hovered == Some(part) {
-                    thumb_color.blend(ui.text.opacity(0.1))
+                    thumb_color.blend(ui.text_color.opacity(0.1))
                 } else {
                     thumb_color
                 };
@@ -71,7 +71,7 @@ pub(crate) fn paint(
                         color
                     },
                     edges,
-                    ui.border,
+                    ui.divider_color,
                     BorderStyle::Solid,
                 ));
             }
@@ -83,13 +83,13 @@ fn paint_markers(view: &CodeView, bounds: Bounds<Pixels>, window: &mut Window) {
     let Some(doc) = view.document() else {
         return;
     };
-    let ui = crate::theme::ui_colors();
+    let ui = crate::theme::active_palette();
     let unit = f32::from(bounds.size.height) / doc.line_count().max(1) as f32;
     for block in view.marker_blocks() {
         let color = match block.kind() {
-            BlockKind::Added => ui.vc_added,
-            BlockKind::Modified => ui.vc_modified,
-            BlockKind::Deleted => ui.vc_deleted,
+            BlockKind::Added => ui.added_color,
+            BlockKind::Modified => ui.modified_color,
+            BlockKind::Deleted => ui.deleted_color,
         };
         let top =
             px(block.lines.start as f32 * unit).min((bounds.size.height - px(5.)).max(px(0.)));

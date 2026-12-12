@@ -251,10 +251,10 @@ impl PaneFlowApp {
         top: Pixels,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let ui = crate::theme::ui_colors();
+        let ui = crate::theme::active_palette();
         let on_resize = Self::sidebar_resizer(cx);
         let dragging = self.sidebar_resize.dragging();
-        let (upper, lower) = fading_rule(with_alpha(ui.text, SIDEBAR_RESIZE_RULE_ALPHA));
+        let (upper, lower) = fading_rule(with_alpha(ui.text_color, SIDEBAR_RESIZE_RULE_ALPHA));
         let lit = dragging && !self.sidebar_resize.held_at_an_edge();
         let half = |fill: gpui::Background| {
             let half = div().flex_1().when(lit, |half| half.bg(fill));

@@ -275,7 +275,7 @@ impl PaneFlowApp {
     }
 
     fn spawn_diff_dock_build(&mut self, cwd: String, generation: u64, cx: &mut Context<Self>) {
-        let theme = crate::theme::active_theme();
+        let theme = crate::theme::active_palette();
         let theme_generation = crate::theme::theme_generation();
         let options = self.diff_dock.diff_options;
         cx.spawn(
@@ -456,7 +456,7 @@ impl PaneFlowApp {
         max_width: f32,
         files_progress: f32,
         frame: crate::layout::CardFrame,
-        ui: crate::theme::UiColors,
+        ui: crate::theme::ColorPalette,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -623,7 +623,7 @@ impl PaneFlowApp {
             .child(dock_card_fill(
                 frame,
                 card_background,
-                (!in_title_bar).then_some(ui.border),
+                (!in_title_bar).then_some(ui.divider_color),
             ))
             .when(!fills_panel, |panel| {
                 panel.child(render_diff_resize_handle(width, max_width, frame, ui, cx))
@@ -645,7 +645,7 @@ impl PaneFlowApp {
 
     pub(crate) fn render_diff_dock_title_strip(
         &mut self,
-        ui: crate::theme::UiColors,
+        ui: crate::theme::ColorPalette,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         if self.diff_dock.picker || self.diff_dock.diff_tabs.is_empty() {
@@ -675,8 +675,8 @@ impl PaneFlowApp {
         ))
     }
 
-    pub(crate) fn diff_dock_card_background(&self, ui: crate::theme::UiColors) -> gpui::Hsla {
-        dock_card_background(&crate::theme::active_theme(), ui, self.backdrop)
+    pub(crate) fn diff_dock_card_background(&self, ui: crate::theme::ColorPalette) -> gpui::Hsla {
+        dock_card_background(&crate::theme::active_palette(), ui, self.backdrop)
     }
 
     fn render_diff_dock_picker(
@@ -684,7 +684,7 @@ impl PaneFlowApp {
         width: f32,
         max_width: f32,
         frame: crate::layout::CardFrame,
-        ui: crate::theme::UiColors,
+        ui: crate::theme::ColorPalette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let fills_panel = self.diff_dock_fills_panel();
@@ -709,7 +709,7 @@ impl PaneFlowApp {
                 self.diff_dock
                     .title_bar_zone_left
                     .is_none()
-                    .then_some(ui.border),
+                    .then_some(ui.divider_color),
             ))
             .when(!fills_panel, |panel| {
                 panel.child(render_diff_resize_handle(width, max_width, frame, ui, cx))
@@ -750,7 +750,7 @@ impl PaneFlowApp {
         cwd: &str,
         data: &Option<DiffDockData>,
         width: f32,
-        ui: crate::theme::UiColors,
+        ui: crate::theme::ColorPalette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let chip = self.diff_branch_for_cwd(cwd).map(|(branch, uncommitted)| {
@@ -779,7 +779,7 @@ impl PaneFlowApp {
     fn render_diff_dock_body(
         &mut self,
         data: &Option<DiffDockData>,
-        ui: crate::theme::UiColors,
+        ui: crate::theme::ColorPalette,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {

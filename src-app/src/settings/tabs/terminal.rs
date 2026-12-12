@@ -167,7 +167,7 @@ impl PaneFlowApp {
             .pb(px(kit::SECTION_GAP))
             .child(title)
             .child(kit::page_description(
-                Ink::of(crate::theme::ui_colors()),
+                Ink::of(crate::theme::active_palette()),
                 TERMINAL_INTRO,
             ))
             .into_any_element()
@@ -175,7 +175,7 @@ impl PaneFlowApp {
 
     pub(crate) fn render_terminal_content(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let config = &self.cached_config;
-        let ui = crate::theme::ui_colors();
+        let ui = crate::theme::active_palette();
         let ink = Ink::of(ui);
         let terminal = config.terminal.clone().unwrap_or_default();
 
@@ -184,7 +184,7 @@ impl PaneFlowApp {
         let color_emoji = terminal.resolved_color_emoji();
         let scrollbar = terminal.resolved_scrollbar_visible();
         let configured_cursor_color = terminal.normalized_cursor_color();
-        let theme_cursor_hex = hex_string_from_hsla(crate::theme::active_theme().cursor);
+        let theme_cursor_hex = hex_string_from_hsla(crate::theme::active_palette().cursor);
         let cursor_color_hex = configured_cursor_color
             .clone()
             .unwrap_or_else(|| theme_cursor_hex.clone());
@@ -392,7 +392,7 @@ impl PaneFlowApp {
         &self,
         current_font: String,
         ink: Ink,
-        ui: crate::theme::UiColors,
+        ui: crate::theme::ColorPalette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let default_font = crate::terminal::element::resolve_font_family(None);
@@ -725,7 +725,7 @@ impl PaneFlowApp {
         config_key: &'static str,
         nested: bool,
         ink: Ink,
-        ui: crate::theme::UiColors,
+        ui: crate::theme::ColorPalette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let is_open = self.terminal_dropdown == Some(which);

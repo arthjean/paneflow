@@ -785,7 +785,7 @@ impl LargeTextView {
 
     fn render_rows(
         &mut self,
-        ui: crate::theme::UiColors,
+        ui: crate::theme::ColorPalette,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let count = self.line_count();
@@ -795,7 +795,7 @@ impl LargeTextView {
         let digits = crate::app::diff_dock::code::element::digit_count(count);
         let gutter_w = GUTTER_PAD * 2.0 + digits as f32 * self.char_w.max(1.0);
         let selected = self.selected_lines();
-        let selection_bg = crate::theme::active_theme().selection;
+        let selection_bg = crate::theme::active_palette().terminal_selection_background;
         let mut out = Vec::with_capacity(rows);
         for (slot, line) in (first..count.min(first + rows)).enumerate() {
             let text = self.line_text(line, cx).unwrap_or_default();
@@ -823,7 +823,7 @@ impl LargeTextView {
                             .pr(px(GUTTER_PAD))
                             .flex()
                             .justify_end()
-                            .text_color(ui.muted)
+                            .text_color(ui.text_muted_color)
                             .child(SharedString::from((line + 1).to_string())),
                     )
                     .child(
@@ -833,7 +833,7 @@ impl LargeTextView {
                             .pl(px(TEXT_PAD))
                             .overflow_hidden()
                             .whitespace_nowrap()
-                            .text_color(ui.text)
+                            .text_color(ui.text_color)
                             .child(shown),
                     )
                     .into_any_element(),
@@ -842,7 +842,7 @@ impl LargeTextView {
         out
     }
 
-    fn render_scrollbar(&self, ui: crate::theme::UiColors) -> Option<AnyElement> {
+    fn render_scrollbar(&self, ui: crate::theme::ColorPalette) -> Option<AnyElement> {
         let (_, thumb, thumb_top) = self.scrollbar_geometry()?;
         Some(
             div()
@@ -852,7 +852,7 @@ impl LargeTextView {
                 .w(px(SCROLLBAR_W))
                 .h(px(thumb))
                 .rounded(px(3.))
-                .bg(ui.muted.opacity(0.5))
+                .bg(ui.text_muted_color.opacity(0.5))
                 .into_any_element(),
         )
     }
@@ -860,7 +860,7 @@ impl LargeTextView {
 
 impl Render for LargeTextView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let ui = crate::theme::ui_colors();
+        let ui = crate::theme::active_palette();
         let font = code_font();
         if self.char_w <= 0.0 {
             let font_id = window.text_system().resolve_font(&font);
@@ -888,9 +888,9 @@ impl Render for LargeTextView {
             .py_1p5()
             .text_xs()
             .border_b_1()
-            .border_color(ui.border)
-            .bg(ui.overlay)
-            .text_color(ui.muted)
+            .border_color(ui.divider_color)
+            .bg(ui.chrome_color)
+            .text_color(ui.text_muted_color)
             .child(
                 div()
                     .flex_1()

@@ -177,7 +177,7 @@ pub(super) fn render_diff_picker_header() -> AnyElement {
 pub(super) fn render_diff_surface_picker(
     highlighted: Option<usize>,
     focus: &FocusHandle,
-    ui: crate::theme::UiColors,
+    ui: crate::theme::ColorPalette,
     cx: &mut Context<PaneFlowApp>,
 ) -> AnyElement {
     let (cap_fill, cap_edge, _) = keycap_tones(ui);
@@ -200,17 +200,19 @@ pub(super) fn render_diff_surface_picker(
                         .size(px(ROW_ICON_SIZE))
                         .flex_none()
                         .path(surface.icon())
-                        .text_color(ui.muted),
+                        .text_color(ui.text_muted_color),
                 )
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .text_color(ui.text)
+                        .text_color(ui.text_color)
                         .child(surface.label()),
                 )
-                .child(keycap(surface.keycap(), cap_fill, cap_edge, ui.muted).flex_none())
+                .child(
+                    keycap(surface.keycap(), cap_fill, cap_edge, ui.text_muted_color).flex_none(),
+                )
         })
         .collect::<Vec<_>>();
 
@@ -238,7 +240,7 @@ pub(super) fn render_diff_surface_picker(
                         .justify_center()
                         .text_size(px(13.))
                         .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(ui.text)
+                        .text_color(ui.text_color)
                         .child(PICKER_TITLE),
                 )
                 .child(div().flex().flex_col().gap(px(ROW_GAP)).children(rows)),

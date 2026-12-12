@@ -77,7 +77,7 @@ impl PathPicker {
     }
 
     fn render_field(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let ui = crate::theme::ui_colors();
+        let ui = crate::theme::active_palette();
         let focus = self.input.read(cx).focus_handle.clone();
         filter_field(
             "path-picker-field",
@@ -114,7 +114,7 @@ impl PathPicker {
         count: usize,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let ui = crate::theme::ui_colors();
+        let ui = crate::theme::active_palette();
         let selected = index == self.selected;
         let option = PickOption::new(row.label.clone(), position, count)
             .selected(selected)
@@ -191,7 +191,7 @@ impl PathPicker {
     }
 
     fn render_body(&self, list_max: Pixels, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let ui = crate::theme::ui_colors();
+        let ui = crate::theme::active_palette();
         let rows = match &self.listing {
             Listing::Status(status) => {
                 return Some(
@@ -204,7 +204,7 @@ impl PathPicker {
                         .flex()
                         .items_center()
                         .text_size(px(LABEL_SIZE))
-                        .text_color(ui.muted)
+                        .text_color(ui.text_muted_color)
                         .child(status.text())
                         .into_any_element(),
                 );
@@ -250,7 +250,7 @@ impl PathPicker {
 
 impl Render for PathPicker {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let ui = crate::theme::ui_colors();
+        let ui = crate::theme::active_palette();
         let layout = placement(
             self.anchor,
             window.viewport_size(),
@@ -278,12 +278,12 @@ impl Render for PathPicker {
                 panel_radius(),
                 select_menu_surface(ui),
                 px(1.),
-                with_alpha(ui.border, 0.6),
+                with_alpha(ui.divider_color, 0.6),
             ))
             .child(squircle_border(
                 panel_radius(),
                 px(1.),
-                with_alpha(ui.border, 0.6),
+                with_alpha(ui.divider_color, 0.6),
             ))
             .flex()
             .flex_col()

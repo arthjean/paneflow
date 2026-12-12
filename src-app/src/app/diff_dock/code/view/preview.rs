@@ -82,7 +82,7 @@ impl CodeView {
 
     pub(super) fn spawn_open(&mut self, reuse: bool, cx: &mut Context<Self>) {
         let generation = self.slot.begin();
-        let syntax = DiffSyntax::from_theme(&crate::theme::active_theme());
+        let syntax = DiffSyntax::from_theme(&crate::theme::active_palette());
         self.theme_generation = crate::theme::theme_generation();
         let path = self.path.clone();
         spawn_blocking_then(
@@ -279,7 +279,7 @@ impl CodeView {
 
     pub(crate) fn render_mode_toggle(
         &mut self,
-        ui: crate::theme::UiColors,
+        ui: crate::theme::ColorPalette,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let label = self.mode_toggle_label()?;
@@ -313,7 +313,7 @@ impl CodeView {
                         .path(icon)
                         .size(px(16.))
                         .flex_none()
-                        .text_color(ui.muted),
+                        .text_color(ui.text_muted_color),
                 )
                 .into_any_element(),
         )
@@ -424,7 +424,7 @@ impl CodeView {
 
     pub(super) fn render_preview(
         &mut self,
-        ui: crate::theme::UiColors,
+        ui: crate::theme::ColorPalette,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let CodeLoadState::Preview(preview) = &self.state else {

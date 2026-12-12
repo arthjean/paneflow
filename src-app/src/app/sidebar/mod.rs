@@ -67,7 +67,7 @@ fn sidebar_empty_state_button(
     id: &'static str,
     label: &'static str,
     shortcut: Option<&str>,
-    ui: crate::theme::UiColors,
+    ui: crate::theme::ColorPalette,
 ) -> gpui::Stateful<gpui::Div> {
     let button = crate::settings::components::select_item(SharedString::from(id), false, ui)
         .role(gpui::Role::Button)
@@ -79,7 +79,7 @@ fn sidebar_empty_state_button(
     button
         .w_full()
         .justify_center()
-        .child(div().text_color(ui.text).child(label))
+        .child(div().text_color(ui.text_color).child(label))
 }
 
 fn sidebar_motion_topology(workspaces: &[Workspace], shown: &[usize]) -> Vec<(u64, Vec<u64>)> {
@@ -112,11 +112,11 @@ fn sidebar_matching_tabs(workspace: &Workspace, query: &str) -> Option<Vec<usize
     (workspace_matches || !tabs.is_empty()).then_some(tabs)
 }
 
-fn sidebar_no_match_message(query: &str, ui: crate::theme::UiColors) -> gpui::Div {
+fn sidebar_no_match_message(query: &str, ui: crate::theme::ColorPalette) -> gpui::Div {
     div()
         .px(px(SIDEBAR_ROW_MARGIN_X + SIDEBAR_ROW_PADDING_X))
         .py(px(8.))
-        .text_color(ui.muted)
+        .text_color(ui.text_muted_color)
         .text_size(crate::ui_primitives::BODY_EMPHASIS)
         .child(format!("No workspaces or tabs match \"{query}\""))
 }
@@ -365,7 +365,7 @@ impl PaneFlowApp {
 
     fn render_sidebar_activity_button(
         &self,
-        ui: crate::theme::UiColors,
+        ui: crate::theme::ColorPalette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let showing_activity = self.grouped_by_status();
@@ -397,9 +397,13 @@ impl PaneFlowApp {
                 .path(SHOW_ACTIVITY_ICON)
                 .size(px(SIDEBAR_HEADER_ICON_WIDTH))
                 .flex_none()
-                .text_color(if showing_activity { ui.text } else { ui.muted })
+                .text_color(if showing_activity {
+                    ui.text_color
+                } else {
+                    ui.text_muted_color
+                })
                 .group_hover("sidebar-activity-group", move |style| {
-                    style.text_color(ui.text)
+                    style.text_color(ui.text_color)
                 }),
         )
         .into_any_element()
@@ -407,7 +411,7 @@ impl PaneFlowApp {
 
     fn render_sidebar_command_palette_button(
         &self,
-        ui: crate::theme::UiColors,
+        ui: crate::theme::ColorPalette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let tooltip = self
@@ -435,9 +439,13 @@ impl PaneFlowApp {
                 .path(COMMAND_PALETTE_ICON)
                 .size(px(SIDEBAR_HEADER_ICON_WIDTH))
                 .flex_none()
-                .text_color(if open { ui.text } else { ui.muted })
+                .text_color(if open {
+                    ui.text_color
+                } else {
+                    ui.text_muted_color
+                })
                 .group_hover("sidebar-command-palette-group", move |style| {
-                    style.text_color(ui.text)
+                    style.text_color(ui.text_color)
                 }),
         )
         .into_any_element()
@@ -445,7 +453,7 @@ impl PaneFlowApp {
 
     pub(crate) fn render_sidebar_title_actions(
         &self,
-        ui: crate::theme::UiColors,
+        ui: crate::theme::ColorPalette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let new_workspace_tooltip = self.shortcut_for_action("new_workspace").map_or_else(
@@ -492,9 +500,9 @@ impl PaneFlowApp {
                         .path("icons/folder-plus.svg")
                         .size(px(SIDEBAR_HEADER_ICON_WIDTH))
                         .flex_none()
-                        .text_color(ui.muted)
+                        .text_color(ui.text_muted_color)
                         .group_hover("sidebar-new-workspace-group", move |style| {
-                            style.text_color(ui.text)
+                            style.text_color(ui.text_color)
                         }),
                 ),
             )
@@ -512,7 +520,7 @@ impl PaneFlowApp {
         crate::work_counters::count(&crate::work_counters::SIDEBAR_RENDERS);
         pane_fan::begin_sidebar_frame(window.is_window_active());
         let _render_canary = SidebarRenderTimeCanary::new(self.workspaces.len());
-        let ui = crate::theme::ui_colors();
+        let ui = crate::theme::active_palette();
         let mut sidebar = div()
             .font_family("Geist")
             .text_size(px(13.))
@@ -584,7 +592,7 @@ impl PaneFlowApp {
 
     fn render_worker_banner(
         &self,
-        ui: crate::theme::UiColors,
+        ui: crate::theme::ColorPalette,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let message = crate::worker_bootstrap::banner(&crate::worker_bootstrap::state())?;
@@ -596,14 +604,14 @@ impl PaneFlowApp {
             .px(px(SIDEBAR_ROW_PADDING_X))
             .py(px(SIDEBAR_ROW_PADDING_Y))
             .rounded(rail_row_radius())
-            .bg(with_alpha(ui.agent_error, 0.08))
+            .bg(with_alpha(ui.danger_color, 0.08))
             .flex()
             .flex_col()
             .gap(px(4.))
             .child(
                 div()
                     .text_size(px(11.))
-                    .text_color(ui.agent_error)
+                    .text_color(ui.danger_color)
                     .child(label),
             );
         let hover_bg = crate::app::constants::sidebar_tab_hover_background();
@@ -627,20 +635,25 @@ impl PaneFlowApp {
                 crate::worker_bootstrap::retry();
                 cx.notify();
             }))
-            .child(div().text_size(px(11.)).text_color(ui.muted).child("Retry")),
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(ui.text_muted_color)
+                    .child("Retry"),
+            ),
         );
         Some(banner.into_any_element())
     }
 
     fn render_sidebar_empty_state(
         &self,
-        ui: crate::theme::UiColors,
+        ui: crate::theme::ColorPalette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let open_key = self
             .shortcut_for_action("new_workspace")
             .map(str::to_string);
-        let divider = || div().flex_1().h(px(1.)).bg(ui.border);
+        let divider = || div().flex_1().h(px(1.)).bg(ui.divider_color);
 
         div()
             .flex_1()
@@ -661,7 +674,7 @@ impl PaneFlowApp {
                             .pb(px(8.))
                             .text_center()
                             .text_size(px(11.))
-                            .text_color(ui.muted)
+                            .text_color(ui.text_muted_color)
                             .child(self.sidebar_empty_state_message()),
                     )
                     .child(
@@ -679,7 +692,7 @@ impl PaneFlowApp {
                                 div()
                                     .flex_none()
                                     .text_size(px(11.))
-                                    .text_color(ui.muted)
+                                    .text_color(ui.text_muted_color)
                                     .child(key),
                             )
                         }),
@@ -696,7 +709,7 @@ impl PaneFlowApp {
                                 div()
                                     .flex_none()
                                     .text_size(px(10.))
-                                    .text_color(ui.muted)
+                                    .text_color(ui.text_muted_color)
                                     .child("or"),
                             )
                             .child(divider()),
@@ -789,7 +802,7 @@ impl PaneFlowApp {
         &self,
         mut list: gpui::Stateful<gpui::Div>,
         edge_fade: &EdgeFadeLine,
-        ui: crate::theme::UiColors,
+        ui: crate::theme::ColorPalette,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
@@ -988,18 +1001,18 @@ impl PaneFlowApp {
 
     fn sidebar_chrome_background(&self) -> gpui::Hsla {
         crate::app::constants::cockpit_chrome_background(
-            crate::theme::active_theme().title_bar_background,
+            crate::theme::active_palette().title_bar_color,
             self.backdrop.is_blended(),
         )
     }
 
     pub(super) fn sidebar_edge_fade_surface(&self, window: &Window) -> EdgeFadeSurface {
-        let theme = crate::theme::active_theme();
+        let theme = crate::theme::active_palette();
         let chrome_background = self.sidebar_chrome_background();
         let shell = if window.is_window_active() {
-            theme.title_bar_background
+            theme.title_bar_color
         } else {
-            theme.title_bar_inactive_background
+            theme.title_bar_inactive_color
         };
         let backdrop = crate::app::constants::cockpit_shell_background(shell, self.backdrop);
         EdgeFadeSurface::behind([chrome_background, backdrop])
@@ -1044,7 +1057,7 @@ mod tests {
     fn the_empty_sidebar_offers_open_folder_and_clone_repository_as_named_buttons() {
         use crate::ui_primitives::AccessibleControlExt as _;
         use gpui::accesskit::{Action, Node, Role};
-        let ui = crate::theme::ui_colors();
+        let ui = crate::theme::active_palette();
         for (id, label, shortcut) in [
             (
                 "sidebar-empty-open-folder",

@@ -374,8 +374,8 @@ pub(crate) enum SelectionMenuAction {
     Clear,
 }
 
-fn selection_tint(ui: crate::theme::UiColors, amount: f32) -> Hsla {
-    with_alpha(ui.accent, SELECTION_FILL_ALPHA * amount)
+fn selection_tint(ui: crate::theme::ColorPalette, amount: f32) -> Hsla {
+    with_alpha(ui.accent_color, SELECTION_FILL_ALPHA * amount)
 }
 
 pub(super) fn sidebar_row_skin(
@@ -433,7 +433,7 @@ fn sidebar_joined_row_skin(
 }
 
 pub(super) fn sidebar_selection_fill(
-    ui: crate::theme::UiColors,
+    ui: crate::theme::ColorPalette,
     shape: SelectionShape,
 ) -> AnyElement {
     with_sidebar_row_shape(|| {
@@ -441,11 +441,11 @@ pub(super) fn sidebar_selection_fill(
     })
 }
 
-pub(super) fn sidebar_row_title_color(ui: crate::theme::UiColors, picked: f32) -> gpui::Hsla {
-    lerp_color(ui.muted, ui.text, picked)
+pub(super) fn sidebar_row_title_color(ui: crate::theme::ColorPalette, picked: f32) -> gpui::Hsla {
+    lerp_color(ui.text_muted_color, ui.text_color, picked)
 }
 
-fn sidebar_seam_bridge(ui: crate::theme::UiColors, inset: f32, joined: f32) -> gpui::Div {
+fn sidebar_seam_bridge(ui: crate::theme::ColorPalette, inset: f32, joined: f32) -> gpui::Div {
     div()
         .absolute()
         .top_0()
@@ -567,7 +567,7 @@ impl PaneFlowApp {
     pub(super) fn render_sidebar_seam(
         &self,
         seam: Option<SelectionSeam>,
-        ui: crate::theme::UiColors,
+        ui: crate::theme::ColorPalette,
     ) -> Option<gpui::Div> {
         let seam = seam?;
         let joined = self
@@ -579,11 +579,11 @@ impl PaneFlowApp {
     pub(super) fn sidebar_cursor_ring_for(
         &self,
         shape: SelectionShape,
-        ui: crate::theme::UiColors,
+        ui: crate::theme::ColorPalette,
     ) -> Option<AnyElement> {
         (!self.sidebar_selection.cursor_ring_hidden).then(|| {
             with_sidebar_row_shape(|| {
-                squircle_corners_border(shape.corners(), px(1.), ui.text.opacity(0.35))
+                squircle_corners_border(shape.corners(), px(1.), ui.text_color.opacity(0.35))
                     .into_any_element()
             })
         })
@@ -955,7 +955,7 @@ impl PaneFlowApp {
         let Some(dialog) = self.sidebar_selection.dialog.as_ref() else {
             return div().into_any_element();
         };
-        let ui = crate::theme::ui_colors();
+        let ui = crate::theme::active_palette();
         let live: Vec<SidebarPick> = dialog
             .picks
             .iter()

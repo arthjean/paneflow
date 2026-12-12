@@ -256,7 +256,7 @@ pub(crate) fn prompt_option(
     index: usize,
     row: &PromptRow,
     state: RowState,
-    ui: crate::theme::UiColors,
+    ui: crate::theme::ColorPalette,
     on_press: impl Fn(&ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
 ) -> Stateful<Div> {
     let colors = quick_pick::row_colors(state.selected, ui);
@@ -556,7 +556,7 @@ impl PaneFlowApp {
         index: usize,
         row: &PromptRow,
         shown: &ShownPrompt,
-        ui: crate::theme::UiColors,
+        ui: crate::theme::ColorPalette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         prompt_option(
@@ -575,7 +575,7 @@ impl PaneFlowApp {
     fn render_prompt_header(
         &self,
         shown: &ShownPrompt,
-        ui: crate::theme::UiColors,
+        ui: crate::theme::ColorPalette,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -626,7 +626,7 @@ impl PaneFlowApp {
                             .overflow_y_scroll()
                             .text_size(px(LABEL_SIZE))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(ui.text)
+                            .text_color(ui.text_color)
                             .child(SharedString::from(title)),
                     )
                     .when_some(shown.prompt.spec.body.clone(), |header, body| {
@@ -636,14 +636,14 @@ impl PaneFlowApp {
                                 .max_h(px(BODY_MAX_HEIGHT))
                                 .overflow_y_scroll()
                                 .text_size(px(LABEL_SIZE))
-                                .text_color(ui.text)
+                                .text_color(ui.text_color)
                                 .child(SharedString::from(body)),
                         )
                     })
                     .child(
                         div()
                             .text_size(px(ORIGIN_SIZE))
-                            .text_color(ui.muted)
+                            .text_color(ui.text_muted_color)
                             .overflow_x_hidden()
                             .whitespace_nowrap()
                             .text_ellipsis()
@@ -661,7 +661,7 @@ impl PaneFlowApp {
     }
 
     fn build_prompt(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let ui = crate::theme::ui_colors();
+        let ui = crate::theme::active_palette();
         let Some(shown) = self.prompts.shown.as_ref() else {
             return div().into_any_element();
         };
@@ -847,7 +847,7 @@ mod tests {
                     index,
                     row,
                     shown.row_state(index, row),
-                    crate::theme::ui_colors(),
+                    crate::theme::active_palette(),
                     |_, _, _| {},
                 ))
             })
@@ -956,7 +956,7 @@ mod tests {
         let empty = exposed(&quick_pick::empty_notice(
             "prompt-empty",
             NO_MATCHING_ITEM,
-            crate::theme::ui_colors(),
+            crate::theme::active_palette(),
         ));
         assert_eq!(empty.role(), gpui::accesskit::Role::Label);
         assert_eq!(empty.label(), Some(NO_MATCHING_ITEM));

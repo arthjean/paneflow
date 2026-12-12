@@ -212,7 +212,7 @@ pub(super) fn render_diff_branch_chip(
     branch: String,
     uncommitted: Option<String>,
     menu: Option<&DiffBranchMenuState>,
-    ui: crate::theme::UiColors,
+    ui: crate::theme::ColorPalette,
     cx: &mut Context<PaneFlowApp>,
 ) -> AnyElement {
     let menu_open = menu.is_some_and(|menu| menu.cwd == cwd);
@@ -253,7 +253,7 @@ pub(super) fn render_diff_branch_chip(
             .size(px(13.))
             .flex_none()
             .path("icons/dock/git-branch.svg")
-            .text_color(ui.muted),
+            .text_color(ui.text_muted_color),
     )
     .child(
         div()
@@ -262,7 +262,7 @@ pub(super) fn render_diff_branch_chip(
             .whitespace_nowrap()
             .text_ellipsis()
             .text_size(crate::ui_primitives::LABEL_SM)
-            .text_color(ui.text)
+            .text_color(ui.text_color)
             .child(SharedString::from(branch)),
     )
     .child(
@@ -270,7 +270,7 @@ pub(super) fn render_diff_branch_chip(
             .size(px(12.))
             .flex_none()
             .path("icons/dock/arrow-down-01.svg")
-            .text_color(ui.muted),
+            .text_color(ui.text_muted_color),
     )
     .when_some(menu.filter(|_| menu_open), |chip, menu| {
         chip.child(render_diff_branch_menu(menu, uncommitted, ui, cx))
@@ -281,7 +281,7 @@ pub(super) fn render_diff_branch_chip(
 fn render_diff_branch_menu(
     menu_state: &DiffBranchMenuState,
     uncommitted: Option<String>,
-    ui: crate::theme::UiColors,
+    ui: crate::theme::ColorPalette,
     cx: &mut Context<PaneFlowApp>,
 ) -> AnyElement {
     let cwd = menu_state.cwd.clone();
@@ -352,7 +352,7 @@ fn render_diff_branch_menu(
 
 fn render_diff_branch_search_row(
     query_input: Entity<TextInput>,
-    ui: crate::theme::UiColors,
+    ui: crate::theme::ColorPalette,
 ) -> AnyElement {
     div()
         .px(ROW_INSET)
@@ -366,13 +366,13 @@ fn render_diff_branch_search_row(
                 .gap(ROW_GAP)
                 .pb(px(6.))
                 .border_b_1()
-                .border_color(with_alpha(ui.text, SEPARATOR_ALPHA))
+                .border_color(with_alpha(ui.text_color, SEPARATOR_ALPHA))
                 .child(
                     svg()
                         .size(GLYPH_SIZE)
                         .flex_none()
                         .path("icons/dock/search-01.svg")
-                        .text_color(with_alpha(ui.muted, 0.55)),
+                        .text_color(with_alpha(ui.text_muted_color, 0.55)),
                 )
                 .child(
                     div()
@@ -382,7 +382,7 @@ fn render_diff_branch_search_row(
                         .whitespace_nowrap()
                         .text_ellipsis()
                         .text_size(LABEL_TEXT)
-                        .text_color(ui.text)
+                        .text_color(ui.text_color)
                         .child(query_input.into_any_element()),
                 ),
         )
@@ -395,7 +395,7 @@ fn render_diff_branch_item(
     selected: bool,
     uncommitted: Option<String>,
     cwd: String,
-    ui: crate::theme::UiColors,
+    ui: crate::theme::ColorPalette,
     cx: &mut Context<PaneFlowApp>,
 ) -> AnyElement {
     let item_branch = branch.clone();
@@ -412,7 +412,7 @@ fn render_diff_branch_item(
         .gap(ROW_GAP)
         .rounded(MENU_ROW_RADIUS)
         .cursor(CursorStyle::Arrow)
-        .hover(|style| style.bg(with_alpha(ui.text, HIGHLIGHT_ALPHA)))
+        .hover(|style| style.bg(with_alpha(ui.overlay_tint_color, HIGHLIGHT_ALPHA)))
         .role(gpui::Role::MenuItemRadio)
         .aria_label(SharedString::from(branch.clone()))
         .aria_toggled(if selected {
@@ -430,7 +430,7 @@ fn render_diff_branch_item(
                 .size(GLYPH_SIZE)
                 .flex_none()
                 .path(icon::GIT_BRANCH)
-                .text_color(with_alpha(ui.muted, 0.8)),
+                .text_color(with_alpha(ui.text_muted_color, 0.8)),
         )
         .child(
             div()
@@ -445,27 +445,32 @@ fn render_diff_branch_item(
                         .whitespace_nowrap()
                         .text_ellipsis()
                         .text_size(LABEL_TEXT)
-                        .text_color(ui.text)
+                        .text_color(ui.text_color)
                         .child(branch),
                 )
                 .when_some(uncommitted, |d, label| {
                     d.child(
                         div()
                             .text_size(SHORTCUT_TEXT)
-                            .text_color(ui.muted)
+                            .text_color(ui.text_muted_color)
                             .child(label),
                     )
                 }),
         )
         .child(div().size(CHECK_SIZE).flex_none().when(selected, |slot| {
-            slot.child(svg().size(CHECK_SIZE).path(icon::CHECK).text_color(ui.text))
+            slot.child(
+                svg()
+                    .size(CHECK_SIZE)
+                    .path(icon::CHECK)
+                    .text_color(ui.text_color),
+            )
         }))
         .into_any_element()
 }
 
 fn render_diff_branch_menu_status(
     label: impl Into<String>,
-    ui: crate::theme::UiColors,
+    ui: crate::theme::ColorPalette,
 ) -> AnyElement {
     div()
         .h(ROW_HEIGHT)
@@ -473,7 +478,7 @@ fn render_diff_branch_menu_status(
         .flex()
         .items_center()
         .text_size(SHORTCUT_TEXT)
-        .text_color(ui.muted)
+        .text_color(ui.text_muted_color)
         .child(label.into())
         .into_any_element()
 }

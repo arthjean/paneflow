@@ -150,9 +150,9 @@ fn merge_background_regions(mut rects: Vec<LayoutRect>) -> Vec<LayoutRect> {
     merged
 }
 
-fn codex_panel_background_for_terminal(theme: &crate::theme::TerminalTheme) -> Hsla {
+fn codex_panel_background_for_terminal(theme: &crate::theme::ColorPalette) -> Hsla {
     if theme.background.l > 0.5 {
-        crate::theme::ui_colors_with(theme).subtle
+        theme.surface_hover_color
     } else {
         Hsla::from(gpui::rgb(0x383838))
     }
@@ -161,7 +161,7 @@ fn codex_panel_background_for_terminal(theme: &crate::theme::TerminalTheme) -> H
 fn terminal_panel_background(
     raw_bg: Color,
     resolved_bg: Hsla,
-    theme: &crate::theme::TerminalTheme,
+    theme: &crate::theme::ColorPalette,
 ) -> Hsla {
     let is_codex_surface_gray = match raw_bg {
         Color::Named(NamedColor::BrightBlack) | Color::Indexed(8 | 236 | 237) => true,
@@ -178,7 +178,7 @@ fn terminal_panel_background(
 
 #[derive(Clone, Copy)]
 pub(super) struct RenderColors<'a> {
-    pub theme: &'a crate::theme::TerminalTheme,
+    pub theme: &'a crate::theme::ColorPalette,
     pub palette: &'a ThemePalette,
 }
 
@@ -342,12 +342,12 @@ pub(crate) const CURSOR_GLYPH_MIN_APCA_CONTRAST: f32 = 45.0;
 fn cursor_glyph_color(
     cell_bg: Hsla,
     cursor_color: Hsla,
-    theme: &crate::theme::TerminalTheme,
+    theme: &crate::theme::ColorPalette,
 ) -> Hsla {
     let glyph = if cell_bg.a > 0.01 {
         cell_bg
     } else {
-        theme.ansi_background
+        theme.cursor_text
     };
     ensure_minimum_contrast(glyph, cursor_color, CURSOR_GLYPH_MIN_APCA_CONTRAST, None)
 }
@@ -402,7 +402,7 @@ pub(crate) struct LayoutInputs<'a> {
     pub last_visible_row: i32,
     pub dims: CellDimensions,
     pub base_font: Font,
-    pub theme: &'a crate::theme::TerminalTheme,
+    pub theme: &'a crate::theme::ColorPalette,
     pub palette: &'a ThemePalette,
     pub exited: Option<i32>,
     pub exit_signal: Option<String>,
@@ -467,6 +467,7 @@ pub struct LayoutState {
     dimensions: CellDimensions,
     background_color: Hsla,
     scrollbar_thumb: Hsla,
+    scrollbar_thumb_active: Hsla,
     scrollbar_track: Hsla,
     exited: Option<i32>,
     exit_signal: Option<String>,
@@ -771,7 +772,7 @@ impl TerminalElement {
     ) -> Arc<LayoutState> {
         let dims = self.frame_metrics.dimensions;
         let theme_generation = crate::theme::theme_generation();
-        let theme = crate::theme::active_theme();
+        let theme = crate::theme::active_palette();
 
         let inset_x = px(crate::app::constants::PANE_CONTENT_INSET_X);
         let inset_y = px(crate::app::constants::PANE_CONTENT_INSET_Y);
@@ -840,7 +841,7 @@ impl TerminalElement {
         let history_size = content.history_size;
         let selection_range = content.selection;
 
-        let palette = crate::theme::active_palette();
+        let palette = crate::theme::active_ansi_table();
         let cursor_snapshot = cursor_from_content(
             content.cursor,
             self.focused,
@@ -953,7 +954,7 @@ pub(crate) fn overscan_row_layout(
     cols: usize,
     dims: CellDimensions,
     base_font: Font,
-    theme: &crate::theme::TerminalTheme,
+    theme: &crate::theme::ColorPalette,
     palette: &ThemePalette,
     (integrated_glyphs_enabled, color_emoji_enabled, minimum_contrast): (bool, bool, f32),
     theme_generation: u64,
@@ -1083,7 +1084,7 @@ pub(crate) fn layout_from_snapshot_cached(
     let colors = RenderColors { theme, palette };
 
     let background_color = gpui::transparent_black();
-    let selection_color = theme.selection;
+    let selection_color = theme.terminal_selection_background;
 
     let cursor_snapshot = cursor_snapshot.and_then(|mut cursor| {
         cursor.line += display_offset as i32;
@@ -1096,12 +1097,7 @@ pub(crate) fn layout_from_snapshot_cached(
         cursor_snapshot
     };
 
-    let search_match_color = Hsla {
-        h: 0.14,
-        s: 0.95,
-        l: 0.55,
-        a: 1.0,
-    };
+    let search_match_color = theme.search_highlight_fill();
     let search_active_color = Hsla {
         h: 0.10,
         s: 1.0,
@@ -1573,15 +1569,20 @@ pub(crate) fn layout_from_snapshot_cached(
             a: 1.0,
             ..theme.background
         }
-        .blend(theme.scrollbar_thumb),
-        scrollbar_track: theme.scrollbar_track,
+        .blend(theme.scrollbar_bar_color),
+        scrollbar_thumb_active: Hsla {
+            a: 1.0,
+            ..theme.background
+        }
+        .blend(theme.scrollbar_active_color),
+        scrollbar_track: theme.scrollbar_track_color(),
         exited,
         exit_signal,
         display_offset,
         history_size,
         desired_cols,
         desired_rows,
-        link_text_color: theme.link_text,
+        link_text_color: theme.link_color,
         ime_text_color: theme.foreground,
         ime_background: Hsla {
             a: 1.0,
@@ -2028,7 +2029,7 @@ impl Element for TerminalElement {
             paint::scrollbar::paint_match_ticks(
                 &self.search_rail_lines,
                 &self.layout_cache,
-                crate::theme::ui_colors().vc_modified,
+                crate::theme::active_palette().modified_color,
                 &layout,
                 scrollbar_track,
                 bounds,
@@ -2657,7 +2658,7 @@ mod golden_frame_tests {
             col,
             shape,
             color: white(),
-            text_color: crate::theme::paneflow_dark().ansi_background,
+            text_color: crate::theme::default_dark().background,
             wide: false,
             text,
             bold: false,
@@ -2693,7 +2694,7 @@ mod golden_frame_tests {
         selection: Option<SelectionRange>,
         integrated_glyphs_enabled: bool,
     ) -> LayoutState {
-        let theme = crate::theme::paneflow_dark();
+        let theme = crate::theme::default_dark();
         layout_from_snapshot(LayoutInputs {
             cells: cells.into(),
             cursor,
@@ -2719,7 +2720,7 @@ mod golden_frame_tests {
 
     #[test]
     fn an_overscan_row_is_laid_out_alone() {
-        let theme = crate::theme::paneflow_dark();
+        let theme = crate::theme::default_dark();
         let palette = ThemePalette::from_theme(&theme);
         let foreground = Color::Named(NamedColor::Foreground);
         let row = text_row(-1, "above the viewport", foreground, CellFlags::empty());
@@ -2739,7 +2740,7 @@ mod golden_frame_tests {
     }
 
     fn scrolled_layout(above: usize, below: usize) -> LayoutState {
-        let theme = crate::theme::paneflow_dark();
+        let theme = crate::theme::default_dark();
         let palette = ThemePalette::from_theme(&theme);
         let foreground = Color::Named(NamedColor::Foreground);
         let row = |y: i32| {
@@ -2876,7 +2877,7 @@ mod golden_frame_tests {
 
     fn cached_inputs<'a>(
         cells: Arc<[Cell]>,
-        theme: &'a crate::theme::TerminalTheme,
+        theme: &'a crate::theme::ColorPalette,
         palette: &'a ThemePalette,
     ) -> LayoutInputs<'a> {
         LayoutInputs {
@@ -2903,7 +2904,7 @@ mod golden_frame_tests {
     }
 
     fn test_colors<'a>(
-        theme: &'a crate::theme::TerminalTheme,
+        theme: &'a crate::theme::ColorPalette,
         palette: &'a ThemePalette,
     ) -> RenderColors<'a> {
         RenderColors { theme, palette }
@@ -2922,7 +2923,7 @@ mod golden_frame_tests {
 
     #[test]
     fn row_cache_rebuilds_only_changed_rows_across_skipped_publications() {
-        let theme = crate::theme::paneflow_dark();
+        let theme = crate::theme::default_dark();
         let palette = ThemePalette::from_theme(&theme);
         let cells = cached_test_cells();
         let mut cache = RowLayoutCache::default();
@@ -2968,7 +2969,7 @@ mod golden_frame_tests {
 
     #[test]
     fn row_cache_follows_rows_that_moved_up_a_line() {
-        let theme = crate::theme::paneflow_dark();
+        let theme = crate::theme::default_dark();
         let palette = ThemePalette::from_theme(&theme);
         let mut cache = RowLayoutCache::default();
         let first = layout_from_snapshot_cached(
@@ -3006,7 +3007,7 @@ mod golden_frame_tests {
 
     #[test]
     fn row_cache_keeps_rows_in_place_while_a_selection_is_shown() {
-        let theme = crate::theme::paneflow_dark();
+        let theme = crate::theme::default_dark();
         let palette = ThemePalette::from_theme(&theme);
         let selection = Some(SelectionRange {
             start: GridPoint::new(0, 0),
@@ -3041,7 +3042,7 @@ mod golden_frame_tests {
 
     #[test]
     fn row_cache_updates_cursor_and_metadata_without_rebuilding_cells() {
-        let theme = crate::theme::paneflow_dark();
+        let theme = crate::theme::default_dark();
         let palette = ThemePalette::from_theme(&theme);
         let cells = cached_test_cells();
         let mut cache = RowLayoutCache::default();
@@ -3071,7 +3072,7 @@ mod golden_frame_tests {
 
     #[test]
     fn row_cache_invalidates_selection_search_geometry_theme_and_scroll() {
-        let theme = crate::theme::paneflow_dark();
+        let theme = crate::theme::default_dark();
         let palette = ThemePalette::from_theme(&theme);
         let cells = cached_test_cells();
         let highlight = [SearchHighlight {
@@ -3118,7 +3119,7 @@ mod golden_frame_tests {
 
     #[test]
     fn row_cache_without_complete_versions_rebuilds_every_row() {
-        let theme = crate::theme::paneflow_dark();
+        let theme = crate::theme::default_dark();
         let palette = ThemePalette::from_theme(&theme);
         let cells = cached_test_cells();
         let mut cache = RowLayoutCache::default();
@@ -3148,7 +3149,7 @@ mod golden_frame_tests {
         first_visible_row: i32,
         last_visible_row: i32,
     ) -> LayoutState {
-        let theme = crate::theme::paneflow_dark();
+        let theme = crate::theme::default_dark();
         layout_from_snapshot(LayoutInputs {
             cells: Vec::new().into(),
             cursor: None,
@@ -3174,7 +3175,7 @@ mod golden_frame_tests {
 
     #[test]
     fn search_highlights_wrapped_matches_with_start_above_viewport() {
-        let theme = crate::theme::paneflow_dark();
+        let theme = crate::theme::default_dark();
         let highlights = [SearchHighlight {
             start: GridPoint::new(-3, 7),
             end: GridPoint::new(0, 2),
@@ -3668,7 +3669,7 @@ mod golden_frame_tests {
 
     #[test]
     fn contrast_floor_off_leaves_theme_colors_untouched() {
-        let theme = crate::theme::paneflow_dark();
+        let theme = crate::theme::default_dark();
         let low = Color::Named(NamedColor::Black);
         let cells = vec![cell(0, 0, 'a', low, default_bg(), CellFlags::empty())];
         let state = layout_from_snapshot(LayoutInputs {
@@ -3700,7 +3701,7 @@ mod golden_frame_tests {
 
     #[test]
     fn shell_cursor_is_hidden_when_scrolled_away_from_live_edge() {
-        let theme = crate::theme::paneflow_dark();
+        let theme = crate::theme::default_dark();
         let state = layout_from_snapshot(LayoutInputs {
             cells: text_row(0, "history", default_fg(), CellFlags::empty()).into(),
             cursor: Some(cursor_at_line(3, 0, CursorShape::Block, None)),
@@ -3736,7 +3737,7 @@ mod golden_frame_tests {
     #[test]
     fn unfocused_terminal_hides_live_cursor() {
         let cursor = renderable_cursor_at(0, CursorShape::Block, 'a');
-        let theme = crate::theme::paneflow_dark();
+        let theme = crate::theme::default_dark();
         let palette = ThemePalette::from_theme(&theme);
 
         assert!(
@@ -3766,7 +3767,7 @@ mod golden_frame_tests {
     #[test]
     fn configured_custom_cursor_shapes_override_native_fallbacks() {
         let block_cursor = renderable_cursor_at(0, CursorShape::Block, 'a');
-        let theme = crate::theme::paneflow_dark();
+        let theme = crate::theme::default_dark();
         let palette = ThemePalette::from_theme(&theme);
         let vintage = cursor_from_content(
             block_cursor,
@@ -3796,7 +3797,7 @@ mod golden_frame_tests {
 
     #[test]
     fn block_cursor_carries_cell_background_for_inverse_text() {
-        let theme = crate::theme::paneflow_dark();
+        let theme = crate::theme::default_dark();
         let palette = ThemePalette::from_theme(&theme);
         let explicit_bg = Color::Spec(Rgb {
             r: 12,
@@ -3846,20 +3847,16 @@ mod golden_frame_tests {
         .expect("cursor visible");
         assert_eq!(
             info.text_color,
-            cursor_glyph_color(theme.ansi_background, white(), &theme)
+            cursor_glyph_color(theme.background, white(), &theme)
         );
     }
 
     #[test]
     fn the_glyph_under_a_block_cursor_stays_legible_on_light_themes() {
-        for (label, theme) in [
-            ("Vercel Light", crate::theme::theme_by_name("Vercel Light")),
-            (
-                "Tailwind Light",
-                crate::theme::theme_by_name("Tailwind Light"),
-            ),
-        ] {
-            let theme = theme.expect("bundled light theme");
+        for theme in
+            crate::theme::palettes_with_appearance(crate::theme::PaletteAppearance::Light).copied()
+        {
+            let label = theme.name;
             let palette = ThemePalette::from_theme(&theme);
             for cursor in [
                 renderable_cursor_at(0, CursorShape::Block, 'x'),
@@ -4043,7 +4040,7 @@ mod golden_frame_tests {
 
     #[test]
     fn viewport_cull_drops_offscreen_rows() {
-        let theme = crate::theme::paneflow_dark();
+        let theme = crate::theme::default_dark();
         let cells = vec![
             cell(0, 0, 'a', default_fg(), default_bg(), CellFlags::empty()),
             cell(2, 0, 'b', default_fg(), default_bg(), CellFlags::empty()),
@@ -4108,7 +4105,7 @@ mod golden_frame_tests {
 
     #[test]
     fn terminal_material_makes_default_backgrounds_transparent_only() {
-        let theme = crate::theme::paneflow_dark();
+        let theme = crate::theme::default_dark();
         let cells = vec![
             cell(0, 0, 'a', default_fg(), default_bg(), CellFlags::empty()),
             cell(
@@ -4165,11 +4162,10 @@ mod golden_frame_tests {
 
     #[test]
     fn terminal_panel_grays_match_sidebar_card_surface() {
-        let theme = crate::theme::paneflow_dark();
+        let theme = crate::theme::default_dark();
         let card_bg = codex_panel_background_for_terminal(&theme);
         assert_ne!(
-            card_bg,
-            crate::theme::ui_colors_with(&theme).subtle,
+            card_bg, theme.surface_hover_color,
             "dark terminal panels should not collapse back to Codex's #2a2a2a input fill"
         );
         let cells = vec![
@@ -4244,7 +4240,7 @@ mod golden_frame_tests {
 
     fn run_with_contrast(
         cells: Vec<Cell>,
-        theme: &crate::theme::TerminalTheme,
+        theme: &crate::theme::ColorPalette,
         minimum_contrast: f32,
     ) -> LayoutState {
         let palette = ThemePalette::from_theme(theme);
@@ -4287,7 +4283,7 @@ mod golden_frame_tests {
         })
     }
 
-    fn default_background_color(theme: &crate::theme::TerminalTheme) -> Hsla {
+    fn default_background_color(theme: &crate::theme::ColorPalette) -> Hsla {
         let palette = ThemePalette::from_theme(theme);
         terminal_panel_background(
             default_bg(),
@@ -4298,7 +4294,7 @@ mod golden_frame_tests {
 
     #[test]
     fn truecolor_and_indexed_foregrounds_are_corrected() {
-        let theme = corpus_theme("Paneflow Light");
+        let theme = corpus_theme("Default Light");
         let bg = default_background_color(&theme);
         let mut moved = 0usize;
         for source in [pale_spec(), Color::Indexed(230)] {
@@ -4338,7 +4334,7 @@ mod golden_frame_tests {
 
     #[test]
     fn the_themes_own_colors_are_never_corrected() {
-        let theme = corpus_theme("Paneflow Dark");
+        let theme = corpus_theme("Default Dark");
         let mut sources = vec![
             Color::Named(NamedColor::Red),
             Color::Named(NamedColor::Blue),
@@ -4366,7 +4362,7 @@ mod golden_frame_tests {
 
     #[test]
     fn a_foreground_equal_to_its_background_is_left_untouched() {
-        let theme = corpus_theme("Paneflow Light");
+        let theme = corpus_theme("Default Light");
         let spec = pale_spec();
         let cells: Vec<Cell> = "shape"
             .chars()
@@ -4386,7 +4382,7 @@ mod golden_frame_tests {
 
     #[test]
     fn a_decorative_codepoint_is_never_corrected() {
-        let theme = corpus_theme("Paneflow Light");
+        let theme = corpus_theme("Default Light");
         let spec = pale_spec();
         let cells: Vec<Cell> = "\u{2500}\u{2591}\u{2801}"
             .chars()
@@ -4408,7 +4404,7 @@ mod golden_frame_tests {
 
     #[test]
     fn dim_halves_the_alpha_after_the_correction() {
-        let theme = corpus_theme("Paneflow Light");
+        let theme = corpus_theme("Default Light");
         let spec = pale_spec();
         let opaque = only_run_color(&run_with_contrast(
             text_row(0, "dim", spec, CellFlags::empty()),
@@ -4465,7 +4461,7 @@ mod golden_frame_tests {
 
     fn run_wide(
         cells: Vec<Cell>,
-        theme: &crate::theme::TerminalTheme,
+        theme: &crate::theme::ColorPalette,
         minimum_contrast: f32,
         selection: Option<SelectionRange>,
         highlights: &[SearchHighlight],
@@ -4503,7 +4499,7 @@ mod golden_frame_tests {
 
     #[test]
     fn a_single_color_line_is_corrected_once_for_the_whole_run() {
-        let theme = corpus_theme("Paneflow Light");
+        let theme = corpus_theme("Default Light");
         let cells = text_row(0, &"x".repeat(WIDE_COLS), pale_spec(), CellFlags::empty());
         let _ = color::take_correction_calls();
         let state = run_wide(cells, &theme, 60.0, None, &[]);
@@ -4519,7 +4515,7 @@ mod golden_frame_tests {
 
     #[test]
     fn a_decorative_glyph_forms_its_own_uncorrected_run_between_corrected_neighbors() {
-        let theme = corpus_theme("Paneflow Light");
+        let theme = corpus_theme("Default Light");
         let palette = ThemePalette::from_theme(&theme);
         let uncorrected = convert_color(pale_spec(), &theme, &palette);
         let cells = text_row(0, "ab\u{2592}cd", pale_spec(), CellFlags::empty());
@@ -4539,7 +4535,7 @@ mod golden_frame_tests {
 
     #[test]
     fn a_dim_cell_splits_the_run_so_alpha_stays_per_cell() {
-        let theme = corpus_theme("Paneflow Light");
+        let theme = corpus_theme("Default Light");
         let mut cells = Vec::new();
         for (col, c) in "abcde".chars().enumerate() {
             let flags = if col == 2 {
@@ -4567,7 +4563,7 @@ mod golden_frame_tests {
 
     #[test]
     fn a_selected_run_keeps_the_selection_foreground_and_is_never_corrected() {
-        let theme = corpus_theme("Paneflow Light");
+        let theme = corpus_theme("Default Light");
         let cells = text_row(0, "owner", pale_spec(), CellFlags::empty());
         let selection = SelectionRange {
             start: GridPoint::new(0, 0),
@@ -4588,7 +4584,7 @@ mod golden_frame_tests {
 
     #[test]
     fn a_search_match_splits_the_run_and_keeps_the_search_foreground() {
-        let theme = corpus_theme("Paneflow Light");
+        let theme = corpus_theme("Default Light");
         let cells = text_row(0, "owner", pale_spec(), CellFlags::empty());
         let highlights = [SearchHighlight {
             start: GridPoint::new(0, 0),
@@ -4668,7 +4664,7 @@ mod golden_frame_tests {
 
     fn corpus_layout(
         content: &Content,
-        theme: &crate::theme::TerminalTheme,
+        theme: &crate::theme::ColorPalette,
         palette: &ThemePalette,
         minimum_contrast: f32,
     ) -> LayoutState {
@@ -4707,7 +4703,7 @@ mod golden_frame_tests {
             .expect("the underline color fixture must parse");
         let content = crate::terminal::ghostty_session::CellMirror::default()
             .publish(terminal.snapshot().expect("the snapshot must succeed"));
-        let theme = crate::theme::paneflow_dark();
+        let theme = crate::theme::default_dark();
         let palette = ThemePalette::from_theme(&theme);
         let state = corpus_layout(&content, &theme, &palette, 0.0);
         let foreground = state
@@ -4734,7 +4730,7 @@ mod golden_frame_tests {
                     DecorationKind::Underline(UnderlineKind::Single),
                     15,
                     4,
-                    theme.blue
+                    theme.colors[4]
                 ),
             ]
         );
@@ -4757,9 +4753,9 @@ mod golden_frame_tests {
 
     fn corpus_background_grid(
         state: &LayoutState,
-        theme: &crate::theme::TerminalTheme,
+        theme: &crate::theme::ColorPalette,
     ) -> Vec<Hsla> {
-        let mut grid = vec![theme.ansi_background; CORPUS_COLS * CORPUS_ROWS];
+        let mut grid = vec![theme.background; CORPUS_COLS * CORPUS_ROWS];
         for rect in &state.rects {
             for line in rect.line..rect.line.saturating_add(rect.num_lines as i32) {
                 if line < 0 || line >= CORPUS_ROWS as i32 {
@@ -4770,7 +4766,7 @@ mod golden_frame_tests {
                         continue;
                     }
                     grid[line as usize * CORPUS_COLS + col] =
-                        composite_over(rect.color, theme.ansi_background);
+                        composite_over(rect.color, theme.background);
                 }
             }
         }
@@ -4799,7 +4795,7 @@ mod golden_frame_tests {
     fn corpus_cells(
         content: &Content,
         state: &LayoutState,
-        theme: &crate::theme::TerminalTheme,
+        theme: &crate::theme::ColorPalette,
     ) -> Vec<CorpusCell> {
         let backgrounds = corpus_background_grid(state, theme);
         let sources = corpus_source_colors(content);
@@ -4843,8 +4839,8 @@ mod golden_frame_tests {
         rgb_to_hsla(grey, grey, grey)
     }
 
-    fn corpus_theme(name: &str) -> crate::theme::TerminalTheme {
-        crate::theme::app_theme_by_name(name).unwrap_or_else(|| panic!("preset {name} must exist"))
+    fn corpus_theme(name: &str) -> crate::theme::ColorPalette {
+        crate::theme::theme_by_name(name).unwrap_or_else(|| panic!("preset {name} must exist"))
     }
 
     #[test]
@@ -4868,18 +4864,16 @@ mod golden_frame_tests {
     fn the_corpus_renders_text_on_every_preset() {
         for fixture in CORPUS_FIXTURES {
             let content = corpus_content(fixture);
-            for preset in crate::theme::PRESETS {
-                for name in [preset.light, preset.dark] {
-                    let theme = corpus_theme(name);
-                    let palette = ThemePalette::from_theme(&theme);
-                    let state = corpus_layout(&content, &theme, &palette, 0.0);
-                    let cells = corpus_cells(&content, &state, &theme);
-                    assert!(
-                        cells.len() > 40,
-                        "{name}/{fixture}: the corpus must render text cells, got {}",
-                        cells.len()
-                    );
-                }
+            for (name, _) in crate::theme::THEMES {
+                let theme = corpus_theme(name);
+                let palette = ThemePalette::from_theme(&theme);
+                let state = corpus_layout(&content, &theme, &palette, 0.0);
+                let cells = corpus_cells(&content, &state, &theme);
+                assert!(
+                    cells.len() > 40,
+                    "{name}/{fixture}: the corpus must render text cells, got {}",
+                    cells.len()
+                );
             }
         }
     }
@@ -4892,8 +4886,10 @@ mod golden_frame_tests {
         let mut gaps = std::collections::BTreeSet::new();
         for fixture in CORPUS_FIXTURES {
             let content = corpus_content(fixture);
-            for preset in crate::theme::PRESETS {
-                let theme = corpus_theme(preset.light);
+            for light in
+                crate::theme::palettes_with_appearance(crate::theme::PaletteAppearance::Light)
+            {
+                let theme = corpus_theme(light.name);
                 let palette = ThemePalette::from_theme(&theme);
                 let state = corpus_layout(&content, &theme, &palette, 0.0);
                 for cell in corpus_cells(&content, &state, &theme) {
@@ -4907,14 +4903,14 @@ mod golden_frame_tests {
                     assert!(
                         index < 232 || cell.lc >= CORPUS_TIER,
                         "{}/{fixture}: grey ramp index {index} must stay legible, Lc {:.1}",
-                        preset.light,
+                        light.name,
                         cell.lc
                     );
                     if cell.lc < CORPUS_TIER {
                         gap_indices.insert(index);
                         gaps.insert(format!(
                             "{} {fixture} idx {index} Lc {:.1}",
-                            preset.light, cell.lc
+                            light.name, cell.lc
                         ));
                     }
                 }
@@ -4939,7 +4935,7 @@ mod golden_frame_tests {
     #[test]
     fn the_corpus_second_pass_is_served_by_the_contrast_cache() {
         let automatic = paneflow_config::schema::TerminalConfig::DEFAULT_MINIMUM_CONTRAST;
-        let theme = corpus_theme("Paneflow Light");
+        let theme = corpus_theme("Default Light");
         let palette = ThemePalette::from_theme(&theme);
         let contents: Vec<Content> = CORPUS_FIXTURES
             .iter()
@@ -4984,37 +4980,35 @@ mod golden_frame_tests {
         let mut report = String::new();
         for fixture in CORPUS_FIXTURES {
             let content = corpus_content(fixture);
-            for preset in crate::theme::PRESETS {
-                for name in [preset.light, preset.dark] {
-                    let theme = corpus_theme(name);
-                    let palette = ThemePalette::from_theme(&theme);
-                    let state = corpus_layout(&content, &theme, &palette, 0.0);
-                    let cells = corpus_cells(&content, &state, &theme);
-                    let corrected_state = corpus_layout(&content, &theme, &palette, automatic);
-                    let corrected = corpus_cells(&content, &corrected_state, &theme);
-                    let total = cells.len();
-                    let indexed = cells
-                        .iter()
-                        .filter(|cell| matches!(cell.source, Some(Color::Indexed(16..=255))))
-                        .count();
-                    let at_45 = cells.iter().filter(|cell| cell.lc >= 45.0).count();
-                    let at_60 = cells.iter().filter(|cell| cell.lc >= 60.0).count();
-                    let xterm_45 = cells.iter().filter(|cell| cell.baseline_lc >= 45.0).count();
-                    let xterm_60 = cells.iter().filter(|cell| cell.baseline_lc >= 60.0).count();
-                    let acc_45 = corrected.iter().filter(|cell| cell.lc >= 45.0).count();
-                    let acc_60 = corrected.iter().filter(|cell| cell.lc >= 60.0).count();
-                    let acc_indexed_60 = corrected
-                        .iter()
-                        .filter(|cell| matches!(cell.source, Some(Color::Indexed(16..=255))))
-                        .filter(|cell| cell.lc >= 60.0)
-                        .count();
-                    let _ = writeln!(
-                        report,
-                        "{fixture} {name}: cells={total} indexed={indexed} lc45={at_45} \
-                         lc60={at_60} xterm_lc45={xterm_45} xterm_lc60={xterm_60} \
-                         acc_lc45={acc_45} acc_lc60={acc_60} acc_indexed_lc60={acc_indexed_60}"
-                    );
-                }
+            for (name, _) in crate::theme::THEMES {
+                let theme = corpus_theme(name);
+                let palette = ThemePalette::from_theme(&theme);
+                let state = corpus_layout(&content, &theme, &palette, 0.0);
+                let cells = corpus_cells(&content, &state, &theme);
+                let corrected_state = corpus_layout(&content, &theme, &palette, automatic);
+                let corrected = corpus_cells(&content, &corrected_state, &theme);
+                let total = cells.len();
+                let indexed = cells
+                    .iter()
+                    .filter(|cell| matches!(cell.source, Some(Color::Indexed(16..=255))))
+                    .count();
+                let at_45 = cells.iter().filter(|cell| cell.lc >= 45.0).count();
+                let at_60 = cells.iter().filter(|cell| cell.lc >= 60.0).count();
+                let xterm_45 = cells.iter().filter(|cell| cell.baseline_lc >= 45.0).count();
+                let xterm_60 = cells.iter().filter(|cell| cell.baseline_lc >= 60.0).count();
+                let acc_45 = corrected.iter().filter(|cell| cell.lc >= 45.0).count();
+                let acc_60 = corrected.iter().filter(|cell| cell.lc >= 60.0).count();
+                let acc_indexed_60 = corrected
+                    .iter()
+                    .filter(|cell| matches!(cell.source, Some(Color::Indexed(16..=255))))
+                    .filter(|cell| cell.lc >= 60.0)
+                    .count();
+                let _ = writeln!(
+                    report,
+                    "{fixture} {name}: cells={total} indexed={indexed} lc45={at_45} \
+                     lc60={at_60} xterm_lc45={xterm_45} xterm_lc60={xterm_60} \
+                     acc_lc45={acc_45} acc_lc60={acc_60} acc_indexed_lc60={acc_indexed_60}"
+                );
             }
         }
         assert_golden_text("contrast_corpus_share", report);
@@ -5026,40 +5020,38 @@ mod golden_frame_tests {
         assert_eq!(automatic, 60.0);
         for fixture in CORPUS_FIXTURES {
             let content = corpus_content(fixture);
-            for preset in crate::theme::PRESETS {
-                for name in [preset.light, preset.dark] {
-                    let theme = corpus_theme(name);
-                    let palette = ThemePalette::from_theme(&theme);
-                    let off = corpus_cells(
-                        &content,
-                        &corpus_layout(&content, &theme, &palette, 0.0),
-                        &theme,
-                    );
-                    let on = corpus_cells(
-                        &content,
-                        &corpus_layout(&content, &theme, &palette, automatic),
-                        &theme,
-                    );
-                    assert_eq!(off.len(), on.len(), "{name}/{fixture}: cell count");
-                    for (off, on) in off.iter().zip(&on) {
-                        assert_eq!((off.line, off.col), (on.line, on.col));
-                        match on.source {
-                            Some(Color::Spec(_)) | Some(Color::Indexed(16..=255)) => assert!(
-                                on.lc >= automatic || on.lc >= off.lc,
-                                "{name}/{fixture} L{} C{}: a foreign color must not lose \
-                                 contrast, Lc {:.1} from {:.1}",
-                                on.line,
-                                on.col,
-                                on.lc,
-                                off.lc
-                            ),
-                            _ => assert_eq!(
-                                on.color, off.color,
-                                "{name}/{fixture} L{} C{}: the theme's own color must be \
-                                 byte-identical with the correction on",
-                                on.line, on.col
-                            ),
-                        }
+            for (name, _) in crate::theme::THEMES {
+                let theme = corpus_theme(name);
+                let palette = ThemePalette::from_theme(&theme);
+                let off = corpus_cells(
+                    &content,
+                    &corpus_layout(&content, &theme, &palette, 0.0),
+                    &theme,
+                );
+                let on = corpus_cells(
+                    &content,
+                    &corpus_layout(&content, &theme, &palette, automatic),
+                    &theme,
+                );
+                assert_eq!(off.len(), on.len(), "{name}/{fixture}: cell count");
+                for (off, on) in off.iter().zip(&on) {
+                    assert_eq!((off.line, off.col), (on.line, on.col));
+                    match on.source {
+                        Some(Color::Spec(_)) | Some(Color::Indexed(16..=255)) => assert!(
+                            on.lc >= automatic || on.lc >= off.lc,
+                            "{name}/{fixture} L{} C{}: a foreign color must not lose \
+                             contrast, Lc {:.1} from {:.1}",
+                            on.line,
+                            on.col,
+                            on.lc,
+                            off.lc
+                        ),
+                        _ => assert_eq!(
+                            on.color, off.color,
+                            "{name}/{fixture} L{} C{}: the theme's own color must be \
+                             byte-identical with the correction on",
+                            on.line, on.col
+                        ),
                     }
                 }
             }
@@ -5079,7 +5071,7 @@ mod golden_frame_tests {
     }
 
     fn lsd_harmony_rows(
-        theme: &crate::theme::TerminalTheme,
+        theme: &crate::theme::ColorPalette,
         content: &Content,
     ) -> std::collections::BTreeMap<u8, HarmonyRow> {
         let automatic = paneflow_config::schema::TerminalConfig::DEFAULT_MINIMUM_CONTRAST;
@@ -5126,17 +5118,15 @@ mod golden_frame_tests {
         let content = corpus_content("lsd-la.ansi");
         let mut report = String::new();
         let mut measured = 0usize;
-        for preset in crate::theme::PRESETS {
-            for name in [preset.light, preset.dark] {
-                let theme = corpus_theme(name);
-                for (index, row) in lsd_harmony_rows(&theme, &content) {
-                    measured += 1;
-                    let _ = writeln!(
-                        report,
-                        "{name} idx {index}: dist {:.3} chroma {:.4} -> {:.4} hue_drift {:.2}",
-                        row.distance, row.source_chroma, row.realized_chroma, row.hue_drift
-                    );
-                }
+        for (name, _) in crate::theme::THEMES {
+            let theme = corpus_theme(name);
+            for (index, row) in lsd_harmony_rows(&theme, &content) {
+                measured += 1;
+                let _ = writeln!(
+                    report,
+                    "{name} idx {index}: dist {:.3} chroma {:.4} -> {:.4} hue_drift {:.2}",
+                    row.distance, row.source_chroma, row.realized_chroma, row.hue_drift
+                );
             }
         }
         assert!(
@@ -5146,36 +5136,50 @@ mod golden_frame_tests {
         assert_golden_text("contrast_corpus_harmony", report);
     }
 
+    const LSD_ACHROMATIC_CHROMA: f32 = 0.001;
+
     #[test]
     fn the_lsd_columns_keep_their_hue_on_the_theme_palette() {
         let content = corpus_content("lsd-la.ansi");
         let mut checked = 0usize;
-        for preset in crate::theme::PRESETS {
-            for name in [preset.light, preset.dark] {
-                let theme = corpus_theme(name);
-                let rows = lsd_harmony_rows(&theme, &content);
-                for (index, tier) in [(230u8, 2.0f32), (187, 2.0), (229, 2.0), (40, 5.0)] {
-                    let Some(row) = rows.get(&index) else {
-                        panic!("{name}: the lsd fixture must carry index {index}");
-                    };
-                    checked += 1;
+        for (name, _) in crate::theme::THEMES {
+            let theme = corpus_theme(name);
+            let rows = lsd_harmony_rows(&theme, &content);
+            for (index, tier) in [(230u8, 2.0f32), (187, 2.0), (229, 2.0), (40, 5.0)] {
+                let Some(row) = rows.get(&index) else {
+                    panic!("{name}: the lsd fixture must carry index {index}");
+                };
+                checked += 1;
+                assert!(
+                    row.hue_drift <= tier,
+                    "{name} idx {index}: the theme palette needs no chroma reduction, so the \
+                     hue must hold within {tier} degrees, drifted {:.2}",
+                    row.hue_drift
+                );
+                if row.source_chroma < LSD_ACHROMATIC_CHROMA {
                     assert!(
-                        row.hue_drift <= tier,
-                        "{name} idx {index}: the theme palette needs no chroma reduction, so the \
-                         hue must hold within {tier} degrees, drifted {:.2}",
-                        row.hue_drift
-                    );
-                    assert!(
-                        row.realized_chroma >= row.source_chroma * 0.6,
-                        "{name} idx {index}: a pull here would collapse a distinct column onto \
-                         the theme text color, chroma {:.4} -> {:.4}",
+                        row.realized_chroma < LSD_ACHROMATIC_CHROMA,
+                        "{name} idx {index}: a grey column of a monochrome theme must stay \
+                         grey, chroma {:.5} -> {:.5}",
                         row.source_chroma,
                         row.realized_chroma
                     );
+                    continue;
                 }
+                assert!(
+                    row.realized_chroma >= row.source_chroma * 0.6,
+                    "{name} idx {index}: a pull here would collapse a distinct column onto \
+                     the theme text color, chroma {:.4} -> {:.4}",
+                    row.source_chroma,
+                    row.realized_chroma
+                );
             }
         }
-        assert_eq!(checked, 40, "every variant must contribute four columns");
+        assert_eq!(
+            checked,
+            crate::theme::THEMES.len() * 4,
+            "every theme must contribute four columns"
+        );
     }
 
     struct PullRow {
@@ -5186,7 +5190,7 @@ mod golden_frame_tests {
     }
 
     fn agent_pull_rows(
-        theme: &crate::theme::TerminalTheme,
+        theme: &crate::theme::ColorPalette,
         content: &Content,
     ) -> std::collections::BTreeMap<(u8, u8, u8), PullRow> {
         let automatic = paneflow_config::schema::TerminalConfig::DEFAULT_MINIMUM_CONTRAST;
@@ -5228,24 +5232,22 @@ mod golden_frame_tests {
         let content = corpus_content("agent-cli.ansi");
         let mut report = String::new();
         let mut pulls = 0usize;
-        for preset in crate::theme::PRESETS {
-            for name in [preset.light, preset.dark] {
-                let theme = corpus_theme(name);
-                for ((r, g, b), row) in agent_pull_rows(&theme, &content) {
-                    if row.pulled {
-                        pulls += 1;
-                    }
-                    let ratio = if row.source_chroma > 0.0 {
-                        row.realized_chroma / row.source_chroma
-                    } else {
-                        1.0
-                    };
-                    let _ = writeln!(
-                        report,
-                        "{name} rgb({r},{g},{b}): ratio {ratio:.2} pulled {} dist {:.3}",
-                        row.pulled, row.distance
-                    );
+        for (name, _) in crate::theme::THEMES {
+            let theme = corpus_theme(name);
+            for ((r, g, b), row) in agent_pull_rows(&theme, &content) {
+                if row.pulled {
+                    pulls += 1;
                 }
+                let ratio = if row.source_chroma > 0.0 {
+                    row.realized_chroma / row.source_chroma
+                } else {
+                    1.0
+                };
+                let _ = writeln!(
+                    report,
+                    "{name} rgb({r},{g},{b}): ratio {ratio:.2} pulled {} dist {:.3}",
+                    row.pulled, row.distance
+                );
             }
         }
         assert!(
@@ -5257,7 +5259,7 @@ mod golden_frame_tests {
 
     #[test]
     fn a_drained_truecolor_reaches_the_theme_through_the_layout() {
-        let theme = corpus_theme("Paneflow Dark");
+        let theme = corpus_theme("Default Dark");
         let bg = default_background_color(&theme);
         let source = Color::Spec(Rgb {
             r: 139,
@@ -5292,45 +5294,43 @@ mod golden_frame_tests {
         let mut checked = 0usize;
         for fixture in CORPUS_FIXTURES {
             let content = corpus_content(fixture);
-            for preset in crate::theme::PRESETS {
-                for name in [preset.light, preset.dark] {
-                    let theme = corpus_theme(name);
-                    let palette = ThemePalette::from_theme(&theme);
-                    let off = corpus_cells(
-                        &content,
-                        &corpus_layout(&content, &theme, &palette, 0.0),
-                        &theme,
-                    );
-                    let on = corpus_cells(
-                        &content,
-                        &corpus_layout(&content, &theme, &palette, automatic),
-                        &theme,
-                    );
-                    for (off, on) in off.iter().zip(&on) {
-                        let plain = if off.source.is_some_and(is_correctable_source) {
-                            color::corrected_without_harmony(off.color, off.bg, automatic)
-                        } else {
-                            on.color
-                        };
-                        if (plain.h, plain.s, plain.l) != (on.color.h, on.color.s, on.color.l) {
-                            continue;
-                        }
-                        let before = color::oklch_of(off.color);
-                        let after = color::oklch_of(plain);
-                        if before.c < 0.02 || after.c < before.c * 0.6 {
-                            continue;
-                        }
-                        checked += 1;
-                        let gap = (before.h - after.h).abs();
-                        let drift = gap.min(360.0 - gap);
-                        assert!(
-                            drift <= 2.0,
-                            "{name}/{fixture} L{} C{}: hue drifted {drift:.2} degrees without a \
-                             chroma reduction",
-                            on.line,
-                            on.col
-                        );
+            for (name, _) in crate::theme::THEMES {
+                let theme = corpus_theme(name);
+                let palette = ThemePalette::from_theme(&theme);
+                let off = corpus_cells(
+                    &content,
+                    &corpus_layout(&content, &theme, &palette, 0.0),
+                    &theme,
+                );
+                let on = corpus_cells(
+                    &content,
+                    &corpus_layout(&content, &theme, &palette, automatic),
+                    &theme,
+                );
+                for (off, on) in off.iter().zip(&on) {
+                    let plain = if off.source.is_some_and(is_correctable_source) {
+                        color::corrected_without_harmony(off.color, off.bg, automatic)
+                    } else {
+                        on.color
+                    };
+                    if (plain.h, plain.s, plain.l) != (on.color.h, on.color.s, on.color.l) {
+                        continue;
                     }
+                    let before = color::oklch_of(off.color);
+                    let after = color::oklch_of(plain);
+                    if before.c < 0.02 || after.c < before.c * 0.6 {
+                        continue;
+                    }
+                    checked += 1;
+                    let gap = (before.h - after.h).abs();
+                    let drift = gap.min(360.0 - gap);
+                    assert!(
+                        drift <= 2.0,
+                        "{name}/{fixture} L{} C{}: hue drifted {drift:.2} degrees without a \
+                         chroma reduction",
+                        on.line,
+                        on.col
+                    );
                 }
             }
         }
@@ -5344,7 +5344,7 @@ mod golden_frame_tests {
     fn the_lsd_greens_reach_the_automatic_threshold_on_paneflow_dark() {
         let automatic = paneflow_config::schema::TerminalConfig::DEFAULT_MINIMUM_CONTRAST;
         let content = corpus_content("lsd-la.ansi");
-        let theme = corpus_theme("Paneflow Dark");
+        let theme = corpus_theme("Default Dark");
         let palette = ThemePalette::from_theme(&theme);
         let off = corpus_cells(
             &content,
@@ -5407,7 +5407,7 @@ mod golden_frame_tests {
             "libghostty must report the palette index rather than a resolved color"
         );
 
-        for name in ["Paneflow Light", "Paneflow Dark"] {
+        for name in ["Default Light", "Default Dark"] {
             let theme = corpus_theme(name);
             let palette = ThemePalette::from_theme(&theme);
             let state = corpus_layout(&content, &theme, &palette, 0.0);
@@ -5427,9 +5427,9 @@ mod golden_frame_tests {
     fn a_theme_change_never_serves_a_stale_palette_entry() {
         let cells: Arc<[Cell]> =
             text_row(0, "indexed", Color::Indexed(200), CellFlags::empty()).into();
-        let light = corpus_theme("Paneflow Light");
+        let light = corpus_theme("Default Light");
         let light_palette = ThemePalette::with_generation(&light, 41);
-        let dark = corpus_theme("Paneflow Dark");
+        let dark = corpus_theme("Default Dark");
         let dark_palette = ThemePalette::with_generation(&dark, 42);
         assert_ne!(
             light_palette.color(200),
@@ -5464,7 +5464,7 @@ mod golden_frame_tests {
 
     #[test]
     fn inverse_cells_swap_after_the_palette_resolves_both_sides() {
-        let theme = corpus_theme("Paneflow Light");
+        let theme = corpus_theme("Default Light");
         let palette = ThemePalette::from_theme(&theme);
         let cells = vec![cell(
             0,

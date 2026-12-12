@@ -135,8 +135,8 @@ impl PaneFlowApp {
     }
 
     pub(crate) fn render_sessions_sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
-        let ui = crate::theme::ui_colors();
-        let theme = crate::theme::active_theme();
+        let ui = crate::theme::active_palette();
+        let theme = crate::theme::active_palette();
         div()
             .id("sessions-sidebar")
             .flex()
@@ -147,7 +147,7 @@ impl PaneFlowApp {
             .track_focus(&self.agent_sessions.sessions_focus)
             .on_key_down(cx.listener(Self::handle_sessions_sidebar_key_down))
             .bg(crate::app::constants::cockpit_chrome_background(
-                theme.title_bar_background,
+                theme.title_bar_color,
                 self.backdrop.is_blended(),
             ))
             .child(self.sessions_sidebar_header(ui, cx))
@@ -157,7 +157,7 @@ impl PaneFlowApp {
 
     fn sessions_sidebar_header(
         &self,
-        ui: crate::theme::UiColors,
+        ui: crate::theme::ColorPalette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         div()
@@ -184,7 +184,7 @@ impl PaneFlowApp {
                             .text_ellipsis()
                             .text_size(px(12.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(ui.text)
+                            .text_color(ui.text_color)
                             .child("Agent sessions"),
                     )
                     .when_some(self.agent_sessions.sessions_cwd.as_deref(), |d, cwd| {
@@ -195,7 +195,7 @@ impl PaneFlowApp {
                                 .whitespace_nowrap()
                                 .text_ellipsis()
                                 .text_size(px(10.))
-                                .text_color(ui.muted)
+                                .text_color(ui.text_muted_color)
                                 .delayed_tooltip(crate::ui_primitives::text_tooltip(
                                     cwd.to_string(),
                                 ))
@@ -213,12 +213,12 @@ impl PaneFlowApp {
                     .justify_center()
                     .size(px(22.))
                     .rounded(crate::ui_primitives::icon_button_radius(px(22.)))
-                    .text_color(ui.muted)
+                    .text_color(ui.text_muted_color)
                     .animated_hover(move |style, delta| {
                         let fill = crate::app::constants::icon_button_background();
                         style
                             .bg(lerp_color(fill.opacity(0.0), fill, delta))
-                            .text_color(lerp_color(ui.muted, ui.text, delta));
+                            .text_color(lerp_color(ui.text_muted_color, ui.text_color, delta));
                     })
                     .on_activate(cx.listener(|this, _: &ClickEvent, _window, cx| {
                         this.close_sessions_sidebar(cx);
@@ -230,9 +230,9 @@ impl PaneFlowApp {
                             .path("icons/close.svg")
                             .size(px(12.))
                             .flex_none()
-                            .text_color(ui.muted)
+                            .text_color(ui.text_muted_color)
                             .group_hover("sessions-sidebar-close", move |style| {
-                                style.text_color(ui.text)
+                                style.text_color(ui.text_color)
                             }),
                     ),
             )
@@ -241,7 +241,7 @@ impl PaneFlowApp {
 
     fn sessions_sidebar_body(
         &self,
-        ui: crate::theme::UiColors,
+        ui: crate::theme::ColorPalette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         if self.agent_sessions.sessions_cwd.is_none() {
@@ -253,7 +253,7 @@ impl PaneFlowApp {
                 .child(
                     div()
                         .text_size(px(12.))
-                        .text_color(ui.muted)
+                        .text_color(ui.text_muted_color)
                         .child("Could not detect the terminal's working directory."),
                 )
                 .into_any_element();
@@ -270,7 +270,7 @@ impl PaneFlowApp {
                 .child(
                     div()
                         .text_size(px(12.))
-                        .text_color(ui.muted)
+                        .text_color(ui.text_muted_color)
                         .child("No agents enabled. Enable one in Settings → Agents."),
                 )
                 .into_any_element();
@@ -308,7 +308,7 @@ impl PaneFlowApp {
                 div()
                     .p(px(14.))
                     .text_size(px(12.))
-                    .text_color(ui.muted)
+                    .text_color(ui.text_muted_color)
                     .child(message),
             );
         }
@@ -318,7 +318,7 @@ impl PaneFlowApp {
     fn sessions_group(
         &self,
         agent: SessionAgent,
-        ui: crate::theme::UiColors,
+        ui: crate::theme::ColorPalette,
         selected: Option<SessionNavTarget<'_>>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -358,7 +358,7 @@ impl PaneFlowApp {
                 div()
                     .text_size(px(11.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(ui.muted)
+                    .text_color(ui.text_muted_color)
                     .child(agent_label(agent)),
             )
             .child(
@@ -366,7 +366,7 @@ impl PaneFlowApp {
                     .size(px(12.))
                     .flex_none()
                     .path(chevron)
-                    .text_color(ui.muted),
+                    .text_color(ui.text_muted_color),
             );
 
         let mut group = div().flex().flex_col().child(header);
@@ -387,7 +387,7 @@ impl PaneFlowApp {
                     .px(px(8.))
                     .py(px(6.))
                     .text_size(px(11.))
-                    .text_color(ui.muted.opacity(0.8))
+                    .text_color(ui.text_muted_color.opacity(0.8))
                     .child(msg),
             );
         } else {
@@ -421,7 +421,7 @@ impl PaneFlowApp {
                         .rounded(px(6.))
                         .text_size(px(11.))
                         .font_weight(FontWeight::MEDIUM)
-                        .text_color(ui.muted)
+                        .text_color(ui.text_muted_color)
                         .animated_hover(move |style, delta| {
                             style
                                 .bg(lerp_color(
@@ -429,7 +429,7 @@ impl PaneFlowApp {
                                     hover_background,
                                     delta,
                                 ))
-                                .text_color(lerp_color(ui.muted, ui.text, delta));
+                                .text_color(lerp_color(ui.text_muted_color, ui.text_color, delta));
                         })
                         .on_activate(cx.listener(move |this, _: &ClickEvent, window, cx| {
                             this.agent_sessions.sessions_focus.focus(window, cx);
@@ -448,7 +448,7 @@ impl PaneFlowApp {
                         .px(px(8.))
                         .py(px(4.))
                         .text_size(px(10.))
-                        .text_color(ui.muted.opacity(0.8))
+                        .text_color(ui.text_muted_color.opacity(0.8))
                         .child(older_sessions_hidden_label(omitted)),
                 );
             }
@@ -472,7 +472,7 @@ impl PaneFlowApp {
     fn sessions_row(
         &self,
         session: &SessionMeta,
-        ui: crate::theme::UiColors,
+        ui: crate::theme::ColorPalette,
         selected: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -534,7 +534,7 @@ impl PaneFlowApp {
                     .flex_1()
                     .min_w_0()
                     .text_size(px(12.))
-                    .text_color(ui.text)
+                    .text_color(ui.text_color)
                     .overflow_x_hidden()
                     .whitespace_nowrap()
                     .text_ellipsis()
@@ -544,7 +544,7 @@ impl PaneFlowApp {
                 div()
                     .flex_none()
                     .text_size(px(10.))
-                    .text_color(ui.muted)
+                    .text_color(ui.text_muted_color)
                     .child(when),
             )
             .into_any_element()
@@ -942,15 +942,19 @@ fn agent_icon_path(agent: SessionAgent) -> &'static str {
     agent.icon_path()
 }
 
-fn agent_brand_color(agent: SessionAgent, ui: crate::theme::UiColors) -> Hsla {
+fn agent_brand_color(agent: SessionAgent, ui: crate::theme::ColorPalette) -> Hsla {
     agent
         .terminal_agent()
         .accent()
         .map(|accent| rgb(accent).into())
-        .unwrap_or(ui.text)
+        .unwrap_or(ui.text_color)
 }
 
-fn agent_icon_element(agent: SessionAgent, size: Pixels, ui: crate::theme::UiColors) -> AnyElement {
+fn agent_icon_element(
+    agent: SessionAgent,
+    size: Pixels,
+    ui: crate::theme::ColorPalette,
+) -> AnyElement {
     crate::settings::components::render_logo(
         agent_icon_path(agent),
         agent.terminal_agent().icon_multicolor(),

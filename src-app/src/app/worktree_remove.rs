@@ -261,7 +261,7 @@ fn removal_dialog_title(dialog: &WorktreeRemoveDialog) -> String {
 
 fn removal_dialog_card(
     dialog: &WorktreeRemoveDialog,
-    ui: crate::theme::UiColors,
+    ui: crate::theme::ColorPalette,
     content: gpui::Div,
 ) -> gpui::Stateful<gpui::Div> {
     modal_card(
@@ -560,7 +560,7 @@ impl PaneFlowApp {
         let Some(dialog) = self.worktree_remove_dialog.as_ref() else {
             return div().into_any_element();
         };
-        let ui = crate::theme::ui_colors();
+        let ui = crate::theme::active_palette();
 
         let header = modal_header(
             ui,
@@ -570,14 +570,14 @@ impl PaneFlowApp {
         .child(
             div()
                 .text_size(LABEL_SM)
-                .text_color(ui.muted)
+                .text_color(ui.text_muted_color)
                 .child(dialog.path.display().to_string()),
         )
         .when_some(dialog.unlisted_sessions.clone(), |header, error| {
             header.child(
                 div()
                     .text_size(LABEL_SM)
-                    .text_color(ui.vc_deleted)
+                    .text_color(ui.deleted_color)
                     .child(unlisted_sessions_warning(&error)),
             )
         });
@@ -652,7 +652,7 @@ mod tests {
 
     #[test]
     fn the_removal_confirmation_is_an_alert_dialog_with_its_title_message_and_buttons() {
-        let ui = crate::theme::ui_colors();
+        let ui = crate::theme::active_palette();
         let dialog = WorktreeRemoveDialog {
             path: PathBuf::from("/repo.worktrees/feat-solo"),
             repo_root: PathBuf::from("/repo"),

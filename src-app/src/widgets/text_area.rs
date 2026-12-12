@@ -891,8 +891,13 @@ impl Focusable for TextArea {
 
 impl Render for TextArea {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let ui = crate::theme::ui_colors();
-        let selection = hsla(ui.accent.h, ui.accent.s, ui.accent.l, 0.28);
+        let ui = crate::theme::active_palette();
+        let selection = hsla(
+            ui.accent_color.h,
+            ui.accent_color.s,
+            ui.accent_color.l,
+            0.28,
+        );
         div()
             .id(("paneflow-text-area", cx.entity_id().as_u64()))
             .role(gpui::accesskit::Role::MultilineTextInput)
@@ -1035,9 +1040,9 @@ impl Render for TextArea {
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .child(AreaElement {
                 area: cx.entity(),
-                caret_color: ui.text,
+                caret_color: ui.text_color,
                 selection_color: selection,
-                placeholder_color: self.placeholder_color.unwrap_or(ui.muted),
+                placeholder_color: self.placeholder_color.unwrap_or(ui.text_muted_color),
             })
     }
 }

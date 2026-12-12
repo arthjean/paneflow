@@ -37,7 +37,7 @@ const SEARCH_CONTROL_SIZE: f32 = 28.;
 
 fn search_regex_toggle(
     active: bool,
-    ui: crate::theme::UiColors,
+    ui: crate::theme::ColorPalette,
     active_background: gpui::Hsla,
 ) -> gpui::Stateful<gpui::Div> {
     use gpui::{FontWeight, px};
@@ -58,9 +58,9 @@ fn search_regex_toggle(
         .text_size(px(13.))
         .font_weight(FontWeight::MEDIUM)
         .text_color(if active {
-            ui.text
+            ui.text_color
         } else {
-            ui.muted.opacity(0.6)
+            ui.text_muted_color.opacity(0.6)
         })
         .when(active, |toggle| toggle.bg(active_background))
         .child(".*")
@@ -77,7 +77,7 @@ fn search_overlay_shell(
     use crate::settings::components::with_alpha;
     use crate::ui_primitives::{ROW_RADIUS, squircle_skin};
 
-    let ui = crate::theme::ui_colors();
+    let ui = crate::theme::active_palette();
     let field = div()
         .id("search-field")
         .flex()
@@ -85,13 +85,13 @@ fn search_overlay_shell(
         .flex_1()
         .min_w(px(SEARCH_FIELD_MIN_WIDTH))
         .text_size(px(14.))
-        .text_color(ui.text)
+        .text_color(ui.text_color)
         .child(input);
     let divider = div()
         .flex_none()
         .w(px(1.))
         .h(px(16.))
-        .bg(with_alpha(ui.text, 0.12));
+        .bg(with_alpha(ui.overlay_tint_color, 0.12));
     let optional_controls = div()
         .flex()
         .flex_row()
@@ -135,15 +135,15 @@ fn search_overlay_shell(
     .child(
         crate::ui_primitives::squircle::squircle_fill_beneath_border(
             ROW_RADIUS,
-            ui.subtle,
+            ui.surface_hover_color,
             px(1.),
-            ui.border,
+            ui.divider_color,
         ),
     )
     .child(crate::ui_primitives::squircle::squircle_border(
         ROW_RADIUS,
         px(1.),
-        ui.border,
+        ui.divider_color,
     ))
     .child(field)
     .child(optional_controls)
@@ -1450,7 +1450,7 @@ impl TerminalView {
 
         use crate::ui_primitives::AccessibleControlExt;
 
-        let ui = crate::theme::ui_colors();
+        let ui = crate::theme::active_palette();
 
         let regex_active = self.search_regex_mode;
         let has_regex_error = self.search_regex_error.is_some();
@@ -1470,20 +1470,26 @@ impl TerminalView {
                     "Search failed"
                 }
                 .to_string(),
-                ui.agent_error,
+                ui.danger_color,
             )
         } else if self.search_query.is_empty() {
-            (String::new(), ui.muted)
+            (String::new(), ui.text_muted_color)
         } else if !has_matches && self.search_scan_in_flight {
-            ("Searching...".to_string(), ui.muted)
+            ("Searching...".to_string(), ui.text_muted_color)
         } else if !has_matches && self.search_truncated {
-            ("Search incomplete".to_string(), ui.muted)
+            ("Search incomplete".to_string(), ui.text_muted_color)
         } else if !has_matches {
-            ("No results".to_string(), ui.muted)
+            ("No results".to_string(), ui.text_muted_color)
         } else if self.search_truncated {
-            (format!("{current_match}/{match_count}+"), ui.muted)
+            (
+                format!("{current_match}/{match_count}+"),
+                ui.text_muted_color,
+            )
         } else {
-            (format!("{current_match}/{match_count}"), ui.muted)
+            (
+                format!("{current_match}/{match_count}"),
+                ui.text_muted_color,
+            )
         };
 
         let button_hover = crate::app::constants::sidebar_tab_hover_background();
@@ -1508,9 +1514,9 @@ impl TerminalView {
                 )
             };
         let nav_color = if has_matches {
-            ui.muted
+            ui.text_muted_color
         } else {
-            ui.muted.opacity(0.35)
+            ui.text_muted_color.opacity(0.35)
         };
 
         let prev_btn = icon_btn(
@@ -1527,11 +1533,16 @@ impl TerminalView {
             nav_color,
         )
         .on_pointer_press(cx.listener(|this, _, _window, cx| this.search_next(cx)));
-        let close_btn = icon_btn("search-close", "Close search", "icons/close.svg", ui.muted)
-            .on_pointer_press(cx.listener(|this, _, window, cx| {
-                this.dismiss_search(cx);
-                this.focus_handle.clone().focus(window, cx);
-            }));
+        let close_btn = icon_btn(
+            "search-close",
+            "Close search",
+            "icons/close.svg",
+            ui.text_muted_color,
+        )
+        .on_pointer_press(cx.listener(|this, _, window, cx| {
+            this.dismiss_search(cx);
+            this.focus_handle.clone().focus(window, cx);
+        }));
         let regex_toggle = search_regex_toggle(regex_active, ui, button_hover)
             .on_pointer_press(cx.listener(|this, _, _window, cx| this.toggle_search_regex(cx)));
 
@@ -2083,16 +2094,16 @@ impl Render for TerminalView {
             el = el.child(self.render_search_overlay(cx));
         }
 
-        if let Some(bar) = self.render_host_link_bar(crate::theme::ui_colors(), cx) {
+        if let Some(bar) = self.render_host_link_bar(crate::theme::active_palette(), cx) {
             el = el.child(bar);
         }
 
-        if let Some(banner) = self.render_conversation_banner(crate::theme::ui_colors(), cx) {
+        if let Some(banner) = self.render_conversation_banner(crate::theme::active_palette(), cx) {
             el = el.child(banner);
         }
 
         let tree_drop = self.accepts_prefill().then(|| {
-            let ui = crate::theme::ui_colors();
+            let ui = crate::theme::active_palette();
             div()
                 .id("terminal-tree-drop")
                 .debug_selector(|| "terminal-tree-drop".into())
@@ -2101,8 +2112,8 @@ impl Render for TerminalView {
                 .drag_over::<crate::app::drag::FileTreeDrag>(move |style, _, _, _| {
                     style
                         .border_2()
-                        .border_color(ui.accent.opacity(0.7))
-                        .bg(ui.accent.opacity(0.08))
+                        .border_color(ui.accent_color.opacity(0.7))
+                        .bg(ui.accent_color.opacity(0.08))
                 })
                 .on_drop(cx.listener(Self::handle_tree_drop))
         });
@@ -2210,12 +2221,12 @@ mod tests {
     #[test]
     fn the_regex_toggle_is_always_rendered_with_its_pressed_state() {
         use gpui::Element as _;
-        let ui = crate::theme::ui_colors();
+        let ui = crate::theme::active_palette();
         for (active, expected) in [
             (true, gpui::accesskit::Toggled::True),
             (false, gpui::accesskit::Toggled::False),
         ] {
-            let toggle = search_regex_toggle(active, ui, ui.subtle);
+            let toggle = search_regex_toggle(active, ui, ui.surface_hover_color);
             assert_eq!(toggle.a11y_role(), Some(gpui::accesskit::Role::Button));
             let node = a11y_node(&toggle);
             assert_eq!(node.label(), Some(SEARCH_REGEX_TOGGLE_LABEL));

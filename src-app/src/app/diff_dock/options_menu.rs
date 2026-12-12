@@ -35,7 +35,7 @@ impl PaneFlowApp {
 
 pub(super) fn render_diff_options_button(
     chrome: &DiffChrome<'_>,
-    ui: crate::theme::UiColors,
+    ui: crate::theme::ColorPalette,
     cx: &mut Context<PaneFlowApp>,
 ) -> AnyElement {
     let open = chrome.options_open;
@@ -56,7 +56,7 @@ pub(super) fn render_diff_options_button(
             .path("icons/dock/more-horizontal.svg")
             .size(px(14.))
             .flex_none()
-            .text_color(ui.muted),
+            .text_color(ui.text_muted_color),
     )
     .when(open, |trigger| {
         trigger.child(render_dock_options_menu(chrome, ui, cx))
@@ -66,7 +66,7 @@ pub(super) fn render_diff_options_button(
 
 fn render_dock_options_menu(
     chrome: &DiffChrome<'_>,
-    ui: crate::theme::UiColors,
+    ui: crate::theme::ColorPalette,
     cx: &mut Context<PaneFlowApp>,
 ) -> AnyElement {
     let handlers = MenuHandlers {

@@ -263,7 +263,7 @@ impl PaneFlowApp {
         let Some(dialog) = self.unsaved_dialog.as_ref() else {
             return div().into_any_element();
         };
-        let ui = crate::theme::ui_colors();
+        let ui = crate::theme::active_palette();
 
         let header = modal_header(
             ui,

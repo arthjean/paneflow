@@ -604,15 +604,11 @@ impl PaneFlowApp {
         match value.apply {
             Apply::Setting { key, nested, value } => self.persist_setting(nested, key, value, cx),
             Apply::Theme(idx) => {
-                if let Some(preset) = crate::theme::PRESETS.get(idx) {
-                    self.apply_theme_preset(preset, window, cx);
+                if let Some(palette) = crate::theme::palettes().get(idx) {
+                    self.show_theme(palette.name, window.appearance(), cx);
                 }
             }
-            Apply::Mode(mode) => {
-                self.theme_mode = mode;
-                let preset = self.current_theme_preset();
-                self.apply_theme_preset(preset, window, cx);
-            }
+            Apply::Mode(mode) => self.apply_theme_mode(mode, window.appearance(), cx),
             Apply::BackgroundStyle(style) => self.apply_background_style(style, cx),
             Apply::Workspace(idx) => self.select_workspace(idx, window, cx),
             Apply::Space(space) => {
@@ -759,7 +755,7 @@ impl PaneFlowApp {
 
     fn render_palette_field(
         &self,
-        ui: crate::theme::UiColors,
+        ui: crate::theme::ColorPalette,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -781,12 +777,15 @@ impl PaneFlowApp {
                 .px(px(8.))
                 .flex()
                 .items_center()
-                .child(squircle_fill(CHIP_RADIUS, with_alpha(ui.text, 0.18)))
+                .child(squircle_fill(
+                    CHIP_RADIUS,
+                    with_alpha(ui.overlay_tint_color, 0.18),
+                ))
                 .child(
                     div()
                         .relative()
                         .text_size(px(LABEL_SIZE))
-                        .text_color(ui.text)
+                        .text_color(ui.text_color)
                         .child(SharedString::from(title)),
                 )
                 .into_any_element()
@@ -828,7 +827,7 @@ impl PaneFlowApp {
         idx: usize,
         row: &PaletteRow,
         count: usize,
-        ui: crate::theme::UiColors,
+        ui: crate::theme::ColorPalette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         palette_option(
@@ -867,7 +866,7 @@ impl PaneFlowApp {
     }
 
     fn build_command_palette(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let ui = crate::theme::ui_colors();
+        let ui = crate::theme::active_palette();
         let rows = Rc::new(self.command_palette_rows(cx));
 
         let list = if rows.is_empty() {
@@ -975,7 +974,7 @@ fn palette_option(
     row: &PaletteRow,
     count: usize,
     selected: bool,
-    ui: crate::theme::UiColors,
+    ui: crate::theme::ColorPalette,
     on_press: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
     let colors = quick_pick::row_colors(selected, ui);
@@ -1115,7 +1114,7 @@ impl PaneFlowApp {
                     row,
                     count,
                     idx == self.command_palette_selected,
-                    crate::theme::ui_colors(),
+                    crate::theme::active_palette(),
                     |_, _, _| {},
                 ))
             })
@@ -1184,7 +1183,7 @@ mod tests {
                     row,
                     rows.len(),
                     idx == selected,
-                    crate::theme::ui_colors(),
+                    crate::theme::active_palette(),
                     |_, _, _| {},
                 ))
             })
@@ -1200,7 +1199,7 @@ mod tests {
         );
         shortcut.shortcut = Some("⌘D".to_string());
         let mut scope = row(Source::Command(scope_command()), "Theme", Trailing::Chevron);
-        scope.value = Some("Paneflow Dark".to_string());
+        scope.value = Some("Default Dark".to_string());
         let rows = vec![
             shortcut,
             scope,
@@ -1229,7 +1228,7 @@ mod tests {
             assert!(node.supports_action(Action::Click), "{label}");
         }
         assert_eq!(nodes[0].keyboard_shortcut(), Some("⌘D"));
-        assert_eq!(nodes[1].description(), Some("Paneflow Dark"));
+        assert_eq!(nodes[1].description(), Some("Default Dark"));
         let checked: Vec<Option<Toggled>> = nodes.iter().map(|node| node.toggled()).collect();
         assert_eq!(
             checked,
@@ -1284,7 +1283,7 @@ mod tests {
         let empty = exposed(&quick_pick::empty_notice(
             "command-palette-empty",
             PALETTE_EMPTY,
-            crate::theme::ui_colors(),
+            crate::theme::active_palette(),
         ));
         assert_eq!(empty.role(), Role::Label);
         assert_eq!(empty.label(), Some(PALETTE_EMPTY));

@@ -48,10 +48,10 @@ impl PaneFlowApp {
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         use crate::app::constants::ROUNDED_TITLE_ROW_HEIGHT;
-        let ui = crate::theme::ui_colors();
+        let ui = crate::theme::active_palette();
         let card = crate::window_chrome::title_bar::ControlsCard {
-            background: backdrop.terminal_card(crate::theme::active_theme().background),
-            border: ui.border,
+            background: backdrop.terminal_card(crate::theme::active_palette().background),
+            border: ui.divider_color,
             top_right_radius: crate::window_chrome::title_band::trailing_strip_top_right_radius(
                 rounded_window_corners,
             ),
@@ -204,8 +204,8 @@ impl Render for PaneFlowApp {
                 .map(|workspace| (workspace.id, std::path::PathBuf::from(&workspace.cwd))),
             cx,
         );
-        let ui = crate::theme::ui_colors();
-        let theme = crate::theme::active_theme();
+        let ui = crate::theme::active_palette();
+        let theme = crate::theme::active_palette();
         let backdrop = crate::window_chrome::frame_backdrop(&self.cached_config, window);
         self.backdrop = backdrop;
         crate::window_chrome::veil::note_frame_backdrop(backdrop);
@@ -266,9 +266,9 @@ impl Render for PaneFlowApp {
             .is_some_and(|ws| ws.active_tab().root.is_some());
         let is_window_active = window.is_window_active();
         let shell_color = if is_window_active {
-            theme.title_bar_background
+            theme.title_bar_color
         } else {
-            theme.title_bar_inactive_background
+            theme.title_bar_inactive_color
         };
         let app_backdrop_bg =
             crate::app::constants::cockpit_shell_background(shell_color, backdrop);
@@ -881,7 +881,7 @@ impl Render for PaneFlowApp {
                         .left(px(primary_sidebar_width))
                         .w(px((top_line_right - primary_sidebar_width).max(0.)))
                         .h(px(1.))
-                        .bg(ui.border),
+                        .bg(ui.divider_color),
                 );
             }
             if primary_sidebar_mounted {
@@ -892,7 +892,7 @@ impl Render for PaneFlowApp {
                         .bottom_0()
                         .left(px(primary_sidebar_width))
                         .w(px(1.))
-                        .bg(ui.border)
+                        .bg(ui.divider_color)
                         .opacity(primary_sidebar_opacity),
                 );
             }
@@ -904,7 +904,7 @@ impl Render for PaneFlowApp {
                         .bottom_0()
                         .right(px(sessions_sidebar_width))
                         .w(px(1.))
-                        .bg(ui.border)
+                        .bg(ui.divider_color)
                         .opacity(sessions_sidebar_opacity),
                 );
             }
@@ -937,7 +937,7 @@ impl Render for PaneFlowApp {
                                 .top_0()
                                 .bottom_0()
                                 .w(px(1.))
-                                .bg(ui.border),
+                                .bg(ui.divider_color),
                         )
                         .child(
                             div()
@@ -1146,7 +1146,7 @@ impl Render for PaneFlowApp {
             app_content,
             window,
             app_backdrop_bg,
-            ui.border,
+            ui.divider_color,
         );
         startup_trace::on_app_render_built();
         shell

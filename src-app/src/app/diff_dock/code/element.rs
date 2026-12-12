@@ -2026,11 +2026,11 @@ mod tests {
     #[test]
     fn the_current_line_wash_is_derived_from_the_theme_foreground() {
         for (name, build) in crate::theme::THEMES {
-            let ui = crate::theme::ui_colors_with(&build());
+            let ui = build();
             let p = crate::diff::palette(ui);
-            assert_eq!(p.cursor_line_bg.h, ui.text.h);
-            assert_eq!(p.cursor_line_bg.s, ui.text.s);
-            assert_eq!(p.cursor_line_bg.l, ui.text.l);
+            assert_eq!(p.cursor_line_bg.h, ui.text_color.h);
+            assert_eq!(p.cursor_line_bg.s, ui.text_color.s);
+            assert_eq!(p.cursor_line_bg.l, ui.text_color.l);
             assert!(
                 p.cursor_line_bg.a > 0.0 && p.cursor_line_bg.a < 0.1,
                 "{name}: a wash at {} would fight the diff colors",
@@ -2041,9 +2041,7 @@ mod tests {
 
     #[test]
     fn the_current_line_wash_dims_when_focus_leaves() {
-        let base = crate::theme::ui_colors_with(&crate::theme::paneflow_dark())
-            .text
-            .opacity(0.05);
+        let base = crate::theme::default_dark().text_color.opacity(0.05);
         assert_eq!(cursor_line_wash(base, true), base);
         let dim = cursor_line_wash(base, false);
         assert!(dim.a < base.a, "unfocused must be fainter");

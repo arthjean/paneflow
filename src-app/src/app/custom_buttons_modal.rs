@@ -361,7 +361,7 @@ impl PaneFlowApp {
             return div().into_any_element();
         };
         let ws = &self.workspaces[ws_idx];
-        let ui = crate::theme::ui_colors();
+        let ui = crate::theme::active_palette();
 
         let header_title = modal_title(&modal.view);
         let header_context = match &modal.view {
@@ -388,14 +388,14 @@ impl PaneFlowApp {
                         div()
                             .text_size(px(13.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(ui.text)
+                            .text_color(ui.text_color)
                             .child(header_title),
                     )
                     .when_some(header_context, |d, ws_title| {
                         d.child(
                             div()
                                 .text_size(px(11.))
-                                .text_color(ui.muted)
+                                .text_color(ui.text_muted_color)
                                 .truncate()
                                 .child(ws_title),
                         )
@@ -410,7 +410,7 @@ impl PaneFlowApp {
                     .h(px(22.))
                     .rounded(crate::ui_primitives::icon_button_radius(px(22.)))
                     .animated_hover(move |style, delta| {
-                        let wash = crate::ui_primitives::icon_button_wash(ui.text);
+                        let wash = crate::ui_primitives::icon_button_wash(ui.text_color);
                         style.bg(lerp_color(wash.opacity(0.0), wash, delta));
                     })
                     .on_activate(cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -422,7 +422,7 @@ impl PaneFlowApp {
                             .path("icons/close.svg")
                             .size(px(12.))
                             .flex_none()
-                            .text_color(ui.muted),
+                            .text_color(ui.text_muted_color),
                     ),
             );
 
@@ -501,9 +501,9 @@ impl PaneFlowApp {
                     .max_h(px(560.))
                     .flex()
                     .flex_col()
-                    .bg(ui.overlay)
+                    .bg(ui.chrome_color)
                     .border_1()
-                    .border_color(ui.border)
+                    .border_color(ui.divider_color)
                     .rounded(px(10.))
                     .shadow_lg()
                     .overflow_hidden()
@@ -518,7 +518,7 @@ impl PaneFlowApp {
         &self,
         buttons: &[ButtonCommand],
         modal: &CustomButtonsModal,
-        ui: crate::theme::UiColors,
+        ui: crate::theme::ColorPalette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let mut list = div()
@@ -549,25 +549,25 @@ impl PaneFlowApp {
                             .w(px(36.))
                             .h(px(36.))
                             .rounded(px(8.))
-                            .bg(ui.subtle)
+                            .bg(ui.surface_hover_color)
                             .child(
                                 svg()
                                     .size(px(16.))
                                     .flex_none()
                                     .path("icons/tool.svg")
-                                    .text_color(ui.muted),
+                                    .text_color(ui.text_muted_color),
                             ),
                     )
                     .child(
                         div()
                             .text_size(px(12.))
-                            .text_color(ui.muted)
+                            .text_color(ui.text_muted_color)
                             .child("No custom buttons yet."),
                     )
                     .child(
                         div()
                             .text_size(px(11.))
-                            .text_color(ui.muted)
+                            .text_color(ui.text_muted_color)
                             .child("Click \"+ New button\" to create one."),
                     ),
             );
@@ -591,7 +591,7 @@ impl PaneFlowApp {
                     .h(px(24.))
                     .rounded(crate::ui_primitives::icon_button_radius(px(24.)))
                     .animated_hover(move |style, delta| {
-                        let wash = crate::ui_primitives::icon_button_wash(ui.text);
+                        let wash = crate::ui_primitives::icon_button_wash(ui.text_color);
                         style.bg(lerp_color(wash.opacity(0.0), wash, delta));
                     })
                     .on_activate(cx.listener(move |this, _: &ClickEvent, window, cx| {
@@ -603,7 +603,7 @@ impl PaneFlowApp {
                             .path("icons/edit.svg")
                             .size(px(14.))
                             .flex_none()
-                            .text_color(ui.muted),
+                            .text_color(ui.text_muted_color),
                     );
                 let delete_button = div()
                     .id(SharedString::from(format!("cbtn-del-{del_id}")))
@@ -616,7 +616,7 @@ impl PaneFlowApp {
                     .h(px(24.))
                     .rounded(crate::ui_primitives::icon_button_radius(px(24.)))
                     .animated_hover(move |style, delta| {
-                        let wash = crate::ui_primitives::icon_button_wash(ui.text);
+                        let wash = crate::ui_primitives::icon_button_wash(ui.text_color);
                         style.bg(lerp_color(wash.opacity(0.0), wash, delta));
                     })
                     .on_activate(cx.listener(move |this, _: &ClickEvent, window, cx| {
@@ -629,7 +629,7 @@ impl PaneFlowApp {
                             .path("icons/trash.svg")
                             .size(px(14.))
                             .flex_none()
-                            .text_color(ui.muted),
+                            .text_color(ui.text_muted_color),
                     );
                 list = list.child(
                     div()
@@ -649,14 +649,14 @@ impl PaneFlowApp {
                                 .w(px(26.))
                                 .h(px(26.))
                                 .rounded(px(6.))
-                                .bg(ui.subtle)
+                                .bg(ui.surface_hover_color)
                                 .flex_none()
                                 .child(
                                     svg()
                                         .size(px(14.))
                                         .flex_none()
                                         .path(icon_path)
-                                        .text_color(ui.text),
+                                        .text_color(ui.text_color),
                                 ),
                         )
                         .child(
@@ -670,22 +670,25 @@ impl PaneFlowApp {
                                     div()
                                         .text_size(px(12.))
                                         .font_weight(FontWeight::MEDIUM)
-                                        .text_color(ui.text)
+                                        .text_color(ui.text_color)
                                         .truncate()
                                         .child(name),
                                 )
                                 .child(
                                     div()
                                         .text_size(px(11.))
-                                        .text_color(ui.muted)
+                                        .text_color(ui.text_muted_color)
                                         .font_family("monospace")
                                         .truncate()
                                         .child(cmd_preview),
                                 ),
                         )
                         .animated_hover_element(move |row, delta| {
-                            row.style()
-                                .bg(lerp_color(ui.subtle.opacity(0.0), ui.subtle, delta));
+                            row.style().bg(lerp_color(
+                                ui.surface_hover_color.opacity(0.0),
+                                ui.surface_hover_color,
+                                delta,
+                            ));
                             let actions = div()
                                 .id(actions_id)
                                 .focusable()
@@ -721,7 +724,11 @@ impl PaneFlowApp {
             .py(px(8.))
             .rounded(px(6.))
             .animated_hover(move |style, delta| {
-                style.bg(lerp_color(ui.subtle.opacity(0.0), ui.subtle, delta));
+                style.bg(lerp_color(
+                    ui.surface_hover_color.opacity(0.0),
+                    ui.surface_hover_color,
+                    delta,
+                ));
             })
             .flex()
             .flex_row()
@@ -729,7 +736,7 @@ impl PaneFlowApp {
             .gap(px(10.))
             .text_size(px(12.))
             .font_weight(FontWeight::MEDIUM)
-            .text_color(ui.muted)
+            .text_color(ui.text_muted_color)
             .on_activate(cx.listener(|this, _: &ClickEvent, window, cx| {
                 this.begin_new_button(window, cx);
                 cx.stop_propagation();
@@ -747,7 +754,7 @@ impl PaneFlowApp {
                             .size(px(13.))
                             .flex_none()
                             .path("icons/plus.svg")
-                            .text_color(ui.muted),
+                            .text_color(ui.text_muted_color),
                     ),
             )
             .child("New button");
@@ -807,7 +814,7 @@ impl PaneFlowApp {
         command_input: &Entity<TextInput>,
         editing_id: Option<&str>,
         modal: &CustomButtonsModal,
-        ui: crate::theme::UiColors,
+        ui: crate::theme::ColorPalette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let name_field = Self::render_input_field("Name", name_input.clone(), ui);
@@ -846,13 +853,21 @@ impl PaneFlowApp {
                         .size(px(16.))
                         .flex_none()
                         .path(path)
-                        .text_color(if is_selected { ui.text } else { ui.muted }),
+                        .text_color(if is_selected {
+                            ui.text_color
+                        } else {
+                            ui.text_muted_color
+                        }),
                 );
             let tile = if is_selected {
                 tile.bg(gpui::rgb(0x323232)).into_any_element()
             } else {
                 tile.animated_hover(move |style, delta| {
-                    style.bg(lerp_color(ui.subtle.opacity(0.0), ui.subtle, delta));
+                    style.bg(lerp_color(
+                        ui.surface_hover_color.opacity(0.0),
+                        ui.surface_hover_color,
+                        delta,
+                    ));
                 })
                 .into_any_element()
             };
@@ -882,16 +897,16 @@ impl PaneFlowApp {
             .child(save_label);
         let save_button = if is_valid {
             save_button
-                .bg(ui.text)
-                .text_color(ui.base)
+                .bg(ui.text_color)
+                .text_color(ui.background)
                 .animated_hover(|style, delta| {
                     style.opacity(1.0 - 0.15 * delta);
                 })
                 .into_any_element()
         } else {
             save_button
-                .bg(ui.subtle)
-                .text_color(ui.muted)
+                .bg(ui.surface_hover_color)
+                .text_color(ui.text_muted_color)
                 .cursor_default()
                 .into_any_element()
         };
@@ -907,7 +922,7 @@ impl PaneFlowApp {
             .child(
                 div()
                     .text_size(px(11.))
-                    .text_color(ui.muted.opacity(0.8))
+                    .text_color(ui.text_muted_color.opacity(0.8))
                     .child("Tab to switch field · Enter to save · Esc to cancel"),
             )
             .child(
@@ -921,11 +936,19 @@ impl PaneFlowApp {
                             .py(px(6.))
                             .rounded(px(6.))
                             .text_size(px(12.))
-                            .text_color(ui.muted)
+                            .text_color(ui.text_muted_color)
                             .animated_hover(move |style, delta| {
                                 style
-                                    .bg(lerp_color(ui.subtle.opacity(0.0), ui.subtle, delta))
-                                    .text_color(lerp_color(ui.muted, ui.text, delta));
+                                    .bg(lerp_color(
+                                        ui.surface_hover_color.opacity(0.0),
+                                        ui.surface_hover_color,
+                                        delta,
+                                    ))
+                                    .text_color(lerp_color(
+                                        ui.text_muted_color,
+                                        ui.text_color,
+                                        delta,
+                                    ));
                             })
                             .on_activate(cx.listener(|this, _: &ClickEvent, window, cx| {
                                 this.cancel_form(window, cx);
@@ -958,7 +981,7 @@ impl PaneFlowApp {
                         div()
                             .text_size(px(11.))
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(ui.muted)
+                            .text_color(ui.text_muted_color)
                             .child("Icon"),
                     )
                     .child(icon_grid),
@@ -1012,7 +1035,7 @@ impl PaneFlowApp {
     fn render_input_field(
         label: &str,
         input: Entity<TextInput>,
-        ui: crate::theme::UiColors,
+        ui: crate::theme::ColorPalette,
     ) -> impl IntoElement {
         div()
             .flex()
@@ -1022,7 +1045,7 @@ impl PaneFlowApp {
                 div()
                     .text_size(px(11.))
                     .font_weight(FontWeight::MEDIUM)
-                    .text_color(ui.muted)
+                    .text_color(ui.text_muted_color)
                     .child(label.to_string()),
             )
             .child(
@@ -1033,7 +1056,7 @@ impl PaneFlowApp {
                     ui,
                 )
                 .text_size(px(12.))
-                .text_color(ui.text)
+                .text_color(ui.text_color)
                 .font_family("monospace")
                 .child(input),
             )

@@ -16,7 +16,7 @@ use crate::agent_launcher::TerminalAgent;
 use crate::settings::components::{MENU_RADIUS, menu_padding, menu_surface_filled, with_alpha};
 use crate::settings::kit::{self, Ink, MeterTone, Text};
 use crate::settings::private_text;
-use crate::theme::UiColors;
+use crate::theme::ColorPalette;
 use crate::ui_primitives::AccessibleControlExt as _;
 use crate::ui_primitives::TooltipDelayExt;
 use crate::ui_primitives::ring::{RingSize, level_color, ring};
@@ -52,7 +52,7 @@ impl PaneFlowApp {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let ui = crate::theme::ui_colors();
+        let ui = crate::theme::active_palette();
         let open = self.usage.bubble_open;
         let focused = self.usage.capsule_focus.is_focused(window);
         let footer_width = self.sidebar_width() - 2. * crate::app::sidebar::SIDEBAR_ROW_MARGIN_X;
@@ -118,7 +118,7 @@ impl PaneFlowApp {
                     .text_size(px(13.))
                     .font_weight(FontWeight::MEDIUM)
                     .font_features(tabular_numerals())
-                    .text_color(ui.text)
+                    .text_color(ui.text_color)
                     .child(percent),
             )
         })
@@ -142,7 +142,7 @@ impl PaneFlowApp {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let ui = crate::theme::ui_colors();
+        let ui = crate::theme::active_palette();
         let ink = Ink::of(ui);
         let cursor = self.usage.cursor;
         let settings_stop = view.blocks.len();
@@ -301,7 +301,7 @@ impl PaneFlowApp {
         ink: Ink,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let ui = crate::theme::ui_colors();
+        let ui = crate::theme::active_palette();
         let detail = account_detail(block);
         let private = private_text::is_private(&block.label);
         let hidden = private && !self.private_reveals.is_shown(&block.key);
@@ -385,13 +385,13 @@ fn nested_row_radius() -> gpui::Pixels {
     crate::ui_primitives::interface_style::frame_corner(MENU_RADIUS) - menu_padding()
 }
 
-fn nested_focus_ring(radius: gpui::Pixels, ui: UiColors) -> AnyElement {
+fn nested_focus_ring(radius: gpui::Pixels, ui: ColorPalette) -> AnyElement {
     div()
         .absolute()
         .inset_0()
         .rounded(radius)
         .border(px(FOCUS_RING_WIDTH))
-        .border_color(with_alpha(ui.text, FOCUS_RING_ALPHA))
+        .border_color(with_alpha(ui.outline_color, FOCUS_RING_ALPHA))
         .into_any_element()
 }
 
@@ -459,11 +459,15 @@ fn kit_pace_line(pace: &Pace, ink: Ink) -> AnyElement {
         .into_any_element()
 }
 
-pub(super) fn pace_line(pace: &Pace, ui: UiColors) -> AnyElement {
+pub(super) fn pace_line(pace: &Pace, ui: ColorPalette) -> AnyElement {
     let (alert, text_color, text) = match pace {
-        Pace::Reached(text) => (Some(level_color(UsageLevel::Critical, ui)), ui.text, text),
-        Pace::ReachesLimit(text) => (Some(level_color(UsageLevel::Warn, ui)), ui.text, text),
-        Pace::OnTrack(text) => (None, ui.muted, text),
+        Pace::Reached(text) => (
+            Some(level_color(UsageLevel::Critical, ui)),
+            ui.text_color,
+            text,
+        ),
+        Pace::ReachesLimit(text) => (Some(level_color(UsageLevel::Warn, ui)), ui.text_color, text),
+        Pace::OnTrack(text) => (None, ui.text_muted_color, text),
     };
     div()
         .flex()
@@ -487,7 +491,7 @@ pub(super) fn pace_line(pace: &Pace, ui: UiColors) -> AnyElement {
         .into_any_element()
 }
 
-pub(super) fn runtime_logo(slug: &str, size: f32, ui: UiColors) -> AnyElement {
+pub(super) fn runtime_logo(slug: &str, size: f32, ui: ColorPalette) -> AnyElement {
     let Some(terminal) =
         runtime_by_slug(slug).and_then(|runtime| TerminalAgent::from_runtime_id(runtime.id))
     else {
@@ -495,7 +499,7 @@ pub(super) fn runtime_logo(slug: &str, size: f32, ui: UiColors) -> AnyElement {
     };
     let tint: Hsla = terminal
         .accent()
-        .map_or(ui.text, |accent| rgb(accent).into());
+        .map_or(ui.text_color, |accent| rgb(accent).into());
     crate::settings::components::render_logo(
         terminal.icon_path(),
         terminal.icon_multicolor(),
@@ -504,14 +508,14 @@ pub(super) fn runtime_logo(slug: &str, size: f32, ui: UiColors) -> AnyElement {
     )
 }
 
-pub(crate) fn focus_ring(radius: gpui::Pixels, ui: UiColors) -> AnyElement {
+pub(crate) fn focus_ring(radius: gpui::Pixels, ui: ColorPalette) -> AnyElement {
     div()
         .absolute()
         .inset_0()
         .child(squircle_border(
             radius,
             px(FOCUS_RING_WIDTH),
-            with_alpha(ui.text, FOCUS_RING_ALPHA),
+            with_alpha(ui.outline_color, FOCUS_RING_ALPHA),
         ))
         .into_any_element()
 }

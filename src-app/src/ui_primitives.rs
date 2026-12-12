@@ -19,7 +19,7 @@ use gpui::{
 use std::time::{Duration, Instant};
 
 use crate::settings::components::with_alpha;
-use crate::theme::UiColors;
+use crate::theme::ColorPalette;
 
 const HOVER_ANIMATION_DURATION: Duration = Duration::from_millis(120);
 pub(crate) const TOGGLE_ANIMATION_DURATION: Duration = Duration::from_millis(180);
@@ -774,22 +774,25 @@ pub(crate) const TOOLTIP_RADIUS: Pixels = px(14.);
 pub(crate) const TOOLTIP_MAX_WIDTH: Pixels = px(400.);
 
 pub(crate) fn tooltip_shell() -> Div {
-    let theme = crate::theme::active_theme();
-    let ui = crate::theme::ui_colors();
+    let palette = crate::theme::active_palette();
     div()
         .relative()
         .max_w(TOOLTIP_MAX_WIDTH)
         .px(px(8.))
         .py(px(6.))
-        .text_color(ui.text)
+        .text_color(palette.tooltip_text_color)
         .text_sm()
         .child(squircle::squircle_fill_beneath_border(
             TOOLTIP_RADIUS,
-            theme.title_bar_background,
+            palette.tooltip_background_color,
             px(1.),
-            ui.border,
+            palette.tooltip_border_color,
         ))
-        .child(squircle::squircle_border(TOOLTIP_RADIUS, px(1.), ui.border))
+        .child(squircle::squircle_border(
+            TOOLTIP_RADIUS,
+            px(1.),
+            palette.tooltip_border_color,
+        ))
 }
 
 pub(crate) const TOOLTIP_POINTER_CLEARANCE_X: Pixels = px(8.);
@@ -832,7 +835,7 @@ pub(crate) fn filter_pill(
     id: impl Into<ElementId>,
     clear_id: impl Into<ElementId>,
     label: impl Into<SharedString>,
-    ui: UiColors,
+    ui: ColorPalette,
     input: impl IntoElement,
     show_clear: bool,
     on_clear: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
@@ -850,21 +853,21 @@ pub(crate) fn filter_pill(
         .px(px(10.))
         .py(px(6.))
         .rounded(crate::app::constants::SIDEBAR_TAB_CORNER_RADIUS)
-        .bg(ui.subtle)
+        .bg(ui.surface_hover_color)
         .cursor_text()
         .child(
             svg()
                 .size(px(13.))
                 .flex_none()
                 .path("icons/tool_search.svg")
-                .text_color(ui.muted),
+                .text_color(ui.text_muted_color),
         )
         .child(
             div()
                 .flex_1()
                 .min_w_0()
                 .text_size(BODY)
-                .text_color(ui.text)
+                .text_color(ui.text_color)
                 .child(input),
         );
     if show_clear {
@@ -879,15 +882,15 @@ pub(crate) fn filter_pill(
                 .justify_center()
                 .rounded(px(3.))
                 .cursor(CursorStyle::Arrow)
-                .text_color(ui.muted)
+                .text_color(ui.text_muted_color)
                 .accessible_control(gpui::accesskit::Role::Button, clear_label)
                 .animated_hover_element(move |button, delta| {
-                    let icon_color = lerp_color(ui.muted, ui.text, delta);
+                    let icon_color = lerp_color(ui.text_muted_color, ui.text_color, delta);
                     button
                         .style()
                         .bg(lerp_color(
-                            with_alpha(ui.text, 0.0),
-                            with_alpha(ui.text, 0.10),
+                            with_alpha(ui.overlay_tint_color, 0.0),
+                            with_alpha(ui.overlay_tint_color, 0.10),
                             delta,
                         ))
                         .text_color(icon_color);
@@ -974,7 +977,7 @@ pub(crate) fn filter_field(
     id: impl Into<ElementId>,
     clear_id: impl Into<ElementId>,
     label: impl Into<SharedString>,
-    ui: UiColors,
+    ui: ColorPalette,
     style: FilterFieldStyle,
     focused: bool,
     has_query: bool,
@@ -1004,16 +1007,17 @@ pub(crate) fn filter_field(
             .rounded(interface_style::CLASSIC_CONTROL)
             .when(filled, |field| field.bg(active_bg))
             .when(input_visible && !filled, |field| {
-                field.bg(with_alpha(ui.text, CLASSIC_FIELD_REST_ALPHA))
+                field.bg(with_alpha(ui.overlay_tint_color, CLASSIC_FIELD_REST_ALPHA))
             })
             .hover(move |hovered| hovered.bg(if filled { active_bg } else { hover_bg })),
         FilterFieldShape::Capsule => base
             .rounded_full()
             .when(filled, |field| field.bg(active_bg))
             .hover(move |hovered| hovered.bg(if filled { active_bg } else { hover_bg })),
-        FilterFieldShape::Well(radius) => base
-            .relative()
-            .child(squircle::squircle_fill(radius, with_alpha(ui.text, 0.07))),
+        FilterFieldShape::Well(radius) => base.relative().child(squircle::squircle_fill(
+            radius,
+            with_alpha(ui.overlay_tint_color, 0.07),
+        )),
     };
     let glyph = style.glyph;
     let glyph_lit = focused && style.shape == FilterFieldShape::Capsule;
@@ -1029,7 +1033,7 @@ pub(crate) fn filter_field(
                 .text_color(if glyph_lit {
                     crate::app::constants::sidebar_filter_icon_color()
                 } else {
-                    ui.muted
+                    ui.text_muted_color
                 })
                 .into_any_element(),
         })
@@ -1040,7 +1044,7 @@ pub(crate) fn filter_field(
                 .min_w_0()
                 .text_size(style.text_size)
                 .line_height(style.text_size + px(5.))
-                .text_color(ui.text)
+                .text_color(ui.text_color)
                 .when(!input_visible, |field| field.invisible())
                 .child(input),
         )
@@ -1054,7 +1058,7 @@ pub(crate) fn filter_field(
                     .items_center()
                     .justify_center()
                     .rounded_full()
-                    .bg(ui.muted.opacity(0.2))
+                    .bg(ui.text_muted_color.opacity(0.2))
                     .cursor_pointer()
                     .accessible_control(gpui::accesskit::Role::Button, clear_label)
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -1063,7 +1067,7 @@ pub(crate) fn filter_field(
                         svg()
                             .size(px(12.))
                             .path("icons/close.svg")
-                            .text_color(ui.text),
+                            .text_color(ui.text_color),
                     ),
             )
         })
@@ -1120,11 +1124,11 @@ pub(crate) fn highlight_ranges(
     }))
 }
 
-pub(crate) fn section_eyebrow(label: impl Into<SharedString>, ui: UiColors) -> Div {
+pub(crate) fn section_eyebrow(label: impl Into<SharedString>, ui: ColorPalette) -> Div {
     div()
         .text_size(LABEL_SM)
         .font_weight(FontWeight::SEMIBOLD)
-        .text_color(ui.muted)
+        .text_color(ui.text_muted_color)
         .child(label.into())
 }
 
@@ -1135,7 +1139,7 @@ fn empty_state_spins(animate: bool, reduce_motion: bool) -> bool {
 }
 
 pub(crate) fn panel_empty_state(
-    ui: UiColors,
+    ui: ColorPalette,
     icon: Option<&'static str>,
     title: Option<SharedString>,
     message: impl Into<SharedString>,
@@ -1155,7 +1159,7 @@ pub(crate) fn panel_empty_state(
             .size(px(18.))
             .flex_none()
             .path(path)
-            .text_color(with_alpha(ui.muted, 0.8));
+            .text_color(with_alpha(ui.text_muted_color, 0.8));
         let glyph = if empty_state_spins(animate, reduce_motion()) {
             spin(glyph, EMPTY_STATE_TURN).into_any_element()
         } else {
@@ -1177,14 +1181,14 @@ pub(crate) fn panel_empty_state(
             div()
                 .text_size(TITLE)
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(ui.text)
+                .text_color(ui.text_color)
                 .child(title),
         );
     }
     col.child(
         div()
             .text_size(BODY)
-            .text_color(ui.muted)
+            .text_color(ui.text_muted_color)
             .child(message.into()),
     )
 }
@@ -1295,7 +1299,7 @@ mod tests {
                     "t",
                     label,
                     true,
-                    crate::theme::ui_colors(),
+                    crate::theme::active_palette(),
                 ))
             }),
             ("select_trigger", |label| {
@@ -1303,7 +1307,7 @@ mod tests {
                     "s",
                     label,
                     false,
-                    crate::theme::ui_colors(),
+                    crate::theme::active_palette(),
                 ))
             }),
             ("raised_button", |label| {
@@ -1313,7 +1317,7 @@ mod tests {
                 labeled_control(&c::secondary_button(
                     "b",
                     label,
-                    crate::theme::ui_colors(),
+                    crate::theme::active_palette(),
                     |_, _, _| {},
                 ))
             }),
@@ -1331,7 +1335,7 @@ mod tests {
                     "f",
                     "fc",
                     label,
-                    crate::theme::ui_colors(),
+                    crate::theme::active_palette(),
                     div(),
                     true,
                     |_, _, _| {},
@@ -1342,7 +1346,7 @@ mod tests {
                     "ff",
                     "ffc",
                     label,
-                    crate::theme::ui_colors(),
+                    crate::theme::active_palette(),
                     FilterFieldStyle::palette(),
                     false,
                     true,
@@ -1594,7 +1598,7 @@ mod tests {
                 .child(comet_spinner(px(14.), gpui::white()))
                 .child(comet_spinner(px(12.), gpui::white()))
                 .child(panel_empty_state(
-                    crate::theme::ui_colors(),
+                    crate::theme::active_palette(),
                     Some("icons/comet.svg"),
                     None,
                     "Loading",

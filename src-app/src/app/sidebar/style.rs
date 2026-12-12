@@ -72,10 +72,10 @@ fn drop_shadow(alpha: f32, offset_y: f32, blur: f32, spread: f32) -> gpui::BoxSh
     }
 }
 
-pub(super) fn sidebar_raised_row_skin(ui: crate::theme::UiColors) -> RaisedRowSkin {
-    if ui.base.l > 0.5 {
+pub(super) fn sidebar_raised_row_skin(ui: crate::theme::ColorPalette) -> RaisedRowSkin {
+    if ui.background.l > 0.5 {
         RaisedRowSkin {
-            fill: ui.base,
+            fill: ui.background,
             edge: Some(gpui::black().opacity(SIDEBAR_RAISED_ROW_LIGHT_EDGE_ALPHA)),
             shadows: vec![
                 drop_shadow(0.08, 1., 2., -1.),
@@ -84,7 +84,7 @@ pub(super) fn sidebar_raised_row_skin(ui: crate::theme::UiColors) -> RaisedRowSk
         }
     } else {
         RaisedRowSkin {
-            fill: ui.base,
+            fill: ui.background,
             edge: None,
             shadows: vec![drop_shadow(
                 SIDEBAR_RAISED_ROW_DARK_SHADOW_ALPHA,
@@ -96,7 +96,7 @@ pub(super) fn sidebar_raised_row_skin(ui: crate::theme::UiColors) -> RaisedRowSk
     }
 }
 
-pub(super) fn sidebar_raised_row(ui: crate::theme::UiColors) -> gpui::Div {
+pub(super) fn sidebar_raised_row(ui: crate::theme::ColorPalette) -> gpui::Div {
     let skin = sidebar_raised_row_skin(ui);
     with_sidebar_row_shape(|| {
         let radius = sidebar_row_radius();
@@ -377,8 +377,8 @@ pub(super) fn sidebar_list_row(row: impl IntoElement, amount: f32, height: f32) 
         .child(row)
 }
 
-pub(super) fn render_sidebar_indent_guide(ui: crate::theme::UiColors) -> gpui::Div {
-    let color = ui.text.opacity(0.08);
+pub(super) fn render_sidebar_indent_guide(ui: crate::theme::ColorPalette) -> gpui::Div {
+    let color = ui.text_color.opacity(0.08);
     let left = px(SIDEBAR_ROW_PADDING_X + (SIDEBAR_FOLDER_SLOT_WIDTH / 2.).floor());
     div()
         .absolute()
@@ -389,12 +389,12 @@ pub(super) fn render_sidebar_indent_guide(ui: crate::theme::UiColors) -> gpui::D
         .bg(color)
 }
 
-pub(super) fn sidebar_cursor_ring(ui: crate::theme::UiColors) -> impl IntoElement {
+pub(super) fn sidebar_cursor_ring(ui: crate::theme::ColorPalette) -> impl IntoElement {
     with_sidebar_row_shape(|| {
         crate::ui_primitives::squircle::squircle_border(
             sidebar_row_radius(),
             px(1.),
-            ui.text.opacity(0.35),
+            ui.text_color.opacity(0.35),
         )
     })
 }
@@ -420,7 +420,7 @@ pub(super) fn sidebar_action_button(
     icon: &'static str,
     icon_size: f32,
     label: SharedString,
-    ui: crate::theme::UiColors,
+    ui: crate::theme::ColorPalette,
 ) -> gpui::Stateful<gpui::Div> {
     let active_bg = crate::app::constants::sidebar_tab_active_background();
     let group = SharedString::from(format!("{id}-hover"));
@@ -432,7 +432,7 @@ pub(super) fn sidebar_action_button(
             .flex()
             .items_center()
             .justify_center()
-            .text_color(ui.muted),
+            .text_color(ui.text_muted_color),
         group.clone(),
         px(6.),
         None,
@@ -446,8 +446,8 @@ pub(super) fn sidebar_action_button(
             .size(px(icon_size))
             .flex_none()
             .path(icon)
-            .text_color(ui.muted)
-            .group_hover(group, move |style| style.text_color(ui.text)),
+            .text_color(ui.text_muted_color)
+            .group_hover(group, move |style| style.text_color(ui.text_color)),
     )
 }
 
@@ -474,7 +474,7 @@ pub(super) fn sidebar_hover_revealed_glyph_button(
     label: SharedString,
     reveal: f32,
     trailing_space: f32,
-    ui: crate::theme::UiColors,
+    ui: crate::theme::ColorPalette,
     on_press: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> gpui::Div {
     let group = SharedString::from(format!("{id}-hover"));
@@ -527,8 +527,8 @@ pub(super) fn sidebar_hover_revealed_glyph_button(
                                     - (SIDEBAR_ROW_LINE_HEIGHT - SIDEBAR_GLYPH_HOVER_SIZE) / 2.))
                                 .flex_none()
                                 .path(icon)
-                                .text_color(ui.muted)
-                                .group_hover(group, move |style| style.text_color(ui.text)),
+                                .text_color(ui.text_muted_color)
+                                .group_hover(group, move |style| style.text_color(ui.text_color)),
                         ),
                 ),
         )
@@ -544,7 +544,7 @@ pub(super) fn tabular_numerals() -> gpui::FontFeatures {
 
 pub(super) fn render_diffstat_counts(
     stats: &crate::workspace::GitDiffStats,
-    ui: crate::theme::UiColors,
+    ui: crate::theme::ColorPalette,
 ) -> gpui::Div {
     div()
         .flex_none()
@@ -557,26 +557,26 @@ pub(super) fn render_diffstat_counts(
         .font_features(tabular_numerals())
         .child(
             div()
-                .text_color(ui.vc_added)
+                .text_color(ui.added_color)
                 .child(format!("+{}", stats.insertions)),
         )
         .child(
             div()
-                .text_color(ui.vc_deleted)
+                .text_color(ui.deleted_color)
                 .child(format!("\u{2212}{}", stats.deletions)),
         )
 }
 
 impl PaneFlowApp {
-    pub(super) fn inline_rename_field(&self, ui: crate::theme::UiColors) -> gpui::Div {
+    pub(super) fn inline_rename_field(&self, ui: crate::theme::ColorPalette) -> gpui::Div {
         div()
             .flex_1()
             .min_w_0()
             .overflow_x_hidden()
-            .text_color(ui.text)
+            .text_color(ui.text_color)
             .text_size(px(14.))
             .line_height(px(SIDEBAR_ROW_LINE_HEIGHT))
-            .bg(ui.overlay)
+            .bg(ui.chrome_color)
             .px_1()
             .rounded_sm()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -774,7 +774,7 @@ mod tests {
                     "Close tab".into(),
                     self.reveal,
                     SIDEBAR_TITLE_ROW_GAP,
-                    crate::theme::ui_colors(),
+                    crate::theme::active_palette(),
                     |_, _, _| {},
                 ))
                 .child(
@@ -807,7 +807,7 @@ mod tests {
                     "New tab in api".into(),
                     0.,
                     SIDEBAR_TITLE_ROW_GAP,
-                    crate::theme::ui_colors(),
+                    crate::theme::active_palette(),
                     cx.listener(|this, _, _, cx| {
                         this.pressed += 1;
                         cx.notify();
@@ -906,7 +906,7 @@ mod tests {
                 "New tab in api".into(),
                 1.,
                 SIDEBAR_GLYPH_EDGE_SPACE,
-                crate::theme::ui_colors(),
+                crate::theme::active_palette(),
                 cx.listener(|this, _, _, cx| {
                     this.pressed += 1;
                     cx.notify();
@@ -997,10 +997,10 @@ mod tests {
 
     #[test]
     fn the_focused_tab_is_a_piece_of_the_work_surface_raised_by_a_drop_shadow() {
-        let ui = crate::theme::ui_colors();
+        let ui = crate::theme::active_palette();
         let skin = sidebar_raised_row_skin(ui);
         assert_eq!(
-            skin.fill, ui.base,
+            skin.fill, ui.background,
             "the card takes the pane surface color, as in Rex"
         );
         assert!(
@@ -1009,8 +1009,8 @@ mod tests {
                 .all(|shadow| shadow.offset.y > px(0.) && !shadow.inset),
             "every shadow falls below the card"
         );
-        let light = crate::theme::UiColors {
-            base: gpui::white(),
+        let light = crate::theme::ColorPalette {
+            background: gpui::white(),
             ..ui
         };
         assert_eq!(
@@ -1018,8 +1018,8 @@ mod tests {
             Some(gpui::black().opacity(SIDEBAR_RAISED_ROW_LIGHT_EDGE_ALPHA)),
             "a white card on a light shell keeps a hairline"
         );
-        let dark = crate::theme::UiColors {
-            base: gpui::black(),
+        let dark = crate::theme::ColorPalette {
+            background: gpui::black(),
             ..ui
         };
         assert_eq!(sidebar_raised_row_skin(dark).edge, None);

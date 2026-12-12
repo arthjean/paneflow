@@ -2,7 +2,7 @@ use gpui::{Hsla, Rgba};
 
 use super::oklab::{Oklab, Oklch, hsla_to_oklab, hsla_to_oklch, oklch_to_hsla_in_gamut};
 use crate::terminal::types::{Color, NamedColor};
-use crate::theme::{TerminalTheme, ThemePalette};
+use crate::theme::{ColorPalette, ThemePalette};
 
 struct ApcaConstants {
     main_trc: f32,
@@ -131,7 +131,7 @@ fn uncached_minimum_contrast(fg: Hsla, bg: Hsla, min_lc: f32) -> Hsla {
 }
 
 #[cfg(test)]
-pub(super) fn nearest_theme_color(theme: &TerminalTheme, color: Hsla) -> Hsla {
+pub(super) fn nearest_theme_color(theme: &ColorPalette, color: Hsla) -> Hsla {
     HarmonyTargets::from_theme(theme).nearest(hsla_to_oklab(color))
 }
 
@@ -144,26 +144,26 @@ pub(crate) struct HarmonyTargets {
 
 impl HarmonyTargets {
     #[must_use]
-    pub(crate) fn from_theme(theme: &TerminalTheme) -> Self {
+    pub(crate) fn from_theme(theme: &ColorPalette) -> Self {
         let colors = [
             theme.foreground,
             theme.dim_foreground,
-            theme.black,
-            theme.red,
-            theme.green,
-            theme.yellow,
-            theme.blue,
-            theme.magenta,
-            theme.cyan,
-            theme.white,
-            theme.bright_black,
-            theme.bright_red,
-            theme.bright_green,
-            theme.bright_yellow,
-            theme.bright_blue,
-            theme.bright_magenta,
-            theme.bright_cyan,
-            theme.bright_white,
+            theme.colors[0],
+            theme.colors[1],
+            theme.colors[2],
+            theme.colors[3],
+            theme.colors[4],
+            theme.colors[5],
+            theme.colors[6],
+            theme.colors[7],
+            theme.colors[8],
+            theme.colors[9],
+            theme.colors[10],
+            theme.colors[11],
+            theme.colors[12],
+            theme.colors[13],
+            theme.colors[14],
+            theme.colors[15],
         ];
         let mut id = 0xcbf2_9ce4_8422_2325_u64;
         let mut targets = [(colors[0], hsla_to_oklab(colors[0])); HARMONY_TARGET_COUNT];
@@ -464,7 +464,7 @@ fn monochrome_fallback(bg: Hsla, alpha: f32) -> Hsla {
     }
 }
 
-pub(super) fn convert_color(color: Color, theme: &TerminalTheme, palette: &ThemePalette) -> Hsla {
+pub(super) fn convert_color(color: Color, theme: &ColorPalette, palette: &ThemePalette) -> Hsla {
     match color {
         Color::Named(name) => named_color(name, theme),
         Color::Spec(rgb) => rgb_to_hsla(rgb.r, rgb.g, rgb.b),
@@ -472,30 +472,30 @@ pub(super) fn convert_color(color: Color, theme: &TerminalTheme, palette: &Theme
     }
 }
 
-fn named_color(name: NamedColor, theme: &TerminalTheme) -> Hsla {
+fn named_color(name: NamedColor, theme: &ColorPalette) -> Hsla {
     match name {
-        NamedColor::Black => theme.black,
-        NamedColor::Red => theme.red,
-        NamedColor::Green => theme.green,
-        NamedColor::Yellow => theme.yellow,
-        NamedColor::Blue => theme.blue,
-        NamedColor::Magenta => theme.magenta,
-        NamedColor::Cyan => theme.cyan,
-        NamedColor::White => theme.white,
-        NamedColor::BrightBlack => theme.bright_black,
-        NamedColor::BrightRed => theme.bright_red,
-        NamedColor::BrightGreen => theme.bright_green,
-        NamedColor::BrightYellow => theme.bright_yellow,
-        NamedColor::BrightBlue => theme.bright_blue,
-        NamedColor::BrightMagenta => theme.bright_magenta,
-        NamedColor::BrightCyan => theme.bright_cyan,
-        NamedColor::BrightWhite => theme.bright_white,
+        NamedColor::Black => theme.colors[0],
+        NamedColor::Red => theme.colors[1],
+        NamedColor::Green => theme.colors[2],
+        NamedColor::Yellow => theme.colors[3],
+        NamedColor::Blue => theme.colors[4],
+        NamedColor::Magenta => theme.colors[5],
+        NamedColor::Cyan => theme.colors[6],
+        NamedColor::White => theme.colors[7],
+        NamedColor::BrightBlack => theme.colors[8],
+        NamedColor::BrightRed => theme.colors[9],
+        NamedColor::BrightGreen => theme.colors[10],
+        NamedColor::BrightYellow => theme.colors[11],
+        NamedColor::BrightBlue => theme.colors[12],
+        NamedColor::BrightMagenta => theme.colors[13],
+        NamedColor::BrightCyan => theme.colors[14],
+        NamedColor::BrightWhite => theme.colors[15],
         NamedColor::Foreground => theme.foreground,
-        NamedColor::Background => theme.ansi_background,
+        NamedColor::Background => theme.background,
     }
 }
 
-fn indexed_color(i: u8, theme: &TerminalTheme, palette: &ThemePalette) -> Hsla {
+fn indexed_color(i: u8, theme: &ColorPalette, palette: &ThemePalette) -> Hsla {
     if i < 16 {
         return named_color(
             match i {
@@ -878,11 +878,11 @@ mod tests {
 
     #[test]
     fn a_source_below_the_chroma_floor_is_never_pulled() {
-        for name in ["Paneflow Light", "Paneflow Dark"] {
+        for name in ["Default Light", "Default Dark"] {
             let theme = crate::theme::theme_by_name(name).expect("the preset must exist");
             let harmony = HarmonyTargets::from_theme(&theme);
             let mut checked = 0usize;
-            for bg in [theme.ansi_background, rgb_to_hsla(185, 185, 185)] {
+            for bg in [theme.background, rgb_to_hsla(185, 185, 185)] {
                 for level in [40u8, 110, 150, 200] {
                     for tint in [0u8, 4, 8] {
                         let fg = rgb_to_hsla(level, level.saturating_sub(tint), level);
@@ -910,10 +910,10 @@ mod tests {
 
     #[test]
     fn a_drained_chroma_is_pulled_onto_a_theme_color() {
-        let theme = crate::theme::theme_by_name("Paneflow Dark").expect("the preset must exist");
+        let theme = crate::theme::theme_by_name("Default Dark").expect("the preset must exist");
         let harmony = HarmonyTargets::from_theme(&theme);
-        let bg = theme.ansi_background;
-        let fg = rgb_to_hsla(255, 0, 255);
+        let bg = theme.background;
+        let fg = rgb_to_hsla(0, 0, 255);
         let plain = compute_minimum_contrast(fg, bg, 60.0, None);
         let pulled = compute_minimum_contrast(fg, bg, 60.0, Some(&harmony));
 
@@ -940,9 +940,9 @@ mod tests {
 
     #[test]
     fn a_mild_chroma_reduction_is_never_pulled() {
-        let theme = crate::theme::theme_by_name("Paneflow Light").expect("the preset must exist");
+        let theme = crate::theme::theme_by_name("Default Light").expect("the preset must exist");
         let harmony = HarmonyTargets::from_theme(&theme);
-        let bg = theme.ansi_background;
+        let bg = theme.background;
         let mut checked = 0usize;
         for (r, g, b) in [
             (255u8, 255u8, 0u8),
@@ -976,9 +976,9 @@ mod tests {
 
     #[test]
     fn an_already_neutral_color_is_never_tinted_by_the_pull() {
-        let theme = crate::theme::theme_by_name("Paneflow Light").expect("the preset must exist");
+        let theme = crate::theme::theme_by_name("Default Light").expect("the preset must exist");
         let harmony = HarmonyTargets::from_theme(&theme);
-        let bg = theme.ansi_background;
+        let bg = theme.background;
         for level in [150u8, 200, 255] {
             let fg = rgb_to_hsla(level, level, level);
             let pulled = compute_minimum_contrast(fg, bg, 60.0, Some(&harmony));
@@ -992,8 +992,8 @@ mod tests {
 
     #[test]
     fn the_cache_keys_on_the_harmony_targets() {
-        let light = crate::theme::theme_by_name("Paneflow Light").expect("the preset must exist");
-        let dark = crate::theme::theme_by_name("Paneflow Dark").expect("the preset must exist");
+        let light = crate::theme::theme_by_name("Default Light").expect("the preset must exist");
+        let dark = crate::theme::theme_by_name("Default Dark").expect("the preset must exist");
         let light_harmony = HarmonyTargets::from_theme(&light);
         let dark_harmony = HarmonyTargets::from_theme(&dark);
         assert_ne!(
@@ -1001,7 +1001,7 @@ mod tests {
             "two presets must not share a harmony identity"
         );
         let fg = rgb_to_hsla(255, 0, 255);
-        let bg = dark.ansi_background;
+        let bg = dark.background;
         let with_dark = ensure_minimum_contrast(fg, bg, 60.0, Some(&dark_harmony));
         let with_light = ensure_minimum_contrast(fg, bg, 60.0, Some(&light_harmony));
         assert_eq!(
@@ -1018,7 +1018,7 @@ mod tests {
 
     #[test]
     fn default_ground_colors_use_the_terminal_theme_slots() {
-        let theme = crate::theme::paneflow_dark();
+        let theme = crate::theme::default_dark();
         let palette = ThemePalette::from_theme(&theme);
 
         assert_eq!(
@@ -1027,11 +1027,11 @@ mod tests {
         );
         assert_eq!(
             convert_color(Color::Named(NamedColor::Background), &theme, &palette),
-            theme.ansi_background
+            theme.background
         );
     }
 
-    fn preset(name: &str) -> TerminalTheme {
+    fn preset(name: &str) -> ColorPalette {
         crate::theme::theme_by_name(name).unwrap_or_else(|| panic!("preset {name} must exist"))
     }
 
@@ -1053,7 +1053,7 @@ mod tests {
 
     #[test]
     fn the_first_sixteen_indices_stay_on_the_named_slots() {
-        let theme = preset("Paneflow Light");
+        let theme = preset("Default Light");
         let palette = ThemePalette::from_theme(&theme);
         let expected = [
             NamedColor::Black,
@@ -1085,17 +1085,17 @@ mod tests {
 
     #[test]
     fn the_light_cube_replaces_the_illegible_xterm_corners() {
-        let theme = preset("Paneflow Light");
+        let theme = preset("Default Light");
         let palette = ThemePalette::from_theme(&theme);
         for (index, xterm) in [(230u8, (255u8, 255u8, 215u8)), (187, (215, 215, 175))] {
             let baseline = rgb_to_hsla(xterm.0, xterm.1, xterm.2);
-            let baseline_lc = apca_contrast(baseline, theme.ansi_background).abs();
+            let baseline_lc = apca_contrast(baseline, theme.background).abs();
             assert!(
                 baseline_lc < 25.0,
                 "the xterm cube value for index {index} is the illegible baseline, Lc {baseline_lc}"
             );
             let resolved = convert_color(Color::Indexed(index), &theme, &palette);
-            let resolved_lc = apca_contrast(resolved, theme.ansi_background).abs();
+            let resolved_lc = apca_contrast(resolved, theme.background).abs();
             assert!(
                 resolved_lc > 45.0,
                 "index {index} must resolve to a legible theme color, Lc {resolved_lc}"
@@ -1105,11 +1105,11 @@ mod tests {
 
     #[test]
     fn the_light_grey_ramp_keeps_its_steps_legible() {
-        let theme = preset("Paneflow Light");
+        let theme = preset("Default Light");
         let palette = ThemePalette::from_theme(&theme);
         for index in 240u8..=255 {
             let resolved = convert_color(Color::Indexed(index), &theme, &palette);
-            let lc = apca_contrast(resolved, theme.ansi_background).abs();
+            let lc = apca_contrast(resolved, theme.background).abs();
             assert!(
                 lc > 45.0,
                 "grey ramp index {index} must stay legible on a light theme, Lc {lc}"

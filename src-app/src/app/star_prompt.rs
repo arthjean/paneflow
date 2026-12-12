@@ -95,12 +95,17 @@ impl PaneFlowApp {
         if !self.star_prompt.is_due() {
             return None;
         }
-        let ui = crate::theme::ui_colors();
-        let dismiss = dismiss_button("sidebar-star-dismiss", "Dismiss", ui.muted, ui.text)
-            .on_activate(cx.listener(|this, _: &ClickEvent, _, cx| {
-                cx.stop_propagation();
-                this.dismiss_star_prompt(cx);
-            }));
+        let ui = crate::theme::active_palette();
+        let dismiss = dismiss_button(
+            "sidebar-star-dismiss",
+            "Dismiss",
+            ui.text_muted_color,
+            ui.text_color,
+        )
+        .on_activate(cx.listener(|this, _: &ClickEvent, _, cx| {
+            cx.stop_propagation();
+            this.dismiss_star_prompt(cx);
+        }));
         let banner = div()
             .id("sidebar-star-banner")
             .relative()
@@ -140,7 +145,7 @@ impl PaneFlowApp {
                     .min_w_0()
                     .text_size(px(12.))
                     .font_weight(FontWeight::MEDIUM)
-                    .text_color(ui.text)
+                    .text_color(ui.text_color)
                     .truncate()
                     .child(STAR_PROMPT_LABEL),
             )

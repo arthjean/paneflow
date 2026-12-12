@@ -1897,7 +1897,7 @@ mod tests {
 
     #[test]
     fn highlight_changes_apply_at_paint_time_without_rebuilding_rows() {
-        let palette = super::super::rows::palette(crate::theme::ui_colors());
+        let palette = super::super::rows::palette(crate::theme::active_palette());
         let body = DiffBody::Unified {
             rows: Rc::new(Vec::new()),
             offsets: Rc::new(vec![0.0]),
@@ -2120,7 +2120,7 @@ mod tests {
             ["README.md"],
             "the sticky header of a file scrolled past stays pressable"
         );
-        let palette = super::super::rows::palette(crate::theme::ui_colors());
+        let palette = super::super::rows::palette(crate::theme::active_palette());
         let plain = DiffElement::new(body, palette);
         assert_eq!(plain.a11y_role(), None);
         let toggled = plain.with_file_toggle(Rc::new(|_, _, _| {}));
@@ -2246,7 +2246,7 @@ mod tests {
             ["Show 7 unmodified lines"]
         );
 
-        let palette = super::super::rows::palette(crate::theme::ui_colors());
+        let palette = super::super::rows::palette(crate::theme::active_palette());
         let toggled = DiffElement::new(split, palette).with_fold_toggle(FoldToggle {
             expanded: Rc::new(expanded),
             toggle: Rc::new(|_, _, _| {}),

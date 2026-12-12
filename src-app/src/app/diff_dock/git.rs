@@ -97,7 +97,7 @@ fn dock_rows(files: &[FileDiff], row_caches: &[FileRowCache]) -> DockRows {
 pub(super) fn colorize_diff_dock(
     files: &[FileDiff],
     shown_files: usize,
-    theme: &crate::theme::TerminalTheme,
+    theme: &crate::theme::ColorPalette,
 ) -> DiffDockColored {
     let syntax = DiffSyntax::from_theme(theme);
     let (row_caches, _) = highlighted_file_row_caches(files, shown_files, &syntax);
@@ -111,7 +111,7 @@ pub(super) fn colorize_diff_dock(
 
 pub(super) fn build_diff_dock(
     cwd: &str,
-    theme: crate::theme::TerminalTheme,
+    theme: crate::theme::ColorPalette,
     theme_generation: u64,
     options: DiffOptions,
 ) -> Result<DiffDockBuilt, String> {
@@ -223,7 +223,7 @@ mod tests {
         let after = before.replacen("-> usize { 3 }", "-> usize { 33 }", 1);
         std::fs::write(root.join("src/big.rs"), after).unwrap();
         let cwd = root.to_string_lossy().into_owned();
-        let theme = crate::theme::active_theme();
+        let theme = crate::theme::active_palette();
 
         let plain = build_diff_dock(&cwd, theme, 0, DiffOptions::default()).unwrap();
         assert!(plain.syntax_pending);
@@ -259,7 +259,7 @@ mod tests {
 
         let built = build_diff_dock(
             &cwd,
-            crate::theme::active_theme(),
+            crate::theme::active_palette(),
             0,
             DiffOptions::default(),
         )

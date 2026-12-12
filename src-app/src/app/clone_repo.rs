@@ -659,7 +659,7 @@ impl PaneFlowApp {
         row: &CloneRow,
         selected: bool,
         count: usize,
-        ui: crate::theme::UiColors,
+        ui: crate::theme::ColorPalette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let (label, trailing): (String, Option<&'static str>) = match row {
@@ -732,7 +732,7 @@ impl PaneFlowApp {
     fn render_clone_field(
         &self,
         url_input: Entity<TextInput>,
-        ui: crate::theme::UiColors,
+        ui: crate::theme::ColorPalette,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -776,7 +776,7 @@ impl PaneFlowApp {
         let Some(clone) = self.clone_repo.as_ref() else {
             return div().into_any_element();
         };
-        let ui = crate::theme::ui_colors();
+        let ui = crate::theme::active_palette();
         let rows = self.clone_repo_rows(cx);
         let selected = clone.selected.min(rows.len().saturating_sub(1));
         let loading = matches!(clone.source, CloneSource::GitHub { loading: true, .. });
@@ -809,14 +809,17 @@ impl PaneFlowApp {
         };
 
         if let Some(error) = error {
-            list = list.child(status_row(error, ui.vc_deleted));
+            list = list.child(status_row(error, ui.deleted_color));
         } else if loading {
             list = list.child(status_row(
                 "Loading your GitHub repositories…".to_string(),
-                ui.muted,
+                ui.text_muted_color,
             ));
         } else if rows.is_empty() {
-            list = list.child(status_row("No matching repository".to_string(), ui.muted));
+            list = list.child(status_row(
+                "No matching repository".to_string(),
+                ui.text_muted_color,
+            ));
         } else {
             let count = rows.len();
             for (idx, row) in rows.iter().enumerate() {

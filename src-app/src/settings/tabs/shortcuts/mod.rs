@@ -537,11 +537,11 @@ impl PaneFlowApp {
         title: Div,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let ui = crate::theme::ui_colors();
+        let ui = crate::theme::active_palette();
         let ink = Ink::of(ui);
         let note = self.shortcut_page_note();
         let note_color = match note {
-            PageNote::Taken { .. } => ui.vc_conflict,
+            PageNote::Taken { .. } => ui.conflict_color,
             _ => ink.secondary,
         };
         let restore = self.any_shortcut_changed().then(|| {
@@ -589,23 +589,23 @@ impl PaneFlowApp {
 
     fn render_shortcut_search(
         &self,
-        ui: crate::theme::UiColors,
+        ui: crate::theme::ColorPalette,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let focused = self.shortcut_search_focused(window, cx);
         let has_query = !self.shortcut_search_text(cx).is_empty();
         let armed = self.shortcut_key_search;
-        let accent = ui.accent;
+        let accent = ui.accent_color;
         let toggle_rest = if armed {
             with_alpha(accent, KEY_TOGGLE_ARMED_ALPHA)
         } else {
-            with_alpha(ui.text, 0.)
+            with_alpha(ui.overlay_tint_color, 0.)
         };
         let toggle_hover = if armed {
             toggle_rest
         } else {
-            with_alpha(ui.text, KEY_TOGGLE_HOVER_ALPHA)
+            with_alpha(ui.overlay_tint_color, KEY_TOGGLE_HOVER_ALPHA)
         };
         let style = search_field_style();
         let (toggle_inset, toggle_radius) = key_toggle_frame(style);
@@ -643,7 +643,7 @@ impl PaneFlowApp {
                 svg()
                     .size(KEY_TOGGLE_GLYPH)
                     .path(KEY_TOGGLE_ICON)
-                    .text_color(if armed { accent } else { ui.muted }),
+                    .text_color(if armed { accent } else { ui.text_muted_color }),
             );
 
         filter_field(
@@ -687,7 +687,7 @@ impl PaneFlowApp {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let ui = crate::theme::ui_colors();
+        let ui = crate::theme::active_palette();
         let ink = Ink::of(ui);
         self.settle_shortcut_motion(window);
         self.shortcut_scroll.settle(&self.shortcut_list, window);
@@ -763,7 +763,7 @@ impl PaneFlowApp {
 
     fn render_shortcut_list(
         &self,
-        ui: crate::theme::UiColors,
+        ui: crate::theme::ColorPalette,
         ink: Ink,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -825,7 +825,7 @@ impl PaneFlowApp {
 
     fn render_shortcut_row(
         &self,
-        ui: crate::theme::UiColors,
+        ui: crate::theme::ColorPalette,
         ink: Ink,
         hit: &filter::ShortcutHit,
         cx: &mut Context<Self>,
@@ -934,7 +934,7 @@ enum RecorderFace {
 fn recorder(
     id: impl Into<gpui::ElementId>,
     face: &RecorderFace,
-    ui: crate::theme::UiColors,
+    ui: crate::theme::ColorPalette,
     ink: Ink,
 ) -> Stateful<Div> {
     let (resting, hovered, edge) = match face {
@@ -945,9 +945,9 @@ fn recorder(
             Some(ink.accent),
         ),
         RecorderFace::Held(_) => (
-            with_alpha(ui.vc_conflict, HELD_TINT),
+            with_alpha(ui.conflict_color, HELD_TINT),
             None,
-            Some(with_alpha(ui.vc_conflict, HELD_EDGE)),
+            Some(with_alpha(ui.conflict_color, HELD_EDGE)),
         ),
     };
     let button = div()
@@ -1007,7 +1007,7 @@ fn recorder(
             .text_color(ink.primary)
             .child(div().relative().child(LISTENING_FACE)),
         RecorderFace::Held(keys) => button
-            .text_color(ui.vc_conflict)
+            .text_color(ui.conflict_color)
             .child(div().relative().child(keys.clone())),
     }
 }
@@ -1238,7 +1238,7 @@ mod tests {
             _window: &mut gpui::Window,
             _cx: &mut Context<Self>,
         ) -> impl IntoElement {
-            let ui = crate::theme::ui_colors();
+            let ui = crate::theme::active_palette();
             let ink = Ink::of(ui);
             list(self.state.clone(), move |index, _window, _cx| {
                 let group = PROBE_GROUPS[index];

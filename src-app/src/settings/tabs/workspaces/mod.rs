@@ -119,7 +119,7 @@ impl TemplatePreset {
 
 impl PaneFlowApp {
     pub(crate) fn render_workspaces_content(&self, cx: &mut Context<Self>) -> AnyElement {
-        let ui = crate::theme::ui_colors();
+        let ui = crate::theme::active_palette();
         let ink = Ink::of(ui);
         if self.workspace_template_detail_open
             && let Some(idx) = self.selected_workspace_template_index()
@@ -170,7 +170,7 @@ impl PaneFlowApp {
         title: gpui::Div,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let ui = crate::theme::ui_colors();
+        let ui = crate::theme::active_palette();
         let ink = Ink::of(ui);
         if self.workspace_template_detail_open
             && let Some(idx) = self.selected_workspace_template_index()
@@ -236,7 +236,7 @@ impl PaneFlowApp {
         &self,
         idx: usize,
         place: kit::Place,
-        ui: crate::theme::UiColors,
+        ui: crate::theme::ColorPalette,
         ink: Ink,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -278,7 +278,7 @@ impl PaneFlowApp {
 
     fn render_workspaces_welcome(
         &self,
-        ui: crate::theme::UiColors,
+        ui: crate::theme::ColorPalette,
         ink: Ink,
         cx: &mut Context<Self>,
     ) -> AnyElement {

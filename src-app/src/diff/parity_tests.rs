@@ -9,7 +9,7 @@ use super::highlighter::{
     resolve_runs,
 };
 use super::syntax::DiffSyntax;
-use crate::theme::paneflow_dark;
+use crate::theme::default_dark;
 
 pub(crate) const CORPUS: &[(&str, &str)] = &[
     (
@@ -184,7 +184,7 @@ fn oracle<T: Copy>(captures: &[(Range<usize>, T)], len: usize) -> Vec<Option<T>>
 }
 
 fn assert_oracle(text: &str, ext: &str) {
-    let syntax = DiffSyntax::from_theme(&paneflow_dark());
+    let syntax = DiffSyntax::from_theme(&default_dark());
     let mut raw = captures(grammar_for_ext(ext).unwrap(), text);
     if matches!(ext, "md" | "markdown" | "mdx") {
         raw.extend(captures(markdown_inline_grammar().unwrap(), text));
@@ -329,7 +329,7 @@ fn extension_aliases_select_the_intended_query() {
 
 #[test]
 fn stock_queries_report_every_same_node_priority_change() {
-    let syntax = DiffSyntax::from_theme(&paneflow_dark());
+    let syntax = DiffSyntax::from_theme(&default_dark());
     let mut report = Vec::new();
     for (name, text) in CORPUS
         .iter()
@@ -467,7 +467,7 @@ fn every_vendored_query_is_exercised_by_at_least_five_classes() {
 fn rust_tokens_keep_the_zed_classes_and_neutral_lifetimes() {
     let text = CORPUS[0].1;
     let raw = captures(grammar_for_ext("rs").unwrap(), text);
-    let syntax = DiffSyntax::from_theme(&paneflow_dark());
+    let syntax = DiffSyntax::from_theme(&default_dark());
     let colored: Vec<_> = raw
         .iter()
         .filter(|(_, name)| syntax.color_for_capture(name).is_some())
@@ -681,7 +681,7 @@ fn class_at(bytes: &[Option<&'static str>], text: &str, token: &str) -> Option<&
 }
 
 fn resolved_classes(ext: &str, text: &str) -> Vec<Option<&'static str>> {
-    let syntax = DiffSyntax::from_theme(&paneflow_dark());
+    let syntax = DiffSyntax::from_theme(&default_dark());
     let mut raw = captures(grammar_for_ext(ext).unwrap(), text);
     raw.retain(|(_, name)| syntax.color_for_capture(name).is_some());
     oracle(&raw, text.len())
@@ -717,8 +717,8 @@ fn zig_tokens_resolve_to_the_zed_extension_classes() {
     ] {
         assert_eq!(class_at(&bytes, text, token), Some(class), "{token}");
     }
-    let syntax = DiffSyntax::from_theme(&paneflow_dark());
-    let palette = paneflow_dark().syntax;
+    let syntax = DiffSyntax::from_theme(&default_dark());
+    let palette = default_dark().syntax;
     assert_eq!(
         syntax.color_for_capture("comment.documentation"),
         Some(palette.comment_doc)

@@ -32,7 +32,7 @@ impl PaneFlowApp {
 }
 
 pub(super) fn render_diff_new_tab_menu(
-    ui: crate::theme::UiColors,
+    ui: crate::theme::ColorPalette,
     can_reopen: bool,
     cx: &mut Context<PaneFlowApp>,
 ) -> AnyElement {

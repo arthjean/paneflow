@@ -17,6 +17,10 @@ pub struct PaneFlowConfig {
     pub theme: Option<String>,
     #[serde(default, deserialize_with = "lenient_value_or_default")]
     pub theme_mode: Option<String>,
+    #[serde(default, deserialize_with = "lenient_value_or_default")]
+    pub light_theme: Option<String>,
+    #[serde(default, deserialize_with = "lenient_value_or_default")]
+    pub dark_theme: Option<String>,
     #[serde(default, deserialize_with = "lenient_commands")]
     pub commands: Vec<CommandDefinition>,
     #[serde(default, deserialize_with = "lenient_value_or_default")]

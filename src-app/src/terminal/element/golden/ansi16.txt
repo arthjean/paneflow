@@ -1,9 +1,9 @@
 dims 8.000x16.000 grid 12x4 off=0 hist=0 exited=None signal=None
-bg=hsla(0.0000,0.0000,0.0000,0.0000) thumb=hsla(0.6049,0.1130,0.3280,1.0000) track=hsla(0.6000,0.2096,0.6725,0.1000) link=hsla(0.4775,0.6000,0.5882,1.0000)
+bg=hsla(0.0000,0.0000,0.0000,0.0000) thumb=hsla(0.0000,0.0000,0.2784,1.0000) track=hsla(0.0000,0.0000,0.2784,0.1000) link=hsla(0.6006,1.0000,0.6784,1.0000)
 runs[3]:
-  L0 C0 "R" fg=hsla(0.9910,0.8228,0.6902,1.0000) normal
-  L0 C1 "G" fg=hsla(0.4236,0.3967,0.5255,1.0000) normal
-  L0 C2 "B" fg=hsla(0.5704,0.4412,0.6000,1.0000) normal
+  L0 C0 "R" fg=hsla(0.0000,0.6364,0.6765,1.0000) normal
+  L0 C1 "G" fg=hsla(0.1824,0.3917,0.5745,1.0000) normal
+  L0 C2 "B" fg=hsla(0.5765,0.3194,0.6255,1.0000) normal
 decorations[0]:
 symbols[0]:
 sprites[0]:

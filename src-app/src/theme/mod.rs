@@ -1,4 +1,5 @@
 mod builtin;
+mod catalog;
 mod model;
 mod palette;
 mod signal;
@@ -6,39 +7,23 @@ mod system_accent;
 mod watcher;
 
 pub use builtin::{
-    DEFAULT_THEME, PRESETS, THEMES, ThemeEntry, ThemePreset, canonical_theme_name, claude_dark,
-    claude_light, cursor_dark, cursor_light, paneflow_dark, paneflow_light, preset_by_name,
-    preset_for_theme, tailwind_dark, tailwind_light, theme_by_name, theme_name_is_light,
-    vercel_dark, vercel_light,
+    DEFAULT_DARK_THEME, DEFAULT_LIGHT_THEME, DEFAULT_THEME, THEMES, ThemeEntry,
+    canonical_theme_name, chosen_theme, default_dark, default_light, default_theme_for, palettes,
+    palettes_with_appearance, theme_appearance, theme_by_name, theme_name_is_light,
 };
-pub use model::{DiffColors, SyntaxPalette, TerminalTheme, UiColors, ui_colors, ui_colors_with};
+pub use model::{ColorPalette, DiffColors, PaletteAppearance, SyntaxPalette};
 pub(crate) use palette::ansi_slots;
-pub use palette::{PALETTE_LEN, ThemePalette, active_palette, palette_is_harmonious};
+pub use palette::{PALETTE_LEN, ThemePalette, active_ansi_table, palette_is_harmonious};
 pub use signal::{
     ThemeSignal, ThemeSignalGlobal, install_theme_signal, publish_theme_generation, theme_signal,
 };
 #[cfg(test)]
 pub use watcher::invalidate_theme_cache;
-pub use watcher::{active_theme, set_active_theme, theme_generation};
+pub use watcher::{active_palette, set_active_theme, theme_generation};
 
-#[cfg(test)]
-pub(crate) fn app_theme_by_name(name: &str) -> Option<TerminalTheme> {
-    theme_by_name(name).map(model::apply_surface_overrides)
-}
-
-const SELECTION_BLUE: u32 = 0x2259b9;
-
-pub fn selection_color() -> gpui::Hsla {
-    gpui::Hsla::from(gpui::rgb(SELECTION_BLUE))
-}
-
-pub fn on_selection_color() -> gpui::Hsla {
-    gpui::white()
-}
-
-pub fn on_selection_muted() -> gpui::Hsla {
+pub fn on_selection_muted(palette: &ColorPalette) -> gpui::Hsla {
     gpui::Hsla {
         a: 0.72,
-        ..gpui::white()
+        ..palette.selection_foreground
     }
 }

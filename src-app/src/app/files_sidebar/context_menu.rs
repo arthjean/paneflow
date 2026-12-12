@@ -72,7 +72,7 @@ impl PaneFlowApp {
     pub(crate) fn render_files_context_menu(
         &self,
         menu: FilesContextMenu,
-        _ui: crate::theme::UiColors,
+        _ui: crate::theme::ColorPalette,
         window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {

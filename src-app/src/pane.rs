@@ -75,12 +75,12 @@ pub(crate) fn hide_until_hover<E: Styled + InteractiveElement>(
         .group_hover(group.clone(), |style| style.opacity(1.))
 }
 
-fn pane_colors() -> crate::theme::UiColors {
-    crate::theme::ui_colors()
+fn pane_colors() -> crate::theme::ColorPalette {
+    crate::theme::active_palette()
 }
 
 pub(crate) fn pane_card_background(
-    theme: &crate::theme::TerminalTheme,
+    theme: &crate::theme::ColorPalette,
     backdrop: crate::window_chrome::veil::Backdrop,
     terminal_selected: bool,
 ) -> Hsla {
@@ -469,7 +469,7 @@ fn badge_art(agent: Option<crate::agent_launcher::TerminalAgent>, light: bool) -
 }
 
 pub(crate) fn tab_badge(agent: Option<crate::agent_launcher::TerminalAgent>) -> AnyElement {
-    let light = pane_colors().base.l > 0.5;
+    let light = pane_colors().background.l > 0.5;
     if let Some(path) = round_tab_badge(agent, light) {
         return round_badge(path);
     }
@@ -477,7 +477,7 @@ pub(crate) fn tab_badge(agent: Option<crate::agent_launcher::TerminalAgent>) -> 
 }
 
 pub(crate) fn tile_tab_badge(light_tile: &'static str, dark_tile: &'static str) -> AnyElement {
-    let light = pane_colors().base.l > 0.5;
+    let light = pane_colors().background.l > 0.5;
     let tile = if light { light_tile } else { dark_tile };
     let round = (!crate::ui_primitives::interface_style::classic())
         .then(|| {
@@ -611,14 +611,14 @@ pub(crate) fn unified_tab_chip(
     radius: Option<Pixels>,
 ) -> gpui::Stateful<gpui::Div> {
     let ui = pane_colors();
-    let light = ui.base.l > 0.5;
+    let light = ui.background.l > 0.5;
     let active_border = if light {
         gpui::black().opacity(0.08)
     } else {
         gpui::white().opacity(0.08)
     };
     let (active_bg, hover_bg) = if light {
-        (ui.card, ui.text.opacity(0.05))
+        (ui.card_color, ui.text_color.opacity(0.05))
     } else {
         (
             crate::app::constants::sidebar_tab_active_background(),
@@ -758,7 +758,7 @@ pub(crate) fn tab_close_button(
                 button.rounded(px(CLASSIC_TAB_CLOSE_RADIUS))
             }
         })
-        .hover(|style| style.bg(ui.text.opacity(0.12)))
+        .hover(|style| style.bg(ui.overlay_tint_color.opacity(0.12)))
 }
 
 pub(crate) fn tab_strip_fades(scroll: gpui::ScrollHandle, fade_color: Hsla) -> AnyElement {
@@ -928,20 +928,6 @@ fn icon_badge(
                 .child(crate::device_svg::stretched_device_svg(path, stretch)),
         )
         .into_any_element()
-}
-
-pub(crate) fn badge_tile(
-    background: gpui::Background,
-    ring: Hsla,
-    glyph: AnyElement,
-) -> AnyElement {
-    sized_badge_tile(
-        background,
-        ring,
-        glyph,
-        pane_colors().base.l > 0.5,
-        gpui::size(px(TAB_BADGE_WIDTH), px(TAB_BADGE_HEIGHT)),
-    )
 }
 
 fn sized_badge_tile(
@@ -1556,10 +1542,10 @@ impl Pane {
                 .path(icon_path)
                 .size(px(ACTION_ICON_SIZE))
                 .flex_none()
-                .text_color(ui.muted)
+                .text_color(ui.text_muted_color)
                 .into_any_element(),
-            ui.muted,
-            Some(ui.text),
+            ui.text_muted_color,
+            Some(ui.text_color),
             handler,
             cx,
         )
@@ -1828,7 +1814,7 @@ impl Pane {
                             .size(px(12.0))
                             .flex_none()
                             .path("icons/triangle-alert.svg")
-                            .text_color(ui.agent_error),
+                            .text_color(ui.danger_color),
                     )
                     .into_any_element()
             } else {
@@ -1836,7 +1822,7 @@ impl Pane {
                     .w(px(6.0))
                     .h(px(6.0))
                     .rounded_full()
-                    .bg(ui.vc_conflict)
+                    .bg(ui.conflict_color)
                     .into_any_element()
             }
         });
@@ -1852,12 +1838,12 @@ impl Pane {
                 .flex_none()
                 .px(px(4.))
                 .rounded(px(3.))
-                .bg(ui.subtle)
+                .bg(ui.surface_hover_color)
                 .text_size(px(9.))
                 .text_color(if *tone == ChipTone::Error {
-                    ui.agent_error
+                    ui.danger_color
                 } else {
-                    ui.muted
+                    ui.text_muted_color
                 });
             if *tone == ChipTone::Working
                 && !self.dimmed()
@@ -1866,8 +1852,8 @@ impl Pane {
                 self.shimmer_drawn.set(true);
                 chip.child(crate::ui_primitives::shimmer::shimmer_text(
                     label.clone(),
-                    ui.muted,
-                    ui.text,
+                    ui.text_muted_color,
+                    ui.text_color,
                     label.clone(),
                 ))
                 .into_any_element()
@@ -1887,9 +1873,9 @@ impl Pane {
                         .flex_none()
                         .px(px(4.))
                         .rounded(px(3.))
-                        .bg(ui.subtle)
+                        .bg(ui.surface_hover_color)
                         .text_size(px(9.))
-                        .text_color(ui.accent)
+                        .text_color(ui.accent_color)
                         .child(search_hits_label(count))
                         .into_any_element()
                 })
@@ -1912,7 +1898,7 @@ impl Pane {
                 .h_full()
                 .gap(px(HEADER_GAP))
                 .overflow_x_hidden()
-                .text_color(ui.muted)
+                .text_color(ui.text_muted_color)
                 .on_click(cx.listener(|this, _e: &ClickEvent, window, cx| {
                     this.focus_handle(cx).focus(window, cx);
                     cx.notify();
@@ -1997,7 +1983,7 @@ impl Pane {
     fn render_new_tab_menu(
         &self,
         pane_id: u64,
-        ui: crate::theme::UiColors,
+        ui: crate::theme::ColorPalette,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let presets = self.new_tab_menu.as_ref()?;
@@ -2171,7 +2157,11 @@ impl Pane {
             } else {
                 (None, Some(rail_hover))
             };
-            let text = if active { ui.text } else { ui.muted };
+            let text = if active {
+                ui.text_color
+            } else {
+                ui.text_muted_color
+            };
             let text = if self.dimmed() {
                 text.opacity(UNFOCUSED_PANE_TITLE_ALPHA)
             } else {
@@ -2248,19 +2238,21 @@ impl Pane {
                         .debug_selector(move || format!("pane-tab-badge-{index}"))
                         .child(tab_badge(terminal.read(cx).terminal.detected_agent))
                         .into_any_element(),
-                    (true, _) => unified_tab_icon(surface.kind_icon(), ui.muted),
+                    (true, _) => unified_tab_icon(surface.kind_icon(), ui.text_muted_color),
                     (false, _) => svg()
                         .size(px(TAB_ICON_SIZE))
                         .flex_none()
                         .path(surface.kind_icon())
-                        .text_color(ui.muted)
+                        .text_color(ui.text_muted_color)
                         .into_any_element(),
                 })
                 .children(fit.label.then(|| {
                     if unified {
                         unified_tab_label(text)
                             .when(!active, |label| {
-                                label.group_hover(group.clone(), |style| style.text_color(ui.text))
+                                label.group_hover(group.clone(), |style| {
+                                    style.text_color(ui.text_color)
+                                })
                             })
                             .child(title.clone())
                     } else {
@@ -2273,7 +2265,7 @@ impl Pane {
                             .child(label)
                     }
                 }))
-                .children((fit.label && sandboxed).then(|| sandbox_tab_marker(ui.muted)))
+                .children((fit.label && sandboxed).then(|| sandbox_tab_marker(ui.text_muted_color)))
                 .children(fit.label.then(|| {
                     tab_close_button(
                         SharedString::from(format!("pane-{pane_id}-tab-close-{index}")),
@@ -2297,7 +2289,7 @@ impl Pane {
                                 TAB_CLOSE_GLYPH_SIZE
                             }))
                             .flex_none()
-                            .text_color(ui.muted),
+                            .text_color(ui.text_muted_color),
                     )
                 }));
             strip = strip.child(chip);
@@ -2306,7 +2298,7 @@ impl Pane {
         let fade_color = if let Some(background) = unified_background {
             background
         } else {
-            pane_card_background(&crate::theme::active_theme(), self.backdrop, true)
+            pane_card_background(&crate::theme::active_palette(), self.backdrop, true)
         };
         let fades = tab_strip_fades(self.tab_scroll.clone(), fade_color);
 
@@ -2356,7 +2348,7 @@ impl Pane {
                         .path("icons/dock-pane.svg")
                         .size(px(20.))
                         .flex_none()
-                        .text_color(ui.muted),
+                        .text_color(ui.text_muted_color),
                 ),
             );
         }
@@ -2428,7 +2420,7 @@ impl Pane {
                             ACTION_ICON_SIZE
                         }))
                         .flex_none()
-                        .text_color(ui.muted),
+                        .text_color(ui.text_muted_color),
                 );
             bar = bar.child(
                 div()
@@ -2450,7 +2442,7 @@ impl Pane {
                         .when(self.dimmed(), |element| {
                             hide_until_hover(element, &content_group)
                         })
-                        .bg(ui.border)
+                        .bg(ui.divider_color)
                 }))
                 .child(div().h_full().flex_none().child(self.render_header(
                     fit.actions,
@@ -2576,7 +2568,7 @@ impl Render for Pane {
             }
             PaneSurface::Markdown(m) => m.clone().into_any_element(),
         };
-        let theme = crate::theme::active_theme();
+        let theme = crate::theme::active_palette();
         let card_background = pane_card_background(&theme, self.backdrop, terminal_selected);
 
         let dim_target = if self.dimmed() {
@@ -2636,7 +2628,7 @@ impl Render for Pane {
         ));
 
         let overlay_blue = Hsla::from(rgb(DROP_OVERLAY_BLUE));
-        let swap_tint = pane_colors().text;
+        let swap_tint = pane_colors().text_color;
         let session_veil = div()
             .absolute()
             .inset_0()
@@ -2747,14 +2739,14 @@ impl Render for Pane {
             .child(overlay);
 
         let has_attention = self.attention;
-        let attention_color = pane_colors().vc_conflict;
+        let attention_color = pane_colors().conflict_color;
         self.sync_shimmer_clock(cx);
         let border_color = if has_attention {
             attention_color.opacity(0.7)
         } else if self.split_focus == SplitFocus::Focused && !self.zoomed {
-            pane_colors().text.opacity(FOCUSED_PANE_BORDER_ALPHA)
+            pane_colors().text_color.opacity(FOCUSED_PANE_BORDER_ALPHA)
         } else {
-            pane_colors().border
+            pane_colors().divider_color
         };
         div()
             .flex()
@@ -3471,7 +3463,7 @@ mod tests {
     #[test]
     fn the_backdrop_reaches_only_terminal_cards() {
         use crate::window_chrome::veil::{Backdrop, BlurSupport};
-        let theme = crate::theme::paneflow_dark();
+        let theme = crate::theme::default_dark();
 
         for backdrop in [
             Backdrop::THEMED,
@@ -3492,8 +3484,8 @@ mod tests {
     #[test]
     fn a_blurred_terminal_card_shades_toward_the_theme() {
         use crate::window_chrome::veil::BlurSupport;
-        let dark = crate::theme::paneflow_dark();
-        let light = crate::theme::paneflow_light();
+        let dark = crate::theme::default_dark();
+        let light = crate::theme::default_light();
 
         assert_eq!(
             pane_card_background(&dark, blended(BlurSupport::Full), true),
@@ -3508,10 +3500,7 @@ mod tests {
     #[test]
     fn an_unblurred_terminal_card_is_opaque() {
         use crate::window_chrome::veil::BlurSupport;
-        for theme in [
-            crate::theme::paneflow_dark(),
-            crate::theme::paneflow_light(),
-        ] {
+        for theme in [crate::theme::default_dark(), crate::theme::default_light()] {
             assert_eq!(
                 pane_card_background(&theme, blended(BlurSupport::None), true),
                 theme.background
@@ -3623,7 +3612,7 @@ mod tests {
 
     #[test]
     fn a_translucent_linux_card_strokes_its_border_on_the_fill_geometry() {
-        let theme = crate::theme::paneflow_dark();
+        let theme = crate::theme::default_dark();
 
         assert!(!card_paints_quads(theme.background));
         #[cfg(target_os = "linux")]

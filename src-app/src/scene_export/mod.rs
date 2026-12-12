@@ -135,7 +135,7 @@ fn export(
         recorder.renderer_factory(device),
     );
     cx.update(|cx| {
-        crate::theme::set_active_theme(Some("Tailwind Dark"));
+        crate::theme::set_active_theme(Some("Default Dark"));
         crate::window_state::record_agents_section(crate::window_state::AgentsSectionState {
             height: None,
             collapsed: true,

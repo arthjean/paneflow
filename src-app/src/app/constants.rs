@@ -149,7 +149,7 @@ pub(crate) fn sidebar_tab_active_background() -> Hsla {
 
 pub(crate) fn sidebar_menu_background(
     style: paneflow_config::schema::BackgroundStyle,
-    ui: crate::theme::UiColors,
+    ui: crate::theme::ColorPalette,
 ) -> Hsla {
     if style != paneflow_config::schema::BackgroundStyle::Themed {
         sidebar_tab_fill(
@@ -162,7 +162,7 @@ pub(crate) fn sidebar_menu_background(
 }
 
 pub(crate) fn sidebar_filter_icon_color() -> Hsla {
-    gpui::rgb(if crate::theme::active_theme().background.l > 0.5 {
+    gpui::rgb(if crate::theme::active_palette().background.l > 0.5 {
         0x000000
     } else {
         0xffffff
@@ -171,7 +171,7 @@ pub(crate) fn sidebar_filter_icon_color() -> Hsla {
 }
 
 pub(crate) fn sidebar_needs_input_color() -> Hsla {
-    gpui::rgb(if crate::theme::active_theme().background.l > 0.5 {
+    gpui::rgb(if crate::theme::active_palette().background.l > 0.5 {
         0x92400e
     } else {
         0xfbbf24
@@ -180,7 +180,7 @@ pub(crate) fn sidebar_needs_input_color() -> Hsla {
 }
 
 pub(crate) fn sidebar_finished_color() -> Hsla {
-    gpui::rgb(if crate::theme::active_theme().background.l > 0.5 {
+    gpui::rgb(if crate::theme::active_palette().background.l > 0.5 {
         0x0369a1
     } else {
         0x83c3ff
@@ -189,7 +189,7 @@ pub(crate) fn sidebar_finished_color() -> Hsla {
 }
 
 pub(crate) fn filter_match_color() -> Hsla {
-    gpui::rgb(if crate::theme::active_theme().background.l > 0.5 {
+    gpui::rgb(if crate::theme::active_palette().background.l > 0.5 {
         0x0550ae
     } else {
         0x5aa6ff
@@ -200,7 +200,7 @@ pub(crate) fn filter_match_color() -> Hsla {
 const STAR_BANNER_BLUE: u32 = 0x1a6ff6;
 
 pub(crate) fn star_banner_wash() -> gpui::Background {
-    let (lead, tail) = if crate::theme::active_theme().background.l > 0.5 {
+    let (lead, tail) = if crate::theme::active_palette().background.l > 0.5 {
         (0.16, 0.04)
     } else {
         (0.30, 0.07)
@@ -215,7 +215,7 @@ pub(crate) fn star_banner_wash() -> gpui::Background {
 }
 
 pub(crate) fn star_banner_glyph_color() -> Hsla {
-    gpui::rgb(if crate::theme::active_theme().background.l > 0.5 {
+    gpui::rgb(if crate::theme::active_palette().background.l > 0.5 {
         STAR_BANNER_BLUE
     } else {
         0x8fb8ff
@@ -236,9 +236,9 @@ fn sidebar_tab_background(opacity: f32) -> Hsla {
 }
 
 fn sidebar_tab_fill(opacity: f32, backdrop: crate::window_chrome::veil::Backdrop) -> Hsla {
-    let theme = crate::theme::active_theme();
-    let tint = crate::theme::ui_colors_with(&theme).text.opacity(opacity);
-    backdrop.tint_over_shell(tint, theme.title_bar_background)
+    let theme = crate::theme::active_palette();
+    let tint = theme.overlay_tint_color.opacity(opacity);
+    backdrop.tint_over_shell(tint, theme.title_bar_color)
 }
 
 pub(crate) const TOAST_ENTER_MS: u64 = 180;
@@ -281,7 +281,7 @@ mod material_tests {
 
     #[test]
     fn a_sidebar_menu_over_a_translucent_window_hides_the_rows_beneath_it() {
-        let ui = crate::theme::ui_colors_with(&crate::theme::active_theme());
+        let ui = crate::theme::active_palette();
         let fill = sidebar_menu_background(paneflow_config::schema::BackgroundStyle::Blended, ui);
 
         assert_eq!(
@@ -402,10 +402,8 @@ mod material_tests {
 
     #[test]
     fn sidebar_tabs_preblend_their_tint_only_over_an_opaque_shell() {
-        let theme = crate::theme::active_theme();
-        let tint = crate::theme::ui_colors_with(&theme)
-            .text
-            .opacity(SIDEBAR_TAB_ACTIVE_OPACITY);
+        let theme = crate::theme::active_palette();
+        let tint = theme.overlay_tint_color.opacity(SIDEBAR_TAB_ACTIVE_OPACITY);
 
         assert_eq!(
             sidebar_tab_fill(SIDEBAR_TAB_ACTIVE_OPACITY, blended(BlurSupport::Full)),
@@ -413,7 +411,7 @@ mod material_tests {
         );
         assert_eq!(
             sidebar_tab_fill(SIDEBAR_TAB_ACTIVE_OPACITY, Backdrop::THEMED),
-            opaque(theme.title_bar_background).blend(tint)
+            opaque(theme.title_bar_color).blend(tint)
         );
     }
 }

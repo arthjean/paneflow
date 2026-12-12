@@ -605,7 +605,7 @@ impl Render for MarkdownView {
 
         let bar = crate::widgets::scrollbar::render(
             &self.scroll_handle,
-            crate::theme::ui_colors(),
+            crate::theme::active_palette(),
             None,
             "markdown-scrollbar-track",
             "markdown-scrollbar-thumb",

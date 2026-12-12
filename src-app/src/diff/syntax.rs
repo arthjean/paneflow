@@ -1,6 +1,6 @@
 use gpui::Hsla;
 
-use crate::theme::{SyntaxPalette, TerminalTheme};
+use crate::theme::{ColorPalette, SyntaxPalette};
 
 fn cap_has(name: &str, p: &str) -> bool {
     name == p || (name.starts_with(p) && name.as_bytes().get(p.len()) == Some(&b'.'))
@@ -11,7 +11,7 @@ pub struct DiffSyntax {
 }
 
 impl DiffSyntax {
-    pub fn from_theme(t: &TerminalTheme) -> Self {
+    pub fn from_theme(t: &ColorPalette) -> Self {
         Self { palette: t.syntax }
     }
 
@@ -104,11 +104,11 @@ impl DiffSyntax {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::theme::paneflow_dark;
+    use crate::theme::default_dark;
 
     #[test]
     fn keyword_and_string_map_to_distinct_palette_hues() {
-        let syn = DiffSyntax::from_theme(&paneflow_dark());
+        let syn = DiffSyntax::from_theme(&default_dark());
         let kw = syn.color_for_capture("keyword.control").unwrap();
         let st = syn.color_for_capture("string").unwrap();
         assert_ne!(kw, st);
@@ -117,7 +117,7 @@ mod tests {
 
     #[test]
     fn dotted_capture_falls_back_to_longest_prefix() {
-        let syn = DiffSyntax::from_theme(&paneflow_dark());
+        let syn = DiffSyntax::from_theme(&default_dark());
         let func = syn.color_for_capture("function").unwrap();
         assert_eq!(syn.color_for_capture("function.method"), Some(func));
         assert_eq!(syn.color_for_capture("function.method.call"), Some(func));
@@ -125,7 +125,7 @@ mod tests {
 
     #[test]
     fn operators_punctuation_variables_now_colored() {
-        let syn = DiffSyntax::from_theme(&paneflow_dark());
+        let syn = DiffSyntax::from_theme(&default_dark());
         assert!(syn.color_for_capture("operator").is_some());
         assert!(syn.color_for_capture("punctuation").is_some());
         assert!(syn.color_for_capture("punctuation.bracket").is_some());
@@ -134,7 +134,7 @@ mod tests {
 
     #[test]
     fn exact_builtin_arms_win_over_their_prefix() {
-        let syn = DiffSyntax::from_theme(&paneflow_dark());
+        let syn = DiffSyntax::from_theme(&default_dark());
         let var = syn.color_for_capture("variable").unwrap();
         let var_builtin = syn.color_for_capture("variable.builtin").unwrap();
         assert_ne!(var, var_builtin);
@@ -150,7 +150,7 @@ mod tests {
 
     #[test]
     fn property_and_variable_resolve_to_distinct_colors() {
-        let syn = DiffSyntax::from_theme(&paneflow_dark());
+        let syn = DiffSyntax::from_theme(&default_dark());
         let property = syn.color_for_capture("property").unwrap();
         let variable = syn.color_for_capture("variable").unwrap();
         assert_ne!(property, variable);
@@ -158,7 +158,7 @@ mod tests {
 
     #[test]
     fn unknown_capture_inherits_default_without_panic() {
-        let syn = DiffSyntax::from_theme(&paneflow_dark());
+        let syn = DiffSyntax::from_theme(&default_dark());
         assert_eq!(syn.color_for_capture("none"), None);
         assert_eq!(syn.color_for_capture("embedded"), None);
         assert_eq!(syn.color_for_capture("hint"), None);
@@ -167,7 +167,7 @@ mod tests {
 
     #[test]
     fn every_vendored_capture_has_an_explicit_palette_role() {
-        let mut palette = paneflow_dark().syntax;
+        let mut palette = default_dark().syntax;
         palette.comment = gpui::hsla(0.0 / 32.0, 0.5, 0.5, 1.0);
         palette.comment_doc = gpui::hsla(1.0 / 32.0, 0.5, 0.5, 1.0);
         palette.keyword = gpui::hsla(2.0 / 32.0, 0.5, 0.5, 1.0);
@@ -327,15 +327,15 @@ mod tests {
         }
     }
 
-    fn assert_neutral_roles(theme: TerminalTheme) {
-        let ui = crate::theme::ui_colors_with(&theme);
+    fn assert_neutral_roles(theme: ColorPalette) {
+        let ui = theme;
         let palette = theme.syntax;
-        assert_eq!(palette.variable, ui.text);
-        assert_eq!(palette.namespace, ui.text);
-        assert!(palette.punctuation == ui.text || palette.punctuation == ui.muted);
+        assert_eq!(palette.variable, ui.text_color);
+        assert_eq!(palette.namespace, ui.text_color);
+        assert!(palette.punctuation == ui.text_color || palette.punctuation == ui.text_muted_color);
         assert_eq!(palette.constructor, palette.function);
         assert_ne!(palette.variable_builtin, palette.variable);
-        assert_ne!(palette.operator, ui.text);
+        assert_ne!(palette.operator, ui.text_color);
         let syntax = DiffSyntax::from_theme(&theme);
         assert_eq!(
             syntax.color_for_capture("variable.special"),
@@ -349,35 +349,17 @@ mod tests {
 
     #[test]
     fn catppuccin_mocha_uses_neutral_roles() {
-        assert_neutral_roles(crate::theme::paneflow_dark());
+        assert_neutral_roles(crate::theme::default_dark());
     }
     #[test]
     fn catppuccin_latte_uses_neutral_roles() {
-        assert_neutral_roles(crate::theme::paneflow_light());
+        assert_neutral_roles(crate::theme::default_light());
     }
     #[test]
-    fn vercel_dark_uses_neutral_roles() {
-        assert_neutral_roles(crate::theme::vercel_dark());
-    }
-    #[test]
-    fn vercel_light_uses_neutral_roles() {
-        assert_neutral_roles(crate::theme::vercel_light());
-    }
-    #[test]
-    fn claude_dark_uses_neutral_roles() {
-        assert_neutral_roles(crate::theme::claude_dark());
-    }
-    #[test]
-    fn claude_light_uses_neutral_roles() {
-        assert_neutral_roles(crate::theme::claude_light());
-    }
-    #[test]
-    fn cursor_dark_uses_neutral_roles() {
-        assert_neutral_roles(crate::theme::cursor_dark());
-    }
-    #[test]
-    fn cursor_light_uses_neutral_roles() {
-        assert_neutral_roles(crate::theme::cursor_light());
+    fn every_rex_palette_uses_neutral_roles() {
+        for palette in crate::theme::palettes() {
+            assert_neutral_roles(*palette);
+        }
     }
 
     const UNCOLORED_LEXER_TOKENS: &[&str] = &[
@@ -399,7 +381,7 @@ mod tests {
 
     #[test]
     fn every_lexer_token_type_gets_a_palette_color_or_is_listed_as_uncolored() {
-        let syn = DiffSyntax::from_theme(&paneflow_dark());
+        let syn = DiffSyntax::from_theme(&default_dark());
         for name in paneflow_highlights::token_types() {
             assert_eq!(
                 syn.color_for_capture(name).is_none(),

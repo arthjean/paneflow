@@ -412,7 +412,7 @@ impl CodeView {
         let document = super::load::build_document(path.clone(), text, false);
         let mut highlighter = CodeHighlighter::new(
             &document,
-            DiffSyntax::from_theme(&crate::theme::active_theme()),
+            DiffSyntax::from_theme(&crate::theme::active_palette()),
         );
         highlighter.parse_initial_blocking(&document);
         let focus = cx.focus_handle();
@@ -971,7 +971,7 @@ impl CodeView {
             return;
         }
         self.theme_generation = generation;
-        let syntax = DiffSyntax::from_theme(&crate::theme::active_theme());
+        let syntax = DiffSyntax::from_theme(&crate::theme::active_palette());
         if let Some((_, hl)) = self.state.editable() {
             hl.set_syntax(syntax);
         }
@@ -1072,7 +1072,7 @@ mod tests {
             let document = build_document(path.clone(), text, false);
             let mut highlighter = CodeHighlighter::new(
                 &document,
-                DiffSyntax::from_theme(&crate::theme::paneflow_dark()),
+                DiffSyntax::from_theme(&crate::theme::default_dark()),
             );
             highlighter.parse_initial_blocking(&document);
             CodeLoadState::Ready(Box::new(LoadedCode {
@@ -1283,7 +1283,7 @@ mod tests {
         let document = build_document(path.clone(), text, read_only_on_disk);
         let mut highlighter = CodeHighlighter::new(
             &document,
-            DiffSyntax::from_theme(&crate::theme::paneflow_dark()),
+            DiffSyntax::from_theme(&crate::theme::default_dark()),
         );
         highlighter.parse_initial_blocking(&document);
         let stamp = FileStamp::read(&path);
@@ -1311,7 +1311,7 @@ mod tests {
         std::fs::write(&path, "fn main() {\n    let value = 1;\n}\n").expect("seed");
         let opened = super::super::load::open_blocking(
             &path,
-            DiffSyntax::from_theme(&crate::theme::paneflow_dark()),
+            DiffSyntax::from_theme(&crate::theme::default_dark()),
         )
         .expect("open");
         assert!(
@@ -1357,7 +1357,7 @@ mod tests {
         let document = build_document(path.clone(), text, false);
         let highlighter = CodeHighlighter::new(
             &document,
-            DiffSyntax::from_theme(&crate::theme::paneflow_dark()),
+            DiffSyntax::from_theme(&crate::theme::default_dark()),
         );
         let state = CodeLoadState::Ready(Box::new(LoadedCode {
             document,
@@ -1387,7 +1387,7 @@ mod tests {
         crate::app::diff_dock::code::lexical::set_disabled_for_test(true);
         let (view, cx) = view(cx, "fn main() {\n    let value = 1;\n}\n");
         crate::app::diff_dock::code::lexical::set_disabled_for_test(false);
-        let ui = crate::theme::ui_colors();
+        let ui = crate::theme::active_palette();
 
         let before = view.update(cx, |view, cx| view.banners(ui, cx).len());
 
@@ -1395,7 +1395,7 @@ mod tests {
             let (doc, highlighter) = view.state.editable().expect("ready");
             let mut fresh = CodeHighlighter::layer2_only(
                 doc,
-                DiffSyntax::from_theme(&crate::theme::paneflow_dark()),
+                DiffSyntax::from_theme(&crate::theme::default_dark()),
             );
             let expired = fresh
                 .initial_parse(doc)

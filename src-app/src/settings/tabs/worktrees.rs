@@ -22,7 +22,7 @@ const REMOVE_ICON: &str = "icons/settings/remove-01.svg";
 
 impl PaneFlowApp {
     pub(crate) fn render_worktrees_heading(&self, title: Div) -> AnyElement {
-        let ink = Ink::of(crate::theme::ui_colors());
+        let ink = Ink::of(crate::theme::active_palette());
         div()
             .flex()
             .flex_col()
@@ -35,7 +35,7 @@ impl PaneFlowApp {
     }
 
     pub(crate) fn render_worktrees_content(&self, cx: &mut Context<Self>) -> AnyElement {
-        let ink = Ink::of(crate::theme::ui_colors());
+        let ink = Ink::of(crate::theme::active_palette());
         let mut first = true;
         div()
             .flex()

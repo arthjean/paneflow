@@ -521,7 +521,7 @@ pub(crate) fn render_window_button(
             }
         });
 
-    let ui = crate::theme::ui_colors();
+    let ui = crate::theme::active_palette();
     let (resting_bg, hover_bg, pressed_bg, hover_text) = if is_windows && is_close {
         let red = Hsla::from(gpui::rgb(0xc42b1c));
         (
@@ -536,14 +536,14 @@ pub(crate) fn render_window_button(
             hover.opacity(0.0),
             hover,
             crate::app::constants::sidebar_tab_active_background(),
-            ui.text,
+            ui.text_color,
         )
     } else {
         (
-            ui.text.opacity(0.08),
-            ui.text.opacity(0.16),
-            ui.text.opacity(0.24),
-            ui.text,
+            ui.text_color.opacity(0.08),
+            ui.text_color.opacity(0.16),
+            ui.text_color.opacity(0.24),
+            ui.text_color,
         )
     };
 
@@ -556,9 +556,9 @@ pub(crate) fn render_window_button(
             btn.font(windows_caption_font())
                 .text_size(WINDOWS_CAPTION_GLYPH_SIZE)
         })
-        .text_color(ui.text)
+        .text_color(ui.text_color)
         .animated_hover_element(move |button_element, delta| {
-            let color = lerp_color(ui.text, hover_text, delta);
+            let color = lerp_color(ui.text_color, hover_text, delta);
             button_element
                 .style()
                 .bg(lerp_color(resting_bg, hover_bg, delta))

@@ -35,7 +35,7 @@ pub struct DragPreview {
 
 impl Render for DragPreview {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        let ui = crate::theme::ui_colors();
+        let ui = crate::theme::active_palette();
         div()
             .flex()
             .flex_row()
@@ -44,19 +44,19 @@ impl Render for DragPreview {
             .px(px(10.))
             .py(px(5.))
             .rounded(px(6.))
-            .bg(ui.overlay)
+            .bg(ui.chrome_color)
             .border_1()
-            .border_color(ui.border)
+            .border_color(ui.divider_color)
             .shadow_lg()
             .text_size(px(13.))
             .font_weight(FontWeight::MEDIUM)
-            .text_color(ui.text)
+            .text_color(ui.text_color)
             .child(
                 svg()
                     .size(px(12.))
                     .flex_none()
                     .path(self.icon.clone())
-                    .text_color(ui.muted),
+                    .text_color(ui.text_muted_color),
             )
             .child(self.title.clone())
     }

@@ -48,16 +48,16 @@ impl FilesSidebar {
         }
     }
 
-    fn files_toolbar(&self, ui: crate::theme::UiColors, cx: &mut Context<Self>) -> AnyElement {
+    fn files_toolbar(&self, ui: crate::theme::ColorPalette, cx: &mut Context<Self>) -> AnyElement {
         let is_empty = self.filter_input.read(cx).value().is_empty();
         let refresh_icon = if self.refreshing {
-            crate::ui_primitives::spinning_icon(REFRESH_ICON, px(TOOL_ICON), ui.muted)
+            crate::ui_primitives::spinning_icon(REFRESH_ICON, px(TOOL_ICON), ui.text_muted_color)
         } else {
             gpui::svg()
                 .path(REFRESH_ICON)
                 .size(px(TOOL_ICON))
                 .flex_none()
-                .text_color(ui.muted)
+                .text_color(ui.text_muted_color)
                 .into_any_element()
         };
         let refresh = tool_button("files-tree-refresh", REFRESH_LABEL, refresh_icon).on_press(
@@ -81,8 +81,8 @@ impl FilesSidebar {
         .px(px(8.))
         .rounded(px(8.))
         .border_1()
-        .border_color(ui.border)
-        .bg(ui.text.opacity(0.025))
+        .border_color(ui.divider_color)
+        .bg(ui.overlay_tint_color.opacity(0.025))
         .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
             if ev.keystroke.key.as_str() == "escape" && this.clear_files_filter(window, cx) {
                 cx.stop_propagation();
@@ -99,7 +99,7 @@ impl FilesSidebar {
             })
             .size(px(TOOL_ICON))
             .flex_none()
-            .text_color(ui.muted);
+            .text_color(ui.text_muted_color);
         let expand =
             tool_button(
                 "files-tree-expand-all",
@@ -123,7 +123,7 @@ impl FilesSidebar {
             .into_any_element()
     }
 
-    fn files_notice(&self, ui: crate::theme::UiColors) -> Option<AnyElement> {
+    fn files_notice(&self, ui: crate::theme::ColorPalette) -> Option<AnyElement> {
         (!self.query.is_empty() && self.search.truncated && !self.search.pending).then(|| {
             let notice = div()
                 .id("files-search-truncated")
@@ -131,7 +131,7 @@ impl FilesSidebar {
                 .px(px(12.))
                 .py(px(4.))
                 .text_size(px(12.))
-                .text_color(ui.muted)
+                .text_color(ui.text_muted_color)
                 .child(MORE_MATCHES);
             #[cfg(test)]
             let notice = notice.debug_selector(|| "files-search-truncated".into());
@@ -141,7 +141,7 @@ impl FilesSidebar {
 
     fn files_unreadable_body(
         &self,
-        ui: crate::theme::UiColors,
+        ui: crate::theme::ColorPalette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let retry = div()
@@ -153,11 +153,11 @@ impl FilesSidebar {
             .items_center()
             .rounded(px(6.))
             .border_1()
-            .border_color(ui.border)
+            .border_color(ui.divider_color)
             .cursor(CursorStyle::PointingHand)
-            .hover(|style| style.bg(ui.subtle))
+            .hover(|style| style.bg(ui.surface_hover_color))
             .text_size(crate::ui_primitives::BODY)
-            .text_color(ui.text)
+            .text_color(ui.text_color)
             .accessible_control(gpui::accesskit::Role::Button, "Retry")
             .on_activate(cx.listener(|this, _: &ClickEvent, _window, cx| {
                 this.retry(cx);
@@ -173,7 +173,7 @@ impl FilesSidebar {
             .gap(px(8.))
             .p(px(14.))
             .text_size(px(12.))
-            .text_color(ui.muted)
+            .text_color(ui.text_muted_color)
             .child("Unable to load folder.")
             .child(retry)
             .into_any_element()
@@ -193,7 +193,11 @@ impl FilesSidebar {
         }
     }
 
-    fn files_sidebar_body(&self, ui: crate::theme::UiColors, cx: &mut Context<Self>) -> AnyElement {
+    fn files_sidebar_body(
+        &self,
+        ui: crate::theme::ColorPalette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         if self.model.root_unreadable() {
             return self.files_unreadable_body(ui, cx);
         }
@@ -202,7 +206,7 @@ impl FilesSidebar {
                 .flex_1()
                 .p(px(14.))
                 .text_size(px(12.))
-                .text_color(ui.muted)
+                .text_color(ui.text_muted_color)
                 .child(self.empty_message());
             #[cfg(test)]
             let message = message.debug_selector(|| "files-sidebar-message".into());
@@ -239,7 +243,7 @@ impl Render for FilesSidebar {
             self.render_count += 1;
         }
         self.smooth.settle(&self.scroll, window);
-        let ui = crate::theme::ui_colors();
+        let ui = crate::theme::active_palette();
         let notice = self.files_notice(ui);
         div()
             .id("files-sidebar")

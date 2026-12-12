@@ -428,7 +428,7 @@ pub(crate) fn run() {
                     if crate::app::constants::windows_supports_system_backdrop() {
                         crate::window_chrome::backdrop::apply_system_backdrop(
                             window,
-                            crate::theme::active_theme().background.l > 0.5,
+                            crate::theme::active_palette().background.l > 0.5,
                             crate::window_chrome::frame_backdrop(&config, window).is_blended(),
                         );
                     }

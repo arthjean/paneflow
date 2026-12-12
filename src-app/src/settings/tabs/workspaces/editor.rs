@@ -50,7 +50,7 @@ impl PaneFlowApp {
     pub(super) fn render_workspace_template_detail(
         &self,
         idx: usize,
-        ui: crate::theme::UiColors,
+        ui: crate::theme::ColorPalette,
         ink: Ink,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -89,7 +89,7 @@ impl PaneFlowApp {
     fn render_template_identity(
         &self,
         workspace: &WorkspaceDefinition,
-        ui: crate::theme::UiColors,
+        ui: crate::theme::ColorPalette,
         ink: Ink,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -108,7 +108,7 @@ impl PaneFlowApp {
         )
         .text_size(TITLE)
         .font_weight(gpui::FontWeight::MEDIUM)
-        .text_color(ui.text)
+        .text_color(ui.text_color)
         .cursor(CursorStyle::IBeam)
         .aria_label("Template name")
         .child(self.workspace_template_name_input.clone());
@@ -185,7 +185,7 @@ impl PaneFlowApp {
         workspace: &WorkspaceDefinition,
         panes: &[SurfaceDefinition],
         selected_pane: usize,
-        ui: crate::theme::UiColors,
+        ui: crate::theme::ColorPalette,
         ink: Ink,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -212,7 +212,7 @@ impl PaneFlowApp {
                 .items_center()
                 .justify_center()
                 .rounded(px(TILE_RADIUS))
-                .bg(with_alpha(ui.text, TILE_FILL))
+                .bg(with_alpha(ui.overlay_tint_color, TILE_FILL))
                 .text_size(px(kit::SIZE_MD))
                 .text_color(ink.tertiary)
                 .child("Add a pane to start the layout.")
@@ -248,7 +248,7 @@ impl PaneFlowApp {
         node: &LayoutNode,
         height: f32,
         cursor: &mut CanvasCursor<'_>,
-        ui: crate::theme::UiColors,
+        ui: crate::theme::ColorPalette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         match node {
@@ -296,7 +296,7 @@ impl PaneFlowApp {
         pane: Option<&SurfaceDefinition>,
         selected: bool,
         upright: bool,
-        ui: crate::theme::UiColors,
+        ui: crate::theme::ColorPalette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let fallback = SurfaceDefinition::default();
@@ -307,7 +307,10 @@ impl PaneFlowApp {
         let (rest, hover) = if selected {
             (TILE_SELECTED_FILL, None)
         } else {
-            (TILE_FILL, Some(with_alpha(ui.text, TILE_HOVER)))
+            (
+                TILE_FILL,
+                Some(with_alpha(ui.overlay_tint_color, TILE_HOVER)),
+            )
         };
         let text_align = |line: gpui::Div| {
             if upright { line.text_center() } else { line }
@@ -329,7 +332,7 @@ impl PaneFlowApp {
                     .truncate()
                     .text_size(BODY)
                     .font_weight(gpui::FontWeight::MEDIUM)
-                    .text_color(ui.text)
+                    .text_color(ui.text_color)
                     .child(title.clone()),
             )
             .when_some(detail.clone(), |text, detail| {
@@ -337,7 +340,7 @@ impl PaneFlowApp {
                     text_align(div().w_full())
                         .truncate()
                         .text_size(LABEL_SM)
-                        .text_color(ui.muted)
+                        .text_color(ui.text_muted_color)
                         .child(detail),
                 )
             });
@@ -364,7 +367,7 @@ impl PaneFlowApp {
             frame,
             format!("workspace-pane-tile-{pane_idx}"),
             px(TILE_RADIUS),
-            Some(with_alpha(ui.text, rest)),
+            Some(with_alpha(ui.text_color, rest)),
             hover,
         )
         .role(gpui::accesskit::Role::RadioButton)
@@ -384,7 +387,7 @@ impl PaneFlowApp {
             tile.child(squircle_border(
                 px(TILE_RADIUS),
                 px(TILE_SELECTED_RING),
-                with_alpha(ui.text, SELECTED_RING_ALPHA),
+                with_alpha(ui.text_color, SELECTED_RING_ALPHA),
             ))
         })
         .child(pane_icon(
@@ -454,7 +457,7 @@ impl PaneFlowApp {
         &self,
         pane: &SurfaceDefinition,
         pane_idx: usize,
-        ui: crate::theme::UiColors,
+        ui: crate::theme::ColorPalette,
         ink: Ink,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -600,7 +603,7 @@ impl PaneFlowApp {
     fn render_agent_select(
         &self,
         pane: &SurfaceDefinition,
-        ui: crate::theme::UiColors,
+        ui: crate::theme::ColorPalette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let current = pane_agent(pane);
@@ -618,14 +621,14 @@ impl PaneFlowApp {
             }))
             .child(match current {
                 Some(agent) => agent_logo(agent, AGENT_OPTION_LOGO, ui),
-                None => glyph(AGENT_GLYPH, AGENT_OPTION_LOGO, ui.muted),
+                None => glyph(AGENT_GLYPH, AGENT_OPTION_LOGO, ui.text_muted_color),
             })
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .text_size(BODY)
-                    .text_color(ui.text)
+                    .text_color(ui.text_color)
                     .truncate()
                     .child(current.map_or("Choose an agent", |agent| agent.display_name())),
             )
@@ -657,7 +660,7 @@ impl PaneFlowApp {
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_color(ui.text)
+                            .text_color(ui.text_color)
                             .child(agent.display_name()),
                     ),
                     cx.listener(move |this, _: &(), _w, cx| {
@@ -777,7 +780,7 @@ impl PaneFlowApp {
         title: &'static str,
         description: &'static str,
         input: gpui::Entity<crate::widgets::text_input::TextInput>,
-        ui: crate::theme::UiColors,
+        ui: crate::theme::ColorPalette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         kit::row(

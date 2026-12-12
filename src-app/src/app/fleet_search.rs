@@ -271,7 +271,7 @@ impl PaneFlowApp {
     }
 
     pub(crate) fn render_fleet_search(&self, cx: &mut Context<Self>) -> AnyElement {
-        let ui = crate::theme::ui_colors();
+        let ui = crate::theme::active_palette();
         let Some(state) = &self.fleet_search else {
             return div().into_any_element();
         };
@@ -290,9 +290,9 @@ impl PaneFlowApp {
             .w(px(560.))
             .flex()
             .flex_col()
-            .bg(ui.overlay)
+            .bg(ui.chrome_color)
             .border_1()
-            .border_color(ui.border)
+            .border_color(ui.divider_color)
             .rounded(px(8.))
             .shadow_lg()
             .overflow_hidden()
@@ -305,12 +305,12 @@ impl PaneFlowApp {
                     .items_center()
                     .gap(px(8.))
                     .border_b_1()
-                    .border_color(ui.border)
+                    .border_color(ui.divider_color)
                     .child(
                         div()
                             .text_size(px(13.))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(ui.text)
+                            .text_color(ui.text_color)
                             .child("Fleet search"),
                     )
                     .child(
@@ -321,7 +321,7 @@ impl PaneFlowApp {
                             .whitespace_nowrap()
                             .text_ellipsis()
                             .text_size(px(12.))
-                            .text_color(ui.muted)
+                            .text_color(ui.text_muted_color)
                             .child(SharedString::from(state.query.clone())),
                     )
                     .when(state.regex, |d| {
@@ -330,9 +330,9 @@ impl PaneFlowApp {
                                 .flex_none()
                                 .px(px(4.))
                                 .rounded(px(3.))
-                                .bg(ui.subtle)
+                                .bg(ui.surface_hover_color)
                                 .text_size(px(10.))
-                                .text_color(ui.muted)
+                                .text_color(ui.text_muted_color)
                                 .child("regex"),
                         )
                     }),
@@ -344,7 +344,7 @@ impl PaneFlowApp {
                     .px(px(14.))
                     .py(px(14.))
                     .text_size(px(12.))
-                    .text_color(ui.muted)
+                    .text_color(ui.text_muted_color)
                     .child("Searching the fleet…"),
             );
         } else if let Some(err) = &state.error {
@@ -353,7 +353,7 @@ impl PaneFlowApp {
                     .px(px(14.))
                     .py(px(14.))
                     .text_size(px(12.))
-                    .text_color(ui.agent_error)
+                    .text_color(ui.danger_color)
                     .child(SharedString::from(err.clone())),
             );
         } else if state.results.is_empty() {
@@ -362,7 +362,7 @@ impl PaneFlowApp {
                     .px(px(14.))
                     .py(px(14.))
                     .text_size(px(12.))
-                    .text_color(ui.muted)
+                    .text_color(ui.text_muted_color)
                     .child("0 results across the fleet"),
             );
         } else {
@@ -370,9 +370,9 @@ impl PaneFlowApp {
                 let is_selected = idx == selected;
                 let sid = hit.surface_id;
                 let resting_background = if is_selected {
-                    ui.subtle
+                    ui.surface_hover_color
                 } else {
-                    ui.subtle.opacity(0.0)
+                    ui.surface_hover_color.opacity(0.0)
                 };
                 let row = div()
                     .id(SharedString::from(format!("fleet-row-{sid}")))
@@ -386,7 +386,11 @@ impl PaneFlowApp {
                     .bg(resting_background)
                     .cursor_pointer()
                     .animated_hover(move |style, delta| {
-                        style.bg(lerp_color(resting_background, ui.subtle, delta));
+                        style.bg(lerp_color(
+                            resting_background,
+                            ui.surface_hover_color,
+                            delta,
+                        ));
                     })
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_activate(cx.listener(move |this, _: &ClickEvent, window, cx| {
@@ -400,7 +404,7 @@ impl PaneFlowApp {
                             .overflow_x_hidden()
                             .whitespace_nowrap()
                             .text_ellipsis()
-                            .text_color(ui.text)
+                            .text_color(ui.text_color)
                             .font_weight(gpui::FontWeight::MEDIUM)
                             .child(SharedString::from(hit.surface_name.clone())),
                     )
@@ -409,7 +413,7 @@ impl PaneFlowApp {
                             .flex_none()
                             .max_w(px(140.))
                             .truncate()
-                            .text_color(ui.muted)
+                            .text_color(ui.text_muted_color)
                             .child(SharedString::from(hit.ws_title.clone())),
                     )
                     .child(
@@ -417,9 +421,9 @@ impl PaneFlowApp {
                             .flex_none()
                             .px(px(5.))
                             .rounded(px(4.))
-                            .bg(ui.subtle)
+                            .bg(ui.surface_hover_color)
                             .text_size(px(11.))
-                            .text_color(ui.accent)
+                            .text_color(ui.accent_color)
                             .child(format!("{}", hit.count)),
                     );
                 card = card.child(row);
@@ -429,9 +433,9 @@ impl PaneFlowApp {
                     .px(px(14.))
                     .py(px(8.))
                     .border_t_1()
-                    .border_color(ui.border)
+                    .border_color(ui.divider_color)
                     .text_size(px(10.))
-                    .text_color(ui.muted)
+                    .text_color(ui.text_muted_color)
                     .child(fleet_search_footer(state.total, state.results.len())),
             );
         }

@@ -31,9 +31,9 @@ pub(crate) const NATIVE_NOTIFICATIONS: SettingCopy = SettingCopy {
     title: "Native OS notifications",
     description: "Alert you when an agent needs attention or finishes while Paneflow is unfocused.",
 };
-pub(crate) const THEME_PRESET: SettingCopy = SettingCopy {
-    title: "Preset",
-    description: "Palette applied to the terminal grid and the app chrome.",
+pub(crate) const THEME_APPEARANCE: SettingCopy = SettingCopy {
+    title: "Appearance",
+    description: "Follow the system light or dark mode, or force one.",
 };
 pub(crate) const INTERFACE_STYLE: SettingCopy = SettingCopy {
     title: "Interface style",
@@ -172,8 +172,6 @@ pub(crate) const INJECTION_FENCE: SettingCopy = SettingCopy {
                   repo cannot hijack it.",
 };
 
-pub(crate) const THEME_MODES: &[&str] = &["System", "Light", "Dark"];
-
 const GENERAL_COPIES: &[&SettingCopy] = &[
     &DEFAULT_EDITOR,
     &DEFAULT_SHELL,
@@ -181,7 +179,7 @@ const GENERAL_COPIES: &[&SettingCopy] = &[
     &NATIVE_NOTIFICATIONS,
 ];
 const APPEARANCE_COPIES: &[&SettingCopy] = &[
-    &THEME_PRESET,
+    &THEME_APPEARANCE,
     &INTERFACE_STYLE,
     &WORKSPACE_ICON,
     &BACKGROUND_STYLE,

@@ -181,7 +181,7 @@ impl TerminalView {
 
     pub(super) fn render_conversation_banner(
         &self,
-        ui: crate::theme::UiColors,
+        ui: crate::theme::ColorPalette,
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
         let request = self.conversation.write_request.as_ref()?;
@@ -213,7 +213,7 @@ const BANNER_PANE_INSET: f32 = 16.0;
 
 pub(crate) fn write_request_banner(
     message: String,
-    ui: crate::theme::UiColors,
+    ui: crate::theme::ColorPalette,
     on_allow: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
     on_deny: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
 ) -> gpui::AnyElement {
@@ -240,7 +240,7 @@ pub(super) fn banner_button(
     id: &'static str,
     label: &'static str,
     tone: crate::settings::kit::Tone,
-    ui: crate::theme::UiColors,
+    ui: crate::theme::ColorPalette,
     on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
 ) -> gpui::Stateful<gpui::Div> {
     use crate::settings::components::KeyboardStopExt;
@@ -266,7 +266,7 @@ pub(super) fn banner_button(
 
 pub(super) fn banner_bar(
     message: String,
-    ui: crate::theme::UiColors,
+    ui: crate::theme::ColorPalette,
     buttons: Vec<gpui::Stateful<gpui::Div>>,
 ) -> gpui::Div {
     banner_row(
@@ -304,7 +304,7 @@ fn banner_row(text: gpui::Div, buttons: Vec<gpui::Stateful<gpui::Div>>) -> gpui:
         )
 }
 
-pub(super) fn banner_frame(bar: gpui::Div, ui: crate::theme::UiColors) -> gpui::AnyElement {
+pub(super) fn banner_frame(bar: gpui::Div, ui: crate::theme::ColorPalette) -> gpui::AnyElement {
     div()
         .absolute()
         .left(gpui::px(BANNER_PANE_INSET))

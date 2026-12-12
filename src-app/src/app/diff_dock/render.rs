@@ -17,14 +17,14 @@ use crate::ui_primitives::TooltipDelayExt;
 use crate::ui_primitives::{AccessibleControlExt, AnimatedHoverExt, ROW_RADIUS, squircle_skin};
 
 pub(super) fn dock_card_background(
-    theme: &crate::theme::TerminalTheme,
-    ui: crate::theme::UiColors,
+    theme: &crate::theme::ColorPalette,
+    ui: crate::theme::ColorPalette,
     backdrop: crate::window_chrome::veil::Backdrop,
 ) -> Hsla {
     if backdrop.is_blended() {
         crate::pane::pane_card_background(theme, backdrop, true)
     } else {
-        ui.base
+        ui.background
     }
 }
 
@@ -39,16 +39,16 @@ pub(super) fn dock_card_fill(
 pub(super) fn dock_card_border(
     frame: CardFrame,
     background: Hsla,
-    ui: crate::theme::UiColors,
+    ui: crate::theme::ColorPalette,
 ) -> AnyElement {
-    CardShape::from(frame).border(background, ui.border, true)
+    CardShape::from(frame).border(background, ui.divider_color, true)
 }
 
 pub(super) fn render_diff_resize_handle(
     width: f32,
     max_width: f32,
     frame: CardFrame,
-    ui: crate::theme::UiColors,
+    ui: crate::theme::ColorPalette,
     cx: &mut Context<PaneFlowApp>,
 ) -> AnyElement {
     let overlaps_the_grid = !matches!(frame, CardFrame::Card);
@@ -60,7 +60,10 @@ pub(super) fn render_diff_resize_handle(
         .bottom_0()
         .w(px(7.))
         .cursor(CursorStyle::ResizeLeftRight)
-        .animated_hover_bg(with_alpha(ui.text, 0.0), with_alpha(ui.text, 0.06))
+        .animated_hover_bg(
+            with_alpha(ui.overlay_tint_color, 0.0),
+            with_alpha(ui.overlay_tint_color, 0.06),
+        )
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |this, event: &MouseDownEvent, _w, cx| {
@@ -89,7 +92,7 @@ pub(super) fn render_diff_tab_strip(
     scroll: &gpui::ScrollHandle,
     strip_width: &std::rc::Rc<std::cell::Cell<f32>>,
     bar_edges: &std::rc::Rc<std::cell::Cell<(f32, f32)>>,
-    ui: crate::theme::UiColors,
+    ui: crate::theme::ColorPalette,
     cx: &mut Context<PaneFlowApp>,
 ) -> AnyElement {
     let chip_radius = CardShape::from(frame).tab_chip_radius();
@@ -177,7 +180,7 @@ pub(super) fn render_diff_tab_strip(
                         .path("icons/dock/add-01.svg")
                         .size(px(14.))
                         .flex_none()
-                        .text_color(ui.muted),
+                        .text_color(ui.text_muted_color),
                 )
                 .when(open, |trigger| {
                     trigger.child(render_diff_new_tab_menu(ui, can_reopen, cx))
@@ -194,7 +197,7 @@ pub(super) fn render_diff_tab_strip(
                     });
                 }
             }),
-            ui.muted,
+            ui.text_muted_color,
         ))
         .child(render_diff_header_icon_button(
             "diff-dock-maximize",
@@ -211,7 +214,7 @@ pub(super) fn render_diff_tab_strip(
             cx.listener(|this, _: &ClickEvent, window, cx| {
                 this.toggle_diff_dock_maximize(window, cx);
             }),
-            ui.muted,
+            ui.text_muted_color,
         ))
         .into_any_element()
 }
@@ -262,7 +265,7 @@ fn render_diff_tab(
     place: crate::pane::TabPlace,
     close_armed: bool,
     chip_radius: Option<Pixels>,
-    ui: crate::theme::UiColors,
+    ui: crate::theme::ColorPalette,
     cx: &mut Context<PaneFlowApp>,
 ) -> AnyElement {
     let file = match tab {
@@ -303,7 +306,11 @@ fn render_diff_tab(
     let dirty = file.as_ref().is_some_and(|(_, _, _, dirty, _)| *dirty);
     let index = place.index;
     let active = place.selected;
-    let text = if active { ui.text } else { ui.muted };
+    let text = if active {
+        ui.text_color
+    } else {
+        ui.text_muted_color
+    };
     let group = SharedString::from(format!("diff-dock-tab-{index}-group"));
     let icon_element = match tab {
         DiffDockTab::Changes => crate::pane::tile_tab_badge(CHANGES_BADGE, CHANGES_BADGE_DARK),
@@ -311,8 +318,8 @@ fn render_diff_tab(
         DiffDockTab::Terminal(terminal) => {
             crate::pane::tab_badge(terminal.read(cx).terminal.detected_agent)
         }
-        _ if icon_is_colored(icon) => file_icon_element(icon, px(16.), ui.muted),
-        _ => crate::pane::unified_tab_icon(icon, ui.muted),
+        _ if icon_is_colored(icon) => file_icon_element(icon, px(16.), ui.text_muted_color),
+        _ => crate::pane::unified_tab_icon(icon, ui.text_muted_color),
     };
 
     let glyph = px(crate::pane::UNIFIED_TAB_CLOSE_GLYPH_SIZE);
@@ -329,7 +336,7 @@ fn render_diff_tab(
                     .flex_none()
                     .size(px(7.))
                     .rounded_full()
-                    .bg(ui.vc_modified)
+                    .bg(ui.modified_color)
                     .group_hover(group.clone(), |style| style.invisible()),
             )
             .child(
@@ -340,7 +347,7 @@ fn render_diff_tab(
                     .invisible()
                     .group_hover(group.clone(), |style| style.visible())
                     .path("icons/dock/cancel-01.svg")
-                    .text_color(ui.muted),
+                    .text_color(ui.text_muted_color),
             )
             .into_any_element()
     } else {
@@ -348,7 +355,11 @@ fn render_diff_tab(
             .size(glyph)
             .flex_none()
             .path("icons/dock/cancel-01.svg")
-            .text_color(if close_armed { ui.vc_deleted } else { ui.muted })
+            .text_color(if close_armed {
+                ui.deleted_color
+            } else {
+                ui.text_muted_color
+            })
             .into_any_element()
     };
 
@@ -382,7 +393,7 @@ fn render_diff_tab(
             crate::pane::unified_tab_label(text)
                 .debug_selector(move || format!("diff-dock-tab-label-{index}"))
                 .when(!active, |label| {
-                    label.group_hover(group.clone(), |style| style.text_color(ui.text))
+                    label.group_hover(group.clone(), |style| style.text_color(ui.text_color))
                 })
                 .child(label),
         )
@@ -460,7 +471,7 @@ pub(super) fn render_diff_file_header(
     position: Option<(usize, usize)>,
     controls: Option<AnyElement>,
     tree_toggle: Option<AnyElement>,
-    ui: crate::theme::UiColors,
+    ui: crate::theme::ColorPalette,
 ) -> AnyElement {
     div()
         .debug_selector(|| "diff-dock-file-header".into())
@@ -472,14 +483,14 @@ pub(super) fn render_diff_file_header(
         .gap(px(6.))
         .pr(px(8.))
         .border_b_1()
-        .border_color(ui.border)
+        .border_color(ui.divider_color)
         .child(crumbs)
         .children(position.map(|(line, column)| {
             div()
                 .flex_none()
                 .whitespace_nowrap()
                 .text_size(crate::ui_primitives::BODY)
-                .text_color(ui.muted)
+                .text_color(ui.text_muted_color)
                 .child(format!("Ln {line}, Col {column}"))
         }))
         .children(controls)
@@ -528,7 +539,7 @@ fn toolbar_toggle(
     icon: &'static str,
     height: f32,
     pressed: bool,
-    ui: crate::theme::UiColors,
+    ui: crate::theme::ColorPalette,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> gpui::Stateful<gpui::Div> {
     toolbar_control(
@@ -554,7 +565,7 @@ fn toolbar_control(
     icon: &'static str,
     height: f32,
     pressed: bool,
-    ui: crate::theme::UiColors,
+    ui: crate::theme::ColorPalette,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> gpui::Stateful<gpui::Div> {
     let button = if role == gpui::accesskit::Role::RadioButton {
@@ -590,13 +601,17 @@ fn toolbar_control(
                 .path(icon)
                 .size(px(TOOLBAR_ICON))
                 .flex_none()
-                .text_color(if pressed { ui.text } else { ui.muted }),
+                .text_color(if pressed {
+                    ui.text_color
+                } else {
+                    ui.text_muted_color
+                }),
         )
 }
 
 fn render_layout_segments(
     split: bool,
-    ui: crate::theme::UiColors,
+    ui: crate::theme::ColorPalette,
     cx: &mut Context<PaneFlowApp>,
 ) -> gpui::Stateful<gpui::Div> {
     let unified = layout_segment(
@@ -646,7 +661,7 @@ impl LayoutSegment {
 fn layout_segment(
     segment: LayoutSegment,
     selected: bool,
-    ui: crate::theme::UiColors,
+    ui: crate::theme::ColorPalette,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> gpui::Stateful<gpui::Div> {
     toolbar_control(
@@ -666,7 +681,7 @@ fn layout_segment(
     })
 }
 
-fn layout_segment_group(ui: crate::theme::UiColors) -> gpui::Stateful<gpui::Div> {
+fn layout_segment_group(ui: crate::theme::ColorPalette) -> gpui::Stateful<gpui::Div> {
     squircle_skin(
         div()
             .id("diff-dock-layout")
@@ -679,7 +694,7 @@ fn layout_segment_group(ui: crate::theme::UiColors) -> gpui::Stateful<gpui::Div>
             .px(px(2.)),
         "diff-dock-layout-group",
         ROW_RADIUS,
-        Some(with_alpha(ui.text, 0.05)),
+        Some(with_alpha(ui.text_color, 0.05)),
         None,
     )
     .role(gpui::accesskit::Role::RadioGroup)
@@ -689,7 +704,7 @@ fn layout_segment_group(ui: crate::theme::UiColors) -> gpui::Stateful<gpui::Div>
 pub(super) fn render_diff_files_toolbar(
     chrome: &DiffChrome<'_>,
     branch_chip: Option<AnyElement>,
-    ui: crate::theme::UiColors,
+    ui: crate::theme::ColorPalette,
     cx: &mut Context<PaneFlowApp>,
 ) -> AnyElement {
     let loaded = chrome.data.as_ref().filter(|d| d.has_rows());
@@ -709,7 +724,7 @@ pub(super) fn render_diff_files_toolbar(
                 .whitespace_nowrap()
                 .text_size(crate::ui_primitives::BODY)
                 .font_weight(gpui::FontWeight::MEDIUM)
-                .text_color(ui.text)
+                .text_color(ui.text_color)
                 .child("Uncommitted"),
         )
         .children(branch_chip);
@@ -847,7 +862,7 @@ pub(super) fn render_diff_files_toolbar(
         .into_any_element()
 }
 
-pub(super) fn render_diff_error_banner(error: &str, ui: crate::theme::UiColors) -> AnyElement {
+pub(super) fn render_diff_error_banner(error: &str, ui: crate::theme::ColorPalette) -> AnyElement {
     div()
         .flex_none()
         .w_full()
@@ -859,21 +874,21 @@ pub(super) fn render_diff_error_banner(error: &str, ui: crate::theme::UiColors) 
         .px(px(10.))
         .py(px(4.))
         .border_b_1()
-        .border_color(ui.border)
-        .bg(with_alpha(ui.vc_deleted, 0.08))
+        .border_color(ui.divider_color)
+        .bg(with_alpha(ui.deleted_color, 0.08))
         .child(
             svg()
                 .size(px(14.))
                 .flex_none()
                 .path("icons/dock/alert-02.svg")
-                .text_color(ui.vc_deleted),
+                .text_color(ui.deleted_color),
         )
         .child(
             div()
                 .flex_1()
                 .min_w_0()
                 .text_size(px(12.))
-                .text_color(ui.text)
+                .text_color(ui.text_color)
                 .child(SharedString::from(error.to_string())),
         )
         .into_any_element()
@@ -882,7 +897,7 @@ pub(super) fn render_diff_error_banner(error: &str, ui: crate::theme::UiColors) 
 pub(super) fn diff_panel_centered(
     icon: &'static str,
     label: impl Into<String>,
-    ui: crate::theme::UiColors,
+    ui: crate::theme::ColorPalette,
 ) -> AnyElement {
     crate::ui_primitives::panel_empty_state(
         ui,
@@ -910,7 +925,7 @@ mod tests {
 
     #[test]
     fn the_unified_and_split_buttons_are_a_radio_pair_that_checks_the_active_view() {
-        let ui = crate::theme::ui_colors();
+        let ui = crate::theme::active_palette();
         let (role, node) = exposed(&layout_segment_group(ui));
         assert_eq!(role, Role::RadioGroup);
         assert_eq!(node.label(), Some("Diff view"));
@@ -938,13 +953,13 @@ mod tests {
 
     #[test]
     fn the_dock_card_takes_the_terminal_card_color_under_a_material() {
-        for theme in [
-            crate::theme::paneflow_dark(),
-            crate::theme::paneflow_light(),
-        ] {
+        for theme in [crate::theme::default_dark(), crate::theme::default_light()] {
             use crate::window_chrome::veil::{Backdrop, BlurSupport};
-            let ui = crate::theme::ui_colors_with(&theme);
-            assert_eq!(dock_card_background(&theme, ui, Backdrop::THEMED), ui.base);
+            let ui = theme;
+            assert_eq!(
+                dock_card_background(&theme, ui, Backdrop::THEMED),
+                ui.background
+            );
             for blur in [BlurSupport::Full, BlurSupport::None] {
                 let blended = Backdrop::new(
                     paneflow_config::schema::BackgroundStyle::Blended,

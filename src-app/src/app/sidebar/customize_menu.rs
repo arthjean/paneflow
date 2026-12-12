@@ -247,7 +247,7 @@ const AGENT_ALL_SPACES_LINE: (&str, &str, SidebarShowLine) = (
 pub(super) fn render_customize_sidebar_button(
     state: CustomizeMenuState,
     icon_size: f32,
-    ui: crate::theme::UiColors,
+    ui: crate::theme::ColorPalette,
     cx: &mut Context<PaneFlowApp>,
 ) -> AnyElement {
     let open = state.open;
@@ -266,7 +266,7 @@ pub(super) fn render_customize_sidebar_button(
                 .path("icons/filter-2.svg")
                 .size(px(icon_size))
                 .flex_none()
-                .text_color(ui.muted),
+                .text_color(ui.text_muted_color),
         )
         .when(open, |trigger| trigger.child(render_menu(state, ui, cx)))
         .into_any_element()
@@ -274,7 +274,7 @@ pub(super) fn render_customize_sidebar_button(
 
 fn render_menu(
     state: CustomizeMenuState,
-    ui: crate::theme::UiColors,
+    ui: crate::theme::ColorPalette,
     cx: &mut Context<PaneFlowApp>,
 ) -> AnyElement {
     let menu = customize_menu(state);

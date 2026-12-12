@@ -101,7 +101,7 @@ impl PaneFlowApp {
                 if crate::app::constants::windows_supports_system_backdrop() {
                     crate::window_chrome::backdrop::apply_system_backdrop(
                         window,
-                        crate::theme::active_theme().background.l > 0.5,
+                        crate::theme::active_palette().background.l > 0.5,
                         crate::window_chrome::frame_backdrop(&config, window).is_blended(),
                     );
                 }
@@ -270,8 +270,8 @@ impl Render for DetachedPaneWindow {
         }
         let title = self.pane.read(cx).window_title(cx);
         window.set_window_title(&format!("{title} - Paneflow"));
-        let ui = crate::theme::ui_colors();
-        let theme = crate::theme::active_theme();
+        let ui = crate::theme::active_palette();
+        let theme = crate::theme::active_palette();
         let backdrop = crate::window_chrome::style_backdrop(self.background_style, window);
         crate::window_chrome::veil::note_frame_backdrop(backdrop);
         #[cfg(target_os = "linux")]
@@ -295,9 +295,9 @@ impl Render for DetachedPaneWindow {
         #[cfg(target_os = "macos")]
         self.macos_appearance.sync(window, backdrop);
         let shell_color = if window.is_window_active() {
-            theme.title_bar_background
+            theme.title_bar_color
         } else {
-            theme.title_bar_inactive_background
+            theme.title_bar_inactive_color
         };
         let shell_background =
             crate::app::constants::cockpit_backdrop_background(shell_color, backdrop);
@@ -340,7 +340,7 @@ impl Render for DetachedPaneWindow {
             .pl(px(if cfg!(target_os = "macos") { 80. } else { 7. }))
             .child(div().min_w_0().flex_1().h_full().children(tabs))
             .when(cfg!(target_os = "windows") && right.is_some(), |titlebar| {
-                titlebar.child(div().flex_none().w(px(1.)).h(px(16.)).bg(ui.border))
+                titlebar.child(div().flex_none().w(px(1.)).h(px(16.)).bg(ui.divider_color))
             })
             .children(right)
             .on_mouse_down(
@@ -367,7 +367,7 @@ impl Render for DetachedPaneWindow {
             .flex()
             .flex_col()
             .size_full()
-            .text_color(ui.text)
+            .text_color(ui.text_color)
             .on_action(cx.listener(|this, _: &ToggleDetachedPane, window, cx| {
                 this.pane
                     .update(cx, |pane, cx| pane.toggle_detached(window, cx));
@@ -402,7 +402,7 @@ impl Render for DetachedPaneWindow {
             content,
             window,
             backdrop_background,
-            ui.border,
+            ui.divider_color,
         )
         .into_any_element()
     }

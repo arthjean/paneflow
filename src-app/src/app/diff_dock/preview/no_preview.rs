@@ -38,7 +38,7 @@ fn action_button(
     id: &'static str,
     label: &'static str,
     primary: bool,
-    ui: crate::theme::UiColors,
+    ui: crate::theme::ColorPalette,
     on_click: Option<ClickHandler>,
 ) -> AnyElement {
     let enabled = on_click.is_some();
@@ -51,14 +51,14 @@ fn action_button(
         .items_center()
         .rounded(px(6.))
         .border_1()
-        .border_color(ui.border)
-        .when(primary, |button| button.bg(ui.surface))
+        .border_color(ui.divider_color)
+        .when(primary, |button| button.bg(ui.surface_color))
         .accessible_control(gpui::accesskit::Role::Button, label)
         .text_size(crate::ui_primitives::BODY)
         .text_color(if enabled {
-            ui.text
+            ui.text_color
         } else {
-            ui.muted.opacity(0.6)
+            ui.text_muted_color.opacity(0.6)
         })
         .child(label);
     #[cfg(test)]
@@ -66,7 +66,7 @@ fn action_button(
     match on_click {
         Some(on_click) => button
             .cursor(CursorStyle::PointingHand)
-            .hover(|style| style.bg(ui.subtle))
+            .hover(|style| style.bg(ui.surface_hover_color))
             .on_activate(move |event, window, cx| on_click(event, window, cx))
             .into_any_element(),
         None => button.into_any_element(),
@@ -77,7 +77,7 @@ pub(crate) fn render_no_preview(
     path: &Path,
     screen: &NoPreview,
     actions: NoPreviewActions,
-    ui: crate::theme::UiColors,
+    ui: crate::theme::ColorPalette,
 ) -> AnyElement {
     let name = path
         .file_name()
@@ -105,14 +105,14 @@ pub(crate) fn render_no_preview(
                 .id("no-preview-title")
                 .text_size(crate::ui_primitives::TITLE)
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(ui.text)
+                .text_color(ui.text_color)
                 .child(NO_PREVIEW_TITLE),
         )
         .children(detail_line(screen).map(|line| {
             div()
                 .max_w(px(420.))
                 .text_size(crate::ui_primitives::BODY)
-                .text_color(ui.muted)
+                .text_color(ui.text_muted_color)
                 .text_center()
                 .child(SharedString::from(line))
         }))

@@ -15,7 +15,7 @@ const EDITOR_INTRO: &str = "How the Files dock editor colors code.";
 
 impl PaneFlowApp {
     pub(crate) fn render_editor_heading(&self, title: Div) -> AnyElement {
-        let ink = Ink::of(crate::theme::ui_colors());
+        let ink = Ink::of(crate::theme::active_palette());
         div()
             .flex()
             .flex_col()
@@ -30,7 +30,7 @@ impl PaneFlowApp {
     pub(crate) fn render_editor_content(&self, cx: &mut Context<Self>) -> AnyElement {
         let enabled = self.cached_config.editor.semantic_tokens_enabled();
         editor_section(
-            Ink::of(crate::theme::ui_colors()),
+            Ink::of(crate::theme::active_palette()),
             enabled,
             cx.listener(move |this, _: &ClickEvent, _w, cx| {
                 this.persist_semantic_tokens(!enabled, cx);
@@ -204,7 +204,7 @@ mod tests {
     impl Render for EditorTab {
         fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             div().size_full().child(editor_section(
-                Ink::of(crate::theme::ui_colors()),
+                Ink::of(crate::theme::active_palette()),
                 self.config.editor.semantic_tokens_enabled(),
                 cx.listener(|this, _: &ClickEvent, _w, cx| {
                     this.toggle();

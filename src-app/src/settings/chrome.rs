@@ -18,7 +18,7 @@ const SETTINGS_NAV_GROUP_LABEL_INDENT: f32 = SETTINGS_NAV_ROW_MARGIN_X + SETTING
 const SETTINGS_NAV_ICON_SIZE: f32 = 15.0;
 pub(super) const SETTINGS_NAV_ROW_GAP: f32 = crate::app::sidebar::SIDEBAR_TITLE_ROW_GAP;
 
-pub(super) fn settings_nav_icon(path: &'static str, ui: crate::theme::UiColors) -> gpui::Div {
+pub(super) fn settings_nav_icon(path: &'static str, ui: crate::theme::ColorPalette) -> gpui::Div {
     div()
         .flex_none()
         .w(px(crate::app::sidebar::SIDEBAR_FOLDER_SLOT_WIDTH))
@@ -33,7 +33,7 @@ pub(super) fn settings_nav_icon(path: &'static str, ui: crate::theme::UiColors) 
                 .size(px(SETTINGS_NAV_ICON_SIZE))
                 .flex_none()
                 .path(path)
-                .text_color(ui.muted),
+                .text_color(ui.text_muted_color),
         )
 }
 
@@ -312,7 +312,7 @@ fn settings_nav_tab_list() -> Stateful<Div> {
 fn settings_nav_tab(
     tab: &NavTab,
     query: &str,
-    ui: crate::theme::UiColors,
+    ui: crate::theme::ColorPalette,
     row_background: Hsla,
     on_press: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
@@ -346,7 +346,7 @@ fn settings_nav_tab(
             .min_w_0()
             .text_size(px(14.))
             .line_height(px(20.))
-            .text_color(ui.text)
+            .text_color(ui.text_color)
             .truncate()
             .child(crate::ui_primitives::highlight_matches(
                 label.to_string(),
@@ -360,7 +360,7 @@ fn settings_nav_tab(
     }
 }
 
-fn settings_nav_empty(ui: crate::theme::UiColors) -> Stateful<Div> {
+fn settings_nav_empty(ui: crate::theme::ColorPalette) -> Stateful<Div> {
     squircle_skin(
         div()
             .id("settings-nav-empty")
@@ -370,13 +370,13 @@ fn settings_nav_empty(ui: crate::theme::UiColors) -> Stateful<Div> {
             .py(px(10.)),
         "settings-nav-empty-group",
         crate::app::constants::rail_row_radius(),
-        Some(ui.subtle),
+        Some(ui.surface_hover_color),
         None,
     )
     .role(Role::Label)
     .aria_label(SETTINGS_NAV_EMPTY)
     .text_size(px(12.))
-    .text_color(ui.muted)
+    .text_color(ui.text_muted_color)
     .child(SETTINGS_NAV_EMPTY)
 }
 
@@ -405,8 +405,8 @@ impl PaneFlowApp {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let ui = crate::theme::ui_colors();
-        let theme = crate::theme::active_theme();
+        let ui = crate::theme::active_palette();
+        let theme = crate::theme::active_palette();
         let active = self.settings_section.unwrap_or(SettingsSection::General);
         let query = search::normalize(&self.settings_search_input.read(cx).value());
         let row_background = crate::app::constants::sidebar_tab_hover_background();
@@ -453,7 +453,7 @@ impl PaneFlowApp {
             .flex()
             .flex_col()
             .bg(crate::app::constants::cockpit_chrome_background(
-                theme.title_bar_background,
+                theme.title_bar_color,
                 self.backdrop.is_blended(),
             ))
             .child(self.render_settings_nav_header(ui, cx))
@@ -463,7 +463,7 @@ impl PaneFlowApp {
 
     fn render_settings_search(
         &self,
-        ui: crate::theme::UiColors,
+        ui: crate::theme::ColorPalette,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -526,7 +526,7 @@ impl PaneFlowApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let ui = crate::theme::ui_colors();
+        let ui = crate::theme::active_palette();
         let section = self.settings_section.unwrap_or(SettingsSection::General);
 
         let ipc_banner = self.ipc_status.is_disabled().then(|| {
@@ -540,7 +540,7 @@ impl PaneFlowApp {
         });
 
         let title_text = div()
-            .text_color(ui.text)
+            .text_color(ui.text_color)
             .child(settings_page_heading(section));
         let title = if section == SettingsSection::Usage {
             self.render_usage_heading(title_text, window, cx)
@@ -711,7 +711,6 @@ impl PaneFlowApp {
         self.reset_settings_scroll();
         self.font_dropdown_open = false;
         self.font_search.clear();
-        self.theme_dropdown_open = false;
         self.terminal_dropdown = None;
         self.general_dropdown = None;
         self.workspace_template_dropdown = None;
@@ -791,7 +790,7 @@ mod tests {
         exposed(&settings_nav_tab(
             tab,
             "",
-            crate::theme::ui_colors(),
+            crate::theme::active_palette(),
             crate::app::constants::sidebar_tab_hover_background(),
             |_, _, _| {},
         ))
@@ -875,7 +874,7 @@ mod tests {
     #[test]
     fn a_search_that_matches_no_page_says_so_to_assistive_technology() {
         assert!(visible_nav_tabs("qqqzzz", &[], SettingsSection::General).is_empty());
-        let (role, node) = exposed(&settings_nav_empty(crate::theme::ui_colors()));
+        let (role, node) = exposed(&settings_nav_empty(crate::theme::active_palette()));
         assert_eq!(role, Role::Label);
         assert_eq!(node.label(), Some(SETTINGS_NAV_EMPTY));
     }
@@ -890,7 +889,7 @@ mod tests {
             _window: &mut gpui::Window,
             cx: &mut gpui::Context<Self>,
         ) -> impl IntoElement {
-            let ui = crate::theme::ui_colors();
+            let ui = crate::theme::active_palette();
             let background = crate::app::constants::sidebar_tab_hover_background();
             let mut list = settings_nav_tab_list();
             for group in visible_nav_tabs("", &[], self.open) {

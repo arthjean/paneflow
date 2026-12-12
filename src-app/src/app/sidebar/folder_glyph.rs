@@ -69,12 +69,12 @@ pub(crate) fn folder_glyphs(icon: WorkspaceIcon, scale_factor: f32) -> FolderGly
 }
 
 impl FolderGlyphs {
-    pub(crate) fn render(self, path: &'static str, ui: crate::theme::UiColors) -> AnyElement {
+    pub(crate) fn render(self, path: &'static str, ui: crate::theme::ColorPalette) -> AnyElement {
         let size = px(self.size);
         let tint = match self.ink {
             FolderInk::Own => return img(path).size(size).flex_none().into_any_element(),
-            FolderInk::Muted => ui.muted,
-            FolderInk::Text => ui.text,
+            FolderInk::Muted => ui.text_muted_color,
+            FolderInk::Text => ui.text_color,
         };
         svg()
             .size(size)

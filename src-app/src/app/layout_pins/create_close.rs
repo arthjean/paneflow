@@ -948,7 +948,7 @@ fn pin_a_config_reload_to_system_mode_takes_the_variant_of_the_system_appearance
 ) {
     let mut rig = Rig::mount(cx);
     let config = paneflow_config::schema::PaneFlowConfig {
-        theme: Some("Vercel Dark".to_string()),
+        theme: Some("Default Dark".to_string()),
         theme_mode: Some("system".to_string()),
         ..Default::default()
     };
@@ -959,7 +959,7 @@ fn pin_a_config_reload_to_system_mode_takes_the_variant_of_the_system_appearance
     });
     assert_eq!(
         theme.as_deref(),
-        Some("Vercel Light"),
+        Some("Default Light"),
         "the test platform reports a light appearance"
     );
 }

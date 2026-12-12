@@ -96,7 +96,7 @@ fn layout(
     content: &Content,
     cols: usize,
     rows: usize,
-    theme: &crate::theme::TerminalTheme,
+    theme: &crate::theme::ColorPalette,
     palette: &ThemePalette,
     minimum_contrast: f32,
 ) {
@@ -115,7 +115,7 @@ fn layout_inputs<'a>(
     content: &Content,
     cols: usize,
     rows: usize,
-    theme: &'a crate::theme::TerminalTheme,
+    theme: &'a crate::theme::ColorPalette,
     palette: &'a ThemePalette,
     minimum_contrast: f32,
 ) -> LayoutInputs<'a> {
@@ -252,7 +252,7 @@ fn acc_overhead_line(baseline_ns: f64, corrected_ns: f64) -> String {
 }
 
 fn layout_scenario(metrics: &mut Vec<Metric>, content: &Content) -> String {
-    let theme = crate::theme::paneflow_dark();
+    let theme = crate::theme::default_dark();
     let palette = ThemePalette::from_theme(&theme);
     let automatic = paneflow_config::schema::TerminalConfig::DEFAULT_MINIMUM_CONTRAST;
     let baseline = measure(
@@ -276,7 +276,7 @@ fn layout_scenario(metrics: &mut Vec<Metric>, content: &Content) -> String {
 }
 
 fn incremental_layout_scenarios(metrics: &mut Vec<Metric>) {
-    let theme = crate::theme::paneflow_dark();
+    let theme = crate::theme::default_dark();
     let palette = ThemePalette::from_theme(&theme);
     for (name, cached, scrolling) in [
         ("layout_echo_uncached_220x60", false, false),
@@ -322,7 +322,7 @@ fn shifted_layout_line(unshifted_p95: Option<f64>, shifted_p95: Option<f64>) -> 
 }
 
 fn shifted_layout_scenario(metrics: &mut Vec<Metric>) -> String {
-    let theme = crate::theme::paneflow_dark();
+    let theme = crate::theme::default_dark();
     let palette = ThemePalette::from_theme(&theme);
     let dims = CellDimensions {
         cell_width: px(8.0),
@@ -405,7 +405,7 @@ fn user_scroll_frame(
     cache: &mut TerminalRenderCache,
     content: &Content,
     shifted: bool,
-    theme: &crate::theme::TerminalTheme,
+    theme: &crate::theme::ColorPalette,
     palette: &ThemePalette,
 ) -> Arc<LayoutState> {
     let key =
@@ -462,7 +462,7 @@ fn row_layouts_per_frame(before: u64) -> f64 {
 }
 
 fn user_scroll_scenarios(metrics: &mut Vec<Metric>) {
-    let theme = crate::theme::paneflow_dark();
+    let theme = crate::theme::default_dark();
     let palette = ThemePalette::from_theme(&theme);
 
     let (above, below) = crate::terminal::ghostty_session::SMOOTH_SCROLL_OVERSCAN;
@@ -594,7 +594,7 @@ fn render_thread_lookups(metrics: &mut Vec<Metric>) {
         100,
         20_000,
         || {
-            std::hint::black_box(crate::theme::active_theme());
+            std::hint::black_box(crate::theme::active_palette());
         },
     ));
 }
@@ -761,7 +761,7 @@ fn path_layout(bytes: &[u8]) -> super::element::LayoutState {
     let mut term = terminal(PATH_BENCH_COLS, PATH_BENCH_ROWS);
     term.feed(bytes).expect("path corpus must parse");
     let content = Publisher::default().publish(&mut term).clone();
-    let theme = crate::theme::paneflow_dark();
+    let theme = crate::theme::default_dark();
     let palette = ThemePalette::from_theme(&theme);
     layout_from_snapshot(layout_inputs(
         &content,
@@ -837,7 +837,7 @@ fn path_scenarios(metrics: &mut Vec<Metric>) {
                     bounds,
                     background,
                     ring,
-                    crate::theme::ui_colors().base.l > 0.5,
+                    crate::theme::active_palette().background.l > 0.5,
                     window,
                 );
             }

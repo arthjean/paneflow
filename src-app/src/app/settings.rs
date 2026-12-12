@@ -34,7 +34,6 @@ impl PaneFlowApp {
         self.space_env_editor = None;
         self.font_dropdown_open = false;
         self.font_search.clear();
-        self.theme_dropdown_open = false;
         self.clear_settings_search(cx);
         self.reset_shortcut_search(cx);
         if section == SettingsSection::Shortcuts {
@@ -67,7 +66,6 @@ impl PaneFlowApp {
         self.reset_shortcut_search(cx);
         self.font_dropdown_open = false;
         self.font_search.clear();
-        self.theme_dropdown_open = false;
         self.terminal_dropdown = None;
         self.general_dropdown = None;
         self.workspace_template_dropdown = None;
@@ -462,7 +460,6 @@ impl PaneFlowApp {
             match settings_escape_target(SettingsOverlays {
                 terminal_dropdown: self.terminal_dropdown.is_some(),
                 general_dropdown: self.general_dropdown.is_some(),
-                theme_preset_menu: self.theme_dropdown_open,
                 workspace_template_dropdown: self.workspace_template_dropdown.is_some(),
                 agent_profile_menu: self.agent_profile_menu.is_some(),
                 agent_dialog: self.agent_dialog_is_open(),
@@ -474,7 +471,6 @@ impl PaneFlowApp {
             }) {
                 SettingsEscape::TerminalDropdown => self.terminal_dropdown = None,
                 SettingsEscape::GeneralDropdown => self.general_dropdown = None,
-                SettingsEscape::ThemePresetMenu => self.theme_dropdown_open = false,
                 SettingsEscape::WorkspaceTemplateDropdown => {
                     self.workspace_template_dropdown = None;
                 }
@@ -638,7 +634,7 @@ impl PaneFlowApp {
             self.cached_config = config;
             crate::config_snapshot::publish(&self.cached_config, cx);
             self.theme_mode = theme_mode;
-            self.sync_system_theme(cx.window_appearance(), cx);
+            self.sync_active_theme(cx.window_appearance(), cx);
             crate::ui_primitives::set_reduce_motion(self.cached_config.reduce_motion_enabled(), cx);
             crate::ui_primitives::interface_style::set_interface_style(
                 self.cached_config.resolved_interface_style(),
@@ -704,7 +700,6 @@ impl PaneFlowApp {
 struct SettingsOverlays {
     terminal_dropdown: bool,
     general_dropdown: bool,
-    theme_preset_menu: bool,
     workspace_template_dropdown: bool,
     agent_profile_menu: bool,
     agent_dialog: bool,
@@ -716,7 +711,6 @@ struct SettingsOverlays {
 enum SettingsEscape {
     TerminalDropdown,
     GeneralDropdown,
-    ThemePresetMenu,
     WorkspaceTemplateDropdown,
     AgentProfileMenu,
     AgentDialog,
@@ -730,8 +724,6 @@ fn settings_escape_target(open: SettingsOverlays) -> SettingsEscape {
         SettingsEscape::TerminalDropdown
     } else if open.general_dropdown {
         SettingsEscape::GeneralDropdown
-    } else if open.theme_preset_menu {
-        SettingsEscape::ThemePresetMenu
     } else if open.workspace_template_dropdown {
         SettingsEscape::WorkspaceTemplateDropdown
     } else if open.agent_profile_menu {
@@ -856,14 +848,14 @@ mod tests {
     }
 
     #[test]
-    fn escape_closes_the_theme_preset_menu_before_settings() {
-        let theme_open = SettingsOverlays {
-            theme_preset_menu: true,
+    fn escape_closes_an_open_dropdown_before_settings() {
+        let appearance_open = SettingsOverlays {
+            general_dropdown: true,
             ..SettingsOverlays::default()
         };
         assert_eq!(
-            settings_escape_target(theme_open),
-            SettingsEscape::ThemePresetMenu
+            settings_escape_target(appearance_open),
+            SettingsEscape::GeneralDropdown
         );
         assert_eq!(
             settings_escape_target(SettingsOverlays::default()),

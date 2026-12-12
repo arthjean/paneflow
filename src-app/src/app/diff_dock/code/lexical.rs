@@ -732,10 +732,10 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
-    use crate::theme::paneflow_dark;
+    use crate::theme::default_dark;
 
     fn syntax() -> DiffSyntax {
-        DiffSyntax::from_theme(&paneflow_dark())
+        DiffSyntax::from_theme(&default_dark())
     }
 
     fn doc(name: &str, text: &str) -> CodeDocument {

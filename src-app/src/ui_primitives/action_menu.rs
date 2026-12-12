@@ -10,7 +10,7 @@ use gpui::{
 };
 
 use crate::settings::components::{select_menu_surface, with_alpha};
-use crate::theme::UiColors;
+use crate::theme::ColorPalette;
 use crate::ui_primitives::AccessibleControlExt as _;
 use crate::ui_primitives::TooltipDelayExt;
 
@@ -446,7 +446,7 @@ impl<A: Clone + 'static> ActionMenu<A> {
         self,
         id: impl Into<ElementId>,
         handlers: MenuHandlers<A>,
-        ui: UiColors,
+        ui: ColorPalette,
         window: &mut Window,
         cx: &mut App,
     ) -> Stateful<Div> {
@@ -507,7 +507,7 @@ pub(crate) struct ActionMenuElement<A: Clone + 'static> {
     menu: ActionMenu<A>,
     id: ElementId,
     handlers: MenuHandlers<A>,
-    ui: UiColors,
+    ui: ColorPalette,
 }
 
 impl<A: Clone + 'static> ActionMenu<A> {
@@ -515,7 +515,7 @@ impl<A: Clone + 'static> ActionMenu<A> {
         self,
         id: impl Into<ElementId>,
         handlers: MenuHandlers<A>,
-        ui: UiColors,
+        ui: ColorPalette,
     ) -> ActionMenuElement<A> {
         ActionMenuElement {
             menu: self,
@@ -693,7 +693,7 @@ fn render_panel<A: Clone + 'static>(
     state: &Entity<MenuState>,
     snapshot: &Snapshot,
     handlers: &MenuHandlers<A>,
-    ui: UiColors,
+    ui: ColorPalette,
     window: &mut Window,
 ) -> Stateful<Div> {
     let id: ElementId = id.into();
@@ -822,21 +822,21 @@ fn wire_row<A: Clone + 'static>(
     })
 }
 
-pub(crate) fn panel_shell(panel: Stateful<Div>, ui: UiColors) -> Stateful<Div> {
+pub(crate) fn panel_shell(panel: Stateful<Div>, ui: ColorPalette) -> Stateful<Div> {
     panel
         .relative()
         .flex()
         .flex_col()
         .rounded(PANEL_RADIUS)
         .border(PANEL_BORDER)
-        .border_color(with_alpha(ui.text, EDGE_ALPHA))
+        .border_color(with_alpha(ui.text_color, EDGE_ALPHA))
         .bg(select_menu_surface(ui))
         .shadow(panel_shadow(ui))
         .font_family(FONT_FAMILY)
 }
 
-pub(crate) fn panel_shadow(ui: UiColors) -> Vec<BoxShadow> {
-    let shadow = if ui.surface.l > 0.5 {
+pub(crate) fn panel_shadow(ui: ColorPalette) -> Vec<BoxShadow> {
+    let shadow = if ui.surface_color.l > 0.5 {
         BoxShadow::new(px(0.), px(16.), gpui::black().opacity(0.55))
             .blur_radius(px(40.))
             .spread_radius(px(-18.))
@@ -848,16 +848,16 @@ pub(crate) fn panel_shadow(ui: UiColors) -> Vec<BoxShadow> {
     vec![shadow]
 }
 
-pub(crate) fn menu_separator(ui: UiColors) -> Div {
+pub(crate) fn menu_separator(ui: ColorPalette) -> Div {
     div()
         .flex_none()
         .mx(ROW_INSET)
         .my(SEPARATOR_MARGIN)
         .h(PANEL_BORDER)
-        .bg(with_alpha(ui.text, SEPARATOR_ALPHA))
+        .bg(with_alpha(ui.overlay_tint_color, SEPARATOR_ALPHA))
 }
 
-pub(crate) fn menu_heading(label: SharedString, ui: UiColors) -> Div {
+pub(crate) fn menu_heading(label: SharedString, ui: ColorPalette) -> Div {
     div()
         .flex_none()
         .h(HEADING_HEIGHT)
@@ -866,7 +866,7 @@ pub(crate) fn menu_heading(label: SharedString, ui: UiColors) -> Div {
         .items_center()
         .text_size(HEADING_TEXT)
         .font_weight(FontWeight::MEDIUM)
-        .text_color(ui.muted)
+        .text_color(ui.text_muted_color)
         .child(label)
 }
 
@@ -926,7 +926,7 @@ fn render_row<A>(
     id: ElementId,
     item: &MenuItem<A>,
     layout: RowLayout,
-    ui: UiColors,
+    ui: ColorPalette,
 ) -> Stateful<Div> {
     let glyph = match item.glyph.clone() {
         Some(MenuGlyph::Icon(path)) => Some(
@@ -934,7 +934,7 @@ fn render_row<A>(
                 .size(GLYPH_SIZE)
                 .flex_none()
                 .path(path)
-                .text_color(with_alpha(ui.muted, GLYPH_ALPHA))
+                .text_color(with_alpha(ui.text_muted_color, GLYPH_ALPHA))
                 .into_any_element(),
         ),
         Some(MenuGlyph::Element(render)) => Some(
@@ -982,7 +982,7 @@ fn render_row<A>(
                 .size(GLYPH_SIZE)
                 .flex_none()
                 .path("icons/chevron-right.svg")
-                .text_color(with_alpha(ui.muted, GLYPH_ALPHA))
+                .text_color(with_alpha(ui.text_muted_color, GLYPH_ALPHA))
                 .into_any_element()
         }),
     };
@@ -1000,10 +1000,10 @@ fn render_row<A>(
         .gap(ROW_GAP)
         .rounded(ROW_RADIUS)
         .when(layout.highlighted, |row| {
-            row.bg(with_alpha(ui.text, HIGHLIGHT_ALPHA))
+            row.bg(with_alpha(ui.overlay_tint_color, HIGHLIGHT_ALPHA))
         })
         .text_size(LABEL_TEXT)
-        .text_color(ui.text)
+        .text_color(ui.text_color)
         .cursor(CursorStyle::Arrow)
         .role(role)
         .aria_label(
@@ -1031,7 +1031,7 @@ fn render_row<A>(
                 div()
                     .flex_none()
                     .whitespace_nowrap()
-                    .text_color(ui.muted)
+                    .text_color(ui.text_muted_color)
                     .child(detail),
             )
         })
@@ -1073,17 +1073,17 @@ fn render_row<A>(
     } else if layout.highlighted {
         row
     } else {
-        row.hover(|style| style.bg(with_alpha(ui.text, HIGHLIGHT_ALPHA)))
+        row.hover(|style| style.bg(with_alpha(ui.overlay_tint_color, HIGHLIGHT_ALPHA)))
     }
 }
 
-pub(crate) fn trailing_hint(text: impl Into<SharedString>, ui: UiColors) -> Div {
+pub(crate) fn trailing_hint(text: impl Into<SharedString>, ui: ColorPalette) -> Div {
     div()
         .flex_none()
         .whitespace_nowrap()
         .text_size(SHORTCUT_TEXT)
         .font_weight(FontWeight::MEDIUM)
-        .text_color(ui.muted)
+        .text_color(ui.text_muted_color)
         .child(text.into())
 }
 
@@ -1175,7 +1175,7 @@ mod tests {
                     cx.notify();
                 })),
             };
-            let element = menu.element("menu", handlers, crate::theme::ui_colors());
+            let element = menu.element("menu", handlers, crate::theme::active_palette());
             let frame = div().absolute().size_full().flex();
             root.child(match self.placement {
                 Placement::TopLeft => div().absolute().left(px(20.)).top(px(20.)).child(element),

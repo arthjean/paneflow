@@ -2,7 +2,7 @@ use crate::PaneFlowApp;
 use crate::settings::chrome::{
     SETTINGS_NAV_ROW_GAP, SETTINGS_NAV_ROW_MARGIN_X, SETTINGS_NAV_ROW_PADDING_X, settings_nav_icon,
 };
-use crate::theme::UiColors;
+use crate::theme::ColorPalette;
 use crate::ui_primitives::AccessibleControlExt as _;
 use crate::ui_primitives::squircle_skin;
 use gpui::{
@@ -13,7 +13,7 @@ use gpui::{
 impl PaneFlowApp {
     pub(crate) fn render_settings_nav_header(
         &self,
-        ui: UiColors,
+        ui: ColorPalette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let hover_background = crate::app::constants::sidebar_tab_hover_background();
@@ -55,7 +55,7 @@ impl PaneFlowApp {
                         .min_w_0()
                         .text_size(px(14.))
                         .line_height(px(20.))
-                        .text_color(ui.text)
+                        .text_color(ui.text_color)
                         .truncate()
                         .child("Back to the app"),
                 ),

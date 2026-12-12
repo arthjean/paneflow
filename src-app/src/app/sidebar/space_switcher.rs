@@ -97,11 +97,11 @@ pub(crate) fn space_mark(
     color: Option<SpaceColor>,
     avatar: Option<&str>,
     size: f32,
-    ui: crate::theme::UiColors,
+    ui: crate::theme::ColorPalette,
 ) -> AnyElement {
     let placeholder = color_circle(
         color.map(crate::space_avatar::space_color_fill),
-        ui.muted,
+        ui.text_muted_color,
         size,
     );
     if let Some(path) = avatar.and_then(crate::space_avatar::avatar_path) {
@@ -117,11 +117,11 @@ pub(crate) fn space_mark(
     }
 }
 
-pub(crate) fn default_space_mark(size: f32, ui: crate::theme::UiColors) -> AnyElement {
+pub(crate) fn default_space_mark(size: f32, ui: crate::theme::ColorPalette) -> AnyElement {
     circular_image(
         crate::space_avatar::default_space_image(size),
         size,
-        color_circle(None, ui.muted, size),
+        color_circle(None, ui.text_muted_color, size),
     )
 }
 
@@ -157,7 +157,7 @@ fn circular_image(
 
 fn render_attention_mark(
     attention: SpaceAttention,
-    ui: crate::theme::UiColors,
+    ui: crate::theme::ColorPalette,
 ) -> Option<AnyElement> {
     let state = match attention.most_urgent()? {
         AttentionLevel::Input => SidebarAgentState::NeedsInput,
@@ -205,7 +205,7 @@ impl PaneFlowApp {
 
     pub(super) fn render_space_header(
         &self,
-        ui: crate::theme::UiColors,
+        ui: crate::theme::ColorPalette,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         if self.cached_config.spaces.is_empty() {
@@ -236,7 +236,7 @@ impl PaneFlowApp {
     fn render_space_trigger(
         &self,
         attention: &SpaceAttentionMap,
-        ui: crate::theme::UiColors,
+        ui: crate::theme::ColorPalette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let open = self.sidebar_space_menu_open;
@@ -258,9 +258,13 @@ impl PaneFlowApp {
                     .path(SPACE_TRIGGER_ICON)
                     .size(px(SIDEBAR_HEADER_ICON_WIDTH))
                     .flex_none()
-                    .text_color(if open { ui.text } else { ui.muted })
+                    .text_color(if open {
+                        ui.text_color
+                    } else {
+                        ui.text_muted_color
+                    })
                     .group_hover("sidebar-space-trigger-group", move |style| {
-                        style.text_color(ui.text)
+                        style.text_color(ui.text_color)
                     }),
             )
             .when(open, |trigger| {
@@ -272,7 +276,7 @@ impl PaneFlowApp {
     fn render_space_attention_button(
         &self,
         hidden: &[(Option<SpaceId>, SpaceAttention)],
-        ui: crate::theme::UiColors,
+        ui: crate::theme::ColorPalette,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let (target, level) = most_urgent_space(hidden)?;
@@ -352,7 +356,7 @@ impl PaneFlowApp {
     fn render_space_menu(
         &self,
         attention: &SpaceAttentionMap,
-        ui: crate::theme::UiColors,
+        ui: crate::theme::ColorPalette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let spaces = space_order(&self.cached_config)

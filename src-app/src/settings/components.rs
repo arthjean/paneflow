@@ -29,8 +29,12 @@ pub fn with_alpha(color: Hsla, alpha: f32) -> Hsla {
 pub(crate) const KEYCAP_HEIGHT: Pixels = px(20.);
 pub(crate) const KEYCAP_RADIUS: Pixels = px(5.);
 
-pub(crate) fn keycap_tones(ui: crate::theme::UiColors) -> (Hsla, Hsla, Hsla) {
-    (ui.subtle, lerp_color(ui.subtle, ui.text, 0.08), ui.text)
+pub(crate) fn keycap_tones(ui: crate::theme::ColorPalette) -> (Hsla, Hsla, Hsla) {
+    (
+        ui.surface_hover_color,
+        lerp_color(ui.surface_hover_color, ui.text_color, 0.08),
+        ui.text_color,
+    )
 }
 
 pub(crate) fn keycap(label: impl Into<SharedString>, fill: Hsla, edge: Hsla, ink: Hsla) -> Div {
@@ -52,21 +56,21 @@ pub(crate) fn keycap(label: impl Into<SharedString>, fill: Hsla, edge: Hsla, ink
 }
 
 pub fn settings_page_color(
-    ui: crate::theme::UiColors,
+    ui: crate::theme::ColorPalette,
     backdrop: crate::window_chrome::veil::Backdrop,
 ) -> Hsla {
     if backdrop.is_blended() {
-        return crate::pane::pane_card_background(&crate::theme::active_theme(), backdrop, true);
+        return crate::pane::pane_card_background(&crate::theme::active_palette(), backdrop, true);
     }
-    if ui.surface.l > 0.5 {
-        lerp_color(ui.card, ui.text, 0.05)
+    if ui.surface_color.l > 0.5 {
+        lerp_color(ui.card_color, ui.text_color, 0.05)
     } else {
-        ui.base
+        ui.background
     }
 }
 
 pub fn card_color() -> Hsla {
-    crate::theme::ui_colors().card
+    crate::theme::active_palette().card_color
 }
 
 const TOGGLE_FOCUS_RADIUS: Pixels = px(11.);
@@ -93,13 +97,13 @@ pub(crate) fn keyboard_focus_inset(accent: Hsla) -> Vec<gpui::BoxShadow> {
 
 pub(crate) trait KeyboardStopExt: InteractiveElement + Sized {
     fn keyboard_stop(self, radius: Pixels) -> Self {
-        let ring = keyboard_focus_inset(crate::theme::ui_colors().accent);
+        let ring = keyboard_focus_inset(crate::theme::active_palette().accent_color);
         self.tab_index(0)
             .focus_visible(move |style| style.rounded(radius).shadow(ring))
     }
 
     fn opaque_keyboard_stop(self, radius: Pixels) -> Self {
-        let ring = keyboard_focus_halo(crate::theme::ui_colors().accent);
+        let ring = keyboard_focus_halo(crate::theme::active_palette().accent_color);
         self.tab_index(0)
             .focus_visible(move |style| style.rounded(radius).shadow(ring))
     }
@@ -111,7 +115,7 @@ pub fn toggle_switch(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
     on: bool,
-    ui: crate::theme::UiColors,
+    ui: crate::theme::ColorPalette,
 ) -> Stateful<Div> {
     let id: ElementId = id.into();
     div()
@@ -146,11 +150,11 @@ const SETTINGS_PILL: PillSize = PillSize {
 pub(crate) fn toggle_pill(
     id: ElementId,
     on: bool,
-    ui: crate::theme::UiColors,
+    ui: crate::theme::ColorPalette,
     size: PillSize,
 ) -> impl IntoElement {
     let track_on = switch_blue();
-    let track_off = with_alpha(ui.muted, 0.30);
+    let track_off = with_alpha(ui.text_muted_color, 0.30);
     let travel = size.width - size.knob - 2. * size.inset;
 
     let track = div()
@@ -175,7 +179,7 @@ pub(crate) fn toggle_pill(
 }
 
 pub fn setting_text(
-    ui: crate::theme::UiColors,
+    ui: crate::theme::ColorPalette,
     title: &'static str,
     description: &'static str,
 ) -> impl IntoElement {
@@ -190,7 +194,7 @@ pub fn setting_text(
             div()
                 .text_size(crate::ui_primitives::BODY)
                 .font_weight(gpui::FontWeight::MEDIUM)
-                .text_color(ui.text)
+                .text_color(ui.text_color)
                 .child(highlight_matches(title.to_string(), &query)),
         )
         .child(setting_description(
@@ -199,23 +203,26 @@ pub fn setting_text(
         ))
 }
 
-pub(crate) fn setting_description(ui: crate::theme::UiColors, text: gpui::StyledText) -> gpui::Div {
+pub(crate) fn setting_description(
+    ui: crate::theme::ColorPalette,
+    text: gpui::StyledText,
+) -> gpui::Div {
     div()
         .text_size(crate::ui_primitives::LABEL_SM)
-        .text_color(ui.muted)
+        .text_color(ui.text_muted_color)
         .child(text)
 }
 
 pub(crate) fn input_surface<E: ParentElement + Styled>(
     element: E,
-    ui: crate::theme::UiColors,
+    ui: crate::theme::ColorPalette,
 ) -> E {
-    let edge = with_alpha(ui.text, 0.14);
+    let edge = with_alpha(ui.text_color, 0.14);
     element
         .relative()
         .child(squircle::squircle_fill_beneath_border(
             SETTINGS_CONTROL_CORNER_RADIUS,
-            with_alpha(ui.text, 0.03),
+            with_alpha(ui.text_color, 0.03),
             px(1.),
             edge,
         ))
@@ -230,7 +237,7 @@ pub(crate) fn input_frame<E: ParentElement + Styled>(
     element: E,
     input: &gpui::Entity<crate::widgets::text_input::TextInput>,
     invalid: bool,
-    ui: crate::theme::UiColors,
+    ui: crate::theme::ColorPalette,
 ) -> E {
     let input = input.clone();
     let ring = px(INPUT_FOCUS_RING_WIDTH);
@@ -261,7 +268,7 @@ fn paint_input_focus(
     bounds: Bounds<Pixels>,
     input: &gpui::Entity<crate::widgets::text_input::TextInput>,
     invalid: bool,
-    ui: crate::theme::UiColors,
+    ui: crate::theme::ColorPalette,
     window: &mut gpui::Window,
     cx: &mut gpui::App,
 ) {
@@ -283,11 +290,11 @@ fn paint_input_focus(
     let progress = ease_out_cubic(linear);
     let (border, ring) = if invalid {
         (
-            with_alpha(ui.agent_error, 0.64),
-            with_alpha(ui.agent_error, 0.2),
+            with_alpha(ui.danger_color, 0.64),
+            with_alpha(ui.danger_color, 0.2),
         )
     } else {
-        (ui.accent, with_alpha(ui.accent, 0.24))
+        (ui.accent_color, with_alpha(ui.accent_color, 0.24))
     };
     let full = px(INPUT_FOCUS_RING_WIDTH);
     let width = full * progress;
@@ -335,7 +342,7 @@ fn paint_input_focus(
 
 pub fn text_field(
     input: gpui::Entity<crate::widgets::text_input::TextInput>,
-    ui: crate::theme::UiColors,
+    ui: crate::theme::ColorPalette,
 ) -> impl IntoElement {
     input_frame(
         div()
@@ -349,17 +356,21 @@ pub fn text_field(
         ui,
     )
     .text_size(px(12.))
-    .text_color(ui.text)
+    .text_color(ui.text_color)
     .child(input)
 }
 
 pub fn secondary_button(
     id: impl Into<SharedString>,
     label: &'static str,
-    ui: crate::theme::UiColors,
+    ui: crate::theme::ColorPalette,
     on_click: impl Fn(&ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
 ) -> Stateful<Div> {
-    let hover_bg = lerp_color(ui.subtle, ui.text, CONTROL_HOVER_TOWARD_TEXT);
+    let hover_bg = lerp_color(
+        ui.surface_hover_color,
+        ui.text_color,
+        CONTROL_HOVER_TOWARD_TEXT,
+    );
     let id = id.into();
 
     squircle_skin(
@@ -370,10 +381,10 @@ pub fn secondary_button(
             .cursor(CursorStyle::PointingHand)
             .text_size(px(12.))
             .font_weight(gpui::FontWeight::MEDIUM)
-            .text_color(ui.text),
+            .text_color(ui.text_color),
         format!("{id}-squircle"),
         ROW_RADIUS,
-        Some(ui.subtle),
+        Some(ui.surface_hover_color),
         Some(hover_bg),
     )
     .accessible_control(gpui::accesskit::Role::Button, label)
@@ -407,8 +418,8 @@ pub fn raised_button(
     .child(label)
 }
 
-pub(crate) fn inverse_fill(ui: crate::theme::UiColors) -> (Hsla, Hsla) {
-    if ui.surface.l > 0.5 {
+pub(crate) fn inverse_fill(ui: crate::theme::ColorPalette) -> (Hsla, Hsla) {
+    if ui.surface_color.l > 0.5 {
         (gpui::black(), gpui::white())
     } else {
         (gpui::white(), gpui::black())
@@ -608,7 +619,7 @@ pub(crate) fn modal_card(
     id: impl Into<ElementId>,
     width: Pixels,
     radius: Pixels,
-    ui: crate::theme::UiColors,
+    ui: crate::theme::ColorPalette,
     content: Div,
 ) -> Stateful<Div> {
     let framed = radius.min(crate::app::constants::SETTINGS_CARD_RADIUS);
@@ -633,7 +644,7 @@ pub(crate) fn modal_card(
 }
 
 pub(crate) fn modal_header(
-    ui: crate::theme::UiColors,
+    ui: crate::theme::ColorPalette,
     title: impl Into<SharedString>,
     summary: impl Into<SharedString>,
 ) -> Div {
@@ -648,20 +659,24 @@ pub(crate) fn modal_header(
             div()
                 .text_size(crate::ui_primitives::TITLE)
                 .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(ui.text)
+                .text_color(ui.text_color)
                 .child(title.into()),
         )
         .child(
             div()
                 .text_size(crate::ui_primitives::LABEL_SM)
-                .text_color(ui.muted)
+                .text_color(ui.text_muted_color)
                 .child(summary.into()),
         )
 }
 
 pub(crate) const CONFIRMATION_TITLE_MAX_SHARE: f32 = 0.6;
 
-fn confirmation_row(ui: crate::theme::UiColors, title: SharedString, detail: SharedString) -> Div {
+fn confirmation_row(
+    ui: crate::theme::ColorPalette,
+    title: SharedString,
+    detail: SharedString,
+) -> Div {
     div()
         .flex()
         .flex_row()
@@ -675,7 +690,7 @@ fn confirmation_row(ui: crate::theme::UiColors, title: SharedString, detail: Sha
                 .max_w(gpui::relative(CONFIRMATION_TITLE_MAX_SHARE))
                 .truncate()
                 .text_size(crate::ui_primitives::BODY)
-                .text_color(ui.text)
+                .text_color(ui.text_color)
                 .debug_selector(|| "confirmation-title".into())
                 .child(title),
         )
@@ -685,14 +700,14 @@ fn confirmation_row(ui: crate::theme::UiColors, title: SharedString, detail: Sha
                 .min_w_0()
                 .text_right()
                 .text_size(crate::ui_primitives::LABEL_SM)
-                .text_color(ui.muted)
+                .text_color(ui.text_muted_color)
                 .debug_selector(|| "confirmation-detail".into())
                 .child(detail),
         )
 }
 
 pub(crate) fn confirmation_list(
-    ui: crate::theme::UiColors,
+    ui: crate::theme::ColorPalette,
     rows: impl IntoIterator<Item = (SharedString, SharedString)>,
     max_listed: usize,
 ) -> Div {
@@ -708,7 +723,7 @@ pub(crate) fn confirmation_list(
         .px(px(12.))
         .py(px(10.))
         .rounded(px(8.))
-        .bg(with_alpha(ui.subtle, 0.5));
+        .bg(with_alpha(ui.surface_hover_color, 0.5));
     let mut hidden = 0usize;
     for (index, (title, detail)) in rows.enumerate() {
         if index >= max_listed {
@@ -721,7 +736,7 @@ pub(crate) fn confirmation_list(
         list = list.child(
             div()
                 .text_size(crate::ui_primitives::LABEL_SM)
-                .text_color(ui.muted)
+                .text_color(ui.text_muted_color)
                 .child(format!("and {hidden} more")),
         );
     }
@@ -729,7 +744,7 @@ pub(crate) fn confirmation_list(
 }
 
 pub(crate) fn confirmation_warning(
-    ui: crate::theme::UiColors,
+    ui: crate::theme::ColorPalette,
     text: impl Into<SharedString>,
 ) -> Div {
     div()
@@ -738,7 +753,7 @@ pub(crate) fn confirmation_warning(
         .pb(px(2.))
         .text_size(crate::ui_primitives::BODY)
         .line_height(px(18.))
-        .text_color(ui.muted)
+        .text_color(ui.text_muted_color)
         .child(text.into())
 }
 
@@ -757,25 +772,25 @@ pub(crate) fn modal_footer() -> Div {
 pub(crate) const SELECT_CHEVRON_SIZE: Pixels = px(12.);
 pub(crate) const SELECT_CHEVRON_ASSET: &str = "icons/settings/unfold-more.svg";
 
-pub fn select_chevron(ui: crate::theme::UiColors) -> impl IntoElement {
+pub fn select_chevron(ui: crate::theme::ColorPalette) -> impl IntoElement {
     svg()
         .size(SELECT_CHEVRON_SIZE)
         .flex_none()
         .path(SELECT_CHEVRON_ASSET)
-        .text_color(with_alpha(ui.text, 0.8))
+        .text_color(with_alpha(ui.text_color, 0.8))
 }
 
 pub fn select_trigger(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
     expanded: bool,
-    ui: crate::theme::UiColors,
+    ui: crate::theme::ColorPalette,
 ) -> Stateful<Div> {
-    let light_theme = ui.surface.l > 0.5;
+    let light_theme = ui.surface_color.l > 0.5;
     let fill = if light_theme {
-        ui.card
+        ui.card_color
     } else {
-        with_alpha(ui.border, 0.32)
+        with_alpha(ui.divider_color, 0.32)
     };
     let lift =
         gpui::BoxShadow::new(px(0.), px(1.), gpui::black().opacity(0.05)).blur_radius(px(2.));
@@ -801,7 +816,7 @@ pub fn select_trigger(
         .max_w(px(260.))
         .rounded(SETTINGS_CONTROL_CORNER_RADIUS)
         .border(SELECT_TRIGGER_BORDER)
-        .border_color(ui.border)
+        .border_color(ui.divider_color)
         .bg(fill)
         .shadow(if expanded {
             Vec::new()
@@ -811,31 +826,31 @@ pub fn select_trigger(
         .active(|style| style.shadow(Vec::new()))
 }
 
-pub fn select_menu_surface(ui: crate::theme::UiColors) -> Hsla {
-    if ui.surface.l > 0.5 {
-        ui.overlay
+pub fn select_menu_surface(ui: crate::theme::ColorPalette) -> Hsla {
+    if ui.surface_color.l > 0.5 {
+        ui.chrome_color
     } else {
         Hsla {
-            l: (ui.surface.l + 0.035).min(1.0),
-            ..ui.surface
+            l: (ui.surface_color.l + 0.035).min(1.0),
+            ..ui.surface_color
         }
     }
 }
 
-pub fn menu_divider_color(ui: crate::theme::UiColors) -> Hsla {
-    with_alpha(ui.text, action_menu::SEPARATOR_ALPHA)
+pub fn menu_divider_color(ui: crate::theme::ColorPalette) -> Hsla {
+    with_alpha(ui.text_color, action_menu::SEPARATOR_ALPHA)
 }
 
 pub(crate) const MENU_RADIUS: Pixels = px(18.);
 
-pub fn menu_surface<E: Styled + ParentElement>(el: E, ui: crate::theme::UiColors) -> E {
+pub fn menu_surface<E: Styled + ParentElement>(el: E, ui: crate::theme::ColorPalette) -> E {
     menu_surface_filled(el, select_menu_surface(ui), ui)
 }
 
 pub fn menu_surface_filled<E: Styled + ParentElement>(
     el: E,
     fill: Hsla,
-    ui: crate::theme::UiColors,
+    ui: crate::theme::ColorPalette,
 ) -> E {
     with_surface_shape(|| {
         el.relative()
@@ -887,11 +902,11 @@ pub(crate) fn menu_divider_inset(_resting: Pixels) -> Pixels {
     action_menu::ROW_INSET
 }
 
-pub(crate) fn surface_edge(ui: crate::theme::UiColors) -> Hsla {
+pub(crate) fn surface_edge(ui: crate::theme::ColorPalette) -> Hsla {
     pick_surface(
-        with_alpha(ui.border, CHROME_EDGE_ALPHA),
-        with_alpha(ui.text, SURFACE_EDGE_ALPHA),
-        with_alpha(ui.text, CLASSIC_EDGE_ALPHA),
+        with_alpha(ui.divider_color, CHROME_EDGE_ALPHA),
+        with_alpha(ui.text_color, SURFACE_EDGE_ALPHA),
+        with_alpha(ui.text_color, CLASSIC_EDGE_ALPHA),
     )
 }
 
@@ -908,14 +923,14 @@ pub(crate) fn floating_shadow() -> Vec<gpui::BoxShadow> {
     ]
 }
 
-pub fn menu_panel<E: Styled + ParentElement>(el: E, ui: crate::theme::UiColors) -> E {
+pub fn menu_panel<E: Styled + ParentElement>(el: E, ui: crate::theme::ColorPalette) -> E {
     el.relative()
         .flex()
         .flex_col()
         .p(action_menu::PANEL_PADDING)
         .rounded(action_menu::PANEL_RADIUS)
         .border(action_menu::PANEL_BORDER)
-        .border_color(with_alpha(ui.text, action_menu::EDGE_ALPHA))
+        .border_color(with_alpha(ui.text_color, action_menu::EDGE_ALPHA))
         .bg(select_menu_surface(ui))
         .font_family(action_menu::FONT_FAMILY)
 }
@@ -923,14 +938,14 @@ pub fn menu_panel<E: Styled + ParentElement>(el: E, ui: crate::theme::UiColors) 
 pub fn menu_row(
     id: impl Into<ElementId>,
     selected: bool,
-    ui: crate::theme::UiColors,
+    ui: crate::theme::ColorPalette,
 ) -> Stateful<Div> {
     with_surface_shape(|| {
         select_item_shaped(
             id,
             selected,
             ui,
-            with_alpha(ui.text, action_menu::HIGHLIGHT_ALPHA),
+            with_alpha(ui.text_color, action_menu::HIGHLIGHT_ALPHA),
             action_menu::ROW_RADIUS,
         )
         .h(action_menu::ROW_HEIGHT)
@@ -939,17 +954,17 @@ pub fn menu_row(
     })
 }
 
-pub fn select_menu(id: impl Into<ElementId>, ui: crate::theme::UiColors) -> SelectMenu {
+pub fn select_menu(id: impl Into<ElementId>, ui: crate::theme::ColorPalette) -> SelectMenu {
     with_surface_shape(|| styled_select_menu(id.into(), ui))
 }
 
-fn styled_select_menu(id: ElementId, ui: crate::theme::UiColors) -> SelectMenu {
+fn styled_select_menu(id: ElementId, ui: crate::theme::ColorPalette) -> SelectMenu {
     let list_id: ElementId = (id.clone(), "list").into();
     let reveal_id: ElementId = (id.clone(), "reveal").into();
     SelectMenu {
         state_id: (id.clone(), "keyboard").into(),
         reveal_id,
-        highlight: with_alpha(ui.text, action_menu::HIGHLIGHT_ALPHA),
+        highlight: with_alpha(ui.text_color, action_menu::HIGHLIGHT_ALPHA),
         shell: div()
             .id(id)
             .role(gpui::accesskit::Role::Menu)
@@ -961,7 +976,7 @@ fn styled_select_menu(id: ElementId, ui: crate::theme::UiColors) -> SelectMenu {
             .max_h(MENU_MAX_HEIGHT)
             .rounded(action_menu::PANEL_RADIUS)
             .border(action_menu::PANEL_BORDER)
-            .border_color(with_alpha(ui.text, action_menu::EDGE_ALPHA))
+            .border_color(with_alpha(ui.text_color, action_menu::EDGE_ALPHA))
             .bg(select_menu_surface(ui))
             .shadow(action_menu::panel_shadow(ui))
             .font_family(action_menu::FONT_FAMILY)
@@ -981,7 +996,7 @@ pub fn select_option(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
     selected: bool,
-    ui: crate::theme::UiColors,
+    ui: crate::theme::ColorPalette,
 ) -> Stateful<Div> {
     with_surface_shape(|| styled_select_option(id.into(), selected, ui))
         .role(gpui::accesskit::Role::MenuItemRadio)
@@ -996,7 +1011,7 @@ pub fn select_option(
 pub fn select_action(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
-    ui: crate::theme::UiColors,
+    ui: crate::theme::ColorPalette,
 ) -> Stateful<Div> {
     with_surface_shape(|| styled_select_option(id.into(), false, ui))
         .role(gpui::accesskit::Role::MenuItem)
@@ -1006,7 +1021,7 @@ pub fn select_action(
 fn styled_select_option(
     id: ElementId,
     selected: bool,
-    ui: crate::theme::UiColors,
+    ui: crate::theme::ColorPalette,
 ) -> Stateful<Div> {
     squircle_skin(
         div()
@@ -1025,7 +1040,7 @@ fn styled_select_option(
         format!("{id}-squircle"),
         action_menu::ROW_RADIUS,
         None,
-        Some(with_alpha(ui.text, action_menu::HIGHLIGHT_ALPHA)),
+        Some(with_alpha(ui.text_color, action_menu::HIGHLIGHT_ALPHA)),
     )
     .when(selected, |row| {
         row.child(
@@ -1040,7 +1055,7 @@ fn styled_select_option(
                     svg()
                         .size(action_menu::CHECK_SIZE)
                         .path("icons/menu/check.svg")
-                        .text_color(ui.text),
+                        .text_color(ui.text_color),
                 ),
         )
     })
@@ -1266,15 +1281,15 @@ pub(crate) fn placed_option(row: Stateful<Div>, index: usize, count: usize) -> S
 pub fn select_item(
     id: impl Into<ElementId>,
     selected: bool,
-    ui: crate::theme::UiColors,
+    ui: crate::theme::ColorPalette,
 ) -> Stateful<Div> {
-    select_item_tinted(id, selected, ui, with_alpha(ui.text, 0.10))
+    select_item_tinted(id, selected, ui, with_alpha(ui.text_color, 0.10))
 }
 
 pub fn select_item_tinted(
     id: impl Into<ElementId>,
     selected: bool,
-    ui: crate::theme::UiColors,
+    ui: crate::theme::ColorPalette,
     selected_bg: Hsla,
 ) -> Stateful<Div> {
     select_item_shaped(id, selected, ui, selected_bg, menu_item_radius())
@@ -1283,19 +1298,19 @@ pub fn select_item_tinted(
 pub fn select_item_shaped(
     id: impl Into<ElementId>,
     selected: bool,
-    ui: crate::theme::UiColors,
+    ui: crate::theme::ColorPalette,
     selected_bg: Hsla,
     radius: Pixels,
 ) -> Stateful<Div> {
     let resting_bg = if selected {
         selected_bg
     } else {
-        with_alpha(ui.text, 0.0)
+        with_alpha(ui.text_color, 0.0)
     };
     let hover_bg = if selected {
         selected_bg
     } else {
-        with_alpha(ui.text, 0.05)
+        with_alpha(ui.text_color, 0.05)
     };
 
     let id: ElementId = id.into();
@@ -1439,7 +1454,7 @@ pub(crate) fn settings_breadcrumb(
     parent: &'static str,
     back_label: &'static str,
     name: impl Into<SharedString>,
-    ui: crate::theme::UiColors,
+    ui: crate::theme::ColorPalette,
     on_back: impl Fn(&ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
 ) -> Div {
     div()
@@ -1456,8 +1471,8 @@ pub(crate) fn settings_breadcrumb(
                 .cursor(CursorStyle::PointingHand)
                 .text_size(px(PAGE_TITLE_SIZE))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(ui.muted)
-                .hover(|style| style.text_color(ui.text))
+                .text_color(ui.text_muted_color)
+                .hover(|style| style.text_color(ui.text_color))
                 .role(gpui::accesskit::Role::Button)
                 .aria_label(back_label)
                 .keyboard_stop(px(6.))
@@ -1469,7 +1484,7 @@ pub(crate) fn settings_breadcrumb(
                 .size(px(18.))
                 .flex_none()
                 .path("icons/settings/arrow-right-01.svg")
-                .text_color(ui.muted),
+                .text_color(ui.text_muted_color),
         )
         .child(
             div()
@@ -1478,7 +1493,7 @@ pub(crate) fn settings_breadcrumb(
                 .truncate()
                 .text_size(px(PAGE_TITLE_SIZE))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(ui.text)
+                .text_color(ui.text_color)
                 .child(name.into()),
         )
 }
@@ -1515,10 +1530,10 @@ mod tests {
             element.write_a11y_info(&mut node);
             node
         }
-        let ui = crate::theme::ui_colors();
+        let ui = crate::theme::active_palette();
         let menu = styled_select_menu("theme-preset-list".into(), ui);
         assert_eq!(exposed(&menu.shell).role(), Role::Menu);
-        let options = ["Paneflow Dark", "One Dark", "Solarized"];
+        let options = ["Default Dark", "One Dark", "Solarized"];
         for (index, label) in options.iter().enumerate() {
             let current = index == 1;
             let node = exposed(&placed_option(
@@ -1595,7 +1610,7 @@ mod tests {
             _window: &mut gpui::Window,
             _cx: &mut gpui::Context<Self>,
         ) -> impl IntoElement {
-            let ui = crate::theme::ui_colors();
+            let ui = crate::theme::active_palette();
             let mut menu =
                 select_menu("harness-select", ui).debug_selector(|| "select-menu".into());
             for index in 0..3usize {
@@ -1737,7 +1752,7 @@ mod tests {
             _window: &mut gpui::Window,
             _cx: &mut gpui::Context<Self>,
         ) -> impl IntoElement {
-            let ui = crate::theme::ui_colors();
+            let ui = crate::theme::active_palette();
             div().w(px(460.)).debug_selector(|| "card".into()).child(confirmation_list(
                 ui,
                 [(
@@ -1764,7 +1779,7 @@ mod tests {
                 div()
                     .w(px(460.))
                     .debug_selector(|| "card".into())
-                    .child(confirmation_list(crate::theme::ui_colors(), rows, 8)),
+                    .child(confirmation_list(crate::theme::active_palette(), rows, 8)),
             )
         }
     }

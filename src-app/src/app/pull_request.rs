@@ -47,8 +47,8 @@ impl PrState {
         }
     }
 
-    pub(crate) fn color(self, ui: crate::theme::UiColors) -> Hsla {
-        let light = ui.surface.l > 0.5;
+    pub(crate) fn color(self, ui: crate::theme::ColorPalette) -> Hsla {
+        let light = ui.surface_color.l > 0.5;
         let hex = match (self, light) {
             (PrState::Open, true) => 0x1a7f37,
             (PrState::Open, false) => 0x3fb950,

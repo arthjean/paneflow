@@ -1,70 +1,109 @@
-use super::model::{SyntaxPalette, TerminalTheme, UiColors, h, ha};
+use std::sync::LazyLock;
 
-pub type ThemeEntry = (&'static str, fn() -> TerminalTheme);
+use super::catalog::{
+    abyssal_trench, alpine_milk, basalt_shore, buttercream_diner, cathode_amber, charcoal_atelier,
+    cinder_peak, coastal_linen, cobalt_foundry, ember_hollow, glacier_mint, heliotrope_haze,
+    ink_meridian, ivory_gallery, juniper_smoke, lavender_postcard, merino_dark, merino_light,
+    midnight_tundra, misty_forest, moss_cathedral, neon_arcade, newsprint_fog, nocturne_rose,
+    orchard_breeze, oxblood_library, peach_veranda, petrol_lagoon, phosphor_archive, polar_aurora,
+    porcelain_morning, roasted_umber, saffron_nightfall, silver_point_dark, silver_point_light,
+    sonoran_dusk, static_noir, sunlit_parchment, terracotta_noon, velvet_dusk, whitby_bay,
+};
+use super::model::{ColorPalette, PaletteAppearance, SyntaxPalette, h, ha, rgba, v4};
+
+pub type ThemeEntry = (&'static str, fn() -> ColorPalette);
 
 pub static THEMES: &[ThemeEntry] = &[
-    ("Paneflow Dark", paneflow_dark),
-    ("Paneflow Light", paneflow_light),
-    ("Vercel Dark", vercel_dark),
-    ("Vercel Light", vercel_light),
-    ("Claude Dark", claude_dark),
-    ("Claude Light", claude_light),
-    ("Cursor Dark", cursor_dark),
-    ("Cursor Light", cursor_light),
-    ("Tailwind Dark", tailwind_dark),
-    ("Tailwind Light", tailwind_light),
+    ("Default Dark", default_dark),
+    ("Default Light", default_light),
+    ("Abyssal Trench", abyssal_trench),
+    ("Alpine Milk", alpine_milk),
+    ("Basalt Shore", basalt_shore),
+    ("Buttercream Diner", buttercream_diner),
+    ("Cathode Amber", cathode_amber),
+    ("Charcoal Atelier", charcoal_atelier),
+    ("Cinder Peak", cinder_peak),
+    ("Coastal Linen", coastal_linen),
+    ("Cobalt Foundry", cobalt_foundry),
+    ("Ember Hollow", ember_hollow),
+    ("Glacier Mint", glacier_mint),
+    ("Heliotrope Haze", heliotrope_haze),
+    ("Ink Meridian", ink_meridian),
+    ("Ivory Gallery", ivory_gallery),
+    ("Juniper Smoke", juniper_smoke),
+    ("Lavender Postcard", lavender_postcard),
+    ("Merino Dark", merino_dark),
+    ("Merino Light", merino_light),
+    ("Midnight Tundra", midnight_tundra),
+    ("Misty Forest", misty_forest),
+    ("Moss Cathedral", moss_cathedral),
+    ("Neon Arcade", neon_arcade),
+    ("Newsprint Fog", newsprint_fog),
+    ("Nocturne Rose", nocturne_rose),
+    ("Orchard Breeze", orchard_breeze),
+    ("Oxblood Library", oxblood_library),
+    ("Peach Veranda", peach_veranda),
+    ("Petrol Lagoon", petrol_lagoon),
+    ("Phosphor Archive", phosphor_archive),
+    ("Polar Aurora", polar_aurora),
+    ("Porcelain Morning", porcelain_morning),
+    ("Roasted Umber", roasted_umber),
+    ("Saffron Nightfall", saffron_nightfall),
+    ("Silver Point Dark", silver_point_dark),
+    ("Silver Point Light", silver_point_light),
+    ("Sonoran Dusk", sonoran_dusk),
+    ("Static Noir", static_noir),
+    ("Sunlit Parchment", sunlit_parchment),
+    ("Terracotta Noon", terracotta_noon),
+    ("Velvet Dusk", velvet_dusk),
+    ("Whitby Bay", whitby_bay),
 ];
 
-pub const DEFAULT_THEME: &str = "Paneflow Dark";
+pub const DEFAULT_DARK_THEME: &str = "Default Dark";
+pub const DEFAULT_LIGHT_THEME: &str = "Default Light";
+pub const DEFAULT_THEME: &str = DEFAULT_DARK_THEME;
 
-pub struct ThemePreset {
-    pub name: &'static str,
-    pub light: &'static str,
-    pub dark: &'static str,
+static LEGACY_THEME_ALIASES: &[(&str, &str)] = &[
+    ("Paneflow Dark", DEFAULT_DARK_THEME),
+    ("Paneflow Light", DEFAULT_LIGHT_THEME),
+    ("One Dark", DEFAULT_DARK_THEME),
+    ("Vercel", DEFAULT_DARK_THEME),
+    ("Claude", DEFAULT_DARK_THEME),
+    ("Cursor", DEFAULT_DARK_THEME),
+    ("Vercel Dark", DEFAULT_DARK_THEME),
+    ("Claude Dark", DEFAULT_DARK_THEME),
+    ("Cursor Dark", DEFAULT_DARK_THEME),
+    ("Tailwind Dark", DEFAULT_DARK_THEME),
+    ("Vercel Light", DEFAULT_LIGHT_THEME),
+    ("Claude Light", DEFAULT_LIGHT_THEME),
+    ("Cursor Light", DEFAULT_LIGHT_THEME),
+    ("Tailwind Light", DEFAULT_LIGHT_THEME),
+];
+
+static PALETTES: LazyLock<Vec<ColorPalette>> =
+    LazyLock::new(|| THEMES.iter().map(|(_, build)| build()).collect());
+
+pub fn palettes() -> &'static [ColorPalette] {
+    &PALETTES
 }
 
-impl ThemePreset {
-    pub fn variant(&self, is_light: bool) -> &'static str {
-        if is_light { self.light } else { self.dark }
+pub fn palettes_with_appearance(
+    appearance: PaletteAppearance,
+) -> impl Iterator<Item = &'static ColorPalette> {
+    palettes()
+        .iter()
+        .filter(move |palette| palette.appearance == appearance)
+}
+
+pub fn default_theme_for(appearance: PaletteAppearance) -> &'static str {
+    match appearance {
+        PaletteAppearance::Light => DEFAULT_LIGHT_THEME,
+        PaletteAppearance::Dark => DEFAULT_DARK_THEME,
     }
 }
 
-pub static PRESETS: &[ThemePreset] = &[
-    ThemePreset {
-        name: "Paneflow",
-        light: "Paneflow Light",
-        dark: "Paneflow Dark",
-    },
-    ThemePreset {
-        name: "Vercel",
-        light: "Vercel Light",
-        dark: "Vercel Dark",
-    },
-    ThemePreset {
-        name: "Claude",
-        light: "Claude Light",
-        dark: "Claude Dark",
-    },
-    ThemePreset {
-        name: "Cursor",
-        light: "Cursor Light",
-        dark: "Cursor Dark",
-    },
-    ThemePreset {
-        name: "Tailwind",
-        light: "Tailwind Light",
-        dark: "Tailwind Dark",
-    },
-];
-
-static LEGACY_THEME_ALIASES: &[(&str, &str)] = &[
-    ("One Dark", "Paneflow Dark"),
-    ("Vercel", "Vercel Dark"),
-    ("Claude", "Claude Dark"),
-    ("Cursor", "Cursor Dark"),
-];
-
 pub fn canonical_theme_name(name: &str) -> Option<&'static str> {
+    let name = name.trim();
     THEMES
         .iter()
         .find(|(n, _)| n.eq_ignore_ascii_case(name))
@@ -77,471 +116,36 @@ pub fn canonical_theme_name(name: &str) -> Option<&'static str> {
         })
 }
 
-pub fn preset_for_theme(theme_name: &str) -> &'static ThemePreset {
-    let name = canonical_theme_name(theme_name).unwrap_or(DEFAULT_THEME);
-    PRESETS
+pub fn theme_by_name(name: &str) -> Option<ColorPalette> {
+    let canonical = canonical_theme_name(name)?;
+    palettes()
         .iter()
-        .find(|p| p.light == name || p.dark == name)
-        .unwrap_or(&PRESETS[0])
+        .find(|palette| palette.name == canonical)
+        .copied()
 }
 
-pub fn preset_by_name(name: &str) -> Option<&'static ThemePreset> {
-    PRESETS.iter().find(|p| p.name.eq_ignore_ascii_case(name))
+pub fn theme_appearance(name: &str) -> Option<PaletteAppearance> {
+    theme_by_name(name).map(|palette| palette.appearance)
 }
 
-pub fn theme_name_is_light(theme_name: &str) -> bool {
-    canonical_theme_name(theme_name).is_some_and(|name| PRESETS.iter().any(|p| p.light == name))
+pub fn theme_name_is_light(name: &str) -> bool {
+    theme_appearance(name) == Some(PaletteAppearance::Light)
 }
 
-pub fn paneflow_light() -> TerminalTheme {
-    let mut theme = TerminalTheme {
-        ui: None,
-        background: h(0xffffff),
-        foreground: h(0x25262b),
-        bright_foreground: h(0x25262b),
-        dim_foreground: h(0x777984),
-        ansi_background: h(0xffffff),
-        cursor: h(0x007aff),
-        selection: ha(0x4c6fff, 0.20),
-        selection_foreground: gpui::Hsla::default(),
-        scrollbar_thumb: ha(0x25262b, 0.28),
-        scrollbar_track: ha(0x25262b, 0.10),
-        link_text: h(0x315ecf),
-        title_bar_background: h(0xf3f4f9),
-        title_bar_inactive_background: h(0xf5f5f8),
-        black: h(0x383a42),
-        red: h(0xe45649),
-        green: h(0x50a14f),
-        yellow: h(0xc18401),
-        blue: h(0x4078f2),
-        magenta: h(0xa626a4),
-        cyan: h(0x0184bc),
-        white: h(0xa0a1a7),
-        bright_black: h(0x696c77),
-        bright_red: h(0xd23d2d),
-        bright_green: h(0x3e8a3e),
-        bright_yellow: h(0xa67200),
-        bright_blue: h(0x2e64d4),
-        bright_magenta: h(0x8b1b8b),
-        bright_cyan: h(0x016e9e),
-        bright_white: h(0x383a42),
-        syntax: SyntaxPalette::catppuccin_latte(),
-    };
-    theme.recompute_selection_foreground();
-    theme
+pub fn chosen_theme(
+    appearance: PaletteAppearance,
+    chosen: Option<&str>,
+    legacy: Option<&str>,
+) -> &'static str {
+    [chosen, legacy]
+        .into_iter()
+        .flatten()
+        .filter_map(canonical_theme_name)
+        .find(|name| theme_appearance(name) == Some(appearance))
+        .unwrap_or(default_theme_for(appearance))
 }
 
-pub fn paneflow_dark() -> TerminalTheme {
-    let mut theme = TerminalTheme {
-        ui: None,
-        background: h(0x282c34),
-        foreground: h(0xc5d1cc),
-        bright_foreground: h(0xf2eee8),
-        dim_foreground: h(0x93938b),
-        ansi_background: h(0x282c34),
-        cursor: h(0x007aff),
-        selection: ha(0x5aa6ff, 0.22),
-        selection_foreground: gpui::Hsla::default(),
-        scrollbar_thumb: ha(0x9aa8bd, 0.30),
-        scrollbar_track: ha(0x9aa8bd, 0.10),
-        link_text: h(0x57d5c4),
-        title_bar_background: h(0x21252b),
-        title_bar_inactive_background: h(0x1b1f23),
-        black: h(0x0f1a1d),
-        red: h(0xf16f76),
-        green: h(0x56b68a),
-        yellow: h(0xd4a35c),
-        blue: h(0x6ca0c6),
-        magenta: h(0xc486c2),
-        cyan: h(0x4dc4b0),
-        white: h(0xb8c8c0),
-        bright_black: h(0x8e9f99),
-        bright_red: h(0xff8e8d),
-        bright_green: h(0x7ddba8),
-        bright_yellow: h(0xe8c478),
-        bright_blue: h(0x7cb3d4),
-        bright_magenta: h(0xd09acf),
-        bright_cyan: h(0x72dbc9),
-        bright_white: h(0xe0ece6),
-        syntax: SyntaxPalette::catppuccin_mocha(),
-    };
-    theme.recompute_selection_foreground();
-    theme
-}
-
-pub fn vercel_dark() -> TerminalTheme {
-    let mut theme = TerminalTheme {
-        ui: Some(vercel_dark_ui()),
-        background: h(0x000000),
-        foreground: h(0xededed),
-        bright_foreground: h(0xffffff),
-        dim_foreground: h(0x8a8a8a),
-        ansi_background: h(0x000000),
-        cursor: h(0xffffff),
-        selection: ha(0xffffff, 0.18),
-        selection_foreground: gpui::Hsla::default(),
-        scrollbar_thumb: ha(0xffffff, 0.24),
-        scrollbar_track: ha(0xffffff, 0.10),
-        link_text: h(0x3291ff),
-        title_bar_background: h(0x000000),
-        title_bar_inactive_background: h(0x050505),
-        black: h(0x000000),
-        red: h(0xff5a5f),
-        green: h(0x00d084),
-        yellow: h(0xf5d90a),
-        blue: h(0x4699ff),
-        magenta: h(0xcd6dff),
-        cyan: h(0x50e3c2),
-        white: h(0xe5e5e5),
-        bright_black: h(0x999999),
-        bright_red: h(0xff7a7f),
-        bright_green: h(0x33e29f),
-        bright_yellow: h(0xffe45c),
-        bright_blue: h(0x5eb0ff),
-        bright_magenta: h(0xd78cff),
-        bright_cyan: h(0x7ff0d8),
-        bright_white: h(0xffffff),
-        syntax: SyntaxPalette::vercel_dark(),
-    };
-    theme.recompute_selection_foreground();
-    theme
-}
-
-fn vercel_dark_ui() -> UiColors {
-    UiColors {
-        use_theme_diff_washes: true,
-        base: h(0x000000),
-        surface: h(0x0a0a0a),
-        card: h(0x232323),
-        overlay: h(0x111111),
-        border: h(0x2a2a2a),
-        subtle: h(0x1a1a1a),
-        muted: h(0x9a9a9a),
-        text: h(0xededed),
-        accent: h(0xffffff),
-        vc_added: h(0x00d084),
-        vc_modified: h(0xf5a623),
-        vc_deleted: h(0xff5a5f),
-        vc_conflict: h(0xff7a18),
-        vc_added_background: ha(0x00d084, 0.16),
-        vc_deleted_background: ha(0xff5a5f, 0.16),
-        vc_word_added: ha(0x00d084, 0.42),
-        vc_word_deleted: ha(0xff5a5f, 0.42),
-        agent_error: h(0xff5a5f),
-    }
-}
-
-pub fn vercel_light() -> TerminalTheme {
-    let mut theme = TerminalTheme {
-        ui: Some(vercel_light_ui()),
-        background: h(0xffffff),
-        foreground: h(0x171717),
-        bright_foreground: h(0x000000),
-        dim_foreground: h(0x666666),
-        ansi_background: h(0xffffff),
-        cursor: h(0x000000),
-        selection: ha(0x0068d6, 0.16),
-        selection_foreground: gpui::Hsla::default(),
-        scrollbar_thumb: ha(0x171717, 0.24),
-        scrollbar_track: ha(0x171717, 0.10),
-        link_text: h(0x0068d6),
-        title_bar_background: h(0xfafafa),
-        title_bar_inactive_background: h(0xf5f5f5),
-        black: h(0x000000),
-        red: h(0xcd2b31),
-        green: h(0x0f7b0f),
-        yellow: h(0xa35200),
-        blue: h(0x0068d6),
-        magenta: h(0x7820bc),
-        cyan: h(0x067f6f),
-        white: h(0x666666),
-        bright_black: h(0x4d4d4d),
-        bright_red: h(0xb3242a),
-        bright_green: h(0x0b660b),
-        bright_yellow: h(0x8a4500),
-        bright_blue: h(0x0058b3),
-        bright_magenta: h(0x651a9e),
-        bright_cyan: h(0x056b5e),
-        bright_white: h(0x171717),
-        syntax: SyntaxPalette::vercel_light(),
-    };
-    theme.recompute_selection_foreground();
-    theme
-}
-
-fn vercel_light_ui() -> UiColors {
-    UiColors {
-        use_theme_diff_washes: true,
-        base: h(0xffffff),
-        surface: h(0xfafafa),
-        card: h(0xffffff),
-        overlay: h(0xffffff),
-        border: h(0xeaeaea),
-        subtle: h(0xf2f2f2),
-        muted: h(0x666666),
-        text: h(0x171717),
-        accent: h(0x000000),
-        vc_added: h(0x0b660b),
-        vc_modified: h(0xa35200),
-        vc_deleted: h(0xa32227),
-        vc_conflict: h(0xbd4b00),
-        vc_added_background: ha(0x0f7b0f, 0.16),
-        vc_deleted_background: ha(0xcd2b31, 0.16),
-        vc_word_added: ha(0x0f7b0f, 0.42),
-        vc_word_deleted: ha(0xcd2b31, 0.42),
-        agent_error: h(0xa32227),
-    }
-}
-
-pub fn claude_dark() -> TerminalTheme {
-    let mut theme = TerminalTheme {
-        ui: Some(claude_dark_ui()),
-        background: h(0x191919),
-        foreground: h(0xf0f0f0),
-        bright_foreground: h(0xffffff),
-        dim_foreground: h(0x9c9c9c),
-        ansi_background: h(0x191919),
-        cursor: h(0xd97757),
-        selection: ha(0x257de0, 0.35),
-        selection_foreground: gpui::Hsla::default(),
-        scrollbar_thumb: ha(0xffffff, 0.30),
-        scrollbar_track: ha(0xffffff, 0.10),
-        link_text: h(0x6aabf1),
-        title_bar_background: h(0x1f1f1f),
-        title_bar_inactive_background: h(0x1c1c1c),
-        black: h(0x191919),
-        red: h(0xff707b),
-        green: h(0x4cc15a),
-        yellow: h(0xfbad60),
-        blue: h(0x70b8ff),
-        magenta: h(0xcc7bf4),
-        cyan: h(0x5fd0c8),
-        white: h(0xd3d7de),
-        bright_black: h(0x9c9c9c),
-        bright_red: h(0xff9aa2),
-        bright_green: h(0x9be963),
-        bright_yellow: h(0xfdc98a),
-        bright_blue: h(0x9fd0ff),
-        bright_magenta: h(0xdca3f7),
-        bright_cyan: h(0x8fe3dd),
-        bright_white: h(0xffffff),
-        syntax: SyntaxPalette::claude_dark(),
-    };
-    theme.recompute_selection_foreground();
-    theme
-}
-
-fn claude_dark_ui() -> UiColors {
-    UiColors {
-        use_theme_diff_washes: true,
-        base: h(0x191919),
-        surface: h(0x252525),
-        card: h(0x1f1f1f),
-        overlay: h(0x1f1f1f),
-        border: h(0x303030),
-        subtle: h(0x2a2a2a),
-        muted: h(0x9c9c9c),
-        text: h(0xf0f0f0),
-        accent: h(0x6aabf1),
-        vc_added: h(0x4cc15a),
-        vc_modified: h(0xffd166),
-        vc_deleted: h(0xff707b),
-        vc_conflict: h(0xffa657),
-        vc_added_background: ha(0x36ad42, 0.22),
-        vc_deleted_background: ha(0xff707b, 0.09),
-        vc_word_added: ha(0x2b7834, 0.50),
-        vc_word_deleted: ha(0xc0284a, 0.50),
-        agent_error: h(0xf17778),
-    }
-}
-
-pub fn claude_light() -> TerminalTheme {
-    let mut theme = TerminalTheme {
-        ui: Some(claude_light_ui()),
-        background: h(0xffffff),
-        foreground: h(0x191919),
-        bright_foreground: h(0x000000),
-        dim_foreground: h(0x666666),
-        ansi_background: h(0xffffff),
-        cursor: h(0xd97757),
-        selection: ha(0x257de0, 0.20),
-        selection_foreground: gpui::Hsla::default(),
-        scrollbar_thumb: ha(0x000000, 0.30),
-        scrollbar_track: ha(0x000000, 0.08),
-        link_text: h(0x1757ac),
-        title_bar_background: h(0xfafafa),
-        title_bar_inactive_background: h(0xf5f5f5),
-        black: h(0x191919),
-        red: h(0xb7214c),
-        green: h(0x007900),
-        yellow: h(0xb34a00),
-        blue: h(0x0051c2),
-        magenta: h(0x8100c2),
-        cyan: h(0x00707a),
-        white: h(0x666666),
-        bright_black: h(0x4d4d4d),
-        bright_red: h(0xa42528),
-        bright_green: h(0x1a6b2a),
-        bright_yellow: h(0x8a5a00),
-        bright_blue: h(0x1757ac),
-        bright_magenta: h(0x6b00a3),
-        bright_cyan: h(0x005f68),
-        bright_white: h(0x191919),
-        syntax: SyntaxPalette::claude_light(),
-    };
-    theme.recompute_selection_foreground();
-    theme
-}
-
-fn claude_light_ui() -> UiColors {
-    UiColors {
-        use_theme_diff_washes: true,
-        base: h(0xffffff),
-        surface: h(0xf3f3f3),
-        card: h(0xffffff),
-        overlay: h(0xffffff),
-        border: h(0xe5e5e5),
-        subtle: h(0xeeeeee),
-        muted: h(0x666666),
-        text: h(0x191919),
-        accent: h(0x1757ac),
-        vc_added: h(0x1a6b2a),
-        vc_modified: h(0xb34a00),
-        vc_deleted: h(0xa42528),
-        vc_conflict: h(0xc2410c),
-        vc_added_background: ha(0x37a337, 0.12),
-        vc_deleted_background: ha(0xf5555f, 0.10),
-        vc_word_added: ha(0x73c483, 0.25),
-        vc_word_deleted: ha(0xe27693, 0.25),
-        agent_error: h(0xa42528),
-    }
-}
-
-pub fn cursor_dark() -> TerminalTheme {
-    let mut theme = TerminalTheme {
-        ui: Some(cursor_dark_ui()),
-        background: h(0x141414),
-        foreground: h(0xc5d1cc),
-        bright_foreground: h(0xffffff),
-        dim_foreground: h(0x989898),
-        ansi_background: h(0x141414),
-        cursor: h(0xa0d0f0),
-        selection: ha(0xa0d0f0, 0.24),
-        selection_foreground: gpui::Hsla::default(),
-        scrollbar_thumb: ha(0xf0f0f0, 0.22),
-        scrollbar_track: ha(0xf0f0f0, 0.10),
-        link_text: h(0xa0d0f0),
-        title_bar_background: h(0x181818),
-        title_bar_inactive_background: h(0x181818),
-        black: h(0x0f1a1d),
-        red: h(0xf16f76),
-        green: h(0x56b68a),
-        yellow: h(0xd4a35c),
-        blue: h(0x6ca0c6),
-        magenta: h(0xc486c2),
-        cyan: h(0x4dc4b0),
-        white: h(0xb8c8c0),
-        bright_black: h(0x8e9f99),
-        bright_red: h(0xff8e8d),
-        bright_green: h(0x7ddba8),
-        bright_yellow: h(0xe8c478),
-        bright_blue: h(0x7cb3d4),
-        bright_magenta: h(0xd09acf),
-        bright_cyan: h(0x72dbc9),
-        bright_white: h(0xe0ece6),
-        syntax: SyntaxPalette::cursor_dark(),
-    };
-    theme.recompute_selection_foreground();
-    theme
-}
-
-fn cursor_dark_ui() -> UiColors {
-    UiColors {
-        use_theme_diff_washes: false,
-        base: h(0x141414),
-        surface: h(0x181818),
-        card: h(0x232323),
-        overlay: h(0x202020),
-        border: h(0x292929),
-        subtle: h(0x242424),
-        muted: h(0x9d9d9d),
-        text: h(0xf0f0f0),
-        accent: h(0xa0d0f0),
-        vc_added: h(0x57d992),
-        vc_modified: h(0xffd166),
-        vc_deleted: h(0xff6f6a),
-        vc_conflict: h(0xffa657),
-        vc_added_background: ha(0x57d992, 0.12),
-        vc_deleted_background: ha(0xff6f6a, 0.12),
-        vc_word_added: ha(0x57d992, 0.40),
-        vc_word_deleted: ha(0xff6f6a, 0.40),
-        agent_error: h(0xff6f6a),
-    }
-}
-
-pub fn cursor_light() -> TerminalTheme {
-    let mut theme = TerminalTheme {
-        ui: Some(cursor_light_ui()),
-        background: h(0xffffff),
-        foreground: h(0x1e1e1e),
-        bright_foreground: h(0x000000),
-        dim_foreground: h(0x767676),
-        ansi_background: h(0xffffff),
-        cursor: h(0x0f6fc5),
-        selection: ha(0x0f6fc5, 0.18),
-        selection_foreground: gpui::Hsla::default(),
-        scrollbar_thumb: ha(0x1e1e1e, 0.24),
-        scrollbar_track: ha(0x1e1e1e, 0.10),
-        link_text: h(0x0f6fc5),
-        title_bar_background: h(0xf5f5f5),
-        title_bar_inactive_background: h(0xf0f0f0),
-        black: h(0x000000),
-        red: h(0xcd3131),
-        green: h(0x107c10),
-        yellow: h(0x949800),
-        blue: h(0x0451a5),
-        magenta: h(0xbc05bc),
-        cyan: h(0x0598bc),
-        white: h(0x555555),
-        bright_black: h(0x666666),
-        bright_red: h(0xa81b1b),
-        bright_green: h(0x0d640d),
-        bright_yellow: h(0x7a7d00),
-        bright_blue: h(0x033b78),
-        bright_magenta: h(0x8f048f),
-        bright_cyan: h(0x047394),
-        bright_white: h(0x1e1e1e),
-        syntax: SyntaxPalette::cursor_light(),
-    };
-    theme.recompute_selection_foreground();
-    theme
-}
-
-fn cursor_light_ui() -> UiColors {
-    UiColors {
-        use_theme_diff_washes: false,
-        base: h(0xffffff),
-        surface: h(0xf5f5f5),
-        card: h(0xffffff),
-        overlay: h(0xffffff),
-        border: h(0xe0e0e0),
-        subtle: h(0xececec),
-        muted: h(0x666666),
-        text: h(0x1e1e1e),
-        accent: h(0x0f6fc5),
-        vc_added: h(0x29681c),
-        vc_modified: h(0xda8913),
-        vc_deleted: h(0xa00b2b),
-        vc_conflict: h(0xfe640b),
-        vc_added_background: ha(0x40a02b, 0.16),
-        vc_deleted_background: ha(0xd20f39, 0.16),
-        vc_word_added: ha(0x40a02b, 0.40),
-        vc_word_deleted: ha(0xd20f39, 0.40),
-        agent_error: h(0xa00b2b),
-    }
-}
-
-fn tailwind_syntax(base: SyntaxPalette, text: gpui::Hsla) -> SyntaxPalette {
+fn neutral_syntax(base: SyntaxPalette, text: gpui::Hsla) -> SyntaxPalette {
     SyntaxPalette {
         variable: text,
         punctuation: text,
@@ -550,135 +154,138 @@ fn tailwind_syntax(base: SyntaxPalette, text: gpui::Hsla) -> SyntaxPalette {
     }
 }
 
-pub fn tailwind_dark() -> TerminalTheme {
-    let mut theme = TerminalTheme {
-        ui: Some(tailwind_dark_ui()),
-        background: h(0x1a1b1d),
-        foreground: h(0xfafafa),
-        bright_foreground: h(0xffffff),
-        dim_foreground: h(0x6e6e76),
-        ansi_background: h(0x1a1b1d),
-        cursor: h(0xfafafa),
-        selection: h(0x3a3a40),
-        selection_foreground: gpui::Hsla::default(),
-        scrollbar_thumb: ha(0xfafafa, 0.28),
-        scrollbar_track: ha(0xfafafa, 0.10),
-        link_text: h(0x60a5fa),
-        title_bar_background: h(0x121314),
-        title_bar_inactive_background: h(0x121314),
-        black: h(0x1c1c22),
-        red: h(0xf87171),
-        green: h(0x22c55e),
-        yellow: h(0xeab308),
-        blue: h(0x60a5fa),
-        magenta: h(0xc084fc),
-        cyan: h(0x06b6d4),
-        white: h(0xd4d4d8),
-        bright_black: h(0xa1a1aa),
-        bright_red: h(0xfca5a5),
-        bright_green: h(0x4ade80),
-        bright_yellow: h(0xfacc15),
-        bright_blue: h(0x93c5fd),
-        bright_magenta: h(0xd8b4fe),
-        bright_cyan: h(0x22d3ee),
-        bright_white: h(0xfafafa),
-        syntax: tailwind_syntax(SyntaxPalette::catppuccin_mocha(), h(0xfafafa)),
+pub fn default_dark() -> ColorPalette {
+    let mut palette = ColorPalette {
+        name: "Default Dark",
+        appearance: PaletteAppearance::Dark,
+        background: h(0x14171e),
+        foreground: h(0xd8dee9),
+        cursor: h(0xd8dee9),
+        cursor_text: h(0x14171e),
+        terminal_selection_background: h(0x3a588c),
+        terminal_selection_foreground: gpui::Hsla::default(),
+        surface_color: v4(0.15, 0.15, 0.15, 1.0),
+        surface_hover_color: v4(0.2, 0.2, 0.2, 1.0),
+        divider_color: v4(0.25, 0.25, 0.25, 1.0),
+        text_color: gpui::white(),
+        text_muted_color: v4(0.82, 0.82, 0.86, 1.0),
+        overlay_tint_color: gpui::white(),
+        scrollbar_bar_color: h(0x474747),
+        scrollbar_active_color: h(0xa3a3a3),
+        tooltip_background_color: h(0x2b2b2b),
+        tooltip_border_color: h(0x454545),
+        tooltip_text_color: h(0xd0d0d0),
+        tooltip_alt_text_color: h(0x8a8a8a),
+        accent_color: h(0x5b9cff),
+        danger_color: h(0xff6963),
+        outline_color: h(0x2f6feb),
+        highlight_color: rgba(255, 214, 10, 0.45),
+        selection_background: h(0x1b3fa2),
+        selection_foreground: gpui::white(),
+        colors: [
+            h(0x1d1f21),
+            h(0xe17878),
+            h(0xb5bd68),
+            h(0xf0c674),
+            h(0x81a2be),
+            h(0xb294bb),
+            h(0x8abeb7),
+            h(0xc5c8c6),
+            h(0x989898),
+            h(0xf46a6c),
+            h(0xb9ca4a),
+            h(0xe7c547),
+            h(0x7aa6da),
+            h(0xc397d8),
+            h(0x70c0b1),
+            h(0xeaeaea),
+        ],
+        bright_foreground: gpui::white(),
+        dim_foreground: h(0x969896),
+        link_color: h(0x5b9cff),
+        title_bar_color: v4(0.15, 0.15, 0.15, 1.0),
+        title_bar_inactive_color: v4(0.15, 0.15, 0.15, 1.0),
+        card_color: h(0x2b2b2b),
+        chrome_color: v4(0.15, 0.15, 0.15, 1.0),
+        added_color: h(0xb5bd68),
+        modified_color: h(0xf0c674),
+        deleted_color: h(0xff7b72),
+        conflict_color: h(0xde935f),
+        added_background_color: ha(0xb5bd68, 0.12),
+        deleted_background_color: ha(0xff7b72, 0.12),
+        added_word_color: ha(0xb5bd68, 0.4),
+        deleted_word_color: ha(0xff7b72, 0.4),
+        own_diff_washes: true,
+        syntax: neutral_syntax(SyntaxPalette::catppuccin_mocha(), gpui::white()),
     };
-    theme.recompute_selection_foreground();
-    theme
+    palette.recompute_selection_foreground();
+    palette
 }
 
-fn tailwind_dark_ui() -> UiColors {
-    UiColors {
-        use_theme_diff_washes: true,
-        base: h(0x121314),
-        surface: h(0x212225),
-        card: h(0x1f2023),
-        overlay: h(0x1f2023),
-        border: h(0x2a2b2e),
-        subtle: h(0x2b2c30),
-        muted: h(0xa1a1aa),
-        text: h(0xfafafa),
-        accent: h(0x60a5fa),
-        vc_added: h(0x22c55e),
-        vc_modified: h(0xeab308),
-        vc_deleted: h(0xf87171),
-        vc_conflict: h(0xf97316),
-        vc_added_background: ha(0x22c55e, 0.16),
-        vc_deleted_background: ha(0xef4444, 0.16),
-        vc_word_added: ha(0x22c55e, 0.40),
-        vc_word_deleted: ha(0xef4444, 0.40),
-        agent_error: h(0xf87171),
-    }
-}
-
-pub fn tailwind_light() -> TerminalTheme {
-    let mut theme = TerminalTheme {
-        ui: Some(tailwind_light_ui()),
-        background: h(0xffffff),
-        foreground: h(0x09090b),
-        bright_foreground: h(0x000000),
-        dim_foreground: h(0x71717a),
-        ansi_background: h(0xffffff),
-        cursor: h(0x09090b),
-        selection: h(0xd4d4d8),
-        selection_foreground: gpui::Hsla::default(),
-        scrollbar_thumb: ha(0x09090b, 0.28),
-        scrollbar_track: ha(0x09090b, 0.10),
-        link_text: h(0x2563eb),
-        title_bar_background: h(0xf4f4f5),
-        title_bar_inactive_background: h(0xfafafa),
-        black: h(0x09090b),
-        red: h(0xdc2626),
-        green: h(0x16a34a),
-        yellow: h(0xca8a04),
-        blue: h(0x2563eb),
-        magenta: h(0x9333ea),
-        cyan: h(0x0891b2),
-        white: h(0xa1a1aa),
-        bright_black: h(0x71717a),
-        bright_red: h(0xef4444),
-        bright_green: h(0x15c059),
-        bright_yellow: h(0xd2a000),
-        bright_blue: h(0x3b82f6),
-        bright_magenta: h(0xa855f7),
-        bright_cyan: h(0x06b6d4),
-        bright_white: h(0xfafafa),
-        syntax: tailwind_syntax(SyntaxPalette::catppuccin_latte(), h(0x09090b)),
+pub fn default_light() -> ColorPalette {
+    let mut palette = ColorPalette {
+        name: "Default Light",
+        appearance: PaletteAppearance::Light,
+        background: h(0xfafafa),
+        foreground: h(0x1f2328),
+        cursor: h(0x1f2328),
+        cursor_text: h(0xfafafa),
+        terminal_selection_background: h(0xb6d5fb),
+        terminal_selection_foreground: gpui::Hsla::default(),
+        surface_color: h(0xe6e6e9),
+        surface_hover_color: h(0xd7d7dc),
+        divider_color: rgba(0, 0, 0, 0.2),
+        text_color: h(0x111318),
+        text_muted_color: h(0x464a52),
+        overlay_tint_color: gpui::black(),
+        scrollbar_bar_color: h(0xa9abb0),
+        scrollbar_active_color: h(0x6a6d74),
+        tooltip_background_color: gpui::white(),
+        tooltip_border_color: h(0xa9abb0),
+        tooltip_text_color: h(0x111318),
+        tooltip_alt_text_color: h(0x50545c),
+        accent_color: h(0x0969da),
+        danger_color: v4(0.86, 0.15, 0.18, 1.0),
+        outline_color: h(0x2f6feb),
+        highlight_color: rgba(255, 214, 10, 0.45),
+        selection_background: h(0x1b3fa2),
+        selection_foreground: gpui::white(),
+        colors: [
+            h(0x24292f),
+            h(0xcf222e),
+            h(0x116329),
+            h(0x9d5c00),
+            h(0x0969da),
+            h(0x8250df),
+            h(0x1b7c83),
+            h(0x6e7781),
+            h(0x57606a),
+            h(0xa40e26),
+            h(0x1a7f37),
+            h(0xa86a00),
+            h(0x1f6feb),
+            h(0x9a5cf0),
+            h(0x2b8a99),
+            h(0x8c959f),
+        ],
+        bright_foreground: h(0x1f2328),
+        dim_foreground: h(0x6e7781),
+        link_color: h(0x0969da),
+        title_bar_color: h(0xe6e6e9),
+        title_bar_inactive_color: h(0xe6e6e9),
+        card_color: gpui::white(),
+        chrome_color: gpui::white(),
+        added_color: h(0x1a7f37),
+        modified_color: h(0x9d5c00),
+        deleted_color: h(0xcf222e),
+        conflict_color: h(0xbc4c00),
+        added_background_color: ha(0x2da44e, 0.16),
+        deleted_background_color: ha(0xcf222e, 0.16),
+        added_word_color: ha(0x2da44e, 0.4),
+        deleted_word_color: ha(0xcf222e, 0.4),
+        own_diff_washes: true,
+        syntax: neutral_syntax(SyntaxPalette::catppuccin_latte(), h(0x111318)),
     };
-    theme.recompute_selection_foreground();
-    theme
-}
-
-fn tailwind_light_ui() -> UiColors {
-    UiColors {
-        use_theme_diff_washes: true,
-        base: h(0xffffff),
-        surface: h(0xfafafa),
-        card: h(0xffffff),
-        overlay: h(0xffffff),
-        border: h(0xe4e4e7),
-        subtle: h(0xf4f4f5),
-        muted: h(0x52525b),
-        text: h(0x09090b),
-        accent: h(0x2563eb),
-        vc_added: h(0x166534),
-        vc_modified: h(0xca8a04),
-        vc_deleted: h(0x991b1b),
-        vc_conflict: h(0xea580c),
-        vc_added_background: ha(0x16a34a, 0.16),
-        vc_deleted_background: ha(0xdc2626, 0.16),
-        vc_word_added: ha(0x16a34a, 0.40),
-        vc_word_deleted: ha(0xdc2626, 0.40),
-        agent_error: h(0x991b1b),
-    }
-}
-
-pub fn theme_by_name(name: &str) -> Option<TerminalTheme> {
-    let canonical = canonical_theme_name(name)?;
-    THEMES.iter().find(|(n, _)| *n == canonical).map(|(_, f)| {
-        let mut theme = f();
-        theme.recompute_selection_foreground();
-        theme
-    })
+    palette.recompute_selection_foreground();
+    palette
 }

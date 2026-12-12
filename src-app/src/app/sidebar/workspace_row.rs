@@ -9,7 +9,7 @@ impl PaneFlowApp {
         i: usize,
         cursor: bool,
         folder: FolderGlyphs,
-        ui: crate::theme::UiColors,
+        ui: crate::theme::ColorPalette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let ws = &self.workspaces[i];
@@ -98,7 +98,9 @@ impl PaneFlowApp {
             .whitespace_nowrap()
             .text_ellipsis()
             .text_color(sidebar_row_title_color(ui, picked))
-            .group_hover(group_name.clone(), move |style| style.text_color(ui.text))
+            .group_hover(group_name.clone(), move |style| {
+                style.text_color(ui.text_color)
+            })
             .text_size(px(12.))
             .line_height(px(SIDEBAR_ROW_LINE_HEIGHT))
             .font_weight(FontWeight::MEDIUM)
@@ -233,7 +235,8 @@ impl PaneFlowApp {
 
     fn render_workspace_diffstat(&self, ws: &Workspace) -> Option<AnyElement> {
         let (_, stats) = workspace_checkout(ws)?;
-        checkout_diffstat_visible(self.cached_config.sidebar_show, &stats)
-            .then(|| render_diffstat_counts(&stats, crate::theme::ui_colors()).into_any_element())
+        checkout_diffstat_visible(self.cached_config.sidebar_show, &stats).then(|| {
+            render_diffstat_counts(&stats, crate::theme::active_palette()).into_any_element()
+        })
     }
 }

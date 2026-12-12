@@ -21,7 +21,7 @@ use super::render::{focus_ring, pace_line, runtime_logo, tabular_numerals};
 use crate::settings::components::{select_menu_surface, with_alpha};
 use crate::settings::kit::{self, Ink, Text};
 use crate::settings::search::{self, Block, SearchCard, SettingCopy};
-use crate::theme::UiColors;
+use crate::theme::ColorPalette;
 use crate::ui_primitives::AccessibleControlExt as _;
 use crate::ui_primitives::ring::{RingSize, concentric_rings, level_color, ring};
 use crate::ui_primitives::{TooltipDelayExt, lerp_color, text_tooltip};
@@ -153,15 +153,15 @@ pub(crate) struct GridColors {
 }
 
 impl GridColors {
-    pub(crate) fn for_agent(slug: &str, ui: UiColors) -> Self {
+    pub(crate) fn for_agent(slug: &str, ui: ColorPalette) -> Self {
         let heat: Hsla = if slug
             == paneflow_agent_config::usage::accounts::UsageAgent::ClaudeCode.runtime_slug()
         {
             rgb(CLAUDE_HEAT).into()
         } else {
-            ui.text
+            ui.text_color
         };
-        let empty = lerp_color(select_menu_surface(ui), ui.text, EMPTY_CELL_MIX);
+        let empty = lerp_color(select_menu_surface(ui), ui.text_color, EMPTY_CELL_MIX);
         Self {
             ramp: [
                 empty,
@@ -170,8 +170,8 @@ impl GridColors {
                 lerp_color(empty, heat, LEVEL_MIX[2]),
                 lerp_color(empty, heat, LEVEL_MIX[3]),
             ],
-            muted: ui.muted,
-            focus: with_alpha(ui.text, 0.7),
+            muted: ui.text_muted_color,
+            focus: with_alpha(ui.text_color, 0.7),
         }
     }
 }
@@ -286,11 +286,11 @@ fn eyebrow_row(label: &'static str, ink: Ink, first: bool) -> Div {
         .child(kit::section_head(ink, label, None).flex_1().min_w_0())
 }
 
-fn muted_text(text: impl Into<SharedString>, ui: UiColors) -> Div {
+fn muted_text(text: impl Into<SharedString>, ui: ColorPalette) -> Div {
     div()
         .text_size(px(SMALL_TEXT))
         .line_height(relative(1.4))
-        .text_color(ui.muted)
+        .text_color(ui.text_muted_color)
         .child(text.into())
 }
 
@@ -298,7 +298,7 @@ fn tile_rings(
     slug: &str,
     outer: Option<&WindowRow>,
     inner: Option<&WindowRow>,
-    ui: UiColors,
+    ui: ColorPalette,
 ) -> AnyElement {
     let gauge = match (outer, inner) {
         (Some(outer), Some(inner)) => concentric_rings(
@@ -334,7 +334,7 @@ fn tile_rings(
         .into_any_element()
 }
 
-fn legend_row(id: usize, row: &WindowRow, inner: bool, ui: UiColors) -> AnyElement {
+fn legend_row(id: usize, row: &WindowRow, inner: bool, ui: ColorPalette) -> AnyElement {
     let color = level_color(row.level, ui);
     let swatch = if inner {
         with_alpha(color, INNER_SWATCH_ALPHA)
@@ -366,27 +366,27 @@ fn legend_row(id: usize, row: &WindowRow, inner: bool, ui: UiColors) -> AnyEleme
             div()
                 .flex_none()
                 .whitespace_nowrap()
-                .text_color(ui.muted)
+                .text_color(ui.text_muted_color)
                 .child(row.label),
         )
         .child(
             div()
                 .flex_1()
                 .min_w_0()
-                .text_color(ui.text)
+                .text_color(ui.text_color)
                 .child(row.percent.clone()),
         )
         .child(
             div()
                 .flex_none()
                 .whitespace_nowrap()
-                .text_color(ui.muted)
+                .text_color(ui.text_muted_color)
                 .child(reset),
         )
         .into_any_element()
 }
 
-pub(crate) fn render_tile(index: usize, block: &AccountBlock, ui: UiColors) -> AnyElement {
+pub(crate) fn render_tile(index: usize, block: &AccountBlock, ui: ColorPalette) -> AnyElement {
     let ink = Ink::of(ui);
     let slug = block.agent.runtime_slug();
     let label: SharedString = block.label.clone().into();
@@ -462,7 +462,7 @@ pub(crate) fn render_tile(index: usize, block: &AccountBlock, ui: UiColors) -> A
         .into_any_element()
 }
 
-fn tile_grid(view: &UsageView, columns: usize, ui: UiColors) -> AnyElement {
+fn tile_grid(view: &UsageView, columns: usize, ui: ColorPalette) -> AnyElement {
     let tiles: Vec<AnyElement> = view
         .blocks
         .iter()
@@ -485,7 +485,12 @@ fn tile_grid(view: &UsageView, columns: usize, ui: UiColors) -> AnyElement {
     grid.into_any_element()
 }
 
-fn metric_pill(metric: Metric, selected: bool, group_focused: bool, ui: UiColors) -> Stateful<Div> {
+fn metric_pill(
+    metric: Metric,
+    selected: bool,
+    group_focused: bool,
+    ui: ColorPalette,
+) -> Stateful<Div> {
     let ink = Ink::of(ui);
     let selected_bg = ink.well;
     let hover_bg = if selected { ink.well_hover } else { ink.hover };
@@ -553,7 +558,7 @@ impl PaneFlowApp {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let ui = crate::theme::ui_colors();
+        let ui = crate::theme::active_palette();
         let ink = Ink::of(ui);
         let updated = self.usage_page_view().and_then(|view| view.updated);
         let focused = self.usage.refresh_focus.is_focused(window);
@@ -606,7 +611,7 @@ impl PaneFlowApp {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let ui = crate::theme::ui_colors();
+        let ui = crate::theme::active_palette();
         let ink = Ink::of(ui);
         let columns = tile_columns(page_width(f32::from(window.viewport_size().width)));
         let limits = match self.usage_page_view() {
@@ -684,7 +689,7 @@ impl PaneFlowApp {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> SearchCard {
-        let ui = crate::theme::ui_colors();
+        let ui = crate::theme::active_palette();
         let ink = Ink::of(ui);
         let shown = self.sidebar_usage_agents();
         let mut card = SearchCard::new();
@@ -717,7 +722,7 @@ impl PaneFlowApp {
                         .right(px(-SWITCH_FOCUS_OUTSET))
                         .rounded_full()
                         .border(px(1.5))
-                        .border_color(with_alpha(ui.text, SWITCH_FOCUS_ALPHA)),
+                        .border_color(with_alpha(ui.text_color, SWITCH_FOCUS_ALPHA)),
                 )
             });
             let lead = crate::settings::tabs::space_accounts::ACCOUNT_AGENTS
@@ -739,7 +744,7 @@ impl PaneFlowApp {
 
     fn render_no_account_card(
         &self,
-        ui: UiColors,
+        ui: ColorPalette,
         _window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -772,7 +777,7 @@ impl PaneFlowApp {
     }
 
     fn render_import_row(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let ui = crate::theme::ui_colors();
+        let ui = crate::theme::active_palette();
         let ink = Ink::of(ui);
         let import = &self.usage.import;
         let status = if import.running {
@@ -834,7 +839,7 @@ impl PaneFlowApp {
     }
 
     fn render_metric_control(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let ui = crate::theme::ui_colors();
+        let ui = crate::theme::active_palette();
         let focused = self.usage.metric_focus.is_focused(window);
         let mut control = div()
             .id("usage-metric")
@@ -862,7 +867,7 @@ impl PaneFlowApp {
     }
 
     fn render_activity_card(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let ui = crate::theme::ui_colors();
+        let ui = crate::theme::active_palette();
         let ink = Ink::of(ui);
         let view = self.usage_activity_view();
         if view.is_empty() {
@@ -918,7 +923,7 @@ impl PaneFlowApp {
                         .min_w_0()
                         .text_size(px(11.))
                         .line_height(relative(1.35))
-                        .text_color(ui.muted)
+                        .text_color(ui.text_muted_color)
                         .child(register.label.clone()),
                 )
                 .when(register.has_data, |header| {
@@ -927,7 +932,7 @@ impl PaneFlowApp {
                             .flex_none()
                             .text_size(px(11.))
                             .font_features(tabular_numerals())
-                            .text_color(ui.muted)
+                            .text_color(ui.text_muted_color)
                             .child(register.total.clone()),
                     )
                 });
@@ -1006,10 +1011,15 @@ impl PaneFlowApp {
                     div()
                         .flex_1()
                         .min_w(px(220.))
-                        .text_color(ui.text)
+                        .text_color(ui.text_color)
                         .child(view.detail(detail_day)),
                 )
-                .child(div().flex_none().text_color(ui.muted).child(SCALE_NOTE)),
+                .child(
+                    div()
+                        .flex_none()
+                        .text_color(ui.text_muted_color)
+                        .child(SCALE_NOTE),
+                ),
         )
         .into_any_element()
     }
@@ -1218,7 +1228,7 @@ mod tests {
             };
             div()
                 .w(px(644.))
-                .child(tile_grid(&view, 2, crate::theme::ui_colors()))
+                .child(tile_grid(&view, 2, crate::theme::active_palette()))
         }
     }
 
@@ -1280,7 +1290,7 @@ mod tests {
             ],
             today,
         );
-        let ui = cx.update(|_, _| crate::theme::ui_colors());
+        let ui = cx.update(|_, _| crate::theme::active_palette());
         let mut timings = Vec::new();
         for metric in Metric::ALL {
             let started = Instant::now();

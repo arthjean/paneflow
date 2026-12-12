@@ -267,13 +267,13 @@ impl Scope {
 }
 
 fn theme_values(app: &PaneFlowApp) -> Vec<ScopeValue> {
-    let current = app.current_theme_preset().name;
-    crate::theme::PRESETS
+    let current = app.current_theme_name();
+    crate::theme::palettes()
         .iter()
         .enumerate()
-        .map(|(idx, preset)| ScopeValue {
-            label: preset.name.to_string(),
-            current: preset.name == current,
+        .map(|(idx, palette)| ScopeValue {
+            label: palette.name.to_string(),
+            current: palette.name == current,
             apply: Apply::Theme(idx),
         })
         .collect()

@@ -350,12 +350,12 @@ impl AgentGroupStatus {
         }
     }
 
-    fn color(self, ui: crate::theme::UiColors) -> gpui::Hsla {
+    fn color(self, ui: crate::theme::ColorPalette) -> gpui::Hsla {
         match self {
             Self::NeedYou => crate::app::constants::sidebar_needs_input_color(),
-            Self::Error => ui.agent_error,
+            Self::Error => ui.danger_color,
             Self::Done => crate::app::constants::sidebar_finished_color(),
-            Self::Working | Self::Idle | Self::NoStatus => ui.muted,
+            Self::Working | Self::Idle | Self::NoStatus => ui.text_muted_color,
         }
     }
 }
@@ -679,15 +679,17 @@ pub(super) fn agent_surface_location(
 fn render_agents_header(
     collapsed: bool,
     chevron_turn: f32,
-    ui: crate::theme::UiColors,
+    ui: crate::theme::ColorPalette,
     on_toggle: impl Fn(&mut Window, &mut App) + 'static,
 ) -> gpui::Div {
     let chevron = svg()
         .size(px(AGENTS_CHEVRON_SIZE))
         .flex_none()
         .path("icons/palette/arrow-down-01.svg")
-        .text_color(ui.muted)
-        .group_hover(AGENTS_TOGGLE_GROUP, move |style| style.text_color(ui.text))
+        .text_color(ui.text_muted_color)
+        .group_hover(AGENTS_TOGGLE_GROUP, move |style| {
+            style.text_color(ui.text_color)
+        })
         .with_transformation(gpui::Transformation::rotate(gpui::radians(
             -std::f32::consts::FRAC_PI_2 * chevron_turn,
         )));
@@ -712,9 +714,9 @@ fn render_agents_header(
                 .gap(px(AGENTS_TOGGLE_GAP))
                 .text_size(crate::ui_primitives::BODY)
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(ui.muted)
+                .text_color(ui.text_muted_color)
                 .cursor_pointer()
-                .hover(move |style| style.text_color(ui.text))
+                .hover(move |style| style.text_color(ui.text_color))
                 .debug_selector(|| "agents-toggle".into())
                 .role(Role::Button)
                 .aria_label("Agents")
@@ -728,7 +730,7 @@ fn render_agents_header(
 fn render_agent_group_header(
     group: &AgentGroup<'_>,
     leads_the_list: bool,
-    ui: crate::theme::UiColors,
+    ui: crate::theme::ColorPalette,
 ) -> gpui::Stateful<gpui::Div> {
     render_status_group_header(
         group.status,
@@ -744,7 +746,7 @@ pub(super) fn render_status_group_header(
     count: usize,
     kind: StatusGroupKind,
     leads_the_list: bool,
-    ui: crate::theme::UiColors,
+    ui: crate::theme::ColorPalette,
 ) -> gpui::Stateful<gpui::Div> {
     let key = status.key();
     let prefix = kind.id_prefix();
@@ -777,7 +779,7 @@ pub(super) fn render_status_group_header(
         .child(
             div()
                 .flex_none()
-                .text_color(ui.muted)
+                .text_color(ui.text_muted_color)
                 .font_features(tabular_numerals())
                 .debug_selector(move || format!("{prefix}-count-{key}"))
                 .child(count.to_string()),
@@ -794,7 +796,7 @@ fn render_agent_group_member(
         .when(index > 0, |row| row.mt(px(SIDEBAR_ROW_SPACING)))
 }
 
-fn render_agent_status(row: &AgentRow, ui: crate::theme::UiColors) -> Option<AnyElement> {
+fn render_agent_status(row: &AgentRow, ui: crate::theme::ColorPalette) -> Option<AnyElement> {
     match row.status {
         AgentRowStatus::Lane(state) => Some(render_lane(
             Lane::Agent(SidebarAgentSummary {
@@ -824,7 +826,7 @@ fn render_agent_status(row: &AgentRow, ui: crate::theme::UiColors) -> Option<Any
                     .child(render_status_badge(
                         "No status".to_string(),
                         &format!("agent-no-status-{}", row.surface_id),
-                        ui.muted,
+                        ui.text_muted_color,
                     ))
                     .into_any_element(),
             )
@@ -836,7 +838,7 @@ fn render_agent_status(row: &AgentRow, ui: crate::theme::UiColors) -> Option<Any
 fn render_agent_row(
     row: &AgentRow,
     cursor: bool,
-    ui: crate::theme::UiColors,
+    ui: crate::theme::ColorPalette,
     on_pick: PickAgent,
 ) -> gpui::Stateful<gpui::Div> {
     let surface_id = row.surface_id;
@@ -850,7 +852,7 @@ fn render_agent_row(
         .debug_selector(move || format!("agent-logo-{surface_id}"))
         .child(crate::pane::sized_badge(
             Some(row.tool),
-            ui.base.l > 0.5,
+            ui.background.l > 0.5,
             gpui::size(px(AGENT_BADGE_WIDTH), px(AGENT_BADGE_HEIGHT)),
         ));
     let title_text = div()
@@ -861,7 +863,7 @@ fn render_agent_row(
         .whitespace_nowrap()
         .text_ellipsis()
         .font_weight(FontWeight::MEDIUM)
-        .text_color(ui.text)
+        .text_color(ui.text_color)
         .debug_selector(move || format!("agent-title-{surface_id}"));
     let shimmer = agent_title_shimmers(
         row.status,
@@ -889,7 +891,7 @@ fn render_agent_row(
             .overflow_x_hidden()
             .whitespace_nowrap()
             .text_ellipsis()
-            .text_color(ui.muted)
+            .text_color(ui.text_muted_color)
             .debug_selector(move || format!("agent-workspace-{surface_id}"))
             .child(agent_workspace_suffix(row))
     });
@@ -975,7 +977,7 @@ pub(super) struct AgentsResizeFrame<'a> {
 
 pub(super) fn render_agents_resize_handle(
     frame: AgentsResizeFrame,
-    ui: crate::theme::UiColors,
+    ui: crate::theme::ColorPalette,
     on_resize: ResizeAgents,
 ) -> AnyElement {
     let AgentsResizeFrame {
@@ -985,7 +987,7 @@ pub(super) fn render_agents_resize_handle(
         height,
         ceiling,
     } = frame;
-    let rule = with_alpha(ui.text, 0.16);
+    let rule = with_alpha(ui.text_color, 0.16);
     let line = div()
         .absolute()
         .left_0()
@@ -994,7 +996,7 @@ pub(super) fn render_agents_resize_handle(
         .h(px(1.))
         .debug_selector(|| "agents-resize-line".into());
     let line = if focused {
-        line.bg(with_alpha(ui.text, AGENTS_RESIZE_FOCUS_ALPHA))
+        line.bg(with_alpha(ui.overlay_tint_color, AGENTS_RESIZE_FOCUS_ALPHA))
     } else {
         line.when(dragging, |line| line.bg(rule))
             .group_hover(AGENTS_RESIZE_GROUP, move |style| style.bg(rule))
@@ -1090,7 +1092,7 @@ fn render_agents_list(
     cursor: Option<u64>,
     scroll: &ScrollHandle,
     edge_fade: &EdgeFadeLine,
-    ui: crate::theme::UiColors,
+    ui: crate::theme::ColorPalette,
     on_pick: PickAgent,
 ) -> gpui::Stateful<gpui::Div> {
     let mut list = div()
@@ -1114,7 +1116,7 @@ fn render_agents_list(
                 .items_center()
                 .px(px(AGENTS_EMPTY_INSET))
                 .text_size(crate::ui_primitives::BODY_EMPHASIS)
-                .text_color(ui.muted)
+                .text_color(ui.text_muted_color)
                 .debug_selector(|| "agents-empty".into())
                 .child("No agents running"),
         );
@@ -1140,7 +1142,7 @@ fn render_agents_list(
 
 pub(super) fn render_agents_section(
     frame: AgentsSectionFrame,
-    ui: crate::theme::UiColors,
+    ui: crate::theme::ColorPalette,
     on_toggle: impl Fn(&mut Window, &mut App) + 'static,
     on_pick: PickAgent,
 ) -> gpui::Div {
@@ -1226,7 +1228,7 @@ impl PaneFlowApp {
         if turning {
             window.request_animation_frame();
         }
-        let ui = crate::theme::ui_colors();
+        let ui = crate::theme::active_palette();
         let natural = agents_natural_height(&groups);
         let resize_app = cx.weak_entity();
         let resize_handle = render_agents_resize_handle(
@@ -1645,7 +1647,7 @@ mod tests {
             AgentRowDetails::from_show(config.sidebar_show),
             AgentRowDetails::ALL
         );
-        let ui = crate::theme::ui_colors();
+        let ui = crate::theme::active_palette();
         for rank in [
             AgentRank::Blocked,
             AgentRank::Errored,
@@ -1904,7 +1906,7 @@ mod tests {
                         self.section.available_height(&self.tree),
                     ),
                 },
-                crate::theme::ui_colors(),
+                crate::theme::active_palette(),
                 Rc::new(move |input, _, cx| {
                     let _ = this.update(cx, |harness, cx| {
                         if input == AgentsResizeInput::Leave {
@@ -1944,7 +1946,7 @@ mod tests {
                         resize_handle: Some(handle),
                         edge_fade: EdgeFadeSurface::Translucent,
                     },
-                    crate::theme::ui_colors(),
+                    crate::theme::active_palette(),
                     |_, _| {},
                     Rc::new(|_, _, _| {}),
                 ))
@@ -2692,7 +2694,7 @@ mod tests {
                         resize_handle: None,
                         edge_fade: EdgeFadeSurface::Translucent,
                     },
-                    crate::theme::ui_colors(),
+                    crate::theme::active_palette(),
                     move |_, _| toggles.set(toggles.get() + 1),
                     Rc::new(move |surface_id, _, _| picks.borrow_mut().push(surface_id)),
                 ))
@@ -2936,12 +2938,12 @@ mod tests {
 
     #[test]
     fn a_group_header_takes_its_status_color_only_when_the_group_awaits_the_user() {
-        let ui = crate::theme::ui_colors();
+        let ui = crate::theme::active_palette();
         assert_eq!(
             AgentGroupStatus::NeedYou.color(ui),
             crate::app::constants::sidebar_needs_input_color()
         );
-        assert_eq!(AgentGroupStatus::Error.color(ui), ui.agent_error);
+        assert_eq!(AgentGroupStatus::Error.color(ui), ui.danger_color);
         assert_eq!(
             AgentGroupStatus::Done.color(ui),
             crate::app::constants::sidebar_finished_color()
@@ -2951,7 +2953,7 @@ mod tests {
             AgentGroupStatus::Idle,
             AgentGroupStatus::NoStatus,
         ] {
-            assert_eq!(quiet.color(ui), ui.muted, "{quiet:?}");
+            assert_eq!(quiet.color(ui), ui.text_muted_color, "{quiet:?}");
         }
         assert_eq!(
             AgentGroupStatus::ORDER.map(AgentGroupStatus::key),
@@ -3318,7 +3320,7 @@ mod tests {
     #[test]
     fn a_row_is_a_list_item_named_by_agent_title_workspace_and_state() {
         use gpui::Element as _;
-        let ui = crate::theme::ui_colors();
+        let ui = crate::theme::active_palette();
         let waiting = row(
             1,
             AgentRank::Blocked,
@@ -3427,7 +3429,7 @@ mod tests {
     #[test]
     fn a_group_header_is_a_heading_named_by_its_label_and_agent_count() {
         use gpui::Element as _;
-        let ui = crate::theme::ui_colors();
+        let ui = crate::theme::active_palette();
         let rows = ranked_rows(&[AgentRank::Blocked, AgentRank::Working, AgentRank::Working]);
         let groups = agent_groups(&rows);
         let names = ["Need you, 1 agent", "Working, 2 agents"];
@@ -3538,7 +3540,7 @@ mod tests {
             None,
             &ScrollHandle::new(),
             &EdgeFadeLine::default(),
-            crate::theme::ui_colors(),
+            crate::theme::active_palette(),
             Rc::new(|_, _, _| {}),
         );
         assert_eq!(list.a11y_role(), Some(gpui::accesskit::Role::List));
@@ -3718,7 +3720,7 @@ mod tests {
                 resize_handle: None,
                 edge_fade: EdgeFadeSurface::Translucent,
             },
-            crate::theme::ui_colors(),
+            crate::theme::active_palette(),
             |_, _| {},
             Rc::new(|_, _, _| {}),
         )

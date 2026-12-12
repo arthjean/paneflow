@@ -457,7 +457,7 @@ impl ImageView {
     fn toolbar_button(
         &self,
         button: ToolbarButton,
-        ui: crate::theme::UiColors,
+        ui: crate::theme::ColorPalette,
         on_click: impl Fn(&mut Self, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -490,15 +490,15 @@ impl ImageView {
                     .size(px(14.))
                     .flex_none()
                     .text_color(if enabled {
-                        ui.text
+                        ui.text_color
                     } else {
-                        ui.muted.opacity(0.5)
+                        ui.text_muted_color.opacity(0.5)
                     }),
             )
             .into_any_element()
     }
 
-    fn render_toolbar(&self, ui: crate::theme::UiColors, cx: &mut Context<Self>) -> AnyElement {
+    fn render_toolbar(&self, ui: crate::theme::ColorPalette, cx: &mut Context<Self>) -> AnyElement {
         let ready = self.dimensions().is_some();
         let scale = self.scale();
         let lead: SharedString = match (&self.state, self.dimensions()) {
@@ -517,9 +517,9 @@ impl ImageView {
             .gap(px(4.))
             .px(px(8.))
             .border_b_1()
-            .border_color(ui.border)
+            .border_color(ui.divider_color)
             .text_size(crate::ui_primitives::BODY)
-            .text_color(ui.muted)
+            .text_color(ui.text_muted_color)
             .child(
                 div()
                     .id("image-toolbar-size")
@@ -548,7 +548,7 @@ impl ImageView {
                     .w(px(44.))
                     .flex()
                     .justify_center()
-                    .text_color(ui.text)
+                    .text_color(ui.text_color)
                     .child(if ready {
                         SharedString::from(zoom_label(scale))
                     } else {
@@ -594,7 +594,7 @@ impl ImageView {
 
 impl Render for ImageView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let ui = crate::theme::ui_colors();
+        let ui = crate::theme::active_palette();
         self.clamp_scroll();
         let toolbar = self.render_toolbar(ui, cx);
         let viewport = self.viewport.clone();

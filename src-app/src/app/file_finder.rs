@@ -383,7 +383,7 @@ impl PaneFlowApp {
         index: usize,
         hit: &FinderHit,
         option: quick_pick::PickOption,
-        ui: crate::theme::UiColors,
+        ui: crate::theme::ColorPalette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let selected = option.selected;
@@ -449,7 +449,7 @@ impl PaneFlowApp {
     }
 
     fn build_file_finder(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let ui = crate::theme::ui_colors();
+        let ui = crate::theme::active_palette();
         let Some(state) = self.file_finder.as_ref() else {
             return div().into_any_element();
         };

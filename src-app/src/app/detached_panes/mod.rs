@@ -153,7 +153,7 @@ impl PaneFlowApp {
 }
 
 pub(crate) fn render_detached_placeholder(tree: &LayoutTree, cx: &App) -> AnyElement {
-    let ui = crate::theme::ui_colors();
+    let ui = crate::theme::active_palette();
     let rows = tree.collect_leaves().into_iter().filter_map(|pane| {
         let placement = pane.read(cx).detached?;
         let title = pane.read(cx).window_title(cx);
@@ -193,7 +193,7 @@ pub(crate) fn render_detached_placeholder(tree: &LayoutTree, cx: &App) -> AnyEle
         .justify_center()
         .items_center()
         .gap(px(16.))
-        .text_color(ui.text)
+        .text_color(ui.text_color)
         .text_size(px(13.))
         .child("Panes are open in separate windows")
         .child(

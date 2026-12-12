@@ -33,7 +33,7 @@ fn anchored_menu<A: Clone + 'static>(
     window: &mut Window,
     cx: &mut gpui::App,
 ) -> AnyElement {
-    let ui = crate::theme::ui_colors();
+    let ui = crate::theme::active_palette();
     let width = menu.size(window).width;
     let win_size = window.window_bounds().get_bounds().size;
     let desired_left = anchor.x - px(12.);

@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use gpui::Hsla;
 
-use crate::theme::UiColors;
+use crate::theme::ColorPalette;
 
 const GIT_STATUS_DEADLINE: Duration = Duration::from_secs(10);
 const GIT_STATUS_STDOUT_CAP: u64 = 4 * 1024 * 1024;
@@ -149,42 +149,45 @@ pub(crate) fn read(root: &Path) -> Option<GitStatuses> {
     Some(GitStatuses::parse(root, &prefix, &status.porcelain_v1_z()))
 }
 
-pub(crate) fn label_color(summary: GitSummary, ui: UiColors) -> Option<Hsla> {
+pub(crate) fn label_color(summary: GitSummary, ui: ColorPalette) -> Option<Hsla> {
     let tracked = summary.index + summary.worktree;
     if summary.conflict > 0 {
-        Some(ui.vc_conflict)
+        Some(ui.conflict_color)
     } else if tracked.deleted > 0 {
-        Some(ui.vc_deleted)
+        Some(ui.deleted_color)
     } else if tracked.modified > 0 {
-        Some(ui.vc_modified)
+        Some(ui.modified_color)
     } else if tracked.added > 0 || summary.untracked > 0 {
-        Some(ui.vc_added)
+        Some(ui.added_color)
     } else {
         None
     }
 }
 
-pub(crate) fn status_indicator(summary: GitSummary, ui: UiColors) -> Option<(&'static str, Hsla)> {
+pub(crate) fn status_indicator(
+    summary: GitSummary,
+    ui: ColorPalette,
+) -> Option<(&'static str, Hsla)> {
     if summary.conflict > 0 {
-        return Some(("!", ui.vc_conflict));
+        return Some(("!", ui.conflict_color));
     }
     if summary.untracked > 0 {
-        return Some(("U", ui.vc_added));
+        return Some(("U", ui.added_color));
     }
     if summary.worktree.deleted > 0 {
-        return Some(("D", ui.vc_deleted));
+        return Some(("D", ui.deleted_color));
     }
     if summary.worktree.modified > 0 {
-        return Some(("M", ui.vc_modified));
+        return Some(("M", ui.modified_color));
     }
     if summary.index.deleted > 0 {
-        return Some(("D", ui.vc_deleted));
+        return Some(("D", ui.deleted_color));
     }
     if summary.index.modified > 0 {
-        return Some(("M", ui.vc_modified));
+        return Some(("M", ui.modified_color));
     }
     if summary.index.added > 0 {
-        return Some(("A", ui.vc_added));
+        return Some(("A", ui.added_color));
     }
     None
 }
@@ -194,8 +197,8 @@ mod tests {
     use super::*;
     use crate::git_fixture as fixture;
 
-    fn ui() -> UiColors {
-        crate::theme::ui_colors_with(&crate::theme::paneflow_dark())
+    fn ui() -> ColorPalette {
+        crate::theme::default_dark()
     }
 
     fn porcelain(records: &[&str]) -> Vec<u8> {
@@ -406,7 +409,7 @@ mod tests {
             },
             ..GitSummary::default()
         };
-        assert_eq!(label_color(conflict, ui), Some(ui.vc_conflict));
+        assert_eq!(label_color(conflict, ui), Some(ui.conflict_color));
 
         let deleted = GitSummary {
             index: TrackedSummary {
@@ -419,7 +422,7 @@ mod tests {
             },
             ..GitSummary::default()
         };
-        assert_eq!(label_color(deleted, ui), Some(ui.vc_deleted));
+        assert_eq!(label_color(deleted, ui), Some(ui.deleted_color));
 
         let modified = GitSummary {
             worktree: TrackedSummary {
@@ -429,13 +432,13 @@ mod tests {
             untracked: 1,
             ..GitSummary::default()
         };
-        assert_eq!(label_color(modified, ui), Some(ui.vc_modified));
+        assert_eq!(label_color(modified, ui), Some(ui.modified_color));
 
         let created = GitSummary {
             untracked: 1,
             ..GitSummary::default()
         };
-        assert_eq!(label_color(created, ui), Some(ui.vc_added));
+        assert_eq!(label_color(created, ui), Some(ui.added_color));
         assert_eq!(label_color(GitSummary::default(), ui), None);
     }
 
@@ -453,7 +456,7 @@ mod tests {
             },
             ..GitSummary::default()
         };
-        assert_eq!(status_indicator(both, ui), Some(("M", ui.vc_modified)));
+        assert_eq!(status_indicator(both, ui), Some(("M", ui.modified_color)));
 
         let staged = GitSummary {
             index: TrackedSummary {
@@ -462,19 +465,22 @@ mod tests {
             },
             ..GitSummary::default()
         };
-        assert_eq!(status_indicator(staged, ui), Some(("A", ui.vc_added)));
+        assert_eq!(status_indicator(staged, ui), Some(("A", ui.added_color)));
 
         let untracked = GitSummary {
             untracked: 1,
             ..GitSummary::default()
         };
-        assert_eq!(status_indicator(untracked, ui), Some(("U", ui.vc_added)));
+        assert_eq!(status_indicator(untracked, ui), Some(("U", ui.added_color)));
 
         let conflict = GitSummary {
             conflict: 1,
             ..GitSummary::default()
         };
-        assert_eq!(status_indicator(conflict, ui), Some(("!", ui.vc_conflict)));
+        assert_eq!(
+            status_indicator(conflict, ui),
+            Some(("!", ui.conflict_color))
+        );
         assert_eq!(status_indicator(GitSummary::default(), ui), None);
     }
 }

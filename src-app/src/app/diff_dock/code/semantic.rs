@@ -231,10 +231,10 @@ impl SemanticLayer {
 mod tests {
     use super::super::document::DocPoint;
     use super::*;
-    use crate::theme::paneflow_dark;
+    use crate::theme::default_dark;
 
     fn syntax() -> DiffSyntax {
-        DiffSyntax::from_theme(&paneflow_dark())
+        DiffSyntax::from_theme(&default_dark())
     }
 
     #[test]

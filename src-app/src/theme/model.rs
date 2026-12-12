@@ -4,38 +4,57 @@ use crate::terminal::element::{
     SELECTION_MIN_APCA_CONTRAST, apca_contrast, ensure_minimum_contrast, mix_in_oklab,
 };
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PaletteAppearance {
+    Light,
+    Dark,
+}
+
 #[derive(Clone, Copy, PartialEq)]
-pub struct TerminalTheme {
-    pub ui: Option<UiColors>,
+pub struct ColorPalette {
+    pub name: &'static str,
+    pub appearance: PaletteAppearance,
     pub background: Hsla,
     pub foreground: Hsla,
+    pub cursor: Hsla,
+    pub cursor_text: Hsla,
+    pub terminal_selection_background: Hsla,
+    pub terminal_selection_foreground: Hsla,
+    pub surface_color: Hsla,
+    pub surface_hover_color: Hsla,
+    pub divider_color: Hsla,
+    pub text_color: Hsla,
+    pub text_muted_color: Hsla,
+    pub overlay_tint_color: Hsla,
+    pub scrollbar_bar_color: Hsla,
+    pub scrollbar_active_color: Hsla,
+    pub tooltip_background_color: Hsla,
+    pub tooltip_border_color: Hsla,
+    pub tooltip_text_color: Hsla,
+    pub tooltip_alt_text_color: Hsla,
+    pub accent_color: Hsla,
+    pub danger_color: Hsla,
+    pub outline_color: Hsla,
+    pub highlight_color: Hsla,
+    pub selection_background: Hsla,
+    pub selection_foreground: Hsla,
+    pub colors: [Hsla; 16],
     pub bright_foreground: Hsla,
     pub dim_foreground: Hsla,
-    pub ansi_background: Hsla,
-    pub cursor: Hsla,
-    pub selection: Hsla,
-    pub selection_foreground: Hsla,
-    pub scrollbar_thumb: Hsla,
-    pub scrollbar_track: Hsla,
-    pub link_text: Hsla,
-    pub title_bar_background: Hsla,
-    pub title_bar_inactive_background: Hsla,
-    pub black: Hsla,
-    pub red: Hsla,
-    pub green: Hsla,
-    pub yellow: Hsla,
-    pub blue: Hsla,
-    pub magenta: Hsla,
-    pub cyan: Hsla,
-    pub white: Hsla,
-    pub bright_black: Hsla,
-    pub bright_red: Hsla,
-    pub bright_green: Hsla,
-    pub bright_yellow: Hsla,
-    pub bright_blue: Hsla,
-    pub bright_magenta: Hsla,
-    pub bright_cyan: Hsla,
-    pub bright_white: Hsla,
+    pub link_color: Hsla,
+    pub title_bar_color: Hsla,
+    pub title_bar_inactive_color: Hsla,
+    pub card_color: Hsla,
+    pub chrome_color: Hsla,
+    pub added_color: Hsla,
+    pub modified_color: Hsla,
+    pub deleted_color: Hsla,
+    pub conflict_color: Hsla,
+    pub added_background_color: Hsla,
+    pub deleted_background_color: Hsla,
+    pub added_word_color: Hsla,
+    pub deleted_word_color: Hsla,
+    pub own_diff_washes: bool,
     pub syntax: SyntaxPalette,
 }
 
@@ -141,210 +160,6 @@ impl SyntaxPalette {
         }
     }
 
-    pub fn vercel_dark() -> Self {
-        Self {
-            comment: h(0x737373),
-            comment_doc: h(0x8a8a8a),
-            keyword: h(0xffffff),
-            function: h(0x7dd3fc),
-            r#type: h(0x60a5fa),
-            constructor: h(0x7dd3fc),
-            string: h(0x86efac),
-            string_escape: h(0x67e8f9),
-            string_special: h(0xf0abfc),
-            number: h(0xfde68a),
-            boolean: h(0xfbbf24),
-            constant: h(0xf5d90a),
-            constant_builtin: h(0x38bdf8),
-            property: h(0xfca5a5),
-            variable: h(0xededed),
-            variable_builtin: h(0xfcd34d),
-            operator: h(0x94a3b8),
-            punctuation: h(0xededed),
-            punctuation_special: h(0xf87171),
-            attribute: h(0x7dd3fc),
-            tag: h(0xfb7185),
-            label: h(0xd4d4d4),
-            namespace: h(0xededed),
-            title: h(0xffffff),
-            text_literal: h(0x86efac),
-            link_uri: h(0x7dd3fc),
-            link_text: h(0xffffff),
-            emphasis: h(0xf9a8d4),
-            emphasis_strong: h(0xf5f5f5),
-        }
-    }
-
-    pub fn claude_dark() -> Self {
-        Self {
-            comment: h(0x878787),
-            comment_doc: h(0x9c9c9c),
-            keyword: h(0xcc7bf4),
-            function: h(0x70b8ff),
-            r#type: h(0xfbad60),
-            constructor: h(0x70b8ff),
-            string: h(0x9be963),
-            string_escape: h(0x5fd0c8),
-            string_special: h(0xf7ab5f),
-            number: h(0xf5c56b),
-            boolean: h(0xcc7bf4),
-            constant: h(0xfdc98a),
-            constant_builtin: h(0x5fd0c8),
-            property: h(0x9fd0ff),
-            variable: h(0xf0f0f0),
-            variable_builtin: h(0xf7ab5f),
-            operator: h(0xd3d7de),
-            punctuation: h(0xf0f0f0),
-            punctuation_special: h(0xd3d7de),
-            attribute: h(0xfbad60),
-            tag: h(0xff707b),
-            label: h(0xd3d7de),
-            namespace: h(0xf0f0f0),
-            title: h(0x70b8ff),
-            text_literal: h(0x9be963),
-            link_uri: h(0x6aabf1),
-            link_text: h(0x70b8ff),
-            emphasis: h(0xf7ab5f),
-            emphasis_strong: h(0xffffff),
-        }
-    }
-
-    pub fn cursor_dark() -> Self {
-        Self {
-            comment: h(0x6f6f6f),
-            comment_doc: h(0x989898),
-            keyword: h(0xa0d0f0),
-            function: h(0xe8e8e8),
-            r#type: h(0x7dd3fc),
-            constructor: h(0xe8e8e8),
-            string: h(0x57d992),
-            string_escape: h(0x8bdcff),
-            string_special: h(0xc79bff),
-            number: h(0xffd166),
-            boolean: h(0xffb86b),
-            constant: h(0xd8d8d8),
-            constant_builtin: h(0xa0d0f0),
-            property: h(0xb8e0f0),
-            variable: h(0xf0f0f0),
-            variable_builtin: h(0xffd166),
-            operator: h(0x989898),
-            punctuation: h(0xf0f0f0),
-            punctuation_special: h(0xff8580),
-            attribute: h(0x7dd3fc),
-            tag: h(0xff8580),
-            label: h(0xd0d0d0),
-            namespace: h(0xf0f0f0),
-            title: h(0xffffff),
-            text_literal: h(0x57d992),
-            link_uri: h(0xa0d0f0),
-            link_text: h(0x8fb7ff),
-            emphasis: h(0xb8e0f0),
-            emphasis_strong: h(0xffffff),
-        }
-    }
-
-    pub fn vercel_light() -> Self {
-        Self {
-            comment: h(0x6b7280),
-            comment_doc: h(0x52525b),
-            keyword: h(0x000000),
-            function: h(0x0068d6),
-            r#type: h(0x067f6f),
-            constructor: h(0x0068d6),
-            string: h(0x0f7b0f),
-            string_escape: h(0x0e7490),
-            string_special: h(0xa21caf),
-            number: h(0xa35200),
-            boolean: h(0xb45309),
-            constant: h(0x854d0e),
-            constant_builtin: h(0x0369a1),
-            property: h(0xbe123c),
-            variable: h(0x171717),
-            variable_builtin: h(0x92400e),
-            operator: h(0x475569),
-            punctuation: h(0x171717),
-            punctuation_special: h(0xcd2b31),
-            attribute: h(0x0068d6),
-            tag: h(0xcd2b31),
-            label: h(0x3f3f46),
-            namespace: h(0x171717),
-            title: h(0x000000),
-            text_literal: h(0x0f7b0f),
-            link_uri: h(0x0068d6),
-            link_text: h(0x1d4ed8),
-            emphasis: h(0xbe185d),
-            emphasis_strong: h(0x18181b),
-        }
-    }
-
-    pub fn claude_light() -> Self {
-        Self {
-            comment: h(0x7a7a7a),
-            comment_doc: h(0x666666),
-            keyword: h(0x8100c2),
-            function: h(0x0051c2),
-            r#type: h(0xb34a00),
-            constructor: h(0x0051c2),
-            string: h(0x007900),
-            string_escape: h(0x00707a),
-            string_special: h(0xb84f05),
-            number: h(0x8a5a00),
-            boolean: h(0x8100c2),
-            constant: h(0x9a3f00),
-            constant_builtin: h(0x00707a),
-            property: h(0x1757ac),
-            variable: h(0x191919),
-            variable_builtin: h(0xb84f05),
-            operator: h(0x2b303b),
-            punctuation: h(0x191919),
-            punctuation_special: h(0x2b303b),
-            attribute: h(0xb34a00),
-            tag: h(0xb7214c),
-            label: h(0x2b303b),
-            namespace: h(0x191919),
-            title: h(0x0051c2),
-            text_literal: h(0x007900),
-            link_uri: h(0x1757ac),
-            link_text: h(0x0051c2),
-            emphasis: h(0xb84f05),
-            emphasis_strong: h(0x000000),
-        }
-    }
-
-    pub fn cursor_light() -> Self {
-        Self {
-            comment: h(0x008000),
-            comment_doc: h(0x3f8f3f),
-            keyword: h(0x0000ff),
-            function: h(0x795e26),
-            r#type: h(0x267f99),
-            constructor: h(0x795e26),
-            string: h(0xa31515),
-            string_escape: h(0xd16969),
-            string_special: h(0x811f3f),
-            number: h(0x098658),
-            boolean: h(0x0000ff),
-            constant: h(0x0070c1),
-            constant_builtin: h(0x0451a5),
-            property: h(0x0b5394),
-            variable: h(0x1e1e1e),
-            variable_builtin: h(0x0070c1),
-            operator: h(0x393a34),
-            punctuation: h(0x1e1e1e),
-            punctuation_special: h(0xaf00db),
-            attribute: h(0xe50000),
-            tag: h(0x800000),
-            label: h(0x3d3d3d),
-            namespace: h(0x1e1e1e),
-            title: h(0x800000),
-            text_literal: h(0xa31515),
-            link_uri: h(0x0f6fc5),
-            link_text: h(0x0000ff),
-            emphasis: h(0xaf00db),
-            emphasis_strong: h(0x000080),
-        }
-    }
-
     #[cfg(test)]
     pub(crate) fn all_slots(&self) -> [Hsla; 29] {
         [
@@ -394,19 +209,46 @@ pub(super) fn ha(hex: u32, alpha: f32) -> Hsla {
     color
 }
 
-const CHROME_BACKGROUND_HEX: u32 = 0x141414;
-const TERMINAL_BACKGROUND_HEX: u32 = 0x181818;
-const SELECTION_QUANTIZATION_MARGIN: f32 = 1.0;
-const ACCENT_SELECTION_WHITE_MIX: f32 = 0.485;
-const BORDER_HEX: u32 = 0x252525;
-
-pub(super) fn is_light_theme(theme: &TerminalTheme) -> bool {
-    theme.background.l > 0.5
+pub(super) fn v4(r: f32, g: f32, b: f32, a: f32) -> Hsla {
+    Hsla::from(Rgba { r, g, b, a })
 }
 
-impl TerminalTheme {
+pub(super) fn rgba(r: u8, g: u8, b: u8, a: f32) -> Hsla {
+    v4(
+        f32::from(r) / 255.0,
+        f32::from(g) / 255.0,
+        f32::from(b) / 255.0,
+        a,
+    )
+}
+
+const SELECTION_QUANTIZATION_MARGIN: f32 = 1.0;
+const ACCENT_SELECTION_WHITE_MIX: f32 = 0.485;
+const SCROLLBAR_TRACK_ALPHA: f32 = 0.10;
+const CANONICAL_DARK_ADDED_HEX: u32 = 0x57d992;
+const CANONICAL_DARK_DELETED_HEX: u32 = 0xff6f6a;
+
+impl ColorPalette {
+    pub fn is_light(&self) -> bool {
+        self.appearance == PaletteAppearance::Light
+    }
+
+    pub fn scrollbar_track_color(&self) -> Hsla {
+        Hsla {
+            a: SCROLLBAR_TRACK_ALPHA,
+            ..self.scrollbar_bar_color
+        }
+    }
+
+    pub fn search_highlight_fill(&self) -> Hsla {
+        Hsla {
+            a: 1.0,
+            ..self.highlight_color
+        }
+    }
+
     pub(crate) fn recompute_selection_foreground(&mut self) {
-        let painted = self.background.blend(self.selection);
+        let painted = self.background.blend(self.terminal_selection_background);
         let floor = SELECTION_MIN_APCA_CONTRAST + SELECTION_QUANTIZATION_MARGIN;
         let inverse = Hsla {
             a: 1.0,
@@ -419,64 +261,51 @@ impl TerminalTheme {
         } else {
             self.foreground
         };
-        self.selection_foreground = ensure_minimum_contrast(ink, painted, floor, None);
+        self.terminal_selection_foreground = ensure_minimum_contrast(ink, painted, floor, None);
+    }
+
+    pub(crate) fn keep_selection_foreground_if_legible(&mut self) {
+        let painted = self.background.blend(self.terminal_selection_background);
+        let floor = SELECTION_MIN_APCA_CONTRAST + SELECTION_QUANTIZATION_MARGIN;
+        if apca_contrast(self.terminal_selection_foreground, painted).abs() < floor {
+            self.recompute_selection_foreground();
+        }
+    }
+
+    pub fn diff_colors(&self) -> DiffColors {
+        if self.is_light() || self.own_diff_washes {
+            return DiffColors {
+                added: self.added_color,
+                deleted: self.deleted_color,
+                added_background: self.added_background_color,
+                deleted_background: self.deleted_background_color,
+                added_gutter_background: self.added_background_color,
+                deleted_gutter_background: self.deleted_background_color,
+            };
+        }
+        canonical_dark_diff()
     }
 }
 
-pub(super) fn with_accent_selection(mut theme: TerminalTheme, accent: Hsla) -> TerminalTheme {
-    theme.selection = mix_in_oklab(
+pub(super) fn canonical_dark_diff() -> DiffColors {
+    DiffColors {
+        added: h(CANONICAL_DARK_ADDED_HEX),
+        deleted: h(CANONICAL_DARK_DELETED_HEX),
+        added_background: h(0x1d3a2b),
+        deleted_background: h(0x402425),
+        added_gutter_background: h(0x16281f),
+        deleted_gutter_background: h(0x2c1718),
+    }
+}
+
+pub(super) fn with_accent_selection(mut palette: ColorPalette, accent: Hsla) -> ColorPalette {
+    palette.terminal_selection_background = mix_in_oklab(
         Hsla { a: 1.0, ..accent },
         gpui::white(),
         ACCENT_SELECTION_WHITE_MIX,
     );
-    theme.recompute_selection_foreground();
-    theme
-}
-
-pub(super) fn apply_surface_overrides(mut theme: TerminalTheme) -> TerminalTheme {
-    if theme.ui.is_some() || is_light_theme(&theme) {
-        theme.recompute_selection_foreground();
-        return theme;
-    }
-
-    let chrome_bg = h(CHROME_BACKGROUND_HEX);
-    let terminal_bg = h(TERMINAL_BACKGROUND_HEX);
-    theme.title_bar_background = chrome_bg;
-    theme.title_bar_inactive_background = chrome_bg;
-    theme.background = terminal_bg;
-    theme.ansi_background = terminal_bg;
-    theme.foreground = h(0xf0f3f7);
-    theme.bright_foreground = h(0xffffff);
-    theme.dim_foreground = h(0x9ca7b5);
-    theme.selection = ha(0x5aa6ff, 0.22);
-    theme.scrollbar_thumb = ha(0x9aa8bd, 0.30);
-    theme.scrollbar_track = ha(0x9aa8bd, 0.10);
-    theme.link_text = h(0x57d5c4);
-    theme.recompute_selection_foreground();
-    theme
-}
-
-#[derive(Clone, Copy, PartialEq)]
-pub struct UiColors {
-    pub use_theme_diff_washes: bool,
-    pub base: Hsla,
-    pub surface: Hsla,
-    pub card: Hsla,
-    pub overlay: Hsla,
-    pub border: Hsla,
-    pub subtle: Hsla,
-    pub muted: Hsla,
-    pub text: Hsla,
-    pub accent: Hsla,
-    pub vc_added: Hsla,
-    pub vc_modified: Hsla,
-    pub vc_deleted: Hsla,
-    pub vc_conflict: Hsla,
-    pub vc_added_background: Hsla,
-    pub vc_deleted_background: Hsla,
-    pub vc_word_added: Hsla,
-    pub vc_word_deleted: Hsla,
-    pub agent_error: Hsla,
+    palette.recompute_selection_foreground();
+    palette
 }
 
 #[derive(Clone, Copy)]
@@ -489,225 +318,14 @@ pub struct DiffColors {
     pub deleted_gutter_background: Hsla,
 }
 
-impl UiColors {
-    pub fn diff_colors(&self) -> DiffColors {
-        if self.base.l > 0.5 || self.use_theme_diff_washes {
-            return DiffColors {
-                added: self.vc_added,
-                deleted: self.vc_deleted,
-                added_background: self.vc_added_background,
-                deleted_background: self.vc_deleted_background,
-                added_gutter_background: self.vc_added_background,
-                deleted_gutter_background: self.vc_deleted_background,
-            };
-        }
-        DiffColors {
-            added: h(0x57d992),
-            deleted: h(0xff6f6a),
-            added_background: h(0x1d3a2b),
-            deleted_background: h(0x402425),
-            added_gutter_background: h(0x16281f),
-            deleted_gutter_background: h(0x2c1718),
-        }
-    }
-}
-
-pub fn ui_colors() -> UiColors {
-    let theme = super::watcher::active_theme();
-    ui_colors_with(&theme)
-}
-
-pub fn ui_colors_with(theme: &TerminalTheme) -> UiColors {
-    if let Some(ui) = theme.ui {
-        return ui;
-    }
-
-    let is_light = is_light_theme(theme);
-    if is_light {
-        UiColors {
-            use_theme_diff_washes: false,
-            base: h(0xffffff),
-            surface: h(0xf7f7f7),
-            card: h(0xffffff),
-            overlay: h(0xffffff),
-            border: h(0xe6e6e6),
-            subtle: h(0xeeeeee),
-            muted: h(0x636363),
-            text: h(0x262626),
-            accent: h(0x4c6fff),
-            vc_added: h(0x29681c),
-            vc_modified: h(0xdf8e1d),
-            vc_deleted: h(0xa00b2b),
-            vc_conflict: h(0xfe640b),
-            vc_added_background: ha(0x40a02b, 0.16),
-            vc_deleted_background: ha(0xd20f39, 0.16),
-            vc_word_added: ha(0x40a02b, 0.40),
-            vc_word_deleted: ha(0xd20f39, 0.40),
-            agent_error: h(0xa00b2b),
-        }
-    } else {
-        UiColors {
-            use_theme_diff_washes: false,
-            base: h(TERMINAL_BACKGROUND_HEX),
-            surface: h(0x212121),
-            card: h(0x232323),
-            overlay: h(CHROME_BACKGROUND_HEX),
-            border: h(BORDER_HEX),
-            subtle: h(0x2a2a2a),
-            muted: h(0xa0a0a0),
-            text: h(0xdddddd),
-            accent: h(0x57d5c4),
-            vc_added: h(0x57d992),
-            vc_modified: h(0xffd166),
-            vc_deleted: h(0xff6f6a),
-            vc_conflict: h(0xffa657),
-            vc_added_background: ha(0x57d992, 0.12),
-            vc_deleted_background: ha(0xff6f6a, 0.12),
-            vc_word_added: ha(0x57d992, 0.40),
-            vc_word_deleted: ha(0xff6f6a, 0.40),
-            agent_error: h(0xff6f6a),
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::theme::builtin::{
-        claude_dark, claude_light, cursor_dark, cursor_light, paneflow_dark, paneflow_light,
-        tailwind_dark, tailwind_light, theme_by_name, vercel_dark, vercel_light,
-    };
+    use crate::theme::builtin::{THEMES, default_dark, default_light, theme_by_name};
+    use crate::theme::catalog::{alpine_milk, basalt_shore, silver_point_dark, silver_point_light};
 
-    #[test]
-    fn light_theme_keeps_light_surfaces_after_overrides() {
-        let theme = apply_surface_overrides(paneflow_light());
-
-        assert!(theme.background.l > 0.5);
-        assert_eq!(theme.background, h(0xffffff));
-        assert!(theme.ansi_background.l > 0.5);
-        assert!(theme.title_bar_background.l > 0.5);
-    }
-
-    #[test]
-    fn light_ui_keeps_the_work_area_pure_white() {
-        let ui = ui_colors_with(&paneflow_light());
-
-        assert_eq!(ui.base, h(0xffffff));
-        assert_eq!(ui.overlay, h(0xffffff));
-        assert_eq!(ui.border, h(0xe6e6e6));
-        assert_ne!(ui.surface, ui.base);
-        assert_ne!(ui.border, ui.base);
-        assert_ne!(ui.text, ui.base);
-    }
-
-    #[test]
-    fn dark_theme_still_uses_dark_surface_overrides() {
-        let theme = apply_surface_overrides(paneflow_dark());
-
-        assert_eq!(theme.background.l, h(TERMINAL_BACKGROUND_HEX).l);
-        assert_eq!(theme.ansi_background.l, h(TERMINAL_BACKGROUND_HEX).l);
-        assert_eq!(theme.title_bar_background.l, h(CHROME_BACKGROUND_HEX).l);
-    }
-
-    #[test]
-    fn dark_ui_uses_cockpit_surface_palette() {
-        let ui = ui_colors_with(&paneflow_dark());
-
-        assert_eq!(ui.base, h(TERMINAL_BACKGROUND_HEX));
-        assert_eq!(ui.overlay, h(CHROME_BACKGROUND_HEX));
-        assert_eq!(ui.border, h(BORDER_HEX));
-    }
-
-    #[test]
-    fn custom_dark_themes_keep_their_app_wide_palette() {
-        for (
-            label,
-            theme,
-            expected_base,
-            expected_title,
-            expected_surface,
-            expected_accent,
-            expected_theme_diff_washes,
-        ) in [
-            (
-                "Vercel Dark",
-                vercel_dark(),
-                h(0x000000),
-                h(0x000000),
-                h(0x0a0a0a),
-                h(0xffffff),
-                true,
-            ),
-            (
-                "Claude Dark",
-                claude_dark(),
-                h(0x191919),
-                h(0x1f1f1f),
-                h(0x252525),
-                h(0x6aabf1),
-                true,
-            ),
-            (
-                "Cursor Dark",
-                cursor_dark(),
-                h(0x141414),
-                h(0x181818),
-                h(0x181818),
-                h(0xa0d0f0),
-                false,
-            ),
-        ] {
-            let theme = apply_surface_overrides(theme);
-            let ui = ui_colors_with(&theme);
-
-            assert_eq!(theme.background, expected_base, "{label} background");
-            assert_eq!(
-                theme.title_bar_background, expected_title,
-                "{label} title bar"
-            );
-            assert_eq!(ui.base, expected_base, "{label} ui base");
-            assert_eq!(ui.surface, expected_surface, "{label} ui surface");
-            assert_eq!(ui.accent, expected_accent, "{label} ui accent");
-            assert_eq!(
-                ui.use_theme_diff_washes, expected_theme_diff_washes,
-                "{label} diff wash mode"
-            );
-        }
-    }
-
-    fn assert_selection_invariant(theme: &TerminalTheme, label: &str) {
-        let painted = theme.background.blend(theme.selection);
-        let lc = apca_contrast(theme.selection_foreground, painted).abs();
-        assert!(
-            lc >= SELECTION_MIN_APCA_CONTRAST,
-            "{label}: APCA Lc({lc}) < {SELECTION_MIN_APCA_CONTRAST} for selection_foreground vs background.blend(selection)"
-        );
-    }
-
-    #[test]
-    fn bundled_themes_satisfy_selection_contrast_invariant() {
-        for (label, theme) in [
-            ("Paneflow Dark", apply_surface_overrides(paneflow_dark())),
-            ("Paneflow Light", apply_surface_overrides(paneflow_light())),
-            ("Vercel Dark", apply_surface_overrides(vercel_dark())),
-            ("Vercel Light", apply_surface_overrides(vercel_light())),
-            ("Claude Dark", apply_surface_overrides(claude_dark())),
-            ("Claude Light", apply_surface_overrides(claude_light())),
-            ("Cursor Dark", apply_surface_overrides(cursor_dark())),
-            ("Cursor Light", apply_surface_overrides(cursor_light())),
-            ("Tailwind Dark", apply_surface_overrides(tailwind_dark())),
-            ("Tailwind Light", apply_surface_overrides(tailwind_light())),
-        ] {
-            assert_selection_invariant(&theme, label);
-        }
-    }
-
-    #[test]
-    fn theme_by_name_returns_invariant_satisfying_themes() {
-        for (name, _) in crate::theme::builtin::THEMES {
-            let theme = theme_by_name(name).expect("bundled theme not found");
-            assert_selection_invariant(&theme, name);
-        }
+    fn every_palette() -> Vec<ColorPalette> {
+        THEMES.iter().map(|(_, palette)| palette()).collect()
     }
 
     fn channels(color: Hsla) -> [i32; 3] {
@@ -715,24 +333,326 @@ mod tests {
         [rgba.r, rgba.g, rgba.b].map(|channel| (channel * 255.0).round() as i32)
     }
 
+    fn assert_hex(color: Hsla, hex: u32, alpha: f32, label: &str) {
+        let expected = [(hex >> 16) & 0xff, (hex >> 8) & 0xff, hex & 0xff].map(|c| c as i32);
+        let measured = channels(color);
+        for (channel, wanted) in measured.iter().zip(expected) {
+            assert!(
+                (channel - wanted).abs() <= 1,
+                "{label}: {measured:?} differs from #{hex:06x}"
+            );
+        }
+        assert!(
+            (color.a - alpha).abs() < 1e-3,
+            "{label}: alpha {} differs from {alpha}",
+            color.a
+        );
+    }
+
+    #[test]
+    fn default_light_carries_every_color_of_rex_default_light() {
+        let p = default_light();
+        assert_eq!(p.name, "Default Light");
+        assert_eq!(p.appearance, PaletteAppearance::Light);
+        for (label, color, hex, alpha) in [
+            ("background", p.background, 0xfafafa, 1.0),
+            ("foreground", p.foreground, 0x1f2328, 1.0),
+            (
+                "terminal_selection_background",
+                p.terminal_selection_background,
+                0xb6d5fb,
+                1.0,
+            ),
+            ("surface_color", p.surface_color, 0xe6e6e9, 1.0),
+            ("surface_hover_color", p.surface_hover_color, 0xd7d7dc, 1.0),
+            ("divider_color", p.divider_color, 0x000000, 0.2),
+            ("text_color", p.text_color, 0x111318, 1.0),
+            ("text_muted_color", p.text_muted_color, 0x464a52, 1.0),
+            ("overlay_tint_color", p.overlay_tint_color, 0x000000, 1.0),
+            ("scrollbar_bar_color", p.scrollbar_bar_color, 0xa9abb0, 1.0),
+            (
+                "scrollbar_active_color",
+                p.scrollbar_active_color,
+                0x6a6d74,
+                1.0,
+            ),
+            (
+                "tooltip_background_color",
+                p.tooltip_background_color,
+                0xffffff,
+                1.0,
+            ),
+            (
+                "tooltip_border_color",
+                p.tooltip_border_color,
+                0xa9abb0,
+                1.0,
+            ),
+            ("tooltip_text_color", p.tooltip_text_color, 0x111318, 1.0),
+            (
+                "tooltip_alt_text_color",
+                p.tooltip_alt_text_color,
+                0x50545c,
+                1.0,
+            ),
+            ("accent_color", p.accent_color, 0x0969da, 1.0),
+            ("danger_color", p.danger_color, 0xdb262e, 1.0),
+            ("outline_color", p.outline_color, 0x2f6feb, 1.0),
+            ("highlight_color", p.highlight_color, 0xffd60a, 0.45),
+            (
+                "selection_background",
+                p.selection_background,
+                0x1b3fa2,
+                1.0,
+            ),
+            (
+                "selection_foreground",
+                p.selection_foreground,
+                0xffffff,
+                1.0,
+            ),
+        ] {
+            assert_hex(color, hex, alpha, label);
+        }
+        let ansi = [
+            0x24292f, 0xcf222e, 0x116329, 0x9d5c00, 0x0969da, 0x8250df, 0x1b7c83, 0x6e7781,
+            0x57606a, 0xa40e26, 0x1a7f37, 0xa86a00, 0x1f6feb, 0x9a5cf0, 0x2b8a99, 0x8c959f,
+        ];
+        for (index, hex) in ansi.into_iter().enumerate() {
+            assert_hex(p.colors[index], hex, 1.0, &format!("colors[{index}]"));
+        }
+    }
+
+    #[test]
+    fn default_dark_carries_rex_default_dark_with_four_reds_and_a_grey_made_legible() {
+        let p = default_dark();
+        assert_eq!(p.name, "Default Dark");
+        assert_eq!(p.appearance, PaletteAppearance::Dark);
+        for (label, color, hex, alpha) in [
+            ("background", p.background, 0x14171e, 1.0),
+            ("foreground", p.foreground, 0xd8dee9, 1.0),
+            (
+                "terminal_selection_background",
+                p.terminal_selection_background,
+                0x3a588c,
+                1.0,
+            ),
+            ("surface_color", p.surface_color, 0x262626, 1.0),
+            ("surface_hover_color", p.surface_hover_color, 0x333333, 1.0),
+            ("divider_color", p.divider_color, 0x404040, 1.0),
+            ("text_color", p.text_color, 0xffffff, 1.0),
+            ("text_muted_color", p.text_muted_color, 0xd1d1db, 1.0),
+            ("overlay_tint_color", p.overlay_tint_color, 0xffffff, 1.0),
+            ("scrollbar_bar_color", p.scrollbar_bar_color, 0x474747, 1.0),
+            (
+                "scrollbar_active_color",
+                p.scrollbar_active_color,
+                0xa3a3a3,
+                1.0,
+            ),
+            (
+                "tooltip_background_color",
+                p.tooltip_background_color,
+                0x2b2b2b,
+                1.0,
+            ),
+            (
+                "tooltip_border_color",
+                p.tooltip_border_color,
+                0x454545,
+                1.0,
+            ),
+            ("tooltip_text_color", p.tooltip_text_color, 0xd0d0d0, 1.0),
+            (
+                "tooltip_alt_text_color",
+                p.tooltip_alt_text_color,
+                0x8a8a8a,
+                1.0,
+            ),
+            ("accent_color", p.accent_color, 0x5b9cff, 1.0),
+            ("danger_color", p.danger_color, 0xff6963, 1.0),
+            ("outline_color", p.outline_color, 0x2f6feb, 1.0),
+            ("highlight_color", p.highlight_color, 0xffd60a, 0.45),
+            (
+                "selection_background",
+                p.selection_background,
+                0x1b3fa2,
+                1.0,
+            ),
+            (
+                "selection_foreground",
+                p.selection_foreground,
+                0xffffff,
+                1.0,
+            ),
+        ] {
+            assert_hex(color, hex, alpha, label);
+        }
+        let ansi = [
+            0x1d1f21, 0xe17878, 0xb5bd68, 0xf0c674, 0x81a2be, 0xb294bb, 0x8abeb7, 0xc5c8c6,
+            0x989898, 0xf46a6c, 0xb9ca4a, 0xe7c547, 0x7aa6da, 0xc397d8, 0x70c0b1, 0xeaeaea,
+        ];
+        for (index, hex) in ansi.into_iter().enumerate() {
+            assert_hex(p.colors[index], hex, 1.0, &format!("colors[{index}]"));
+        }
+    }
+
+    #[test]
+    fn every_palette_is_named_after_its_entry_and_matches_its_appearance() {
+        for (name, palette) in THEMES {
+            let palette = palette();
+            assert_eq!(palette.name, *name);
+            let light = palette.background.l > 0.5;
+            assert_eq!(palette.is_light(), light, "{name}: appearance");
+            assert_eq!(
+                palette.title_bar_color.l > 0.5,
+                light,
+                "{name}: title bar polarity"
+            );
+            assert_eq!(
+                palette.chrome_color.l > 0.5,
+                light,
+                "{name}: chrome polarity"
+            );
+        }
+    }
+
+    #[test]
+    fn the_theme_list_holds_every_rex_palette_once_with_default_first() {
+        let names: Vec<&str> = THEMES.iter().map(|(name, _)| *name).collect();
+        assert_eq!(names[..2], ["Default Dark", "Default Light"]);
+        let mut unique = names.clone();
+        unique.sort_unstable();
+        unique.dedup();
+        assert_eq!(unique.len(), names.len());
+        let light = every_palette().iter().filter(|p| p.is_light()).count();
+        assert_eq!((names.len(), light), (43, 15));
+        let mut rest = names[2..].to_vec();
+        rest.sort_unstable();
+        assert_eq!(
+            rest,
+            names[2..],
+            "the catalog follows Rex's alphabetical order"
+        );
+    }
+
+    #[test]
+    fn basalt_shore_carries_rex_basalt_shore_with_its_dim_greys_made_legible() {
+        let p = basalt_shore();
+        assert_eq!(p.appearance, PaletteAppearance::Dark);
+        for (label, color, hex) in [
+            ("background", p.background, 0x14181a),
+            ("foreground", p.foreground, 0xc8d3d3),
+            ("cursor", p.cursor, 0x7fd8c4),
+            ("cursor_text", p.cursor_text, 0x14181a),
+            (
+                "terminal_selection_background",
+                p.terminal_selection_background,
+                0x23393c,
+            ),
+            (
+                "terminal_selection_foreground",
+                p.terminal_selection_foreground,
+                0xe5eded,
+            ),
+            ("surface_color", p.surface_color, 0x111516),
+            ("surface_hover_color", p.surface_hover_color, 0x191d1f),
+            ("divider_color", p.divider_color, 0x42484a),
+            ("text_color", p.text_color, 0xc8d3d3),
+            ("text_muted_color", p.text_muted_color, 0x949d9e),
+            ("scrollbar_active_color", p.scrollbar_active_color, 0x4e5556),
+            (
+                "tooltip_background_color",
+                p.tooltip_background_color,
+                0x222628,
+            ),
+            ("accent_color", p.accent_color, 0x7fd8c4),
+        ] {
+            assert_hex(color, hex, 1.0, label);
+        }
+        let ansi = [
+            0x1f2527, 0xde7b73, 0x7cbfa0, 0xd2b071, 0x729fc0, 0xa68fc0, 0x66c2b5, 0xa9b7b7,
+            0x8d9b9d, 0xea948d, 0x97d5b7, 0xe3c78e, 0x8fb8d4, 0xbcaad4, 0x86d9cc, 0xe5eded,
+        ];
+        for (index, hex) in ansi.into_iter().enumerate() {
+            assert_hex(p.colors[index], hex, 1.0, &format!("colors[{index}]"));
+        }
+    }
+
+    #[test]
+    fn rex_palettes_take_what_they_leave_out_from_the_default_of_their_appearance() {
+        for theme in every_palette().into_iter().skip(2) {
+            let base = if theme.is_light() {
+                default_light()
+            } else {
+                default_dark()
+            };
+            let label = theme.name;
+            assert_eq!(theme.outline_color, base.outline_color, "{label} outline");
+            assert_eq!(
+                theme.highlight_color, base.highlight_color,
+                "{label} highlight"
+            );
+            assert_eq!(
+                theme.selection_background, base.selection_background,
+                "{label} selection"
+            );
+            assert_eq!(
+                theme.title_bar_color, theme.surface_color,
+                "{label} title bar"
+            );
+            assert_eq!(
+                theme.card_color, theme.tooltip_background_color,
+                "{label} card"
+            );
+            assert_eq!(theme.link_color, theme.accent_color, "{label} link");
+            assert_eq!(theme.bright_foreground, theme.colors[15], "{label} bright");
+            assert!(theme.own_diff_washes, "{label} diff wash mode");
+        }
+    }
+
+    fn assert_selection_invariant(theme: &ColorPalette, label: &str) {
+        let painted = theme.background.blend(theme.terminal_selection_background);
+        let lc = apca_contrast(theme.terminal_selection_foreground, painted).abs();
+        assert!(
+            lc >= SELECTION_MIN_APCA_CONTRAST,
+            "{label}: APCA Lc({lc}) < {SELECTION_MIN_APCA_CONTRAST} for terminal_selection_foreground vs background.blend(terminal_selection_background)"
+        );
+    }
+
+    #[test]
+    fn bundled_themes_satisfy_selection_contrast_invariant() {
+        for theme in every_palette() {
+            assert_selection_invariant(&theme, theme.name);
+        }
+    }
+
+    #[test]
+    fn theme_by_name_returns_invariant_satisfying_themes() {
+        for (name, _) in THEMES {
+            let theme = theme_by_name(name).expect("bundled theme not found");
+            assert_selection_invariant(&theme, name);
+        }
+    }
+
     #[test]
     fn the_accent_selection_reproduces_the_fill_rex_paints_from_the_same_accent() {
-        let theme = with_accent_selection(apply_surface_overrides(cursor_dark()), h(0x5c75a1));
-        let painted = channels(theme.background.blend(theme.selection));
+        let theme = with_accent_selection(default_dark(), h(0x5c75a1));
+        let painted = channels(theme.background.blend(theme.terminal_selection_background));
         for (channel, expected) in painted.iter().zip([0xa8, 0xb6, 0xcf]) {
             assert!(
                 (channel - expected).abs() <= 1,
                 "painted selection {painted:?} differs from #a8b6cf"
             );
         }
-        assert_eq!(theme.selection.a, 1.0);
+        assert_eq!(theme.terminal_selection_background.a, 1.0);
     }
 
     #[test]
     fn a_light_accent_selection_inks_the_selected_text_with_the_background() {
-        let theme = with_accent_selection(apply_surface_overrides(cursor_dark()), h(0x5c75a1));
+        let theme = with_accent_selection(default_dark(), h(0x5c75a1));
         assert_eq!(
-            theme.selection_foreground,
+            theme.terminal_selection_foreground,
             Hsla {
                 a: 1.0,
                 ..theme.background
@@ -745,54 +665,58 @@ mod tests {
         let accents = [
             0x5c75a1, 0x0078d4, 0xffb900, 0x107c10, 0xe81123, 0x000000, 0xffffff,
         ];
-        for (label, base) in [
-            ("Paneflow Dark", apply_surface_overrides(paneflow_dark())),
-            ("Paneflow Light", apply_surface_overrides(paneflow_light())),
-            ("Cursor Dark", apply_surface_overrides(cursor_dark())),
-            ("Cursor Light", apply_surface_overrides(cursor_light())),
-            ("Tailwind Light", apply_surface_overrides(tailwind_light())),
+        for base in [
+            default_dark(),
+            default_light(),
+            basalt_shore(),
+            alpine_milk(),
+            silver_point_dark(),
+            silver_point_light(),
         ] {
             for accent in accents {
                 let theme = with_accent_selection(base, h(accent));
-                assert_selection_invariant(&theme, &format!("{label} with accent {accent:06x}"));
+                assert_selection_invariant(
+                    &theme,
+                    &format!("{} with accent {accent:06x}", base.name),
+                );
             }
         }
     }
 
     #[test]
     fn adversarial_selection_close_to_red_text_still_legible() {
-        let mut theme = paneflow_dark();
+        let mut theme = default_dark();
         theme.foreground = h(0xff0000);
-        theme.selection = ha(0xff0000, 0.4);
+        theme.terminal_selection_background = ha(0xff0000, 0.4);
         theme.recompute_selection_foreground();
         assert_selection_invariant(&theme, "adversarial-red-on-red");
     }
 
     #[test]
     fn adversarial_selection_close_to_white_on_light_theme() {
-        let mut theme = paneflow_light();
+        let mut theme = default_light();
         theme.foreground = h(0xeeeeee);
-        theme.selection = ha(0xf0f0f0, 0.5);
+        theme.terminal_selection_background = ha(0xf0f0f0, 0.5);
         theme.recompute_selection_foreground();
         assert_selection_invariant(&theme, "adversarial-white-on-light");
     }
 
     #[test]
     fn vc_diff_slots_distinct_with_subtle_zed_alpha_backgrounds() {
-        let dark = ui_colors_with(&paneflow_dark());
-        assert_ne!(dark.vc_added, dark.vc_deleted);
-        assert_ne!(dark.vc_added, dark.vc_modified);
-        assert_ne!(dark.vc_deleted, dark.vc_modified);
-        for bg in [dark.vc_added_background, dark.vc_deleted_background] {
+        let dark = default_dark();
+        assert_ne!(dark.added_color, dark.deleted_color);
+        assert_ne!(dark.added_color, dark.modified_color);
+        assert_ne!(dark.deleted_color, dark.modified_color);
+        for bg in [dark.added_background_color, dark.deleted_background_color] {
             assert!(
                 (bg.a - 0.12).abs() < 1e-6,
                 "dark diff background alpha must be 0.12, got {}",
                 bg.a
             );
         }
-        let light = ui_colors_with(&paneflow_light());
-        assert_ne!(light.vc_added, dark.vc_added);
-        for bg in [light.vc_added_background, light.vc_deleted_background] {
+        let light = default_light();
+        assert_ne!(light.added_color, dark.added_color);
+        for bg in [light.added_background_color, light.deleted_background_color] {
             assert!(
                 (bg.a - 0.16).abs() < 1e-6,
                 "light diff background alpha must be 0.16, got {}",
@@ -800,40 +724,39 @@ mod tests {
             );
         }
 
-        let vercel = ui_colors_with(&vercel_dark());
-        let diff = vercel.diff_colors();
-        assert_eq!(diff.added, vercel.vc_added);
-        assert_eq!(diff.deleted, vercel.vc_deleted);
-        assert_eq!(diff.added_background, vercel.vc_added_background);
+        for theme in every_palette() {
+            let diff = theme.diff_colors();
+            assert_eq!(diff.added, theme.added_color, "{}", theme.name);
+            assert_eq!(diff.deleted, theme.deleted_color, "{}", theme.name);
+            assert_eq!(
+                diff.added_background, theme.added_background_color,
+                "{}",
+                theme.name
+            );
+            assert_eq!(
+                diff.deleted_background, theme.deleted_background_color,
+                "{}",
+                theme.name
+            );
+        }
 
-        let claude = ui_colors_with(&claude_dark());
-        let diff = claude.diff_colors();
-        assert_eq!(diff.added, claude.vc_added);
-        assert_eq!(diff.deleted, claude.vc_deleted);
-        assert_eq!(diff.added_background, claude.vc_added_background);
-        assert_eq!(diff.deleted_background, claude.vc_deleted_background);
-        assert_eq!(claude.vc_modified, dark.vc_modified);
-        let canonical_dark_diff = dark.diff_colors();
-
-        let cursor = ui_colors_with(&cursor_dark());
-        let diff = cursor.diff_colors();
-        assert_eq!(diff.added, canonical_dark_diff.added);
-        assert_eq!(diff.deleted, canonical_dark_diff.deleted);
-        assert_eq!(diff.added_background, canonical_dark_diff.added_background);
-        assert_eq!(
-            diff.deleted_background,
-            canonical_dark_diff.deleted_background
-        );
-        assert_eq!(cursor.vc_modified, dark.vc_modified);
+        let canonical = canonical_dark_diff();
+        let mut shared = default_dark();
+        shared.own_diff_washes = false;
+        let diff = shared.diff_colors();
+        assert_eq!(diff.added, canonical.added);
+        assert_eq!(diff.deleted, canonical.deleted);
+        assert_eq!(diff.added_background, canonical.added_background);
+        assert_eq!(diff.deleted_background, canonical.deleted_background);
     }
 
     #[test]
     fn recompute_is_idempotent() {
-        let mut theme = paneflow_dark();
+        let mut theme = default_dark();
         theme.recompute_selection_foreground();
-        let first = theme.selection_foreground;
+        let first = theme.terminal_selection_foreground;
         theme.recompute_selection_foreground();
-        let second = theme.selection_foreground;
+        let second = theme.terminal_selection_foreground;
         assert_eq!(first, second);
     }
 
@@ -849,18 +772,7 @@ mod tests {
 
     #[test]
     fn bundled_themes_keep_core_syntax_roles_distinguishable() {
-        for (label, theme) in [
-            ("Paneflow Dark", paneflow_dark()),
-            ("Paneflow Light", paneflow_light()),
-            ("Vercel Dark", vercel_dark()),
-            ("Vercel Light", vercel_light()),
-            ("Claude Dark", claude_dark()),
-            ("Claude Light", claude_light()),
-            ("Cursor Dark", cursor_dark()),
-            ("Cursor Light", cursor_light()),
-            ("Tailwind Dark", tailwind_dark()),
-            ("Tailwind Light", tailwind_light()),
-        ] {
+        for theme in every_palette() {
             let p = theme.syntax;
             let core = [
                 p.comment, p.function, p.string, p.r#type, p.number, p.operator,
@@ -868,7 +780,8 @@ mod tests {
             assert_eq!(
                 distinct_count(&core),
                 core.len(),
-                "{label}: core syntax roles overlap"
+                "{}: core syntax roles overlap",
+                theme.name
             );
         }
     }
@@ -876,21 +789,11 @@ mod tests {
     #[test]
     fn only_deliberately_neutral_syntax_slots_equal_editor_text() {
         let default = Hsla::default();
-        for (label, theme) in [
-            ("Paneflow Dark", paneflow_dark()),
-            ("Paneflow Light", paneflow_light()),
-            ("Vercel Dark", vercel_dark()),
-            ("Vercel Light", vercel_light()),
-            ("Claude Dark", claude_dark()),
-            ("Claude Light", claude_light()),
-            ("Cursor Dark", cursor_dark()),
-            ("Cursor Light", cursor_light()),
-            ("Tailwind Dark", tailwind_dark()),
-            ("Tailwind Light", tailwind_light()),
-        ] {
+        for theme in every_palette() {
+            let label = theme.name;
             for (i, slot) in theme.syntax.all_slots().iter().enumerate() {
                 assert_ne!(*slot, default, "{label}: syntax slot #{i} left at default");
-                let text = ui_colors_with(&theme).text;
+                let text = theme.text_color;
                 if matches!(i, 14 | 17 | 22) {
                     assert_eq!(*slot, text, "{label}: neutral syntax slot #{i} is colored");
                 } else {
@@ -902,8 +805,8 @@ mod tests {
 
     #[test]
     fn light_theme_comments_are_muted_and_punctuation_uses_editor_text() {
-        let theme = paneflow_light();
-        let text = ui_colors_with(&theme).text;
+        let theme = default_light();
+        let text = theme.text_color;
         let lc = apca_contrast(theme.syntax.comment, text).abs();
         assert!(
             lc > 5.0,
@@ -914,7 +817,7 @@ mod tests {
 
     #[test]
     fn latte_core_slots_distinct_and_clear_of_background() {
-        let theme = paneflow_light();
+        let theme = default_light();
         let p = theme.syntax;
         let core = [p.comment, p.string, p.keyword, p.operator];
         assert_eq!(
@@ -973,143 +876,189 @@ mod tests {
         }
     }
 
-    fn ui_role_rows(theme: &TerminalTheme) -> Vec<RoleRow> {
-        let ui = ui_colors_with(theme);
-        let added_wash = ui.surface.blend(ui.vc_added_background);
-        let deleted_wash = ui.surface.blend(ui.vc_deleted_background);
+    fn ui_role_rows(ui: &ColorPalette) -> Vec<RoleRow> {
+        let added_wash = ui.surface_color.blend(ui.added_background_color);
+        let deleted_wash = ui.surface_color.blend(ui.deleted_background_color);
         vec![
-            role_row("text", "base", ui.text, ui.base, UI_TEXT_TIER),
-            role_row("text", "surface", ui.text, ui.surface, UI_TEXT_TIER),
-            role_row("text", "overlay", ui.text, ui.overlay, UI_TEXT_TIER),
-            role_row("muted", "base", ui.muted, ui.base, UI_SUPPORT_TIER),
-            role_row("muted", "surface", ui.muted, ui.surface, UI_SUPPORT_TIER),
-            role_row("muted", "overlay", ui.muted, ui.overlay, UI_SUPPORT_TIER),
-            role_row("accent", "base", ui.accent, ui.base, UI_SUPPORT_TIER),
-            role_row("accent", "surface", ui.accent, ui.surface, UI_SUPPORT_TIER),
             role_row(
-                "vc_added",
+                "text",
+                "background",
+                ui.text_color,
+                ui.background,
+                UI_TEXT_TIER,
+            ),
+            role_row(
+                "text",
                 "surface",
-                ui.vc_added,
-                ui.surface,
+                ui.text_color,
+                ui.surface_color,
+                UI_TEXT_TIER,
+            ),
+            role_row(
+                "text",
+                "chrome",
+                ui.text_color,
+                ui.chrome_color,
+                UI_TEXT_TIER,
+            ),
+            role_row(
+                "text_muted",
+                "background",
+                ui.text_muted_color,
+                ui.background,
                 UI_SUPPORT_TIER,
             ),
             role_row(
-                "vc_modified",
+                "text_muted",
                 "surface",
-                ui.vc_modified,
-                ui.surface,
+                ui.text_muted_color,
+                ui.surface_color,
                 UI_SUPPORT_TIER,
             ),
             role_row(
-                "vc_deleted",
-                "surface",
-                ui.vc_deleted,
-                ui.surface,
+                "text_muted",
+                "chrome",
+                ui.text_muted_color,
+                ui.chrome_color,
                 UI_SUPPORT_TIER,
             ),
             role_row(
-                "vc_conflict",
-                "surface",
-                ui.vc_conflict,
-                ui.surface,
+                "accent",
+                "background",
+                ui.accent_color,
+                ui.background,
                 UI_SUPPORT_TIER,
             ),
             role_row(
-                "agent_error",
+                "accent",
                 "surface",
-                ui.agent_error,
-                ui.surface,
+                ui.accent_color,
+                ui.surface_color,
+                UI_SUPPORT_TIER,
+            ),
+            role_row(
+                "added",
+                "surface",
+                ui.added_color,
+                ui.surface_color,
+                UI_SUPPORT_TIER,
+            ),
+            role_row(
+                "modified",
+                "surface",
+                ui.modified_color,
+                ui.surface_color,
+                UI_SUPPORT_TIER,
+            ),
+            role_row(
+                "deleted",
+                "surface",
+                ui.deleted_color,
+                ui.surface_color,
+                UI_SUPPORT_TIER,
+            ),
+            role_row(
+                "conflict",
+                "surface",
+                ui.conflict_color,
+                ui.surface_color,
+                UI_SUPPORT_TIER,
+            ),
+            role_row(
+                "danger",
+                "surface",
+                ui.danger_color,
+                ui.surface_color,
                 UI_SUPPORT_TIER,
             ),
             role_row(
                 "text",
-                "vc_word_added over vc_added_background",
-                ui.text,
-                added_wash.blend(ui.vc_word_added),
+                "added_word over added_background",
+                ui.text_color,
+                added_wash.blend(ui.added_word_color),
                 UI_SUPPORT_TIER,
             ),
             role_row(
                 "text",
-                "vc_word_deleted over vc_deleted_background",
-                ui.text,
-                deleted_wash.blend(ui.vc_word_deleted),
+                "deleted_word over deleted_background",
+                ui.text_color,
+                deleted_wash.blend(ui.deleted_word_color),
                 UI_SUPPORT_TIER,
             ),
             role_row(
-                "on_selection_color",
-                "selection_color",
-                crate::theme::on_selection_color(),
-                crate::theme::selection_color(),
+                "selection_foreground",
+                "selection_background",
+                ui.selection_foreground,
+                ui.selection_background,
+                UI_TEXT_TIER,
+            ),
+            role_row(
+                "tooltip_text",
+                "tooltip_background",
+                ui.tooltip_text_color,
+                ui.tooltip_background_color,
                 UI_TEXT_TIER,
             ),
         ]
     }
 
-    fn ansi_slots(theme: &TerminalTheme) -> [(&'static str, Hsla); 16] {
-        [
-            ("black", theme.black),
-            ("red", theme.red),
-            ("green", theme.green),
-            ("yellow", theme.yellow),
-            ("blue", theme.blue),
-            ("magenta", theme.magenta),
-            ("cyan", theme.cyan),
-            ("white", theme.white),
-            ("bright_black", theme.bright_black),
-            ("bright_red", theme.bright_red),
-            ("bright_green", theme.bright_green),
-            ("bright_yellow", theme.bright_yellow),
-            ("bright_blue", theme.bright_blue),
-            ("bright_magenta", theme.bright_magenta),
-            ("bright_cyan", theme.bright_cyan),
-            ("bright_white", theme.bright_white),
-        ]
+    const ANSI_NAMES: [&str; 16] = [
+        "black",
+        "red",
+        "green",
+        "yellow",
+        "blue",
+        "magenta",
+        "cyan",
+        "white",
+        "bright_black",
+        "bright_red",
+        "bright_green",
+        "bright_yellow",
+        "bright_blue",
+        "bright_magenta",
+        "bright_cyan",
+        "bright_white",
+    ];
+
+    fn ansi_slots(theme: &ColorPalette) -> [(&'static str, Hsla); 16] {
+        std::array::from_fn(|index| (ANSI_NAMES[index], theme.colors[index]))
     }
 
     const ANSI_BACKGROUND_ENDPOINT_LC: f32 = 1.0;
 
-    fn ansi_background_endpoint_slots(theme: &TerminalTheme) -> Vec<&'static str> {
+    fn ansi_background_endpoint_slots(theme: &ColorPalette) -> Vec<&'static str> {
         ansi_slots(theme)
             .into_iter()
             .filter(|(_, color)| {
-                apca_contrast(*color, theme.ansi_background).abs() < ANSI_BACKGROUND_ENDPOINT_LC
+                apca_contrast(*color, theme.background).abs() < ANSI_BACKGROUND_ENDPOINT_LC
             })
             .map(|(slot, _)| slot)
             .collect()
     }
 
-    fn ansi_role_rows(theme: &TerminalTheme) -> Vec<RoleRow> {
+    fn ansi_role_rows(theme: &ColorPalette) -> Vec<RoleRow> {
         let endpoints = ansi_background_endpoint_slots(theme);
         ansi_slots(theme)
             .into_iter()
             .filter(|(slot, _)| !endpoints.contains(slot))
             .map(|(slot, color)| {
-                role_row(
-                    slot,
-                    "ansi_background",
-                    color,
-                    theme.ansi_background,
-                    UI_SUPPORT_TIER,
-                )
+                role_row(slot, "background", color, theme.background, UI_SUPPORT_TIER)
             })
             .collect()
     }
 
-    fn preset_variants() -> Vec<(&'static str, TerminalTheme)> {
-        let mut variants = Vec::new();
-        for preset in crate::theme::PRESETS {
-            for name in [preset.light, preset.dark] {
-                let theme = theme_by_name(name).expect("bundled preset variant missing");
-                variants.push((name, apply_surface_overrides(theme)));
-            }
-        }
-        variants
+    fn bundled_themes() -> Vec<(&'static str, ColorPalette)> {
+        THEMES
+            .iter()
+            .map(|(name, _)| (*name, theme_by_name(name).expect("bundled theme missing")))
+            .collect()
     }
 
     #[test]
-    fn every_ui_role_meets_its_apca_tier_on_every_preset_variant() {
+    fn every_ui_role_meets_its_apca_tier_on_every_bundled_theme() {
         let mut failures: Vec<String> = Vec::new();
-        for (name, theme) in preset_variants() {
+        for (name, theme) in bundled_themes() {
             let rows = ui_role_rows(&theme)
                 .into_iter()
                 .chain(ansi_role_rows(&theme));
@@ -1132,15 +1081,12 @@ mod tests {
     }
 
     #[test]
-    fn the_role_table_covers_every_preset_variant_and_both_polarities() {
-        let variants = preset_variants();
-        assert_eq!(variants.len(), crate::theme::PRESETS.len() * 2);
-        assert_eq!(
-            variants.iter().filter(|(_, t)| is_light_theme(t)).count(),
-            crate::theme::PRESETS.len()
-        );
+    fn the_role_table_covers_every_bundled_theme_and_both_polarities() {
+        let variants = bundled_themes();
+        assert_eq!(variants.len(), THEMES.len());
+        assert_eq!(variants.iter().filter(|(_, t)| t.is_light()).count(), 15);
         for (_, theme) in &variants {
-            assert_eq!(ui_role_rows(theme).len(), 16);
+            assert_eq!(ui_role_rows(theme).len(), 17);
             assert_eq!(ansi_slots(theme).len(), 16);
             assert_eq!(
                 ansi_role_rows(theme).len() + ansi_background_endpoint_slots(theme).len(),
@@ -1152,25 +1098,58 @@ mod tests {
     #[test]
     fn only_a_palette_background_endpoint_is_exempt_from_the_ansi_rows() {
         let pinned: &[(&str, &[&str])] = &[
-            ("Paneflow Light", &[]),
-            ("Paneflow Dark", &["black"]),
-            ("Vercel Light", &[]),
-            ("Vercel Dark", &["black"]),
-            ("Claude Light", &[]),
-            ("Claude Dark", &["black"]),
-            ("Cursor Light", &[]),
-            ("Cursor Dark", &["black"]),
-            ("Tailwind Light", &["bright_white"]),
-            ("Tailwind Dark", &["black"]),
+            ("Default Dark", &["black"]),
+            ("Default Light", &[]),
+            ("Abyssal Trench", &["black"]),
+            ("Alpine Milk", &["bright_white"]),
+            ("Basalt Shore", &["black"]),
+            ("Buttercream Diner", &["bright_white"]),
+            ("Cathode Amber", &["black"]),
+            ("Charcoal Atelier", &["black"]),
+            ("Cinder Peak", &["black"]),
+            ("Coastal Linen", &["bright_white"]),
+            ("Cobalt Foundry", &["black"]),
+            ("Ember Hollow", &["black"]),
+            ("Glacier Mint", &["bright_white"]),
+            ("Heliotrope Haze", &["black"]),
+            ("Ink Meridian", &["black"]),
+            ("Ivory Gallery", &["bright_white"]),
+            ("Juniper Smoke", &["black"]),
+            ("Lavender Postcard", &["bright_white"]),
+            ("Merino Dark", &["black"]),
+            ("Merino Light", &[]),
+            ("Midnight Tundra", &["black"]),
+            ("Misty Forest", &["black"]),
+            ("Moss Cathedral", &["black"]),
+            ("Neon Arcade", &["black"]),
+            ("Newsprint Fog", &["bright_white"]),
+            ("Nocturne Rose", &["black"]),
+            ("Orchard Breeze", &["bright_white"]),
+            ("Oxblood Library", &["black"]),
+            ("Peach Veranda", &["bright_white"]),
+            ("Petrol Lagoon", &["black"]),
+            ("Phosphor Archive", &["black"]),
+            ("Polar Aurora", &["black"]),
+            ("Porcelain Morning", &["bright_white"]),
+            ("Roasted Umber", &["black"]),
+            ("Saffron Nightfall", &["black"]),
+            ("Silver Point Dark", &["black"]),
+            ("Silver Point Light", &["bright_white"]),
+            ("Sonoran Dusk", &["black"]),
+            ("Static Noir", &["black"]),
+            ("Sunlit Parchment", &["bright_white"]),
+            ("Terracotta Noon", &["bright_white"]),
+            ("Velvet Dusk", &["black"]),
+            ("Whitby Bay", &["black"]),
         ];
-        let variants = preset_variants();
+        let variants = bundled_themes();
         assert_eq!(pinned.len(), variants.len());
         for (name, theme) in variants {
             let endpoints = ansi_background_endpoint_slots(&theme);
             let (_, expected) = pinned
                 .iter()
                 .find(|(preset, _)| *preset == name)
-                .expect("every preset variant needs a pinned endpoint list");
+                .expect("every bundled theme needs a pinned endpoint list");
             assert_eq!(
                 &endpoints[..],
                 *expected,

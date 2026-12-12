@@ -39,7 +39,7 @@ impl PaneFlowApp {
     }
 
     pub(crate) fn render_agent_dialogs(&self, cx: &mut Context<Self>) -> AnyElement {
-        let ink = Ink::of(crate::theme::ui_colors());
+        let ink = Ink::of(crate::theme::active_palette());
         if let Some(namer) = self.agent_account_namer.as_ref() {
             return self.render_agent_account_namer(namer, ink, cx);
         }
@@ -233,7 +233,7 @@ impl PaneFlowApp {
         ink: Ink,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let ui = crate::theme::ui_colors();
+        let ui = crate::theme::active_palette();
         let inspection = self.agent_updates.get(&agent)?.inspection.as_ref()?;
         let selected = self.selected_update_method(agent);
         let offered = inspection.offered_methods(selected);
@@ -404,7 +404,7 @@ impl PaneFlowApp {
         ink: Ink,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let ui = crate::theme::ui_colors();
+        let ui = crate::theme::active_palette();
         let name = namer.agent.display_name();
         let prefix = super::usage_agent(namer.agent)
             .map(super::accounts::account_dir_prefix)
@@ -486,7 +486,7 @@ impl PaneFlowApp {
         ink: Ink,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let ui = crate::theme::ui_colors();
+        let ui = crate::theme::active_palette();
         let name = editor.agent.display_name();
         let title = match editor.index {
             Some(_) => "Edit launch preset".to_string(),
@@ -628,7 +628,7 @@ impl PaneFlowApp {
         ink: Ink,
         cx: &mut Context<Self>,
     ) -> Div {
-        let ui = crate::theme::ui_colors();
+        let ui = crate::theme::active_palette();
         let home = dirs::home_dir();
         let removable = editor.env_rows.len() > 1;
         let mut column = div().flex().flex_col().gap(px(ENV_GAP)).w_full();
@@ -707,7 +707,7 @@ impl PaneFlowApp {
         ink: Ink,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let ui = crate::theme::ui_colors();
+        let ui = crate::theme::active_palette();
         let is_open = editor.agent_menu_open;
         let current = editor.agent;
         let mut trigger = select_trigger(

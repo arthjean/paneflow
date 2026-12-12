@@ -133,7 +133,7 @@ pub(crate) fn render_context_menu<A: Clone + 'static>(
     cx: &mut App,
 ) -> AnyElement {
     let id: ElementId = id.into();
-    let ui = crate::theme::ui_colors();
+    let ui = crate::theme::active_palette();
     let size = menu.size(window);
     let at = clamped_context_menu_position(position, size.width, size.height, window);
     let panel = menu
@@ -156,7 +156,7 @@ pub(crate) fn render_anchored_context_menu<A: Clone + 'static>(
     cx: &mut App,
 ) -> AnyElement {
     let id: ElementId = id.into();
-    let ui = crate::theme::ui_colors();
+    let ui = crate::theme::active_palette();
     let size = menu.size(window);
     let at = clamped_context_menu_position(position, size.width, size.height, window);
     let panel = menu.render(id.clone(), handlers, ui, window, cx).occlude();
@@ -498,7 +498,7 @@ impl PaneFlowApp {
     pub(crate) fn render_workspace_context_menu(
         &self,
         menu: WorkspaceContextMenu,
-        _ui: crate::theme::UiColors,
+        _ui: crate::theme::ColorPalette,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -521,7 +521,7 @@ impl PaneFlowApp {
     pub(crate) fn render_tab_context_menu(
         &self,
         menu: TabContextMenu,
-        _ui: crate::theme::UiColors,
+        _ui: crate::theme::ColorPalette,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -638,7 +638,7 @@ impl PaneFlowApp {
     pub(crate) fn render_pane_context_menu(
         &self,
         menu: PaneContextMenu,
-        _ui: crate::theme::UiColors,
+        _ui: crate::theme::ColorPalette,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {

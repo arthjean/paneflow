@@ -101,7 +101,7 @@ pub(crate) fn about_update_button(
 
 fn about_update_control(
     button: &AboutUpdateButton,
-    ui: crate::theme::UiColors,
+    ui: crate::theme::ColorPalette,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> gpui::Stateful<gpui::Div> {
     let shell = div()
@@ -115,8 +115,8 @@ fn about_update_control(
     if button.action.is_none() {
         return shell
             .rounded(crate::ui_primitives::ROW_RADIUS)
-            .bg(ui.subtle.opacity(DISABLED_FILL_ALPHA))
-            .text_color(ui.muted.opacity(DISABLED_INK_ALPHA))
+            .bg(ui.surface_hover_color.opacity(DISABLED_FILL_ALPHA))
+            .text_color(ui.text_muted_color.opacity(DISABLED_INK_ALPHA))
             .role(Role::Button)
             .aria_label(label.clone())
             .child(label);
@@ -132,13 +132,13 @@ fn about_update_control(
         (blue, hovered, gpui::white())
     } else {
         (
-            ui.subtle,
+            ui.surface_hover_color,
             crate::ui_primitives::lerp_color(
-                ui.subtle,
-                ui.text,
+                ui.surface_hover_color,
+                ui.text_color,
                 crate::settings::components::CONTROL_HOVER_TOWARD_TEXT,
             ),
-            ui.text,
+            ui.text_color,
         )
     };
     crate::ui_primitives::squircle_skin(
@@ -202,14 +202,19 @@ impl PaneFlowApp {
         let Some(dialog) = self.about_dialog.as_ref() else {
             return div().into_any_element();
         };
-        let ui = crate::theme::ui_colors();
+        let ui = crate::theme::active_palette();
         let built = build_date_label(BUILD_DATE);
         let update_button = about_update_button(
             self.update_pill().as_ref(),
             self.self_update.update_status.as_ref(),
         );
         let update_action = update_button.action;
-        let line = |text: String| div().text_size(BODY).text_color(ui.muted).child(text);
+        let line = |text: String| {
+            div()
+                .text_size(BODY)
+                .text_color(ui.text_muted_color)
+                .child(text)
+        };
         let copyright = match &built {
             Some((_, year)) => format!("Copyright {year} {COPYRIGHT_HOLDER}"),
             None => format!("Copyright {COPYRIGHT_HOLDER}"),
@@ -226,7 +231,7 @@ impl PaneFlowApp {
             .items_center()
             .justify_center()
             .rounded(crate::ui_primitives::icon_button_radius(CLOSE_SIZE))
-            .hover(move |style| style.bg(crate::ui_primitives::icon_button_wash(ui.text)))
+            .hover(move |style| style.bg(crate::ui_primitives::icon_button_wash(ui.text_color)))
             .accessible_control(Role::Button, "Close")
             .on_activate(cx.listener(|this, _: &ClickEvent, window, cx| {
                 this.close_about_dialog(window, cx);
@@ -237,7 +242,7 @@ impl PaneFlowApp {
                     .path("icons/close.svg")
                     .size(CLOSE_GLYPH_SIZE)
                     .flex_none()
-                    .text_color(ui.muted),
+                    .text_color(ui.text_muted_color),
             );
 
         let body = div()
@@ -258,7 +263,7 @@ impl PaneFlowApp {
                     .pt(px(8.))
                     .text_size(DIALOG_TITLE)
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(ui.text)
+                    .text_color(ui.text_color)
                     .child("Paneflow"),
             )
             .child(

@@ -168,7 +168,7 @@ pub(crate) fn replacement_ops(
 }
 
 pub(crate) fn match_color() -> Hsla {
-    gpui::hsla(0.14, 0.95, 0.55, 0.28)
+    crate::theme::active_palette().highlight_color
 }
 
 pub(crate) fn current_match_color() -> Hsla {
@@ -622,7 +622,7 @@ impl CodeView {
 
     pub(super) fn render_find_bar(
         &self,
-        ui: crate::theme::UiColors,
+        ui: crate::theme::ColorPalette,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let find = self.find.as_ref()?;
@@ -665,15 +665,19 @@ impl CodeView {
                 .rounded(px(6.))
                 .text_size(px(12.))
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(if on { ui.text } else { ui.muted.opacity(0.6) })
+                .text_color(if on {
+                    ui.text_color
+                } else {
+                    ui.text_muted_color.opacity(0.6)
+                })
                 .when(on, |toggle| toggle.bg(hover))
                 .hover(|style| style.bg(hover))
                 .child(glyph)
         };
         let nav = if has_matches {
-            ui.muted
+            ui.text_muted_color
         } else {
-            ui.muted.opacity(0.35)
+            ui.text_muted_color.opacity(0.35)
         };
         let replace_toggle = editable.then(|| {
             icon_button(
@@ -684,7 +688,7 @@ impl CodeView {
                 } else {
                     "icons/chevron-right.svg"
                 },
-                ui.muted,
+                ui.text_muted_color,
             )
             .on_pointer_press(
                 cx.listener(|this, _, window, cx| this.toggle_replace_row(window, cx)),
@@ -697,7 +701,7 @@ impl CodeView {
                 .flex()
                 .items_center()
                 .text_size(px(13.))
-                .text_color(ui.text)
+                .text_color(ui.text_color)
                 .child(input.clone())
         };
         let status = find.status();
@@ -735,9 +739,9 @@ impl CodeView {
                         .flex_none()
                         .text_size(px(12.))
                         .text_color(if find.error.is_some() {
-                            ui.agent_error
+                            ui.danger_color
                         } else {
-                            ui.muted
+                            ui.text_muted_color
                         })
                         .child(status),
                 )
@@ -747,7 +751,7 @@ impl CodeView {
                     .flex_none()
                     .w(px(1.))
                     .h(px(16.))
-                    .bg(ui.text.opacity(0.12)),
+                    .bg(ui.overlay_tint_color.opacity(0.12)),
             )
             .child(
                 icon_button(
@@ -763,10 +767,13 @@ impl CodeView {
                     .on_pointer_press(cx.listener(|this, _, _window, cx| this.find_step(true, cx))),
             )
             .child(
-                icon_button("code-find-close", CLOSE_LABEL, "icons/close.svg", ui.muted)
-                    .on_pointer_press(
-                        cx.listener(|this, _, window, cx| this.close_find(window, cx)),
-                    ),
+                icon_button(
+                    "code-find-close",
+                    CLOSE_LABEL,
+                    "icons/close.svg",
+                    ui.text_muted_color,
+                )
+                .on_pointer_press(cx.listener(|this, _, window, cx| this.close_find(window, cx))),
             );
         let text_button = move |id: &'static str, label: &'static str, enabled: bool| {
             div()
@@ -779,12 +786,12 @@ impl CodeView {
                 .items_center()
                 .rounded(px(6.))
                 .border_1()
-                .border_color(ui.border)
+                .border_color(ui.divider_color)
                 .text_size(px(12.))
                 .text_color(if enabled {
-                    ui.text
+                    ui.text_color
                 } else {
-                    ui.muted.opacity(0.5)
+                    ui.text_muted_color.opacity(0.5)
                 })
                 .when(enabled, |button| button.hover(|style| style.bg(hover)))
                 .child(label)
@@ -816,16 +823,16 @@ impl CodeView {
                 .px(px(12.))
                 .pb(px(8.))
                 .text_size(px(12.))
-                .text_color(ui.agent_error)
+                .text_color(ui.danger_color)
                 .whitespace_nowrap()
                 .overflow_hidden()
                 .text_ellipsis()
                 .child(message)
         });
         let border = if find.error.is_some() {
-            ui.agent_error
+            ui.danger_color
         } else {
-            ui.border
+            ui.divider_color
         };
         let width = (f32::from(self.scroll.bounds().size.width) - 2.0 * FIND_BAR_INSET)
             .clamp(0.0, FIND_BAR_WIDTH);
@@ -846,7 +853,7 @@ impl CodeView {
         .child(
             crate::ui_primitives::squircle::squircle_fill_beneath_border(
                 ROW_RADIUS,
-                ui.subtle,
+                ui.surface_hover_color,
                 px(1.),
                 border,
             ),

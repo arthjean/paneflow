@@ -110,7 +110,7 @@ enum StatusTone {
 
 impl PaneFlowApp {
     pub(crate) fn render_agents_content(&self, cx: &mut Context<Self>) -> AnyElement {
-        let ui = crate::theme::ui_colors();
+        let ui = crate::theme::active_palette();
         let ink = Ink::of(ui);
         let installed: Vec<TerminalAgent> = installed_agents().collect();
         let missing: Vec<TerminalAgent> = missing_agents().collect();
@@ -157,7 +157,7 @@ impl PaneFlowApp {
     }
 
     pub(crate) fn render_agents_heading(&self, title: Div, _cx: &mut Context<Self>) -> AnyElement {
-        let ink = Ink::of(crate::theme::ui_colors());
+        let ink = Ink::of(crate::theme::active_palette());
         div()
             .flex()
             .flex_col()
@@ -482,7 +482,7 @@ impl PaneFlowApp {
         ink: Ink,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let ui = crate::theme::ui_colors();
+        let ui = crate::theme::active_palette();
         let menu_state = self
             .agent_profile_menu
             .filter(|menu| menu.target == AgentMenuTarget::Profile(idx));
@@ -1225,7 +1225,7 @@ fn profile_summary(env: &BTreeMap<String, String>, args: &[String], binary: &str
 pub(crate) fn input_box(
     input: Entity<TextInput>,
     mono: bool,
-    ui: crate::theme::UiColors,
+    ui: crate::theme::ColorPalette,
 ) -> impl IntoElement {
     input_box_sized(input, mono, INPUT_HEIGHT, ui)
 }
@@ -1234,7 +1234,7 @@ pub(crate) fn input_box_sized(
     input: Entity<TextInput>,
     mono: bool,
     height: f32,
-    ui: crate::theme::UiColors,
+    ui: crate::theme::ColorPalette,
 ) -> Div {
     crate::settings::components::input_frame(
         div()
@@ -1249,7 +1249,7 @@ pub(crate) fn input_box_sized(
     )
     .when(mono, |d| d.font_family(kit::mono_family()))
     .text_size(px(if mono { kit::SIZE_SM } else { kit::SIZE_MD }))
-    .text_color(ui.text)
+    .text_color(ui.text_color)
     .child(input)
 }
 
@@ -1370,7 +1370,7 @@ mod tests {
             _window: &mut gpui::Window,
             _cx: &mut gpui::Context<Self>,
         ) -> impl IntoElement {
-            let ui = crate::theme::ui_colors_with(&(crate::theme::THEMES[0].1)());
+            let ui = (crate::theme::THEMES[0].1)();
             let ink = Ink::of(ui);
             let mut column = div()
                 .flex()

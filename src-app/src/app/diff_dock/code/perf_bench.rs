@@ -122,11 +122,11 @@ impl Corpora {
 }
 
 fn dark() -> DiffSyntax {
-    DiffSyntax::from_theme(&crate::theme::paneflow_dark())
+    DiffSyntax::from_theme(&crate::theme::default_dark())
 }
 
 fn light() -> DiffSyntax {
-    DiffSyntax::from_theme(&crate::theme::paneflow_light())
+    DiffSyntax::from_theme(&crate::theme::default_light())
 }
 
 fn document(name: &str, text: &str) -> CodeDocument {

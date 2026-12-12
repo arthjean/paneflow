@@ -68,7 +68,7 @@ fn hex(rgb: u32) -> Hsla {
 }
 
 pub(crate) fn comment_palette() -> CommentPalette {
-    if crate::theme::active_theme().background.l > 0.5 {
+    if crate::theme::active_palette().background.l > 0.5 {
         let primary = hex(0x1b4ed8);
         let muted = hex(0x71717a);
         CommentPalette {
@@ -706,7 +706,7 @@ impl CodeView {
 
     pub(super) fn render_comment_block(
         &self,
-        ui: crate::theme::UiColors,
+        ui: crate::theme::ColorPalette,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
@@ -769,7 +769,7 @@ impl CodeView {
             .font_weight(FontWeight::MEDIUM)
             .text_color(palette.placeholder)
             .cursor(CursorStyle::PointingHand)
-            .hover(|style| style.bg(palette.ghost_hover).text_color(ui.text))
+            .hover(|style| style.bg(palette.ghost_hover).text_color(ui.text_color))
             .on_activate(cx.listener(|view, _: &ClickEvent, window, cx| {
                 view.cancel_comment(window, cx);
             }))
@@ -795,7 +795,7 @@ impl CodeView {
             .cursor(CursorStyle::IBeam)
             .text_size(px(FIELD_TEXT))
             .line_height(px(CODE_ROW_HEIGHT))
-            .text_color(ui.text)
+            .text_color(ui.text_color)
             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                 window.focus(&field_focus, cx);
                 cx.stop_propagation();

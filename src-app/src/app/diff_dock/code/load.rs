@@ -510,7 +510,7 @@ mod tests {
     }
 
     fn syntax() -> DiffSyntax {
-        DiffSyntax::from_theme(&crate::theme::paneflow_dark())
+        DiffSyntax::from_theme(&crate::theme::default_dark())
     }
 
     fn loaded(path: &str, text: &str) -> LoadedCode {

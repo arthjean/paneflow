@@ -207,7 +207,7 @@ impl CodeView {
         let block_lines = &base_lines[start..end];
         let shown_count = block_lines.len().min(POPUP_SHOWN_LINES);
         let shown_text = block_lines[..shown_count].join("\n");
-        let syntax = DiffSyntax::from_theme(&crate::theme::active_theme());
+        let syntax = DiffSyntax::from_theme(&crate::theme::active_palette());
         let runs = highlight_lines(&shown_text, doc.ext(), &syntax);
         let shown = block_lines[..shown_count]
             .iter()
@@ -290,7 +290,7 @@ impl CodeView {
 
     pub(super) fn render_marker_popup(
         &self,
-        ui: crate::theme::UiColors,
+        ui: crate::theme::ColorPalette,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
@@ -340,12 +340,12 @@ impl CodeView {
                     .items_center()
                     .text_size(crate::ui_primitives::BODY)
                     .font_weight(FontWeight::MEDIUM)
-                    .text_color(ui.text)
+                    .text_color(ui.text_color)
                     .child(SharedString::from(popup.title.clone())),
             );
         if kind != BlockKind::Added {
             let lines = popup.shown.iter().map(|(text, syntax)| {
-                let runs = crate::diff::text_runs(text, syntax, &font, ui.text);
+                let runs = crate::diff::text_runs(text, syntax, &font, ui.text_color);
                 div()
                     .flex_none()
                     .h(px(CODE_ROW_HEIGHT))
@@ -368,7 +368,7 @@ impl CodeView {
                     .py(px(POPUP_PADDING))
                     .px(px(8.))
                     .rounded(px(6.))
-                    .bg(ui.vc_deleted_background)
+                    .bg(ui.deleted_background_color)
                     .flex()
                     .flex_col()
                     .children(lines),
@@ -382,7 +382,7 @@ impl CodeView {
                         .flex()
                         .items_center()
                         .text_size(crate::ui_primitives::LABEL_SM)
-                        .text_color(ui.muted)
+                        .text_color(ui.text_muted_color)
                         .child(SharedString::from(format!(
                             "and {} more lines",
                             popup.hidden

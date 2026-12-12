@@ -24,21 +24,21 @@ pub(crate) struct FileTreeDrag {
 
 impl Render for FileTreeDrag {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        let ui = crate::theme::ui_colors();
+        let ui = crate::theme::active_palette();
         div()
             .px(px(8.))
             .py(px(4.))
             .rounded(px(6.))
-            .bg(ui.overlay)
+            .bg(ui.chrome_color)
             .border_1()
-            .border_color(ui.text.opacity(0.12))
+            .border_color(ui.text_color.opacity(0.12))
             .shadow_lg()
             .flex()
             .flex_row()
             .items_center()
             .gap(px(6.))
             .text_size(crate::ui_primitives::BODY_EMPHASIS)
-            .text_color(ui.text)
+            .text_color(ui.text_color)
             .children(
                 self.icon
                     .clone()
@@ -55,21 +55,21 @@ pub(crate) struct WorkspaceDragPreview {
 
 impl Render for WorkspaceDragPreview {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        let ui = crate::theme::ui_colors();
+        let ui = crate::theme::active_palette();
         div()
             .w(px(self.width))
             .px(px(8.))
             .py(px(6.))
             .rounded(px(6.))
-            .bg(ui.overlay)
+            .bg(ui.chrome_color)
             .border_1()
-            .border_color(ui.text.opacity(0.12))
+            .border_color(ui.text_color.opacity(0.12))
             .shadow_lg()
             .flex()
             .flex_col()
             .text_size(crate::ui_primitives::BODY_EMPHASIS)
             .font_weight(FontWeight::MEDIUM)
-            .text_color(ui.text)
+            .text_color(ui.text_color)
             .child(self.title.clone())
     }
 }

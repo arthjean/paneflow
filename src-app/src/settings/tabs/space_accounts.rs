@@ -298,7 +298,7 @@ impl PaneFlowApp {
     pub(crate) fn render_space_accounts(
         &self,
         space: &SpaceConfig,
-        ui: crate::theme::UiColors,
+        ui: crate::theme::ColorPalette,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let ink = Ink::of(ui);
@@ -333,7 +333,7 @@ impl PaneFlowApp {
         space: &SpaceConfig,
         usage: UsageAgent,
         agent: TerminalAgent,
-        ui: crate::theme::UiColors,
+        ui: crate::theme::ColorPalette,
         ink: Ink,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -564,7 +564,7 @@ impl PaneFlowApp {
         chosen: &SpaceAccount,
         fallback: Option<&AgentAccountRow>,
         api_billing: bool,
-        ui: crate::theme::UiColors,
+        ui: crate::theme::ColorPalette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let home = dirs::home_dir();
@@ -604,7 +604,7 @@ impl PaneFlowApp {
                 .min_w_0()
                 .truncate()
                 .text_size(LABEL_SM)
-                .text_color(ui.text)
+                .text_color(ui.text_color)
                 .child(current),
         )
         .child(select_chevron(ui));
@@ -627,7 +627,7 @@ impl PaneFlowApp {
                                 .flex_none()
                                 .max_w(px(170.))
                                 .truncate()
-                                .text_color(ui.text)
+                                .text_color(ui.text_color)
                                 .child(label),
                         )
                         .when_some(note, |line, note| {
@@ -636,7 +636,7 @@ impl PaneFlowApp {
                                     .flex_1()
                                     .min_w_0()
                                     .truncate()
-                                    .text_color(ui.muted)
+                                    .text_color(ui.text_muted_color)
                                     .child(note),
                             )
                         }),
@@ -714,14 +714,14 @@ impl PaneFlowApp {
                     .size(px(14.))
                     .flex_none()
                     .path(ADD_ICON)
-                    .text_color(with_alpha(ui.text, 0.8)),
+                    .text_color(with_alpha(ui.text_color, 0.8)),
             )
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_color(ui.text)
+                    .text_color(ui.text_color)
                     .child(ADD_ACCOUNT_LABEL),
             ),
             cx.listener(move |this, _: &(), window, cx| {

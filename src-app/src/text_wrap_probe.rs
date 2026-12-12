@@ -141,7 +141,7 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         let cx = cx.add_empty_window();
-        let ui = crate::theme::ui_colors();
+        let ui = crate::theme::active_palette();
         assert_wrap_cases(
             cx,
             LABEL_SM,

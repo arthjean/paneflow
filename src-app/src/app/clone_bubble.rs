@@ -187,7 +187,7 @@ fn motion_progress(since: Instant, millis: u64) -> f32 {
 }
 
 fn accent() -> Hsla {
-    crate::theme::selection_color()
+    crate::theme::active_palette().selection_background
 }
 
 pub(crate) fn row_sweep_opacity(row: u32, col: u32, step: u32) -> f32 {
@@ -371,22 +371,22 @@ fn capsule_button(
     label: &'static str,
     primary: bool,
     destructive: bool,
-    ui: crate::theme::UiColors,
+    ui: crate::theme::ColorPalette,
 ) -> Stateful<gpui::Div> {
     let (fill, hover, text) = if primary {
         (
             accent(),
             accent().opacity(0.88),
-            crate::theme::on_selection_color(),
+            crate::theme::active_palette().selection_foreground,
         )
     } else {
         (
-            with_alpha(ui.text, 0.08),
-            with_alpha(ui.text, 0.14),
+            with_alpha(ui.text_color, 0.08),
+            with_alpha(ui.text_color, 0.14),
             if destructive {
                 gpui::rgb(FAILED_RED).into()
             } else {
-                ui.text
+                ui.text_color
             },
         )
     };
@@ -651,7 +651,7 @@ impl PaneFlowApp {
     fn render_bubble_badge(
         &self,
         job: &CloneJob,
-        ui: crate::theme::UiColors,
+        ui: crate::theme::ColorPalette,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -667,7 +667,7 @@ impl PaneFlowApp {
                 .justify_center()
                 .rounded_full()
                 .cursor_pointer()
-                .hover(|style| style.bg(with_alpha(ui.text, 0.08)))
+                .hover(|style| style.bg(with_alpha(ui.overlay_tint_color, 0.08)))
                 .role(gpui::accesskit::Role::Button)
                 .aria_label("Cancel clone")
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -676,7 +676,7 @@ impl PaneFlowApp {
                     this.cancel_clone_job(cx);
                 }))
                 .child(
-                    row_sweep(sweep_step(job.status_since), ui.text)
+                    row_sweep(sweep_step(job.status_since), ui.text_color)
                         .group_hover(SWEEP_GROUP, |style| style.opacity(0.)),
                 )
                 .child(
@@ -693,7 +693,7 @@ impl PaneFlowApp {
                 .size(px(BADGE_SIZE))
                 .flex_none()
                 .opacity(0.5)
-                .child(row_sweep(sweep_step(job.status_since), ui.text))
+                .child(row_sweep(sweep_step(job.status_since), ui.text_color))
                 .into_any_element(),
             CloneStatus::Done => {
                 let elapsed_ms = if crate::ui_primitives::reduce_motion() {
@@ -722,7 +722,7 @@ impl PaneFlowApp {
         &self,
         job: &CloneJob,
         opacity: f32,
-        ui: crate::theme::UiColors,
+        ui: crate::theme::ColorPalette,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -771,7 +771,7 @@ impl PaneFlowApp {
                             .text_ellipsis()
                             .text_size(px(13.))
                             .font_weight(gpui::FontWeight::MEDIUM)
-                            .text_color(ui.text)
+                            .text_color(ui.text_color)
                             .child(SharedString::from(job.name.clone())),
                     )
                     .child(
@@ -780,7 +780,7 @@ impl PaneFlowApp {
                             .whitespace_nowrap()
                             .text_ellipsis()
                             .text_size(px(11.))
-                            .text_color(ui.muted)
+                            .text_color(ui.text_muted_color)
                             .child(subtitle),
                     ),
             )
@@ -791,7 +791,7 @@ impl PaneFlowApp {
         &self,
         job: &CloneJob,
         opacity: f32,
-        ui: crate::theme::UiColors,
+        ui: crate::theme::ColorPalette,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -813,7 +813,7 @@ impl PaneFlowApp {
                             .text_ellipsis()
                             .text_size(px(14.))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(ui.text)
+                            .text_color(ui.text_color)
                             .child(SharedString::from(job.name.clone())),
                     )
                     .child(
@@ -822,7 +822,7 @@ impl PaneFlowApp {
                             .whitespace_nowrap()
                             .text_ellipsis()
                             .text_size(px(11.5))
-                            .text_color(ui.muted)
+                            .text_color(ui.text_muted_color)
                             .child(SharedString::from(job.destination.display().to_string())),
                     ),
             )
@@ -836,7 +836,9 @@ impl PaneFlowApp {
                     .justify_center()
                     .rounded(crate::ui_primitives::icon_button_radius(px(24.)))
                     .cursor_pointer()
-                    .hover(move |style| style.bg(crate::ui_primitives::icon_button_wash(ui.text)))
+                    .hover(move |style| {
+                        style.bg(crate::ui_primitives::icon_button_wash(ui.text_color))
+                    })
                     .role(gpui::accesskit::Role::Button)
                     .aria_label("Minimize")
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -848,7 +850,7 @@ impl PaneFlowApp {
                             .path("icons/chevron-down.svg")
                             .size(px(12.))
                             .flex_none()
-                            .text_color(ui.muted),
+                            .text_color(ui.text_muted_color),
                     ),
             );
 
@@ -881,7 +883,7 @@ impl PaneFlowApp {
                             .w_full()
                             .h(px(4.))
                             .rounded_full()
-                            .bg(with_alpha(ui.text, 0.10))
+                            .bg(with_alpha(ui.overlay_tint_color, 0.10))
                             .overflow_hidden()
                             .child(
                                 div()
@@ -897,7 +899,7 @@ impl PaneFlowApp {
                             .justify_between()
                             .gap(px(8.))
                             .text_size(px(11.5))
-                            .text_color(ui.muted)
+                            .text_color(ui.text_muted_color)
                             .child(
                                 div()
                                     .min_w_0()
@@ -918,16 +920,16 @@ impl PaneFlowApp {
             }
             CloneStatus::Canceling => detail_text(
                 "Stopping the clone and removing the partial copy…".to_string(),
-                ui.muted,
+                ui.text_muted_color,
             )
             .into_any_element(),
             CloneStatus::Done => detail_text(
                 "The repository is ready to open as a workspace.".to_string(),
-                ui.muted,
+                ui.text_muted_color,
             )
             .into_any_element(),
             CloneStatus::Failed(message) => {
-                detail_text(message.clone(), with_alpha(ui.text, 0.85)).into_any_element()
+                detail_text(message.clone(), with_alpha(ui.text_color, 0.85)).into_any_element()
             }
         };
 
@@ -1006,7 +1008,7 @@ impl PaneFlowApp {
         &self,
         job: &CloneJob,
         opacity: f32,
-        ui: crate::theme::UiColors,
+        ui: crate::theme::ColorPalette,
     ) -> AnyElement {
         let field_width = SOURCE_WIDTH - 2. * SOURCE_INSET;
         div()
@@ -1027,21 +1029,24 @@ impl PaneFlowApp {
                     .flex()
                     .items_center()
                     .gap(px(8.))
-                    .child(squircle_fill(px(9.), with_alpha(ui.text, 0.07)))
+                    .child(squircle_fill(
+                        px(9.),
+                        with_alpha(ui.overlay_tint_color, 0.07),
+                    ))
                     .child(
                         svg()
                             .relative()
                             .size(px(14.))
                             .flex_none()
                             .path("icons/tool_search.svg")
-                            .text_color(ui.muted),
+                            .text_color(ui.text_muted_color),
                     )
                     .child(
                         div()
                             .relative()
                             .whitespace_nowrap()
                             .text_size(px(14.))
-                            .text_color(ui.text)
+                            .text_color(ui.text_color)
                             .child(SharedString::from(job.url.clone())),
                     ),
             )
@@ -1060,7 +1065,7 @@ impl PaneFlowApp {
                             .size(px(14.))
                             .flex_none()
                             .path("icons/brand-github.svg")
-                            .text_color(crate::theme::on_selection_color()),
+                            .text_color(crate::theme::active_palette().selection_foreground),
                     )
                     .child(
                         div()
@@ -1068,7 +1073,7 @@ impl PaneFlowApp {
                             .flex_1()
                             .whitespace_nowrap()
                             .text_size(px(14.))
-                            .text_color(crate::theme::on_selection_color())
+                            .text_color(crate::theme::active_palette().selection_foreground)
                             .child(SharedString::from(format!("Clone {}", job.url))),
                     ),
             )
@@ -1083,9 +1088,9 @@ impl PaneFlowApp {
         let Some(job) = self.clone_job.as_ref() else {
             return div().into_any_element();
         };
-        let ui = crate::theme::ui_colors();
+        let ui = crate::theme::active_palette();
         let surface = select_menu_surface(ui);
-        let border = with_alpha(ui.border, 0.6);
+        let border = with_alpha(ui.divider_color, 0.6);
         let shadow = |strength: f32| {
             vec![
                 BoxShadow::new(px(0.), px(10.), gpui::hsla(0., 0., 0., 0.28 * strength))

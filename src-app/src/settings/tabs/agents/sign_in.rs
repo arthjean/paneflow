@@ -357,7 +357,7 @@ impl PaneFlowApp {
         if !sign_in.code_open {
             return row.into_any_element();
         }
-        let ui = crate::theme::ui_colors();
+        let ui = crate::theme::active_palette();
         let code_field = div()
             .id(SharedString::from(format!("agent-sign-in-code-{tag}")))
             .flex_1()

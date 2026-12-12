@@ -728,7 +728,7 @@ impl PaneFlowApp {
     }
 
     pub(crate) fn render_spaces_content(&self, cx: &mut Context<Self>) -> AnyElement {
-        let ui = crate::theme::ui_colors();
+        let ui = crate::theme::active_palette();
         let ink = Ink::of(ui);
         if let Some(space) = self
             .space_detail
@@ -762,7 +762,7 @@ impl PaneFlowApp {
         title: gpui::Div,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let ui = crate::theme::ui_colors();
+        let ui = crate::theme::active_palette();
         if let Some(space) = self
             .space_detail
             .as_ref()
@@ -837,7 +837,7 @@ impl PaneFlowApp {
         }
     }
 
-    fn render_default_space_row(&self, ink: Ink, ui: crate::theme::UiColors) -> AnyElement {
+    fn render_default_space_row(&self, ink: Ink, ui: crate::theme::ColorPalette) -> AnyElement {
         let count = self.space_workspace_count(None);
         kit::row(
             ink,
@@ -855,7 +855,7 @@ impl PaneFlowApp {
         &self,
         space: &SpaceConfig,
         ink: Ink,
-        ui: crate::theme::UiColors,
+        ui: crate::theme::ColorPalette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let count = self.space_workspace_count(Some(&space.id));
@@ -918,7 +918,7 @@ impl PaneFlowApp {
     fn render_space_detail(
         &self,
         space: &SpaceConfig,
-        ui: crate::theme::UiColors,
+        ui: crate::theme::ColorPalette,
         ink: Ink,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -938,7 +938,7 @@ impl PaneFlowApp {
     fn render_space_identity(
         &self,
         space: &SpaceConfig,
-        ui: crate::theme::UiColors,
+        ui: crate::theme::ColorPalette,
         ink: Ink,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -1003,7 +1003,7 @@ impl PaneFlowApp {
     fn render_space_avatar_button(
         &self,
         space: &SpaceConfig,
-        ui: crate::theme::UiColors,
+        ui: crate::theme::ColorPalette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let group = SharedString::from(format!("space-avatar-{}", space.id));
@@ -1076,7 +1076,7 @@ impl PaneFlowApp {
                                 .items_center()
                                 .justify_center()
                                 .rounded_full()
-                                .bg(lerp_color(select_menu_surface(ui), ui.text, 0.14))
+                                .bg(lerp_color(select_menu_surface(ui), ui.text_color, 0.14))
                                 .child(
                                     svg()
                                         .size(px(AVATAR_BADGE_ICON))
@@ -1086,7 +1086,7 @@ impl PaneFlowApp {
                                         } else {
                                             "icons/settings/add-01.svg"
                                         })
-                                        .text_color(ui.text),
+                                        .text_color(ui.text_color),
                                 ),
                         ),
                 )
@@ -1097,7 +1097,7 @@ impl PaneFlowApp {
     fn render_space_name_field(
         &self,
         space: &SpaceConfig,
-        ui: crate::theme::UiColors,
+        ui: crate::theme::ColorPalette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let editing = self
@@ -1125,7 +1125,7 @@ impl PaneFlowApp {
         )
         .text_size(TITLE)
         .font_weight(gpui::FontWeight::MEDIUM)
-        .text_color(ui.text)
+        .text_color(ui.text_color)
         .cursor(CursorStyle::IBeam)
         .aria_label("Space name")
         .on_mouse_down(
@@ -1171,7 +1171,7 @@ impl PaneFlowApp {
         &self,
         space: &SpaceConfig,
         ink: Ink,
-        ui: crate::theme::UiColors,
+        ui: crate::theme::ColorPalette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let key = space.id.to_string();
@@ -1230,7 +1230,7 @@ impl PaneFlowApp {
     fn render_space_env_section(
         &self,
         space: &SpaceConfig,
-        ui: crate::theme::UiColors,
+        ui: crate::theme::ColorPalette,
         ink: Ink,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -1315,7 +1315,7 @@ impl PaneFlowApp {
     fn render_space_env_editor(
         &self,
         editor: &SpaceEnvEditor,
-        ui: crate::theme::UiColors,
+        ui: crate::theme::ColorPalette,
         ink: Ink,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -1599,7 +1599,7 @@ impl PaneFlowApp {
 
 fn render_space_breadcrumb(
     name: String,
-    ui: crate::theme::UiColors,
+    ui: crate::theme::ColorPalette,
     cx: &mut Context<PaneFlowApp>,
 ) -> AnyElement {
     div()
@@ -1646,7 +1646,7 @@ fn render_new_space_row(at_limit: bool, ink: Ink, cx: &mut Context<PaneFlowApp>)
 
 fn render_spaces_welcome(
     ink: Ink,
-    ui: crate::theme::UiColors,
+    ui: crate::theme::ColorPalette,
     cx: &mut Context<PaneFlowApp>,
 ) -> AnyElement {
     let mut marks = div()

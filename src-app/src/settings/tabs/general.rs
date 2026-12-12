@@ -46,14 +46,14 @@ impl PaneFlowApp {
             .pb(px(kit::SECTION_GAP))
             .child(title)
             .child(kit::page_description(
-                Ink::of(crate::theme::ui_colors()),
+                Ink::of(crate::theme::active_palette()),
                 GENERAL_INTRO,
             ))
             .into_any_element()
     }
 
     pub(crate) fn render_general_content(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let ui = crate::theme::ui_colors();
+        let ui = crate::theme::active_palette();
         let ink = Ink::of(ui);
         let config = &self.cached_config;
 
@@ -252,7 +252,7 @@ impl PaneFlowApp {
         options: Vec<SelectOption>,
         config_key: &'static str,
         ink: Ink,
-        ui: crate::theme::UiColors,
+        ui: crate::theme::ColorPalette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let is_open = self.general_dropdown == Some(which);
@@ -309,8 +309,12 @@ impl PaneFlowApp {
                     .cursor(CursorStyle::Arrow);
                 match option_lead(icon, any_logo) {
                     OptionLead::Logo(icon) => {
-                        item =
-                            item.child(render_logo(icon.0, icon.1, px(OPTION_LOGO_SIZE), ui.text));
+                        item = item.child(render_logo(
+                            icon.0,
+                            icon.1,
+                            px(OPTION_LOGO_SIZE),
+                            ui.text_color,
+                        ));
                     }
                     OptionLead::Blank => {
                         item = item.child(div().flex_none().size(px(OPTION_LOGO_SIZE)));
@@ -322,7 +326,7 @@ impl PaneFlowApp {
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .text_color(ui.text)
+                        .text_color(ui.text_color)
                         .child(label),
                 );
                 menu = menu.option(

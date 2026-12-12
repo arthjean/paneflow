@@ -433,7 +433,7 @@ fn summarize(roles: &[&'static str], range: Range<usize>) -> String {
 
 #[test]
 fn every_role_label_matches_the_editor_palette() {
-    let syntax = DiffSyntax::from_theme(&crate::theme::paneflow_dark());
+    let syntax = DiffSyntax::from_theme(&crate::theme::default_dark());
     let mut names: Vec<&str> = token_types().to_vec();
     for ext in ["rs", "ts", "py", "md", "html", "json", "css", "go"] {
         if let Some(grammar) = grammar_for_ext(ext) {

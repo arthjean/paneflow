@@ -53,19 +53,19 @@ impl ThemeMode {
         }
     }
 
-    pub(crate) fn resolved_theme_name(
+    pub(crate) fn palette_appearance(
         self,
-        preset: &crate::theme::ThemePreset,
         appearance: gpui::WindowAppearance,
-    ) -> &'static str {
-        preset.variant(self.is_light(appearance))
-    }
-
-    fn is_light(self, appearance: gpui::WindowAppearance) -> bool {
-        match self {
+    ) -> crate::theme::PaletteAppearance {
+        let light = match self {
             Self::Light => true,
             Self::Dark => false,
             Self::System => Self::appearance_is_light(appearance),
+        };
+        if light {
+            crate::theme::PaletteAppearance::Light
+        } else {
+            crate::theme::PaletteAppearance::Dark
         }
     }
 
@@ -92,6 +92,7 @@ pub(crate) enum GeneralDropdown {
     InterfaceStyle,
     WorkspaceIcon,
     BackgroundStyle,
+    Appearance,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -326,9 +327,9 @@ pub(crate) fn mount_paneflow_app(window: &mut Window, cx: &mut App) -> Entity<Pa
     observe_closed_windows(view.downgrade(), PaneFlowApp::detached_window_closed, cx);
 
     view.update(cx, |app, cx| {
-        app.sync_system_theme_from_window(window, cx);
+        app.sync_active_theme_from_window(window, cx);
         let subscription = cx.observe_window_appearance(window, |this, window, cx| {
-            this.sync_system_theme_from_window(window, cx);
+            this.sync_active_theme_from_window(window, cx);
             cx.notify();
         });
         subscription.detach();

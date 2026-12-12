@@ -148,7 +148,7 @@ fn color_at(runs: &[(std::ops::Range<usize>, Hsla)], byte: usize) -> Option<Hsla
 }
 
 fn role(name: &str) -> Option<Hsla> {
-    DiffSyntax::from_theme(&crate::theme::active_theme()).color_for_capture(name)
+    DiffSyntax::from_theme(&crate::theme::active_palette()).color_for_capture(name)
 }
 
 fn server_state(view: &Entity<CodeView>, cx: &mut VisualTestContext) -> Option<ServerState> {

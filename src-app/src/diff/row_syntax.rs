@@ -269,7 +269,7 @@ mod tests {
     use crate::diff::FileChange;
 
     fn syntax() -> DiffSyntax {
-        DiffSyntax::from_theme(&crate::theme::active_theme())
+        DiffSyntax::from_theme(&crate::theme::active_palette())
     }
 
     fn rust_file(path: &str, marker: &str) -> FileDiff {

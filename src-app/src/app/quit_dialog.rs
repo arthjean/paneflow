@@ -673,7 +673,7 @@ impl PaneFlowApp {
         let Some(dialog) = self.quit_dialog.as_ref() else {
             return div().into_any_element();
         };
-        let ui = crate::theme::ui_colors();
+        let ui = crate::theme::active_palette();
         let stopping = dialog.stopping;
         let kind = dialog.kind;
         let failure = dialog.failure.clone();
@@ -735,7 +735,7 @@ impl PaneFlowApp {
             .pb(px(14.))
             .text_size(BODY)
             .line_height(px(18.))
-            .text_color(ui.muted)
+            .text_color(ui.text_muted_color)
             .child(explanation_text);
 
         let remember = dialog.remember;
@@ -755,7 +755,7 @@ impl PaneFlowApp {
             .px(px(12.))
             .py(px(10.))
             .rounded(px(QUIT_REMEMBER_RADIUS))
-            .bg(with_alpha(ui.subtle, 0.5))
+            .bg(with_alpha(ui.surface_hover_color, 0.5))
             .cursor(CursorStyle::PointingHand)
             .on_activate(cx.listener(|this, _: &ClickEvent, window, cx| {
                 this.activate_quit_action(QuitAction::ToggleRemember, window, cx);
@@ -790,7 +790,7 @@ impl PaneFlowApp {
                     .gap(px(4.))
                     .cursor(CursorStyle::PointingHand)
                     .text_size(LABEL_SM)
-                    .text_color(ui.muted)
+                    .text_color(ui.text_muted_color)
                     .on_activate(cx.listener(|this, _: &ClickEvent, window, cx| {
                         this.activate_quit_action(QuitAction::ToggleDetails, window, cx);
                         cx.stop_propagation();
@@ -804,7 +804,7 @@ impl PaneFlowApp {
                             })
                             .size(px(12.))
                             .flex_none()
-                            .text_color(ui.muted),
+                            .text_color(ui.text_muted_color),
                     )
                     .child(if details_open {
                         "Hide details"
@@ -836,7 +836,7 @@ impl PaneFlowApp {
                                         .font_family(QUIT_DETAILS_FONT)
                                         .text_size(LABEL_SM)
                                         .line_height(QUIT_DETAILS_LINE_HEIGHT)
-                                        .text_color(ui.text)
+                                        .text_color(ui.text_color)
                                         .child(line)
                                 })),
                         )
@@ -949,7 +949,7 @@ fn quit_action_id(action: QuitAction) -> &'static str {
     }
 }
 
-fn quit_focus_ring(radius: Pixels, ui: crate::theme::UiColors) -> impl IntoElement {
+fn quit_focus_ring(radius: Pixels, ui: crate::theme::ColorPalette) -> impl IntoElement {
     let gap = px(QUIT_FOCUS_RING_GAP);
     div()
         .absolute()
@@ -960,7 +960,7 @@ fn quit_focus_ring(radius: Pixels, ui: crate::theme::UiColors) -> impl IntoEleme
         .child(crate::ui_primitives::squircle::squircle_border(
             radius + gap,
             px(1.),
-            ui.text.opacity(0.35),
+            ui.outline_color.opacity(0.35),
         ))
 }
 

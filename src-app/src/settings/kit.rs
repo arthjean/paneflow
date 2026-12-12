@@ -122,9 +122,9 @@ pub(crate) struct Ink {
 }
 
 impl Ink {
-    pub(crate) fn of(ui: crate::theme::UiColors) -> Self {
-        let light = ui.surface.l > 0.5;
-        let text = ui.text;
+    pub(crate) fn of(ui: crate::theme::ColorPalette) -> Self {
+        let light = ui.surface_color.l > 0.5;
+        let text = ui.text_color;
         let pick =
             |dark: f32, light_alpha: f32| with_alpha(text, if light { light_alpha } else { dark });
         let fill = text;
@@ -132,7 +132,7 @@ impl Ink {
             primary: text,
             secondary: pick(0.6, 0.64),
             tertiary: pick(0.42, 0.45),
-            danger: ui.vc_deleted,
+            danger: ui.deleted_color,
             warning: Hsla::from(rgb(if light { 0xb45309 } else { 0xfcd34d })),
             accent: switch_blue(),
             accent_wash: with_alpha(switch_blue(), if light { 0.1 } else { 0.16 }),
@@ -1130,7 +1130,7 @@ mod tests {
             _window: &mut gpui::Window,
             _cx: &mut gpui::Context<Self>,
         ) -> impl IntoElement {
-            let ink = Ink::of(crate::theme::ui_colors());
+            let ink = Ink::of(crate::theme::active_palette());
             div().w(px(600.)).child(row(
                 ink,
                 None,

@@ -298,11 +298,11 @@ pub(crate) fn resolve_runs<T: Copy>(runs: &mut Vec<(Range<usize>, T)>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::theme::paneflow_dark;
+    use crate::theme::default_dark;
 
     #[test]
     fn highlights_rust_keyword() {
-        let syn = DiffSyntax::from_theme(&paneflow_dark());
+        let syn = DiffSyntax::from_theme(&default_dark());
         let lines = highlight_lines("fn main() {}", "rs", &syn);
         assert_eq!(lines.len(), 1, "one run-list per input line");
         assert!(
@@ -316,7 +316,7 @@ mod tests {
 
     #[test]
     fn the_diff_view_caps_markdown_at_its_own_two_pass_budget() {
-        let syn = DiffSyntax::from_theme(&paneflow_dark());
+        let syn = DiffSyntax::from_theme(&default_dark());
         let mut text = String::with_capacity(MAX_MARKDOWN_HIGHLIGHT_BYTES + 128);
         while text.len() <= MAX_MARKDOWN_HIGHLIGHT_BYTES {
             text.push_str("# Heading with `code`, *emphasis* and [a link](https://paneflow.dev)\n");
@@ -344,14 +344,14 @@ mod tests {
 
     #[test]
     fn line_count_matches_input() {
-        let syn = DiffSyntax::from_theme(&paneflow_dark());
+        let syn = DiffSyntax::from_theme(&default_dark());
         let lines = highlight_lines("let a = 1;\nlet b = 2;\n", "rs", &syn);
         assert_eq!(lines.len(), 2);
     }
 
     #[test]
     fn unknown_extension_returns_empty_runs_without_panic() {
-        let syn = DiffSyntax::from_theme(&paneflow_dark());
+        let syn = DiffSyntax::from_theme(&default_dark());
         let lines = highlight_lines("plain text line\nsecond", "xyz", &syn);
         assert_eq!(lines.len(), 2);
         assert!(lines.iter().all(|r| r.is_empty()));
@@ -375,7 +375,7 @@ mod tests {
 
     #[test]
     fn new_p1_grammars_produce_colored_runs() {
-        let syn = DiffSyntax::from_theme(&paneflow_dark());
+        let syn = DiffSyntax::from_theme(&default_dark());
         let cases: &[(&str, &str)] = &[
             (
                 "go",
@@ -393,7 +393,7 @@ mod tests {
 
     #[test]
     fn new_p2_grammars_produce_colored_runs() {
-        let syn = DiffSyntax::from_theme(&paneflow_dark());
+        let syn = DiffSyntax::from_theme(&default_dark());
         let cases: &[(&str, &str)] = &[
             (
                 "c",
@@ -417,7 +417,7 @@ mod tests {
 
     #[test]
     fn markdown_block_and_inline_passes_color_richly() {
-        let syn = DiffSyntax::from_theme(&paneflow_dark());
+        let syn = DiffSyntax::from_theme(&default_dark());
         let doc = "# Heading\n\nSome **bold** text and a [link](https://paneflow.dev).\n\n- first item\n- second item\n\n```rust\nfn x() {}\n```\n";
         let lines = highlight_lines(doc, "md", &syn);
         assert!(has_color(&lines), "expected colored markdown runs");
@@ -438,7 +438,7 @@ mod tests {
 
     #[test]
     fn resolve_runs_preserves_nested_specific_captures() {
-        let palette = paneflow_dark().syntax;
+        let palette = default_dark().syntax;
         let mut runs = vec![
             (0..10, palette.text_literal),
             (2..5, palette.emphasis_strong),
@@ -462,7 +462,7 @@ mod tests {
 
     #[test]
     fn resolve_runs_ignores_captures_past_the_row_cap() {
-        let color = paneflow_dark().syntax.text_literal;
+        let color = default_dark().syntax.text_literal;
         let mut runs: Vec<_> = (0..MAX_CAPTURES_PER_ROW + 512)
             .map(|index| (index * 2..index * 2 + 1, color))
             .collect();
@@ -473,7 +473,7 @@ mod tests {
 
     #[test]
     fn resolve_runs_drops_empty_and_reversed_ranges() {
-        let color = paneflow_dark().syntax.text_literal;
+        let color = default_dark().syntax.text_literal;
         let mut runs = vec![0..0, Range { start: 4, end: 2 }, 1..3]
             .into_iter()
             .map(|range| (range, color))
@@ -485,7 +485,7 @@ mod tests {
 
     #[test]
     fn malformed_and_empty_inputs_never_panic() {
-        let syn = DiffSyntax::from_theme(&paneflow_dark());
+        let syn = DiffSyntax::from_theme(&default_dark());
         let exts = [
             "go", "yaml", "yml", "css", "html", "c", "cpp", "java", "rb", "md", "zig", "zon",
         ];

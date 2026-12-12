@@ -119,13 +119,13 @@ pub(super) fn folder_paths(files: &[(String, FileChange)]) -> Vec<String> {
         .collect()
 }
 
-fn change_mark(change: FileChange, ui: crate::theme::UiColors) -> (&'static str, Hsla) {
+fn change_mark(change: FileChange, ui: crate::theme::ColorPalette) -> (&'static str, Hsla) {
     match change {
-        FileChange::Added => ("A", ui.vc_added),
-        FileChange::Modified => ("M", ui.vc_modified),
-        FileChange::Deleted => ("D", ui.vc_deleted),
-        FileChange::Renamed => ("R", ui.vc_modified),
-        FileChange::TypeChanged => ("T", ui.vc_modified),
+        FileChange::Added => ("A", ui.added_color),
+        FileChange::Modified => ("M", ui.modified_color),
+        FileChange::Deleted => ("D", ui.deleted_color),
+        FileChange::Renamed => ("R", ui.modified_color),
+        FileChange::TypeChanged => ("T", ui.modified_color),
     }
 }
 
@@ -184,7 +184,7 @@ impl PaneFlowApp {
         &self,
         data: &Option<DiffDockData>,
         panel_width: f32,
-        ui: crate::theme::UiColors,
+        ui: crate::theme::ColorPalette,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         if !self.diff_dock.changes_tree_open {
@@ -222,14 +222,14 @@ impl PaneFlowApp {
                     .min_w_0()
                     .text_size(BODY)
                     .font_weight(gpui::FontWeight::MEDIUM)
-                    .text_color(ui.text)
+                    .text_color(ui.text_color)
                     .child("Files"),
             )
             .child(
                 div()
                     .flex_none()
                     .text_size(LABEL_SM)
-                    .text_color(ui.muted)
+                    .text_color(ui.text_muted_color)
                     .child(files.len().to_string()),
             );
         if folders.is_empty() {
@@ -250,7 +250,7 @@ impl PaneFlowApp {
                 cx.listener(move |this, _: &ClickEvent, _w, cx| {
                     this.set_diff_changes_tree_folded(folders.clone(), !all_folded, cx);
                 }),
-                ui.muted,
+                ui.text_muted_color,
             ));
         }
 
@@ -290,14 +290,14 @@ impl PaneFlowApp {
                                 } else {
                                     FOLDER_OPEN_ICON
                                 })
-                                .text_color(ui.muted),
+                                .text_color(ui.text_muted_color),
                         )
                         .child(
                             div()
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
-                                .text_color(ui.muted)
+                                .text_color(ui.text_muted_color)
                                 .child(row.label),
                         ),
                     TreeRowKind::File { change } => {
@@ -310,14 +310,14 @@ impl PaneFlowApp {
                             .child(file_icon_element(
                                 crate::file_icons::file_icon_path(&row.label),
                                 px(TREE_ICON),
-                                ui.muted,
+                                ui.text_muted_color,
                             ))
                             .child(
                                 div()
                                     .flex_1()
                                     .min_w_0()
                                     .truncate()
-                                    .text_color(ui.text)
+                                    .text_color(ui.text_color)
                                     .child(row.label),
                             )
                             .child(
@@ -341,7 +341,7 @@ impl PaneFlowApp {
                 .flex()
                 .flex_col()
                 .border_l_1()
-                .border_color(ui.border)
+                .border_color(ui.divider_color)
                 .child(header)
                 .child(
                     div()

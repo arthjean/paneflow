@@ -28,7 +28,7 @@ pub(super) fn row_description(row: &FileRow) -> Option<&'static str> {
         DirState::Loading => return Some(FOLDER_LOADING),
         DirState::Ready => {}
     }
-    let (letter, _) = files_git::status_indicator(row.status, crate::theme::ui_colors())?;
+    let (letter, _) = files_git::status_indicator(row.status, crate::theme::active_palette())?;
     if row.node.is_dir {
         return Some(FOLDER_CHANGED);
     }
@@ -65,9 +65,9 @@ pub(super) fn expose_file_row<E: StatefulInteractiveElement>(
 
 pub(super) fn row_label_color(
     status: files_git::GitSummary,
-    ui: crate::theme::UiColors,
+    ui: crate::theme::ColorPalette,
 ) -> gpui::Hsla {
-    files_git::label_color(status, ui).unwrap_or(ui.text)
+    files_git::label_color(status, ui).unwrap_or(ui.text_color)
 }
 
 impl FilesSidebar {
@@ -75,7 +75,7 @@ impl FilesSidebar {
         &self,
         row: &FileRow,
         selected: bool,
-        ui: crate::theme::UiColors,
+        ui: crate::theme::ColorPalette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let node = &row.node;
@@ -101,7 +101,11 @@ impl FilesSidebar {
         let loading = row.state == DirState::Loading;
         let failed = row.state == DirState::Failed;
         let slot = if loading {
-            let spinner = crate::ui_primitives::spinning_icon(LOADING_ICON, px(ROW_SLOT), ui.muted);
+            let spinner = crate::ui_primitives::spinning_icon(
+                LOADING_ICON,
+                px(ROW_SLOT),
+                ui.text_muted_color,
+            );
             #[cfg(test)]
             let spinner = div()
                 .flex_none()
@@ -118,7 +122,7 @@ impl FilesSidebar {
                 } else {
                     "icons/dock/arrow-right-01.svg"
                 })
-                .text_color(ui.muted)
+                .text_color(ui.text_muted_color)
                 .into_any_element()
         } else {
             img(crate::file_icons::icon_path_for(
@@ -130,7 +134,7 @@ impl FilesSidebar {
             .into_any_element()
         };
 
-        let guide_color = ui.text.opacity(0.08);
+        let guide_color = ui.text_color.opacity(0.08);
         let guides = (0..row.depth)
             .map(|level| {
                 div()
@@ -210,7 +214,7 @@ impl FilesSidebar {
             row.label.clone().into_any_element()
         } else {
             let style = HighlightStyle {
-                color: Some(ui.accent),
+                color: Some(ui.accent_color),
                 font_weight: Some(FontWeight::SEMIBOLD),
                 ..Default::default()
             };
@@ -238,7 +242,7 @@ impl FilesSidebar {
                     .flex_none()
                     .text_size(LABEL_SM)
                     .line_height(px(SIDEBAR_ROW_LINE_HEIGHT))
-                    .text_color(ui.muted)
+                    .text_color(ui.text_muted_color)
                     .child(FOLDER_FAILED);
                 #[cfg(test)]
                 let notice = notice
@@ -346,7 +350,7 @@ mod tests {
 
     #[test]
     fn a_retired_binary_extension_row_is_neither_dimmed_nor_muted() {
-        let ui = crate::theme::ui_colors_with(&crate::theme::paneflow_dark());
+        let ui = crate::theme::default_dark();
         for name in ["logo.png", "app.wasm", "dump.zip", "font.woff2", "huge.log"] {
             let node = FileNode {
                 path: std::path::PathBuf::from(format!("/w/{name}")),
@@ -358,7 +362,7 @@ mod tests {
             assert!(!is_dimmed(&node), "{name}");
             assert_eq!(
                 row_label_color(files_git::GitSummary::default(), ui),
-                ui.text,
+                ui.text_color,
                 "{name}"
             );
         }

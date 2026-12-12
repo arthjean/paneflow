@@ -1,6 +1,6 @@
 use gpui::{
-    ClickEvent, Context, CursorStyle, Hsla, InteractiveElement, IntoElement, ParentElement,
-    SharedString, Styled, div, img, prelude::*, px, svg,
+    ClickEvent, Context, CursorStyle, InteractiveElement, IntoElement, ParentElement, SharedString,
+    Styled, div, img, prelude::*, px, svg,
 };
 
 use paneflow_config::schema::{AppIcon, BackgroundStyle, InterfaceStyle};
@@ -14,13 +14,36 @@ use crate::settings::components::{
 };
 use crate::settings::kit::{self, Ink, Size, Text, Tone};
 use crate::settings::search::{self, Block, SearchCard};
+use crate::theme::PaletteAppearance;
 use crate::ui_primitives::{AccessibleControlExt, AnimatedHover, AnimatedHoverExt, lerp_color};
 
-const THEME_MODE_TILE_HEIGHT: f32 = 134.;
-const THEME_MODE_TILE_RADIUS: f32 = 10.;
-const THEME_MODE_TILE_BORDER: f32 = 2.;
-const THEME_PREVIEW_CORNER_RADIUS: f32 = 8.;
-const THEME_PREVIEW_GAP: f32 = 12.;
+const THEME_TILE_WIDTH: f32 = 120.;
+const THEME_TILE_HEIGHT: f32 = 68.;
+const THEME_TILE_RADIUS: f32 = 6.;
+const THEME_TILE_GAP: f32 = 12.;
+const THEME_TILE_INSET: f32 = 9.;
+const THEME_TILE_HEAD_TOP: f32 = 11.;
+const THEME_TILE_HEAD_HEIGHT: f32 = 18.;
+const THEME_TILE_SAMPLE_SIZE: f32 = 17.;
+const THEME_TILE_CHIP_WIDTH: f32 = 23.;
+const THEME_TILE_CHIP_TEXT: f32 = 12.;
+const THEME_TILE_CHIP_RADIUS: f32 = 3.;
+const THEME_TILE_CURSOR_WIDTH: f32 = 8.;
+const THEME_TILE_CURSOR_HEIGHT: f32 = 16.;
+const THEME_TILE_CURSOR_GAP: f32 = 6.;
+const THEME_TILE_DOTS_TOP: f32 = 40.;
+const THEME_TILE_DOT: f32 = 10.;
+const THEME_TILE_DOT_GAP: f32 = 2.;
+const THEME_TILE_DOT_COUNT: usize = 8;
+const THEME_TILE_NAME_GAP: f32 = 5.;
+const THEME_STRIP_PADDING: f32 = 16.;
+const THEME_STRIP_PADDING_BOTTOM: f32 = 12.;
+const THEME_STRIP_TITLE_SIZE: f32 = 14.;
+const THEME_STRIP_TITLE_LINE: f32 = 20.;
+const THEME_STRIP_TITLE_GAP: f32 = 20.;
+const THEME_STRIP_BAR_GAP: f32 = 15.;
+const THEME_STRIP_BAR: f32 = 6.;
+const THEME_STRIP_TERMS: &[&str] = &["Light Mode", "Dark Mode", "Palette", "Color palette"];
 const APPEARANCE_INTRO: &str = "The theme, interface style, icons and motion of the whole app.";
 
 const APP_ICON_TILE: f32 = 44.;
@@ -36,19 +59,6 @@ const APP_ICON_GALLERY_RADIUS: f32 = 10.;
 const APP_ICON_GALLERY_DROP: f32 = 6.;
 const APP_ICON_PICKER_SECONDS: f32 = 0.2;
 
-const PREVIEW_BAR_W: f32 = 4.;
-const PREVIEW_BAR_PAD: f32 = 4.;
-const PREVIEW_GUTTER_W: f32 = 24.;
-const PREVIEW_NUM_GAP: f32 = 6.;
-const PREVIEW_CHANGED: std::ops::RangeInclusive<usize> = 1..=3;
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum MockupHalf {
-    Full,
-    Left,
-    Right,
-}
-
 impl PaneFlowApp {
     pub(crate) fn render_appearance_heading(&self, title: gpui::Div) -> gpui::AnyElement {
         div()
@@ -59,7 +69,7 @@ impl PaneFlowApp {
             .pb(px(kit::SECTION_GAP))
             .child(title)
             .child(kit::page_description(
-                Ink::of(crate::theme::ui_colors()),
+                Ink::of(crate::theme::active_palette()),
                 APPEARANCE_INTRO,
             ))
             .into_any_element()
@@ -70,7 +80,7 @@ impl PaneFlowApp {
         window: &gpui::Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let ui = crate::theme::ui_colors();
+        let ui = crate::theme::active_palette();
         let ink = Ink::of(ui);
         let reset = kit::button(
             "reset-theme",
@@ -82,25 +92,18 @@ impl PaneFlowApp {
         .on_activate(cx.listener(|this, _: &ClickEvent, _w, cx| {
             this.reset_theme_selection(cx);
         }));
-        let preset = self.current_theme_preset();
-
-        let modes: [(crate::ThemeMode, &str, &str); 3] = [
-            (crate::ThemeMode::System, "System", "theme-mode-system"),
-            (crate::ThemeMode::Light, "Light", "theme-mode-light"),
-            (crate::ThemeMode::Dark, "Dark", "theme-mode-dark"),
-        ];
-        let mut mode_row = div().flex().flex_row().w_full().gap(px(12.));
-        for (mode, label, id) in modes {
-            mode_row =
-                mode_row.child(self.render_theme_mode_tile(mode, label, id, preset, ink, cx));
-        }
-
         let (theme_matched, theme_rows) = SearchCard::new()
             .row(
-                &search::THEME_PRESET,
-                self.render_theme_preset_select(preset, ink, ui, cx),
+                &search::THEME_APPEARANCE,
+                self.render_appearance_select(window, ink, ui, cx),
             )
             .into_rows();
+        let active = self.active_appearance(window.appearance());
+        let palette_terms: Vec<&str> = THEME_STRIP_TERMS
+            .iter()
+            .copied()
+            .chain(crate::theme::palettes().iter().map(|palette| palette.name))
+            .collect();
         let (interface_matched, interface_rows) = SearchCard::new()
             .row(
                 &search::INTERFACE_STYLE,
@@ -153,11 +156,18 @@ impl PaneFlowApp {
             .found(theme_matched)
             .child(kit::section_head_with(ink, "Theme", None, reset))
             .child(div().h(px(kit::SECTION_HEAD_GAP)).flex_none())
-            .region("theme-mode", search::THEME_MODES, mode_row)
-            .child(div().h(px(THEME_PREVIEW_GAP)).flex_none())
-            .child(render_theme_diff_preview(ui, ink))
-            .child(div().h(px(THEME_PREVIEW_GAP)).flex_none())
             .child(kit::search_group(ink, theme_rows))
+            .child(div().h(px(kit::CARD_GAP)).flex_none())
+            .region(
+                "theme-palettes",
+                &palette_terms,
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(kit::CARD_GAP))
+                    .child(self.render_theme_strip(PaletteAppearance::Light, active, ui, ink, cx))
+                    .child(self.render_theme_strip(PaletteAppearance::Dark, active, ui, ink, cx)),
+            )
             .finish();
         let interface_block = Block::new("Interface")
             .top_gap(kit::section_gap(&mut first))
@@ -211,162 +221,64 @@ impl PaneFlowApp {
         .into_any_element()
     }
 
-    fn render_theme_mode_tile(
+    fn render_appearance_select(
         &self,
-        mode: crate::ThemeMode,
-        label: &'static str,
-        id: &'static str,
-        preset: &crate::theme::ThemePreset,
+        window: &gpui::Window,
         ink: Ink,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let is_active = self.theme_mode == mode;
-        let light = theme_preview_palette(preset.light);
-        let dark = theme_preview_palette(preset.dark);
-        let mockup = match mode {
-            crate::ThemeMode::Light => {
-                theme_mode_mockup(light, MockupHalf::Full).into_any_element()
-            }
-            crate::ThemeMode::Dark => theme_mode_mockup(dark, MockupHalf::Full).into_any_element(),
-            crate::ThemeMode::System => div()
-                .size_full()
-                .flex()
-                .flex_row()
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .h_full()
-                        .overflow_hidden()
-                        .child(theme_mode_mockup(light, MockupHalf::Left)),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .h_full()
-                        .overflow_hidden()
-                        .child(theme_mode_mockup(dark, MockupHalf::Right)),
-                )
-                .into_any_element(),
-        };
-
-        let frame = div()
-            .id(id)
-            .w_full()
-            .h(px(THEME_MODE_TILE_HEIGHT))
-            .rounded(px(THEME_MODE_TILE_RADIUS))
-            .overflow_hidden()
-            .border_2()
-            .border_color(if is_active { ink.primary } else { ink.edge })
-            .cursor(CursorStyle::PointingHand)
-            .when(!is_active, |frame| {
-                frame.hover(move |style| style.border_color(ink.tertiary))
-            })
-            .accessible_control(gpui::accesskit::Role::RadioButton, label)
-            .aria_toggled(if is_active {
-                gpui::accesskit::Toggled::True
-            } else {
-                gpui::accesskit::Toggled::False
-            })
-            .on_activate(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                this.apply_theme_mode(mode, window, cx);
-            }))
-            .child(mockup);
-
-        div()
-            .flex_1()
-            .min_w(px(120.))
-            .flex()
-            .flex_col()
-            .gap(px(8.))
-            .child(frame)
-            .child(
-                div()
-                    .w_full()
-                    .text_center()
-                    .text_size(px(kit::SIZE_MD))
-                    .line_height(px(kit::LINE_MD))
-                    .font_weight(if is_active {
-                        gpui::FontWeight::MEDIUM
-                    } else {
-                        gpui::FontWeight::NORMAL
-                    })
-                    .text_color(if is_active {
-                        ink.primary
-                    } else {
-                        ink.secondary
-                    })
-                    .child(label),
-            )
-    }
-
-    fn render_theme_preset_select(
-        &self,
-        current: &crate::theme::ThemePreset,
-        ink: Ink,
-        ui: crate::theme::UiColors,
+        ui: crate::theme::ColorPalette,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        let is_open = self.theme_dropdown_open;
-        let is_light = self.theme_mode == crate::ThemeMode::Light
-            || (self.theme_mode == crate::ThemeMode::System
-                && crate::theme::theme_name_is_light(&self.current_theme_name()));
-        let current_name = current.name;
+        let is_open = self.general_dropdown == Some(GeneralDropdown::Appearance);
+        let current = self.theme_mode;
+        let window_appearance = window.appearance();
 
-        let mut trigger = select_trigger("theme-preset-select", "Theme", is_open, ui)
+        let mut trigger = select_trigger("appearance-select", "Appearance", is_open, ui)
             .on_press(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
-                this.theme_dropdown_open = !is_open;
+                this.general_dropdown = if is_open {
+                    None
+                } else {
+                    Some(GeneralDropdown::Appearance)
+                };
                 this.settings_focus.focus(window, cx);
                 cx.notify();
             }))
             .child(
                 div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(8.))
                     .flex_1()
                     .min_w_0()
-                    .child(theme_swatch(current.variant(is_light)))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .text_size(crate::ui_primitives::BODY)
-                            .text_color(ui.text)
-                            .truncate()
-                            .child(SharedString::from(current_name.to_string())),
-                    ),
+                    .text_size(crate::ui_primitives::BODY)
+                    .text_color(ui.text_color)
+                    .truncate()
+                    .child(theme_mode_label(current)),
             )
             .child(select_chevron(ui));
 
         if is_open {
-            let mut menu = select_menu("theme-preset-list", ui).on_mouse_down_out(cx.listener(
+            let mut menu = select_menu("appearance-list", ui).on_mouse_down_out(cx.listener(
                 |this, _, _w, cx| {
-                    if this.theme_dropdown_open {
-                        this.theme_dropdown_open = false;
+                    if this.general_dropdown == Some(GeneralDropdown::Appearance) {
+                        this.general_dropdown = None;
                         cx.notify();
                     }
                 },
             ));
-            for (idx, preset) in crate::theme::PRESETS.iter().enumerate() {
-                let is_current = preset.name == current_name;
+            for (idx, mode) in THEME_MODES.into_iter().enumerate() {
+                let label = theme_mode_label(mode);
                 menu = menu.option(
-                    select_option(("theme-preset", idx), preset.name, is_current, ui)
+                    select_option(("appearance", idx), label, mode == current, ui)
                         .cursor(CursorStyle::Arrow)
-                        .child(theme_swatch(preset.variant(is_light)))
                         .child(
                             div()
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
-                                .text_color(ui.text)
-                                .child(preset.name),
+                                .text_color(ui.text_color)
+                                .child(label),
                         ),
-                    cx.listener(move |this, _: &(), window, cx| {
-                        this.theme_dropdown_open = false;
-                        this.apply_theme_preset(&crate::theme::PRESETS[idx], window, cx);
+                    cx.listener(move |this, _: &(), _window, cx| {
+                        this.general_dropdown = None;
+                        this.apply_theme_mode(mode, window_appearance, cx);
                     }),
                 );
             }
@@ -376,16 +288,115 @@ impl PaneFlowApp {
         kit::row(
             ink,
             None,
-            setting_copy(&search::THEME_PRESET, ink),
+            setting_copy(&search::THEME_APPEARANCE, ink),
             Some(trigger.into_any_element()),
         )
         .into_any_element()
     }
 
+    fn render_theme_strip(
+        &self,
+        appearance: PaletteAppearance,
+        active: PaletteAppearance,
+        ui: crate::theme::ColorPalette,
+        ink: Ink,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let chosen = self.chosen_theme(appearance);
+        let handle = self.theme_strips.handle(appearance).clone();
+        let mut row = div().flex().flex_row().gap(px(THEME_TILE_GAP));
+        for palette in crate::theme::palettes_with_appearance(appearance) {
+            let name = palette.name;
+            row = row.child(theme_tile(*palette, name == chosen, ui, ink).on_activate(
+                cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    this.apply_chosen_theme(name, window.appearance(), cx);
+                }),
+            ));
+        }
+        let strip = div()
+            .id(("theme-strip", appearance_index(appearance)))
+            .w_full()
+            .overflow_x_scroll()
+            .track_scroll(&handle)
+            .child(row);
+
+        let mut header = div().flex().flex_row().items_center().gap(px(8.)).child(
+            div()
+                .text_size(px(THEME_STRIP_TITLE_SIZE))
+                .line_height(px(THEME_STRIP_TITLE_LINE))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(ink.primary)
+                .child(appearance_title(appearance)),
+        );
+        if appearance == active {
+            header = header.child(kit::badge(ink, "Active"));
+        }
+
+        kit::group(ink)
+            .px(px(THEME_STRIP_PADDING))
+            .pt(px(THEME_STRIP_PADDING))
+            .pb(px(THEME_STRIP_PADDING_BOTTOM))
+            .on_drag_move::<ThemeStripThumb>(cx.listener(
+                move |this, event: &gpui::DragMoveEvent<ThemeStripThumb>, _window, cx| {
+                    if event.drag(cx).0 != appearance {
+                        return;
+                    }
+                    if this
+                        .theme_strips
+                        .drag_to(appearance, event.event.position.x)
+                    {
+                        cx.notify();
+                    }
+                },
+            ))
+            .child(header)
+            .child(div().h(px(THEME_STRIP_TITLE_GAP)).flex_none())
+            .child(strip)
+            .child(div().h(px(THEME_STRIP_BAR_GAP)).flex_none())
+            .child(self.render_theme_strip_bar(appearance, ui, cx))
+            .into_any_element()
+    }
+
+    fn render_theme_strip_bar(
+        &self,
+        appearance: PaletteAppearance,
+        ui: crate::theme::ColorPalette,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let track = div().relative().w_full().h(px(THEME_STRIP_BAR)).flex_none();
+        let Some(thumb) = self.theme_strips.thumb(appearance) else {
+            return track.into_any_element();
+        };
+        track
+            .child(
+                div()
+                    .id(("theme-strip-thumb", appearance_index(appearance)))
+                    .absolute()
+                    .top_0()
+                    .left(px(thumb.left))
+                    .w(px(thumb.width))
+                    .h(px(THEME_STRIP_BAR))
+                    .rounded(px(THEME_STRIP_BAR / 2.))
+                    .bg(ui.scrollbar_bar_color)
+                    .animated_hover_bg(ui.scrollbar_bar_color, ui.scrollbar_active_color)
+                    .on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(move |this, event: &gpui::MouseDownEvent, _window, cx| {
+                            this.theme_strips.begin_drag(appearance, event.position.x);
+                            cx.stop_propagation();
+                        }),
+                    )
+                    .on_drag(ThemeStripThumb(appearance), |_, _, _, cx| {
+                        cx.new(|_| ThemeStripDragGhost)
+                    }),
+            )
+            .into_any_element()
+    }
+
     fn render_interface_style_select(
         &self,
         ink: Ink,
-        ui: crate::theme::UiColors,
+        ui: crate::theme::ColorPalette,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let is_open = self.general_dropdown == Some(GeneralDropdown::InterfaceStyle);
@@ -412,7 +423,7 @@ impl PaneFlowApp {
                 .flex_1()
                 .min_w_0()
                 .text_size(crate::ui_primitives::BODY)
-                .text_color(ui.text)
+                .text_color(ui.text_color)
                 .truncate()
                 .child(current.label()),
         )
@@ -441,7 +452,7 @@ impl PaneFlowApp {
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_color(ui.text)
+                            .text_color(ui.text_color)
                             .child(style.label()),
                     ),
                     cx.listener(move |this, _: &(), _window, cx| {
@@ -475,7 +486,7 @@ impl PaneFlowApp {
         &self,
         scale_factor: f32,
         ink: Ink,
-        ui: crate::theme::UiColors,
+        ui: crate::theme::ColorPalette,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let is_open = self.general_dropdown == Some(GeneralDropdown::WorkspaceIcon);
@@ -513,7 +524,7 @@ impl PaneFlowApp {
                 .flex_1()
                 .min_w_0()
                 .text_size(crate::ui_primitives::BODY)
-                .text_color(ui.text)
+                .text_color(ui.text_color)
                 .truncate()
                 .child(current.label()),
         )
@@ -538,7 +549,7 @@ impl PaneFlowApp {
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
-                                .text_color(ui.text)
+                                .text_color(ui.text_color)
                                 .child(icon.label()),
                         ),
                     cx.listener(move |this, _: &(), _window, cx| {
@@ -572,7 +583,7 @@ impl PaneFlowApp {
         &self,
         window: &gpui::Window,
         ink: Ink,
-        ui: crate::theme::UiColors,
+        ui: crate::theme::ColorPalette,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let scale_factor = window.scale_factor();
@@ -607,7 +618,7 @@ impl PaneFlowApp {
                     .flex_1()
                     .min_w_0()
                     .text_size(crate::ui_primitives::BODY)
-                    .text_color(ui.text)
+                    .text_color(ui.text_color)
                     .truncate()
                     .child(current.label()),
             )
@@ -699,7 +710,7 @@ impl PaneFlowApp {
     fn render_background_style_select(
         &self,
         ink: Ink,
-        ui: crate::theme::UiColors,
+        ui: crate::theme::ColorPalette,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let is_open = self.general_dropdown == Some(GeneralDropdown::BackgroundStyle);
@@ -722,7 +733,7 @@ impl PaneFlowApp {
                         .flex_1()
                         .min_w_0()
                         .text_size(crate::ui_primitives::BODY)
-                        .text_color(ui.text)
+                        .text_color(ui.text_color)
                         .truncate()
                         .child(current.label()),
                 )
@@ -747,7 +758,7 @@ impl PaneFlowApp {
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
-                                .text_color(ui.text)
+                                .text_color(ui.text_color)
                                 .child(style.label()),
                         ),
                     cx.listener(move |this, _: &(), _window, cx| {
@@ -775,367 +786,222 @@ impl PaneFlowApp {
     ) {
         self.persist_background_style(style, cx);
     }
-
-    pub(crate) fn apply_theme_mode(
-        &mut self,
-        mode: crate::ThemeMode,
-        window: &gpui::Window,
-        cx: &mut Context<Self>,
-    ) {
-        let name = mode.resolved_theme_name(self.current_theme_preset(), window.appearance());
-        self.persist_theme_selection(mode, name, cx);
-    }
-
-    pub(crate) fn sync_system_theme_from_window(
-        &mut self,
-        window: &gpui::Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.sync_system_theme(window.appearance(), cx);
-    }
-
-    pub(crate) fn sync_system_theme(
-        &mut self,
-        appearance: gpui::WindowAppearance,
-        cx: &mut Context<Self>,
-    ) {
-        if self.theme_mode != crate::ThemeMode::System {
-            return;
-        }
-        let name = self
-            .theme_mode
-            .resolved_theme_name(self.current_theme_preset(), appearance);
-        if self.cached_config.theme.as_deref() == Some(name) {
-            return;
-        }
-        self.persist_theme_selection(crate::ThemeMode::System, name, cx);
-    }
 }
 
 fn setting_copy(copy: &search::SettingCopy, ink: Ink) -> Text {
     Text::new(copy.title).line(kit::line(ink, copy.description))
 }
 
-#[derive(Clone, Copy)]
-struct ThemePreview {
-    base: Hsla,
-    surface: Hsla,
-    overlay: Hsla,
-    border: Hsla,
-    text: Hsla,
-    accent: Hsla,
-}
+const THEME_MODES: [crate::ThemeMode; 3] = [
+    crate::ThemeMode::System,
+    crate::ThemeMode::Light,
+    crate::ThemeMode::Dark,
+];
 
-fn theme_preview_palette(name: &str) -> ThemePreview {
-    let theme = crate::theme::theme_by_name(name).unwrap_or_else(crate::theme::paneflow_dark);
-    let ui = crate::theme::ui_colors_with(&theme);
-    ThemePreview {
-        base: ui.base,
-        surface: ui.surface,
-        overlay: ui.overlay,
-        border: ui.border,
-        text: ui.text,
-        accent: ui.accent,
+fn theme_mode_label(mode: crate::ThemeMode) -> &'static str {
+    match mode {
+        crate::ThemeMode::System => "System",
+        crate::ThemeMode::Light => "Light",
+        crate::ThemeMode::Dark => "Dark",
     }
 }
 
-const SWATCH_STROKE: f32 = 2.;
-
-fn theme_swatch(name: &str) -> impl IntoElement {
-    let theme = crate::theme::theme_by_name(name).unwrap_or_else(crate::theme::paneflow_dark);
-    let base = gpui::Rgba::from(crate::theme::ui_colors_with(&theme).base);
-    let code = theme.syntax;
-    let line = |indent: f32, tokens: &[(f32, Hsla)]| {
-        div()
-            .flex()
-            .flex_row()
-            .gap(px(SWATCH_STROKE))
-            .pl(px(indent))
-            .children(
-                tokens
-                    .iter()
-                    .map(|&(width, color)| mock_bar(width, SWATCH_STROKE, color)),
-            )
-    };
-    let glyph = div()
-        .flex()
-        .flex_col()
-        .gap(px(SWATCH_STROKE))
-        .child(line(0., &[(4., code.keyword), (6., code.function)]))
-        .child(line(2., &[(4., code.property), (5., code.string)]))
-        .child(line(0., &[(9., code.comment)]))
-        .into_any_element();
-    let (background, ring) = crate::pane::tinted_badge_colors(base);
-    crate::pane::badge_tile(background, ring, glyph)
+fn appearance_title(appearance: PaletteAppearance) -> &'static str {
+    match appearance {
+        PaletteAppearance::Light => "Light Mode",
+        PaletteAppearance::Dark => "Dark Mode",
+    }
 }
 
-fn mock_bar(width: f32, height: f32, color: Hsla) -> gpui::Div {
-    div()
-        .w(px(width))
-        .h(px(height))
+fn appearance_index(appearance: PaletteAppearance) -> usize {
+    match appearance {
+        PaletteAppearance::Light => 0,
+        PaletteAppearance::Dark => 1,
+    }
+}
+
+fn theme_tile(
+    palette: crate::theme::ColorPalette,
+    selected: bool,
+    ui: crate::theme::ColorPalette,
+    ink: Ink,
+) -> gpui::Stateful<gpui::Div> {
+    let name = palette.name;
+    let sample = div()
+        .flex_1()
+        .min_w_0()
+        .text_size(px(THEME_TILE_SAMPLE_SIZE))
+        .line_height(px(THEME_TILE_HEAD_HEIGHT))
+        .text_color(palette.foreground)
+        .child("Aa");
+    let chip = div()
         .flex_none()
-        .rounded_full()
-        .bg(color)
-}
-
-fn theme_mode_mockup(p: ThemePreview, half: MockupHalf) -> impl IntoElement {
-    let show_rail = half != MockupHalf::Right;
-    let radius = px(THEME_MODE_TILE_RADIUS - THEME_MODE_TILE_BORDER);
-    let mut root = div().size_full().flex().flex_row().bg(p.base);
-    root = match half {
-        MockupHalf::Full => root.rounded(radius),
-        MockupHalf::Left => root.rounded_l(radius),
-        MockupHalf::Right => root.rounded_r(radius),
-    };
-
-    if show_rail {
-        root = root.child(
-            div()
-                .w(px(40.))
-                .flex_none()
-                .h_full()
-                .bg(p.surface)
-                .rounded_l(radius)
-                .pt(px(16.))
-                .px(px(9.))
-                .flex()
-                .flex_col()
-                .gap(px(7.))
-                .child(mock_bar(22., 5., with_alpha(p.text, 0.34)))
-                .child(mock_bar(15., 4., with_alpha(p.text, 0.18)))
-                .child(mock_bar(18., 4., with_alpha(p.text, 0.18)))
-                .child(mock_bar(12., 4., with_alpha(p.text, 0.18))),
-        );
-    }
-
-    let (pad_left, pad_right) = match half {
-        MockupHalf::Full => (10., 12.),
-        MockupHalf::Left => (10., 0.),
-        MockupHalf::Right => (0., 12.),
-    };
-
-    root.child(
-        div()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .pt(px(16.))
-            .pl(px(pad_left))
-            .pr(px(pad_right))
-            .child(
-                div()
-                    .size_full()
-                    .overflow_hidden()
-                    .bg(p.overlay)
-                    .border_1()
-                    .border_color(with_alpha(p.border, 0.9))
-                    .when(half != MockupHalf::Right, |d| d.rounded_tl(px(7.)))
-                    .when(half != MockupHalf::Left, |d| d.rounded_tr(px(7.)))
-                    .p(px(11.))
-                    .flex()
-                    .flex_col()
-                    .gap(px(7.))
-                    .child(mock_bar(
-                        if half == MockupHalf::Right { 74. } else { 52. },
-                        6.,
-                        with_alpha(p.text, 0.30),
-                    ))
-                    .child(mock_bar(96., 5., with_alpha(p.text, 0.16)))
-                    .child(mock_bar(
-                        if half == MockupHalf::Right { 60. } else { 78. },
-                        5.,
-                        with_alpha(p.text, 0.16),
-                    ))
-                    .child(mock_bar(44., 5., p.accent))
-                    .child(mock_bar(88., 5., with_alpha(p.text, 0.16))),
-            ),
-    )
-}
-
-#[derive(Clone, Copy)]
-enum PreviewTok {
-    Keyword,
-    Constant,
-    Type,
-    Property,
-    String,
-    Number,
-    Punctuation,
-    Operator,
-}
-
-impl PreviewTok {
-    fn color(self, s: &crate::theme::SyntaxPalette) -> Hsla {
-        match self {
-            Self::Keyword => s.keyword,
-            Self::Constant => s.constant,
-            Self::Type => s.r#type,
-            Self::Property => s.property,
-            Self::String => s.string,
-            Self::Number => s.number,
-            Self::Punctuation => s.punctuation,
-            Self::Operator => s.operator,
-        }
-    }
-}
-
-type PreviewLine = &'static [(&'static str, PreviewTok)];
-
-const PREVIEW_HEAD: PreviewLine = &[
-    ("const ", PreviewTok::Keyword),
-    ("THEME_PREVIEW", PreviewTok::Constant),
-    (": ", PreviewTok::Punctuation),
-    ("Theme", PreviewTok::Type),
-    (" = ", PreviewTok::Operator),
-    ("Theme", PreviewTok::Type),
-    (" {", PreviewTok::Punctuation),
-];
-
-const PREVIEW_TAIL: PreviewLine = &[("};", PreviewTok::Punctuation)];
-
-const PREVIEW_OLD: [PreviewLine; 3] = [
-    &[
-        ("    surface", PreviewTok::Property),
-        (": ", PreviewTok::Punctuation),
-        ("\"sidebar\"", PreviewTok::String),
-        (",", PreviewTok::Punctuation),
-    ],
-    &[
-        ("    accent", PreviewTok::Property),
-        (": ", PreviewTok::Punctuation),
-        ("\"#2563eb\"", PreviewTok::String),
-        (",", PreviewTok::Punctuation),
-    ],
-    &[
-        ("    contrast", PreviewTok::Property),
-        (": ", PreviewTok::Punctuation),
-        ("42", PreviewTok::Number),
-        (",", PreviewTok::Punctuation),
-    ],
-];
-
-const PREVIEW_NEW: [PreviewLine; 3] = [
-    &[
-        ("    surface", PreviewTok::Property),
-        (": ", PreviewTok::Punctuation),
-        ("\"sidebar-elevated\"", PreviewTok::String),
-        (",", PreviewTok::Punctuation),
-    ],
-    &[
-        ("    accent", PreviewTok::Property),
-        (": ", PreviewTok::Punctuation),
-        ("\"#0ea5e9\"", PreviewTok::String),
-        (",", PreviewTok::Punctuation),
-    ],
-    &[
-        ("    contrast", PreviewTok::Property),
-        (": ", PreviewTok::Punctuation),
-        ("68", PreviewTok::Number),
-        (",", PreviewTok::Punctuation),
-    ],
-];
-
-fn render_theme_diff_preview(ui: crate::theme::UiColors, ink: Ink) -> impl IntoElement {
-    let p = crate::diff::palette(ui);
-    let syntax = crate::theme::active_theme().syntax;
-    let font = SharedString::from(crate::terminal::element::resolve_font_family(None));
-
-    div()
-        .w_full()
-        .rounded(px(THEME_PREVIEW_CORNER_RADIUS))
-        .overflow_hidden()
-        .border_1()
-        .border_color(ink.edge)
-        .bg(p.context_bg)
-        .p(px(6.))
+        .w(px(THEME_TILE_CHIP_WIDTH))
+        .h(px(THEME_TILE_HEAD_HEIGHT))
+        .rounded(px(THEME_TILE_CHIP_RADIUS))
+        .bg(palette.terminal_selection_background)
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(px(THEME_TILE_CHIP_TEXT))
+        .line_height(px(THEME_TILE_HEAD_HEIGHT))
+        .text_color(palette.terminal_selection_foreground)
+        .child("~/");
+    let cursor = div()
+        .flex_none()
+        .ml(px(THEME_TILE_CURSOR_GAP))
+        .w(px(THEME_TILE_CURSOR_WIDTH))
+        .h(px(THEME_TILE_CURSOR_HEIGHT))
+        .bg(palette.cursor);
+    let head = div()
+        .absolute()
+        .top(px(THEME_TILE_HEAD_TOP))
+        .left(px(THEME_TILE_INSET))
+        .right(px(THEME_TILE_INSET))
+        .h(px(THEME_TILE_HEAD_HEIGHT))
         .flex()
         .flex_row()
-        .gap(px(6.))
-        .font_family(font)
-        .text_size(px(12.))
-        .child(preview_diff_column(false, p, syntax))
-        .child(preview_diff_column(true, p, syntax))
+        .items_center()
+        .child(sample)
+        .child(chip)
+        .child(cursor);
+    let dots = div()
+        .absolute()
+        .top(px(THEME_TILE_DOTS_TOP))
+        .left(px(THEME_TILE_INSET))
+        .flex()
+        .flex_row()
+        .gap(px(THEME_TILE_DOT_GAP))
+        .children(palette.colors[..THEME_TILE_DOT_COUNT].iter().map(|&color| {
+            div()
+                .flex_none()
+                .size(px(THEME_TILE_DOT))
+                .rounded_full()
+                .bg(color)
+        }));
+    let border = if selected { 2. } else { 1. };
+    let frame = div()
+        .relative()
+        .flex_none()
+        .w(px(THEME_TILE_WIDTH))
+        .h(px(THEME_TILE_HEIGHT))
+        .rounded(px(THEME_TILE_RADIUS))
+        .overflow_hidden()
+        .bg(palette.background)
+        .border(px(border))
+        .border_color(if selected {
+            palette.accent_color
+        } else {
+            ui.divider_color
+        })
+        .child(head)
+        .child(dots);
+    let label = div()
+        .w_full()
+        .text_size(px(kit::SIZE_SM))
+        .line_height(px(kit::LINE_SM))
+        .truncate()
+        .font_weight(if selected {
+            gpui::FontWeight::SEMIBOLD
+        } else {
+            gpui::FontWeight::NORMAL
+        })
+        .text_color(if selected { ink.primary } else { ink.secondary })
+        .child(name);
+    div()
+        .id(SharedString::from(format!("theme-tile-{name}")))
+        .flex_none()
+        .w(px(THEME_TILE_WIDTH))
+        .flex()
+        .flex_col()
+        .gap(px(THEME_TILE_NAME_GAP))
+        .cursor(CursorStyle::PointingHand)
+        .accessible_control(gpui::accesskit::Role::RadioButton, name)
+        .aria_toggled(if selected {
+            gpui::accesskit::Toggled::True
+        } else {
+            gpui::accesskit::Toggled::False
+        })
+        .child(frame)
+        .child(label)
 }
 
-fn preview_diff_column(
-    added: bool,
-    p: crate::diff::RowPalette,
-    syntax: crate::theme::SyntaxPalette,
-) -> impl IntoElement {
-    let (wash, gutter_bg, number, bar) = if added {
-        (p.add_bg, p.add_gutter_bg, p.gutter_add, p.add_bar)
-    } else {
-        (p.del_bg, p.del_gutter_bg, p.gutter_del, p.del_bar)
-    };
-    let body = if added { PREVIEW_NEW } else { PREVIEW_OLD };
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ThemeStripThumb(PaletteAppearance);
 
-    let mut column = div().flex_1().min_w_0().flex().flex_col().overflow_hidden();
+struct ThemeStripDragGhost;
 
-    for (idx, line) in std::iter::once(PREVIEW_HEAD)
-        .chain(body)
-        .chain(std::iter::once(PREVIEW_TAIL))
-        .enumerate()
-    {
-        let changed = PREVIEW_CHANGED.contains(&idx);
+impl gpui::Render for ThemeStripDragGhost {
+    fn render(&mut self, _window: &mut gpui::Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        gpui::Empty
+    }
+}
 
-        let mut code = div()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .overflow_hidden()
-            .flex()
-            .flex_row()
-            .items_center();
-        for (text, tok) in line {
-            code = code.child(
-                div()
-                    .flex_none()
-                    .text_color(tok.color(&syntax))
-                    .child(*text),
-            );
+#[derive(Clone, Copy)]
+struct ThemeStripDrag {
+    appearance: PaletteAppearance,
+    start_mouse_x: gpui::Pixels,
+    start_offset_x: gpui::Pixels,
+}
+
+struct ThemeStripThumbBox {
+    left: f32,
+    width: f32,
+}
+
+#[derive(Default)]
+pub(crate) struct ThemeStrips {
+    light: gpui::ScrollHandle,
+    dark: gpui::ScrollHandle,
+    drag: Option<ThemeStripDrag>,
+}
+
+impl ThemeStrips {
+    fn handle(&self, appearance: PaletteAppearance) -> &gpui::ScrollHandle {
+        match appearance {
+            PaletteAppearance::Light => &self.light,
+            PaletteAppearance::Dark => &self.dark,
         }
-
-        column = column.child(
-            div()
-                .w_full()
-                .h(px(crate::diff::ROW_HEIGHT))
-                .flex_none()
-                .flex()
-                .flex_row()
-                .items_center()
-                .whitespace_nowrap()
-                .bg(if changed { wash } else { p.context_bg })
-                .child(
-                    div()
-                        .w(px(PREVIEW_BAR_W + PREVIEW_BAR_PAD + PREVIEW_GUTTER_W))
-                        .h_full()
-                        .flex_none()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .bg(if changed { gutter_bg } else { p.gutter_bg })
-                        .child(
-                            div()
-                                .w(px(PREVIEW_BAR_W))
-                                .h_full()
-                                .flex_none()
-                                .when(changed, |d| d.bg(bar)),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .pr(px(PREVIEW_NUM_GAP))
-                                .text_right()
-                                .text_color(if changed { number } else { p.muted })
-                                .child(format!("{}", idx + 1)),
-                        ),
-                )
-                .child(code),
-        );
     }
 
-    column
+    fn thumb(&self, appearance: PaletteAppearance) -> Option<ThemeStripThumbBox> {
+        let handle = self.handle(appearance);
+        let metrics = crate::widgets::scrollbar::metrics_from(
+            f32::from(handle.bounds().size.width),
+            f32::from(handle.max_offset().x),
+            f32::from(handle.offset().x),
+        )?;
+        Some(ThemeStripThumbBox {
+            left: metrics.thumb_top,
+            width: metrics.thumb_h,
+        })
+    }
+
+    fn begin_drag(&mut self, appearance: PaletteAppearance, mouse_x: gpui::Pixels) {
+        self.drag = Some(ThemeStripDrag {
+            appearance,
+            start_mouse_x: mouse_x,
+            start_offset_x: self.handle(appearance).offset().x,
+        });
+    }
+
+    fn drag_to(&mut self, appearance: PaletteAppearance, mouse_x: gpui::Pixels) -> bool {
+        let Some(drag) = self.drag.filter(|drag| drag.appearance == appearance) else {
+            return false;
+        };
+        let handle = self.handle(appearance);
+        let Some(thumb) = self.thumb(appearance) else {
+            return false;
+        };
+        let viewport = f32::from(handle.bounds().size.width);
+        let max_offset = f32::from(handle.max_offset().x);
+        let travel = (viewport - thumb.width).max(1.);
+        let moved = f32::from(mouse_x - drag.start_mouse_x);
+        let offset =
+            (f32::from(drag.start_offset_x) - moved * max_offset / travel).clamp(-max_offset, 0.);
+        handle.set_offset(gpui::point(px(offset), handle.offset().y));
+        true
+    }
 }
 
 fn app_icon_tile(
@@ -1252,7 +1118,13 @@ mod tests {
     #[test]
     fn every_app_icon_tile_builds_with_a_single_tooltip() {
         for (idx, &icon) in AppIcon::ALL.iter().enumerate() {
-            let _ = app_icon_tile(idx, icon, idx == 0, 1.0, Ink::of(crate::theme::ui_colors()));
+            let _ = app_icon_tile(
+                idx,
+                icon,
+                idx == 0,
+                1.0,
+                Ink::of(crate::theme::active_palette()),
+            );
         }
     }
 

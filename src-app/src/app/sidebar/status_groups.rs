@@ -122,7 +122,7 @@ impl PaneFlowApp {
         mut list: gpui::Stateful<gpui::Div>,
         edge_fade: &crate::ui_primitives::scroll_edge_fade::EdgeFadeLine,
         query: &str,
-        ui: crate::theme::UiColors,
+        ui: crate::theme::ColorPalette,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
@@ -144,7 +144,7 @@ impl PaneFlowApp {
                     .items_center()
                     .px(px(SIDEBAR_ROW_MARGIN_X + SIDEBAR_ROW_PADDING_X))
                     .text_size(crate::ui_primitives::BODY_EMPHASIS)
-                    .text_color(ui.muted)
+                    .text_color(ui.text_muted_color)
                     .child("No tabs open"),
             );
         }
@@ -229,7 +229,7 @@ impl PaneFlowApp {
 
     pub(super) fn render_sidebar_new_tab_button(
         &self,
-        ui: crate::theme::UiColors,
+        ui: crate::theme::ColorPalette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let open = self.sidebar_new_tab_menu_open;
@@ -247,9 +247,13 @@ impl PaneFlowApp {
                     .path(NEW_TAB_ICON)
                     .size(px(SIDEBAR_HEADER_ICON_WIDTH))
                     .flex_none()
-                    .text_color(if open { ui.text } else { ui.muted })
+                    .text_color(if open {
+                        ui.text_color
+                    } else {
+                        ui.text_muted_color
+                    })
                     .group_hover("sidebar-new-tab-group", move |style| {
-                        style.text_color(ui.text)
+                        style.text_color(ui.text_color)
                     }),
             )
             .when(open, |trigger| {
@@ -260,7 +264,7 @@ impl PaneFlowApp {
 
     fn render_sidebar_new_tab_menu(
         &self,
-        ui: crate::theme::UiColors,
+        ui: crate::theme::ColorPalette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let digits = NEW_TAB_DIGIT_MNEMONICS

@@ -11,7 +11,7 @@ use crate::settings::components::{
     secondary_button, solid_button, switch_blue,
 };
 use crate::system_info::{ReportRow, ReportSection, SystemInfo, SystemInfoProbe};
-use crate::theme::UiColors;
+use crate::theme::ColorPalette;
 use crate::ui_primitives::AccessibleControlExt as _;
 use crate::ui_primitives::{BODY, LABEL_SM};
 
@@ -100,7 +100,7 @@ impl PaneFlowApp {
         let Some(dialog) = self.system_info_dialog.as_ref() else {
             return div().into_any_element();
         };
-        let ui = crate::theme::ui_colors();
+        let ui = crate::theme::active_palette();
         let rows = dialog
             .report
             .as_ref()
@@ -140,13 +140,13 @@ impl PaneFlowApp {
                         div()
                             .text_size(DIALOG_TITLE)
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(ui.text)
+                            .text_color(ui.text_color)
                             .child("System info"),
                     )
                     .child(
                         div()
                             .text_size(LABEL_SM)
-                            .text_color(ui.muted)
+                            .text_color(ui.text_muted_color)
                             .child(build_line),
                     ),
             );
@@ -174,7 +174,7 @@ impl PaneFlowApp {
                 div()
                     .min_w_0()
                     .text_size(LABEL_SM)
-                    .text_color(ui.muted)
+                    .text_color(ui.text_muted_color)
                     .child("Contains no paths or environment variables."),
             )
             .child(
@@ -224,7 +224,7 @@ impl PaneFlowApp {
     }
 }
 
-fn report_section(ui: UiColors, title: &'static str, rows: &[ReportRow]) -> Div {
+fn report_section(ui: ColorPalette, title: &'static str, rows: &[ReportRow]) -> Div {
     div()
         .flex()
         .flex_col()
@@ -233,7 +233,7 @@ fn report_section(ui: UiColors, title: &'static str, rows: &[ReportRow]) -> Div 
                 .px(px(4.))
                 .pb(px(8.))
                 .text_size(LABEL_SM)
-                .text_color(ui.muted)
+                .text_color(ui.text_muted_color)
                 .child(title),
         )
         .child(
@@ -244,7 +244,7 @@ fn report_section(ui: UiColors, title: &'static str, rows: &[ReportRow]) -> Div 
         )
 }
 
-fn report_row(ui: UiColors, label: &'static str, value: SharedString) -> Div {
+fn report_row(ui: ColorPalette, label: &'static str, value: SharedString) -> Div {
     div()
         .flex()
         .flex_row()
@@ -258,7 +258,7 @@ fn report_row(ui: UiColors, label: &'static str, value: SharedString) -> Div {
                 .w(LABEL_WIDTH)
                 .text_size(BODY)
                 .line_height(ROW_LINE_HEIGHT)
-                .text_color(ui.muted)
+                .text_color(ui.text_muted_color)
                 .child(label),
         )
         .child(
@@ -268,7 +268,7 @@ fn report_row(ui: UiColors, label: &'static str, value: SharedString) -> Div {
                 .font_family(VALUE_FONT)
                 .text_size(BODY)
                 .line_height(ROW_LINE_HEIGHT)
-                .text_color(ui.text)
+                .text_color(ui.text_color)
                 .child(value),
         )
 }
