@@ -2454,6 +2454,29 @@ impl SessionHost {
                 return Err(HostError::LaunchPending(session.clone()));
             }
             let Some(runtime) = record.runtime.clone() else {
+                if matches!(current.lifecycle, SessionLifecycle::Unverified { .. })
+                    && current.host_instance == *self.instance()
+                    && current.process.as_ref().is_some_and(|process| {
+                        process.verify() == crate::process::ProcessVerdict::Gone
+                    })
+                {
+                    let (manifest, durability) =
+                        (Arc::clone(&record.manifest), Arc::clone(&record.durability));
+                    drop(sessions);
+                    {
+                        let mut guard = manifest
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        if guard.generation == current.generation
+                            && matches!(guard.lifecycle, SessionLifecycle::Unverified { .. })
+                        {
+                            guard.lifecycle = SessionLifecycle::Lost;
+                            guard.updated_at_ms = now_ms();
+                        }
+                    }
+                    self.persist_final(&manifest, &durability);
+                    return self.inspect(session);
+                }
                 if current.lifecycle.holds_ownership()
                     || current.lifecycle == SessionLifecycle::Lost
                 {
@@ -2474,7 +2497,7 @@ impl SessionHost {
             }
             (manifest, runtime, Arc::clone(&record.durability))
         };
-        let report = match runtime.stop_until(deadline) {
+        let mut report = match runtime.stop_until(deadline) {
             Ok(report) => report,
             Err(error) => StopReport {
                 exit: runtime.exit(),
@@ -2491,6 +2514,9 @@ impl SessionHost {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if guard.generation == runtime.generation() {
+                if let Some(confirmed) = confirmed_exit(&runtime) {
+                    report = confirmed;
+                }
                 guard.lifecycle = lifecycle_after_stop(&report);
                 guard.updated_at_ms = now_ms();
                 true
@@ -3592,6 +3618,15 @@ fn retain_declared_outcome(status: &mut Option<crate::program_status::DeclaredSt
     {
         *status = None;
     }
+}
+
+fn confirmed_exit(runtime: &SessionRuntime) -> Option<StopReport> {
+    let exit = runtime.exit()?;
+    (!runtime.owns_process() && runtime.unverified().is_none()).then_some(StopReport {
+        exit: Some(exit),
+        descendants_unresolved: 0,
+        unverified: None,
+    })
 }
 
 fn lifecycle_after_stop(report: &StopReport) -> SessionLifecycle {

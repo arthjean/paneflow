@@ -2089,6 +2089,127 @@ fn a_panicked_runtime_keeps_ownership_until_a_stop_confirms_the_exit() {
 }
 
 #[test]
+fn a_child_that_exits_just_after_its_stop_deadline_lets_the_host_shut_down() {
+    let home = tempfile::tempdir().unwrap();
+    let host = SessionHost::open(home.path(), Path::new("late-exit")).unwrap();
+    let session = host.create(shell_request(80, 24)).unwrap().manifest.session;
+    let weak = Arc::downgrade(&host);
+    let racing = session.clone();
+    let exited_before_commit = Arc::new(AtomicUsize::new(0));
+    let witness = Arc::clone(&exited_before_commit);
+    host.set_barrier(Arc::new(move |point| {
+        if point != Barrier::StopCommit {
+            return;
+        }
+        let Some(host) = weak.upgrade() else {
+            return;
+        };
+        let exited = wait_until(Duration::from_secs(5), || {
+            matches!(
+                host.inspect(&racing)
+                    .map(|summary| summary.manifest.lifecycle),
+                Ok(SessionLifecycle::Exited { .. })
+            )
+        });
+        if exited {
+            witness.fetch_add(1, Ordering::SeqCst);
+        }
+    }));
+    let late = host.stop_until(&session, None, Instant::now());
+    host.set_barrier(Arc::new(|_| {}));
+    assert_eq!(
+        exited_before_commit.load(Ordering::SeqCst),
+        1,
+        "the child's exit was committed while the stop outcome waited to be written"
+    );
+    let recovered = wait_until(Duration::from_secs(10), || {
+        host.inspect(&session)
+            .is_ok_and(|summary| !summary.owns_process())
+    });
+    let lifecycle = host
+        .inspect(&session)
+        .map(|summary| summary.manifest.lifecycle);
+    let retry = host.stop(&session, None);
+    let shutdown = host.request_shutdown(true);
+    assert!(
+        recovered && shutdown.is_ok(),
+        "the child is gone, yet the session stays owned: late stop {late:?}, lifecycle {lifecycle:?}, retried stop {retry:?}, shutdown {shutdown:?}"
+    );
+}
+
+#[test]
+fn an_unverified_session_whose_process_is_gone_no_longer_blocks_the_shutdown() {
+    let home = tempfile::tempdir().unwrap();
+    let host = SessionHost::open(home.path(), Path::new("stale-unverified")).unwrap();
+    let session = host.create(shell_request(80, 24)).unwrap().manifest.session;
+    let stopped = host.stop(&session, None).unwrap();
+    assert!(matches!(
+        stopped.manifest.lifecycle,
+        SessionLifecycle::Exited { .. }
+    ));
+    assert!(
+        wait_until(Duration::from_secs(5), || host.lock_sessions()[&session]
+            .runtime
+            .is_none()),
+        "the exited runtime is released"
+    );
+    {
+        let sessions = host.lock_sessions();
+        let mut manifest = sessions[&session].manifest.lock().unwrap();
+        manifest.lifecycle = SessionLifecycle::Unverified {
+            reason: "the stop could not be confirmed".into(),
+        };
+    }
+    assert!(host.inspect(&session).unwrap().owns_process());
+    let retried = host.stop(&session, None);
+    let shutdown = host.request_shutdown(true);
+    assert!(
+        retried
+            .as_ref()
+            .is_ok_and(|summary| !summary.owns_process())
+            && shutdown.is_ok(),
+        "a process that is provably gone releases its session: stop {retried:?}, shutdown {shutdown:?}"
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn a_descendant_left_running_by_an_exited_shell_is_stopped_at_quit() {
+    let home = tempfile::tempdir().unwrap();
+    let host = SessionHost::open(home.path(), Path::new("orphaned-descendant")).unwrap();
+    let mut request = shell_request(80, 24);
+    request.args = vec![
+        "/D".to_string(),
+        "/C".to_string(),
+        "start /b ping -n 30 127.0.0.1 >nul".to_string(),
+    ];
+    let session = host.create(request).unwrap().manifest.session;
+    let orphaned = wait_until(Duration::from_secs(10), || {
+        host.inspect(&session).is_ok_and(|summary| {
+            summary.descendants_unresolved > 0
+                && matches!(
+                    summary.manifest.lifecycle,
+                    SessionLifecycle::Unverified { .. }
+                )
+        })
+    });
+    assert!(
+        orphaned,
+        "the shell exited and left its descendant running: {:?}",
+        host.inspect(&session)
+    );
+    let stopped = host.stop(&session, None);
+    let shutdown = host.request_shutdown(true);
+    assert!(
+        stopped
+            .as_ref()
+            .is_ok_and(|summary| !summary.owns_process())
+            && shutdown.is_ok(),
+        "the quit stops the descendant: stop {stopped:?}, shutdown {shutdown:?}"
+    );
+}
+
+#[test]
 fn a_forced_shutdown_with_unresolved_ownership_keeps_the_host_serving() {
     let home = tempfile::tempdir().unwrap();
     let host = SessionHost::open(home.path(), Path::new("shutdown")).unwrap();
