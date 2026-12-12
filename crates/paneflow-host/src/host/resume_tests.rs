@@ -292,7 +292,11 @@ fn two_metadata_changes_that_are_not_records_become_one_write() {
     let host = open_host(home.path());
     let session = host.create(shell_request()).unwrap().manifest.session;
     let (manifest, durability) = handles(&host, &session);
-    assert!(wait_until(|| host.persistence.report().queued_jobs == 0));
+    assert!(
+        wait_until(|| on_disk(&host, &session).facts.foreground.is_some()
+            && host.persistence.report().queued_jobs == 0),
+        "the shell's own facts are written before the metadata changes are timed"
+    );
     let (started_tx, started_rx) = std::sync::mpsc::channel();
     let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
     host.persistence.spawn_exclusive(move || {

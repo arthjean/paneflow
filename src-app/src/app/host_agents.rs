@@ -1211,7 +1211,7 @@ mod tests {
 
     #[cfg(unix)]
     const QUERY_THEN_WORKING_COMMAND: &[u8] =
-        b"printf '\\033]7501;?\\033\\\\\\033]7501;state=working\\033\\\\'; sleep 30\r\n";
+        b"sh -c \"printf '\\033]7501;?\\033\\\\\\\\\\033]7501;state=working\\033\\\\\\\\'; sleep 30; true\"\r\n";
 
     #[cfg(windows)]
     const QUERY_THEN_WORKING_COMMAND: &[u8] = b"powershell -NoProfile -Command \"[Console]::Write([char]27 + ']7501;?' + [char]7 + [char]27 + ']7501;state=working' + [char]7); Start-Sleep 30\"\r\n";

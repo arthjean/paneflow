@@ -193,7 +193,9 @@
               "program_title": "null",
               "title_owner": "null",
               "foreground": "null",
-              "program_records": []
+              "program_records": [],
+              "state": "string",
+              "tab_state": "string"
             }
           ]
         }

@@ -3295,7 +3295,7 @@ fn a_manual_reset_retires_the_published_declared_status_without_new_output() {
     host.input(
         &session,
         None,
-        b"printf '\\033]7501;state=blocked:kind=question:app=terraform\\033\\\\'; sleep 30\r\n"
+        b"sh -c \"printf '\\033]7501;state=blocked:kind=question:app=terraform\\033\\\\\\\\'; sleep 30; true\"\r\n"
             .to_vec(),
     )
     .unwrap();

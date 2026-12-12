@@ -760,7 +760,13 @@ mod tests {
         child.0.kill().unwrap();
         child.0.wait().unwrap();
 
-        assert_eq!(job.process_counts().unwrap(), (1, 0));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let mut counts = job.process_counts().unwrap();
+        while counts != (1, 0) && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            counts = job.process_counts().unwrap();
+        }
+        assert_eq!(counts, (1, 0), "the job releases its exited process");
     }
 
     #[test]
