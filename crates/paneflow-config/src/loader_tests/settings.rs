@@ -75,6 +75,7 @@ fn test_terminal_ligatures_default_when_block_empty() {
             open_links_in: None,
             xt_checksum_report: None,
             xt_checksum_extension: None,
+            prefer_generated_titles: None,
             program_resume: None,
         })
     );
@@ -96,6 +97,7 @@ fn test_terminal_ligatures_default_when_block_empty() {
             open_links_in: None,
             xt_checksum_report: None,
             xt_checksum_extension: None,
+            prefer_generated_titles: None,
             program_resume: None,
         })
     );
@@ -122,6 +124,7 @@ fn test_terminal_ligatures_true() {
             open_links_in: None,
             xt_checksum_report: None,
             xt_checksum_extension: None,
+            prefer_generated_titles: None,
             program_resume: None,
         })
     );
@@ -152,6 +155,7 @@ fn test_terminal_ligatures_false() {
             open_links_in: None,
             xt_checksum_report: None,
             xt_checksum_extension: None,
+            prefer_generated_titles: None,
             program_resume: None,
         })
     );
@@ -188,6 +192,7 @@ fn test_terminal_integrated_glyphs_default_on_and_false_opt_out() {
             open_links_in: None,
             xt_checksum_report: None,
             xt_checksum_extension: None,
+            prefer_generated_titles: None,
             program_resume: None,
         })
     );
@@ -232,6 +237,7 @@ fn test_terminal_color_emoji_default_on_and_false_opt_out() {
             open_links_in: None,
             xt_checksum_report: None,
             xt_checksum_extension: None,
+            prefer_generated_titles: None,
             program_resume: None,
         })
     );
@@ -273,6 +279,7 @@ fn test_terminal_scrollback_lines_clamps_out_of_range() {
         open_links_in: None,
         xt_checksum_report: None,
         xt_checksum_extension: None,
+        prefer_generated_titles: None,
         program_resume: None,
     };
     assert_eq!(
@@ -295,6 +302,7 @@ fn test_terminal_scrollback_lines_clamps_out_of_range() {
         open_links_in: None,
         xt_checksum_report: None,
         xt_checksum_extension: None,
+        prefer_generated_titles: None,
         program_resume: None,
     };
     assert_eq!(
@@ -560,4 +568,23 @@ fn a_config_that_still_holds_the_legacy_backdrop_keys_loads_without_a_warning() 
     };
     assert_eq!(config.resolved_background_style(), expected);
     assert!(!logs_contain("WARN"));
+}
+
+#[test]
+fn prefer_generated_titles_defaults_on_and_a_bad_value_is_named_and_ignored() {
+    assert!(TerminalConfig::default().resolved_prefer_generated_titles());
+    let off = parse_and_validate(r#"{"terminal": {"prefer_generated_titles": false}}"#);
+    assert!(!off.terminal.unwrap().resolved_prefer_generated_titles());
+
+    let json = r#"{"terminal": {"prefer_generated_titles": "yes"}}"#;
+    let root: serde_json::Map<String, serde_json::Value> = serde_json::from_str(json).unwrap();
+    let errors = crate::loader::terminal_toggle_errors(&root);
+    assert_eq!(errors.len(), 1);
+    assert!(
+        errors[0].contains("`terminal.prefer_generated_titles`"),
+        "{}",
+        errors[0]
+    );
+    let config = parse_and_validate(json);
+    assert!(config.terminal.unwrap().resolved_prefer_generated_titles());
 }

@@ -93,22 +93,26 @@ pub struct ProgramCheck {
     pub program_path: String,
 }
 
-const SHELLS: [&str; 15] = [
+const SHELLS: [&str; 19] = [
     "sh",
     "bash",
     "zsh",
     "fish",
     "dash",
+    "ash",
     "ksh",
     "mksh",
-    "tcsh",
     "csh",
+    "tcsh",
     "nu",
+    "nushell",
     "xonsh",
     "elvish",
+    "yash",
     "pwsh",
     "powershell",
     "cmd",
+    "wsl",
 ];
 
 fn stem(executable: &str, style: PathStyle) -> String {

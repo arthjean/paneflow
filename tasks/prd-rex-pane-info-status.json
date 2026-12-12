@@ -17,10 +17,10 @@
     {
       "id": "EP-002",
       "title": "Each pane has its own text",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "stories_total": 3,
-      "stories_done": 0
+      "stories_done": 3
     },
     {
       "id": "EP-003",
@@ -117,7 +117,7 @@
       "id": "US-006",
       "title": "The pane text rule",
       "epic": "EP-002",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [
         "US-001",
@@ -126,33 +126,33 @@
         "US-004",
         "US-007"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-12",
+      "completed_at": "2026-12-12",
+      "reviewed_at": "2026-12-12"
     },
     {
       "id": "US-007",
       "title": "Rex's path formatter",
       "epic": "EP-002",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P1",
       "blocked_by": [],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-12",
+      "completed_at": "2026-12-12",
+      "reviewed_at": "2026-12-12"
     },
     {
       "id": "US-008",
       "title": "The pane header shows the pane text",
       "epic": "EP-002",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [
         "US-006"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-12",
+      "completed_at": "2026-12-12",
+      "reviewed_at": "2026-12-12"
     },
     {
       "id": "US-009",

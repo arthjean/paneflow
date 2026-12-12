@@ -488,6 +488,7 @@ fn test_attempt_reload_out_of_range_checksum_extension_drops_only_that_key() {
     let mut current = PaneFlowConfig {
         terminal: Some(crate::schema::TerminalConfig {
             xt_checksum_extension: Some(4),
+            prefer_generated_titles: None,
             ..Default::default()
         }),
         ..Default::default()

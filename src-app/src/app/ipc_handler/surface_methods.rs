@@ -119,6 +119,7 @@ struct SurfaceEntry {
     entity: Entity<TerminalView>,
     custom_name: Option<String>,
     title: String,
+    pane_text: String,
     cwd: Option<String>,
     cmd: Option<String>,
     agent: Option<String>,
@@ -153,6 +154,7 @@ fn surface_entry_for(
     tab: Option<(u64, String)>,
     cx: &App,
 ) -> SurfaceEntry {
+    let pane_text = crate::pane::Pane::terminal_surface_title(&entity, cx);
     let (custom_name, title, cwd, cmd, agent, program_title, facts) = {
         let view = entity.read(cx);
         let ts = &view.terminal;
@@ -176,6 +178,7 @@ fn surface_entry_for(
         entity,
         custom_name,
         title,
+        pane_text,
         cwd,
         cmd,
         agent,
@@ -183,6 +186,31 @@ fn surface_entry_for(
         facts,
         workspace_idx,
         tab,
+    }
+}
+
+fn surface_meta_for(
+    entry: &SurfaceEntry,
+    workspace_id: Option<u64>,
+    space: serde_json::Value,
+    cx: &App,
+) -> SurfaceMeta {
+    let view = entry.entity.read(cx);
+    SurfaceMeta {
+        surface_id: view.surface_id(),
+        name: String::new(),
+        title: entry.pane_text.clone(),
+        cwd: entry.cwd.clone(),
+        cmd: entry.cmd.clone(),
+        workspace_id,
+        workspace: Some(entry.workspace_idx),
+        scope: "workspace",
+        tab_id: entry.tab.as_ref().map(|(id, _)| *id),
+        tab_title: entry.tab.as_ref().map(|(_, title)| title.clone()),
+        sandboxed: crate::ipc_panes::is_sandboxed(view.terminal.session_id.as_str()),
+        space,
+        program_title: entry.program_title.clone(),
+        facts: entry.facts.clone(),
     }
 }
 
@@ -632,28 +660,18 @@ impl PaneFlowApp {
         let entries = self.collect_surface_entries(cx);
         let mut metas: Vec<SurfaceMeta> = entries
             .iter()
-            .map(|entry| SurfaceMeta {
-                surface_id: entry.entity.read(cx).surface_id(),
-                name: String::new(),
-                title: entry.title.clone(),
-                cwd: entry.cwd.clone(),
-                cmd: entry.cmd.clone(),
-                workspace_id: self.workspace_id_for_workspace_idx(entry.workspace_idx),
-                workspace: Some(entry.workspace_idx),
-                scope: "workspace",
-                tab_id: entry.tab.as_ref().map(|(id, _)| *id),
-                tab_title: entry.tab.as_ref().map(|(_, title)| title.clone()),
-                sandboxed: crate::ipc_panes::is_sandboxed(
-                    entry.entity.read(cx).terminal.session_id.as_str(),
-                ),
-                space: crate::app::spaces::space_json(
-                    &self.cached_config,
-                    self.workspaces
-                        .get(entry.workspace_idx)
-                        .and_then(|ws| ws.space.as_ref()),
-                ),
-                program_title: entry.program_title.clone(),
-                facts: entry.facts.clone(),
+            .map(|entry| {
+                surface_meta_for(
+                    entry,
+                    self.workspace_id_for_workspace_idx(entry.workspace_idx),
+                    crate::app::spaces::space_json(
+                        &self.cached_config,
+                        self.workspaces
+                            .get(entry.workspace_idx)
+                            .and_then(|ws| ws.space.as_ref()),
+                    ),
+                    cx,
+                )
             })
             .collect();
 
@@ -664,7 +682,7 @@ impl PaneFlowApp {
                 let base = crate::workspace::surface_naming::surface_base_name(
                     entry.agent.as_deref(),
                     m.cmd.as_deref(),
-                    Some(m.title.as_str()).filter(|t| !t.is_empty()),
+                    Some(entry.title.as_str()).filter(|t| !t.is_empty()),
                 );
                 (entry.custom_name.clone(), base, m.cwd.clone())
             })
@@ -2306,25 +2324,7 @@ mod tests {
                 .apply(&mut view.terminal);
         });
 
-        let value = cx.update(|_, cx| {
-            let entry = surface_entry_for(terminal.clone(), 0, None, cx);
-            surface_meta_value(SurfaceMeta {
-                surface_id: 1,
-                name: String::new(),
-                title: entry.title,
-                cwd: entry.cwd,
-                cmd: entry.cmd,
-                workspace_id: Some(1),
-                workspace: Some(0),
-                scope: "workspace",
-                tab_id: None,
-                tab_title: None,
-                space: serde_json::Value::Null,
-                sandboxed: false,
-                program_title: entry.program_title,
-                facts: entry.facts,
-            })
-        });
+        let value = listed(cx, &terminal);
         assert_eq!(value["program_title"], "Claude is thinking");
         assert_eq!(
             value["title_owner"],
@@ -2335,6 +2335,309 @@ mod tests {
             serde_json::json!({"pid": 4243, "name": "node", "argv0": "node", "cwd": "/repo"})
         );
         assert_eq!(value["program_records"], facts["program_records"]);
+    }
+
+    fn listed(
+        cx: &mut gpui::VisualTestContext,
+        terminal: &Entity<TerminalView>,
+    ) -> serde_json::Value {
+        cx.update(|_, cx| {
+            let entry = surface_entry_for(terminal.clone(), 0, None, cx);
+            surface_meta_value(surface_meta_for(
+                &entry,
+                Some(1),
+                serde_json::Value::Null,
+                cx,
+            ))
+        })
+    }
+
+    fn listed_title(cx: &mut gpui::VisualTestContext, terminal: &Entity<TerminalView>) -> String {
+        listed(cx, terminal)["title"]
+            .as_str()
+            .expect("a title")
+            .to_string()
+    }
+
+    fn publish_facts(
+        cx: &mut gpui::VisualTestContext,
+        terminal: &Entity<TerminalView>,
+        title: Option<&str>,
+        facts: serde_json::Value,
+    ) {
+        let session = cx.update(|_, cx| terminal.read(cx).terminal.session_id.clone());
+        let row = crate::app::host_agents::row_from_snapshot(&serde_json::json!({
+            "session": session.to_string(),
+            "live": true,
+            "title": title,
+            "facts": facts,
+        }))
+        .expect("a row");
+        terminal.update(cx, |view, _| {
+            view.terminal.reported_cwd = None;
+            crate::app::declared_status::PaneHostFacts::from_row(Some(&row))
+                .apply(&mut view.terminal);
+        });
+    }
+
+    fn under_home(parts: &[&str]) -> String {
+        let mut path = std::path::PathBuf::from(crate::pane_text::home_text().expect("a home"));
+        path.extend(parts);
+        path.to_string_lossy().into_owned()
+    }
+
+    fn tilde(parts: &[&str]) -> String {
+        let separator = std::path::MAIN_SEPARATOR.to_string();
+        std::iter::once("~")
+            .chain(parts.iter().copied())
+            .collect::<Vec<_>>()
+            .join(&separator)
+    }
+
+    fn shell_name() -> &'static str {
+        if cfg!(windows) { "pwsh.exe" } else { "bash" }
+    }
+
+    fn set_prefer_generated_titles(cx: &mut gpui::VisualTestContext, value: bool) {
+        cx.update(|_, cx| {
+            let config = crate::config_writer::with_field(
+                &paneflow_config::schema::PaneFlowConfig::default(),
+                true,
+                "prefer_generated_titles",
+                serde_json::json!(value),
+            )
+            .expect("valid setting");
+            crate::config_snapshot::publish(&config, cx);
+        });
+    }
+
+    #[gpui::test]
+    fn surface_list_names_a_pane_by_its_user_name_and_ignores_a_blank_one(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let cx = cx.add_empty_window();
+        let terminal = display_terminal(cx);
+        publish_facts(cx, &terminal, Some("Exploration"), serde_json::json!({}));
+        terminal.update(cx, |view, _| {
+            view.terminal.custom_name = Some("api".to_string())
+        });
+        assert_eq!(listed_title(cx, &terminal), "api");
+        terminal.update(cx, |view, _| {
+            view.terminal.custom_name = Some("   ".to_string())
+        });
+        let title = listed_title(cx, &terminal);
+        assert_ne!(title.trim(), "");
+        assert_eq!(title, "Exploration");
+    }
+
+    #[gpui::test]
+    fn surface_list_shows_a_program_title_even_after_its_owner_exits(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let cx = cx.add_empty_window();
+        let terminal = display_terminal(cx);
+        publish_facts(
+            cx,
+            &terminal,
+            Some("Exploration du r\u{e9}sum\u{e9}"),
+            serde_json::json!({"title_owner": {"pid": 4242, "name": "claude"},
+                               "foreground": {"pid": 4242, "name": "claude"}}),
+        );
+        assert_eq!(
+            listed_title(cx, &terminal),
+            "Exploration du r\u{e9}sum\u{e9}"
+        );
+
+        let cwd = under_home(&["dev"]);
+        publish_facts(
+            cx,
+            &terminal,
+            Some("Exploration du r\u{e9}sum\u{e9}"),
+            serde_json::json!({"title_owner": {"pid": 4242, "name": "claude"},
+                               "foreground": {"pid": 77, "name": shell_name(), "cwd": cwd}}),
+        );
+        assert_eq!(
+            listed_title(cx, &terminal),
+            "Exploration du r\u{e9}sum\u{e9}"
+        );
+    }
+
+    #[gpui::test]
+    fn surface_list_hides_a_shell_title_unless_generated_titles_are_not_preferred(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let cx = cx.add_empty_window();
+        let terminal = display_terminal(cx);
+        let cwd = under_home(&["dev", "x"]);
+        let facts = serde_json::json!({
+            "title_owner": {"pid": 77, "name": shell_name()},
+            "foreground": {"pid": 77, "name": shell_name(), "cwd": cwd},
+        });
+        publish_facts(cx, &terminal, Some("PS prompt title"), facts);
+        let shell = shell_name().trim_end_matches(".exe");
+        assert_eq!(
+            listed_title(cx, &terminal),
+            format!("{shell} {}", tilde(&["dev", "x"]))
+        );
+        set_prefer_generated_titles(cx, false);
+        assert_eq!(listed_title(cx, &terminal), "PS prompt title");
+        set_prefer_generated_titles(cx, true);
+        assert_eq!(
+            listed_title(cx, &terminal),
+            format!("{shell} {}", tilde(&["dev", "x"]))
+        );
+    }
+
+    #[gpui::test]
+    fn surface_list_names_a_recognized_program_by_its_catalog_name(cx: &mut gpui::TestAppContext) {
+        let cx = cx.add_empty_window();
+        let terminal = display_terminal(cx);
+        let claude = crate::agent_launcher::TerminalAgent::from_binary("claude").expect("claude");
+        let cwd = under_home(&["web"]);
+        publish_facts(
+            cx,
+            &terminal,
+            None,
+            serde_json::json!({"foreground": {"pid": 9, "name": "node", "cwd": cwd}}),
+        );
+        assert_eq!(
+            listed_title(cx, &terminal),
+            format!("node {}", tilde(&["web"]))
+        );
+        terminal.update(cx, |view, _| view.terminal.detected_agent = Some(claude));
+        assert!(listed_title(cx, &terminal).starts_with("Claude Code "));
+
+        let fx = crate::agent_launcher::TerminalAgent::from_status_app("fx").expect("fx");
+        terminal.update(cx, |view, _| view.terminal.detected_agent = None);
+        publish_facts(
+            cx,
+            &terminal,
+            None,
+            serde_json::json!({"foreground": {"pid": 9, "name": "node", "cwd": cwd},
+                               "program_records": [{"id": "", "state": "idle", "app": "fx",
+                                                    "updated_at_ms": 1, "owner_pid": 9}]}),
+        );
+        assert!(listed_title(cx, &terminal).starts_with(&format!("{} ", fx.display_name())));
+    }
+
+    #[gpui::test]
+    fn surface_list_reads_the_reported_directory_then_the_program_s_own(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let cx = cx.add_empty_window();
+        let terminal = display_terminal(cx);
+        let web = under_home(&["web"]);
+        publish_facts(
+            cx,
+            &terminal,
+            None,
+            serde_json::json!({"foreground": {"pid": 9, "name": "node.exe", "cwd": web}}),
+        );
+        terminal.update(cx, |view, _| {
+            view.terminal.current_cwd = Some(under_home(&["dev"]));
+        });
+        assert_eq!(
+            listed_title(cx, &terminal),
+            format!("node {}", tilde(&["web"])),
+            "the spawn directory is no report: the program's own directory wins"
+        );
+        terminal.update(cx, |view, _| {
+            view.terminal.reported_cwd = Some(under_home(&["dev", "x"]));
+        });
+        assert_eq!(
+            listed_title(cx, &terminal),
+            format!("node {}", tilde(&["dev", "x"])),
+            "an OSC 7 report wins, as Rex's pwd does"
+        );
+    }
+
+    #[cfg(windows)]
+    #[gpui::test]
+    fn surface_list_ignores_the_console_s_executable_path_title(cx: &mut gpui::TestAppContext) {
+        let cx = cx.add_empty_window();
+        let terminal = display_terminal(cx);
+        let dev = under_home(&["dev"]);
+        publish_facts(
+            cx,
+            &terminal,
+            Some("C:\\Program Files\\PowerShell\\7\\pwsh.exe"),
+            serde_json::json!({"title_owner": {"pid": 5, "name": "starship.exe"},
+                               "foreground": {"pid": 4, "name": "pwsh.exe", "cwd": dev}}),
+        );
+        assert_eq!(
+            listed_title(cx, &terminal),
+            format!("pwsh {}", tilde(&["dev"]))
+        );
+    }
+
+    #[gpui::test]
+    fn surface_list_falls_back_to_the_program_alone_then_to_shell(cx: &mut gpui::TestAppContext) {
+        let cx = cx.add_empty_window();
+        let terminal = display_terminal(cx);
+        publish_facts(
+            cx,
+            &terminal,
+            None,
+            serde_json::json!({"foreground": {"pid": 9, "name": "htop"}}),
+        );
+        assert_eq!(listed_title(cx, &terminal), "htop");
+        publish_facts(cx, &terminal, None, serde_json::json!({}));
+        assert_eq!(
+            listed_title(cx, &terminal),
+            crate::pane_text::NO_PROGRAM_TEXT
+        );
+    }
+
+    #[gpui::test]
+    fn surface_list_writes_directories_as_rex_does(cx: &mut gpui::TestAppContext) {
+        let cx = cx.add_empty_window();
+        let terminal = display_terminal(cx);
+        let home = crate::pane_text::home_text().expect("a home").to_string();
+        let mut cases = vec![
+            (
+                if cfg!(windows) {
+                    swap_case(&home)
+                } else {
+                    home.clone()
+                },
+                " ~".to_string(),
+            ),
+            (under_home(&["dev", "x"]), tilde(&["dev", "x"])),
+        ];
+        if cfg!(windows) {
+            cases.extend([
+                (
+                    "\\\\wsl.localhost\\Ubuntu\\home\\a\\x".to_string(),
+                    "~/x".to_string(),
+                ),
+                ("\\\\wsl$\\Ubuntu\\etc".to_string(), "/etc".to_string()),
+                ("D:\\work".to_string(), "D:\\work".to_string()),
+            ]);
+        } else {
+            cases.push(("/opt/work".to_string(), "/opt/work".to_string()));
+        }
+        for (cwd, ending) in cases {
+            publish_facts(
+                cx,
+                &terminal,
+                None,
+                serde_json::json!({"foreground": {"pid": 9, "name": shell_name(), "cwd": cwd}}),
+            );
+            let title = listed_title(cx, &terminal);
+            assert!(title.ends_with(&ending), "{cwd}: {title}");
+        }
+    }
+
+    fn swap_case(text: &str) -> String {
+        text.chars()
+            .map(|c| {
+                if c.is_ascii_uppercase() {
+                    c.to_ascii_lowercase()
+                } else {
+                    c.to_ascii_uppercase()
+                }
+            })
+            .collect()
     }
 
     fn display_terminal(cx: &mut gpui::VisualTestContext) -> Entity<TerminalView> {

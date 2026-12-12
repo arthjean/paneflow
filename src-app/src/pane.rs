@@ -1101,6 +1101,32 @@ fn sized_badge_tile(
         .into_any_element()
 }
 
+fn dimmed_directory_range(
+    label: &str,
+    directory_start: Option<usize>,
+) -> Option<std::ops::Range<usize>> {
+    directory_start
+        .filter(|start| *start < label.len() && label.is_char_boundary(*start))
+        .map(|start| start..label.len())
+}
+
+fn directory_dimmed_label(
+    label: String,
+    directory_start: Option<usize>,
+    directory_color: Hsla,
+) -> gpui::StyledText {
+    let range = dimmed_directory_range(&label, directory_start);
+    gpui::StyledText::new(label).with_highlights(range.map(|range| {
+        (
+            range,
+            gpui::HighlightStyle {
+                color: Some(directory_color),
+                ..Default::default()
+            },
+        )
+    }))
+}
+
 fn truncate_surface_title(raw: &str) -> String {
     if raw.chars().count() <= MAX_SURFACE_TITLE_LEN {
         return raw.to_string();
@@ -1548,122 +1574,26 @@ impl Pane {
     fn surface_full_title(surface: &PaneSurface, cx: &App) -> String {
         match surface {
             PaneSurface::Markdown(md) => md.read(cx).title().to_string(),
-            PaneSurface::Terminal(t) => Self::terminal_surface_full_title(t, cx),
+            PaneSurface::Terminal(t) => Self::terminal_surface_title(t, cx),
         }
     }
 
     fn surface_title(surface: &PaneSurface, cx: &App) -> String {
-        let raw = match surface {
-            PaneSurface::Markdown(md) => md.read(cx).title().to_string(),
-            PaneSurface::Terminal(t) => Self::terminal_surface_title(t, cx),
-        };
-        truncate_surface_title(&raw)
+        truncate_surface_title(&Self::surface_full_title(surface, cx))
+    }
+
+    pub(crate) fn terminal_pane_text(
+        terminal: &Entity<TerminalView>,
+        cx: &App,
+    ) -> crate::pane_text::PaneText {
+        crate::pane_text::of_terminal(
+            &terminal.read(cx).terminal,
+            crate::pane_text::prefer_generated_titles(cx),
+        )
     }
 
     pub(crate) fn terminal_surface_title(terminal: &Entity<TerminalView>, cx: &App) -> String {
-        let view = terminal.read(cx);
-        if let Some(custom) = view.terminal.custom_name.as_ref().filter(|c| !c.is_empty()) {
-            return custom.clone();
-        }
-        let raw = &view.terminal.title;
-        if let Some(agent) = view.terminal.detected_agent {
-            return agent.display_name().into();
-        }
-        if let Some(path_title) =
-            Self::shell_path_title(raw).and_then(|path| Self::cwd_label(&path))
-        {
-            return path_title;
-        }
-        if let Some(agent_title) = Self::agent_title_from_terminal_title(raw) {
-            return agent_title.into();
-        }
-        if Self::is_default_terminal_title(raw)
-            && let Some(cwd) = view.terminal.current_cwd.as_deref()
-            && let Some(label) = Self::cwd_label(cwd)
-        {
-            return label;
-        }
-        if raw.is_empty() {
-            "Terminal".into()
-        } else {
-            raw.clone()
-        }
-    }
-
-    fn terminal_surface_full_title(terminal: &Entity<TerminalView>, cx: &App) -> String {
-        let view = terminal.read(cx);
-        if let Some(custom) = view.terminal.custom_name.as_ref().filter(|c| !c.is_empty()) {
-            return custom.clone();
-        }
-        let raw = &view.terminal.title;
-        if let Some(agent) = view.terminal.detected_agent {
-            return agent.display_name().into();
-        }
-        if let Some(path_title) = Self::shell_path_title(raw) {
-            return path_title;
-        }
-        if let Some(agent_title) = Self::agent_title_from_terminal_title(raw) {
-            return agent_title.into();
-        }
-        if Self::is_default_terminal_title(raw)
-            && let Some(cwd) = view
-                .terminal
-                .current_cwd
-                .as_ref()
-                .filter(|cwd| !cwd.is_empty())
-        {
-            return cwd.clone();
-        }
-        if raw.is_empty() {
-            "Terminal".into()
-        } else {
-            raw.clone()
-        }
-    }
-
-    fn is_default_terminal_title(title: &str) -> bool {
-        title.trim().is_empty() || title.trim().eq_ignore_ascii_case("terminal")
-    }
-
-    fn agent_title_from_terminal_title(title: &str) -> Option<&'static str> {
-        let first = title.split_whitespace().next()?.trim();
-        let first = first
-            .strip_suffix(".exe")
-            .or_else(|| first.strip_suffix(".EXE"))
-            .unwrap_or(first);
-        if let Some(agent) = crate::agent_launcher::TerminalAgent::from_binary(first) {
-            return Some(agent.display_name());
-        }
-        match first.to_ascii_lowercase().as_str() {
-            "nvim" | "neovim" => Some("Neovim"),
-            "vim" => Some("Vim"),
-            "top" | "htop" | "btop" => Some("System Monitor"),
-            _ => None,
-        }
-    }
-
-    fn shell_path_title(title: &str) -> Option<String> {
-        let trimmed = title.rsplit(':').next()?.trim();
-        if trimmed.starts_with('/') || trimmed.starts_with('~') {
-            Some(trimmed.to_string())
-        } else {
-            None
-        }
-    }
-
-    fn cwd_label(cwd: &str) -> Option<String> {
-        let trimmed = cwd.trim();
-        if trimmed.is_empty() {
-            return None;
-        }
-        let path = std::path::Path::new(trimmed);
-        if dirs::home_dir().as_deref() == Some(path) {
-            return Some("~".into());
-        }
-        path.file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .filter(|name| !name.is_empty())
-            .or_else(|| Some(trimmed.to_string()))
+        Self::terminal_pane_text(terminal, cx).text
     }
 
     fn action_button(
@@ -2288,13 +2218,19 @@ impl Pane {
                 PaneSurface::Terminal(terminal) => terminal.read(cx).sandbox_request().is_some(),
                 _ => false,
             };
-            let title = Self::surface_full_title(surface, cx);
+            let (title, directory_start) = match surface {
+                PaneSurface::Terminal(terminal) => {
+                    let text = Self::terminal_pane_text(terminal, cx);
+                    (text.text, text.directory_start)
+                }
+                PaneSurface::Markdown(_) => (Self::surface_full_title(surface, cx), None),
+            };
             let full_title = if sandboxed {
                 format!("{title}\n{SANDBOXED_TAB_TOOLTIP}")
             } else {
                 title.clone()
             };
-            let label = Self::surface_title(surface, cx);
+            let label = truncate_surface_title(&title);
             let (resting, hovered) = if active {
                 (Some(rail_active), None)
             } else {
@@ -2430,7 +2366,11 @@ impl Pane {
                                     style.text_color(ui.text_color)
                                 })
                             })
-                            .child(title.clone())
+                            .child(directory_dimmed_label(
+                                title.clone(),
+                                directory_start,
+                                ui.text_muted_color,
+                            ))
                     } else {
                         div()
                             .flex_none()
@@ -2438,7 +2378,11 @@ impl Pane {
                             .text_size(crate::ui_primitives::BODY)
                             .font_weight(gpui::FontWeight::MEDIUM)
                             .text_color(text)
-                            .child(label)
+                            .child(directory_dimmed_label(
+                                label.clone(),
+                                directory_start,
+                                ui.text_muted_color,
+                            ))
                     }
                 }))
                 .children((fit.label && sandboxed).then(|| {
@@ -3844,31 +3788,58 @@ mod tests {
         assert_eq!(out.chars().count(), MAX_SURFACE_TITLE_LEN);
     }
 
-    #[test]
-    fn cwd_label_uses_last_path_component() {
-        let cwd = std::env::temp_dir().join("paneflow-tab-title");
-
+    #[gpui::test]
+    fn the_header_dims_only_the_directory_of_the_pane_text(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext as _;
+        let cx = cx.add_empty_window();
+        let terminal = cx.new(|cx| crate::terminal::TerminalView::display_only_for_test(1, cx));
+        let cwd = {
+            let mut path = std::path::PathBuf::from(crate::pane_text::home_text().expect("home"));
+            path.extend(["dev", "x"]);
+            path.to_string_lossy().into_owned()
+        };
+        terminal.update(cx, |view, _| {
+            view.terminal.reported_cwd = Some(cwd);
+            view.terminal.pane_facts.foreground =
+                Some(paneflow_host::pane_facts::ForegroundProcess {
+                    pid: 7,
+                    name: "htop".to_string(),
+                    argv0: None,
+                    cwd: None,
+                });
+        });
+        let text = cx.update(|_, cx| super::Pane::terminal_pane_text(&terminal, cx));
+        let separator = std::path::MAIN_SEPARATOR;
+        assert_eq!(text.text, format!("htop ~{separator}dev{separator}x"));
+        assert!(!text.text.contains("System Monitor"));
         assert_eq!(
-            super::Pane::cwd_label(&cwd.to_string_lossy()),
-            Some("paneflow-tab-title".into())
+            super::dimmed_directory_range(&text.text, text.directory_start),
+            Some(5..text.text.len()),
+            "the program name keeps the label color, the directory alone is muted"
+        );
+
+        terminal.update(cx, |view, _| {
+            view.terminal.program_title = Some("Exploration".to_string());
+        });
+        let titled = cx.update(|_, cx| super::Pane::terminal_pane_text(&terminal, cx));
+        assert_eq!(titled.text, "Exploration");
+        assert_eq!(
+            super::dimmed_directory_range(&titled.text, titled.directory_start),
+            None,
+            "an agent's title is drawn whole in the label color"
         );
     }
 
     #[test]
-    fn agent_title_detection_uses_exact_command_token() {
+    fn a_truncated_header_keeps_its_dimmed_directory_inside_the_label() {
+        let long = format!("node {}", "~/a".repeat(40));
+        let label = truncate_surface_title(&long);
+        assert!(label.ends_with('\u{2026}'));
         assert_eq!(
-            super::Pane::agent_title_from_terminal_title("codex"),
-            Some("Codex")
+            super::dimmed_directory_range(&label, Some(5)),
+            Some(5..label.len())
         );
-        assert_eq!(
-            super::Pane::agent_title_from_terminal_title("codex.exe"),
-            Some("Codex")
-        );
-        assert_eq!(
-            super::Pane::agent_title_from_terminal_title("user@host: /repo/codex-adapter"),
-            None,
-            "repo names must not be mistaken for agent processes"
-        );
+        assert_eq!(super::dimmed_directory_range("node", Some(5)), None);
     }
 
     #[test]

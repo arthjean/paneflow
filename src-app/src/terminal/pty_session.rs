@@ -152,6 +152,7 @@ pub struct TerminalState {
     pub child_pid: u32,
     pub title: String,
     pub current_cwd: Option<String>,
+    pub reported_cwd: Option<String>,
     pub progress: Option<crate::terminal::types::ProgressReport>,
     progress_reported_at: Option<std::time::Instant>,
     pub custom_name: Option<String>,
@@ -489,6 +490,7 @@ impl TerminalState {
             resolved_hover_link: None,
             child_pid: 0,
             current_cwd: None,
+            reported_cwd: None,
             progress: None,
             progress_reported_at: None,
             custom_name: None,
@@ -633,6 +635,7 @@ impl TerminalState {
             }
             GhosttyUiEvent::WorkingDirectory(events) => {
                 if let Some(cwd) = events.take_working_directory() {
+                    self.reported_cwd = Some(cwd.clone());
                     self.current_cwd = Some(cwd);
                 }
             }
@@ -1071,7 +1074,7 @@ impl TerminalState {
     }
 }
 
-fn is_executable_path_title(title: &str) -> bool {
+pub(crate) fn is_executable_path_title(title: &str) -> bool {
     let p = std::path::Path::new(title);
     p.is_absolute()
         && p.extension()

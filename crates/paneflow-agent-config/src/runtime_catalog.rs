@@ -315,6 +315,12 @@ pub fn runtime_by_preset_id(id: &str) -> Option<&'static Runtime> {
     })
 }
 
+pub fn runtime_by_status_app(app: &str) -> Option<&'static Runtime> {
+    RUNTIMES
+        .iter()
+        .find(|runtime| runtime.detection.status_app == Some(app))
+}
+
 pub fn runtime_by_command_alias(alias: &str) -> Option<&'static Runtime> {
     RUNTIMES
         .iter()

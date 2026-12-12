@@ -324,6 +324,7 @@ impl PaneFlowApp {
         let now = Instant::now();
         let mut live = HashSet::new();
         let mut attention = Vec::new();
+        let prefer_generated_titles = crate::pane_text::prefer_generated_titles(cx);
         for ws_idx in 0..self.workspaces.len() {
             for pane in self.workspaces[ws_idx].collect_panes() {
                 let terminals: Vec<Entity<TerminalView>> =
@@ -352,8 +353,16 @@ impl PaneFlowApp {
                     }
                     let held = PaneHostFacts::of(&terminal.read(cx).terminal);
                     if held != published {
+                        let text_before = crate::pane_text::of_terminal(
+                            &terminal.read(cx).terminal,
+                            prefer_generated_titles,
+                        );
                         pane_changed |= !held.shows_the_same(&published);
                         terminal.update(cx, |view, _| published.apply(&mut view.terminal));
+                        pane_changed |= crate::pane_text::of_terminal(
+                            &terminal.read(cx).terminal,
+                            prefer_generated_titles,
+                        ) != text_before;
                     }
                 }
                 if pane_changed {
@@ -409,7 +418,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_new_program_title_alone_redraws_no_pane_and_a_new_record_does() {
+    fn a_new_program_title_alone_is_no_new_status_and_a_new_record_is() {
         let row = |title: &str, state: &str| {
             crate::app::host_agents::row_from_snapshot(&serde_json::json!({
                 "session": paneflow_host::SessionId::new().to_string(),

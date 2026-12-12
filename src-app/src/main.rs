@@ -64,6 +64,7 @@ mod markdown;
 mod opencode_sessions;
 mod pane;
 mod pane_drag;
+mod pane_text;
 mod pi_sessions;
 mod probe_log;
 #[cfg(test)]

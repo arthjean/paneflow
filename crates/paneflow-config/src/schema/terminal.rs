@@ -256,6 +256,12 @@ pub struct TerminalConfig {
     pub xt_checksum_report: Option<bool>,
     #[serde(default, deserialize_with = "lenient_opt_xt_checksum_extension")]
     pub xt_checksum_extension: Option<u8>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient_opt_bool"
+    )]
+    pub prefer_generated_titles: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub program_resume: Option<serde_json::Value>,
 }
@@ -282,6 +288,10 @@ impl TerminalConfig {
 
     pub fn resolved_xt_checksum_report(&self) -> bool {
         self.xt_checksum_report.unwrap_or(false)
+    }
+
+    pub fn resolved_prefer_generated_titles(&self) -> bool {
+        self.prefer_generated_titles.unwrap_or(true)
     }
 
     pub fn resolved_xt_checksum_extension(&self) -> u8 {

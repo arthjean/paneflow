@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 use paneflow_agent_config::{
     RUNTIMES, Runtime, RuntimePlatform, RuntimeSuggestedPreset, current_platform,
     launcher_runtimes, runtime_by_command_alias, runtime_by_id, runtime_by_preset_id,
+    runtime_by_status_app,
 };
 use paneflow_config::schema::{AgentProfileConfig, PaneFlowConfig};
 
@@ -124,6 +125,10 @@ impl TerminalAgent {
                 .find(|token| !is_env_assignment(token))?;
             TerminalAgent::from_binary(executable_stem(token))
         })
+    }
+
+    pub fn from_status_app(app: &str) -> Option<TerminalAgent> {
+        runtime_by_status_app(app).map(|runtime| TerminalAgent(runtime.id))
     }
 
     pub fn from_runtime_id(id: &str) -> Option<TerminalAgent> {

@@ -168,6 +168,7 @@ mod tests {
                 open_links_in: Some(OpenLinksInConfig::Dock),
                 xt_checksum_report: Some(false),
                 xt_checksum_extension: Some(0),
+                prefer_generated_titles: Some(true),
                 program_resume: Some(serde_json::json!({
                     "mode": "on",
                     "defaults": true,

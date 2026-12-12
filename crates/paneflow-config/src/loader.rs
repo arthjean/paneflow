@@ -125,6 +125,9 @@ pub fn try_parse_and_validate(json: &str) -> Result<PaneFlowConfig, ConfigError>
     for error in agent_button_visibility_errors(&root) {
         warn!("{error}");
     }
+    for error in terminal_toggle_errors(&root) {
+        warn!("{error}");
+    }
 
     let mut config: PaneFlowConfig = serde_json::from_value(Value::Object(root))?;
     if let Some(error) = config.ipc_section().error() {
@@ -149,6 +152,25 @@ pub fn try_parse_and_validate(json: &str) -> Result<PaneFlowConfig, ConfigError>
     }
 
     Ok(config)
+}
+
+const TERMINAL_TOGGLES: [(&str, bool); 1] = [("prefer_generated_titles", true)];
+
+pub fn terminal_toggle_errors(root: &Map<String, Value>) -> Vec<String> {
+    let Some(terminal) = root.get("terminal").and_then(Value::as_object) else {
+        return Vec::new();
+    };
+    TERMINAL_TOGGLES
+        .iter()
+        .filter_map(|(key, default)| {
+            terminal
+                .get(*key)
+                .filter(|value| !matches!(value, Value::Bool(_) | Value::Null))
+                .map(|value| {
+                    format!("config key `terminal.{key}` must be true, false or null, not {value}; the default {default} applies")
+                })
+        })
+        .collect()
 }
 
 pub fn agent_button_visibility_errors(root: &Map<String, Value>) -> Vec<String> {

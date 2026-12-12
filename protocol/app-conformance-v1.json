@@ -189,7 +189,11 @@
               "tab_id": "integer",
               "tab_title": "string",
               "space": "null",
-              "sandboxed": "boolean"
+              "sandboxed": "boolean",
+              "program_title": "null",
+              "title_owner": "null",
+              "foreground": "null",
+              "program_records": []
             }
           ]
         }

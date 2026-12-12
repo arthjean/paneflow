@@ -551,6 +551,11 @@
           "description": "Answer DECRQCRA checksum requests. Off by default because a running program can checksum the screen one cell at a time and so read back everything on it, including output from other programs.",
           "default": false
         },
+        "prefer_generated_titles": {
+          "type": ["boolean", "null"],
+          "description": "Whether a title set by the shell itself (a prompt that rewrites the window title) may name its pane. On by default: a shell's own title is never shown, and the pane reads the program and its directory instead. Off: a shell's title names the pane when no known program runs in it.",
+          "default": true
+        },
         "program_resume": {
           "type": [
             "object",
