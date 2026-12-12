@@ -366,8 +366,9 @@ to the surfaces named:
 | `#ff453a` | Destructive button | System red, white label |
 | `#007aff` | Pane and sidebar drop target, Paneflow terminal cursor | System blue for drag affordances |
 | `#5aa6ff`, light `#0550ae` | Filter and settings search match text, `filter_match_color` | Match blue, identical in every theme of an appearance; each value keeps 14 px semibold text at 4.5:1 on the active row tint |
-| `#fbbf24`, light `#92400e` | Sidebar bell when an agent needs input | Amber request signal, identical in every theme of an appearance; the light value keeps the 10 px word at 4.5:1 |
-| `#83c3ff`, light `#0369a1` | Sidebar dot when an agent finished | Light blue completion signal, identical in every theme of an appearance; the light value keeps the 10 px word at 4.5:1 |
+| `#fbbf24`, light `#92400e` | Workspace row and Agents section `Need you` badge | Amber request signal, identical in every theme of an appearance; the light value keeps the 10 px word at 4.5:1 |
+| `#83c3ff`, light `#0369a1` | Workspace row and Agents section `Done` badge | Light blue completion signal, identical in every theme of an appearance; the light value keeps the 10 px word at 4.5:1 |
+| `#408fff` (`STATUS_DONE_RGBA`, 0.25 0.56 1.0) and `#f27a29` (`STATUS_BLOCKED_RGBA`, 0.95 0.48 0.16) | Tab row icon badge of a Done and of a Blocked tab, and the activity view's `Done` and `Blocked` headings | Rex's fixed status hues, identical in every theme and appearance; Error uses `danger_color` |
 | `#1a6ff6` | Title bar update pill when a release is known or staged for restart | Solid update blue with a white glyph and label, no border, identical in every theme; white text holds 4.52:1 at rest, and hover darkens the lightness by 0.05 like `solid_button` (5.3:1) instead of lightening |
 | `#1a6ff6` at 0.30 to 0.07, light 0.16 to 0.04 | Sidebar star banner wash, a left-to-right gradient interpolated in Oklab; glyph `#8fb8ff`, light `#1a6ff6` (`star_banner_wash`, `star_banner_glyph_color`) | The update blue, so the one invitation in the app reads as a positive action and never as a status; the wash fades toward the dismiss button |
 | `hsl(40 85% 55%)` | Callout warning, plan usage `Warn` level | Severity hue independent of theme |
@@ -852,7 +853,7 @@ tabs of the title band (4.9).
 
 ### 5.2 Primary sidebar, Agents mode
 
-The primary sidebar uses the bundled Geist at 14 px, Medium for workspace and tab titles, with more generous row sizing than the Unpeel reference. Branch labels use 14 px Geist text in the same family as workspace titles; diff statistics use 12 px Geist text. Simple rows have a 32 px minimum height and 9 px corners; A row fits on one line: the title, then its checkout's branch in muted text after a 6 px gap with the branch or pull request glyph, the branch truncating before the title, and the diff statistics on the trailing edge. A checkout is printed once: the workspace row carries the branch and the diff statistics of the workspace's checkout, folded or not, and a tab row carries them only when the tab is bound to a worktree of its own, so a tab row with a branch is a worktree. Grouped by status, where no workspace row stands above it, every tab row carries its checkout's. Folder glyphs are 15 px inside 20 px slots. A workspace title rests in `text_muted_color`, the color of its folder glyph, and turns `text_color` under the pointer, so the tab titles, in `text_color`, read first. The active tab takes the active row tint, every other row the hover tint under the pointer. A workspace title, tab title, or branch longer than 13 characters shows its full value in a tooltip, and a session row's tooltip leads with its label. Other application surfaces retain Geist.
+The primary sidebar uses the bundled Geist at 14 px, Medium for workspace titles and Regular for tab titles, with more generous row sizing than the Unpeel reference. Branch labels use 14 px Geist text in the same family as workspace titles; diff statistics use 12 px Geist text. Simple rows have a 32 px minimum height and 9 px corners; A row fits on one line: the title, then its checkout's branch in muted text after a 6 px gap with the branch or pull request glyph, the branch truncating before the title, and the diff statistics on the trailing edge. A checkout is printed once: the workspace row carries the branch and the diff statistics of the workspace's checkout, folded or not, and a tab row carries them only when the tab is bound to a worktree of its own, so a tab row with a branch is a worktree. Folder glyphs are 15 px inside 20 px slots. A workspace title rests in `text_muted_color`, the color of its folder glyph, and turns `text_color` under the pointer, so the tab titles, in `text_color`, read first. The active tab takes the active row tint, every other row the hover tint under the pointer. A workspace title, tab title, or branch longer than 13 characters shows its full value in a tooltip, and a session row's tooltip leads with its label. Other application surfaces retain Geist.
 
 All squircle fills and borders use three cubic Bezier segments per
 corner in `src-app/src/ui_primitives/squircle.rs`. This is an approximation of
@@ -905,8 +906,7 @@ command palette button behind the Lucide `command`
 glyph (tooltip `Command palette` with its shortcut, lit while the palette is
 open), the hidden-space attention button when another space
 needs you, the space picker once a space is declared, the Customize sidebar menu
-behind a filter glyph, new workspace behind a folder-plus glyph, and `New
-tab` behind a plus glyph while the rail is grouped by status. Every header
+behind a filter glyph, and new workspace behind a folder-plus glyph. Every header
 button is 26 by 24 px at radius 5, the buttons touch, and each holds its 14 px
 glyph on whole pixels, 6 px from its sides and 5 px from its top; the fill under
 the pointer, and while the button's menu or mode is on, is `text_color` at 0.04
@@ -925,21 +925,47 @@ space color fills a swatch and never tints text. A workspace is a folder row; it
 inline rename, hover actions, and reorder by drag. A workspace row shows its
 title, the branch of its checkout with its glyph, and the
 diffstat in `added_color` and `deleted_color`; a tab row shows its title, and the
-same two only for a worktree of its own. A title and the label that follows it
+same two only for a worktree of its own. A tab row's title is the text of the
+tab's focused pane, the first pane when none holds the focus, unless the user
+named the tab: the program's title when the program that set it still runs it,
+else the program's name and its directory (`pwsh ~\dev`), prettified as Rex
+prettifies console titles (`Administrator: cmd.exe - build` reads `build
+Administrator`), its tooltip giving the text before prettifying
+(`src-app/src/tab_text.rs`, `src-app/src/pane_text.rs`). The same text, with
+` - Paneflow`, is the window title. A title and the label that follows it
 (branch, or workspace suffix) keep their full width while the line holds both.
 Past that the title gives way first: the label takes all the room a short
 title leaves and never less than half of the line, so neither ends in an
 ellipsis while the other leaves it room (`sidebar_title_with_trailing`).
-Status sits at the trailing edge of
-both row kinds, on one X. An agent that needs you, failed, or finished shows a
-status badge and no glyph: `Need you` in amber, `Error` in `danger_color`, and
-`Done` in light blue with the unread count, each in 12 px Medium on its own
-color at 0.16 (0.08 on a light theme), 18 px tall with 6 px of padding, in a
-radius 6 squircle sitting on the whole pixel below the line center. While it
-thinks, the dot matrix stands alone in the agent's accent when every working
-agent of the row shares one runtime that declares one, and `text_muted_color` otherwise.
-The tree and the Agents section rank a session with the same function, so a
-row and its agent never disagree. A tab's pull request never takes the slot: it
+A tab row shows its status as Rex does (`src-app/src/pane_state.rs`,
+`src-app/src/app/sidebar/tab_row.rs`, `lane.rs`). A pane's state is its most
+urgent record, Blocked, then Error, Done, Working, Idle, a Done or Error record
+counting only while unseen, and an OSC 9;4 progress report counting as Working;
+a tab takes the most urgent state of its panes. The row carries one icon, the
+program of its focused pane (the catalog entry of its live record or of the
+host's recognized agent, else the terminal glyph), in the 24 px tab icon card.
+A Done, Error or Blocked tab puts a badge on that icon: Done in
+`STATUS_DONE_RGBA` (0.25, 0.56, 1.0), Blocked in `STATUS_BLOCKED_RGBA`
+(0.95, 0.48, 0.16), both fixed in every theme, Error in `danger_color`. A
+Working tab shows three dots in the trailing slot, 3.5 px wide on a 5.5 px
+pitch, in the row's text color, each fading between 0.30 and 0.85 on Rex's
+1.2 s cycle, offset 0.2 s per dot and sampled on the 90 ms animation clock;
+under the pointer they fade out as the close button fades in, over the row's
+150 ms hover. Any other tab leaves the slot empty at rest, or shows the
+`volume-x` glyph when it is muted. A tab row has no status word, no lane, no
+title shimmer and no spinner. A record turns seen while its pane sits in the
+selected tab of an active window; the receipt (`seen.json`, 1024 at most) keeps
+it seen across restarts until the program reports it again, and the tab's
+`Mark as Unread` menu item holds it unseen until the user leaves and comes
+back. A workspace row keeps the aggregated lane at the trailing edge, which
+Rex, having no folders, does not define (Contextual): an agent that needs you,
+failed, or finished shows a status badge and no glyph: `Need you` in amber,
+`Error` in `danger_color`, and `Done` in light blue with the unseen count, each
+in 12 px Medium on its own color at 0.16 (0.08 on a light theme), 18 px tall
+with 6 px of padding, in a radius 6 squircle sitting on the whole pixel below
+the line center. While it thinks, the dot matrix stands alone in the agent's
+accent when every working agent of the row shares one runtime that declares
+one, and `text_muted_color` otherwise. A tab's pull request never takes the slot: it
 replaces the branch glyph in front of the branch, in GitHub's state color, with
 the merge glyph once merged and the pull request glyph otherwise, and the state
 lives in the branch tooltip. A folded workspace with no agent to report shows
@@ -956,63 +982,53 @@ switch independently so a row can show both) and, below a menu rule, `Expand all
 Below another rule, `Agents` holds `Rows` (the agent row details, described
 with the Agents section below), `Agent list`, which shows the Agents section
 (`sidebar_show.agents`, on by default), and `Usage`, the usage capsule;
-grouped by status, where there is no Agents section, `Usage` alone remains.
+while the activity view is open, the Agents section is hidden.
 `Badge` sits behind the `activity-01` glyph (`sidebar_show.status`, on by
-default); turned off, the
-workspace and tab rows lose their status badge, their matrix, the title
-shimmer and the status tooltip, and a folded workspace's pull request takes
-the trailing slot by the same rule as a row with no agent. Off means the
-status shows once, not never: while the Agents section is folded or hidden
-(`sidebar_show.agents: false`), the tree rows show their status again, so the
-sidebar never loses it. The Agents section, the hidden-space
-attention button, the pane header marker, notifications and
-`Cmd/Ctrl+Shift+J` do not read it. `Agent icons` sits behind the `chat-bot`
-glyph (`sidebar_show.agent_icons`, on by default) and shows a tab row's pane
-cards, one per pane with its agent's logo; the Agents section's logos follow
+default); turned off, workspace rows lose their lane, its badge, matrix and
+status tooltip, and a folded workspace's pull request takes the trailing slot
+by the same rule as a row with no agent. Off means the status shows once, not
+never: while the Agents section is folded or hidden (`sidebar_show.agents:
+false`), the workspace rows show their lane again, so the sidebar never loses
+it. Tab rows, the Agents section, the hidden-space attention button, the pane
+header marker, notifications and `Cmd/Ctrl+Shift+J` do not read it.
+`Agent icons` sits behind the `chat-bot` glyph (`sidebar_show.agent_icons`, on
+by default) and shows a tab row's icon; the Agents section's logos follow
 `Agents › Rows › Agent logo` alone. `Agents` sits behind the `copy-01` glyph
-(`sidebar_show.status_cards`, on by default): a tab's pane cards wear the
-yellow, red or blue dot of an agent that needs input, errored or finished
-unseen, the alerted card comes to the front and bounces. Turned off, the
-cards keep their order by focus, wear no dot and hold still. With
-`Agent icons` off there are no cards to flag, so `Agents` turns disabled,
-keeps its value, and says to turn on `Agent icons`. `Shimmer` follows
-`Agent icons` behind the
-`ai-magic` glyph (`sidebar_show.shimmer`, on by default): a working tab's
-title rests in `text_muted_color` while a band sweeps it up to white, or to black on a
-light theme, the extreme on the side of `text_color`. Turned off, the title keeps
-`text_color` and holds still, and the matrix alone says the agent works.
+(`sidebar_show.status_cards`, on by default) and puts the Done, Error or
+Blocked badge on that icon. Turned off, the icon wears no badge. With
+`Agent icons` off there is no icon to flag, so `Agents` turns disabled, keeps
+its value, and says to turn on `Agent icons`; a Done, Error or Blocked tab then
+shows no mark (Migration: Rex draws its dot without an icon). `Shimmer`
+(`sidebar_show.shimmer`) stays in the menu but no row reads it since tab rows
+lost their title shimmer (Migration).
 
-The activity button on the rail header switches the grouping
-(`sidebar_group_by`, `folder` by default). Its label names what a click shows:
-`Show activity` while the rail shows the folder tree, `Show projects` while it
-groups by status, when it is also lit and its glyph takes `text`.
-`Folder` is the tree above. `Status` replaces the folder rows with
-the Agents section's group headers, same order, colors, 24 px height, count
-and 8 px gap above every header but the first: `Need you`, `Error`, `Done`,
-`Working`, `Idle`. Under them sit the tab rows of every workspace of the
-active space, in workspace then tab order, 2 px apart. A tab takes the status
-of its most urgent agent, the one its row badge shows, and `Idle` when it runs
-none; there is no `No status` group. A tab row loses the folder slot and the
-indent guide, so its title starts on the header's edge, 15 px from the rail
-edge, and the title is followed by ` · ` and the workspace name in `text_muted_color`,
-as on an Agents row, the title shrinking first; the branch, the diffstat, the
-status and the close button keep their places, and the tooltip of a long name
-gives `title · workspace`. The rows always show their status, whatever
-`sidebar_show.status` says, since the rail is grouped by it. Grouped by
-status, the rail hides the Agents section, which would list the same agents
-twice, and `Show` drops its `Agents` and `Indent guide` lines; `Expand all`
-leaves the menu; the drop dividers are not drawn, so rows do not reorder by
-drag, and the workspace menu is reached by returning to `Folder`. With no tab
-open, one 32 px row reads `No tabs open` at 13 px `text_muted_color`, inset 15.
-
-`New tab`, shown only while grouped by status, is the third header button,
-after `New workspace`, on the hover tint and the same tint while its menu is
-open. It opens a shell in a new tab of a workspace: at once when the
-active space has one workspace, the folder picker when it has none, and
-otherwise through a 208 px menu 32 px below the button, right-aligned: the
-caption `New tab in` at 12 px Medium `text_muted_color`, then one row per workspace of
-the active space in rail order, a 13 px folder glyph and the name, scrolling
-past 320 px.
+The activity button on the rail header opens the activity view
+(`src-app/src/app/activity.rs`, `src-app/src/app/sidebar/activity_view.rs`),
+Rex's answer to "what needs me". Its label names what a click shows: `Show
+activity` while the rail shows the folder tree, `Show projects` while the view
+is open, when it is also lit and its glyph takes `text`. The view replaces the
+tree with one row per terminal surface that needs attention, across every
+workspace of every space, under the headings `Blocked` (in
+`STATUS_BLOCKED_RGBA`), `Failed` (`danger_color`), `Working`
+(`text_muted_color`) and `Done` (`STATUS_DONE_RGBA`), each at 14 px Medium
+followed 6 px after by its count, 24 px tall, inset 15, with 8 px above every
+heading but the first; a state with no row has no heading. Within a group the
+row with the later report comes first. A row is a sidebar row shell on two
+lines: the pane text at 14 px Medium in `text_color`, then the program's
+message (`msg`) at 12 px `text_muted_color`, or the state word (`Needs input`,
+`Failed`, `Working`, `Done`) when the message is empty, and the age of the
+report in tabular figures at the trailing edge, redrawn once a second while a
+row is listed. A pane whose results are all seen, or whose records are all
+idle, has no row; a row listed while the view is open stays when its record
+turns seen, until `Clear`, a 12 px `text_muted_color` button above the rows,
+drops the kept rows, or the view closes. A click activates the row's
+workspace, tab and pane and focuses it. With no row, one 32 px line reads
+`Nothing needs you` in `text_muted_color`. The open state is not persisted. The
+Agents section is hidden while the view is open, and the activity rows are not
+on the sidebar keyboard cursor: the command palette's `View activity` page
+lists the same rows with their state word and marks the focused pane
+`Current`. A `paneflow.json` that still holds `sidebar_group_by` loads and
+ignores it.
 
 The Agents section sits between the workspace tree and the footer, with no
 separator. Where the tree or the Agents list scrolls, content hidden past its
@@ -1121,8 +1137,7 @@ which show selected with it; toggling one of them trades the workspace for its
 other tabs. A range takes a workspace whole only when its row is an end of the
 range or every tab row it shows is inside, so crossing a folder row never
 selects tabs below the range. A plain click or `Escape` clears the selection,
-and a row that leaves the rail leaves it, as does every workspace pick once
-the rail is grouped by status.
+and a row that leaves the rail leaves it.
 
 A selected row takes an `accent_color` wash at 0.16 over its own tint and a
 workspace title turns `text_color`; the wash is the only mark, the row keeps its
@@ -2263,7 +2278,7 @@ every modal answers Enter and Escape.
 | Focus across the grid | `alt-arrow` |
 | New tab, next, previous | `secondary-shift-t`, `secondary-]`, `secondary-[` |
 | Workspaces 1 to 9 | `secondary-1` to `secondary-9` |
-| Focus the Workspaces sidebar | `secondary-alt-s`; then up, down, home, end move, on into the Agents section rows; enter opens, or focuses an agent's pane; space, left, right fold; F2 renames a tab; shift-f10, or the menu key where the keyboard has one, opens the context menu of the row under the cursor, anchored below that row; delete closes it; alt-up and alt-down reorder; tab focuses the Agents resize handle; escape returns to the pane. Grouped by status, the cursor walks the tab rows in group order and skips the headers; fold and reorder keys do nothing |
+| Focus the Workspaces sidebar | `secondary-alt-s`; then up, down, home, end move, on into the Agents section rows; enter opens, or focuses an agent's pane; space, left, right fold; F2 renames a tab; shift-f10, or the menu key where the keyboard has one, opens the context menu of the row under the cursor, anchored below that row; delete closes it; alt-up and alt-down reorder; tab focuses the Agents resize handle; escape returns to the pane. While the activity view is open, its rows are not on the cursor: the command palette's `View activity` page is the keyboard route |
 | File tree in the dock | `secondary-alt-f` |
 | Jump to next waiting agent | `secondary-shift-j`: agents waiting for input, then errored, then finished and not yet seen, in the Agents section order, active space first |
 | Layout presets | `secondary-alt-1` to `secondary-alt-4` |

@@ -317,14 +317,14 @@
       "id": "US-021",
       "title": "Repository documentation",
       "epic": "EP-006",
-      "status": "TODO",
+      "status": "IN_REVIEW",
       "priority": "P1",
       "blocked_by": [
         "US-009",
         "US-016",
         "US-019"
       ],
-      "started_at": null,
+      "started_at": "2026-12-13",
       "completed_at": null,
       "reviewed_at": null
     },
@@ -332,14 +332,14 @@
       "id": "US-022",
       "title": "Live check on Fedora",
       "epic": "EP-006",
-      "status": "TODO",
+      "status": "BLOCKED",
       "priority": "P1",
       "blocked_by": [
         "US-009",
         "US-013",
         "US-019"
       ],
-      "started_at": null,
+      "started_at": "2026-12-13",
       "completed_at": null,
       "reviewed_at": null
     },
@@ -347,13 +347,13 @@
       "id": "US-023",
       "title": "Performance gates",
       "epic": "EP-006",
-      "status": "TODO",
+      "status": "BLOCKED",
       "priority": "P1",
       "blocked_by": [
         "US-002",
         "US-016"
       ],
-      "started_at": null,
+      "started_at": "2026-12-13",
       "completed_at": null,
       "reviewed_at": null
     },
@@ -361,7 +361,7 @@
       "id": "US-024",
       "title": "Every CI leg green",
       "epic": "EP-006",
-      "status": "TODO",
+      "status": "BLOCKED",
       "priority": "P0",
       "blocked_by": [
         "US-008",
@@ -373,7 +373,7 @@
         "US-022",
         "US-023"
       ],
-      "started_at": null,
+      "started_at": "2026-12-13",
       "completed_at": null,
       "reviewed_at": null
     }
