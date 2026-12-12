@@ -196,6 +196,11 @@ pub struct AgentSnapshotEntry {
     pub program_status_capable: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub program_status_reported: bool,
+    #[serde(
+        default,
+        skip_serializing_if = "crate::pane_facts::PaneFacts::is_empty"
+    )]
+    pub facts: crate::pane_facts::PaneFacts,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub sandboxed: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

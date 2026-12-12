@@ -129,6 +129,11 @@ fn commands_of(job: &ForegroundJob) -> Vec<ForegroundCommand> {
         .collect()
 }
 
+#[cfg(unix)]
+pub(crate) fn process_stamp(pid: u32) -> Option<(u64, String)> {
+    platform::leader_stamp(pid)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ForegroundLeader {
     pub process_group: u32,

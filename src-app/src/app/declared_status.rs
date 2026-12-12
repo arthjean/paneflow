@@ -277,6 +277,48 @@ impl DeclaredWatch {
     }
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct PaneHostFacts {
+    declared_status: Option<paneflow_host::program_status::DeclaredStatus>,
+    program_status_reported: bool,
+    program_title: Option<String>,
+    pane_facts: paneflow_host::pane_facts::PaneFacts,
+}
+
+impl PaneHostFacts {
+    pub(crate) fn from_row(row: Option<&HostAgentRow>) -> Self {
+        row.map(|row| Self {
+            declared_status: row.declared_status.clone(),
+            program_status_reported: row.program_status_reported,
+            program_title: row.program_title.clone(),
+            pane_facts: row.pane_facts.clone(),
+        })
+        .unwrap_or_default()
+    }
+
+    fn of(terminal: &crate::terminal::TerminalState) -> Self {
+        Self {
+            declared_status: terminal.declared_status.clone(),
+            program_status_reported: terminal.program_status_reported,
+            program_title: terminal.program_title.clone(),
+            pane_facts: terminal.pane_facts.clone(),
+        }
+    }
+
+    fn shows_the_same(&self, other: &Self) -> bool {
+        self.declared_status == other.declared_status
+            && self.program_status_reported == other.program_status_reported
+            && self.pane_facts == other.pane_facts
+    }
+
+    pub(crate) fn apply(self, terminal: &mut crate::terminal::TerminalState) {
+        terminal.declared_status = self.declared_status;
+        terminal.program_status_reported = self.program_status_reported;
+        terminal.program_title = self.program_title;
+        terminal.pane_facts = self.pane_facts;
+    }
+}
+
 impl PaneFlowApp {
     pub(crate) fn refresh_declared_status(&mut self, cx: &mut Context<Self>) {
         let now = Instant::now();
@@ -291,9 +333,11 @@ impl PaneFlowApp {
                     let surface_id = terminal.read(cx).surface_id();
                     live.insert(surface_id);
                     let row = self.host_agents.row(&terminal.read(cx).terminal.session_id);
-                    let declared = row.and_then(|row| row.declared_status.clone());
-                    let reported = row.is_some_and(|row| row.program_status_reported);
-                    let state = declared.as_ref().and_then(DeclaredState::of);
+                    let published = PaneHostFacts::from_row(row);
+                    let state = published
+                        .declared_status
+                        .as_ref()
+                        .and_then(DeclaredState::of);
                     let agentless = !surface_has_agent(&self.workspaces[ws_idx], surface_id, row);
                     if let Some(kind) = self
                         .host_agents
@@ -306,14 +350,10 @@ impl PaneFlowApp {
                     {
                         attention.push((ws_idx, surface_id, terminal.clone()));
                     }
-                    if terminal.read(cx).terminal.declared_status != declared
-                        || terminal.read(cx).terminal.program_status_reported != reported
-                    {
-                        terminal.update(cx, |view, _| {
-                            view.terminal.declared_status = declared;
-                            view.terminal.program_status_reported = reported;
-                        });
-                        pane_changed = true;
+                    let held = PaneHostFacts::of(&terminal.read(cx).terminal);
+                    if held != published {
+                        pane_changed |= !held.shows_the_same(&published);
+                        terminal.update(cx, |view, _| published.apply(&mut view.terminal));
                     }
                 }
                 if pane_changed {
@@ -367,6 +407,25 @@ impl PaneFlowApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_program_title_alone_redraws_no_pane_and_a_new_record_does() {
+        let row = |title: &str, state: &str| {
+            crate::app::host_agents::row_from_snapshot(&serde_json::json!({
+                "session": paneflow_host::SessionId::new().to_string(),
+                "live": true,
+                "title": title,
+                "facts": {"program_records": [{"id": "", "state": state, "updated_at_ms": 1}]},
+            }))
+        };
+        let spinner = PaneHostFacts::from_row(row("\u{280b} tui", "working").as_ref());
+        let stepped = PaneHostFacts::from_row(row("\u{2819} tui", "working").as_ref());
+        let finished = PaneHostFacts::from_row(row("\u{2819} tui", "done").as_ref());
+
+        assert_ne!(spinner, stepped);
+        assert!(spinner.shows_the_same(&stepped));
+        assert!(!stepped.shows_the_same(&finished));
+    }
 
     fn status(state: &str) -> DeclaredStatus {
         DeclaredStatus {

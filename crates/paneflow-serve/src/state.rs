@@ -236,6 +236,7 @@ pub struct SessionEntry {
     pub declared_status: Option<DeclaredStatus>,
     pub program_status_capable: bool,
     pub program_status_reported: bool,
+    pub pane_facts: paneflow_host::pane_facts::PaneFacts,
     pub sandboxed: bool,
     pub sandbox_unix_scope: bool,
     pub observed_runtime: Option<RuntimeObservation>,
@@ -336,6 +337,7 @@ impl SessionEntry {
             declared_status: manifest.declared_status,
             program_status_capable: manifest.program_status_capable,
             program_status_reported: manifest.program_status_reported,
+            pane_facts: manifest.facts,
             sandboxed: false,
             sandbox_unix_scope: false,
             foreground_runtime: foreground_runtime_id(observed_runtime.as_ref()),
@@ -576,6 +578,7 @@ impl SessionEntry {
             "declared_status": self.declared_status,
             "program_status_capable": self.program_status_capable,
             "program_status_reported": self.program_status_reported,
+            "facts": self.pane_facts,
             "unread": self.unread,
             "core_protocol": self.core_protocol,
             "core_build_id": self.core_build_id,
@@ -875,6 +878,10 @@ impl WorkerState {
             let reported_before = held
                 .as_ref()
                 .is_some_and(|entry| entry.program_status_reported);
+            let pane_facts_before = held
+                .as_ref()
+                .map(|entry| entry.pane_facts.clone())
+                .unwrap_or_default();
             let facts_before = held.as_ref().map(|entry| entry.terminal.clone());
             let (facts_after, lifecycle) = TerminalFacts::from_core_row(raw, facts_before.as_ref());
             if let Some(before) = &facts_before {
@@ -890,6 +897,7 @@ impl WorkerState {
             if entry.declared_status != declared_before
                 || entry.program_status_capable != capable_before
                 || entry.program_status_reported != reported_before
+                || pane_facts_before != entry.pane_facts
             {
                 program_status_moved.insert(session.clone());
             }
@@ -939,6 +947,9 @@ impl WorkerState {
     }
 
     fn count_missed_turn(&mut self, session: &SessionId) {
+        if let Some(entry) = self.sessions.get_mut(session) {
+            entry.state_seq += 2;
+        }
         let now = now_ms();
         self.push_turn_signal(session, TurnInput::Working, now, 0);
         self.push_turn_signal(session, TurnInput::Settled, now, 0);
@@ -1195,6 +1206,7 @@ fn merge_core_row(session: SessionId, raw: &Value, held: Option<SessionEntry>) -
             .flatten(),
         program_status_capable: raw["program_status_capable"].as_bool().unwrap_or(false),
         program_status_reported: raw["program_status_reported"].as_bool().unwrap_or(false),
+        pane_facts: serde_json::from_value(raw["facts"].clone()).unwrap_or_default(),
         sandboxed: raw["sandboxed"].as_bool().unwrap_or(false),
         sandbox_unix_scope: raw["sandbox_unix_scope"].as_bool().unwrap_or(false),
         foreground_runtime: foreground_runtime_id(current_observation.as_ref()),
@@ -1288,6 +1300,7 @@ mod tests {
             declared_status: None,
             program_status_capable: false,
             program_status_reported: false,
+            facts: Default::default(),
             runtime: None,
             final_output: None,
             program_resume: Default::default(),
@@ -1663,6 +1676,46 @@ mod tests {
             Value::Null
         );
         assert!(!projections.is_empty(), "a removed record is announced too");
+    }
+
+    #[test]
+    fn pane_facts_are_relayed_whole_and_each_change_is_announced() {
+        let home = tempfile::tempdir().unwrap();
+        let session = SessionId::new();
+        let mut state = WorkerState::new(home.path());
+        state.apply_core_snapshot(&[core_row(&session)]);
+        let facts = json!({
+            "title_owner": {"pid": 4242, "name": "claude"},
+            "foreground": {"pid": 4243, "name": "node", "argv0": "node", "cwd": "/repo"},
+            "program_records": [
+                {"id": "build", "state": "blocked", "kind": "question", "msg": "compiling",
+                 "updated_at_ms": 1_797_000_000_001_u64, "owner_pid": 4242},
+            ],
+        });
+        let mut row = core_row(&session);
+        row["facts"] = facts.clone();
+
+        let announced = state.apply_core_session(&row);
+
+        assert_eq!(state.get(&session).unwrap().to_value()["facts"], facts);
+        assert_eq!(
+            announced
+                .iter()
+                .map(|projection| projection.session["facts"].clone())
+                .collect::<Vec<_>>(),
+            vec![facts.clone()],
+            "new facts reach the desktop without any agent"
+        );
+        assert!(
+            state.apply_core_session(&row).is_empty(),
+            "unchanged facts are not announced again"
+        );
+        row["facts"]["foreground"]["cwd"] = json!("/elsewhere");
+        assert_eq!(
+            state.apply_core_session(&row).len(),
+            1,
+            "a cwd change is announced"
+        );
     }
 
     #[test]
@@ -2304,12 +2357,18 @@ mod tests {
         row["declared_status"]["turns"] = json!(3);
         state.apply_core_snapshot(&[row.clone()]);
         let _ = state.drain_events();
+        let seq_before = state.get(&session).unwrap().state_seq;
 
         row["declared_status"]["turns"] = json!(4);
         row["declared_status"]["finished"] = json!(4);
         let projections = state.apply_core_session(&row);
 
         assert_eq!(notifications(&projections), [KIND_FINISHED]);
+        assert_eq!(
+            state.get(&session).unwrap().state_seq,
+            seq_before + 2,
+            "the missed turn went working then settled, which send --submit reads as a started turn"
+        );
         assert!(
             state_moves(&mut state)
                 .iter()

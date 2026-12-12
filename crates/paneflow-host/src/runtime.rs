@@ -96,7 +96,7 @@ pub struct CompletedRecord {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RuntimeNotice {
-    Title(String),
+    Title(String, Option<crate::pane_facts::ProcessRef>),
     WorkingDirectory(String),
     Exited(ExitOutcome),
     Unverified(String),
@@ -121,8 +121,11 @@ pub struct ViewportScan {
     pub cols: u16,
     pub rows: u16,
     pub title: Option<String>,
+    pub title_owner: Option<crate::pane_facts::ProcessRef>,
+    pub foreground: Option<crate::pane_facts::ProcessRef>,
     pub progress: Option<&'static str>,
     pub program_status: Option<ghostty::ProgramStatusReport>,
+    pub program_records: Vec<crate::pane_facts::ProgramRecord>,
     pub program_turns: u64,
     pub program_finished: u64,
     pub program_errors: u64,
@@ -867,6 +870,9 @@ struct Session {
     rows: u16,
     cell: CellSize,
     title: Option<String>,
+    title_owner: Option<crate::pane_facts::ProcessRef>,
+    owner_reader: crate::pane_facts::OwnerReader,
+    expired_for_foreground: Option<u32>,
     progress: Option<&'static str>,
     resume_origin: Option<crate::program_resume::PaneOrigin>,
     resume_unavailable: Option<String>,
@@ -1195,6 +1201,9 @@ fn start(
         rows: spec.rows,
         cell,
         title: None,
+        title_owner: None,
+        owner_reader: crate::pane_facts::OwnerReader::default(),
+        expired_for_foreground: None,
         progress: None,
         resume_origin,
         resume_unavailable,
@@ -1450,8 +1459,11 @@ impl Session {
                     }
                 }
                 ghostty::BackendEvent::Title(title) => {
+                    let title = crate::program_status::without_format_characters(&title);
+                    let owner = self.read_foreground_owner(crate::pane_facts::OwnerCause::Arrival);
                     self.title = Some(title.clone());
-                    (self.observer)(RuntimeNotice::Title(title));
+                    self.title_owner.clone_from(&owner);
+                    (self.observer)(RuntimeNotice::Title(title, owner));
                 }
                 ghostty::BackendEvent::WorkingDirectory(cwd) => {
                     (self.observer)(RuntimeNotice::WorkingDirectory(cwd));
@@ -1470,7 +1482,8 @@ impl Session {
                 ghostty::BackendEvent::Reset => {
                     self.progress = None;
                     self.title = None;
-                    (self.observer)(RuntimeNotice::Title(String::new()));
+                    self.title_owner = None;
+                    (self.observer)(RuntimeNotice::Title(String::new(), None));
                 }
                 ghostty::BackendEvent::ClipboardStore(_)
                 | ghostty::BackendEvent::DesktopNotification { .. } => {}
@@ -1500,14 +1513,84 @@ impl Session {
                 }
             }
         }
+        self.stamp_record_owners();
         if self.exit.is_some() {
-            self.release_finished_program();
+            self.release_in_progress();
         }
     }
 
-    fn release_finished_program(&mut self) {
+    fn read_foreground_owner(
+        &mut self,
+        cause: crate::pane_facts::OwnerCause,
+    ) -> Option<crate::pane_facts::ProcessRef> {
+        if self.exit.is_some() {
+            return None;
+        }
+        let key = self.foreground_key();
+        self.owner_reader.read(self.child_pid, key, cause)
+    }
+
+    #[cfg(unix)]
+    fn foreground_key(&self) -> crate::pane_facts::ForegroundKey {
+        self.foreground_process_group().map_or(
+            crate::pane_facts::ForegroundKey::Unknown,
+            crate::pane_facts::ForegroundKey::ProcessGroup,
+        )
+    }
+
+    #[cfg(windows)]
+    fn foreground_key(&self) -> crate::pane_facts::ForegroundKey {
+        self.shared
+            .pane_job()
+            .and_then(|job| job.process_counts().ok())
+            .map_or(
+                crate::pane_facts::ForegroundKey::Unknown,
+                |(started, running)| crate::pane_facts::ForegroundKey::PaneProcesses {
+                    started,
+                    running,
+                },
+            )
+    }
+
+    #[cfg(not(any(unix, windows)))]
+    fn foreground_key(&self) -> crate::pane_facts::ForegroundKey {
+        crate::pane_facts::ForegroundKey::Unknown
+    }
+
+    fn stamp_record_owners(&mut self) {
+        let unstamped = self
+            .terminal
+            .as_ref()
+            .is_some_and(|terminal| terminal.program_status().has_unstamped_owner());
+        if !unstamped {
+            return;
+        }
+        let owner = self
+            .read_foreground_owner(crate::pane_facts::OwnerCause::Arrival)
+            .map(|owner| owner.pid);
         if let Some(terminal) = self.terminal.as_mut() {
-            terminal.program_status_mut().release_finished_program();
+            terminal.program_status_mut().stamp_owner(owner);
+        }
+    }
+
+    fn expire_for_foreground(&mut self, foreground: Option<&crate::pane_facts::ProcessRef>) {
+        let Some(foreground) = foreground else {
+            return;
+        };
+        if self.expired_for_foreground == Some(foreground.pid) {
+            return;
+        }
+        self.expired_for_foreground = Some(foreground.pid);
+        if let Some(terminal) = self.terminal.as_mut() {
+            terminal
+                .program_status_mut()
+                .release_in_progress_not_owned_by(foreground.pid);
+        }
+    }
+
+    fn release_in_progress(&mut self) {
+        if let Some(terminal) = self.terminal.as_mut() {
+            terminal.program_status_mut().release_in_progress();
         }
     }
 
@@ -1569,7 +1652,7 @@ impl Session {
                     .map_err(|e| RuntimeError::Engine(e.to_string()));
                 let _ = reply.send(usage);
             }
-            Command::Input(bytes, origin, reply) => {
+            Command::Input(bytes, _origin, reply) => {
                 let typed = is_user_input(&bytes);
                 let result = if self.exit.is_some() || self.writer.is_none() {
                     Err(RuntimeError::NotLive)
@@ -1581,11 +1664,6 @@ impl Session {
                     self.shared
                         .input_at_ms
                         .store(crate::manifest::now_ms(), Ordering::Release);
-                    if origin == InputOrigin::Typed
-                        && let Some(terminal) = self.terminal.as_mut()
-                    {
-                        terminal.program_status_mut().acknowledge_input();
-                    }
                 }
                 let _ = reply.send(result);
             }
@@ -1621,7 +1699,12 @@ impl Session {
     }
 
     fn viewport_scan(&mut self) -> Result<ViewportScan, RuntimeError> {
+        if self.terminal.is_none() {
+            return Err(RuntimeError::NotLive);
+        }
         let foreground_process_group = self.foreground_process_group();
+        let foreground = self.read_foreground_owner(crate::pane_facts::OwnerCause::Scan);
+        self.expire_for_foreground(foreground.as_ref());
         let Some(terminal) = self.terminal.as_ref() else {
             return Err(RuntimeError::NotLive);
         };
@@ -1631,8 +1714,11 @@ impl Session {
             cols: self.cols,
             rows: self.rows,
             title: self.title.clone(),
+            title_owner: self.title_owner.clone(),
+            foreground,
             progress: self.progress.filter(|_| !records.has_reported()),
             program_status: records.published(),
+            program_records: crate::pane_facts::records_of(records.records()),
             program_turns: records.turns(),
             program_finished: records.finished(),
             program_errors: records.errors(),
@@ -1810,7 +1896,7 @@ impl Session {
         #[cfg(target_os = "macos")]
         self.process_tree.root_reaped();
         self.exit = Some(outcome.clone());
-        self.release_finished_program();
+        self.release_in_progress();
         if self.descendants_unresolved == 0 {
             self.shared.set_unverified(None);
         } else {
@@ -2232,7 +2318,7 @@ mod tests {
         let titles = Arc::new(Mutex::new(Vec::new()));
         let sink = Arc::clone(&titles);
         let observer: RuntimeObserver = Arc::new(move |notice| {
-            if let RuntimeNotice::Title(title) = notice {
+            if let RuntimeNotice::Title(title, _) = notice {
                 sink.lock().unwrap().push(title);
             }
         });
@@ -2900,13 +2986,14 @@ mod tests {
 
     fn finished_states() -> Vec<(String, ghostty::ProgramStatusState)> {
         vec![
+            ("c".into(), ghostty::ProgramStatusState::Idle),
             ("d".into(), ghostty::ProgramStatusState::Done),
             ("e".into(), ghostty::ProgramStatusState::Error),
         ]
     }
 
     #[test]
-    fn a_program_exit_releases_working_blocked_and_idle_but_keeps_done_and_error() {
+    fn a_program_exit_releases_working_and_blocked_but_keeps_idle_done_and_error() {
         let (mut session, _messages, _replies) = status_session();
         session.feed(EVERY_DECLARED_STATE);
         assert_eq!(session.records().len(), 5);
@@ -2920,7 +3007,7 @@ mod tests {
     }
 
     #[test]
-    fn a_prompt_start_releases_working_blocked_and_idle_but_keeps_done_and_error() {
+    fn a_prompt_start_releases_working_and_blocked_but_keeps_idle_done_and_error() {
         let (mut session, _messages, _replies) = status_session();
         session.feed(EVERY_DECLARED_STATE);
 
@@ -2931,25 +3018,20 @@ mod tests {
         assert_eq!(
             record_states(&session),
             finished_states(),
-            "done and error outlive every later prompt until they are seen"
+            "idle, done and error outlive every later prompt"
         );
     }
 
     #[test]
-    fn a_typed_keystroke_marks_done_and_error_as_seen() {
+    fn a_typed_keystroke_leaves_every_record_unchanged() {
         let (mut session, _messages, replies) = status_session();
         session.feed(EVERY_DECLARED_STATE);
+        let before = record_states(&session);
 
         deliver(&mut session, b"l", InputOrigin::Typed);
 
-        assert_eq!(
-            record_states(&session),
-            vec![
-                ("a".into(), ghostty::ProgramStatusState::Working),
-                ("b".into(), ghostty::ProgramStatusState::Blocked),
-                ("c".into(), ghostty::ProgramStatusState::Idle),
-            ]
-        );
+        assert_eq!(record_states(&session), before);
+        assert_eq!(before.len(), 5);
         assert_eq!(replies.try_iter().collect::<Vec<_>>(), [b"l".to_vec()]);
     }
 
@@ -2982,11 +3064,67 @@ mod tests {
     const TITLED_WORKING_PROGRAM: &[u8] =
         b"\x1b]2;vim notes.md\x07\x1b]9;4;3\x07\x1b]7501;state=working\x1b\\";
 
+    type OwnedTitles = Arc<Mutex<Vec<(String, Option<crate::pane_facts::ProcessRef>)>>>;
+
+    fn observed_owned_titles() -> (RuntimeObserver, OwnedTitles) {
+        let titles: OwnedTitles = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&titles);
+        let observer: RuntimeObserver = Arc::new(move |notice| {
+            if let RuntimeNotice::Title(title, owner) = notice {
+                sink.lock().unwrap().push((title, owner));
+            }
+        });
+        (observer, titles)
+    }
+
+    #[test]
+    fn a_title_of_only_format_characters_is_reported_empty() {
+        let (observer, titles) = observed_owned_titles();
+        let (mut session, _messages, _replies) = status_session_observed(observer);
+
+        session.feed("\x1b]2;\u{200D}\u{2060}\u{FEFF}\x07".as_bytes());
+
+        assert_eq!(
+            titles
+                .lock()
+                .unwrap()
+                .last()
+                .map(|(title, _)| title.clone()),
+            Some(String::new())
+        );
+        assert_eq!(
+            session.viewport_scan().expect("scan").title.as_deref(),
+            Some("")
+        );
+    }
+
+    #[test]
+    fn a_title_whose_foreground_process_cannot_be_read_carries_no_owner() {
+        let (observer, titles) = observed_owned_titles();
+        let (mut session, _messages, _replies) = status_session_observed(observer);
+        session.record_exit(ExitOutcome {
+            code: 0,
+            signal: None,
+        });
+
+        session.feed(b"\x1b]2;left behind\x07\x1b]7501;state=done\x1b\\");
+
+        assert_eq!(
+            titles.lock().unwrap().last().cloned(),
+            Some(("left behind".to_string(), None))
+        );
+        let scan = session.viewport_scan().expect("scan");
+        assert_eq!(scan.title_owner, None);
+        assert_eq!(scan.foreground, None);
+        assert_eq!(scan.program_records.len(), 1);
+        assert_eq!(scan.program_records[0].owner_pid, None);
+    }
+
     fn observed_titles() -> (RuntimeObserver, Arc<Mutex<Vec<String>>>) {
         let titles = Arc::new(Mutex::new(Vec::new()));
         let sink = Arc::clone(&titles);
         let observer: RuntimeObserver = Arc::new(move |notice| {
-            if let RuntimeNotice::Title(title) = notice {
+            if let RuntimeNotice::Title(title, _) = notice {
                 sink.lock().unwrap().push(title);
             }
         });

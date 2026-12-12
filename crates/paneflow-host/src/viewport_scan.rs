@@ -7,6 +7,7 @@ use paneflow_terminal_ghostty::ProgramStatusReport;
 
 use crate::host::{ScanTarget, SessionHost};
 use crate::manifest::HostedSessionRuntime;
+use crate::pane_facts::{ForegroundProcess, PaneFacts, ProcessRef};
 use crate::process::ProcessIdentity;
 use crate::program_status::{DeclaredStatus, ReportCounts};
 use crate::runtime::ViewportScan;
@@ -18,19 +19,21 @@ pub const VIEWPORT_SCAN_INTERVAL: Duration = Duration::from_millis(500);
 
 const VIEWPORT_SCAN_BUDGET: Duration = Duration::from_millis(250);
 const OBSERVATION_SETTLE: Duration = Duration::from_millis(1_500);
+pub const FACTS_REFRESH: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Default)]
 pub struct ViewportTracker {
     declared_status: Option<DeclaredStatus>,
     program_status_capable: bool,
     program_status_reported: bool,
-    scanned_input_at_ms: Option<u64>,
+    facts: PaneFacts,
     scanned_resets: u64,
     observation: Option<RuntimeObservation>,
     foreground: ForegroundCache,
     scanned_output_end: Option<u64>,
     terminal_signals: Option<[Option<u64>; 3]>,
     observation_settles_at: Option<Instant>,
+    facts_read_at: Option<Instant>,
     detected_commands: Vec<(u32, u64)>,
 }
 
@@ -118,6 +121,15 @@ impl ViewportTracker {
         self.observation_settles_at.is_some_and(|at| now >= at)
     }
 
+    pub fn facts_refresh_due(&self, now: Instant) -> bool {
+        self.facts_read_at
+            .is_none_or(|read_at| now.saturating_duration_since(read_at) >= FACTS_REFRESH)
+    }
+
+    pub fn record_facts_read(&mut self, now: Instant) {
+        self.facts_read_at = Some(now);
+    }
+
     pub fn schedule_observation_settle(&mut self, output_moved: bool, now: Instant) {
         self.observation_settles_at =
             (output_moved && self.observation.is_none()).then(|| now + OBSERVATION_SETTLE);
@@ -127,18 +139,36 @@ impl ViewportTracker {
         self.scanned_output_end = Some(output_end);
     }
 
-    pub fn declared_rescan_due(&self, input_at_ms: Option<u64>, resets: u64) -> bool {
-        let awaits_acknowledgement = self
-            .declared_status
-            .as_ref()
-            .is_some_and(DeclaredStatus::awaits_acknowledgement);
+    pub fn declared_rescan_due(&self, resets: u64) -> bool {
         self.scanned_resets != resets
-            || (awaits_acknowledgement && self.scanned_input_at_ms != input_at_ms)
     }
 
-    pub fn record_scanned_terminal(&mut self, input_at_ms: Option<u64>, resets: u64) {
-        self.scanned_input_at_ms = input_at_ms;
+    pub fn record_scanned_terminal(&mut self, resets: u64) {
         self.scanned_resets = resets;
+    }
+
+    pub fn describe_foreground(&self, owner: Option<&ProcessRef>) -> Option<ForegroundProcess> {
+        let owner = owner?;
+        let held = self
+            .facts
+            .foreground
+            .as_ref()
+            .filter(|held| held.pid == owner.pid && held.name == owner.name);
+        Some(match held {
+            Some(held) => ForegroundProcess {
+                cwd: crate::owner_facts::cwd(owner.pid),
+                ..held.clone()
+            },
+            None => ForegroundProcess::read(owner),
+        })
+    }
+
+    pub fn record_facts(&mut self, facts: &PaneFacts) -> bool {
+        if self.facts == *facts {
+            return false;
+        }
+        self.facts.clone_from(facts);
+        true
     }
 
     pub fn observe(
@@ -281,13 +311,13 @@ fn scan_target(
     key: TrackerKey,
 ) -> bool {
     let output_end = target.runtime.stream().end_offset();
-    let input_at_ms = target.runtime.input_at_ms();
     let resets = target.runtime.resets();
     let now = Instant::now();
     if trackers.get(&key).is_some_and(|tracker| {
         !tracker.scan_due(output_end)
-            && !tracker.declared_rescan_due(input_at_ms, resets)
+            && !tracker.declared_rescan_due(resets)
             && !tracker.observation_settle_due(now)
+            && !tracker.facts_refresh_due(now)
     }) {
         return false;
     }
@@ -306,13 +336,21 @@ fn scan_target(
         host.detect_foreground_programs(target, &commands);
     }
     let edges = tracker.observe(ScreenView::of(&scan), observation);
+    let facts = PaneFacts {
+        title_owner: scan.title_owner.clone(),
+        foreground: tracker.describe_foreground(scan.foreground.as_ref()),
+        program_records: scan.program_records.clone(),
+    };
+    let facts_moved = tracker.record_facts(&facts);
+    tracker.record_facts_read(now);
     tracker.schedule_observation_settle(output_moved, now);
     tracker.record_scanned_output(output_end);
-    tracker.record_scanned_terminal(input_at_ms, resets);
-    if !edges.write_due {
+    tracker.record_scanned_terminal(resets);
+    if !edges.write_due && !facts_moved {
         return false;
     }
     host.commit_scan(target, |record| {
+        record.facts = facts;
         record.declared_status = edges.declared_status;
         record.program_status_capable = edges.program_status_capable;
         record.program_status_reported = edges.program_status_reported;
@@ -470,42 +508,104 @@ mod tests {
     }
 
     #[test]
-    fn a_held_done_or_error_is_rescanned_after_a_keystroke_without_output() {
-        let mut tracker = ViewportTracker::default();
-        tracker.record_scanned_terminal(Some(10), 0);
-        assert!(
-            !tracker.declared_rescan_due(Some(20), 0),
-            "nothing to acknowledge"
-        );
-
-        let working = declared(ProgramStatusState::Working, "");
-        observe_declared(&mut tracker, Some(&working));
-        assert!(
-            !tracker.declared_rescan_due(Some(20), 0),
-            "a keystroke never releases working"
-        );
-
-        for state in [ProgramStatusState::Done, ProgramStatusState::Error] {
-            let finished = declared(state, "");
-            observe_declared(&mut tracker, Some(&finished));
-            tracker.record_scanned_terminal(Some(10), 0);
-            assert!(!tracker.declared_rescan_due(Some(10), 0), "{state:?}");
-            assert!(tracker.declared_rescan_due(Some(20), 0), "{state:?}");
-            tracker.record_scanned_terminal(Some(20), 0);
-            assert!(!tracker.declared_rescan_due(Some(20), 0), "{state:?}");
-        }
-    }
-
-    #[test]
     fn a_manual_reset_rescans_whatever_the_declared_state() {
         let mut tracker = ViewportTracker::default();
         let blocked = declared(ProgramStatusState::Blocked, "Apply?");
         observe_declared(&mut tracker, Some(&blocked));
-        tracker.record_scanned_terminal(None, 0);
-        assert!(!tracker.declared_rescan_due(None, 0));
-        assert!(tracker.declared_rescan_due(None, 1));
-        tracker.record_scanned_terminal(None, 1);
-        assert!(!tracker.declared_rescan_due(None, 1));
+        tracker.record_scanned_terminal(0);
+        assert!(!tracker.declared_rescan_due(0));
+        assert!(tracker.declared_rescan_due(1));
+        tracker.record_scanned_terminal(1);
+        assert!(!tracker.declared_rescan_due(1));
+    }
+
+    fn foreground(pid: u32, name: &str, cwd: &str) -> PaneFacts {
+        PaneFacts {
+            foreground: Some(ForegroundProcess {
+                pid,
+                name: name.to_string(),
+                argv0: Some(name.to_string()),
+                cwd: Some(cwd.to_string()),
+            }),
+            ..PaneFacts::default()
+        }
+    }
+
+    #[test]
+    fn facts_are_read_again_a_second_after_the_last_read_even_without_output() {
+        let mut tracker = ViewportTracker::default();
+        let read = Instant::now();
+        assert!(
+            tracker.facts_refresh_due(read),
+            "a new pane is read at once"
+        );
+
+        tracker.record_facts_read(read);
+
+        assert!(!tracker.facts_refresh_due(read + FACTS_REFRESH / 2));
+        assert!(tracker.facts_refresh_due(read + FACTS_REFRESH));
+    }
+
+    #[test]
+    fn unchanged_facts_are_not_published_again_and_each_change_is() {
+        let mut tracker = ViewportTracker::default();
+        assert!(!tracker.record_facts(&PaneFacts::default()));
+        assert!(tracker.record_facts(&foreground(10, "pwsh", "/a")));
+        assert!(
+            !tracker.record_facts(&foreground(10, "pwsh", "/a")),
+            "a second scan without a change publishes nothing"
+        );
+        assert!(
+            tracker.record_facts(&foreground(10, "pwsh", "/b")),
+            "a cd in the foreground process is a change"
+        );
+        assert!(
+            tracker.record_facts(&foreground(11, "node", "/b")),
+            "a new foreground process is a change"
+        );
+    }
+
+    #[test]
+    fn the_current_process_is_described_with_its_argv0_and_its_cwd() {
+        let tracker = ViewportTracker::default();
+        let owner = ProcessRef {
+            pid: std::process::id(),
+            name: "harness".to_string(),
+        };
+
+        let described = tracker
+            .describe_foreground(Some(&owner))
+            .expect("a foreground");
+
+        assert_eq!(described.pid, owner.pid);
+        assert_eq!(described.name, "harness");
+        assert!(described.argv0.is_some());
+        let cwd = std::env::current_dir().expect("cwd");
+        assert_eq!(described.cwd.map(std::path::PathBuf::from), Some(cwd));
+        assert_eq!(tracker.describe_foreground(None), None);
+    }
+
+    #[test]
+    fn a_process_whose_argv_cannot_be_read_is_published_with_its_name_alone() {
+        let tracker = ViewportTracker::default();
+        let mut exited = std::process::Command::new(std::env::current_exe().expect("harness"))
+            .args(["--exact", "no_such_test", "--list"])
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .expect("the harness spawns");
+        let pid = exited.id();
+        exited.wait().expect("the harness exits");
+        let owner = ProcessRef {
+            pid,
+            name: "system".to_string(),
+        };
+
+        let described = tracker
+            .describe_foreground(Some(&owner))
+            .expect("a foreground");
+
+        assert_eq!(described.name, "system");
+        assert_eq!(described.argv0, None);
     }
 
     fn claude_observation() -> RuntimeObservation {

@@ -69,6 +69,8 @@ pub(crate) struct HostAgentRow {
     pub(crate) declared_status: Option<paneflow_host::program_status::DeclaredStatus>,
     pub(crate) program_status_capable: bool,
     pub(crate) program_status_reported: bool,
+    pub(crate) program_title: Option<String>,
+    pub(crate) pane_facts: paneflow_host::pane_facts::PaneFacts,
 }
 
 #[derive(Default)]
@@ -111,7 +113,7 @@ impl HostAgentView {
             .filter_map(row_from_snapshot)
             .map(|row| (row.session.clone(), row))
             .collect();
-        let changed = self.rows != rows
+        let changed = !rows_show_the_same(&self.rows, &rows)
             || self.capabilities != capabilities
             || !self.connected
             || !self.bootstrapped
@@ -171,13 +173,38 @@ fn event_keeps_row(frame: &Value) -> bool {
     [frame.get("agent"), frame.get("declared_status")]
         .into_iter()
         .any(|field| field.is_some_and(|value| !value.is_null()))
+        || frame
+            .get("facts")
+            .and_then(Value::as_object)
+            .is_some_and(|facts| !facts.is_empty())
+}
+
+impl HostAgentRow {
+    fn shows_the_same(&self, other: &Self) -> bool {
+        let mut other = other.clone();
+        other.program_title.clone_from(&self.program_title);
+        *self == other
+    }
+}
+
+fn rows_show_the_same(
+    held: &BTreeMap<SessionId, HostAgentRow>,
+    next: &BTreeMap<SessionId, HostAgentRow>,
+) -> bool {
+    held.len() == next.len()
+        && held
+            .iter()
+            .zip(next)
+            .all(|((held_session, held), (next_session, next))| {
+                held_session == next_session && held.shows_the_same(next)
+            })
 }
 
 pub(crate) fn host_observed_agent(row: Option<&HostAgentRow>) -> Option<TerminalAgent> {
     row.filter(|row| row.live).and_then(|row| row.runtime)
 }
 
-fn row_from_event(session: &SessionId, frame: &Value) -> Option<HostAgentRow> {
+pub(crate) fn row_from_event(session: &SessionId, frame: &Value) -> Option<HostAgentRow> {
     row_from_snapshot(&json!({
         "session": session.to_string(),
         "live": true,
@@ -188,6 +215,8 @@ fn row_from_event(session: &SessionId, frame: &Value) -> Option<HostAgentRow> {
         "declared_status": frame.get("declared_status").cloned().unwrap_or(Value::Null),
         "program_status_capable": frame.get("program_status_capable").cloned().unwrap_or(Value::Null),
         "program_status_reported": frame.get("program_status_reported").cloned().unwrap_or(Value::Null),
+        "title": frame.get("title").cloned().unwrap_or(Value::Null),
+        "facts": frame.get("facts").cloned().unwrap_or(Value::Null),
     }))
 }
 
@@ -280,6 +309,15 @@ pub(crate) fn row_from_snapshot(entry: &Value) -> Option<HostAgentRow> {
         program_status_reported: entry
             .get("program_status_reported")
             .and_then(Value::as_bool)
+            .unwrap_or_default(),
+        program_title: entry
+            .get("title")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        pane_facts: entry
+            .get("facts")
+            .cloned()
+            .and_then(|facts| serde_json::from_value(facts).ok())
             .unwrap_or_default(),
     })
 }
@@ -1013,15 +1051,27 @@ mod tests {
     fn a_snapshot_that_changes_only_what_no_row_reads_changes_nothing_shown() {
         let session = SessionId::new();
         let capabilities = vec!["agent.follow".to_string()];
-        let entry = |title: &str, status: &str| json!({"session": session.to_string(), "live": true, "title": title, "status": status});
+        let entry = |updated_at_ms: u64, status: &str| json!({"session": session.to_string(), "live": true, "updated_at_ms": updated_at_ms, "status": status});
+        let titled = |title: &str| json!({"session": session.to_string(), "live": true, "updated_at_ms": 2, "status": "busy", "title": title});
         let mut view = HostAgentView::default();
-        assert!(view.replace_snapshot(&[entry("a", "busy")], capabilities.clone()));
-        assert!(!view.replace_snapshot(&[entry("b", "busy")], capabilities.clone()));
+        assert!(view.replace_snapshot(&[entry(1, "busy")], capabilities.clone()));
+        assert!(!view.replace_snapshot(&[entry(2, "busy")], capabilities.clone()));
+        assert!(
+            !view.replace_snapshot(&[titled("\u{280b} tui fixture")], capabilities.clone()),
+            "a program title is shown nowhere yet, so a spinner title wakes nothing"
+        );
+        assert!(!view.replace_snapshot(&[titled("\u{2819} tui fixture")], capabilities.clone()));
+        assert_eq!(
+            view.row(&session)
+                .and_then(|row| row.program_title.as_deref()),
+            Some("\u{2819} tui fixture"),
+            "the row still holds the latest title for surface.list"
+        );
         assert!(view.replace_snapshot(&[], capabilities.clone()));
-        assert!(view.replace_snapshot(&[entry("b", "busy")], vec![]));
+        assert!(view.replace_snapshot(&[entry(2, "busy")], vec![]));
         view.connected = false;
         view.disconnect_reason = Some("worker restarted".to_string());
-        assert!(view.replace_snapshot(&[entry("b", "busy")], vec![]));
+        assert!(view.replace_snapshot(&[entry(2, "busy")], vec![]));
         assert!(view.connected && view.disconnect_reason.is_none());
     }
 

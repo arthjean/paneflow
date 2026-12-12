@@ -602,6 +602,7 @@ impl Worker {
             "declared_status": session["declared_status"],
             "program_status_capable": session["program_status_capable"],
             "program_status_reported": session["program_status_reported"],
+            "facts": session["facts"],
             "updated_at_ms": session["updated_at_ms"],
             "notify": projection
                 .notification

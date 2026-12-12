@@ -143,6 +143,11 @@ pub struct SessionManifest {
     pub program_status_capable: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub program_status_reported: bool,
+    #[serde(
+        default,
+        skip_serializing_if = "crate::pane_facts::PaneFacts::is_empty"
+    )]
+    pub facts: crate::pane_facts::PaneFacts,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtime: Option<HostedSessionRuntime>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -452,6 +457,7 @@ mod tests {
             declared_status: None,
             program_status_capable: false,
             program_status_reported: false,
+            facts: Default::default(),
             runtime: None,
             final_output: None,
             program_resume: Default::default(),

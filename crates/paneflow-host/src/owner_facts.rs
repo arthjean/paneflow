@@ -28,6 +28,10 @@ pub fn read(pid: u32, parents: Fact<Vec<ParentKind>>) -> OwnerFacts {
     }
 }
 
+pub fn cwd(pid: u32) -> Option<String> {
+    os::cwd(pid)
+}
+
 pub fn user(pid: u32) -> Fact<String> {
     os::user(pid).into()
 }

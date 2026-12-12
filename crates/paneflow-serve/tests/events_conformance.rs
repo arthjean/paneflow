@@ -201,6 +201,15 @@ fn osc_command(osc: &str) -> String {
     return format!("printf '\\033]{osc}\\007'\n");
 }
 
+fn declare_command(state: &str) -> String {
+    #[cfg(windows)]
+    return format!(
+        "start /b powershell -NoProfile -Command \"[Console]::Write([char]27 + ']7501;state={state}' + [char]7); Start-Sleep 120\"\r\n"
+    );
+    #[cfg(unix)]
+    return osc_command(&format!("7501;state={state}"));
+}
+
 fn exit_command(code: i32) -> String {
     #[cfg(windows)]
     return format!("exit {code}\r\n");
@@ -421,11 +430,7 @@ fn case_agent_state_changed_from_the_reducer(
         )
         .expect("the core accepts the opening hook");
     owner
-        .input(
-            &session,
-            generation,
-            osc_command("7501;state=working").as_bytes(),
-        )
+        .input(&session, generation, declare_command("working").as_bytes())
         .expect("the declaration reaches the PTY");
     let busy = first.until(|event| {
         event["type"] == "agent.state_changed" && event["session"] == session.to_string()
@@ -434,11 +439,7 @@ fn case_agent_state_changed_from_the_reducer(
     assert_eq!(busy["data"]["previous"], "idle");
     assert_eq!(busy["data"]["state"], "busy");
     owner
-        .input(
-            &session,
-            generation,
-            osc_command("7501;state=done").as_bytes(),
-        )
+        .input(&session, generation, declare_command("done").as_bytes())
         .expect("the completion reaches the PTY");
     let idle = first.until(|event| {
         event["type"] == "agent.state_changed" && event["session"] == session.to_string()

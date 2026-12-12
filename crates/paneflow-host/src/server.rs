@@ -2950,7 +2950,7 @@ mod tests {
     const DECLARE_DONE_COMMAND: &[u8] = b"powershell -NoProfile -Command \"[Console]::Write([char]27 + ']7501;state=done:id=build' + [char]7); 'DECLARED_' + 'DONE'\"\r\n";
 
     #[test]
-    fn only_a_keystroke_from_the_attached_window_marks_a_declared_done_as_seen() {
+    fn no_input_of_any_origin_removes_a_declared_done() {
         let (_home, host, server) = start();
         let hello = ClientHello::local("paneflow-host-test");
         let mut client = HostClient::connect(server.endpoint(), &hello).unwrap();
@@ -2989,7 +2989,7 @@ mod tests {
         );
 
         client.input(&session, generation, b" ").unwrap();
-        assert_eq!(declared(), None, "a keystroke marks the record as seen");
+        assert_eq!(declared(), done, "a keystroke leaves the record done");
 
         host.stop(&session, None).unwrap();
         server.stop().unwrap();

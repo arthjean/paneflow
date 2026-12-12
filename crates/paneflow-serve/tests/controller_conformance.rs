@@ -79,7 +79,7 @@ fn next_event_with_status(stream: &mut FollowSession, status: &str) -> Value {
 fn declare_command(state: &str) -> String {
     #[cfg(windows)]
     return format!(
-        "powershell -NoProfile -Command \"[Console]::Write([char]27 + ']7501;state={state}' + [char]7)\"\r\n"
+        "start /b powershell -NoProfile -Command \"[Console]::Write([char]27 + ']7501;state={state}' + [char]7); Start-Sleep 120\"\r\n"
     );
     #[cfg(unix)]
     return format!("printf '\\033]7501;state={state}\\007'\n");

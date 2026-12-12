@@ -38,7 +38,7 @@ fn delayed_marker_command(marker: &str) -> String {
 fn declare_command(state: &str) -> String {
     #[cfg(windows)]
     return format!(
-        "powershell -NoProfile -Command \"[Console]::Write([char]27 + ']7501;state={state}' + [char]7)\"\r\n"
+        "start /b powershell -NoProfile -Command \"[Console]::Write([char]27 + ']7501;state={state}' + [char]7); Start-Sleep 120\"\r\n"
     );
     #[cfg(unix)]
     return format!("printf '\\033]7501;state={state}\\007'\n");
@@ -67,6 +67,21 @@ fn next_projected_event(follower: &mut HostControl) -> Value {
         }
     }
     panic!("no projected event arrived on the worker follow stream");
+}
+
+fn next_hook_frame(
+    follower: &mut HostControl,
+    session: &paneflow_config::schema::SessionId,
+    kind: &str,
+) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while Instant::now() < deadline {
+        let frame = next_projected_event(follower);
+        if frame["session"] == session.to_string() && frame["kind"] == kind {
+            return frame;
+        }
+    }
+    panic!("the session never projected its {kind} hook");
 }
 
 fn next_projected_status(
@@ -262,7 +277,7 @@ fn the_worker_owns_the_home_reduces_for_controllers_and_rebuilds_after_a_restart
             }),
         )
         .expect("the late session hook reaches the core");
-    let late_projected = next_projected_event(&mut follower);
+    let late_projected = next_hook_frame(&mut follower, &late_session, "ai.prompt_submit");
     assert_eq!(
         late_projected["session"],
         late_session.to_string(),
@@ -291,7 +306,7 @@ fn the_worker_owns_the_home_reduces_for_controllers_and_rebuilds_after_a_restart
         )
         .expect("the core accepts the hook frame");
 
-    let projected = next_projected_event(&mut follower);
+    let projected = next_hook_frame(&mut follower, &session, "ai.prompt_submit");
     assert_eq!(
         projected["session"],
         session.to_string(),
@@ -333,7 +348,7 @@ fn the_worker_owns_the_home_reduces_for_controllers_and_rebuilds_after_a_restart
             }),
         )
         .expect("the core accepts the stop frame");
-    let stopped = next_projected_event(&mut follower);
+    let stopped = next_hook_frame(&mut follower, &session, "ai.stop");
     assert_eq!(
         stopped["status"], "busy",
         "a stop hook leaves the declared state alone: {stopped}"
@@ -619,7 +634,7 @@ fn start_ping_named(dir: &std::path::Path, executable: &str) -> String {
 #[cfg(windows)]
 fn agy_reports(state: &str) -> String {
     format!(
-        "powershell -NoProfile -Command \"[Console]::Write([char]27 + ']7501;state={state}' + [char]27 + [char]92)\"\r\n"
+        "start /b powershell -NoProfile -Command \"[Console]::Write([char]27 + ']7501;state={state}' + [char]27 + [char]92); Start-Sleep 120\"\r\n"
     )
 }
 

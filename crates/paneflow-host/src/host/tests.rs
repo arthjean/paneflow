@@ -342,6 +342,7 @@ fn finished_manifest(
         declared_status: None,
         program_status_capable: false,
         program_status_reported: false,
+        facts: Default::default(),
         runtime: None,
         final_output: None,
         program_resume: Default::default(),
@@ -391,6 +392,7 @@ fn summary_at(workspace: Option<&WorkspaceId>, live: bool, updated_at_ms: u64) -
             declared_status: None,
             program_status_capable: false,
             program_status_reported: false,
+            facts: Default::default(),
             runtime: None,
             final_output: None,
             program_resume: Default::default(),
@@ -672,7 +674,7 @@ const DECLARE_BLOCKED_COMMAND: &[u8] =
     b"printf '\\033]7501;state=blocked:kind=question:app=terraform\\007'\r\n";
 
 #[cfg(windows)]
-const DECLARE_BLOCKED_COMMAND: &[u8] = b"powershell -NoProfile -Command \"[Console]::Write([char]27 + ']7501;state=blocked:kind=question:app=terraform' + [char]7)\"\r\n";
+const DECLARE_BLOCKED_COMMAND: &[u8] = b"start /b powershell -NoProfile -Command \"[Console]::Write([char]27 + ']7501;state=blocked:kind=question:app=terraform' + [char]7); Start-Sleep 120\"\r\n";
 
 #[cfg(unix)]
 const QUERY_PROGRAM_STATUS_COMMAND: &[u8] = b"printf '\\033]7501;?\\007'; sleep 30\r\n";
@@ -1419,6 +1421,7 @@ fn unverified_record(host: &SessionHost, reason: &str) -> SessionId {
         declared_status: None,
         program_status_capable: false,
         program_status_reported: false,
+        facts: Default::default(),
         runtime: None,
         final_output: None,
         program_resume: Default::default(),
@@ -1749,6 +1752,7 @@ fn unlaunched_record(host: &SessionHost, session: &SessionId) -> SessionRecord {
         declared_status: None,
         program_status_capable: false,
         program_status_reported: false,
+        facts: Default::default(),
         runtime: None,
         final_output: None,
         program_resume: Default::default(),

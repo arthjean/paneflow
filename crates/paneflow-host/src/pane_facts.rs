@@ -1,0 +1,509 @@
+use std::time::{Duration, Instant};
+
+use paneflow_terminal_ghostty::program_status::ProgramStatusRecord;
+use serde::{Deserialize, Serialize};
+
+pub const OWNER_READ_REUSE: Duration = Duration::from_millis(100);
+pub const LEADER_REREAD_FLOOR: Duration = Duration::from_millis(20);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProcessRef {
+    pub pid: u32,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ForegroundProcess {
+    pub pid: u32,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub argv0: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+}
+
+impl ForegroundProcess {
+    pub fn read(owner: &ProcessRef) -> Self {
+        Self {
+            pid: owner.pid,
+            name: owner.name.clone(),
+            argv0: crate::process::process_argv(owner.pid)
+                .and_then(|argv| argv.into_iter().next())
+                .filter(|argv0| !argv0.is_empty()),
+            cwd: crate::owner_facts::cwd(owner.pid),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProgramRecord {
+    pub id: String,
+    pub state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<u8>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub app: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub title: String,
+    #[serde(default, rename = "msg", skip_serializing_if = "String::is_empty")]
+    pub message: String,
+    pub updated_at_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_pid: Option<u32>,
+}
+
+impl ProgramRecord {
+    pub fn of(record: &ProgramStatusRecord) -> Self {
+        let declared = crate::program_status::DeclaredStatus::of(record.report());
+        Self {
+            id: record.report().id.clone(),
+            state: declared.state,
+            kind: declared.kind,
+            progress: declared.progress,
+            app: declared.app,
+            title: declared.title,
+            message: declared.message,
+            updated_at_ms: record.updated_at_ms(),
+            owner_pid: record.owner_pid(),
+        }
+    }
+
+    pub fn is_in_progress(&self) -> bool {
+        matches!(self.state.as_str(), "working" | "blocked")
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PaneFacts {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title_owner: Option<ProcessRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub foreground: Option<ForegroundProcess>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub program_records: Vec<ProgramRecord>,
+}
+
+impl PaneFacts {
+    pub fn is_empty(&self) -> bool {
+        self.title_owner.is_none() && self.foreground.is_none() && self.program_records.is_empty()
+    }
+
+    pub fn release_in_progress(&mut self) {
+        self.program_records
+            .retain(|record| !record.is_in_progress());
+    }
+}
+
+pub fn records_of<'a>(
+    records: impl IntoIterator<Item = &'a ProgramStatusRecord>,
+) -> Vec<ProgramRecord> {
+    let mut records: Vec<ProgramRecord> = records.into_iter().map(ProgramRecord::of).collect();
+    records.sort_by(|left, right| left.id.cmp(&right.id));
+    records
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ForegroundKey {
+    ProcessGroup(i32),
+    PaneProcesses { started: u32, running: u32 },
+    Unknown,
+}
+
+#[derive(Debug)]
+struct OwnerRead {
+    read_at: Instant,
+    key: ForegroundKey,
+    owner: Option<ProcessRef>,
+}
+
+#[derive(Debug, Default)]
+pub struct OwnerReader {
+    last: Option<OwnerRead>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OwnerCause {
+    Arrival,
+    Scan,
+}
+
+impl OwnerReader {
+    pub fn read(
+        &mut self,
+        session_leader: u32,
+        key: ForegroundKey,
+        cause: OwnerCause,
+    ) -> Option<ProcessRef> {
+        self.read_with(session_leader, key, cause, platform::foreground_owner)
+    }
+
+    fn read_with(
+        &mut self,
+        session_leader: u32,
+        key: ForegroundKey,
+        cause: OwnerCause,
+        mut foreground_owner: impl FnMut(u32, Option<i32>, bool) -> Option<ProcessRef>,
+    ) -> Option<ProcessRef> {
+        let names_a_program = |owner: &Option<ProcessRef>| {
+            owner
+                .as_ref()
+                .is_some_and(|owner| owner.pid != session_leader)
+        };
+        let rereads_the_leader =
+            cause == OwnerCause::Arrival && !matches!(key, ForegroundKey::ProcessGroup(_));
+        if let Some(last) = &self.last
+            && last.key == key
+        {
+            let age = last.read_at.elapsed();
+            let reusable = age < OWNER_READ_REUSE
+                && (!rereads_the_leader
+                    || names_a_program(&last.owner)
+                    || age < LEADER_REREAD_FLOOR);
+            if reusable {
+                return last.owner.clone();
+            }
+        }
+        let group = match key {
+            ForegroundKey::ProcessGroup(group) => Some(group),
+            _ => None,
+        };
+        let key_moved = self.last.as_ref().is_some_and(|last| last.key != key);
+        let fresh = key_moved && matches!(key, ForegroundKey::PaneProcesses { .. });
+        let mut owner = foreground_owner(session_leader, group, fresh);
+        if !fresh && rereads_the_leader && !names_a_program(&owner) {
+            owner = foreground_owner(session_leader, group, true);
+        }
+        self.last = Some(OwnerRead {
+            read_at: Instant::now(),
+            key,
+            owner: owner.clone(),
+        });
+        owner
+    }
+}
+
+#[cfg(unix)]
+mod platform {
+    use super::ProcessRef;
+
+    pub(super) fn foreground_owner(
+        _session_leader: u32,
+        foreground_process_group: Option<i32>,
+        _fresh: bool,
+    ) -> Option<ProcessRef> {
+        let pid = u32::try_from(foreground_process_group?)
+            .ok()
+            .filter(|group| *group > 1)?;
+        let (_, name) = crate::runtime_observer::process_stamp(pid)?;
+        Some(ProcessRef { pid, name })
+    }
+}
+
+#[cfg(windows)]
+mod platform {
+    use std::sync::{Arc, Mutex, PoisonError};
+    use std::time::Instant;
+
+    use super::{ListedProcess, OWNER_READ_REUSE, ProcessRef};
+    use crate::process::WindowsProcessEntry;
+
+    pub(super) fn foreground_owner(
+        session_leader: u32,
+        _foreground_process_group: Option<i32>,
+        fresh: bool,
+    ) -> Option<ProcessRef> {
+        let entries = recent_entries(fresh)?;
+        super::job_leader(session_leader, &entries, crate::process::process_start_time)
+    }
+
+    fn recent_entries(fresh: bool) -> Option<Arc<Vec<ListedProcess>>> {
+        static RECENT: Mutex<Option<(Instant, Arc<Vec<ListedProcess>>)>> = Mutex::new(None);
+        let mut recent = RECENT.lock().unwrap_or_else(PoisonError::into_inner);
+        if !fresh
+            && let Some((taken_at, entries)) = recent.as_ref()
+            && taken_at.elapsed() < OWNER_READ_REUSE
+        {
+            return Some(Arc::clone(entries));
+        }
+        let entries: Vec<ListedProcess> = crate::process::windows_process_entries_named()
+            .ok()?
+            .into_iter()
+            .map(|entry: WindowsProcessEntry| ListedProcess {
+                pid: entry.pid,
+                parent_pid: entry.parent_pid,
+                name: entry.name,
+            })
+            .collect();
+        let entries = Arc::new(entries);
+        *recent = Some((Instant::now(), Arc::clone(&entries)));
+        Some(entries)
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+mod platform {
+    use super::ProcessRef;
+
+    pub(super) fn foreground_owner(
+        _session_leader: u32,
+        _foreground_process_group: Option<i32>,
+        _fresh: bool,
+    ) -> Option<ProcessRef> {
+        None
+    }
+}
+
+#[cfg(any(windows, test))]
+#[derive(Debug, Clone)]
+struct ListedProcess {
+    pid: u32,
+    parent_pid: u32,
+    name: String,
+}
+
+#[cfg(any(windows, test))]
+const CONSOLE_HOSTS: [&str; 2] = ["conhost.exe", "openconsole.exe"];
+
+#[cfg(any(windows, test))]
+const MAX_DESCENDANT_DEPTH: usize = 64;
+
+#[cfg(any(windows, test))]
+const LAUNCHERS: [&str; 2] = ["paneflow-resume", "paneflow-shim"];
+
+#[cfg(any(windows, test))]
+fn hands_its_job_on(name: &str) -> bool {
+    let style = paneflow_program_resume::rules::PathStyle::Windows;
+    paneflow_program_resume::rules::is_shell(name, style)
+        || LAUNCHERS.contains(&style.program_name(name, None).to_ascii_lowercase().as_str())
+}
+
+#[cfg(any(windows, test))]
+fn job_leader(
+    root: u32,
+    entries: &[ListedProcess],
+    started_at: impl Fn(u32) -> Option<u64>,
+) -> Option<ProcessRef> {
+    let mut current = entries.iter().find(|entry| entry.pid == root)?;
+    let mut current_start = started_at(current.pid);
+    for _ in 0..MAX_DESCENDANT_DEPTH {
+        if !hands_its_job_on(&current.name) {
+            break;
+        }
+        let newest = entries
+            .iter()
+            .filter(|entry| entry.parent_pid == current.pid && entry.pid != current.pid)
+            .filter(|entry| !CONSOLE_HOSTS.contains(&entry.name.to_ascii_lowercase().as_str()))
+            .map(|entry| (entry, started_at(entry.pid)))
+            .filter(|(_, start)| match (current_start, start) {
+                (Some(parent), Some(child)) => *child >= parent,
+                _ => true,
+            })
+            .max_by_key(|(_, start)| start.unwrap_or(0));
+        let Some((child, child_start)) = newest else {
+            break;
+        };
+        current = child;
+        current_start = child_start;
+    }
+    Some(ProcessRef {
+        pid: current.pid,
+        name: current.name.clone(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use paneflow_terminal_ghostty::program_status::ProgramStatusRecords;
+    use paneflow_terminal_ghostty::{ProgramStatusReport, ProgramStatusState};
+
+    fn entry(pid: u32, parent_pid: u32, name: &str) -> ListedProcess {
+        ListedProcess {
+            pid,
+            parent_pid,
+            name: name.to_string(),
+        }
+    }
+
+    #[test]
+    fn the_windows_foreground_is_the_shells_newest_program_and_not_that_programs_children() {
+        let entries = [
+            entry(10, 1, "pwsh.exe"),
+            entry(11, 10, "conhost.exe"),
+            entry(12, 10, "git.exe"),
+            entry(13, 10, "node.exe"),
+            entry(14, 13, "bash.exe"),
+            entry(15, 99, "other.exe"),
+        ];
+        let started = |pid: u32| Some(u64::from(pid) * 10);
+
+        let owner = job_leader(10, &entries, started);
+
+        assert_eq!(
+            owner,
+            Some(ProcessRef {
+                pid: 13,
+                name: "node.exe".to_string()
+            })
+        );
+    }
+
+    #[test]
+    fn shells_and_paneflow_launchers_hand_the_foreground_on_to_the_program_they_run() {
+        let entries = [
+            entry(10, 1, "pwsh.exe"),
+            entry(11, 10, "cmd.exe"),
+            entry(12, 11, "paneflow-resume.exe"),
+            entry(13, 12, "claude.exe"),
+            entry(14, 13, "bash.exe"),
+        ];
+        let started = |pid: u32| Some(u64::from(pid) * 10);
+
+        let owner = job_leader(10, &entries, started);
+
+        assert_eq!(
+            owner.map(|owner| owner.name),
+            Some("claude.exe".to_string())
+        );
+    }
+
+    #[test]
+    fn a_pane_that_runs_a_program_directly_keeps_it_as_the_foreground() {
+        let entries = [entry(10, 1, "claude.exe"), entry(11, 10, "bash.exe")];
+        let started = |pid: u32| Some(u64::from(pid) * 10);
+
+        let owner = job_leader(10, &entries, started);
+
+        assert_eq!(owner.map(|owner| owner.pid), Some(10));
+    }
+
+    #[test]
+    fn a_child_older_than_its_parent_is_a_reused_pid_and_not_a_descendant() {
+        let entries = [entry(10, 1, "pwsh.exe"), entry(5, 10, "stale.exe")];
+        let started = |pid: u32| Some(if pid == 5 { 1 } else { 100 });
+
+        let owner = job_leader(10, &entries, started);
+
+        assert_eq!(owner.map(|owner| owner.name), Some("pwsh.exe".to_string()));
+    }
+
+    #[test]
+    fn a_session_leader_missing_from_the_listing_has_no_foreground() {
+        let entries = [entry(10, 1, "pwsh.exe")];
+
+        assert_eq!(job_leader(3, &entries, |_| None), None);
+    }
+
+    fn counting_reader(
+        reads: &std::cell::RefCell<Vec<bool>>,
+        owner: u32,
+    ) -> impl FnMut(u32, Option<i32>, bool) -> Option<ProcessRef> + '_ {
+        move |_, _, fresh| {
+            reads.borrow_mut().push(fresh);
+            Some(ProcessRef {
+                pid: owner,
+                name: "pwsh.exe".to_string(),
+            })
+        }
+    }
+
+    #[test]
+    fn a_scan_of_an_idle_shell_reads_the_shared_listing_once_and_never_forces_a_fresh_one() {
+        let reads = std::cell::RefCell::new(Vec::new());
+        let key = ForegroundKey::PaneProcesses {
+            started: 1,
+            running: 1,
+        };
+        let mut reader = OwnerReader::default();
+
+        let owner = reader.read_with(10, key, OwnerCause::Scan, counting_reader(&reads, 10));
+
+        assert_eq!(owner.map(|owner| owner.pid), Some(10));
+        assert_eq!(*reads.borrow(), [false]);
+    }
+
+    #[test]
+    fn a_title_arriving_on_an_idle_shell_reads_a_fresh_listing_to_find_a_starting_program() {
+        let reads = std::cell::RefCell::new(Vec::new());
+        let key = ForegroundKey::PaneProcesses {
+            started: 1,
+            running: 1,
+        };
+        let mut reader = OwnerReader::default();
+
+        reader.read_with(10, key, OwnerCause::Arrival, counting_reader(&reads, 10));
+
+        assert_eq!(*reads.borrow(), [false, true]);
+    }
+
+    fn report(id: &str, state: ProgramStatusState) -> ProgramStatusReport {
+        ProgramStatusReport {
+            state,
+            kind: None,
+            progress: Some(30),
+            id: id.to_string(),
+            app: "cargo".to_string(),
+            title: "Build".to_string(),
+            message: "compiling".to_string(),
+        }
+    }
+
+    #[test]
+    fn every_record_is_published_with_its_fields_its_time_and_its_owner() {
+        let mut store = ProgramStatusRecords::default();
+        store.apply_at(report("build/test", ProgramStatusState::Blocked), 2_000);
+        store.apply_at(report("", ProgramStatusState::Working), 1_000);
+        store.stamp_owner(Some(77));
+
+        let records = records_of(store.records());
+
+        assert_eq!(
+            records
+                .iter()
+                .map(|record| record.id.as_str())
+                .collect::<Vec<_>>(),
+            ["", "build/test"]
+        );
+        let blocked = &records[1];
+        assert_eq!(blocked.state, "blocked");
+        assert_eq!(blocked.progress, Some(30));
+        assert_eq!(blocked.app, "cargo");
+        assert_eq!(blocked.title, "Build");
+        assert_eq!(blocked.message, "compiling");
+        assert_eq!(blocked.updated_at_ms, 2_000);
+        assert_eq!(blocked.owner_pid, Some(77));
+        let wire = serde_json::to_value(blocked).expect("record serializes");
+        assert_eq!(wire["msg"], "compiling");
+    }
+
+    #[test]
+    fn releasing_in_progress_facts_keeps_idle_done_and_error() {
+        let mut store = ProgramStatusRecords::default();
+        for (id, state) in [
+            ("a", ProgramStatusState::Idle),
+            ("b", ProgramStatusState::Working),
+            ("c", ProgramStatusState::Done),
+            ("d", ProgramStatusState::Blocked),
+            ("e", ProgramStatusState::Error),
+        ] {
+            store.apply(report(id, state));
+        }
+        let mut facts = PaneFacts {
+            program_records: records_of(store.records()),
+            ..PaneFacts::default()
+        };
+
+        facts.release_in_progress();
+
+        assert_eq!(
+            facts
+                .program_records
+                .iter()
+                .map(|record| record.id.as_str())
+                .collect::<Vec<_>>(),
+            ["a", "c", "e"]
+        );
+    }
+}

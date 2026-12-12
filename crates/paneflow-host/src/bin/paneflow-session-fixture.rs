@@ -2,7 +2,7 @@ use std::io::{Read, Write};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::Duration;
 
-const USAGE: &str = "paneflow-session-fixture <idle|declare|echo|flood <bytes>|stream <bytes-per-second> <seconds>|history <lines>|delayed-exit <ms> <code>|blocked-stdin|descendants <count> <parent-ms>|descendants-orphan <count> <parent-ms>|split-sequences|whoami <host|worker|window> <endpoint> [engine|desktop|control|worker]|call <host|worker|window> <endpoint> <engine|desktop|control|worker> <method> <params>|setsid-whoami <args>|orphan-whoami <args>|escape-whoami <args>|outlive-host <socket>|resume-report <step>...|argv-dump <arg>...|--resume <arg>...|--session <arg>...|session <arg>...>";
+const USAGE: &str = "paneflow-session-fixture <idle|declare|emit [--after=<ms>] <osc>...|echo|flood <bytes>|stream <bytes-per-second> <seconds>|history <lines>|delayed-exit <ms> <code>|blocked-stdin|descendants <count> <parent-ms>|descendants-orphan <count> <parent-ms>|split-sequences|whoami <host|worker|window> <endpoint> [engine|desktop|control|worker]|call <host|worker|window> <endpoint> <engine|desktop|control|worker> <method> <params>|setsid-whoami <args>|orphan-whoami <args>|escape-whoami <args>|outlive-host <socket>|resume-report <step>...|argv-dump <arg>...|--resume <arg>...|--session <arg>...|session <arg>...>";
 
 const HOOK_REPORTER_ENV: &str = "PANEFLOW_FIXTURE_HOOK_REPORTER";
 const HOOK_SESSION_ENV: &str = "PANEFLOW_FIXTURE_HOOK_SESSION";
@@ -32,6 +32,7 @@ fn main() -> ExitCode {
     let outcome = match mode {
         "idle" => idle(),
         "declare" => declare(),
+        "emit" => emit_sequences(&args[1..]),
         "echo" => echo(),
         "flood" => flood(arg_u64(&args, 1).unwrap_or(1 << 20)),
         "stream" => stream(
@@ -188,6 +189,63 @@ fn declare() -> Result<(), u8> {
             continue;
         }
         write!(stdout, "\x1b]7501;state={state}\x1b\\").map_err(|_| 3)?;
+        stdout.flush().map_err(|_| 3)?;
+    }
+    loop {
+        std::thread::sleep(Duration::from_secs(3600));
+    }
+}
+
+fn write_osc(stdout: &mut impl Write, payload: &str) -> Result<(), u8> {
+    write!(stdout, "\x1b]{payload}\x1b\\").map_err(|_| 3)
+}
+
+fn emit_sequences(args: &[String]) -> Result<(), u8> {
+    silence_terminal_echo();
+    let (delay, payloads) = match args.split_first() {
+        Some((first, rest)) if first.starts_with("--after=") => (
+            first["--after=".len()..].parse::<u64>().map_err(|_| 2_u8)?,
+            rest,
+        ),
+        _ => (0, args),
+    };
+    announce(&format!("fixture emit pid {}", std::process::id()))?;
+    std::thread::sleep(Duration::from_millis(delay));
+    let mut stdout = std::io::stdout().lock();
+    for payload in payloads {
+        write_osc(&mut stdout, payload)?;
+    }
+    stdout.flush().map_err(|_| 3)?;
+    drop(stdout);
+    let mut children = Vec::new();
+    for line in std::io::stdin().lines() {
+        let line = line.map_err(|_| 3)?;
+        let line = line.trim();
+        let mut stdout = std::io::stdout().lock();
+        match line.split_once(' ') {
+            _ if line.is_empty() => continue,
+            _ if line == "exit" => return Ok(()),
+            _ if line == "ris" => stdout.write_all(b"\x1bc").map_err(|_| 3)?,
+            Some(("cd", directory)) => {
+                std::env::set_current_dir(directory).map_err(|_| 3)?;
+            }
+            Some(("ids", count)) => {
+                for index in 0..count.parse::<u32>().map_err(|_| 2_u8)? {
+                    write_osc(&mut stdout, &format!("7501;state=working:id=job{index}"))?;
+                }
+            }
+            Some(("spawn", rest)) => {
+                let (program, child_args) = rest.split_once(' ').unwrap_or((rest, ""));
+                let child = Command::new(program)
+                    .args(child_args.split_whitespace())
+                    .stdin(Stdio::null())
+                    .spawn()
+                    .map_err(|_| 4_u8)?;
+                children.push(child);
+            }
+            _ => write_osc(&mut stdout, line)?,
+        }
+        write!(stdout, "fixture emit did {line}\r\n").map_err(|_| 3)?;
         stdout.flush().map_err(|_| 3)?;
     }
     loop {

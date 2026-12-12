@@ -720,6 +720,7 @@ mod tests {
             declared_status: None,
             program_status_capable: false,
             program_status_reported: false,
+            facts: Default::default(),
             runtime: None,
             final_output: None,
             program_resume: Default::default(),

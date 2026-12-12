@@ -74,6 +74,8 @@ pub(crate) struct SurfaceMeta {
     pub tab_title: Option<String>,
     pub space: serde_json::Value,
     pub sandboxed: bool,
+    pub program_title: Option<String>,
+    pub facts: paneflow_host::pane_facts::PaneFacts,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -120,6 +122,8 @@ struct SurfaceEntry {
     cwd: Option<String>,
     cmd: Option<String>,
     agent: Option<String>,
+    program_title: Option<String>,
+    facts: paneflow_host::pane_facts::PaneFacts,
     workspace_idx: usize,
     tab: Option<(u64, String)>,
 }
@@ -149,7 +153,7 @@ fn surface_entry_for(
     tab: Option<(u64, String)>,
     cx: &App,
 ) -> SurfaceEntry {
-    let (custom_name, title, cwd, cmd, agent) = {
+    let (custom_name, title, cwd, cmd, agent, program_title, facts) = {
         let view = entity.read(cx);
         let ts = &view.terminal;
         (
@@ -164,6 +168,8 @@ fn surface_entry_for(
                 std::time::Instant::now(),
             )
             .map(str::to_string),
+            ts.program_title.clone(),
+            ts.pane_facts.clone(),
         )
     };
     SurfaceEntry {
@@ -173,6 +179,8 @@ fn surface_entry_for(
         cwd,
         cmd,
         agent,
+        program_title,
+        facts,
         workspace_idx,
         tab,
     }
@@ -192,6 +200,10 @@ fn surface_meta_value(s: SurfaceMeta) -> serde_json::Value {
         "tab_title": s.tab_title,
         "space": s.space,
         "sandboxed": s.sandboxed,
+        "program_title": s.program_title,
+        "title_owner": s.facts.title_owner,
+        "foreground": s.facts.foreground,
+        "program_records": s.facts.program_records,
     })
 }
 
@@ -640,6 +652,8 @@ impl PaneFlowApp {
                         .get(entry.workspace_idx)
                         .and_then(|ws| ws.space.as_ref()),
                 ),
+                program_title: entry.program_title.clone(),
+                facts: entry.facts.clone(),
             })
             .collect();
 
@@ -1616,6 +1630,8 @@ mod tests {
             tab_title: Some("build".to_string()),
             space: serde_json::json!({ "id": "550e8400-e29b-41d4-a716-446655440001", "name": "Work" }),
             sandboxed: false,
+            program_title: None,
+            facts: Default::default(),
         });
         assert_eq!(workspace["workspace_id"], 42);
         assert_eq!(workspace["workspace"], 2);
@@ -1640,6 +1656,8 @@ mod tests {
             tab_title: None,
             space: serde_json::Value::Null,
             sandboxed: false,
+            program_title: None,
+            facts: Default::default(),
         };
 
         assert!(super::surface_matches_workspace(&surface, Some(42)));
@@ -2079,6 +2097,8 @@ mod tests {
             tab_title: Some(tab_of(hidden_sid).1),
             space: serde_json::Value::Null,
             sandboxed: false,
+            program_title: None,
+            facts: Default::default(),
         });
         assert_eq!(value["tab_id"], back_tab_id);
         assert_eq!(value["tab_title"], "background");
@@ -2243,6 +2263,78 @@ mod tests {
                 ]
             );
         });
+    }
+
+    #[gpui::test]
+    fn surface_list_reports_the_title_owner_foreground_and_records_the_host_published(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let cx = cx.add_empty_window();
+        let terminal = display_terminal(cx);
+        let session = cx.update(|_, cx| terminal.read(cx).terminal.session_id.clone());
+        let facts = serde_json::json!({
+            "title_owner": {"pid": 4242, "name": "claude"},
+            "foreground": {"pid": 4243, "name": "node", "argv0": "node", "cwd": "/repo"},
+            "program_records": [
+                {"id": "", "state": "idle", "updated_at_ms": 1_797_000_000_000_u64, "owner_pid": 4242},
+                {"id": "build", "state": "blocked", "kind": "question", "progress": 40, "app": "cargo",
+                 "title": "Build!", "msg": "compiling", "updated_at_ms": 1_797_000_000_001_u64, "owner_pid": 4242},
+            ],
+        });
+        let event = serde_json::json!({
+            "type": "event",
+            "session": session.to_string(),
+            "title": "Claude is thinking",
+            "agent": null,
+            "declared_status": null,
+            "facts": facts,
+        });
+        let row = crate::app::host_agents::row_from_event(&session, &event).expect("a row");
+        assert!(
+            crate::app::host_agents::row_from_snapshot(&serde_json::json!({
+                "session": session.to_string(),
+                "title": "Claude is thinking",
+                "facts": facts,
+            }))
+            .is_some_and(|attached| attached.pane_facts == row.pane_facts
+                && attached.program_title == row.program_title),
+            "a reattached desktop reads the same facts from the snapshot"
+        );
+
+        terminal.update(cx, |view, _| {
+            crate::app::declared_status::PaneHostFacts::from_row(Some(&row))
+                .apply(&mut view.terminal);
+        });
+
+        let value = cx.update(|_, cx| {
+            let entry = surface_entry_for(terminal.clone(), 0, None, cx);
+            surface_meta_value(SurfaceMeta {
+                surface_id: 1,
+                name: String::new(),
+                title: entry.title,
+                cwd: entry.cwd,
+                cmd: entry.cmd,
+                workspace_id: Some(1),
+                workspace: Some(0),
+                scope: "workspace",
+                tab_id: None,
+                tab_title: None,
+                space: serde_json::Value::Null,
+                sandboxed: false,
+                program_title: entry.program_title,
+                facts: entry.facts,
+            })
+        });
+        assert_eq!(value["program_title"], "Claude is thinking");
+        assert_eq!(
+            value["title_owner"],
+            serde_json::json!({"pid": 4242, "name": "claude"})
+        );
+        assert_eq!(
+            value["foreground"],
+            serde_json::json!({"pid": 4243, "name": "node", "argv0": "node", "cwd": "/repo"})
+        );
+        assert_eq!(value["program_records"], facts["program_records"]);
     }
 
     fn display_terminal(cx: &mut gpui::VisualTestContext) -> Entity<TerminalView> {

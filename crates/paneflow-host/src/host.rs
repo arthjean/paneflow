@@ -1063,6 +1063,7 @@ impl SessionHost {
                     declared_status: summary.manifest.declared_status,
                     program_status_capable: summary.manifest.program_status_capable,
                     program_status_reported: summary.manifest.program_status_reported,
+                    facts: summary.manifest.facts,
                     observed_runtime: summary
                         .manifest
                         .runtime
@@ -1539,6 +1540,7 @@ impl SessionHost {
             declared_status: None,
             program_status_capable: false,
             program_status_reported: false,
+            facts: Default::default(),
             runtime: None,
             final_output: None,
             program_resume: Default::default(),
@@ -1837,6 +1839,8 @@ impl SessionHost {
             guard.declared_status = None;
             guard.program_status_capable = false;
             guard.program_status_reported = false;
+            guard.facts.foreground = None;
+            guard.facts.program_records.clear();
             guard.runtime = None;
             guard.host_protocol_version = HOST_PROTOCOL_VERSION;
             guard.host_build_id = crate::protocol::host_build_id();
@@ -3383,7 +3387,7 @@ impl SessionHost {
             |record| {
                 apply(record);
                 if !record.lifecycle.is_running() {
-                    retain_declared_outcome(&mut record.declared_status);
+                    release_in_progress_facts(record);
                 }
             },
         )
@@ -3428,14 +3432,17 @@ impl SessionHost {
                 Some(generation),
                 class,
                 |guard| match notice {
-                    RuntimeNotice::Title(title) => guard.title = Some(title),
+                    RuntimeNotice::Title(title, owner) => {
+                        guard.title = Some(title);
+                        guard.facts.title_owner = owner;
+                    }
                     RuntimeNotice::WorkingDirectory(cwd) => guard.current_cwd = Some(cwd),
                     RuntimeNotice::Exited(exit) => {
                         guard.lifecycle = SessionLifecycle::Exited {
                             code: exit.code,
                             signal: exit.signal,
                         };
-                        retain_declared_outcome(&mut guard.declared_status);
+                        release_in_progress_facts(guard);
                     }
                     RuntimeNotice::Unverified(reason) => {
                         guard.lifecycle = SessionLifecycle::Unverified { reason };
@@ -3611,13 +3618,16 @@ impl SessionHost {
     }
 }
 
-fn retain_declared_outcome(status: &mut Option<crate::program_status::DeclaredStatus>) {
-    if !status
+fn release_in_progress_facts(record: &mut SessionManifest) {
+    if record
+        .declared_status
         .as_ref()
-        .is_some_and(crate::program_status::DeclaredStatus::awaits_acknowledgement)
+        .is_some_and(crate::program_status::DeclaredStatus::is_in_progress)
     {
-        *status = None;
+        record.declared_status = None;
     }
+    record.facts.release_in_progress();
+    record.facts.foreground = None;
 }
 
 fn confirmed_exit(runtime: &SessionRuntime) -> Option<StopReport> {

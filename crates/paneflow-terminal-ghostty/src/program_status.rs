@@ -74,16 +74,57 @@ fn is_name_byte(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b'+' | b'-')
 }
 
-#[derive(Debug)]
-struct Record {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Owner {
+    Unstamped,
+    Stamped(Option<u32>),
+}
+
+#[derive(Debug, Clone)]
+pub struct ProgramStatusRecord {
     report: ProgramStatusReport,
     updated: u64,
+    updated_at_ms: u64,
+    owner: Owner,
+}
+
+impl ProgramStatusRecord {
+    pub fn report(&self) -> &ProgramStatusReport {
+        &self.report
+    }
+
+    pub fn updated_at_ms(&self) -> u64 {
+        self.updated_at_ms
+    }
+
+    pub fn owner_pid(&self) -> Option<u32> {
+        match self.owner {
+            Owner::Stamped(owner) => owner,
+            Owner::Unstamped => None,
+        }
+    }
+
+    fn is_in_progress(&self) -> bool {
+        matches!(
+            self.report.state,
+            ProgramStatusState::Working | ProgramStatusState::Blocked
+        )
+    }
+}
+
+pub fn unix_now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| {
+            u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
+        })
 }
 
 #[derive(Debug, Default)]
 pub struct ProgramStatusRecords {
-    records: Vec<Record>,
+    records: Vec<ProgramStatusRecord>,
     clock: u64,
+    last_updated_at_ms: u64,
     turns: u64,
     finished: u64,
     errors: u64,
@@ -102,6 +143,10 @@ impl ProgramStatusRecords {
     }
 
     pub fn apply(&mut self, report: ProgramStatusReport) {
+        self.apply_at(report, unix_now_ms());
+    }
+
+    pub fn apply_at(&mut self, report: ProgramStatusReport, now_ms: u64) {
         self.reported = true;
         self.capable = true;
         match report.state {
@@ -110,7 +155,7 @@ impl ProgramStatusRecords {
             _ => {}
         }
         let was_working = self.is_working();
-        self.record(report);
+        self.record(report, now_ms);
         if !was_working && self.is_working() {
             self.turns = self.turns.wrapping_add(1);
         }
@@ -145,19 +190,25 @@ impl ProgramStatusRecords {
             .is_some_and(|report| report.state == ProgramStatusState::Working)
     }
 
-    fn record(&mut self, report: ProgramStatusReport) {
+    fn record(&mut self, report: ProgramStatusReport, now_ms: u64) {
         if report.state == ProgramStatusState::Clear {
             self.clear_subtree(&report.id);
             return;
         }
         self.clock = self.clock.wrapping_add(1);
-        let updated = self.clock;
+        self.last_updated_at_ms = self.last_updated_at_ms.max(now_ms);
+        let stamped = ProgramStatusRecord {
+            report,
+            updated: self.clock,
+            updated_at_ms: self.last_updated_at_ms,
+            owner: Owner::Unstamped,
+        };
         if let Some(record) = self
             .records
             .iter_mut()
-            .find(|record| record.report.id == report.id)
+            .find(|record| record.report.id == stamped.report.id)
         {
-            *record = Record { report, updated };
+            *record = stamped;
             return;
         }
         if self.records.len() >= MAX_PROGRAM_STATUS_RECORDS
@@ -170,30 +221,40 @@ impl ProgramStatusRecords {
         {
             self.records.swap_remove(stalest);
         }
-        self.records.push(Record { report, updated });
+        self.records.push(stamped);
     }
 
     pub fn prompt_started(&mut self) {
-        self.release_finished_program();
+        self.release_in_progress();
         self.capable = false;
     }
 
-    pub fn release_finished_program(&mut self) {
+    pub fn release_in_progress(&mut self) {
+        self.records.retain(|record| !record.is_in_progress());
+    }
+
+    pub fn release_in_progress_not_owned_by(&mut self, foreground_pid: u32) {
         self.records.retain(|record| {
-            matches!(
-                record.report.state,
-                ProgramStatusState::Done | ProgramStatusState::Error
-            )
+            !record.is_in_progress() || record.owner_pid() == Some(foreground_pid)
         });
     }
 
-    pub fn acknowledge_input(&mut self) {
-        self.records.retain(|record| {
-            !matches!(
-                record.report.state,
-                ProgramStatusState::Done | ProgramStatusState::Error
-            )
-        });
+    pub fn has_unstamped_owner(&self) -> bool {
+        self.records
+            .iter()
+            .any(|record| record.owner == Owner::Unstamped)
+    }
+
+    pub fn stamp_owner(&mut self, owner_pid: Option<u32>) {
+        for record in &mut self.records {
+            if record.owner == Owner::Unstamped {
+                record.owner = Owner::Stamped(owner_pid);
+            }
+        }
+    }
+
+    pub fn records(&self) -> impl Iterator<Item = &ProgramStatusRecord> {
+        self.records.iter()
     }
 
     pub fn clear(&mut self) {
@@ -381,23 +442,88 @@ mod tests {
     }
 
     #[test]
-    fn a_finished_program_releases_working_blocked_and_idle_but_keeps_done_and_error() {
+    fn a_finished_program_releases_working_and_blocked_but_keeps_idle_done_and_error() {
         let mut records = ProgramStatusRecords::default();
         every_state(&mut records);
 
-        records.release_finished_program();
+        records.release_in_progress();
 
-        assert_eq!(ids(&records), ["c", "d"]);
+        assert_eq!(ids(&records), ["c", "d", "e"]);
     }
 
     #[test]
-    fn typed_input_removes_done_and_error_only() {
+    fn a_prompt_releases_working_and_blocked_but_keeps_idle_done_and_error() {
         let mut records = ProgramStatusRecords::default();
         every_state(&mut records);
 
-        records.acknowledge_input();
+        records.prompt_started();
 
-        assert_eq!(ids(&records), ["a", "b", "e"]);
+        assert_eq!(ids(&records), ["c", "d", "e"]);
+    }
+
+    #[test]
+    fn a_foreground_change_releases_only_the_in_progress_records_of_other_owners() {
+        let mut records = ProgramStatusRecords::default();
+        records.apply(report("mine", ProgramStatusState::Working));
+        records.stamp_owner(Some(41));
+        records.apply(report("theirs", ProgramStatusState::Blocked));
+        records.apply(report("done", ProgramStatusState::Done));
+        records.stamp_owner(Some(7));
+        records.apply(report("unowned", ProgramStatusState::Working));
+        records.stamp_owner(None);
+
+        records.release_in_progress_not_owned_by(41);
+
+        assert_eq!(ids(&records), ["done", "mine"]);
+    }
+
+    #[test]
+    fn an_owner_is_stamped_once_and_a_new_report_waits_for_its_own() {
+        let mut records = ProgramStatusRecords::default();
+        records.apply(report("a", ProgramStatusState::Working));
+        assert!(records.has_unstamped_owner());
+        records.stamp_owner(Some(12));
+        assert!(!records.has_unstamped_owner());
+        records.stamp_owner(Some(99));
+        records.apply(report("b", ProgramStatusState::Working));
+        records.stamp_owner(None);
+
+        let owners: Vec<(String, Option<u32>)> = records
+            .records()
+            .map(|record| (record.report().id.clone(), record.owner_pid()))
+            .collect();
+        assert_eq!(
+            owners,
+            [("a".to_string(), Some(12)), ("b".to_string(), None)]
+        );
+    }
+
+    #[test]
+    fn updated_at_is_the_wall_clock_and_never_moves_back() {
+        let mut records = ProgramStatusRecords::default();
+        records.apply_at(report("a", ProgramStatusState::Working), 5_000);
+        records.apply_at(report("a", ProgramStatusState::Done), 4_000);
+        records.apply_at(report("b", ProgramStatusState::Done), 6_000);
+
+        let stamps: Vec<u64> = records
+            .records()
+            .map(ProgramStatusRecord::updated_at_ms)
+            .collect();
+        assert_eq!(stamps, [5_000, 6_000]);
+    }
+
+    #[test]
+    fn a_live_report_is_stamped_with_the_current_unix_time() {
+        let before = unix_now_ms();
+        let mut records = ProgramStatusRecords::default();
+        records.apply(report("a", ProgramStatusState::Done));
+        let after = unix_now_ms();
+
+        let stamp = records
+            .records()
+            .next()
+            .map(ProgramStatusRecord::updated_at_ms);
+        assert!(stamp.is_some_and(|stamp| (before..=after).contains(&stamp)));
     }
 
     #[test]

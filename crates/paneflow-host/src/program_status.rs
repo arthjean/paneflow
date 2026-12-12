@@ -59,8 +59,8 @@ impl DeclaredStatus {
         self.state == state_wire(state)
     }
 
-    pub fn awaits_acknowledgement(&self) -> bool {
-        self.is(ProgramStatusState::Done) || self.is(ProgramStatusState::Error)
+    pub fn is_in_progress(&self) -> bool {
+        self.is(ProgramStatusState::Working) || self.is(ProgramStatusState::Blocked)
     }
 }
 
@@ -173,7 +173,7 @@ mod tests {
             (declared.turns, declared.finished, declared.errors),
             (3, 2, 1)
         );
-        assert!(!declared.awaits_acknowledgement());
+        assert!(declared.is_in_progress());
     }
 
     #[test]

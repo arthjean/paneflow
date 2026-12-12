@@ -212,10 +212,16 @@ fn an_fx_row_survives_a_retitle_and_the_end_of_its_records() {
     let row = pane.wait_for_row("a retitled fx keeps its runtime", is_fx);
     assert_eq!(row["foreground_runtime_id"], FX, "{row}");
 
-    pane.type_line("title Fix the parser");
-    pane.wait_for_declared("typed input removes the done record", Value::is_null);
-    let row = pane.wait_for_row("the held confirmation survives", |_| true);
+    pane.type_line("title Fix the lexer");
+    let row = pane.wait_for_row("the typed retitle reaches the worker", |row| {
+        row["title"] == "Fix the lexer"
+    });
     assert_eq!(row["foreground_runtime_id"], FX, "{row}");
+    assert_eq!(
+        pane.declared_status()["state"],
+        "done",
+        "typed input leaves the done record"
+    );
 
     pane.type_line("state=working:app=fx");
     let busy = pane.next_status("busy");

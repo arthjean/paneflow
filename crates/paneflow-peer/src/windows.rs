@@ -17,8 +17,9 @@ use windows_sys::Win32::System::Diagnostics::ToolHelp::{
 };
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob,
-    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation, OpenJobObjectW,
-    SetInformationJobObject,
+    JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    JobObjectBasicAccountingInformation, JobObjectExtendedLimitInformation, OpenJobObjectW,
+    QueryInformationJobObject, SetInformationJobObject,
 };
 use windows_sys::Win32::System::Pipes::{GetNamedPipeClientProcessId, ImpersonateNamedPipeClient};
 use windows_sys::Win32::System::SystemServices::JOB_OBJECT_QUERY;
@@ -263,6 +264,23 @@ impl PaneJob {
             return Err(error);
         }
         Ok(Some(Self(unsafe { OwnedHandle::from_raw_handle(job) })))
+    }
+
+    pub fn process_counts(&self) -> io::Result<(u32, u32)> {
+        let mut accounting: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = unsafe { std::mem::zeroed() };
+        let queried = unsafe {
+            QueryInformationJobObject(
+                self.0.as_raw_handle(),
+                JobObjectBasicAccountingInformation,
+                (&raw mut accounting).cast(),
+                std::mem::size_of::<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>() as u32,
+                std::ptr::null_mut(),
+            )
+        };
+        if queried == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok((accounting.TotalProcesses, accounting.ActiveProcesses))
     }
 
     fn holds(&self, process: HANDLE) -> io::Result<bool> {
@@ -731,6 +749,18 @@ mod tests {
             classify(me, mine, &[leader(pid, started, Some(job))]),
             Membership::NotInPane
         );
+    }
+
+    #[test]
+    fn a_pane_job_counts_the_processes_it_ever_held_and_those_still_running() {
+        let mut child = sleeper();
+        let job = PaneJob::contain(child.0.id(), None).unwrap();
+        assert_eq!(job.process_counts().unwrap(), (1, 1));
+
+        child.0.kill().unwrap();
+        child.0.wait().unwrap();
+
+        assert_eq!(job.process_counts().unwrap(), (1, 0));
     }
 
     #[test]
