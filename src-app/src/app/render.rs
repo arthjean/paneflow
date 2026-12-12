@@ -406,6 +406,14 @@ impl Render for PaneFlowApp {
         {
             window.focus(&self.welcome_focus, cx);
         }
+        let rearranged_grid = if self.settings_section.is_none() {
+            let rearranged = self.rearranged_pane_grid(density, grid_edges, window, cx);
+            let animated = self.animated_pane_grid(density, grid_edges, window, cx);
+            rearranged.or(animated)
+        } else {
+            None
+        };
+        let pane_dragging = self.pane_drag_in_progress();
         let main_content = if self.settings_section.is_some() {
             self.render_settings_content_panel(window, cx)
                 .into_any_element()
@@ -417,14 +425,18 @@ impl Render for PaneFlowApp {
                 });
                 root.sync_unfocused_dim(window, cx);
                 let split_palette = self.pending_split_palette();
-                let palette_frame = root.sync_card_frames(
-                    density,
-                    grid_edges,
-                    split_palette
-                        .as_ref()
-                        .map(|(target, direction)| (target, *direction)),
-                    cx,
-                );
+                let palette_frame = if rearranged_grid.is_none() {
+                    root.sync_card_frames(
+                        density,
+                        grid_edges,
+                        split_palette
+                            .as_ref()
+                            .map(|(target, direction)| (target, *direction)),
+                        cx,
+                    )
+                } else {
+                    density.frame(grid_edges)
+                };
                 let outer = div()
                     .flex()
                     .size_full()
@@ -440,13 +452,23 @@ impl Render for PaneFlowApp {
                             self.render_pane_palette(palette_frame, cx),
                         )),
                     });
-                outer
-                    .child(root.render_with_preview(
+                let grid = match rearranged_grid {
+                    Some(grid) => grid,
+                    None => root.render_with_preview(
                         window,
                         cx,
                         Some(on_resize_end),
                         preview.as_ref(),
                         density,
+                    ),
+                };
+                outer
+                    .child(crate::app::pane_rearrange::pane_grid_frame(
+                        grid,
+                        density,
+                        pane_dragging,
+                        self.pane_grid_bounds.clone(),
+                        cx,
                     ))
                     .into_any_element()
             } else if self

@@ -16,8 +16,14 @@ pub struct SessionDrag {
 #[derive(Clone)]
 pub struct PaneDrag {
     pub pane_id: u64,
-    pub title: SharedString,
-    pub icon: SharedString,
+}
+
+pub struct PaneDragCarrier;
+
+impl Render for PaneDragCarrier {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        gpui::Empty
+    }
 }
 
 #[derive(Clone)]
@@ -104,6 +110,24 @@ pub fn compute_drop_edge(width: f32, height: f32, x: f32, y: f32, band: f32) -> 
         .map(|(edge, _)| edge)
 }
 
+pub(crate) const PANE_DROP_MIN_BAND: f32 = 80.0;
+
+pub(crate) fn pane_drop_edge(width: f32, height: f32, x: f32, y: f32) -> Option<DropEdge> {
+    let band = |extent: f32| (0.25 * extent).max(PANE_DROP_MIN_BAND).min(extent / 3.0);
+    let (band_x, band_y) = (band(width), band(height));
+    if x < band_x {
+        Some(DropEdge::Left)
+    } else if x > width - band_x {
+        Some(DropEdge::Right)
+    } else if y < band_y {
+        Some(DropEdge::Up)
+    } else if y > height - band_y {
+        Some(DropEdge::Down)
+    } else {
+        None
+    }
+}
+
 pub fn split_rect(dir: Option<DropEdge>, width: f32, height: f32) -> (f32, f32, f32, f32) {
     let (hw, hh) = (width * 0.5, height * 0.5);
     match dir {
@@ -154,6 +178,34 @@ mod tests {
     #[test]
     fn drop_edge_degenerate_bounds_is_none() {
         assert_eq!(compute_drop_edge(0., 0., 0., 0., 0.20), None);
+    }
+
+    #[test]
+    fn pane_drop_edge_tests_the_sides_before_the_top_and_bottom() {
+        assert_eq!(pane_drop_edge(1000., 800., 40., 30.), Some(DropEdge::Left));
+        assert_eq!(
+            pane_drop_edge(1000., 800., 960., 770.),
+            Some(DropEdge::Right)
+        );
+        assert_eq!(pane_drop_edge(1000., 800., 500., 30.), Some(DropEdge::Up));
+        assert_eq!(
+            pane_drop_edge(1000., 800., 500., 770.),
+            Some(DropEdge::Down)
+        );
+        assert_eq!(pane_drop_edge(1000., 800., 500., 400.), None);
+    }
+
+    #[test]
+    fn pane_drop_edge_band_is_a_quarter_floored_at_80_px_and_capped_at_a_third() {
+        assert_eq!(
+            pane_drop_edge(1000., 800., 249., 400.),
+            Some(DropEdge::Left)
+        );
+        assert_eq!(pane_drop_edge(1000., 800., 251., 400.), None);
+        assert_eq!(pane_drop_edge(300., 800., 79., 400.), Some(DropEdge::Left));
+        assert_eq!(pane_drop_edge(300., 800., 81., 400.), None);
+        assert_eq!(pane_drop_edge(180., 800., 59., 400.), Some(DropEdge::Left));
+        assert_eq!(pane_drop_edge(180., 800., 61., 400.), None);
     }
 
     #[test]

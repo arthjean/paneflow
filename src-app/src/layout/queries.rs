@@ -19,6 +19,18 @@ impl LayoutTree {
         }
     }
 
+    pub(crate) fn divider_drag_active(&self) -> bool {
+        match self {
+            Self::Leaf(_) => false,
+            Self::Container { children, drag, .. } => {
+                drag.get().is_some()
+                    || children
+                        .iter()
+                        .any(|child| child.node.divider_drag_active())
+            }
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn drag_cell(
         &self,

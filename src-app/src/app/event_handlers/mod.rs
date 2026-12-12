@@ -318,24 +318,6 @@ impl PaneFlowApp {
                 }
                 cx.notify();
             }
-            pane::PaneEvent::DropPaneMove {
-                source_pane_id,
-                edge,
-            } => {
-                let source_pane_id = *source_pane_id;
-                let edge = *edge;
-                let target = pane.clone();
-                if target.entity_id().as_u64() == source_pane_id {
-                    return;
-                }
-                let Some(source) = crate::workspace::panes_across(&self.workspaces)
-                    .into_iter()
-                    .find(|p| p.entity_id().as_u64() == source_pane_id)
-                else {
-                    return;
-                };
-                self.move_pane_through_model(&source, &target, edge, cx);
-            }
             pane::PaneEvent::Split(direction) => {
                 let direction = *direction;
                 let Some((ws_idx, tab_idx)) =

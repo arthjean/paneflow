@@ -6,6 +6,7 @@ use super::Rig;
 use crate::agent_sessions::SessionAgent;
 use crate::app::drag::TabDrag;
 use crate::app::workspace_ops::SurfaceLaunch;
+use crate::layout::PaneDensity;
 use crate::pane::PaneEvent;
 use crate::pane_drag::DropEdge;
 use crate::{
@@ -13,7 +14,7 @@ use crate::{
     SplitHorizontally, SplitVertically, ToggleZoom,
 };
 
-pub(super) const PINS: usize = 30;
+pub(super) const PINS: usize = 32;
 
 fn split_v(rig: &mut Rig<'_>) {
     rig.act(|app, window, cx| app.handle_split_v(&SplitVertically, window, cx));
@@ -48,6 +49,26 @@ fn tab_drag(rig: &mut Rig<'_>, ws: usize, tab: usize) -> TabDrag {
     })
 }
 
+fn grid() -> gpui::Bounds<gpui::Pixels> {
+    gpui::Bounds {
+        origin: gpui::point(gpui::px(0.), gpui::px(0.)),
+        size: gpui::size(gpui::px(1000.), gpui::px(600.)),
+    }
+}
+
+fn drag_pane_over(rig: &mut Rig<'_>, source: &str, x: f32, y: f32) {
+    let source = rig.pane_id(source);
+    let pointer = gpui::point(gpui::px(x), gpui::px(y));
+    rig.act(|app, _, cx| {
+        app.pane_drag_moved(source, pointer, grid(), PaneDensity::COMFORTABLE, cx);
+    });
+}
+
+fn release_pane(rig: &mut Rig<'_>, x: f32, y: f32) {
+    let pointer = gpui::point(gpui::px(x), gpui::px(y));
+    rig.act(|app, _, cx| app.pane_drag_released(pointer, PaneDensity::COMFORTABLE, cx));
+}
+
 fn zoom(rig: &mut Rig<'_>, name: &str) {
     rig.focus(name);
     rig.act(|app, window, cx| app.handle_toggle_zoom(&ToggleZoom, window, cx));
@@ -58,14 +79,8 @@ fn zoom(rig: &mut Rig<'_>, name: &str) {
 fn pin_dropping_a_pane_on_a_pane_centre_swaps_them_and_focuses_the_source(cx: &mut TestAppContext) {
     let mut rig = Rig::mount(cx);
     three_panes(&mut rig);
-    let source = rig.pane_id("a");
-    rig.emit(
-        "c",
-        PaneEvent::DropPaneMove {
-            source_pane_id: source,
-            edge: None,
-        },
-    );
+    drag_pane_over(&mut rig, "a", 877., 300.);
+    release_pane(&mut rig, 877., 300.);
     assert_eq!(rig.shape(0, 0), "V(0.500 c, 0.250 b, 0.250 a)");
     assert_eq!(rig.focused().as_deref(), Some("a"));
     assert_eq!(rig.requests(), Vec::<String>::new());
@@ -76,14 +91,8 @@ fn pin_dropping_a_pane_on_a_pane_centre_swaps_them_and_focuses_the_source(cx: &m
 fn pin_dropping_a_pane_on_an_edge_moves_it_beside_the_target(cx: &mut TestAppContext) {
     let mut rig = Rig::mount(cx);
     three_panes(&mut rig);
-    let source = rig.pane_id("a");
-    rig.emit(
-        "c",
-        PaneEvent::DropPaneMove {
-            source_pane_id: source,
-            edge: Some(DropEdge::Up),
-        },
-    );
+    drag_pane_over(&mut rig, "a", 877., 50.);
+    release_pane(&mut rig, 877., 50.);
     assert_eq!(rig.shape(0, 0), "V(0.500 b, 0.500 H(0.500 a, 0.500 c))");
     assert_eq!(rig.focused().as_deref(), Some("a"));
     assert_eq!(rig.requests(), Vec::<String>::new());
@@ -97,14 +106,45 @@ fn pin_a_pane_drop_on_a_zoomed_tab_finds_no_hidden_source_and_changes_nothing(
     let mut rig = Rig::mount(cx);
     three_panes(&mut rig);
     zoom(&mut rig, "a");
-    let source = rig.pane_id("b");
-    rig.emit(
-        "a",
-        PaneEvent::DropPaneMove {
-            source_pane_id: source,
-            edge: None,
-        },
-    );
+    drag_pane_over(&mut rig, "b", 500., 300.);
+    release_pane(&mut rig, 500., 300.);
+    assert_eq!(rig.shape(0, 0), "V(0.500 a, 0.250 b, 0.250 c)");
+    assert_eq!(rig.requests(), Vec::<String>::new());
+}
+
+#[gpui::test]
+#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
+fn pin_a_pane_drag_previews_every_zone_without_changing_the_layout(cx: &mut TestAppContext) {
+    let mut rig = Rig::mount(cx);
+    three_panes(&mut rig);
+    let revision = rig.act(|app, _, _| app.layout_model_revision());
+    for (x, y) in [
+        (877., 300.),
+        (877., 50.),
+        (770., 300.),
+        (990., 300.),
+        (877., 590.),
+    ] {
+        drag_pane_over(&mut rig, "a", x, y);
+        assert_eq!(rig.shape(0, 0), "V(0.500 a, 0.250 b, 0.250 c)");
+    }
+    assert_eq!(rig.act(|app, _, _| app.layout_model_revision()), revision);
+    assert_eq!(rig.requests(), Vec::<String>::new());
+    release_pane(&mut rig, 877., 590.);
+    assert_eq!(rig.shape(0, 0), "V(0.500 b, 0.500 H(0.500 c, 0.500 a))");
+}
+
+#[gpui::test]
+#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
+fn pin_a_pane_released_over_itself_or_outside_the_grid_changes_nothing(cx: &mut TestAppContext) {
+    let mut rig = Rig::mount(cx);
+    three_panes(&mut rig);
+    drag_pane_over(&mut rig, "a", 877., 300.);
+    drag_pane_over(&mut rig, "a", 200., 300.);
+    release_pane(&mut rig, 200., 300.);
+    assert_eq!(rig.shape(0, 0), "V(0.500 a, 0.250 b, 0.250 c)");
+    drag_pane_over(&mut rig, "b", 1200., 300.);
+    release_pane(&mut rig, 1200., 300.);
     assert_eq!(rig.shape(0, 0), "V(0.500 a, 0.250 b, 0.250 c)");
     assert_eq!(rig.requests(), Vec::<String>::new());
 }

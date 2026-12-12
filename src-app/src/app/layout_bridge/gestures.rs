@@ -195,20 +195,15 @@ impl PaneFlowApp {
         .is_ok()
     }
 
-    pub(crate) fn move_pane_through_model(
-        &mut self,
+    fn pane_move_op(
+        &self,
         source: &Entity<Pane>,
         target: &Entity<Pane>,
         edge: Option<crate::pane_drag::DropEdge>,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        self.adopt_layout(cx);
-        let (Some(source), Some(target)) =
-            (self.layout.pane_id(source), self.layout.pane_id(target))
-        else {
-            return false;
-        };
-        let op = match edge {
+    ) -> Option<Op> {
+        let source = self.layout.pane_id(source)?;
+        let target = self.layout.pane_id(target)?;
+        Some(match edge {
             None => Op::SwapPanes {
                 a: source,
                 b: target,
@@ -222,8 +217,76 @@ impl PaneFlowApp {
                     edge: if before { Edge::Before } else { Edge::After },
                 }
             }
+        })
+    }
+
+    pub(crate) fn move_pane_through_model(
+        &mut self,
+        source: &Entity<Pane>,
+        target: &Entity<Pane>,
+        edge: Option<crate::pane_drag::DropEdge>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.adopt_layout(cx);
+        let Some(op) = self.pane_move_op(source, target, edge) else {
+            return false;
         };
         self.apply_layout_op(op, cx).is_ok()
+    }
+
+    pub(crate) fn preview_pane_move(
+        &mut self,
+        source: &Entity<Pane>,
+        target: &Entity<Pane>,
+        edge: Option<crate::pane_drag::DropEdge>,
+        cx: &mut Context<Self>,
+    ) -> Option<crate::layout::LayoutTree> {
+        self.adopt_layout(cx);
+        let tab = self.active_workspace()?.active_tab().id;
+        let tab = self.layout.tab_id(tab)?;
+        let op = self.pane_move_op(source, target, edge)?;
+        let now_ms = self.layout.ms_at(std::time::Instant::now());
+        let mut preview = self
+            .layout
+            .model
+            .clone()
+            .with_ids(self.layout.model.ids().fork());
+        preview.apply(op, now_ms).ok()?;
+        let tab = preview.state().tab(tab)?;
+        if tab.zoomed.is_some() {
+            return None;
+        }
+        self.preview_node(tab.root.as_ref()?)
+    }
+
+    fn preview_node(&self, node: &paneflow_layout::Node) -> Option<crate::layout::LayoutTree> {
+        match node {
+            paneflow_layout::Node::Pane(pane) => self
+                .layout
+                .pane(pane.id)
+                .map(crate::layout::LayoutTree::Leaf),
+            paneflow_layout::Node::Split(split) => {
+                let children = split
+                    .children
+                    .iter()
+                    .map(|child| {
+                        Some(crate::layout::LayoutChild {
+                            node: self.preview_node(&child.node)?,
+                            ratio: std::rc::Rc::new(std::cell::Cell::new(child.ratio)),
+                        })
+                    })
+                    .collect::<Option<Vec<_>>>()?;
+                let direction = match split.direction {
+                    Direction::Vertical => SplitDirection::Vertical,
+                    Direction::Horizontal => SplitDirection::Horizontal,
+                };
+                Some(crate::layout::LayoutTree::projected_split(
+                    direction,
+                    children,
+                    &crate::layout::SplitCells::new(),
+                ))
+            }
+        }
     }
 
     pub(crate) fn move_surface_through_model(

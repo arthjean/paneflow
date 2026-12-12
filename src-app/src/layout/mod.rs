@@ -1,4 +1,5 @@
 mod density;
+mod frames;
 mod navigation;
 mod presets;
 mod queries;

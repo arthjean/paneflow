@@ -509,6 +509,78 @@ mod tests {
     }
 
     #[gpui::test]
+    fn pane_frames_land_where_the_flex_layout_draws_each_pane(cx: &mut TestAppContext) {
+        for density in [PaneDensity::COMFORTABLE, PaneDensity::COMPACT] {
+            let ratios = [0.8, 0.15, 0.05];
+            let panes_cell = Rc::new(std::cell::RefCell::new(Vec::new()));
+            let panes_for_window = panes_cell.clone();
+            let (view, cx) = cx.add_window_view(move |_, cx| {
+                let panes: Vec<_> = ratios.iter().map(|_| test_pane(cx, 1)).collect();
+                panes_for_window.borrow_mut().clone_from(&panes);
+                RenderHarness {
+                    tree: equal_container(
+                        SplitDirection::Vertical,
+                        panes.into_iter().map(LayoutTree::Leaf).collect(),
+                    ),
+                    density,
+                }
+            });
+            let panes = panes_cell.borrow().clone();
+            let tree = LayoutTree::Container {
+                direction: SplitDirection::Vertical,
+                children: panes
+                    .into_iter()
+                    .zip(ratios)
+                    .map(|(pane, ratio)| LayoutChild {
+                        node: LayoutTree::Leaf(pane),
+                        ratio: Rc::new(Cell::new(ratio)),
+                    })
+                    .collect(),
+                drag: Rc::new(Cell::new(None)),
+                container_size: Rc::new(Cell::new(0.0)),
+            };
+            cx.update(|_, cx| {
+                view.update(cx, |harness, _| {
+                    harness.tree = LayoutTree::Container {
+                        direction: SplitDirection::Vertical,
+                        children: tree
+                            .collect_leaves()
+                            .into_iter()
+                            .zip(ratios)
+                            .map(|(pane, ratio)| LayoutChild {
+                                node: LayoutTree::Leaf(pane),
+                                ratio: Rc::new(Cell::new(ratio)),
+                            })
+                            .collect(),
+                        drag: Rc::new(Cell::new(None)),
+                        container_size: Rc::new(Cell::new(0.0)),
+                    };
+                })
+            });
+            cx.simulate_resize(size(px(1000.0), px(600.0)));
+            cx.run_until_parked();
+            let window = gpui::Bounds {
+                origin: point(px(0.), px(0.)),
+                size: size(px(1000.), px(600.)),
+            };
+            let frames = cx.update(|_, cx| tree.pane_frames(window, density.divider_px(), cx));
+            assert_eq!(frames.len(), 3);
+            let selectors = ["layout-child-0", "layout-child-1", "layout-child-2"];
+            for ((_, frame), selector) in frames.iter().zip(selectors) {
+                let drawn = cx.debug_bounds(selector).expect("a drawn child");
+                assert_px_eq(drawn.origin.x, frame.origin.x.as_f32(), "child left");
+                assert_px_eq(drawn.size.width, frame.size.width.as_f32(), "child width");
+                assert_px_eq(
+                    drawn.size.height,
+                    frame.size.height.as_f32(),
+                    "child height",
+                );
+            }
+            assert_px_eq(frames[2].1.size.width, MIN_PANE_SIZE, "clamped child");
+        }
+    }
+
+    #[gpui::test]
     fn render_three_child_tree_uses_production_dividers(cx: &mut TestAppContext) {
         let container_w = 900.0_f32;
         let container_h = 600.0_f32;

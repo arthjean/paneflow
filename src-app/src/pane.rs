@@ -20,8 +20,8 @@ use crate::ui_primitives::{AccessibleControlExt, squircle_skin};
 
 use crate::markdown::MarkdownView;
 use crate::pane_drag::{
-    DragPreview, DropEdge, PaneDrag, SPLIT_EDGE_BAND, SessionDrag, SurfaceDrag, compute_drop_edge,
-    split_rect,
+    DragPreview, DropEdge, PaneDrag, PaneDragCarrier, SPLIT_EDGE_BAND, SessionDrag, SurfaceDrag,
+    compute_drop_edge, split_rect,
 };
 use crate::terminal::{TerminalEvent, TerminalView};
 
@@ -992,10 +992,6 @@ pub enum PaneEvent {
         surface_id: u64,
         edge: Option<DropEdge>,
     },
-    DropPaneMove {
-        source_pane_id: u64,
-        edge: Option<DropEdge>,
-    },
 }
 
 struct HeaderHoverMotion {
@@ -1037,6 +1033,7 @@ pub struct Pane {
     overlay_current: Rc<Cell<(f32, f32, f32, f32)>>,
     overlay_seq: usize,
     overlay_pane_size: Size<Pixels>,
+    header_pressed_at: Option<Point<Pixels>>,
     split_focus: SplitFocus,
     dim_from: f32,
     dim_alpha: Rc<Cell<f32>>,
@@ -1103,6 +1100,7 @@ impl Pane {
             overlay_current: Rc::new(Cell::new((0.0, 0.0, 0.0, 0.0))),
             overlay_seq: 0,
             overlay_pane_size: Size::default(),
+            header_pressed_at: None,
             split_focus: SplitFocus::Alone,
             dim_from: 0.0,
             dim_alpha: Rc::new(Cell::new(0.0)),
@@ -1416,10 +1414,6 @@ impl Pane {
         truncate_surface_title(&raw)
     }
 
-    fn surface_icon(surface: &PaneSurface) -> &'static str {
-        surface.kind_icon()
-    }
-
     pub(crate) fn terminal_surface_title(terminal: &Entity<TerminalView>, cx: &App) -> String {
         let view = terminal.read(cx);
         if let Some(custom) = view.terminal.custom_name.as_ref().filter(|c| !c.is_empty()) {
@@ -1721,6 +1715,10 @@ impl Pane {
         cx.emit(PaneEvent::CloseRequested);
     }
 
+    pub(crate) fn header_pressed_at(&self) -> Option<Point<Pixels>> {
+        self.header_pressed_at
+    }
+
     fn apply_drag_edge(
         &mut self,
         bounds: gpui::Bounds<Pixels>,
@@ -1924,18 +1922,17 @@ impl Pane {
                 self.title_band_slot().is_some_and(|slot| slot.in_band),
                 |header| header.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
             )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, e: &MouseDownEvent, _window, _cx| {
+                    this.header_pressed_at = Some(e.position);
+                }),
+            )
             .on_drag(
                 PaneDrag {
                     pane_id: cx.entity().entity_id().as_u64(),
-                    title: SharedString::from(Self::surface_title(self.surface(), cx)),
-                    icon: SharedString::from(Self::surface_icon(self.surface())),
                 },
-                |drag, _offset, _window, cx| {
-                    cx.new(|_| DragPreview {
-                        title: drag.title.clone(),
-                        icon: drag.icon.clone(),
-                    })
-                },
+                |_drag, _offset, _window, cx| cx.new(|_| PaneDragCarrier),
             )
             .on_mouse_down(
                 MouseButton::Right,
@@ -2211,8 +2208,18 @@ impl Pane {
             .when(sandboxed, |chip| {
                 chip.aria_description(SANDBOXED_TAB_TOOLTIP)
             });
-            let chip = chip
-                .on_drag(
+            let chip = if count == 1 {
+                chip.on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, e: &MouseDownEvent, _window, _cx| {
+                        this.header_pressed_at = Some(e.position);
+                    }),
+                )
+                .on_drag(PaneDrag { pane_id }, |_drag, _offset, _window, cx| {
+                    cx.new(|_| PaneDragCarrier)
+                })
+            } else {
+                chip.on_drag(
                     SurfaceDrag {
                         pane_id,
                         surface_id: surface.entity_id(),
@@ -2226,6 +2233,8 @@ impl Pane {
                         })
                     },
                 )
+            };
+            let chip = chip
                 .on_activate(cx.listener(move |this, _: &ClickEvent, window, cx| {
                     this.activate_surface(index, cx);
                     this.focus_handle(cx).focus(window, cx);
@@ -2653,7 +2662,6 @@ impl Render for Pane {
             .absolute()
             .inset_0()
             .invisible()
-            .group_drag_over::<PaneDrag>(group_name.clone(), |s| s.visible())
             .group_drag_over::<SurfaceDrag>(group_name.clone(), |s| s.visible())
             .child(card_shape.drop_veil(
                 card_background,
@@ -2665,14 +2673,6 @@ impl Render for Pane {
                     source_pane_id: drag.pane_id,
                     surface_id: drag.surface_id,
                     edge: this.drag_split_direction.take(),
-                });
-                cx.notify();
-            }))
-            .on_drop(cx.listener(move |this, drag: &PaneDrag, _window, cx| {
-                let edge = this.drag_split_direction.take();
-                cx.emit(PaneEvent::DropPaneMove {
-                    source_pane_id: drag.pane_id,
-                    edge,
                 });
                 cx.notify();
             }));
@@ -2718,11 +2718,6 @@ impl Render for Pane {
             .overflow_hidden()
             .on_drag_move::<SessionDrag>(cx.listener(
                 |this, e: &DragMoveEvent<SessionDrag>, _window, cx| {
-                    this.apply_drag_edge(e.bounds, e.event.position, cx);
-                },
-            ))
-            .on_drag_move::<PaneDrag>(cx.listener(
-                |this, e: &DragMoveEvent<PaneDrag>, _window, cx| {
                     this.apply_drag_edge(e.bounds, e.event.position, cx);
                 },
             ))
