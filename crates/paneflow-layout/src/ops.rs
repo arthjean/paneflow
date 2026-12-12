@@ -3,7 +3,6 @@ use std::collections::{BTreeSet, HashSet};
 
 use paneflow_config::schema::{
     ButtonCommand, LayoutNode, ManagedWorktreeDef, SessionId, SpaceId, SurfaceDefinition,
-    TabTitleSource,
 };
 
 use crate::ids::{IdSource, PaneId, SplitId, SurfaceId, TabId, WorkspaceId};
@@ -45,8 +44,7 @@ pub enum NewNode {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NewTab {
     pub id: TabId,
-    pub title: String,
-    pub title_source: TabTitleSource,
+    pub name: Option<String>,
     pub worktree: Option<String>,
     pub root: Option<NewNode>,
 }
@@ -137,11 +135,7 @@ pub enum Op {
     },
     RenameTab {
         tab: TabId,
-        title: String,
-        source: TabTitleSource,
-    },
-    UnlockTabTitle {
-        tab: TabId,
+        name: Option<String>,
     },
     RenameWorkspace {
         workspace: WorkspaceId,
@@ -306,7 +300,6 @@ impl Op {
             Self::SelectWorkspace { .. } => "select_workspace",
             Self::RenameSurface { .. } => "rename_surface",
             Self::RenameTab { .. } => "rename_tab",
-            Self::UnlockTabTitle { .. } => "unlock_tab_title",
             Self::RenameWorkspace { .. } => "rename_workspace",
             Self::SetWorkspaceCwd { .. } => "set_workspace_cwd",
             Self::BindSession { .. } => "bind_session",
@@ -391,9 +384,8 @@ pub(crate) fn run(s: &mut Scratch, op: Op) -> Result<(), OpError> {
             surface_mut(s, surface)?.definition.custom_name = name;
             Ok(())
         }
-        Op::RenameTab { tab, title, source } => rename_tab(s, tab, &title, source),
-        Op::UnlockTabTitle { tab } => {
-            tab_mut(&mut s.state, tab)?.title_source = TabTitleSource::Preset;
+        Op::RenameTab { tab, name } => {
+            tab_mut(&mut s.state, tab)?.name = explicit_name(name);
             Ok(())
         }
         Op::RenameWorkspace { workspace, title } => {
@@ -723,8 +715,7 @@ fn build_tab(s: &mut Scratch, new: NewTab) -> Result<Tab, OpError> {
     let focused = root.as_ref().and_then(first_docked);
     Ok(Tab {
         id: new.id,
-        title: new.title,
-        title_source: new.title_source,
+        name: explicit_name(new.name),
         root,
         focused,
         zoomed: None,
@@ -745,9 +736,8 @@ fn open_tab(
         && let Some(active) = ws.tabs.get_mut(ws.active_tab)
         && active.root.is_none()
     {
-        if !tab.title.is_empty() && active.title_source.yields_to(tab.title_source) {
-            active.title = tab.title;
-            active.title_source = tab.title_source;
+        if tab.name.is_some() {
+            active.name = tab.name;
         }
         active.focused = tab.focused;
         active.root = tab.root;
@@ -1024,8 +1014,7 @@ fn remove_tab(
         workspace: ws_id,
         tab: removed.id,
         index: tab_idx,
-        title: removed.title.clone(),
-        title_source: removed.title_source,
+        name: removed.name.clone(),
         worktree: removed.worktree.clone(),
         layout,
         panes,
@@ -1118,21 +1107,9 @@ fn select_workspace(s: &mut Scratch, workspace: WorkspaceId, focus: bool) -> Res
     Ok(())
 }
 
-fn rename_tab(
-    s: &mut Scratch,
-    tab: TabId,
-    title: &str,
-    source: TabTitleSource,
-) -> Result<(), OpError> {
-    let tab = tab_mut(&mut s.state, tab)?;
-    let title = title.trim();
-    if title.is_empty() || !tab.title_source.yields_to(source) {
-        return Err(OpError::Invalid);
-    }
-    tab.title.clear();
-    tab.title.push_str(title);
-    tab.title_source = source;
-    Ok(())
+pub fn explicit_name(name: Option<String>) -> Option<String> {
+    name.map(|name| name.trim().to_string())
+        .filter(|name| !name.is_empty())
 }
 
 fn bind_session(s: &mut Scratch, surface: SurfaceId, session: SessionId) -> Result<(), OpError> {
@@ -1393,8 +1370,7 @@ fn move_pane_to_new_tab(
     rehome(s, &moved, target);
     let tab = Tab {
         id: tab_id,
-        title: String::new(),
-        title_source: TabTitleSource::Preset,
+        name: None,
         focused: Some(moved.id),
         root: Some(Node::Pane(moved)),
         zoomed: None,
@@ -1712,8 +1688,7 @@ fn launch_template(
         (Some(replaced), Some(fresh)) => {
             let old = &ws.tabs[active];
             let mut tab = empty_tab(fresh);
-            tab.title.clone_from(&old.title);
-            tab.title_source = old.title_source;
+            tab.name.clone_from(&old.name);
             tab.worktree.clone_from(&old.worktree);
             tab.root = Some(root);
             ws.tabs.insert(active, tab);
@@ -1878,8 +1853,7 @@ fn undo_tab(s: &mut Scratch, mut record: ClosedTab) -> Result<(), OpError> {
     let root = rebuild_from_layout(s, &record.layout, &mut panes);
     let tab = Tab {
         id: record.tab,
-        title: record.title,
-        title_source: record.title_source,
+        name: record.name,
         focused: None,
         root: Some(root),
         zoomed: None,

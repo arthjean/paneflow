@@ -110,7 +110,6 @@ fn pin_every_layout_op_publishes_exactly_one_event_of_its_type_with_the_model_id
     rig.act(|app, window, cx| {
         app.open_tab_with_surface(
             0,
-            "second".into(),
             TerminalSurfaceProfile::Normal,
             SurfaceLaunch::default(),
             window,

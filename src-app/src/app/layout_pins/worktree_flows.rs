@@ -77,7 +77,7 @@ fn bound_worktree(rig: &mut Rig<'_>, ws: usize) -> Option<PathBuf> {
 
 fn open_new_branch_tab(rig: &mut Rig<'_>, ws: usize) {
     rig.act(move |app, window, cx| {
-        app.open_tab_through_model(ws, "New tab".to_string(), None, None, false, cx)
+        app.open_tab_through_model(ws, None, None, None, false, cx)
             .expect("an empty tab opens");
         let tab = app.workspaces[ws].tabs().len() - 1;
         app.open_new_branch_for_tab(ws, tab, window, cx);
@@ -245,7 +245,6 @@ fn pin_the_tab_menu_new_branch_binds_the_clicked_tab_and_adds_its_pane_there(
     rig.act(|app, window, cx| {
         app.open_tab_with_surface(
             ws,
-            "second".to_string(),
             paneflow_config::schema::TerminalSurfaceProfile::Normal,
             crate::app::workspace_ops::SurfaceLaunch::default(),
             window,
@@ -281,46 +280,31 @@ fn pin_the_tab_menu_new_branch_binds_the_clicked_tab_and_adds_its_pane_there(
 
 #[gpui::test]
 #[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
-fn pin_a_new_branch_titles_its_tab_unless_the_user_named_it(cx: &mut TestAppContext) {
+fn pin_a_new_branch_leaves_its_tab_unnamed_and_keeps_a_user_name(cx: &mut TestAppContext) {
     let root = tempfile::tempdir().expect("a repository root");
     let repo = committed_repo(root.path());
     let mut rig = Rig::mount(cx);
     let ws = project(&mut rig, &repo);
     let title = |rig: &mut Rig<'_>, tab: usize| {
-        rig.act(move |app, _, _| app.workspaces[ws].tabs()[tab].title().to_string())
+        rig.act(move |app, _, _| app.workspaces[ws].tabs()[tab].name().map(str::to_string))
     };
 
     open_new_branch_tab(&mut rig, ws);
     launch_from_palette(&mut rig, "mouse-one");
-    assert_eq!(title(&mut rig, 1), "mouse-one");
+    assert!(
+        rig.act(|app, _, _| app.workspaces[ws].tabs()[1].worktree.is_some()),
+        "the new branch tab is bound to its worktree"
+    );
+    assert_eq!(title(&mut rig, 1), None);
 
-    open_new_branch_tab(&mut rig, ws);
-    launch_from_palette(&mut rig, "");
-    let detached = rig
-        .act(|app, _, _| app.workspaces[ws].tabs()[2].worktree.clone())
-        .expect("the detached tab is bound to its worktree");
-    let label = detached
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .expect("a worktree folder name");
-    assert_eq!(title(&mut rig, 2), label);
-
-    rig.act(|app, _, cx| {
-        app.retitle_tab_through_model(
-            ws,
-            0,
-            "mine",
-            paneflow_config::schema::TabTitleSource::User,
-            cx,
-        )
-    });
+    rig.act(|app, _, cx| app.rename_tab_through_model(ws, 0, Some("mine".to_string()), cx));
     rig.act(|app, window, cx| app.open_new_branch_for_tab(ws, 0, window, cx));
     launch_from_palette(&mut rig, "feat/renamed");
     assert!(
         rig.act(|app, _, _| app.workspaces[ws].tabs()[0].worktree.is_some()),
         "the renamed tab is still bound"
     );
-    assert_eq!(title(&mut rig, 0), "mine");
+    assert_eq!(title(&mut rig, 0).as_deref(), Some("mine"));
 }
 
 #[gpui::test]

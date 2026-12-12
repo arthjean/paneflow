@@ -1,5 +1,5 @@
 use gpui::TestAppContext;
-use paneflow_config::schema::{TabTitleSource, TerminalSurfaceProfile};
+use paneflow_config::schema::TerminalSurfaceProfile;
 use serde_json::json;
 
 use super::Rig;
@@ -11,13 +11,12 @@ use crate::{
     SplitHorizontally, SplitVertically, ToggleZoom, UndoClosePane,
 };
 
-pub(super) const PINS: usize = 35 + if cfg!(unix) { 3 } else { 0 };
+pub(super) const PINS: usize = 39 + if cfg!(unix) { 3 } else { 0 };
 
 fn open_second_tab(rig: &mut Rig<'_>) {
     rig.act(|app, window, cx| {
         app.open_tab_with_surface(
             0,
-            "second".into(),
             TerminalSurfaceProfile::Normal,
             SurfaceLaunch::default(),
             window,
@@ -434,14 +433,13 @@ fn pin_a_new_tab_appends_and_is_shown(cx: &mut TestAppContext) {
     rig.act(|app, window, cx| {
         app.open_tab_with_surface(
             0,
-            "second".into(),
             TerminalSurfaceProfile::Normal,
             SurfaceLaunch::default(),
             window,
             cx,
         )
     });
-    assert_eq!(rig.tabs(0), ["=a", "*second=b"]);
+    assert_eq!(rig.tabs(0), ["=a", "*=b"]);
     assert_eq!(rig.focused().as_deref(), Some("b"));
     assert_eq!(rig.requests(), ["create b"]);
 }
@@ -456,7 +454,6 @@ fn pin_jumping_to_an_unseen_agent_in_a_hidden_tab_shows_its_tab_and_marks_it_see
     rig.act(|app, window, cx| {
         app.open_tab_with_surface(
             0,
-            "second".into(),
             TerminalSurfaceProfile::Normal,
             SurfaceLaunch::default(),
             window,
@@ -478,12 +475,12 @@ fn pin_jumping_to_an_unseen_agent_in_a_hidden_tab_shows_its_tab_and_marks_it_see
     });
     rig.workspace("beta");
     assert_eq!(rig.workspaces(), ["alpha", "*beta"]);
-    assert_eq!(rig.tabs(0), ["=a", "*second=b"]);
+    assert_eq!(rig.tabs(0), ["=a", "*=b"]);
 
     rig.act(|app, window, cx| app.handle_jump_next_waiting(&JumpNextWaiting, window, cx));
 
     assert_eq!(rig.workspaces(), ["*alpha", "beta"]);
-    assert_eq!(rig.tabs(0), ["*=a", "second=b"]);
+    assert_eq!(rig.tabs(0), ["*=a", "=b"]);
     assert_eq!(rig.focused().as_deref(), Some("a"));
     let unseen = rig.act(|app, _, _| {
         app.workspaces[0]
@@ -501,7 +498,6 @@ fn pin_muting_a_tab_silences_its_surfaces_only_and_checks_its_menu_row(cx: &mut 
     rig.act(|app, window, cx| {
         app.open_tab_with_surface(
             0,
-            "second".into(),
             TerminalSurfaceProfile::Normal,
             SurfaceLaunch::default(),
             window,
@@ -608,7 +604,7 @@ fn pin_closing_the_last_pane_by_key_closes_its_tab_and_undo_reopens_it(cx: &mut 
     let mut rig = Rig::mount(cx);
     rig.workspace("alpha");
     open_second_tab(&mut rig);
-    assert_eq!(rig.tabs(0), ["=a", "*second=b"]);
+    assert_eq!(rig.tabs(0), ["=a", "*=b"]);
     rig.focus("b");
     rig.requests();
     rig.act(|app, window, cx| app.handle_close_pane(&ClosePane, window, cx));
@@ -616,7 +612,7 @@ fn pin_closing_the_last_pane_by_key_closes_its_tab_and_undo_reopens_it(cx: &mut 
     assert_eq!(rig.focused().as_deref(), Some("a"));
     assert_eq!(rig.requests(), ["hold b"]);
     rig.act(|app, window, cx| app.handle_undo_close_pane(&UndoClosePane, window, cx));
-    assert_eq!(rig.tabs(0), ["=a", "*second=b"]);
+    assert_eq!(rig.tabs(0), ["=a", "*=b"]);
     assert_eq!(rig.requests(), ["reattach b"]);
 }
 
@@ -797,7 +793,7 @@ fn pin_closing_a_tab_holds_one_surface_per_pane_and_shows_the_neighbour(cx: &mut
     open_second_tab(&mut rig);
     split_v(&mut rig);
     rig.emit("c", PaneEvent::NewTab);
-    assert_eq!(rig.tabs(0), ["=a", "*second=V(0.500 b, 0.500 c+d*)"]);
+    assert_eq!(rig.tabs(0), ["=a", "*=V(0.500 b, 0.500 c+d*)"]);
     rig.requests();
     rig.act(|app, window, cx| app.close_workspace_tab(0, 1, window, cx));
     assert_eq!(rig.tabs(0), ["*=a"]);
@@ -961,7 +957,6 @@ fn pin_focus_select_and_rename_move_no_session(cx: &mut TestAppContext) {
     rig.act(|app, window, cx| {
         app.open_tab_with_surface(
             0,
-            "second".into(),
             TerminalSurfaceProfile::Normal,
             SurfaceLaunch::default(),
             window,
@@ -972,7 +967,7 @@ fn pin_focus_select_and_rename_move_no_session(cx: &mut TestAppContext) {
     rig.requests();
     rig.act(|app, window, cx| app.select_workspace_tab(0, 0, window, cx));
     assert_eq!(rig.workspaces(), ["*alpha", "beta"]);
-    assert_eq!(rig.tabs(0), ["*=V(0.500 a, 0.500 b)", "second=c"]);
+    assert_eq!(rig.tabs(0), ["*=V(0.500 a, 0.500 b)", "=c"]);
     assert_eq!(rig.focused().as_deref(), Some("a"));
     rig.act(|app, window, cx| app.select_workspace(1, window, cx));
     assert_eq!(rig.focused().as_deref(), Some("d"));
@@ -983,24 +978,23 @@ fn pin_focus_select_and_rename_move_no_session(cx: &mut TestAppContext) {
         app.commit_rename(cx);
     });
     assert_eq!(rig.tabs(0), ["*=V(0.500 a, 0.500 b)", "renamed=c"]);
-    let title_source = |rig: &mut Rig| {
+    let names = |rig: &mut Rig| {
         rig.cx.update(|_, cx| {
             let app = rig.app.read(cx);
             (
-                app.layout.model().state().workspaces[0].tabs[1].title_source,
-                app.workspaces[0].tabs()[1].title_source(),
+                app.layout.model().state().workspaces[0].tabs[1]
+                    .name
+                    .clone(),
+                app.workspaces[0].tabs()[1].name().map(str::to_string),
             )
         })
     };
     assert_eq!(
-        title_source(&mut rig),
-        (TabTitleSource::User, TabTitleSource::User)
+        names(&mut rig),
+        (Some("renamed".to_string()), Some("renamed".to_string()))
     );
     rig.act(|app, _, cx| app.reset_tab_name(0, 1, cx));
-    assert_eq!(
-        title_source(&mut rig),
-        (TabTitleSource::Process, TabTitleSource::Process)
-    );
+    assert_eq!(names(&mut rig), (None, None));
     let surface = rig.surface_id("a");
     let reply = rig.ipc(
         "surface.rename",
@@ -1130,5 +1124,291 @@ fn pin_a_config_reload_to_system_mode_takes_the_variant_of_the_system_appearance
         theme.as_deref(),
         Some("Default Light"),
         "the test platform reports a light appearance"
+    );
+}
+
+fn set_program_title(rig: &mut Rig<'_>, name: &str, title: &str) {
+    let terminal = rig.terminal(name);
+    let title = title.to_string();
+    rig.act(|_, _, cx| {
+        terminal.update(cx, |view, cx| {
+            view.terminal.program_title = Some(title);
+            cx.notify();
+        });
+    });
+}
+
+fn listed_tab_titles(rig: &mut Rig<'_>, names: &[&str]) -> Vec<String> {
+    let reply = rig.ipc("surface.list", json!({}));
+    let surfaces = reply["result"]["surfaces"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{reply}"))
+        .clone();
+    names
+        .iter()
+        .map(|name| {
+            let id = rig.surface_id(name);
+            surfaces
+                .iter()
+                .find(|surface| surface["surface_id"] == id)
+                .and_then(|surface| surface["tab_title"].as_str())
+                .unwrap_or_else(|| panic!("{name} is listed with its tab: {reply}"))
+                .to_string()
+        })
+        .collect()
+}
+
+fn row_text(rig: &mut Rig<'_>) -> (String, String) {
+    rig.act(|app, _, cx| {
+        let text = app.tab_text(app.workspaces[0].active_tab(), cx);
+        (text.shown, text.raw)
+    })
+}
+
+fn window_title(rig: &mut Rig<'_>) -> Option<String> {
+    rig.act(|app, window, cx| app.sync_window_title(window, cx));
+    rig.cx.window_title()
+}
+
+fn focus_pane(rig: &mut Rig<'_>, name: &str) {
+    rig.focus(name);
+    rig.act(|app, window, cx| {
+        app.note_layout_focus(window, cx);
+    });
+}
+
+#[gpui::test]
+#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
+fn pin_the_tab_text_follows_the_focused_pane_until_a_name_is_given(cx: &mut TestAppContext) {
+    let mut rig = Rig::mount(cx);
+    rig.workspace("alpha");
+    focus_pane(&mut rig, "a");
+    split_v(&mut rig);
+    set_program_title(&mut rig, "a", "Exploration du résumé");
+    set_program_title(&mut rig, "b", "Administrator: pwsh.exe - dev");
+
+    focus_pane(&mut rig, "a");
+    assert_eq!(
+        listed_tab_titles(&mut rig, &["a", "b"]),
+        ["Exploration du résumé", "Exploration du résumé"]
+    );
+    assert_eq!(
+        row_text(&mut rig),
+        (
+            "Exploration du résumé".to_string(),
+            "Exploration du résumé".to_string()
+        )
+    );
+    assert_eq!(
+        window_title(&mut rig).as_deref(),
+        Some("Exploration du résumé - Paneflow")
+    );
+
+    focus_pane(&mut rig, "b");
+    assert_eq!(
+        listed_tab_titles(&mut rig, &["a", "b"]),
+        ["dev Administrator", "dev Administrator"]
+    );
+    assert_eq!(
+        row_text(&mut rig),
+        (
+            "dev Administrator".to_string(),
+            "Administrator: pwsh.exe - dev".to_string()
+        ),
+        "the row shows the prettified text and keeps the raw one for its tooltip"
+    );
+    assert_eq!(
+        window_title(&mut rig).as_deref(),
+        Some("dev Administrator - Paneflow")
+    );
+
+    rig.act(|app, _, cx| {
+        app.begin_tab_rename(0, 0, cx);
+        app.rename_input
+            .update(cx, |input, cx| input.set_value("review", cx));
+        app.commit_rename(cx);
+    });
+    focus_pane(&mut rig, "a");
+    assert_eq!(
+        listed_tab_titles(&mut rig, &["a", "b"]),
+        ["review", "review"]
+    );
+    assert_eq!(window_title(&mut rig).as_deref(), Some("review - Paneflow"));
+    assert_eq!(
+        rig.state().workspaces[0].tabs[0].name.as_deref(),
+        Some("review")
+    );
+
+    rig.act(|app, _, cx| app.reset_tab_name(0, 0, cx));
+    assert_eq!(
+        listed_tab_titles(&mut rig, &["a", "b"]),
+        ["Exploration du résumé", "Exploration du résumé"]
+    );
+    assert_eq!(rig.state().workspaces[0].tabs[0].name, None);
+
+    let a = rig.surface_id("a");
+    for (pane_name, row) in [
+        (r"C:\Program Files\PowerShell\7\pwsh.exe", "PowerShell"),
+        ("Administrator: cmd.exe - build", "build Administrator"),
+        ("notes - draft", "notes - draft"),
+    ] {
+        let reply = rig.ipc(
+            "surface.rename",
+            json!({"surface_id": a, "name": pane_name}),
+        );
+        assert!(reply.get("result").is_some(), "{reply}");
+        assert_eq!(
+            row_text(&mut rig),
+            (row.to_string(), pane_name.to_string()),
+            "{pane_name}"
+        );
+        assert_eq!(listed_tab_titles(&mut rig, &["a"]), [row]);
+    }
+}
+
+#[gpui::test]
+#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
+fn pin_the_tab_text_falls_back_to_the_first_pane_and_an_empty_tab_reads_new_tab(
+    cx: &mut TestAppContext,
+) {
+    let mut rig = Rig::mount(cx);
+    rig.workspace("alpha");
+    focus_pane(&mut rig, "a");
+    split_v(&mut rig);
+    set_program_title(&mut rig, "a", "first pane");
+    set_program_title(&mut rig, "b", "second pane");
+    focus_pane(&mut rig, "b");
+    assert_eq!(listed_tab_titles(&mut rig, &["a"]), ["second pane"]);
+    let unfocused =
+        rig.act(|app, _, cx| crate::tab_text::of(app.workspaces[0].active_tab(), None, cx).shown);
+    assert_eq!(
+        unfocused, "first pane",
+        "a tab with no focused pane shows its first pane"
+    );
+
+    rig.act(|app, window, cx| app.handle_close_pane(&ClosePane, window, cx));
+    assert_eq!(listed_tab_titles(&mut rig, &["a"]), ["first pane"]);
+    assert_eq!(
+        window_title(&mut rig).as_deref(),
+        Some("first pane - Paneflow")
+    );
+
+    let empty = rig.act(|_, _, cx| {
+        let tab = crate::workspace::Tab::restored(None, None, None);
+        crate::tab_text::of(&tab, None, cx).shown
+    });
+    assert_eq!(empty, "New tab");
+}
+
+#[gpui::test]
+#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
+fn pin_no_prompt_hook_stop_or_osc_title_names_a_tab(cx: &mut TestAppContext) {
+    let mut rig = Rig::mount(cx);
+    rig.workspace("alpha");
+    focus_pane(&mut rig, "a");
+    set_program_title(&mut rig, "a", "Exploration du résumé");
+    let surface = rig.surface_id("a");
+    let workspace_id = rig.act(|app, _, _| app.workspaces[0].id);
+    let transcript = tempfile::NamedTempFile::new().expect("a transcript file");
+    let spawned_before = paneflow_process::spawn_count();
+
+    rig.act(|app, _, cx| {
+        app.apply_projected_agent_metadata(
+            "ai.session_start",
+            &json!({"tool": "claude"}),
+            workspace_id,
+            surface,
+            cx,
+        );
+        app.apply_projected_agent_metadata(
+            "ai.prompt_submit",
+            &json!({"tool": "claude", "prompt": "fix the flaky parser test"}),
+            workspace_id,
+            surface,
+            cx,
+        );
+    });
+    assert_eq!(
+        listed_tab_titles(&mut rig, &["a"]),
+        ["Exploration du résumé"],
+        "the first prompt does not title the tab"
+    );
+
+    rig.act(|app, _, cx| {
+        app.apply_projected_agent_metadata(
+            "ai.stop",
+            &json!({"tool": "claude", "transcript_path": transcript.path()}),
+            workspace_id,
+            surface,
+            cx,
+        );
+    });
+    assert_eq!(
+        paneflow_process::spawn_count(),
+        spawned_before,
+        "a stop spawns no summarizer"
+    );
+
+    let terminal = rig.terminal("a");
+    rig.act(|_, _, cx| {
+        terminal.update(cx, |view, cx| {
+            view.terminal.title = "vim notes.md".to_string();
+            cx.emit(crate::terminal::TerminalEvent::TitleChanged);
+        });
+    });
+    assert_eq!(rig.state().workspaces[0].tabs[0].name, None);
+    assert_eq!(
+        rig.act(|app, _, _| app.workspaces[0].active_tab().name().map(str::to_string)),
+        None,
+        "an OSC title leaves the tab unnamed"
+    );
+}
+
+#[gpui::test]
+#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
+fn pin_a_custom_button_opens_an_unnamed_tab(cx: &mut TestAppContext) {
+    let mut rig = Rig::mount(cx);
+    rig.workspace("alpha");
+    rig.act(|app, _, cx| {
+        app.workspaces[0]
+            .custom_buttons
+            .push(paneflow_config::schema::ButtonCommand {
+                id: "b1".to_string(),
+                name: "Run dev server".to_string(),
+                icon: String::new(),
+                command: "echo dev".to_string(),
+            });
+        app.open_tab_through_model(0, None, None, None, false, cx)
+            .expect("an empty tab opens");
+        app.ensure_pane_palette_for_empty_workspace(cx);
+    });
+    let index = rig.act(|app, _, _| {
+        app.pane_palette_presets(0)
+            .iter()
+            .position(|preset| {
+                matches!(
+                    preset.source,
+                    crate::app::pane_palette::PresetSource::Custom(_)
+                )
+            })
+            .expect("the button is offered")
+    });
+    rig.act(|app, window, cx| app.pane_palette_launch(index, window, cx));
+    let tabs = rig.act(|app, _, _| {
+        app.workspaces[0]
+            .tabs()
+            .iter()
+            .map(|tab| (tab.root.is_some(), tab.name().map(str::to_string)))
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(tabs, [(true, None), (true, None)]);
+    assert_eq!(
+        rig.state().workspaces[0]
+            .tabs
+            .iter()
+            .map(|tab| tab.title.clone())
+            .collect::<Vec<_>>(),
+        ["", ""],
+        "the button's label names no tab"
     );
 }

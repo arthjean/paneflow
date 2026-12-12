@@ -6,10 +6,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::Context as _;
 use gpui::{App, AppContext, Context, Entity, Window};
-use paneflow_config::schema::{LayoutNode, SessionId, TabTitleSource};
+use paneflow_config::schema::{LayoutNode, SessionId};
 
 use crate::PaneFlowApp;
-use crate::agent_launcher::TerminalAgent;
 use crate::launch_cwd;
 use crate::layout::{LayoutTree, MAX_PANES};
 use crate::limits::MAX_SESSION_SIZE_BYTES;
@@ -437,6 +436,22 @@ impl PaneFlowApp {
         Option<paneflow_config::schema::SessionState>,
         Option<SessionCorruptionInfo>,
     ) {
+        let (mut state, corruption) = Self::read_session_state_at(path);
+        if let Some(state) = state.as_mut() {
+            paneflow_config::schema::settle_tab_names(
+                state,
+                paneflow_agent_config::is_runtime_label,
+            );
+        }
+        (state, corruption)
+    }
+
+    fn read_session_state_at(
+        path: &Path,
+    ) -> (
+        Option<paneflow_config::schema::SessionState>,
+        Option<SessionCorruptionInfo>,
+    ) {
         let bytes = match retry_session_io(|| read_session_capped(path)) {
             Ok(SessionRead::Data(d)) => d,
             Ok(SessionRead::Missing) => return (None, None),
@@ -726,8 +741,7 @@ impl PaneFlowApp {
                     })
                 });
                 let mut tab = Tab::restored(
-                    tab_session.title.clone(),
-                    restored_tab_title_source(tab_session, &ws_session.custom_buttons),
+                    tab_session.name.clone(),
                     root,
                     restored_tab_worktree(tab_session),
                 );
@@ -1237,34 +1251,6 @@ fn canonicalize_persisted_layout(mut layout: LayoutNode) -> LayoutNode {
     layout
 }
 
-fn restored_tab_title_source(
-    tab: &paneflow_config::schema::TabSession,
-    custom_buttons: &[paneflow_config::schema::ButtonCommand],
-) -> TabTitleSource {
-    if let Some(stated) = tab.title_source {
-        return stated;
-    }
-    if is_app_written_tab_title(&tab.title)
-        || custom_buttons
-            .iter()
-            .any(|button| button.name.trim() == tab.title.trim())
-    {
-        return TabTitleSource::Preset;
-    }
-    TabTitleSource::User
-}
-
-fn is_app_written_tab_title(title: &str) -> bool {
-    let title = title.trim();
-    title.is_empty()
-        || title == crate::app::pane_palette::PALETTE_TAB_TITLE
-        || title == crate::app::pane_palette::PALETTE_TITLE
-        || title == SHELL_PRESET_LABEL
-        || TerminalAgent::all().any(|agent| agent.display_name() == title)
-}
-
-const SHELL_PRESET_LABEL: &str = "Terminal";
-
 fn repair_v1_root_terminal_workspaces(state: &mut paneflow_config::schema::SessionState) {
     for ws in &mut state.workspaces {
         if should_repair_restored_root_terminal(&ws.title, Path::new(&ws.cwd)) {
@@ -1682,83 +1668,85 @@ mod tests {
             .unwrap_or_else(|| PathBuf::from(std::path::MAIN_SEPARATOR.to_string()))
     }
 
-    fn legacy_tab(title: &str) -> paneflow_config::schema::TabSession {
-        serde_json::from_value(serde_json::json!({ "title": title }))
-            .expect("a title-only tab is a valid pre-auto-naming snapshot")
+    fn restored_tab_names(tabs: serde_json::Value) -> Vec<Option<String>> {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("session.json");
+        let session = serde_json::json!({
+            "version": paneflow_config::schema::SESSION_SCHEMA_VERSION,
+            "active_workspace": 0,
+            "workspaces": [{
+                "title": "ws",
+                "cwd": "",
+                "tabs": tabs,
+                "active_tab": 0,
+                "custom_buttons": [
+                    {"id": "b1", "name": "Run dev server", "icon": "icons/rocket.svg", "command": "bun dev"}
+                ],
+            }],
+        });
+        std::fs::write(&path, session.to_string()).expect("write session");
+        let (state, corruption) = PaneFlowApp::load_session_at(&path);
+        assert!(corruption.is_none(), "{corruption:?}");
+        state.expect("a session").workspaces[0]
+            .tabs
+            .iter()
+            .map(|tab| tab.name.clone())
+            .collect()
     }
 
     #[test]
-    fn a_legacy_preset_label_is_handed_back_to_auto_naming() {
-        for title in [
-            "",
-            "   ",
-            "Claude Code",
-            "OpenCode",
-            "Codex",
-            "Terminal",
-            "New pane",
-            "New tab",
-            "Amp",
-        ] {
-            assert_eq!(
-                restored_tab_title_source(&legacy_tab(title), &[]),
-                TabTitleSource::Preset,
-                "{title:?} is a label Paneflow writes, not a name a human chose"
-            );
-        }
-    }
-
-    #[test]
-    fn a_legacy_title_that_is_not_app_written_stays_user_owned() {
-        for title in ["sprint 3", "fix the flaky test", "claude code review"] {
-            assert_eq!(
-                restored_tab_title_source(&legacy_tab(title), &[]),
-                TabTitleSource::User,
-                "{title:?} looks like a name someone typed"
-            );
-        }
-    }
-
-    #[test]
-    fn a_legacy_custom_button_label_is_handed_back_to_auto_naming() {
-        let buttons = vec![paneflow_config::schema::ButtonCommand {
-            id: "b1".to_string(),
-            name: "Run dev server".to_string(),
-            icon: "icons/rocket.svg".to_string(),
-            command: "bun dev".to_string(),
-        }];
+    fn a_restored_session_keeps_only_the_names_a_human_gave() {
         assert_eq!(
-            restored_tab_title_source(&legacy_tab("Run dev server"), &buttons),
-            TabTitleSource::Preset
-        );
-        assert_eq!(
-            restored_tab_title_source(&legacy_tab("Run dev server"), &[]),
-            TabTitleSource::User,
-            "the button belongs to its own workspace, not to every workspace"
+            restored_tab_names(serde_json::json!([
+                {"title": "review", "title_source": "user"},
+                {"title": "Worktree deflake", "title_source": "summarized"},
+                {"title": "fix the flaky test", "title_source": "prompt"},
+                {"title": "Test deflake", "title_source": "generated"},
+                {"title": "Claude Code", "title_source": "process"},
+                {"title": "Claude Code", "title_source": "preset"},
+                {"title": "sprint 4", "title_source": "a-source-from-the-future"},
+                {"name": "api", "title": "api"},
+                {"title": ""},
+            ])),
+            [
+                Some("review".to_string()),
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some("sprint 4".to_string()),
+                Some("api".to_string()),
+                None,
+            ]
         );
     }
 
     #[test]
-    fn an_explicit_provenance_is_taken_at_face_value() {
-        let user_named_after_a_preset: paneflow_config::schema::TabSession =
-            serde_json::from_value(serde_json::json!({
-                "title": "Claude Code",
-                "title_source": "user",
-            }))
-            .expect("valid tab snapshot");
+    fn a_legacy_title_is_a_name_unless_paneflow_wrote_it() {
         assert_eq!(
-            restored_tab_title_source(&user_named_after_a_preset, &[]),
-            TabTitleSource::User,
-            "someone who types \"Claude Code\" over an auto name meant it"
-        );
-
-        let auto: paneflow_config::schema::TabSession = serde_json::from_value(
-            serde_json::json!({ "title": "sprint 3", "title_source": "preset" }),
-        )
-        .expect("valid tab snapshot");
-        assert_eq!(
-            restored_tab_title_source(&auto, &[]),
-            TabTitleSource::Preset
+            restored_tab_names(serde_json::json!([
+                {"title": "sprint 3"},
+                {"title": "Claude Code"},
+                {"title": "Codex"},
+                {"title": "Terminal"},
+                {"title": "New tab"},
+                {"title": "New pane"},
+                {"title": "Run dev server"},
+                {"title": "   "},
+                {"title": "claude code review"},
+            ])),
+            [
+                Some("sprint 3".to_string()),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some("claude code review".to_string()),
+            ]
         );
     }
 
@@ -2143,8 +2131,7 @@ mod tests {
         assert_eq!(state.detached_panes.len(), 1, "detached windows survive");
         let ws = &state.workspaces[0];
         assert!(ws.id.is_some(), "the workspace gained a durable id");
-        assert_eq!(ws.tabs[0].title, "agents");
-        assert_eq!(ws.tabs[0].title_source, Some(TabTitleSource::User));
+        assert_eq!(ws.tabs[0].name.as_deref(), Some("agents"));
         assert_eq!(
             ws.tabs[0].worktree.as_deref(),
             Some("/tmp/worktrees/feat-x")
@@ -2363,8 +2350,7 @@ mod tests {
                 "gone",
                 missing.clone(),
                 vec![crate::workspace::Tab::restored(
-                    "wt",
-                    TabTitleSource::Preset,
+                    None,
                     None,
                     Some(gone_worktree.clone()),
                 )],
@@ -2510,6 +2496,7 @@ mod tests {
         let tabs: Vec<_> = (0..count)
             .map(|index| {
                 serde_json::json!({
+                    "name": format!("Tab {index}"),
                     "title": format!("Tab {index}"),
                     "layout": { "type": "pane", "surfaces": [] }
                 })
@@ -3083,6 +3070,7 @@ mod tests {
             } = workspace;
             for tab in tabs {
                 let paneflow_config::schema::TabSession {
+                    name: _,
                     title: _,
                     title_source: _,
                     layout: _,

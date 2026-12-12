@@ -561,18 +561,14 @@ impl PaneFlowApp {
                 return JsonRpcError::invalid_params("could not build layout from panes")
                     .into_value();
             };
-            let title = worktree
-                .as_ref()
-                .and_then(|path| {
-                    managed_worktrees
-                        .iter()
-                        .find(|mw| mw.path.to_string_lossy() == path.as_str())
-                        .map(|mw| mw.branch.clone())
-                })
-                .unwrap_or_default();
+            let name = worktree.as_ref().and_then(|path| {
+                managed_worktrees
+                    .iter()
+                    .find(|mw| mw.path.to_string_lossy() == path.as_str())
+                    .map(|mw| mw.branch.clone())
+            });
             tabs.push(crate::workspace::Tab::restored(
-                title,
-                paneflow_config::schema::TabTitleSource::Preset,
+                name,
                 Some(tree),
                 worktree.as_ref().map(std::path::PathBuf::from),
             ));

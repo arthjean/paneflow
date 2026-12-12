@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use paneflow_api::methods::{ManagedWorktreeSpec, surface, workspace};
-use paneflow_config::schema::{LayoutNode, SessionId, SpaceId, SurfaceDefinition, TabTitleSource};
+use paneflow_config::schema::{LayoutNode, SessionId, SpaceId, SurfaceDefinition};
 use paneflow_layout::{
     Direction, Edge, NewNode, NewPane, NewSurface, NewTab, NewWorkspace, Op, PaneId, Preset, State,
     SurfaceId, TabId, WorkspaceId,
@@ -540,11 +540,7 @@ pub(crate) fn surface_split(
                 workspace: workspace_id,
                 tab: NewTab {
                     id: placed_tab,
-                    title: worktree
-                        .as_ref()
-                        .map(|worktree| worktree.branch.clone())
-                        .unwrap_or_default(),
-                    title_source: TabTitleSource::Preset,
+                    name: None,
                     worktree: Some(path.display().to_string()),
                     root: Some(NewNode::Pane(new_pane)),
                 },
@@ -1056,8 +1052,7 @@ pub(crate) fn workspace_create(
                 managed_worktrees: Vec::new(),
                 tabs: vec![NewTab {
                     id: tab,
-                    title: String::new(),
-                    title_source: TabTitleSource::Preset,
+                    name: None,
                     worktree: None,
                     root: Some(planted.node),
                 }],
@@ -1330,11 +1325,7 @@ pub(crate) fn workspace_up(
         }
         tabs.push(NewTab {
             id: tab,
-            title: worktree
-                .as_ref()
-                .map(|worktree| worktree.branch.clone())
-                .unwrap_or_default(),
-            title_source: TabTitleSource::Preset,
+            name: worktree.as_ref().map(|worktree| worktree.branch.clone()),
             worktree: worktree
                 .as_ref()
                 .map(|worktree| worktree.path.display().to_string()),

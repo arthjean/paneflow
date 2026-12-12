@@ -307,6 +307,7 @@ fn read_one(path: &Path) -> Result<Option<SessionState>, String> {
         }
         other => return Err(format!("unsupported_version:{other}")),
     }
+    paneflow_config::schema::settle_tab_names(&mut state, paneflow_agent_config::is_runtime_label);
     Ok(Some(state))
 }
 

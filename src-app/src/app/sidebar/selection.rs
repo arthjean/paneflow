@@ -762,7 +762,11 @@ impl PaneFlowApp {
             .collect()
     }
 
-    fn sidebar_pick_row(&self, pick: SidebarPick) -> Option<(SharedString, SharedString)> {
+    fn sidebar_pick_row(
+        &self,
+        pick: SidebarPick,
+        cx: &gpui::App,
+    ) -> Option<(SharedString, SharedString)> {
         match pick {
             SidebarPick::Workspace(id) => self
                 .workspaces
@@ -775,7 +779,7 @@ impl PaneFlowApp {
                 let title = format!(
                     "{} \u{203a} {}",
                     ws.title,
-                    tab_display_title(&ws.tabs()[tab_idx], tab_idx)
+                    self.tab_text(&ws.tabs()[tab_idx], cx).shown
                 );
                 Some((SharedString::from(title), "tab".into()))
             }
@@ -986,7 +990,8 @@ impl PaneFlowApp {
         );
         let list = confirmation_list(
             ui,
-            live.iter().filter_map(|pick| self.sidebar_pick_row(*pick)),
+            live.iter()
+                .filter_map(|pick| self.sidebar_pick_row(*pick, cx)),
             SELECTION_DIALOG_MAX_ROWS,
         );
         let explanation = confirmation_warning(

@@ -25,7 +25,7 @@ impl PaneFlowApp {
         let opened = self
             .open_tab_through_model(
                 ws_idx,
-                String::new(),
+                None,
                 Some(crate::layout::LayoutTree::Leaf(pane)),
                 None,
                 false,
@@ -192,7 +192,6 @@ impl PaneFlowApp {
                     profile,
                     command,
                     env,
-                    ..
                 } = match self.launch_preset(preset) {
                     Ok(launch) => launch,
                     Err(message) => {
@@ -389,9 +388,14 @@ impl PaneFlowApp {
             }
             terminal::TerminalEvent::CwdChanged(new_cwd) => {
                 self.handle_cwd_change(&terminal, new_cwd, cx);
+                if self.terminal_names_a_row(&terminal, cx) {
+                    cx.notify();
+                }
             }
             terminal::TerminalEvent::TitleChanged => {
-                self.apply_process_title(&terminal, cx);
+                if self.terminal_names_a_row(&terminal, cx) {
+                    cx.notify();
+                }
             }
             terminal::TerminalEvent::ServiceDetected(info) => {
                 terminal.update(cx, |view, _| view.terminal.note_announced_port(info.port));

@@ -1,5 +1,4 @@
 use gpui::Context;
-use paneflow_config::schema::TabTitleSource;
 use paneflow_layout::Op;
 
 use crate::PaneFlowApp;
@@ -66,15 +65,14 @@ impl PaneFlowApp {
         self.apply_layout_op(Op::SelectTab { tab }, cx).is_ok()
     }
 
-    pub(crate) fn retitle_tab_through_model(
+    pub(crate) fn rename_tab_through_model(
         &mut self,
         ws_idx: usize,
         tab_idx: usize,
-        title: &str,
-        source: TabTitleSource,
+        name: Option<String>,
         cx: &mut Context<Self>,
     ) -> bool {
-        let title = title.trim();
+        let name = paneflow_layout::explicit_name(name);
         let Some(current) = self
             .workspaces
             .get(ws_idx)
@@ -82,10 +80,7 @@ impl PaneFlowApp {
         else {
             return false;
         };
-        if title.is_empty()
-            || !current.title_source().yields_to(source)
-            || (current.title() == title && current.title_source() == source)
-        {
+        if current.name() == name.as_deref() {
             return false;
         }
         let app_tab = current.id;
@@ -93,39 +88,8 @@ impl PaneFlowApp {
         let Some(tab) = self.layout.tab_id(app_tab) else {
             return false;
         };
-        self.apply_layout_op(
-            Op::RenameTab {
-                tab,
-                title: title.to_string(),
-                source,
-            },
-            cx,
-        )
-        .is_ok()
-    }
-
-    pub(crate) fn unlock_tab_title_through_model(
-        &mut self,
-        ws_idx: usize,
-        tab_idx: usize,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let Some(current) = self
-            .workspaces
-            .get(ws_idx)
-            .and_then(|ws| ws.tabs().get(tab_idx))
-        else {
-            return false;
-        };
-        if current.title_source() == TabTitleSource::Preset {
-            return false;
-        }
-        let app_tab = current.id;
-        self.adopt_layout(cx);
-        let Some(tab) = self.layout.tab_id(app_tab) else {
-            return false;
-        };
-        self.apply_layout_op(Op::UnlockTabTitle { tab }, cx).is_ok()
+        self.apply_layout_op(Op::RenameTab { tab, name }, cx)
+            .is_ok()
     }
 
     pub(crate) fn select_surface_through_model(

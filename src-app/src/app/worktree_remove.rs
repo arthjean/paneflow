@@ -293,7 +293,12 @@ fn unlisted_sessions_warning(error: &str) -> String {
 }
 
 impl PaneFlowApp {
-    fn worktree_blockers(&self, path: &Path, sessions: &[LiveSession]) -> Vec<WorktreeBlocker> {
+    fn worktree_blockers(
+        &self,
+        path: &Path,
+        sessions: &[LiveSession],
+        cx: &gpui::App,
+    ) -> Vec<WorktreeBlocker> {
         let workspaces: Vec<(u64, String, PathBuf)> = self
             .workspaces
             .iter()
@@ -303,15 +308,11 @@ impl PaneFlowApp {
             .workspaces
             .iter()
             .flat_map(|ws| {
-                ws.tabs().iter().enumerate().map(|(tab_idx, tab)| {
+                ws.tabs().iter().map(|tab| {
                     (
                         ws.id,
                         tab.id,
-                        format!(
-                            "{} › {}",
-                            ws.title,
-                            crate::app::sidebar::tab_display_title(tab, tab_idx)
-                        ),
+                        format!("{} › {}", ws.title, self.tab_text(tab, cx).shown),
                         tab.worktree.clone(),
                     )
                 })
@@ -392,7 +393,7 @@ impl PaneFlowApp {
                                 (Vec::new(), Some(error))
                             }
                         };
-                        let mut blockers = app.worktree_blockers(&path, &sessions);
+                        let mut blockers = app.worktree_blockers(&path, &sessions, cx);
                         if origin == RemovalOrigin::TabMenu {
                             blockers.retain(|b| !matches!(b, WorktreeBlocker::Tab { .. }));
                         }
@@ -473,7 +474,7 @@ impl PaneFlowApp {
             }
         }
         let open_workspaces = self
-            .worktree_blockers(&dialog.path, &[])
+            .worktree_blockers(&dialog.path, &[], cx)
             .into_iter()
             .filter(|b| matches!(b, WorktreeBlocker::Workspace { .. }))
             .collect();

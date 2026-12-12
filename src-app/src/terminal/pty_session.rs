@@ -25,7 +25,6 @@ use crate::limits::MAX_OSC52_BYTES;
 use paneflow_config::schema::TerminalConfig;
 use paneflow_config::schema::{SessionGeneration, SessionId, TerminalSurfaceProfile};
 use paneflow_host::InputOrigin;
-pub(crate) use paneflow_host::env::INHERITED_AGENT_SESSION_ENV;
 #[cfg(test)]
 pub(super) use paneflow_host::env::inherited_env_keys_to_strip;
 #[cfg(all(test, windows))]

@@ -515,6 +515,7 @@ impl PaneFlowApp {
             toast_queue: std::collections::VecDeque::new(),
             _toast_task: None,
             sidebar_view: None,
+            window_title: String::new(),
             backdrop: crate::window_chrome::veil::Backdrop::THEMED,
             #[cfg(target_os = "windows")]
             windows_backdrop_light: None,

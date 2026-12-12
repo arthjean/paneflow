@@ -104,9 +104,6 @@ mod tests {
                     settings: Some(serde_json::json!({"semanticTokens": true})),
                 },
             )])),
-            automation: AutomationConfig {
-                tab_auto_naming: Some(true),
-            },
             worktrees: WorktreesConfig {
                 dir: Some("/tmp/worktrees".to_string()),
                 auto_remove: Some(true),
@@ -247,11 +244,6 @@ mod tests {
             object_keys(&serialized["language_servers"]["gopls"]),
             object_keys(&schema["definitions"]["languageServer"]["properties"]),
             "LanguageServerEntry and public JSON Schema drifted"
-        );
-        assert_eq!(
-            object_keys(&serialized["automation"]),
-            object_keys(&schema["properties"]["automation"]["properties"]),
-            "AutomationConfig and public JSON Schema drifted"
         );
         assert_eq!(
             object_keys(&serialized["worktrees"]),
@@ -396,6 +388,16 @@ mod tests {
         assert!(types.contains(&serde_json::json!("boolean")));
         assert!(types.contains(&serde_json::json!("null")));
         assert!(!types.contains(&serde_json::json!("string")));
+    }
+
+    #[test]
+    fn the_public_schema_no_longer_offers_tab_auto_naming() {
+        let schema_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../schemas/paneflow.schema.json");
+        let text = std::fs::read_to_string(schema_path).unwrap();
+        assert!(!text.contains("tab_auto_naming"));
+        let schema: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert!(schema["properties"].get("automation").is_none());
     }
 
     #[test]

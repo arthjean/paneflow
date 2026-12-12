@@ -146,7 +146,7 @@ fn cap_malloc_arenas() {
 #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
 fn cap_malloc_arenas() {}
 
-const MAIN_WINDOW_TITLE: &str = "Paneflow";
+pub(crate) const MAIN_WINDOW_TITLE: &str = "Paneflow";
 
 #[cfg_attr(target_os = "macos", allow(clippy::needless_update))]
 fn main_window_titlebar() -> gpui::TitlebarOptions {

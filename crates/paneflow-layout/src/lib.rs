@@ -16,7 +16,9 @@ pub use model::{
     Child, Direction, MAX_PANE_SURFACES, MAX_PANES, MAX_TABS_PER_WORKSPACE, Node, Pane, Split,
     State, Surface, SurfaceKind, SurfaceLocation, Tab, TabExtras, Workspace, WorkspaceExtras,
 };
-pub use ops::{Edge, NewNode, NewPane, NewSurface, NewTab, NewWorkspace, Op, Preset};
+pub use ops::{
+    Edge, NewNode, NewPane, NewSurface, NewTab, NewWorkspace, Op, Preset, explicit_name,
+};
 pub use session::{DetachedBounds, DetachedPlacement, Loaded, export, export_node, load};
 pub use undo::{
     CLOSED_SESSION_GRACE_MS, ClosedPane, ClosedRecord, ClosedTab, ClosedWorkspace, HeldSession,

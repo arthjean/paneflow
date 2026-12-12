@@ -213,7 +213,7 @@ impl PaneFlowApp {
 
         match self.command_palette_scope {
             Some(scope) => {
-                for (idx, value) in scope.values(self).into_iter().enumerate() {
+                for (idx, value) in scope.values(self, cx).into_iter().enumerate() {
                     let Some(matched) = matcher::match_entry(&value.label, None, "", query) else {
                         continue;
                     };
@@ -254,7 +254,7 @@ impl PaneFlowApp {
                         continue;
                     }
                     let value = match command.kind {
-                        Kind::Scope(scope) => scope.current(self),
+                        Kind::Scope(scope) => scope.current(self, cx),
                         _ => None,
                     };
                     let Some(matched) = matcher::match_entry(
@@ -425,11 +425,12 @@ impl PaneFlowApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some((name, shell)) = self.cached_config.commands.get(idx).and_then(|command| {
-            command
-                .shell_command()
-                .map(|shell| (command.name.clone(), shell.to_string()))
-        }) else {
+        let Some(shell) = self
+            .cached_config
+            .commands
+            .get(idx)
+            .and_then(|command| command.shell_command().map(str::to_string))
+        else {
             return;
         };
         self.close_command_palette(window, cx);
@@ -438,7 +439,6 @@ impl PaneFlowApp {
         };
         self.open_tab_with_surface(
             ws_idx,
-            name,
             paneflow_config::schema::TerminalSurfaceProfile::Normal,
             crate::app::workspace_ops::SurfaceLaunch {
                 command: Some(shell),
@@ -504,7 +504,7 @@ impl PaneFlowApp {
         else {
             return;
         };
-        let Some(value) = scope.values(self).into_iter().nth(source) else {
+        let Some(value) = scope.values(self, cx).into_iter().nth(source) else {
             return;
         };
         if value.current || !value.apply.applies_in_place() {
@@ -574,7 +574,7 @@ impl PaneFlowApp {
         self.command_palette_scope = Some(scope);
         self.reset_palette_input(cx);
         let selected = scope
-            .values(self)
+            .values(self, cx)
             .iter()
             .position(|value| value.current)
             .unwrap_or(0);
@@ -646,7 +646,7 @@ impl PaneFlowApp {
 
         let command = match (source, self.command_palette_scope) {
             (Source::Value(value), Some(scope)) => {
-                let Some(value) = scope.values(self).into_iter().nth(value) else {
+                let Some(value) = scope.values(self, cx).into_iter().nth(value) else {
                     return;
                 };
                 if value.apply.applies_in_place() {

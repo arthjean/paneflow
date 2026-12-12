@@ -377,6 +377,7 @@ impl Render for PaneFlowApp {
         {
             sidebar.update(cx, |_, cx| cx.notify());
         }
+        self.sync_window_title(window, cx);
         if std::mem::take(&mut self.pending_palette_focus) {
             if let Some(palette) = self.pane_palette.as_mut() {
                 palette.restore_focus.capture_once(window, cx);

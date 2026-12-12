@@ -1,5 +1,5 @@
 use gpui::{App, AppContext, Context, Entity, Window};
-use paneflow_config::schema::{TabTitleSource, TerminalSurfaceProfile};
+use paneflow_config::schema::TerminalSurfaceProfile;
 
 use crate::PaneFlowApp;
 use crate::app::close_policy::CloseTarget;
@@ -7,7 +7,6 @@ use crate::app::workspace_ops::SurfaceLaunch;
 use crate::layout::LayoutTree;
 use crate::pane::Pane;
 use crate::terminal::TerminalView;
-use crate::workspace::Tab;
 use crate::{CloseTab, NewTab, NextTab, PreviousTab, TabDrag};
 
 impl PaneFlowApp {
@@ -91,7 +90,6 @@ impl PaneFlowApp {
     pub(crate) fn open_tab_with_surface(
         &mut self,
         ws_idx: usize,
-        title: String,
         profile: TerminalSurfaceProfile,
         launch: SurfaceLaunch,
         window: &mut Window,
@@ -109,14 +107,13 @@ impl PaneFlowApp {
                 .flatten()
                 .or_else(|| (!ws.cwd.is_empty()).then(|| std::path::PathBuf::from(&ws.cwd)))
         });
-        let title = crate::sidebar_title::clean_sidebar_title(&title).unwrap_or_default();
         let terminal = cx.new(|cx| {
             TerminalView::with_cwd_env_and_profile(ws_id, cwd, None, launch.env, profile, cx)
         });
         let pane = self.create_pane(terminal.clone(), ws_id, cx);
         let root = LayoutTree::Leaf(pane);
         let opened = self
-            .open_tab_through_model(ws_idx, title, Some(root), None, fills_active_tab, cx)
+            .open_tab_through_model(ws_idx, None, Some(root), None, fills_active_tab, cx)
             .is_ok();
         if !opened {
             self.show_toast("Tab limit reached for this workspace", cx);
@@ -159,7 +156,6 @@ impl PaneFlowApp {
         }
         self.open_tab_with_surface(
             ws_idx,
-            crate::app::pane_palette::SHELL_PRESET_LABEL.to_string(),
             TerminalSurfaceProfile::Normal,
             SurfaceLaunch::default(),
             window,
@@ -367,9 +363,11 @@ impl PaneFlowApp {
         let Some(ws) = self.workspaces.get(ws_idx) else {
             return;
         };
-        let Some((key, title)) = crate::TabKey::of(ws, tab_idx)
-            .zip(ws.tabs().get(tab_idx).map(|tab| tab.title().to_string()))
-        else {
+        let Some((key, title)) = crate::TabKey::of(ws, tab_idx).zip(
+            ws.tabs()
+                .get(tab_idx)
+                .map(|tab| tab.name().unwrap_or_default().to_string()),
+        ) else {
             return;
         };
         self.rename_input
@@ -379,40 +377,9 @@ impl PaneFlowApp {
     }
 
     pub(crate) fn reset_tab_name(&mut self, ws_idx: usize, tab_idx: usize, cx: &mut Context<Self>) {
-        if !self.unlock_tab_title_through_model(ws_idx, tab_idx, cx) {
-            return;
+        if self.rename_tab_through_model(ws_idx, tab_idx, None, cx) {
+            cx.notify();
         }
-        if let Some(terminal) = self
-            .workspaces
-            .get(ws_idx)
-            .and_then(|ws| ws.tabs().get(tab_idx))
-            .and_then(|tab| sole_terminal(tab, cx))
-        {
-            self.apply_process_title(&terminal, cx);
-        }
-        cx.notify();
-    }
-
-    pub(crate) fn apply_process_title(
-        &mut self,
-        terminal: &Entity<TerminalView>,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(ws_idx) = self.workspace_idx_for_terminal(terminal, cx) else {
-            return;
-        };
-        let surface_id = terminal.read(cx).surface_id();
-        let Some((tab_idx, 1)) =
-            crate::app::ipc_handler::tab_for_surface(&self.workspaces[ws_idx], surface_id, cx)
-        else {
-            return;
-        };
-        let Some(title) =
-            crate::sidebar_title::clean_sidebar_title(&terminal.read(cx).terminal.title)
-        else {
-            return;
-        };
-        self.retitle_tab_through_model(ws_idx, tab_idx, &title, TabTitleSource::Process, cx);
     }
 
     pub(crate) fn reorder_workspace_tab(
@@ -655,15 +622,6 @@ impl PaneFlowApp {
         let dest_tab_idx = self.workspaces[dest_ws_idx].active_tab_idx();
         self.focus_workspace_tab(dest_ws_idx, dest_tab_idx, window, cx);
     }
-}
-
-fn sole_terminal(tab: &Tab, cx: &App) -> Option<Entity<TerminalView>> {
-    let mut terminals = tab
-        .collect_panes()
-        .into_iter()
-        .flat_map(|pane| pane.read(cx).terminals().cloned().collect::<Vec<_>>());
-    let first = terminals.next()?;
-    terminals.next().is_none().then_some(first)
 }
 
 fn move_panes_to_workspace(

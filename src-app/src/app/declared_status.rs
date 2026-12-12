@@ -325,11 +325,13 @@ impl PaneFlowApp {
         let mut live = HashSet::new();
         let mut attention = Vec::new();
         let prefer_generated_titles = crate::pane_text::prefer_generated_titles(cx);
+        let mut row_text_changed = false;
         for ws_idx in 0..self.workspaces.len() {
             for pane in self.workspaces[ws_idx].collect_panes() {
                 let terminals: Vec<Entity<TerminalView>> =
                     pane.read(cx).terminals().cloned().collect();
                 let mut pane_changed = false;
+                let mut text_changed = false;
                 for terminal in terminals {
                     let surface_id = terminal.read(cx).surface_id();
                     live.insert(surface_id);
@@ -359,16 +361,20 @@ impl PaneFlowApp {
                         );
                         pane_changed |= !held.shows_the_same(&published);
                         terminal.update(cx, |view, _| published.apply(&mut view.terminal));
-                        pane_changed |= crate::pane_text::of_terminal(
+                        text_changed |= crate::pane_text::of_terminal(
                             &terminal.read(cx).terminal,
                             prefer_generated_titles,
                         ) != text_before;
                     }
                 }
-                if pane_changed {
+                if pane_changed || text_changed {
                     pane.update(cx, |_, cx| cx.notify());
                 }
+                row_text_changed |= text_changed && self.pane_names_a_row(&pane);
             }
+        }
+        if row_text_changed {
+            cx.notify();
         }
         self.host_agents.declared_watch.retain(&live);
         self.host_agents.notification_limiter.retain(&live);

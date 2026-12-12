@@ -9,7 +9,7 @@ pub(crate) mod templates;
 pub(crate) use tab::sync_terminal_visibility;
 
 use gpui::{App, AppContext, ClipboardItem, Context, Entity, Focusable, PathPromptOptions, Window};
-use paneflow_config::schema::{TabTitleSource, TerminalSurfaceProfile};
+use paneflow_config::schema::TerminalSurfaceProfile;
 
 use crate::app::close_policy::CloseTarget;
 use crate::layout::{MAX_PANES, SplitDirection};
@@ -697,7 +697,7 @@ impl PaneFlowApp {
         };
         let text = self.rename_input.read(cx).value().to_string();
         if let Some((ws_idx, tab_idx)) = key.resolve(&self.workspaces) {
-            self.retitle_tab_through_model(ws_idx, tab_idx, &text, TabTitleSource::User, cx);
+            self.rename_tab_through_model(ws_idx, tab_idx, Some(text), cx);
         }
     }
 
@@ -1288,7 +1288,11 @@ mod tests {
         let titles = |workspaces: &[Workspace]| {
             workspaces
                 .iter()
-                .flat_map(|ws| ws.tabs().iter().map(|tab| tab.title().to_string()))
+                .flat_map(|ws| {
+                    ws.tabs()
+                        .iter()
+                        .map(|tab| tab.name().unwrap_or_default().to_string())
+                })
                 .collect::<Vec<_>>()
         };
 

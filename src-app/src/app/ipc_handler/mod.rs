@@ -4,10 +4,9 @@ use std::time::{Duration, Instant};
 
 use gpui::{App, AppContext, Context, Entity, Focusable};
 use paneflow_api::Method;
-use paneflow_config::schema::{LayoutNode, PaneFlowConfig, TabTitleSource, TerminalSurfaceProfile};
+use paneflow_config::schema::{LayoutNode, PaneFlowConfig, TerminalSurfaceProfile};
 use paneflow_ipc_client::ai_hook::{
-    AiToolName, LifecycleEventSource, METHOD_PROMPT_SUBMIT, METHOD_SESSION_START, METHOD_STOP,
-    SessionPid, SurfaceId,
+    AiToolName, LifecycleEventSource, METHOD_SESSION_START, METHOD_STOP, SessionPid, SurfaceId,
 };
 
 use crate::agent_launcher::TerminalAgent;
@@ -20,7 +19,7 @@ use crate::layout::LayoutTree;
 use crate::layout::{MAX_PANES, SplitDirection};
 use crate::pane::Pane;
 use crate::terminal::TerminalView;
-use crate::workspace::{Tab, Workspace, next_workspace_id_in};
+use crate::workspace::{Workspace, next_workspace_id_in};
 use crate::{PaneFlowApp, ai_types};
 
 mod agent_frames;

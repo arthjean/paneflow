@@ -20,8 +20,6 @@ pub struct AgentSession {
     pub program_status_capable: bool,
     pub reported_done: bool,
     pub started_at: std::time::Instant,
-    pub pending_tab_title: Option<String>,
-    pub auto_naming: crate::auto_naming::SessionNaming,
 }
 
 const SURFACE_KEY_BAND: u32 = 0x8000_0000;
@@ -67,8 +65,6 @@ impl AgentSession {
             program_status_capable: false,
             reported_done: false,
             started_at: std::time::Instant::now(),
-            pending_tab_title: None,
-            auto_naming: crate::auto_naming::SessionNaming::default(),
         }
     }
 }

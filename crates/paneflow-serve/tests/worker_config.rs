@@ -42,8 +42,7 @@ fn create_workspace(control: &mut HostControl, title: &str) -> Value {
             managed_worktrees: Vec::new(),
             tabs: vec![paneflow_layout::NewTab {
                 id: paneflow_layout::TabId(start + 1),
-                title: String::new(),
-                title_source: paneflow_config::schema::TabTitleSource::Preset,
+                name: None,
                 worktree: None,
                 root: Some(paneflow_layout::NewNode::Pane(paneflow_layout::NewPane {
                     id: paneflow_layout::PaneId(start + 2),

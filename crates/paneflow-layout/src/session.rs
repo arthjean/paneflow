@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use paneflow_config::schema::{
     DetachedPaneLocation, DetachedPaneSession, LayoutNode, MAX_DETACHED_PANE_WINDOWS, SessionState,
-    SurfaceDefinition, TabLayoutIds, TabSession, TabTitleSource, WorkspaceSession,
+    SurfaceDefinition, TabLayoutIds, TabSession, WorkspaceSession,
 };
 
 use crate::ids::{IdSource, PaneId, SplitId, SurfaceId, TabId, WorkspaceId};
@@ -145,8 +145,7 @@ fn load_workspace(ws: &WorkspaceSession, claims: &mut Claims) -> Workspace {
 pub(crate) fn empty_tab(id: TabId) -> Tab {
     Tab {
         id,
-        title: String::new(),
-        title_source: TabTitleSource::Preset,
+        name: None,
         root: None,
         focused: None,
         zoomed: None,
@@ -171,8 +170,7 @@ fn load_tab(tab: &TabSession, claims: &mut Claims) -> Tab {
     let focused = root.as_ref().and_then(Node::first_pane).map(|pane| pane.id);
     Tab {
         id,
-        title: tab.title.clone(),
-        title_source: tab.title_source.unwrap_or_default(),
+        name: crate::ops::explicit_name(tab.name.clone()),
         root,
         focused,
         zoomed: None,
@@ -378,8 +376,9 @@ fn export_workspace(ws: &Workspace) -> WorkspaceSession {
 fn export_tab(tab: &Tab) -> TabSession {
     let panes: Vec<&Pane> = tab.root.as_ref().map(Node::panes).unwrap_or_default();
     TabSession {
-        title: tab.title.clone(),
-        title_source: Some(tab.title_source),
+        name: tab.name.clone(),
+        title: tab.name.clone().unwrap_or_default(),
+        title_source: None,
         layout: tab.root.as_ref().map(export_node),
         worktree: tab.worktree.clone(),
         worktree_raw: tab.extras.worktree_raw.clone(),

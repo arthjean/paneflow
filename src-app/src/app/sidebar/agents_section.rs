@@ -445,11 +445,9 @@ pub(super) fn agent_rows(
             }
             (None, _) => AgentRowStatus::Silent,
         };
-        let title = if tab.title().trim().is_empty() {
-            session.tool.display_name().to_string()
-        } else {
-            tab.title().to_string()
-        };
+        let title = crate::tab_text::surface_row_text(tab, candidate.surface_id, cx)
+            .filter(|text| text != crate::pane_text::NO_PROGRAM_TEXT)
+            .unwrap_or_else(|| session.tool.display_name().to_string());
         Some(AgentRow {
             surface_id: candidate.surface_id,
             rank: candidate.rank,
@@ -2180,16 +2178,14 @@ mod tests {
                 None => workspace = Some(Workspace::with_id(id, name, pane)),
                 Some(workspace) => {
                     workspace.open_tab(crate::workspace::Tab::new(
-                        String::new(),
+                        *title,
                         Some(crate::layout::LayoutTree::Leaf(pane)),
                     ));
                 }
             }
             let workspace = workspace.as_mut().expect("workspace");
             workspace.set_active_tab(index);
-            workspace
-                .active_tab_mut()
-                .set_title(title, paneflow_config::schema::TabTitleSource::User);
+            workspace.active_tab_mut().set_name(title);
         }
         let mut workspace = workspace.expect("workspace");
         workspace.set_active_tab(0);
@@ -3146,7 +3142,6 @@ mod tests {
         session.message = Some("declared-message".to_string());
         session.active_tool_name = Some("declared-app".to_string());
         session.last_result = Some("declared-result".to_string());
-        session.pending_tab_title = Some("declared-title".to_string());
         workspace.agent_sessions.insert(1, session);
         let workspaces = vec![workspace];
         let shown = cx.update(|_, cx| {

@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use paneflow_config::schema::{SessionId, SpaceId, SurfaceDefinition, TabTitleSource};
+use paneflow_config::schema::{SessionId, SpaceId, SurfaceDefinition};
 use paneflow_layout::{
     Applied, Direction, Edge, Effect, Model, NewNode, NewPane, NewTab, NewWorkspace, Node, Op,
     PaneId, SurfaceId, TabId, WorkspaceId,
@@ -79,8 +79,7 @@ impl Fixture {
                 managed_worktrees: Vec::new(),
                 tabs: vec![NewTab {
                     id: tab,
-                    title: String::new(),
-                    title_source: TabTitleSource::Preset,
+                    name: None,
                     worktree: None,
                     root: Some(NewNode::Pane(pane)),
                 }],
@@ -117,8 +116,7 @@ impl Fixture {
             workspace,
             tab: NewTab {
                 id: tab,
-                title: title.to_string(),
-                title_source: TabTitleSource::Preset,
+                name: Some(title.to_string()),
                 worktree: None,
                 root: Some(NewNode::Pane(pane)),
             },

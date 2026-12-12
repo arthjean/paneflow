@@ -283,7 +283,7 @@ mod tests {
                             workspace_title: ws.title.clone(),
                             space: ws.space.as_ref().map(ToString::to_string),
                             tab_id: tab.id.get(),
-                            tab_title: tab.title.clone(),
+                            tab_title: tab.name.clone().unwrap_or_default(),
                         });
                     }
                 }

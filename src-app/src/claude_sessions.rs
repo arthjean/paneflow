@@ -147,10 +147,6 @@ fn read_session_meta(agent: SessionAgent, path: &Path) -> Option<SessionMeta> {
     })
 }
 
-pub fn read_generated_title(path: &Path) -> Option<String> {
-    scan_session_head(path)?.ai_title
-}
-
 struct SessionHead {
     envelope: FirstLineEnvelope,
     ai_title: Option<String>,
@@ -451,17 +447,12 @@ mod tests {
     }
 
     #[test]
-    fn read_generated_title_refuses_the_first_message_fallback() {
+    fn the_sessions_popover_falls_back_to_the_first_message() {
         let dir = tempfile::tempdir().expect("tempdir");
         let envelope = r#"{"parentUuid":null,"type":"user","message":{"role":"user","content":"Ne penses-tu pas qu'il y a trop de features"},"uuid":"u","timestamp":"2026-04-26T13:38:41.095Z","cwd":"/tmp/proj","sessionId":"s"}"#;
 
         let untitled = dir.path().join("untitled.jsonl");
         std::fs::write(&untitled, format!("{envelope}\n")).expect("write fixture");
-        assert_eq!(
-            read_generated_title(&untitled),
-            None,
-            "no ai-title yet means ask again after the next turn"
-        );
         assert_eq!(
             read_session_meta(claude(), &untitled)
                 .expect("meta")
@@ -481,16 +472,11 @@ mod tests {
         )
         .expect("write fixture");
         assert_eq!(
-            read_generated_title(&titled).as_deref(),
+            read_session_meta(claude(), &titled)
+                .expect("meta")
+                .summary
+                .as_deref(),
             Some("Pyxis feature-count review")
-        );
-    }
-
-    #[test]
-    fn read_generated_title_survives_a_missing_file() {
-        assert_eq!(
-            read_generated_title(std::path::Path::new("/nonexistent/session.jsonl")),
-            None
         );
     }
 

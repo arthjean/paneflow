@@ -973,8 +973,7 @@ mod tests {
                             managed_worktrees: Vec::new(),
                             tabs: vec![paneflow_layout::NewTab {
                                 id: tab,
-                                title: String::new(),
-                                title_source: paneflow_config::schema::TabTitleSource::Preset,
+                                name: None,
                                 worktree: None,
                                 root: Some(paneflow_layout::NewNode::Pane(pane)),
                             }],

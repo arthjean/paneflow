@@ -133,7 +133,6 @@ impl Preset {
 }
 
 pub(crate) struct PresetLaunch {
-    pub(crate) title: String,
     pub(crate) profile: TerminalSurfaceProfile,
     pub(crate) command: Option<String>,
     pub(crate) env: Option<std::collections::HashMap<String, String>>,
@@ -171,7 +170,6 @@ impl PaneFlowApp {
             );
         }
         Ok(PresetLaunch {
-            title: preset.label.clone(),
             profile: preset.profile(),
             command: preset.command(&self.cached_config),
             env,
@@ -408,7 +406,6 @@ impl PaneFlowApp {
             return;
         }
         let PresetLaunch {
-            title,
             profile,
             command,
             env,
@@ -448,7 +445,7 @@ impl PaneFlowApp {
         match placement {
             None => {
                 self.discard_pane_palette(cx);
-                self.open_tab_with_surface(ws_idx, title, profile, launch, window, cx);
+                self.open_tab_with_surface(ws_idx, profile, launch, window, cx);
             }
             Some((target, direction)) => {
                 let Some(target) = target.upgrade() else {

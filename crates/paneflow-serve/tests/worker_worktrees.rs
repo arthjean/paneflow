@@ -113,7 +113,10 @@ fn workspace_up_creates_the_worktree_starts_the_pane_in_it_and_records_it() {
         .iter()
         .find(|tab| tab["worktree"].as_str().map(PathBuf::from) == Some(path.clone()))
         .expect("the worktree has its own tab");
-    assert_eq!(bound["title"], "feat/login");
+    assert_eq!(
+        bound["name"], "feat/login",
+        "the worktree a layout file names is the name of its tab"
+    );
     let text = bound.to_string();
     let canonical =
         paneflow_launch::cwd::strip_verbatim_prefix(std::fs::canonicalize(&path).unwrap());
@@ -375,12 +378,22 @@ fn recorded_paths(ws: &Value) -> Vec<PathBuf> {
 }
 
 fn bound_tab(ws: &Value, branch: &str) -> PathBuf {
+    let recorded = ws["extras"]["managed_worktrees"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|worktree| worktree["branch"] == branch)
+        .and_then(|worktree| worktree["path"].as_str());
     ws["tabs"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|tab| tab["title"] == branch)
-        .and_then(|tab| tab["worktree"].as_str().map(PathBuf::from))
+        .filter(|tab| match recorded {
+            Some(recorded) => tab["worktree"] == recorded,
+            None => tab["name"] == branch,
+        })
+        .find_map(|tab| tab["worktree"].as_str())
+        .map(PathBuf::from)
         .unwrap_or_else(|| panic!("no tab is bound to {branch}: {ws}"))
 }
 

@@ -1,5 +1,5 @@
 use gpui::{App, Entity, Window};
-use paneflow_config::schema::{LayoutNode, TabTitleSource};
+use paneflow_config::schema::LayoutNode;
 
 use crate::layout::LayoutTree;
 use crate::pane::Pane;
@@ -11,8 +11,7 @@ pub fn next_tab_id() -> u64 {
 
 pub struct Tab {
     pub id: u64,
-    title: String,
-    title_source: TabTitleSource,
+    name: Option<String>,
     pub root: Option<LayoutTree>,
     pub saved_layout: Option<LayoutTree>,
     pub worktree: Option<std::path::PathBuf>,
@@ -23,11 +22,10 @@ pub struct Tab {
 }
 
 impl Tab {
-    pub fn new(title: impl Into<String>, root: Option<LayoutTree>) -> Self {
+    pub fn new(name: impl Into<String>, root: Option<LayoutTree>) -> Self {
         Self {
             id: next_tab_id(),
-            title: title.into(),
-            title_source: TabTitleSource::Preset,
+            name: paneflow_layout::explicit_name(Some(name.into())),
             root,
             saved_layout: None,
             worktree: None,
@@ -39,15 +37,14 @@ impl Tab {
     }
 
     pub fn restored(
-        title: impl Into<String>,
-        title_source: TabTitleSource,
+        name: Option<String>,
         root: Option<LayoutTree>,
         worktree: Option<std::path::PathBuf>,
     ) -> Self {
         Self {
-            title_source,
+            name: paneflow_layout::explicit_name(name),
             worktree,
-            ..Self::new(title, root)
+            ..Self::new(String::new(), root)
         }
     }
 
@@ -72,49 +69,19 @@ impl Tab {
         Self::new(String::new(), None)
     }
 
-    pub fn title(&self) -> &str {
-        &self.title
-    }
-
-    pub fn title_source(&self) -> TabTitleSource {
-        self.title_source
-    }
-
-    pub fn title_is_user_owned(&self) -> bool {
-        self.title_source == TabTitleSource::User
-    }
-
-    pub fn title_is_settled(&self) -> bool {
-        self.title_source.is_settled()
+    pub fn name(&self) -> Option<&str> {
+        self.name.as_deref()
     }
 
     #[cfg(test)]
-    pub fn set_title(&mut self, title: &str, source: TabTitleSource) -> bool {
-        let title = title.trim();
-        if title.is_empty() || !self.title_source.yields_to(source) {
-            return false;
-        }
-        if self.title == title && self.title_source == source {
-            return false;
-        }
-        self.title.clear();
-        self.title.push_str(title);
-        self.title_source = source;
-        true
+    pub fn set_name(&mut self, name: &str) {
+        self.name = paneflow_layout::explicit_name(Some(name.to_string()));
     }
 
-    pub(crate) fn project_title(&mut self, title: &str, source: TabTitleSource) {
-        if self.title != title {
-            self.title = title.to_string();
+    pub(crate) fn project_name(&mut self, name: Option<&str>) {
+        if self.name.as_deref() != name {
+            self.name = name.map(str::to_string);
         }
-        self.title_source = source;
-    }
-
-    #[cfg(test)]
-    pub fn unlock_title(&mut self) -> bool {
-        let changed = self.title_source != TabTitleSource::Preset;
-        self.title_source = TabTitleSource::Preset;
-        changed
     }
 
     pub fn is_zoomed(&self) -> bool {
@@ -197,192 +164,16 @@ impl Tab {
 mod tests {
     use super::*;
 
-    fn tab(title: &str) -> Tab {
-        Tab::new(title, None)
-    }
-
     #[test]
-    fn each_rank_replaces_the_ones_below_it() {
-        let mut tab = tab("Claude Code");
-        assert_eq!(tab.title_source(), TabTitleSource::Preset);
-
-        assert!(tab.set_title("fix the flaky worktree test", TabTitleSource::Prompt));
-        assert_eq!(tab.title(), "fix the flaky worktree test");
-
-        assert!(tab.set_title("Worktree test deflake", TabTitleSource::Generated));
-        assert_eq!(tab.title(), "Worktree test deflake");
-
-        assert!(tab.set_title("Deflake the worktree test", TabTitleSource::Process));
-        assert_eq!(tab.title(), "Deflake the worktree test");
-
-        assert!(tab.set_title("sprint 3", TabTitleSource::User));
-        assert_eq!(tab.title(), "sprint 3");
-    }
-
-    #[test]
-    fn the_process_title_follows_the_cli_until_the_user_renames() {
-        let mut tab = tab("Claude Code");
-        assert!(tab.set_title("Claude Code", TabTitleSource::Process));
-        assert!(!tab.set_title("fix the flaky worktree test", TabTitleSource::Prompt));
-        assert!(!tab.set_title("Worktree test deflake", TabTitleSource::Generated));
-        assert_eq!(tab.title(), "Claude Code");
-
-        assert!(tab.set_title("Deflake the worktree test", TabTitleSource::Process));
-        assert!(tab.set_title("Release checksum job", TabTitleSource::Process));
-        assert_eq!(tab.title(), "Release checksum job");
-
-        assert!(tab.set_title("sprint 3", TabTitleSource::User));
-        assert!(!tab.set_title("Anything the CLI says", TabTitleSource::Process));
-        assert_eq!(tab.title(), "sprint 3");
-    }
-
-    #[test]
-    fn a_summarized_title_outranks_the_live_process_title_and_refreshes_itself() {
-        let mut tab = tab("Codex");
-        assert!(tab.set_title("codex", TabTitleSource::Process));
-        assert!(tab.set_title("Worktree deflake", TabTitleSource::Summarized));
-        assert!(!tab.set_title("Anything the CLI says", TabTitleSource::Process));
-        assert!(tab.set_title("Windows worktree port", TabTitleSource::Summarized));
-        assert_eq!(tab.title(), "Windows worktree port");
-        assert!(tab.title_is_settled());
-
-        assert!(tab.set_title("sprint 3", TabTitleSource::User));
-        assert!(!tab.set_title("Anything the model says", TabTitleSource::Summarized));
-        assert_eq!(tab.title(), "sprint 3");
-    }
-
-    #[test]
-    fn reset_hands_the_tab_back_to_the_process_title() {
-        let mut tab = tab("Claude Code");
-        assert!(tab.set_title("sprint 3", TabTitleSource::User));
-        assert!(tab.unlock_title());
-        assert!(tab.set_title("Deflake the worktree test", TabTitleSource::Process));
-        assert_eq!(tab.title(), "Deflake the worktree test");
-    }
-
-    #[test]
-    fn a_user_title_is_never_overwritten_by_an_automatic_one() {
-        let mut tab = tab("Claude Code");
-        assert!(tab.set_title("sprint 3", TabTitleSource::User));
-
-        for source in [
-            TabTitleSource::Preset,
-            TabTitleSource::Prompt,
-            TabTitleSource::Generated,
-            TabTitleSource::Process,
-            TabTitleSource::Summarized,
-        ] {
-            assert!(!tab.set_title("something else", source), "{source:?}");
-        }
-        assert_eq!(tab.title(), "sprint 3");
-        assert!(tab.title_is_user_owned());
-    }
-
-    #[test]
-    fn a_later_prompt_does_not_replace_the_first_ones_placeholder() {
-        let mut tab = tab("Claude Code");
-        assert!(tab.set_title("fix the flaky worktree test", TabTitleSource::Prompt));
-
-        assert!(!tab.set_title("yes go ahead", TabTitleSource::Prompt));
-        assert_eq!(tab.title(), "fix the flaky worktree test");
-    }
-
-    #[test]
-    fn a_generated_title_replaces_an_earlier_generated_title() {
-        let mut tab = tab("Claude Code");
-        assert!(tab.set_title("Worktree test deflake", TabTitleSource::Generated));
-        assert!(tab.set_title("Release checksum job", TabTitleSource::Generated));
-        assert_eq!(tab.title(), "Release checksum job");
-    }
-
-    #[test]
-    fn a_user_title_can_be_replaced_by_another_user_title() {
-        let mut tab = tab("");
-        assert!(tab.set_title("sprint 3", TabTitleSource::User));
-        assert!(tab.set_title("sprint 4", TabTitleSource::User));
-        assert_eq!(tab.title(), "sprint 4");
-    }
-
-    #[test]
-    fn a_preset_label_does_not_replace_a_preset_label() {
-        let mut tab = tab("Claude Code");
-        assert!(!tab.set_title("Codex", TabTitleSource::Preset));
-        assert_eq!(tab.title(), "Claude Code");
-    }
-
-    #[test]
-    fn an_automatic_title_never_clears_one() {
-        let mut tab = tab("OpenCode");
-        assert!(!tab.set_title("", TabTitleSource::Generated));
-        assert!(!tab.set_title("   \n ", TabTitleSource::Prompt));
-        assert_eq!(tab.title(), "OpenCode");
-    }
-
-    #[test]
-    fn an_unchanged_title_reports_no_change() {
-        let mut tab = tab("Codex");
-        assert!(tab.set_title("Deflake the tests", TabTitleSource::Generated));
-        assert!(!tab.set_title("Deflake the tests", TabTitleSource::Generated));
-        assert!(!tab.set_title("  Deflake the tests  ", TabTitleSource::Generated));
-        assert!(tab.set_title("Deflake the tests", TabTitleSource::User));
-    }
-
-    #[test]
-    fn titles_are_stored_trimmed() {
-        let mut tab = tab("");
-        assert!(tab.set_title("  fix the flaky test \n", TabTitleSource::User));
-        assert_eq!(tab.title(), "fix the flaky test");
-    }
-
-    #[test]
-    fn only_a_generated_process_or_user_title_settles_a_tab() {
-        let mut tab = tab("Claude Code");
-        assert!(!tab.title_is_settled());
-
-        assert!(tab.set_title("fix the flaky test", TabTitleSource::Prompt));
-        assert!(!tab.title_is_settled());
-
-        assert!(tab.set_title("Test deflake", TabTitleSource::Generated));
-        assert!(tab.title_is_settled());
-
-        assert!(tab.set_title("Deflake the test", TabTitleSource::Process));
-        assert!(tab.title_is_settled());
-
-        assert!(tab.set_title("sprint 3", TabTitleSource::User));
-        assert!(tab.title_is_settled());
-    }
-
-    #[test]
-    fn unlock_title_reopens_naming_and_keeps_the_text() {
-        let mut tab = tab("Claude Code");
-        assert!(tab.set_title("sprint 3", TabTitleSource::User));
-
-        assert!(tab.unlock_title());
-        assert_eq!(tab.title(), "sprint 3");
-        assert!(!tab.title_is_user_owned());
-        assert!(!tab.title_is_settled());
-        assert!(tab.set_title("fix the flaky test", TabTitleSource::Prompt));
-        assert_eq!(tab.title(), "fix the flaky test");
-    }
-
-    #[test]
-    fn unlock_title_on_a_preset_named_tab_reports_no_change() {
-        assert!(!tab("Claude Code").unlock_title());
-    }
-
-    #[test]
-    fn a_blank_user_title_is_refused() {
-        let mut tab = tab("Codex");
-        assert!(!tab.set_title("  ", TabTitleSource::User));
-        assert_eq!(tab.title(), "Codex");
-        assert!(!tab.title_is_user_owned());
-    }
-
-    #[test]
-    fn a_freshly_built_tab_is_app_named() {
-        assert!(!tab("Claude Code").title_is_user_owned());
-        assert!(!Tab::empty().title_is_user_owned());
-        assert!(Tab::restored("sprint 3", TabTitleSource::User, None, None).title_is_user_owned());
+    fn a_tab_is_named_only_by_a_non_blank_explicit_name() {
+        assert_eq!(Tab::new("  sprint 3 \n", None).name(), Some("sprint 3"));
+        assert_eq!(Tab::new("   ", None).name(), None);
+        assert_eq!(Tab::empty().name(), None);
+        assert_eq!(Tab::restored(Some(" ".into()), None, None).name(), None);
+        assert_eq!(
+            Tab::restored(Some("review".into()), None, None).name(),
+            Some("review")
+        );
     }
 
     fn resolved(tab: &Tab, cwd: Option<std::path::PathBuf>) -> Option<std::path::PathBuf> {
@@ -391,12 +182,7 @@ mod tests {
 
     #[test]
     fn a_bound_tab_hands_its_confinement_to_the_spawn_instead_of_resolving_it() {
-        let tab = Tab::restored(
-            "wt",
-            TabTitleSource::Preset,
-            None,
-            Some(std::path::PathBuf::from("/nowhere/wt")),
-        );
+        let tab = Tab::restored(None, None, Some(std::path::PathBuf::from("/nowhere/wt")));
         assert_eq!(
             tab.spawn_cwd(Some(std::path::PathBuf::from("/elsewhere"))),
             SpawnCwd {
@@ -424,12 +210,7 @@ mod tests {
         for dir in [&worktree.join("src").join("auth"), &sibling, &repo] {
             std::fs::create_dir_all(dir).unwrap();
         }
-        let tab = Tab::restored(
-            "login",
-            TabTitleSource::Preset,
-            None,
-            Some(worktree.clone()),
-        );
+        let tab = Tab::restored(None, None, Some(worktree.clone()));
 
         let inside = worktree.join("src").join("auth");
         assert_eq!(resolved(&tab, Some(inside.clone())), Some(inside));
@@ -469,7 +250,7 @@ mod tests {
         if !linked {
             return;
         }
-        let tab = Tab::restored("wt", TabTitleSource::Preset, None, Some(worktree.clone()));
+        let tab = Tab::restored(None, None, Some(worktree.clone()));
 
         assert_eq!(resolved(&tab, Some(escape)), Some(worktree));
     }

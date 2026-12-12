@@ -62,8 +62,6 @@ pub struct PaneFlowConfig {
     #[serde(default, skip_serializing_if = "LanguageServersConfig::is_empty")]
     pub language_servers: LanguageServersConfig,
     #[serde(default, deserialize_with = "lenient_value_or_default")]
-    pub automation: AutomationConfig,
-    #[serde(default, deserialize_with = "lenient_value_or_default")]
     pub worktrees: WorktreesConfig,
     #[serde(default, deserialize_with = "lenient_value_or_default")]
     pub line_height: Option<f32>,
@@ -196,19 +194,6 @@ impl EditorDisplayConfig {
 
     pub fn semantic_tokens_enabled(&self) -> bool {
         self.semantic_tokens.unwrap_or(false)
-    }
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct AutomationConfig {
-    #[serde(default, deserialize_with = "lenient_value_or_default")]
-    pub tab_auto_naming: Option<bool>,
-}
-
-impl AutomationConfig {
-    pub fn tab_auto_naming_enabled(&self) -> bool {
-        self.tab_auto_naming.unwrap_or(false)
     }
 }
 

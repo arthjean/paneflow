@@ -65,41 +65,6 @@ fn read_frame_surface_id(params: &serde_json::Value) -> Option<u64> {
     SurfaceId::from_wire_params(params).map(SurfaceId::get)
 }
 
-enum GeneratedTitleSource {
-    ClaudeTranscript(std::path::PathBuf),
-}
-
-impl GeneratedTitleSource {
-    fn read(self) -> Option<String> {
-        match self {
-            Self::ClaudeTranscript(path) => crate::claude_sessions::read_generated_title(&path),
-        }
-    }
-}
-
-fn generated_title_source(
-    tool: crate::agent_launcher::TerminalAgent,
-    params: &serde_json::Value,
-) -> Option<GeneratedTitleSource> {
-    match tool {
-        crate::agent_launcher::TerminalAgent::ClaudeCode => {
-            read_transcript_path(params).map(GeneratedTitleSource::ClaudeTranscript)
-        }
-        _ => None,
-    }
-}
-
-fn read_hook_prompt(params: &serde_json::Value) -> Option<&str> {
-    params
-        .get("hook_payload")?
-        .get("prompt")
-        .and_then(serde_json::Value::as_str)
-}
-
-fn read_hook_prompt_title(params: &serde_json::Value) -> Option<String> {
-    crate::sidebar_title::tab_title_from_prompt(read_hook_prompt(params)?)
-}
-
 fn read_tool(params: &serde_json::Value) -> Option<crate::agent_launcher::TerminalAgent> {
     let tool_name = AiToolName::from_wire_params(params).ok()?;
     crate::agent_launcher::TerminalAgent::from_binary(tool_name.as_str())
@@ -156,34 +121,6 @@ impl PaneFlowApp {
         self.event_bus.broadcast(method, surface_id, &event);
     }
 
-    pub(crate) fn apply_pending_tab_title(
-        &mut self,
-        ws_id: u64,
-        session_key: u32,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(ws_idx) = self.workspaces.iter().position(|ws| ws.id == ws_id) else {
-            return;
-        };
-        let Some((title, surface_id)) = self.workspaces[ws_idx]
-            .agent_sessions
-            .get(&session_key)
-            .and_then(|session| Some((session.pending_tab_title.clone()?, session.surface_id?)))
-        else {
-            return;
-        };
-        let Some((tab_idx, surfaces)) = tab_for_surface(&self.workspaces[ws_idx], surface_id, cx)
-        else {
-            return;
-        };
-        if let Some(session) = self.workspaces[ws_idx].agent_sessions.get_mut(&session_key) {
-            session.pending_tab_title = None;
-        }
-        if surfaces == 1 {
-            self.retitle_tab_through_model(ws_idx, tab_idx, &title, TabTitleSource::Prompt, cx);
-        }
-    }
-
     pub(crate) fn apply_projected_agent_metadata(
         &mut self,
         method: &str,
@@ -217,126 +154,21 @@ impl PaneFlowApp {
                     cx.notify();
                 }
             }
-            METHOD_PROMPT_SUBMIT => {
-                let Some(session_key) = session_key else {
-                    return;
-                };
-                if let Some(session) = self
-                    .workspaces
-                    .iter_mut()
-                    .find(|workspace| workspace.id == workspace_id)
-                    .and_then(|workspace| workspace.agent_sessions.get_mut(&session_key))
-                {
-                    if let Some(prompt) = read_hook_prompt(params) {
-                        session
-                            .auto_naming
-                            .record(crate::auto_naming::Role::User, prompt);
-                    }
-                    if let Some(title) = read_hook_prompt_title(params) {
-                        session.pending_tab_title = Some(title);
-                    }
-                }
-                self.apply_pending_tab_title(workspace_id, session_key, cx);
-            }
             METHOD_STOP if !is_interrupt_lifecycle_event(params) => {
                 let Some(session_key) = session_key else {
                     return;
                 };
-                let (summary, transcript) = read_stop_summary(params);
-                self.schedule_generated_title_scan(workspace_id, session_key, tool, params, cx);
-                if let Some(summary) = summary.as_deref() {
-                    self.record_auto_naming_message(
-                        workspace_id,
-                        session_key,
-                        crate::auto_naming::Role::Assistant,
-                        summary,
-                    );
-                }
-                if let Some(path) = transcript {
+                if let (None, Some(path)) = read_stop_summary(params) {
                     Self::schedule_transcript_turn_end(
                         Some((workspace_id, session_key)),
                         path,
                         None,
                         cx,
                     );
-                } else {
-                    self.schedule_auto_naming(workspace_id, session_key, cx);
                 }
             }
             _ => {}
         }
-    }
-
-    fn schedule_generated_title_scan(
-        &mut self,
-        ws_id: u64,
-        session_key: u32,
-        tool: crate::agent_launcher::TerminalAgent,
-        params: &serde_json::Value,
-        cx: &mut Context<Self>,
-    ) {
-        if self.tab_title_is_settled(ws_id, session_key, cx) {
-            return;
-        }
-        let Some(source) = generated_title_source(tool, params) else {
-            return;
-        };
-        cx.spawn(
-            async move |this: gpui::WeakEntity<Self>, cx: &mut gpui::AsyncApp| {
-                let Some(title) = smol::unblock(move || source.read()).await else {
-                    return;
-                };
-                cx.update(|cx| {
-                    let _ = this.update(cx, |app, cx| {
-                        app.apply_generated_tab_title(ws_id, session_key, &title, cx);
-                    });
-                });
-            },
-        )
-        .detach();
-    }
-
-    fn apply_generated_tab_title(
-        &mut self,
-        ws_id: u64,
-        session_key: u32,
-        title: &str,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(ws_idx) = self.workspaces.iter().position(|ws| ws.id == ws_id) else {
-            return;
-        };
-        let Some(surface_id) = self.workspaces[ws_idx]
-            .agent_sessions
-            .get(&session_key)
-            .and_then(|session| session.surface_id)
-        else {
-            return;
-        };
-        let Some((tab_idx, surfaces)) = tab_for_surface(&self.workspaces[ws_idx], surface_id, cx)
-        else {
-            return;
-        };
-        if surfaces == 1 {
-            self.retitle_tab_through_model(ws_idx, tab_idx, title, TabTitleSource::Generated, cx);
-        }
-    }
-
-    fn tab_title_is_settled(&self, ws_id: u64, session_key: u32, cx: &App) -> bool {
-        let Some(ws) = self.workspaces.iter().find(|ws| ws.id == ws_id) else {
-            return false;
-        };
-        let Some(surface_id) = ws
-            .agent_sessions
-            .get(&session_key)
-            .and_then(|session| session.surface_id)
-        else {
-            return false;
-        };
-        let Some((tab_idx, surfaces)) = tab_for_surface(ws, surface_id, cx) else {
-            return false;
-        };
-        surfaces > 1 || ws.tabs().get(tab_idx).is_some_and(Tab::title_is_settled)
     }
 
     pub(crate) fn sync_attention(&self, cx: &mut Context<Self>) {
@@ -467,75 +299,5 @@ mod tests {
         assert_eq!(v["type"], "ai.session_end");
         assert_eq!(v["pid"], serde_json::Value::Null);
         assert_eq!(v["surface_id"], serde_json::Value::Null);
-    }
-
-    #[test]
-    fn a_prompt_frame_yields_the_title_its_payload_carries() {
-        let frame = serde_json::json!({
-            "hook_payload": { "prompt": "fix the flaky worktree test now please" },
-        });
-        assert_eq!(
-            read_hook_prompt_title(&frame).as_deref(),
-            Some("fix the flaky worktree test now")
-        );
-    }
-
-    #[test]
-    fn a_prompt_frame_without_a_usable_prompt_yields_no_title() {
-        for frame in [
-            serde_json::json!({}),
-            serde_json::json!({ "hook_payload": {} }),
-            serde_json::json!({ "hook_payload": { "user_input": "hello" } }),
-            serde_json::json!({ "hook_payload": { "prompt": "   " } }),
-            serde_json::json!({ "hook_payload": { "prompt": 42 } }),
-        ] {
-            assert_eq!(read_hook_prompt_title(&frame), None, "{frame}");
-        }
-    }
-
-    #[test]
-    fn a_generated_title_is_only_looked_for_where_one_exists() {
-        use crate::agent_launcher::TerminalAgent;
-
-        #[cfg(windows)]
-        let transcript = r"C:\abs\session.jsonl";
-        #[cfg(not(windows))]
-        let transcript = "/abs/session.jsonl";
-        let frame = serde_json::json!({
-            "hook_payload": { "transcript_path": transcript },
-        });
-
-        assert!(
-            generated_title_source(TerminalAgent::ClaudeCode, &frame).is_some(),
-            "Claude Code writes an ai-title record into the transcript"
-        );
-        for tool in [
-            TerminalAgent::Codex,
-            TerminalAgent::Pi,
-            TerminalAgent::Opencode,
-            TerminalAgent::Gemini,
-        ] {
-            assert!(
-                generated_title_source(tool, &frame).is_none(),
-                "{tool:?} has no generated title reachable from a hook frame"
-            );
-        }
-    }
-
-    #[test]
-    fn a_generated_title_needs_the_frame_to_say_where_to_look() {
-        use crate::agent_launcher::TerminalAgent;
-
-        for frame in [
-            serde_json::json!({}),
-            serde_json::json!({ "hook_payload": {} }),
-            serde_json::json!({ "hook_payload": { "transcript_path": "" } }),
-            serde_json::json!({ "hook_payload": { "transcript_path": "relative.jsonl" } }),
-        ] {
-            assert!(
-                generated_title_source(TerminalAgent::ClaudeCode, &frame).is_none(),
-                "{frame}"
-            );
-        }
     }
 }

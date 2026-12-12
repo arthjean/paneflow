@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{HashSet, VecDeque};
 
-use paneflow_config::schema::{LayoutNode, SessionId, SpaceId, TabTitleSource};
+use paneflow_config::schema::{LayoutNode, SessionId, SpaceId};
 
 use crate::ids::{PaneId, TabId, WorkspaceId};
 use crate::model::{Pane, WorkspaceExtras};
@@ -28,8 +28,8 @@ pub struct ClosedTab {
     pub workspace: WorkspaceId,
     pub tab: TabId,
     pub index: usize,
-    pub title: String,
-    pub title_source: TabTitleSource,
+    #[serde(default)]
+    pub name: Option<String>,
     pub worktree: Option<String>,
     pub layout: LayoutNode,
     pub panes: Vec<Pane>,

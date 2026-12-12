@@ -97,7 +97,8 @@ impl PaneFlowApp {
             let tabs = if ws.is_empty_shell() {
                 Vec::new()
             } else {
-                sidebar_matching_tabs(ws, query).unwrap_or_default()
+                sidebar_matching_tabs(ws, query, |tab| self.tab_text(tab, cx).shown)
+                    .unwrap_or_default()
             };
             tabs.into_iter().map(move |tab_idx| {
                 let surfaces = tab_surfaces(&ws.tabs()[tab_idx], cx);

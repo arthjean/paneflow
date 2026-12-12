@@ -45,7 +45,6 @@ fn test_serialization_roundtrip() {
         workspace_icon: None,
         editor: EditorDisplayConfig::default(),
         language_servers: Default::default(),
-        automation: AutomationConfig::default(),
         worktrees: WorktreesConfig::default(),
         line_height: None,
         cell_width: None,

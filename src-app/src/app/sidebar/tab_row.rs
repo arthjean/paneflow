@@ -48,15 +48,53 @@ fn tab_title_shimmers(
         )
 }
 
-pub(crate) fn tab_display_title(tab: &Tab, tab_idx: usize) -> String {
-    if tab.title().trim().is_empty() {
-        format!("Tab {}", tab_idx + 1)
-    } else {
-        tab.title().to_string()
-    }
-}
-
 impl PaneFlowApp {
+    pub(crate) fn tab_text(&self, tab: &Tab, cx: &gpui::App) -> crate::tab_text::TabText {
+        crate::tab_text::of(tab, self.layout.focused_pane_of_app_tab(tab.id), cx)
+    }
+
+    pub(crate) fn main_window_title(&self, cx: &gpui::App) -> String {
+        self.shown_workspace_idx()
+            .and_then(|idx| self.workspaces.get(idx))
+            .map_or_else(
+                || crate::launch::MAIN_WINDOW_TITLE.to_string(),
+                |ws| self.tab_text(ws.active_tab(), cx).window_title(),
+            )
+    }
+
+    pub(crate) fn sync_window_title(&mut self, window: &mut gpui::Window, cx: &gpui::App) {
+        let title = self.main_window_title(cx);
+        if self.window_title != title {
+            window.set_window_title(&title);
+            self.window_title = title;
+        }
+    }
+
+    pub(crate) fn pane_names_a_row(&self, pane: &gpui::Entity<crate::pane::Pane>) -> bool {
+        self.workspaces
+            .iter()
+            .flat_map(|ws| ws.tabs())
+            .find(|tab| tab.contains_pane(pane))
+            .is_some_and(|tab| {
+                tab.name().is_none()
+                    && crate::tab_text::shown_pane(tab, self.layout.focused_pane_of_app_tab(tab.id))
+                        .as_ref()
+                        == Some(pane)
+            })
+    }
+
+    pub(crate) fn terminal_names_a_row(
+        &self,
+        terminal: &gpui::Entity<crate::terminal::TerminalView>,
+        cx: &gpui::App,
+    ) -> bool {
+        self.workspaces
+            .iter()
+            .flat_map(|ws| ws.collect_panes())
+            .find(|pane| pane.read(cx).terminals().any(|held| held == terminal))
+            .is_some_and(|pane| self.pane_names_a_row(&pane))
+    }
+
     pub(super) fn render_tab_row(
         &self,
         ws_idx: usize,
@@ -69,7 +107,8 @@ impl PaneFlowApp {
         let ws_id = ws.id;
         let tab = &ws.tabs()[tab_idx];
         let tab_id = tab.id;
-        let title = tab_display_title(tab, tab_idx);
+        let tab_text = self.tab_text(tab, cx);
+        let title = tab_text.shown.clone();
         let is_active_tab = tab_idx == ws.active_tab_idx();
         let is_active_workspace = self.shown_workspace_idx() == Some(ws_idx);
         let tab_key = TabKey {
@@ -302,9 +341,16 @@ impl PaneFlowApp {
             })
             .children(diffstat.map(|chip| div().flex_none().ml_auto().child(chip)));
 
+        let prettified = tab_text.raw != tab_text.shown;
         let title_tooltip = (!is_renaming
-            && row_name.chars().count() > SIDEBAR_TITLE_TOOLTIP_MIN_CHARS)
-            .then(|| SharedString::from(row_name.clone()));
+            && (prettified || row_name.chars().count() > SIDEBAR_TITLE_TOOLTIP_MIN_CHARS))
+            .then(|| {
+                SharedString::from(if prettified {
+                    tab_text.raw.clone()
+                } else {
+                    row_name.clone()
+                })
+            });
         let row_shell = sidebar_row_shell()
             .ml(px(row_inset))
             .id(SharedString::from(format!("tab-row-{tab_id}")))
@@ -575,8 +621,6 @@ impl PaneFlowApp {
 mod tests {
     use super::*;
 
-    use crate::workspace::Tab;
-
     fn show(diffstat: bool) -> paneflow_config::schema::SidebarShow {
         paneflow_config::schema::SidebarShow {
             branch: Some(false),
@@ -769,18 +813,5 @@ mod tests {
             title_line_widths(px(79.5), px(80.), None, px(6.)),
             (px(80.), None)
         );
-    }
-
-    #[test]
-    fn tab_display_title_falls_back_to_position() {
-        let unnamed = Tab::new(String::new(), None);
-        assert_eq!(tab_display_title(&unnamed, 0), "Tab 1");
-        assert_eq!(tab_display_title(&unnamed, 4), "Tab 5");
-
-        let blank = Tab::new("   ".to_string(), None);
-        assert_eq!(tab_display_title(&blank, 1), "Tab 2");
-
-        let named = Tab::new("build".to_string(), None);
-        assert_eq!(tab_display_title(&named, 3), "build");
     }
 }

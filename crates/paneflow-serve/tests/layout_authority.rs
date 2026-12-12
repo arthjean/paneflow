@@ -331,8 +331,7 @@ fn a_failed_write_keeps_the_model_in_memory_and_reports_the_failure() {
             managed_worktrees: Vec::new(),
             tabs: vec![paneflow_layout::NewTab {
                 id: tab,
-                title: String::new(),
-                title_source: paneflow_config::schema::TabTitleSource::Preset,
+                name: None,
                 worktree: None,
                 root: Some(paneflow_layout::NewNode::Pane(pane)),
             }],
@@ -655,5 +654,54 @@ fn a_model_a_window_handed_over_is_not_replaced_by_the_file_after_an_earlier_ref
     );
     assert_eq!(surface_names(&held), ["kept"]);
     drop(listener);
+    worker.stop();
+}
+
+#[test]
+fn the_worker_keeps_only_the_tab_names_a_human_gave_when_it_reads_an_older_session() {
+    let home = tempfile::tempdir().unwrap();
+    let tab = |fields: Value| {
+        let mut tab = json!({"layout": {"type": "pane", "surfaces": [{"surface_type": "terminal", "name": "a"}]}});
+        for (key, value) in fields.as_object().unwrap() {
+            tab[key] = value.clone();
+        }
+        tab
+    };
+    let session = json!({
+        "version": SESSION_SCHEMA_VERSION,
+        "active_workspace": 0,
+        "workspaces": [{
+            "title": "alpha",
+            "cwd": "/work",
+            "tabs": [
+                tab(json!({"title": "review", "title_source": "user"})),
+                tab(json!({"title": "Worktree deflake", "title_source": "summarized"})),
+                tab(json!({"title": "fix the parser", "title_source": "prompt"})),
+                tab(json!({"title": "sprint 3"})),
+                tab(json!({"title": "Claude Code"})),
+            ],
+            "active_tab": 0,
+        }],
+    });
+    std::fs::write(home.path().join("session.json"), session.to_string()).unwrap();
+    let worker = paneflow_serve::open(home.path()).unwrap();
+    let mut client = Client::connect(&endpoint(home.path()));
+    let view = client.ok("layout.view", json!({}));
+    let names: Vec<Option<String>> = view["view"]["state"]["workspaces"][0]["tabs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tab| tab.get("name").and_then(Value::as_str).map(str::to_string))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            Some("review".to_string()),
+            None,
+            None,
+            Some("sprint 3".to_string()),
+            None,
+        ]
+    );
     worker.stop();
 }

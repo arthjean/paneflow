@@ -1,6 +1,6 @@
 use paneflow_config::schema::{
     ButtonCommand, DockSession, LayoutNode, ManagedWorktreeDef, PullRequestSession, SessionId,
-    SpaceId, SurfaceDefinition, TabTitleSource,
+    SpaceId, SurfaceDefinition,
 };
 use serde::{Deserialize, Serialize};
 
@@ -122,8 +122,7 @@ pub struct TabExtras {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Tab {
     pub id: TabId,
-    pub title: String,
-    pub title_source: TabTitleSource,
+    pub name: Option<String>,
     pub root: Option<Node>,
     pub focused: Option<PaneId>,
     pub zoomed: Option<PaneId>,
@@ -133,7 +132,7 @@ pub struct Tab {
 
 impl Tab {
     pub fn is_empty_shell(&self) -> bool {
-        self.title.is_empty() && self.root.is_none()
+        self.name.is_none() && self.root.is_none()
     }
 
     pub fn pane_count(&self) -> usize {

@@ -255,10 +255,6 @@ pub(super) fn worktree_request_cwd(
 }
 
 impl PaneFlowApp {
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "an IPC split names its workspace, target, anchor, direction, pane and new-tab title"
-    )]
     pub(super) fn place_split(
         &mut self,
         ws_idx: usize,
@@ -266,7 +262,6 @@ impl PaneFlowApp {
         anchor: Option<&Entity<Pane>>,
         direction: SplitDirection,
         new_pane: Entity<Pane>,
-        new_tab_title: String,
         cx: &mut Context<Self>,
     ) -> Result<PlacedSplit, JsonRpcError> {
         let ws = self
@@ -291,7 +286,7 @@ impl PaneFlowApp {
                 let opened = self
                     .open_tab_through_model(
                         ws_idx,
-                        new_tab_title,
+                        None,
                         Some(LayoutTree::Leaf(new_pane)),
                         Some(worktree.to_string_lossy().into_owned()),
                         false,
@@ -521,11 +516,6 @@ impl PaneFlowApp {
         }
         let surface_id = new_terminal.read(cx).surface_id();
         let new_pane = self.create_pane(new_terminal.clone(), ws_id, cx);
-        let title = launch
-            .managed_worktree
-            .as_ref()
-            .map(|mw| mw.branch.clone())
-            .unwrap_or_default();
         self.layout.acting_pane = launch.spawned_by;
         let placed = self.place_split(
             ws_idx,
@@ -533,7 +523,6 @@ impl PaneFlowApp {
             anchor_pane,
             launch.direction,
             new_pane,
-            title,
             cx,
         );
         self.layout.acting_pane = None;
@@ -710,8 +699,7 @@ mod tests {
             "flow",
             worktrees[0].clone(),
             vec![crate::workspace::Tab::restored(
-                "wt-a",
-                paneflow_config::schema::TabTitleSource::Preset,
+                None,
                 Some(LayoutTree::Leaf(anchor.clone())),
                 Some(worktrees[0].clone()),
             )],

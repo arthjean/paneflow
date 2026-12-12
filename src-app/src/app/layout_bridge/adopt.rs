@@ -228,8 +228,7 @@ impl LayoutBridge {
             .or_else(|| root.as_ref().and_then(Node::first_pane).map(|pane| pane.id));
         Tab {
             id,
-            title: tab.title().to_string(),
-            title_source: tab.title_source(),
+            name: tab.name().map(str::to_string),
             root,
             focused,
             zoomed,

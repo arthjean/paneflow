@@ -446,6 +446,8 @@ fn test_migrate_v2_assigns_durable_identities_and_keeps_the_layout() {
 #[test]
 fn test_durable_identities_are_stable_across_repeated_assignment() {
     let mut state: SessionState = serde_json::from_str(V2_FIXTURE).unwrap();
+    settle_tab_names(&mut state, |_| false);
+    assert_eq!(state.workspaces[0].tabs[0].name.as_deref(), Some("agents"));
     let first = assign_durable_identities(&mut state);
     assert_eq!(first.workspaces, 2);
     assert_eq!(first.sessions, 3);
@@ -709,19 +711,40 @@ fn test_unknown_tab_title_source_falls_back_to_user() {
 }
 
 #[test]
-fn test_a_tab_built_in_process_is_preset() {
-    assert_eq!(
-        TabSession::with_layout(LayoutNode::Pane {
-            surfaces: vec![make_surface("/home/user/project")],
-        })
-        .title_source,
-        Some(TabTitleSource::Preset)
-    );
-    assert_eq!(TabSession::empty().title, "");
+fn test_a_config_with_the_retired_tab_auto_naming_key_still_loads() {
+    let config: PaneFlowConfig =
+        serde_json::from_str(r#"{"automation": {"tab_auto_naming": true}}"#).unwrap();
+    assert_eq!(config, PaneFlowConfig::default());
 }
 
 #[test]
-fn test_tab_title_source_survives_a_roundtrip() {
+fn test_a_tab_built_in_process_has_no_name() {
+    let tab = TabSession::with_layout(LayoutNode::Pane {
+        surfaces: vec![make_surface("/home/user/project")],
+    });
+    assert_eq!(tab.name, None);
+    assert_eq!(tab.title_source, None);
+    assert_eq!(TabSession::empty().title, "");
+}
+
+fn plain_tab(name: Option<&str>, worktree: Option<&str>) -> TabSession {
+    TabSession {
+        layout_ids: None,
+        name: name.map(str::to_string),
+        title: name.unwrap_or_default().to_string(),
+        title_source: None,
+        layout: None,
+        worktree: worktree.map(str::to_string),
+        worktree_raw: None,
+        unread: false,
+        muted: false,
+        pull_request: None,
+        dock: None,
+    }
+}
+
+#[test]
+fn test_a_tab_name_survives_a_roundtrip_and_no_provenance_is_written() {
     let state = SessionState {
         next_layout_id: None,
         layout_revision: None,
@@ -731,36 +754,20 @@ fn test_tab_title_source_survives_a_roundtrip() {
             "main",
             "/home/user/project",
             vec![
-                TabSession {
-                    layout_ids: None,
-                    title: "sprint 3".to_string(),
-                    title_source: Some(TabTitleSource::User),
-                    layout: None,
-                    worktree: None,
-                    worktree_raw: None,
-                    unread: false,
-                    muted: false,
-                    pull_request: None,
-                    dock: None,
-                },
-                TabSession {
-                    layout_ids: None,
-                    title: "wire up the parser".to_string(),
-                    title_source: Some(TabTitleSource::Prompt),
-                    layout: None,
-                    worktree: Some("/home/user/project.worktrees/parser".to_string()),
-                    worktree_raw: None,
-                    unread: false,
-                    muted: false,
-                    pull_request: None,
-                    dock: None,
-                },
+                plain_tab(Some("sprint 3"), None),
+                plain_tab(None, Some("/home/user/project.worktrees/parser")),
             ],
         )],
         detached_panes: Vec::new(),
         active_space: None,
     };
     let json = serde_json::to_string(&state).unwrap();
+    assert!(!json.contains("title_source"), "{json}");
+    assert!(json.contains(r#""name":"sprint 3""#), "{json}");
+    assert!(
+        json.contains(r#""title":"sprint 3""#),
+        "an older Paneflow still reads the name as its title: {json}"
+    );
     let back: SessionState = serde_json::from_str(&json).unwrap();
     assert_eq!(back, state);
 }
@@ -775,43 +782,79 @@ fn test_migrate_v1_states_no_provenance_for_promoted_titles() {
     assert_eq!(ws.tabs[1].title_source, None);
 }
 
-#[test]
-fn test_title_source_precedence_is_a_strict_ladder() {
-    use TabTitleSource::*;
-
-    for (weaker, stronger) in [
-        (Preset, Prompt),
-        (Preset, Generated),
-        (Preset, User),
-        (Prompt, Generated),
-        (Prompt, User),
-        (Generated, User),
-    ] {
-        assert!(weaker.yields_to(stronger), "{weaker:?} -> {stronger:?}");
-        assert!(
-            !stronger.yields_to(weaker),
-            "{stronger:?} must not yield to {weaker:?}"
-        );
-    }
-
-    assert!(!Preset.yields_to(Preset), "a preset label is written once");
-    assert!(
-        !Prompt.yields_to(Prompt),
-        "a later prompt must not rename the tab away from the first"
-    );
-    assert!(
-        Generated.yields_to(Generated),
-        "a regenerated session title is a better one"
-    );
-    assert!(User.yields_to(User), "renaming twice means the second name");
+fn settled(json: &str) -> Option<String> {
+    let mut tab: TabSession = serde_json::from_str(json).unwrap();
+    tab.settle_name(|title| title == "Claude Code");
+    assert_eq!(tab.title_source, None, "the provenance is consumed");
+    assert_eq!(tab.title, tab.name.clone().unwrap_or_default());
+    tab.name
 }
 
 #[test]
-fn test_only_the_top_two_ranks_settle_a_title() {
-    assert!(!TabTitleSource::Preset.is_settled());
-    assert!(!TabTitleSource::Prompt.is_settled());
-    assert!(TabTitleSource::Generated.is_settled());
-    assert!(TabTitleSource::User.is_settled());
+fn test_only_a_user_title_or_an_unknown_source_becomes_a_name() {
+    assert_eq!(
+        settled(r#"{"title": "review", "title_source": "user"}"#).as_deref(),
+        Some("review")
+    );
+    assert_eq!(
+        settled(r#"{"title": "sprint 4", "title_source": "summarizer"}"#).as_deref(),
+        Some("sprint 4")
+    );
+    for source in ["preset", "prompt", "generated", "summarized", "process"] {
+        assert_eq!(
+            settled(&format!(
+                r#"{{"title": "Worktree deflake", "title_source": "{source}"}}"#
+            )),
+            None,
+            "{source} was written by Paneflow"
+        );
+    }
+}
+
+#[test]
+fn test_a_legacy_title_without_a_source_is_inferred() {
+    assert_eq!(
+        settled(r#"{"title": "sprint 3"}"#).as_deref(),
+        Some("sprint 3")
+    );
+    for app_written in ["", "  ", "New pane", "New tab", "Terminal", "Claude Code"] {
+        assert_eq!(
+            settled(&format!(r#"{{"title": "{app_written}"}}"#)),
+            None,
+            "{app_written:?} is a label Paneflow writes"
+        );
+    }
+}
+
+#[test]
+fn test_an_explicit_name_wins_and_is_trimmed() {
+    assert_eq!(
+        settled(r#"{"name": "  api  ", "title": "old", "title_source": "prompt"}"#).as_deref(),
+        Some("api")
+    );
+    assert_eq!(settled(r#"{"name": "   ", "title": ""}"#), None);
+}
+
+#[test]
+fn test_settling_a_session_reads_its_workspace_custom_buttons() {
+    let mut state: SessionState = serde_json::from_str(
+        r#"{"version": 3, "active_workspace": 0, "workspaces": [
+            {"title": "a", "cwd": "", "tabs": [{"title": "Run dev server"}, {"title": "Codex"}], "active_tab": 0,
+             "custom_buttons": [{"id": "b1", "name": "Run dev server", "icon": "i.svg", "command": "bun dev"}]},
+            {"title": "b", "cwd": "", "tabs": [{"title": "Run dev server"}], "active_tab": 0}
+        ]}"#,
+    )
+    .unwrap();
+    settle_tab_names(&mut state, |title| title == "Codex");
+    let names: Vec<Vec<Option<String>>> = state
+        .workspaces
+        .iter()
+        .map(|ws| ws.tabs.iter().map(|tab| tab.name.clone()).collect())
+        .collect();
+    assert_eq!(
+        names,
+        [vec![None, None], vec![Some("Run dev server".to_string())]]
+    );
 }
 
 #[test]

@@ -145,11 +145,9 @@ pub(crate) fn workspace_agent_targets(
             let workspace = workspaces.get(candidate.workspace_idx)?;
             let session = workspace.agent_sessions.get(&candidate.session_key)?;
             let tab = workspace.tabs().get(candidate.tab_idx)?;
-            let title = if tab.title().trim().is_empty() {
-                session.tool.display_name().to_string()
-            } else {
-                tab.title().to_string()
-            };
+            let title = crate::tab_text::surface_row_text(tab, candidate.surface_id, cx)
+                .filter(|text| text != crate::pane_text::NO_PROGRAM_TEXT)
+                .unwrap_or_else(|| session.tool.display_name().to_string());
             Some(AgentTarget {
                 surface_id: candidate.surface_id,
                 tool: session.tool,

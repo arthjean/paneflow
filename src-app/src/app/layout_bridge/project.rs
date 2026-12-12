@@ -74,8 +74,7 @@ impl PaneFlowApp {
                     .and_then(|id| old_tabs.remove(&id));
                 let mut tab = known.unwrap_or_else(|| {
                     let mut tab = Tab::restored(
-                        model_tab.title.clone(),
-                        model_tab.title_source,
+                        model_tab.name.clone(),
                         None,
                         model_tab.worktree.as_ref().map(std::path::PathBuf::from),
                     );
@@ -84,7 +83,7 @@ impl PaneFlowApp {
                 });
                 self.layout.tab_ids.insert(tab.id, model_tab.id);
                 self.layout.tabs.insert(model_tab.id, tab.id);
-                tab.project_title(&model_tab.title, model_tab.title_source);
+                tab.project_name(model_tab.name.as_deref());
                 tab.bind_worktree(model_tab.worktree.as_ref().map(std::path::PathBuf::from));
                 let (root, saved) = self.project_tab_tree(model_tab, app_ws, cx);
                 tab.root = root;

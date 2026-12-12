@@ -1,5 +1,4 @@
 use gpui::{App, Context, Entity};
-use paneflow_config::schema::TabTitleSource;
 use paneflow_layout::{
     NewNode, NewPane, NewSurface, NewTab, NewWorkspace, Op, OpError, PaneId, SurfaceId, TabId,
     WorkspaceId,
@@ -68,8 +67,7 @@ impl LayoutBridge {
         let full = tab.saved_layout.as_ref().or(tab.root.as_ref());
         NewTab {
             id,
-            title: tab.title().to_string(),
-            title_source: tab.title_source(),
+            name: tab.name().map(str::to_string),
             worktree: tab
                 .worktree
                 .as_ref()
@@ -126,7 +124,7 @@ impl PaneFlowApp {
     pub(crate) fn open_tab_through_model(
         &mut self,
         ws_idx: usize,
-        title: String,
+        name: Option<String>,
         root: Option<LayoutTree>,
         worktree: Option<String>,
         fill_empty_active: bool,
@@ -145,8 +143,7 @@ impl PaneFlowApp {
                 workspace,
                 tab: NewTab {
                     id,
-                    title,
-                    title_source: TabTitleSource::Preset,
+                    name,
                     worktree,
                     root,
                 },

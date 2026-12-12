@@ -1085,16 +1085,6 @@ mod tests {
             ],
             "session sidebar groups keep the order of the former SessionAgent enum"
         );
-        assert_eq!(
-            crate::auto_naming::summarizers().collect::<Vec<_>>(),
-            [
-                TerminalAgent::ClaudeCode,
-                TerminalAgent::Codex,
-                TerminalAgent::Opencode,
-                TerminalAgent::Pi,
-            ],
-            "summarizer order"
-        );
     }
 
     #[test]

@@ -126,13 +126,6 @@ impl PaneFlowApp {
                 };
                 cx.update(|cx| {
                     let _ = this.update(cx, |app, cx| {
-                        app.record_auto_naming_message(
-                            ws_id,
-                            session_key,
-                            crate::auto_naming::Role::Assistant,
-                            &text,
-                        );
-                        app.schedule_auto_naming(ws_id, session_key, cx);
                         let filled = if let Some(ws) =
                             app.workspaces.iter_mut().find(|ws| ws.id == ws_id)
                             && let Some(s) = ws.agent_sessions.get_mut(&session_key)

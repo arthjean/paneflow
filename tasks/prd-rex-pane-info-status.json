@@ -25,10 +25,10 @@
     {
       "id": "EP-003",
       "title": "The tab row follows the focused pane",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "stories_total": 3,
-      "stories_done": 0
+      "stories_done": 3
     },
     {
       "id": "EP-004",
@@ -158,40 +158,40 @@
       "id": "US-009",
       "title": "Row and window title from the focused pane",
       "epic": "EP-003",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [
         "US-006"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-12",
+      "completed_at": "2026-12-12",
+      "reviewed_at": "2026-12-12"
     },
     {
       "id": "US-010",
       "title": "Generated titles removed",
       "epic": "EP-003",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [
         "US-009"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-12",
+      "completed_at": "2026-12-12",
+      "reviewed_at": "2026-12-12"
     },
     {
       "id": "US-011",
       "title": "Explicit names and their migration",
       "epic": "EP-003",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [
         "US-010"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-12",
+      "completed_at": "2026-12-12",
+      "reviewed_at": "2026-12-12"
     },
     {
       "id": "US-012",

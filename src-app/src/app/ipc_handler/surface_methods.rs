@@ -38,23 +38,6 @@ pub(crate) fn find_first_terminal(
     }
 }
 
-pub(crate) fn tab_for_surface(ws: &Workspace, surface_id: u64, cx: &App) -> Option<(usize, usize)> {
-    ws.tabs().iter().enumerate().find_map(|(idx, tab)| {
-        let panes = tab.collect_panes();
-        let mut holds_surface = false;
-        let mut surfaces = 0;
-        for pane in &panes {
-            for terminal in pane.read(cx).terminals() {
-                surfaces += 1;
-                if terminal.read(cx).surface_id() == surface_id {
-                    holds_surface = true;
-                }
-            }
-        }
-        holds_surface.then_some((idx, surfaces))
-    })
-}
-
 pub(crate) struct SurfaceLocation {
     pub workspace_idx: usize,
     pub tab_idx: usize,
@@ -129,16 +112,21 @@ struct SurfaceEntry {
     tab: Option<(u64, String)>,
 }
 
-fn workspace_surface_entries(workspaces: &[Workspace], cx: &App) -> Vec<SurfaceEntry> {
+fn workspace_surface_entries(
+    workspaces: &[Workspace],
+    focused_pane: &dyn Fn(&crate::workspace::Tab) -> Option<gpui::EntityId>,
+    cx: &App,
+) -> Vec<SurfaceEntry> {
     let mut entries = Vec::new();
     for (ws_idx, ws) in workspaces.iter().enumerate() {
         for tab in ws.tabs() {
+            let tab_text = crate::tab_text::of(tab, focused_pane(tab), cx).shown;
             for pane in tab.collect_panes() {
                 for entity in pane.read(cx).terminals() {
                     entries.push(surface_entry_for(
                         entity.clone(),
                         ws_idx,
-                        Some((tab.id, tab.title().to_string())),
+                        Some((tab.id, tab_text.clone())),
                         cx,
                     ));
                 }
@@ -309,7 +297,7 @@ fn authorize_write_scope(
 }
 
 fn session_workspace_id(workspaces: &[Workspace], session: &str, cx: &App) -> Option<u64> {
-    workspace_surface_entries(workspaces, cx)
+    workspace_surface_entries(workspaces, &|_| None, cx)
         .iter()
         .find(|entry| entry.entity.read(cx).terminal.session_id.to_string() == session)
         .and_then(|entry| workspaces.get(entry.workspace_idx))
@@ -700,7 +688,11 @@ impl PaneFlowApp {
     }
 
     fn collect_surface_entries(&self, cx: &App) -> Vec<SurfaceEntry> {
-        workspace_surface_entries(&self.workspaces, cx)
+        workspace_surface_entries(
+            &self.workspaces,
+            &|tab| self.layout.focused_pane_of_app_tab(tab.id),
+            cx,
+        )
     }
 
     pub(super) fn collect_surface_generations(&self, cx: &App) -> Vec<(u64, u64)> {
@@ -1935,53 +1927,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn tab_for_surface_counts_the_terminals_that_share_the_tab(cx: &mut gpui::TestAppContext) {
-        use gpui::AppContext;
-
-        let cx = cx.add_empty_window();
-        let make_pane = |cx: &mut gpui::VisualTestContext| {
-            let terminal = cx.new(|cx| crate::terminal::TerminalView::display_only_for_test(1, cx));
-            let surface_id = terminal.read_with(cx, |view, _| view.surface_id());
-            let pane = cx.new(|cx| Pane::new(terminal, 1, cx));
-            (pane, surface_id)
-        };
-        let (solo_pane, solo_sid) = make_pane(cx);
-        let (shared_pane, shared_sid) = make_pane(cx);
-        let (neighbor_pane, neighbor_sid) = make_pane(cx);
-
-        let mut ws = Workspace::with_layout_and_id(
-            1,
-            "ws",
-            std::path::PathBuf::new(),
-            crate::layout::LayoutTree::Leaf(solo_pane),
-        );
-        let shared_tree = crate::layout::LayoutTree::new_split(
-            crate::layout::SplitDirection::Horizontal,
-            crate::layout::LayoutTree::Leaf(shared_pane),
-            crate::layout::LayoutTree::Leaf(neighbor_pane),
-        );
-        assert!(ws.open_tab(crate::workspace::Tab::new("shared", Some(shared_tree))));
-
-        assert_eq!(
-            cx.update(|_, cx| tab_for_surface(&ws, solo_sid, cx)),
-            Some((0, 1)),
-            "the tab holds this surface and nothing else"
-        );
-        for sid in [shared_sid, neighbor_sid] {
-            assert_eq!(
-                cx.update(|_, cx| tab_for_surface(&ws, sid, cx)),
-                Some((1, 2)),
-                "both halves of the split see the same crowded tab"
-            );
-        }
-        assert_eq!(
-            cx.update(|_, cx| tab_for_surface(&ws, 999_999, cx)),
-            None,
-            "a surface that is not here resolves to no tab"
-        );
-    }
-
-    #[gpui::test]
     fn a_filtered_surface_list_reports_that_workspace(cx: &mut gpui::TestAppContext) {
         use gpui::AppContext;
 
@@ -2021,38 +1966,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn tab_for_surface_counts_a_zoomed_tab_by_its_saved_layout(cx: &mut gpui::TestAppContext) {
-        use gpui::AppContext;
-
-        let cx = cx.add_empty_window();
-        let make_pane = |cx: &mut gpui::VisualTestContext| {
-            let terminal = cx.new(|cx| crate::terminal::TerminalView::display_only_for_test(1, cx));
-            let surface_id = terminal.read_with(cx, |view, _| view.surface_id());
-            let pane = cx.new(|cx| Pane::new(terminal, 1, cx));
-            (pane, surface_id)
-        };
-        let (zoomed_pane, zoomed_sid) = make_pane(cx);
-        let (hidden_pane, _) = make_pane(cx);
-
-        let tab = crate::workspace::Tab::zoomed_for_test(
-            "zoomed",
-            zoomed_pane.clone(),
-            crate::layout::LayoutTree::new_split(
-                crate::layout::SplitDirection::Horizontal,
-                crate::layout::LayoutTree::Leaf(zoomed_pane),
-                crate::layout::LayoutTree::Leaf(hidden_pane),
-            ),
-        );
-        let ws = Workspace::restored_with_id(1, "ws", std::path::PathBuf::new(), vec![tab], 0);
-
-        assert_eq!(
-            cx.update(|_, cx| tab_for_surface(&ws, zoomed_sid, cx)),
-            Some((0, 2)),
-            "the pane hidden by zoom still shares the tab"
-        );
-    }
-
-    #[gpui::test]
     fn surface_entries_carry_their_owning_tab(cx: &mut gpui::TestAppContext) {
         use gpui::AppContext;
 
@@ -2081,7 +1994,8 @@ mod tests {
         ws.set_active_tab(0);
         let workspaces = vec![ws];
 
-        let entries = cx.update(|_, cx| super::workspace_surface_entries(&workspaces, cx));
+        let entries =
+            cx.update(|_, cx| super::workspace_surface_entries(&workspaces, &|_| None, cx));
         let tab_of = |sid: u64| {
             entries
                 .iter()

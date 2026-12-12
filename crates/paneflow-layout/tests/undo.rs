@@ -203,8 +203,7 @@ fn closing_an_empty_tab_records_nothing() {
         workspace: ws,
         tab: paneflow_layout::NewTab {
             id: empty,
-            title: "empty".to_string(),
-            title_source: paneflow_config::schema::TabTitleSource::Preset,
+            name: None,
             worktree: None,
             root: None,
         },

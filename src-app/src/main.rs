@@ -18,7 +18,6 @@ mod ai_types;
 mod app;
 mod app_icon;
 mod assets;
-mod auto_naming;
 #[cfg(test)]
 mod bench_harness;
 mod claude_sessions;
@@ -74,11 +73,11 @@ mod runtime_paths;
 mod scene_export;
 #[cfg(debug_assertions)]
 mod scroll_probe;
+mod tab_text;
 #[cfg(not(debug_assertions))]
 use paneflow_scroll as _;
 mod search;
 mod settings;
-mod sidebar_title;
 mod space_avatar;
 mod space_env;
 #[cfg(test)]
@@ -368,6 +367,7 @@ struct PaneFlowApp {
     toast_queue: std::collections::VecDeque<Toast>,
     _toast_task: Option<gpui::Task<()>>,
     sidebar_view: Option<Entity<app::sidebar::view::SidebarView>>,
+    window_title: String,
     backdrop: window_chrome::veil::Backdrop,
     #[cfg(target_os = "windows")]
     windows_backdrop_light: Option<bool>,

@@ -83,7 +83,6 @@ impl Scenario {
                         "cwd": cwd.to_string_lossy(),
                         "tabs": [{
                             "title": "",
-                            "title_source": "preset",
                             "layout": {
                                 "type": "pane",
                                 "surfaces": [{

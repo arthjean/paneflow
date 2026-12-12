@@ -44,7 +44,7 @@ use status_groups::tab_row_workspace_suffix;
 pub(crate) use style::*;
 use tab_drag::RowRect;
 pub(crate) use tab_drag::SidebarTabDrag;
-pub(crate) use tab_row::*;
+use tab_row::{checkout_diffstat_visible, tab_has_own_checkout, workspace_checkout};
 
 use crate::ui_primitives::AccessibleControlExt as _;
 use crate::{
@@ -92,7 +92,11 @@ fn sidebar_motion_topology(workspaces: &[Workspace], shown: &[usize]) -> Vec<(u6
         .collect()
 }
 
-fn sidebar_matching_tabs(workspace: &Workspace, query: &str) -> Option<Vec<usize>> {
+fn sidebar_matching_tabs(
+    workspace: &Workspace,
+    query: &str,
+    tab_text: impl Fn(&Tab) -> String,
+) -> Option<Vec<usize>> {
     let workspace_matches = query.is_empty()
         || [&workspace.title, &workspace.cwd, &workspace.git_branch]
             .iter()
@@ -101,12 +105,7 @@ fn sidebar_matching_tabs(workspace: &Workspace, query: &str) -> Option<Vec<usize
         .tabs()
         .iter()
         .enumerate()
-        .filter(|(index, tab)| {
-            workspace_matches
-                || tab_display_title(tab, *index)
-                    .to_lowercase()
-                    .contains(query)
-        })
+        .filter(|(_, tab)| workspace_matches || tab_text(tab).to_lowercase().contains(query))
         .map(|(index, _)| index)
         .collect();
     (workspace_matches || !tabs.is_empty()).then_some(tabs)
@@ -759,7 +758,8 @@ impl PaneFlowApp {
         let mut rows = Vec::with_capacity(order.len());
         for i in order {
             let ws = &self.workspaces[i];
-            let Some(tabs) = sidebar_matching_tabs(ws, query) else {
+            let Some(tabs) = sidebar_matching_tabs(ws, query, |tab| self.tab_text(tab, cx).shown)
+            else {
                 continue;
             };
             if self.sidebar_row_leaving(SidebarRow::Folder(i)) {

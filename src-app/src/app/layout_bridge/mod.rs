@@ -227,6 +227,13 @@ impl LayoutBridge {
         self.panes.get(&focused).map(Entity::entity_id)
     }
 
+    pub(crate) fn focused_pane_of_app_tab(&self, app_tab: u64) -> Option<EntityId> {
+        let state = self.model.state();
+        let (ws, tab) = state.find_tab(self.tab_id(app_tab)?)?;
+        let focused = state.workspaces.get(ws)?.tabs.get(tab)?.focused?;
+        self.panes.get(&focused).map(Entity::entity_id)
+    }
+
     pub(crate) fn surface_id_of(&self, entity: EntityId) -> Option<SurfaceId> {
         self.surface_ids.get(&entity).copied()
     }

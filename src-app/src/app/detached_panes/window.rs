@@ -268,8 +268,8 @@ impl Render for DetachedPaneWindow {
                 cx.notify();
             });
         }
-        let title = self.pane.read(cx).window_title(cx);
-        window.set_window_title(&format!("{title} - Paneflow"));
+        let title = crate::tab_text::pretty(&self.pane.read(cx).window_title(cx));
+        window.set_window_title(&crate::tab_text::window_title(&title));
         let ui = crate::theme::active_palette();
         let theme = crate::theme::active_palette();
         let backdrop = crate::window_chrome::style_backdrop(self.background_style, window);

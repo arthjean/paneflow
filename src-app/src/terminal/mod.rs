@@ -20,7 +20,6 @@ pub(crate) use path_picker::project_files;
 mod perf_bench;
 pub(crate) mod program_resume;
 mod pty_session;
-pub(crate) use pty_session::INHERITED_AGENT_SESSION_ENV;
 pub(crate) use pty_session::is_executable_path_title;
 mod scroll_motion;
 pub(crate) use scroll_motion::platform_of_this_session;

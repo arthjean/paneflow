@@ -133,7 +133,7 @@ fn surface_scope(
 
 type TabEntry<'a> = (
     WorkspaceId,
-    &'a str,
+    Option<&'a str>,
     Option<PaneId>,
     Option<&'a Node>,
     Option<PaneId>,
@@ -160,7 +160,7 @@ fn index(state: &State) -> Index<'_> {
                 tab.id,
                 (
                     ws.id,
-                    tab.title.as_str(),
+                    tab.name.as_deref(),
                     tab.focused,
                     tab.root.as_ref(),
                     tab.zoomed,

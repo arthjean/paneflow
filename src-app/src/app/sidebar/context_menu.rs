@@ -356,7 +356,7 @@ impl PaneFlowApp {
             .workspaces
             .get(ws_idx)
             .and_then(|ws| ws.tabs().get(tab_idx));
-        let can_reset_name = tab.is_some_and(|tab| tab.title_is_user_owned());
+        let can_reset_name = tab.is_some_and(|tab| tab.name().is_some());
         let bound = tab.and_then(|tab| tab.worktree.clone());
         let root = self
             .workspaces

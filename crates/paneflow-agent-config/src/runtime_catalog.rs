@@ -183,10 +183,6 @@ impl RuntimeSessionReader {
             Self::Fx => "fx",
         }
     }
-
-    pub fn summarizes(self) -> bool {
-        matches!(self, Self::Claude | Self::Codex | Self::OpenCode | Self::Pi)
-    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -300,6 +296,10 @@ pub fn visibility_config_keys() -> impl Iterator<Item = &'static str> {
 
 pub fn runtime_by_id(id: &str) -> Option<&'static Runtime> {
     RUNTIMES.iter().find(|runtime| runtime.id == id)
+}
+
+pub fn is_runtime_label(text: &str) -> bool {
+    RUNTIMES.iter().any(|runtime| runtime.label == text)
 }
 
 pub fn runtime_by_slug(slug: &str) -> Option<&'static Runtime> {
@@ -631,7 +631,6 @@ mod tests {
             Some(RuntimeSessionReader::Vibe)
         );
         assert_eq!(RuntimeSessionReader::Vibe.name(), "vibe");
-        assert!(!RuntimeSessionReader::Vibe.summarizes());
         for platform in [
             RuntimePlatform::Linux,
             RuntimePlatform::Macos,
@@ -751,7 +750,6 @@ mod tests {
             Some(RuntimeSessionReader::Goose)
         );
         assert_eq!(RuntimeSessionReader::Goose.name(), "goose");
-        assert!(!RuntimeSessionReader::Goose.summarizes());
     }
 
     #[test]

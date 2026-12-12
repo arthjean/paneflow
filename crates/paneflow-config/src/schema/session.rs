@@ -106,47 +106,14 @@ fn is_zero(value: &usize) -> bool {
     *value == 0
 }
 
-#[derive(Debug, Clone, Copy, Default, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TabTitleSource {
-    #[default]
     Preset,
     Prompt,
     Generated,
     Process,
     Summarized,
     User,
-}
-
-impl TabTitleSource {
-    fn rank(self) -> u8 {
-        match self {
-            Self::Preset => 0,
-            Self::Prompt => 1,
-            Self::Generated => 2,
-            Self::Process => 3,
-            Self::Summarized => 4,
-            Self::User => 5,
-        }
-    }
-
-    fn replaces_itself(self) -> bool {
-        matches!(
-            self,
-            Self::Generated | Self::Process | Self::Summarized | Self::User
-        )
-    }
-
-    pub fn yields_to(self, incoming: Self) -> bool {
-        incoming.rank() > self.rank() || (incoming == self && incoming.replaces_itself())
-    }
-
-    pub fn is_settled(self) -> bool {
-        matches!(
-            self,
-            Self::Generated | Self::Process | Self::Summarized | Self::User
-        )
-    }
 }
 
 impl<'de> Deserialize<'de> for TabTitleSource {
@@ -184,9 +151,11 @@ impl<'de> Deserialize<'de> for TabTitleSource {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct TabSession {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     #[serde(default)]
     pub title: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing)]
     pub title_source: Option<TabTitleSource>,
     #[serde(default)]
     pub layout: Option<LayoutNode>,
@@ -204,6 +173,55 @@ pub struct TabSession {
     pub dock: Option<DockSession>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layout_ids: Option<TabLayoutIds>,
+}
+
+pub const LEGACY_APP_WRITTEN_TAB_TITLES: [&str; 3] = ["New pane", "New tab", "Terminal"];
+
+impl TabSession {
+    pub fn named(name: Option<String>) -> Self {
+        let name = name
+            .map(|name| name.trim().to_string())
+            .filter(|name| !name.is_empty());
+        Self {
+            title: name.clone().unwrap_or_default(),
+            name,
+            ..Self::default()
+        }
+    }
+
+    pub fn settle_name(&mut self, legacy_app_written: impl Fn(&str) -> bool) {
+        let title = self.title.trim();
+        let name = match (self.name.take(), self.title_source.take()) {
+            (Some(name), _) => Some(name),
+            (None, Some(TabTitleSource::User)) => Some(title.to_string()),
+            (None, Some(_)) => None,
+            (None, None) => {
+                let app_written = title.is_empty()
+                    || LEGACY_APP_WRITTEN_TAB_TITLES.contains(&title)
+                    || legacy_app_written(title);
+                (!app_written).then(|| title.to_string())
+            }
+        };
+        self.name = name
+            .map(|name| name.trim().to_string())
+            .filter(|name| !name.is_empty());
+        self.title = self.name.clone().unwrap_or_default();
+    }
+}
+
+pub fn settle_tab_names(state: &mut SessionState, is_agent_label: impl Fn(&str) -> bool) {
+    for workspace in &mut state.workspaces {
+        let buttons: Vec<String> = workspace
+            .custom_buttons
+            .iter()
+            .map(|button| button.name.trim().to_string())
+            .collect();
+        for tab in &mut workspace.tabs {
+            tab.settle_name(|title| {
+                is_agent_label(title) || buttons.iter().any(|button| button == title)
+            });
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -253,8 +271,9 @@ impl TabSession {
 
     pub fn with_layout(layout: LayoutNode) -> Self {
         Self {
+            name: None,
             title: String::new(),
-            title_source: Some(TabTitleSource::Preset),
+            title_source: None,
             layout: Some(layout),
             worktree: None,
             worktree_raw: None,
@@ -440,6 +459,7 @@ fn demote_panes_to_focused_surface(node: &mut LayoutNode, promoted: &mut Vec<Tab
             for surface in drained {
                 let title = surface_title(&surface);
                 promoted.push(TabSession {
+                    name: None,
                     title,
                     title_source: None,
                     layout: Some(LayoutNode::Pane {

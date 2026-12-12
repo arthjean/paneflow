@@ -221,14 +221,14 @@ impl Scope {
         format!("Select {}…", self.title().to_lowercase())
     }
 
-    pub(crate) fn current(self, app: &PaneFlowApp) -> Option<String> {
-        self.values(app)
+    pub(crate) fn current(self, app: &PaneFlowApp, cx: &gpui::App) -> Option<String> {
+        self.values(app, cx)
             .into_iter()
             .find(|value| value.current)
             .map(|value| value.label)
     }
 
-    pub(crate) fn values(self, app: &PaneFlowApp) -> Vec<ScopeValue> {
+    pub(crate) fn values(self, app: &PaneFlowApp, cx: &gpui::App) -> Vec<ScopeValue> {
         match self {
             Scope::LightTheme => theme_values(app, PaletteAppearance::Light),
             Scope::DarkTheme => theme_values(app, PaletteAppearance::Dark),
@@ -239,7 +239,7 @@ impl Scope {
             Scope::Workspace => workspace_values(app),
             Scope::Space => space_values(app),
             Scope::MoveToSpace => move_to_space_values(app),
-            Scope::Tab => tab_values(app),
+            Scope::Tab => tab_values(app, cx),
             Scope::OpenWorkspaceIn => action_values(&[
                 ("Zed", "open_workspace_in_zed"),
                 ("Cursor", "open_workspace_in_cursor"),
@@ -429,7 +429,7 @@ fn move_to_space_values(app: &PaneFlowApp) -> Vec<ScopeValue> {
     values
 }
 
-fn tab_values(app: &PaneFlowApp) -> Vec<ScopeValue> {
+fn tab_values(app: &PaneFlowApp, cx: &gpui::App) -> Vec<ScopeValue> {
     let Some(workspace) = app.active_workspace() else {
         return Vec::new();
     };
@@ -439,11 +439,7 @@ fn tab_values(app: &PaneFlowApp) -> Vec<ScopeValue> {
         .iter()
         .enumerate()
         .map(|(idx, tab)| ScopeValue {
-            label: if tab.title().is_empty() {
-                format!("Tab {}", idx + 1)
-            } else {
-                tab.title().to_string()
-            },
+            label: app.tab_text(tab, cx).shown,
             current: idx == active,
             apply: Apply::Tab(idx),
         })

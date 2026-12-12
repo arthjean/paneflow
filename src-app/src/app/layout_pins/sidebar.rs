@@ -54,8 +54,19 @@ fn pin_the_tab_rename_field_spans_its_row_and_takes_the_typed_title(cx: &mut Tes
     );
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
-    let title = cx.update(|_, cx| app.read(cx).workspaces[0].tabs()[0].title().to_string());
-    assert_eq!(title, "my tab");
+    let title = cx.update(|_, cx| {
+        app.read(cx).workspaces[0].tabs()[0]
+            .name()
+            .map(str::to_string)
+    });
+    assert_eq!(title.as_deref(), Some("my tab"));
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    assert_eq!(
+        cx.window_title().as_deref(),
+        Some("my tab - Paneflow"),
+        "the window takes the name of its active tab"
+    );
 }
 
 #[gpui::test]

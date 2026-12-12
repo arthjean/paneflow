@@ -355,7 +355,7 @@ impl Workspace {
 
     pub fn is_empty_shell(&self) -> bool {
         match self.tabs.as_slice() {
-            [tab] => tab.title().is_empty() && tab.root.is_none() && tab.saved_layout.is_none(),
+            [tab] => tab.name().is_none() && tab.root.is_none() && tab.saved_layout.is_none(),
             _ => false,
         }
     }
@@ -467,8 +467,9 @@ impl Workspace {
             .iter()
             .map(|tab| TabSession {
                 layout_ids: None,
-                title: tab.title().to_string(),
-                title_source: Some(tab.title_source()),
+                name: tab.name().map(str::to_string),
+                title: tab.name().unwrap_or_default().to_string(),
+                title_source: None,
                 layout: tab.serialize_without_scrollback(cx),
                 worktree: tab
                     .worktree
@@ -803,7 +804,7 @@ mod tests {
             "the placeholder is filled, not pushed past"
         );
         assert_eq!(ws.active_tab_idx(), 0);
-        assert_eq!(ws.active_tab().title(), "first");
+        assert_eq!(ws.active_tab().name(), Some("first"));
         assert!(!ws.is_empty_shell());
 
         assert!(ws.open_tab(Tab::new("second", None)));

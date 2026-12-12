@@ -5,7 +5,7 @@ mod common;
 use common::{Fixture, effects, session};
 use paneflow_config::schema::{
     DetachedPaneLocation, DetachedPaneSession, LayoutNode, SessionState, SpaceId,
-    SurfaceDefinition, TabLayoutIds, TabSession, TabTitleSource, WorkspaceSession,
+    SurfaceDefinition, TabLayoutIds, TabSession, WorkspaceSession,
 };
 use paneflow_layout::{
     Direction, Edge, Effect, Event, MAX_PANES, NewNode, Node, Op, OpError, PaneId, Preset, SplitId,
@@ -59,10 +59,8 @@ fn current_release_session() -> SessionState {
         ..SurfaceDefinition::default()
     };
     let tab = |title: &str, layout: LayoutNode| TabSession {
-        title: title.into(),
-        title_source: Some(TabTitleSource::User),
         layout: Some(layout),
-        ..TabSession::default()
+        ..TabSession::named(Some(title.into()))
     };
     SessionState {
         version: 3,
@@ -90,10 +88,7 @@ fn current_release_session() -> SessionState {
                             ],
                         },
                     ),
-                    TabSession {
-                        title_source: Some(TabTitleSource::Preset),
-                        ..TabSession::empty()
-                    },
+                    TabSession::empty(),
                 ],
                 active_tab: 0,
                 legacy_layout: None,
@@ -651,8 +646,7 @@ fn a_new_tab_can_fill_the_empty_active_tab_and_keep_its_id() {
     let shell = fx.tab_id(0, 0);
     fx.apply(Op::RenameTab {
         tab: shell,
-        title: "kept".into(),
-        source: TabTitleSource::User,
+        name: Some("kept".into()),
     });
     let pane = fx.pane(&["c"]);
     let tab = TabId(fx.model.reserve());
@@ -660,8 +654,7 @@ fn a_new_tab_can_fill_the_empty_active_tab_and_keep_its_id() {
         workspace: ws,
         tab: paneflow_layout::NewTab {
             id: tab,
-            title: "preset".into(),
-            title_source: TabTitleSource::Preset,
+            name: None,
             worktree: None,
             root: Some(NewNode::Pane(pane)),
         },
@@ -670,7 +663,7 @@ fn a_new_tab_can_fill_the_empty_active_tab_and_keep_its_id() {
     let state = fx.model.state();
     assert_eq!(state.workspaces[0].tabs.len(), 1);
     assert_eq!(state.workspaces[0].tabs[0].id, shell);
-    assert_eq!(state.workspaces[0].tabs[0].title, "kept");
+    assert_eq!(state.workspaces[0].tabs[0].name.as_deref(), Some("kept"));
     assert_eq!(fx.shape(0, 0), "c");
 }
 
@@ -687,8 +680,7 @@ fn the_tab_cap_refuses_a_new_tab() {
         workspace: ws,
         tab: paneflow_layout::NewTab {
             id: tab,
-            title: String::new(),
-            title_source: TabTitleSource::Preset,
+            name: None,
             worktree: None,
             root: Some(NewNode::Pane(pane)),
         },
@@ -713,19 +705,19 @@ fn focus_select_and_rename_change_only_what_they_name() {
     assert_eq!(fx.focused(0, 0).as_deref(), Some("b"));
     let applied = fx.apply(Op::RenameTab {
         tab: second,
-        title: "  renamed ".into(),
-        source: TabTitleSource::User,
+        name: Some("  renamed ".into()),
     });
-    assert_eq!(fx.model.state().workspaces[0].tabs[1].title, "renamed");
-    assert_eq!(applied.events, [Event::TabRenamed { tab: second }]);
     assert_eq!(
-        fx.try_apply(Op::RenameTab {
-            tab: second,
-            title: "auto".into(),
-            source: TabTitleSource::Process,
-        }),
-        Err(OpError::Invalid)
+        fx.model.state().workspaces[0].tabs[1].name.as_deref(),
+        Some("renamed")
     );
+    assert_eq!(applied.events, [Event::TabRenamed { tab: second }]);
+    let applied = fx.apply(Op::RenameTab {
+        tab: second,
+        name: Some("   ".into()),
+    });
+    assert_eq!(fx.model.state().workspaces[0].tabs[1].name, None);
+    assert_eq!(applied.events, [Event::TabRenamed { tab: second }]);
     let surface = fx.surface_id("a");
     let applied = fx.apply(Op::RenameSurface {
         surface,
@@ -1706,8 +1698,7 @@ fn random_op(fx: &mut Fixture, rng: &mut Rng) -> Option<Op> {
                 workspace: ws.id,
                 tab: paneflow_layout::NewTab {
                     id: tab_id,
-                    title: String::new(),
-                    title_source: TabTitleSource::Preset,
+                    name: None,
                     worktree: None,
                     root: Some(NewNode::Pane(pane)),
                 },
@@ -1858,8 +1849,7 @@ fn a_failed_op_leaves_the_id_counter_where_it_was() {
             workspace: WorkspaceId(9_999),
             tab: paneflow_layout::NewTab {
                 id: tab,
-                title: String::new(),
-                title_source: TabTitleSource::Preset,
+                name: None,
                 worktree: None,
                 root: Some(NewNode::Split {
                     direction: Direction::Vertical,

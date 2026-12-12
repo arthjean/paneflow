@@ -3,7 +3,6 @@ pub mod actions;
 pub(crate) mod agent_send;
 pub mod agent_status;
 pub mod attention;
-pub mod auto_naming;
 pub mod bootstrap;
 pub mod branch_prompt;
 pub mod cli_diff_dock;

@@ -29,11 +29,10 @@ fn three_panes(rig: &mut Rig<'_>) {
     rig.requests();
 }
 
-fn open_tab(rig: &mut Rig<'_>, ws: usize, title: &str) {
+fn open_tab(rig: &mut Rig<'_>, ws: usize) {
     rig.act(|app, window, cx| {
         app.open_tab_with_surface(
             ws,
-            title.into(),
             TerminalSurfaceProfile::Normal,
             SurfaceLaunch::default(),
             window,
@@ -321,13 +320,13 @@ fn pin_moving_a_pane_to_a_new_tab_leaves_zoom_and_rehomes_across_workspaces(
 fn pin_moving_a_tab_to_another_workspace_rehomes_and_shows_it(cx: &mut TestAppContext) {
     let mut rig = Rig::mount(cx);
     rig.workspace("alpha");
-    open_tab(&mut rig, 0, "second");
+    open_tab(&mut rig, 0);
     rig.workspace("beta");
     rig.requests();
     let drag = tab_drag(&mut rig, 0, 1);
     rig.act(|app, window, cx| app.move_tab_to_workspace(&drag, 1, 0, window, cx));
     assert_eq!(rig.tabs(0), ["*=a"]);
-    assert_eq!(rig.tabs(1), ["*second=b", "=c"]);
+    assert_eq!(rig.tabs(1), ["*=b", "=c"]);
     assert_eq!(rig.workspaces(), ["alpha", "*beta"]);
     assert_eq!(rig.focused().as_deref(), Some("b"));
     assert_eq!(rig.requests(), ["assign b"]);
@@ -354,17 +353,17 @@ fn pin_reordering_tabs_moves_within_the_strip_and_ignores_an_index_past_the_end(
 ) {
     let mut rig = Rig::mount(cx);
     rig.workspace("alpha");
-    open_tab(&mut rig, 0, "two");
-    open_tab(&mut rig, 0, "three");
+    open_tab(&mut rig, 0);
+    open_tab(&mut rig, 0);
     rig.requests();
     let drag = tab_drag(&mut rig, 0, 0);
     rig.act(|app, _, cx| app.reorder_workspace_tab(&drag, 0, 9, cx));
-    assert_eq!(rig.tabs(0), ["=a", "two=b", "*three=c"]);
+    assert_eq!(rig.tabs(0), ["=a", "=b", "*=c"]);
     rig.act(|app, _, cx| app.reorder_workspace_tab(&drag, 0, 3, cx));
-    assert_eq!(rig.tabs(0), ["two=b", "*three=c", "=a"]);
+    assert_eq!(rig.tabs(0), ["=b", "*=c", "=a"]);
     let drag = tab_drag(&mut rig, 0, 2);
     rig.act(|app, _, cx| app.reorder_workspace_tab(&drag, 0, 0, cx));
-    assert_eq!(rig.tabs(0), ["=a", "two=b", "*three=c"]);
+    assert_eq!(rig.tabs(0), ["=a", "=b", "*=c"]);
     assert_eq!(rig.focused().as_deref(), Some("c"));
     assert_eq!(rig.requests(), Vec::<String>::new());
 }
@@ -683,7 +682,7 @@ fn pin_a_shell_command_of_the_config_joins_the_palette_and_runs_in_a_new_tab(
     );
     rig.act(|app, window, cx| app.command_palette_choose("qa-run", window, cx));
     assert!(!rig.act(|app, _, _| app.command_palette_is_open()));
-    assert_eq!(rig.tabs(0), ["=a", "*qa-run=b"]);
+    assert_eq!(rig.tabs(0), ["=a", "*=b"]);
     assert_eq!(rig.focused().as_deref(), Some("b"));
     assert_eq!(rig.requests(), ["create b"]);
     wait_for_typed(&mut rig, "b", "echo qa-command-ran\r");
@@ -836,7 +835,7 @@ fn pin_focusing_a_surface_hidden_by_zoom_leaves_zoom_and_the_zoomed_one_keeps_it
 fn pin_closing_a_tab_to_stop_its_sessions_stops_them_and_holds_nothing(cx: &mut TestAppContext) {
     let mut rig = Rig::mount(cx);
     rig.workspace("alpha");
-    open_tab(&mut rig, 0, "two");
+    open_tab(&mut rig, 0);
     rig.requests();
     rig.act(|app, window, cx| {
         app.perform_close(
