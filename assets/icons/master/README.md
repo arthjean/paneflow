@@ -9,7 +9,7 @@ commit the regenerated outputs under `assets/icons/`, `assets/PaneFlow.icns`,
 |---|---|---|
 | `paneflow-icon-1024.png` | yes | Portable artwork for the GPUI runtime icon, emitted at the 83.33% inset, plus the Windows ICO when no Windows master is present and Linux hicolor when no Linux master is present. |
 | `paneflow-icon-linux-1024.png` | no | Full-bleed Linux artwork, Linux hicolor only. Carries no margin of its own; the script applies the 87.5% keyline. Never reaches the ICO, the ICNS, or the embedded runtime icon. |
-| `paneflow-icon-windows-1024.png` | no | Full-bleed Windows artwork, Windows ICO only. The script emits it with no inset. Never reaches the ICNS, Linux hicolor, or the embedded runtime icon. |
+| `paneflow-icon-windows-1024.png` | no | Windows artwork, Windows ICO only. The script emits it with no inset. Never reaches the ICNS, Linux hicolor, or the embedded runtime icon. |
 | `paneflow-icon-windows-1024-simplified.png` | no | Full-bleed Windows artwork for ICO sizes <= 128. When absent, the Windows master is downscaled directly. |
 | `paneflow-icon-linux-1024-simplified.png` | no | Full-bleed Linux artwork for hicolor sizes <= 128. When absent, the Linux master is downscaled directly. |
 | `paneflow-icon-macos-1024.png` | yes | Plated macOS artwork. The ICNS applies the Apple-style inset and rounded mask only to this source. |
@@ -17,25 +17,55 @@ commit the regenerated outputs under `assets/icons/`, `assets/PaneFlow.icns`,
 | `paneflow-icon-1024-simplified.png` | no | Portable artwork for sizes <= 128, used wherever the portable master is: the runtime icon is its 128 px render. |
 | `paneflow-icon-template-1024.png` | no | macOS menubar Template image. Pure black silhouette on alpha, no chrome, no fill. AppKit applies the system tint at runtime. |
 
+## The Windows icon
+
+Windows installs its own icon: the Paneflow mark with no tile, a tall pane
+joined to the top right pane and a separate smoked gray pane below them, in
+prismatic glass on a transparent canvas, the mark spanning about 87% of it. A
+Windows app icon carries no plate, so the mark stands alone in the taskbar.
+`paneflow-icon-windows-1024.png` is a 1024 px render of
+`paneflow-windows-glass-joined-graphite-prism.svg` from the private
+`pf-icons-library` repository. It has no simplified master: its flat glass
+panes survive the reduction to 16 px.
+
+## The Linux icon
+
+Linux installs the same glass mark on a plate: the two prismatic panes and the
+smoked gray pane with their colored halos, on a dark tile lit violet at the top
+right and night blue at the bottom left. `paneflow-icon-linux-1024.png` is the
+tile of `paneflow-macos-glass-mesh-graphite-glow.svg` from the private
+`pf-icons-library` repository, rendered full-bleed with headless Chrome (its
+`viewBox` cropped to the tile, `100 100 824 824`, so the tile spans 2 to 1021
+px of the canvas), because the source relies on SVG filters. It has no
+simplified master: its flat glass panes survive the reduction to 16 px.
+
+## The macOS icon
+
+macOS installs the Linux icon: `paneflow-icon-macos-1024.png` is the same file
+as `paneflow-icon-linux-1024.png`. The two platforms differ only in how the
+script plates it, the 87.5% keyline on Linux and the 80.47% body under the
+rounded mask in the ICNS. It has no simplified master.
+
+The macOS mask cuts no pixel of the tile: its corners are rounder than the
+22.37% rounded rectangle `resize_macos_png` applies. Keep that property when
+changing the macOS artwork, or the mask trims its rim highlight.
+
 ## The Duo icon
 
-The installed icon is Duo: a screen in a brushed aluminum frame, split into a
-lit pane that carries a shell prompt and an empty pane drawn as a dotted
-outline. It is a raster illustration with no vector source. The four masters,
-`paneflow-icon-1024.png`, `paneflow-icon-linux-1024.png`,
-`paneflow-icon-macos-1024.png` and `paneflow-icon-windows-1024.png`, are the
-same file: the illustration cut out of its white background, its drop shadow
-removed, and scaled so the frame spans 2 to 1021 px of the canvas.
+The portable masters `paneflow-icon-1024.png` and
+`paneflow-icon-1024-simplified.png` still hold Duo, the previous installed
+icon: a screen in a brushed aluminum frame, split into a lit pane that carries
+a shell prompt and an empty pane drawn as a dotted outline. They feed only the
+embedded runtime icon `src-app/assets/icons/paneflow.png`. Duo is a raster
+illustration with no vector source, scaled so the frame spans 2 to 1021 px of
+the canvas.
 
 The screen is a dot matrix with a pitch of about 13 px at 1024. Below 256 px
 that pitch beats against the pixel grid and a Lanczos reduction shows wavy
-moire across the lit pane. The four `-simplified` masters are the same file
-with a Gaussian blur of 5.5 px inside the black bezel, which removes the dots
-and keeps the panes, the prompt and the frame sharp. `scripts/build-icons.sh`
-reads them for every output of 128 px or less.
-
-The macOS mask cuts no pixel of the frame: its corners are rounder than the
-22.37% rounded rectangle `resize_macos_png` applies.
+moire across the lit pane. The `-simplified` master is the same file with a
+Gaussian blur of 5.5 px inside the black bezel, which removes the dots and
+keeps the panes, the prompt and the frame sharp. `scripts/build-icons.sh`
+reads it for every output of 128 px or less.
 
 ## Glass vector sources
 
@@ -72,7 +102,7 @@ the glass icon that Duo replaced, the glass mark drawn in horizontal bars, on a 
 the same panes as solid shapes on the same two tiles, and sixteen illustrated
 skins. They
 never reach the ICO, the ICNS, or Linux hicolor: the installed icon stays
-Duo, and `src-app/src/app_icon.rs` applies a variant to the running app
+the default (the installed icon of each platform), and `src-app/src/app_icon.rs` applies a variant to the running app
 from the PNGs under `src-app/assets/icons/app/`. On Windows it also encodes
 those PNGs into `icons/paneflow-<name>-<hash>.ico` in the Paneflow home and
 points the user's own shortcuts to this Paneflow at that file, because a pinned
@@ -170,7 +200,7 @@ Linux binaries, and every `*-linux-*.png` out of the Windows and macOS ones,
 which never read them.
 
 `duo-64.png`, `duo-96.png` and `duo-128.png` are the Settings preview of the
-installed icon, downscaled from `paneflow-icon-windows-1024-simplified.png`.
+Duo icon, downscaled from the simplified Duo master.
 
 Render each SVG source at the size its name states, never from a larger
 render: a downscale breaks the pixel fit the size-specific drawings exist for.
@@ -179,12 +209,10 @@ Any SVG renderer works, since these sources use no filter. A test in
 
 ## Windows plating geometry
 
-The three desktop platforms ship the same plated icon. On Windows the tile
-fills the whole canvas, `WINDOWS_BODY_PCT = 10000`, because that is what its
-neighbours do: the 256 px icons of Zed, VS Code and Chrome, extracted from
-their executables, all span 100% of the canvas, and Zed's is a plated tile of
-the same kind. The 83.33% inset of the transparent mark would make the tile
-read visibly smaller than Zed's in the taskbar.
+The script emits the Windows master as it is, `WINDOWS_BODY_PCT = 10000`:
+the master already holds its own margin, the mark spanning about 87% of the
+canvas, the weight it was judged at in the Windows 11 taskbar next to Discord
+and Steam. An extra inset would make it read smaller than its neighbours.
 
 The embedded runtime icon `src-app/assets/icons/paneflow.png`, shown inside
 the app and in Windows notifications, stays on the transparent portable mark.
@@ -210,12 +238,6 @@ committed icons. This is the safe state for the release pipeline.
 whole 1024 canvas with no margin of its own beyond a 2 px inset.
 `scripts/build-icons.sh` applies the keyline itself, at
 `LINUX_BODY_PCT = 8750`.
-
-The frame must stay inside the 22.37% rounded rectangle that
-`resize_macos_png` cuts, so the macOS mask trims no pixel of it and its rim
-highlight survives. Duo's corners satisfy this: at 824 px the mask removes at
-most 1/255 of alpha from any pixel. Keep that property when changing the
-artwork, because the macOS master is the same file.
 
 87.5% is GNOME's own 112/128 square keyline for app icons, and it is what the
 neighbours on this machine actually render at:
