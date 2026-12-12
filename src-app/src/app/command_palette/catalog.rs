@@ -4,6 +4,7 @@ use serde_json::{Value, json};
 
 use paneflow_config::schema::SpaceId;
 
+use crate::theme::PaletteAppearance;
 use crate::{PaneFlowApp, SettingsSection, ThemeMode};
 
 pub(crate) type RunFn = fn(&mut PaneFlowApp, &mut Window, &mut Context<PaneFlowApp>);
@@ -26,7 +27,8 @@ pub(crate) enum Needs {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Scope {
-    Theme,
+    LightTheme,
+    DarkTheme,
     ThemeMode,
     InterfaceStyle,
     WorkspaceIcon,
@@ -189,7 +191,8 @@ pub(crate) struct ScopeValue {
 impl Scope {
     pub(crate) fn title(self) -> &'static str {
         match self {
-            Scope::Theme => "Theme",
+            Scope::LightTheme => "Light theme",
+            Scope::DarkTheme => "Dark theme",
             Scope::ThemeMode => "Theme mode",
             Scope::InterfaceStyle => "Interface style",
             Scope::WorkspaceIcon => "Workspace icon",
@@ -227,7 +230,8 @@ impl Scope {
 
     pub(crate) fn values(self, app: &PaneFlowApp) -> Vec<ScopeValue> {
         match self {
-            Scope::Theme => theme_values(app),
+            Scope::LightTheme => theme_values(app, PaletteAppearance::Light),
+            Scope::DarkTheme => theme_values(app, PaletteAppearance::Dark),
             Scope::ThemeMode => mode_values(app),
             Scope::InterfaceStyle => interface_style_values(app),
             Scope::WorkspaceIcon => workspace_icon_values(app),
@@ -266,11 +270,12 @@ impl Scope {
     }
 }
 
-fn theme_values(app: &PaneFlowApp) -> Vec<ScopeValue> {
-    let current = app.current_theme_name();
+fn theme_values(app: &PaneFlowApp, appearance: PaletteAppearance) -> Vec<ScopeValue> {
+    let current = app.chosen_theme(appearance);
     crate::theme::palettes()
         .iter()
         .enumerate()
+        .filter(|(_, palette)| palette.appearance == appearance)
         .map(|(idx, palette)| ScopeValue {
             label: palette.name.to_string(),
             current: palette.name == current,
@@ -1225,12 +1230,20 @@ pub(crate) const COMMANDS: &[Command] = &[
         kind: Kind::Action("markdown_find_dismiss"),
     },
     Command {
-        label: "Theme",
+        label: "Light theme",
         icon: Some("icons/palette/paint-board.svg"),
-        keywords: "color palette appearance dark light",
+        keywords: "theme color palette appearance light day",
         needs: Needs::Always,
         section: Section::Appearance,
-        kind: Kind::Scope(Scope::Theme),
+        kind: Kind::Scope(Scope::LightTheme),
+    },
+    Command {
+        label: "Dark theme",
+        icon: Some("icons/palette/paint-board.svg"),
+        keywords: "theme color palette appearance dark night",
+        needs: Needs::Always,
+        section: Section::Appearance,
+        kind: Kind::Scope(Scope::DarkTheme),
     },
     Command {
         label: "Theme mode",
@@ -1821,7 +1834,8 @@ mod tests {
     #[test]
     fn every_scope_is_reachable_from_a_command() {
         let scopes = [
-            Scope::Theme,
+            Scope::LightTheme,
+            Scope::DarkTheme,
             Scope::ThemeMode,
             Scope::InterfaceStyle,
             Scope::WorkspaceIcon,

@@ -4,15 +4,6 @@ use crate::theme::PaletteAppearance;
 use crate::{PaneFlowApp, ThemeMode, config_writer};
 
 impl PaneFlowApp {
-    pub(crate) fn current_theme_name(&self) -> String {
-        self.cached_config
-            .theme
-            .as_deref()
-            .and_then(crate::theme::canonical_theme_name)
-            .unwrap_or(crate::theme::DEFAULT_THEME)
-            .to_string()
-    }
-
     pub(crate) fn chosen_theme(&self, appearance: PaletteAppearance) -> &'static str {
         let chosen = match appearance {
             PaletteAppearance::Light => self.cached_config.light_theme.as_deref(),
