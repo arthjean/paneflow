@@ -252,6 +252,7 @@ fn dock_tab_chip(
             SharedString::from(format!("diff-dock-tab-{}", place.index)),
             group,
             place.selected,
+            true,
             chip_radius,
         ),
         title.to_string(),

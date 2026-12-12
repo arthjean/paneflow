@@ -287,17 +287,17 @@ fn pin_rounded_panes_rise_into_the_title_row_beside_the_window_controls_card(
         );
     }
     let tab = cx.debug_bounds("pane-tab-0").expect("the tab is painted");
-    let close = cx
-        .debug_bounds("pane-tab-close-0")
-        .expect("the selected tab's close button is painted");
+    let close_slot = cx
+        .debug_bounds(crate::pane::PANE_TAB_CLOSE_SLOT)
+        .expect("the tab's close slot is painted");
     assert!(
         tab.size.width < px(208.),
         "a short title keeps a short tab: {tab:?}"
     );
     assert_eq!(
-        (close.right(), close.center().y),
-        (tab.right() - px(4.), tab.center().y),
-        "the close button nests concentrically in the tab's rounded end"
+        close_slot.size.width,
+        px(0.),
+        "a Rounded tab keeps no room for its close button until the pointer rests on it"
     );
     let badge = cx
         .debug_bounds("pane-tab-badge-0")

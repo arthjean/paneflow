@@ -604,10 +604,36 @@ fn drawn_badge(
     sized_badge_tile(background, ring, glyph, light, badge)
 }
 
+pub(crate) fn pane_tab_fills_active() -> bool {
+    crate::ui_primitives::interface_style::classic()
+}
+
+pub(crate) fn active_pane_tab_text(text_color: Hsla, light: bool) -> Hsla {
+    if pane_tab_fills_active() || light {
+        text_color
+    } else {
+        gpui::white()
+    }
+}
+
+pub(crate) fn pane_tab_reveals_close() -> bool {
+    !crate::ui_primitives::interface_style::classic()
+}
+
+fn unified_tab_hover_background() -> Hsla {
+    let ui = pane_colors();
+    if ui.background.l > 0.5 {
+        ui.text_color.opacity(0.05)
+    } else {
+        crate::app::constants::sidebar_tab_hover_background()
+    }
+}
+
 pub(crate) fn unified_tab_chip(
     id: SharedString,
     group: SharedString,
     active: bool,
+    fill_active: bool,
     radius: Option<Pixels>,
 ) -> gpui::Stateful<gpui::Div> {
     let ui = pane_colors();
@@ -617,14 +643,24 @@ pub(crate) fn unified_tab_chip(
     } else {
         gpui::white().opacity(0.08)
     };
-    let (active_bg, hover_bg) = if light {
-        (ui.card_color, ui.text_color.opacity(0.05))
+    let active_bg = if light {
+        ui.card_color
     } else {
-        (
-            crate::app::constants::sidebar_tab_active_background(),
-            crate::app::constants::sidebar_tab_hover_background(),
-        )
+        crate::app::constants::sidebar_tab_active_background()
     };
+    let hover_bg = unified_tab_hover_background();
+    unified_tab_frame(id, group, radius)
+        .when(active && fill_active, |chip| {
+            chip.bg(active_bg).border_color(active_border)
+        })
+        .when(!active, |chip| chip.hover(|style| style.bg(hover_bg)))
+}
+
+fn unified_tab_frame(
+    id: SharedString,
+    group: SharedString,
+    radius: Option<Pixels>,
+) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
         .group(group)
@@ -651,12 +687,61 @@ pub(crate) fn unified_tab_chip(
         .border_1()
         .border_color(gpui::transparent_black())
         .cursor(gpui::CursorStyle::Arrow)
-        .when(active, |chip| {
-            chip.bg(active_bg).border_color(active_border)
-        })
-        .when(!active, |chip| chip.hover(|style| style.bg(hover_bg)))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
 }
+
+type TabCloseBuilder = Box<dyn FnOnce(f32) -> gpui::Stateful<gpui::Div>>;
+
+fn revealing_pane_tab(
+    chip: gpui::Stateful<gpui::Div>,
+    active: bool,
+    close: Option<TabCloseBuilder>,
+) -> crate::ui_primitives::AnimatedHover {
+    use crate::ui_primitives::AnimatedHoverExt as _;
+    let hover_bg = unified_tab_hover_background();
+    chip.gap(px(0.))
+        .animated_hover_element(move |chip, progress| {
+            if !active {
+                chip.style().bg(crate::ui_primitives::lerp_color(
+                    hover_bg.opacity(0.),
+                    hover_bg,
+                    progress,
+                ));
+            }
+            if let Some(close) = close {
+                chip.extend([revealed_tab_close(close(progress), progress)]);
+            }
+        })
+        .with_motion(CLOSE_REVEAL_MOTION, crate::ui_primitives::ease_out_cubic)
+}
+
+fn revealed_tab_close(close: gpui::Stateful<gpui::Div>, progress: f32) -> AnyElement {
+    div()
+        .debug_selector(|| PANE_TAB_CLOSE_SLOT.into())
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_end()
+        .overflow_hidden()
+        .w(px((ROUNDED_TAB_GAP + TAB_CLOSE_SIZE) * progress))
+        .opacity(progress)
+        .child(close)
+        .into_any_element()
+}
+
+pub(crate) fn tab_close_glyph_reveal(progress: f32) -> gpui::Transformation {
+    let scale = CLOSE_REVEAL_START_SCALE + (1. - CLOSE_REVEAL_START_SCALE) * progress;
+    gpui::Transformation::rotate(gpui::radians(
+        -std::f32::consts::FRAC_PI_2 * (1. - progress),
+    ))
+    .with_scaling(gpui::size(scale, scale))
+}
+
+const CLOSE_REVEAL_MOTION: std::time::Duration = std::time::Duration::from_millis(150);
+
+const CLOSE_REVEAL_START_SCALE: f32 = 0.5;
+
+pub(crate) const PANE_TAB_CLOSE_SLOT: &str = "pane-tab-close-slot";
 
 const SANDBOXED_TAB_TOOLTIP: &str = "Sandboxed: Paneflow and other panes are out of reach";
 
@@ -2155,7 +2240,7 @@ impl Pane {
                 (None, Some(rail_hover))
             };
             let text = if active {
-                ui.text_color
+                active_pane_tab_text(ui.text_color, ui.background.l > 0.5)
             } else {
                 ui.text_muted_color
             };
@@ -2165,10 +2250,21 @@ impl Pane {
                 text
             };
             let group = SharedString::from(format!("pane-{pane_id}-tab-{index}-group"));
+            let reveal_close = unified && pane_tab_reveals_close();
             let chip_id = SharedString::from(format!("pane-{pane_id}-tab-{index}"));
             let chip = if unified {
-                let chip = unified_tab_chip(chip_id, group.clone(), active, chip_radius)
-                    .debug_selector(move || format!("pane-tab-{index}"));
+                let chip = if reveal_close {
+                    unified_tab_frame(chip_id, group.clone(), chip_radius)
+                } else {
+                    unified_tab_chip(
+                        chip_id,
+                        group.clone(),
+                        active,
+                        pane_tab_fills_active(),
+                        chip_radius,
+                    )
+                }
+                .debug_selector(move || format!("pane-tab-{index}"));
                 if fit.label {
                     chip.max_w(px(UNIFIED_TAB_WIDTH))
                         .min_w(px(UNIFIED_TAB_MIN_WIDTH))
@@ -2258,6 +2354,7 @@ impl Pane {
                 .children(fit.label.then(|| {
                     if unified {
                         unified_tab_label(text)
+                            .when(reveal_close, |label| label.ml(px(ROUNDED_TAB_GAP)))
                             .when(!active, |label| {
                                 label.group_hover(group.clone(), |style| {
                                     style.text_color(ui.text_color)
@@ -2274,33 +2371,53 @@ impl Pane {
                             .child(label)
                     }
                 }))
-                .children((fit.label && sandboxed).then(|| sandbox_tab_marker(ui.text_muted_color)))
-                .children(fit.label.then(|| {
-                    tab_close_button(
-                        SharedString::from(format!("pane-{pane_id}-tab-close-{index}")),
-                        unified && chip_radius.is_none(),
-                        &title,
-                    )
+                .children((fit.label && sandboxed).then(|| {
+                    div()
+                        .flex_none()
+                        .when(reveal_close, |marker| marker.ml(px(ROUNDED_TAB_GAP)))
+                        .child(sandbox_tab_marker(ui.text_muted_color))
+                }));
+            let close_id = SharedString::from(format!("pane-{pane_id}-tab-close-{index}"));
+            let close_pill = unified && chip_radius.is_none();
+            let close_title = title.clone();
+            let close_glyph = px(if unified {
+                UNIFIED_TAB_CLOSE_GLYPH_SIZE
+            } else {
+                TAB_CLOSE_GLYPH_SIZE
+            });
+            let close_color = ui.text_muted_color;
+            let on_close = cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                this.close_surface(index, cx);
+                cx.stop_propagation();
+            });
+            let close = fit.label.then_some(move |progress: f32| {
+                tab_close_button(close_id, close_pill, &close_title)
                     .debug_selector(move || format!("pane-tab-close-{index}"))
-                    .when(!(unified && active), |button| {
-                        hide_until_hover(button, &group)
-                    })
-                    .on_activate(cx.listener(move |this, _: &ClickEvent, _window, cx| {
-                        this.close_surface(index, cx);
-                        cx.stop_propagation();
-                    }))
+                    .on_activate(on_close)
                     .child(
                         gpui::svg()
                             .path("icons/close.svg")
-                            .size(px(if unified {
-                                UNIFIED_TAB_CLOSE_GLYPH_SIZE
-                            } else {
-                                TAB_CLOSE_GLYPH_SIZE
-                            }))
+                            .size(close_glyph)
                             .flex_none()
-                            .text_color(ui.text_muted_color),
+                            .text_color(close_color)
+                            .with_transformation(tab_close_glyph_reveal(progress)),
                     )
-                }));
+            });
+            let chip = if reveal_close {
+                revealing_pane_tab(
+                    chip,
+                    active,
+                    close.map(|close| Box::new(close) as TabCloseBuilder),
+                )
+                .into_any_element()
+            } else {
+                chip.children(close.map(|close| {
+                    close(1.).when(!(unified && active), |button| {
+                        hide_until_hover(button, &group)
+                    })
+                }))
+                .into_any_element()
+            };
             strip = strip.child(chip);
         }
 
@@ -3755,7 +3872,7 @@ mod tests {
                 selected,
             };
             let chip = super::expose_tab(
-                super::unified_tab_chip("chip".into(), "group".into(), selected, None),
+                super::unified_tab_chip("chip".into(), "group".into(), selected, true, None),
                 title,
                 place,
             )
@@ -3774,6 +3891,34 @@ mod tests {
             assert_eq!(node.label(), Some(format!("Close {title}").as_str()));
             assert!(node.supports_action(Action::Click), "{title}");
         }
+    }
+
+    #[test]
+    fn a_rounded_active_pane_tab_drops_its_fill_and_turns_its_text_white() {
+        use crate::ui_primitives::interface_style::{Shape, scoped};
+        use gpui::Styled as _;
+        let text: gpui::Hsla = gpui::rgb(0x00d4_d4d4).into();
+        let active_chip_fill = || {
+            super::unified_tab_chip(
+                "chip".into(),
+                "group".into(),
+                true,
+                super::pane_tab_fills_active(),
+                None,
+            )
+            .style()
+            .background
+            .is_some()
+        };
+        scoped(Shape::Rounded, || {
+            assert!(!active_chip_fill());
+            assert_eq!(super::active_pane_tab_text(text, false), gpui::white());
+            assert_eq!(super::active_pane_tab_text(text, true), text);
+        });
+        scoped(Shape::Classic, || {
+            assert!(active_chip_fill());
+            assert_eq!(super::active_pane_tab_text(text, false), text);
+        });
     }
 
     #[test]
@@ -3809,7 +3954,7 @@ mod tests {
             use gpui::{InteractiveElement as _, ParentElement as _, Styled as _, div, px};
             let group: gpui::SharedString = "harness-tab-group".into();
             div().size_full().p(px(40.)).child(
-                super::unified_tab_chip("chip".into(), group.clone(), false, None)
+                super::unified_tab_chip("chip".into(), group.clone(), false, true, None)
                     .w(px(200.))
                     .on_activate(cx.listener(|this, _, _, cx| {
                         this.selected += 1;
@@ -3850,6 +3995,71 @@ mod tests {
             view.read_with(cx, |harness, _| (harness.selected, harness.closed)),
             (0, 1),
             "a click synthesized at the hidden close button closes the tab and does not select it"
+        );
+    }
+
+    struct RevealCloseHarness;
+
+    impl gpui::Render for RevealCloseHarness {
+        fn render(
+            &mut self,
+            _window: &mut gpui::Window,
+            _cx: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            use gpui::{InteractiveElement as _, ParentElement as _, Styled as _, div, px};
+            div()
+                .size_full()
+                .flex()
+                .items_start()
+                .p(px(40.))
+                .child(super::revealing_pane_tab(
+                    super::unified_tab_frame("chip".into(), "group".into(), None)
+                        .debug_selector(|| "reveal-chip".into())
+                        .child(div().w(px(60.)).h(px(12.))),
+                    false,
+                    Some(Box::new(|progress| {
+                        super::tab_close_button("close".into(), true, "zsh").child(
+                            gpui::svg()
+                                .path("icons/close.svg")
+                                .size(px(12.))
+                                .text_color(gpui::white())
+                                .with_transformation(super::tab_close_glyph_reveal(progress)),
+                        )
+                    })),
+                ))
+        }
+    }
+
+    #[gpui::test]
+    fn a_rounded_tab_keeps_no_room_for_its_close_until_the_pointer_rests_on_it(
+        cx: &mut TestAppContext,
+    ) {
+        let (_view, cx) = cx.add_window_view(|_, _| RevealCloseHarness);
+        let slot_width = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.debug_bounds(super::PANE_TAB_CLOSE_SLOT)
+                .expect("the close slot is laid out")
+                .size
+                .width
+        };
+        let resting_chip = {
+            assert_eq!(slot_width(cx), gpui::px(0.));
+            cx.debug_bounds("reveal-chip").expect("the tab is laid out")
+        };
+        cx.simulate_mouse_move(resting_chip.center(), None, gpui::Modifiers::default());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while slot_width(cx) < gpui::px(super::TAB_CLOSE_SIZE + super::ROUNDED_TAB_GAP) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the close never opened under the pointer"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let hovered_chip = cx.debug_bounds("reveal-chip").expect("the tab is laid out");
+        assert_eq!(
+            hovered_chip.size.width - resting_chip.size.width,
+            gpui::px(super::TAB_CLOSE_SIZE + super::ROUNDED_TAB_GAP),
+            "the open close takes its own width and one gap, and none of it at rest"
         );
     }
 }
