@@ -17,6 +17,7 @@ use crate::workspace::Workspace;
 
 pub(crate) const SEND_TO_AGENT: &str = "Send to Agent";
 pub(crate) const NO_AGENT: &str = "No agent in this workspace";
+pub(crate) const NO_AGENT_ITEM: &str = "No Agent in This Workspace";
 pub(crate) const AGENT_GONE: &str = "This agent's terminal is no longer open";
 pub(crate) const COMMENT_MAX_CHARS: usize = 16_000;
 pub(crate) const QUOTED_MAX_CHARS: usize = 32_000;
@@ -203,7 +204,7 @@ pub(crate) fn send_to_agent_item<A: Clone + 'static>(
     action: impl Fn(u64) -> A,
 ) -> MenuItem<A> {
     let item = match targets {
-        [] => MenuItem::disabled(NO_AGENT),
+        [] => MenuItem::disabled(NO_AGENT_ITEM),
         [only] => MenuItem::new(SEND_TO_AGENT, action(only.surface_id)),
         many => MenuItem::submenu(SEND_TO_AGENT, agent_choices(many, None, action)),
     };
@@ -497,7 +498,7 @@ mod tests {
     #[test]
     fn the_menu_entry_is_disabled_without_an_agent_and_direct_with_one() {
         let none = ActionMenu::new().item(send_to_agent_item::<u64>(&[], |id| id));
-        assert_eq!(labels(&none), [NO_AGENT]);
+        assert_eq!(labels(&none), [NO_AGENT_ITEM]);
         assert!(!none.enabled_at_for_test(0));
 
         let one = [target(7, TerminalAgent::ClaudeCode, "review")];

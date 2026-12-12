@@ -46,6 +46,24 @@ fn an_unread_tab_and_a_muted_workspace_survive_a_restart() {
 }
 
 #[test]
+fn a_muted_tab_survives_a_restart_and_an_older_file_stays_audible() {
+    let mut ws = make_workspace(
+        "main",
+        "/home/user/project",
+        vec![TabSession::empty(), TabSession::empty()],
+    );
+    ws.tabs[1].muted = true;
+    let json = serde_json::to_string(&ws).unwrap();
+    let back: WorkspaceSession = serde_json::from_str(&json).unwrap();
+    assert!(!back.muted, "muting a tab leaves its workspace audible");
+    assert!(!back.tabs[0].muted);
+    assert!(back.tabs[1].muted);
+    let older: WorkspaceSession =
+        serde_json::from_str(r#"{"title":"main","cwd":"/home/user/project","tabs":[{}]}"#).unwrap();
+    assert!(!older.tabs[0].muted);
+}
+
+#[test]
 fn a_folded_rail_row_survives_a_restart_and_an_older_file_stays_unfolded() {
     let mut ws = make_workspace("main", "/home/user/project", vec![]);
     ws.sidebar_collapsed = true;
@@ -721,6 +739,7 @@ fn test_tab_title_source_survives_a_roundtrip() {
                     worktree: None,
                     worktree_raw: None,
                     unread: false,
+                    muted: false,
                     pull_request: None,
                     dock: None,
                 },
@@ -732,6 +751,7 @@ fn test_tab_title_source_survives_a_roundtrip() {
                     worktree: Some("/home/user/project.worktrees/parser".to_string()),
                     worktree_raw: None,
                     unread: false,
+                    muted: false,
                     pull_request: None,
                     dock: None,
                 },

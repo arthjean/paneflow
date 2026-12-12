@@ -851,7 +851,7 @@ impl PaneFlowApp {
                 crate::app::agent_status::completion_was_seen(
                     self.surfaces_under_user_eye(workspace_id, cx).as_ref(),
                     Some(surface_id),
-                ) || workspace.muted,
+                ) || workspace.surface_is_muted(surface_id, cx),
                 cx,
             );
         }
@@ -912,7 +912,7 @@ impl PaneFlowApp {
         };
         let seen =
             crate::app::agent_status::completion_was_seen(visible.as_ref(), Some(surface_id))
-                || workspace.muted;
+                || workspace.surface_is_muted(surface_id, cx);
         let space = crate::app::spaces::declared_space_label(&config, workspace);
         let notification = match decision.kind {
             WorkerNotificationKind::Finished => {

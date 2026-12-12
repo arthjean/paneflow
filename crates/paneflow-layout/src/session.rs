@@ -180,6 +180,7 @@ fn load_tab(tab: &TabSession, claims: &mut Claims) -> Tab {
         extras: TabExtras {
             worktree_raw: tab.worktree_raw.clone(),
             unread: tab.unread,
+            muted: tab.muted,
             pull_request: tab.pull_request.clone(),
             dock: tab.dock.clone(),
         },
@@ -383,6 +384,7 @@ fn export_tab(tab: &Tab) -> TabSession {
         worktree: tab.worktree.clone(),
         worktree_raw: tab.extras.worktree_raw.clone(),
         unread: tab.extras.unread,
+        muted: tab.extras.muted,
         pull_request: tab.extras.pull_request.clone(),
         dock: tab.extras.dock.clone(),
         layout_ids: Some(TabLayoutIds {

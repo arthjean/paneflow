@@ -11,7 +11,7 @@ use crate::{
     SplitHorizontally, SplitVertically, ToggleZoom, UndoClosePane,
 };
 
-pub(super) const PINS: usize = 34 + if cfg!(unix) { 3 } else { 0 };
+pub(super) const PINS: usize = 35 + if cfg!(unix) { 3 } else { 0 };
 
 fn open_second_tab(rig: &mut Rig<'_>) {
     rig.act(|app, window, cx| {
@@ -491,6 +491,61 @@ fn pin_jumping_to_an_unseen_agent_in_a_hidden_tab_shows_its_tab_and_marks_it_see
             .is_unread_surface(agent_surface)
     });
     assert!(!unseen, "the agent shown by the jump is still not yet seen");
+}
+
+#[gpui::test]
+#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
+fn pin_muting_a_tab_silences_its_surfaces_only_and_checks_its_menu_row(cx: &mut TestAppContext) {
+    let mut rig = Rig::mount(cx);
+    rig.workspace("alpha");
+    rig.act(|app, window, cx| {
+        app.open_tab_with_surface(
+            0,
+            "second".into(),
+            TerminalSurfaceProfile::Normal,
+            SurfaceLaunch::default(),
+            window,
+            cx,
+        )
+    });
+    let first = rig.surface_id("a");
+    let second = rig.surface_id("b");
+    let mute_row_checked = |rig: &mut Rig<'_>| {
+        rig.act(|app, _, _| {
+            let key = crate::app::window::TabKey::of(&app.workspaces[0], 1).expect("a tab");
+            let menu = app.tab_menu(key).expect("the tab menu");
+            let row = (0..menu.entries().len())
+                .find(|index| {
+                    matches!(
+                        menu.action_at(*index),
+                        Some(crate::app::sidebar::context_menu::TabMenuAction::ToggleMute)
+                    )
+                })
+                .expect("the tab menu offers Mute Tab");
+            menu.checked_at_for_test(row)
+        })
+    };
+    assert!(!mute_row_checked(&mut rig));
+    rig.act(|app, _, cx| app.toggle_tab_muted(0, 1, cx));
+    let muted = rig.act(move |app, _, cx| {
+        let ws_id = app.workspaces[0].id;
+        (
+            app.surface_is_muted(ws_id, first, cx),
+            app.surface_is_muted(ws_id, second, cx),
+        )
+    });
+    assert_eq!(
+        muted,
+        (false, true),
+        "only the muted tab's surface is silenced"
+    );
+    assert!(mute_row_checked(&mut rig), "Mute Tab shows its check mark");
+    rig.act(|app, _, cx| app.toggle_tab_muted(0, 1, cx));
+    let muted_again = rig.act(move |app, _, cx| {
+        let ws_id = app.workspaces[0].id;
+        app.surface_is_muted(ws_id, second, cx)
+    });
+    assert!(!muted_again, "a second Mute Tab unmutes it");
 }
 
 #[gpui::test]

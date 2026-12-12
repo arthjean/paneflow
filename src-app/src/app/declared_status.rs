@@ -397,7 +397,7 @@ impl PaneFlowApp {
         let seen = declared_attention_seen(
             self.surfaces_under_user_eye(workspace.id, cx).as_ref(),
             surface_id,
-            workspace.muted,
+            workspace.surface_is_muted(surface_id, cx),
         );
         crate::agents::notifications::fire_desktop_notification_for_session(
             crate::agents::notifications::program_notification(summary, body, &pane_title),

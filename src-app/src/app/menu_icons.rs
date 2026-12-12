@@ -1,7 +1,7 @@
 pub(crate) const ABOUT: &str = "icons/menu/about.svg";
 pub(crate) const ADD: &str = "icons/menu/add.svg";
 pub(crate) const AUTOMATIONS: &str = "icons/menu/automations.svg";
-pub(crate) const CHECK: &str = "icons/menu/check.svg";
+pub(crate) const CHECK: &str = "icons/menu/check-mark.svg";
 pub(crate) const CLOSE: &str = "icons/menu/close.svg";
 pub(crate) const COLLAPSE_ALL: &str = "icons/menu/collapse-all.svg";
 pub(crate) const COMPARE: &str = "icons/menu/compare.svg";
@@ -27,15 +27,12 @@ pub(crate) const NOTIFICATION_OFF: &str = "icons/menu/notification-off.svg";
 pub(crate) const PLAY: &str = "icons/menu/play.svg";
 pub(crate) const PREFERENCES: &str = "icons/menu/preferences.svg";
 pub(crate) const REFRESH: &str = "icons/menu/refresh.svg";
-pub(crate) const RENAME: &str = "icons/menu/rename.svg";
-pub(crate) const RESET_NAME: &str = "icons/menu/reset-name.svg";
 pub(crate) const SCROLLBAR: &str = "icons/menu/scrollbar.svg";
 pub(crate) const SERVER: &str = "icons/menu/server.svg";
 pub(crate) const SETTINGS: &str = "icons/menu/settings.svg";
 pub(crate) const SHOW: &str = "icons/menu/show.svg";
 pub(crate) const SYSTEM_INFO: &str = "icons/menu/system-info.svg";
 pub(crate) const TERMINAL: &str = "icons/menu/terminal.svg";
-pub(crate) const TRASH: &str = "icons/menu/trash.svg";
 pub(crate) const TROUBLESHOOTING: &str = "icons/menu/troubleshooting.svg";
 pub(crate) const UPDATE: &str = "icons/menu/update.svg";
 pub(crate) const VSCODE: &str = "icons/menu/vscode.svg";
@@ -78,15 +75,12 @@ mod tests {
             super::PLAY,
             super::PREFERENCES,
             super::REFRESH,
-            super::RENAME,
-            super::RESET_NAME,
             super::SCROLLBAR,
             super::SERVER,
             super::SETTINGS,
             super::SHOW,
             super::SYSTEM_INFO,
             super::TERMINAL,
-            super::TRASH,
             super::TROUBLESHOOTING,
             super::UPDATE,
             super::VSCODE,

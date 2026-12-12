@@ -19,6 +19,7 @@ pub struct Tab {
     worktree_generation: u64,
     pub files_sidebar_open: bool,
     pub restored_dock: Option<paneflow_config::schema::DockSession>,
+    pub muted: bool,
 }
 
 impl Tab {
@@ -33,6 +34,7 @@ impl Tab {
             worktree_generation: 0,
             files_sidebar_open: false,
             restored_dock: None,
+            muted: false,
         }
     }
 

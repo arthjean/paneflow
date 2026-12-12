@@ -201,10 +201,10 @@ const SHOW_SUBMENU_LINES: [(&str, &str, SidebarShowLine); 6] = [
         SidebarShowLine::Diffstat,
     ),
     ("PR", "icons/git-pull-request.svg", SidebarShowLine::Pr),
-    ("Agent icons", AGENT_ICONS_ICON, SidebarShowLine::AgentIcons),
+    ("Agent Icons", AGENT_ICONS_ICON, SidebarShowLine::AgentIcons),
     ("Shimmer", SHIMMER_ICON, SidebarShowLine::Shimmer),
     (
-        "Indent guide",
+        "Indent Guide",
         INDENT_GUIDE_ICON,
         SidebarShowLine::IndentGuide,
     ),
@@ -216,7 +216,7 @@ const STATUS_LINES: [(&str, &str, SidebarShowLine); 2] = [
 ];
 
 const AGENT_LINES: [(&str, &str, SidebarShowLine); 2] = [
-    ("Agent list", AGENTS_ICON, SidebarShowLine::Agents),
+    ("Agent List", AGENTS_ICON, SidebarShowLine::Agents),
     (
         "Usage",
         "icons/palette/limitation.svg",
@@ -226,7 +226,7 @@ const AGENT_LINES: [(&str, &str, SidebarShowLine); 2] = [
 
 const AGENT_ROW_LINES: [(&str, &str, SidebarShowLine); 3] = [
     (
-        "Agent logo",
+        "Agent Logo",
         super::agents_section::AGENT_LOGO_ICON,
         SidebarShowLine::AgentLogo,
     ),
@@ -239,7 +239,7 @@ const AGENT_ROW_LINES: [(&str, &str, SidebarShowLine); 3] = [
 ];
 
 const AGENT_ALL_SPACES_LINE: (&str, &str, SidebarShowLine) = (
-    "All spaces",
+    "All Spaces",
     super::agents_section::AGENT_ALL_SPACES_ICON,
     SidebarShowLine::AgentAllSpaces,
 );
@@ -306,9 +306,9 @@ fn customize_menu(state: CustomizeMenuState) -> ActionMenu<CustomizeAction> {
         .separator()
         .items(state.all_expanded.map(|all_expanded| {
             let (label, glyph, key) = if all_expanded {
-                ("Collapse all", icon::COLLAPSE_ALL, 'c')
+                ("Collapse All", icon::COLLAPSE_ALL, 'c')
             } else {
-                ("Expand all", icon::EXPAND_ALL, 'e')
+                ("Expand All", icon::EXPAND_ALL, 'e')
             };
             MenuItem::new(label, CustomizeAction::SetAllExpanded(!all_expanded))
                 .id("sidebar-customize-expand-all")
@@ -468,11 +468,11 @@ mod tests {
                 "# Workspaces",
                 "Show",
                 "---",
-                "Collapse all",
+                "Collapse All",
                 "---",
                 "# Agents",
                 "Rows",
-                "Agent list",
+                "Agent List",
                 "Usage",
             ]
         );
@@ -482,7 +482,7 @@ mod tests {
                 "# Workspaces",
                 "Show",
                 "---",
-                "Collapse all",
+                "Collapse All",
                 "---",
                 "# Agents",
                 "Usage",
@@ -496,11 +496,11 @@ mod tests {
         let show = SidebarShow::default();
         assert_eq!(
             menu_outline(&agent_rows_submenu(show, false)),
-            ["Agent logo", "Workspace", "Shimmer"]
+            ["Agent Logo", "Workspace", "Shimmer"]
         );
         assert_eq!(
             menu_outline(&agent_rows_submenu(show, true)),
-            ["Agent logo", "Workspace", "Shimmer", "---", "All spaces"]
+            ["Agent Logo", "Workspace", "Shimmer", "---", "All Spaces"]
         );
     }
 
@@ -539,9 +539,9 @@ mod tests {
                 "Branch",
                 "Diffstat",
                 "PR",
-                "Agent icons",
+                "Agent Icons",
                 "Shimmer",
-                "Indent guide",
+                "Indent Guide",
                 "---",
                 "# Status",
                 "Badge",
@@ -557,7 +557,7 @@ mod tests {
                 "Branch",
                 "Diffstat",
                 "PR",
-                "Agent icons",
+                "Agent Icons",
                 "Shimmer",
                 "---",
                 "# Status",
@@ -572,7 +572,7 @@ mod tests {
         assert!(matches!(cards, SidebarShowLine::StatusCards));
         assert_eq!(
             AGENT_LINES.map(|(label, _, _)| label),
-            ["Agent list", "Usage"]
+            ["Agent List", "Usage"]
         );
         for (label, icon, _) in SHOW_SUBMENU_LINES
             .into_iter()
@@ -636,11 +636,11 @@ mod tests {
         );
         assert_eq!(
             labels(&AGENT_LINES, SidebarGroupBy::Folder),
-            ["Agent list", "Usage"]
+            ["Agent List", "Usage"]
         );
         assert_eq!(
             labels(&SHOW_SUBMENU_LINES, SidebarGroupBy::Status),
-            ["Branch", "Diffstat", "PR", "Agent icons", "Shimmer"]
+            ["Branch", "Diffstat", "PR", "Agent Icons", "Shimmer"]
         );
         assert_eq!(labels(&AGENT_LINES, SidebarGroupBy::Status), ["Usage"]);
     }

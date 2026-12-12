@@ -88,7 +88,10 @@ pub(crate) enum WorkspaceMenuAction {
 pub(crate) enum TabMenuAction {
     Rename,
     ResetName,
+    ToggleMute,
     Close,
+    CloseOthers,
+    NewTab,
     NewBranch,
     BindBranch(String),
     BindWorktree(PathBuf),
@@ -237,7 +240,7 @@ impl PaneFlowApp {
         };
         let services = workspace.active_ports.iter().filter_map(|port| {
             let info = workspace.service_labels.get(port)?;
-            let name = info.label.as_deref().unwrap_or("Local service");
+            let name = info.label.as_deref().unwrap_or("Local Service");
             Some(if info.is_frontend {
                 let url = info
                     .url
@@ -264,21 +267,21 @@ impl PaneFlowApp {
             .mnemonic(entry.mnemonic)
         });
         let mute = if workspace.muted {
-            MenuItem::new("Unmute notifications", WorkspaceMenuAction::ToggleMute)
+            MenuItem::new("Unmute Notifications", WorkspaceMenuAction::ToggleMute)
                 .icon(icon::NOTIFICATION)
         } else {
-            MenuItem::new("Mute notifications", WorkspaceMenuAction::ToggleMute)
+            MenuItem::new("Mute Notifications", WorkspaceMenuAction::ToggleMute)
                 .icon(icon::NOTIFICATION_OFF)
         };
         let reveal_label = if cfg!(target_os = "windows") {
             "Open in File Explorer"
         } else {
-            "Reveal in file manager"
+            "Reveal in File Manager"
         };
         let unread = workspace.agent_completion_notification.is_unread();
         ActionMenu::new()
             .items(self.workspace_template_for_workspace(idx).map(|template| {
-                MenuItem::new("Run workflow", WorkspaceMenuAction::RunWorkflow(template))
+                MenuItem::new("Run Workflow", WorkspaceMenuAction::RunWorkflow(template))
                     .icon(icon::PLAY)
                     .mnemonic('r')
             }))
@@ -293,29 +296,29 @@ impl PaneFlowApp {
             )
             .separator()
             .item(
-                MenuItem::new("Copy path", WorkspaceMenuAction::CopyPath)
+                MenuItem::new("Copy Path", WorkspaceMenuAction::CopyPath)
                     .icon(icon::COPY)
                     .mnemonic('p'),
             )
             .item(
-                MenuItem::new("Manage custom buttons…", WorkspaceMenuAction::CustomButtons)
+                MenuItem::new("Manage Custom Buttons…", WorkspaceMenuAction::CustomButtons)
                     .icon(icon::PREFERENCES)
                     .mnemonic('b'),
             )
             .items((!self.cached_config.spaces.is_empty()).then(|| {
-                MenuItem::submenu("Move to space", self.space_menu(idx))
+                MenuItem::submenu("Move to Space", self.space_menu(idx))
                     .icon(icon::MOVE_TO_SPACE)
                     .mnemonic('s')
             }))
             .separator()
             .items(unread.then(|| {
-                MenuItem::new("Mark as read", WorkspaceMenuAction::MarkRead)
+                MenuItem::new("Mark as Read", WorkspaceMenuAction::MarkRead)
                     .icon(icon::MARK_READ)
                     .mnemonic('a')
             }))
             .item(mute.mnemonic('m'))
             .separator()
-            .item(MenuItem::new("Close workspace", WorkspaceMenuAction::Close).icon(icon::CLOSE))
+            .item(MenuItem::new("Close Workspace", WorkspaceMenuAction::Close).icon(icon::CLOSE))
     }
 
     fn space_menu(&self, idx: usize) -> ActionMenu<WorkspaceMenuAction> {
@@ -342,7 +345,7 @@ impl PaneFlowApp {
         let new_space = if at_limit {
             MenuItem::disabled(crate::app::spaces::SPACE_LIMIT_REASON)
         } else {
-            MenuItem::new("New space…", WorkspaceMenuAction::MoveToNewSpace).mnemonic('n')
+            MenuItem::new("New Space…", WorkspaceMenuAction::MoveToNewSpace).mnemonic('n')
         };
         ActionMenu::new().items(targets).separator().item(new_space)
     }
@@ -395,25 +398,32 @@ impl PaneFlowApp {
             .is_some_and(|ws| ws.repo_root.is_some());
         let show_checkouts = checkouts.len() > 1;
         let detached = self.tab_detached_checkout(ws_idx, tab_idx);
+        let muted = tab.is_some_and(|tab| tab.muted);
+        let tab_count = self.workspaces.get(ws_idx).map_or(0, |ws| ws.tabs().len());
+        let rename = MenuItem::new("Rename Tab\u{2026}", TabMenuAction::Rename)
+            .id("tab-menu-rename")
+            .mnemonic('r');
+        let restore = if can_reset_name {
+            MenuItem::new("Restore Tab Name", TabMenuAction::ResetName)
+        } else {
+            MenuItem::disabled("Restore Tab Name")
+        }
+        .id("tab-menu-restore-name")
+        .mnemonic('n');
         let mut menu = ActionMenu::new()
+            .item(rename)
+            .item(restore)
+            .separator()
             .item(
-                MenuItem::new("Rename", TabMenuAction::Rename)
-                    .icon(icon::RENAME)
-                    .mnemonic('r'),
-            )
-            .items(can_reset_name.then(|| {
-                MenuItem::new("Reset name", TabMenuAction::ResetName)
-                    .icon(icon::RESET_NAME)
-                    .mnemonic('n')
-            }))
-            .item(
-                MenuItem::new("Close tab (stops its sessions)", TabMenuAction::Close)
-                    .icon(icon::CLOSE),
+                MenuItem::new("Mute Tab", TabMenuAction::ToggleMute)
+                    .id("tab-menu-mute")
+                    .toggle(muted)
+                    .mnemonic('m'),
             );
         if in_repository {
             menu = menu.separator().heading("Branch").item(
-                MenuItem::new("New branch…", TabMenuAction::NewBranch)
-                    .icon(icon::ADD)
+                MenuItem::new("New Branch\u{2026}", TabMenuAction::NewBranch)
+                    .id("tab-menu-new-branch")
                     .mnemonic('b'),
             );
             if show_checkouts {
@@ -421,17 +431,42 @@ impl PaneFlowApp {
             }
         }
         if let Some(path) = detached {
-            menu = menu.separator().item(
-                MenuItem::new("Create branch here…", TabMenuAction::CreateBranchHere(path))
-                    .icon(icon::GIT_BRANCH)
-                    .mnemonic('h'),
+            menu = menu.item(
+                MenuItem::new(
+                    "Create Branch Here\u{2026}",
+                    TabMenuAction::CreateBranchHere(path),
+                )
+                .id("tab-menu-create-branch")
+                .mnemonic('h'),
             );
         }
         if bound.is_some() {
-            menu = menu.separator().item(
-                MenuItem::new("Remove worktree", TabMenuAction::RemoveWorktree).icon(icon::TRASH),
+            menu = menu.item(
+                MenuItem::new("Remove Worktree", TabMenuAction::RemoveWorktree)
+                    .id("tab-menu-remove-worktree"),
             );
         }
+        let close_others = if tab_count > 1 {
+            MenuItem::new("Close Other Tabs", TabMenuAction::CloseOthers)
+        } else {
+            MenuItem::disabled("Close Other Tabs")
+        }
+        .id("tab-menu-close-others");
+        let menu = menu
+            .separator()
+            .item(
+                MenuItem::new("Close Tab", TabMenuAction::Close)
+                    .id("tab-menu-close")
+                    .describe("Close Tab and stop its sessions")
+                    .tooltip("Stops the sessions running in this tab"),
+            )
+            .item(close_others)
+            .item(
+                MenuItem::new("New Tab", TabMenuAction::NewTab)
+                    .id("tab-menu-new-tab")
+                    .shortcut(self.shortcut_for_action("new_tab").map(SharedString::from))
+                    .mnemonic('t'),
+            );
         Some(menu)
     }
 
@@ -480,7 +515,10 @@ impl PaneFlowApp {
         match action {
             TabMenuAction::Rename => self.begin_tab_rename(ws_idx, tab_idx, cx),
             TabMenuAction::ResetName => self.reset_tab_name(ws_idx, tab_idx, cx),
+            TabMenuAction::ToggleMute => self.toggle_tab_muted(ws_idx, tab_idx, cx),
             TabMenuAction::Close => self.close_workspace_tab(ws_idx, tab_idx, window, cx),
+            TabMenuAction::CloseOthers => self.close_other_workspace_tabs(key, window, cx),
+            TabMenuAction::NewTab => self.open_shell_tab(ws_idx, window, cx),
             TabMenuAction::NewBranch => self.open_new_branch_for_tab(ws_idx, tab_idx, window, cx),
             TabMenuAction::BindBranch(branch) => {
                 self.bind_tab_to_branch(ws_idx, tab_idx, branch.clone(), cx);
@@ -568,35 +606,35 @@ impl PaneFlowApp {
             .is_some_and(|terminal| terminal.read(cx).can_fork_conversation());
         let copy_path = match full_path {
             Some(value) => MenuItem::new(
-                "Copy path",
+                "Copy Path",
                 PaneMenuAction::Copy {
                     value,
                     toast: "Copied path",
                 },
             ),
-            None => MenuItem::disabled("Copy path unavailable"),
+            None => MenuItem::disabled("Copy Path"),
         };
         let copy_relative = match relative_path {
             Some(value) => MenuItem::new(
-                "Copy relative path",
+                "Copy Relative Path",
                 PaneMenuAction::Copy {
                     value,
                     toast: "Copied relative path",
                 },
             ),
-            None => MenuItem::disabled("Copy relative path unavailable"),
+            None => MenuItem::disabled("Copy Relative Path"),
         };
         let detach = if pane.is_detached() {
-            MenuItem::new("Return to workspace", PaneMenuAction::ToggleDetached).icon(icon::DOCK)
+            MenuItem::new("Return to Workspace", PaneMenuAction::ToggleDetached).icon(icon::DOCK)
         } else {
-            MenuItem::new("Detach into window", PaneMenuAction::ToggleDetached).icon(icon::DETACH)
+            MenuItem::new("Detach into Window", PaneMenuAction::ToggleDetached).icon(icon::DETACH)
         };
         Some(
             ActionMenu::new()
                 .item(copy_path.icon(icon::COPY).mnemonic('p'))
                 .item(copy_relative.icon(icon::LINK).mnemonic('l'))
                 .items(can_fork.then(|| {
-                    MenuItem::new("Fork conversation", PaneMenuAction::Fork)
+                    MenuItem::new("Fork Conversation", PaneMenuAction::Fork)
                         .icon(icon::FORK)
                         .mnemonic('f')
                         .tooltip(crate::app::conversation_restore::FORK_TOOLTIP)
@@ -604,8 +642,10 @@ impl PaneFlowApp {
                 .separator()
                 .item(detach.mnemonic('d'))
                 .item(
-                    MenuItem::new("Close pane (stops its sessions)", PaneMenuAction::Close)
-                        .icon(icon::CLOSE),
+                    MenuItem::new("Close Pane", PaneMenuAction::Close)
+                        .icon(icon::CLOSE)
+                        .describe("Close Pane and stop its sessions")
+                        .tooltip("Stops the sessions running in this pane"),
                 ),
         )
     }

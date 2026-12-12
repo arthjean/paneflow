@@ -409,7 +409,7 @@ impl PaneFlowApp {
         let new_space = if self.cached_config.spaces.len() >= MAX_SPACES {
             MenuItem::disabled(SPACE_LIMIT_REASON).icon(icon::ADD)
         } else {
-            MenuItem::new("New space…", SpaceMenuAction::New)
+            MenuItem::new("New Space…", SpaceMenuAction::New)
                 .icon(icon::ADD)
                 .mnemonic('n')
         };
@@ -418,7 +418,7 @@ impl PaneFlowApp {
             .separator()
             .item(new_space)
             .item(
-                MenuItem::new("Manage spaces", SpaceMenuAction::Manage)
+                MenuItem::new("Manage Spaces", SpaceMenuAction::Manage)
                     .icon(icon::SETTINGS)
                     .mnemonic('m'),
             );

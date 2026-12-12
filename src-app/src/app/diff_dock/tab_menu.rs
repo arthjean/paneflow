@@ -212,7 +212,7 @@ mod tests {
             [
                 "Copy Path",
                 "Copy Relative Path",
-                crate::app::agent_send::NO_AGENT,
+                crate::app::agent_send::NO_AGENT_ITEM,
                 "Close",
                 "Close Others",
                 "Close to the Right",

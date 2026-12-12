@@ -172,7 +172,7 @@ mod tests {
                 "Open With",
                 "Copy Path",
                 "Copy Relative Path",
-                crate::app::agent_send::NO_AGENT,
+                crate::app::agent_send::NO_AGENT_ITEM,
             ]
         );
         assert!(menu.enabled_at_for_test(2));

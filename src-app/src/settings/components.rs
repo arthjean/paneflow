@@ -1048,13 +1048,13 @@ fn styled_select_option(
                 .absolute()
                 .top_0()
                 .bottom_0()
-                .right(action_menu::ROW_INSET)
+                .right(action_menu::ROW_END_INSET)
                 .flex()
                 .items_center()
                 .child(
                     svg()
                         .size(action_menu::CHECK_SIZE)
-                        .path("icons/menu/check.svg")
+                        .path(crate::app::menu_icons::CHECK)
                         .text_color(ui.text_color),
                 ),
         )
@@ -1503,14 +1503,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn menu_rows_nest_concentrically_inside_their_menu_surface() {
+    fn menu_geometry_matches_rex_in_every_interface_style() {
         use crate::ui_primitives::action_menu::{PANEL_PADDING, PANEL_RADIUS, ROW_RADIUS};
         use crate::ui_primitives::interface_style::{Shape, scoped};
 
         for shape in [Shape::Rounded, Shape::Surface, Shape::Classic] {
             scoped(shape, || {
-                assert_eq!((action_menu::ROW_HEIGHT, menu_padding()), (px(28.), px(4.)));
-                assert_eq!(PANEL_PADDING + ROW_RADIUS, PANEL_RADIUS);
+                assert_eq!((action_menu::ROW_HEIGHT, menu_padding()), (px(26.), px(4.)));
+                assert_eq!((PANEL_RADIUS, ROW_RADIUS), (px(6.), px(4.)));
+                assert_eq!(PANEL_PADDING, px(4.));
             });
         }
         with_surface_shape(|| {

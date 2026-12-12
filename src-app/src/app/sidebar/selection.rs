@@ -186,6 +186,16 @@ fn selection_summary(workspaces: usize, tabs: usize) -> String {
     }
 }
 
+fn selection_title(workspaces: usize, tabs: usize) -> String {
+    let workspaces_part = crate::app::plural(workspaces, "Workspace", "Workspaces");
+    let tabs_part = crate::app::plural(tabs, "Tab", "Tabs");
+    match (workspaces, tabs) {
+        (_, 0) => workspaces_part,
+        (0, _) => tabs_part,
+        _ => format!("{workspaces_part} and {tabs_part}"),
+    }
+}
+
 fn stopped_sessions_summary(sessions: usize) -> String {
     match sessions {
         0 => "Nothing is running in them.".to_string(),
@@ -688,13 +698,13 @@ impl PaneFlowApp {
         let menu = ActionMenu::new()
             .item(
                 MenuItem::new(
-                    format!("Close {}", selection_summary(workspaces, tabs)),
+                    format!("Close {}", selection_title(workspaces, tabs)),
                     SelectionMenuAction::Close,
                 )
                 .icon(icon::CLOSE),
             )
             .separator()
-            .item(MenuItem::new("Clear selection", SelectionMenuAction::Clear).mnemonic('c'));
+            .item(MenuItem::new("Clear Selection", SelectionMenuAction::Clear).mnemonic('c'));
         let handlers = self.menu_handlers(
             cx,
             |this, action: &SelectionMenuAction, window, cx| {

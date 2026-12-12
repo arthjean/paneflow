@@ -8,9 +8,9 @@ use crate::PaneFlowApp;
 use crate::app::menu_icons as icon;
 use crate::settings::components::with_alpha;
 use crate::ui_primitives::action_menu::{
-    CHECK_SIZE, GLYPH_SIZE, HIGHLIGHT_ALPHA, LABEL_TEXT, PANEL_PADDING, ROW_GAP, ROW_HEIGHT,
-    ROW_INSET, ROW_RADIUS as MENU_ROW_RADIUS, SEPARATOR_ALPHA, SHORTCUT_TEXT, menu_heading,
-    panel_shell,
+    CHECK_SIZE, GLYPH_SIZE, HIGHLIGHT_ALPHA, LABEL_TEXT, PANEL_PADDING, ROW_END_INSET, ROW_GAP,
+    ROW_HEIGHT, ROW_INSET, ROW_RADIUS as MENU_ROW_RADIUS, SEPARATOR_ALPHA, SHORTCUT_TEXT,
+    menu_heading, panel_shell,
 };
 use crate::ui_primitives::{AccessibleControlExt, ROW_RADIUS, squircle_skin};
 use crate::widgets::text_input::TextInput;
@@ -299,7 +299,7 @@ fn render_diff_branch_menu(
         .child(render_diff_branch_search_row(query_input, ui));
 
     if menu_state.loading {
-        menu = menu.child(render_diff_branch_menu_status("Loading branches…", ui));
+        menu = menu.child(render_diff_branch_menu_status("Loading Branches…", ui));
     } else if let Some(error) = &menu_state.error {
         menu = menu.child(render_diff_branch_menu_status(error.clone(), ui));
     } else {
@@ -313,7 +313,7 @@ fn render_diff_branch_menu(
             .collect();
 
         if filtered.is_empty() {
-            menu = menu.child(render_diff_branch_menu_status("No branches", ui));
+            menu = menu.child(render_diff_branch_menu_status("No Branches", ui));
         } else {
             let mut list = div()
                 .id("diff-branch-list")
@@ -405,7 +405,8 @@ fn render_diff_branch_item(
         .flex_none()
         .min_h(ROW_HEIGHT)
         .py(px(4.))
-        .px(ROW_INSET)
+        .pl(ROW_INSET)
+        .pr(ROW_END_INSET)
         .flex()
         .flex_row()
         .items_center()

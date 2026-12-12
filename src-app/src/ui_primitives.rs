@@ -107,7 +107,7 @@ pub(crate) fn reduce_motion() -> bool {
     REDUCE_MOTION.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-pub(crate) const MENU_REVEAL_MS: u64 = 140;
+pub(crate) const MENU_REVEAL_MS: u64 = 100;
 const MENU_REVEAL_DROP: f32 = 4.;
 
 pub(crate) fn ease_out_cubic(delta: f32) -> f32 {

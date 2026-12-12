@@ -452,7 +452,7 @@ impl PaneFlowApp {
                 let seen = ws_id
                     .and_then(|ws_id| self.surfaces_under_user_eye(ws_id, cx))
                     .is_some_and(|visible| visible.contains(&surface_id))
-                    || ws_id.is_some_and(|ws_id| self.workspace_is_muted(ws_id));
+                    || ws_id.is_some_and(|ws_id| self.surface_is_muted(ws_id, surface_id, cx));
                 let pane_title = terminal.read(cx).terminal.title.clone();
                 crate::agents::notifications::fire_desktop_notification_for_session(
                     crate::agents::notifications::program_notification(

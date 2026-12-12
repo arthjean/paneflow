@@ -1,4 +1,5 @@
 use std::cell::Cell;
+use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::{
@@ -14,41 +15,54 @@ use crate::theme::ColorPalette;
 use crate::ui_primitives::AccessibleControlExt as _;
 use crate::ui_primitives::TooltipDelayExt;
 
-pub(crate) const PANEL_RADIUS: Pixels = px(8.);
+pub(crate) const PANEL_RADIUS: Pixels = px(6.);
 pub(crate) const PANEL_PADDING: Pixels = px(4.);
 pub(crate) const PANEL_BORDER: Pixels = px(1.);
-pub(crate) const ROW_HEIGHT: Pixels = px(28.);
+pub(crate) const ROW_HEIGHT: Pixels = px(26.);
 pub(crate) const ROW_RADIUS: Pixels = px(4.);
 pub(crate) const ROW_INSET: Pixels = px(8.);
 pub(crate) const ROW_GAP: Pixels = px(8.);
+pub(crate) const ROW_END_INSET: Pixels = px(12.);
+pub(crate) const TEXT_INSET: Pixels = px(24.);
 pub(crate) const GLYPH_SIZE: Pixels = px(16.);
-pub(crate) const CHECK_SIZE: Pixels = px(14.);
-pub(crate) const MENU_SWITCH: crate::settings::components::PillSize =
-    crate::settings::components::PillSize {
-        width: 26.,
-        height: 16.,
-        knob: 12.,
-        inset: 2.,
-    };
+pub(crate) const CHECK_SIZE: Pixels = px(12.);
+pub(crate) const ICON_SIZE: Pixels = px(32. / 3.);
+const GLYPH_GAP: Pixels = px(4.);
+const SHORTCUT_GAP: Pixels = px(32.);
+const CHEVRON_SIZE: Pixels = px(14.);
+const END_SLOT: Pixels = CHEVRON_SIZE;
 const RADIO_DOT: Pixels = px(6.);
-const MNEMONIC_WIDTH: Pixels = px(12.);
-pub(crate) const LABEL_TEXT: Pixels = px(14.);
+pub(crate) const LABEL_TEXT: Pixels = px(13.);
 pub(crate) const SHORTCUT_TEXT: Pixels = px(12.);
 pub(crate) const SEPARATOR_MARGIN: Pixels = px(4.);
-pub(crate) const MAX_HEIGHT: Pixels = px(400.);
+pub(crate) const MAX_HEIGHT: Pixels = px(560.);
 pub(crate) const FONT_FAMILY: &str = "Geist";
-pub(crate) const EDGE_ALPHA: f32 = 0.10;
-pub(crate) const SEPARATOR_ALPHA: f32 = 0.08;
-pub(crate) const HIGHLIGHT_ALPHA: f32 = 0.06;
-pub(crate) const DISABLED_OPACITY: f32 = 0.64;
-const TRAILING_GAP: Pixels = px(16.);
+pub(crate) const EDGE_ALPHA: f32 = 0.12;
+pub(crate) const SEPARATOR_ALPHA: f32 = 0.12;
+pub(crate) const HIGHLIGHT_ALPHA: f32 = 0.09;
+pub(crate) const DISABLED_OPACITY: f32 = 0.4;
 const HEADING_TEXT: Pixels = px(12.);
-const HEADING_HEIGHT: Pixels = px(28.);
 const MIN_WIDTH: Pixels = px(160.);
 const MAX_WIDTH: Pixels = px(320.);
 const SUBMENU_GAP: Pixels = px(4.);
 const SUBMENU_PRIORITY: usize = 6;
 const GLYPH_ALPHA: f32 = 0.8;
+const SEARCH_MIN_ITEMS: usize = 5;
+const SEARCH_HEIGHT: Pixels = px(28.);
+const SEARCH_RADIUS: Pixels = px(4.);
+const SEARCH_PADDING: Pixels = px(8.);
+const SEARCH_FILL_ALPHA: f32 = 0.03;
+const SEARCH_CARET: Size<Pixels> = Size {
+    width: px(1.),
+    height: px(14.),
+};
+const SEARCH_PLACEHOLDER: &str = "Search";
+const SEARCH_LABEL: &str = "Search menu";
+const NO_MATCHES: &str = "No matches";
+const SHADOW_OFFSET: Pixels = px(8.);
+const SHADOW_BLUR: Pixels = px(24.);
+const SHADOW_ALPHA_DARK: f32 = 0.5;
+const SHADOW_ALPHA_LIGHT: f32 = 0.18;
 
 pub(crate) type MenuElement = Rc<dyn Fn() -> AnyElement>;
 
@@ -232,6 +246,26 @@ impl<A: Clone + 'static> Default for ActionMenu<A> {
     }
 }
 
+struct Layout {
+    checks: bool,
+    glyphs: bool,
+    chevrons: bool,
+}
+
+impl Layout {
+    fn end_slot(&self) -> bool {
+        self.chevrons || self.checks
+    }
+
+    fn label_lead(&self) -> Pixels {
+        if self.glyphs {
+            ROW_INSET + GLYPH_SIZE + GLYPH_GAP
+        } else {
+            TEXT_INSET
+        }
+    }
+}
+
 impl<A: Clone + 'static> ActionMenu<A> {
     pub(crate) fn new() -> Self {
         Self {
@@ -281,15 +315,53 @@ impl<A: Clone + 'static> ActionMenu<A> {
         }
     }
 
-    fn enabled_indices(&self) -> Vec<usize> {
+    fn items_iter(&self) -> impl Iterator<Item = &MenuItem<A>> {
+        self.entries().iter().filter_map(|entry| match entry {
+            MenuEntry::Item(item) => Some(item.as_ref()),
+            _ => None,
+        })
+    }
+
+    pub(crate) fn shows_search(&self) -> bool {
+        self.items_iter().count() >= SEARCH_MIN_ITEMS
+    }
+
+    pub(crate) fn visible(&self, query: &str) -> Vec<(usize, Vec<Range<usize>>)> {
+        let query = query.trim();
+        if query.is_empty() {
+            return (0..self.entries().len())
+                .map(|index| (index, Vec::new()))
+                .collect();
+        }
         self.entries()
             .iter()
             .enumerate()
             .filter_map(|(index, entry)| match entry {
-                MenuEntry::Item(item) if item.enabled() => Some(index),
+                MenuEntry::Item(item) => crate::app::command_palette::matcher::match_entry(
+                    &item.label,
+                    item.detail.as_deref(),
+                    "",
+                    query,
+                )
+                .map(|found| (index, found.highlights)),
                 _ => None,
             })
             .collect()
+    }
+
+    fn enabled_indices(&self, query: &str) -> Vec<usize> {
+        self.visible(query)
+            .into_iter()
+            .filter_map(|(index, _)| {
+                self.item_at(index)
+                    .filter(|item| item.enabled())
+                    .map(|_| index)
+            })
+            .collect()
+    }
+
+    fn first_enabled(&self, query: &str) -> Option<usize> {
+        self.enabled_indices(query).first().copied()
     }
 
     pub(crate) fn action_at(&self, index: usize) -> Option<A> {
@@ -323,7 +395,11 @@ impl<A: Clone + 'static> ActionMenu<A> {
     }
 
     pub(crate) fn handle_key(&self, key: &str, highlighted: Option<usize>) -> MenuKey {
-        let enabled = self.enabled_indices();
+        self.handle_key_in(key, highlighted, "")
+    }
+
+    fn handle_key_in(&self, key: &str, highlighted: Option<usize>, query: &str) -> MenuKey {
+        let enabled = self.enabled_indices(query);
         let (Some(&first), Some(&last)) = (enabled.first(), enabled.last()) else {
             return MenuKey::Ignored;
         };
@@ -340,17 +416,18 @@ impl<A: Clone + 'static> ActionMenu<A> {
         if let Some(index) = moved {
             return MenuKey::Highlight(index);
         }
+        let highlighted = highlighted.filter(|index| enabled.contains(index));
         match key {
             "enter" | "space" => highlighted.map_or(MenuKey::Ignored, |i| self.activation_at(i)),
             "right" => match highlighted {
                 Some(index) if self.submenu_at(index).is_some() => MenuKey::OpenSubmenu(index),
                 _ => MenuKey::Ignored,
             },
-            _ => self.mnemonic_target(key),
+            _ => MenuKey::Ignored,
         }
     }
 
-    fn mnemonic_target(&self, key: &str) -> MenuKey {
+    pub(crate) fn mnemonic(&self, key: &str) -> MenuKey {
         let mut chars = key.chars();
         let (Some(ch), None) = (chars.next(), chars.next()) else {
             return MenuKey::Ignored;
@@ -367,78 +444,74 @@ impl<A: Clone + 'static> ActionMenu<A> {
             .map_or(MenuKey::Ignored, |index| self.activation_at(index))
     }
 
+    fn layout(&self) -> Layout {
+        Layout {
+            checks: self.items_iter().any(|item| item.check != Check::None),
+            glyphs: self.items_iter().any(|item| item.glyph.is_some()),
+            chevrons: self.items_iter().any(|item| item.submenu.is_some()),
+        }
+    }
+
     fn content_height(&self) -> Pixels {
         self.entries()
             .iter()
             .map(|entry| match entry {
-                MenuEntry::Item(_) => ROW_HEIGHT,
-                MenuEntry::Heading(_) => HEADING_HEIGHT,
+                MenuEntry::Item(_) | MenuEntry::Heading(_) => ROW_HEIGHT,
                 MenuEntry::Separator => PANEL_BORDER + SEPARATOR_MARGIN * 2.,
             })
             .fold(px(0.), |total, height| total + height)
     }
 
-    fn has_glyphs(&self) -> bool {
-        self.entries()
-            .iter()
-            .any(|entry| matches!(entry, MenuEntry::Item(item) if item.glyph.is_some()))
-    }
-
-    fn end_column(&self) -> Option<Pixels> {
-        self.entries()
-            .iter()
-            .filter_map(|entry| match entry {
-                MenuEntry::Item(item) => end_mark_width(item),
-                _ => None,
-            })
-            .reduce(Pixels::max)
-    }
-
-    fn row_width(&self, item: &MenuItem<A>, window: &mut Window) -> Pixels {
-        let mut width = measure(window, &item.label, LABEL_TEXT, FontWeight::NORMAL);
-        if self.has_glyphs() {
-            width += GLYPH_SIZE + ROW_GAP;
+    fn search_block(&self) -> Pixels {
+        if self.shows_search() {
+            SEARCH_HEIGHT + PANEL_PADDING
+        } else {
+            px(0.)
         }
+    }
+
+    fn row_width(&self, item: &MenuItem<A>, layout: &Layout, window: &mut Window) -> Pixels {
+        let mut width = layout.label_lead()
+            + measure(window, &item.label, LABEL_TEXT, FontWeight::NORMAL)
+            + ROW_END_INSET;
         let mut parts = Vec::new();
         if let Some(detail) = &item.detail {
             parts.push(measure(window, detail, LABEL_TEXT, FontWeight::NORMAL));
         }
-        if let Some(key) = item.mnemonic {
-            let key = SharedString::from(key.to_string());
-            parts
-                .push(measure(window, &key, SHORTCUT_TEXT, FontWeight::MEDIUM).max(MNEMONIC_WIDTH));
-        }
         if let Some(shortcut) = &item.shortcut {
-            parts.push(measure(window, shortcut, SHORTCUT_TEXT, FontWeight::MEDIUM));
+            parts.push(measure(window, shortcut, SHORTCUT_TEXT, FontWeight::NORMAL));
         }
         if let Some((width, _)) = &item.trailing {
             parts.push(*width);
         }
-        if let Some(column) = self.end_column() {
-            parts.push(column);
+        if layout.end_slot() {
+            parts.push(END_SLOT);
         }
         if !parts.is_empty() {
             let gaps = ROW_GAP * (parts.len() - 1) as f32;
-            width += TRAILING_GAP + gaps + parts.into_iter().fold(px(0.), |a, b| a + b);
+            width += SHORTCUT_GAP + gaps + parts.into_iter().fold(px(0.), |a, b| a + b);
         }
         width
     }
 
     pub(crate) fn size(&self, window: &mut Window) -> Size<Pixels> {
+        let layout = self.layout();
         let widest = self
             .entries()
             .iter()
             .map(|entry| match entry {
-                MenuEntry::Item(item) => self.row_width(item, window),
+                MenuEntry::Item(item) => self.row_width(item, &layout, window),
                 MenuEntry::Heading(label) => {
-                    measure(window, label, HEADING_TEXT, FontWeight::MEDIUM)
+                    layout.label_lead()
+                        + measure(window, label, HEADING_TEXT, FontWeight::MEDIUM)
+                        + ROW_END_INSET
                 }
                 MenuEntry::Separator => px(0.),
             })
             .fold(px(0.), |widest, width| widest.max(width));
         let chrome = (PANEL_PADDING + PANEL_BORDER) * 2.;
-        let width = (widest + ROW_INSET * 2. + chrome).clamp(MIN_WIDTH, MAX_WIDTH);
-        let height = (self.content_height() + chrome).min(MAX_HEIGHT);
+        let width = (widest + chrome).clamp(MIN_WIDTH, MAX_WIDTH);
+        let height = (self.content_height() + self.search_block() + chrome).min(MAX_HEIGHT);
         size(width.ceil(), height.ceil())
     }
 
@@ -542,6 +615,7 @@ struct MenuState {
     submenu: Option<usize>,
     submenu_highlighted: Option<usize>,
     submenu_bounds: BoundsCell,
+    query: SharedString,
 }
 
 #[derive(Clone)]
@@ -551,6 +625,7 @@ struct Snapshot {
     submenu: Option<usize>,
     submenu_highlighted: Option<usize>,
     submenu_bounds: BoundsCell,
+    query: SharedString,
 }
 
 impl MenuState {
@@ -566,6 +641,7 @@ impl MenuState {
             submenu: None,
             submenu_highlighted: None,
             submenu_bounds: Rc::default(),
+            query: SharedString::default(),
         }
     }
 
@@ -576,6 +652,7 @@ impl MenuState {
             submenu: self.submenu,
             submenu_highlighted: self.submenu_highlighted,
             submenu_bounds: self.submenu_bounds.clone(),
+            query: self.query.clone(),
         }
     }
 }
@@ -604,6 +681,86 @@ fn run_item<A: Clone + 'static>(
     (handlers.activate)(&action, window, cx);
 }
 
+fn set_query<A: Clone + 'static>(
+    menu: &ActionMenu<A>,
+    state: &Entity<MenuState>,
+    query: String,
+    cx: &mut App,
+) {
+    let highlighted = if query.trim().is_empty() {
+        None
+    } else {
+        menu.first_enabled(&query)
+    };
+    state.update(cx, |state, cx| {
+        state.query = query.into();
+        state.highlighted = highlighted;
+        state.submenu = None;
+        state.submenu_highlighted = None;
+        cx.notify();
+    });
+}
+
+fn typed_text(event: &KeyDownEvent, query: &str) -> Option<String> {
+    let key = event.keystroke.key.as_str();
+    if key == "space" && query.is_empty() {
+        return None;
+    }
+    event
+        .keystroke
+        .key_char
+        .clone()
+        .filter(|text| !text.is_empty() && !text.chars().any(char::is_control))
+}
+
+fn open_submenu_at<A: Clone + 'static>(
+    menu: &ActionMenu<A>,
+    index: usize,
+    state: &Entity<MenuState>,
+    cx: &mut App,
+) {
+    let first = menu
+        .submenu_at(index)
+        .and_then(|child| match child.handle_key("home", None) {
+            MenuKey::Highlight(first) => Some(first),
+            _ => None,
+        });
+    state.update(cx, |state, cx| {
+        state.highlighted = Some(index);
+        state.submenu = Some(index);
+        state.submenu_highlighted = first;
+        cx.notify();
+    });
+}
+
+fn apply_root_key<A: Clone + 'static>(
+    menu: &ActionMenu<A>,
+    outcome: MenuKey,
+    state: &Entity<MenuState>,
+    handlers: &MenuHandlers<A>,
+    window: &mut Window,
+    cx: &mut App,
+) -> bool {
+    match outcome {
+        MenuKey::Activate(index) => {
+            run_item(menu, index, state, handlers, window, cx);
+            true
+        }
+        MenuKey::Highlight(index) => {
+            state.update(cx, |state, cx| {
+                state.highlighted = Some(index);
+                cx.notify();
+            });
+            true
+        }
+        MenuKey::OpenSubmenu(index) => {
+            open_submenu_at(menu, index, state, cx);
+            true
+        }
+        MenuKey::Ignored => false,
+    }
+}
+
 fn handle_key<A: Clone + 'static>(
     menu: &ActionMenu<A>,
     state: &Entity<MenuState>,
@@ -613,14 +770,27 @@ fn handle_key<A: Clone + 'static>(
     cx: &mut App,
 ) -> bool {
     let modifiers = event.keystroke.modifiers;
-    if modifiers.control || modifiers.alt || modifiers.platform || modifiers.function {
+    if modifiers.control || modifiers.platform || modifiers.function {
         return false;
     }
     let key = event.keystroke.key.as_str();
     let snapshot = state.read(cx).snapshot();
-    if let Some(open) = snapshot.submenu
-        && let Some(child) = menu.submenu_at(open)
-    {
+    let open_child = snapshot
+        .submenu
+        .and_then(|open| menu.submenu_at(open).map(|child| (open, child)));
+    if modifiers.alt {
+        if let Some((_, child)) = open_child {
+            return match child.mnemonic(key) {
+                MenuKey::Activate(index) => {
+                    run_item(child, index, state, handlers, window, cx);
+                    true
+                }
+                _ => false,
+            };
+        }
+        return apply_root_key(menu, menu.mnemonic(key), state, handlers, window, cx);
+    }
+    if let Some((open, child)) = open_child {
         if matches!(key, "escape" | "left") {
             state.update(cx, |state, cx| {
                 state.submenu = None;
@@ -642,43 +812,41 @@ fn handle_key<A: Clone + 'static>(
                 });
                 true
             }
-            MenuKey::OpenSubmenu(_) | MenuKey::Ignored => key.chars().count() == 1,
+            MenuKey::OpenSubmenu(_) | MenuKey::Ignored => event.keystroke.key_char.is_some(),
         };
     }
+    let query = snapshot.query.to_string();
     if key == "escape" {
-        restore_focus(state, window, cx);
-        (handlers.dismiss)(&(), window, cx);
+        if query.is_empty() {
+            restore_focus(state, window, cx);
+            (handlers.dismiss)(&(), window, cx);
+        } else {
+            set_query(menu, state, String::new(), cx);
+        }
         return true;
     }
-    match menu.handle_key(key, snapshot.highlighted) {
-        MenuKey::Activate(index) => {
-            run_item(menu, index, state, handlers, window, cx);
-            true
+    let searchable = menu.shows_search();
+    if searchable {
+        if key == "backspace" {
+            let mut shorter = query;
+            if shorter.pop().is_some() {
+                set_query(menu, state, shorter, cx);
+            }
+            return true;
         }
-        MenuKey::Highlight(index) => {
-            state.update(cx, |state, cx| {
-                state.highlighted = Some(index);
-                cx.notify();
-            });
-            true
+        if let Some(text) = typed_text(event, &query) {
+            set_query(menu, state, query + &text, cx);
+            return true;
         }
-        MenuKey::OpenSubmenu(index) => {
-            let first =
-                menu.submenu_at(index)
-                    .and_then(|child| match child.handle_key("home", None) {
-                        MenuKey::Highlight(first) => Some(first),
-                        _ => None,
-                    });
-            state.update(cx, |state, cx| {
-                state.highlighted = Some(index);
-                state.submenu = Some(index);
-                state.submenu_highlighted = first;
-                cx.notify();
-            });
-            true
-        }
-        MenuKey::Ignored => key.chars().count() == 1,
     }
+    let outcome = menu.handle_key_in(key, snapshot.highlighted, &query);
+    if apply_root_key(menu, outcome, state, handlers, window, cx) {
+        return true;
+    }
+    if !searchable && apply_root_key(menu, menu.mnemonic(key), state, handlers, window, cx) {
+        return true;
+    }
+    event.keystroke.key_char.is_some()
 }
 
 #[allow(
@@ -707,35 +875,51 @@ fn render_panel<A: Clone + 'static>(
         snapshot.highlighted
     };
     let panel_size = menu.size(window);
-    let has_glyphs = menu.has_glyphs();
-    let end_column = menu.end_column();
+    let layout = menu.layout();
+    let searching = !in_submenu && menu.shows_search();
+    let query: &str = if searching { &snapshot.query } else { "" };
     let (open_index, mut open_child) = match attached {
         Some((index, child)) => (Some(index), Some(child)),
         None => (None, None),
+    };
+    let search_block = if searching {
+        menu.search_block()
+    } else {
+        px(0.)
     };
     let mut list = div()
         .id((id.clone(), "list"))
         .flex()
         .flex_col()
         .p(PANEL_PADDING)
-        .max_h(MAX_HEIGHT - PANEL_BORDER * 2.)
+        .max_h(MAX_HEIGHT - PANEL_BORDER * 2. - search_block)
         .overflow_y_scroll();
-    for (index, entry) in menu.entries().iter().enumerate() {
+    let rows = menu.visible(query);
+    if rows.is_empty() && !query.trim().is_empty() {
+        list = list.child(no_matches(layout.label_lead(), ui));
+    }
+    for (index, highlights) in rows {
+        let Some(entry) = menu.entries().get(index) else {
+            continue;
+        };
         list = match entry {
             MenuEntry::Separator => list.child(menu_separator(ui)),
-            MenuEntry::Heading(label) => list.child(menu_heading(label.clone(), ui)),
+            MenuEntry::Heading(label) => {
+                list.child(heading_row(label.clone(), layout.label_lead(), ui))
+            }
             MenuEntry::Item(item) => {
                 let open = open_index == Some(index);
                 let row_id = match &item.id {
                     Some(id) => ElementId::Name(id.clone()),
                     None => ElementId::from(index),
                 };
-                let layout = RowLayout {
+                let row_layout = RowLayout {
                     highlighted: highlighted == Some(index) || open,
-                    reserve_glyph: has_glyphs,
-                    end_column,
+                    end_slot: layout.end_slot(),
+                    glyphs: layout.glyphs,
+                    highlights,
                 };
-                let row = render_row(row_id, item, layout, ui);
+                let row = render_row(row_id, item, row_layout, ui);
                 let row = wire_row(row, root, submenu_of, index, state, handlers);
                 match open.then(|| open_child.take()).flatten() {
                     Some(child) => list.child(row.relative().child(child)),
@@ -746,7 +930,7 @@ fn render_panel<A: Clone + 'static>(
     }
     let keyboard_highlight = highlighted.is_some();
     let clear_state = state.clone();
-    panel_shell(div().id(id), ui)
+    panel_shell(div().id(id.clone()), ui)
         .w(panel_size.width)
         .role(Role::Menu)
         .on_mouse_move(move |_: &MouseMoveEvent, _, cx| {
@@ -763,7 +947,70 @@ fn render_panel<A: Clone + 'static>(
         })
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+        .when(searching, |panel| {
+            panel.child(
+                div()
+                    .flex_none()
+                    .px(PANEL_PADDING)
+                    .pt(PANEL_PADDING)
+                    .child(search_field((id, "search"), query, ui)),
+            )
+        })
         .child(list)
+}
+
+fn search_field(id: impl Into<ElementId>, query: &str, ui: ColorPalette) -> Stateful<Div> {
+    let caret = div()
+        .flex_none()
+        .w(SEARCH_CARET.width)
+        .h(SEARCH_CARET.height)
+        .bg(ui.text_color);
+    let field = div()
+        .id(id)
+        .debug_selector(|| "action-menu-search".to_string())
+        .h(SEARCH_HEIGHT)
+        .px(SEARCH_PADDING)
+        .flex()
+        .flex_row()
+        .items_center()
+        .overflow_hidden()
+        .rounded(SEARCH_RADIUS)
+        .border(PANEL_BORDER)
+        .border_color(with_alpha(ui.text_color, EDGE_ALPHA))
+        .bg(with_alpha(ui.text_color, SEARCH_FILL_ALPHA))
+        .text_size(LABEL_TEXT)
+        .role(Role::SearchInput)
+        .aria_label(SEARCH_LABEL);
+    if query.is_empty() {
+        field.child(caret).child(
+            div()
+                .whitespace_nowrap()
+                .text_color(ui.text_muted_color)
+                .child(SEARCH_PLACEHOLDER),
+        )
+    } else {
+        field
+            .child(
+                div()
+                    .whitespace_nowrap()
+                    .text_color(ui.text_color)
+                    .child(SharedString::from(query.to_string())),
+            )
+            .child(caret)
+    }
+}
+
+fn no_matches(lead: Pixels, ui: ColorPalette) -> Div {
+    div()
+        .flex_none()
+        .h(ROW_HEIGHT)
+        .pl(lead)
+        .pr(ROW_END_INSET)
+        .flex()
+        .items_center()
+        .text_size(LABEL_TEXT)
+        .text_color(ui.text_muted_color)
+        .child(NO_MATCHES)
 }
 
 fn wire_row<A: Clone + 'static>(
@@ -836,16 +1083,15 @@ pub(crate) fn panel_shell(panel: Stateful<Div>, ui: ColorPalette) -> Stateful<Di
 }
 
 pub(crate) fn panel_shadow(ui: ColorPalette) -> Vec<BoxShadow> {
-    let shadow = if ui.surface_color.l > 0.5 {
-        BoxShadow::new(px(0.), px(16.), gpui::black().opacity(0.55))
-            .blur_radius(px(40.))
-            .spread_radius(px(-18.))
+    let alpha = if ui.surface_color.l > 0.5 {
+        SHADOW_ALPHA_LIGHT
     } else {
-        BoxShadow::new(px(0.), px(18.), gpui::black().opacity(0.8))
-            .blur_radius(px(44.))
-            .spread_radius(px(-18.))
+        SHADOW_ALPHA_DARK
     };
-    vec![shadow]
+    vec![
+        BoxShadow::new(px(0.), SHADOW_OFFSET, gpui::black().opacity(alpha))
+            .blur_radius(SHADOW_BLUR),
+    ]
 }
 
 pub(crate) fn menu_separator(ui: ColorPalette) -> Div {
@@ -858,10 +1104,15 @@ pub(crate) fn menu_separator(ui: ColorPalette) -> Div {
 }
 
 pub(crate) fn menu_heading(label: SharedString, ui: ColorPalette) -> Div {
+    heading_row(label, ROW_INSET, ui)
+}
+
+fn heading_row(label: SharedString, lead: Pixels, ui: ColorPalette) -> Div {
     div()
         .flex_none()
-        .h(HEADING_HEIGHT)
-        .px(ROW_INSET)
+        .h(ROW_HEIGHT)
+        .pl(lead)
+        .pr(ROW_END_INSET)
         .flex()
         .items_center()
         .text_size(HEADING_TEXT)
@@ -910,15 +1161,58 @@ fn bounds_probe(bounds: BoundsCell) -> impl IntoElement {
 
 struct RowLayout {
     highlighted: bool,
-    reserve_glyph: bool,
-    end_column: Option<Pixels>,
+    end_slot: bool,
+    glyphs: bool,
+    highlights: Vec<Range<usize>>,
 }
 
-fn end_mark_width<A>(item: &MenuItem<A>) -> Option<Pixels> {
+fn render_glyph(glyph: Option<MenuGlyph>, ui: ColorPalette) -> AnyElement {
+    match glyph {
+        Some(MenuGlyph::Icon(path)) => div()
+            .size(GLYPH_SIZE)
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                svg()
+                    .size(ICON_SIZE)
+                    .flex_none()
+                    .path(path)
+                    .text_color(with_alpha(ui.text_muted_color, GLYPH_ALPHA)),
+            )
+            .into_any_element(),
+        Some(MenuGlyph::Element(render)) => div()
+            .size(GLYPH_SIZE)
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(render())
+            .into_any_element(),
+        None => div().size(GLYPH_SIZE).flex_none().into_any_element(),
+    }
+}
+
+fn check_mark<A>(item: &MenuItem<A>, ui: ColorPalette) -> Option<AnyElement> {
     match item.check {
-        Check::Toggle(_) => Some(px(MENU_SWITCH.width)),
-        Check::Radio(_) => Some(GLYPH_SIZE),
-        Check::None => item.submenu.as_ref().map(|_| GLYPH_SIZE),
+        Check::Toggle(true) => Some(
+            svg()
+                .size(CHECK_SIZE)
+                .flex_none()
+                .path(crate::app::menu_icons::CHECK)
+                .text_color(ui.text_color)
+                .into_any_element(),
+        ),
+        Check::Radio(true) => Some(
+            div()
+                .size(RADIO_DOT)
+                .flex_none()
+                .rounded_full()
+                .bg(ui.text_color)
+                .into_any_element(),
+        ),
+        _ => None,
     }
 }
 
@@ -928,28 +1222,6 @@ fn render_row<A>(
     layout: RowLayout,
     ui: ColorPalette,
 ) -> Stateful<Div> {
-    let glyph = match item.glyph.clone() {
-        Some(MenuGlyph::Icon(path)) => Some(
-            svg()
-                .size(GLYPH_SIZE)
-                .flex_none()
-                .path(path)
-                .text_color(with_alpha(ui.text_muted_color, GLYPH_ALPHA))
-                .into_any_element(),
-        ),
-        Some(MenuGlyph::Element(render)) => Some(
-            div()
-                .size(GLYPH_SIZE)
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(render())
-                .into_any_element(),
-        ),
-        None if layout.reserve_glyph => Some(div().size(GLYPH_SIZE).flex_none().into_any_element()),
-        None => None,
-    };
     let role = match item.check {
         Check::None => Role::MenuItem,
         Check::Toggle(_) => Role::MenuItemCheckBox,
@@ -957,35 +1229,78 @@ fn render_row<A>(
     };
     let checked = item.checked();
     let selector = item.id.clone();
+    let check_selector = selector.clone();
     let end_selector = selector.clone();
-    let end_mark = match item.check {
-        Check::Toggle(_) => Some(
-            crate::settings::components::toggle_pill(
-                (id.clone(), "switch").into(),
-                checked,
-                ui,
-                MENU_SWITCH,
-            )
-            .into_any_element(),
-        ),
-        Check::Radio(_) => Some(
-            div()
-                .size(RADIO_DOT)
-                .rounded_full()
-                .when(checked, |dot| {
-                    dot.bg(crate::settings::components::switch_blue())
-                })
-                .into_any_element(),
-        ),
-        Check::None => item.submenu.as_ref().map(|_| {
-            svg()
-                .size(GLYPH_SIZE)
-                .flex_none()
-                .path("icons/chevron-right.svg")
-                .text_color(with_alpha(ui.text_muted_color, GLYPH_ALPHA))
-                .into_any_element()
-        }),
+    let gutter = (!layout.glyphs).then(|| div().w(TEXT_INSET).h_full().flex_none());
+    let label = if layout.highlights.is_empty() {
+        crate::ui_primitives::single_line_label()
+            .child(item.label.clone())
+            .into_any_element()
+    } else {
+        crate::ui_primitives::single_line_label()
+            .child(crate::ui_primitives::quick_pick::highlighted_label(
+                &item.label,
+                &layout.highlights,
+            ))
+            .into_any_element()
     };
+    let mut parts: Vec<AnyElement> = Vec::new();
+    if let Some(detail) = item.detail.clone() {
+        parts.push(
+            div()
+                .flex_none()
+                .whitespace_nowrap()
+                .text_color(ui.text_muted_color)
+                .child(detail)
+                .into_any_element(),
+        );
+    }
+    if let Some((_, render)) = item.trailing.clone() {
+        parts.push(div().flex_none().child(render()).into_any_element());
+    }
+    if let Some(shortcut) = item.shortcut.clone() {
+        parts.push(trailing_hint(shortcut, ui).into_any_element());
+    }
+    if layout.end_slot {
+        let chevron = item.submenu.as_ref().map(|_| {
+            div()
+                .flex_none()
+                .flex()
+                .when_some(end_selector, |slot, selector| {
+                    slot.debug_selector(move || format!("{selector}-end"))
+                })
+                .child(
+                    svg()
+                        .size(CHEVRON_SIZE)
+                        .flex_none()
+                        .path("icons/chevron-right.svg")
+                        .text_color(with_alpha(ui.text_muted_color, GLYPH_ALPHA)),
+                )
+                .into_any_element()
+        });
+        let end_check = || {
+            check_mark(item, ui).map(|mark| {
+                div()
+                    .flex_none()
+                    .flex()
+                    .when_some(check_selector, |slot, selector| {
+                        slot.debug_selector(move || format!("{selector}-check"))
+                    })
+                    .child(mark)
+                    .into_any_element()
+            })
+        };
+        parts.push(
+            div()
+                .w(END_SLOT)
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_end()
+                .children(chevron.or_else(end_check))
+                .into_any_element(),
+        );
+    }
     let row = div()
         .id(id)
         .when_some(selector, |row, selector| {
@@ -993,11 +1308,11 @@ fn render_row<A>(
         })
         .flex_none()
         .h(ROW_HEIGHT)
-        .px(ROW_INSET)
+        .when(layout.glyphs, |row| row.pl(ROW_INSET))
+        .pr(ROW_END_INSET)
         .flex()
         .flex_row()
         .items_center()
-        .gap(ROW_GAP)
         .rounded(ROW_RADIUS)
         .when(layout.highlighted, |row| {
             row.bg(with_alpha(ui.overlay_tint_color, HIGHLIGHT_ALPHA))
@@ -1024,48 +1339,22 @@ fn render_row<A>(
         .when_some(item.tooltip, |row, text| {
             row.delayed_tooltip(crate::ui_primitives::text_tooltip(text))
         })
-        .children(glyph)
-        .child(crate::ui_primitives::single_line_label().child(item.label.clone()))
-        .when_some(item.detail.clone(), |row, detail| {
+        .children(gutter)
+        .when(layout.glyphs, |row| {
+            row.child(render_glyph(item.glyph.clone(), ui))
+                .child(div().w(GLYPH_GAP).flex_none())
+        })
+        .child(label)
+        .when(!parts.is_empty(), |row| {
             row.child(
                 div()
                     .flex_none()
-                    .whitespace_nowrap()
-                    .text_color(ui.text_muted_color)
-                    .child(detail),
-            )
-        })
-        .when_some(item.trailing.clone(), |row, (_, render)| {
-            row.child(div().flex_none().child(render()))
-        })
-        .when_some(item.mnemonic, |row, key| {
-            row.child(
-                trailing_hint(key.to_string(), ui)
-                    .min_w(MNEMONIC_WIDTH)
+                    .ml(SHORTCUT_GAP)
                     .flex()
-                    .justify_center(),
-            )
-        })
-        .when_some(item.shortcut.clone(), |row, shortcut| {
-            row.child(trailing_hint(shortcut, ui))
-        })
-        .when_some(layout.end_column, |row, column| {
-            row.child(
-                div()
-                    .w(column)
-                    .flex_none()
-                    .flex()
+                    .flex_row()
                     .items_center()
-                    .justify_end()
-                    .children(end_mark.map(|mark| {
-                        div()
-                            .flex_none()
-                            .flex()
-                            .when_some(end_selector, |slot, selector| {
-                                slot.debug_selector(move || format!("{selector}-end"))
-                            })
-                            .child(mark)
-                    })),
+                    .gap(ROW_GAP)
+                    .children(parts),
             )
         });
     if !item.enabled() {
@@ -1082,7 +1371,6 @@ pub(crate) fn trailing_hint(text: impl Into<SharedString>, ui: ColorPalette) -> 
         .flex_none()
         .whitespace_nowrap()
         .text_size(SHORTCUT_TEXT)
-        .font_weight(FontWeight::MEDIUM)
         .text_color(ui.text_muted_color)
         .child(text.into())
 }
@@ -1263,30 +1551,118 @@ mod tests {
     }
 
     #[gpui::test]
-    fn chevrons_and_switches_end_flush_with_the_row(cx: &mut TestAppContext) {
+    fn checks_and_chevrons_share_the_end_column_at_the_row_inset(cx: &mut TestAppContext) {
         let cx = harness_with(cx, with_a_switch);
         let bounds = |cx: &mut VisualTestContext, selector: &'static str| {
             cx.debug_bounds(selector)
                 .unwrap_or_else(|| panic!("{selector} is drawn"))
         };
-        let row = bounds(cx, "move");
+        let wrap = bounds(cx, "wrap");
+        let check = bounds(cx, "wrap-check");
         let chevron = bounds(cx, "move-end");
-        let switch = bounds(cx, "wrap-end");
         assert_eq!(
+            check.right(),
+            wrap.right() - super::ROW_END_INSET,
+            "a trailing check ends at the row's end inset"
+        );
+        assert_eq!(
+            check.right(),
             chevron.right(),
-            row.right() - super::ROW_INSET,
-            "a submenu chevron ends at the row's inner edge"
+            "checks and submenu chevrons share one end column"
         );
-        assert_eq!(
-            switch.right(),
-            row.right() - super::ROW_INSET,
-            "a switch ends at the row's inner edge"
-        );
-        assert_eq!(switch.size.width, px(super::MENU_SWITCH.width));
         assert!(
-            cx.debug_bounds("rename-end").is_none(),
-            "a plain item draws no end mark"
+            check.left() > wrap.left() + super::TEXT_INSET,
+            "nothing is drawn in a leading gutter: {check:?} in {wrap:?}"
         );
+        assert!(
+            cx.debug_bounds("rename-end").is_none() && cx.debug_bounds("rename-check").is_none(),
+            "a plain item draws no mark"
+        );
+    }
+
+    fn six_items() -> ActionMenu<&'static str> {
+        ActionMenu::new()
+            .item(
+                MenuItem::new("Rename Tab", "rename")
+                    .id("rename")
+                    .mnemonic('r'),
+            )
+            .item(MenuItem::disabled("Restore Tab Name").id("restore"))
+            .separator()
+            .item(MenuItem::new("Mute Tab", "mute").id("mute").mnemonic('m'))
+            .separator()
+            .heading("Branch")
+            .item(MenuItem::new("main", "main").id("main"))
+            .item(
+                MenuItem::new("Close Tab", "close")
+                    .id("close")
+                    .mnemonic('c'),
+            )
+            .item(MenuItem::new("Close Other Tabs", "others").id("others"))
+    }
+
+    #[gpui::test]
+    fn typing_filters_the_rows_and_enter_runs_the_first_match(cx: &mut TestAppContext) {
+        let (view, picked, cx) = harness(cx);
+        view.update(cx, |view, cx| {
+            view.build = six_items;
+            cx.notify();
+        });
+        redraw(cx);
+        assert!(cx.debug_bounds("action-menu-search").is_some());
+        cx.simulate_keystrokes("c l o");
+        redraw(cx);
+        assert!(
+            cx.debug_bounds("rename").is_none(),
+            "Rename Tab is filtered out"
+        );
+        assert!(cx.debug_bounds("close").is_some());
+        assert!(cx.debug_bounds("others").is_some());
+        cx.simulate_keystrokes("enter");
+        redraw(cx);
+        assert_eq!(*picked.borrow(), vec!["close"]);
+        assert!(!view.read_with(cx, |view, _| view.open));
+    }
+
+    #[gpui::test]
+    fn escape_clears_the_query_before_it_closes_the_menu(cx: &mut TestAppContext) {
+        let (view, picked, cx) = harness(cx);
+        view.update(cx, |view, cx| {
+            view.build = six_items;
+            cx.notify();
+        });
+        redraw(cx);
+        cx.simulate_keystrokes("z z z");
+        redraw(cx);
+        assert!(cx.debug_bounds("rename").is_none());
+        cx.simulate_keystrokes("escape");
+        redraw(cx);
+        assert!(
+            view.read_with(cx, |view, _| view.open),
+            "the first escape clears"
+        );
+        assert!(cx.debug_bounds("rename").is_some(), "every row is back");
+        cx.simulate_keystrokes("escape");
+        redraw(cx);
+        assert!(!view.read_with(cx, |view, _| view.open));
+        assert!(picked.borrow().is_empty());
+    }
+
+    #[gpui::test]
+    fn alt_and_a_letter_runs_a_mnemonic_in_a_searchable_menu(cx: &mut TestAppContext) {
+        let (view, picked, cx) = harness(cx);
+        view.update(cx, |view, cx| {
+            view.build = six_items;
+            cx.notify();
+        });
+        redraw(cx);
+        cx.simulate_keystrokes("m");
+        redraw(cx);
+        assert!(picked.borrow().is_empty(), "a plain letter searches");
+        cx.simulate_keystrokes("escape alt-m");
+        redraw(cx);
+        assert_eq!(*picked.borrow(), vec!["mute"]);
+        assert!(!view.read_with(cx, |view, _| view.open));
     }
 
     #[gpui::test]
@@ -1461,17 +1837,18 @@ mod tests {
     #[test]
     fn mnemonics_are_case_insensitive_and_skip_disabled_items() {
         let menu = sample();
-        assert_eq!(menu.handle_key("p", None), MenuKey::Activate(3));
-        assert_eq!(menu.handle_key("R", None), MenuKey::Activate(0));
-        assert_eq!(menu.handle_key("u", None), MenuKey::Ignored);
-        assert_eq!(menu.handle_key("q", None), MenuKey::Ignored);
+        assert_eq!(menu.mnemonic("p"), MenuKey::Activate(3));
+        assert_eq!(menu.mnemonic("R"), MenuKey::Activate(0));
+        assert_eq!(menu.mnemonic("u"), MenuKey::Ignored);
+        assert_eq!(menu.mnemonic("q"), MenuKey::Ignored);
+        assert_eq!(menu.handle_key("p", None), MenuKey::Ignored);
         assert_eq!(menu.action_at(3), Some("copy"));
     }
 
     #[test]
     fn a_submenu_opens_from_its_mnemonic_enter_or_right() {
         let menu = sample();
-        assert_eq!(menu.handle_key("m", None), MenuKey::OpenSubmenu(5));
+        assert_eq!(menu.mnemonic("m"), MenuKey::OpenSubmenu(5));
         assert_eq!(menu.handle_key("enter", Some(5)), MenuKey::OpenSubmenu(5));
         assert_eq!(menu.handle_key("right", Some(5)), MenuKey::OpenSubmenu(5));
         assert_eq!(menu.handle_key("right", Some(3)), MenuKey::Ignored);
@@ -1495,5 +1872,42 @@ mod tests {
         assert_eq!(menu.handle_key("enter", Some(3)), MenuKey::Activate(3));
         assert_eq!(menu.handle_key("enter", Some(2)), MenuKey::Ignored);
         assert_eq!(menu.handle_key("enter", None), MenuKey::Ignored);
+    }
+
+    #[test]
+    fn a_query_keeps_only_matching_items_and_navigation_follows_it() {
+        let menu = six_items();
+        assert!(menu.shows_search());
+        let all = menu.visible("");
+        assert_eq!(all.len(), menu.entries().len());
+        let close: Vec<usize> = menu.visible("close").into_iter().map(|(i, _)| i).collect();
+        assert_eq!(close, vec![7, 8]);
+        let (_, highlights) = &menu.visible("tab")[0];
+        assert!(
+            !highlights.is_empty(),
+            "the matched characters are highlighted"
+        );
+        assert_eq!(
+            menu.handle_key_in("down", None, "close"),
+            MenuKey::Highlight(7)
+        );
+        assert_eq!(
+            menu.handle_key_in("down", Some(7), "close"),
+            MenuKey::Highlight(8)
+        );
+        assert_eq!(
+            menu.handle_key_in("enter", Some(0), "close"),
+            MenuKey::Ignored
+        );
+        assert!(menu.visible("zzz").is_empty());
+    }
+
+    #[test]
+    fn a_menu_of_fewer_than_five_items_shows_no_search_field() {
+        let short = ActionMenu::new()
+            .item(MenuItem::new("A", "a"))
+            .item(MenuItem::new("B", "b"));
+        assert!(!short.shows_search());
+        assert!(six_items().shows_search());
     }
 }

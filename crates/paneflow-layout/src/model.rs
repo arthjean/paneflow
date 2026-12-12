@@ -113,6 +113,8 @@ pub enum Node {
 pub struct TabExtras {
     pub worktree_raw: Option<Vec<u8>>,
     pub unread: bool,
+    #[serde(default)]
+    pub muted: bool,
     pub pull_request: Option<PullRequestSession>,
     pub dock: Option<DockSession>,
 }

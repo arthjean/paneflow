@@ -739,6 +739,7 @@ impl PaneFlowApp {
                     .or_else(|| tab_session.dock.clone());
                 tab.files_sidebar_open = dock.as_ref().is_some_and(|dock| dock.tree);
                 tab.restored_dock = dock;
+                tab.muted = tab_session.muted;
                 tabs.push(tab);
             }
             let mut workspace =
@@ -3088,6 +3089,7 @@ mod tests {
                     worktree: _,
                     worktree_raw: _,
                     unread: _,
+                    muted: _,
                     pull_request: _,
                     dock,
                     layout_ids: _,

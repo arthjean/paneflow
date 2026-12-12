@@ -287,7 +287,7 @@ impl PaneFlowApp {
                     None => item,
                 }
             });
-        let menu = ActionMenu::new().heading("New tab in").items(rows);
+        let menu = ActionMenu::new().heading("New Tab In").items(rows);
         let handlers = self.menu_handlers(
             cx,
             |this, ws_id: &u64, window, cx| this.open_new_tab_in(*ws_id, window, cx),

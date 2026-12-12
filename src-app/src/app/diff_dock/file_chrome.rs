@@ -448,7 +448,7 @@ fn crumb_menu_items(menu: &CrumbMenu, ui: ColorPalette) -> ActionMenu<CrumbActio
             .separator();
     }
     match &menu.listing {
-        CrumbListing::Loading => actions.item(MenuItem::disabled("Loading folder…")),
+        CrumbListing::Loading => actions.item(MenuItem::disabled("Loading Folder…")),
         CrumbListing::Missing => {
             actions.item(MenuItem::disabled("This folder is no longer available."))
         }
@@ -574,7 +574,7 @@ mod tests {
                 &menu(CrumbListing::Loading, root.clone()),
                 ui
             )),
-            ["Loading folder…"]
+            ["Loading Folder…"]
         );
         assert_eq!(
             entry_labels(&crumb_menu_items(

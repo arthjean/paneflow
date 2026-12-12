@@ -346,7 +346,7 @@ fn pin_the_tab_menu_offers_new_branch_in_a_repository_with_a_single_branch(
     };
     assert!(
         offers(&mut rig, ws),
-        "a tab of a repository with only its default branch offers New branch…"
+        "a tab of a repository with only its default branch offers New Branch…"
     );
     rig.act(move |app, _, _| app.workspaces[ws].repo_root = None);
     assert!(

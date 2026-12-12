@@ -302,6 +302,14 @@ impl Workspace {
         &mut self.tabs
     }
 
+    pub(crate) fn surface_is_muted(&self, surface_id: u64, cx: &gpui::App) -> bool {
+        self.muted
+            || self
+                .tabs
+                .iter()
+                .any(|tab| tab.muted && tab.surface_ids(cx).contains(&surface_id))
+    }
+
     pub(crate) fn take_tabs(&mut self) -> Vec<Tab> {
         std::mem::take(&mut self.tabs)
     }
@@ -474,6 +482,7 @@ impl Workspace {
                 unread: self
                     .agent_completion_notification
                     .is_unread_for(&tab.surface_ids(cx)),
+                muted: tab.muted,
                 pull_request: None,
                 dock: None,
             })

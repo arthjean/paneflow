@@ -29,11 +29,55 @@ impl PaneFlowApp {
         }
     }
 
-    pub(crate) fn workspace_is_muted(&self, ws_id: u64) -> bool {
+    pub(crate) fn toggle_tab_muted(
+        &mut self,
+        ws_idx: usize,
+        tab_idx: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab) = self
+            .workspaces
+            .get_mut(ws_idx)
+            .and_then(|ws| ws.tabs_mut().get_mut(tab_idx))
+        else {
+            return;
+        };
+        tab.muted = !tab.muted;
+        self.save_session(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn surface_is_muted(&self, ws_id: u64, surface_id: u64, cx: &App) -> bool {
         self.workspaces
             .iter()
             .find(|ws| ws.id == ws_id)
-            .is_some_and(|ws| ws.muted)
+            .is_some_and(|ws| ws.surface_is_muted(surface_id, cx))
+    }
+
+    pub(crate) fn close_other_workspace_tabs(
+        &mut self,
+        keep: crate::TabKey,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((ws_idx, _)) = keep.resolve(&self.workspaces) else {
+            return;
+        };
+        let others: Vec<crate::TabKey> = self.workspaces[ws_idx]
+            .tabs()
+            .iter()
+            .enumerate()
+            .filter_map(|(tab_idx, _)| crate::TabKey::of(&self.workspaces[ws_idx], tab_idx))
+            .filter(|key| *key != keep)
+            .collect();
+        for key in others {
+            if self.unsaved_dialog.is_some() {
+                break;
+            }
+            if let Some((ws_idx, tab_idx)) = key.resolve(&self.workspaces) {
+                self.close_workspace_tab(ws_idx, tab_idx, window, cx);
+            }
+        }
     }
 
     pub(crate) fn mark_workspace_read(&mut self, ws_idx: usize, cx: &mut Context<Self>) {

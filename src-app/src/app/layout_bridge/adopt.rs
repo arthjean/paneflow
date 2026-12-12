@@ -342,6 +342,7 @@ impl PaneFlowApp {
                 unread: ws
                     .agent_completion_notification
                     .is_unread_for(&tab.surface_ids(cx)),
+                muted: tab.muted,
                 pull_request: self.tab_pull_request(ws, tab).map(|pr| {
                     paneflow_config::schema::PullRequestSession {
                         branch: self.tab_row_branch(ws, tab),
