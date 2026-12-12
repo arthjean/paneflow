@@ -365,6 +365,16 @@ impl PaneFlowApp {
         self.close_pane_through_model(&pane, false, cx);
     }
 
+    fn close_surface_of_finished_program(
+        &mut self,
+        terminal: &Entity<TerminalView>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.session_exit_pending && terminal.read(cx).exit_closes_pane() {
+            self.close_surface_entity_through_model(terminal.entity_id(), cx);
+        }
+    }
+
     pub(crate) fn handle_terminal_event(
         &mut self,
         terminal: Entity<TerminalView>,
@@ -470,6 +480,7 @@ impl PaneFlowApp {
             }
             terminal::TerminalEvent::ChildExited => {
                 self.purge_sessions_for_surface(terminal.read(cx).surface_id(), cx);
+                self.close_surface_of_finished_program(&terminal, cx);
             }
             terminal::TerminalEvent::HostLinkResolved => {
                 self.note_host_link_resolved(&terminal, cx);

@@ -13,7 +13,9 @@ use crate::model::{
 };
 use crate::session::{empty_tab, export_node};
 use crate::tree;
-use crate::undo::{CLOSED_SESSION_GRACE_MS, ClosedPane, ClosedRecord, ClosedTab, UndoHistory};
+use crate::undo::{
+    CLOSED_SESSION_GRACE_MS, ClosedPane, ClosedRecord, ClosedTab, ClosedWorkspace, UndoHistory,
+};
 use crate::{Effect, OpError};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -826,8 +828,19 @@ fn close_surface(s: &mut Scratch, surface: SurfaceId) -> Result<(), OpError> {
 
 fn close_pane(s: &mut Scratch, pane: PaneId, keep_undo: bool) -> Result<(), OpError> {
     let (ws_idx, tab_idx) = s.state.find_pane(pane).ok_or(OpError::NotFound)?;
+    let last_pane = matches!(
+        s.state.workspaces[ws_idx].tabs[tab_idx].root.as_ref(),
+        Some(Node::Pane(only)) if only.id == pane
+    );
+    if last_pane {
+        let undo = if keep_undo {
+            TabUndo::Hold
+        } else {
+            TabUndo::Forget
+        };
+        return remove_tab(s, ws_idx, tab_idx, undo);
+    }
     let ws_id = s.state.workspaces[ws_idx].id;
-    let ws_cwd = s.state.workspaces[ws_idx].cwd.clone();
     let tab = &mut s.state.workspaces[ws_idx].tabs[tab_idx];
     let tab_id = tab.id;
     let worktree = tab.worktree.clone();
@@ -859,22 +872,10 @@ fn close_pane(s: &mut Scratch, pane: PaneId, keep_undo: bool) -> Result<(), OpEr
     if was_focused {
         tab.focused = None;
     }
-    if tab.root.is_some() {
-        if keep_undo {
-            s.focus(focus.or(fallback));
-        } else if was_focused {
-            s.focus(fallback);
-        }
-    } else {
-        let cwd = if keep_undo { None } else { Some(ws_cwd) };
-        let fresh = fresh_pane_in_tab(s, cwd);
-        let fresh_id = fresh.id;
-        s.state.workspaces[ws_idx].tabs[tab_idx].root = Some(Node::Pane(fresh));
-        if keep_undo {
-            s.focus_first_of_shown();
-        } else {
-            s.state.workspaces[ws_idx].tabs[tab_idx].focused = Some(fresh_id);
-        }
+    if keep_undo {
+        s.focus(focus.or(fallback));
+    } else if was_focused {
+        s.focus(fallback);
     }
     if keep_undo {
         let mut kept = removed.clone();
@@ -924,20 +925,58 @@ fn record_close(
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TabUndo {
+    Hold,
+    Fresh,
+    Forget,
+}
+
 fn close_tab(s: &mut Scratch, tab: TabId, keep_sessions: bool) -> Result<(), OpError> {
     let (ws_idx, tab_idx) = s.state.find_tab(tab).ok_or(OpError::NotFound)?;
+    let undo = if keep_sessions {
+        TabUndo::Hold
+    } else {
+        TabUndo::Fresh
+    };
+    remove_tab(s, ws_idx, tab_idx, undo)
+}
+
+fn remove_tab(
+    s: &mut Scratch,
+    ws_idx: usize,
+    tab_idx: usize,
+    undo: TabUndo,
+) -> Result<(), OpError> {
+    let shown = shown_index(&s.state) == Some(ws_idx);
     let ws = &mut s.state.workspaces[ws_idx];
     let ws_id = ws.id;
     let removed = ws.tabs.remove(tab_idx);
-    if ws.tabs.is_empty() {
-        ws.tabs.push(empty_tab(TabId(s.counter.allocate())));
-        ws.active_tab = 0;
-    } else if ws.active_tab >= ws.tabs.len() {
-        ws.active_tab = ws.tabs.len() - 1;
-    } else if ws.active_tab > tab_idx {
-        ws.active_tab -= 1;
-    }
-    if shown_index(&s.state) == Some(ws_idx) {
+    let removed_workspace = if ws.tabs.is_empty() {
+        let emptied = s.state.workspaces.remove(ws_idx);
+        let active_space = s.state.active_space.clone();
+        s.state.active_workspace = active_after_removal(
+            &s.state.workspaces,
+            s.state.active_workspace,
+            ws_idx,
+            active_space.as_ref(),
+        );
+        Some(ClosedWorkspace {
+            index: ws_idx,
+            title: emptied.title,
+            cwd: emptied.cwd,
+            space: emptied.space,
+            extras: emptied.extras,
+        })
+    } else {
+        if ws.active_tab >= ws.tabs.len() {
+            ws.active_tab = ws.tabs.len() - 1;
+        } else if ws.active_tab > tab_idx {
+            ws.active_tab -= 1;
+        }
+        None
+    };
+    if shown {
         s.focus_first_of_shown();
     }
     let Some(root) = removed.root.as_ref() else {
@@ -970,7 +1009,11 @@ fn close_tab(s: &mut Scratch, tab: TabId, keep_sessions: bool) -> Result<(), OpE
             }
         })
         .collect();
-    if !keep_sessions {
+    if undo == TabUndo::Forget {
+        stop_all(s, every);
+        return Ok(());
+    }
+    if undo == TabUndo::Fresh {
         for pane in &mut panes {
             for surface in &mut pane.surfaces {
                 surface.definition.session = None;
@@ -986,8 +1029,9 @@ fn close_tab(s: &mut Scratch, tab: TabId, keep_sessions: bool) -> Result<(), OpE
         worktree: removed.worktree.clone(),
         layout,
         panes,
+        removed_workspace: removed_workspace.map(Box::new),
     });
-    if keep_sessions {
+    if undo == TabUndo::Hold {
         record_close(s, record, held, others);
     } else {
         stop_all(s, every);
@@ -1794,12 +1838,33 @@ fn undo_pane(s: &mut Scratch, record: ClosedPane) -> Result<(), OpError> {
     Ok(())
 }
 
-fn undo_tab(s: &mut Scratch, record: ClosedTab) -> Result<(), OpError> {
-    let ws_idx = s
-        .state
-        .workspace_index(record.workspace)
-        .or_else(|| shown_index(&s.state))
-        .ok_or(OpError::NotFound)?;
+fn undo_tab(s: &mut Scratch, mut record: ClosedTab) -> Result<(), OpError> {
+    let ws_idx = match (
+        s.state.workspace_index(record.workspace),
+        record.removed_workspace.take(),
+    ) {
+        (Some(idx), _) => idx,
+        (None, Some(shell)) => {
+            let idx = shell.index.min(s.state.workspaces.len());
+            s.state.workspaces.insert(
+                idx,
+                Workspace {
+                    id: record.workspace,
+                    title: shell.title,
+                    cwd: shell.cwd,
+                    space: shell.space,
+                    tabs: Vec::new(),
+                    active_tab: 0,
+                    extras: shell.extras,
+                },
+            );
+            if s.state.active_workspace >= idx && s.state.workspaces.len() > 1 {
+                s.state.active_workspace += 1;
+            }
+            idx
+        }
+        (None, None) => shown_index(&s.state).ok_or(OpError::NotFound)?,
+    };
     let ws = &s.state.workspaces[ws_idx];
     if ws.tabs.len() >= MAX_TABS_PER_WORKSPACE {
         return Err(OpError::TabLimit);

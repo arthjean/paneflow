@@ -577,23 +577,13 @@ impl PaneFlowApp {
             return;
         }
         let shown_before = self.active_workspace().map(|workspace| workspace.id);
-        if let Some(dir) = self.workspaces[idx].git_dir.clone() {
-            self.unwatch_git_dir(&dir);
-        }
         let worktrees = self.workspaces[idx].managed_worktrees.clone();
         let sessions = self.workspace_session_ids(idx, cx);
-        let removed_id = self.workspaces[idx].id;
         if !self.close_workspace_through_model(idx, window.is_some(), cx) {
             return;
         }
         self.prune_worktree_states();
         self.spawn_worktree_teardown(worktrees, sessions, cx);
-        if self
-            .renaming_tab
-            .is_some_and(|key| key.workspace_id == removed_id)
-        {
-            self.renaming_tab = None;
-        }
         self.dismiss_transient_surfaces();
         if let Some(window) = window {
             if self.active_workspace().is_some() {

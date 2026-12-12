@@ -7,7 +7,7 @@ use gpui::{
 use crate::agent_launcher::TerminalAgent;
 use crate::agents::notifications::{self as desktop_notifications, DesktopNotification};
 use crate::app::constants::{
-    CLOSED_SESSION_GRACE_MS, TOAST_ENTER_MS, TOAST_EXIT_MS, TOAST_HOLD_MS, TOAST_RADIUS,
+    CLOSED_TAB_TOAST_MS, TOAST_ENTER_MS, TOAST_EXIT_MS, TOAST_HOLD_MS, TOAST_RADIUS,
 };
 use crate::settings::components::{
     floating_shadow, inverse_fill, raised_button, select_menu_surface, surface_edge, with_alpha,
@@ -185,7 +185,7 @@ impl PaneFlowApp {
             cx.notify();
             return;
         }
-        self.push_toast(message, actions, CLOSED_SESSION_GRACE_MS, cx);
+        self.push_toast(message, actions, CLOSED_TAB_TOAST_MS, cx);
     }
 
     pub(crate) fn show_bulk_closed_toast(&mut self, message: String, cx: &mut Context<Self>) {

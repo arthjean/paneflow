@@ -148,21 +148,22 @@ fn a_closed_tab_counts_as_one_record_toward_the_cap() {
         keep_sessions: true,
     });
     assert_eq!(fx.model.undo_history().len(), 1);
-    for name in ["r1", "r2", "r3", "r4"] {
-        fx.split("keep", Direction::Vertical, name);
-        close_kept(&mut fx, name);
+    for index in 1..=31 {
+        let name = format!("r{index}");
+        fx.split("keep", Direction::Vertical, &name);
+        close_kept(&mut fx, &name);
     }
-    assert_eq!(fx.model.undo_history().len(), 5);
-    fx.split("keep", Direction::Vertical, "r5");
+    assert_eq!(fx.model.undo_history().len(), 32);
+    fx.split("keep", Direction::Vertical, "r32");
     let applied = fx.apply(Op::ClosePane {
-        pane: fx.pane_id("r5"),
+        pane: fx.pane_id("r32"),
         keep_undo: true,
     });
     assert_eq!(
         effects(&applied, &fx),
-        ["stop t1", "stop t2", "stop t3", "hold r5"]
+        ["stop t1", "stop t2", "stop t3", "hold r32"]
     );
-    assert_eq!(fx.model.undo_history().len(), 5);
+    assert_eq!(fx.model.undo_history().len(), 32);
 }
 
 #[test]

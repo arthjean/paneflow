@@ -383,6 +383,8 @@ pub struct TerminalView {
     saved_scrollback: Option<String>,
     pump_epoch: u64,
     exit_announced: bool,
+    attach_started_at: std::time::Instant,
+    exit_runtime: Option<std::time::Duration>,
     relaunch_pending: bool,
     recover_on_restore: bool,
     worker_route: Option<crate::terminal::host_link::LaunchRoute>,
@@ -659,6 +661,28 @@ impl TerminalView {
         Self::attach_restored(workspace_id, cwd, None, session, cx)
     }
 
+    pub(crate) fn exit_closes_pane(&self) -> bool {
+        match (self.exit_runtime, self.terminal.exited) {
+            (Some(runtime), Some(code)) => {
+                exit_closes_pane(runtime, code, self.terminal.exit_signal.as_deref())
+            }
+            _ => false,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn record_exit_for_test(
+        &mut self,
+        runtime: std::time::Duration,
+        code: i32,
+        signal: Option<&str>,
+    ) {
+        self.terminal.exited = Some(code);
+        self.terminal.exit_signal = signal.map(str::to_string);
+        self.exit_announced = true;
+        self.exit_runtime = Some(runtime);
+    }
+
     pub(crate) fn surface_id(&self) -> u64 {
         self.launch.surface_id
     }
@@ -922,6 +946,8 @@ impl TerminalView {
             saved_scrollback: None,
             pump_epoch: 0,
             exit_announced: false,
+            attach_started_at: std::time::Instant::now(),
+            exit_runtime: None,
             relaunch_pending: false,
             recover_on_restore: false,
             worker_route: None,
@@ -1341,6 +1367,19 @@ impl TerminalView {
         )
         .detach();
     }
+}
+
+const QUICK_FAILURE_WINDOW: std::time::Duration = std::time::Duration::from_millis(250);
+const STATUS_CONTROL_C_EXIT: i32 = 0xC000_013Au32 as i32;
+const UNKNOWN_EXIT_CODE: i32 = -1;
+
+pub(crate) fn exit_closes_pane(
+    runtime: std::time::Duration,
+    code: i32,
+    signal: Option<&str>,
+) -> bool {
+    let stopped = signal.is_some() || code == STATUS_CONTROL_C_EXIT || code == UNKNOWN_EXIT_CODE;
+    !stopped && (code == 0 || runtime > QUICK_FAILURE_WINDOW)
 }
 
 pub enum TerminalEvent {
@@ -1778,6 +1817,7 @@ fn spawn_event_pump_task(
 
                             if view.terminal.retains_final_view() && !view.exit_announced {
                                 view.exit_announced = true;
+                                view.exit_runtime = Some(view.attach_started_at.elapsed());
                                 cx.emit(TerminalEvent::ChildExited);
                             }
                             if view.terminal.title != old_title {
@@ -2170,6 +2210,37 @@ mod tests {
     use gpui::Entity;
 
     use super::*;
+
+    #[test]
+    fn a_program_closes_its_pane_unless_it_failed_quickly_or_was_stopped() {
+        let quick = std::time::Duration::from_millis(100);
+        let long = std::time::Duration::from_millis(1_000);
+        assert!(
+            exit_closes_pane(long, 1, None),
+            "a long run closes whatever its code"
+        );
+        assert!(exit_closes_pane(quick, 0, None), "a quick success closes");
+        assert!(
+            !exit_closes_pane(quick, 127, None),
+            "a quick failure stays to show why"
+        );
+        assert!(
+            !exit_closes_pane(QUICK_FAILURE_WINDOW, 1, None),
+            "the window is inclusive"
+        );
+        assert!(
+            !exit_closes_pane(long, 0, Some("SIGHUP")),
+            "a signal is a stop"
+        );
+        assert!(
+            !exit_closes_pane(long, STATUS_CONTROL_C_EXIT, None),
+            "a forced host stop on Windows is a stop"
+        );
+        assert!(
+            !exit_closes_pane(long, UNKNOWN_EXIT_CODE, None),
+            "a runtime failure stays"
+        );
+    }
 
     #[test]
     fn a_fork_reuses_the_launch_env_of_its_source_with_the_profile_on_top() {

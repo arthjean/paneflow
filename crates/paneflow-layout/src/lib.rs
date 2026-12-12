@@ -19,8 +19,8 @@ pub use model::{
 pub use ops::{Edge, NewNode, NewPane, NewSurface, NewTab, NewWorkspace, Op, Preset};
 pub use session::{DetachedBounds, DetachedPlacement, Loaded, export, export_node, load};
 pub use undo::{
-    CLOSED_SESSION_GRACE_MS, ClosedPane, ClosedRecord, ClosedTab, HeldSession, MAX_CLOSED_RECORDS,
-    UndoHistory,
+    CLOSED_SESSION_GRACE_MS, ClosedPane, ClosedRecord, ClosedTab, ClosedWorkspace, HeldSession,
+    MAX_CLOSED_RECORDS, UndoHistory,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

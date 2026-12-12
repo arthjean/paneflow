@@ -17,6 +17,8 @@ impl PaneFlowApp {
             .into_iter()
             .map(|ws| (ws.id, ws))
             .collect();
+        let had_workspaces = !previous.is_empty();
+        let mut tabs_removed = false;
         let mut projected = Vec::with_capacity(state.workspaces.len());
         for model_ws in &state.workspaces {
             let known = self
@@ -89,6 +91,7 @@ impl PaneFlowApp {
                 tab.saved_layout = saved;
                 tabs.push(tab);
             }
+            tabs_removed |= !old_tabs.is_empty();
             ws.project_tabs(tabs, model_ws.active_tab);
             projected.push(ws);
         }
@@ -97,6 +100,37 @@ impl PaneFlowApp {
             .active_workspace
             .min(self.workspaces.len().saturating_sub(1));
         self.active_space = state.active_space.clone();
+        let removed: Vec<Workspace> = previous.into_values().collect();
+        if tabs_removed || !removed.is_empty() {
+            self.release_removed_workspaces(removed, had_workspaces, cx);
+        }
+    }
+
+    fn release_removed_workspaces(
+        &mut self,
+        removed: Vec<Workspace>,
+        had_workspaces: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.prune_parked_diff_docks(cx);
+        self.prune_worktree_states();
+        for workspace in &removed {
+            if let Some(dir) = workspace.git_dir.clone() {
+                self.unwatch_git_dir(&dir);
+            }
+            if self
+                .renaming_tab
+                .is_some_and(|key| key.workspace_id == workspace.id)
+            {
+                self.renaming_tab = None;
+            }
+        }
+        if had_workspaces && self.workspaces.is_empty() {
+            let app = cx.weak_entity();
+            cx.defer(move |cx| {
+                let _ = app.update(cx, |app, cx| app.request_quit(cx));
+            });
+        }
     }
 
     fn project_tab_tree(

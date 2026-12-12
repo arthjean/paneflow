@@ -1,13 +1,13 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{HashSet, VecDeque};
 
-use paneflow_config::schema::{LayoutNode, SessionId, TabTitleSource};
+use paneflow_config::schema::{LayoutNode, SessionId, SpaceId, TabTitleSource};
 
 use crate::ids::{PaneId, TabId, WorkspaceId};
-use crate::model::Pane;
+use crate::model::{Pane, WorkspaceExtras};
 
-pub const MAX_CLOSED_RECORDS: usize = 5;
-pub const CLOSED_SESSION_GRACE_MS: u64 = 5_000;
+pub const MAX_CLOSED_RECORDS: usize = 32;
+pub const CLOSED_SESSION_GRACE_MS: u64 = 60_000;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HeldSession {
@@ -33,6 +33,17 @@ pub struct ClosedTab {
     pub worktree: Option<String>,
     pub layout: LayoutNode,
     pub panes: Vec<Pane>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removed_workspace: Option<Box<ClosedWorkspace>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ClosedWorkspace {
+    pub index: usize,
+    pub title: String,
+    pub cwd: String,
+    pub space: Option<SpaceId>,
+    pub extras: WorkspaceExtras,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -63,11 +74,14 @@ impl ClosedRecord {
     }
 
     fn contains_id(&self, id: u64) -> bool {
-        let tab = match self {
-            Self::Pane(_) => None,
-            Self::Tab(record) => Some(record.tab.get()),
+        let owned = match self {
+            Self::Pane(_) => false,
+            Self::Tab(record) => {
+                record.tab.get() == id
+                    || (record.removed_workspace.is_some() && record.workspace.get() == id)
+            }
         };
-        tab == Some(id)
+        owned
             || self.panes().iter().any(|pane| {
                 pane.id.get() == id || pane.surfaces.iter().any(|surface| surface.id.get() == id)
             })

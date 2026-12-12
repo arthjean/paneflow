@@ -11,7 +11,30 @@ use crate::{
     SplitHorizontally, SplitVertically, ToggleZoom, UndoClosePane,
 };
 
-pub(super) const PINS: usize = 30 + if cfg!(unix) { 3 } else { 0 };
+pub(super) const PINS: usize = 34 + if cfg!(unix) { 3 } else { 0 };
+
+fn open_second_tab(rig: &mut Rig<'_>) {
+    rig.act(|app, window, cx| {
+        app.open_tab_with_surface(
+            0,
+            "second".into(),
+            TerminalSurfaceProfile::Normal,
+            SurfaceLaunch::default(),
+            window,
+            cx,
+        )
+    });
+}
+
+fn finish_program(rig: &mut Rig<'_>, name: &str, runtime_ms: u64, code: i32) {
+    let terminal = rig.terminal(name);
+    rig.act(|_, _, cx| {
+        terminal.update(cx, |view, cx| {
+            view.record_exit_for_test(std::time::Duration::from_millis(runtime_ms), code, None);
+            cx.emit(crate::terminal::TerminalEvent::ChildExited);
+        });
+    });
+}
 
 fn split_v(rig: &mut Rig<'_>) {
     rig.act(|app, window, cx| app.handle_split_v(&SplitVertically, window, cx));
@@ -526,15 +549,91 @@ fn pin_close_by_key_holds_the_session_and_focuses_the_previous_sibling(cx: &mut 
 
 #[gpui::test]
 #[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
-fn pin_closing_the_last_pane_by_key_gives_the_tab_a_fresh_pane(cx: &mut TestAppContext) {
+fn pin_closing_the_last_pane_by_key_closes_its_tab_and_undo_reopens_it(cx: &mut TestAppContext) {
+    let mut rig = Rig::mount(cx);
+    rig.workspace("alpha");
+    open_second_tab(&mut rig);
+    assert_eq!(rig.tabs(0), ["=a", "*second=b"]);
+    rig.focus("b");
+    rig.requests();
+    rig.act(|app, window, cx| app.handle_close_pane(&ClosePane, window, cx));
+    assert_eq!(rig.tabs(0), ["*=a"]);
+    assert_eq!(rig.focused().as_deref(), Some("a"));
+    assert_eq!(rig.requests(), ["hold b"]);
+    rig.act(|app, window, cx| app.handle_undo_close_pane(&UndoClosePane, window, cx));
+    assert_eq!(rig.tabs(0), ["=a", "*second=b"]);
+    assert_eq!(rig.requests(), ["reattach b"]);
+}
+
+#[gpui::test]
+#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
+fn pin_closing_the_last_pane_of_a_workspace_removes_it_and_shows_the_next_one(
+    cx: &mut TestAppContext,
+) {
+    let mut rig = Rig::mount(cx);
+    rig.workspace("alpha");
+    rig.workspace("beta");
+    rig.workspace("gamma");
+    rig.act(|app, window, cx| app.select_workspace(1, window, cx));
+    rig.focus("b");
+    rig.requests();
+    rig.act(|app, window, cx| app.handle_close_pane(&ClosePane, window, cx));
+    assert_eq!(rig.workspaces(), ["alpha", "*gamma"]);
+    assert_eq!(rig.focused().as_deref(), Some("c"));
+    assert_eq!(rig.requests(), ["hold b"]);
+    rig.act(|app, window, cx| app.handle_undo_close_pane(&UndoClosePane, window, cx));
+    assert_eq!(rig.workspaces(), ["alpha", "*beta", "gamma"]);
+    assert_eq!(rig.shape(1, 0), "b");
+    assert_eq!(rig.requests(), ["reattach b"]);
+}
+
+#[gpui::test]
+#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
+fn pin_a_program_that_ends_after_the_quick_failure_window_closes_its_pane_for_good(
+    cx: &mut TestAppContext,
+) {
     let mut rig = Rig::mount(cx);
     rig.workspace("alpha");
     rig.focus("a");
+    split_v(&mut rig);
     rig.requests();
-    rig.act(|app, window, cx| app.handle_close_pane(&ClosePane, window, cx));
+    finish_program(&mut rig, "b", 1_000, 1);
+    assert_eq!(rig.shape(0, 0), "a");
+    assert_eq!(rig.requests(), ["stop b"]);
+    rig.act(|app, window, cx| app.handle_undo_close_pane(&UndoClosePane, window, cx));
+    assert_eq!(rig.shape(0, 0), "a");
+    assert_eq!(rig.toasts(), ["No closed pane to restore"]);
+}
+
+#[gpui::test]
+#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
+fn pin_a_program_that_fails_within_the_quick_failure_window_keeps_its_pane(
+    cx: &mut TestAppContext,
+) {
+    let mut rig = Rig::mount(cx);
+    rig.workspace("alpha");
+    rig.focus("a");
+    split_v(&mut rig);
+    rig.requests();
+    finish_program(&mut rig, "b", 100, 127);
+    assert_eq!(rig.shape(0, 0), "V(0.500 a, 0.500 b)");
+    assert!(rig.requests().is_empty());
+    finish_program(&mut rig, "a", 100, 0);
     assert_eq!(rig.shape(0, 0), "b");
-    assert_eq!(rig.focused().as_deref(), Some("b"));
-    assert_eq!(rig.requests(), ["create b", "hold a"]);
+}
+
+#[gpui::test]
+#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
+fn pin_a_program_that_ends_in_the_last_pane_of_a_workspace_removes_the_workspace(
+    cx: &mut TestAppContext,
+) {
+    let mut rig = Rig::mount(cx);
+    rig.workspace("alpha");
+    rig.workspace("beta");
+    rig.requests();
+    finish_program(&mut rig, "b", 5_000, 0);
+    assert_eq!(rig.workspaces(), ["*alpha"]);
+    assert_eq!(rig.requests(), ["stop b"]);
 }
 
 #[gpui::test]
@@ -601,12 +700,13 @@ fn pin_closing_a_pane_from_its_header_stops_the_session_and_records_nothing(
 
 #[gpui::test]
 #[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
-fn pin_removing_the_last_pane_of_a_tab_spawns_a_fresh_one(cx: &mut TestAppContext) {
+fn pin_removing_the_last_pane_of_a_tab_closes_the_tab(cx: &mut TestAppContext) {
     let mut rig = Rig::mount(cx);
     rig.workspace("alpha");
+    open_second_tab(&mut rig);
     rig.requests();
-    let pane = rig.pane("a");
-    let terminal = rig.terminal("a");
+    let pane = rig.pane("b");
+    let terminal = rig.terminal("b");
     rig.act(|app, _, cx| {
         app.perform_close(
             crate::app::close_policy::CloseTarget::Surface { pane, terminal },
@@ -615,8 +715,8 @@ fn pin_removing_the_last_pane_of_a_tab_spawns_a_fresh_one(cx: &mut TestAppContex
             cx,
         );
     });
-    assert_eq!(rig.shape(0, 0), "b");
-    assert_eq!(rig.requests(), ["stop a", "create b"]);
+    assert_eq!(rig.tabs(0), ["*=a"]);
+    assert_eq!(rig.requests(), ["stop b"]);
 }
 
 #[gpui::test]
@@ -639,16 +739,7 @@ fn pin_closing_a_surface_stops_it_and_keeps_its_neighbour(cx: &mut TestAppContex
 fn pin_closing_a_tab_holds_one_surface_per_pane_and_shows_the_neighbour(cx: &mut TestAppContext) {
     let mut rig = Rig::mount(cx);
     rig.workspace("alpha");
-    rig.act(|app, window, cx| {
-        app.open_tab_with_surface(
-            0,
-            "second".into(),
-            TerminalSurfaceProfile::Normal,
-            SurfaceLaunch::default(),
-            window,
-            cx,
-        )
-    });
+    open_second_tab(&mut rig);
     split_v(&mut rig);
     rig.emit("c", PaneEvent::NewTab);
     assert_eq!(rig.tabs(0), ["=a", "*second=V(0.500 b, 0.500 c+d*)"]);
@@ -731,12 +822,14 @@ fn pin_undo_after_the_hold_spawns_a_fresh_terminal(cx: &mut TestAppContext) {
 
 #[gpui::test]
 #[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
-fn pin_a_sixth_closed_pane_evicts_the_oldest_record_and_stops_its_session(cx: &mut TestAppContext) {
+fn pin_a_thirty_third_closed_pane_evicts_the_oldest_record_and_stops_its_session(
+    cx: &mut TestAppContext,
+) {
     let mut rig = Rig::mount(cx);
     rig.workspace("alpha");
     rig.focus("a");
     let mut closed = Vec::new();
-    for _ in 0..6 {
+    for _ in 0..33 {
         rig.focus("a");
         split_v(&mut rig);
         let name = rig.focused().expect("the new pane is focused");
@@ -744,7 +837,7 @@ fn pin_a_sixth_closed_pane_evicts_the_oldest_record_and_stops_its_session(cx: &m
         closed.push(name);
     }
     let requests = rig.requests();
-    let last = &closed[5];
+    let last = &closed[32];
     let oldest = &closed[0];
     assert_eq!(
         requests[requests.len() - 2..],

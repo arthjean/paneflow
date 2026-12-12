@@ -33,7 +33,14 @@ Each line gives the gesture and the result it must give. A difference from
   freed space equally, focus goes to the previous sibling (the next one when
   the first pane closes), the shown session is held for undo, and the other
   surfaces of the pane stop.
-- [ ] Close the last pane of a tab: the tab keeps one fresh shell.
+- [ ] Close the last pane of a tab: the tab closes and the tab to its right is
+  shown (the new last tab when it was the last). Closing the last tab of a
+  workspace removes the workspace and shows the next one; removing the last
+  workspace closes the window, as its close button does.
+- [ ] A program that ends in a pane closes its surface, with no undo record,
+  and the same cascade follows. A program that fails within 250 ms keeps its
+  pane, with its exit shown, and so does one stopped by a signal or a forced
+  host stop.
 - [ ] Close a zoomed pane: zoom ends and the first pane takes focus.
 - [ ] The close button of a pane header: the session stops, no undo record.
 - [ ] The close button of a surface tab in a pane: that surface stops, its
@@ -50,8 +57,10 @@ Each line gives the gesture and the result it must give. A difference from
 - [ ] `undo_close_pane` within the hold: the pane comes back next to the first
   pane with its live session.
 - [ ] `undo_close_pane` after the hold expired: a fresh shell opens instead.
-- [ ] Close six panes, then undo six times: only five come back, the oldest
-  record was evicted and its session stopped.
+- [ ] The hold lasts 60 seconds. Close 33 panes, then undo 33 times: only 32
+  come back, the oldest record was evicted and its session stopped.
+- [ ] Undo the close of the last pane of a workspace: the workspace comes back
+  at its place with its tab.
 - [ ] Undo a closed tab: the tab comes back with its layout.
 - [ ] Undo a pane whose session is already shown in another view: a fresh shell
   opens and a toast says so.

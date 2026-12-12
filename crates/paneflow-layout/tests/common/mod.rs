@@ -91,6 +91,25 @@ impl Fixture {
         id
     }
 
+    pub fn empty_workspace(&mut self, title: &str) -> WorkspaceId {
+        let id = WorkspaceId(self.model.reserve());
+        self.apply(Op::CreateWorkspace {
+            workspace: NewWorkspace {
+                id,
+                title: title.to_string(),
+                cwd: format!("/work/{title}"),
+                space: None,
+                durable_id: None,
+                custom_buttons: Vec::new(),
+                managed_worktrees: Vec::new(),
+                tabs: Vec::new(),
+                active_tab: 0,
+            },
+            select: true,
+        });
+        id
+    }
+
     pub fn tab(&mut self, workspace: WorkspaceId, title: &str, first: &str) -> TabId {
         let pane = self.pane(&[first]);
         let tab = TabId(self.model.reserve());

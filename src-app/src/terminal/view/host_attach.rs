@@ -90,6 +90,9 @@ impl TerminalView {
         cx: &mut Context<Self>,
     ) {
         self.session_intent = intent;
+        self.attach_started_at = std::time::Instant::now();
+        self.exit_announced = false;
+        self.exit_runtime = None;
         self.attach_epoch = self.attach_epoch.wrapping_add(1);
         let epoch = self.attach_epoch;
         let ghostty = self.terminal.ghostty_session();
