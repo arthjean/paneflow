@@ -49,7 +49,7 @@
     {
       "id": "EP-006",
       "title": "Upstream: goose reports its resume command",
-      "status": "TODO",
+      "status": "BLOCKED",
       "priority": "P1",
       "stories_total": 3,
       "stories_done": 0
@@ -205,12 +205,12 @@
       "id": "US-011",
       "title": "Draft the upstream issue",
       "epic": "EP-006",
-      "status": "TODO",
+      "status": "IN_REVIEW",
       "priority": "P1",
       "blocked_by": [
         "US-010"
       ],
-      "started_at": null,
+      "started_at": "2026-12-11",
       "completed_at": null,
       "reviewed_at": null
     },
@@ -218,27 +218,29 @@
       "id": "US-012",
       "title": "Open the pull request once the issue is Ready",
       "epic": "EP-006",
-      "status": "TODO",
+      "status": "BLOCKED",
       "priority": "P1",
       "blocked_by": [
         "US-011"
       ],
       "started_at": null,
       "completed_at": null,
-      "reviewed_at": null
+      "reviewed_at": null,
+      "blocked_reason": "aaif-goose/goose#14211 is open but not on the Goose Issues board yet (no project item, no label); resume when it reaches Ready and Arthur asks for the pull request."
     },
     {
       "id": "US-013",
       "title": "Record the goose release that emits OSC 7577",
       "epic": "EP-006",
-      "status": "TODO",
+      "status": "BLOCKED",
       "priority": "P2",
       "blocked_by": [
         "US-012"
       ],
       "started_at": null,
       "completed_at": null,
-      "reviewed_at": null
+      "reviewed_at": null,
+      "blocked_reason": "No upstream pull request exists yet: #14211 is awaiting triage (US-012 blocked)."
     },
     {
       "id": "US-014",
