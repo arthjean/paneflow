@@ -21,11 +21,6 @@ pub enum SessionsCommand {
         #[arg(help = "Session id as the worker publishes it")]
         session: String,
     },
-    #[command(about = "Lower the unread flag the worker raised on one or more finished sessions")]
-    Ack {
-        #[arg(help = "Session ids as the worker publishes them", required = true)]
-        sessions: Vec<String>,
-    },
 }
 
 pub fn run(
@@ -36,7 +31,6 @@ pub fn run(
     let endpoint = endpoint()?;
     match command {
         Some(SessionsCommand::Resume { session }) => resume(&endpoint, &session),
-        Some(SessionsCommand::Ack { sessions }) => ack(&endpoint, &sessions, json_out),
         None if follow => stream(&endpoint, json_out),
         None => list(&endpoint, json_out),
     }
@@ -89,21 +83,6 @@ fn resume(endpoint: &Path, session: &str) -> Result<i32, CliError> {
         "the worker advertises {CAPABILITY_SESSION_RUNTIME_RESUME} but this CLI cannot drive it yet \
          (session {session})"
     )))
-}
-
-fn ack(endpoint: &Path, sessions: &[String], json_out: bool) -> Result<i32, CliError> {
-    let mut controller = connect(endpoint)?;
-    let answered = controller.acknowledge(sessions).map_err(cli_error)?;
-    if json_out {
-        print_line(&answered)?;
-    } else {
-        let lowered = answered["acknowledged"]
-            .as_array()
-            .map(Vec::len)
-            .unwrap_or_default();
-        println!("acknowledged {lowered} session(s)");
-    }
-    Ok(EXIT_OK)
 }
 
 fn stream(endpoint: &Path, json_out: bool) -> Result<i32, CliError> {
@@ -163,16 +142,11 @@ fn human_event(value: &Value) -> String {
     let status = value["status"].as_str().unwrap_or("idle");
     let source = value["activity_source"].as_str().unwrap_or("none");
     let runtime = value["runtime_id"].as_str().unwrap_or("-");
-    let unread = if value["unread"].as_bool().unwrap_or_default() {
-        " unread"
-    } else {
-        ""
-    };
     let notify = value["notify"]["kind"]
         .as_str()
         .map(|kind| format!(" notify:{kind}"))
         .unwrap_or_default();
-    format!("{session}  {status:<9} {source:<7} {runtime}{unread}{notify}")
+    format!("{session}  {status:<9} {source:<7} {runtime}{notify}")
 }
 
 #[cfg(test)]
@@ -225,14 +199,12 @@ mod tests {
             "status": "idle",
             "activity_source": "declared",
             "runtime_id": "com.anthropic.claude-code",
-            "unread": true,
             "notify": {"kind": "finished"},
         }));
         assert!(line.contains("01JABC"));
         assert!(line.contains("idle"));
         assert!(line.contains("declared"));
         assert!(line.contains("com.anthropic.claude-code"));
-        assert!(line.contains("unread"));
         assert!(line.contains("notify:finished"));
     }
 }

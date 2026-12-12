@@ -8,9 +8,7 @@ use paneflow_host::protocol::{ClientHello, METHOD_AGENT_EVENT};
 use paneflow_host::{HostClient, SessionSummary};
 use paneflow_ipc_client::host_control::ControlConnectError;
 use paneflow_serve::controller::{Controller, ControllerError, FollowFrame, FollowSession};
-use paneflow_serve::protocol::{
-    CAPABILITY_AGENT_UNREAD, CAPABILITY_SESSION_RUNTIME_RESUME, WORKER_PROTOCOL_VERSION,
-};
+use paneflow_serve::protocol::{CAPABILITY_SESSION_RUNTIME_RESUME, WORKER_PROTOCOL_VERSION};
 use serde_json::{Value, json};
 
 const CONFORMANCE: &str = include_str!("../../../protocol/controller-conformance-v1.json");
@@ -103,7 +101,6 @@ fn assert_projection_fields(value: &Value) {
     for field in [
         "status",
         "activity_source",
-        "unread",
         "updated_at_ms",
         "runtime_id",
         "foreground_runtime_id",
@@ -163,13 +160,6 @@ fn the_cli_controller_passes_every_listed_conformance_case() {
         &session,
         generation,
     ));
-    ran.push(case_unread_raised_and_acknowledged(
-        &mut owner,
-        &mut stream,
-        &worker_endpoint,
-        &session,
-        generation,
-    ));
 
     worker.stop();
     ran.push(case_reconnect_without_duplicate_rows(
@@ -197,10 +187,10 @@ fn case_bootstrap_capabilities(bootstrap: &paneflow_serve::Bootstrap) -> String 
     );
     assert_eq!(bootstrap.identity.protocol, WORKER_PROTOCOL_VERSION);
     assert!(
-        bootstrap
+        !bootstrap
             .identity
             .capabilities
-            .contains(&CAPABILITY_AGENT_UNREAD.to_string())
+            .contains(&"agent.unread".to_string())
     );
     "bootstrap_capabilities".to_string()
 }
@@ -216,7 +206,7 @@ fn case_session_projection_fields(
     assert_projection_fields(known);
     assert_eq!(known["status"], "idle");
     assert_eq!(known["activity_source"], "none");
-    assert_eq!(known["unread"], false);
+    assert!(known.get("unread").is_none(), "{known}");
 
     owner
         .call(
@@ -250,76 +240,12 @@ fn case_session_projection_fields(
     assert_eq!(event["activity_source"], "declared");
     assert_eq!(event["agent"]["state"], "thinking");
     assert_eq!(event["runtime_id"], "com.anthropic.claude-code");
-    assert_eq!(event["unread"], false);
+    assert!(event.get("unread").is_none(), "{event}");
     assert!(
         event["updated_at_ms"].as_u64().is_some_and(|at| at > 0),
         "recency is published so a Controller never reads local files: {event}"
     );
     "session_projection_fields".to_string()
-}
-
-fn case_unread_raised_and_acknowledged(
-    owner: &mut HostClient,
-    stream: &mut FollowSession,
-    worker_endpoint: &Path,
-    session: &paneflow_config::schema::SessionId,
-    generation: paneflow_config::schema::SessionGeneration,
-) -> String {
-    owner
-        .call(
-            METHOD_AGENT_EVENT,
-            json!({
-                "session": session,
-                "kind": "ai.stop",
-                "tool": "claude",
-                "emitted_at_ms": 1_100,
-                "runtime_generation": generation,
-                "hook_payload": {"hook_event_name": "Stop", "last_result": "2 files changed"},
-            }),
-        )
-        .expect("the core accepts the stop hook");
-    owner
-        .input(session, generation, declare_command("done").as_bytes())
-        .expect("the completion reaches the core-owned PTY");
-    let settled = next_event_with_status(stream, "idle");
-    assert_eq!(settled["notify"]["kind"], "finished");
-    assert_eq!(
-        settled["notify"]["body"], "Done",
-        "a done without msg names the state, never a hook's last result"
-    );
-    assert_eq!(
-        settled["unread"], true,
-        "a finished notification raises unread on the session it settles: {settled}"
-    );
-
-    let mut controller =
-        Controller::connect(worker_endpoint).expect("a second Controller connects");
-    let snapshot = controller.snapshot().expect("agent.snapshot answers");
-    assert_eq!(
-        row(&snapshot.sessions, &session.to_string())["unread"],
-        true,
-        "every Controller sees the same attention queue"
-    );
-
-    let answered = controller
-        .acknowledge(&[session.to_string()])
-        .expect("agent.acknowledge answers");
-    assert_eq!(
-        answered["acknowledged"],
-        json!([session.to_string()]),
-        "the worker reports which sessions it lowered: {answered}"
-    );
-
-    let lowered = next_event(stream);
-    assert_eq!(lowered["session"], session.to_string());
-    assert_eq!(
-        lowered["unread"], false,
-        "the lowered row reaches every follower: {lowered}"
-    );
-
-    let after = controller.snapshot().expect("agent.snapshot answers again");
-    assert_eq!(row(&after.sessions, &session.to_string())["unread"], false);
-    "unread_raised_and_acknowledged".to_string()
 }
 
 fn case_capability_gate_refuses_resume(worker_endpoint: &Path) -> String {

@@ -767,18 +767,6 @@ impl PaneFlowApp {
             workspace.sidebar_expanded = !ws_session.sidebar_collapsed;
             workspace.muted = ws_session.muted;
             workspace.set_space(ws_session.space.clone());
-            let unread_surfaces: Vec<u64> = ws_session
-                .tabs
-                .iter()
-                .zip(workspace.tabs())
-                .filter(|(tab_session, _)| tab_session.unread)
-                .flat_map(|(_, tab)| tab.surface_ids(cx))
-                .collect();
-            for surface_id in unread_surfaces {
-                workspace
-                    .agent_completion_notification
-                    .record_finished(false, Some(surface_id));
-            }
             workspace.managed_worktrees = ws_session
                 .managed_worktrees
                 .iter()
@@ -3076,7 +3064,6 @@ mod tests {
                     layout: _,
                     worktree: _,
                     worktree_raw: _,
-                    unread: _,
                     muted: _,
                     pull_request: _,
                     dock,

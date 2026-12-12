@@ -303,11 +303,7 @@ impl PaneFlowApp {
         self.layout.resync_recorded(state);
     }
 
-    fn live_extras(
-        &self,
-        ws: &crate::workspace::Workspace,
-        cx: &App,
-    ) -> (WorkspaceExtras, Vec<TabExtras>) {
+    fn live_extras(&self, ws: &crate::workspace::Workspace) -> (WorkspaceExtras, Vec<TabExtras>) {
         let workspace = WorkspaceExtras {
             durable_id: Some(ws.durable_id.clone()),
             legacy_layout: None,
@@ -338,9 +334,6 @@ impl PaneFlowApp {
                     .as_deref()
                     .filter(|path| path.to_str().is_none())
                     .map(crate::runtime_paths::path_to_raw),
-                unread: ws
-                    .agent_completion_notification
-                    .is_unread_for(&tab.surface_ids(cx)),
                 muted: tab.muted,
                 pull_request: self.tab_pull_request(ws, tab).map(|pr| {
                     paneflow_config::schema::PullRequestSession {
@@ -359,7 +352,7 @@ impl PaneFlowApp {
         let extras: Vec<(WorkspaceExtras, Vec<TabExtras>)> = self
             .workspaces
             .iter()
-            .map(|ws| self.live_extras(ws, cx))
+            .map(|ws| self.live_extras(ws))
             .collect();
         let mut bridge = std::mem::take(&mut self.layout);
         let state = State {

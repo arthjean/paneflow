@@ -38,69 +38,6 @@ pub fn next_workspace_id_in(space: Option<&paneflow_config::schema::SpaceId>) ->
     id
 }
 
-#[derive(Debug, Default)]
-pub(crate) struct AgentCompletionNotification {
-    unread: std::collections::HashSet<Option<u64>>,
-}
-
-impl AgentCompletionNotification {
-    pub(crate) fn record_finished(&mut self, seen: bool, surface_id: Option<u64>) {
-        if seen {
-            self.unread.remove(&surface_id);
-        } else {
-            self.unread.insert(surface_id);
-        }
-    }
-
-    pub(crate) fn acknowledge(
-        &mut self,
-        seen: &std::collections::HashSet<u64>,
-        live: &std::collections::HashSet<u64>,
-    ) {
-        self.unread
-            .retain(|key| key.is_some_and(|id| live.contains(&id) && !seen.contains(&id)));
-    }
-
-    pub(crate) fn is_unread(&self) -> bool {
-        !self.unread.is_empty()
-    }
-
-    pub(crate) fn unread_results(&self) -> impl Iterator<Item = Option<u64>> + '_ {
-        self.unread.iter().copied()
-    }
-
-    pub(crate) fn is_unread_for(&self, surfaces: &std::collections::HashSet<u64>) -> bool {
-        self.unread_count_for(surfaces) > 0
-    }
-
-    pub(crate) fn is_unread_surface(&self, surface_id: u64) -> bool {
-        self.unread.contains(&Some(surface_id))
-    }
-
-    pub(crate) fn unread_count(&self) -> usize {
-        self.unread.len()
-    }
-
-    pub(crate) fn unread_count_for(&self, surfaces: &std::collections::HashSet<u64>) -> usize {
-        self.unread
-            .iter()
-            .filter(|key| key.is_some_and(|id| surfaces.contains(&id)))
-            .count()
-    }
-
-    pub(crate) fn clear(&mut self) {
-        self.unread.clear();
-    }
-
-    fn take_surfaces(&mut self, surfaces: &std::collections::HashSet<u64>) -> Self {
-        let (moved, kept) = std::mem::take(&mut self.unread)
-            .into_iter()
-            .partition(|key| key.is_some_and(|id| surfaces.contains(&id)));
-        self.unread = kept;
-        Self { unread: moved }
-    }
-}
-
 pub struct Workspace {
     pub id: u64,
     pub durable_id: paneflow_config::schema::WorkspaceId,
@@ -119,7 +56,6 @@ pub struct Workspace {
     pub port_scan_pending: bool,
     pub service_labels: std::collections::HashMap<u16, crate::terminal::ServiceInfo>,
     pub agent_sessions: std::collections::HashMap<u32, AgentSession>,
-    pub(crate) agent_completion_notification: AgentCompletionNotification,
     pub detected_agents: std::collections::HashSet<String>,
     pub custom_buttons: Vec<ButtonCommand>,
     pub files_expanded: Vec<std::path::PathBuf>,
@@ -219,7 +155,6 @@ impl Workspace {
             port_scan_pending: false,
             service_labels: std::collections::HashMap::new(),
             agent_sessions: std::collections::HashMap::new(),
-            agent_completion_notification: AgentCompletionNotification::default(),
             detected_agents: std::collections::HashSet::new(),
             custom_buttons: Vec::new(),
             files_expanded: Vec::new(),
@@ -480,9 +415,6 @@ impl Workspace {
                     .as_deref()
                     .filter(|path| path.to_str().is_none())
                     .map(crate::runtime_paths::path_to_raw),
-                unread: self
-                    .agent_completion_notification
-                    .is_unread_for(&tab.surface_ids(cx)),
                 muted: tab.muted,
                 pull_request: None,
                 dock: None,
@@ -508,10 +440,6 @@ impl Workspace {
                 crate::ai_types::insert_session_for_surface(&mut dest.agent_sessions, key, session);
             }
         }
-        let moved = self.agent_completion_notification.take_surfaces(surfaces);
-        dest.agent_completion_notification
-            .unread
-            .extend(moved.unread);
     }
 
     pub fn propagate_config(&self, config: &paneflow_config::schema::PaneFlowConfig, cx: &mut App) {
@@ -551,7 +479,7 @@ mod tests {
 
     use std::collections::HashSet;
 
-    use super::{AgentCompletionNotification, MAX_TABS_PER_WORKSPACE, Tab, Workspace};
+    use super::{MAX_TABS_PER_WORKSPACE, Tab, Workspace};
     use crate::layout::LayoutTree;
     use crate::terminal::TerminalView;
 
@@ -611,9 +539,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_moved_tab_takes_its_agent_rows_and_unread_marks_to_the_destination(
-        cx: &mut TestAppContext,
-    ) {
+    fn a_moved_tab_takes_its_agent_rows_to_the_destination(cx: &mut TestAppContext) {
         use crate::agent_launcher::TerminalAgent;
         use crate::ai_types::{AgentSession, AgentState};
 
@@ -627,12 +553,6 @@ mod tests {
         };
         source.agent_sessions.insert(4242, agent(7));
         source.agent_sessions.insert(5151, agent(8));
-        source
-            .agent_completion_notification
-            .record_finished(false, Some(7));
-        source
-            .agent_completion_notification
-            .record_finished(false, Some(8));
         dest.agent_sessions.insert(4242, agent(9));
 
         source.hand_surfaces_to(&mut dest, &HashSet::from([7]));
@@ -652,20 +572,6 @@ mod tests {
                 .collect::<HashSet<_>>(),
             HashSet::from([7, 9]),
             "a key already held by another surface never overwrites that row"
-        );
-        assert!(
-            dest.agent_completion_notification
-                .is_unread_for(&HashSet::from([7]))
-        );
-        assert!(
-            !source
-                .agent_completion_notification
-                .is_unread_for(&HashSet::from([7]))
-        );
-        assert!(
-            source
-                .agent_completion_notification
-                .is_unread_for(&HashSet::from([8]))
         );
     }
 
@@ -839,63 +745,5 @@ mod tests {
 
         assert!(ws.open_tab(Tab::new("back", None)));
         assert!(ws.sidebar_open(), "the first new tab unfolds it again");
-    }
-
-    #[test]
-    fn agent_completion_is_unread_only_while_the_surface_is_not_seen() {
-        let mut notification = AgentCompletionNotification::default();
-        assert!(!notification.is_unread());
-
-        notification.record_finished(false, Some(7));
-        assert!(notification.is_unread());
-
-        notification.record_finished(true, Some(7));
-        assert!(!notification.is_unread());
-
-        notification.record_finished(false, Some(7));
-        notification.acknowledge(&HashSet::from([7]), &HashSet::from([7]));
-        assert!(!notification.is_unread());
-    }
-
-    #[test]
-    fn a_completion_is_claimed_by_the_tab_that_owns_its_surface() {
-        let mut notification = AgentCompletionNotification::default();
-        notification.record_finished(false, Some(7));
-
-        let owning_tab = HashSet::from([7u64]);
-        let sibling_tab = HashSet::from([8u64]);
-        let both = HashSet::from([7u64, 8]);
-        assert!(notification.is_unread_for(&owning_tab));
-        assert!(!notification.is_unread_for(&sibling_tab));
-        assert!(!notification.unread_results().any(|key| key.is_none()));
-
-        notification.acknowledge(&sibling_tab, &both);
-        assert!(notification.is_unread_for(&owning_tab));
-
-        notification.acknowledge(&owning_tab, &both);
-        assert!(!notification.is_unread());
-    }
-
-    #[test]
-    fn an_unattributed_completion_stays_on_the_folder_row() {
-        let mut notification = AgentCompletionNotification::default();
-        notification.record_finished(false, None);
-
-        assert_eq!(notification.unread_results().collect::<Vec<_>>(), [None]);
-        assert!(notification.is_unread());
-        assert!(!notification.is_unread_for(&HashSet::from([7u64])));
-
-        notification.acknowledge(&HashSet::from([7u64]), &HashSet::from([7u64]));
-        assert!(!notification.is_unread());
-    }
-
-    #[test]
-    fn a_mark_left_by_a_closed_tab_is_retired_rather_than_stranded() {
-        let mut notification = AgentCompletionNotification::default();
-        notification.record_finished(false, Some(7));
-
-        let live = HashSet::from([8u64]);
-        notification.acknowledge(&live, &live);
-        assert!(!notification.is_unread());
     }
 }

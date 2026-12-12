@@ -307,7 +307,6 @@ pub fn worker_declarations() -> Vec<Descriptor> {
         Descriptor::of::<worker::Snapshot>(),
         Descriptor::of::<worker::Follow>(),
         Descriptor::of::<worker::ActivityLogMethod>(),
-        Descriptor::of::<worker::Acknowledge>(),
         Descriptor::of::<worker::UsageSnapshotMethod>(),
         Descriptor::of::<worker::UsageRefresh>(),
         Descriptor::of::<worker::UsageImport>(),

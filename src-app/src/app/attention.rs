@@ -79,6 +79,7 @@ impl SpaceAttention {
 pub(crate) fn space_attention(
     workspaces: &[Workspace],
     items: &[AttentionItem],
+    done_panes: &[usize],
 ) -> HashMap<Option<SpaceId>, SpaceAttention> {
     let mut spaces: HashMap<Option<SpaceId>, SpaceAttention> = HashMap::new();
     for item in items {
@@ -92,9 +93,8 @@ pub(crate) fn space_attention(
             counts.input += 1;
         }
     }
-    for workspace in workspaces.iter().filter(|workspace| !workspace.muted) {
-        let finished = workspace.agent_completion_notification.unread_count();
-        if finished > 0 {
+    for (workspace, &finished) in workspaces.iter().zip(done_panes) {
+        if !workspace.muted && finished > 0 {
             spaces.entry(workspace.space.clone()).or_default().finished += finished;
         }
     }
@@ -106,7 +106,12 @@ impl PaneFlowApp {
         &self,
         cx: &Context<Self>,
     ) -> HashMap<Option<SpaceId>, SpaceAttention> {
-        space_attention(&self.workspaces, &self.attention_items(cx))
+        let done_panes: Vec<usize> = self
+            .workspaces
+            .iter()
+            .map(|workspace| crate::pane_state::unseen_done_surfaces(workspace, cx).len())
+            .collect();
+        space_attention(&self.workspaces, &self.attention_items(cx), &done_panes)
     }
 
     pub(crate) fn attention_items(&self, cx: &Context<Self>) -> Vec<AttentionItem> {
@@ -262,18 +267,12 @@ mod tests {
 
     #[test]
     fn each_space_counts_its_waiting_failed_and_unseen_finished_agents() {
-        let mut workspaces = vec![
+        let workspaces = vec![
             workspace(1, None),
             workspace(2, Some(space(1))),
             workspace(3, Some(space(1))),
             workspace(4, Some(space(2))),
         ];
-        workspaces[2]
-            .agent_completion_notification
-            .record_finished(false, Some(30));
-        workspaces[3]
-            .agent_completion_notification
-            .record_finished(false, Some(40));
         let items = vec![
             located(Some(1), false),
             located(Some(2), true),
@@ -281,7 +280,7 @@ mod tests {
             located(None, false),
         ];
 
-        let counts = space_attention(&workspaces, &items);
+        let counts = space_attention(&workspaces, &items, &[0, 0, 1, 1]);
 
         let work = counts[&Some(space(1))];
         assert_eq!(
@@ -362,11 +361,8 @@ mod tests {
     fn a_finish_in_a_muted_workspace_does_not_count() {
         let mut workspaces = vec![workspace(1, None), workspace(2, Some(space(1)))];
         workspaces[1].muted = true;
-        workspaces[1]
-            .agent_completion_notification
-            .record_finished(false, Some(20));
 
-        let counts = space_attention(&workspaces, &[]);
+        let counts = space_attention(&workspaces, &[], &[0, 1]);
 
         assert_eq!(counts.get(&Some(space(1))), None);
     }

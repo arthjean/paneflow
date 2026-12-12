@@ -16,11 +16,11 @@ pub(crate) enum AgentRank {
 }
 
 impl AgentRank {
-    pub(crate) fn of(session: &AgentSession, unread: bool) -> Self {
+    pub(crate) fn of(session: &AgentSession, pane_done_unseen: bool) -> Self {
         match session.state {
             AgentState::WaitingForInput => Self::Blocked,
             AgentState::Errored => Self::Errored,
-            AgentState::Finished if unread || session.reported_done => Self::Done,
+            AgentState::Finished if pane_done_unseen => Self::Done,
             AgentState::Thinking => Self::Working,
             AgentState::Finished if session.program_status_capable => Self::Idle,
             AgentState::Finished => Self::NoStatus,
@@ -117,12 +117,11 @@ pub(crate) fn agent_candidates(
                 continue;
             };
             let tab_idx = surfaces[surface_order].1;
-            let unread = workspace
-                .agent_completion_notification
-                .is_unread_surface(surface_id);
+            let done_unseen = crate::pane_state::surface_state(workspace, surface_id, cx)
+                == crate::pane_state::PaneState::Done;
             candidates.push(AgentCandidate {
                 surface_id,
-                rank: AgentRank::of(session, unread),
+                rank: AgentRank::of(session, done_unseen),
                 workspace_idx,
                 tab_idx,
                 session_key,
@@ -183,7 +182,7 @@ mod tests {
     }
 
     #[test]
-    fn each_session_gets_its_urgency_rank_from_its_declared_state_and_unread_result() {
+    fn each_session_gets_its_urgency_rank_from_its_declared_state_and_its_pane_state() {
         let cases = [
             (AgentState::WaitingForInput, false, true, AgentRank::Blocked),
             (AgentState::Errored, false, true, AgentRank::Errored),
@@ -192,11 +191,11 @@ mod tests {
             (AgentState::Finished, false, true, AgentRank::Idle),
             (AgentState::Finished, false, false, AgentRank::NoStatus),
         ];
-        for (state, unread, capable, rank) in cases {
+        for (state, done_unseen, capable, rank) in cases {
             assert_eq!(
-                AgentRank::of(&session(state, capable), unread),
+                AgentRank::of(&session(state, capable), done_unseen),
                 rank,
-                "{state:?} unread={unread} capable={capable}"
+                "{state:?} done_unseen={done_unseen} capable={capable}"
             );
         }
         assert_eq!(
@@ -214,26 +213,7 @@ mod tests {
     }
 
     #[test]
-    fn a_done_record_seen_without_input_still_ranks_done_until_a_key_drops_it() {
-        let mut done = session(AgentState::Finished, true);
-        done.reported_done = true;
-        assert_eq!(AgentRank::of(&done, true), AgentRank::Done);
-        assert_eq!(
-            AgentRank::of(&done, false),
-            AgentRank::Done,
-            "seeing the row clears its unread emphasis, never the state"
-        );
-
-        done.reported_done = false;
-        assert_eq!(
-            AgentRank::of(&done, false),
-            AgentRank::Idle,
-            "a typed key removed the record"
-        );
-    }
-
-    #[test]
-    fn only_blocked_errored_and_unread_done_await_the_user() {
+    fn only_blocked_errored_and_unseen_done_await_the_user() {
         let awaiting: Vec<AgentRank> = [
             AgentRank::Blocked,
             AgentRank::Errored,
@@ -324,7 +304,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn candidates_come_from_the_workspace_sessions_with_unread_results_and_spaces(
+    fn candidates_come_from_the_workspace_sessions_with_their_pane_states_and_spaces(
         cx: &mut gpui::TestAppContext,
     ) {
         use crate::pane::Pane;
@@ -362,9 +342,15 @@ mod tests {
         let mut orphan = session(AgentState::WaitingForInput, true);
         orphan.surface_id = Some(9_999);
         workspaces[1].agent_sessions.insert(2, orphan);
-        workspaces[0]
-            .agent_completion_notification
-            .record_finished(false, Some(surfaces_by_workspace[0]));
+        cx.update(|_, cx| {
+            crate::pane_state::declare_for_test(
+                &workspaces[0],
+                surfaces_by_workspace[0],
+                "done",
+                1,
+                cx,
+            )
+        });
 
         let section =
             cx.update(|_, cx| order_agents(agent_candidates(&workspaces, None, cx), true));
@@ -385,15 +371,21 @@ mod tests {
             "the active space's done result, then the hidden space's blocked agent"
         );
 
-        let seen: std::collections::HashSet<u64> = [surfaces_by_workspace[0]].into();
-        workspaces[0]
-            .agent_completion_notification
-            .acknowledge(&seen, &seen);
+        cx.update(|_, cx| {
+            crate::pane_state::see_for_test(&workspaces[0], surfaces_by_workspace[0], cx)
+        });
+        let section =
+            cx.update(|_, cx| order_agents(agent_candidates(&workspaces, None, cx), true));
+        assert_eq!(
+            section.iter().map(|row| row.rank).collect::<Vec<_>>(),
+            [AgentRank::Working, AgentRank::Idle],
+            "a seen done pane ranks its agent Idle"
+        );
         let jump = cx.update(|_, cx| awaiting_agent_surfaces(&workspaces, None, cx));
         assert_eq!(
             jump,
             [surfaces_by_workspace[2]],
-            "an acknowledged result leaves the cycle"
+            "a seen result leaves the cycle"
         );
 
         let hidden_view =

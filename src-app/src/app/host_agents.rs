@@ -63,7 +63,6 @@ pub(crate) struct HostAgentRow {
     pub(crate) activity_source: ActivitySource,
     pub(crate) hooked: bool,
     pub(crate) restart_recommended: bool,
-    pub(crate) unread: bool,
     pub(crate) state_seq: u64,
     pub(crate) provider_session_id: Option<String>,
     pub(crate) declared_status: Option<paneflow_host::program_status::DeclaredStatus>,
@@ -211,7 +210,6 @@ pub(crate) fn row_from_event(session: &SessionId, frame: &Value) -> Option<HostA
         "activity": frame.get("agent").cloned().unwrap_or(Value::Null),
         "activity_source": frame.get("activity_source").cloned().unwrap_or(Value::Null),
         "foreground_runtime_id": frame.get("foreground_runtime_id").cloned().unwrap_or(Value::Null),
-        "unread": frame.get("unread").cloned().unwrap_or(Value::Null),
         "declared_status": frame.get("declared_status").cloned().unwrap_or(Value::Null),
         "program_status_capable": frame.get("program_status_capable").cloned().unwrap_or(Value::Null),
         "program_status_reported": frame.get("program_status_reported").cloned().unwrap_or(Value::Null),
@@ -289,10 +287,6 @@ pub(crate) fn row_from_snapshot(entry: &Value) -> Option<HostAgentRow> {
         state_seq: entry
             .get("state_seq")
             .and_then(Value::as_u64)
-            .unwrap_or_default(),
-        unread: entry
-            .get("unread")
-            .and_then(Value::as_bool)
             .unwrap_or_default(),
         provider_session_id: agent
             .and_then(|agent| agent.get("provider_session_id"))
@@ -396,10 +390,6 @@ fn projected_session(
     session.last_event_at_ms = row.last_event_at_ms;
     session.state_seq = row.state_seq;
     session.program_status_capable = row.program_status_capable;
-    session.reported_done = row
-        .declared_status
-        .as_ref()
-        .is_some_and(|declared| declared.state == "done");
     session.surface_id = Some(surface_id);
     session.waiting_since =
         (state == AgentState::WaitingForInput).then(|| waiting_since_instant(row.waiting_since_ms));
@@ -535,38 +525,6 @@ fn send(sink: &FrameSink, frame: HostAgentFrame) -> Result<(), String> {
         Err(TrySendError::Full(_)) => Ok(()),
         Err(TrySendError::Disconnected(_)) => Err("the desktop stopped reading".to_string()),
     }
-}
-
-pub(crate) fn acknowledge_worker_unread(
-    sessions: Vec<SessionId>,
-    executor: gpui::BackgroundExecutor,
-) {
-    if sessions.is_empty() {
-        return;
-    }
-    let Some(endpoint) = paneflow_home::serve_endpoint_path_for_current_home() else {
-        return;
-    };
-    executor
-        .spawn(async move {
-            smol::unblock(move || {
-                let ids: Vec<String> = sessions.iter().map(SessionId::to_string).collect();
-                match paneflow_serve::Controller::connect(&endpoint) {
-                    Ok(mut controller) => {
-                        if let Err(error) = controller.acknowledge(&ids) {
-                            log::debug!(
-                                "paneflow: the worker refused an unread acknowledgement: {error}"
-                            );
-                        }
-                    }
-                    Err(error) => log::debug!(
-                        "paneflow: cannot reach the worker to acknowledge unread sessions: {error}"
-                    ),
-                }
-            })
-            .await;
-        })
-        .detach();
 }
 
 pub(crate) fn spawn_follow_thread(
@@ -781,7 +739,7 @@ impl PaneFlowApp {
         })
     }
 
-    fn apply_host_agent_event(&mut self, frame: &Value, cx: &mut Context<Self>) {
+    pub(crate) fn apply_host_agent_event(&mut self, frame: &Value, cx: &mut Context<Self>) {
         let Some(session) = frame
             .get("session")
             .and_then(Value::as_str)
@@ -819,7 +777,7 @@ impl PaneFlowApp {
         }
         self.refresh_declared_status(cx);
         if let Some(decision) = WorkerNotification::from_frame(frame) {
-            self.deliver_worker_notification(&decision, &session, workspace_id, surface_id, cx);
+            self.deliver_worker_notification(&decision, workspace_id, surface_id, cx);
         }
         let Some(kind) = frame.get("kind").and_then(Value::as_str).map(str::to_owned) else {
             self.sync_attention(cx);
@@ -862,27 +820,9 @@ impl PaneFlowApp {
         cx.notify();
     }
 
-    pub(crate) fn unread_sessions_for_surfaces(
-        &self,
-        surfaces: &std::collections::HashSet<u64>,
-        cx: &gpui::App,
-    ) -> Vec<SessionId> {
-        self.host_agents
-            .rows
-            .values()
-            .filter(|row| row.unread)
-            .filter(|row| {
-                self.surface_for_session(&row.session, cx)
-                    .is_some_and(|(_, surface)| surfaces.contains(&surface))
-            })
-            .map(|row| row.session.clone())
-            .collect()
-    }
-
     fn deliver_worker_notification(
         &mut self,
         decision: &WorkerNotification,
-        session: &SessionId,
         workspace_id: u64,
         surface_id: u64,
         cx: &mut Context<Self>,
@@ -902,10 +842,9 @@ impl PaneFlowApp {
         let visible = self.surfaces_under_user_eye(workspace_id, cx);
         let pane_title = self.surface_pane_title(surface_id, cx);
         let config = self.cached_config.clone();
-        let executor = cx.background_executor().clone();
         let Some(workspace) = self
             .workspaces
-            .iter_mut()
+            .iter()
             .find(|workspace| workspace.id == workspace_id)
         else {
             return;
@@ -916,12 +855,6 @@ impl PaneFlowApp {
         let space = crate::app::spaces::declared_space_label(&config, workspace);
         let notification = match decision.kind {
             WorkerNotificationKind::Finished => {
-                workspace
-                    .agent_completion_notification
-                    .record_finished(seen, Some(surface_id));
-                if seen {
-                    acknowledge_worker_unread(vec![session.clone()], executor.clone());
-                }
                 crate::agents::notifications::DesktopNotification::turn_finished_for(
                     &decision.runtime_label,
                     &workspace.title,
@@ -1086,7 +1019,6 @@ mod tests {
             "status": "busy",
             "activity_source": "declared",
             "hook_revision": 3,
-            "unread": true,
             "activity": {
                 "tool": "claude",
                 "state": "thinking",
@@ -1096,10 +1028,6 @@ mod tests {
             },
         });
         let row = row_from_snapshot(&entry).expect("row");
-        assert!(
-            row.unread,
-            "the attention queue is read off the worker projection, never kept privately"
-        );
         assert_eq!(row.session, session);
         assert_eq!(row.tool, Some(TerminalAgent::ClaudeCode));
         assert_eq!(row.state, Some(AgentState::Thinking));
@@ -1112,7 +1040,6 @@ mod tests {
 
         let bare = json!({"session": session.to_string(), "live": true});
         let row = row_from_snapshot(&bare).expect("row");
-        assert!(!row.unread);
         assert_eq!(row.state, None, "no record is not an idle record");
         assert!(!row.stale);
         assert!(row.live);

@@ -3,6 +3,7 @@ mod create_close;
 mod events;
 mod ids;
 mod lua;
+mod pane_status;
 mod parity;
 mod prompts;
 mod read_scope;
@@ -86,6 +87,7 @@ fn every_layout_pin_holds_in_an_isolated_home() {
                 + events::PINS
                 + ids::PINS
                 + lua::PINS
+                + pane_status::PINS
                 + parity::PINS
                 + prompts::PINS
                 + read_scope::PINS
@@ -110,6 +112,9 @@ pub(super) fn forget_the_previous_pin() {
     }
     if let Some(ledger) = paneflow_home::kept_worktrees_path() {
         let _ = std::fs::remove_file(ledger);
+    }
+    if let Some(seen) = paneflow_home::seen_records_path() {
+        let _ = std::fs::remove_file(seen);
     }
     let Some(session) = paneflow_config::loader::session_path() else {
         return;
@@ -179,13 +184,36 @@ impl<'a> Rig<'a> {
         Self::mount_restored_on(cx, state, names, FakeHost::default())
     }
 
+    pub(super) fn mount_restored_with_seen(
+        cx: &'a mut TestAppContext,
+        state: &SessionState,
+        names: Vec<(SessionId, String)>,
+        seen: &[u8],
+    ) -> Self {
+        Self::mount_restored_from(cx, state, names, FakeHost::default(), Some(seen))
+    }
+
     pub(super) fn mount_restored_on(
         cx: &'a mut TestAppContext,
         state: &SessionState,
         names: Vec<(SessionId, String)>,
         host: FakeHost,
     ) -> Self {
+        Self::mount_restored_from(cx, state, names, host, None)
+    }
+
+    fn mount_restored_from(
+        cx: &'a mut TestAppContext,
+        state: &SessionState,
+        names: Vec<(SessionId, String)>,
+        host: FakeHost,
+        seen: Option<&[u8]>,
+    ) -> Self {
         forget_the_previous_pin();
+        if let Some(seen) = seen {
+            let path = paneflow_home::seen_records_path().expect("a seen records path");
+            std::fs::write(path, seen).expect("the seen records file is written");
+        }
         let path = paneflow_config::loader::session_path().expect("a session path");
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).expect("the session directory");

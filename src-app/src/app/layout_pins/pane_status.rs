@@ -1,0 +1,798 @@
+use gpui::{AppContext as _, Entity, Focusable as _, TestAppContext, VisualTestContext, px};
+use paneflow_config::schema::TerminalSurfaceProfile;
+use serde_json::{Value, json};
+
+use super::{Rig, forget_the_previous_pin};
+use crate::app::bootstrap::Startup;
+use crate::app::fake_host::FakeHost;
+use crate::app::workspace_ops::SurfaceLaunch;
+use crate::pane_state::SeenRecords;
+use crate::terminal::TerminalView;
+use crate::terminal::view::DisplayOnlyTerminals;
+use crate::workspace::{Workspace, next_workspace_id_in};
+use crate::{PaneFlowApp, SplitVertically};
+
+pub(super) const PINS: usize = 13;
+
+fn record(id: &str, state: &str, updated_at_ms: u64) -> Value {
+    json!({"id": id, "state": state, "updated_at_ms": updated_at_ms})
+}
+
+fn report(rig: &mut Rig<'_>, name: &str, records: Vec<Value>) {
+    let session = rig.session_of(name).to_string();
+    rig.act(move |app, _, cx| {
+        app.apply_host_agent_event(
+            &json!({
+                "session": session,
+                "live": true,
+                "facts": {"program_records": records},
+            }),
+            cx,
+        );
+    });
+}
+
+fn frame(rig: &mut Rig<'_>) {
+    rig.act(|app, window, cx| {
+        app.mark_viewed_records_seen(window.is_window_active(), cx);
+    });
+}
+
+fn activate(rig: &mut Rig<'_>) {
+    rig.cx.update(|window, _| window.activate_window());
+    rig.cx.run_until_parked();
+}
+
+fn listed(rig: &mut Rig<'_>, name: &str) -> (String, Option<String>) {
+    let surface_id = rig.surface_id(name);
+    let reply = rig.ipc("surface.list", json!({}));
+    let surface = reply["result"]["surfaces"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{reply}"))
+        .iter()
+        .find(|surface| surface["surface_id"] == surface_id)
+        .unwrap_or_else(|| panic!("surface {name} is listed: {reply}"))
+        .clone();
+    (
+        surface["state"].as_str().unwrap_or_default().to_string(),
+        surface["tab_state"].as_str().map(str::to_string),
+    )
+}
+
+fn state(rig: &mut Rig<'_>, name: &str) -> String {
+    listed(rig, name).0
+}
+
+fn open_second_tab(rig: &mut Rig<'_>) {
+    rig.act(|app, window, cx| {
+        app.open_tab_with_surface(
+            0,
+            TerminalSurfaceProfile::Normal,
+            SurfaceLaunch::default(),
+            window,
+            cx,
+        )
+    });
+}
+
+fn split_v(rig: &mut Rig<'_>) {
+    rig.act(|app, window, cx| app.handle_split_v(&SplitVertically, window, cx));
+}
+
+#[gpui::test]
+#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
+fn pin_a_pane_reports_its_most_urgent_record_and_progress_counts_as_working(
+    cx: &mut TestAppContext,
+) {
+    let mut rig = Rig::mount(cx);
+    rig.workspace("alpha");
+    rig.cx.deactivate_window();
+
+    assert_eq!(state(&mut rig, "a"), "idle", "no record and no progress");
+
+    report(
+        &mut rig,
+        "a",
+        vec![record("x", "done", 1), record("y", "working", 2)],
+    );
+    assert_eq!(state(&mut rig, "a"), "working");
+
+    report(
+        &mut rig,
+        "a",
+        vec![record("x", "working", 3), record("y", "blocked", 4)],
+    );
+    assert_eq!(state(&mut rig, "a"), "blocked");
+
+    report(&mut rig, "a", vec![record("x", "error", 5)]);
+    activate(&mut rig);
+    frame(&mut rig);
+    rig.cx.deactivate_window();
+    report(
+        &mut rig,
+        "a",
+        vec![record("x", "error", 5), record("y", "done", 6)],
+    );
+    assert_eq!(
+        state(&mut rig, "a"),
+        "done",
+        "a seen error collapses to idle and leaves the unseen done"
+    );
+
+    report(&mut rig, "a", vec![]);
+    let terminal = rig.terminal("a");
+    rig.act(|_, _, cx| {
+        terminal.update(cx, |view, _| {
+            view.terminal.progress = Some(crate::terminal::types::ProgressReport {
+                state: crate::terminal::types::ProgressState::Set,
+                percent: Some(40),
+            });
+        });
+    });
+    assert_eq!(state(&mut rig, "a"), "working", "OSC 9;4 progress");
+}
+
+#[gpui::test]
+#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
+fn pin_a_tab_takes_the_most_urgent_state_of_its_panes(cx: &mut TestAppContext) {
+    let mut rig = Rig::mount(cx);
+    rig.workspace("alpha");
+    rig.cx.deactivate_window();
+    rig.focus("a");
+    split_v(&mut rig);
+    rig.focus("b");
+    split_v(&mut rig);
+
+    report(&mut rig, "b", vec![record("", "done", 1)]);
+    report(&mut rig, "c", vec![record("", "error", 2)]);
+    assert_eq!(state(&mut rig, "a"), "idle");
+    assert_eq!(state(&mut rig, "b"), "done");
+    assert_eq!(listed(&mut rig, "a").1.as_deref(), Some("error"));
+
+    report(&mut rig, "c", vec![record("", "working", 3)]);
+    assert_eq!(
+        listed(&mut rig, "b").1.as_deref(),
+        Some("working"),
+        "a done pane and a working pane make a working tab"
+    );
+}
+
+#[gpui::test]
+#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
+fn pin_a_done_record_turns_seen_only_in_the_selected_tab_of_the_active_window(
+    cx: &mut TestAppContext,
+) {
+    let mut rig = Rig::mount(cx);
+    rig.workspace("alpha");
+    open_second_tab(&mut rig);
+    activate(&mut rig);
+
+    report(&mut rig, "a", vec![record("", "done", 10)]);
+    frame(&mut rig);
+    frame(&mut rig);
+    assert_eq!(
+        state(&mut rig, "a"),
+        "done",
+        "a pane of a tab that is not selected stays unseen"
+    );
+
+    report(&mut rig, "b", vec![record("", "done", 11)]);
+    rig.cx.deactivate_window();
+    frame(&mut rig);
+    frame(&mut rig);
+    assert_eq!(
+        state(&mut rig, "b"),
+        "done",
+        "the selected tab of an inactive window stays unseen"
+    );
+
+    activate(&mut rig);
+    frame(&mut rig);
+    assert_eq!(
+        state(&mut rig, "b"),
+        "idle",
+        "the selected tab of the active window turns seen on the next frame"
+    );
+
+    report(&mut rig, "b", vec![record("", "done", 12)]);
+    rig.cx.deactivate_window();
+    assert_eq!(
+        state(&mut rig, "b"),
+        "done",
+        "a new updated_at_ms is a new result"
+    );
+}
+
+#[gpui::test]
+#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
+fn pin_a_seen_record_stays_seen_across_a_restart_and_a_retired_one_is_not_saved(
+    cx: &mut TestAppContext,
+) {
+    let (state_before, names, seen) = {
+        let mut rig = Rig::mount(cx);
+        rig.workspace("alpha");
+        activate(&mut rig);
+        report(
+            &mut rig,
+            "a",
+            vec![record("old", "done", 20), record("kept", "done", 21)],
+        );
+        frame(&mut rig);
+        assert_eq!(state(&mut rig, "a"), "idle");
+
+        report(&mut rig, "a", vec![record("kept", "done", 21)]);
+        let saved: Value = rig.act(|app, _, cx| {
+            serde_json::from_slice(&app.seen_records_file(cx)).expect("the seen file is JSON")
+        });
+        let saved_ids: Vec<&str> = saved["receipts"]
+            .as_array()
+            .expect("receipts")
+            .iter()
+            .filter(|receipt| receipt["session_id"] == rig.session_of("a").to_string())
+            .filter_map(|receipt| receipt["record_id"].as_str())
+            .collect();
+        assert_eq!(
+            saved_ids,
+            ["kept"],
+            "a receipt whose record the host no longer reports is not written"
+        );
+        let seen = rig.act(|app, _, cx| app.seen_records_file(cx));
+        (rig.state(), rig.names(), seen)
+    };
+
+    let mut rig = Rig::mount_restored_with_seen(cx, &state_before, names, &seen);
+    rig.cx.deactivate_window();
+    report(&mut rig, "a", vec![record("kept", "done", 21)]);
+    assert_eq!(
+        state(&mut rig, "a"),
+        "idle",
+        "the restarted desktop reads its receipts back and the replayed record stays seen"
+    );
+}
+
+#[gpui::test]
+#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
+fn pin_a_legacy_unread_tab_loads_without_forcing_its_panes_unseen(cx: &mut TestAppContext) {
+    let (state_before, names) = {
+        let mut rig = Rig::mount(cx);
+        rig.workspace("alpha");
+        (rig.state(), rig.names())
+    };
+    let mut legacy = serde_json::to_value(&state_before).expect("a session value");
+    legacy["workspaces"][0]["tabs"][0]["unread"] = Value::Bool(true);
+    let restored: paneflow_config::schema::SessionState =
+        serde_json::from_value(legacy).expect("a tab carrying unread still loads");
+
+    let mut rig = Rig::mount_restored(cx, &restored, names);
+    rig.cx.deactivate_window();
+    assert_eq!(state(&mut rig, "a"), "idle");
+    let written = serde_json::to_value(rig.state()).expect("a session value");
+    assert!(
+        written["workspaces"][0]["tabs"][0].get("unread").is_none(),
+        "this version writes no unread: {written}"
+    );
+}
+
+#[gpui::test]
+#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
+fn pin_the_agents_section_ranks_an_unseen_done_pane_done_and_a_seen_one_idle(
+    cx: &mut TestAppContext,
+) {
+    use crate::app::sidebar::agents::{AgentRank, agent_candidates};
+
+    let mut rig = Rig::mount(cx);
+    rig.workspace("alpha");
+    open_second_tab(&mut rig);
+    rig.cx.deactivate_window();
+    let surface = rig.surface_id("a");
+    let session = rig.session_of("a").to_string();
+    rig.act(move |app, _, cx| {
+        app.apply_host_agent_event(
+            &json!({
+                "session": session,
+                "live": true,
+                "agent": {"tool": "claude", "state": "finished", "source": "hook", "updated_at_ms": 30},
+                "foreground_runtime_id": "com.anthropic.claude-code",
+                "program_status_capable": true,
+                "facts": {"program_records": [record("", "done", 30)]},
+            }),
+            cx,
+        );
+    });
+    let rank = |rig: &mut Rig<'_>| {
+        rig.act(|app, _, cx| {
+            agent_candidates(&app.workspaces, None, cx)
+                .into_iter()
+                .find(|candidate| candidate.surface_id == surface)
+                .map(|candidate| candidate.rank)
+        })
+    };
+    assert_eq!(rank(&mut rig), Some(AgentRank::Done));
+
+    rig.act(|app, window, cx| app.select_workspace_tab(0, 0, window, cx));
+    activate(&mut rig);
+    frame(&mut rig);
+    assert_eq!(state(&mut rig, "a"), "idle");
+    assert_eq!(rank(&mut rig), Some(AgentRank::Idle));
+}
+
+#[gpui::test]
+#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
+fn pin_a_finished_turn_notifies_unless_its_pane_is_under_the_user_eye(cx: &mut TestAppContext) {
+    let mut rig = Rig::mount(cx);
+    rig.workspace("alpha");
+    let window_id = rig
+        .cx
+        .update(|window, _| window.window_handle().window_id());
+    let finished = |rig: &mut Rig<'_>, name: &str, at: u64| {
+        let session = rig.session_of(name).to_string();
+        rig.act(move |app, _, cx| {
+            app.apply_host_agent_event(
+                &json!({
+                    "session": session,
+                    "live": true,
+                    "facts": {"program_records": [record("", "done", at)]},
+                    "notify": {"kind": "finished", "runtime_label": "Claude Code"},
+                }),
+                cx,
+            );
+        });
+        crate::agents::notifications::take_offered_notifications()
+    };
+
+    crate::agents::notifications::forget_active_windows();
+    crate::agents::notifications::take_offered_notifications();
+    let offered = finished(&mut rig, "a", 40);
+    assert_eq!(
+        offered.len(),
+        1,
+        "the limiter lets the first finish through"
+    );
+    assert!(
+        !offered[0].1,
+        "no Paneflow window is active, so the notification fires: {offered:?}"
+    );
+
+    open_second_tab(&mut rig);
+    rig.act(|app, window, cx| app.select_workspace_tab(0, 0, window, cx));
+    crate::agents::notifications::set_window_active(window_id, true);
+    let offered = finished(&mut rig, "a", 41);
+    crate::agents::notifications::forget_active_windows();
+    assert!(
+        offered.iter().all(|(_, seen)| *seen),
+        "a pane under the user's eye never fires a Finished notification: {offered:?}"
+    );
+}
+
+#[gpui::test]
+#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
+fn pin_mark_as_unread_holds_a_seen_result_until_the_user_leaves_and_comes_back(
+    cx: &mut TestAppContext,
+) {
+    use crate::app::sidebar::context_menu::TabMenuAction;
+    use crate::ui_primitives::action_menu::MenuEntry;
+
+    let mut rig = Rig::mount(cx);
+    rig.workspace("alpha");
+    open_second_tab(&mut rig);
+    rig.act(|app, window, cx| app.select_workspace_tab(0, 0, window, cx));
+    activate(&mut rig);
+    report(&mut rig, "a", vec![record("", "done", 50)]);
+    frame(&mut rig);
+    assert_eq!(state(&mut rig, "a"), "idle");
+
+    let mark_unread_row = |rig: &mut Rig<'_>| {
+        rig.act(|app, _, cx| {
+            let key = crate::app::window::TabKey::of(&app.workspaces[0], 0).expect("a tab");
+            let menu = app.tab_menu(key, cx).expect("the tab menu");
+            let index = menu
+                .entries()
+                .iter()
+                .position(|entry| {
+                    matches!(entry, MenuEntry::Item(item) if item.label_for_test() == "Mark as Unread")
+                })
+                .expect("the tab menu offers Mark as Unread");
+            (menu.enabled_at_for_test(index), menu.action_at(index))
+        })
+    };
+    let (enabled, action) = mark_unread_row(&mut rig);
+    assert!(enabled);
+    let action = action.expect("an enabled row has an action");
+    assert!(matches!(action, TabMenuAction::MarkUnread));
+    rig.act(|app, window, cx| {
+        let key = crate::app::window::TabKey::of(&app.workspaces[0], 0).expect("a tab");
+        app.run_tab_menu_action(key, &action, window, cx);
+    });
+    assert_eq!(state(&mut rig, "a"), "done");
+    frame(&mut rig);
+    frame(&mut rig);
+    assert_eq!(
+        state(&mut rig, "a"),
+        "done",
+        "a held result stays unseen while it is viewed"
+    );
+
+    rig.act(|app, window, cx| app.select_workspace_tab(0, 1, window, cx));
+    frame(&mut rig);
+    rig.act(|app, window, cx| app.select_workspace_tab(0, 0, window, cx));
+    frame(&mut rig);
+    assert_eq!(
+        state(&mut rig, "a"),
+        "idle",
+        "leaving the tab releases the hold and coming back sees the result"
+    );
+
+    report(&mut rig, "a", vec![record("", "working", 51)]);
+    let (enabled, _) = mark_unread_row(&mut rig);
+    assert!(
+        !enabled,
+        "a tab with only idle and working records cannot be marked unread"
+    );
+}
+
+#[gpui::test]
+#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
+fn pin_the_palette_marks_the_active_tab_unread(cx: &mut TestAppContext) {
+    let mut rig = Rig::mount(cx);
+    rig.workspace("alpha");
+    activate(&mut rig);
+    report(&mut rig, "a", vec![record("", "error", 60)]);
+    frame(&mut rig);
+    assert_eq!(state(&mut rig, "a"), "idle");
+
+    rig.act(|app, window, cx| {
+        app.open_command_palette(window, cx);
+        app.command_palette_filter("unread", cx);
+    });
+    rig.act(|app, window, cx| app.command_palette_choose("Mark tab as unread", window, cx));
+    assert_eq!(state(&mut rig, "a"), "error");
+}
+
+#[test]
+#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
+fn pin_the_receipt_store_keeps_the_newest_1024() {
+    forget_the_previous_pin();
+    let mut seen = SeenRecords::default();
+    let record_at = |at: u64| {
+        serde_json::from_value::<paneflow_host::pane_facts::ProgramRecord>(record(
+            &format!("r{at}"),
+            "done",
+            at,
+        ))
+        .expect("a record")
+    };
+    let records: Vec<_> = (0..=crate::pane_state::MAX_SEEN_RECEIPTS as u64)
+        .map(record_at)
+        .collect();
+    seen.mark_viewed("s", &records[..crate::pane_state::MAX_SEEN_RECEIPTS]);
+    assert!(seen.is_seen("s", &records[0]));
+    seen.mark_viewed("s", &records[crate::pane_state::MAX_SEEN_RECEIPTS..]);
+    let file: Value =
+        serde_json::from_slice(&seen.file_bytes(|_| true)).expect("the seen file is JSON");
+    assert_eq!(
+        file["receipts"].as_array().map(Vec::len),
+        Some(crate::pane_state::MAX_SEEN_RECEIPTS)
+    );
+    assert!(!seen.is_seen("s", &records[0]), "the oldest is dropped");
+    assert!(seen.is_seen("s", &records[crate::pane_state::MAX_SEEN_RECEIPTS]));
+}
+
+struct Shown<'a> {
+    app: Entity<PaneFlowApp>,
+    cx: &'a mut VisualTestContext,
+}
+
+impl<'a> Shown<'a> {
+    fn mount(cx: &'a mut TestAppContext) -> Self {
+        forget_the_previous_pin();
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            cx.set_global(DisplayOnlyTerminals);
+            cx.set_global(FakeHost::default());
+        });
+        let (app, cx) = cx.add_window_view(|_, cx| PaneFlowApp::start(Startup::Conformance, cx));
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            app.update(cx, |app, cx| {
+                let ws_id = next_workspace_id_in(None);
+                let terminal = cx.new(|cx| TerminalView::new(ws_id, cx));
+                let pane = app.create_pane(terminal, ws_id, cx);
+                let idx = app.add_workspace_in(Workspace::with_id(ws_id, "alpha", pane), None, cx);
+                app.select_workspace_through_model(idx, cx);
+            });
+        });
+        cx.run_until_parked();
+        Self { app, cx }
+    }
+
+    fn open_tab(&mut self) {
+        let app = self.app.clone();
+        self.cx.update(|window, cx| {
+            app.update(cx, |app, cx| {
+                app.open_tab_with_surface(
+                    0,
+                    TerminalSurfaceProfile::Normal,
+                    SurfaceLaunch::default(),
+                    window,
+                    cx,
+                );
+            });
+        });
+        self.cx.run_until_parked();
+    }
+
+    fn split(&mut self) {
+        let app = self.app.clone();
+        self.cx.update(|window, cx| {
+            let pane = app.read(cx).workspaces[0].tabs()[0]
+                .collect_panes()
+                .last()
+                .cloned()
+                .expect("a pane");
+            let handle = pane.read(cx).focus_handle(cx);
+            handle.focus(window, cx);
+            app.update(cx, |app, cx| {
+                app.handle_split_v(&SplitVertically, window, cx)
+            });
+        });
+        self.cx.run_until_parked();
+    }
+
+    fn terminal(&mut self, tab: usize, pane: usize) -> Entity<TerminalView> {
+        let app = self.app.clone();
+        self.cx.update(|_, cx| {
+            let panes = app.read(cx).workspaces[0].tabs()[tab].collect_panes();
+            panes[pane]
+                .read(cx)
+                .active_terminal_opt()
+                .cloned()
+                .expect("a terminal")
+        })
+    }
+
+    fn report(&mut self, terminal: &Entity<TerminalView>, facts: Value) {
+        self.report_frame(terminal, json!({"facts": facts}));
+    }
+
+    fn report_frame(&mut self, terminal: &Entity<TerminalView>, mut frame: Value) {
+        let app = self.app.clone();
+        let terminal = terminal.clone();
+        self.cx.update(|_, cx| {
+            frame["session"] = Value::from(terminal.read(cx).terminal.session_id.to_string());
+            frame["live"] = Value::Bool(true);
+            app.update(cx, |app, cx| app.apply_host_agent_event(&frame, cx));
+        });
+        self.draw();
+    }
+
+    fn draw(&mut self) {
+        self.cx.update(|window, _| window.refresh());
+        self.cx.run_until_parked();
+    }
+
+    fn select(&mut self, tab: usize) {
+        let app = self.app.clone();
+        self.cx.update(|window, cx| {
+            app.update(cx, |app, cx| app.select_workspace_tab(0, tab, window, cx));
+        });
+        self.draw();
+    }
+}
+
+#[gpui::test]
+#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
+fn pin_a_working_row_shows_three_rex_dots_and_an_idle_row_an_empty_slot(cx: &mut TestAppContext) {
+    let mut shown = Shown::mount(cx);
+    shown.open_tab();
+    shown.select(1);
+    let terminal = shown.terminal(0, 0);
+    shown.draw();
+    assert!(
+        shown.cx.debug_bounds("sidebar-row-working-dots").is_none(),
+        "a non-working row keeps its trailing slot empty"
+    );
+    shown.report(
+        &terminal,
+        json!({"program_records": [record("", "working", 1)]}),
+    );
+    let dots = shown
+        .cx
+        .debug_bounds("sidebar-row-working-dots")
+        .expect("a working row shows its dots");
+    let first = shown
+        .cx
+        .debug_bounds("sidebar-row-working-dot-0")
+        .expect("dot 0");
+    let second = shown
+        .cx
+        .debug_bounds("sidebar-row-working-dot-1")
+        .expect("dot 1");
+    let third = shown
+        .cx
+        .debug_bounds("sidebar-row-working-dot-2")
+        .expect("dot 2");
+    assert_eq!(first.size.width, px(3.5));
+    assert_eq!(first.size.height, px(3.5));
+    assert_eq!(second.origin.x - first.origin.x, px(5.5));
+    assert_eq!(third.origin.x - second.origin.x, px(5.5));
+    assert!(dots.size.width > px(0.));
+    assert!(
+        shown.cx.debug_bounds("sidebar-pane-fan-done-dot").is_none()
+            && shown
+                .cx
+                .debug_bounds("sidebar-pane-fan-needs-input-dot")
+                .is_none()
+            && shown
+                .cx
+                .debug_bounds("sidebar-pane-fan-errored-dot")
+                .is_none(),
+        "a working row's icon carries no badge"
+    );
+    assert!(
+        shown.cx.debug_bounds("sidebar-lane-slot").is_none(),
+        "no status lane on a tab row"
+    );
+}
+
+#[gpui::test]
+#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
+fn pin_a_row_badges_done_blocked_and_error_and_a_muted_idle_row_shows_volume_x(
+    cx: &mut TestAppContext,
+) {
+    let mut shown = Shown::mount(cx);
+    shown.open_tab();
+    shown.select(1);
+    let terminal = shown.terminal(0, 0);
+
+    shown.report(
+        &terminal,
+        json!({"program_records": [record("", "done", 1)]}),
+    );
+    assert!(
+        shown.cx.debug_bounds("sidebar-pane-fan-done-dot").is_some(),
+        "a Done unseen tab badges its icon"
+    );
+    shown.report(
+        &terminal,
+        json!({"program_records": [record("", "blocked", 2)]}),
+    );
+    assert!(
+        shown
+            .cx
+            .debug_bounds("sidebar-pane-fan-needs-input-dot")
+            .is_some()
+    );
+    shown.report(
+        &terminal,
+        json!({"program_records": [record("", "error", 3)]}),
+    );
+    assert!(
+        shown
+            .cx
+            .debug_bounds("sidebar-pane-fan-errored-dot")
+            .is_some()
+    );
+
+    shown.report(&terminal, json!({"program_records": []}));
+    assert!(shown.cx.debug_bounds("sidebar-row-muted-glyph").is_none());
+    let app = shown.app.clone();
+    shown.cx.update(|_, cx| {
+        app.update(cx, |app, cx| app.toggle_tab_muted(0, 0, cx));
+    });
+    shown.draw();
+    assert!(
+        shown.cx.debug_bounds("sidebar-row-muted-glyph").is_some(),
+        "a muted, idle, resting row shows Volume_X"
+    );
+    shown.report(
+        &terminal,
+        json!({"program_records": [record("", "working", 4)]}),
+    );
+    assert!(
+        shown.cx.debug_bounds("sidebar-row-muted-glyph").is_none(),
+        "a working muted row shows its dots instead"
+    );
+
+    shown.report(
+        &terminal,
+        json!({"program_records": [record("", "done", 5)]}),
+    );
+    shown.cx.update(|window, _| window.activate_window());
+    shown.select(0);
+    shown.draw();
+    assert!(
+        shown.cx.debug_bounds("sidebar-pane-fan-done-dot").is_none(),
+        "the selected tab of the active window has seen its result"
+    );
+    let app = shown.app.clone();
+    shown.cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            let key = crate::app::window::TabKey::of(&app.workspaces[0], 0).expect("a tab");
+            app.run_tab_menu_action(
+                key,
+                &crate::app::sidebar::context_menu::TabMenuAction::MarkUnread,
+                window,
+                cx,
+            );
+        });
+    });
+    shown.draw();
+    assert!(
+        shown.cx.debug_bounds("sidebar-pane-fan-done-dot").is_some(),
+        "Mark as Unread brings the Done badge back on the row"
+    );
+}
+
+#[gpui::test]
+#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
+fn pin_a_row_shows_one_icon_the_program_of_its_focused_pane(cx: &mut TestAppContext) {
+    let mut shown = Shown::mount(cx);
+    shown.split();
+    shown.split();
+    shown.draw();
+    let fan = shown
+        .cx
+        .debug_bounds("sidebar-pane-fan")
+        .expect("the row draws its icon");
+    assert!(
+        fan.size.width <= px(21.),
+        "three panes draw one icon, not a fan: {:?}",
+        fan.size.width
+    );
+    let terminal = shown.terminal(0, 2);
+    let program = |shown: &mut Shown<'_>| {
+        let terminal = terminal.clone();
+        shown
+            .cx
+            .update(|_, cx| crate::pane_text::program_of_terminal(&terminal.read(cx).terminal))
+    };
+    shown.report(
+        &terminal,
+        json!({"foreground": {"pid": 76, "name": "htop"}}),
+    );
+    assert_eq!(
+        program(&mut shown),
+        None,
+        "a program outside the catalog shows the terminal icon"
+    );
+    let amp = crate::agent_launcher::TerminalAgent::from_runtime_id("com.sourcegraph.amp");
+    assert!(amp.is_some());
+    shown.report_frame(
+        &terminal,
+        json!({
+            "foreground_runtime_id": "com.sourcegraph.amp",
+            "facts": {"foreground": {"pid": 75, "name": "amp"}},
+        }),
+    );
+    assert_eq!(
+        program(&mut shown),
+        amp,
+        "no record and a foreground runtime show that runtime"
+    );
+    let fx = crate::agent_launcher::TerminalAgent::from_status_app("fx");
+    assert!(fx.is_some());
+    shown.report(
+        &terminal,
+        json!({
+            "foreground": {"pid": 77, "name": "node"},
+            "program_records": [{"id": "", "state": "working", "app": "fx", "updated_at_ms": 1, "owner_pid": 77}],
+        }),
+    );
+    assert_eq!(
+        program(&mut shown),
+        fx,
+        "a live record's app names the program"
+    );
+    shown.report(
+        &terminal,
+        json!({
+            "foreground": {"pid": 78, "name": "node"},
+            "program_records": [{"id": "", "state": "idle", "app": "fx", "updated_at_ms": 2, "owner_pid": 77}],
+        }),
+    );
+    assert_eq!(
+        program(&mut shown),
+        None,
+        "a record whose owner is gone does not choose the icon"
+    );
+}

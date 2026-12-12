@@ -151,6 +151,14 @@ fn recognized_program(
         .map(|(_, agent)| agent)
 }
 
+pub(crate) fn program_of_terminal(terminal: &TerminalState) -> Option<TerminalAgent> {
+    recognized_program(
+        terminal.pane_facts.foreground.as_ref(),
+        &terminal.pane_facts.program_records,
+    )
+    .or(terminal.detected_agent)
+}
+
 pub(crate) fn program_with_directory(
     program: &str,
     directory: Option<&str>,

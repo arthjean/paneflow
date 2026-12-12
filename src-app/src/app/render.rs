@@ -378,6 +378,7 @@ impl Render for PaneFlowApp {
             sidebar.update(cx, |_, cx| cx.notify());
         }
         self.sync_window_title(window, cx);
+        self.mark_viewed_records_seen(window.is_window_active(), cx);
         if std::mem::take(&mut self.pending_palette_focus) {
             if let Some(palette) = self.pane_palette.as_mut() {
                 palette.restore_focus.capture_once(window, cx);
@@ -820,15 +821,6 @@ impl Render for PaneFlowApp {
                                     ))
                                     .rounded_bl(flush_panel_radius(
                                         flush_window_corners.bottom_left,
-                                    ))
-                                    .capture_any_mouse_down(cx.listener(
-                                        |this, event: &gpui::MouseDownEvent, _window, cx| {
-                                            if event.button == gpui::MouseButton::Left
-                                                && this.settings_section.is_none()
-                                            {
-                                                this.acknowledge_visible_completions(cx);
-                                            }
-                                        },
                                     ))
                                     .child(main_content),
                             )

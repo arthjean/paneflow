@@ -22,7 +22,6 @@ pub const METHOD_WORKER_STATUS: &str = "worker.status";
 pub const METHOD_WORKER_SHUTDOWN: &str = "worker.shutdown";
 pub const METHOD_HOST_HELLO: &str = "host.hello";
 pub const METHOD_AGENT_ACTIVITY_LOG: &str = "agent.activity_log";
-pub const METHOD_AGENT_ACKNOWLEDGE: &str = "agent.acknowledge";
 pub const METHOD_USAGE_SNAPSHOT: &str = "usage.snapshot";
 pub const METHOD_USAGE_REFRESH: &str = "usage.refresh";
 pub const METHOD_USAGE_IMPORT: &str = "usage.import";
@@ -36,7 +35,6 @@ pub const CAPABILITY_LAYOUT_AUTHORITY: &str = "layout.authority";
 pub const ERR_EVICTED: i64 = -32040;
 
 pub const MAX_EVENT_LINE_BYTES: usize = 48 * 1024;
-pub const CAPABILITY_AGENT_UNREAD: &str = "agent.unread";
 pub const CAPABILITY_SESSION_RUNTIME_RESUME: &str = "session.runtime.resume";
 
 pub const DEFAULT_ACTIVITY_LOG_LIMIT: usize = 50;
@@ -122,7 +120,7 @@ mod tests {
         assert!(advertised.contains(&"activity.reducer".to_string()));
         assert!(advertised.contains(&"activity.notifications".to_string()));
         assert!(advertised.contains(&"agent.activity_log".to_string()));
-        assert!(advertised.contains(&CAPABILITY_AGENT_UNREAD.to_string()));
+        assert!(!advertised.contains(&"agent.unread".to_string()));
         assert!(
             !advertised.contains(&CAPABILITY_SESSION_RUNTIME_RESUME.to_string()),
             "a capability nobody implements is never advertised, so a Controller refuses instead of probing"

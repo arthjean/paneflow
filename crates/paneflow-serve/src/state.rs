@@ -243,7 +243,6 @@ pub struct SessionEntry {
     pub foreground_runtime: Option<&'static str>,
     pub account_env: BTreeMap<String, String>,
     pub state_seq: u64,
-    pub unread: bool,
     pub updated_at_ms: u64,
     pub terminal: TerminalFacts,
     notified: ReportedEndings,
@@ -344,7 +343,6 @@ impl SessionEntry {
             observed_runtime,
             account_env: paneflow_host::agent::account_env(&manifest.launch.env),
             state_seq: 0,
-            unread: false,
             updated_at_ms: manifest.updated_at_ms,
             terminal,
             notified: ReportedEndings::default(),
@@ -579,7 +577,6 @@ impl SessionEntry {
             "program_status_capable": self.program_status_capable,
             "program_status_reported": self.program_status_reported,
             "facts": self.pane_facts,
-            "unread": self.unread,
             "core_protocol": self.core_protocol,
             "core_build_id": self.core_build_id,
             "updated_at_ms": self.updated_at_ms,
@@ -1072,12 +1069,6 @@ impl WorkerState {
         });
         let notification = notice
             .and_then(|notice| notification_for(notice, &entry.runtime_label(), body.as_deref()));
-        if notification
-            .as_ref()
-            .is_some_and(|notification| notification.kind == crate::notifications::KIND_FINISHED)
-        {
-            entry.unread = true;
-        }
         if outcome_changed && let Some(outcome) = outcome.as_deref() {
             self.log.record(session, entry.generation, outcome, now_ms);
         }
@@ -1090,24 +1081,6 @@ impl WorkerState {
             self.push_turn_signal(session, input, now_ms, 0);
         }
         Some(projection)
-    }
-
-    pub fn acknowledge(&mut self, sessions: &[SessionId]) -> Vec<Projection> {
-        sessions
-            .iter()
-            .filter_map(|session| {
-                let entry = self.sessions.get_mut(session)?;
-                if !entry.unread {
-                    return None;
-                }
-                entry.unread = false;
-                Some(Projection {
-                    session: entry.to_value(),
-                    notification: None,
-                    changed: true,
-                })
-            })
-            .collect()
     }
 }
 
@@ -1220,7 +1193,6 @@ fn merge_core_row(session: SessionId, raw: &Value, held: Option<SessionEntry>) -
             .or_else(|| held.as_ref().map(|entry| entry.account_env.clone()))
             .unwrap_or_default(),
         state_seq: held.as_ref().map_or(0, |entry| entry.state_seq),
-        unread: false,
         updated_at_ms: now_ms(),
         terminal: TerminalFacts::from_core_row(raw, held.as_ref().map(|entry| &entry.terminal)).0,
         notified: ReportedEndings::default(),
@@ -1230,7 +1202,6 @@ fn merge_core_row(session: SessionId, raw: &Value, held: Option<SessionEntry>) -
             entry.activity_source = held.activity_source;
             entry.status = held.status;
             entry.outcome = held.outcome;
-            entry.unread = held.unread;
             entry.notified = held.notified;
         }
         None => {
@@ -1486,7 +1457,6 @@ mod tests {
         let entry = state.get(&session).unwrap();
         assert_eq!(entry.status(), "idle");
         assert_eq!(entry.outcome.as_deref(), Some(OUTCOME_COMPLETED));
-        assert!(entry.unread);
         assert_eq!(notifications(&projections), [KIND_FINISHED]);
         let notification = projections
             .iter()

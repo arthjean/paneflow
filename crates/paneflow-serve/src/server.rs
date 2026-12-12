@@ -598,7 +598,6 @@ impl Worker {
             "outcome": session["outcome"],
             "runtime_id": session["runtime_id"],
             "foreground_runtime_id": session["foreground_runtime_id"],
-            "unread": session["unread"],
             "declared_status": session["declared_status"],
             "program_status_capable": session["program_status_capable"],
             "program_status_reported": session["program_status_reported"],
@@ -609,26 +608,6 @@ impl Worker {
                 .as_ref()
                 .map(crate::notifications::Notification::to_value),
         }));
-    }
-
-    fn acknowledge(&self, params: &Value) -> Value {
-        let requested: Vec<paneflow_config::schema::SessionId> = params["sessions"]
-            .as_array()
-            .map(|entries| entries.iter().filter_map(Value::as_str).collect::<Vec<_>>())
-            .or_else(|| params["session"].as_str().map(|one| vec![one]))
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|raw| paneflow_config::schema::SessionId::parse(raw).ok())
-            .collect();
-        let projections = self.lock_state().acknowledge(&requested);
-        let acknowledged: Vec<Value> = projections
-            .iter()
-            .map(|projection| projection.session["session"].clone())
-            .collect();
-        for projection in &projections {
-            self.publish(projection, &json!({}));
-        }
-        json!({"acknowledged": acknowledged})
     }
 }
 
@@ -946,7 +925,6 @@ pub(crate) fn register_methods(builder: RegistryBuilder) -> RegistryBuilder {
                 .unwrap_or(DEFAULT_ACTIVITY_LOG_LIMIT);
             Ok(json!({"entries": worker.lock_state().activity_log().to_values(limit)}))
         })
-        .ready::<worker::Acknowledge>(|worker, call| Ok(worker.acknowledge(call.raw)))
         .ready::<worker::UsageSnapshotMethod>(|worker, _| Ok(worker.lock_usage().snapshot()))
         .ready::<worker::UsageRefresh>(|worker, call| Ok(worker.refresh_usage(call.raw)))
         .ready::<worker::UsageImport>(|worker, call| Ok(worker.import_usage(call.raw)))

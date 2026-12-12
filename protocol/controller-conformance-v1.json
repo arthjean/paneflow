@@ -11,13 +11,8 @@
     },
     {
       "id": "session_projection_fields",
-      "summary": "Every bootstrap row and every agent.event frame carries status, activity, activity_source, runtime_id, unread and updated_at_ms, so a Controller never reconstructs state or recency from local files.",
+      "summary": "Every bootstrap row and every agent.event frame carries status, activity, activity_source, runtime_id and updated_at_ms, so a Controller never reconstructs state or recency from local files.",
       "method": "agent.follow"
-    },
-    {
-      "id": "unread_raised_and_acknowledged",
-      "summary": "A finished notification, raised when an agent declares done through OSC 7501, raises unread on the session it settles; agent.acknowledge lowers it and publishes the lowered row to every follower, so the desktop sidebar and a remote Controller show the same attention queue.",
-      "method": "agent.acknowledge"
     },
     {
       "id": "capability_gate_refuses_resume",

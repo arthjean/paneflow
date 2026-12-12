@@ -170,6 +170,28 @@ pub(crate) fn sidebar_filter_icon_color() -> Hsla {
     .into()
 }
 
+pub(crate) const STATUS_DONE_RGBA: gpui::Rgba = gpui::Rgba {
+    r: 0.25,
+    g: 0.56,
+    b: 1.0,
+    a: 1.0,
+};
+
+pub(crate) const STATUS_BLOCKED_RGBA: gpui::Rgba = gpui::Rgba {
+    r: 0.95,
+    g: 0.48,
+    b: 0.16,
+    a: 1.0,
+};
+
+pub(crate) fn status_done_color() -> Hsla {
+    STATUS_DONE_RGBA.into()
+}
+
+pub(crate) fn status_blocked_color() -> Hsla {
+    STATUS_BLOCKED_RGBA.into()
+}
+
 pub(crate) fn sidebar_needs_input_color() -> Hsla {
     gpui::rgb(if crate::theme::active_palette().background.l > 0.5 {
         0x92400e

@@ -56,6 +56,7 @@ impl PaneFlowApp {
     }
 
     pub(crate) fn start(startup: Startup, cx: &mut Context<Self>) -> Self {
+        cx.set_global(crate::pane_state::SeenRecords::load());
         let title_bar = cx.new(title_bar::TitleBar::new);
         cx.subscribe(&title_bar, Self::handle_title_bar_event)
             .detach();

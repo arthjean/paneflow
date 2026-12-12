@@ -898,6 +898,14 @@ pub(crate) const COMMANDS: &[Command] = &[
         kind: Kind::Action("close_tab"),
     },
     Command {
+        label: "Mark tab as unread",
+        icon: Some("icons/palette/notification-01.svg"),
+        keywords: "unseen done error result later",
+        needs: Needs::Workspace,
+        section: Section::Tabs,
+        kind: Kind::Run(|app, _window, cx| app.mark_active_tab_unread(cx)),
+    },
+    Command {
         label: "New workspace",
         icon: Some("icons/palette/folder-add.svg"),
         keywords: "project folder open",

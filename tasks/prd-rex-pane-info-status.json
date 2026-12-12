@@ -33,10 +33,10 @@
     {
       "id": "EP-004",
       "title": "Status as Rex computes and shows it",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "stories_total": 6,
-      "stories_done": 0
+      "stories_done": 6
     },
     {
       "id": "EP-005",
@@ -197,81 +197,81 @@
       "id": "US-012",
       "title": "Pane and tab state",
       "epic": "EP-004",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [
         "US-004"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-12",
+      "completed_at": "2026-12-12",
+      "reviewed_at": "2026-12-12"
     },
     {
       "id": "US-013",
       "title": "Seen receipts",
       "epic": "EP-004",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [
         "US-012"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-12",
+      "completed_at": "2026-12-12",
+      "reviewed_at": "2026-12-12"
     },
     {
       "id": "US-014",
       "title": "One seen model everywhere",
       "epic": "EP-004",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P1",
       "blocked_by": [
         "US-013"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-12",
+      "completed_at": "2026-12-12",
+      "reviewed_at": "2026-12-12"
     },
     {
       "id": "US-015",
       "title": "Mark as Unread",
       "epic": "EP-004",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P1",
       "blocked_by": [
         "US-013",
         "US-016"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-12",
+      "completed_at": "2026-12-12",
+      "reviewed_at": "2026-12-12"
     },
     {
       "id": "US-016",
       "title": "Row status marks",
       "epic": "EP-004",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [
         "US-012",
         "US-017"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-12",
+      "completed_at": "2026-12-12",
+      "reviewed_at": "2026-12-12"
     },
     {
       "id": "US-017",
       "title": "The row icon is the focused pane's program",
       "epic": "EP-004",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P1",
       "blocked_by": [
         "US-006"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-12",
+      "completed_at": "2026-12-12",
+      "reviewed_at": "2026-12-12"
     },
     {
       "id": "US-018",

@@ -164,8 +164,6 @@ pub struct TabSession {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree_raw: Option<Vec<u8>>,
     #[serde(default, skip_serializing_if = "is_false")]
-    pub unread: bool,
-    #[serde(default, skip_serializing_if = "is_false")]
     pub muted: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pull_request: Option<PullRequestSession>,
@@ -277,7 +275,6 @@ impl TabSession {
             layout: Some(layout),
             worktree: None,
             worktree_raw: None,
-            unread: false,
             muted: false,
             pull_request: None,
             dock: None,
@@ -467,7 +464,6 @@ fn demote_panes_to_focused_surface(node: &mut LayoutNode, promoted: &mut Vec<Tab
                     }),
                     worktree: None,
                     worktree_raw: None,
-                    unread: false,
                     muted: false,
                     pull_request: None,
                     dock: None,

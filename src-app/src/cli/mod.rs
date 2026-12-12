@@ -1585,17 +1585,9 @@ mod tests {
                 ..
             })
         ));
-        let ack =
-            Cli::try_parse_from(["paneflow", "sessions", "ack", "01JABC"]).expect("parse ack");
-        assert!(matches!(
-            ack.command,
-            Some(Commands::Sessions {
-                command: Some(sessions_cmd::SessionsCommand::Ack { .. }),
-                ..
-            })
-        ));
-        let err = Cli::try_parse_from(["paneflow", "sessions", "ack"]).expect_err("usage");
-        assert_eq!(err.exit_code(), 2);
+        let retired = Cli::try_parse_from(["paneflow", "sessions", "ack", "01JABC"])
+            .expect_err("the unread acknowledgement left with the worker's unread flag");
+        assert_eq!(retired.exit_code(), 2);
     }
 
     #[test]

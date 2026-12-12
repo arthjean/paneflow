@@ -343,7 +343,7 @@ mod tests {
                 "focused": null,
                 "zoomed": null,
                 "worktree": null,
-                "extras": {"worktree_raw": null, "unread": false, "pull_request": null, "dock": null}
+                "extras": {"worktree_raw": null, "pull_request": null, "dock": null}
             }],
             "active_tab": 0,
             "extras": {

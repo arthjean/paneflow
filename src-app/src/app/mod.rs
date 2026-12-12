@@ -40,6 +40,7 @@ pub mod notifications;
 pub(crate) mod pane_motion;
 pub mod pane_palette;
 pub(crate) mod pane_rearrange;
+pub(crate) mod pane_seen;
 pub(crate) mod prompts;
 pub mod pull_request;
 pub mod quit_dialog;

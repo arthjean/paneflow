@@ -45,7 +45,7 @@ pub struct AgentSnapshot {
     pub worker: WorkerIdentity,
     pub capabilities: Vec<String>,
     pub core_connected: bool,
-    #[schemars(description = "One reduced row per session: status, activity, unread, runtime")]
+    #[schemars(description = "One reduced row per session: status, activity, runtime")]
     pub sessions: Vec<Value>,
     pub usage: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -61,18 +61,6 @@ pub struct ActivityLogParams {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ActivityLog {
     pub entries: Vec<Value>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct AcknowledgeParams {
-    pub sessions: Option<Vec<String>>,
-    #[schemars(description = "One session, when sessions is absent")]
-    pub session: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct Acknowledged {
-    pub acknowledged: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -225,23 +213,6 @@ method! {
         params: ActivityLogParams,
         result: ActivityLog,
         examples: [({"limit": 2} => {"entries": []})],
-    }
-}
-
-method! {
-    Acknowledge {
-        name: "agent.acknowledge",
-        summary: "Clear the unread mark of sessions and publish the lowered rows.",
-        owner: WORKER,
-        fallback: NO_FALLBACK,
-        gate: Gate::Open,
-        audience: Audience::Anyone,
-        reply: Reply::Ready,
-        params: AcknowledgeParams,
-        result: Acknowledged,
-        examples: [({"sessions": ["123e4567-e89b-42d3-a456-426614174000"]} => {
-            "acknowledged": ["123e4567-e89b-42d3-a456-426614174000"]
-        })],
     }
 }
 

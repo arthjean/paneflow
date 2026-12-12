@@ -102,7 +102,12 @@ impl PaneFlowApp {
             };
             tabs.into_iter().map(move |tab_idx| {
                 let surfaces = tab_surfaces(&ws.tabs()[tab_idx], cx);
-                let summary = tab_row_agent_summary(TreeStatus::Shown, ws, &surfaces);
+                let summary = tab_row_agent_summary(
+                    TreeStatus::Shown,
+                    ws,
+                    &surfaces,
+                    &crate::pane_state::unseen_done_surfaces(ws, cx),
+                );
                 (tab_group_status(summary), ws_idx, tab_idx)
             })
         }))

@@ -28,9 +28,7 @@ impl SidebarAgentSummary {
             SidebarAgentState::Thinking => {
                 agent_status_sentence(self.count, "thinking", "thinking")
             }
-            SidebarAgentState::Finished => {
-                "Agent finished. Click the workspace or tab to dismiss.".to_string()
-            }
+            SidebarAgentState::Finished => "Agent finished. Open its tab to dismiss.".to_string(),
         }
     }
 }
@@ -145,16 +143,17 @@ pub(super) fn tab_row_agent_summary(
     tree_status: TreeStatus,
     workspace: &crate::workspace::Workspace,
     surfaces: &std::collections::HashSet<u64>,
+    done_surfaces: &[u64],
 ) -> Option<SidebarAgentSummary> {
     if tree_status == TreeStatus::LeftToAgentsSection {
         return None;
     }
     sidebar_agent_summary(
         tab_row_sessions(workspace.agent_sessions.values(), surfaces),
-        workspace
-            .agent_completion_notification
-            .unread_results()
-            .filter(|key| key.is_some_and(|surface_id| surfaces.contains(&surface_id))),
+        done_surfaces
+            .iter()
+            .filter(|surface_id| surfaces.contains(surface_id))
+            .map(|&surface_id| Some(surface_id)),
     )
 }
 
@@ -162,16 +161,15 @@ pub(super) fn folder_row_agent_summary(
     tree_status: TreeStatus,
     workspace: &crate::workspace::Workspace,
     expanded: bool,
+    done_surfaces: &[u64],
 ) -> Option<SidebarAgentSummary> {
     if tree_status == TreeStatus::LeftToAgentsSection {
         return None;
     }
+    let done = if expanded { &[][..] } else { done_surfaces };
     sidebar_agent_summary(
         folder_row_sessions(workspace.agent_sessions.values(), expanded),
-        workspace
-            .agent_completion_notification
-            .unread_results()
-            .filter(|key| !expanded || key.is_none()),
+        done.iter().map(|&surface_id| Some(surface_id)),
     )
 }
 
@@ -319,7 +317,7 @@ mod tests {
     }
 
     #[test]
-    fn each_session_is_ranked_with_the_unread_result_of_its_own_surface() {
+    fn each_session_is_ranked_with_the_state_of_its_own_pane() {
         let sessions = [
             on_surface(AgentState::Finished, 1),
             on_surface(AgentState::Finished, 2),
@@ -362,7 +360,7 @@ mod tests {
     }
 
     #[test]
-    fn sidebar_agent_summary_surfaces_unread_completion_without_live_session() {
+    fn sidebar_agent_summary_surfaces_a_done_pane_without_live_session() {
         assert_eq!(
             sidebar_agent_summary(std::iter::empty(), [None]),
             Some(SidebarAgentSummary {
@@ -380,13 +378,13 @@ mod tests {
     }
 
     #[test]
-    fn sidebar_agent_summary_hides_acknowledged_finished_session() {
+    fn sidebar_agent_summary_hides_a_seen_finished_session() {
         let sessions = [session(AgentState::Finished)];
         assert_eq!(sidebar_agent_summary(sessions.iter(), []), None);
     }
 
     #[test]
-    fn the_finished_count_is_the_number_of_unread_surfaces() {
+    fn the_finished_count_is_the_number_of_unseen_done_panes() {
         assert_eq!(
             sidebar_agent_summary(std::iter::empty(), [Some(1), Some(2), None]),
             Some(SidebarAgentSummary {
@@ -578,11 +576,11 @@ mod tests {
         let surfaces = HashSet::from([7u64]);
         let folded = TreeStatus::resolve(with(false, true), true);
         assert_eq!(
-            tab_row_agent_summary(folded, &workspace, &surfaces).map(|summary| summary.state),
+            tab_row_agent_summary(folded, &workspace, &surfaces, &[]).map(|summary| summary.state),
             Some(SidebarAgentState::NeedsInput)
         );
         assert_eq!(
-            folder_row_agent_summary(folded, &workspace, false).map(|summary| summary.state),
+            folder_row_agent_summary(folded, &workspace, false, &[]).map(|summary| summary.state),
             Some(SidebarAgentState::NeedsInput)
         );
     }
@@ -599,37 +597,33 @@ mod tests {
             AgentState::Errored,
         ] {
             for unread in [false, true] {
-                let mut workspace = workspace_with([on_surface(state, 7)]);
-                if unread {
-                    workspace
-                        .agent_completion_notification
-                        .record_finished(false, Some(7));
-                }
-                let case = format!("{state:?} unread={unread}");
+                let workspace = workspace_with([on_surface(state, 7)]);
+                let done: &[u64] = if unread { &[7] } else { &[] };
+                let case = format!("{state:?} done_unseen={unread}");
                 let expected = sidebar_agent_summary(
                     workspace.agent_sessions.values(),
                     unread.then_some(Some(7)),
                 );
                 assert_eq!(
-                    tab_row_agent_summary(shown, &workspace, &surfaces),
+                    tab_row_agent_summary(shown, &workspace, &surfaces, done),
                     expected,
                     "shown tab row, {case}"
                 );
                 assert_eq!(
-                    folder_row_agent_summary(shown, &workspace, false),
+                    folder_row_agent_summary(shown, &workspace, false, done),
                     expected,
                     "shown collapsed workspace row, {case}"
                 );
                 with_a_status += usize::from(expected.is_some());
 
                 assert_eq!(
-                    tab_row_agent_summary(status_hidden(), &workspace, &surfaces),
+                    tab_row_agent_summary(status_hidden(), &workspace, &surfaces, done),
                     None,
                     "hidden tab row, {case}"
                 );
                 for expanded in [false, true] {
                     assert_eq!(
-                        folder_row_agent_summary(status_hidden(), &workspace, expanded),
+                        folder_row_agent_summary(status_hidden(), &workspace, expanded, done),
                         None,
                         "hidden workspace row expanded={expanded}, {case}"
                     );
@@ -640,19 +634,21 @@ mod tests {
     }
 
     #[test]
-    fn a_hidden_tree_status_hides_an_unread_result_without_a_live_session() {
-        let mut workspace = workspace_with([]);
-        workspace
-            .agent_completion_notification
-            .record_finished(false, None);
+    fn a_hidden_tree_status_hides_a_done_pane_without_a_live_session() {
+        let workspace = workspace_with([]);
         let shown = TreeStatus::Shown;
+        assert_eq!(
+            folder_row_agent_summary(shown, &workspace, false, &[9]).map(|summary| summary.state),
+            Some(SidebarAgentState::Finished)
+        );
+        assert_eq!(
+            folder_row_agent_summary(shown, &workspace, true, &[9]),
+            None,
+            "an expanded folder leaves the done pane to its tab row"
+        );
         for expanded in [false, true] {
             assert_eq!(
-                folder_row_agent_summary(shown, &workspace, expanded).map(|summary| summary.state),
-                Some(SidebarAgentState::Finished)
-            );
-            assert_eq!(
-                folder_row_agent_summary(status_hidden(), &workspace, expanded),
+                folder_row_agent_summary(status_hidden(), &workspace, expanded, &[9]),
                 None
             );
         }
@@ -672,7 +668,7 @@ mod tests {
 
         assert!(matches!(
             infer_lane(
-                tab_row_agent_summary(shown, &workspace, &surfaces),
+                tab_row_agent_summary(shown, &workspace, &surfaces, &[]),
                 Some(open)
             ),
             Some(Lane::Agent(SidebarAgentSummary {
@@ -682,21 +678,21 @@ mod tests {
         ));
         assert_eq!(
             infer_lane(
-                tab_row_agent_summary(status_hidden(), &workspace, &surfaces),
+                tab_row_agent_summary(status_hidden(), &workspace, &surfaces, &[]),
                 Some(open)
             ),
             Some(Lane::PullRequest(open))
         );
         assert_eq!(
             infer_lane(
-                folder_row_agent_summary(status_hidden(), &workspace, false),
+                folder_row_agent_summary(status_hidden(), &workspace, false, &[]),
                 Some(open)
             ),
             Some(Lane::PullRequest(open))
         );
         assert_eq!(
             infer_lane(
-                tab_row_agent_summary(status_hidden(), &workspace, &surfaces),
+                tab_row_agent_summary(status_hidden(), &workspace, &surfaces, &[]),
                 None
             ),
             None,

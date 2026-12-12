@@ -59,6 +59,8 @@ pub(crate) struct SurfaceMeta {
     pub sandboxed: bool,
     pub program_title: Option<String>,
     pub facts: paneflow_host::pane_facts::PaneFacts,
+    pub state: crate::pane_state::PaneState,
+    pub tab_state: Option<crate::pane_state::PaneState>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -108,8 +110,9 @@ struct SurfaceEntry {
     agent: Option<String>,
     program_title: Option<String>,
     facts: paneflow_host::pane_facts::PaneFacts,
+    state: crate::pane_state::PaneState,
     workspace_idx: usize,
-    tab: Option<(u64, String)>,
+    tab: Option<(u64, String, crate::pane_state::PaneState)>,
 }
 
 fn workspace_surface_entries(
@@ -121,12 +124,13 @@ fn workspace_surface_entries(
     for (ws_idx, ws) in workspaces.iter().enumerate() {
         for tab in ws.tabs() {
             let tab_text = crate::tab_text::of(tab, focused_pane(tab), cx).shown;
+            let tab_state = crate::pane_state::of_tab(tab, cx);
             for pane in tab.collect_panes() {
                 for entity in pane.read(cx).terminals() {
                     entries.push(surface_entry_for(
                         entity.clone(),
                         ws_idx,
-                        Some((tab.id, tab_text.clone())),
+                        Some((tab.id, tab_text.clone(), tab_state)),
                         cx,
                     ));
                 }
@@ -139,9 +143,10 @@ fn workspace_surface_entries(
 fn surface_entry_for(
     entity: Entity<TerminalView>,
     workspace_idx: usize,
-    tab: Option<(u64, String)>,
+    tab: Option<(u64, String, crate::pane_state::PaneState)>,
     cx: &App,
 ) -> SurfaceEntry {
+    let state = crate::pane_state::of_terminal(&entity.read(cx).terminal, cx);
     let pane_text = crate::pane::Pane::terminal_surface_title(&entity, cx);
     let (custom_name, title, cwd, cmd, agent, program_title, facts) = {
         let view = entity.read(cx);
@@ -172,6 +177,7 @@ fn surface_entry_for(
         agent,
         program_title,
         facts,
+        state,
         workspace_idx,
         tab,
     }
@@ -193,12 +199,14 @@ fn surface_meta_for(
         workspace_id,
         workspace: Some(entry.workspace_idx),
         scope: "workspace",
-        tab_id: entry.tab.as_ref().map(|(id, _)| *id),
-        tab_title: entry.tab.as_ref().map(|(_, title)| title.clone()),
+        tab_id: entry.tab.as_ref().map(|(id, _, _)| *id),
+        tab_title: entry.tab.as_ref().map(|(_, title, _)| title.clone()),
         sandboxed: crate::ipc_panes::is_sandboxed(view.terminal.session_id.as_str()),
         space,
         program_title: entry.program_title.clone(),
         facts: entry.facts.clone(),
+        state: entry.state,
+        tab_state: entry.tab.as_ref().map(|(_, _, state)| *state),
     }
 }
 
@@ -220,6 +228,8 @@ fn surface_meta_value(s: SurfaceMeta) -> serde_json::Value {
         "title_owner": s.facts.title_owner,
         "foreground": s.facts.foreground,
         "program_records": s.facts.program_records,
+        "state": s.state.wire(),
+        "tab_state": s.tab_state.map(crate::pane_state::PaneState::wire),
     })
 }
 
@@ -1642,6 +1652,8 @@ mod tests {
             sandboxed: false,
             program_title: None,
             facts: Default::default(),
+            state: Default::default(),
+            tab_state: None,
         });
         assert_eq!(workspace["workspace_id"], 42);
         assert_eq!(workspace["workspace"], 2);
@@ -1668,6 +1680,8 @@ mod tests {
             sandboxed: false,
             program_title: None,
             facts: Default::default(),
+            state: Default::default(),
+            tab_state: None,
         };
 
         assert!(super::surface_matches_workspace(&surface, Some(42)));
@@ -2031,6 +2045,8 @@ mod tests {
             sandboxed: false,
             program_title: None,
             facts: Default::default(),
+            state: Default::default(),
+            tab_state: None,
         });
         assert_eq!(value["tab_id"], back_tab_id);
         assert_eq!(value["tab_title"], "background");

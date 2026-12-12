@@ -461,7 +461,7 @@ fn pin_jumping_to_an_unseen_agent_in_a_hidden_tab_shows_its_tab_and_marks_it_see
         )
     });
     let agent_surface = rig.surface_id("a");
-    rig.act(|app, _, _| {
+    rig.act(|app, _, cx| {
         let mut agent = crate::ai_types::AgentSession::new(
             crate::agent_launcher::TerminalAgent::ClaudeCode,
             crate::ai_types::AgentState::Finished,
@@ -469,9 +469,7 @@ fn pin_jumping_to_an_unseen_agent_in_a_hidden_tab_shows_its_tab_and_marks_it_see
         agent.surface_id = Some(agent_surface);
         let workspace = &mut app.workspaces[0];
         workspace.agent_sessions.insert(1, agent);
-        workspace
-            .agent_completion_notification
-            .record_finished(false, Some(agent_surface));
+        crate::pane_state::declare_for_test(workspace, agent_surface, "done", 1, cx);
     });
     rig.workspace("beta");
     assert_eq!(rig.workspaces(), ["alpha", "*beta"]);
@@ -482,12 +480,17 @@ fn pin_jumping_to_an_unseen_agent_in_a_hidden_tab_shows_its_tab_and_marks_it_see
     assert_eq!(rig.workspaces(), ["*alpha", "beta"]);
     assert_eq!(rig.tabs(0), ["*=a", "=b"]);
     assert_eq!(rig.focused().as_deref(), Some("a"));
-    let unseen = rig.act(|app, _, _| {
-        app.workspaces[0]
-            .agent_completion_notification
-            .is_unread_surface(agent_surface)
+    rig.cx.update(|window, _| window.activate_window());
+    rig.cx.run_until_parked();
+    let state = rig.act(|app, window, cx| {
+        app.mark_viewed_records_seen(window.is_window_active(), cx);
+        crate::pane_state::surface_state(&app.workspaces[0], agent_surface, cx)
     });
-    assert!(!unseen, "the agent shown by the jump is still not yet seen");
+    assert_eq!(
+        state,
+        crate::pane_state::PaneState::Idle,
+        "the frame after the jump marks the shown agent seen"
+    );
 }
 
 #[gpui::test]
@@ -507,9 +510,9 @@ fn pin_muting_a_tab_silences_its_surfaces_only_and_checks_its_menu_row(cx: &mut 
     let first = rig.surface_id("a");
     let second = rig.surface_id("b");
     let mute_row_checked = |rig: &mut Rig<'_>| {
-        rig.act(|app, _, _| {
+        rig.act(|app, _, cx| {
             let key = crate::app::window::TabKey::of(&app.workspaces[0], 1).expect("a tab");
-            let menu = app.tab_menu(key).expect("the tab menu");
+            let menu = app.tab_menu(key, cx).expect("the tab menu");
             let row = (0..menu.entries().len())
                 .find(|index| {
                     matches!(

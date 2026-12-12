@@ -317,9 +317,9 @@ fn pin_the_tab_menu_offers_new_branch_in_a_repository_with_a_single_branch(
     let mut rig = Rig::mount(cx);
     let ws = project(&mut rig, &repo);
     let offers = |rig: &mut Rig<'_>, ws: usize| {
-        rig.act(move |app, _, _| {
+        rig.act(move |app, _, cx| {
             let key = crate::app::window::TabKey::of(&app.workspaces[ws], 0).expect("a tab");
-            let menu = app.tab_menu(key).expect("the tab menu");
+            let menu = app.tab_menu(key, cx).expect("the tab menu");
             (0..menu.entries().len()).any(|index| {
                 matches!(
                     menu.action_at(index),

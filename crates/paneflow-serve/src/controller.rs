@@ -7,10 +7,9 @@ use paneflow_ipc_client::host_control::{ControlConnectError, HostControl};
 use serde_json::{Value, json};
 
 use crate::protocol::{
-    CAPABILITY_AGENT_FOLLOW, CAPABILITY_EVENTS_FOLLOW, ERR_EVICTED, METHOD_AGENT_ACKNOWLEDGE,
-    METHOD_AGENT_ACTIVITY_LOG, METHOD_AGENT_FOLLOW, METHOD_AGENT_SNAPSHOT, METHOD_EVENTS_FOLLOW,
-    METHOD_USAGE_IMPORT, METHOD_USAGE_REFRESH, METHOD_USAGE_SNAPSHOT, REQUEST_DEADLINE,
-    WorkerIdentity,
+    CAPABILITY_AGENT_FOLLOW, CAPABILITY_EVENTS_FOLLOW, ERR_EVICTED, METHOD_AGENT_ACTIVITY_LOG,
+    METHOD_AGENT_FOLLOW, METHOD_AGENT_SNAPSHOT, METHOD_EVENTS_FOLLOW, METHOD_USAGE_IMPORT,
+    METHOD_USAGE_REFRESH, METHOD_USAGE_SNAPSHOT, REQUEST_DEADLINE, WorkerIdentity,
 };
 
 pub const CLIENT_NAME: &str = "paneflow-controller";
@@ -60,7 +59,6 @@ pub const ROW_FIELDS: &[&str] = &[
     "activity_source",
     "outcome",
     "runtime_id",
-    "unread",
     "restart_recommended",
 ];
 
@@ -173,13 +171,6 @@ impl Controller {
         };
         self.control
             .request(METHOD_AGENT_ACTIVITY_LOG, params)
-            .map_err(ControllerError::Protocol)
-    }
-
-    pub fn acknowledge(&mut self, sessions: &[String]) -> Result<Value, ControllerError> {
-        self.require(crate::protocol::CAPABILITY_AGENT_UNREAD)?;
-        self.control
-            .request(METHOD_AGENT_ACKNOWLEDGE, json!({"sessions": sessions}))
             .map_err(ControllerError::Protocol)
     }
 
@@ -653,7 +644,7 @@ mod tests {
     use super::*;
 
     fn session_row(id: &str, status: &str) -> Value {
-        json!({"session": id, "status": status, "unread": false, "updated_at_ms": 1})
+        json!({"session": id, "status": status, "updated_at_ms": 1})
     }
 
     fn bootstrap(sessions: Vec<Value>, resumed: bool) -> Bootstrap {
@@ -689,7 +680,7 @@ mod tests {
 
         let resumed = session.record_bootstrap(bootstrap(
             vec![
-                json!({"session": "a", "status": "idle", "unread": false, "updated_at_ms": 99}),
+                json!({"session": "a", "status": "idle", "updated_at_ms": 99}),
                 session_row("b", "idle"),
             ],
             true,
@@ -721,11 +712,10 @@ mod tests {
             "type": "event",
             "session": "a",
             "status": "busy",
-            "unread": true,
             "updated_at_ms": 42,
         }));
         let resumed = session.record_bootstrap(bootstrap(
-            vec![json!({"session": "a", "status": "busy", "unread": true, "updated_at_ms": 77})],
+            vec![json!({"session": "a", "status": "busy", "updated_at_ms": 77})],
             true,
         ));
         let FollowFrame::Bootstrap(resumed) = resumed else {

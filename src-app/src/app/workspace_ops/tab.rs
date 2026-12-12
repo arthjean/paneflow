@@ -80,11 +80,7 @@ impl PaneFlowApp {
     }
 
     pub(crate) fn mark_workspace_read(&mut self, ws_idx: usize, cx: &mut Context<Self>) {
-        if let Some(ws) = self.workspaces.get_mut(ws_idx) {
-            ws.agent_completion_notification.clear();
-            self.save_session(cx);
-            cx.notify();
-        }
+        self.mark_workspace_seen(ws_idx, cx);
     }
 
     pub(crate) fn open_tab_with_surface(
@@ -248,37 +244,10 @@ impl PaneFlowApp {
         if self.pane_palette_fills_active_tab(ws_idx) {
             window.focus(&self.pane_palette_focus, cx);
         }
-        self.acknowledge_visible_completions(cx);
     }
 
     pub(crate) fn sync_terminal_visibility(&self, cx: &mut App) {
         sync_terminal_visibility(&self.workspaces, self.shown_workspace_idx(), cx);
-    }
-
-    pub(crate) fn acknowledge_visible_completions(&mut self, cx: &mut Context<Self>) {
-        let Some(shown) = self.shown_workspace_idx() else {
-            return;
-        };
-        let ws = &self.workspaces[shown];
-        let badge_unread = ws.agent_completion_notification.is_unread();
-        let seen = ws.active_tab().surface_ids(cx);
-        let acknowledged = self.unread_sessions_for_surfaces(&seen, cx);
-        if acknowledged.is_empty() && !badge_unread {
-            return;
-        }
-        let live: std::collections::HashSet<u64> = self.workspaces[shown]
-            .tabs()
-            .iter()
-            .flat_map(|tab| tab.surface_ids(cx))
-            .collect();
-        if badge_unread && let Some(ws) = self.active_workspace_mut() {
-            ws.agent_completion_notification.acknowledge(&seen, &live);
-        }
-        crate::app::host_agents::acknowledge_worker_unread(
-            acknowledged,
-            cx.background_executor().clone(),
-        );
-        cx.notify();
     }
 
     pub(crate) fn close_workspace_tab(

@@ -112,6 +112,10 @@ pub fn window_state_path() -> Option<PathBuf> {
     paneflow_home().map(|home| home.join("window-state.json"))
 }
 
+pub fn seen_records_path() -> Option<PathBuf> {
+    paneflow_home().map(|home| home.join("seen.json"))
+}
+
 pub fn star_prompt_path() -> Option<PathBuf> {
     paneflow_home().map(|home| home.join("star-prompt.json"))
 }

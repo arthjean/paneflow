@@ -2534,9 +2534,15 @@ mod tests {
                         ),
                     );
                     if unread {
-                        workspace
-                            .agent_completion_notification
-                            .record_finished(false, Some(surfaces[0]));
+                        cx.update(|_, cx| {
+                            crate::pane_state::declare_for_test(
+                                &workspace,
+                                surfaces[0],
+                                "done",
+                                1,
+                                cx,
+                            )
+                        });
                     }
                     let workspaces = vec![workspace];
                     let tree_status_hidden = paneflow_config::schema::SidebarShow {
@@ -2564,24 +2570,37 @@ mod tests {
                             );
                             let workspace = &workspaces[0];
                             let tab_surfaces = workspace.tabs()[0].surface_ids(cx);
+                            let done = crate::pane_state::unseen_done_surfaces(workspace, cx);
                             (
                                 shown.rows,
-                                tab_row_agent_summary(TreeStatus::Shown, workspace, &tab_surfaces),
-                                folder_row_agent_summary(TreeStatus::Shown, workspace, false),
+                                tab_row_agent_summary(
+                                    TreeStatus::Shown,
+                                    workspace,
+                                    &tab_surfaces,
+                                    &done,
+                                ),
+                                folder_row_agent_summary(
+                                    TreeStatus::Shown,
+                                    workspace,
+                                    false,
+                                    &done,
+                                ),
                                 hidden.rows,
                                 tab_row_agent_summary(
                                     TreeStatus::resolve(tree_status_hidden, false),
                                     workspace,
                                     &tab_surfaces,
+                                    &done,
                                 ),
                                 folder_row_agent_summary(
                                     TreeStatus::resolve(tree_status_hidden, false),
                                     workspace,
                                     false,
+                                    &done,
                                 ),
                             )
                         });
-                    let case = format!("{state:?} unread={unread} capable={capable}");
+                    let case = format!("{state:?} done_unseen={unread} capable={capable}");
                     assert_eq!(section.len(), 1, "{case}");
                     assert_eq!(
                         (hidden_tab, hidden_folder),

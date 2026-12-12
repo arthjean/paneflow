@@ -195,15 +195,6 @@ pub(super) enum FanAlert {
 }
 
 impl FanAlert {
-    pub(super) fn of(rank: super::agents::AgentRank) -> Option<Self> {
-        match rank {
-            super::agents::AgentRank::Blocked => Some(Self::NeedsInput),
-            super::agents::AgentRank::Errored => Some(Self::Errored),
-            super::agents::AgentRank::Done => Some(Self::Finished),
-            _ => None,
-        }
-    }
-
     fn selector(self) -> &'static str {
         match self {
             Self::NeedsInput => "sidebar-pane-fan-needs-input-dot",

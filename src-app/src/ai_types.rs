@@ -18,7 +18,6 @@ pub struct AgentSession {
     pub last_event_at_ms: Option<u64>,
     pub state_seq: u64,
     pub program_status_capable: bool,
-    pub reported_done: bool,
     pub started_at: std::time::Instant,
 }
 
@@ -63,7 +62,6 @@ impl AgentSession {
             last_event_at_ms: None,
             state_seq: 0,
             program_status_capable: false,
-            reported_done: false,
             started_at: std::time::Instant::now(),
         }
     }

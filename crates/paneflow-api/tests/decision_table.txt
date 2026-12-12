@@ -179,11 +179,6 @@ agent.activity_log worker worker allowed:instance allowed:instance allowed:insta
 agent.activity_log worker pane allowed:instance allowed:instance allowed:instance none
 agent.activity_log worker external allowed:instance allowed:instance allowed:instance none
 agent.activity_log worker unverified refused:unverified_caller refused:unverified_caller refused:unverified_caller none
-agent.acknowledge worker window allowed:instance allowed:instance allowed:instance none
-agent.acknowledge worker worker allowed:instance allowed:instance allowed:instance none
-agent.acknowledge worker pane allowed:instance allowed:instance allowed:instance none
-agent.acknowledge worker external allowed:instance allowed:instance allowed:instance none
-agent.acknowledge worker unverified refused:unverified_caller refused:unverified_caller refused:unverified_caller none
 usage.snapshot worker window allowed:instance allowed:instance allowed:instance none
 usage.snapshot worker worker allowed:instance allowed:instance allowed:instance none
 usage.snapshot worker pane allowed:instance allowed:instance allowed:instance none

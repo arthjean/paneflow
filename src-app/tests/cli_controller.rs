@@ -190,7 +190,7 @@ fn the_cli_renders_the_same_session_projection_as_the_app_and_survives_a_worker_
         .find(|row| row["session"] == session.to_string())
         .expect("the CLI lists the live session");
     assert_eq!(known["status"], "idle");
-    assert_eq!(known["unread"], false);
+    assert!(known.get("unread").is_none(), "{known}");
 
     owner
         .call(
@@ -219,7 +219,7 @@ fn the_cli_renders_the_same_session_projection_as_the_app_and_survives_a_worker_
     assert_eq!(busy["activity_source"], "declared");
     assert_eq!(busy["agent"]["state"], "thinking");
     assert_eq!(busy["runtime_id"], "com.anthropic.claude-code");
-    assert_eq!(busy["unread"], false);
+    assert!(busy.get("unread").is_none(), "{busy}");
 
     owner
         .call(
@@ -239,21 +239,9 @@ fn the_cli_renders_the_same_session_projection_as_the_app_and_survives_a_worker_
         .expect("the completion reaches the core-owned PTY");
     let settled = follower.next_event_with_status("idle", LINE_WAIT);
     assert_eq!(settled["notify"]["kind"], "finished");
-    assert_eq!(
-        settled["unread"], true,
-        "a finished turn reaches the CLI as unread, the flag the sidebar badges"
-    );
-
-    let acked = Command::new(env!("CARGO_BIN_EXE_paneflow"))
-        .args(["sessions", "ack", &session.to_string()])
-        .env(paneflow_home::HOME_ENV, home.path())
-        .status()
-        .expect("the CLI acknowledges the attention queue as a separate process");
-    assert!(acked.success(), "paneflow sessions ack exited with {acked}");
-    let lowered = follower.next_of_type("event", LINE_WAIT);
-    assert_eq!(
-        lowered["unread"], false,
-        "the lowered row reaches every follower: {lowered}"
+    assert!(
+        settled.get("unread").is_none(),
+        "seen is the desktop's own receipts, never a worker flag: {settled}"
     );
 
     worker.stop();

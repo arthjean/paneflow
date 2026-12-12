@@ -330,6 +330,63 @@ impl SpinnerClock {
     }
 }
 
+pub(super) const WORKING_DOT_SIZE: f32 = 3.5;
+pub(super) const WORKING_DOT_PITCH: f32 = 5.5;
+const WORKING_DOTS: usize = 3;
+const WORKING_DOT_CYCLE_S: f32 = 1.2;
+const WORKING_DOT_OFFSET_S: f32 = 0.2;
+const WORKING_DOT_FLOOR: f32 = 0.3;
+const WORKING_DOT_PEAK: f32 = 0.85;
+
+fn ease_in_out_quad(x: f32) -> f32 {
+    if x < 0.5 {
+        2. * x * x
+    } else {
+        1. - (2. - 2. * x).powi(2) / 2.
+    }
+}
+
+pub(super) fn working_dot_opacity(elapsed: Duration, dot: usize) -> f32 {
+    let step = u128::from(SPINNER_STEP_MS);
+    let sampled_ms = elapsed.as_millis() / step * step;
+    let seconds = sampled_ms as f32 / 1000.;
+    let phase = (seconds - WORKING_DOT_OFFSET_S * dot as f32).rem_euclid(WORKING_DOT_CYCLE_S)
+        / WORKING_DOT_CYCLE_S;
+    let lift = if phase < 0.25 {
+        ease_in_out_quad(phase * 4.)
+    } else if phase < 0.5 {
+        1. - ease_in_out_quad((phase - 0.25) * 4.)
+    } else {
+        0.
+    };
+    WORKING_DOT_FLOOR * (1. - lift) + WORKING_DOT_PEAK * lift
+}
+
+pub(super) fn render_working_dots(color: gpui::Hsla, alpha: f32) -> AnyElement {
+    let elapsed = if crate::ui_primitives::reduce_motion() {
+        Duration::from_millis(SPINNER_STEP_MS * 3)
+    } else {
+        SPINNER_DRAWN.with(|drawn| drawn.set(true));
+        animation_clock::animation_epoch().elapsed()
+    };
+    div()
+        .flex_none()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(WORKING_DOT_PITCH - WORKING_DOT_SIZE))
+        .debug_selector(|| "sidebar-row-working-dots".into())
+        .children((0..WORKING_DOTS).map(|dot| {
+            div()
+                .flex_none()
+                .size(px(WORKING_DOT_SIZE))
+                .rounded_full()
+                .debug_selector(move || format!("sidebar-row-working-dot-{dot}"))
+                .bg(color.opacity(working_dot_opacity(elapsed, dot) * alpha))
+        }))
+        .into_any_element()
+}
+
 pub(in crate::app) fn render_comet_trail_loader(color: gpui::Hsla) -> AnyElement {
     comet_trail_loader(color, !crate::ui_primitives::reduce_motion())
 }
@@ -397,6 +454,67 @@ fn comet_trail_matrix(loader: gpui::Div, head: usize, color: gpui::Hsla) -> gpui
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_working_dots_follow_rex_curve_on_the_animation_grid() {
+        let at = |ms: u64, dot: usize| working_dot_opacity(Duration::from_millis(ms), dot);
+        let close = |value: f32, expected: f32| (value - expected).abs() < 1e-4;
+        assert!(close(at(0, 0), 0.30), "the cycle starts at rest");
+        assert!(close(at(90, 0), 0.30 + 0.55 * 2. * 0.3f32.powi(2)));
+        assert!(close(at(270, 0), 0.30 + 0.55 * (1. - 0.2f32.powi(2) / 2.)));
+        assert!(close(at(360, 0), 0.30 + 0.55 * (1. - 2. * 0.2f32.powi(2))));
+        assert!(
+            close(at(630, 0), 0.30),
+            "the second half of the cycle rests"
+        );
+        assert!(
+            close(at(270, 1), 0.30 + 0.55 * 2. * (0.07f32 / 1.2 * 4.).powi(2)),
+            "each dot runs 0.2 s behind the one before"
+        );
+        assert_eq!(at(100, 0), at(90, 0), "sampled on the 90 ms grid");
+        assert_eq!(at(179, 2), at(90, 2));
+        for ms in (0..2_400).step_by(10) {
+            for dot in 0..3 {
+                let opacity = at(ms, dot);
+                assert!(
+                    (0.30..=0.85).contains(&opacity),
+                    "{ms} ms dot {dot}: {opacity}"
+                );
+            }
+        }
+        assert!(close(at(300, 0), at(270, 0)));
+    }
+
+    #[test]
+    fn the_done_and_blocked_badges_are_rex_fixed_hues() {
+        let same = |hsla: gpui::Hsla, rgba: gpui::Rgba| {
+            let back = gpui::Rgba::from(hsla);
+            [
+                back.r - rgba.r,
+                back.g - rgba.g,
+                back.b - rgba.b,
+                back.a - rgba.a,
+            ]
+            .iter()
+            .all(|delta| delta.abs() < 1e-3)
+        };
+        let done = gpui::Rgba {
+            r: 0.25,
+            g: 0.56,
+            b: 1.0,
+            a: 1.0,
+        };
+        let blocked = gpui::Rgba {
+            r: 0.95,
+            g: 0.48,
+            b: 0.16,
+            a: 1.0,
+        };
+        assert_eq!(crate::app::constants::STATUS_DONE_RGBA, done);
+        assert_eq!(crate::app::constants::STATUS_BLOCKED_RGBA, blocked);
+        assert!(same(crate::app::constants::status_done_color(), done));
+        assert!(same(crate::app::constants::status_blocked_color(), blocked));
+    }
     use gpui::AppContext;
 
     use crate::app::pull_request::{PrState, PullRequest};

@@ -314,20 +314,6 @@ paneflow.action.wait = function(params) end
 ---@class paneflow.agent
 paneflow.agent = {}
 
----@class paneflow.agent.acknowledge.params
----@field session? string One session, when sessions is absent
----@field sessions? string[]
-
----@class paneflow.agent.acknowledge.result
----@field acknowledged string[]
-
----Clear the unread mark of sessions and publish the lowered rows.
----@param params paneflow.agent.acknowledge.params?
----@return paneflow.agent.acknowledge.result? result
----@return string? message
----@return integer? code
-paneflow.agent.acknowledge = function(params) end
-
 ---@class paneflow.agent.activity_log.params
 ---@field limit? integer Entries to return, 50 by default
 

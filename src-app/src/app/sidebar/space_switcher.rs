@@ -328,7 +328,7 @@ impl PaneFlowApp {
             let unread = self.workspaces.iter().position(|ws| {
                 ws.space == space
                     && !ws.muted
-                    && ws.agent_completion_notification.unread_count() > 0
+                    && !crate::pane_state::unseen_done_surfaces(ws, cx).is_empty()
             });
             if let Some(idx) = unread {
                 self.activate_workspace_at(idx, WorkspaceFocusTarget::FirstPane, window, cx);

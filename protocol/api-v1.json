@@ -3794,7 +3794,7 @@
             ]
           },
           "sessions": {
-            "description": "One reduced row per session: status, activity, unread, runtime",
+            "description": "One reduced row per session: status, activity, runtime",
             "items": true,
             "type": "array"
           },
@@ -3939,7 +3939,7 @@
             ]
           },
           "sessions": {
-            "description": "One reduced row per session: status, activity, unread, runtime",
+            "description": "One reduced row per session: status, activity, runtime",
             "items": true,
             "type": "array"
           },
@@ -4016,73 +4016,6 @@
       "scope_note": null,
       "stream": false,
       "summary": "Read the most recent agent activity entries."
-    },
-    {
-      "audience": "anyone",
-      "examples": [
-        {
-          "params": {
-            "sessions": [
-              "123e4567-e89b-42d3-a456-426614174000"
-            ]
-          },
-          "result": {
-            "acknowledged": [
-              "123e4567-e89b-42d3-a456-426614174000"
-            ]
-          }
-        }
-      ],
-      "fallback": null,
-      "gate": "none",
-      "gate_note": null,
-      "in_capabilities": false,
-      "name": "agent.acknowledge",
-      "owner": "worker",
-      "params": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "properties": {
-          "session": {
-            "description": "One session, when sessions is absent",
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "sessions": {
-            "items": {
-              "type": "string"
-            },
-            "type": [
-              "array",
-              "null"
-            ]
-          }
-        },
-        "title": "AcknowledgeParams",
-        "type": "object"
-      },
-      "reply": "ready",
-      "result": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "properties": {
-          "acknowledged": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          }
-        },
-        "required": [
-          "acknowledged"
-        ],
-        "title": "Acknowledged",
-        "type": "object"
-      },
-      "scope": "none",
-      "scope_note": null,
-      "stream": false,
-      "summary": "Clear the unread mark of sessions and publish the lowered rows."
     },
     {
       "audience": "anyone",

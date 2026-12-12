@@ -19,10 +19,9 @@ fn make_workspace(title: &str, cwd: &str, tabs: Vec<TabSession>) -> WorkspaceSes
 }
 
 #[test]
-fn an_unread_tab_and_a_muted_workspace_survive_a_restart() {
+fn a_muted_workspace_survives_a_restart_and_an_unread_tab_no_longer_exists() {
     let mut ws = make_workspace("main", "/home/user/project", vec![TabSession::empty()]);
     ws.muted = true;
-    ws.tabs[0].unread = true;
     ws.tabs[0].pull_request = Some(PullRequestSession {
         branch: "feat/parser".to_string(),
         number: 46,
@@ -30,10 +29,9 @@ fn an_unread_tab_and_a_muted_workspace_survive_a_restart() {
     });
     let json = serde_json::to_string(&ws).unwrap();
     assert!(json.contains("\"muted\":true"));
-    assert!(json.contains("\"unread\":true"));
+    assert!(!json.contains("unread"));
     let back: WorkspaceSession = serde_json::from_str(&json).unwrap();
     assert!(back.muted);
-    assert!(back.tabs[0].unread);
 
     let quiet = make_workspace("main", "/home/user/project", vec![TabSession::empty()]);
     let json = serde_json::to_string(&quiet).unwrap();
@@ -42,7 +40,11 @@ fn an_unread_tab_and_a_muted_workspace_survive_a_restart() {
     let older: WorkspaceSession =
         serde_json::from_str(r#"{"title":"main","cwd":"/home/user/project","tabs":[{}]}"#).unwrap();
     assert!(!older.muted);
-    assert!(!older.tabs[0].unread);
+    let legacy: WorkspaceSession = serde_json::from_str(
+        r#"{"title":"main","cwd":"/home/user/project","tabs":[{"title":"x","unread":true}]}"#,
+    )
+    .unwrap();
+    assert!(!serde_json::to_string(&legacy).unwrap().contains("unread"));
 }
 
 #[test]
@@ -736,7 +738,6 @@ fn plain_tab(name: Option<&str>, worktree: Option<&str>) -> TabSession {
         layout: None,
         worktree: worktree.map(str::to_string),
         worktree_raw: None,
-        unread: false,
         muted: false,
         pull_request: None,
         dock: None,

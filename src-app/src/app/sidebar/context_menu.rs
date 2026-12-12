@@ -89,6 +89,7 @@ pub(crate) enum TabMenuAction {
     Rename,
     ResetName,
     ToggleMute,
+    MarkUnread,
     Close,
     CloseOthers,
     NewTab,
@@ -234,7 +235,7 @@ impl PaneFlowApp {
         }
     }
 
-    fn workspace_menu(&self, idx: usize) -> ActionMenu<WorkspaceMenuAction> {
+    fn workspace_menu(&self, idx: usize, cx: &App) -> ActionMenu<WorkspaceMenuAction> {
         let Some(workspace) = self.workspaces.get(idx) else {
             return ActionMenu::new();
         };
@@ -278,7 +279,7 @@ impl PaneFlowApp {
         } else {
             "Reveal in File Manager"
         };
-        let unread = workspace.agent_completion_notification.is_unread();
+        let unread = crate::pane_state::has_unseen_result(workspace, cx);
         ActionMenu::new()
             .items(self.workspace_template_for_workspace(idx).map(|template| {
                 MenuItem::new("Run Workflow", WorkspaceMenuAction::RunWorkflow(template))
@@ -350,7 +351,7 @@ impl PaneFlowApp {
         ActionMenu::new().items(targets).separator().item(new_space)
     }
 
-    pub(crate) fn tab_menu(&self, key: TabKey) -> Option<ActionMenu<TabMenuAction>> {
+    pub(crate) fn tab_menu(&self, key: TabKey, cx: &App) -> Option<ActionMenu<TabMenuAction>> {
         let (ws_idx, tab_idx) = key.resolve(&self.workspaces)?;
         let tab = self
             .workspaces
@@ -419,6 +420,15 @@ impl PaneFlowApp {
                     .id("tab-menu-mute")
                     .toggle(muted)
                     .mnemonic('m'),
+            )
+            .item(
+                if self.tab_can_be_marked_unread(ws_idx, tab_idx, cx) {
+                    MenuItem::new("Mark as Unread", TabMenuAction::MarkUnread)
+                } else {
+                    MenuItem::disabled("Mark as Unread")
+                }
+                .id("tab-menu-mark-unread")
+                .mnemonic('u'),
             );
         if in_repository {
             menu = menu.separator().heading("Branch").item(
@@ -501,7 +511,7 @@ impl PaneFlowApp {
         }
     }
 
-    fn run_tab_menu_action(
+    pub(crate) fn run_tab_menu_action(
         &mut self,
         key: TabKey,
         action: &TabMenuAction,
@@ -516,6 +526,7 @@ impl PaneFlowApp {
             TabMenuAction::Rename => self.begin_tab_rename(ws_idx, tab_idx, cx),
             TabMenuAction::ResetName => self.reset_tab_name(ws_idx, tab_idx, cx),
             TabMenuAction::ToggleMute => self.toggle_tab_muted(ws_idx, tab_idx, cx),
+            TabMenuAction::MarkUnread => self.mark_tab_unread(ws_idx, tab_idx, cx),
             TabMenuAction::Close => self.close_workspace_tab(ws_idx, tab_idx, window, cx),
             TabMenuAction::CloseOthers => self.close_other_workspace_tabs(key, window, cx),
             TabMenuAction::NewTab => self.open_shell_tab(ws_idx, window, cx),
@@ -548,7 +559,7 @@ impl PaneFlowApp {
         );
         render_context_menu(
             SharedString::from(format!("workspace-context-menu-{idx}")),
-            self.workspace_menu(idx),
+            self.workspace_menu(idx, cx),
             menu.position,
             handlers,
             window,
@@ -564,7 +575,7 @@ impl PaneFlowApp {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let key = menu.tab;
-        let Some(actions) = self.tab_menu(key) else {
+        let Some(actions) = self.tab_menu(key, cx) else {
             return div().into_any_element();
         };
         let handlers = self.menu_handlers(

@@ -50,6 +50,17 @@ pub(crate) fn is_window_active(window_id: WindowId) -> bool {
 }
 
 #[cfg(test)]
+thread_local! {
+    static OFFERED: std::cell::RefCell<Vec<(String, bool)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(test)]
+pub(crate) fn take_offered_notifications() -> Vec<(String, bool)> {
+    OFFERED.with(|offered| std::mem::take(&mut *offered.borrow_mut()))
+}
+
+#[cfg(test)]
 pub(crate) fn forget_active_windows() {
     ACTIVE_WINDOWS
         .lock()
@@ -203,6 +214,12 @@ pub(crate) fn fire_desktop_notification_for_session(
     session_key: Option<u64>,
     cx: &App,
 ) {
+    #[cfg(test)]
+    OFFERED.with(|offered| {
+        offered
+            .borrow_mut()
+            .push((notification.summary.clone(), seen))
+    });
     let gate = config.agent_panel.as_ref().map_or(
         NotifyWhenAgentWaiting::Never,
         AgentPanelConfig::resolved_notify_when_agent_waiting,

@@ -3,6 +3,11 @@ use super::*;
 use crate::ui_primitives::AccessibleControlExt as _;
 use crate::ui_primitives::AnimatedHoverExt;
 
+pub(super) fn tab_row_status_slot_width() -> f32 {
+    (SIDEBAR_LANE_GLYPH_SIZE + SIDEBAR_GLYPH_EDGE_SPACE)
+        .max(3. * lane::WORKING_DOT_PITCH - (lane::WORKING_DOT_PITCH - lane::WORKING_DOT_SIZE))
+}
+
 pub(super) fn checkout_diffstat_visible(
     show: paneflow_config::schema::SidebarShow,
     stats: &crate::workspace::GitDiffStats,
@@ -30,22 +35,6 @@ pub(super) fn workspace_checkout(
             ws.git_stats.clone(),
         )
     })
-}
-
-fn tab_title_shimmers(
-    show: paneflow_config::schema::SidebarShow,
-    lane: Option<&Lane>,
-    reduce_motion: bool,
-) -> bool {
-    show.shimmer_enabled()
-        && !reduce_motion
-        && matches!(
-            lane,
-            Some(Lane::Agent(SidebarAgentSummary {
-                state: SidebarAgentState::Thinking,
-                ..
-            }))
-        )
 }
 
 impl PaneFlowApp {
@@ -126,47 +115,27 @@ impl PaneFlowApp {
             .filter(|pane| pane.read(cx).is_detached())
             .cloned()
             .collect();
-        let mut surfaces: std::collections::HashSet<u64> =
-            std::collections::HashSet::with_capacity(panes.len());
-        let mut tab_agents: std::collections::HashSet<String> = std::collections::HashSet::new();
         let focused_pane = panes
             .first()
             .and_then(|pane| self.layout.focused_pane_of_tab_holding(pane));
-        let mut fan_panes = Vec::with_capacity(panes.len());
-        for pane in &panes {
-            let key = pane.entity_id().as_u64();
-            let focused = focused_pane == Some(pane.entity_id());
-            let pane = pane.read(cx);
-            let mut alert = None;
-            for terminal in pane.terminals() {
-                let surface_id = terminal.read(cx).surface_id();
-                surfaces.insert(surface_id);
-                let unread = ws
-                    .agent_completion_notification
-                    .is_unread_surface(surface_id);
-                let surface_alert = ws
-                    .agent_sessions
-                    .values()
-                    .filter(|session| session.surface_id == Some(surface_id))
-                    .filter_map(|session| {
-                        pane_fan::FanAlert::of(super::agents::AgentRank::of(session, unread))
-                    })
-                    .chain(unread.then_some(pane_fan::FanAlert::Finished))
-                    .min();
-                alert = alert.into_iter().chain(surface_alert).min();
-                if let Some(agent) = terminal.read(cx).terminal.detected_agent {
-                    tab_agents.insert(agent.binary().to_string());
-                }
-            }
-            fan_panes.push(pane_fan::FanPane {
-                key,
-                agent: pane
-                    .active_terminal_opt()
-                    .and_then(|active| active.read(cx).terminal.detected_agent),
-                focused,
+        let tab_state = crate::pane_state::of_tab(tab, cx);
+        let alert = match tab_state {
+            crate::pane_state::PaneState::Blocked => Some(pane_fan::FanAlert::NeedsInput),
+            crate::pane_state::PaneState::Error => Some(pane_fan::FanAlert::Errored),
+            crate::pane_state::PaneState::Done => Some(pane_fan::FanAlert::Finished),
+            crate::pane_state::PaneState::Working | crate::pane_state::PaneState::Idle => None,
+        };
+        let fan_panes: Vec<pane_fan::FanPane> = crate::tab_text::shown_pane(tab, focused_pane)
+            .map(|pane| pane_fan::FanPane {
+                key: pane.entity_id().as_u64(),
+                agent: pane.read(cx).active_terminal_opt().and_then(|terminal| {
+                    crate::pane_text::program_of_terminal(&terminal.read(cx).terminal)
+                }),
+                focused: true,
                 alert,
-            });
-        }
+            })
+            .into_iter()
+            .collect();
         let light = ui.background.l > 0.5;
         let tab_logo = (self.cached_config.sidebar_show.agent_icons_enabled()
             && !fan_panes.is_empty())
@@ -176,9 +145,9 @@ impl PaneFlowApp {
                 &fan_panes,
                 pane_fan::FanStyle {
                     light,
-                    needs_input: crate::app::constants::sidebar_needs_input_color(),
+                    needs_input: crate::app::constants::status_blocked_color(),
                     errored: ui.danger_color,
-                    finished: crate::app::constants::sidebar_finished_color(),
+                    finished: crate::app::constants::status_done_color(),
                     dot_ring: if light { gpui::white() } else { ui.background },
                     on_screen: is_active_tab && is_active_workspace,
                     flagged: self.cached_config.sidebar_show.status_cards_enabled(),
@@ -190,10 +159,6 @@ impl PaneFlowApp {
                 },
             )
         });
-        let tab_sessions = || tab_row_sessions(ws.agent_sessions.values(), &surfaces);
-        let row_agent_status = tab_row_agent_summary(self.tree_status(), ws, &surfaces);
-        let agent_status = ai_types::workspace_agent_status(tab_sessions(), &tab_agents);
-        let lane = infer_lane(row_agent_status, None);
         let focused_tab = is_active_tab && is_active_workspace;
         let raised = focused_tab && !is_renaming && picked <= 0.;
         let (resting_bg, hovered_bg) = if is_renaming || raised {
@@ -207,14 +172,6 @@ impl PaneFlowApp {
             ui.text_muted_color
         };
         let tab_group = SharedString::from(format!("tab-row-group-{tab_id}"));
-        let shimmer_title = !is_renaming
-            && self.sidebar_filter_input.read(cx).value().trim().is_empty()
-            && tab_title_shimmers(
-                self.cached_config.sidebar_show,
-                lane.as_ref(),
-                crate::ui_primitives::reduce_motion(),
-            );
-
         let title_el = if is_renaming {
             self.inline_rename_field(ui)
         } else {
@@ -228,25 +185,12 @@ impl PaneFlowApp {
                 .text_size(px(14.))
                 .line_height(px(SIDEBAR_ROW_LINE_HEIGHT))
                 .font_weight(FontWeight::NORMAL);
-            if shimmer_title {
-                lane::mark_shimmer_drawn();
-                let (resting, glint) = crate::ui_primitives::shimmer::working_title_shimmer(ui);
-                title_text
-                    .text_color(resting)
-                    .child(crate::ui_primitives::shimmer::shimmer_text(
-                        SharedString::from(title.clone()),
-                        resting,
-                        glint,
-                        SharedString::from(title.clone()),
-                    ))
-            } else {
-                title_text
-                    .text_color(text_color)
-                    .group_hover(tab_group.clone(), move |style| {
-                        style.text_color(ui.text_color)
-                    })
-                    .child(self.sidebar_filter_label(title.clone(), cx))
-            }
+            title_text
+                .text_color(text_color)
+                .group_hover(tab_group.clone(), move |style| {
+                    style.text_color(ui.text_color)
+                })
+                .child(self.sidebar_filter_label(title.clone(), cx))
         };
 
         let grouped_by_status = self.grouped_by_status();
@@ -431,20 +375,8 @@ impl PaneFlowApp {
                 }
             }));
 
-        let lane_slot = lane.is_some().then(|| {
-            render_lane_slot(
-                lane,
-                &format!("tab-{tab_id}"),
-                |summary| sidebar_agent_status_tooltip(summary, &agent_status),
-                ui,
-            )
-        });
-        let close_trailing_space = if lane_slot.is_some() {
-            SIDEBAR_TITLE_ROW_GAP
-        } else {
-            SIDEBAR_GLYPH_EDGE_SPACE
-        };
-
+        let working = tab_state == crate::pane_state::PaneState::Working;
+        let muted_mark = tab.muted && !working;
         let row = sidebar_row_skin(row_shell, tab_group, shape, resting_bg, None)
             .animated_hover_element(move |row, reveal| {
                 let close_button = sidebar_hover_revealed_glyph_button(
@@ -452,15 +384,42 @@ impl PaneFlowApp {
                     "icons/close.svg",
                     "Close tab".into(),
                     reveal,
-                    close_trailing_space,
+                    SIDEBAR_GLYPH_EDGE_SPACE,
                     ui,
                     close_tab,
                 );
-                let title_row = sidebar_title_row(
-                    content_width,
-                    title_main,
-                    sidebar_row_trailing(close_button, lane_slot, reveal),
-                );
+                let trailing = if working || muted_mark {
+                    let rest = if working {
+                        lane::render_working_dots(text_color, 1. - reveal)
+                    } else {
+                        svg()
+                            .flex_none()
+                            .path("icons/volume-x.svg")
+                            .size(px(SIDEBAR_LANE_GLYPH_SIZE))
+                            .text_color(text_color.opacity(1. - reveal))
+                            .debug_selector(|| "sidebar-row-muted-glyph".into())
+                            .into_any_element()
+                    };
+                    let slot = div()
+                        .relative()
+                        .flex_none()
+                        .w(px(tab_row_status_slot_width()))
+                        .h(px(SIDEBAR_ROW_LINE_HEIGHT))
+                        .child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(rest),
+                        )
+                        .child(div().absolute().top_0().right_0().child(close_button));
+                    sidebar_row_trailing(slot, None, 1.)
+                } else {
+                    sidebar_row_trailing(close_button, None, reveal)
+                };
+                let title_row = sidebar_title_row(content_width, title_main, trailing);
                 row.extend(
                     hovered_bg
                         .filter(|_| reveal > 0.)
@@ -638,41 +597,6 @@ mod tests {
             agent_shimmer: None,
             agent_all_spaces: None,
         }
-    }
-
-    fn lane_in(state: SidebarAgentState) -> Lane {
-        Lane::Agent(SidebarAgentSummary {
-            state,
-            count: 1,
-            tint: None,
-        })
-    }
-
-    #[test]
-    fn a_working_tab_title_shimmers_unless_the_switch_or_reduce_motion_holds_it_still() {
-        let working = lane_in(SidebarAgentState::Thinking);
-        let on = paneflow_config::schema::SidebarShow::default();
-        let off = paneflow_config::schema::SidebarShow {
-            shimmer: Some(false),
-            ..Default::default()
-        };
-        let agents_only = paneflow_config::schema::SidebarShow {
-            agent_shimmer: Some(false),
-            ..Default::default()
-        };
-        assert!(tab_title_shimmers(on, Some(&working), false));
-        assert!(!tab_title_shimmers(on, Some(&working), true));
-        assert!(!tab_title_shimmers(off, Some(&working), false));
-        assert!(
-            tab_title_shimmers(agents_only, Some(&working), false),
-            "the Agents section switch leaves the tree alone"
-        );
-        assert!(!tab_title_shimmers(on, None, false));
-        assert!(!tab_title_shimmers(
-            on,
-            Some(&lane_in(SidebarAgentState::Finished)),
-            false
-        ));
     }
 
     fn dirty() -> crate::workspace::GitDiffStats {

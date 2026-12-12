@@ -306,7 +306,6 @@ mod tests {
             worker::METHOD_AGENT_FOLLOW,
             worker::METHOD_AGENT_SNAPSHOT,
             worker::METHOD_AGENT_ACTIVITY_LOG,
-            worker::METHOD_AGENT_ACKNOWLEDGE,
             worker::METHOD_USAGE_SNAPSHOT,
             worker::METHOD_USAGE_REFRESH,
             worker::METHOD_USAGE_IMPORT,

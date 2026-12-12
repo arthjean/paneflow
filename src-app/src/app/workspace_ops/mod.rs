@@ -196,7 +196,6 @@ impl PaneFlowApp {
                 None => self.close_sessions_sidebar(cx),
             }
         }
-        self.acknowledge_visible_completions(cx);
         self.refresh_owned_sessions(cx);
         if changed {
             self.probe_workspace_git_now(idx, cx);
