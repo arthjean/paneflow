@@ -6293,4 +6293,29 @@ mod tests {
         cx.simulate_mouse_up(at((600.0, 30.0)), gpui::MouseButton::Left, none);
         assert!(!selects_within_two_seconds(&right, cx));
     }
+
+    #[gpui::test]
+    fn a_click_that_clears_a_selection_keeps_it_cleared_when_the_pane_prints(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (left, _right, cx) = split_panes(cx);
+        let none = gpui::Modifiers::default();
+        cx.simulate_mouse_down(at(IN_LEFT_PANE), gpui::MouseButton::Left, none);
+        for x in [60.0, 120.0, 200.0] {
+            cx.simulate_mouse_move(at((x, 60.0)), gpui::MouseButton::Left, none);
+        }
+        cx.simulate_mouse_up(at((200.0, 60.0)), gpui::MouseButton::Left, none);
+        assert!(selects_within_two_seconds(&left, cx), "the drag selects");
+        click(cx, (100.0, 300.0));
+        eventually(cx, false, |cx| {
+            left.read_with(cx, |view, _| {
+                view.terminal.session_backend().has_selection()
+            })
+        });
+        left.update(cx, |view, _| view.terminal.write_output(b"x"));
+        assert!(
+            !selects_within_two_seconds(&left, cx),
+            "the cleared selection must not come back with the next published frame"
+        );
+    }
 }

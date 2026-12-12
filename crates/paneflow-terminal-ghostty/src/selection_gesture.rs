@@ -277,6 +277,18 @@ impl DisplayTerminal {
         Ok(Some(range))
     }
 
+    fn dispatch_replacing_the_selection(
+        &mut self,
+        event: &GestureEvent,
+    ) -> Result<Option<SelectionRange>> {
+        let range = self.dispatch(event)?;
+        if range.is_none() {
+            self.clear_selection()?;
+            self.snapshot_cache.invalidate();
+        }
+        Ok(range)
+    }
+
     fn set_ref(&self, event: &mut GestureEvent, point: Point) -> Result<()> {
         let reference = self.grid_ref(point)?;
         unsafe {
@@ -331,7 +343,7 @@ impl DisplayTerminal {
                 )?;
             }
         }
-        self.dispatch(&event)
+        self.dispatch_replacing_the_selection(&event)
     }
 
     pub fn gesture_drag(
@@ -360,7 +372,7 @@ impl DisplayTerminal {
                 (&raw const rectangle).cast(),
             )?;
         }
-        self.dispatch(&event)
+        self.dispatch_replacing_the_selection(&event)
     }
 
     pub fn gesture_release(&mut self, point: Option<Point>) -> Result<()> {
@@ -650,6 +662,31 @@ mod tests {
                 .expect("selection text")
                 .expect("a selection exists"),
             "hello"
+        );
+    }
+
+    #[test]
+    fn a_click_that_selects_nothing_clears_the_installed_selection() {
+        let mut terminal = terminal(20, 3);
+        terminal.feed(b"hello world").expect("output must parse");
+        terminal
+            .gesture_press(Point::new(0, 0), &timed_press(0))
+            .expect("press");
+        terminal
+            .gesture_drag(Point::new(0, 4), geometry(20), &DragOptions::default())
+            .expect("drag")
+            .expect("a drag selects");
+        terminal.gesture_release(Some(Point::new(0, 4))).expect("release");
+
+        let click = terminal
+            .gesture_press(Point::new(1, 6), &timed_press(SECOND * 5))
+            .expect("click");
+
+        assert_eq!(click, None, "a single click selects nothing");
+        assert_eq!(
+            terminal.selection_text().expect("selection text"),
+            None,
+            "the terminal must not keep the selection the click replaced"
         );
     }
 
