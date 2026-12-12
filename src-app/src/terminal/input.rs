@@ -866,8 +866,7 @@ impl TerminalView {
                 cell,
                 self.pane_relative(event.position),
             );
-            self.selecting = true;
-            cx.notify();
+            self.start_selecting(window, cx);
             return;
         }
 
@@ -904,7 +903,14 @@ impl TerminalView {
             self.pane_relative(event.position),
         );
 
+        self.start_selecting(window, cx);
+    }
+
+    fn start_selecting(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.selecting = true;
+        if let Some(hitbox) = self.pointer_hitbox.get() {
+            window.capture_pointer(hitbox);
+        }
         cx.notify();
     }
 

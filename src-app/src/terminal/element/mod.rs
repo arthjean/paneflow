@@ -1,9 +1,10 @@
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 use gpui::{
     App, Bounds, ContentMask, DispatchPhase, Element, ElementId, Font, FontStyle, FontWeight,
-    GlobalElementId, Hsla, InspectorElementId, LayoutId, MouseButton, MouseMoveEvent, Pixels,
-    Point, SharedString, Style, Window, px, relative,
+    GlobalElementId, Hitbox, HitboxBehavior, HitboxId, Hsla, InspectorElementId, LayoutId,
+    MouseButton, MouseMoveEvent, Pixels, Point, SharedString, Style, Window, px, relative,
 };
 
 use crate::terminal::TerminalSessionBackend;
@@ -655,6 +656,8 @@ pub(crate) fn overscan_rows_to_lay_out(
 
 pub(crate) type SharedLayoutCache = Arc<Mutex<TerminalRenderCache>>;
 
+pub(crate) type PointerHitbox = Rc<std::cell::Cell<Option<HitboxId>>>;
+
 pub struct TerminalElement {
     backend: TerminalSessionBackend,
     cursor_visible: bool,
@@ -684,6 +687,7 @@ pub struct TerminalElement {
     layout_cache: SharedLayoutCache,
     scroll_target: Option<ScrollTarget>,
     copy_flash: Option<f32>,
+    pointer_hitbox: PointerHitbox,
 }
 
 impl TerminalElement {
@@ -743,6 +747,7 @@ impl TerminalElement {
             layout_cache,
             scroll_target,
             copy_flash: None,
+            pointer_hitbox: PointerHitbox::default(),
             #[cfg(debug_assertions)]
             last_keystroke_at,
         }
@@ -750,6 +755,11 @@ impl TerminalElement {
 
     pub fn with_copy_flash(mut self, progress: Option<f32>) -> Self {
         self.copy_flash = progress;
+        self
+    }
+
+    pub fn with_pointer_hitbox(mut self, pointer_hitbox: PointerHitbox) -> Self {
+        self.pointer_hitbox = pointer_hitbox;
         self
     }
 
@@ -1776,18 +1786,30 @@ impl BatchAccumulator {
 }
 
 impl TerminalElement {
+    fn insert_pointer_hitbox(&self, bounds: Bounds<Pixels>, window: &mut Window) -> Hitbox {
+        let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
+        let previous = self.pointer_hitbox.replace(Some(hitbox.id));
+        if previous.is_some() && window.captured_hitbox() == previous {
+            window.capture_pointer(hitbox.id);
+        }
+        hitbox
+    }
+
     fn track_drag_beyond_the_pane(
         &self,
-        bounds: Bounds<Pixels>,
+        hitbox: &Hitbox,
         origin: Point<Pixels>,
         cell_width: Pixels,
         line_height: Pixels,
         window: &mut Window,
     ) {
         let backend = self.backend.clone();
-        window.on_mouse_event(move |event: &MouseMoveEvent, phase, _window, _cx| {
+        let bounds = hitbox.bounds;
+        let owner = hitbox.id;
+        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, _cx| {
             if phase != DispatchPhase::Bubble
                 || event.pressed_button != Some(MouseButton::Left)
+                || window.captured_hitbox() != Some(owner)
                 || bounds.contains(&event.position)
             {
                 return;
@@ -1809,7 +1831,7 @@ impl TerminalElement {
 
 impl Element for TerminalElement {
     type RequestLayoutState = ();
-    type PrepaintState = Option<Arc<LayoutState>>;
+    type PrepaintState = Option<(Arc<LayoutState>, Hitbox)>;
 
     fn id(&self) -> Option<ElementId> {
         None
@@ -1842,7 +1864,8 @@ impl Element for TerminalElement {
         window: &mut Window,
         cx: &mut App,
     ) -> Self::PrepaintState {
-        Some(self.build_layout(bounds, window, cx))
+        let hitbox = self.insert_pointer_hitbox(bounds, window);
+        Some((self.build_layout(bounds, window, cx), hitbox))
     }
 
     fn paint(
@@ -1862,7 +1885,7 @@ impl Element for TerminalElement {
             None
         };
 
-        let Some(layout) = prepaint.take() else {
+        let Some((layout, hitbox)) = prepaint.take() else {
             return;
         };
 
@@ -1898,7 +1921,7 @@ impl Element for TerminalElement {
         #[cfg(debug_assertions)]
         probe_scroll_frame(self, &layout, shift, line_height, scale_factor, cx);
 
-        self.track_drag_beyond_the_pane(bounds, origin, cell_width, line_height, window);
+        self.track_drag_beyond_the_pane(&hitbox, origin, cell_width, line_height, window);
 
         let kitty_placements = self.backend.kitty_placements();
 

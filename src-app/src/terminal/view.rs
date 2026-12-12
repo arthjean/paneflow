@@ -310,6 +310,7 @@ pub struct TerminalView {
     pub(super) cell_width: gpui::Pixels,
     pub(super) line_height: gpui::Pixels,
     pub(super) element_origin: Arc<Mutex<gpui::Point<gpui::Pixels>>>,
+    pub(super) pointer_hitbox: crate::terminal::element::PointerHitbox,
     layout_cache: crate::terminal::element::SharedLayoutCache,
     pub(super) scrollbar_metrics: Arc<Mutex<Option<super::element::ScrollbarMetrics>>>,
     pub(super) scrollbar_drag: Option<ScrollbarDrag>,
@@ -846,6 +847,7 @@ impl TerminalView {
             cell_width: gpui::px(8.0),
             line_height: gpui::px(16.0),
             element_origin: Arc::new(Mutex::new(gpui::Point::default())),
+            pointer_hitbox: crate::terminal::element::PointerHitbox::default(),
             layout_cache: Arc::default(),
             scrollbar_metrics: Arc::new(Mutex::new(None)),
             scrollbar_drag: None,
@@ -1963,7 +1965,8 @@ impl Render for TerminalView {
             #[cfg(debug_assertions)]
             keystroke_at,
         )
-        .with_copy_flash(copy_flash);
+        .with_copy_flash(copy_flash)
+        .with_pointer_hitbox(self.pointer_hitbox.clone());
 
         let terminal_body = terminal_element;
 
@@ -6131,5 +6134,163 @@ mod tests {
             cx.update(|window, _| window.refresh());
             display_offset(&handled, cx)
         });
+    }
+
+    struct SplitHost {
+        left: Entity<TerminalView>,
+        right: Entity<TerminalView>,
+    }
+
+    impl Render for SplitHost {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .flex()
+                .flex_row()
+                .child(div().w(gpui::px(400.0)).h_full().child(self.left.clone()))
+                .child(div().w(gpui::px(400.0)).h_full().child(self.right.clone()))
+        }
+    }
+
+    const IN_LEFT_PANE: (f32, f32) = (30.0, 30.0);
+    const IN_RIGHT_PANE: (f32, f32) = (450.0, 30.0);
+
+    fn at((x, y): (f32, f32)) -> gpui::Point<gpui::Pixels> {
+        gpui::point(gpui::px(x), gpui::px(y))
+    }
+
+    fn split_panes(
+        cx: &mut gpui::TestAppContext,
+    ) -> (
+        Entity<TerminalView>,
+        Entity<TerminalView>,
+        &mut gpui::VisualTestContext,
+    ) {
+        let captured = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let sink = captured.clone();
+        let (_host, cx) = cx.add_window_view(move |_window, cx| {
+            let left = cx.new(|cx| TerminalView::display_only_for_test(1, cx));
+            let right = cx.new(|cx| TerminalView::display_only_for_test(2, cx));
+            *sink.borrow_mut() = Some((left.clone(), right.clone()));
+            SplitHost { left, right }
+        });
+        cx.update(|window, _cx| window.activate_window());
+        cx.simulate_resize(gpui::size(gpui::px(HOST_WINDOW_W), gpui::px(HOST_WINDOW_H)));
+        cx.run_until_parked();
+        let (left, right) = captured
+            .borrow()
+            .clone()
+            .expect("the host builds both panes");
+        for view in [&left, &right] {
+            view.update(cx, |view, _| {
+                view.terminal
+                    .write_output(b"hello world line one\r\nsecond line here\r\n")
+            });
+        }
+        cx.run_until_parked();
+        redraw(cx);
+        (left, right, cx)
+    }
+
+    fn redraw(cx: &mut gpui::VisualTestContext) {
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+            window.simulate_next_frame(cx);
+        });
+    }
+
+    fn selects_within_two_seconds(
+        view: &Entity<TerminalView>,
+        cx: &mut gpui::VisualTestContext,
+    ) -> bool {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while std::time::Instant::now() < deadline {
+            if view.read_with(cx, |view, _| {
+                view.terminal.session_backend().has_selection()
+            }) {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            cx.run_until_parked();
+        }
+        false
+    }
+
+    fn click(cx: &mut gpui::VisualTestContext, point: (f32, f32)) {
+        let none = gpui::Modifiers::default();
+        cx.simulate_mouse_down(at(point), gpui::MouseButton::Left, none);
+        cx.simulate_mouse_up(at(point), gpui::MouseButton::Left, none);
+    }
+
+    fn drag_within_the_left_pane(cx: &mut gpui::VisualTestContext) {
+        let none = gpui::Modifiers::default();
+        cx.simulate_mouse_down(at(IN_LEFT_PANE), gpui::MouseButton::Left, none);
+        for x in [60.0, 120.0, 200.0, 300.0] {
+            cx.simulate_mouse_move(at((x, 200.0)), gpui::MouseButton::Left, none);
+        }
+        cx.simulate_mouse_up(at((300.0, 200.0)), gpui::MouseButton::Left, none);
+    }
+
+    #[gpui::test]
+    fn a_drag_in_one_pane_leaves_a_pane_clicked_earlier_unselected(cx: &mut gpui::TestAppContext) {
+        let (left, right, cx) = split_panes(cx);
+        click(cx, IN_RIGHT_PANE);
+        assert!(
+            !selects_within_two_seconds(&right, cx),
+            "a click alone selects nothing"
+        );
+        drag_within_the_left_pane(cx);
+        assert!(
+            selects_within_two_seconds(&left, cx),
+            "the dragged pane selects"
+        );
+        assert!(
+            !selects_within_two_seconds(&right, cx),
+            "the pane clicked earlier must not select during a drag in another pane"
+        );
+    }
+
+    #[gpui::test]
+    fn a_drag_in_one_pane_leaves_a_never_clicked_pane_unselected(cx: &mut gpui::TestAppContext) {
+        let (left, right, cx) = split_panes(cx);
+        drag_within_the_left_pane(cx);
+        assert!(
+            selects_within_two_seconds(&left, cx),
+            "the dragged pane selects"
+        );
+        assert!(!selects_within_two_seconds(&right, cx));
+    }
+
+    #[gpui::test]
+    fn a_press_outside_every_pane_leaves_a_pane_clicked_earlier_unselected(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (_left, right, cx) = split_panes(cx);
+        click(cx, IN_RIGHT_PANE);
+        let none = gpui::Modifiers::default();
+        cx.simulate_mouse_move(at((450.0, -10.0)), gpui::MouseButton::Left, none);
+        cx.simulate_mouse_move(at((452.0, -9.0)), gpui::MouseButton::Left, none);
+        assert!(
+            !selects_within_two_seconds(&right, cx),
+            "a press that started outside the pane must not select in it"
+        );
+    }
+
+    #[gpui::test]
+    fn a_selection_dragged_past_its_pane_edge_keeps_extending_after_a_redraw(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (left, right, cx) = split_panes(cx);
+        let none = gpui::Modifiers::default();
+        cx.simulate_mouse_down(at(IN_LEFT_PANE), gpui::MouseButton::Left, none);
+        redraw(cx);
+        cx.simulate_mouse_move(at((600.0, 30.0)), gpui::MouseButton::Left, none);
+        assert!(
+            selects_within_two_seconds(&left, cx),
+            "the pane that owns the press follows the pointer past its edge"
+        );
+        cx.simulate_mouse_up(at((600.0, 30.0)), gpui::MouseButton::Left, none);
+        assert!(!selects_within_two_seconds(&right, cx));
     }
 }
