@@ -61,55 +61,46 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-## Hugeicons (chrome icons)
+## Lucide (interface icons)
 
-These files under `src-app/assets/icons/` are the free Hugeicons stroke set
-(https://hugeicons.com), taken from `@hugeicons/core-free-icons`. Their path data
-is unchanged; only the wrapping `<svg>` attributes were normalized to the shape
-the GPUI asset loader expects.
-
-- `arrow_left.svg`
-- `chat-bot.svg`
-- `clock.svg`
-- `close.svg`
-- `detach-pane.svg`
-- `dock-pane.svg`
-- `file-text.svg`
-- `filter-2.svg`
-- `filter-circle-outline.svg`
-- `folder-open.svg`
-- `folder-plus.svg`
-- `folder.svg`
-- `git-branch.svg`
-- `git-merge.svg`
-- `git-pull-request.svg`
-- `layout-grid.svg`
-- `layout-sidebar-right.svg`
-- `plus.svg`
-- `pointer-2.svg`
-- `preference-horizontal.svg`
-- `settings.svg`
-- `sidebar.svg`
-- `split_horizontal.svg`
-- `split_vertical.svg`
-- `square-slash.svg`
-- `tool_search.svg`
-- every file under `caption/`, the window caption buttons, taken from
-  `@hugeicons/core-free-icons` 4.4.0 and named after their Hugeicons icon
-- every file under `menu/` except `webstorm.svg`, the action menu glyphs,
-  taken from `@hugeicons/core-free-icons` 4.4.0 and named after the menu action
-  they mark
-- every file under `dock/`, the right dock glyphs, taken from
-  `@hugeicons/core-free-icons` 4.4.0 and named after their Hugeicons icon
-- every file under `palette/`, the command palette glyphs, taken from
-  `@hugeicons/core-free-icons` 4.4.0 and named after their Hugeicons icon
-- every file under `settings/`, the Settings sidebar and page glyphs, taken
-  from `@hugeicons/core-free-icons` 4.4.0 and named after their Hugeicons icon
+The interface glyphs under `src-app/assets/icons/` are Lucide icons
+(https://lucide.dev), taken from `lucide-static` 1.90.0. Their child elements
+are unchanged; only the wrapping `<svg>` element was normalized to the shape
+the GPUI asset loader expects. Each file keeps the name the code refers to it
+by, so a file name can differ from the Lucide icon it holds. They are every
+SVG file directly under `icons/` and under `caption/`, `dock/`, `menu/`,
+`palette/`, `prompt/` and `settings/`, and the two chevrons under
+`workspace/`, except the brand and agent marks (`brand-*.svg`,
+`claude-color.svg`, `codex.svg`, `editor-*.svg`, `hermesagent.svg`,
+`opencode-color.svg`, `pi-coding-agent.svg`, `menu/vscode.svg`,
+`menu/webstorm.svg`), the app icon `paneflow-app-icon.svg`, the spinner
+`comet.svg`, and `filter-circle.svg` and `filter-circle-outline.svg`, which
+are Paneflow's own drawings in the Lucide style. Lucide derives some of its
+icons from Feather (https://feathericons.com), and those also carry the
+Feather MIT notice that follows the ISC license.
 
 ```
-MIT License
+ISC License
 
-Copyright (c) 2024 Halal Labs
+Copyright (c) 2026 Lucide Icons and Contributors
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+```
+
+```
+The MIT License (MIT)
+
+Copyright (c) 2013-present Cole Bemis
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -241,8 +232,8 @@ CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
 The files under `src-app/assets/icons/workspace/` come from several sources.
 
-- `chevron-right.svg` and `chevron-down.svg` are the free Hugeicons stroke
-  rounded chevrons, under the Hugeicons notice above.
+- `chevron-right.svg` and `chevron-down.svg` are the Lucide chevrons, under
+  the Lucide notice above.
 - `metal-folder.svg` and `metal-folder-open.svg` are the glass folder marks of
   Unpeel (https://github.com/unpeel-com/unpeel), file
   `clients/native/UnpeelNative/Sources/UnpeelNative/ChromeIcons.swift`, under
