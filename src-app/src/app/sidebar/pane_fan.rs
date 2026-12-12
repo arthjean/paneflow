@@ -14,10 +14,10 @@ use crate::ui_primitives::animation_clock;
 use super::SIDEBAR_ROW_LINE_HEIGHT;
 
 pub(super) const FAN_MAX_TILES: usize = 6;
-const FAN_TILE_WIDTH: f32 = crate::pane::TAB_BADGE_WIDTH;
-const FAN_TILE_HEIGHT: f32 = crate::pane::TAB_BADGE_HEIGHT;
+const FAN_TILE_WIDTH: f32 = 20.;
+const FAN_TILE_HEIGHT: f32 = 16.;
 const FAN_DEPTH_SCALE: f32 = 0.9;
-const FAN_FIRST_STEP: f32 = 7.;
+const FAN_FIRST_STEP: f32 = 6.;
 const FAN_STEP_DECAY: f32 = 0.85;
 
 const BOUNCE_PERIOD: Duration = Duration::from_millis(3_000);
@@ -115,11 +115,13 @@ pub(super) fn fan_stage() -> AnyElement {
 
 pub(super) struct AboveRowClips {
     child: Option<AnyElement>,
+    layer: usize,
 }
 
-pub(super) fn above_row_clips(child: impl IntoElement) -> AboveRowClips {
+pub(super) fn above_row_clips(child: impl IntoElement, layer: usize) -> AboveRowClips {
     AboveRowClips {
         child: Some(child.into_any_element()),
+        layer,
     }
 }
 
@@ -167,7 +169,7 @@ impl Element for AboveRowClips {
         window.defer_draw(
             child,
             window.element_offset(),
-            0,
+            self.layer,
             Some(ContentMask { bounds }),
         );
     }
@@ -510,6 +512,7 @@ pub(super) struct FanStyle {
     pub(super) dot_ring: Hsla,
     pub(super) on_screen: bool,
     pub(super) flagged: bool,
+    pub(super) lifted: bool,
 }
 
 impl FanStyle {
@@ -519,6 +522,14 @@ impl FanStyle {
             FanAlert::Errored => self.errored,
             FanAlert::Finished => self.finished,
         }
+    }
+}
+
+fn fan_layer(lifted: bool) -> usize {
+    if lifted {
+        super::tab_drag::LIFTED_ROW_LAYER + 1
+    } else {
+        0
     }
 }
 
@@ -577,6 +588,7 @@ pub(super) fn render_pane_fan(fan: u64, panes: &[FanPane], style: FanStyle) -> A
                     .rev()
                     .map(|(pane, card)| fan_tile(*pane, card, bounce, style)),
             ),
+        fan_layer(style.lifted),
     )
     .into_any_element()
 }
@@ -665,6 +677,12 @@ mod tests {
         cx
     }
 
+    #[test]
+    fn a_lifted_tab_paints_its_icon_above_its_own_card_and_a_resting_one_below_it() {
+        assert!(fan_layer(true) > super::super::tab_drag::LIFTED_ROW_LAYER);
+        assert!(fan_layer(false) < super::super::tab_drag::LIFTED_ROW_LAYER);
+    }
+
     fn test_style(on_screen: bool) -> FanStyle {
         FanStyle {
             light: false,
@@ -674,6 +692,7 @@ mod tests {
             dot_ring: gpui::black(),
             on_screen,
             flagged: true,
+            lifted: false,
         }
     }
 
@@ -908,7 +927,7 @@ mod tests {
                             .mt(px(40.))
                             .h(px(SIDEBAR_ROW_LINE_HEIGHT))
                             .overflow_x_hidden()
-                            .child(above_row_clips(probe)),
+                            .child(above_row_clips(probe, 0)),
                     )
                     .into_any_element()
             });
@@ -1081,8 +1100,8 @@ mod tests {
         assert_eq!(slots[0].left, 0.);
         assert_eq!(
             (slots[0].width, slots[0].height),
-            (crate::pane::TAB_BADGE_WIDTH, crate::pane::TAB_BADGE_HEIGHT),
-            "the front tile is the size of a pane tab badge"
+            (20., 16.),
+            "the front tile is the 20 by 16 tab icon card of Rex"
         );
         for pair in slots.windows(2) {
             let (front, back) = (pair[0], pair[1]);
@@ -1091,7 +1110,7 @@ mod tests {
             let center = |slot: FanSlot| slot.top + slot.height / 2.;
             assert!((center(front) - center(back)).abs() < 1e-4);
         }
-        assert_eq!(fan_width(1), crate::pane::TAB_BADGE_WIDTH);
+        assert_eq!(fan_width(1), FAN_TILE_WIDTH);
         assert!(
             fan_width(FAN_MAX_TILES) <= 51.,
             "{}",

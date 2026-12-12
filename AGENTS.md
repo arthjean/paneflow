@@ -197,6 +197,12 @@ the two you did.
   `delayed_tooltip` or `tooltip` on one of them: the page panics with
   "calling tooltip more than once on the same element" the first time it
   draws. Pass the wording you want as the label instead.
+- **An `svg()` glyph paints transparent unless it sets its own
+  `text_color`.** GPUI's `Svg` reads only its own style, never the parent's
+  color, so a glyph that relies on its button's `text_color` disappears.
+  `ui_primitives::tests::every_svg_glyph_sets_its_own_color` fails on one; to
+  follow a parent's hover, give the parent a `group` and the glyph a
+  `group_hover`.
 - **A view that swaps a child out must not ask that child whether to.**
   State a child entity records in its own `render`, such as
   `TextInput::focused_since`, stays stale while the child is not drawn. A

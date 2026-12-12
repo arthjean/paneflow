@@ -12,10 +12,16 @@ const SIDEBAR_DROP_PLACEHOLDER_RADIUS: f32 = 8.0;
 const SIDEBAR_DROP_PLACEHOLDER_FILL_ALPHA: f32 = 0.10;
 const SIDEBAR_DROP_PLACEHOLDER_BORDER_ALPHA: f32 = 0.22;
 const SIDEBAR_DROP_LINE_PX: f32 = 2.0;
+const SIDEBAR_DROP_LINE_RADIUS: f32 = 1.0;
+const SIDEBAR_DROP_LINE_INSET: f32 = 4.0;
 const SIDEBAR_DROP_BAND_REACH: f32 = SIDEBAR_ROW_LINE_HEIGHT / 2.0 + SIDEBAR_ROW_PADDING_Y;
 
 fn reorder_target(from: usize, slot: usize) -> usize {
     if from < slot { slot - 1 } else { slot }
+}
+
+fn leaves_its_workspace(dragged_workspace: Option<usize>, slot_workspace: usize) -> bool {
+    dragged_workspace.is_some_and(|ws| ws != slot_workspace)
 }
 
 pub(super) fn sidebar_drop_slots(
@@ -47,7 +53,7 @@ impl PaneFlowApp {
         ui: crate::theme::UiColors,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let color = ui.text.opacity(0.5);
+        let color = ui.accent;
         let group = SharedString::from(format!("drop-slot-{key}"));
         let mut band = div()
             .id(SharedString::from(format!("drop-band-{key}")))
@@ -55,7 +61,7 @@ impl PaneFlowApp {
             .absolute()
             .top(px(-SIDEBAR_DROP_BAND_REACH))
             .w_full()
-            .px(px(SIDEBAR_ROW_MARGIN_X))
+            .px(px(SIDEBAR_ROW_MARGIN_X + SIDEBAR_DROP_LINE_INSET))
             .h(px(spacing + SIDEBAR_DROP_BAND_REACH * 2.0))
             .flex()
             .flex_col()
@@ -64,31 +70,31 @@ impl PaneFlowApp {
             .group(SharedString::from(format!("drop-line-{key}")))
             .h(px(SIDEBAR_DROP_LINE_PX))
             .w_full()
-            .rounded_full();
+            .rounded(px(SIDEBAR_DROP_LINE_RADIUS));
 
         if let Some((ws_idx, tab_idx)) = slot.tab {
             let ws_id = self.workspaces.get(ws_idx).map(|ws| ws.id);
             band = band
                 .on_drop(cx.listener(move |this, drag: &TabDrag, window, cx| {
                     if ws_id == Some(drag.workspace_id) {
-                        let Some(from) = this
-                            .workspaces
-                            .get(ws_idx)
-                            .and_then(|ws| ws.tabs().iter().position(|tab| tab.id == drag.tab_id))
-                        else {
-                            return;
-                        };
-                        this.reorder_workspace_tab(drag, ws_idx, reorder_target(from, tab_idx), cx);
-                    } else {
-                        this.move_tab_to_workspace(drag, ws_idx, tab_idx, window, cx);
+                        return;
                     }
+                    this.sidebar_tab_drag.forget_settle();
+                    this.move_tab_to_workspace(drag, ws_idx, tab_idx, window, cx);
                 }))
                 .on_drop(cx.listener(move |this, drag: &PaneDrag, window, cx| {
                     this.move_pane_to_new_tab(drag.pane_id, ws_idx, tab_idx, window, cx);
                 }));
-            line = line
-                .group_drag_over::<TabDrag>(group.clone(), move |style| style.bg(color))
-                .group_drag_over::<PaneDrag>(group.clone(), move |style| style.bg(color));
+            if leaves_its_workspace(
+                self.sidebar_tab_drag
+                    .dragged_tab()
+                    .and_then(|tab_id| self.sidebar_tab_position(tab_id))
+                    .map(|(ws, _)| ws),
+                ws_idx,
+            ) {
+                line = line.group_drag_over::<TabDrag>(group.clone(), move |style| style.bg(color));
+            }
+            line = line.group_drag_over::<PaneDrag>(group.clone(), move |style| style.bg(color));
         }
 
         if let Some(ws_slot) = slot.workspace {
@@ -139,6 +145,13 @@ mod tests {
         AvailableSpace, InteractiveElement, ParentElement, Styled, TestAppContext, div, point, px,
         size,
     };
+
+    #[test]
+    fn a_dragged_tab_shows_a_drop_line_only_in_another_workspace() {
+        assert!(!leaves_its_workspace(Some(0), 0));
+        assert!(leaves_its_workspace(Some(0), 1));
+        assert!(!leaves_its_workspace(None, 1));
+    }
 
     #[test]
     fn reorder_target_accounts_for_the_removed_source() {
@@ -221,7 +234,7 @@ mod tests {
                                     .absolute()
                                     .top(px(-SIDEBAR_DROP_BAND_REACH))
                                     .w_full()
-                                    .px(px(SIDEBAR_ROW_MARGIN_X))
+                                    .px(px(SIDEBAR_ROW_MARGIN_X + SIDEBAR_DROP_LINE_INSET))
                                     .h(px(SIDEBAR_ROW_SPACING + SIDEBAR_DROP_BAND_REACH * 2.0))
                                     .flex()
                                     .flex_col()
@@ -244,7 +257,7 @@ mod tests {
         assert_eq!(band.size.width, px(SIDEBAR_WIDTH));
         assert_eq!(
             line.size.width,
-            px(SIDEBAR_WIDTH - 2. * SIDEBAR_ROW_MARGIN_X)
+            px(SIDEBAR_WIDTH - 2. * (SIDEBAR_ROW_MARGIN_X + SIDEBAR_DROP_LINE_INSET))
         );
         assert_eq!(band.origin.y, px(30.) - px(SIDEBAR_DROP_BAND_REACH));
         assert_eq!(

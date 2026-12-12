@@ -9,7 +9,7 @@ use gpui::{
     AnyElement, AppContext, Bounds, ClickEvent, Context, EventEmitter, FocusHandle,
     InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     ParentElement, Pixels, Point, Render, RenderImage, ScrollDelta, ScrollEvent, SharedString,
-    Styled, Window, canvas, div, img, prelude::FluentBuilder, px, svg,
+    Styled, Window, canvas, div, img, prelude::FluentBuilder, px,
 };
 
 use super::large_text::PreviewEvent;
@@ -467,7 +467,7 @@ impl ImageView {
             icon,
             enabled,
         } = button;
-        let hover = crate::app::constants::sidebar_tab_hover_background();
+        let hover = crate::app::constants::icon_button_background();
         let button = div().id(id);
         #[cfg(test)]
         let button = button.debug_selector(|| id.to_string());
@@ -477,18 +477,24 @@ impl ImageView {
             .flex()
             .items_center()
             .justify_center()
-            .rounded(px(6.))
+            .rounded(crate::ui_primitives::icon_button_radius(px(24.)))
             .accessible_control(gpui::accesskit::Role::Button, label)
             .when(enabled, |button| {
                 button
                     .hover(move |style| style.bg(hover))
                     .on_activate(cx.listener(move |this, _: &ClickEvent, _, cx| on_click(this, cx)))
             })
-            .child(svg().size(px(14.)).path(icon).text_color(if enabled {
-                ui.text
-            } else {
-                ui.muted.opacity(0.5)
-            }))
+            .child(
+                gpui::svg()
+                    .path(icon)
+                    .size(px(14.))
+                    .flex_none()
+                    .text_color(if enabled {
+                        ui.text
+                    } else {
+                        ui.muted.opacity(0.5)
+                    }),
+            )
             .into_any_element()
     }
 

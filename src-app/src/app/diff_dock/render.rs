@@ -118,7 +118,6 @@ pub(super) fn render_diff_tab_strip(
     }
 
     let open = new_tab_menu_open;
-    let rail_hover = crate::app::constants::sidebar_tab_hover_background();
 
     div()
         .debug_selector(|| "diff-dock-tab-bar".into())
@@ -168,16 +167,16 @@ pub(super) fn render_diff_tab_strip(
                 )),
         )
         .child(
-            new_tab_trigger(open, rail_hover)
+            new_tab_trigger(open)
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_activate(cx.listener(move |this, _: &ClickEvent, _w, cx| {
                     this.toggle_diff_new_tab_menu(!open, cx);
                 }))
                 .child(
-                    svg()
+                    gpui::svg()
+                        .path("icons/dock/add-01.svg")
                         .size(px(14.))
                         .flex_none()
-                        .path("icons/dock/add-01.svg")
                         .text_color(ui.muted),
                 )
                 .when(open, |trigger| {
@@ -219,21 +218,15 @@ pub(super) fn render_diff_tab_strip(
 
 pub(super) const NEW_TAB_LABEL: &str = "New dock tab";
 
-fn new_tab_trigger(open: bool, rail_hover: Hsla) -> gpui::Stateful<gpui::Div> {
-    squircle_skin(
+fn new_tab_trigger(open: bool) -> gpui::Stateful<gpui::Div> {
+    crate::ui_primitives::icon_button_frame(
         div()
             .id("diff-dock-tab-new")
             .debug_selector(|| "diff-dock-tab-new".into())
-            .flex_none()
-            .size(px(DOCK_ACTION_SIZE))
-            .flex()
-            .items_center()
-            .justify_center()
             .cursor(CursorStyle::PointingHand),
-        "diff-dock-tab-new-group",
-        ROW_RADIUS,
-        open.then_some(rail_hover),
-        Some(rail_hover),
+        gpui::size(px(DOCK_ACTION_SIZE), px(DOCK_ACTION_SIZE)),
+        crate::app::constants::icon_button_background(),
+        open,
     )
     .role(gpui::accesskit::Role::Button)
     .aria_label(NEW_TAB_LABEL)
@@ -501,21 +494,22 @@ pub(crate) fn render_diff_header_icon_button(
     on_click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
     color: Hsla,
 ) -> gpui::Stateful<gpui::Div> {
-    let group = SharedString::from(format!("{id}-group"));
-    let hover = crate::app::constants::sidebar_tab_hover_background();
-    let button = div()
-        .id(id)
-        .debug_selector(move || id.to_string())
-        .flex_none()
-        .size(px(DOCK_ACTION_SIZE))
-        .flex()
-        .items_center()
-        .justify_center();
-    squircle_skin(button, group, ROW_RADIUS, None, Some(hover))
-        .accessible_control(gpui::accesskit::Role::Button, label)
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_activate(on_click)
-        .child(svg().size(px(14.)).flex_none().path(icon).text_color(color))
+    crate::ui_primitives::icon_button_frame(
+        div().id(id).debug_selector(move || id.to_string()),
+        gpui::size(px(DOCK_ACTION_SIZE), px(DOCK_ACTION_SIZE)),
+        crate::app::constants::icon_button_background(),
+        false,
+    )
+    .accessible_control(gpui::accesskit::Role::Button, label)
+    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+    .on_activate(on_click)
+    .child(
+        gpui::svg()
+            .path(icon)
+            .size(px(14.))
+            .flex_none()
+            .text_color(color),
+    )
 }
 
 const TOOLBAR_HEIGHT: f32 = 28.0;
@@ -563,31 +557,41 @@ fn toolbar_control(
     ui: crate::theme::UiColors,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> gpui::Stateful<gpui::Div> {
-    let hover = crate::app::constants::sidebar_tab_hover_background();
-    squircle_skin(
-        div()
-            .id(id)
-            .flex_none()
-            .w(px(TOOLBAR_CONTROL))
-            .h(px(height))
-            .flex()
-            .items_center()
-            .justify_center(),
-        SharedString::from(format!("{id}-group")),
-        ROW_RADIUS,
-        pressed.then_some(hover),
-        Some(hover),
-    )
-    .accessible_control(role, label)
-    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-    .on_activate(on_click)
-    .child(
-        svg()
-            .size(px(TOOLBAR_ICON))
-            .flex_none()
-            .path(icon)
-            .text_color(if pressed { ui.text } else { ui.muted }),
-    )
+    let button = if role == gpui::accesskit::Role::RadioButton {
+        let hover = crate::app::constants::sidebar_tab_hover_background();
+        squircle_skin(
+            div()
+                .id(id)
+                .flex_none()
+                .w(px(TOOLBAR_CONTROL))
+                .h(px(height))
+                .flex()
+                .items_center()
+                .justify_center(),
+            SharedString::from(format!("{id}-group")),
+            ROW_RADIUS,
+            pressed.then_some(hover),
+            Some(hover),
+        )
+    } else {
+        crate::ui_primitives::icon_button_frame(
+            div().id(id),
+            gpui::size(px(TOOLBAR_CONTROL), px(height)),
+            crate::app::constants::icon_button_background(),
+            pressed,
+        )
+    };
+    button
+        .accessible_control(role, label)
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_activate(on_click)
+        .child(
+            gpui::svg()
+                .path(icon)
+                .size(px(TOOLBAR_ICON))
+                .flex_none()
+                .text_color(if pressed { ui.text } else { ui.muted }),
+        )
 }
 
 fn render_layout_segments(
@@ -960,8 +964,7 @@ mod tests {
         use crate::ui_primitives::AccessibleControlExt as _;
         use gpui::accesskit::{Action, Node, Role};
         for open in [false, true] {
-            let button =
-                new_tab_trigger(open, crate::theme::ui_colors().subtle).on_activate(|_, _, _| {});
+            let button = new_tab_trigger(open).on_activate(|_, _, _| {});
             let role = gpui::Element::a11y_role(&button).expect("a role");
             let mut node = Node::new(role);
             gpui::Element::write_a11y_info(&button, &mut node);

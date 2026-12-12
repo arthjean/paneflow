@@ -15,7 +15,7 @@ const CAPTION_BUTTONS: [WindowButton; 3] = [
 ];
 const CAPTION_BUTTON_SIZE: Pixels = px(20.);
 const CAPTION_GROUP_INSET: Pixels = px(10.);
-const WINDOWS_CAPTION_BUTTON_WIDTH: Pixels = px(40.);
+const WINDOWS_CAPTION_BUTTON_WIDTH: Pixels = px(46.);
 const WINDOWS_CAPTION_GLYPH_SIZE: Pixels = px(9.);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -364,24 +364,42 @@ pub(crate) fn render_button_group(
     side: &'static str,
     is_maximized: bool,
     bar_height: Pixels,
-    corner: Option<Pixels>,
+    group_corners: Corners<Pixels>,
     supported: &WindowControls,
     on_close: impl Fn(&mut Window, &mut App) + Clone + 'static,
 ) -> Option<AnyElement> {
-    let children: Vec<AnyElement> = CAPTION_BUTTONS
+    let buttons: Vec<WindowButton> = CAPTION_BUTTONS
         .into_iter()
         .filter(|button| match button {
             WindowButton::Minimize => supported.minimize,
             WindowButton::Maximize => supported.maximize,
             WindowButton::Close => true,
         })
-        .map(|button| {
+        .collect();
+    let last = buttons.len().saturating_sub(1);
+    let children: Vec<AnyElement> = buttons
+        .into_iter()
+        .enumerate()
+        .map(|(index, button)| {
+            let corners = Corners {
+                bottom_left: if index == 0 {
+                    group_corners.bottom_left
+                } else {
+                    px(0.)
+                },
+                top_right: if index == last {
+                    group_corners.top_right
+                } else {
+                    px(0.)
+                },
+                ..Corners::default()
+            };
             render_window_button(
                 side,
                 button,
                 is_maximized,
                 bar_height,
-                corner,
+                corners,
                 on_close.clone(),
             )
             .into_any_element()
@@ -447,7 +465,7 @@ pub(crate) fn render_window_button(
     button: WindowButton,
     is_maximized: bool,
     bar_height: Pixels,
-    corner: Option<Pixels>,
+    corners: Corners<Pixels>,
     on_close: impl Fn(&mut Window, &mut App) + 'static,
 ) -> crate::ui_primitives::AnimatedHover {
     let id = match button {
@@ -530,8 +548,9 @@ pub(crate) fn render_window_button(
     };
 
     btn.when(!is_windows, |btn| btn.rounded_full())
-        .when_some(corner.filter(|_| is_windows && is_close), |btn, corner| {
-            btn.rounded_tr(corner)
+        .when(is_windows, |btn| {
+            btn.rounded_tr(corners.top_right)
+                .rounded_bl(corners.bottom_left)
         })
         .when(is_windows, |btn| {
             btn.font(windows_caption_font())

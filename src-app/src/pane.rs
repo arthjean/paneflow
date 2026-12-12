@@ -243,7 +243,10 @@ fn pane_card_fill(radius: Pixels, color: Hsla, border: Option<Hsla>) -> AnyEleme
 const CARD_BORDER_WIDTH: Pixels = px(1.);
 const HEADER_GAP: f32 = 7.0;
 const SECTION_PX: f32 = crate::app::constants::PANE_CONTENT_INSET_X;
-const ACTION_BUTTON_SIZE: f32 = 20.0;
+const ACTION_BUTTON_WIDTH: f32 = crate::app::constants::HEADER_BUTTON_WIDTH;
+const ACTION_BUTTON_HEIGHT: f32 = crate::app::constants::HEADER_BUTTON_HEIGHT;
+const ACTION_ICON_SIZE: f32 = crate::app::constants::PANE_ACTION_ICON_SIZE;
+const ACTION_GAP: f32 = 0.;
 
 const HEADER_GROUP: &str = "pane-header-group";
 const HEADER_HOVER_MS: u64 = 120;
@@ -406,7 +409,7 @@ const TAB_BAR_BOTTOM_INSET: f32 = 6.0;
 const TAB_ICON_SIZE: f32 = 13.0;
 const NEW_TAB_DIGIT_MNEMONICS: &[char] = &['1', '2', '3', '4', '5', '6', '7', '8', '9'];
 const TAB_CLOSE_SIZE: f32 = 16.0;
-const TAB_CLOSE_GLYPH_SIZE: f32 = 11.0;
+const TAB_CLOSE_GLYPH_SIZE: f32 = 10.0;
 pub(crate) const TAB_FADE_WIDTH: f32 = 28.0;
 pub(crate) const TAB_BADGE_WIDTH: f32 = 24.0;
 pub(crate) const TAB_BADGE_HEIGHT: f32 = 20.0;
@@ -987,6 +990,7 @@ pub enum PaneEvent {
     CloseSurfaceRequested(Entity<crate::terminal::TerminalView>),
     CloseViewRequested(gpui::EntityId),
     Split(crate::layout::SplitDirection),
+    ToggleZoom,
     ToggleAgentSessions,
     OpenPaneMenu {
         position: Point<Pixels>,
@@ -1548,12 +1552,12 @@ impl Pane {
         self.action_button_shell(
             SharedString::from(id),
             label,
-            crate::settings::components::render_logo(
-                icon_path,
-                false,
-                px(crate::app::constants::CHROME_ICON_SIZE),
-                ui.muted,
-            ),
+            gpui::svg()
+                .path(icon_path)
+                .size(px(ACTION_ICON_SIZE))
+                .flex_none()
+                .text_color(ui.muted)
+                .into_any_element(),
             ui.muted,
             Some(ui.text),
             handler,
@@ -1601,7 +1605,7 @@ impl Pane {
         id: SharedString,
         label: &'static str,
         icon: AnyElement,
-        size: f32,
+        size: gpui::Size<Pixels>,
         base_tint: Hsla,
         hover_tint: Option<Hsla>,
         handler: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
@@ -1615,7 +1619,7 @@ impl Pane {
         let mouse_up_live_progress = live_progress.clone();
         let mouse_up_out_id = id.clone();
         let mouse_up_out_live_progress = live_progress.clone();
-        let hover_background = crate::app::constants::sidebar_tab_hover_background();
+        let hover_background = crate::app::constants::icon_button_background();
         let button = div()
             .id(id.clone())
             .debug_selector({
@@ -1627,8 +1631,8 @@ impl Pane {
             .flex_none()
             .items_center()
             .justify_center()
-            .w(px(size))
-            .h(px(size))
+            .w(size.width)
+            .h(size.height)
             .on_hover(cx.listener(move |this, hovered: &bool, _window, cx| {
                 let target = if *hovered { 1.0 } else { 0.0 };
                 if this.set_header_hover_target(&hover_id, &hover_live_progress, target) {
@@ -1695,15 +1699,13 @@ impl Pane {
                     .into_any_element()
             };
 
-        squircle_skin(
-            button,
-            SharedString::from(format!("pane-action-skin-{id}")),
-            crate::ui_primitives::ROW_RADIUS,
-            None,
-            Some(hover_background),
-        )
-        .child(visual)
-        .into_any_element()
+        button
+            .rounded(crate::ui_primitives::icon_button_radius(
+                size.width.min(size.height),
+            ))
+            .hover(move |style| style.bg(hover_background))
+            .child(visual)
+            .into_any_element()
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1721,7 +1723,7 @@ impl Pane {
             id,
             label,
             icon,
-            ACTION_BUTTON_SIZE,
+            gpui::size(px(ACTION_BUTTON_WIDTH), px(ACTION_BUTTON_HEIGHT)),
             base_tint,
             hover_tint,
             handler,
@@ -1999,10 +2001,10 @@ impl Pane {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let presets = self.new_tab_menu.as_ref()?;
-        let (button_size, button_inset) = if self.is_detached() {
-            (32., 7.)
+        let (button_width, button_height, button_inset) = if self.is_detached() {
+            (32., 32., 7.)
         } else {
-            (ACTION_BUTTON_SIZE, 0.)
+            (ACTION_BUTTON_WIDTH, ACTION_BUTTON_HEIGHT, 0.)
         };
         let digits = NEW_TAB_DIGIT_MNEMONICS
             .iter()
@@ -2037,8 +2039,8 @@ impl Pane {
                 SharedString::from(format!("pane-{pane_id}-new-tab-menu-reveal")),
                 div()
                     .absolute()
-                    .top(px(button_size + 8.))
-                    .left(px(button_inset + button_size))
+                    .top(px(button_height + 8.))
+                    .left(px(button_inset + button_width))
                     .child(
                         div()
                             .absolute()
@@ -2066,6 +2068,7 @@ impl Pane {
         let ui = pane_colors();
         let pane_id = cx.entity().entity_id().as_u64();
         let rail_hover = crate::app::constants::sidebar_tab_hover_background();
+        let button_hover = crate::app::constants::icon_button_background();
         let rail_active = crate::app::constants::sidebar_tab_active_background();
         let content_group = SharedString::from(format!("pane-content-{pane_id}"));
         let chip_radius = self.card_shape().tab_chip_radius();
@@ -2080,8 +2083,8 @@ impl Pane {
                     (crate::window_chrome::title_band::actions_trailing_inset(
                         slot.trailing_controls_left,
                         bar_right,
-                        ACTION_BUTTON_SIZE,
-                        HEADER_GAP,
+                        ACTION_BUTTON_WIDTH,
+                        ACTION_GAP,
                     ) - SECTION_PX)
                         .max(0.)
                 } else {
@@ -2104,7 +2107,7 @@ impl Pane {
             } else if detached {
                 DETACHED_TAB_BUTTON_SIZE + 2. * DETACHED_NEW_TAB_MARGIN + TAB_BAR_GAP
             } else {
-                ACTION_BUTTON_SIZE + TAB_BAR_GAP
+                ACTION_BUTTON_WIDTH + TAB_BAR_GAP
             };
             let identity_width = self.tab_bar_identity_width.get();
             let header_base_width = if detached {
@@ -2286,14 +2289,14 @@ impl Pane {
                         cx.stop_propagation();
                     }))
                     .child(
-                        svg()
+                        gpui::svg()
+                            .path("icons/close.svg")
                             .size(px(if unified {
                                 UNIFIED_TAB_CLOSE_GLYPH_SIZE
                             } else {
                                 TAB_CLOSE_GLYPH_SIZE
                             }))
                             .flex_none()
-                            .path("icons/close.svg")
                             .text_color(ui.muted),
                     )
                 }));
@@ -2333,20 +2336,14 @@ impl Pane {
 
         if unified && self.is_detached() {
             bar = bar.child(
-                squircle_skin(
+                crate::ui_primitives::icon_button_frame(
                     div()
                         .id(SharedString::from(format!("pane-{pane_id}-tab-reattach")))
-                        .flex_none()
-                        .size(px(DETACHED_TAB_BUTTON_SIZE))
                         .mr(px(DETACHED_REATTACH_MARGIN))
-                        .flex()
-                        .items_center()
-                        .justify_center()
                         .cursor(gpui::CursorStyle::Arrow),
-                    SharedString::from(format!("pane-{pane_id}-tab-reattach-group")),
-                    crate::ui_primitives::ROW_RADIUS,
-                    None,
-                    Some(rail_hover),
+                    gpui::size(px(DETACHED_TAB_BUTTON_SIZE), px(DETACHED_TAB_BUTTON_SIZE)),
+                    button_hover,
+                    false,
                 )
                 .delayed_tooltip(crate::ui_primitives::text_tooltip("Return to workspace"))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -2355,10 +2352,10 @@ impl Pane {
                     cx.stop_propagation();
                 }))
                 .child(
-                    svg()
+                    gpui::svg()
+                        .path("icons/dock-pane.svg")
                         .size(px(20.))
                         .flex_none()
-                        .path("icons/dock-pane.svg")
                         .text_color(ui.muted),
                 ),
             );
@@ -2381,62 +2378,58 @@ impl Pane {
 
         if self.can_add_surface() && fit.new_tab {
             let menu_open = self.new_tab_menu.is_some();
-            let new_tab_button = squircle_skin(
-                div()
-                    .id(SharedString::from(format!("pane-{pane_id}-tab-new")))
-                    .flex_none()
-                    .size(px(TAB_BAR_HEIGHT))
-                    .when(unified && self.is_detached(), |button| {
-                        button
-                            .size(px(DETACHED_TAB_BUTTON_SIZE))
-                            .mx(px(DETACHED_NEW_TAB_MARGIN))
-                    })
-                    .when(!self.is_detached(), |button| {
-                        button
-                            .size(px(ACTION_BUTTON_SIZE))
-                            .when(self.dimmed(), |element| {
-                                hide_until_hover(element, &content_group)
-                            })
-                    })
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor(gpui::CursorStyle::Arrow),
-                SharedString::from(format!("pane-{pane_id}-tab-new-group")),
-                crate::ui_primitives::ROW_RADIUS,
-                None,
-                Some(rail_hover),
-            )
-            .map(|button| expose_new_tab_button(button, menu_open))
-            .when(self.new_tab_menu.is_none(), |button| {
-                button.delayed_tooltip(crate::ui_primitives::text_tooltip(NEW_PANE_TAB_LABEL))
-            })
-            .when(unified, |button| {
-                button.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            })
-            .on_activate(cx.listener(move |this, _: &ClickEvent, _window, cx| {
-                if menu_open {
-                    this.new_tab_menu = None;
-                    cx.notify();
-                } else {
-                    cx.emit(PaneEvent::OpenNewTabMenu);
-                }
-                cx.stop_propagation();
-            }))
-            .child(
-                svg()
-                    .size(px(TAB_ICON_SIZE))
-                    .when(unified, |icon| {
-                        icon.size(px(if self.is_detached() {
+            let new_tab_button = div()
+                .id(SharedString::from(format!("pane-{pane_id}-tab-new")))
+                .flex_none()
+                .size(px(TAB_BAR_HEIGHT))
+                .when(unified && self.is_detached(), |button| {
+                    button
+                        .size(px(DETACHED_TAB_BUTTON_SIZE))
+                        .mx(px(DETACHED_NEW_TAB_MARGIN))
+                })
+                .when(!self.is_detached(), |button| {
+                    button
+                        .w(px(ACTION_BUTTON_WIDTH))
+                        .h(px(ACTION_BUTTON_HEIGHT))
+                        .when(self.dimmed(), |element| {
+                            hide_until_hover(element, &content_group)
+                        })
+                })
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor(gpui::CursorStyle::Arrow)
+                .rounded(crate::ui_primitives::icon_button_radius(px(
+                    ACTION_BUTTON_HEIGHT,
+                )))
+                .hover(move |style| style.bg(button_hover))
+                .map(|button| expose_new_tab_button(button, menu_open))
+                .when(self.new_tab_menu.is_none(), |button| {
+                    button.delayed_tooltip(crate::ui_primitives::text_tooltip(NEW_PANE_TAB_LABEL))
+                })
+                .when(unified, |button| {
+                    button.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                })
+                .on_activate(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                    if menu_open {
+                        this.new_tab_menu = None;
+                        cx.notify();
+                    } else {
+                        cx.emit(PaneEvent::OpenNewTabMenu);
+                    }
+                    cx.stop_propagation();
+                }))
+                .child(
+                    gpui::svg()
+                        .path("icons/plus.svg")
+                        .size(px(if unified && self.is_detached() {
                             20.
                         } else {
-                            crate::app::constants::CHROME_ICON_SIZE
+                            ACTION_ICON_SIZE
                         }))
-                    })
-                    .flex_none()
-                    .path("icons/plus.svg")
-                    .text_color(ui.muted),
-            );
+                        .flex_none()
+                        .text_color(ui.muted),
+                );
             bar = bar.child(
                 div()
                     .relative()
@@ -2469,7 +2462,6 @@ impl Pane {
     }
 
     fn render_end_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let ui = pane_colors();
         let end_section = div()
             .flex()
             .flex_none()
@@ -2500,33 +2492,13 @@ impl Pane {
             return end_section.child(detach);
         }
 
-        let mut action_cluster = div()
+        let action_cluster = div()
             .flex()
             .flex_none()
             .flex_row()
             .items_center()
             .h_full()
-            .gap(px(HEADER_GAP));
-
-        if self.zoomed {
-            action_cluster = action_cluster.child(
-                div()
-                    .id("pane-zoom-badge")
-                    .accessible_control(gpui::accesskit::Role::Image, PANE_ZOOM_BADGE_LABEL)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .px(px(4.))
-                    .h(px(18.))
-                    .rounded(px(3.))
-                    .bg(ui.accent)
-                    .text_size(px(10.))
-                    .text_color(ui.base)
-                    .child("Z"),
-            );
-        }
-
-        action_cluster = action_cluster
+            .gap(px(ACTION_GAP))
             .child(self.action_button(
                 "pane-btn-split-v",
                 "Split right",
@@ -2544,9 +2516,39 @@ impl Pane {
                     cx.emit(PaneEvent::Split(crate::layout::SplitDirection::Horizontal));
                 }),
                 cx,
+            ))
+            .child(detach)
+            .child(self.action_button(
+                "pane-btn-maximize",
+                if self.zoomed {
+                    "Restore pane"
+                } else {
+                    "Maximize pane"
+                },
+                if self.zoomed {
+                    "icons/minimize-2.svg"
+                } else {
+                    "icons/maximize-2.svg"
+                },
+                cx.listener(|this, _, window, cx| {
+                    this.focus_handle(cx).focus(window, cx);
+                    cx.emit(PaneEvent::ToggleZoom);
+                    cx.stop_propagation();
+                }),
+                cx,
+            ))
+            .child(self.action_button(
+                "pane-btn-close",
+                "Close pane",
+                "icons/close.svg",
+                cx.listener(|_this, _, _window, cx| {
+                    cx.emit(PaneEvent::CloseRequested);
+                    cx.stop_propagation();
+                }),
+                cx,
             ));
 
-        end_section.child(action_cluster.child(detach))
+        end_section.child(action_cluster)
     }
 }
 
@@ -2766,8 +2768,6 @@ impl Render for Pane {
     }
 }
 
-const PANE_ZOOM_BADGE_LABEL: &str = "Zoomed pane";
-
 fn header_hover_animates(epoch: u64, distance: f32, reduce_motion: bool) -> bool {
     epoch != 0 && distance > f32::EPSILON && !reduce_motion
 }
@@ -2940,9 +2940,9 @@ mod tests {
     use gpui::{AppContext, Entity, TestAppContext};
 
     use super::{
-        ChipTone, MAX_SURFACE_TITLE_LEN, PANE_ZOOM_BADGE_LABEL, Pane, PaneEvent, PaneSurface,
-        badge_geometry, card_paints_quads, header_hover_animates, pane_card_background,
-        pane_status_label, progress_chip_label, progress_chip_tone, search_hits_label, tab_badge,
+        ChipTone, MAX_SURFACE_TITLE_LEN, Pane, PaneEvent, PaneSurface, badge_geometry,
+        card_paints_quads, header_hover_animates, pane_card_background, pane_status_label,
+        progress_chip_label, progress_chip_tone, search_hits_label, tab_badge,
         truncate_surface_title,
     };
     use crate::agent_launcher::TerminalAgent;
@@ -3236,7 +3236,6 @@ mod tests {
             Some("Agent needs attention")
         );
         assert_eq!(pane_status_label(false, false), None);
-        assert_eq!(PANE_ZOOM_BADGE_LABEL, "Zoomed pane");
     }
 
     #[test]

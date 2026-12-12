@@ -12,7 +12,6 @@ pub(crate) struct WorkspaceDrag {
 pub(crate) struct TabDrag {
     pub(crate) workspace_id: u64,
     pub(crate) tab_id: u64,
-    pub(crate) title: SharedString,
 }
 
 #[derive(Clone)]

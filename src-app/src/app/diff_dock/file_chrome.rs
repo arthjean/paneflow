@@ -4,7 +4,6 @@ use std::rc::Rc;
 use gpui::{
     AnyElement, ClickEvent, Context, InteractiveElement, IntoElement, MouseButton, ParentElement,
     Pixels, Point, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
-    svg,
 };
 
 use crate::PaneFlowApp;
@@ -105,7 +104,7 @@ pub(super) fn render_tree_toggle(
     ui: UiColors,
     cx: &mut Context<PaneFlowApp>,
 ) -> AnyElement {
-    let hover = crate::app::constants::sidebar_tab_hover_background();
+    let hover = crate::app::constants::icon_button_background();
     div()
         .id("diff-dock-files-toggle")
         .size(px(28.))
@@ -113,7 +112,7 @@ pub(super) fn render_tree_toggle(
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(8.))
+        .rounded(crate::ui_primitives::icon_button_radius(px(28.)))
         .accessible_control(
             gpui::accesskit::Role::Button,
             if open {
@@ -136,9 +135,10 @@ pub(super) fn render_tree_toggle(
             cx.stop_propagation();
         }))
         .child(
-            svg()
+            gpui::svg()
                 .path("icons/dock/folder-tree.svg")
                 .size(px(16.))
+                .flex_none()
                 .text_color(if open { ui.text } else { ui.muted }),
         )
         .into_any_element()
@@ -184,15 +184,15 @@ pub(super) fn render_file_breadcrumbs(
                     .flex()
                     .items_center()
                     .justify_center()
-                    .rounded(px(4.))
+                    .rounded(crate::ui_primitives::icon_button_radius(px(18.)))
                     .accessible_control(gpui::accesskit::Role::Button, "Show folder contents")
                     .animated_hover_bg(
                         if open {
-                            crate::app::constants::sidebar_tab_hover_background()
+                            crate::app::constants::icon_button_background()
                         } else {
                             gpui::transparent_black()
                         },
-                        crate::app::constants::sidebar_tab_hover_background(),
+                        crate::app::constants::icon_button_background(),
                     )
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
@@ -207,9 +207,10 @@ pub(super) fn render_file_breadcrumbs(
                         cx.stop_propagation();
                     }))
                     .child(
-                        svg()
+                        gpui::svg()
                             .path("icons/dock/arrow-right-01.svg")
                             .size(px(12.))
+                            .flex_none()
                             .text_color(ui.muted),
                     ),
             );

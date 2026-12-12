@@ -15,7 +15,6 @@ pub(crate) const FOLDER_OPEN: &str = "icons/menu/folder-open.svg";
 pub(crate) const FORK: &str = "icons/menu/fork.svg";
 pub(crate) const GIT_BRANCH: &str = "icons/menu/git-branch.svg";
 pub(crate) const GLOBE: &str = "icons/menu/globe.svg";
-pub(crate) const GROUP_BY: &str = "icons/menu/group-by.svg";
 pub(crate) const HIGHLIGHT: &str = "icons/menu/highlight.svg";
 pub(crate) const LAYOUT: &str = "icons/menu/layout.svg";
 pub(crate) const LINK: &str = "icons/menu/link.svg";
@@ -67,7 +66,6 @@ mod tests {
             super::FORK,
             super::GIT_BRANCH,
             super::GLOBE,
-            super::GROUP_BY,
             super::HIGHLIGHT,
             super::LAYOUT,
             super::LINK,

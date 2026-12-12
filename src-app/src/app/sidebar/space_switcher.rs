@@ -15,9 +15,8 @@ use crate::ui_primitives::action_menu::{ActionMenu, MenuElement, MenuGlyph, Menu
 use super::lane::lane_visual;
 use crate::ui_primitives::AccessibleControlExt as _;
 
-const SPACE_CONTROL_RADIUS: f32 = 7.0;
 const SPACE_MARK_SIZE: f32 = 16.0;
-const SPACE_TRIGGER_MARK_SIZE: f32 = 18.0;
+const SPACE_TRIGGER_ICON: &str = "icons/gallery-vertical-end.svg";
 const ATTENTION_MARK_WIDTH: f32 = 28.0;
 const SPACE_DIGIT_MNEMONICS: &[char] = &['1', '2', '3', '4', '5', '6', '7', '8', '9'];
 
@@ -197,26 +196,11 @@ fn render_attention_mark(
 }
 
 impl PaneFlowApp {
-    fn space_name_and_mark(
-        &self,
-        space: Option<&SpaceId>,
-        ui: crate::theme::UiColors,
-    ) -> (String, AnyElement) {
-        let declared = space.and_then(|id| self.cached_config.space(id));
-        (
-            declared
-                .map_or(DEFAULT_SPACE_NAME, |space| space.name.as_str())
-                .to_string(),
-            match declared {
-                Some(space) => space_mark(
-                    space.color,
-                    space.avatar.as_deref(),
-                    SPACE_TRIGGER_MARK_SIZE,
-                    ui,
-                ),
-                None => default_space_mark(SPACE_TRIGGER_MARK_SIZE, ui),
-            },
-        )
+    fn space_name(&self, space: Option<&SpaceId>) -> String {
+        space
+            .and_then(|id| self.cached_config.space(id))
+            .map_or(DEFAULT_SPACE_NAME, |space| space.name.as_str())
+            .to_string()
     }
 
     pub(super) fn render_space_header(
@@ -256,38 +240,33 @@ impl PaneFlowApp {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let open = self.sidebar_space_menu_open;
-        let (name, mark) = self.space_name_and_mark(self.active_space.as_ref(), ui);
-        let hover = crate::app::constants::sidebar_tab_hover_background();
-        squircle_skin(
-            div()
-                .id("sidebar-space-trigger")
-                .debug_selector(|| "sidebar-space-trigger".into())
-                .flex_none()
-                .size(px(SIDEBAR_ACTION_BUTTON_SIZE))
-                .flex()
-                .items_center()
-                .justify_center(),
-            "sidebar-space-trigger-group",
-            px(SPACE_CONTROL_RADIUS),
-            open.then_some(hover),
-            (!open).then_some(hover),
-        )
-        .role(Role::Button)
-        .aria_label(format!("Space {name}"))
-        .aria_expanded(open)
-        .delayed_tooltip(crate::ui_primitives::text_tooltip(format!(
-            "{name} \u{b7} Switch space"
-        )))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_activate(cx.listener(move |this, _: &ClickEvent, _w, cx| {
-            this.sidebar_space_menu_open = !open;
-            cx.notify();
-        }))
-        .child(mark)
-        .when(open, |trigger| {
-            trigger.child(self.render_space_menu(attention, ui, cx))
-        })
-        .into_any_element()
+        let name = self.space_name(self.active_space.as_ref());
+        sidebar_header_button("sidebar-space-trigger", "sidebar-space-trigger-group", open)
+            .role(Role::Button)
+            .aria_label(format!("Space {name}"))
+            .aria_expanded(open)
+            .delayed_tooltip(crate::ui_primitives::text_tooltip(format!(
+                "{name} \u{b7} Switch space"
+            )))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_activate(cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                this.sidebar_space_menu_open = !open;
+                cx.notify();
+            }))
+            .child(
+                gpui::svg()
+                    .path(SPACE_TRIGGER_ICON)
+                    .size(px(SIDEBAR_HEADER_ICON_WIDTH))
+                    .flex_none()
+                    .text_color(if open { ui.text } else { ui.muted })
+                    .group_hover("sidebar-space-trigger-group", move |style| {
+                        style.text_color(ui.text)
+                    }),
+            )
+            .when(open, |trigger| {
+                trigger.child(self.render_space_menu(attention, ui, cx))
+            })
+            .into_any_element()
     }
 
     fn render_space_attention_button(
@@ -307,31 +286,30 @@ impl PaneFlowApp {
             target_attention,
             all.total() - target_attention.total(),
         ));
-        let hover_bg = crate::app::constants::sidebar_tab_hover_background();
+        let hover_bg = crate::app::constants::icon_button_background();
         let mark = render_attention_mark(all, ui)?;
         Some(
-            squircle_skin(
-                div()
-                    .id("sidebar-space-attention")
-                    .flex_none()
-                    .h(px(SIDEBAR_ACTION_BUTTON_SIZE))
-                    .px(px(5.))
-                    .flex()
-                    .items_center(),
-                "sidebar-space-attention-group",
-                px(SPACE_CONTROL_RADIUS),
-                None,
-                Some(hover_bg),
-            )
-            .role(Role::Button)
-            .aria_label(label.clone())
-            .delayed_tooltip(crate::ui_primitives::text_tooltip(label))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_activate(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                this.go_to_space_attention(target.clone(), level, window, cx);
-            }))
-            .child(mark)
-            .into_any_element(),
+            div()
+                .id("sidebar-space-attention")
+                .group("sidebar-space-attention-group")
+                .flex_none()
+                .h(px(SIDEBAR_HEADER_BUTTON_HEIGHT))
+                .px(px(6.))
+                .flex()
+                .items_center()
+                .rounded(crate::ui_primitives::icon_button_radius(px(
+                    SIDEBAR_HEADER_BUTTON_HEIGHT,
+                )))
+                .hover(move |style| style.bg(hover_bg))
+                .role(Role::Button)
+                .aria_label(label.clone())
+                .delayed_tooltip(crate::ui_primitives::text_tooltip(label))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_activate(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    this.go_to_space_attention(target.clone(), level, window, cx);
+                }))
+                .child(mark)
+                .into_any_element(),
         )
     }
 

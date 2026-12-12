@@ -143,6 +143,11 @@ impl PaneFlowApp {
                     dot_ring: if light { gpui::white() } else { ui.base },
                     on_screen: is_active_tab && is_active_workspace,
                     flagged: self.cached_config.sidebar_show.status_cards_enabled(),
+                    lifted: self.sidebar_tab_drag.is_lifted(
+                        tab_id,
+                        cx.has_active_drag(),
+                        std::time::Instant::now(),
+                    ),
                 },
             )
         });
@@ -150,12 +155,15 @@ impl PaneFlowApp {
         let row_agent_status = tab_row_agent_summary(self.tree_status(), ws, &surfaces);
         let agent_status = ai_types::workspace_agent_status(tab_sessions(), &tab_agents);
         let lane = infer_lane(row_agent_status, None);
-        let (resting_bg, hovered_bg) = if is_renaming {
+        let focused_tab = is_active_tab && is_active_workspace;
+        let raised = focused_tab && !is_renaming && picked <= 0.;
+        let (resting_bg, hovered_bg) = if is_renaming || raised {
             (None, None)
         } else {
-            sidebar_row_fills(is_active_tab && is_active_workspace)
+            sidebar_row_fills(focused_tab)
         };
-        let text_color = ui.text;
+        let text_color = if focused_tab { ui.text } else { ui.muted };
+        let tab_group = SharedString::from(format!("tab-row-group-{tab_id}"));
         let shimmer_title = !is_renaming
             && self.sidebar_filter_input.read(cx).value().trim().is_empty()
             && tab_title_shimmers(
@@ -176,7 +184,7 @@ impl PaneFlowApp {
                 .text_ellipsis()
                 .text_size(px(14.))
                 .line_height(px(SIDEBAR_ROW_LINE_HEIGHT))
-                .font_weight(FontWeight::MEDIUM);
+                .font_weight(FontWeight::NORMAL);
             if shimmer_title {
                 lane::mark_shimmer_drawn();
                 let (resting, glint) = crate::ui_primitives::shimmer::working_title_shimmer(ui);
@@ -191,12 +199,11 @@ impl PaneFlowApp {
             } else {
                 title_text
                     .text_color(text_color)
+                    .group_hover(tab_group.clone(), move |style| style.text_color(ui.text))
                     .child(self.sidebar_filter_label(title.clone(), cx))
             }
         };
 
-        let tab_group = SharedString::from(format!("tab-row-group-{tab_id}"));
-        let drag_preview_width = self.sidebar_width() - 2. * SIDEBAR_ROW_MARGIN_X;
         let grouped_by_status = self.grouped_by_status();
         let indent_guide =
             !grouped_by_status && self.cached_config.sidebar_show.indent_guide_enabled();
@@ -251,9 +258,10 @@ impl PaneFlowApp {
             }
         });
         let title_main = div()
-            .when(!indent_guide && !grouped_by_status, |row| {
-                row.child(div().flex_none().w(px(SIDEBAR_FOLDER_SLOT_WIDTH)))
-            })
+            .when(
+                SIDEBAR_FOLDER_DISCLOSURE && !indent_guide && !grouped_by_status,
+                |row| row.child(div().flex_none().w(px(SIDEBAR_FOLDER_SLOT_WIDTH))),
+            )
             .when_some(tab_logo, |row, logo| row.child(logo))
             .child(if is_renaming {
                 titled
@@ -308,18 +316,18 @@ impl PaneFlowApp {
                 shell.delayed_tooltip(crate::ui_primitives::text_tooltip(title))
             })
             .group(tab_group.clone())
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, e: &gpui::MouseDownEvent, _window, _cx| {
+                    this.sidebar_tab_drag.press(tab_id, e.position);
+                }),
+            )
             .on_drag(
                 TabDrag {
                     workspace_id: ws_id,
                     tab_id,
-                    title: SharedString::from(title),
                 },
-                move |drag, _offset, _window, cx| {
-                    cx.new(|_| WorkspaceDragPreview {
-                        title: drag.title.clone(),
-                        width: drag_preview_width,
-                    })
-                },
+                |_drag, _offset, _window, cx| cx.new(|_| gpui::EmptyView),
             )
             .on_activate(cx.listener(move |this, e: &ClickEvent, window, cx| {
                 cx.stop_propagation();
@@ -385,7 +393,7 @@ impl PaneFlowApp {
             SIDEBAR_GLYPH_EDGE_SPACE
         };
 
-        let row = sidebar_row_skin(row_shell, tab_group, shape, resting_bg, hovered_bg)
+        let row = sidebar_row_skin(row_shell, tab_group, shape, resting_bg, None)
             .animated_hover_element(move |row, reveal| {
                 let close_button = sidebar_hover_revealed_glyph_button(
                     SharedString::from(format!("tab-close-{tab_id}")),
@@ -401,8 +409,15 @@ impl PaneFlowApp {
                     title_main,
                     sidebar_row_trailing(close_button, lane_slot, reveal),
                 );
-                row.extend([title_row.into_any_element()]);
+                row.extend(
+                    hovered_bg
+                        .filter(|_| reveal > 0.)
+                        .map(|fill| sidebar_row_hover_fill(shape, fill, reveal))
+                        .into_iter()
+                        .chain([title_row.into_any_element()]),
+                );
             })
+            .with_motion(SIDEBAR_MOTION, crate::ui_primitives::ease_out_cubic)
             .when(picked > 0., |row| {
                 row.child(sidebar_selection_fill(ui, shape))
             })
@@ -421,6 +436,22 @@ impl PaneFlowApp {
             .relative()
             .rounded(sidebar_row_radius())
             .gap(px(SIDEBAR_ROW_SPACING))
+            .child(
+                div()
+                    .id(SharedString::from(format!("tab-raise-{tab_id}")))
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .right_0()
+                    .left(px(row_inset))
+                    .animated_toggle(raised, move |card, lift| {
+                        card.style().opacity(lift);
+                        if lift > 0. {
+                            card.extend([sidebar_raised_row(ui).into_any_element()]);
+                        }
+                    })
+                    .with_motion(SIDEBAR_MOTION, crate::ui_primitives::ease_out_cubic),
+            )
             .when(indent_guide, |el| el.child(render_sidebar_indent_guide(ui)))
             .child(row)
     }

@@ -1,9 +1,9 @@
 use gpui::{
     AnyElement, ClickEvent, Context, CursorStyle, InteractiveElement, IntoElement, KeyDownEvent,
-    ParentElement, Render, SharedString, Styled, Window, div, prelude::FluentBuilder, px, svg,
+    ParentElement, Render, Styled, Window, div, prelude::FluentBuilder, px,
 };
 
-use crate::ui_primitives::{AccessibleControlExt, ROW_RADIUS, squircle_skin};
+use crate::ui_primitives::AccessibleControlExt;
 
 use super::list;
 use super::panel::FilesSidebar;
@@ -26,19 +26,11 @@ fn tool_button(
     label: &'static str,
     icon: AnyElement,
 ) -> gpui::Stateful<gpui::Div> {
-    let hover = crate::app::constants::sidebar_tab_hover_background();
-    let button = squircle_skin(
-        div()
-            .id(id)
-            .flex_none()
-            .size(px(TOOL_SIZE))
-            .flex()
-            .items_center()
-            .justify_center(),
-        SharedString::from(format!("{id}-group")),
-        ROW_RADIUS,
-        None,
-        Some(hover),
+    let button = crate::ui_primitives::icon_button_frame(
+        div().id(id),
+        gpui::size(px(TOOL_SIZE), px(TOOL_SIZE)),
+        crate::app::constants::icon_button_background(),
+        false,
     )
     .accessible_control(gpui::accesskit::Role::Button, label)
     .child(icon);
@@ -61,10 +53,10 @@ impl FilesSidebar {
         let refresh_icon = if self.refreshing {
             crate::ui_primitives::spinning_icon(REFRESH_ICON, px(TOOL_ICON), ui.muted)
         } else {
-            svg()
+            gpui::svg()
+                .path(REFRESH_ICON)
                 .size(px(TOOL_ICON))
                 .flex_none()
-                .path(REFRESH_ICON)
                 .text_color(ui.muted)
                 .into_any_element()
         };
@@ -99,14 +91,14 @@ impl FilesSidebar {
         #[cfg(test)]
         let search = search.debug_selector(|| "files-sidebar-filter".into());
         let expand_label = self.expand_toggle_label();
-        let expand_icon = svg()
-            .size(px(TOOL_ICON))
-            .flex_none()
+        let expand_icon = gpui::svg()
             .path(if self.all_expanded {
                 COLLAPSE_ALL_ICON
             } else {
                 EXPAND_ALL_ICON
             })
+            .size(px(TOOL_ICON))
+            .flex_none()
             .text_color(ui.muted);
         let expand =
             tool_button(

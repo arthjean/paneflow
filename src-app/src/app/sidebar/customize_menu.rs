@@ -2,14 +2,14 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, ClickEvent, Context, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    Role, StatefulInteractiveElement, Styled, deferred, div, prelude::FluentBuilder, px, svg,
+    Role, StatefulInteractiveElement, Styled, deferred, div, prelude::FluentBuilder, px,
 };
 
+use super::sidebar_header_button;
 use crate::PaneFlowApp;
 use crate::app::menu_icons as icon;
 use crate::ui_primitives::TooltipDelayExt;
 use crate::ui_primitives::action_menu::{ActionMenu, MenuHandlers, MenuItem};
-use crate::ui_primitives::squircle_skin;
 
 use crate::ui_primitives::AccessibleControlExt as _;
 use paneflow_config::schema::{SidebarGroupBy, SidebarShow};
@@ -26,7 +26,6 @@ pub(super) struct CustomizeMenuState {
 #[derive(Clone, Copy)]
 pub(super) enum CustomizeAction {
     Show(SidebarShowLine),
-    GroupBy(SidebarGroupBy),
     SetAllExpanded(bool),
 }
 
@@ -61,10 +60,6 @@ impl PaneFlowApp {
     fn run_customize_action(&mut self, action: CustomizeAction, cx: &mut Context<Self>) {
         match action {
             CustomizeAction::Show(line) => self.toggle_sidebar_show(line, cx),
-            CustomizeAction::GroupBy(group_by) => {
-                self.sidebar_customize_menu_open = true;
-                self.set_sidebar_group_by(group_by, cx);
-            }
             CustomizeAction::SetAllExpanded(expanded) => {
                 self.set_all_workspaces_expanded(expanded, cx);
             }
@@ -256,39 +251,25 @@ pub(super) fn render_customize_sidebar_button(
     cx: &mut Context<PaneFlowApp>,
 ) -> AnyElement {
     let open = state.open;
-    let hover = crate::app::constants::sidebar_tab_hover_background();
 
-    squircle_skin(
-        div()
-            .id("sidebar-customize")
-            .debug_selector(|| "sidebar-customize".into())
-            .flex_none()
-            .size(px(22.))
-            .flex()
-            .items_center()
-            .justify_center(),
-        "sidebar-customize-group",
-        px(7.),
-        open.then_some(hover),
-        (!open).then_some(hover),
-    )
-    .role(Role::Button)
-    .aria_label("Customize sidebar")
-    .delayed_tooltip(crate::ui_primitives::text_tooltip("Customize sidebar"))
-    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-    .on_activate(cx.listener(move |this, _: &ClickEvent, _w, cx| {
-        this.sidebar_customize_menu_open = !open;
-        cx.notify();
-    }))
-    .child(
-        svg()
-            .size(px(icon_size))
-            .flex_none()
-            .path("icons/filter-2.svg")
-            .text_color(ui.muted),
-    )
-    .when(open, |trigger| trigger.child(render_menu(state, ui, cx)))
-    .into_any_element()
+    sidebar_header_button("sidebar-customize", "sidebar-customize-group", open)
+        .role(Role::Button)
+        .aria_label("Customize sidebar")
+        .delayed_tooltip(crate::ui_primitives::text_tooltip("Customize sidebar"))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_activate(cx.listener(move |this, _: &ClickEvent, _w, cx| {
+            this.sidebar_customize_menu_open = !open;
+            cx.notify();
+        }))
+        .child(
+            gpui::svg()
+                .path("icons/filter-2.svg")
+                .size(px(icon_size))
+                .flex_none()
+                .text_color(ui.muted),
+        )
+        .when(open, |trigger| trigger.child(render_menu(state, ui, cx)))
+        .into_any_element()
 }
 
 fn render_menu(
@@ -321,12 +302,6 @@ fn customize_menu(state: CustomizeMenuState) -> ActionMenu<CustomizeAction> {
                 .id("sidebar-customize-show")
                 .icon(icon::SHOW)
                 .mnemonic('s'),
-        )
-        .item(
-            MenuItem::submenu("Group by", group_by_submenu(state.group_by))
-                .id("sidebar-customize-group-by")
-                .icon(icon::GROUP_BY)
-                .mnemonic('g'),
         )
         .separator()
         .items(state.all_expanded.map(|all_expanded| {
@@ -405,38 +380,6 @@ fn agent_rows_submenu(show: SidebarShow, spaces_declared: bool) -> ActionMenu<Cu
         .items(AGENT_ROW_LINES.map(option))
         .separator()
         .items(spaces_declared.then(|| option(AGENT_ALL_SPACES_LINE)))
-}
-
-fn group_by_submenu(current: SidebarGroupBy) -> ActionMenu<CustomizeAction> {
-    ActionMenu::new().items(SidebarGroupBy::ALL.iter().map(|&group_by| {
-        MenuItem::new(group_by.label(), CustomizeAction::GroupBy(group_by))
-            .id(group_by_option_id(group_by))
-            .icon(group_by_icon(group_by))
-            .radio(group_by == current)
-            .mnemonic(group_by_mnemonic(group_by))
-            .keep_open()
-    }))
-}
-
-fn group_by_icon(group_by: SidebarGroupBy) -> &'static str {
-    match group_by {
-        SidebarGroupBy::Folder => "icons/folder.svg",
-        SidebarGroupBy::Status => STATUS_ICON,
-    }
-}
-
-fn group_by_option_id(group_by: SidebarGroupBy) -> &'static str {
-    match group_by {
-        SidebarGroupBy::Folder => "sidebar-group-by-folder",
-        SidebarGroupBy::Status => "sidebar-group-by-status",
-    }
-}
-
-fn group_by_mnemonic(group_by: SidebarGroupBy) -> char {
-    match group_by {
-        SidebarGroupBy::Folder => 'f',
-        SidebarGroupBy::Status => 's',
-    }
 }
 
 fn show_line_id(line: SidebarShowLine) -> &'static str {
@@ -524,7 +467,6 @@ mod tests {
             [
                 "# Workspaces",
                 "Show",
-                "Group by",
                 "---",
                 "Collapse all",
                 "---",
@@ -539,7 +481,6 @@ mod tests {
             [
                 "# Workspaces",
                 "Show",
-                "Group by",
                 "---",
                 "Collapse all",
                 "---",
@@ -702,22 +643,6 @@ mod tests {
             ["Branch", "Diffstat", "PR", "Agent icons", "Shimmer"]
         );
         assert_eq!(labels(&AGENT_LINES, SidebarGroupBy::Status), ["Usage"]);
-    }
-
-    #[test]
-    fn every_grouping_has_its_own_option_and_an_embedded_icon() {
-        let ids: Vec<_> = SidebarGroupBy::ALL
-            .iter()
-            .map(|&group_by| group_by_option_id(group_by))
-            .collect();
-        assert_eq!(ids, ["sidebar-group-by-folder", "sidebar-group-by-status"]);
-        for &group_by in SidebarGroupBy::ALL {
-            assert!(
-                crate::assets::Assets::get(group_by_icon(group_by)).is_some(),
-                "{} points at a missing icon",
-                group_by.label()
-            );
-        }
     }
 
     #[test]

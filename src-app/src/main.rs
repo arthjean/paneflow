@@ -223,6 +223,7 @@ struct PaneFlowApp {
     active_space: Option<paneflow_config::schema::SpaceId>,
     space_last_shown: std::collections::HashMap<Option<paneflow_config::schema::SpaceId>, u64>,
     renaming_tab: Option<TabKey>,
+    sidebar_tab_drag: app::sidebar::SidebarTabDrag,
     sidebar_focus: FocusHandle,
     sidebar_cursor: Option<app::sidebar::keyboard::SidebarCursor>,
     sidebar_cursor_bounds: app::sidebar::keyboard::SidebarCursorBounds,

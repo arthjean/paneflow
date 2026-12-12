@@ -99,21 +99,55 @@ fn pin_the_sidebar_actions_share_the_title_row_with_the_menu_and_end_at_the_side
     );
     assert_eq!(
         (app_icon.size, app_icon.center().y),
-        (toggle.size, toggle.center().y),
-        "the app icon matches the toggle's size and line"
+        (
+            gpui::size(
+                crate::app::constants::TITLE_BAR_CONTROL_SIZE,
+                crate::app::constants::TITLE_BAR_CONTROL_SIZE
+            ),
+            toggle.center().y
+        ),
+        "the app icon is a square on the toggle's line"
+    );
+    for (name, control) in [("sidebar toggle", toggle), ("menu", menu)] {
+        assert_eq!(
+            control.size,
+            gpui::size(px(26.), px(24.)),
+            "the {name} has the header button's size"
+        );
+    }
+    assert_eq!(
+        toggle.right(),
+        menu.left(),
+        "the sidebar toggle and the menu touch"
+    );
+    let glyph = bounds(cx, "title-bar-app-icon-glyph");
+    assert_eq!(
+        (glyph.size, glyph.center()),
+        (
+            gpui::size(
+                crate::app::constants::TITLE_BAR_APP_ICON_SIZE,
+                crate::app::constants::TITLE_BAR_APP_ICON_SIZE
+            ),
+            app_icon.center()
+        ),
+        "the app icon glyph is centered in its control square"
     );
     let (placed, _) = crate::device_svg::stretched_device_raster(
         crate::window_chrome::title_bar::APP_ICON,
-        app_icon,
+        glyph,
         gpui::size(1., 1.),
         2.,
     )
     .expect("the app icon rasterizes");
-    assert_eq!(placed, app_icon, "the app icon fills its square");
+    assert_eq!(placed, glyph, "the app icon fills its glyph square");
+    let activity = bounds(cx, "sidebar-activity");
+    let palette = bounds(cx, "sidebar-command-palette");
     let space = bounds(cx, "sidebar-space-trigger");
     let customize = bounds(cx, "sidebar-customize");
     let new_workspace = bounds(cx, "sidebar-new-workspace");
     for (name, control) in [
+        ("activity", activity),
+        ("command palette", palette),
         ("space", space),
         ("customize", customize),
         ("new workspace", new_workspace),
@@ -123,8 +157,40 @@ fn pin_the_sidebar_actions_share_the_title_row_with_the_menu_and_end_at_the_side
             menu.center().y,
             "the {name} button sits on the menu's row"
         );
+        assert_eq!(
+            control.size,
+            gpui::size(px(26.), px(24.)),
+            "the {name} button has the header button's size"
+        );
+        assert_eq!(
+            (
+                f32::from(control.left()).fract(),
+                f32::from(control.top()).fract()
+            ),
+            (0., 0.),
+            "the {name} button sits on whole pixels, so its 14 px glyph does too"
+        );
     }
-    assert!(menu.right() < space.left(), "the menu leads the row");
+    assert_eq!(
+        [
+            activity.right(),
+            palette.right(),
+            space.right(),
+            customize.right()
+        ],
+        [
+            palette.left(),
+            space.left(),
+            customize.left(),
+            new_workspace.left()
+        ],
+        "the header buttons touch, as their hover fills do"
+    );
+    assert!(menu.right() < activity.left(), "the menu leads the row");
+    assert!(
+        activity.right() <= palette.left() && palette.right() <= space.left(),
+        "activity, command palette, then space: {activity:?} {palette:?} {space:?}"
+    );
     assert!(
         space.right() <= customize.left() && customize.right() <= new_workspace.left(),
         "space, customize, then new workspace: {space:?} {customize:?} {new_workspace:?}"
@@ -139,6 +205,16 @@ fn pin_the_sidebar_actions_share_the_title_row_with_the_menu_and_end_at_the_side
         px(sidebar_width - crate::app::constants::SIDEBAR_TITLE_ACTIONS_INSET),
         "new workspace ends at the sidebar's edge"
     );
+    for grouped_by_status in [true, false] {
+        let activity = bounds(cx, "sidebar-activity").center();
+        cx.simulate_click(activity, gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(
+            cx.update(|_, cx| app.read(cx).grouped_by_status()),
+            grouped_by_status,
+            "the activity button switches the grouping"
+        );
+    }
 }
 
 #[gpui::test]
@@ -255,6 +331,8 @@ fn pin_rounded_panes_rise_into_the_title_row_beside_the_window_controls_card(
         "pane-btn-split-v",
         "pane-btn-split-h",
         "pane-btn-detach",
+        "pane-btn-maximize",
+        "pane-btn-close",
         "toggle-diff-dock",
     ]
     .iter()
@@ -267,7 +345,7 @@ fn pin_rounded_panes_rise_into_the_title_row_beside_the_window_controls_card(
     .collect();
     let steps: Vec<_> = centers.windows(2).map(|pair| pair[1] - pair[0]).collect();
     assert_eq!(
-        steps, [steps[0]; 3],
+        steps, [steps[0]; 5],
         "the pane actions keep their rhythm up to the dock toggle: {centers:?}"
     );
     if cfg!(target_os = "windows") {
@@ -319,6 +397,8 @@ fn pin_rounded_panes_rise_into_the_title_row_beside_the_window_controls_card(
         "pane-btn-split-v",
         "pane-btn-split-h",
         "pane-btn-detach",
+        "pane-btn-maximize",
+        "pane-btn-close",
         "toggle-diff-dock",
     ]
     .iter()
@@ -331,7 +411,7 @@ fn pin_rounded_panes_rise_into_the_title_row_beside_the_window_controls_card(
     .collect();
     let steps: Vec<_> = centers.windows(2).map(|pair| pair[1] - pair[0]).collect();
     assert_eq!(
-        steps, [steps[0]; 3],
+        steps, [steps[0]; 5],
         "Classic: the pane actions keep their rhythm up to the dock toggle: {centers:?}"
     );
 }

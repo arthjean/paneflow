@@ -11,7 +11,7 @@ use crate::{
     SplitHorizontally, SplitVertically, ToggleZoom, UndoClosePane,
 };
 
-pub(super) const PINS: usize = 28 + if cfg!(unix) { 3 } else { 0 };
+pub(super) const PINS: usize = 29 + if cfg!(unix) { 3 } else { 0 };
 
 fn split_v(rig: &mut Rig<'_>) {
     rig.act(|app, window, cx| app.handle_split_v(&SplitVertically, window, cx));
@@ -554,6 +554,31 @@ fn pin_closing_a_zoomed_pane_by_key_leaves_zoom_and_focuses_the_first_pane(
     assert_eq!(rig.shape(0, 0), "V(0.625 a, 0.375 b)");
     assert_eq!(rig.focused().as_deref(), Some("a"));
     assert_eq!(rig.requests(), ["hold c"]);
+}
+
+#[gpui::test]
+#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
+fn pin_the_header_maximize_button_zooms_its_own_pane_and_restores_the_layout(
+    cx: &mut TestAppContext,
+) {
+    let mut rig = Rig::mount(cx);
+    rig.workspace("alpha");
+    rig.focus("a");
+    split_v(&mut rig);
+    let zoomed = |rig: &mut Rig<'_>| rig.act(|app, _, _| app.workspaces[0].is_zoomed());
+    rig.emit("a", PaneEvent::ToggleZoom);
+    assert!(
+        zoomed(&mut rig),
+        "the maximize button zooms the pane it sits on"
+    );
+    let a = rig.pane("a");
+    assert!(
+        rig.act(|_, _, cx| a.read(cx).zoomed),
+        "the pane that was not focused is the one zoomed"
+    );
+    rig.emit("a", PaneEvent::ToggleZoom);
+    assert!(!zoomed(&mut rig), "a second press restores the layout");
+    assert_eq!(rig.shape(0, 0), "V(0.500 a, 0.500 b)");
 }
 
 #[gpui::test]

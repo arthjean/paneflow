@@ -1,6 +1,6 @@
 use gpui::{
     AnyElement, ClickEvent, Context, FocusHandle, FontWeight, InteractiveElement, IntoElement,
-    KeyDownEvent, ParentElement, Pixels, Styled, Window, accesskit::Role, div, prelude::*, px, svg,
+    KeyDownEvent, ParentElement, Pixels, Styled, Window, accesskit::Role, div, prelude::*, px,
 };
 
 use crate::PaneFlowApp;
@@ -16,7 +16,6 @@ const APP_ICON_SIZE: Pixels = px(80.);
 const CARD_RADIUS: Pixels = crate::app::constants::PANE_RADIUS;
 const CLOSE_SIZE: Pixels = px(24.);
 const CLOSE_INSET: Pixels = px(12.);
-const CLOSE_RADIUS: Pixels = px(6.);
 const CLOSE_GLYPH_SIZE: Pixels = px(12.);
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const BUILD_DATE: &str = env!("PANEFLOW_BUILD_DATE");
@@ -226,18 +225,18 @@ impl PaneFlowApp {
             .flex()
             .items_center()
             .justify_center()
-            .rounded(CLOSE_RADIUS)
-            .hover(|style| style.bg(ui.text.opacity(0.08)))
+            .rounded(crate::ui_primitives::icon_button_radius(CLOSE_SIZE))
+            .hover(move |style| style.bg(crate::ui_primitives::icon_button_wash(ui.text)))
             .accessible_control(Role::Button, "Close")
             .on_activate(cx.listener(|this, _: &ClickEvent, window, cx| {
                 this.close_about_dialog(window, cx);
                 cx.stop_propagation();
             }))
             .child(
-                svg()
+                gpui::svg()
+                    .path("icons/close.svg")
                     .size(CLOSE_GLYPH_SIZE)
                     .flex_none()
-                    .path("icons/close.svg")
                     .text_color(ui.muted),
             );
 

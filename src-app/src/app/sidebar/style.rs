@@ -10,11 +10,17 @@ pub(super) const SIDEBAR_BRANCH_GAP: f32 = 6.0;
 const TITLE_LINE_SNAP_SLACK: f32 = 1.0;
 pub(super) const SIDEBAR_TRAILING_MAX_SHARE: f32 = 0.5;
 const SIDEBAR_ROW_MIN_HEIGHT: f32 = 32.0;
+const SIDEBAR_RAISED_ROW_LIGHT_EDGE_ALPHA: f32 = 0.06;
+const SIDEBAR_RAISED_ROW_DARK_SHADOW_ALPHA: f32 = 0.6;
+pub(crate) const SIDEBAR_MOTION: std::time::Duration = std::time::Duration::from_millis(150);
+pub(super) const SIDEBAR_DRAG_THRESHOLD: f32 = 12.0;
 pub(crate) const SIDEBAR_FOLDER_SLOT_WIDTH: f32 = 20.0;
+pub(super) const SIDEBAR_FOLDER_DISCLOSURE: bool = false;
 pub(super) use crate::app::constants::rail_row_radius;
 pub(super) const SIDEBAR_ROW_CAPSULE_RADIUS: gpui::Pixels = px(SIDEBAR_ROW_MIN_HEIGHT / 2.);
 pub(super) const SIDEBAR_ACTION_BUTTON_SIZE: f32 = 22.0;
-pub(super) const SIDEBAR_ACTION_BUTTON_GAP: f32 = 1.0;
+pub(super) const SIDEBAR_HEADER_BUTTON_WIDTH: f32 = crate::app::constants::HEADER_BUTTON_WIDTH;
+pub(super) const SIDEBAR_HEADER_BUTTON_HEIGHT: f32 = crate::app::constants::HEADER_BUTTON_HEIGHT;
 pub(super) const SIDEBAR_LANE_GLYPH_SIZE: f32 = 11.0;
 pub(super) const SIDEBAR_GLYPH_HOVER_SIZE: f32 = 20.0;
 const SIDEBAR_GLYPH_HOVER_SIDE_INSET: f32 =
@@ -29,7 +35,7 @@ pub(crate) const GEIST_X_HEIGHT_EM: f32 = 0.532;
 pub(crate) const GEIST_CAP_HEIGHT_EM: f32 = 0.710;
 pub(super) const SIDEBAR_ROW_SPACING: f32 = 2.0;
 pub(super) const SIDEBAR_GROUP_SPACING: f32 = SIDEBAR_ROW_SPACING + SIDEBAR_TITLE_ROW_GAP;
-pub(super) const SIDEBAR_HEADER_ICON_WIDTH: f32 = crate::app::constants::CHROME_ICON_SIZE;
+pub(super) const SIDEBAR_HEADER_ICON_WIDTH: f32 = crate::app::constants::SIDEBAR_HEADER_ICON_SIZE;
 pub(super) const SIDEBAR_WORKSPACE_FOLDER_ICON_WIDTH: f32 = 15.0;
 pub(super) const SIDEBAR_TITLE_TOOLTIP_MIN_CHARS: usize = 13;
 
@@ -48,6 +54,80 @@ pub(super) fn sidebar_row_fills(active: bool) -> (Option<gpui::Hsla>, Option<gpu
     } else {
         (None, Some(fill))
     }
+}
+
+pub(super) struct RaisedRowSkin {
+    pub(super) fill: gpui::Hsla,
+    pub(super) edge: Option<gpui::Hsla>,
+    pub(super) shadows: Vec<gpui::BoxShadow>,
+}
+
+fn drop_shadow(alpha: f32, offset_y: f32, blur: f32, spread: f32) -> gpui::BoxShadow {
+    gpui::BoxShadow {
+        color: gpui::black().opacity(alpha),
+        offset: gpui::point(px(0.), px(offset_y)),
+        blur_radius: px(blur),
+        spread_radius: px(spread),
+        inset: false,
+    }
+}
+
+pub(super) fn sidebar_raised_row_skin(ui: crate::theme::UiColors) -> RaisedRowSkin {
+    if ui.base.l > 0.5 {
+        RaisedRowSkin {
+            fill: ui.base,
+            edge: Some(gpui::black().opacity(SIDEBAR_RAISED_ROW_LIGHT_EDGE_ALPHA)),
+            shadows: vec![
+                drop_shadow(0.08, 1., 2., -1.),
+                drop_shadow(0.06, 2., 4., 0.),
+            ],
+        }
+    } else {
+        RaisedRowSkin {
+            fill: ui.base,
+            edge: None,
+            shadows: vec![drop_shadow(
+                SIDEBAR_RAISED_ROW_DARK_SHADOW_ALPHA,
+                1.,
+                2.,
+                0.,
+            )],
+        }
+    }
+}
+
+pub(super) fn sidebar_raised_row(ui: crate::theme::UiColors) -> gpui::Div {
+    let skin = sidebar_raised_row_skin(ui);
+    with_sidebar_row_shape(|| {
+        let radius = sidebar_row_radius();
+        let card = div()
+            .absolute()
+            .inset_0()
+            .rounded(crate::ui_primitives::interface_style::corner(
+                radius,
+                px(SIDEBAR_ROW_MIN_HEIGHT),
+            ))
+            .shadow(skin.shadows);
+        match skin.edge {
+            Some(edge) => card
+                .child(
+                    crate::ui_primitives::squircle::squircle_fill_beneath_border(
+                        radius,
+                        skin.fill,
+                        px(1.),
+                        edge,
+                    ),
+                )
+                .child(crate::ui_primitives::squircle::squircle_border(
+                    radius,
+                    px(1.),
+                    edge,
+                )),
+            None => card.child(crate::ui_primitives::squircle::squircle_fill(
+                radius, skin.fill,
+            )),
+        }
+    })
 }
 
 pub(super) fn with_sidebar_row_shape<T>(build: impl FnOnce() -> T) -> T {
@@ -317,6 +397,22 @@ pub(super) fn sidebar_cursor_ring(ui: crate::theme::UiColors) -> impl IntoElemen
             ui.text.opacity(0.35),
         )
     })
+}
+
+pub(super) fn sidebar_header_button(
+    id: &'static str,
+    group: &'static str,
+    lit: bool,
+) -> gpui::Stateful<gpui::Div> {
+    crate::ui_primitives::icon_button_frame(
+        div().id(id).debug_selector(move || id.into()).group(group),
+        gpui::size(
+            px(SIDEBAR_HEADER_BUTTON_WIDTH),
+            px(SIDEBAR_HEADER_BUTTON_HEIGHT),
+        ),
+        crate::app::constants::icon_button_background(),
+        lit,
+    )
 }
 
 pub(super) fn sidebar_action_button(
@@ -897,6 +993,36 @@ mod tests {
             active_resting, inactive_hovered,
             "the active fill and the hover fill are one color"
         );
+    }
+
+    #[test]
+    fn the_focused_tab_is_a_piece_of_the_work_surface_raised_by_a_drop_shadow() {
+        let ui = crate::theme::ui_colors();
+        let skin = sidebar_raised_row_skin(ui);
+        assert_eq!(
+            skin.fill, ui.base,
+            "the card takes the pane surface color, as in Rex"
+        );
+        assert!(
+            skin.shadows
+                .iter()
+                .all(|shadow| shadow.offset.y > px(0.) && !shadow.inset),
+            "every shadow falls below the card"
+        );
+        let light = crate::theme::UiColors {
+            base: gpui::white(),
+            ..ui
+        };
+        assert_eq!(
+            sidebar_raised_row_skin(light).edge,
+            Some(gpui::black().opacity(SIDEBAR_RAISED_ROW_LIGHT_EDGE_ALPHA)),
+            "a white card on a light shell keeps a hairline"
+        );
+        let dark = crate::theme::UiColors {
+            base: gpui::black(),
+            ..ui
+        };
+        assert_eq!(sidebar_raised_row_skin(dark).edge, None);
     }
 
     #[test]

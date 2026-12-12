@@ -9,7 +9,7 @@ use gpui::{
 use crate::app::drag::TabDrag;
 use crate::{FocusWorkspacesSidebar, PaneFlowApp};
 
-use super::{SidebarRow, tab_display_title};
+use super::SidebarRow;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SidebarCursor {
@@ -263,7 +263,6 @@ impl PaneFlowApp {
                 let drag = TabDrag {
                     workspace_id: ws.id,
                     tab_id: tab.id,
-                    title: tab_display_title(tab, tab_idx).into(),
                 };
                 self.reorder_workspace_tab(&drag, ws_idx, target, cx);
             }

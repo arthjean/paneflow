@@ -6,7 +6,6 @@ use gpui::{
 };
 
 use crate::PaneFlowApp;
-use crate::settings::components::with_alpha;
 use crate::ui_primitives::AccessibleControlExt as _;
 use crate::ui_primitives::squircle::squircle_background_fill;
 use crate::ui_primitives::{ROW_RADIUS, TooltipDelayExt, dismiss_button};
@@ -97,18 +96,11 @@ impl PaneFlowApp {
             return None;
         }
         let ui = crate::theme::ui_colors();
-        let dismiss = dismiss_button(
-            "sidebar-star-dismiss",
-            "Dismiss",
-            px(7.),
-            ui.muted,
-            ui.text,
-            with_alpha(ui.text, 0.08),
-        )
-        .on_activate(cx.listener(|this, _: &ClickEvent, _, cx| {
-            cx.stop_propagation();
-            this.dismiss_star_prompt(cx);
-        }));
+        let dismiss = dismiss_button("sidebar-star-dismiss", "Dismiss", ui.muted, ui.text)
+            .on_activate(cx.listener(|this, _: &ClickEvent, _, cx| {
+                cx.stop_propagation();
+                this.dismiss_star_prompt(cx);
+            }));
         let banner = div()
             .id("sidebar-star-banner")
             .relative()

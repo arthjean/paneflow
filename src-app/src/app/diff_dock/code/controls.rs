@@ -3,7 +3,7 @@ use std::rc::Rc;
 use gpui::{
     AnyElement, App, AppContext, Context, Entity, EventEmitter, FocusHandle, InteractiveElement,
     IntoElement, MouseButton, ParentElement, Render, StatefulInteractiveElement, Styled, Window,
-    deferred, div, prelude::FluentBuilder, px, svg,
+    deferred, div, prelude::FluentBuilder, px,
 };
 
 use super::view::CodeView;
@@ -194,7 +194,7 @@ impl EventEmitter<WordWrapToggled> for EditorControls {}
 impl Render for EditorControls {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ui = crate::theme::ui_colors();
-        let hover = crate::app::constants::sidebar_tab_hover_background();
+        let hover = crate::app::constants::icon_button_background();
         let open = self.open;
         div()
             .id("code-editor-controls")
@@ -207,7 +207,7 @@ impl Render for EditorControls {
             .flex()
             .items_center()
             .justify_center()
-            .rounded(px(8.))
+            .rounded(crate::ui_primitives::icon_button_radius(px(28.)))
             .animated_hover_bg(
                 if open {
                     hover
@@ -228,9 +228,10 @@ impl Render for EditorControls {
                 cx.stop_propagation();
             }))
             .child(
-                svg()
-                    .size(px(16.))
+                gpui::svg()
                     .path("icons/dock/sliders-horizontal.svg")
+                    .size(px(16.))
+                    .flex_none()
                     .text_color(if open { ui.text } else { ui.muted }),
             )
             .when(open, |button| button.child(self.menu(cx)))

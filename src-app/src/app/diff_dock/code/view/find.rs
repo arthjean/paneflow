@@ -628,28 +628,23 @@ impl CodeView {
         let find = self.find.as_ref()?;
         let editable = self.state.document().is_some_and(|doc| !doc.is_read_only());
         let hover = crate::app::constants::sidebar_tab_hover_background();
+        let button_hover = crate::app::constants::icon_button_background();
         let has_matches = !find.matches.is_empty() || find.go_to.is_some();
         let icon_button =
             move |id: &'static str, label: &'static str, icon: &'static str, color: Hsla| {
-                squircle_skin(
+                crate::ui_primitives::icon_button_frame(
                     div()
                         .id(id)
-                        .accessible_control(gpui::accesskit::Role::Button, label)
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .size(px(FIND_CONTROL)),
-                    id,
-                    px(8.),
-                    None,
-                    Some(hover),
+                        .accessible_control(gpui::accesskit::Role::Button, label),
+                    gpui::size(px(FIND_CONTROL), px(FIND_CONTROL)),
+                    button_hover,
+                    false,
                 )
                 .child(
                     gpui::svg()
+                        .path(icon)
                         .size(px(14.))
                         .flex_none()
-                        .path(icon)
                         .text_color(color),
                 )
             };

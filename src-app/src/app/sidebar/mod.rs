@@ -14,6 +14,7 @@ mod selection;
 mod space_switcher;
 mod status_groups;
 mod style;
+mod tab_drag;
 mod tab_row;
 pub(crate) mod view;
 mod workspace_row;
@@ -41,6 +42,8 @@ pub(crate) use selection::*;
 pub(crate) use space_switcher::{default_space_mark, space_mark};
 use status_groups::tab_row_workspace_suffix;
 pub(crate) use style::*;
+use tab_drag::RowRect;
+pub(crate) use tab_drag::SidebarTabDrag;
 pub(crate) use tab_row::*;
 
 use crate::ui_primitives::AccessibleControlExt as _;
@@ -55,6 +58,10 @@ use crate::{
 const SIDEBAR_EMPTY_STATE_WIDTH: f32 = 192.0;
 const SIDEBAR_EMPTY_OPEN_FOLDER: &str = "Open folder";
 const SIDEBAR_EMPTY_CLONE_REPO: &str = "Clone repository";
+const COMMAND_PALETTE_ICON: &str = "icons/command-key.svg";
+const SHOW_ACTIVITY_ICON: &str = "icons/menu/show.svg";
+const SHOW_ACTIVITY_LABEL: &str = "Show activity";
+const SHOW_PROJECTS_LABEL: &str = "Show projects";
 
 fn sidebar_empty_state_button(
     id: &'static str,
@@ -171,14 +178,15 @@ impl FolderFold {
         let Some(started) = self.started else {
             return to;
         };
-        let progress = (now.duration_since(started).as_secs_f32() / 0.18).min(1.);
+        let progress =
+            (now.duration_since(started).as_secs_f32() / SIDEBAR_MOTION.as_secs_f32()).min(1.);
         let eased = 1. - (1. - progress).powi(3);
         self.from + (to - self.from) * eased
     }
 
     fn is_animating(&self, now: std::time::Instant) -> bool {
         self.started
-            .is_some_and(|started| now.duration_since(started).as_secs_f32() < 0.18)
+            .is_some_and(|started| now.duration_since(started) < SIDEBAR_MOTION)
     }
 }
 
@@ -206,7 +214,8 @@ impl SidebarRowMotion {
 
     fn sample(&mut self, now: std::time::Instant) {
         let Some(started) = self.started else { return };
-        let progress = (now.duration_since(started).as_secs_f32() / 0.18).min(1.);
+        let progress =
+            (now.duration_since(started).as_secs_f32() / SIDEBAR_MOTION.as_secs_f32()).min(1.);
         let eased = 1. - (1. - progress).powi(3);
         for (row, amount) in &mut self.rows {
             let from = self
@@ -354,6 +363,86 @@ impl PaneFlowApp {
         order
     }
 
+    fn render_sidebar_activity_button(
+        &self,
+        ui: crate::theme::UiColors,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let showing_activity = self.grouped_by_status();
+        let (label, next) = if showing_activity {
+            (
+                SHOW_PROJECTS_LABEL,
+                paneflow_config::schema::SidebarGroupBy::Folder,
+            )
+        } else {
+            (
+                SHOW_ACTIVITY_LABEL,
+                paneflow_config::schema::SidebarGroupBy::Status,
+            )
+        };
+        sidebar_header_button(
+            "sidebar-activity",
+            "sidebar-activity-group",
+            showing_activity,
+        )
+        .role(Role::Button)
+        .aria_label(label)
+        .delayed_tooltip(crate::ui_primitives::text_tooltip(label))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_activate(cx.listener(move |this, _: &ClickEvent, _, cx| {
+            this.set_sidebar_group_by(next, cx);
+        }))
+        .child(
+            gpui::svg()
+                .path(SHOW_ACTIVITY_ICON)
+                .size(px(SIDEBAR_HEADER_ICON_WIDTH))
+                .flex_none()
+                .text_color(if showing_activity { ui.text } else { ui.muted })
+                .group_hover("sidebar-activity-group", move |style| {
+                    style.text_color(ui.text)
+                }),
+        )
+        .into_any_element()
+    }
+
+    fn render_sidebar_command_palette_button(
+        &self,
+        ui: crate::theme::UiColors,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let tooltip = self
+            .shortcut_for_action("open_command_palette")
+            .map_or_else(
+                || "Command palette".to_string(),
+                |key| format!("Command palette  {key}"),
+            );
+        let open = self.command_palette_open;
+        sidebar_header_button(
+            "sidebar-command-palette",
+            "sidebar-command-palette-group",
+            open,
+        )
+        .role(Role::Button)
+        .aria_label("Command palette")
+        .aria_expanded(open)
+        .delayed_tooltip(crate::ui_primitives::text_tooltip(tooltip))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_activate(cx.listener(|this, _: &ClickEvent, window, cx| {
+            this.open_command_palette(window, cx);
+        }))
+        .child(
+            gpui::svg()
+                .path(COMMAND_PALETTE_ICON)
+                .size(px(SIDEBAR_HEADER_ICON_WIDTH))
+                .flex_none()
+                .text_color(if open { ui.text } else { ui.muted })
+                .group_hover("sidebar-command-palette-group", move |style| {
+                    style.text_color(ui.text)
+                }),
+        )
+        .into_any_element()
+    }
+
     pub(crate) fn render_sidebar_title_actions(
         &self,
         ui: crate::theme::UiColors,
@@ -363,7 +452,6 @@ impl PaneFlowApp {
             || "New workspace".to_string(),
             |key| format!("New workspace  {key}"),
         );
-        let hover_bg = crate::app::constants::sidebar_tab_hover_background();
         div()
             .id("sidebar-title-actions")
             .occlude()
@@ -371,7 +459,8 @@ impl PaneFlowApp {
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(SIDEBAR_ACTION_BUTTON_GAP))
+            .child(self.render_sidebar_activity_button(ui, cx))
+            .child(self.render_sidebar_command_palette_button(ui, cx))
             .children(self.render_space_header(ui, cx))
             .child(customize_menu::render_customize_sidebar_button(
                 customize_menu::CustomizeMenuState {
@@ -386,18 +475,10 @@ impl PaneFlowApp {
                 cx,
             ))
             .child(
-                squircle_skin(
-                    div()
-                        .id("sidebar-new-workspace")
-                        .debug_selector(|| "sidebar-new-workspace".into())
-                        .size(px(SIDEBAR_ACTION_BUTTON_SIZE))
-                        .flex()
-                        .items_center()
-                        .justify_center(),
+                sidebar_header_button(
+                    "sidebar-new-workspace",
                     "sidebar-new-workspace-group",
-                    px(7.),
-                    None,
-                    Some(hover_bg),
+                    false,
                 )
                 .role(Role::Button)
                 .aria_label("New workspace")
@@ -407,10 +488,10 @@ impl PaneFlowApp {
                     this.create_workspace_with_picker(window, cx);
                 }))
                 .child(
-                    svg()
+                    gpui::svg()
+                        .path("icons/folder-plus.svg")
                         .size(px(SIDEBAR_HEADER_ICON_WIDTH))
                         .flex_none()
-                        .path("icons/folder-plus.svg")
                         .text_color(ui.muted)
                         .group_hover("sidebar-new-workspace-group", move |style| {
                             style.text_color(ui.text)
@@ -762,6 +843,8 @@ impl PaneFlowApp {
             })
             .collect();
         self.join_sidebar_selection(&seams);
+        let now = std::time::Instant::now();
+        let dragging = cx.has_active_drag();
         for (k, (row, amount)) in animated_rows.iter().enumerate() {
             let group_opening = match row {
                 SidebarRow::Folder(_) => k
@@ -820,21 +903,54 @@ impl PaneFlowApp {
             };
             let key = *row;
             let app = cx.weak_entity();
-            let natural = div().relative().flex_none().w_full().child(content).child(
-                gpui::canvas(
-                    move |bounds, _, cx| {
-                        let _ = app.update(cx, |this, _| {
-                            this.sidebar_row_motion
-                                .borrow_mut()
-                                .heights
-                                .insert(key, f32::from(bounds.size.height));
-                        });
-                    },
-                    |_, _, _, _| {},
-                )
-                .absolute()
-                .size_full(),
-            );
+            let tab_id = match *row {
+                SidebarRow::Tab(i, tab_idx) => self
+                    .workspaces
+                    .get(i)
+                    .and_then(|ws| ws.tabs().get(tab_idx))
+                    .map(|tab| tab.id),
+                SidebarRow::Folder(_) => None,
+            };
+            let (offset, lifted) = tab_id.map_or((0., false), |id| {
+                self.sidebar_tab_drag.row_offset(id, dragging, now)
+            });
+            let content = if lifted {
+                gpui::deferred(content)
+                    .with_priority(tab_drag::LIFTED_ROW_LAYER)
+                    .into_any_element()
+            } else {
+                content
+            };
+            let natural = div()
+                .relative()
+                .top(px(offset))
+                .flex_none()
+                .w_full()
+                .child(content)
+                .child(
+                    gpui::canvas(
+                        move |bounds, _, cx| {
+                            let _ = app.update(cx, |this, _| {
+                                this.sidebar_row_motion
+                                    .borrow_mut()
+                                    .heights
+                                    .insert(key, f32::from(bounds.size.height));
+                                if let Some(id) = tab_id {
+                                    this.sidebar_tab_drag.record_rect(
+                                        id,
+                                        RowRect {
+                                            top: f32::from(bounds.origin.y) - offset,
+                                            height: f32::from(bounds.size.height),
+                                        },
+                                    );
+                                }
+                            });
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .size_full(),
+                );
             let height = self
                 .sidebar_row_motion
                 .borrow()
@@ -851,6 +967,7 @@ impl PaneFlowApp {
             .sidebar_row_motion
             .borrow()
             .folds_animating(std::time::Instant::now())
+            || self.sidebar_tab_drag.is_animating(now)
         {
             window.request_animation_frame();
         }
@@ -902,6 +1019,14 @@ impl PaneFlowApp {
             .flex()
             .flex_col()
             .min_h_0()
+            .on_drag_move(
+                cx.listener(|this, e: &gpui::DragMoveEvent<TabDrag>, _window, cx| {
+                    let drag = e.drag(cx).clone();
+                    if this.drag_sidebar_tab(&drag, e.event.position, cx) {
+                        cx.notify();
+                    }
+                }),
+            )
             .on_drop(
                 cx.listener(|this, paths: &gpui::ExternalPaths, _window, cx| {
                     this.open_workspace_folders(paths.paths(), cx);
@@ -1093,9 +1218,9 @@ mod tests {
             started: Some(now),
             ..Default::default()
         };
-        motion.sample(now + std::time::Duration::from_millis(90));
+        motion.sample(now + super::SIDEBAR_MOTION / 2);
         assert!((motion.rows[0].1 - 0.125).abs() < 0.001);
-        motion.sample(now + std::time::Duration::from_millis(180));
+        motion.sample(now + super::SIDEBAR_MOTION);
         assert!(motion.rows.is_empty());
         assert!(motion.started.is_none());
     }

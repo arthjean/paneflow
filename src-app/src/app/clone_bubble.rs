@@ -834,9 +834,9 @@ impl PaneFlowApp {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .rounded_full()
+                    .rounded(crate::ui_primitives::icon_button_radius(px(24.)))
                     .cursor_pointer()
-                    .hover(|style| style.bg(with_alpha(ui.text, 0.08)))
+                    .hover(move |style| style.bg(crate::ui_primitives::icon_button_wash(ui.text)))
                     .role(gpui::accesskit::Role::Button)
                     .aria_label("Minimize")
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -844,9 +844,10 @@ impl PaneFlowApp {
                         this.set_clone_bubble_expanded(false, cx);
                     }))
                     .child(
-                        svg()
-                            .size(px(12.))
+                        gpui::svg()
                             .path("icons/chevron-down.svg")
+                            .size(px(12.))
+                            .flex_none()
                             .text_color(ui.muted),
                     ),
             );

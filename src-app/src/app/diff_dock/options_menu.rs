@@ -2,7 +2,7 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, ClickEvent, Context, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    Styled, deferred, div, prelude::FluentBuilder, px, svg,
+    Styled, deferred, div, prelude::FluentBuilder, px,
 };
 
 use super::model::DiffChrome;
@@ -11,7 +11,6 @@ use crate::app::menu_icons as icon;
 use crate::diff::{ComparisonPolicy, DiffOptions, HighlightPolicy};
 use crate::ui_primitives::AccessibleControlExt as _;
 use crate::ui_primitives::action_menu::{ActionMenu, MenuHandlers, MenuItem};
-use crate::ui_primitives::{ROW_RADIUS, squircle_skin};
 
 struct OptionEntry {
     id: &'static str,
@@ -40,31 +39,23 @@ pub(super) fn render_diff_options_button(
     cx: &mut Context<PaneFlowApp>,
 ) -> AnyElement {
     let open = chrome.options_open;
-    let hover = crate::app::constants::sidebar_tab_hover_background();
-
-    squircle_skin(
+    crate::ui_primitives::icon_button_frame(
         div()
             .id("diff-dock-options")
-            .debug_selector(|| "diff-dock-options".into())
-            .flex_none()
-            .size(px(24.))
-            .flex()
-            .items_center()
-            .justify_center(),
-        "diff-dock-options-group",
-        ROW_RADIUS,
-        open.then_some(hover),
-        Some(hover),
+            .debug_selector(|| "diff-dock-options".into()),
+        gpui::size(px(24.), px(24.)),
+        crate::app::constants::icon_button_background(),
+        open,
     )
     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
     .on_activate(cx.listener(move |this, _: &ClickEvent, _w, cx| {
         this.set_diff_options_menu(!open, cx);
     }))
     .child(
-        svg()
+        gpui::svg()
+            .path("icons/dock/more-horizontal.svg")
             .size(px(14.))
             .flex_none()
-            .path("icons/dock/more-horizontal.svg")
             .text_color(ui.muted),
     )
     .when(open, |trigger| {

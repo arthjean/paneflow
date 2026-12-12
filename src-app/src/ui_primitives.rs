@@ -30,6 +30,7 @@ struct HoverAnimationState {
     target: f32,
     started_at: Instant,
     duration: Duration,
+    curve: fn(f32) -> f32,
     hitbox: Option<gpui::Hitbox>,
 }
 
@@ -41,6 +42,7 @@ impl HoverAnimationState {
             target: rest,
             started_at: Instant::now(),
             duration: Duration::ZERO,
+            curve: ease_out_quint,
             hitbox: None,
         }
     }
@@ -52,7 +54,7 @@ impl HoverAnimationState {
 
         let elapsed = now.duration_since(self.started_at).as_secs_f32();
         let linear = (elapsed / self.duration.as_secs_f32()).clamp(0.0, 1.0);
-        self.from + (self.target - self.from) * ease_out_quint(linear)
+        self.from + (self.target - self.from) * (self.curve)(linear)
     }
 
     fn retarget(&mut self, hovered: bool, now: Instant, span: Duration) -> bool {
@@ -214,13 +216,27 @@ pub(crate) struct AnimatedHover {
     element_animator: Option<Box<ElementAnimator>>,
     driven_by: Option<bool>,
     span: Duration,
+    curve: fn(f32) -> f32,
     has_popup: Option<gpui::accesskit::HasPopup>,
 }
 
 impl AnimatedHover {
-    pub(crate) fn aria_has_popup(mut self, popup: gpui::accesskit::HasPopup) -> Self {
-        self.has_popup = Some(popup);
+    pub(crate) fn with_motion(mut self, span: Duration, curve: fn(f32) -> f32) -> Self {
+        self.span = span;
+        self.curve = curve;
         self
+    }
+
+    pub(crate) fn popup_trigger(element: Stateful<Div>, popup: gpui::accesskit::HasPopup) -> Self {
+        AnimatedHover {
+            element,
+            style_animator: None,
+            element_animator: None,
+            driven_by: None,
+            span: HOVER_ANIMATION_DURATION,
+            curve: ease_out_quint,
+            has_popup: Some(popup),
+        }
     }
 }
 
@@ -293,6 +309,7 @@ impl AnimatedHoverExt for Stateful<Div> {
             element_animator: None,
             driven_by: None,
             span: HOVER_ANIMATION_DURATION,
+            curve: ease_out_quint,
             has_popup: None,
         }
     }
@@ -307,6 +324,7 @@ impl AnimatedHoverExt for Stateful<Div> {
             element_animator: Some(Box::new(animator)),
             driven_by: None,
             span: HOVER_ANIMATION_DURATION,
+            curve: ease_out_quint,
             has_popup: None,
         }
     }
@@ -322,6 +340,7 @@ impl AnimatedHoverExt for Stateful<Div> {
             element_animator: Some(Box::new(animator)),
             driven_by: Some(on),
             span: TOGGLE_ANIMATION_DURATION,
+            curve: ease_out_quint,
             has_popup: None,
         }
     }
@@ -398,6 +417,7 @@ impl Element for AnimatedHover {
         let reduce_motion = reduce_motion();
         let driven_by = self.driven_by;
         let span = self.span;
+        let curve = self.curve;
         let (progress, is_animating) =
             window.with_element_state(global_id, |state: Option<HoverAnimationState>, window| {
                 let mut state = state
@@ -409,6 +429,7 @@ impl Element for AnimatedHover {
                             .as_ref()
                             .is_some_and(|hitbox| hitbox.is_hovered(window))
                 });
+                state.curve = curve;
                 state.retarget(hovered, now, span);
                 let (progress, is_animating) = if reduce_motion {
                     (if hovered { 1.0 } else { 0.0 }, false)
@@ -515,6 +536,35 @@ pub(crate) const TITLE: Pixels = px(14.);
 
 pub(crate) const ROW_RADIUS: Pixels = px(14.);
 
+pub(crate) const ICON_BUTTON_RADIUS: Pixels = px(5.);
+pub(crate) const ICON_BUTTON_FILL_OPACITY: f32 = 0.04;
+
+pub(crate) fn icon_button_radius(short_side: Pixels) -> Pixels {
+    interface_style::corner(ICON_BUTTON_RADIUS, short_side)
+}
+
+pub(crate) fn icon_button_wash(ink: Hsla) -> Hsla {
+    with_alpha(ink, ICON_BUTTON_FILL_OPACITY)
+}
+
+pub(crate) fn icon_button_frame(
+    element: Stateful<Div>,
+    size: gpui::Size<Pixels>,
+    fill: Hsla,
+    lit: bool,
+) -> Stateful<Div> {
+    element
+        .flex_none()
+        .w(size.width)
+        .h(size.height)
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(icon_button_radius(size.width.min(size.height)))
+        .when(lit, |button| button.bg(fill))
+        .hover(move |style| style.bg(fill))
+}
+
 pub(crate) fn squircle_skin(
     element: Stateful<Div>,
     group: impl Into<SharedString>,
@@ -582,33 +632,24 @@ pub(crate) const DISMISS_BUTTON_SIZE: Pixels = px(24.);
 pub(crate) fn dismiss_button(
     id: impl Into<SharedString>,
     label: impl Into<SharedString>,
-    radius: Pixels,
     ink: Hsla,
     hovered_ink: Hsla,
-    wash: Hsla,
 ) -> Stateful<Div> {
     let id: SharedString = id.into();
     let group = SharedString::from(format!("{id}-hover"));
-    squircle_skin(
-        div()
-            .id(id)
-            .flex_none()
-            .size(DISMISS_BUTTON_SIZE)
-            .flex()
-            .items_center()
-            .justify_center(),
-        group.clone(),
-        radius,
-        None,
-        Some(wash),
+    icon_button_frame(
+        div().id(id).group(group.clone()),
+        gpui::size(DISMISS_BUTTON_SIZE, DISMISS_BUTTON_SIZE),
+        icon_button_wash(hovered_ink),
+        false,
     )
     .accessible_control(gpui::accesskit::Role::Button, label)
     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
     .child(
-        svg()
+        gpui::svg()
+            .path("icons/close.svg")
             .size(px(10.))
             .flex_none()
-            .path("icons/close.svg")
             .text_color(ink)
             .group_hover(group, move |style| style.text_color(hovered_ink)),
     )
@@ -1283,14 +1324,7 @@ mod tests {
                 labeled_control(&c::destructive_button("r", label))
             }),
             ("dismiss_button", |label| {
-                labeled_control(&dismiss_button(
-                    "x",
-                    label,
-                    ROW_RADIUS,
-                    gpui::black(),
-                    gpui::black(),
-                    gpui::white(),
-                ))
+                labeled_control(&dismiss_button("x", label, gpui::black(), gpui::black()))
             }),
             ("filter_pill", |label| {
                 labeled_control(&filter_pill(
@@ -1325,7 +1359,7 @@ mod tests {
                     gpui::WindowButton::Close,
                     false,
                     px(32.),
-                    None,
+                    gpui::Corners::default(),
                     |_, _| {},
                 ))
             }),
@@ -2124,6 +2158,72 @@ mod tests {
         assert!(
             strays.is_empty(),
             "a rotated comet painted outside its ring (degrees, x, y, ink): {strays:?}"
+        );
+    }
+
+    fn svg_chain_end(text: &str, start: usize) -> usize {
+        let mut depth = 0usize;
+        for (offset, character) in text[start..].char_indices() {
+            match character {
+                '(' | '[' | '{' => depth += 1,
+                ')' | ']' | '}' if depth == 0 => return start + offset,
+                ')' | ']' | '}' => depth -= 1,
+                ',' | ';' if depth == 0 => return start + offset,
+                _ => {}
+            }
+        }
+        text.len()
+    }
+
+    #[test]
+    fn every_svg_glyph_sets_its_own_color() {
+        use std::path::{Path, PathBuf};
+
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut violations = Vec::new();
+        let mut stack: Vec<PathBuf> = vec![root.clone()];
+        while let Some(dir) = stack.pop() {
+            for entry in std::fs::read_dir(&dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    stack.push(path);
+                    continue;
+                }
+                if path.extension().and_then(|extension| extension.to_str()) != Some("rs") {
+                    continue;
+                }
+                let rel = path
+                    .strip_prefix(&root)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                if rel.ends_with("/tests.rs") {
+                    continue;
+                }
+                let text = std::fs::read_to_string(&path)
+                    .unwrap()
+                    .replace("\r\n", "\n");
+                let production = text.split("#[cfg(test)]\nmod tests").next().unwrap_or("");
+                for (start, _) in production.match_indices("svg()") {
+                    let preceded_by_name = production[..start]
+                        .chars()
+                        .next_back()
+                        .is_some_and(|before| before.is_alphanumeric() || before == '_');
+                    if preceded_by_name {
+                        continue;
+                    }
+                    let chain = &production[start..svg_chain_end(production, start)];
+                    if !chain.contains("text_color") {
+                        let line = production[..start].lines().count();
+                        violations.push(format!("{rel}:{line}"));
+                    }
+                }
+            }
+        }
+        assert!(
+            violations.is_empty(),
+            "an svg() glyph without its own text_color paints transparent, since GPUI does not inherit the parent's color:\n{}",
+            violations.join("\n")
         );
     }
 }

@@ -19,7 +19,6 @@ impl PaneFlowApp {
         let idx = i;
         let ws_id = ws.id;
         let ws_title: SharedString = ws.title.clone().into();
-        let hover_bg = crate::app::constants::sidebar_tab_hover_background();
         let group_name = SharedString::from(format!("ws-row-{ws_id}"));
         let is_expanded = ws.sidebar_open();
         let pick = SidebarPick::Workspace(ws_id);
@@ -100,7 +99,7 @@ impl PaneFlowApp {
             .text_ellipsis()
             .text_color(sidebar_row_title_color(ui, picked))
             .group_hover(group_name.clone(), move |style| style.text_color(ui.text))
-            .text_size(px(14.))
+            .text_size(px(12.))
             .line_height(px(SIDEBAR_ROW_LINE_HEIGHT))
             .font_weight(FontWeight::MEDIUM)
             .child(self.sidebar_filter_label(title, cx));
@@ -133,7 +132,7 @@ impl PaneFlowApp {
 
         let row_content_width = sidebar_workspace_row_content_width(self.sidebar_width());
         let title_main = div()
-            .child(disclosure)
+            .when(SIDEBAR_FOLDER_DISCLOSURE, |row| row.child(disclosure))
             .child(sidebar_title_with_trailing(
                 title_el,
                 self.render_workspace_branch_label(ws, cx),
@@ -151,34 +150,52 @@ impl PaneFlowApp {
                 ui,
             )
         });
-        let new_tab_trailing_space = if lane_slot.is_some() {
-            SIDEBAR_TITLE_ROW_GAP
-        } else {
-            SIDEBAR_GLYPH_EDGE_SPACE
-        };
+        let lane_shown = lane_slot.is_some();
         let open_new_tab = cx.listener(move |this, _: &ClickEvent, window, cx| {
             this.open_pane_palette(idx, window, cx);
             cx.stop_propagation();
         });
+        let toggle_expanded = cx.listener(move |this, _: &ClickEvent, _window, cx| {
+            cx.stop_propagation();
+            this.toggle_workspace_expanded(idx, cx);
+            cx.notify();
+        });
+        let (chevron_icon, chevron_label) = if is_expanded {
+            ("icons/chevron-down.svg", format!("Collapse {ws_title}"))
+        } else {
+            ("icons/chevron-right.svg", format!("Expand {ws_title}"))
+        };
 
-        let row = sidebar_row_skin(row_shell, group_name, shape, None, Some(hover_bg))
+        let row = sidebar_row_skin(row_shell, group_name, shape, None, None)
             .animated_hover_element(move |row, reveal| {
                 let new_tab_button = sidebar_hover_revealed_glyph_button(
                     SharedString::from(format!("ws-new-tab-{ws_id}")),
                     "icons/plus.svg",
                     SharedString::from(format!("New tab in {ws_title}")),
                     reveal,
-                    new_tab_trailing_space,
+                    SIDEBAR_TITLE_ROW_GAP,
                     ui,
                     open_new_tab,
                 );
-                row.extend([sidebar_title_row(
-                    row_content_width,
-                    title_main,
-                    sidebar_row_trailing(new_tab_button, lane_slot, reveal),
-                )
-                .into_any_element()]);
+                let chevron_button = sidebar_hover_revealed_glyph_button(
+                    SharedString::from(format!("ws-disclosure-{ws_id}")),
+                    chevron_icon,
+                    SharedString::from(chevron_label),
+                    reveal,
+                    SIDEBAR_GLYPH_EDGE_SPACE,
+                    ui,
+                    toggle_expanded,
+                );
+                let trailing = sidebar_row_trailing(new_tab_button, lane_slot, reveal)
+                    .when(lane_shown, |trailing| {
+                        trailing.child(div().flex_none().w(px(SIDEBAR_TITLE_ROW_GAP * reveal)))
+                    })
+                    .child(chevron_button);
+                row.extend([
+                    sidebar_title_row(row_content_width, title_main, trailing).into_any_element()
+                ]);
             })
+            .with_motion(SIDEBAR_MOTION, crate::ui_primitives::ease_out_cubic)
             .when(picked > 0., |row| {
                 row.child(sidebar_selection_fill(ui, shape))
             })

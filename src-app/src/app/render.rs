@@ -1,8 +1,6 @@
 use crate::app::sidebar::view::SidebarView;
 use crate::*;
 
-const PRIMARY_SIDEBAR_ANIMATION_MS: u64 = 280;
-
 pub(crate) const PRIMARY_SIDEBAR_MIN_ANIMATION_DELTA: f32 = 0.5;
 
 #[derive(Clone, Copy)]
@@ -25,7 +23,7 @@ fn scroll_input_recorder() -> Option<gpui::AnyElement> {
 
 impl SidebarWidthAnimation {
     pub(crate) fn width_at(self, now: std::time::Instant) -> f32 {
-        let duration = std::time::Duration::from_millis(PRIMARY_SIDEBAR_ANIMATION_MS);
+        let duration = crate::app::sidebar::SIDEBAR_MOTION;
         let progress = (now.duration_since(self.started_at).as_secs_f32() / duration.as_secs_f32())
             .clamp(0., 1.);
         let eased = 1. - (1. - progress).powi(3);
@@ -33,12 +31,11 @@ impl SidebarWidthAnimation {
     }
 
     pub(crate) fn finishes_at(self) -> std::time::Instant {
-        self.started_at + std::time::Duration::from_millis(PRIMARY_SIDEBAR_ANIMATION_MS)
+        self.started_at + crate::app::sidebar::SIDEBAR_MOTION
     }
 
     pub(crate) fn is_finished(self, now: std::time::Instant) -> bool {
-        now.duration_since(self.started_at)
-            >= std::time::Duration::from_millis(PRIMARY_SIDEBAR_ANIMATION_MS)
+        now.duration_since(self.started_at) >= crate::app::sidebar::SIDEBAR_MOTION
     }
 }
 
@@ -701,11 +698,20 @@ impl Render for PaneFlowApp {
             .on_action(cx.listener(Self::handle_diff_new_file_tab))
             .on_action(cx.listener(Self::handle_open_file_finder))
             .on_action(cx.listener(Self::handle_diff_new_terminal_tab))
-            .capture_key_down(cx.listener(|_this, e: &gpui::KeyDownEvent, window, cx| {
+            .capture_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, window, cx| {
                 if cx.has_active_drag() && e.keystroke.key == "escape" {
+                    this.cancel_sidebar_tab_drag(cx);
                     cx.stop_active_drag(window);
                     cx.stop_propagation();
                 }
+            }))
+            .capture_any_mouse_down(
+                cx.listener(|this, _e: &gpui::MouseDownEvent, _window, _cx| {
+                    this.sidebar_tab_drag.forget_press();
+                }),
+            )
+            .capture_any_mouse_up(cx.listener(|this, _e: &gpui::MouseUpEvent, window, cx| {
+                this.release_sidebar_tab(window, cx);
             }))
             .on_mouse_move(|_e, _, cx| cx.stop_propagation())
             .children(scroll_input_recorder())

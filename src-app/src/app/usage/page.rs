@@ -49,7 +49,6 @@ const INNER_SWATCH_ALPHA: f32 = 0.72;
 const CLAUDE_HEAT: u32 = 0xD9_77_57;
 const EMPTY_CELL_MIX: f32 = 0.05;
 const DAY_LABELS: [&str; 7] = ["Mon", "", "Wed", "", "Fri", "", ""];
-const ICON_BUTTON_RADIUS: f32 = 8.;
 const SWITCH_FOCUS_OUTSET: f32 = 3.;
 const SWITCH_FOCUS_ALPHA: f32 = 0.35;
 
@@ -568,7 +567,10 @@ impl PaneFlowApp {
                 this.refresh_usage_page(cx);
             }))
             .when(focused, |button| {
-                button.child(focus_ring(px(ICON_BUTTON_RADIUS), ui))
+                button.child(focus_ring(
+                    crate::ui_primitives::icon_button_radius(px(crate::settings::kit::ICON_BUTTON)),
+                    ui,
+                ))
             });
         div()
             .flex()
@@ -819,7 +821,12 @@ impl PaneFlowApp {
                             this.import_past_activity(cx);
                         }))
                         .when(focused, |button| {
-                            button.child(focus_ring(px(ICON_BUTTON_RADIUS), ui))
+                            button.child(focus_ring(
+                                crate::ui_primitives::icon_button_radius(px(
+                                    crate::settings::kit::ICON_BUTTON,
+                                )),
+                                ui,
+                            ))
                         }),
                 )
             })

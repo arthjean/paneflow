@@ -72,7 +72,10 @@ pub(crate) fn stretched_device_raster(
     Some((placed, image))
 }
 
-fn snap_to_device(bounds: Bounds<Pixels>, scale_factor: f32) -> (Bounds<Pixels>, u32, u32) {
+pub(crate) fn snap_to_device(
+    bounds: Bounds<Pixels>,
+    scale_factor: f32,
+) -> (Bounds<Pixels>, u32, u32) {
     let device = |logical: Pixels| (f32::from(logical) * scale_factor).round();
     let left = device(bounds.left());
     let top = device(bounds.top());

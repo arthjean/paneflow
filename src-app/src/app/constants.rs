@@ -7,6 +7,10 @@ pub(crate) const SIDEBAR_TITLE_ACTIONS_INSET: f32 = 8.;
 pub(crate) const TITLE_BAR_EDGE_INSET: Pixels = px(8.);
 pub(crate) const TITLE_BAR_CONTROL_SPACING: Pixels = px(12.);
 pub(crate) const TITLE_BAR_CONTROL_SIZE: Pixels = px(20.);
+pub(crate) const TITLE_BAR_APP_ICON_SIZE: Pixels = px(16.);
+pub(crate) const HEADER_BUTTON_WIDTH: f32 = 26.;
+pub(crate) const HEADER_BUTTON_HEIGHT: f32 = 24.;
+pub(crate) const PANE_ACTION_ICON_SIZE: f32 = 13.;
 pub(crate) const TITLE_BAR_MIN_HEIGHT: Pixels = px(40.);
 pub(crate) const PANEL_INSET: f32 = 4.;
 pub(crate) const PANE_OUTER_GUTTER: f32 = 2.;
@@ -15,9 +19,10 @@ pub(crate) const PANE_CARD_RADIUS: Pixels = px(24.);
 pub(crate) const PANE_RADIUS: Pixels = px(8.);
 pub(crate) const ROUNDED_PANE_HEADER_HEIGHT: f32 = 28.;
 pub(crate) const CHROME_ICON_SIZE: f32 = 12.;
+pub(crate) const SIDEBAR_HEADER_ICON_SIZE: f32 = 14.;
 pub(crate) const CLASSIC_PANE_HEADER_HEIGHT: f32 = 44.;
 pub(crate) const ROUNDED_PANE_TOP: f32 = PANEL_INSET + PANE_OUTER_GUTTER;
-pub(crate) const WINDOW_CONTROLS_CARD_RADIUS: Pixels = WINDOW_CORNER_RADIUS;
+pub(crate) const WINDOW_CONTROLS_CARD_RADIUS: Pixels = px(6.);
 pub(crate) const WINDOW_CONTROLS_CARD_BORDER: Pixels = px(1.);
 
 pub(crate) fn pane_header_height() -> f32 {
@@ -216,6 +221,10 @@ pub(crate) fn star_banner_glyph_color() -> Hsla {
         0x8fb8ff
     })
     .into()
+}
+
+pub(crate) fn icon_button_background() -> Hsla {
+    sidebar_tab_background(crate::ui_primitives::ICON_BUTTON_FILL_OPACITY)
 }
 
 pub(crate) fn sidebar_tab_hover_background() -> Hsla {

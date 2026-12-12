@@ -34,8 +34,7 @@ const DISC_GLYPH: f32 = 16.;
 const MARK_RADIUS_SHARE: f32 = 0.25;
 const MARK_GLYPH_SHARE: f32 = 0.56;
 const MARK_INK: u32 = 0x0b0b0c;
-const ICON_BUTTON: f32 = 24.;
-const ICON_BUTTON_RADIUS: f32 = 8.;
+pub(crate) const ICON_BUTTON: f32 = 24.;
 const ICON_GLYPH: f32 = 16.;
 const SWITCH_WIDTH: f32 = 40.;
 const SWITCH_HEIGHT: f32 = 24.;
@@ -773,19 +772,20 @@ pub(crate) fn icon_button(
         .group(group.clone())
         .flex_none()
         .size(px(ICON_BUTTON))
-        .rounded(px(ICON_BUTTON_RADIUS))
+        .rounded(crate::ui_primitives::icon_button_radius(px(ICON_BUTTON)))
         .flex()
         .items_center()
         .justify_center()
         .cursor(gpui::CursorStyle::PointingHand)
-        .hover(move |style| style.bg(ink.hover))
+        .hover(move |style| style.bg(crate::ui_primitives::icon_button_wash(ink.primary)))
         .active(move |style| style.bg(ink.pressed))
         .accessible_control(gpui::accesskit::Role::Button, label)
         .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .child(
-            svg()
-                .size(px(ICON_GLYPH))
+            gpui::svg()
                 .path(icon)
+                .size(px(ICON_GLYPH))
+                .flex_none()
                 .text_color(ink.tertiary)
                 .group_hover(group, move |style| style.text_color(ink.primary)),
         )

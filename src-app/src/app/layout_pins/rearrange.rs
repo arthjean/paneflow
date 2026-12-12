@@ -45,7 +45,6 @@ fn tab_drag(rig: &mut Rig<'_>, ws: usize, tab: usize) -> TabDrag {
     rig.act(|app, _, _| TabDrag {
         workspace_id: app.workspaces[ws].id,
         tab_id: app.workspaces[ws].tabs()[tab].id,
-        title: app.workspaces[ws].tabs()[tab].title().to_string().into(),
     })
 }
 

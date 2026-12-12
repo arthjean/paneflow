@@ -813,21 +813,22 @@ impl PaneFlowApp {
                     .left(px(0.))
                     .top(px(-2.))
                     .size(px(20.))
-                    .rounded(px(6.))
+                    .rounded(crate::ui_primitives::icon_button_radius(px(20.)))
                     .flex()
                     .items_center()
                     .justify_center()
                     .cursor(CursorStyle::PointingHand)
-                    .hover(|style| style.bg(with_alpha(ui.text, 0.06)))
+                    .hover(move |style| style.bg(crate::ui_primitives::icon_button_wash(ui.text)))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_activate(cx.listener(|this, _: &ClickEvent, window, cx| {
                         this.pane_palette_close_new_branch(window, cx);
                         cx.stop_propagation();
                     }))
                     .child(
-                        svg()
-                            .size(px(12.))
+                        gpui::svg()
                             .path("icons/chevron-left.svg")
+                            .size(px(12.))
+                            .flex_none()
                             .text_color(ui.muted),
                     ),
             );

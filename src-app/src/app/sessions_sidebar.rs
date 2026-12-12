@@ -160,7 +160,6 @@ impl PaneFlowApp {
         ui: crate::theme::UiColors,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let hover_background = crate::app::constants::sidebar_tab_hover_background();
         div()
             .flex()
             .flex_row()
@@ -207,28 +206,35 @@ impl PaneFlowApp {
             .child(
                 div()
                     .id("sessions-sidebar-close")
+                    .group("sessions-sidebar-close")
                     .flex()
                     .flex_none()
                     .items_center()
                     .justify_center()
                     .size(px(22.))
-                    .rounded(px(5.))
-                    .text_size(px(14.))
+                    .rounded(crate::ui_primitives::icon_button_radius(px(22.)))
                     .text_color(ui.muted)
                     .animated_hover(move |style, delta| {
+                        let fill = crate::app::constants::icon_button_background();
                         style
-                            .bg(lerp_color(
-                                hover_background.opacity(0.0),
-                                hover_background,
-                                delta,
-                            ))
+                            .bg(lerp_color(fill.opacity(0.0), fill, delta))
                             .text_color(lerp_color(ui.muted, ui.text, delta));
                     })
                     .on_activate(cx.listener(|this, _: &ClickEvent, _window, cx| {
                         this.close_sessions_sidebar(cx);
                         cx.stop_propagation();
                     }))
-                    .child("×"),
+                    .accessible_control(gpui::accesskit::Role::Button, "Close")
+                    .child(
+                        gpui::svg()
+                            .path("icons/close.svg")
+                            .size(px(12.))
+                            .flex_none()
+                            .text_color(ui.muted)
+                            .group_hover("sessions-sidebar-close", move |style| {
+                                style.text_color(ui.text)
+                            }),
+                    ),
             )
             .into_any_element()
     }

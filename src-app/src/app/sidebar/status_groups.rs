@@ -233,42 +233,29 @@ impl PaneFlowApp {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let open = self.sidebar_new_tab_menu_open;
-        let hover = crate::app::constants::sidebar_tab_hover_background();
-        squircle_skin(
-            div()
-                .id("sidebar-new-tab")
-                .flex_none()
-                .size(px(SIDEBAR_ACTION_BUTTON_SIZE))
-                .flex()
-                .items_center()
-                .justify_center(),
-            "sidebar-new-tab-group",
-            px(7.),
-            open.then_some(hover),
-            (!open).then_some(hover),
-        )
-        .role(Role::Button)
-        .aria_label("New tab")
-        .aria_expanded(open)
-        .delayed_tooltip(crate::ui_primitives::text_tooltip("New tab"))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_activate(cx.listener(move |this, _: &ClickEvent, window, cx| {
-            this.press_sidebar_new_tab(open, window, cx);
-        }))
-        .child(
-            svg()
-                .size(px(SIDEBAR_HEADER_ICON_WIDTH))
-                .flex_none()
-                .path(NEW_TAB_ICON)
-                .text_color(if open { ui.text } else { ui.muted })
-                .group_hover("sidebar-new-tab-group", move |style| {
-                    style.text_color(ui.text)
-                }),
-        )
-        .when(open, |trigger| {
-            trigger.child(self.render_sidebar_new_tab_menu(ui, cx))
-        })
-        .into_any_element()
+        sidebar_header_button("sidebar-new-tab", "sidebar-new-tab-group", open)
+            .role(Role::Button)
+            .aria_label("New tab")
+            .aria_expanded(open)
+            .delayed_tooltip(crate::ui_primitives::text_tooltip("New tab"))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_activate(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                this.press_sidebar_new_tab(open, window, cx);
+            }))
+            .child(
+                gpui::svg()
+                    .path(NEW_TAB_ICON)
+                    .size(px(SIDEBAR_HEADER_ICON_WIDTH))
+                    .flex_none()
+                    .text_color(if open { ui.text } else { ui.muted })
+                    .group_hover("sidebar-new-tab-group", move |style| {
+                        style.text_color(ui.text)
+                    }),
+            )
+            .when(open, |trigger| {
+                trigger.child(self.render_sidebar_new_tab_menu(ui, cx))
+            })
+            .into_any_element()
     }
 
     fn render_sidebar_new_tab_menu(

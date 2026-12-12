@@ -104,8 +104,7 @@ pub(crate) fn actions_trailing_inset(
     if controls_left <= 0. || bar_right <= 0. {
         return 0.;
     }
-    let toggle_center =
-        controls_left + f32::from(crate::app::constants::TITLE_BAR_CONTROL_SIZE) / 2.;
+    let toggle_center = controls_left + crate::app::constants::HEADER_BUTTON_WIDTH / 2.;
     let last_action_center = toggle_center - (action_size + action_gap);
     (bar_right - last_action_center - action_size / 2.).max(0.)
 }

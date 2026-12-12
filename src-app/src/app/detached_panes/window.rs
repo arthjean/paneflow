@@ -319,7 +319,7 @@ impl Render for DetachedPaneWindow {
                     "detached",
                     window.is_maximized(),
                     px(44.),
-                    None,
+                    gpui::Corners::default(),
                     &window.window_controls(),
                     close,
                 )

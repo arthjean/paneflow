@@ -408,19 +408,20 @@ impl PaneFlowApp {
                     .justify_center()
                     .w(px(22.))
                     .h(px(22.))
-                    .rounded(px(4.))
+                    .rounded(crate::ui_primitives::icon_button_radius(px(22.)))
                     .animated_hover(move |style, delta| {
-                        style.bg(lerp_color(ui.subtle.opacity(0.0), ui.subtle, delta));
+                        let wash = crate::ui_primitives::icon_button_wash(ui.text);
+                        style.bg(lerp_color(wash.opacity(0.0), wash, delta));
                     })
                     .on_activate(cx.listener(|this, _: &ClickEvent, _, cx| {
                         this.close_custom_buttons_modal(cx);
                         cx.stop_propagation();
                     }))
                     .child(
-                        svg()
-                            .size(px(11.))
-                            .flex_none()
+                        gpui::svg()
                             .path("icons/close.svg")
+                            .size(px(12.))
+                            .flex_none()
                             .text_color(ui.muted),
                     ),
             );
@@ -588,19 +589,20 @@ impl PaneFlowApp {
                     .justify_center()
                     .w(px(24.))
                     .h(px(24.))
-                    .rounded(px(4.))
+                    .rounded(crate::ui_primitives::icon_button_radius(px(24.)))
                     .animated_hover(move |style, delta| {
-                        style.bg(lerp_color(ui.surface.opacity(0.0), ui.surface, delta));
+                        let wash = crate::ui_primitives::icon_button_wash(ui.text);
+                        style.bg(lerp_color(wash.opacity(0.0), wash, delta));
                     })
                     .on_activate(cx.listener(move |this, _: &ClickEvent, window, cx| {
                         this.begin_edit_button(&edit_id, window, cx);
                         cx.stop_propagation();
                     }))
                     .child(
-                        svg()
-                            .size(px(13.))
-                            .flex_none()
+                        gpui::svg()
                             .path("icons/edit.svg")
+                            .size(px(14.))
+                            .flex_none()
                             .text_color(ui.muted),
                     );
                 let delete_button = div()
@@ -612,9 +614,10 @@ impl PaneFlowApp {
                     .justify_center()
                     .w(px(24.))
                     .h(px(24.))
-                    .rounded(px(4.))
+                    .rounded(crate::ui_primitives::icon_button_radius(px(24.)))
                     .animated_hover(move |style, delta| {
-                        style.bg(lerp_color(ui.surface.opacity(0.0), ui.surface, delta));
+                        let wash = crate::ui_primitives::icon_button_wash(ui.text);
+                        style.bg(lerp_color(wash.opacity(0.0), wash, delta));
                     })
                     .on_activate(cx.listener(move |this, _: &ClickEvent, window, cx| {
                         this.delete_button(&del_id, cx);
@@ -622,10 +625,10 @@ impl PaneFlowApp {
                         cx.stop_propagation();
                     }))
                     .child(
-                        svg()
-                            .size(px(13.))
-                            .flex_none()
+                        gpui::svg()
                             .path("icons/trash.svg")
+                            .size(px(14.))
+                            .flex_none()
                             .text_color(ui.muted),
                     );
                 list = list.child(

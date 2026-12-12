@@ -288,7 +288,7 @@ impl CodeView {
         } else {
             "icons/eye.svg"
         };
-        let hover = crate::app::constants::sidebar_tab_hover_background();
+        let hover = crate::app::constants::icon_button_background();
         Some(
             div()
                 .id("code-view-mode-toggle")
@@ -299,7 +299,7 @@ impl CodeView {
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(px(8.))
+                .rounded(crate::ui_primitives::icon_button_radius(px(28.)))
                 .cursor(CursorStyle::PointingHand)
                 .hover(move |style| style.bg(hover))
                 .tooltip(crate::ui_primitives::text_tooltip(label))
@@ -308,7 +308,13 @@ impl CodeView {
                     this.toggle_rendered(cx);
                     cx.stop_propagation();
                 }))
-                .child(gpui::svg().size(px(16.)).path(icon).text_color(ui.muted))
+                .child(
+                    gpui::svg()
+                        .path(icon)
+                        .size(px(16.))
+                        .flex_none()
+                        .text_color(ui.muted),
+                )
                 .into_any_element(),
         )
     }

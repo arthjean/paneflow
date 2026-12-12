@@ -134,6 +134,7 @@ impl PaneFlowApp {
             pane::PaneEvent::CloseRequested => {
                 self.request_close(CloseTarget::Pane(pane), None, cx);
             }
+            pane::PaneEvent::ToggleZoom => self.toggle_pane_zoom(&pane, cx),
             pane::PaneEvent::CloseSurfaceRequested(terminal) => {
                 self.request_close(
                     CloseTarget::Surface {

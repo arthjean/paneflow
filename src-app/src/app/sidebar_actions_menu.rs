@@ -50,18 +50,11 @@ impl PaneFlowApp {
             cx.stop_propagation();
             this.request_update_check(cx);
         }));
-        let dismiss = dismiss_button(
-            "sidebar-update-check-dismiss",
-            "Dismiss",
-            control_radius,
-            ui.muted,
-            ui.text,
-            with_alpha(ui.text, 0.08),
-        )
-        .on_activate(cx.listener(|this, _: &ClickEvent, window, cx| {
-            cx.stop_propagation();
-            this.handle_dismiss_update(&crate::DismissUpdate, window, cx);
-        }));
+        let dismiss = dismiss_button("sidebar-update-check-dismiss", "Dismiss", ui.muted, ui.text)
+            .on_activate(cx.listener(|this, _: &ClickEvent, window, cx| {
+                cx.stop_propagation();
+                this.handle_dismiss_update(&crate::DismissUpdate, window, cx);
+            }));
         squircle_skin(
             div()
                 .id("sidebar-update-check-failed")

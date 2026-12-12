@@ -358,6 +358,7 @@ impl PaneFlowApp {
             active_space,
             space_last_shown: Default::default(),
             renaming_tab: None,
+            sidebar_tab_drag: Default::default(),
             sidebar_focus: cx.focus_handle(),
             sidebar_cursor: None,
             sidebar_cursor_bounds: Default::default(),

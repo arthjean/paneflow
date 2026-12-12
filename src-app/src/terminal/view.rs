@@ -1446,9 +1446,9 @@ impl TerminalView {
     }
 
     fn render_search_overlay(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        use gpui::{Hsla, px, svg};
+        use gpui::{Hsla, px};
 
-        use crate::ui_primitives::{AccessibleControlExt, ROW_RADIUS, squircle_skin};
+        use crate::ui_primitives::AccessibleControlExt;
 
         let ui = crate::theme::ui_colors();
 
@@ -1487,24 +1487,25 @@ impl TerminalView {
         };
 
         let button_hover = crate::app::constants::sidebar_tab_hover_background();
+        let icon_hover = crate::app::constants::icon_button_background();
 
         let icon_btn =
             move |id: &'static str, label: &'static str, icon: &'static str, color: Hsla| {
-                squircle_skin(
+                crate::ui_primitives::icon_button_frame(
                     div()
                         .id(id)
-                        .accessible_control(gpui::accesskit::Role::Button, label)
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .size(px(28.)),
-                    id,
-                    ROW_RADIUS,
-                    None,
-                    Some(button_hover),
+                        .accessible_control(gpui::accesskit::Role::Button, label),
+                    gpui::size(px(28.), px(28.)),
+                    icon_hover,
+                    false,
                 )
-                .child(svg().size(px(14.)).flex_none().path(icon).text_color(color))
+                .child(
+                    gpui::svg()
+                        .path(icon)
+                        .size(px(14.))
+                        .flex_none()
+                        .text_color(color),
+                )
             };
         let nav_color = if has_matches {
             ui.muted

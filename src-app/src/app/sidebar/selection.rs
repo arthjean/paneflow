@@ -393,6 +393,21 @@ pub(super) fn sidebar_row_skin(
     })
 }
 
+pub(super) fn sidebar_row_hover_fill(
+    shape: SelectionShape,
+    color: Hsla,
+    reveal: f32,
+) -> AnyElement {
+    div()
+        .absolute()
+        .inset_0()
+        .opacity(reveal)
+        .child(with_sidebar_row_shape(|| {
+            squircle_corners_fill(shape.corners(), color)
+        }))
+        .into_any_element()
+}
+
 fn sidebar_joined_row_skin(
     element: gpui::Stateful<gpui::Div>,
     group: SharedString,

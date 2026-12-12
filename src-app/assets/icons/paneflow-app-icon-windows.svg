@@ -1,0 +1,158 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+  width="1024" height="1024" viewBox="180 188 664 664" role="img" aria-labelledby="title description">
+  <title id="title">Paneflow Windows App Icon (Joined Graphite Prism)</title>
+  <desc id="description">A joined prismatic glass shape and a smoky gray glass pane on a transparent background.</desc>
+  <defs>
+    <path id="p" d="M288 224 H416 A64 64 0 0 1 480 288
+      C480 325.76 544 325.76 544 288 A64 64 0 0 1 608 224
+      H736 A64 64 0 0 1 800 288 V416 A64 64 0 0 1 736 480
+      H608 A64 64 0 0 1 544 416
+      C544 379.2 480 379.2 480 433.6
+      V736 A64 64 0 0 1 416 800 H288 A64 64 0 0 1 224 736
+      V288 A64 64 0 0 1 288 224 Z"/>
+    <rect id="gray-pane" x="544" y="544" width="256" height="256" rx="64"/>
+
+    <clipPath id="p-clip"><use xlink:href="#p"/></clipPath>
+    <clipPath id="gray-clip"><use xlink:href="#gray-pane"/></clipPath>
+
+    <linearGradient id="graphite" x1="0%" y1="0%" x2="55%" y2="100%">
+      <stop stop-color="#404040"/>
+      <stop offset=".46" stop-color="#262626"/>
+      <stop offset="1" stop-color="#141414"/>
+    </linearGradient>
+    <linearGradient id="reflected-light" gradientUnits="userSpaceOnUse" x1="160" y1="680" x2="860" y2="280">
+      <stop stop-color="#8f8f8f" stop-opacity=".03"/>
+      <stop offset=".27" stop-color="#b4b4b4" stop-opacity=".17"/>
+      <stop offset=".75" stop-color="#e7e7e7" stop-opacity=".28"/>
+      <stop offset="1" stop-color="#eee" stop-opacity=".09"/>
+    </linearGradient>
+    <g id="reflections" fill="none">
+      <path d="M37 767 C257 703 426 560 535 436 C648 308 760 179 967 155"
+        stroke="url(#reflected-light)" stroke-width="112"/>
+      <path d="M47 771 C282 685 432 533 548 413 C661 294 783 226 979 193"
+        stroke="url(#reflected-light)" stroke-width="20"/>
+      <path d="M112 839 C355 786 490 698 624 567 C744 453 820 399 961 366"
+        stroke="#000" stroke-opacity=".19" stroke-width="112"/>
+    </g>
+    <filter id="edge-softness" x="-10%" y="-10%" width="120%" height="120%">
+      <feGaussianBlur stdDeviation="7"/>
+    </filter>
+    <filter id="frost-reflections" color-interpolation-filters="sRGB" x="0" y="0" width="1024" height="1024" filterUnits="userSpaceOnUse">
+      <feGaussianBlur stdDeviation="39"/>
+    </filter>
+    <filter id="pane-shadow" x="120" y="120" width="810" height="810" filterUnits="userSpaceOnUse">
+      <feGaussianBlur stdDeviation="14"/>
+    </filter>
+
+
+    <linearGradient id="pane-tile-spectrum" gradientUnits="userSpaceOnUse" x1="152" y1="871" x2="876" y2="161">
+      <stop stop-color="#379cff"/>
+      <stop offset=".29" stop-color="#9565f5"/>
+      <stop offset=".52" stop-color="#bf60f7"/>
+      <stop offset=".74" stop-color="#f95899"/>
+      <stop offset="1" stop-color="#ff9137"/>
+    </linearGradient>
+    <radialGradient id="pane-gold-light" gradientUnits="userSpaceOnUse" cx="849" cy="104" r="588"
+      gradientTransform="translate(-59.4 15.6) scale(1.07 .85)">
+      <stop stop-color="#fff769"/>
+      <stop offset=".23" stop-color="#ffd73b"/>
+      <stop offset=".51" stop-color="#ff8638"/>
+      <stop offset=".75" stop-color="#ff6355" stop-opacity=".68"/>
+      <stop offset="1" stop-color="#ff6355" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="pane-cyan-light" gradientUnits="userSpaceOnUse" cx="124" cy="899" r="565">
+      <stop stop-color="#53f9ff"/>
+      <stop offset=".25" stop-color="#35caff"/>
+      <stop offset=".59" stop-color="#709dff" stop-opacity=".93"/>
+      <stop offset="1" stop-color="#9464ff" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="pane-pink-light" gradientUnits="userSpaceOnUse" cx="190" cy="68" r="520">
+      <stop stop-color="#ff91c9"/>
+      <stop offset=".36" stop-color="#fa5bb2" stop-opacity=".9"/>
+      <stop offset=".73" stop-color="#dc58f4" stop-opacity=".43"/>
+      <stop offset="1" stop-color="#dc58f4" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="pane-orchid-light" gradientUnits="userSpaceOnUse" cx="887" cy="979" r="582">
+      <stop stop-color="#ff9be9"/>
+      <stop offset=".3" stop-color="#d864fc"/>
+      <stop offset=".67" stop-color="#c05ff5" stop-opacity=".66"/>
+      <stop offset="1" stop-color="#c05ff5" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="pane-tile-shade" x2="12%" y2="100%">
+      <stop offset=".1" stop-color="#65184e" stop-opacity="0"/>
+      <stop offset=".76" stop-color="#3a2070" stop-opacity="0"/>
+      <stop offset="1" stop-color="#7d51be" stop-opacity=".17"/>
+    </linearGradient>
+
+    <g id="prismatic-pigment" transform="translate(154.097087379 154.097087379) scale(0.699029126)">
+      <rect x="100" y="100" width="824" height="824" fill="url(#pane-tile-spectrum)"/>
+      <rect x="100" y="100" width="824" height="824" fill="url(#pane-pink-light)"/>
+      <rect x="100" y="100" width="824" height="824" fill="url(#pane-gold-light)"/>
+      <rect x="100" y="100" width="824" height="824" fill="url(#pane-orchid-light)"/>
+      <rect x="100" y="100" width="824" height="824" fill="url(#pane-cyan-light)"/>
+      <rect x="100" y="100" width="824" height="824" fill="url(#pane-tile-shade)"/>
+    </g>
+
+    <linearGradient id="smoke-frost" gradientUnits="userSpaceOnUse" x1="565" y1="536" x2="783" y2="812">
+      <stop stop-color="#eee" stop-opacity=".59"/>
+      <stop offset=".5" stop-color="#d0d0d0" stop-opacity=".49"/>
+      <stop offset="1" stop-color="#9b9b9b" stop-opacity=".48"/>
+    </linearGradient>
+    <linearGradient id="pane-depth" gradientUnits="userSpaceOnUse" x1="366" y1="213" x2="582" y2="811">
+      <stop stop-color="#bbb"/>
+      <stop offset=".52" stop-color="#737373"/>
+      <stop offset="1" stop-color="#555"/>
+    </linearGradient>
+    <linearGradient id="glass-rim" gradientUnits="userSpaceOnUse" x1="300" y1="227" x2="623" y2="806">
+      <stop stop-color="#fff" stop-opacity=".97"/>
+      <stop offset=".37" stop-color="#fff" stop-opacity=".84"/>
+      <stop offset=".73" stop-color="#fff" stop-opacity=".35"/>
+      <stop offset="1" stop-color="#fff" stop-opacity=".64"/>
+    </linearGradient>
+    <linearGradient id="smoke-rim" gradientUnits="userSpaceOnUse" x1="587" y1="536" x2="754" y2="811">
+      <stop stop-color="#fff" stop-opacity=".75"/>
+      <stop offset=".53" stop-color="#fff" stop-opacity=".30"/>
+      <stop offset="1" stop-color="#fff" stop-opacity=".43"/>
+    </linearGradient>
+    <linearGradient id="rim-bloom" gradientUnits="userSpaceOnUse" x1="305" y1="217" x2="695" y2="803">
+      <stop stop-color="#fff" stop-opacity=".72"/>
+      <stop offset=".36" stop-color="#fff" stop-opacity=".28"/>
+      <stop offset=".69" stop-color="#fff" stop-opacity=".02"/>
+      <stop offset="1" stop-color="#fff" stop-opacity=".28"/>
+    </linearGradient>
+  </defs>
+
+  <g id="pane-shadows" fill="#000" transform="translate(0 13)">
+    <g filter="url(#pane-shadow)" opacity=".72">
+      <use xlink:href="#p"/>
+      <use xlink:href="#gray-pane"/>
+    </g>
+    <g transform="translate(0 -8)">
+      <use xlink:href="#p" opacity=".26"/>
+      <use xlink:href="#gray-pane" opacity=".38"/>
+    </g>
+  </g>
+
+  <g id="white-glass">
+    <use xlink:href="#p" fill="url(#pane-depth)" transform="translate(0 4)"/>
+    <g clip-path="url(#p-clip)">
+      <use xlink:href="#prismatic-pigment"/>
+      <use xlink:href="#p" fill="none" stroke="url(#rim-bloom)"
+        stroke-width="23" filter="url(#edge-softness)"/>
+      <use xlink:href="#p" fill="none" stroke="url(#glass-rim)" stroke-width="5"/>
+    </g>
+  </g>
+
+  <g id="gray-glass">
+    <use xlink:href="#gray-pane" fill="#5b5b5b" transform="translate(0 4)"/>
+    <g clip-path="url(#gray-clip)">
+      <rect x="100" y="100" width="824" height="824" fill="url(#graphite)"/>
+      <g filter="url(#frost-reflections)"><use xlink:href="#reflections" transform="translate(-10 13)"/></g>
+      <use xlink:href="#gray-pane" fill="url(#smoke-frost)"/>
+      <use xlink:href="#gray-pane" fill="none" stroke="url(#rim-bloom)"
+        stroke-width="24" filter="url(#edge-softness)"/>
+      <use xlink:href="#gray-pane" fill="none" stroke="url(#smoke-rim)" stroke-width="5"/>
+    </g>
+  </g>
+</svg>
+

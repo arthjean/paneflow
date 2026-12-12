@@ -40,6 +40,34 @@ impl PaneFlowApp {
         }
     }
 
+    pub(crate) fn toggle_pane_zoom(
+        &mut self,
+        pane: &gpui::Entity<crate::pane::Pane>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ws_idx) = self.workspaces.iter().position(|ws| {
+            ws.active_tab()
+                .root
+                .as_ref()
+                .is_some_and(|root| root.contains_leaf(pane))
+        }) else {
+            return;
+        };
+        let ws = &self.workspaces[ws_idx];
+        if ws.is_zoomed() {
+            self.exit_zoom_through_model(ws_idx, cx);
+            return;
+        }
+        if ws
+            .active_tab()
+            .root
+            .as_ref()
+            .is_some_and(|root| root.leaf_count() > 1)
+        {
+            self.zoom_pane_through_model(ws_idx, pane, cx);
+        }
+    }
+
     fn apply_layout_preset(
         &mut self,
         preset: paneflow_layout::Preset,
