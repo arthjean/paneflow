@@ -1,4 +1,5 @@
 mod accounts;
+mod activity;
 mod create_close;
 mod events;
 mod ids;
@@ -83,6 +84,7 @@ fn every_layout_pin_holds_in_an_isolated_home() {
     assert!(
         passed
             >= accounts::PINS
+                + activity::PINS
                 + create_close::PINS
                 + events::PINS
                 + ids::PINS

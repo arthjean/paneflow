@@ -193,41 +193,19 @@ impl PaneFlowApp {
                 .child(self.sidebar_filter_label(title.clone(), cx))
         };
 
-        let grouped_by_status = self.grouped_by_status();
-        let indent_guide =
-            !grouped_by_status && self.cached_config.sidebar_show.indent_guide_enabled();
+        let indent_guide = self.cached_config.sidebar_show.indent_guide_enabled();
         let title_indent = SIDEBAR_FOLDER_SLOT_WIDTH + SIDEBAR_TITLE_ROW_GAP;
         let row_inset = if indent_guide { title_indent } else { 0. };
         let content_width = sidebar_workspace_row_content_width(self.sidebar_width()) - row_inset;
-        let shows_checkout =
-            grouped_by_status || tab_has_own_checkout(tab.worktree.as_deref(), &ws.worktree_root);
+        let shows_checkout = tab_has_own_checkout(tab.worktree.as_deref(), &ws.worktree_root);
         let diffstat = shows_checkout
             .then(|| self.render_tab_diffstat_chip(ws, tab))
             .flatten();
         let branch = (shows_checkout && !is_renaming)
             .then(|| self.render_tab_branch_label(ws, tab, cx))
             .flatten();
-        let workspace_suffix = (grouped_by_status && !is_renaming).then(|| {
-            div()
-                .flex_initial()
-                .min_w_0()
-                .overflow_x_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .text_size(px(14.))
-                .line_height(px(SIDEBAR_ROW_LINE_HEIGHT))
-                .text_color(ui.text_muted_color)
-                .child(self.sidebar_filter_label(tab_row_workspace_suffix(&ws.title), cx))
-        });
-        let titled = match workspace_suffix {
-            Some(suffix) => sidebar_title_with_trailing(title_el, Some(suffix), 0.),
-            None => title_el,
-        };
-        let row_name = if grouped_by_status {
-            format!("{title}{}", tab_row_workspace_suffix(&ws.title))
-        } else {
-            title.clone()
-        };
+        let titled = title_el;
+        let row_name = title.clone();
         let close_tab = cx.listener(move |this, _: &ClickEvent, window, cx| {
             cx.stop_propagation();
             if let Some((at_ws, at_tab)) = this
@@ -247,10 +225,9 @@ impl PaneFlowApp {
             }
         });
         let title_main = div()
-            .when(
-                SIDEBAR_FOLDER_DISCLOSURE && !indent_guide && !grouped_by_status,
-                |row| row.child(div().flex_none().w(px(SIDEBAR_FOLDER_SLOT_WIDTH))),
-            )
+            .when(SIDEBAR_FOLDER_DISCLOSURE && !indent_guide, |row| {
+                row.child(div().flex_none().w(px(SIDEBAR_FOLDER_SLOT_WIDTH)))
+            })
             .when_some(tab_logo, |row, logo| row.child(logo))
             .child(if is_renaming {
                 titled
@@ -298,8 +275,9 @@ impl PaneFlowApp {
         let row_shell = sidebar_row_shell()
             .ml(px(row_inset))
             .id(SharedString::from(format!("tab-row-{tab_id}")))
+            .debug_selector(move || format!("tab-row-{tab_id}"))
             .role(Role::TreeItem)
-            .aria_level(if grouped_by_status { 1 } else { 2 })
+            .aria_level(2)
             .aria_label(SharedString::from(if picked >= 0.5 {
                 format!("{row_name}, selected")
             } else {

@@ -41,7 +41,6 @@ fn test_serialization_roundtrip() {
             status: Some(false),
             ..SidebarShow::default()
         },
-        sidebar_group_by: None,
         workspace_icon: None,
         editor: EditorDisplayConfig::default(),
         language_servers: Default::default(),

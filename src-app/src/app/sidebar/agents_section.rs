@@ -385,14 +385,12 @@ pub(super) fn agent_groups(rows: &[AgentRow]) -> Vec<AgentGroup<'_>> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum StatusGroupKind {
     Agents,
-    Tabs,
 }
 
 impl StatusGroupKind {
     fn id_prefix(self) -> &'static str {
         match self {
             Self::Agents => "agent-group",
-            Self::Tabs => "tab-group",
         }
     }
 
@@ -400,8 +398,6 @@ impl StatusGroupKind {
         match (self, count == 1) {
             (Self::Agents, true) => "agent",
             (Self::Agents, false) => "agents",
-            (Self::Tabs, true) => "tab",
-            (Self::Tabs, false) => "tabs",
         }
     }
 }
@@ -2549,62 +2545,42 @@ mod tests {
                         status: Some(false),
                         ..Default::default()
                     };
-                    let (section, tab, folder, hidden_section, hidden_tab, hidden_folder) = cx
-                        .update(|_, cx| {
-                            let now = Instant::now();
-                            let shown = agent_rows(
-                                &workspaces,
-                                AgentScope::active_space_only(None),
-                                Some(0),
-                                AgentRowDetails::ALL,
-                                now,
-                                cx,
-                            );
-                            let hidden = agent_rows(
-                                &workspaces,
-                                AgentScope::active_space_only(None),
-                                Some(0),
-                                AgentRowDetails::from_show(tree_status_hidden),
-                                now,
-                                cx,
-                            );
-                            let workspace = &workspaces[0];
-                            let tab_surfaces = workspace.tabs()[0].surface_ids(cx);
-                            let done = crate::pane_state::unseen_done_surfaces(workspace, cx);
-                            (
-                                shown.rows,
-                                tab_row_agent_summary(
-                                    TreeStatus::Shown,
-                                    workspace,
-                                    &tab_surfaces,
-                                    &done,
-                                ),
-                                folder_row_agent_summary(
-                                    TreeStatus::Shown,
-                                    workspace,
-                                    false,
-                                    &done,
-                                ),
-                                hidden.rows,
-                                tab_row_agent_summary(
-                                    TreeStatus::resolve(tree_status_hidden, false),
-                                    workspace,
-                                    &tab_surfaces,
-                                    &done,
-                                ),
-                                folder_row_agent_summary(
-                                    TreeStatus::resolve(tree_status_hidden, false),
-                                    workspace,
-                                    false,
-                                    &done,
-                                ),
-                            )
-                        });
+                    let (section, folder, hidden_section, hidden_folder) = cx.update(|_, cx| {
+                        let now = Instant::now();
+                        let shown = agent_rows(
+                            &workspaces,
+                            AgentScope::active_space_only(None),
+                            Some(0),
+                            AgentRowDetails::ALL,
+                            now,
+                            cx,
+                        );
+                        let hidden = agent_rows(
+                            &workspaces,
+                            AgentScope::active_space_only(None),
+                            Some(0),
+                            AgentRowDetails::from_show(tree_status_hidden),
+                            now,
+                            cx,
+                        );
+                        let workspace = &workspaces[0];
+                        let done = crate::pane_state::unseen_done_surfaces(workspace, cx);
+                        (
+                            shown.rows,
+                            folder_row_agent_summary(TreeStatus::Shown, workspace, false, &done),
+                            hidden.rows,
+                            folder_row_agent_summary(
+                                TreeStatus::resolve(tree_status_hidden, false),
+                                workspace,
+                                false,
+                                &done,
+                            ),
+                        )
+                    });
                     let case = format!("{state:?} done_unseen={unread} capable={capable}");
                     assert_eq!(section.len(), 1, "{case}");
                     assert_eq!(
-                        (hidden_tab, hidden_folder),
-                        (None, None),
+                        hidden_folder, None,
                         "a hidden tree status empties the tree rows, {case}"
                     );
                     assert_eq!(
@@ -2615,9 +2591,7 @@ mod tests {
                         AgentRowStatus::Lane(shown) => Some(shown),
                         AgentRowStatus::NoStatus | AgentRowStatus::Silent => None,
                     };
-                    let tab_state = tab.map(|summary| summary.state);
                     let folder_state = folder.map(|summary| summary.state);
-                    assert_eq!(tab_state, section_state, "tab row, {case}");
                     assert_eq!(
                         folder_state, section_state,
                         "collapsed workspace row, {case}"
@@ -3460,12 +3434,8 @@ mod tests {
             "No status, 12 agents"
         );
         assert_eq!(
-            status_group_label(AgentGroupStatus::Idle, 1, StatusGroupKind::Tabs),
-            "Idle, 1 tab"
-        );
-        assert_eq!(
-            status_group_label(AgentGroupStatus::Working, 3, StatusGroupKind::Tabs),
-            "Working, 3 tabs"
+            status_group_label(AgentGroupStatus::Idle, 1, StatusGroupKind::Agents),
+            "Idle, 1 agent"
         );
     }
 

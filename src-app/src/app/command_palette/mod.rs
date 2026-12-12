@@ -635,6 +635,7 @@ impl PaneFlowApp {
                 }
             }
             Apply::Settings(section) => self.open_settings_at(section, window, cx),
+            Apply::Surface(surface_id) => self.open_activity_row(surface_id, window, cx),
         }
     }
 
@@ -844,6 +845,15 @@ impl PaneFlowApp {
         .into_any_element()
     }
 
+    pub(crate) fn palette_empty_notice(&self, cx: &App) -> &'static str {
+        match self.command_palette_scope {
+            Some(Scope::Activity) if Scope::Activity.values(self, cx).is_empty() => {
+                crate::app::activity::NOTHING_NEEDS_YOU
+            }
+            _ => PALETTE_EMPTY,
+        }
+    }
+
     fn command_palette_list_label(&self) -> SharedString {
         match (
             self.command_palette_scope,
@@ -870,7 +880,8 @@ impl PaneFlowApp {
         let rows = Rc::new(self.command_palette_rows(cx));
 
         let list = if rows.is_empty() {
-            quick_pick::empty_notice("command-palette-empty", PALETTE_EMPTY, ui).into_any_element()
+            quick_pick::empty_notice("command-palette-empty", self.palette_empty_notice(cx), ui)
+                .into_any_element()
         } else {
             let items = rows.clone();
             let count = rows.len();

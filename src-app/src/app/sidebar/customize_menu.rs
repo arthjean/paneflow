@@ -12,13 +12,12 @@ use crate::ui_primitives::TooltipDelayExt;
 use crate::ui_primitives::action_menu::{ActionMenu, MenuHandlers, MenuItem};
 
 use crate::ui_primitives::AccessibleControlExt as _;
-use paneflow_config::schema::{SidebarGroupBy, SidebarShow};
+use paneflow_config::schema::SidebarShow;
 
 #[derive(Clone, Copy)]
 pub(super) struct CustomizeMenuState {
     pub open: bool,
     pub show: SidebarShow,
-    pub group_by: SidebarGroupBy,
     pub all_expanded: Option<bool>,
     pub spaces_declared: bool,
 }
@@ -30,24 +29,6 @@ pub(super) enum CustomizeAction {
 }
 
 impl PaneFlowApp {
-    pub(crate) fn set_sidebar_group_by(
-        &mut self,
-        group_by: SidebarGroupBy,
-        cx: &mut Context<Self>,
-    ) {
-        if self.cached_config.resolved_sidebar_group_by() != group_by {
-            self.persist_setting(
-                false,
-                "sidebar_group_by",
-                serde_json::json!(group_by.wire_str()),
-                cx,
-            );
-            self.sidebar_new_tab_menu_open = false;
-            self.sidebar_scroll.set_offset(gpui::Point::default());
-        }
-        cx.notify();
-    }
-
     fn toggle_sidebar_show(&mut self, line: SidebarShowLine, cx: &mut Context<Self>) {
         self.sidebar_customize_menu_open = true;
 
@@ -134,10 +115,6 @@ pub(super) enum SidebarShowLine {
 }
 
 impl SidebarShowLine {
-    fn applies_to(self, group_by: SidebarGroupBy) -> bool {
-        group_by == SidebarGroupBy::Folder || !matches!(self, Self::Agents | Self::IndentGuide)
-    }
-
     fn toggled(self, mut show: SidebarShow) -> SidebarShow {
         match self {
             Self::Branch => show.branch = Some(!show.branch_enabled()),
@@ -298,7 +275,7 @@ fn customize_menu(state: CustomizeMenuState) -> ActionMenu<CustomizeAction> {
     ActionMenu::new()
         .heading("Workspaces")
         .item(
-            MenuItem::submenu("Show", show_submenu(state.show, state.group_by))
+            MenuItem::submenu("Show", show_submenu(state.show))
                 .id("sidebar-customize-show")
                 .icon(icon::SHOW)
                 .mnemonic('s'),
@@ -323,20 +300,10 @@ fn customize_menu(state: CustomizeMenuState) -> ActionMenu<CustomizeAction> {
 
 type ShowSubmenuLine = (&'static str, &'static str, SidebarShowLine);
 
-fn show_submenu_lines(
-    lines: &'static [ShowSubmenuLine],
-    group_by: SidebarGroupBy,
-) -> impl Iterator<Item = ShowSubmenuLine> {
-    lines
-        .iter()
-        .copied()
-        .filter(move |(_, _, line)| line.applies_to(group_by))
-}
-
-fn show_submenu(show: SidebarShow, group_by: SidebarGroupBy) -> ActionMenu<CustomizeAction> {
+fn show_submenu(show: SidebarShow) -> ActionMenu<CustomizeAction> {
     let option = |(label, glyph, line): ShowSubmenuLine| show_option(label, glyph, line, show);
     ActionMenu::new()
-        .items(show_submenu_lines(&SHOW_SUBMENU_LINES, group_by).map(option))
+        .items(SHOW_SUBMENU_LINES.map(option))
         .separator()
         .heading("Status")
         .items(STATUS_LINES.map(|line| status_option(line, show)))
@@ -357,18 +324,17 @@ fn status_option(
 }
 
 fn agent_items(state: CustomizeMenuState) -> Vec<MenuItem<CustomizeAction>> {
-    let rows = (state.group_by == SidebarGroupBy::Folder).then(|| {
-        MenuItem::submenu(
-            "Rows",
-            agent_rows_submenu(state.show, state.spaces_declared),
-        )
-        .id("sidebar-customize-agent-rows")
-        .icon(icon::SHOW)
-        .mnemonic('r')
-    });
-    rows.into_iter()
+    let rows = MenuItem::submenu(
+        "Rows",
+        agent_rows_submenu(state.show, state.spaces_declared),
+    )
+    .id("sidebar-customize-agent-rows")
+    .icon(icon::SHOW)
+    .mnemonic('r');
+    std::iter::once(rows)
         .chain(
-            show_submenu_lines(&AGENT_LINES, state.group_by)
+            AGENT_LINES
+                .into_iter()
                 .map(|(label, glyph, line)| show_option(label, glyph, line, state.show)),
         )
         .collect()
@@ -450,11 +416,10 @@ mod tests {
             .collect()
     }
 
-    fn state(group_by: SidebarGroupBy, spaces_declared: bool) -> CustomizeMenuState {
+    fn state(spaces_declared: bool) -> CustomizeMenuState {
         CustomizeMenuState {
             open: true,
             show: SidebarShow::default(),
-            group_by,
             all_expanded: Some(true),
             spaces_declared,
         }
@@ -463,7 +428,7 @@ mod tests {
     #[test]
     fn one_menu_holds_the_workspace_settings_then_the_agent_settings() {
         assert_eq!(
-            menu_outline(&customize_menu(state(SidebarGroupBy::Folder, false))),
+            menu_outline(&customize_menu(state(false))),
             [
                 "# Workspaces",
                 "Show",
@@ -475,19 +440,6 @@ mod tests {
                 "Agent List",
                 "Usage",
             ]
-        );
-        assert_eq!(
-            menu_outline(&customize_menu(state(SidebarGroupBy::Status, false))),
-            [
-                "# Workspaces",
-                "Show",
-                "---",
-                "Collapse All",
-                "---",
-                "# Agents",
-                "Usage",
-            ],
-            "grouped by status there is no Agents section, so only the usage capsule remains"
         );
     }
 
@@ -531,10 +483,7 @@ mod tests {
     #[test]
     fn the_show_submenu_ends_with_a_status_section_offering_the_badge_and_the_cards() {
         assert_eq!(
-            menu_outline(&show_submenu(
-                SidebarShow::default(),
-                SidebarGroupBy::Folder
-            )),
+            menu_outline(&show_submenu(SidebarShow::default())),
             [
                 "Branch",
                 "Diffstat",
@@ -542,23 +491,6 @@ mod tests {
                 "Agent Icons",
                 "Shimmer",
                 "Indent Guide",
-                "---",
-                "# Status",
-                "Badge",
-                "Agents",
-            ]
-        );
-        assert_eq!(
-            menu_outline(&show_submenu(
-                SidebarShow::default(),
-                SidebarGroupBy::Status
-            )),
-            [
-                "Branch",
-                "Diffstat",
-                "PR",
-                "Agent Icons",
-                "Shimmer",
                 "---",
                 "# Status",
                 "Badge",
@@ -609,74 +541,14 @@ mod tests {
 
     #[test]
     fn flagging_agents_waits_for_the_agent_icons_it_flags() {
-        let shown = show_submenu(SidebarShow::default(), SidebarGroupBy::Folder);
+        let shown = show_submenu(SidebarShow::default());
         let agents = shown.entries().len() - 1;
         assert!(shown.enabled_at_for_test(agents));
-        let hidden = show_submenu(
-            SidebarShowLine::AgentIcons.toggled(SidebarShow::default()),
-            SidebarGroupBy::Folder,
-        );
+        let hidden = show_submenu(SidebarShowLine::AgentIcons.toggled(SidebarShow::default()));
         assert!(!hidden.enabled_at_for_test(agents));
         assert!(
             hidden.checked_at_for_test(agents),
             "the switch keeps its own value while it waits"
-        );
-    }
-
-    #[test]
-    fn grouping_by_status_drops_the_agents_section_and_the_indent_guide_from_show() {
-        let labels = |lines: &'static [ShowSubmenuLine], group_by| {
-            show_submenu_lines(lines, group_by)
-                .map(|(label, _, _)| label)
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(
-            labels(&SHOW_SUBMENU_LINES, SidebarGroupBy::Folder).len(),
-            SHOW_SUBMENU_LINES.len()
-        );
-        assert_eq!(
-            labels(&AGENT_LINES, SidebarGroupBy::Folder),
-            ["Agent List", "Usage"]
-        );
-        assert_eq!(
-            labels(&SHOW_SUBMENU_LINES, SidebarGroupBy::Status),
-            ["Branch", "Diffstat", "PR", "Agent Icons", "Shimmer"]
-        );
-        assert_eq!(labels(&AGENT_LINES, SidebarGroupBy::Status), ["Usage"]);
-    }
-
-    #[test]
-    fn choosing_a_grouping_writes_only_its_key_through_the_config_writer() {
-        let config: PaneFlowConfig = serde_json::from_str(
-            r#"{"theme": "One Dark", "sidebar_show": {"pr": true, "agents": false}}"#,
-        )
-        .expect("loads");
-        assert_eq!(config.resolved_sidebar_group_by(), SidebarGroupBy::Folder);
-
-        let by_status = crate::config_writer::with_field(
-            &config,
-            false,
-            "sidebar_group_by",
-            serde_json::json!(SidebarGroupBy::Status.wire_str()),
-        )
-        .expect("written");
-        assert_eq!(
-            by_status.resolved_sidebar_group_by(),
-            SidebarGroupBy::Status
-        );
-        assert_eq!(by_status.theme.as_deref(), Some("One Dark"));
-        assert_eq!(by_status.sidebar_show, config.sidebar_show);
-
-        let by_folder = crate::config_writer::with_field(
-            &by_status,
-            false,
-            "sidebar_group_by",
-            serde_json::json!(SidebarGroupBy::Folder.wire_str()),
-        )
-        .expect("written");
-        assert_eq!(
-            by_folder.resolved_sidebar_group_by(),
-            SidebarGroupBy::Folder
         );
     }
 

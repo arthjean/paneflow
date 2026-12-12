@@ -344,7 +344,7 @@ struct PaneFlowApp {
     pub(crate) cwd_probes: crate::app::event_handlers::CwdProbeSequence,
     pub(crate) pr_states: crate::app::pull_request::PrStates,
     pub(crate) sidebar_customize_menu_open: bool,
-    pub(crate) sidebar_new_tab_menu_open: bool,
+    pub(crate) activity: std::cell::RefCell<crate::app::activity::ActivityView>,
     pub(crate) sidebar_space_menu_open: bool,
     tab_menu_open: Option<TabContextMenu>,
     pane_menu_open: Option<PaneContextMenu>,

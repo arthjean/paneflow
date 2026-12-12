@@ -82,7 +82,6 @@ mod tests {
                 agent_shimmer: Some(false),
                 agent_all_spaces: Some(true),
             },
-            sidebar_group_by: Some(SidebarGroupBy::Status),
             workspace_icon: Some(WorkspaceIcon::Pixel),
             editor: EditorDisplayConfig {
                 minimap: Some(true),

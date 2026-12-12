@@ -54,8 +54,6 @@ pub struct PaneFlowConfig {
     #[serde(default, deserialize_with = "lenient_value_or_default")]
     pub sidebar_show: SidebarShow,
     #[serde(default, deserialize_with = "lenient_value_or_default")]
-    pub sidebar_group_by: Option<SidebarGroupBy>,
-    #[serde(default, deserialize_with = "lenient_value_or_default")]
     pub workspace_icon: Option<WorkspaceIcon>,
     #[serde(default, deserialize_with = "lenient_value_or_default")]
     pub editor: EditorDisplayConfig,
@@ -401,10 +399,6 @@ impl PaneFlowConfig {
         self.app_icon.unwrap_or_default()
     }
 
-    pub fn resolved_sidebar_group_by(&self) -> SidebarGroupBy {
-        self.sidebar_group_by.unwrap_or_default()
-    }
-
     pub fn resolved_workspace_icon(&self) -> WorkspaceIcon {
         self.workspace_icon.unwrap_or_default()
     }
@@ -730,32 +724,6 @@ impl AppIcon {
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum SidebarGroupBy {
-    #[default]
-    Folder,
-    Status,
-}
-
-impl SidebarGroupBy {
-    pub const ALL: &'static [Self] = &[Self::Folder, Self::Status];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Folder => "Folder",
-            Self::Status => "Status",
-        }
-    }
-
-    pub fn wire_str(self) -> &'static str {
-        match self {
-            Self::Folder => "folder",
-            Self::Status => "status",
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
 pub enum WorkspaceIcon {
     #[default]
     Default,
@@ -1024,18 +992,12 @@ mod tests {
     }
 
     #[test]
-    fn sidebar_group_by_defaults_to_folder_and_tolerates_garbage() {
-        let config: PaneFlowConfig = serde_json::from_str("{}").unwrap();
-        assert_eq!(config.resolved_sidebar_group_by(), SidebarGroupBy::Folder);
-        let config: PaneFlowConfig =
-            serde_json::from_str(r#"{"sidebar_group_by": "status"}"#).unwrap();
-        assert_eq!(config.resolved_sidebar_group_by(), SidebarGroupBy::Status);
-        let config: PaneFlowConfig =
-            serde_json::from_str(r#"{"theme": "One Dark", "sidebar_group_by": "date"}"#).unwrap();
-        assert_eq!(config.resolved_sidebar_group_by(), SidebarGroupBy::Folder);
-        assert_eq!(config.theme.as_deref(), Some("One Dark"));
-        let config: PaneFlowConfig = serde_json::from_str(r#"{"sidebar_group_by": 1}"#).unwrap();
-        assert_eq!(config.resolved_sidebar_group_by(), SidebarGroupBy::Folder);
+    fn a_retired_sidebar_group_by_key_still_loads_the_rest_of_the_config() {
+        for retired in [r#""status""#, r#""folder""#, "1"] {
+            let json = format!(r#"{{"theme": "One Dark", "sidebar_group_by": {retired}}}"#);
+            let config: PaneFlowConfig = serde_json::from_str(&json).unwrap();
+            assert_eq!(config.theme.as_deref(), Some("One Dark"));
+        }
     }
 
     #[test]
@@ -1062,19 +1024,6 @@ mod tests {
             assert_eq!(
                 serde_json::to_value(icon).unwrap(),
                 serde_json::Value::String(icon.wire_str().to_string())
-            );
-        }
-    }
-
-    #[test]
-    fn every_sidebar_grouping_round_trips_through_its_wire_name() {
-        for &group_by in SidebarGroupBy::ALL {
-            let json = serde_json::json!({ "sidebar_group_by": group_by.wire_str() });
-            let config: PaneFlowConfig = serde_json::from_value(json).unwrap();
-            assert_eq!(config.sidebar_group_by, Some(group_by));
-            assert_eq!(
-                serde_json::to_value(group_by).unwrap(),
-                serde_json::Value::String(group_by.wire_str().to_string())
             );
         }
     }

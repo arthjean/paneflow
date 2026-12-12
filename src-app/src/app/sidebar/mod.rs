@@ -1,3 +1,4 @@
+mod activity_view;
 pub(crate) mod agents;
 mod agents_section;
 pub(crate) mod context_menu;
@@ -12,7 +13,6 @@ mod pull_request;
 mod resize;
 mod selection;
 mod space_switcher;
-mod status_groups;
 mod style;
 mod tab_drag;
 mod tab_row;
@@ -40,7 +40,6 @@ use meta::*;
 pub(crate) use resize::SidebarResize;
 pub(crate) use selection::*;
 pub(crate) use space_switcher::{default_space_mark, space_mark};
-use status_groups::tab_row_workspace_suffix;
 pub(crate) use style::*;
 use tab_drag::RowRect;
 pub(crate) use tab_drag::SidebarTabDrag;
@@ -367,17 +366,11 @@ impl PaneFlowApp {
         ui: crate::theme::ColorPalette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let showing_activity = self.grouped_by_status();
-        let (label, next) = if showing_activity {
-            (
-                SHOW_PROJECTS_LABEL,
-                paneflow_config::schema::SidebarGroupBy::Folder,
-            )
+        let showing_activity = self.activity_view_open();
+        let label = if showing_activity {
+            SHOW_PROJECTS_LABEL
         } else {
-            (
-                SHOW_ACTIVITY_LABEL,
-                paneflow_config::schema::SidebarGroupBy::Status,
-            )
+            SHOW_ACTIVITY_LABEL
         };
         sidebar_header_button(
             "sidebar-activity",
@@ -389,7 +382,7 @@ impl PaneFlowApp {
         .delayed_tooltip(crate::ui_primitives::text_tooltip(label))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_activate(cx.listener(move |this, _: &ClickEvent, _, cx| {
-            this.set_sidebar_group_by(next, cx);
+            this.toggle_activity_view(cx);
         }))
         .child(
             gpui::svg()
@@ -473,7 +466,6 @@ impl PaneFlowApp {
                 customize_menu::CustomizeMenuState {
                     open: self.sidebar_customize_menu_open,
                     show: self.cached_config.sidebar_show,
-                    group_by: self.cached_config.resolved_sidebar_group_by(),
                     all_expanded: self.all_workspaces_expanded(),
                     spaces_declared: !self.cached_config.spaces.is_empty(),
                 },
@@ -505,9 +497,6 @@ impl PaneFlowApp {
                         }),
                 ),
             )
-            .when(self.grouped_by_status(), |actions| {
-                actions.child(self.render_sidebar_new_tab_button(ui, cx))
-            })
             .into_any_element()
     }
 
@@ -745,14 +734,8 @@ impl PaneFlowApp {
     }
 
     fn sidebar_rows(&self, query: &str, cx: &gpui::App) -> Vec<SidebarRow> {
-        if self.grouped_by_status() {
-            return self
-                .tab_status_groups(query, cx)
-                .into_iter()
-                .flat_map(|group| group.tabs)
-                .map(|(ws_idx, tab_idx)| SidebarRow::Tab(ws_idx, tab_idx))
-                .filter(|row| !self.sidebar_row_leaving(*row))
-                .collect();
+        if self.activity_view_open() {
+            return Vec::new();
         }
         let order = self.sidebar_display_order();
         let mut rows = Vec::with_capacity(order.len());
@@ -779,7 +762,7 @@ impl PaneFlowApp {
     }
 
     fn all_workspaces_expanded(&self) -> Option<bool> {
-        if self.grouped_by_status() {
+        if self.activity_view_open() {
             return None;
         }
         let mut rows_somewhere = false;
@@ -812,8 +795,8 @@ impl PaneFlowApp {
             .value()
             .trim()
             .to_lowercase();
-        if self.grouped_by_status() {
-            return self.render_status_rows(list, edge_fade, &query, ui, window, cx);
+        if self.activity_view_open() {
+            return self.render_activity_rows(list, edge_fade, ui, cx);
         }
         let rows = self.sidebar_rows(&query, cx);
         let keyboard_focused = self.sidebar_focus.is_focused(window);

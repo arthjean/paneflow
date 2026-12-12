@@ -50,6 +50,7 @@ pub(crate) enum Scope {
     DefaultShell,
     DefaultEditor,
     OnQuit,
+    Activity,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -162,6 +163,7 @@ pub(crate) enum Apply {
     Tab(usize),
     Action(&'static str),
     Settings(SettingsSection),
+    Surface(u64),
 }
 
 impl Apply {
@@ -177,7 +179,8 @@ impl Apply {
             | Apply::MoveToNewSpace
             | Apply::Tab(_)
             | Apply::Action(_)
-            | Apply::Settings(_) => false,
+            | Apply::Settings(_)
+            | Apply::Surface(_) => false,
         }
     }
 }
@@ -214,6 +217,7 @@ impl Scope {
             Scope::DefaultShell => "Shell",
             Scope::DefaultEditor => "Editor",
             Scope::OnQuit => "On quit",
+            Scope::Activity => "Activity",
         }
     }
 
@@ -266,6 +270,7 @@ impl Scope {
             Scope::DefaultShell => shell_values(app),
             Scope::DefaultEditor => editor_values(app),
             Scope::OnQuit => on_quit_values(app),
+            Scope::Activity => activity_values(app, cx),
         }
     }
 }
@@ -442,6 +447,26 @@ fn tab_values(app: &PaneFlowApp, cx: &gpui::App) -> Vec<ScopeValue> {
             label: app.tab_text(tab, cx).shown,
             current: idx == active,
             apply: Apply::Tab(idx),
+        })
+        .collect()
+}
+
+fn activity_values(app: &PaneFlowApp, cx: &gpui::App) -> Vec<ScopeValue> {
+    let now = crate::app::activity::now_ms();
+    app.activity_rows(cx)
+        .into_iter()
+        .map(|row| {
+            let word = crate::app::activity::heading(row.state);
+            let age = row.age(now);
+            let current = if row.focused { " \u{b7} Current" } else { "" };
+            ScopeValue {
+                label: format!(
+                    "{word} \u{b7} {} \u{b7} {} \u{b7} {age}{current}",
+                    row.label, row.detail
+                ),
+                current: row.focused,
+                apply: Apply::Surface(row.surface_id),
+            }
         })
         .collect()
 }
@@ -1483,24 +1508,27 @@ pub(crate) const COMMANDS: &[Command] = &[
         },
     },
     Command {
-        label: "Group the sidebar by status",
+        label: "Show activity in the sidebar",
         icon: Some(crate::app::sidebar::customize_menu::STATUS_ICON),
-        keywords: "agents tabs folder workspace need you working idle appearance",
+        keywords: "agents panes blocked failed working done need you attention",
         needs: Needs::Always,
         section: Section::Sidebar,
         kind: Kind::Toggle {
-            read: |app| app.grouped_by_status(),
+            read: |app| app.activity_view_open(),
             write: |app, next, cx| {
-                app.set_sidebar_group_by(
-                    if next {
-                        paneflow_config::schema::SidebarGroupBy::Status
-                    } else {
-                        paneflow_config::schema::SidebarGroupBy::Folder
-                    },
-                    cx,
-                )
+                if app.activity_view_open() != next {
+                    app.toggle_activity_view(cx);
+                }
             },
         },
+    },
+    Command {
+        label: "View activity",
+        icon: Some(crate::app::sidebar::customize_menu::STATUS_ICON),
+        keywords: "agents panes blocked failed working done need you attention jump",
+        needs: Needs::Always,
+        section: Section::Agents,
+        kind: Kind::Scope(Scope::Activity),
     },
     Command {
         label: "Expand the Agents section in the sidebar",
@@ -1861,6 +1889,7 @@ mod tests {
             Scope::DefaultShell,
             Scope::DefaultEditor,
             Scope::OnQuit,
+            Scope::Activity,
         ];
         for scope in scopes {
             assert!(

@@ -216,14 +216,14 @@ fn pin_the_sidebar_actions_share_the_title_row_with_the_menu_and_end_at_the_side
         px(sidebar_width - crate::app::constants::SIDEBAR_TITLE_ACTIONS_INSET),
         "new workspace ends at the sidebar's edge"
     );
-    for grouped_by_status in [true, false] {
+    for activity_open in [true, false] {
         let activity = bounds(cx, "sidebar-activity").center();
         cx.simulate_click(activity, gpui::Modifiers::none());
         cx.run_until_parked();
         assert_eq!(
-            cx.update(|_, cx| app.read(cx).grouped_by_status()),
-            grouped_by_status,
-            "the activity button switches the grouping"
+            cx.update(|_, cx| app.read(cx).activity_view_open()),
+            activity_open,
+            "the activity button switches the view"
         );
     }
 }

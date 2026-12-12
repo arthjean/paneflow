@@ -129,32 +129,11 @@ impl TreeStatus {
 
 impl PaneFlowApp {
     pub(super) fn tree_status(&self) -> TreeStatus {
-        if self.grouped_by_status() {
-            return TreeStatus::Shown;
-        }
         TreeStatus::resolve(
             self.cached_config.sidebar_show,
             self.agents_section.borrow().collapsed(),
         )
     }
-}
-
-pub(super) fn tab_row_agent_summary(
-    tree_status: TreeStatus,
-    workspace: &crate::workspace::Workspace,
-    surfaces: &std::collections::HashSet<u64>,
-    done_surfaces: &[u64],
-) -> Option<SidebarAgentSummary> {
-    if tree_status == TreeStatus::LeftToAgentsSection {
-        return None;
-    }
-    sidebar_agent_summary(
-        tab_row_sessions(workspace.agent_sessions.values(), surfaces),
-        done_surfaces
-            .iter()
-            .filter(|surface_id| surfaces.contains(surface_id))
-            .map(|&surface_id| Some(surface_id)),
-    )
 }
 
 pub(super) fn folder_row_agent_summary(
@@ -184,19 +163,6 @@ where
     sessions
         .into_iter()
         .filter(move |session| !expanded || session.surface_id.is_none())
-}
-
-pub(super) fn tab_row_sessions<'a, I>(
-    sessions: I,
-    surfaces: &'a std::collections::HashSet<u64>,
-) -> impl Iterator<Item = &'a ai_types::AgentSession>
-where
-    I: IntoIterator<Item = &'a ai_types::AgentSession>,
-    I::IntoIter: 'a,
-{
-    sessions
-        .into_iter()
-        .filter(move |session| session.surface_id.is_some_and(|id| surfaces.contains(&id)))
 }
 
 pub(super) fn sidebar_agent_status_tooltip(
@@ -449,26 +415,6 @@ mod tests {
     }
 
     #[test]
-    fn tab_row_speaks_only_for_the_sessions_of_its_own_surfaces() {
-        let sessions = attributed_sessions();
-        let surfaces = HashSet::from([11u64]);
-        assert_eq!(
-            sidebar_agent_summary(tab_row_sessions(sessions.iter(), &surfaces), []),
-            Some(SidebarAgentSummary {
-                state: SidebarAgentState::NeedsInput,
-                count: 1,
-                tint: None,
-            }),
-            "a tab must not inherit a sibling tab's session, nor an unattributed one"
-        );
-
-        assert_eq!(
-            sidebar_agent_summary(tab_row_sessions(sessions.iter(), &HashSet::new()), []),
-            None
-        );
-    }
-
-    #[test]
     fn expanded_folder_keeps_only_the_unattributed_sessions() {
         let sessions = attributed_sessions();
         assert_eq!(
@@ -498,21 +444,6 @@ mod tests {
                 tint: None,
             })
         );
-    }
-
-    #[test]
-    fn a_late_resolution_never_double_counts() {
-        let mut sessions = attributed_sessions().to_vec();
-        let surfaces = HashSet::from([11u64, 33u64]);
-        let folder_before = folder_row_sessions(sessions.iter(), true).count();
-        let tab_before = tab_row_sessions(sessions.iter(), &surfaces).count();
-        assert_eq!((folder_before, tab_before), (1, 1));
-
-        sessions[2].surface_id = Some(33);
-        let folder_after = folder_row_sessions(sessions.iter(), true).count();
-        let tab_after = tab_row_sessions(sessions.iter(), &surfaces).count();
-        assert_eq!((folder_after, tab_after), (0, 2));
-        assert_eq!(folder_before + tab_before, folder_after + tab_after);
     }
 
     fn workspace_with(
@@ -573,12 +504,7 @@ mod tests {
         );
 
         let workspace = workspace_with([on_surface(AgentState::WaitingForInput, 7)]);
-        let surfaces = HashSet::from([7u64]);
         let folded = TreeStatus::resolve(with(false, true), true);
-        assert_eq!(
-            tab_row_agent_summary(folded, &workspace, &surfaces, &[]).map(|summary| summary.state),
-            Some(SidebarAgentState::NeedsInput)
-        );
         assert_eq!(
             folder_row_agent_summary(folded, &workspace, false, &[]).map(|summary| summary.state),
             Some(SidebarAgentState::NeedsInput)
@@ -586,9 +512,8 @@ mod tests {
     }
 
     #[test]
-    fn a_hidden_tree_status_leaves_tab_and_workspace_rows_without_a_summary() {
+    fn a_hidden_tree_status_leaves_workspace_rows_without_a_summary() {
         let shown = TreeStatus::Shown;
-        let surfaces = HashSet::from([7u64]);
         let mut with_a_status = 0;
         for state in [
             AgentState::Thinking,
@@ -605,22 +530,12 @@ mod tests {
                     unread.then_some(Some(7)),
                 );
                 assert_eq!(
-                    tab_row_agent_summary(shown, &workspace, &surfaces, done),
-                    expected,
-                    "shown tab row, {case}"
-                );
-                assert_eq!(
                     folder_row_agent_summary(shown, &workspace, false, done),
                     expected,
                     "shown collapsed workspace row, {case}"
                 );
                 with_a_status += usize::from(expected.is_some());
 
-                assert_eq!(
-                    tab_row_agent_summary(status_hidden(), &workspace, &surfaces, done),
-                    None,
-                    "hidden tab row, {case}"
-                );
                 for expanded in [false, true] {
                     assert_eq!(
                         folder_row_agent_summary(status_hidden(), &workspace, expanded, done),
@@ -663,12 +578,11 @@ mod tests {
             state: PrState::Open,
         };
         let workspace = workspace_with([on_surface(AgentState::WaitingForInput, 7)]);
-        let surfaces = HashSet::from([7u64]);
         let shown = TreeStatus::Shown;
 
         assert!(matches!(
             infer_lane(
-                tab_row_agent_summary(shown, &workspace, &surfaces, &[]),
+                folder_row_agent_summary(shown, &workspace, false, &[]),
                 Some(open)
             ),
             Some(Lane::Agent(SidebarAgentSummary {
@@ -678,13 +592,6 @@ mod tests {
         ));
         assert_eq!(
             infer_lane(
-                tab_row_agent_summary(status_hidden(), &workspace, &surfaces, &[]),
-                Some(open)
-            ),
-            Some(Lane::PullRequest(open))
-        );
-        assert_eq!(
-            infer_lane(
                 folder_row_agent_summary(status_hidden(), &workspace, false, &[]),
                 Some(open)
             ),
@@ -692,7 +599,7 @@ mod tests {
         );
         assert_eq!(
             infer_lane(
-                tab_row_agent_summary(status_hidden(), &workspace, &surfaces, &[]),
+                folder_row_agent_summary(status_hidden(), &workspace, false, &[]),
                 None
             ),
             None,

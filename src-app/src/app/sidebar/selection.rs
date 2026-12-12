@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use gpui::{Animation, AnimationExt, Corners, Entity, Hsla, Pixels, Point};
+use gpui::{Corners, Entity, Hsla, Pixels, Point};
 
 use super::*;
 use crate::app::close_policy::{CloseIntent, CloseTarget, close_target_tabs};
@@ -18,7 +18,6 @@ use crate::ui_primitives::squircle::{squircle_corners_border, squircle_corners_f
 use crate::ui_primitives::{ease_out_cubic, lerp_color};
 
 const SELECTION_FADE_SECONDS: f32 = 0.15;
-const SELECTION_LEAVE: Duration = Duration::from_millis(180);
 const SELECTION_REMOVAL_DELAY: Duration = Duration::from_millis(200);
 const SELECTION_FILL_ALPHA: f32 = 0.16;
 const SELECTION_DIALOG_WIDTH: Pixels = px(460.);
@@ -465,17 +464,6 @@ fn sidebar_seam_bridge(ui: crate::theme::ColorPalette, inset: f32, joined: f32) 
         .bg(selection_tint(ui, joined))
 }
 
-pub(super) fn sidebar_leaving_row(tab_id: u64, row: gpui::Div, spacing: f32) -> AnyElement {
-    let height = spacing + SIDEBAR_ROW_PADDING_Y * 2. + SIDEBAR_ROW_LINE_HEIGHT;
-    row.overflow_hidden()
-        .with_animation(
-            SharedString::from(format!("sidebar-leaving-row-{tab_id}")),
-            Animation::new(SELECTION_LEAVE).with_easing(ease_out_cubic),
-            move |row, delta| row.opacity(1. - delta).h(px(height * (1. - delta))),
-        )
-        .into_any_element()
-}
-
 impl PaneFlowApp {
     fn sidebar_tree(&self) -> Vec<(u64, Vec<u64>)> {
         sidebar_motion_topology(&self.workspaces, &self.sidebar_display_order())
@@ -513,10 +501,7 @@ impl PaneFlowApp {
             return;
         }
         let tree = self.sidebar_tree();
-        let folders_shown = !self.grouped_by_status();
-        self.sidebar_selection
-            .selection
-            .retain_live(&tree, folders_shown);
+        self.sidebar_selection.selection.retain_live(&tree, true);
     }
 
     fn sidebar_pick_progress(&self, pick: SidebarPick) -> f32 {

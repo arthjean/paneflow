@@ -1,5 +1,6 @@
 pub mod about_dialog;
 pub mod actions;
+pub(crate) mod activity;
 pub(crate) mod agent_send;
 pub mod agent_status;
 pub mod attention;

@@ -476,7 +476,7 @@ impl PaneFlowApp {
             cwd_probes: Default::default(),
             pr_states: crate::app::pull_request::PrStates::default(),
             sidebar_customize_menu_open: false,
-            sidebar_new_tab_menu_open: false,
+            activity: std::cell::RefCell::default(),
             sidebar_space_menu_open: false,
             tab_menu_open: None,
             pane_menu_open: None,
