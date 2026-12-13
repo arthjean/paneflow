@@ -86,7 +86,7 @@ impl Bench {
         std::fs::create_dir_all(&tools).unwrap();
         std::fs::create_dir_all(&work).unwrap();
         write_script(&tools.join("paneflow-report"), REPORTER);
-        std::os::unix::fs::symlink("/bin/sh", tools.join(DUMP)).unwrap();
+        std::os::unix::fs::symlink(BASH, tools.join(DUMP)).unwrap();
         write_script(&work.join(DUMP_SCRIPT), DUMPER);
         std::fs::write(home.path().join("paneflow.json"), trusting_rules(&work)).unwrap();
         let endpoint = paneflow_host::endpoint::host_endpoint_path(home.path());
