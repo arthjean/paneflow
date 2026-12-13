@@ -15,6 +15,8 @@ const CODEX_HELP: &str = include_str!("../../../runtimes/codex/fixtures/help-0.1
 
 const GROK_HELP: &str = include_str!("../../../runtimes/grok/fixtures/help-1.0.106.txt");
 
+const OPENCODE_HELP: &str = include_str!("../../../runtimes/opencode/fixtures/help-2.5.1.txt");
+
 const CODEX_RESUME_HELP: &str =
     include_str!("../../../runtimes/codex/fixtures/resume-help-0.175.0.txt");
 
@@ -492,6 +494,31 @@ fn every_argv_the_retired_native_templates_accepted_is_trusted() {
             "{accepted:?}: {verdict:?}"
         );
     }
+}
+
+#[test]
+fn an_opencode_report_with_a_server_an_extra_flag_or_a_dash_session_is_not_trusted() {
+    for (reported, reason) in [
+        (
+            &[
+                "opencode",
+                "--session",
+                "ses_0123456789abABCDEFGHIJKLMN",
+                "--server",
+                "http://127.0.0.1:4096",
+            ][..],
+            UntrustedReason::FlagNotListed,
+        ),
+        (&["opencode", "--verbose"], UntrustedReason::FlagsDiffer),
+    ] {
+        assert_eq!(
+            evaluate_unix(reported).reason(),
+            Some(reason),
+            "{reported:?}"
+        );
+    }
+    let dash = evaluate_unix(&["opencode", "--session", "-x"]);
+    assert!(dash.command().is_none(), "{dash:?}");
 }
 
 #[test]
@@ -978,6 +1005,184 @@ fn a_grok_with_an_unlisted_or_refused_argument_or_a_subcommand_is_not_detected()
         evaluate_grok(&["sudo", "grok"]).reason(),
         Some(UntrustedReason::NoRule)
     );
+}
+
+fn opencode_detect_rule() -> Rule {
+    ResumeConfig::from_text(None)
+        .rules
+        .rule("opencode.detect")
+        .cloned()
+        .expect("the opencode.detect rule")
+}
+
+fn opencode_help_section(title: &str) -> Vec<&'static str> {
+    OPENCODE_HELP
+        .split(&format!("\n{title}\n"))
+        .nth(1)
+        .and_then(|rest| rest.split("\n\n").next())
+        .unwrap_or_else(|| panic!("a {title} section"))
+        .lines()
+        .map(str::trim)
+        .collect()
+}
+
+fn opencode_help_options() -> Vec<HelpOption> {
+    ["FLAGS", "GLOBAL FLAGS"]
+        .into_iter()
+        .flat_map(opencode_help_section)
+        .map(|line| {
+            let head = line.split("  ").next().unwrap_or_default();
+            let values = if head.ends_with(" string") || head.contains(" <") {
+                FlagValues::One
+            } else {
+                FlagValues::None
+            };
+            HelpOption {
+                spellings: head
+                    .split(", ")
+                    .map(|name| name.split(' ').next().unwrap_or_default().to_owned())
+                    .collect(),
+                values,
+            }
+        })
+        .collect()
+}
+
+fn opencode_help_subcommands() -> Vec<String> {
+    opencode_help_section("SUBCOMMANDS")
+        .into_iter()
+        .flat_map(|line| {
+            line.split("  ")
+                .next()
+                .unwrap_or_default()
+                .split(", ")
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+#[test]
+fn the_opencode_detect_rule_lists_every_flag_of_opencode_2_5_1_with_its_help_value_count() {
+    let rule = opencode_detect_rule();
+    let options = opencode_help_options();
+    assert_eq!(options.len(), 12, "opencode 2.5.1 --help shows 12 flags");
+    let mut shown = Vec::new();
+    for option in &options {
+        for spelled in &option.spellings {
+            let flag = rule
+                .flag(spelled)
+                .unwrap_or_else(|| panic!("{spelled} is not listed"));
+            assert_eq!(flag.values, option.values, "{spelled}");
+            shown.push(spelled.as_str());
+        }
+    }
+    for (name, flag) in rule.flags.as_ref().expect("flags") {
+        assert!(
+            shown.contains(&name.as_str()),
+            "{name} is not in the fixture"
+        );
+        for alias in &flag.aliases {
+            assert!(
+                shown.contains(&alias.as_str()),
+                "{alias} is not in the fixture"
+            );
+        }
+    }
+    for refused in ["--wizard", "--completions", "--help", "--version"] {
+        assert_eq!(
+            rule.flag(refused).expect("listed").action,
+            FlagAction::Refuse,
+            "{refused}"
+        );
+    }
+}
+
+#[test]
+fn the_opencode_detect_rule_excepts_every_subcommand_opencode_2_5_1_shows() {
+    let rule = opencode_detect_rule();
+    let mut expected = opencode_help_subcommands();
+    assert_eq!(expected.len(), 19, "18 subcommands and the alias update");
+    expected.sort();
+    let mut except = rule.except.clone();
+    except.sort();
+    assert_eq!(except, expected);
+}
+
+#[test]
+fn the_opencode_detect_rule_runs_opencode_continue() {
+    let rule = opencode_detect_rule();
+    assert!(rule.detect);
+    assert_eq!(rule.run, Some(argv(&["opencode", "--continue"])));
+    let descriptor = include_str!("../../../runtimes/opencode/runtime.toml");
+    let detect = descriptor
+        .split("[resume.detect]")
+        .nth(1)
+        .expect("a [resume.detect] table");
+    assert!(
+        detect
+            .lines()
+            .any(|line| line.trim() == r#"run = ["opencode", "--continue"]"#),
+        "{detect}"
+    );
+}
+
+fn evaluate_opencode(argv_items: &[&str]) -> Verdict {
+    let set = every_builtin(PathStyle::Unix);
+    let context = EvaluationContext::new(PathStyle::Unix)
+        .with_home("/home/u")
+        .with_cwd("/home/u/src");
+    evaluate_detected(&set.rules, &argv(argv_items), &context)
+}
+
+#[test]
+fn an_opencode_with_listed_flags_is_detected_and_restores_exactly_opencode_continue() {
+    for typed in [
+        &["opencode"][..],
+        &["opencode", "--standalone"],
+        &["opencode", "-s", "ses_0123456789abABCDEFGHIJKLMN"],
+        &["opencode", "--server", "http://127.0.0.1:4096"],
+        &[
+            "opencode",
+            "--auto",
+            "-p",
+            "fix the build",
+            "--log-level",
+            "warn",
+        ],
+    ] {
+        assert_eq!(
+            evaluate_opencode(typed),
+            Verdict::Trusted {
+                rule: "opencode.detect".to_owned(),
+                command: argv(&["opencode", "--continue"]),
+            },
+            "{typed:?}"
+        );
+    }
+}
+
+#[test]
+fn an_opencode_subcommand_directory_or_unlisted_flag_is_not_detected() {
+    for (typed, reason) in [
+        (
+            &["opencode", "serve", "--service"][..],
+            UntrustedReason::WordExcepted,
+        ),
+        (&["opencode", "run", "hi"], UntrustedReason::WordExcepted),
+        (
+            &["opencode", "/home/u/other"],
+            UntrustedReason::ExtraArgument,
+        ),
+        (
+            &["opencode", "--frobnicate"],
+            UntrustedReason::FlagNotListed,
+        ),
+        (&["opencode", "--version"], UntrustedReason::FlagRefused),
+        (&["npx", "opencode"], UntrustedReason::NoRule),
+    ] {
+        assert_eq!(evaluate_opencode(typed).reason(), Some(reason), "{typed:?}");
+    }
 }
 
 fn grok_paths() -> (&'static str, &'static str, &'static str, &'static str) {

@@ -38,6 +38,25 @@ flags = { "--standalone" = "keep" }
 [[resume.trust]]
 command = ["opencode"]
 
+[resume.detect]
+command = ["opencode"]
+run = ["opencode", "--continue"]
+except = ["upgrade", "update", "uninstall", "acp", "api", "debug", "auth", "mcp", "plugin", "models", "stats", "mini", "run", "session", "service", "reload", "machine", "pair", "serve"]
+
+[resume.detect.flags]
+"--standalone" = { action = "keep" }
+"--log-level" = { values = 1 }
+"--print-logs" = { action = "keep" }
+"--continue" = { action = "drop", aliases = ["-c"] }
+"--session" = { action = "drop", values = 1, aliases = ["-s"] }
+"--prompt" = { action = "drop", values = 1, aliases = ["-p"] }
+"--auto" = { action = "drop" }
+"--server" = { action = "drop", values = 1 }
+"--wizard" = { action = "refuse" }
+"--completions" = { action = "refuse", values = 1 }
+"--help" = { action = "refuse", aliases = ["-h"] }
+"--version" = { action = "refuse", aliases = ["-v"] }
+
 [sessions]
 reader = "opencode"
 

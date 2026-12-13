@@ -780,12 +780,20 @@ mod tests {
         );
         let resume = runtime_resume(opencode.id).expect("opencode resume");
         assert_eq!(resume.continue_argv, Some(&["opencode", "--continue"][..]));
+        let specs = trust_specs("opencode");
         assert_eq!(
-            trust_specs("opencode"),
+            specs[..2],
             [
                 r#"{"command":["opencode","--session",{"match":"id","prefix":"ses_"}],"flags":{"--standalone":"keep"}}"#,
                 r#"{"command":["opencode"]}"#,
             ]
+        );
+        assert_eq!(specs.len(), 3, "{specs:?}");
+        assert!(
+            specs[2].starts_with(r#"{"command":["opencode"],"detect":true,"#)
+                && specs[2].ends_with(r#""run":["opencode","--continue"]}"#),
+            "{}",
+            specs[2]
         );
         assert!(keeps_program_resume_token("opencode"));
         assert!(!keeps_program_resume_token("opencode-native"));

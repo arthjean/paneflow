@@ -43,6 +43,7 @@ fn kill_process(pid: u32) {
 }
 
 struct Bench {
+    program: &'static str,
     home: tempfile::TempDir,
     _outside: tempfile::TempDir,
     helpers: PathBuf,
@@ -52,7 +53,7 @@ struct Bench {
 }
 
 impl Bench {
-    fn new() -> Self {
+    fn new(program: &'static str) -> Self {
         let home = tempfile::tempdir().unwrap();
         let helpers = home
             .path()
@@ -63,7 +64,7 @@ impl Bench {
         for name in ["paneflow-resume", "paneflow-ai-hook"] {
             std::fs::copy(built(name), helpers.join(name)).unwrap();
         }
-        std::fs::copy(built("paneflow-shim"), helpers.join("grok")).unwrap();
+        std::fs::copy(built("paneflow-shim"), helpers.join(program)).unwrap();
         let outside = tempfile::tempdir().unwrap();
         let tools = outside.path().join("tools");
         let work = outside.path().join("work");
@@ -71,11 +72,12 @@ impl Bench {
         std::fs::create_dir_all(&work).unwrap();
         std::fs::copy(
             env!("CARGO_BIN_EXE_paneflow-session-fixture"),
-            tools.join("grok"),
+            tools.join(program),
         )
         .unwrap();
         std::fs::write(home.path().join("paneflow.json"), "{}").unwrap();
         let mut bench = Self {
+            program,
             home,
             _outside: outside,
             helpers,
@@ -178,8 +180,8 @@ impl Bench {
             .unwrap();
     }
 
-    fn started_grok(&self, folder: &Path) -> (Vec<String>, u32) {
-        let dump = wait_for("the fake grok's argv dump", || {
+    fn started(&self, folder: &Path) -> (Vec<String>, u32) {
+        let dump = wait_for("the fake program's argv dump", || {
             std::fs::read(folder.join("argv.pid")).ok()?;
             std::fs::read(folder.join("argv.dump")).ok()
         });
@@ -197,7 +199,7 @@ impl Bench {
 
     fn detected_on_disk(&self, session: &SessionId, pid: u32) -> Vec<Record> {
         let manifest = manifest_path(self.home.path(), session);
-        wait_for("the detected grok reaching the manifest on disk", || {
+        wait_for("the detected program reaching the manifest on disk", || {
             let records = read_manifest(&manifest)
                 .ok()?
                 .program_resume
@@ -220,15 +222,18 @@ impl Drop for Bench {
     }
 }
 
-#[test]
-fn a_grok_started_through_the_paneflow_shim_is_recorded_as_grok_and_comes_back_with_continue() {
-    let mut bench = Bench::new();
+fn assert_a_shimmed_program_is_detected_and_restored(
+    program: &'static str,
+    typed: &[&str],
+    restored: &[&str],
+) {
+    let mut bench = Bench::new(program);
     let folder = bench.work.join("shimmed");
     std::fs::create_dir_all(&folder).unwrap();
     let session = bench.create_bash(&folder);
-    bench.type_line(&session, "grok --model x");
-    let (argv, pid) = bench.started_grok(&folder);
-    assert_eq!(argv[1..], ["--model", "x"]);
+    bench.type_line(&session, &[&[program][..], typed].concat().join(" "));
+    let (argv, pid) = bench.started(&folder);
+    assert_eq!(argv[1..], *typed);
 
     let records = bench.detected_on_disk(&session, pid);
     assert_eq!(
@@ -242,9 +247,9 @@ fn a_grok_started_through_the_paneflow_shim_is_recorded_as_grok_and_comes_back_w
     match &record.facts.executable {
         Fact::Known(executable) => assert_eq!(
             std::fs::canonicalize(executable).unwrap(),
-            std::fs::canonicalize(bench.tools.join("grok")).unwrap()
+            std::fs::canonicalize(bench.tools.join(bench.program)).unwrap()
         ),
-        Fact::Unreadable => panic!("the detected grok's executable was not read"),
+        Fact::Unreadable => panic!("the detected {program}'s executable was not read"),
     }
     assert_eq!(
         record.facts.parents,
@@ -263,7 +268,7 @@ fn a_grok_started_through_the_paneflow_shim_is_recorded_as_grok_and_comes_back_w
     });
     let candidate = lost
         .resume_candidate
-        .expect("the lost pane offers the detected grok");
+        .expect("the lost pane offers the detected program");
     assert_eq!(candidate.record, id);
     assert_eq!(candidate.blocked, None);
 
@@ -275,7 +280,21 @@ fn a_grok_started_through_the_paneflow_shim_is_recorded_as_grok_and_comes_back_w
         .resume_attempt
         .expect("the restart names its attempt");
     assert_eq!(attempt.outcome, AttemptOutcome::Prepared, "{attempt:?}");
-    let (argv, resumed) = bench.started_grok(&folder);
-    assert_eq!(argv[1..], ["--continue"]);
+    let (argv, resumed) = bench.started(&folder);
+    assert_eq!(argv[1..], *restored);
     kill_process(resumed);
+}
+
+#[test]
+fn a_grok_started_through_the_paneflow_shim_is_recorded_as_grok_and_comes_back_with_continue() {
+    assert_a_shimmed_program_is_detected_and_restored("grok", &["--model", "x"], &["--continue"]);
+}
+
+#[test]
+fn an_opencode_that_sends_no_report_is_detected_through_the_shim_and_comes_back_with_continue() {
+    assert_a_shimmed_program_is_detected_and_restored(
+        "opencode",
+        &["--standalone"],
+        &["--continue"],
+    );
 }
