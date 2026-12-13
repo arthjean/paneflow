@@ -880,19 +880,19 @@ fn the_host_assigns_durable_ids_persists_manifests_and_stops_owned_processes() {
 
     let manifest_path = crate::manifest::manifest_path(home.path(), &session);
     let on_disk = read_manifest(&manifest_path).unwrap();
+    let durable = |manifest: SessionManifest| SessionManifest {
+        name: None,
+        title: None,
+        updated_at_ms: 0,
+        facts: crate::pane_facts::PaneFacts {
+            title_owner: None,
+            ..manifest.facts
+        },
+        ..manifest
+    };
     assert_eq!(
-        SessionManifest {
-            name: None,
-            title: None,
-            updated_at_ms: 0,
-            ..on_disk
-        },
-        SessionManifest {
-            name: None,
-            title: None,
-            updated_at_ms: 0,
-            ..created.manifest.clone()
-        },
+        durable(on_disk),
+        durable(created.manifest.clone()),
         "the manifest on disk carries the same durable identity as the one in memory"
     );
     assert_eq!(host.list(Some(&workspace)).len(), 1);
