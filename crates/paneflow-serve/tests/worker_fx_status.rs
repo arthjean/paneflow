@@ -202,7 +202,8 @@ fn an_fx_row_survives_a_retitle_and_the_end_of_its_records() {
     let mut pane = Pane::open("worker-fx-retitle");
     pane.start_fx();
     pane.type_line("title fx v0.0.19 | repo");
-    pane.wait_for_row("the fx title confirms the runtime", is_fx);
+    pane.type_line("state=idle:app=fx");
+    pane.wait_for_row("the idle report confirms the runtime", is_fx);
 
     pane.type_line("title Fix the parser");
     pane.type_line("state=done:app=fx");
