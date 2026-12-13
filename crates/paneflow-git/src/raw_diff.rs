@@ -130,7 +130,7 @@ pub(crate) fn run_listing(
     let (output, truncated) =
         crate::command::run_keeping_stdout_head(command, remaining(deadline)?, stdout_cap)
             .map_err(|error| format!("{label} failed: {error}"))?;
-    if output.status.success() {
+    if output.status.success() || truncated {
         Ok(Listing {
             stdout: output.stdout,
             truncated,

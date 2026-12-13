@@ -211,6 +211,31 @@ fn submodules_list_like_git_diff_under_every_ignore_setting() {
 }
 
 #[test]
+fn a_listing_cut_at_its_cap_is_a_truncated_head_whatever_git_exits_with() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path();
+    repo(root);
+    let long = "t".repeat(116);
+    let names: Vec<String> = (0..1300).map(|i| format!("{long}{i:04}")).collect();
+    for name in &names {
+        write(root, name, b"a\n");
+    }
+    fixture::commit_all(root, "seed");
+    let past = SystemTime::now() - Duration::from_secs(3600);
+    for name in &names {
+        write(root, name, b"b\n");
+        set_mtime(&root.join(name), past);
+    }
+    let cap = 4096;
+    let listing = diff_stat_listing(root, "HEAD", Instant::now() + DEADLINE, cap)
+        .expect("a listing past its cap is a truncated head, not a failure");
+    assert!(listing.truncated);
+    let records = parse_raw_z(&listing.raw_z, false);
+    assert!(!records.is_empty() && records.len() < names.len());
+    assert!(listing.raw_z.len() as u64 <= cap);
+}
+
+#[test]
 fn the_diff_stat_listing_omits_only_the_unchanged_records_of_dirty_submodules() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let root = tmp.path();
