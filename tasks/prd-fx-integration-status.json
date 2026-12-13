@@ -41,7 +41,7 @@
     {
       "id": "EP-005",
       "title": "Linux validation (final)",
-      "status": "TODO",
+      "status": "BLOCKED",
       "priority": "P0",
       "stories_total": 1,
       "stories_done": 0
@@ -194,7 +194,7 @@
       "id": "US-012",
       "title": "Validate fx on Linux",
       "epic": "EP-005",
-      "status": "TODO",
+      "status": "BLOCKED",
       "priority": "P0",
       "blocked_by": [
         "US-002",
@@ -203,9 +203,10 @@
         "US-009",
         "US-011"
       ],
-      "started_at": null,
+      "started_at": "2026-12-13",
       "completed_at": null,
-      "reviewed_at": null
+      "reviewed_at": null,
+      "blocked_reason": "Check 7 (sessions sidebar lists fx sessions) needs one click on the dock's Agent sessions button in a running Paneflow; no IPC action opens it and the desktop input was held by another agent's session. Checks 1 to 6 and 8 passed or were superseded (Changelog 1.11)."
     },
     {
       "id": "US-013",
