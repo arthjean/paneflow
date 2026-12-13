@@ -134,6 +134,10 @@ impl Bench {
         let mut env: BTreeMap<String, String> = env.into_iter().collect();
         env.insert("HOME".into(), self.home.path().display().to_string());
         env.insert(
+            "PANEFLOW_HOOK_LOG".into(),
+            self.hook_log().display().to_string(),
+        );
+        env.insert(
             "PATH".into(),
             format!(
                 "{}:{}:/usr/bin:/bin",
@@ -180,6 +184,30 @@ impl Bench {
         })
     }
 
+    fn hook_log(&self) -> PathBuf {
+        self.home.path().join("hook.log")
+    }
+
+    fn reported(&self, session: &SessionId) -> Option<Record> {
+        self.screen_until(session, "reported");
+        if cfg!(target_os = "macos") {
+            let log = std::fs::read_to_string(self.hook_log()).unwrap_or_default();
+            assert!(
+                log.contains("the shim's child is not one of the runtime's processes"),
+                "{log}"
+            );
+            assert!(
+                self.summary(session)
+                    .manifest
+                    .program_resume
+                    .records()
+                    .is_empty()
+            );
+            return None;
+        }
+        Some(self.record(session))
+    }
+
     fn runs(&self) -> Vec<String> {
         std::fs::read_to_string(self.work.join("agy.runs"))
             .unwrap_or_default()
@@ -222,7 +250,14 @@ fn an_agy_hook_below_the_shim_records_the_exact_conversation_and_a_script_agy_st
     let mut bench = Bench::new(CONVERSATION, true);
     let session = bench.create();
     bench.type_line(&session, "agy");
-    let record = bench.record(&session);
+    let Some(record) = bench.reported(&session) else {
+        bench.kill_host();
+        bench.start_host();
+        let lost = bench.summary(&session);
+        assert!(!lost.live);
+        assert!(lost.resume_candidate.is_none(), "{lost:?}");
+        return;
+    };
     assert_eq!(record.argv, ["agy", "--conversation", CONVERSATION]);
     assert_eq!(record.owner.pid, bench.agy_pid());
     assert_eq!(record.cwd, bench.work.display().to_string());
@@ -258,18 +293,18 @@ fn an_agy_that_exits_on_its_own_leaves_no_record_to_resume() {
     let mut bench = Bench::new(CONVERSATION, false);
     let session = bench.create();
     bench.type_line(&session, "agy");
-    bench.screen_until(&session, "reported");
-    let record = bench.record(&session);
-    assert_eq!(record.owner.pid, bench.agy_pid());
-    wait_for("the record leaving with its owner", || {
-        let summary = bench.summary(&session);
-        summary
-            .manifest
-            .program_resume
-            .records()
-            .is_empty()
-            .then_some(())
-    });
+    if let Some(record) = bench.reported(&session) {
+        assert_eq!(record.owner.pid, bench.agy_pid());
+        wait_for("the record leaving with its owner", || {
+            let summary = bench.summary(&session);
+            summary
+                .manifest
+                .program_resume
+                .records()
+                .is_empty()
+                .then_some(())
+        });
+    }
     bench.kill_host();
     bench.start_host();
     let lost = bench.summary(&session);
