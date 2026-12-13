@@ -9,10 +9,10 @@
     {
       "id": "EP-001",
       "title": "Grok recognized and resumed on every platform",
-      "status": "DONE",
+      "status": "IN_REVIEW",
       "priority": "P0",
       "stories_total": 2,
-      "stories_done": 2
+      "stories_done": 1
     },
     {
       "id": "EP-002",
@@ -33,10 +33,10 @@
     {
       "id": "EP-005",
       "title": "Linux validation (final)",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "stories_total": 1,
-      "stories_done": 0
+      "stories_done": 1
     },
     {
       "id": "EP-006",
@@ -63,14 +63,14 @@
       "id": "US-002",
       "title": "Resume Grok with --continue after a host loss",
       "epic": "EP-001",
-      "status": "DONE",
+      "status": "IN_REVIEW",
       "priority": "P0",
       "blocked_by": [
         "US-001"
       ],
       "started_at": "2026-12-10",
-      "completed_at": "2026-12-10",
-      "reviewed_at": "2026-12-10"
+      "completed_at": null,
+      "reviewed_at": null
     },
     {
       "id": "US-003",
@@ -137,7 +137,7 @@
       "id": "US-013",
       "title": "Validate released Grok on Linux",
       "epic": "EP-005",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [
         "US-002",
@@ -146,9 +146,9 @@
         "US-006",
         "US-007"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-13",
+      "completed_at": "2026-12-13",
+      "reviewed_at": "2026-12-13"
     },
     {
       "id": "US-015",
