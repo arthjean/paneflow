@@ -20,6 +20,7 @@ pub const VIEWPORT_SCAN_INTERVAL: Duration = Duration::from_millis(500);
 const VIEWPORT_SCAN_BUDGET: Duration = Duration::from_millis(250);
 const OBSERVATION_SETTLE: Duration = Duration::from_millis(1_500);
 pub const FACTS_REFRESH: Duration = Duration::from_secs(1);
+pub const FACTS_READS_AFTER_ACTIVITY: u8 = 5;
 
 #[derive(Debug, Default)]
 pub struct ViewportTracker {
@@ -34,6 +35,7 @@ pub struct ViewportTracker {
     terminal_signals: Option<[Option<u64>; 3]>,
     observation_settles_at: Option<Instant>,
     facts_read_at: Option<Instant>,
+    facts_reads_owed: u8,
     detected_commands: Vec<(u32, u64)>,
 }
 
@@ -75,6 +77,9 @@ impl ViewportTracker {
     pub fn terminal_signals_changed(&mut self, signals: [Option<u64>; 3]) -> bool {
         let changed = self.terminal_signals.is_some_and(|held| held != signals);
         self.terminal_signals = Some(signals);
+        if changed {
+            self.facts_reads_owed = FACTS_READS_AFTER_ACTIVITY;
+        }
         changed
     }
 
@@ -122,12 +127,14 @@ impl ViewportTracker {
     }
 
     pub fn facts_refresh_due(&self, now: Instant) -> bool {
-        self.facts_read_at
-            .is_none_or(|read_at| now.saturating_duration_since(read_at) >= FACTS_REFRESH)
+        self.facts_read_at.is_none_or(|read_at| {
+            self.facts_reads_owed > 0 && now.saturating_duration_since(read_at) >= FACTS_REFRESH
+        })
     }
 
     pub fn record_facts_read(&mut self, now: Instant) {
         self.facts_read_at = Some(now);
+        self.facts_reads_owed = self.facts_reads_owed.saturating_sub(1);
     }
 
     pub fn schedule_observation_settle(&mut self, output_moved: bool, now: Instant) {
@@ -532,18 +539,33 @@ mod tests {
     }
 
     #[test]
-    fn facts_are_read_again_a_second_after_the_last_read_even_without_output() {
+    fn an_idle_pane_is_read_once_and_activity_brings_a_read_each_second_for_a_while() {
         let mut tracker = ViewportTracker::default();
-        let read = Instant::now();
+        let signals = [Some(1), None, None];
+        assert!(!tracker.terminal_signals_changed(signals));
+        let mut now = Instant::now();
+        assert!(tracker.facts_refresh_due(now), "a new pane is read at once");
+        tracker.record_facts_read(now);
+        now += FACTS_REFRESH * 10;
         assert!(
-            tracker.facts_refresh_due(read),
-            "a new pane is read at once"
+            !tracker.facts_refresh_due(now),
+            "a pane without output or input is not read again"
         );
 
-        tracker.record_facts_read(read);
-
-        assert!(!tracker.facts_refresh_due(read + FACTS_REFRESH / 2));
-        assert!(tracker.facts_refresh_due(read + FACTS_REFRESH));
+        assert!(tracker.terminal_signals_changed([Some(1), None, Some(2)]));
+        for read in 0..FACTS_READS_AFTER_ACTIVITY {
+            assert!(tracker.facts_refresh_due(now), "read {read} after a key");
+            tracker.record_facts_read(now);
+            assert!(
+                !tracker.facts_refresh_due(now + FACTS_REFRESH / 2),
+                "the read after read {read} waits a second"
+            );
+            now += FACTS_REFRESH;
+        }
+        assert!(
+            !tracker.facts_refresh_due(now + FACTS_REFRESH * 10),
+            "reads stop once the pane is idle again"
+        );
     }
 
     #[test]
