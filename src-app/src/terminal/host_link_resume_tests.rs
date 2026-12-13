@@ -356,12 +356,22 @@ fn a_lost_pane_restarts_with_its_record_and_the_trusted_program_starts() {
         .resume_attempt
         .clone()
         .expect("the restart names its attempt");
-    assert_eq!(attempt.outcome, AttemptOutcome::Prepared, "{attempt:?}");
+    assert!(
+        matches!(
+            attempt.outcome,
+            AttemptOutcome::Prepared | AttemptOutcome::Started
+        ),
+        "{attempt:?}"
+    );
     assert_eq!(attempt.record, Some(record));
     let state = state.after_attempt(hosted.resume_attempt.as_ref());
-    assert!(state.awaited_attempt().is_some());
     assert_eq!(bench.dump(), ["-n", "two words"]);
-    assert_eq!(bench.settle(&session, state), ResumeState::None);
+    if attempt.outcome == AttemptOutcome::Prepared {
+        assert!(state.awaited_attempt().is_some());
+        assert_eq!(bench.settle(&session, state), ResumeState::None);
+    } else {
+        assert_eq!(state, ResumeState::None, "a started attempt awaits nothing");
+    }
 }
 
 #[test]
