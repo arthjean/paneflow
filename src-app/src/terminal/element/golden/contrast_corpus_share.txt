@@ -27,7 +27,7 @@ lsd-la.ansi Pewter Light: cells=313 indexed=272 lc45=313 lc60=187 xterm_lc45=158
 lsd-la.ansi Radar: cells=313 indexed=272 lc45=170 lc60=155 xterm_lc45=250 xterm_lc60=196 acc_lc45=313 acc_lc60=313 acc_indexed_lc60=272
 lsd-la.ansi Reef: cells=313 indexed=272 lc45=166 lc60=127 xterm_lc45=250 xterm_lc60=188 acc_lc45=313 acc_lc60=305 acc_indexed_lc60=272
 lsd-la.ansi Sage: cells=313 indexed=272 lc45=170 lc60=140 xterm_lc45=250 xterm_lc60=196 acc_lc45=313 acc_lc60=313 acc_indexed_lc60=272
-lsd-la.ansi Squall: cells=313 indexed=272 lc45=261 lc60=155 xterm_lc45=196 xterm_lc60=196 acc_lc45=313 acc_lc60=270 acc_indexed_lc60=229
+lsd-la.ansi Squall: cells=313 indexed=272 lc45=261 lc60=155 xterm_lc45=196 xterm_lc60=196 acc_lc45=313 acc_lc60=302 acc_indexed_lc60=261
 lsd-la.ansi Tidepool: cells=313 indexed=272 lc45=166 lc60=127 xterm_lc45=250 xterm_lc60=188 acc_lc45=313 acc_lc60=305 acc_indexed_lc60=272
 lsd-la.ansi Vellum: cells=313 indexed=272 lc45=313 lc60=254 xterm_lc45=158 xterm_lc60=104 acc_lc45=313 acc_lc60=313 acc_indexed_lc60=272
 lsd-la.ansi Wisteria: cells=313 indexed=272 lc45=304 lc60=158 xterm_lc45=158 xterm_lc60=53 acc_lc45=313 acc_lc60=305 acc_indexed_lc60=272
@@ -126,7 +126,7 @@ agent-cli.ansi Pewter Light: cells=350 indexed=0 lc45=91 lc60=14 xterm_lc45=91 x
 agent-cli.ansi Radar: cells=350 indexed=0 lc45=259 lc60=103 xterm_lc45=259 xterm_lc60=103 acc_lc45=350 acc_lc60=350 acc_indexed_lc60=0
 agent-cli.ansi Reef: cells=350 indexed=0 lc45=259 lc60=103 xterm_lc45=259 xterm_lc60=103 acc_lc45=350 acc_lc60=350 acc_indexed_lc60=0
 agent-cli.ansi Sage: cells=350 indexed=0 lc45=259 lc60=103 xterm_lc45=259 xterm_lc60=103 acc_lc45=350 acc_lc60=350 acc_indexed_lc60=0
-agent-cli.ansi Squall: cells=350 indexed=0 lc45=259 lc60=103 xterm_lc45=259 xterm_lc60=103 acc_lc45=350 acc_lc60=330 acc_indexed_lc60=0
+agent-cli.ansi Squall: cells=350 indexed=0 lc45=259 lc60=103 xterm_lc45=259 xterm_lc60=103 acc_lc45=350 acc_lc60=333 acc_indexed_lc60=0
 agent-cli.ansi Tidepool: cells=350 indexed=0 lc45=259 lc60=103 xterm_lc45=259 xterm_lc60=103 acc_lc45=350 acc_lc60=350 acc_indexed_lc60=0
 agent-cli.ansi Vellum: cells=350 indexed=0 lc45=186 lc60=74 xterm_lc45=186 xterm_lc60=74 acc_lc45=350 acc_lc60=350 acc_indexed_lc60=0
 agent-cli.ansi Wisteria: cells=350 indexed=0 lc45=91 lc60=14 xterm_lc45=91 xterm_lc60=14 acc_lc45=350 acc_lc60=350 acc_indexed_lc60=0

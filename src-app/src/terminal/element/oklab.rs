@@ -20,11 +20,11 @@ const GAMUT_SEARCH_STEPS: usize = 18;
 
 impl Oklab {
     pub(super) fn to_oklch(self) -> Oklch {
-        let chroma = self.a.hypot(self.b);
+        let chroma = libm::hypotf(self.a, self.b);
         let hue = if chroma <= ACHROMATIC_CHROMA {
             0.0
         } else {
-            let degrees = self.b.atan2(self.a).to_degrees();
+            let degrees = libm::atan2f(self.b, self.a).to_degrees();
             if degrees < 0.0 {
                 degrees + 360.0
             } else {
@@ -51,8 +51,8 @@ impl Oklch {
         let radians = self.h.to_radians();
         Oklab {
             l: self.l,
-            a: self.c * radians.cos(),
-            b: self.c * radians.sin(),
+            a: self.c * libm::cosf(radians),
+            b: self.c * libm::sinf(radians),
         }
     }
 }
@@ -62,7 +62,7 @@ fn srgb_channel_to_linear(value: f32) -> f32 {
     if value <= 0.040_449_936 {
         value / 12.92
     } else {
-        ((value + 0.055) / 1.055).powf(2.4)
+        libm::powf((value + 0.055) / 1.055, 2.4)
     }
 }
 
@@ -70,7 +70,7 @@ fn linear_channel_to_srgb(value: f32) -> f32 {
     if value <= 0.003_130_8 {
         value * 12.92
     } else {
-        1.055 * value.powf(1.0 / 2.4) - 0.055
+        1.055 * libm::powf(value, 1.0 / 2.4) - 0.055
     }
 }
 
@@ -79,9 +79,9 @@ fn linear_srgb_to_oklab(r: f32, g: f32, b: f32) -> Oklab {
     let medium = 0.211_903_5 * r + 0.680_699_5 * g + 0.107_396_96 * b;
     let short = 0.088_302_46 * r + 0.281_718_85 * g + 0.629_978_7 * b;
 
-    let long = long.cbrt();
-    let medium = medium.cbrt();
-    let short = short.cbrt();
+    let long = libm::cbrtf(long);
+    let medium = libm::cbrtf(medium);
+    let short = libm::cbrtf(short);
 
     Oklab {
         l: 0.210_454_26 * long + 0.793_617_8 * medium - 0.004_072_047 * short,

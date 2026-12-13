@@ -111,7 +111,7 @@ Dune idx 36: dist 0.047 chroma 0.0475 -> 0.0475 hue_drift 0.00
 Dune idx 40: dist 0.102 chroma 0.0927 -> 0.0927 hue_drift 0.00
 Dune idx 44: dist 0.060 chroma 0.0726 -> 0.0726 hue_drift 0.00
 Dune idx 124: dist 0.107 chroma 0.0919 -> 0.0919 hue_drift 0.00
-Dune idx 172: dist 0.118 chroma 0.1006 -> 0.1006 hue_drift 0.00
+Dune idx 172: dist 0.119 chroma 0.1006 -> 0.1006 hue_drift 0.00
 Dune idx 187: dist 0.090 chroma 0.0265 -> 0.0265 hue_drift 0.00
 Dune idx 192: dist 0.096 chroma 0.0601 -> 0.0601 hue_drift 0.00
 Dune idx 216: dist 0.106 chroma 0.0745 -> 0.0745 hue_drift 0.00

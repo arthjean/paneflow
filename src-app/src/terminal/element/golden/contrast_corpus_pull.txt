@@ -294,10 +294,10 @@ Squall rgb(59,130,246): ratio 0.59 pulled true dist 0.000
 Squall rgb(99,102,241): ratio 0.53 pulled true dist 0.000
 Squall rgb(139,92,246): ratio 0.53 pulled true dist 0.000
 Squall rgb(148,163,184): ratio 1.00 pulled false dist 0.089
-Squall rgb(217,119,87): ratio 0.94 pulled false dist 0.079
+Squall rgb(217,119,87): ratio 0.94 pulled true dist 0.079
 Squall rgb(226,232,240): ratio 1.00 pulled false dist 0.038
 Squall rgb(239,68,68): ratio 0.57 pulled true dist 0.076
-Squall rgb(245,158,11): ratio 1.00 pulled true dist 0.137
+Squall rgb(245,158,11): ratio 1.00 pulled false dist 0.137
 Tidepool rgb(16,185,129): ratio 1.00 pulled false dist 0.067
 Tidepool rgb(34,197,94): ratio 1.00 pulled false dist 0.115
 Tidepool rgb(59,130,246): ratio 0.64 pulled false dist 0.068

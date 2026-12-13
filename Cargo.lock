@@ -4490,6 +4490,7 @@ dependencies = [
  "interprocess",
  "jiff",
  "libc",
+ "libm",
  "libproc",
  "log",
  "memchr",

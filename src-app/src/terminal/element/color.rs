@@ -44,9 +44,9 @@ const APCA: ApcaConstants = ApcaConstants {
 
 fn srgb_to_y(color: Hsla) -> f32 {
     let rgba = Rgba::from(color);
-    let r_linear = rgba.r.powf(APCA.main_trc);
-    let g_linear = rgba.g.powf(APCA.main_trc);
-    let b_linear = rgba.b.powf(APCA.main_trc);
+    let r_linear = libm::powf(rgba.r, APCA.main_trc);
+    let g_linear = libm::powf(rgba.g, APCA.main_trc);
+    let b_linear = libm::powf(rgba.b, APCA.main_trc);
     APCA.s_rco * r_linear + APCA.s_gco * g_linear + APCA.s_bco * b_linear
 }
 
@@ -57,12 +57,12 @@ pub(crate) fn apca_contrast(text: Hsla, bg: Hsla) -> f32 {
     let text_y = if text_y > APCA.blk_thrs {
         text_y
     } else {
-        text_y + (APCA.blk_thrs - text_y).powf(APCA.blk_clmp)
+        text_y + libm::powf(APCA.blk_thrs - text_y, APCA.blk_clmp)
     };
     let bg_y = if bg_y > APCA.blk_thrs {
         bg_y
     } else {
-        bg_y + (APCA.blk_thrs - bg_y).powf(APCA.blk_clmp)
+        bg_y + libm::powf(APCA.blk_thrs - bg_y, APCA.blk_clmp)
     };
 
     if (bg_y - text_y).abs() < APCA.delta_y_min {
@@ -70,10 +70,11 @@ pub(crate) fn apca_contrast(text: Hsla, bg: Hsla) -> f32 {
     }
 
     let (sapc, offset) = if bg_y > text_y {
-        let s = (bg_y.powf(APCA.norm_bg) - text_y.powf(APCA.norm_txt)) * APCA.scale_bow;
+        let s =
+            (libm::powf(bg_y, APCA.norm_bg) - libm::powf(text_y, APCA.norm_txt)) * APCA.scale_bow;
         (s, APCA.lo_bow_offset)
     } else {
-        let s = (bg_y.powf(APCA.rev_bg) - text_y.powf(APCA.rev_txt)) * APCA.scale_wob;
+        let s = (libm::powf(bg_y, APCA.rev_bg) - libm::powf(text_y, APCA.rev_txt)) * APCA.scale_wob;
         (s, -APCA.lo_wob_offset)
     };
 

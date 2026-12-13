@@ -137,6 +137,8 @@ dirs.workspace = true
 rust-embed = { version = "8.11", features = ["include-exclude", "deterministic-timestamps"] }
 smol = "2.0"
 libc = "0.2"
+# Pure Rust math for the contrast correction, so every platform computes the same colors.
+libm = "0.2.16"
 regex = "1"
 ctrlc.workspace = true
 open = "5"
