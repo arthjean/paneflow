@@ -1303,9 +1303,15 @@ fn a_fake_goose_that_sent_clear_comes_back_as_a_plain_shell_after_a_killed_host(
     let session = bench.create("/bin/bash", &[]);
     report_through_the_fake_goose(&bench, &session, &bench.work, " await clear");
     bench.type_line(&session, "");
-    bench.summary_until(&session, "the clear removing the goose record", |summary| {
-        summary.manifest.program_resume.is_empty()
-    });
+    let manifest = manifest_path(bench.home.path(), &session);
+    wait_for(
+        "the clear removing the goose record from the manifest",
+        || {
+            read_manifest(&manifest)
+                .ok()
+                .filter(|manifest| manifest.program_resume.is_empty())
+        },
+    );
 
     bench.kill_host();
     bench.start_host();
