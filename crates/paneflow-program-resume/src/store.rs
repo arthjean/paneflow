@@ -447,6 +447,34 @@ impl RecordStore {
         true
     }
 
+    #[must_use]
+    pub fn hand_to_child(
+        &mut self,
+        id: RecordId,
+        child: ProcessStamp,
+        admission: Admission,
+    ) -> bool {
+        if admission.started_at != child.started_at
+            || self.records.iter().any(|record| record.owner == child)
+        {
+            return false;
+        }
+        let Some(index) = self.records.iter().position(|record| {
+            record.id == id && admission.ancestors.first() == Some(&record.owner)
+        }) else {
+            return false;
+        };
+        let revision = self.take_revision();
+        let record = &mut self.records[index];
+        record.owner = child;
+        record.ancestors = admission.ancestors;
+        record.facts = admission.facts;
+        record.user = admission.user;
+        record.exited_at_ms = None;
+        record.revision = revision;
+        true
+    }
+
     pub fn resume_input(&self) -> Option<ResumeInput> {
         self.candidate().map(Record::resume_input)
     }
@@ -953,6 +981,54 @@ mod tests {
         let restored: RecordStore = serde_json::from_str(&saved).expect("the store reads back");
         assert_eq!(restored.records()[0].exited_at_ms, None);
         assert!(!restored.clone().remove_exited(u64::MAX));
+    }
+
+    #[test]
+    fn a_record_handed_from_a_restarted_shim_to_its_child_stays_the_one_candidate() {
+        let mut store = RecordStore::new();
+        assert!(detect(&mut store, 4242, &["opencode"]));
+        let id = store.records()[0].id;
+        store
+            .begin_attempt(id, attempt_id(1))
+            .expect("the record exists");
+        store
+            .attempt_started(
+                &attempt_id(1),
+                stamp(5000),
+                vec![stamp(100)],
+                OwnerFacts::default(),
+                Fact::Unreadable,
+            )
+            .expect("the attempt is prepared");
+        let child = admission(stamp(5001).started_at, vec![stamp(5000), stamp(100)]);
+        assert!(!store.hand_to_child(id, stamp(5002), child.clone()));
+        assert!(
+            !store.hand_to_child(
+                id,
+                stamp(5001),
+                admission(stamp(5001).started_at, vec![stamp(100)])
+            ),
+            "only a direct child of the record's owner takes it over"
+        );
+        assert!(store.hand_to_child(id, stamp(5001), child.clone()));
+        assert_eq!(store.records().len(), 1);
+        let record = &store.records()[0];
+        assert_eq!(record.id, id);
+        assert_eq!(record.owner, stamp(5001));
+        assert_eq!(record.ancestors, [stamp(5000), stamp(100)]);
+        assert_eq!(record.argv, ["opencode"]);
+        assert!(!record.settled(), "the attempt stays unsettled");
+        assert!(!store.hand_to_child(id, stamp(5001), child));
+        assert!(
+            !store.detect(
+                stamp(5001),
+                vec!["opencode".to_owned(), "--continue".to_owned()],
+                admission(stamp(5001).started_at, vec![stamp(5000), stamp(100)]),
+                NOW_MS,
+            ),
+            "the child is not recorded a second time"
+        );
+        assert_eq!(store.candidate().map(|record| record.id), Some(id));
     }
 
     #[test]

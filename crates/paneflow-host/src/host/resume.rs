@@ -214,12 +214,34 @@ impl SessionHost {
             Some(target.generation),
             WriteClass::Critical,
             |record| {
-                changed = record.program_resume.detect(
-                    owner,
-                    command.argv.clone(),
-                    admission.clone(),
-                    now_ms(),
-                );
+                let shimmed = admission
+                    .ancestors
+                    .first()
+                    .filter(|_| {
+                        matches!(
+                            &admission.facts.parents,
+                            Fact::Known(parents) if parents.first() == Some(&ParentKind::Paneflow)
+                        )
+                    })
+                    .and_then(|parent| {
+                        record
+                            .program_resume
+                            .records()
+                            .iter()
+                            .find(|held| held.owner == *parent)
+                            .map(|held| held.id)
+                    });
+                changed = match shimmed {
+                    Some(id) => record
+                        .program_resume
+                        .hand_to_child(id, owner, admission.clone()),
+                    None => record.program_resume.detect(
+                        owner,
+                        command.argv.clone(),
+                        admission.clone(),
+                        now_ms(),
+                    ),
+                };
                 if changed {
                     program_resume::fit_store_budget(&mut record.program_resume);
                 }

@@ -80,6 +80,7 @@ notes are available on the [GitHub Releases](https://github.com/arthjean/paneflo
 
 ### Fixed
 
+- **A Grok or OpenCode pane resumed with `--continue` comes back after a second host loss too.** The resumed command starts through Paneflow's shim, which runs the agent as its child, and the resume record stayed with the shim. After the next host loss the pane reopened as a plain shell. The record now passes to the agent the shim starts, so the pane runs `--continue` again.
 - **OpenCode 2 names tabs again.** Paneflow ran `opencode run --pure --dir`, which OpenCode 2 rejects, so tabs named by OpenCode kept their title. It now runs `opencode run --archived` from a scratch folder, which keeps the naming session out of OpenCode's session lists, and keeps the former command for an OpenCode 1 install.
 - **An fx pane keeps its agent row after fx renames the session, and a resumed fx session gets one.** Paneflow confirmed fx only while its title started with `fx v`, so the row vanished once fx titled the session and never appeared for `fx -c`. It now also confirms fx from the `app=fx` of its OSC 7501 reports (fx 0.0.14 and later) and keeps the confirmation until that fx process exits. The JSON viewer named `fx` is still not an agent.
 

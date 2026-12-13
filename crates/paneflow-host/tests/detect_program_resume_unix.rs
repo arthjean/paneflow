@@ -9,7 +9,7 @@ use paneflow_host::host::{AttemptOutcome, ResumeRequest};
 use paneflow_host::manifest::{manifest_path, read_manifest};
 use paneflow_host::{ClientHello, CreateSession, HostClient, SessionId, SessionSummary};
 use paneflow_program_resume::rules::{Fact, ParentKind};
-use paneflow_program_resume::{Record, RecordSource};
+use paneflow_program_resume::{Record, RecordId, RecordSource};
 
 const OUTCOME_DEADLINE: Duration = Duration::from_secs(60);
 
@@ -257,32 +257,74 @@ fn assert_a_shimmed_program_is_detected_and_restored(
     );
     let id = record.id;
 
+    let (chosen, resumed) = lose_and_restore(&mut bench, &session, &folder, pid, restored);
+    assert_eq!(chosen, id);
+    let records = bench.detected_on_disk(&session, resumed);
+    assert_eq!(
+        records.len(),
+        1,
+        "the restarted shim hands its record to the program it starts: {records:?}"
+    );
+    assert_eq!(records[0].id, id);
+    match &records[0].facts.executable {
+        Fact::Known(executable) => assert_eq!(
+            std::fs::canonicalize(executable).unwrap(),
+            std::fs::canonicalize(bench.tools.join(bench.program)).unwrap()
+        ),
+        Fact::Unreadable => panic!("the resumed {program}'s executable was not read"),
+    }
+
+    bench.type_line(&session, "typed after the resume");
+    let manifest = manifest_path(bench.home.path(), &session);
+    wait_for("the typed line settling the resume attempt", || {
+        let records = read_manifest(&manifest)
+            .ok()?
+            .program_resume
+            .records()
+            .to_vec();
+        records
+            .iter()
+            .any(|record| record.owner.pid == resumed && record.settled())
+            .then_some(())
+    });
+
+    let (_, again) = lose_and_restore(&mut bench, &session, &folder, resumed, restored);
+    kill_process(again);
+}
+
+fn lose_and_restore(
+    bench: &mut Bench,
+    session: &SessionId,
+    folder: &Path,
+    running: u32,
+    restored: &[&str],
+) -> (RecordId, u32) {
     bench.kill_host();
-    kill_process(pid);
+    kill_process(running);
     for name in ["argv.dump", "argv.pid"] {
         let _ = std::fs::remove_file(folder.join(name));
     }
     bench.start_host();
-    let lost = bench.summary_until(&session, "the host noticing the lost pane", |summary| {
+    let lost = bench.summary_until(session, "the host noticing the lost pane", |summary| {
         !summary.live && !summary.pending_launch
     });
     let candidate = lost
         .resume_candidate
         .expect("the lost pane offers the detected program");
-    assert_eq!(candidate.record, id);
-    assert_eq!(candidate.blocked, None);
+    assert_eq!(candidate.blocked, None, "{candidate:?}");
+    let id = candidate.record;
 
     let restarted = bench
         .client()
-        .restart_resuming(&session, None, &ResumeRequest { record: Some(id) })
+        .restart_resuming(session, None, &ResumeRequest { record: Some(id) })
         .unwrap();
     let attempt = restarted
         .resume_attempt
         .expect("the restart names its attempt");
     assert_eq!(attempt.outcome, AttemptOutcome::Prepared, "{attempt:?}");
-    let (argv, resumed) = bench.started(&folder);
+    let (argv, resumed) = bench.started(folder);
     assert_eq!(argv[1..], *restored);
-    kill_process(resumed);
+    (id, resumed)
 }
 
 #[test]
