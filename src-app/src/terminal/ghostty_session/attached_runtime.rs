@@ -909,15 +909,17 @@ fn finish_host_link(link: &HostLinkShared, mailbox: &RuntimeMailbox, end: HostLi
     mailbox.send_eof();
 }
 
-fn end_from_host(client: &mut HostClient, attachment: &HostAttachment) -> HostLinkEnd {
+fn end_from_host(client: &mut HostClient, attachment: &HostAttachment) -> Option<HostLinkEnd> {
     let owner = client.identity().host_instance.clone();
-    match client.inspect(&attachment.session) {
+    Some(match client.inspect(&attachment.session) {
         Ok(summary) => {
             let generation = summary.manifest.generation;
             let candidate = summary.resume_candidate.clone();
             if generation != attachment.generation {
-                return HostLinkEnd::from_reconnection(summary.reconnection(&owner), generation)
-                    .with_resume_candidate(candidate);
+                return Some(
+                    HostLinkEnd::from_reconnection(summary.reconnection(&owner), generation)
+                        .with_resume_candidate(candidate),
+                );
             }
             match summary.reconnection(&owner) {
                 paneflow_host::SessionReconnection::Live
@@ -931,10 +933,11 @@ fn end_from_host(client: &mut HostClient, attachment: &HostAttachment) -> HostLi
         Err(error) if error.code() == Some(paneflow_host::protocol::ERR_SESSION_NOT_FOUND) => {
             HostLinkEnd::missing()
         }
+        Err(error) if error.is_connection_loss() => return None,
         Err(error) => HostLinkEnd::attach_refused(format!(
             "The local host could not report the session state: {error}"
         )),
-    }
+    })
 }
 
 fn follow_host_output(
@@ -979,8 +982,16 @@ fn follow_host_output(
             }
         };
         if client.identity().host_instance != attachment.host_instance {
-            finish_host_link(&link, &mailbox, end_from_host(&mut client, &attachment));
-            return;
+            if let Some(end) = end_from_host(&mut client, &attachment) {
+                finish_host_link(&link, &mailbox, end);
+                return;
+            }
+            lose_link(&mut reconnecting);
+            need_checkpoint = true;
+            if !backoff.wait(&link) {
+                return;
+            }
+            continue;
         }
         if need_checkpoint {
             match client.attach(&attachment.session, Some(attachment.generation)) {
@@ -997,9 +1008,16 @@ fn follow_host_output(
                     }
                 }
                 Err(error) if error.is_session_gone() => {
-                    let end = end_from_host(&mut client, &attachment);
-                    finish_host_link(&link, &mailbox, end);
-                    return;
+                    if let Some(end) = end_from_host(&mut client, &attachment) {
+                        finish_host_link(&link, &mailbox, end);
+                        return;
+                    }
+                    lose_link(&mut reconnecting);
+                    need_checkpoint = true;
+                    if !backoff.wait(&link) {
+                        return;
+                    }
+                    continue;
                 }
                 Err(error) if error.is_connection_loss() || error.is_capacity_refusal() => {
                     lose_link(&mut reconnecting);
@@ -1062,9 +1080,16 @@ fn follow_host_output(
                 return;
             }
             Ok(end) if !end.live => {
-                let end = end_from_host(&mut client, &attachment);
-                finish_host_link(&link, &mailbox, end);
-                return;
+                if let Some(end) = end_from_host(&mut client, &attachment) {
+                    finish_host_link(&link, &mailbox, end);
+                    return;
+                }
+                lose_link(&mut reconnecting);
+                need_checkpoint = true;
+                if !backoff.wait(&link) {
+                    return;
+                }
+                continue;
             }
             Ok(_) => {
                 lose_link(&mut reconnecting);
@@ -1077,9 +1102,16 @@ fn follow_host_output(
                 need_checkpoint = true;
             }
             Err(error) if error.is_session_gone() => {
-                let end = end_from_host(&mut client, &attachment);
-                finish_host_link(&link, &mailbox, end);
-                return;
+                if let Some(end) = end_from_host(&mut client, &attachment) {
+                    finish_host_link(&link, &mailbox, end);
+                    return;
+                }
+                lose_link(&mut reconnecting);
+                need_checkpoint = true;
+                if !backoff.wait(&link) {
+                    return;
+                }
+                continue;
             }
             Err(_) => {
                 lose_link(&mut reconnecting);

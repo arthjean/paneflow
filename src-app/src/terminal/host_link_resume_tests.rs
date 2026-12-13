@@ -240,7 +240,7 @@ impl Bench {
         ) else {
             panic!("a session of the lost host ends its restored pane");
         };
-        assert!(end.kind.lost_by_the_host(), "{:?}", end.kind);
+        assert!(end.kind.lost_by_the_host(), "{end:?}");
         let state = restore_state(*policy, &end);
         (end, state)
     }
@@ -404,7 +404,7 @@ fn a_pane_following_its_host_when_the_host_dies_ends_with_its_record_to_resume()
         }
         None
     });
-    assert!(end.kind.lost_by_the_host(), "{:?}", end.kind);
+    assert!(end.kind.lost_by_the_host(), "{end:?}");
     assert_eq!(
         end.resume_candidate().map(|candidate| candidate.record),
         Some(record),
