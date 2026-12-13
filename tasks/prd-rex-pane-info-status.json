@@ -49,7 +49,7 @@
     {
       "id": "EP-006",
       "title": "Documentation, Linux check and CI",
-      "status": "TODO",
+      "status": "BLOCKED",
       "priority": "P0",
       "stories_total": 4,
       "stories_done": 0
@@ -332,7 +332,7 @@
       "id": "US-022",
       "title": "Live check on Fedora",
       "epic": "EP-006",
-      "status": "BLOCKED",
+      "status": "IN_REVIEW",
       "priority": "P1",
       "blocked_by": [
         "US-009",
