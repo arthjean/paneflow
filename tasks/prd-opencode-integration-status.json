@@ -33,7 +33,7 @@
     {
       "id": "EP-004",
       "title": "Linux validation (final)",
-      "status": "TODO",
+      "status": "IN_PROGRESS",
       "priority": "P0",
       "stories_total": 1,
       "stories_done": 0
@@ -211,7 +211,7 @@
       "id": "US-014",
       "title": "Validate OpenCode on Linux",
       "epic": "EP-004",
-      "status": "TODO",
+      "status": "IN_PROGRESS",
       "priority": "P0",
       "blocked_by": [
         "US-003",
@@ -220,7 +220,7 @@
         "US-008",
         "US-013"
       ],
-      "started_at": null,
+      "started_at": "2026-12-13",
       "completed_at": null,
       "reviewed_at": null
     },
