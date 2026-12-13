@@ -357,6 +357,16 @@ const ROUND_BADGES: &[(&str, &str)] = &[
         "icons/tiles/hermes-dark.svg",
         "icons/tiles/round/hermes-dark.svg",
     ),
+    ("icons/tiles/goose.svg", "icons/tiles/round/goose.svg"),
+    (
+        "icons/tiles/goose-dark.svg",
+        "icons/tiles/round/goose-dark.svg",
+    ),
+    ("icons/tiles/vibe.svg", "icons/tiles/round/vibe.svg"),
+    (
+        "icons/tiles/vibe-dark.svg",
+        "icons/tiles/round/vibe-dark.svg",
+    ),
 ];
 const ROUND_DRAWN_BADGES: &[(&str, &str, &str)] = &[
     (
