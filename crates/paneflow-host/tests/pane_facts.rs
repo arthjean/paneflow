@@ -6,7 +6,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use paneflow_host::manifest::{manifest_path, read_manifest};
 use paneflow_host::pane_facts::{PaneFacts, ProgramRecord};
-use paneflow_host::{CreateSession, SessionGeneration, SessionHost, SessionId};
+use paneflow_host::{CreateSession, SessionGeneration, SessionHost, SessionId, SessionManifest};
 
 const OUTCOME_DEADLINE: Duration = Duration::from_secs(30);
 
@@ -108,6 +108,27 @@ impl Bench {
             .and_then(|summary| summary.manifest.title)
     }
 
+    fn wait_manifest(
+        &self,
+        session: &SessionId,
+        what: &str,
+        probe: impl Fn(&SessionManifest) -> bool,
+    ) -> SessionManifest {
+        let path = manifest_path(self.home.path(), session);
+        let deadline = Instant::now() + OUTCOME_DEADLINE;
+        loop {
+            let manifest = read_manifest(&path).ok();
+            if let Some(manifest) = manifest.filter(|manifest| probe(manifest)) {
+                return manifest;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "{what} never reached the manifest on disk"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     fn wait_facts<T>(
         &self,
         session: &SessionId,
@@ -195,7 +216,9 @@ fn a_title_is_reported_with_the_program_that_set_it_and_survives_a_desktop_reatt
     assert_eq!(bench.title(&session).as_deref(), Some("Claude is thinking"));
     assert_eq!(stem(&owner.name), "claude");
     assert_eq!(owner.pid, leader);
-    let on_disk = read_manifest(&manifest_path(bench.home.path(), &session)).unwrap();
+    let on_disk = bench.wait_manifest(&session, "the title", |manifest| {
+        manifest.title.is_some() && manifest.facts.title_owner.is_some()
+    });
     assert_eq!(on_disk.title.as_deref(), Some("Claude is thinking"));
     assert_eq!(on_disk.facts.title_owner, Some(owner.clone()));
     let reattached = bench
@@ -466,7 +489,9 @@ fn a_program_exit_releases_working_and_blocked_and_keeps_idle_done_and_error() {
             .collect::<Vec<_>>(),
         ["idle", "done", "error"]
     );
-    let on_disk = read_manifest(&manifest_path(bench.home.path(), &session)).unwrap();
+    let on_disk = bench.wait_manifest(&session, "the exit's expiry", |manifest| {
+        manifest.facts.program_records.len() == 3
+    });
     assert_eq!(record_ids(&on_disk.facts.program_records), ["c", "d", "e"]);
     bench.stop(&session);
 }
