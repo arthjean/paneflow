@@ -102,8 +102,18 @@ fn every_layout_pin_holds_in_an_isolated_home() {
     );
 }
 
+pub(super) fn draw_the_window_controls_in_the_app() -> bool {
+    #[cfg(target_os = "linux")]
+    crate::window_chrome::csd::override_decorations_for_test(Some(gpui::Decorations::Client {
+        tiling: gpui::Tiling::tiled(),
+    }));
+    !cfg!(target_os = "macos")
+}
+
 pub(super) fn forget_the_previous_pin() {
     assert_isolated_home();
+    #[cfg(target_os = "linux")]
+    crate::window_chrome::csd::override_decorations_for_test(None);
     let deadline = Instant::now() + Duration::from_secs(60);
     while crate::app::session::session_writes_in_flight() > 0 {
         assert!(

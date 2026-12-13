@@ -1,6 +1,6 @@
 use gpui::{AppContext as _, Entity, TestAppContext, VisualTestContext, point, px};
 
-use super::forget_the_previous_pin;
+use super::{draw_the_window_controls_in_the_app, forget_the_previous_pin};
 use crate::app::bootstrap::Startup;
 use crate::app::fake_host::FakeHost;
 use crate::terminal::TerminalView;
@@ -234,6 +234,7 @@ fn pin_rounded_panes_rise_into_the_title_row_beside_the_window_controls_card(
     cx: &mut TestAppContext,
 ) {
     forget_the_previous_pin();
+    let controls = draw_the_window_controls_in_the_app();
     cx.executor().allow_parking();
     cx.update(|cx| {
         cx.set_global(DisplayOnlyTerminals);
@@ -257,9 +258,12 @@ fn pin_rounded_panes_rise_into_the_title_row_beside_the_window_controls_card(
     let header = cx
         .debug_bounds("pane-tab-bar")
         .expect("the pane header is painted");
-    let card = cx
-        .debug_bounds("window-controls-card")
-        .expect("the window controls card is painted");
+    let card = cx.debug_bounds("window-controls-card");
+    assert_eq!(
+        card.is_some(),
+        controls,
+        "the window controls card is painted where the app draws the controls"
+    );
     let top = px(crate::app::constants::ROUNDED_PANE_TOP);
     assert_eq!(
         header.top(),
@@ -267,24 +271,26 @@ fn pin_rounded_panes_rise_into_the_title_row_beside_the_window_controls_card(
         "the pane header rises to the window's top"
     );
     let viewport = cx.update(|window, _| window.viewport_size());
-    assert_eq!(
-        (card.top(), card.right()),
-        (px(0.), viewport.width),
-        "the card sits in the window's top right corner"
-    );
-    assert_eq!(
-        card.center().y,
-        header.center().y,
-        "the card's controls share the pane header's line"
-    );
+    if let Some(card) = card {
+        assert_eq!(
+            (card.top(), card.right()),
+            (px(0.), viewport.width),
+            "the card sits in the window's top right corner"
+        );
+        assert_eq!(
+            card.center().y,
+            header.center().y,
+            "the card's controls share the pane header's line"
+        );
+        assert!(
+            card.left() > header.left() && header.right() < card.right(),
+            "the card covers the top pane's header end: {card:?} {header:?}"
+        );
+    }
     assert_eq!(
         header.size.height,
         px(crate::app::constants::ROUNDED_PANE_HEADER_HEIGHT),
         "a Rounded pane header is compact"
-    );
-    assert!(
-        card.left() > header.left() && header.right() < card.right(),
-        "the card covers the top pane's header end: {card:?} {header:?}"
     );
     let sidebar_band_center = (top + px(crate::app::constants::ROUNDED_PANE_HEADER_HEIGHT)) / 2.;
     for selector in ["title-bar-main-menu-trigger", "sidebar-new-workspace"] {
@@ -329,10 +335,17 @@ fn pin_rounded_panes_rise_into_the_title_row_beside_the_window_controls_card(
     let toggle = cx
         .debug_bounds("toggle-diff-dock")
         .expect("the dock toggle is painted");
-    assert!(
-        toggle.right() < card.left() && toggle.center().y == header.center().y,
-        "the dock toggle sits outside the card, on its line: {toggle:?} {card:?}"
+    assert_eq!(
+        toggle.center().y,
+        header.center().y,
+        "the dock toggle sits on the header's line"
     );
+    if let Some(card) = card {
+        assert!(
+            toggle.right() < card.left(),
+            "the dock toggle sits outside the card: {toggle:?} {card:?}"
+        );
+    }
     assert_eq!(
         tab.left() - header.left(),
         tab.top() - header.top(),
@@ -359,7 +372,7 @@ fn pin_rounded_panes_rise_into_the_title_row_beside_the_window_controls_card(
         steps, [steps[0]; 5],
         "the pane actions keep their rhythm up to the dock toggle: {centers:?}"
     );
-    if cfg!(target_os = "windows") {
+    if let Some(card) = card.filter(|_| cfg!(target_os = "windows")) {
         let close = cx
             .debug_bounds("wc-close-r")
             .expect("the close button is painted");
@@ -371,12 +384,14 @@ fn pin_rounded_panes_rise_into_the_title_row_beside_the_window_controls_card(
         );
     }
     let band = crate::window_chrome::title_band::active().expect("the title band is active");
-    assert!(
-        px(band.trailing_inset) >= card.size.width,
-        "the header keeps {} px clear for a {:?} wide card",
-        band.trailing_inset,
-        card.size.width
-    );
+    if let Some(card) = card {
+        assert!(
+            px(band.trailing_inset) >= card.size.width,
+            "the header keeps {} px clear for a {:?} wide card",
+            band.trailing_inset,
+            card.size.width
+        );
+    }
     cx.update(|_, cx| app.update(cx, |app, cx| app.toggle_diff_dock(cx)));
     cx.run_until_parked();
     let dock = cx
@@ -385,15 +400,16 @@ fn pin_rounded_panes_rise_into_the_title_row_beside_the_window_controls_card(
     let header = cx
         .debug_bounds("pane-tab-bar")
         .expect("the pane header is painted");
-    let card = cx
-        .debug_bounds("window-controls-card")
-        .expect("the window controls card is painted");
+    let card = cx.debug_bounds("window-controls-card");
+    assert_eq!(card.is_some(), controls, "the card stays beside the dock");
     assert_eq!(dock.top(), top, "the dock rises with the panes");
     assert_eq!(header.top(), top, "the panes stay risen beside the dock");
-    assert!(
-        card.left() >= dock.left() && header.right() < card.left(),
-        "the card sits over the dock, clear of the pane: {card:?} {dock:?} {header:?}"
-    );
+    if let Some(card) = card {
+        assert!(
+            card.left() >= dock.left() && header.right() < card.left(),
+            "the card sits over the dock, clear of the pane: {card:?} {dock:?} {header:?}"
+        );
+    }
     cx.update(|_, cx| {
         app.update(cx, |app, cx| {
             app.toggle_diff_dock(cx);
@@ -612,6 +628,7 @@ fn pin_the_app_icon_opens_the_about_dialog_in_the_window_center(cx: &mut TestApp
 #[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_dock_tabs_wear_their_surface_badge(cx: &mut TestAppContext) {
     forget_the_previous_pin();
+    let controls = draw_the_window_controls_in_the_app();
     cx.executor().allow_parking();
     cx.update(|cx| {
         cx.set_global(DisplayOnlyTerminals);
@@ -781,36 +798,41 @@ fn pin_dock_tabs_wear_their_surface_badge(cx: &mut TestAppContext) {
                 })
             });
             cx.run_until_parked();
-            let card = cx
-                .debug_bounds("window-controls-card")
-                .expect("the window controls card is painted");
-            let options = cx
-                .debug_bounds("diff-dock-options")
-                .expect("the Changes toolbar options button is painted");
-            assert!(
-                options.right() > card.left(),
-                "the options button sits under the card's span: {options:?} {card:?}"
+            let card = cx.debug_bounds("window-controls-card");
+            assert_eq!(
+                card.is_some(),
+                controls,
+                "the window controls card is painted where the app draws the controls"
             );
-            assert!(
-                options.top() >= card.bottom(),
-                "the Changes toolbar clears the window controls card: {options:?} {card:?}"
-            );
-            for file_tab in [1, 2] {
-                cx.update(|_, cx| {
-                    app.update(cx, |app, cx| {
-                        app.diff_dock.diff_active_tab = file_tab;
-                        cx.notify();
-                    })
-                });
-                cx.run_until_parked();
-                let header = cx
-                    .debug_bounds("diff-dock-file-header")
-                    .unwrap_or_else(|| panic!("tab {file_tab}: the file header is painted"));
-                assert_eq!(
-                    header.top(),
-                    card.bottom(),
-                    "tab {file_tab}: the file header starts below the card, like the Changes toolbar"
+            if let Some(card) = card {
+                let options = cx
+                    .debug_bounds("diff-dock-options")
+                    .expect("the Changes toolbar options button is painted");
+                assert!(
+                    options.right() > card.left(),
+                    "the options button sits under the card's span: {options:?} {card:?}"
                 );
+                assert!(
+                    options.top() >= card.bottom(),
+                    "the Changes toolbar clears the window controls card: {options:?} {card:?}"
+                );
+                for file_tab in [1, 2] {
+                    cx.update(|_, cx| {
+                        app.update(cx, |app, cx| {
+                            app.diff_dock.diff_active_tab = file_tab;
+                            cx.notify();
+                        })
+                    });
+                    cx.run_until_parked();
+                    let header = cx
+                        .debug_bounds("diff-dock-file-header")
+                        .unwrap_or_else(|| panic!("tab {file_tab}: the file header is painted"));
+                    assert_eq!(
+                        header.top(),
+                        card.bottom(),
+                        "tab {file_tab}: the file header starts below the card, like the Changes toolbar"
+                    );
+                }
             }
         }
         for selector in [
