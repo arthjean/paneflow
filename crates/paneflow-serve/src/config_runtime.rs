@@ -1,3 +1,5 @@
+use std::collections::{HashMap, HashSet};
+use std::hash::{Hash as _, Hasher as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
@@ -59,6 +61,7 @@ struct Active {
     keymap: Keymap,
     required: Vec<PathBuf>,
     loaded: bool,
+    loaded_contents: HashMap<PathBuf, Option<u64>>,
 }
 
 pub struct ConfigRuntime {
@@ -142,6 +145,14 @@ impl ConfigRuntime {
 
     pub fn keymap(&self) -> Keymap {
         self.lock().keymap.clone()
+    }
+
+    fn changed_since_load(&self, keys: &HashSet<PathBuf>) -> bool {
+        let now: Vec<(&PathBuf, Option<u64>)> =
+            keys.iter().map(|key| (key, content_hash(key))).collect();
+        let active = self.lock();
+        now.iter()
+            .any(|(key, hash)| active.loaded_contents.get(*key) != Some(hash))
     }
 
     pub fn watched_files(&self) -> Vec<PathBuf> {
@@ -301,6 +312,16 @@ impl ConfigRuntime {
         if self.stopping.load(Ordering::Acquire) {
             return self.status();
         }
+        let contents = self
+            .watched_files()
+            .iter()
+            .filter_map(|path| watch_key(path))
+            .map(|key| {
+                let hash = content_hash(&key);
+                (key, hash)
+            })
+            .collect();
+        self.lock().loaded_contents = contents;
         if !self.path.exists() {
             let had_config = {
                 let mut active = self.lock();
@@ -595,6 +616,13 @@ fn watch_key(path: &Path) -> Option<PathBuf> {
     Some(parent.join(name))
 }
 
+fn content_hash(path: &Path) -> Option<u64> {
+    let bytes = std::fs::read(path).ok()?;
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    bytes.hash(&mut hasher);
+    Some(hasher.finish())
+}
+
 fn changes_content(kind: &notify::EventKind) -> bool {
     matches!(
         kind,
@@ -686,6 +714,7 @@ fn watch(
         runtime.initial_load(&worker);
     }
     let mut pending: Option<Instant> = None;
+    let mut changed: HashSet<PathBuf> = HashSet::new();
     loop {
         let tracked: Vec<PathBuf> = runtime
             .watched_files()
@@ -709,7 +738,13 @@ fn watch(
                         .iter()
                         .filter_map(|path| watch_key(path))
                         .collect();
-                    if keys.iter().any(|path| tracked.contains(path)) {
+                    let touched: Vec<PathBuf> = keys
+                        .iter()
+                        .filter(|path| tracked.contains(path))
+                        .cloned()
+                        .collect();
+                    if !touched.is_empty() {
+                        changed.extend(touched);
                         pending = Some(Instant::now() + RELOAD_SETTLE);
                     }
                     if settings_key
@@ -743,6 +778,11 @@ fn watch(
         }
         if pending.is_some_and(|at| Instant::now() >= at) {
             pending = None;
+            let stale = runtime.changed_since_load(&changed);
+            changed.clear();
+            if !stale {
+                continue;
+            }
             let Some(worker) = worker.upgrade() else {
                 return;
             };

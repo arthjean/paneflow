@@ -313,6 +313,36 @@ fn reading_init_lua_never_triggers_a_reload_of_its_own() {
 }
 
 #[test]
+fn a_save_that_leaves_init_lua_unchanged_keeps_the_running_state() {
+    let home = tempfile::tempdir().unwrap();
+    let source = "local calls = 0\n\
+         paneflow.action{ name = 'bump', title = 'Bump', run = function() calls = calls + 1; return calls end }";
+    write_init(home.path(), source);
+    let worker = paneflow_serve::open(home.path()).unwrap();
+    assert_eq!(loaded(home.path())["actions"], 1);
+    let bump = || call(home.path(), "action.invoke", json!({"name": "bump"})).unwrap();
+    assert_eq!(bump(), json!({"result": 1}));
+    write_init(home.path(), source);
+    std::thread::sleep(paneflow_serve::config_runtime::RELOAD_SETTLE * 5);
+    assert_eq!(
+        bump(),
+        json!({"result": 2}),
+        "the same bytes keep the state"
+    );
+    assert_eq!(reloaded_events(home.path()).len(), 1, "only the first load");
+    write_init(home.path(), &format!("{source}\n"));
+    let deadline = Instant::now() + PATIENCE;
+    while bump() != json!({"result": 1}) {
+        assert!(
+            Instant::now() < deadline,
+            "a changed init.lua was never reloaded"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    worker.stop();
+}
+
+#[test]
 fn a_file_first_required_by_a_load_that_failed_reloads_when_it_is_fixed() {
     let home = tempfile::tempdir().unwrap();
     let extra = home.path().join("lua").join("extra.lua");
