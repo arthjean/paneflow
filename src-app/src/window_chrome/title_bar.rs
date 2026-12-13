@@ -505,7 +505,10 @@ impl TitleBar {
                         .h_full()
                         .flex()
                         .flex_row()
-                        .items_start()
+                        .when(cfg!(target_os = "windows"), |card| card.items_start())
+                        .when(!cfg!(target_os = "windows"), |card| {
+                            card.items_center().pt(WINDOW_CONTROLS_CARD_BORDER)
+                        })
                         .bg(card.background)
                         .border_l(WINDOW_CONTROLS_CARD_BORDER)
                         .border_b(WINDOW_CONTROLS_CARD_BORDER)

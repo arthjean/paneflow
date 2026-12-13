@@ -282,6 +282,18 @@ fn pin_rounded_panes_rise_into_the_title_row_beside_the_window_controls_card(
             header.center().y,
             "the card's controls share the pane header's line"
         );
+        if !cfg!(target_os = "windows") {
+            for selector in ["wc-minimize-r", "wc-maximize-r", "wc-close-r"] {
+                let control = cx
+                    .debug_bounds(selector)
+                    .unwrap_or_else(|| panic!("{selector} is painted"));
+                assert_eq!(
+                    control.center().y,
+                    header.center().y,
+                    "{selector} centers on the pane header's line, not at the card's top"
+                );
+            }
+        }
         assert!(
             card.left() > header.left() && header.right() < card.right(),
             "the card covers the top pane's header end: {card:?} {header:?}"
