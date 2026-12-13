@@ -209,7 +209,32 @@ fn rule_command(rule: &Rule, session_id: &str, home: Option<&str>) -> Option<Vec
         .collect()
 }
 
+fn command_flags(rule: &Rule) -> Vec<(&str, usize)> {
+    let words = rule.command.get(1..).unwrap_or_default();
+    let mut owned = Vec::new();
+    for (index, word) in words.iter().enumerate() {
+        let Word::Literal(spellings) = word else {
+            continue;
+        };
+        let values = words[index + 1..]
+            .iter()
+            .take_while(|next| matches!(next, Word::Match(_)))
+            .count();
+        if values == 0 {
+            continue;
+        }
+        owned.extend(
+            spellings
+                .iter()
+                .filter(|spelling| spelling.starts_with('-') && spelling.as_str() != "-")
+                .map(|spelling| (spelling.as_str(), values)),
+        );
+    }
+    owned
+}
+
 fn typed_flags(rule: &Rule, typed: &[String]) -> Vec<String> {
+    let owned = command_flags(rule);
     let mut flags = Vec::new();
     let mut arguments = typed.iter().skip(1).peekable();
     while let Some(argument) = arguments.next() {
@@ -217,6 +242,18 @@ fn typed_flags(rule: &Rule, typed: &[String]) -> Vec<String> {
             break;
         }
         if !argument.starts_with('-') || argument == "-" {
+            continue;
+        }
+        let spelled = argument
+            .split_once('=')
+            .filter(|_| argument.starts_with("--"))
+            .map_or(argument.as_str(), |(name, _)| name);
+        if let Some((_, values)) = owned.iter().find(|(flag, _)| *flag == spelled) {
+            if spelled.len() == argument.len() {
+                for _ in 0..*values {
+                    arguments.next_if(|value| !value.starts_with('-'));
+                }
+            }
             continue;
         }
         flags.push(argument.clone());
@@ -912,5 +949,74 @@ mod tests {
             ),
             "{verdict:?}"
         );
+    }
+
+    fn agy_report(agent_argv: &str) -> Vec<String> {
+        let body = payload(serde_json::json!({"conversationId": UUID}));
+        reported_argv(
+            &sequence(
+                &Inputs {
+                    slug: Some(OsStr::new("antigravity")),
+                    token: Some(TOKEN),
+                    shim_pid: Some("40"),
+                    payload: Some(&body),
+                    agent_argv: Some(agent_argv),
+                    home: None,
+                    variable: |_| None,
+                    now_secs: NOW,
+                },
+                &agy(),
+            )
+            .unwrap(),
+        )
+    }
+
+    #[test]
+    fn an_agy_resumed_with_its_conversation_reports_the_new_conversation_alone_and_stays_trusted() {
+        let earlier = "11081c11-816d-44fa-ae61-7c26d257c14e";
+        for launched in [
+            typed(&["agy", "--conversation", earlier]),
+            typed(&["agy", &format!("--conversation={earlier}")]),
+        ] {
+            let argv = agy_report(&launched);
+            assert_eq!(argv, ["agy", "--conversation", UUID]);
+            let rule = first_trust_rule("com.google.antigravity").unwrap();
+            let verdict = paneflow_program_resume::rules::evaluate_reported(
+                &[rule],
+                &argv,
+                &paneflow_program_resume::rules::EvaluationContext::new(PathStyle::host()),
+            );
+            assert_eq!(verdict.command(), Some(&argv[..]), "{verdict:?}");
+        }
+    }
+
+    #[test]
+    fn an_agy_resumed_with_another_typed_flag_still_reports_that_flag() {
+        let argv = agy_report(&typed(&[
+            "agy",
+            "--conversation",
+            "11081c11-816d-44fa-ae61-7c26d257c14e",
+            "--sandbox",
+        ]));
+        assert_eq!(argv, ["agy", "--conversation", UUID, "--sandbox"]);
+    }
+
+    #[test]
+    fn a_claude_resumed_with_its_session_reports_the_new_session_alone() {
+        let argv = reported_argv(
+            &claude_report(
+                Some(&typed(&[
+                    "claude",
+                    "--resume",
+                    "11081c11-816d-44fa-ae61-7c26d257c14e",
+                    "--model",
+                    "opus",
+                ])),
+                UUID,
+            )
+            .unwrap(),
+        );
+        assert_eq!(argv, ["claude", "--resume", UUID, "--model", "opus"]);
+        assert_eq!(verdict(&argv).command(), Some(&argv[..]));
     }
 }
