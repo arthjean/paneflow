@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use paneflow_host::host::{AttemptOutcome, ResumeRequest};
+use paneflow_host::manifest::{manifest_path, read_manifest};
 use paneflow_host::{ClientHello, CreateSession, HostClient, SessionId, SessionSummary};
 use paneflow_program_resume::rules::{Fact, ParentKind};
 use paneflow_program_resume::{Record, RecordId, RecordSource};
@@ -221,14 +222,24 @@ impl Bench {
                     .iter()
                     .any(|record| record.owner.pid == pid)
             });
-        summary
+        let id = summary
             .manifest
             .program_resume
             .records()
             .iter()
             .find(|record| record.owner.pid == pid)
-            .cloned()
             .unwrap()
+            .id;
+        let manifest = manifest_path(&self.home, session);
+        wait_for("the detected grok reaching the manifest on disk", || {
+            read_manifest(&manifest)
+                .ok()?
+                .program_resume
+                .records()
+                .iter()
+                .find(|record| record.id == id)
+                .cloned()
+        })
     }
 
     fn restart_with(&self, session: &SessionId, record: RecordId) -> SessionSummary {
