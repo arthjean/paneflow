@@ -180,6 +180,13 @@ impl SessionHost {
             );
             return;
         }
+        if is_paneflow_helper(&admission.facts.executable, origin.helper_dir.as_deref()) {
+            log::debug!(
+                "paneflow-host: session {}: {program} is a Paneflow shim; the program it starts is detected instead",
+                target.session
+            );
+            return;
+        }
         let home = crate::resume_rules::user_home();
         let verdict = crate::resume_rules::detected(
             config,
@@ -433,6 +440,13 @@ fn sandbox_now(manifest: &SessionManifest, live: bool) -> Option<SandboxStamp> {
             restart_cwd(manifest).display().to_string()
         },
         unix_scope: manifest.launch.sandbox_unix_scope,
+    })
+}
+
+fn is_paneflow_helper(executable: &Fact<String>, helper_dir: Option<&str>) -> bool {
+    executable.known().is_some_and(|executable| {
+        crate::owner_facts::parent_kind(Some(executable), None, helper_dir, PathStyle::host())
+            == ParentKind::Paneflow
     })
 }
 

@@ -1,0 +1,281 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![cfg(unix)]
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use paneflow_host::host::{AttemptOutcome, ResumeRequest};
+use paneflow_host::manifest::{manifest_path, read_manifest};
+use paneflow_host::{ClientHello, CreateSession, HostClient, SessionId, SessionSummary};
+use paneflow_program_resume::rules::{Fact, ParentKind};
+use paneflow_program_resume::{Record, RecordSource};
+
+const OUTCOME_DEADLINE: Duration = Duration::from_secs(60);
+
+fn built(name: &str) -> PathBuf {
+    let path = Path::new(env!("CARGO_BIN_EXE_paneflow-host"))
+        .parent()
+        .unwrap()
+        .join(name);
+    assert!(
+        path.is_file(),
+        "{} is missing: build the workspace binaries first (cargo build --workspace, or run the suite with --workspace)",
+        path.display()
+    );
+    path
+}
+
+fn wait_for<T>(what: &str, mut probe: impl FnMut() -> Option<T>) -> T {
+    let deadline = Instant::now() + OUTCOME_DEADLINE;
+    loop {
+        if let Some(value) = probe() {
+            return value;
+        }
+        assert!(Instant::now() < deadline, "{what} never happened");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn kill_process(pid: u32) {
+    let pid = libc::pid_t::try_from(pid).unwrap();
+    let _ = unsafe { libc::kill(pid, libc::SIGKILL) };
+}
+
+struct Bench {
+    home: tempfile::TempDir,
+    _outside: tempfile::TempDir,
+    helpers: PathBuf,
+    tools: PathBuf,
+    work: PathBuf,
+    host: Option<std::process::Child>,
+}
+
+impl Bench {
+    fn new() -> Self {
+        let home = tempfile::tempdir().unwrap();
+        let helpers = home
+            .path()
+            .join("cache")
+            .join("bin")
+            .join(paneflow_host::helpers::HELPER_VERSION);
+        std::fs::create_dir_all(&helpers).unwrap();
+        for name in ["paneflow-resume", "paneflow-ai-hook"] {
+            std::fs::copy(built(name), helpers.join(name)).unwrap();
+        }
+        std::fs::copy(built("paneflow-shim"), helpers.join("grok")).unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let tools = outside.path().join("tools");
+        let work = outside.path().join("work");
+        std::fs::create_dir_all(&tools).unwrap();
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::copy(
+            env!("CARGO_BIN_EXE_paneflow-session-fixture"),
+            tools.join("grok"),
+        )
+        .unwrap();
+        std::fs::write(home.path().join("paneflow.json"), "{}").unwrap();
+        let mut bench = Self {
+            home,
+            _outside: outside,
+            helpers,
+            tools,
+            work,
+            host: None,
+        };
+        bench.start_host();
+        bench
+    }
+
+    fn start_host(&mut self) {
+        let process = std::process::Command::new(env!("CARGO_BIN_EXE_paneflow-host"))
+            .arg("--home")
+            .arg(self.home.path())
+            .arg("serve")
+            .env("HOME", self.home.path())
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        self.host = Some(process);
+    }
+
+    fn kill_host(&mut self) {
+        let mut process = self.host.take().unwrap();
+        kill_process(process.id());
+        process.wait().unwrap();
+    }
+
+    fn client(&self) -> HostClient {
+        let endpoint = paneflow_host::endpoint::host_endpoint_path(self.home.path());
+        let hello = ClientHello::local("detect-program-resume-unix-test");
+        wait_for("the host answering", || {
+            HostClient::connect(&endpoint, &hello).ok()
+        })
+    }
+
+    fn create_bash(&self, cwd: &Path) -> SessionId {
+        let mut env = HashMap::new();
+        let args = paneflow_launch::shell::setup_shell_integration(
+            Some(&self.home.path().join("shell")),
+            "bash",
+            &mut env,
+        );
+        let mut env: std::collections::BTreeMap<String, String> = env.into_iter().collect();
+        env.insert("HOME".into(), self.home.path().display().to_string());
+        env.insert(
+            "PATH".into(),
+            format!(
+                "{}:{}:/usr/bin:/bin",
+                self.helpers.display(),
+                self.tools.display()
+            ),
+        );
+        env.insert(
+            paneflow_host::program_resume::HELPER_DIR_ENV.into(),
+            self.helpers.display().to_string(),
+        );
+        env.insert("PANEFLOW_FIXTURE_IMPERSONATE".into(), "1".into());
+        let session = self
+            .client()
+            .create(&CreateSession {
+                shell: Some("bash".to_owned()),
+                args,
+                env,
+                cwd: Some(cwd.display().to_string()),
+                cols: Some(160),
+                rows: Some(40),
+                ..CreateSession::default()
+            })
+            .unwrap()
+            .manifest
+            .session;
+        self.summary_until(&session, "the bash pane going live", |summary| summary.live);
+        session
+    }
+
+    fn summary(&self, session: &SessionId) -> SessionSummary {
+        self.client().inspect(session).unwrap()
+    }
+
+    fn summary_until(
+        &self,
+        session: &SessionId,
+        what: &str,
+        mut done: impl FnMut(&SessionSummary) -> bool,
+    ) -> SessionSummary {
+        wait_for(what, || {
+            let summary = self.summary(session);
+            done(&summary).then_some(summary)
+        })
+    }
+
+    fn type_line(&self, session: &SessionId, line: &str) {
+        let generation = self.summary(session).manifest.generation;
+        self.client()
+            .input(session, generation, format!("{line}\n").as_bytes())
+            .unwrap();
+    }
+
+    fn started_grok(&self, folder: &Path) -> (Vec<String>, u32) {
+        let dump = wait_for("the fake grok's argv dump", || {
+            std::fs::read(folder.join("argv.pid")).ok()?;
+            std::fs::read(folder.join("argv.dump")).ok()
+        });
+        let pid = std::fs::read_to_string(folder.join("argv.pid"))
+            .unwrap()
+            .parse()
+            .unwrap();
+        let mut elements: Vec<String> = dump
+            .split(|byte| *byte == 0)
+            .map(|element| String::from_utf8(element.to_vec()).unwrap())
+            .collect();
+        assert_eq!(elements.pop().as_deref(), Some(""));
+        (elements, pid)
+    }
+
+    fn detected_on_disk(&self, session: &SessionId, pid: u32) -> Vec<Record> {
+        let manifest = manifest_path(self.home.path(), session);
+        wait_for("the detected grok reaching the manifest on disk", || {
+            let records = read_manifest(&manifest)
+                .ok()?
+                .program_resume
+                .records()
+                .to_vec();
+            records
+                .iter()
+                .any(|record| record.owner.pid == pid)
+                .then_some(records)
+        })
+    }
+}
+
+impl Drop for Bench {
+    fn drop(&mut self) {
+        if let Some(mut process) = self.host.take() {
+            let _ = process.kill();
+            let _ = process.wait();
+        }
+    }
+}
+
+#[test]
+fn a_grok_started_through_the_paneflow_shim_is_recorded_as_grok_and_comes_back_with_continue() {
+    let mut bench = Bench::new();
+    let folder = bench.work.join("shimmed");
+    std::fs::create_dir_all(&folder).unwrap();
+    let session = bench.create_bash(&folder);
+    bench.type_line(&session, "grok --model x");
+    let (argv, pid) = bench.started_grok(&folder);
+    assert_eq!(argv[1..], ["--model", "x"]);
+
+    let records = bench.detected_on_disk(&session, pid);
+    assert_eq!(
+        records.len(),
+        1,
+        "only the program the shim starts is recorded: {records:?}"
+    );
+    let record = &records[0];
+    assert_eq!(record.source, RecordSource::Detected);
+    assert_eq!(record.owner.pid, pid);
+    match &record.facts.executable {
+        Fact::Known(executable) => assert_eq!(
+            std::fs::canonicalize(executable).unwrap(),
+            std::fs::canonicalize(bench.tools.join("grok")).unwrap()
+        ),
+        Fact::Unreadable => panic!("the detected grok's executable was not read"),
+    }
+    assert_eq!(
+        record.facts.parents,
+        Fact::Known(vec![ParentKind::Paneflow, ParentKind::Shell])
+    );
+    let id = record.id;
+
+    bench.kill_host();
+    kill_process(pid);
+    for name in ["argv.dump", "argv.pid"] {
+        let _ = std::fs::remove_file(folder.join(name));
+    }
+    bench.start_host();
+    let lost = bench.summary_until(&session, "the host noticing the lost pane", |summary| {
+        !summary.live && !summary.pending_launch
+    });
+    let candidate = lost
+        .resume_candidate
+        .expect("the lost pane offers the detected grok");
+    assert_eq!(candidate.record, id);
+    assert_eq!(candidate.blocked, None);
+
+    let restarted = bench
+        .client()
+        .restart_resuming(&session, None, &ResumeRequest { record: Some(id) })
+        .unwrap();
+    let attempt = restarted
+        .resume_attempt
+        .expect("the restart names its attempt");
+    assert_eq!(attempt.outcome, AttemptOutcome::Prepared, "{attempt:?}");
+    let (argv, resumed) = bench.started_grok(&folder);
+    assert_eq!(argv[1..], ["--continue"]);
+    kill_process(resumed);
+}
