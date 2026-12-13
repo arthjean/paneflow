@@ -211,8 +211,7 @@ fn a_powershell_pane_carries_the_four_specification_reports_through_conpty_byte_
 fn a_report_of_4000_bytes_crosses_conpty_whole_and_is_accepted() {
     let host = Host::start();
     let session = host.powershell();
-    host.run_fixture(&session, &["sized:4000", "exit"]);
-    host.screen_until(&session, "fixture step 1 exit");
+    host.run_fixture(&session, &["sized:4000", "await", "exit"]);
     let records = host.records_until(&session, |records| !records.is_empty());
     let record = &records[0];
     assert_eq!(record.argv[0], "nvim");
@@ -232,6 +231,8 @@ fn a_report_of_4000_bytes_crosses_conpty_whole_and_is_accepted() {
         paneflow_program_resume::OSC_NUMBER.len() + 1 + body.len(),
         4000
     );
+    host.type_line(&session, "");
+    host.screen_until(&session, "fixture step 2 exit");
 }
 
 #[test]
