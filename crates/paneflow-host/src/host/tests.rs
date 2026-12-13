@@ -2096,7 +2096,11 @@ fn a_panicked_runtime_keeps_ownership_until_a_stop_confirms_the_exit() {
 fn a_child_that_exits_just_after_its_stop_deadline_lets_the_host_shut_down() {
     let home = tempfile::tempdir().unwrap();
     let host = SessionHost::open(home.path(), Path::new("late-exit")).unwrap();
-    let session = host.create(shell_request(80, 24)).unwrap().manifest.session;
+    let mut request = shell_request(80, 24);
+    if cfg!(unix) {
+        request.args = vec!["-c".to_string(), "exec sleep 600".to_string()];
+    }
+    let session = host.create(request).unwrap().manifest.session;
     let weak = Arc::downgrade(&host);
     let racing = session.clone();
     let exited_before_commit = Arc::new(AtomicUsize::new(0));
