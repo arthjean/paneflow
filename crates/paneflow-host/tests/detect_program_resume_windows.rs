@@ -38,6 +38,8 @@ fn wait_for<T>(what: &str, mut probe: impl FnMut() -> Option<T>) -> T {
     }
 }
 
+const ACCEPT_ELEVATED: &str = r#"{"terminal": {"program_resume": {"accept_elevated": true}}}"#;
+
 fn same_path(left: &str, right: &Path) -> bool {
     left.eq_ignore_ascii_case(&right.display().to_string())
 }
@@ -66,6 +68,7 @@ impl Bench {
         let work = root.path().join("work");
         std::fs::create_dir_all(&tools).unwrap();
         std::fs::create_dir_all(&work).unwrap();
+        std::fs::write(home.join("paneflow.json"), ACCEPT_ELEVATED).unwrap();
         for name in ["grok", "npx", "sudo", FIXTURE_NAME] {
             std::fs::copy(
                 env!("CARGO_BIN_EXE_paneflow-session-fixture"),

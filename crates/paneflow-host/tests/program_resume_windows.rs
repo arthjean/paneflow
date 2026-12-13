@@ -19,6 +19,8 @@ const RESUME_WRAP_ARGV: [&str; 3] = ["resume-wrap", "ssh", "devbox"];
 const LAZYGIT_CWD: &str = r"C:\Users\user\src\project";
 const SPECIFICATION_TIME: u64 = 1_795_543_200;
 
+const ACCEPT_ELEVATED: &str = r#"{"terminal": {"program_resume": {"accept_elevated": true}}}"#;
+
 fn fixture() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_paneflow-session-fixture"))
 }
@@ -36,6 +38,7 @@ struct Host {
 impl Host {
     fn start() -> Self {
         let home = tempfile::tempdir().unwrap();
+        std::fs::write(home.path().join("paneflow.json"), ACCEPT_ELEVATED).unwrap();
         let endpoint = home.path().join("host.sock");
         let host = SessionHost::open(home.path(), &endpoint).unwrap();
         Self { home, host }

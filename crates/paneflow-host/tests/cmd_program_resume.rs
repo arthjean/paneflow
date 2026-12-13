@@ -32,6 +32,7 @@ fn trusting_rules(work: &Path) -> String {
     serde_json::json!({
         "terminal": {
             "program_resume": {
+                "accept_elevated": true,
                 "rules": {
                     "argv-dump": { "command": command },
                     "missing": { "command": ["paneflow-missing-program", "x"] }

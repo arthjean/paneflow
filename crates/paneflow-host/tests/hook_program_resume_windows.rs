@@ -11,6 +11,7 @@ use paneflow_program_resume::Record;
 
 const OUTCOME_DEADLINE: Duration = Duration::from_secs(60);
 const CONVERSATION: &str = "89169f59-ed6b-4397-b314-c3cea259fb35";
+const ACCEPT_ELEVATED: &str = r#"{"terminal": {"program_resume": {"accept_elevated": true}}}"#;
 
 fn built(stem: &str) -> PathBuf {
     let path = Path::new(env!("CARGO_BIN_EXE_paneflow-host"))
@@ -74,6 +75,7 @@ impl Bench {
             real.join("claude.exe"),
         )
         .unwrap();
+        std::fs::write(home.join("paneflow.json"), ACCEPT_ELEVATED).unwrap();
         let host = std::process::Command::new(env!("CARGO_BIN_EXE_paneflow-host"))
             .arg("--home")
             .arg(&home)

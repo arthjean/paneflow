@@ -39,7 +39,9 @@ fn shell_request() -> CreateSession {
 }
 
 fn open_host(home: &Path) -> Arc<SessionHost> {
-    SessionHost::open(home, &home.join("host.sock")).unwrap()
+    let host = SessionHost::open(home, &home.join("host.sock")).unwrap();
+    host.elevated.store(false, Ordering::Release);
+    host
 }
 
 fn handles(host: &SessionHost, session: &SessionId) -> (Arc<Mutex<SessionManifest>>, Durability) {
@@ -465,6 +467,26 @@ fn an_elevated_host_gives_a_pane_no_token_unless_accept_elevated_is_set() {
     let plain = host.create(shell_request()).unwrap().manifest.session;
     assert_eq!(echoed(&host, &plain, "tok", "OSC7577_TOKEN").len(), 43);
     for session in [refused, accepted, plain] {
+        host.stop(&session, None).unwrap();
+    }
+}
+
+#[test]
+fn a_pane_gets_a_token_exactly_when_the_real_process_token_is_not_elevated() {
+    let home = tempfile::tempdir().unwrap();
+    let host = SessionHost::open(home.path(), &home.path().join("host.sock")).unwrap();
+    let elevated = crate::program_resume::host_is_elevated();
+    let session = host.create(shell_request()).unwrap().manifest.session;
+    let expected = if elevated { 0 } else { 43 };
+    assert_eq!(
+        echoed(&host, &session, "tok", "OSC7577_TOKEN").len(),
+        expected,
+        "elevated: {elevated}"
+    );
+    write_accept_elevated(home.path(), true);
+    let accepted = host.create(shell_request()).unwrap().manifest.session;
+    assert_eq!(echoed(&host, &accepted, "tok", "OSC7577_TOKEN").len(), 43);
+    for session in [session, accepted] {
         host.stop(&session, None).unwrap();
     }
 }
