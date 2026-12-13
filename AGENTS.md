@@ -248,7 +248,14 @@ on the dev state. A desktop launched from a pane also sheds the pane's markers
 (`PANEFLOW_SURFACE_ID`, `PANEFLOW_SESSION_ID`, and the rest of
 `paneflow_host::env::PANE_CONTEXT_ENV`) before starting its host and worker.
 Drive a live UI or agent test in a debug build on its own tagged home, never in
-the installed app, which holds the user's live sessions.
+the installed app, which holds the user's live sessions. When the desktop is
+busy or a control has no accessible element (a sessions sidebar row, for
+instance), run that build on its own X display, as `benchmarks/gates.sh` does
+(`Xvfb :<n>`, `WAYLAND_DISPLAY` unset, `VK_DRIVER_FILES` on the lavapipe ICD,
+`GPUI_X11_SCALE_FACTOR=1`), click with `DISPLAY=:<n> xdotool` and capture with
+`import -window root`: no input reaches the user's desktop. On the Wayland
+desktop itself, agent-desktop can act only on accessible elements, because
+GPUI elements report no bounds.
 When several agents need their own running instance, `scripts/dev.sh --tag
 <name>` (`dev.ps1 -Tag <name>`) sets `PANEFLOW_HOME=~/.paneflow-dev-<name>`:
 an isolated home owns its IPC endpoint (`paneflow-ipc-<fingerprint>`), host
