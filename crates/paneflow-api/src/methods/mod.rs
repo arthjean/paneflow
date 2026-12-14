@@ -19,6 +19,7 @@ macro_rules! method {
             $(scope: $scope:expr,)?
             reply: $reply:expr,
             $(capabilities: $capabilities:expr,)?
+            $(ordered: $ordered:expr,)?
             params: $params:ty,
             result: $result:ty,
             examples: [$(($example_params:tt => $example_result:tt)),+ $(,)?] $(,)?
@@ -39,6 +40,7 @@ macro_rules! method {
                 scope: method!(@scope $($scope)?),
                 reply: $reply,
                 capabilities: method!(@capabilities $($capabilities)?),
+                ordered: method!(@ordered $($ordered)?),
             };
 
             fn examples() -> Vec<$crate::descriptor::Example> {
@@ -60,6 +62,12 @@ macro_rules! method {
     };
     (@capabilities $capabilities:expr) => {
         $capabilities
+    };
+    (@ordered) => {
+        false
+    };
+    (@ordered $ordered:expr) => {
+        $ordered
     };
 }
 

@@ -268,6 +268,7 @@ method! {
         gate: Gate::OrchestrationWhenSpawning,
         audience: Audience::Anyone,
         reply: Reply::Ready,
+        ordered: true,
         params: ApplyParams,
         result: AppliedOp,
         examples: [({"op": {"op": "focus_pane", "pane": 5}} => {"revision": 13, "events": [{"type": "pane.focused", "workspace_id": 1, "tab_id": 2, "pane_id": 5, "data": {}}, {"type": "layout.changed", "workspace_id": 1, "tab_id": 2, "data": {"revision": 13}}]})],

@@ -139,6 +139,7 @@ pub struct Spec {
     pub scope: ScopeRule,
     pub reply: Reply,
     pub capabilities: bool,
+    pub ordered: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -199,6 +200,10 @@ impl Descriptor {
         self.spec.name
     }
 
+    pub const fn is_ordered(&self) -> bool {
+        self.spec.ordered
+    }
+
     pub const fn is_stream(&self) -> bool {
         matches!(self.spec.reply, Reply::Stream)
     }
@@ -242,6 +247,7 @@ impl Descriptor {
             "reply": spec.reply.label(),
             "stream": self.is_stream(),
             "in_capabilities": spec.capabilities,
+            "ordered": spec.ordered,
             "params": self.params_schema(),
             "result": self.result_schema(),
             "examples": self

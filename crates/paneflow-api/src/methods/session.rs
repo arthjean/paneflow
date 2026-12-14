@@ -382,6 +382,7 @@ method! {
         audience: Audience::Anyone,
         scope: ScopeRule::Workspace,
         reply: Reply::Ready,
+        ordered: true,
         params: InputParams,
         result: Fields,
         examples: [({"session": "123e4567-e89b-42d3-a456-426614174000", "data": "bHMK"} => {"accepted_bytes": 3})],

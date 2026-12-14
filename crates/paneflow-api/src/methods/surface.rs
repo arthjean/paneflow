@@ -489,6 +489,7 @@ method! {
         audience: Audience::Anyone,
         reply: Reply::Ready,
         capabilities: true,
+        ordered: true,
         params: FocusParams,
         result: Focused,
         examples: [({"surface_id": 7} => {"focused": true, "surface_id": 7, "workspace": 0, "scope": "workspace"})],
@@ -508,6 +509,7 @@ method! {
         scope: ScopeRule::WorkspaceUnlessAll,
         reply: Reply::Ready,
         capabilities: true,
+        ordered: true,
         params: SendTextParams,
         result: SentText,
         examples: [({"surface_id": 7, "text": "cargo test"} => {
@@ -536,6 +538,7 @@ method! {
         scope: ScopeRule::WorkspaceUnlessAll,
         reply: Reply::Ready,
         capabilities: true,
+        ordered: true,
         params: SendKeystrokeParams,
         result: Sent,
         examples: [({"surface_id": 7, "keystroke": "ctrl-c"} => {"sent": true})],
@@ -552,6 +555,7 @@ method! {
         audience: Audience::Anyone,
         reply: Reply::Async,
         capabilities: true,
+        ordered: true,
         params: SplitParams,
         result: SplitDone,
         examples: [({"surface_id": 7, "direction": "vertical"} => {
