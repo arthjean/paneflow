@@ -276,12 +276,12 @@ fn echo() -> Result<(), u8> {
 
 fn replay(path: &str) -> Result<(), u8> {
     silence_terminal_echo();
-    let bytes = std::fs::read(path).map_err(|_| 2_u8)?;
-    #[cfg(windows)]
-    let bytes = String::from_utf8_lossy(&bytes).into_owned().into_bytes();
     announce("fixture replay")?;
     let mut line = String::new();
     std::io::stdin().read_line(&mut line).map_err(|_| 3)?;
+    let bytes = std::fs::read(path).map_err(|_| 2_u8)?;
+    #[cfg(windows)]
+    let bytes = String::from_utf8_lossy(&bytes).into_owned().into_bytes();
     let mut stdout = std::io::stdout().lock();
     stdout.write_all(&bytes).map_err(|_| 3)?;
     stdout.flush().map_err(|_| 3)?;

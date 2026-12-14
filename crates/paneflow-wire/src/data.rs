@@ -15,6 +15,10 @@ use crate::ws::{Message, MessageRead, MessageReader, MessageWriter, WsError};
 pub const DATA_PATH: &str = "/api/data";
 pub const TERMINAL_SUBPROTOCOL: &str = "paneflow.data.terminal.v1";
 pub const INBAND_PREFIX: &str = "paneflow1";
+pub const NONCE_DIGITS: usize = 20;
+pub const MARKER_BYTES: usize = 2 + INBAND_PREFIX.len() + 1 + NONCE_DIGITS + 1;
+pub const UNSEALED_NONCE: u64 = 0;
+const SMALLEST_NONCE: u64 = 10_000_000_000_000_000_000;
 
 pub const TICKET_BYTES: usize = 16;
 pub const TICKET_CHARS: usize = 22;
@@ -88,10 +92,14 @@ fn random_bytes<const N: usize>() -> [u8; N] {
 pub fn random_nonce() -> u64 {
     loop {
         let nonce = u64::from_le_bytes(random_bytes());
-        if nonce != 0 {
+        if nonce >= SMALLEST_NONCE {
             return nonce;
         }
     }
+}
+
+pub fn marker(nonce: u64) -> Vec<u8> {
+    format!("\x1b_{INBAND_PREFIX};{nonce:020};").into_bytes()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -196,7 +204,7 @@ impl Welcome {
 }
 
 pub fn inband(nonce: u64, message: &Value) -> Vec<u8> {
-    let mut bytes = format!("\x1b_{INBAND_PREFIX};{nonce};").into_bytes();
+    let mut bytes = marker(nonce);
     bytes.extend_from_slice(message.to_string().as_bytes());
     bytes.extend_from_slice(b"\x1b\\");
     bytes
@@ -221,7 +229,7 @@ pub struct InbandScanner {
 impl InbandScanner {
     pub fn new(nonce: u64) -> Self {
         Self {
-            marker: format!("\x1b_{INBAND_PREFIX};{nonce};").into_bytes(),
+            marker: marker(nonce),
             held: Vec::new(),
             message: None,
             overflowed: false,
@@ -818,6 +826,16 @@ mod tests {
                 "split at {split}"
             );
         }
+    }
+
+    #[test]
+    fn every_nonce_has_twenty_digits_so_a_marker_has_one_length() {
+        for _ in 0..64 {
+            let nonce = random_nonce();
+            assert_eq!(nonce.to_string().len(), NONCE_DIGITS);
+            assert_eq!(marker(nonce).len(), MARKER_BYTES);
+        }
+        assert_eq!(marker(UNSEALED_NONCE).len(), MARKER_BYTES);
     }
 
     #[test]

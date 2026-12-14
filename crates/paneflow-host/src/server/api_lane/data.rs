@@ -46,6 +46,7 @@ struct RecordState {
 struct StreamRecord {
     session: SessionId,
     generation: SessionGeneration,
+    runtime_id: Option<u64>,
     nonce: u64,
     user: String,
     subprotocol: String,
@@ -191,9 +192,8 @@ impl HostData {
         let record = Arc::new(StreamRecord {
             session: issued.session,
             generation: issued.generation,
-            nonce: source
-                .as_ref()
-                .map_or_else(paneflow_wire::data::random_nonce, |(_, nonce, _)| *nonce),
+            runtime_id: source.as_ref().map(|(_, runtime_id, _)| *runtime_id),
+            nonce: paneflow_wire::data::random_nonce(),
             user: issued.user,
             subprotocol: subprotocol.to_string(),
             stream: source.map(|(_, _, stream)| stream),
@@ -322,7 +322,7 @@ impl Source {
                 return Err(self.close(CLOSE_FAILED, PROVIDER_FAILED));
             }
         };
-        if self.record.stream.is_none() || checkpoint.nonce != self.record.nonce {
+        if self.record.stream.is_none() || Some(checkpoint.runtime_id) != self.record.runtime_id {
             return Err(self.close(CLOSE_SURFACE_CLOSED, SURFACE_CLOSED));
         }
         let mut bytes = checkpoint.snapshot;
@@ -377,7 +377,7 @@ impl StreamSource for Source {
         let offset = log_start + (self.position - prefix_len);
         let deadline = Instant::now() + wait;
         loop {
-            match stream.read(offset, max) {
+            match stream.read_sealed(offset, max, self.record.nonce) {
                 Ok(slice) if !slice.data.is_empty() => {
                     let count = slice.data.len();
                     buffer.extend_from_slice(&slice.data);

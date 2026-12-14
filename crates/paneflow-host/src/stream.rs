@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Instant;
 
@@ -24,6 +25,23 @@ struct StreamState {
     end_offset: u64,
     live: bool,
     publications: u64,
+    inband: VecDeque<u64>,
+}
+
+impl StreamState {
+    fn forget_evicted_inband(&mut self) {
+        let start = self
+            .tail
+            .as_ref()
+            .map_or(u64::MAX, crate::tail::OutputTail::start_offset);
+        while self
+            .inband
+            .front()
+            .is_some_and(|at| at + paneflow_wire::data::MARKER_BYTES as u64 <= start)
+        {
+            self.inband.pop_front();
+        }
+    }
 }
 
 pub struct OutputStream {
@@ -39,6 +57,7 @@ impl OutputStream {
                 end_offset: 0,
                 live: true,
                 publications: 0,
+                inband: VecDeque::new(),
             }),
             changed: Condvar::new(),
         })
@@ -51,10 +70,24 @@ impl OutputStream {
     }
 
     pub fn append(&self, chunk: &[u8]) -> u64 {
+        self.append_marked(chunk, false)
+    }
+
+    pub fn append_inband(&self, message: &serde_json::Value) -> u64 {
+        let bytes = paneflow_wire::data::inband(paneflow_wire::data::UNSEALED_NONCE, message);
+        self.append_marked(&bytes, true)
+    }
+
+    fn append_marked(&self, chunk: &[u8], inband: bool) -> u64 {
         let mut state = self.lock();
+        let at = state.end_offset;
         if let Some(tail) = state.tail.as_mut() {
             tail.append(chunk);
             state.end_offset = tail.end_offset();
+            if inband {
+                state.inband.push_back(at);
+            }
+            state.forget_evicted_inband();
         }
         state.publications += 1;
         let end = state.end_offset;
@@ -89,6 +122,7 @@ impl OutputStream {
         let mut state = self.lock();
         state.live = false;
         state.tail = None;
+        state.inband.clear();
         state.publications += 1;
         drop(state);
         self.changed.notify_all();
@@ -102,6 +136,24 @@ impl OutputStream {
     }
 
     pub fn read(&self, from: u64, max: usize) -> Result<OutputSlice, TailEvicted> {
+        self.read_inner(from, max, None)
+    }
+
+    pub fn read_sealed(
+        &self,
+        from: u64,
+        max: usize,
+        nonce: u64,
+    ) -> Result<OutputSlice, TailEvicted> {
+        self.read_inner(from, max, Some(nonce))
+    }
+
+    fn read_inner(
+        &self,
+        from: u64,
+        max: usize,
+        nonce: Option<u64>,
+    ) -> Result<OutputSlice, TailEvicted> {
         let state = self.lock();
         let end = state.end_offset;
         let (offset, data) = match state.tail.as_ref() {
@@ -115,6 +167,10 @@ impl OutputStream {
                 });
             }
         };
+        let mut data = data;
+        if let Some(nonce) = nonce {
+            seal(&state.inband, offset, &mut data, nonce);
+        }
         Ok(OutputSlice {
             offset,
             data,
@@ -142,6 +198,23 @@ impl OutputStream {
                 .wait_timeout_while(state, deadline - now, |state| state.publications == seen)
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             state = next;
+        }
+    }
+}
+
+fn seal(inband: &VecDeque<u64>, offset: u64, data: &mut [u8], nonce: u64) {
+    let marker = paneflow_wire::data::marker(nonce);
+    let end = offset + data.len() as u64;
+    for &at in inband {
+        let marker_end = at + marker.len() as u64;
+        if marker_end <= offset {
+            continue;
+        }
+        if at >= end {
+            break;
+        }
+        for position in at.max(offset)..marker_end.min(end) {
+            data[(position - offset) as usize] = marker[(position - at) as usize];
         }
     }
 }
@@ -198,5 +271,48 @@ mod tests {
         assert_eq!(stream.read(10, 4).unwrap().end_offset, 10);
         assert!(!stream.read(10, 4).unwrap().live);
         assert!(stream.read(8, 4).is_err(), "released bytes are evicted");
+    }
+
+    #[test]
+    fn a_sealed_read_writes_its_nonce_over_recorded_messages_only_across_splits_and_eviction() {
+        use paneflow_wire::data::{MARKER_BYTES, UNSEALED_NONCE, inband, random_nonce};
+        let message = serde_json::json!({"type": "reset"});
+        let unsealed = inband(UNSEALED_NONCE, &message);
+        let capacity = 4 * MARKER_BYTES;
+        let stream = OutputStream::new(capacity);
+        stream.append(b"ab");
+        stream.append_inband(&message);
+        stream.append(&unsealed);
+        let nonce = random_nonce();
+        let sealed = inband(nonce, &message);
+
+        let mut joined = Vec::new();
+        loop {
+            let slice = stream.read_sealed(joined.len() as u64, 5, nonce).unwrap();
+            if slice.data.is_empty() {
+                break;
+            }
+            joined.extend(slice.data);
+        }
+        assert_eq!(
+            joined,
+            [b"ab".as_slice(), &sealed, &unsealed].concat(),
+            "only the recorded message is sealed, program bytes stay as written"
+        );
+        assert_eq!(
+            stream.read(0, usize::MAX).unwrap().data,
+            [b"ab".as_slice(), &unsealed, &unsealed].concat(),
+            "a plain read carries no nonce"
+        );
+
+        let filler = capacity + 5 - (2 + 2 * unsealed.len());
+        stream.append(&vec![b'x'; filler]);
+        let evicted_head = stream.read_sealed(5, 4, nonce).unwrap();
+        assert_eq!(
+            evicted_head.data,
+            sealed[3..7],
+            "a cut marker is still sealed"
+        );
+        assert_eq!(stream.read(5, 4).unwrap().data, unsealed[3..7]);
     }
 }

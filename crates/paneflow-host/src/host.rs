@@ -2808,7 +2808,7 @@ impl SessionHost {
         generation: Option<SessionGeneration>,
     ) -> Result<(SessionGeneration, u64, Arc<crate::stream::OutputStream>), HostError> {
         self.with_live_runtime(session, generation, |runtime| {
-            Ok((runtime.generation(), runtime.nonce(), runtime.stream()))
+            Ok((runtime.generation(), runtime.runtime_id(), runtime.stream()))
         })
     }
 

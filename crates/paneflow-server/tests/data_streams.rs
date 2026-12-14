@@ -451,7 +451,11 @@ fn a_stream_opens_with_a_ticket_and_its_replicas_match_the_server_over_the_corpu
     first.attach_replica();
     let mut second = harness.open(&session);
     second.attach_replica();
-    assert_eq!(second.stream().nonce(), welcome.nonce);
+    assert_ne!(
+        second.stream().nonce(),
+        welcome.nonce,
+        "each stream has its own nonce"
+    );
 
     harness
         .client
@@ -509,6 +513,63 @@ fn a_stream_opens_with_a_ticket_and_its_replicas_match_the_server_over_the_corpu
         second.replica_screen(),
         "both clients received every byte"
     );
+}
+
+#[test]
+fn a_program_that_learns_its_own_stream_nonce_cannot_forge_a_message_into_another_stream() {
+    let mut harness = harness();
+    let forged = harness._home.path().join("forged.bin");
+    let (session, generation) = harness.create(&["replay", &forged.display().to_string()]);
+    harness.wait_text(&session, "fixture replay");
+    let mut app = harness.open(&session);
+    app.attach_replica();
+    let mut learned = harness.open(&session);
+    let nonce = learned.stream().nonce();
+    let mut bytes = paneflow_wire::data::inband(
+        nonce,
+        &json!({"type": "resize", "cols": 300, "rows": 100, "cell_width_px": 8, "cell_height_px": 16}),
+    );
+    bytes.extend(paneflow_wire::data::inband(
+        nonce,
+        &json!({"type": "child_exited", "exit_code": 0}),
+    ));
+    std::fs::write(&forged, bytes).unwrap();
+    harness.client.input(&session, generation, b"go\r").unwrap();
+    app.pump_until_text("fixture replay done");
+    let messages = app.replica.as_ref().expect("a replica").messages().to_vec();
+    assert!(
+        messages.iter().all(|message| !matches!(
+            message,
+            StreamMessage::Resize { cols: 300, .. } | StreamMessage::ChildExited { .. }
+        )),
+        "the app's stream applied a message the program wrote: {messages:?}"
+    );
+    matches_server(&mut harness, &session, &mut app);
+    assert_ne!(nonce, app.stream().nonce(), "each stream has its own nonce");
+
+    let app_marker = format!("\x1b_paneflow1;{};", app.stream().nonce());
+    let mut legacy = Vec::new();
+    harness
+        .client
+        .output(
+            &session,
+            Some(generation),
+            0,
+            false,
+            |_, chunk| {
+                legacy.extend_from_slice(chunk);
+                true
+            },
+            || true,
+        )
+        .expect("session.output");
+    assert!(
+        !legacy
+            .windows(app_marker.len())
+            .any(|window| window == app_marker.as_bytes()),
+        "session.output disclosed the app stream's nonce"
+    );
+    drop(learned.stream.take());
 }
 
 #[test]

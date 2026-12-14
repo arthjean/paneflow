@@ -563,7 +563,7 @@ impl HostClient {
                     height: 0,
                 },
                 appearance: None,
-                nonce: 0,
+                runtime_id: 0,
             },
         })
     }

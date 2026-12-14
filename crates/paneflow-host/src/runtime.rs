@@ -115,7 +115,7 @@ pub struct Checkpoint {
     pub snapshot: Vec<u8>,
     pub cell: CellSize,
     pub appearance: Option<SessionAppearance>,
-    pub nonce: u64,
+    pub runtime_id: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -361,7 +361,7 @@ struct Shared {
     input_at_ms: AtomicU64,
     resets: AtomicU64,
     stream: Arc<OutputStream>,
-    nonce: u64,
+    runtime_id: u64,
     inbox: PtyInbox,
     containment: Mutex<Option<crate::peer::PaneContainment>>,
     #[cfg(test)]
@@ -382,7 +382,7 @@ impl Shared {
             input_at_ms: AtomicU64::new(0),
             resets: AtomicU64::new(0),
             stream: OutputStream::new(MAX_OUTPUT_TAIL_BYTES),
-            nonce: paneflow_wire::data::random_nonce(),
+            runtime_id: paneflow_wire::data::random_nonce(),
             inbox: PtyInbox::default(),
             containment: Mutex::new(None),
             #[cfg(test)]
@@ -641,8 +641,8 @@ impl SessionRuntime {
         Arc::clone(&self.shared.stream)
     }
 
-    pub fn nonce(&self) -> u64 {
-        self.shared.nonce
+    pub fn runtime_id(&self) -> u64 {
+        self.shared.runtime_id
     }
 
     fn send_bounded(&self, message: Message, budget: Duration) -> Result<(), RuntimeError> {
@@ -1565,9 +1565,7 @@ impl Session {
             }
         };
         self.drain_engine_events();
-        self.shared
-            .stream
-            .append(&crate::data_stream::encode(self.shared.nonce, &message));
+        self.shared.stream.append_inband(&message);
         Ok(())
     }
 
@@ -1753,7 +1751,7 @@ impl Session {
                     .map(|checkpoint| Checkpoint {
                         cell: self.cell,
                         appearance: self.appearance.clone(),
-                        nonce: self.shared.nonce,
+                        runtime_id: self.shared.runtime_id,
                         ..checkpoint
                     }),
                 );
@@ -2062,10 +2060,9 @@ impl Session {
         };
         while self.drain_inbox() {}
         self.completed = true;
-        self.shared.stream.append(&crate::data_stream::encode(
-            self.shared.nonce,
-            &serde_json::json!({"type": "child_exited", "exit_code": exit.code}),
-        ));
+        self.shared
+            .stream
+            .append_inband(&serde_json::json!({"type": "child_exited", "exit_code": exit.code}));
         let text = self
             .terminal
             .as_mut()
@@ -2336,7 +2333,7 @@ fn checkpoint(
         snapshot,
         cell: DEFAULT_CELL,
         appearance: None,
-        nonce: 0,
+        runtime_id: 0,
     })
 }
 
@@ -3899,7 +3896,7 @@ mod tests {
         session.feed(b"1mX");
 
         let message = crate::data_stream::encode(
-            session.shared.nonce,
+            paneflow_wire::data::UNSEALED_NONCE,
             &crate::data_stream::resize_message(90, 20, cell),
         );
         assert_eq!(
@@ -3914,7 +3911,7 @@ mod tests {
     fn a_replica_fed_the_stream_matches_the_session_through_changes_placed_inside_escapes() {
         let (mut session, _messages, replies) = status_session();
         let checkpoint = take_checkpoint(&mut session);
-        assert_ne!(checkpoint.nonce, 0);
+        assert_ne!(checkpoint.runtime_id, 0);
         let corpus: Vec<u8> = ghostty::corpus::deterministic_streams().concat();
         let mut state = 0x9e37_79b9_7f4a_7c15_u64;
         let mut next = |bound: usize| {
@@ -3963,7 +3960,7 @@ mod tests {
 
         let mut replica = crate::data_stream::Replica::restore(
             &checkpoint.snapshot,
-            checkpoint.nonce,
+            paneflow_wire::data::UNSEALED_NONCE,
             checkpoint.cell,
             10_000,
         )
@@ -4004,14 +4001,14 @@ mod tests {
         let (mut session, _messages, _replies) = status_session();
         let checkpoint = take_checkpoint(&mut session);
         let forged = paneflow_wire::data::inband(
-            checkpoint.nonce.wrapping_add(1),
+            paneflow_wire::data::UNSEALED_NONCE + 1,
             &serde_json::json!({"type": "resize", "cols": 20, "rows": 5}),
         );
         session.feed(&forged);
         session.feed(b"after");
         let mut replica = crate::data_stream::Replica::restore(
             &checkpoint.snapshot,
-            checkpoint.nonce,
+            paneflow_wire::data::UNSEALED_NONCE,
             checkpoint.cell,
             1_000,
         )
@@ -4024,8 +4021,10 @@ mod tests {
             screen(replica.terminal()),
             screen(session.terminal.as_mut().expect("terminal"))
         );
-        let unknown =
-            crate::data_stream::encode(checkpoint.nonce, &serde_json::json!({"type": "future"}));
+        let unknown = crate::data_stream::encode(
+            paneflow_wire::data::UNSEALED_NONCE,
+            &serde_json::json!({"type": "future"}),
+        );
         replica.feed(&unknown).expect("an unknown type is skipped");
         assert_eq!(
             replica.messages(),
@@ -4041,7 +4040,7 @@ mod tests {
         });
         let checkpoint = take_checkpoint(&mut session);
         assert_eq!(checkpoint.appearance, Some(tinted_appearance(8)));
-        assert_eq!(checkpoint.nonce, session.shared.nonce);
+        assert_eq!(checkpoint.runtime_id, session.shared.runtime_id);
         assert_eq!(checkpoint.cell, session.cell);
         session.exit = Some(ExitOutcome {
             code: 3,
@@ -4050,7 +4049,7 @@ mod tests {
         session.finalize(true);
         let tail = streamed_since(&session, checkpoint.offset);
         let message = crate::data_stream::encode(
-            session.shared.nonce,
+            paneflow_wire::data::UNSEALED_NONCE,
             &serde_json::json!({"type": "child_exited", "exit_code": 3}),
         );
         assert!(tail.ends_with(&message), "{tail:?}");
@@ -4084,7 +4083,7 @@ mod tests {
 
         let mut replica = crate::data_stream::Replica::restore(
             &checkpoint.snapshot,
-            checkpoint.nonce,
+            paneflow_wire::data::UNSEALED_NONCE,
             checkpoint.cell,
             1_000,
         )
