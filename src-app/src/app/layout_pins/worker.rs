@@ -74,6 +74,7 @@ impl Running {
             paneflow_serve::Launching {
                 support: paneflow_serve::launcher::LaunchSupport::default(),
                 starter: Some(std::sync::Arc::new(starter)),
+                ..Default::default()
             },
         )
         .expect("a worker");

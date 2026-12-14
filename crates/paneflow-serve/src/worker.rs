@@ -47,11 +47,19 @@ impl RunningWorker {
         &self.worker
     }
 
+    pub fn control_lane(&self) -> Arc<dyn paneflow_host::worker_lane::WorkerLane> {
+        Arc::new(crate::control_lane::ControlLane::new(&self.worker))
+    }
+
+    pub fn grant_source(&self) -> Arc<dyn paneflow_host::pane_grants::GrantSource> {
+        Arc::new(crate::core::WorkerGrants(Arc::downgrade(&self.worker)))
+    }
+
     pub fn spawn_core_pump(&mut self) {
         if self.pump.is_some() {
             return;
         }
-        let link = match CoreLink::follow(&self.worker.home) {
+        let link = match CoreLink::follow(&self.worker.core) {
             Ok(link) => link,
             Err(error) => {
                 log::warn!("paneflow-serve: cannot follow the core: {error}");
@@ -74,6 +82,19 @@ impl RunningWorker {
 
     pub fn wait_for_shutdown(&self) {
         self.worker.wait_for_shutdown();
+    }
+
+    pub fn start_maintenance(&self) {
+        let home = self.worker.home.clone();
+        let accounts =
+            crate::usage::configured_accounts(&home, paneflow_agent_config::home_dir().as_deref());
+        self.worker.start_import(accounts, false);
+        if let Err(error) = std::thread::Builder::new()
+            .name("paneflow-serve-integrations".into())
+            .spawn(move || refresh_integrations(&home))
+        {
+            log::warn!("paneflow-serve: cannot start the integration refresh: {error}");
+        }
     }
 
     pub fn stop(mut self) {
@@ -128,17 +149,21 @@ fn open_with_build_id(
         endpoint: endpoint.display().to_string(),
         started_at_ms: now_ms(),
         capabilities: advertised_capabilities(),
+        in_server: launching.in_server,
     };
     let mut state = WorkerState::new(home);
     let rebuilt = state.rebuild_from_home(home);
     log::info!("paneflow-serve: rebuilt {rebuilt} sessions from manifests and seeds");
     let epoch = crate::event_log::fresh_epoch(identity.pid, identity.started_at_ms);
-    let starter = launching.starter.unwrap_or_else(|| {
-        crate::launcher::HostStarter::shared(paneflow_home::host_endpoint_path(home))
-    });
+    let core = launching
+        .core
+        .unwrap_or_else(|| crate::core::Core::of_home(home));
+    let starter = launching
+        .starter
+        .unwrap_or_else(|| crate::launcher::HostStarter::shared(core.clone()));
     let layout = Arc::new(crate::layout_authority::LayoutAuthority::open_with(
         home,
-        paneflow_home::host_endpoint_path(home),
+        core.clone(),
         epoch.clone(),
         launching.support,
         starter,
@@ -147,7 +172,8 @@ fn open_with_build_id(
     let worker = Arc::new(Worker {
         identity,
         home: home.to_path_buf(),
-        core_endpoint: paneflow_home::host_endpoint_path(home),
+        classifier: core.classifier(home, "paneflow-serve-classify"),
+        core,
         state: Mutex::new(state),
         bus: Default::default(),
         sweeps: Default::default(),
@@ -165,18 +191,17 @@ fn open_with_build_id(
         action_runs: Default::default(),
         integration_refreshes: Default::default(),
         layout,
-        classifier: paneflow_host::peer::PeerClassifier::new(
-            Some(paneflow_home::host_endpoint_path(home)),
-            Some(home.to_path_buf()),
-            "paneflow-serve-classify",
-        ),
         principals: Mutex::new(Default::default()),
         outside_callers: Mutex::new(Default::default()),
         genuine_callers: paneflow_host::genuine::GenuineCallers::of_this_installation(),
         agent_callers: Mutex::new(Default::default()),
         policy: paneflow_host::policy::PolicySource::for_home(home),
         acting: Default::default(),
-        pane_grants: crate::pane_grants::PaneGrantStore::open(home, now_ms()),
+        pane_grants: if launching.in_server {
+            crate::pane_grants::PaneGrantStore::in_memory(home, now_ms())
+        } else {
+            crate::pane_grants::PaneGrantStore::open(home, now_ms())
+        },
         grant_profiles: crate::grant_methods::ProfileSource::new(paneflow_home::config_path_in(
             home,
         )),
@@ -206,6 +231,8 @@ fn open_with_build_id(
 pub struct Launching {
     pub support: crate::launcher::LaunchSupport,
     pub starter: Option<Arc<dyn crate::launcher::SessionStarter>>,
+    pub in_server: bool,
+    pub core: Option<crate::core::Core>,
 }
 
 pub fn open(home: &Path) -> Result<RunningWorker, WorkerError> {
@@ -403,19 +430,10 @@ pub fn run_with(home: &Path, support: crate::launcher::LaunchSupport) -> Result<
         home,
         Launching {
             support,
-            starter: None,
+            ..Launching::default()
         },
     )?;
-    let accounts =
-        crate::usage::configured_accounts(home, paneflow_agent_config::home_dir().as_deref());
-    running.worker().start_import(accounts, false);
-    let integrations_home = home.to_path_buf();
-    if let Err(error) = std::thread::Builder::new()
-        .name("paneflow-serve-integrations".into())
-        .spawn(move || refresh_integrations(&integrations_home))
-    {
-        log::warn!("paneflow-serve: cannot start the integration refresh: {error}");
-    }
+    running.start_maintenance();
     running.wait_for_shutdown();
     running.stop();
     Ok(())
@@ -474,7 +492,7 @@ fn core_poll_interval(following: bool) -> Duration {
 }
 
 fn refresh_core_snapshot(worker: &Arc<Worker>) {
-    match crate::core_link::call_core(&worker.core_endpoint, METHOD_AGENT_SNAPSHOT, &json!({})) {
+    match worker.core.call(METHOD_AGENT_SNAPSHOT, json!({})) {
         Ok(snapshot) => {
             let entries = snapshot["sessions"].as_array().cloned().unwrap_or_default();
             let projections = worker.lock_state().apply_core_snapshot(&entries);

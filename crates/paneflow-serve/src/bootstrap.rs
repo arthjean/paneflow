@@ -1,10 +1,9 @@
-use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use paneflow_host::bootstrap::{
     BootstrapError, MAX_INSTANCE_RECORD_BYTES, RefusedConnect, after_refused_connect,
-    read_json_record, release_child, spawn_detached,
+    read_json_record,
 };
 use paneflow_ipc_client::host_control::{
     ControlProbeError, HostControl, REQUEST_DEADLINE, SHORTEST_PROBE, answer_windows,
@@ -115,110 +114,17 @@ pub enum WorkerBootstrapError {
         "the worker on {endpoint} is running but refused the connection because every slot is taken ({reason}); retry once other clients disconnect"
     )]
     EndpointBusy { endpoint: PathBuf, reason: String },
-    #[error("cannot start the worker: {0}")]
+    #[error("cannot start the Paneflow server: {0}")]
     Spawn(#[from] BootstrapError),
-    #[error("cannot prepare worker executable {path}: {source}")]
-    Executable { path: PathBuf, source: io::Error },
-    #[error("the worker did not serve {endpoint} within {waited:?}; see {log}")]
-    StartupTimeout {
+    #[error(
+        "the Paneflow server (pid {pid}) did not serve the worker endpoint {endpoint} within {waited:?}; see {log}"
+    )]
+    NotServed {
         endpoint: PathBuf,
+        pid: u32,
         waited: Duration,
         log: PathBuf,
     },
-    #[error("the worker exited before serving {endpoint}; see {log}")]
-    ExitedEarly { endpoint: PathBuf, log: PathBuf },
-}
-
-pub fn needs_replacement(
-    version: &str,
-    protocol: u32,
-    build_id: &str,
-    expected_build_id: &str,
-) -> bool {
-    version != crate::protocol::LOCAL_BUILD_VERSION
-        || protocol != crate::protocol::WORKER_PROTOCOL_VERSION
-        || build_id != expected_build_id
-}
-
-#[cfg(windows)]
-fn prepare_worker_executable(
-    home: &Path,
-    controller_exe: &Path,
-    build_id: &str,
-) -> Result<PathBuf, WorkerBootstrapError> {
-    let runtime_root = paneflow_home::serve_runtime_dir_in(home);
-    let build_dir = runtime_root.join(build_id);
-    std::fs::create_dir_all(&build_dir).map_err(|source| WorkerBootstrapError::Executable {
-        path: build_dir.clone(),
-        source,
-    })?;
-    let file_name = controller_exe
-        .file_name()
-        .ok_or_else(|| WorkerBootstrapError::Executable {
-            path: controller_exe.to_path_buf(),
-            source: io::Error::new(io::ErrorKind::InvalidInput, "executable has no file name"),
-        })?;
-    let target = build_dir.join(file_name);
-    if target.is_file()
-        && crate::protocol::executable_build_id(&target).is_ok_and(|held| held == build_id)
-    {
-        return Ok(target);
-    }
-    if target.exists() {
-        std::fs::remove_file(&target).map_err(|source| WorkerBootstrapError::Executable {
-            path: target.clone(),
-            source,
-        })?;
-    }
-    let temporary = build_dir.join(format!(
-        ".{}.{}.tmp",
-        file_name.to_string_lossy(),
-        std::process::id()
-    ));
-    let _ = std::fs::remove_file(&temporary);
-    std::fs::copy(controller_exe, &temporary).map_err(|source| {
-        WorkerBootstrapError::Executable {
-            path: temporary.clone(),
-            source,
-        }
-    })?;
-    match std::fs::rename(&temporary, &target) {
-        Ok(()) => {}
-        Err(error)
-            if target.is_file()
-                && crate::protocol::executable_build_id(&target)
-                    .is_ok_and(|held| held == build_id) =>
-        {
-            let _ = std::fs::remove_file(&temporary);
-            let _ = error;
-        }
-        Err(source) => {
-            let _ = std::fs::remove_file(&temporary);
-            return Err(WorkerBootstrapError::Executable {
-                path: target,
-                source,
-            });
-        }
-    }
-    for entry in std::fs::read_dir(&runtime_root)
-        .into_iter()
-        .flatten()
-        .flatten()
-    {
-        if entry.file_name() != build_id {
-            let _ = std::fs::remove_dir_all(entry.path());
-        }
-    }
-    Ok(target)
-}
-
-#[cfg(not(windows))]
-fn prepare_worker_executable(
-    _home: &Path,
-    controller_exe: &Path,
-    _build_id: &str,
-) -> Result<PathBuf, WorkerBootstrapError> {
-    Ok(controller_exe.to_path_buf())
 }
 
 pub fn ensure_worker_running(
@@ -226,42 +132,27 @@ pub fn ensure_worker_running(
     controller_exe: &Path,
 ) -> Result<WorkerAdoption, WorkerBootstrapError> {
     let endpoint = paneflow_home::serve_endpoint_path(home);
-    let build_id = crate::protocol::executable_build_id(controller_exe).map_err(|source| {
-        WorkerBootstrapError::Executable {
-            path: controller_exe.to_path_buf(),
-            source,
-        }
-    })?;
     let mut replaced = None;
     match probe(home, &endpoint) {
+        Probe::Running(identity) if identity.in_server => {
+            return Ok(WorkerAdoption {
+                identity: *identity,
+                started: false,
+                replaced: None,
+            });
+        }
         Probe::Running(identity) => {
-            if !needs_replacement(
-                &identity.version,
-                identity.protocol,
-                &identity.build_id,
-                &build_id,
-            ) {
-                return Ok(WorkerAdoption {
-                    identity: *identity,
-                    started: false,
-                    replaced: None,
-                });
-            }
             log::info!(
-                "paneflow-serve: replacing the worker {} ({}, protocol {}) with this build {} ({}, protocol {})",
+                "paneflow-serve: stopping the standalone worker {} (pid {}) so the Paneflow server serves {}",
                 identity.version,
-                identity.build_id,
-                identity.protocol,
-                crate::protocol::LOCAL_BUILD_VERSION,
-                build_id,
-                crate::protocol::WORKER_PROTOCOL_VERSION
+                identity.pid,
+                home.display()
             );
-            let stopped = stop_worker(home, DRAIN_WAIT);
-            if !stopped {
+            if !stop_worker(home, DRAIN_WAIT) {
                 return Err(WorkerBootstrapError::EndpointFaulted {
                     endpoint,
                     reason: format!(
-                        "the worker {} still answers after a {DRAIN_WAIT:?} drain",
+                        "the standalone worker {} still answers after a {DRAIN_WAIT:?} drain",
                         identity.version
                     ),
                 });
@@ -276,53 +167,41 @@ pub fn ensure_worker_running(
         }
         Probe::Unreachable(_) => {}
     }
-
-    let log = paneflow_home::serve_log_path_in(home);
-    if let Some(parent) = log.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    let worker_executable = prepare_worker_executable(home, controller_exe, &build_id)?;
-    let mut child = spawn_detached(
-        &worker_executable,
-        &[
-            std::ffi::OsStr::new("serve"),
-            std::ffi::OsStr::new("run"),
-            std::ffi::OsStr::new("--home"),
-            home.as_os_str(),
-        ],
-        &log,
-    )?;
+    let server = paneflow_host::bootstrap::ensure_host_running(home, controller_exe, CLIENT_NAME)?;
     let started = Instant::now();
     loop {
         match probe_within(home, &endpoint, started + STARTUP_WAIT) {
-            Probe::Running(identity) => {
-                release_child(child);
+            Probe::Running(identity) if identity.in_server => {
                 return Ok(WorkerAdoption {
                     identity: *identity,
-                    started: true,
+                    started: server.started,
                     replaced,
                 });
             }
+            Probe::Running(identity) => {
+                return Err(WorkerBootstrapError::EndpointFaulted {
+                    endpoint,
+                    reason: format!(
+                        "a standalone worker (pid {}) took the endpoint instead of the Paneflow server (pid {})",
+                        identity.pid, server.identity.pid
+                    ),
+                });
+            }
             Probe::Busy(reason) => {
-                release_child(child);
                 return Err(WorkerBootstrapError::EndpointBusy { endpoint, reason });
             }
             Probe::Faulted(reason) => {
-                release_child(child);
                 return Err(WorkerBootstrapError::EndpointFaulted { endpoint, reason });
             }
             Probe::Unreachable(_) => {}
         }
-        if matches!(child.try_wait(), Ok(Some(_))) {
-            return Err(WorkerBootstrapError::ExitedEarly { endpoint, log });
-        }
         if started.elapsed() >= STARTUP_WAIT {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(WorkerBootstrapError::StartupTimeout {
+            return Err(WorkerBootstrapError::NotServed {
                 endpoint,
+                pid: server.identity.pid,
                 waited: STARTUP_WAIT,
-                log,
+                log: paneflow_home::host_dir_in(home)
+                    .join(paneflow_host::bootstrap::HOST_LOG_FILE_NAME),
             });
         }
         std::thread::sleep(STARTUP_POLL);
@@ -358,39 +237,6 @@ pub fn stop_worker(home: &Path, drain: Duration) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn only_a_different_build_or_protocol_replaces_the_worker_that_already_serves_the_home() {
-        assert!(!needs_replacement(
-            crate::protocol::LOCAL_BUILD_VERSION,
-            crate::protocol::WORKER_PROTOCOL_VERSION,
-            "build-a",
-            "build-a"
-        ));
-        assert!(needs_replacement(
-            "0.0.1",
-            crate::protocol::WORKER_PROTOCOL_VERSION,
-            "build-a",
-            "build-a"
-        ));
-        assert!(needs_replacement(
-            crate::protocol::LOCAL_BUILD_VERSION,
-            crate::protocol::WORKER_PROTOCOL_VERSION + 1,
-            "build-a",
-            "build-a"
-        ));
-        assert!(needs_replacement(
-            crate::protocol::LOCAL_BUILD_VERSION,
-            crate::protocol::WORKER_PROTOCOL_VERSION,
-            "build-a",
-            "build-b"
-        ));
-        assert_eq!(
-            DRAIN_WAIT,
-            Duration::from_secs(5),
-            "a replacement drains for five seconds before the new worker starts"
-        );
-    }
 
     #[test]
     fn an_unserved_endpoint_probes_as_unreachable_and_a_missing_record_reads_as_none() {

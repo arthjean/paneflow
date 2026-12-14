@@ -70,7 +70,7 @@ mkdir -p "$out"
 rm -f "$out/report.json"
 
 echo "== building the debug desktop, host and paneflow-wayland-inject"
-cargo build --locked -p paneflow-app -p paneflow-host -p paneflow-wayland-inject
+cargo build --locked -p paneflow-app -p paneflow-server -p paneflow-wayland-inject
 target_dir=$(cargo metadata --format-version 1 --no-deps --locked | sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p')
 paneflow="$target_dir/debug/paneflow"
 inject="$target_dir/debug/paneflow-wayland-inject"

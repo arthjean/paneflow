@@ -1,0 +1,1094 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+use paneflow_host::HostClient;
+use paneflow_host::protocol::ClientHello;
+use paneflow_ipc_client::host_control::HostControl;
+use paneflow_wire::client::{Control, Opened};
+use serde_json::json;
+
+const PATIENCE: Duration = Duration::from_secs(30);
+
+fn server_executable() -> PathBuf {
+    PathBuf::from(env!("CARGO_BIN_EXE_paneflow-host"))
+}
+
+struct Server {
+    home: PathBuf,
+    child: Option<Child>,
+}
+
+impl Server {
+    fn id(&self) -> u32 {
+        self.child.as_ref().map_or(0, Child::id)
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        if let Some(child) = self.child.take() {
+            stop_child(&self.home, child);
+        }
+    }
+}
+
+fn start_server(home: &Path) -> Server {
+    let child = Command::new(server_executable())
+        .arg("--home")
+        .arg(home)
+        .arg("serve")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("the server starts");
+    Server {
+        home: home.to_path_buf(),
+        child: Some(child),
+    }
+}
+
+fn host_identity(home: &Path) -> paneflow_host::protocol::HostIdentity {
+    let endpoint = paneflow_home::host_endpoint_path(home);
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        match HostClient::connect(&endpoint, &ClientHello::local("one-server-test")) {
+            Ok(client) => return client.identity().clone(),
+            Err(error) if Instant::now() < deadline => {
+                let _ = error;
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(error) => panic!("the host endpoint never answered: {error}"),
+        }
+    }
+}
+
+fn worker_identity(home: &Path) -> paneflow_serve::protocol::WorkerIdentity {
+    let endpoint = paneflow_home::serve_endpoint_path(home);
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        match paneflow_serve::bootstrap::probe(home, &endpoint) {
+            paneflow_serve::bootstrap::Probe::Running(identity) => return *identity,
+            other if Instant::now() < deadline => {
+                let _ = other;
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            other => panic!("the worker endpoint never answered: {other:?}"),
+        }
+    }
+}
+
+fn control(home: &Path) -> Box<Control> {
+    control_within(home, Duration::from_secs(10))
+}
+
+fn control_within(home: &Path, patience: Duration) -> Box<Control> {
+    let endpoint = paneflow_home::host_endpoint_path(home);
+    match Control::open(
+        &endpoint,
+        &paneflow_wire::client::hello(1, 1, None),
+        patience,
+    )
+    .expect("the control upgrade answers")
+    {
+        Opened::Welcome(control) => control,
+        Opened::Closed(reason) => panic!("the server closed the control connection: {reason:?}"),
+        Opened::Refused(response) => panic!("the server refused /api/control: {}", response.status),
+        Opened::Dropped => panic!("the server dropped the control connection"),
+    }
+}
+
+fn stop_server(mut server: Server) {
+    let child = server.child.take().expect("a running server");
+    if !stop_child(&server.home, child) {
+        panic!("the server did not exit after host.shutdown");
+    }
+}
+
+fn stop_child(home: &Path, mut server: Child) -> bool {
+    let endpoint = paneflow_home::host_endpoint_path(home);
+    if let Ok(mut client) = HostClient::connect(&endpoint, &ClientHello::local("one-server-test")) {
+        let _ = client.call("host.shutdown", json!({"force": true}));
+    }
+    let deadline = Instant::now() + PATIENCE;
+    while Instant::now() < deadline {
+        if matches!(server.try_wait(), Ok(Some(_))) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let _ = server.kill();
+    let _ = server.wait();
+    false
+}
+
+#[test]
+fn one_server_process_serves_the_host_endpoint_the_worker_endpoint_and_api_control() {
+    let home = tempfile::tempdir().expect("a home");
+    let server = start_server(home.path());
+
+    let host = host_identity(home.path());
+    let worker = worker_identity(home.path());
+    let response = control(home.path())
+        .call("session.list", json!({}))
+        .expect("session.list answers on /api/control");
+
+    assert_eq!(
+        host.pid,
+        server.id(),
+        "the host endpoint is served by the server"
+    );
+    assert_eq!(
+        worker.pid,
+        server.id(),
+        "the worker endpoint is served by the server"
+    );
+    assert!(
+        worker.in_server,
+        "the worker identity says it runs in the server"
+    );
+    assert_eq!(response.get("error"), None, "{response}");
+    assert!(response["payload"]["sessions"].is_array(), "{response}");
+    stop_server(server);
+}
+
+#[test]
+fn a_second_server_on_the_same_home_exits_non_zero_naming_the_running_server() {
+    let home = tempfile::tempdir().expect("a home");
+    let first = start_server(home.path());
+    let running = host_identity(home.path());
+
+    let second = Command::new(server_executable())
+        .arg("--home")
+        .arg(home.path())
+        .arg("serve")
+        .stdin(Stdio::null())
+        .output()
+        .expect("the second server runs");
+
+    let stderr = String::from_utf8_lossy(&second.stderr);
+    assert!(!second.status.success(), "{stderr}");
+    assert!(
+        stderr.contains(&format!("pid {}", running.pid)),
+        "the refusal names the running server: {stderr}"
+    );
+    stop_server(first);
+}
+
+#[test]
+fn the_worker_part_of_a_server_refuses_to_stop_alone() {
+    let home = tempfile::tempdir().expect("a home");
+    let server = start_server(home.path());
+    let worker = worker_identity(home.path());
+
+    let endpoint = paneflow_home::serve_endpoint_path(home.path());
+    let mut control = HostControl::connect(&endpoint, "one-server-test").expect("worker hello");
+    let refused = control
+        .request(paneflow_serve::protocol::METHOD_WORKER_SHUTDOWN, json!({}))
+        .expect_err("the worker part refuses worker.shutdown");
+    drop(control);
+
+    assert!(
+        refused.contains(&format!("pid {}", worker.pid)),
+        "the refusal names the server: {refused}"
+    );
+    assert_eq!(worker_identity(home.path()).pid, server.id());
+    stop_server(server);
+}
+
+fn own_process_connections(home: &Path) -> u64 {
+    let endpoint = paneflow_home::host_endpoint_path(home);
+    let mut client =
+        HostClient::connect(&endpoint, &ClientHello::local("one-server-test")).expect("host hello");
+    let status = client.call("host.status", json!({})).expect("host.status");
+    status["counters"]["own_process_connections"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("host.status reports no own_process_connections: {status}"))
+}
+
+#[test]
+fn a_layout_launch_creates_its_terminal_without_the_server_connecting_to_itself() {
+    let home = tempfile::tempdir().expect("a home");
+    let work = tempfile::tempdir().expect("a working directory");
+    let shell = if cfg!(windows) { "cmd.exe" } else { "/bin/sh" };
+    std::fs::write(
+        home.path().join("paneflow.json"),
+        serde_json::to_vec(&json!({
+            "default_shell": shell,
+            "shell_integration": false,
+            "ipc": {"orchestration": true},
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let server = start_server(home.path());
+    worker_identity(home.path());
+
+    let endpoint = paneflow_home::serve_endpoint_path(home.path());
+    let mut control = HostControl::connect(&endpoint, "one-server-test").expect("worker hello");
+    let created = control
+        .request(
+            "workspace.create",
+            json!({"name": "launched", "cwd": work.path().display().to_string()}),
+        )
+        .expect("workspace.create answers");
+    drop(control);
+    let deadline = Instant::now() + PATIENCE;
+    let sessions = loop {
+        let mut client = HostClient::connect(
+            &paneflow_home::host_endpoint_path(home.path()),
+            &ClientHello::local("one-server-test"),
+        )
+        .expect("host hello");
+        let rows = client.list(None).expect("session.list");
+        if !rows.is_empty() || Instant::now() >= deadline {
+            break rows;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+
+    assert_eq!(created["title"], "launched", "{created}");
+    assert_eq!(sessions.len(), 1, "the layout launch created one terminal");
+    assert!(sessions[0].live, "the launched terminal runs");
+    assert_eq!(
+        own_process_connections(home.path()),
+        0,
+        "the server reached its own host through no endpoint"
+    );
+    stop_server(server);
+}
+
+#[test]
+fn callers_on_both_endpoints_are_classified_in_process_with_no_peer_classify_request() {
+    let home = tempfile::tempdir().expect("a home");
+    let server = start_server(home.path());
+    worker_identity(home.path());
+
+    let endpoint = paneflow_home::serve_endpoint_path(home.path());
+    let on_worker = HostControl::connect(&endpoint, "one-server-test")
+        .expect("worker hello")
+        .request("system.whoami", json!({}))
+        .expect("system.whoami answers on the worker endpoint");
+    let on_control = control(home.path())
+        .call("system.whoami", json!({}))
+        .expect("system.whoami answers on /api/control");
+
+    assert_eq!(on_worker["principal"], "external", "{on_worker}");
+    assert_eq!(
+        on_control["payload"]["principal"], "external",
+        "{on_control}"
+    );
+    assert_eq!(
+        own_process_connections(home.path()),
+        0,
+        "classifying a caller sent no peer.classify to the server's own host"
+    );
+    stop_server(server);
+}
+
+const CONTROL_ONLY: &[&str] = &["host.hello", "client.perform", "client.reply"];
+
+fn line_outcome(answer: Result<serde_json::Value, String>) -> Result<(), String> {
+    answer.map(drop).map_err(|text| {
+        let message = text
+            .strip_prefix("paneflow error ")
+            .and_then(|rest| rest.split_once(": "))
+            .map_or(text.as_str(), |(_, message)| message);
+        message.to_string()
+    })
+}
+
+fn control_outcome(response: &serde_json::Value) -> Result<(), String> {
+    match response.get("error") {
+        Some(error) => Err(error["message"].as_str().unwrap_or_default().to_string()),
+        None => Ok(()),
+    }
+}
+
+fn one_shot_outcome(home: &Path, method: &str) -> Result<(), String> {
+    let response = paneflow_wire::client::call_once(
+        &paneflow_home::host_endpoint_path(home),
+        &json!({"api_revision": 1, "method": method, "payload": {}}),
+        Duration::from_secs(10),
+    )
+    .map_err(|error| format!("POST /api/call did not answer: {error}"))?;
+    let body = response
+        .json()
+        .ok_or_else(|| "POST /api/call answered no JSON".to_string())?;
+    control_outcome(&body)
+}
+
+#[test]
+fn every_host_and_worker_request_answers_on_api_control_and_api_call_as_on_its_endpoint() {
+    let home = tempfile::tempdir().expect("a home");
+    let server = start_server(home.path());
+    worker_identity(home.path());
+    let catalog = paneflow_api::host_catalog().expect("the catalog builds");
+    let mut lane = control(home.path());
+    let mut compared = Vec::new();
+
+    for descriptor in catalog.iter() {
+        let method = descriptor.name();
+        let owner = descriptor.spec.owner;
+        if !matches!(
+            owner,
+            paneflow_api::Owner::Host | paneflow_api::Owner::Worker
+        ) || descriptor.spec.reply == paneflow_api::Reply::Stream
+            || CONTROL_ONLY.contains(&method)
+        {
+            continue;
+        }
+        let endpoint = match owner {
+            paneflow_api::Owner::Host => paneflow_home::host_endpoint_path(home.path()),
+            _ => paneflow_home::serve_endpoint_path(home.path()),
+        };
+        let expected = line_outcome(
+            HostControl::connect(&endpoint, "one-server-test")
+                .expect("endpoint hello")
+                .request(method, json!({})),
+        );
+        let over_control = control_outcome(&lane.call(method, json!({})).expect("a reply"));
+        let over_call = one_shot_outcome(home.path(), method);
+        assert_eq!(over_control, expected, "{method} on /api/control");
+        assert_eq!(over_call, expected, "{method} on POST /api/call");
+        compared.push(method);
+    }
+
+    assert!(compared.len() >= 50, "{compared:?}");
+    stop_server(server);
+}
+
+#[test]
+fn streams_on_api_control_name_the_connection_that_carries_them() {
+    let home = tempfile::tempdir().expect("a home");
+    let server = start_server(home.path());
+    worker_identity(home.path());
+    let mut lane = control(home.path());
+
+    for (method, instead) in [
+        ("session.attach", "data.connect"),
+        ("session.output", "data.connect"),
+        ("agent.follow", "workspace.attach"),
+        ("events.follow", "workspace.attach"),
+    ] {
+        let response = lane.call(method, json!({})).expect("a reply");
+        assert_eq!(response["error"]["code"], "not_supported", "{response}");
+        let message = response["error"]["message"].as_str().unwrap_or_default();
+        assert!(message.contains(instead), "{method}: {message}");
+    }
+    stop_server(server);
+}
+
+const PANE_CLIENT_ENV: &str = "PANEFLOW_TEST_CONTROL_PANE_ENDPOINT";
+const PANE_METHOD_ENV: &str = "PANEFLOW_TEST_CONTROL_PANE_METHOD";
+
+#[test]
+fn control_pane_client() {
+    let Some(endpoint) = std::env::var_os(PANE_CLIENT_ENV) else {
+        return;
+    };
+    let mut hello = paneflow_wire::client::hello(1, 1, None);
+    hello["client"]["kind"] = json!("app");
+    let answer = match Control::open(Path::new(&endpoint), &hello, Duration::from_secs(10)) {
+        Ok(Opened::Welcome(mut control)) => control
+            .call(
+                &std::env::var(PANE_METHOD_ENV).unwrap_or_else(|_| "system.whoami".to_string()),
+                json!({}),
+            )
+            .unwrap_or_else(|error| json!({"error": error.to_string()})),
+        _ => json!({"error": "the control connection did not open"}),
+    };
+    println!("control-whoami {answer}");
+    std::thread::sleep(Duration::from_secs(30));
+}
+
+#[test]
+fn a_caller_in_a_pane_is_the_pane_principal_on_api_control_even_when_it_claims_the_app() {
+    let home = tempfile::tempdir().expect("a home");
+    std::fs::write(
+        home.path().join("paneflow.json"),
+        serde_json::to_vec(&json!({
+            "shell_integration": false,
+            "ipc": {"orchestration": true, "scripting": true},
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let server = start_server(home.path());
+    let endpoint = paneflow_home::host_endpoint_path(home.path());
+    host_identity(home.path());
+    let mut client =
+        HostClient::connect(&endpoint, &ClientHello::local("one-server-test")).expect("host hello");
+    let request = paneflow_host::CreateSession {
+        shell: Some(std::env::current_exe().unwrap().display().to_string()),
+        args: ["control_pane_client", "--exact", "--nocapture"]
+            .map(str::to_string)
+            .to_vec(),
+        env: [(PANE_CLIENT_ENV.to_string(), endpoint.display().to_string())]
+            .into_iter()
+            .collect(),
+        cwd: Some(std::env::temp_dir().display().to_string()),
+        cols: Some(400),
+        rows: Some(40),
+        ..paneflow_host::CreateSession::default()
+    };
+    let session = client
+        .create(&request)
+        .expect("the pane starts")
+        .manifest
+        .session;
+    let deadline = Instant::now() + PATIENCE;
+    let line = loop {
+        let text = client.text(&session).expect("session.text").text;
+        if let Some(line) = text.lines().find(|line| line.contains("control-whoami ")) {
+            break line.to_string();
+        }
+        assert!(Instant::now() < deadline, "the pane never answered: {text}");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+
+    let reply: serde_json::Value = serde_json::from_str(
+        line.split_once("control-whoami ")
+            .map(|(_, reply)| reply.trim())
+            .unwrap_or_default(),
+    )
+    .unwrap_or_else(|error| panic!("{error}: {line}"));
+    assert_eq!(reply["payload"]["principal"], "pane", "{reply}");
+    assert_eq!(reply["payload"]["session"], session.to_string(), "{reply}");
+    stop_server(server);
+}
+
+fn pane_answer(
+    client: &mut HostClient,
+    endpoint: &Path,
+    workspace: Option<paneflow_config::schema::WorkspaceId>,
+    method: &str,
+) -> serde_json::Value {
+    let request = paneflow_host::CreateSession {
+        shell: Some(std::env::current_exe().unwrap().display().to_string()),
+        args: ["control_pane_client", "--exact", "--nocapture"]
+            .map(str::to_string)
+            .to_vec(),
+        env: [
+            (PANE_CLIENT_ENV.to_string(), endpoint.display().to_string()),
+            (PANE_METHOD_ENV.to_string(), method.to_string()),
+        ]
+        .into_iter()
+        .collect(),
+        cwd: Some(std::env::temp_dir().display().to_string()),
+        workspace,
+        cols: Some(400),
+        rows: Some(40),
+        ..paneflow_host::CreateSession::default()
+    };
+    let session = client
+        .create(&request)
+        .expect("the pane starts")
+        .manifest
+        .session;
+    let deadline = Instant::now() + PATIENCE;
+    let line = loop {
+        let text = client.text(&session).expect("session.text").text;
+        if let Some(line) = text.lines().find(|line| line.contains("control-whoami ")) {
+            break line.to_string();
+        }
+        assert!(Instant::now() < deadline, "the pane never answered: {text}");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    serde_json::from_str(
+        line.split_once("control-whoami ")
+            .map(|(_, reply)| reply.trim())
+            .unwrap_or_default(),
+    )
+    .unwrap_or_else(|error| panic!("{error}: {line}"))
+}
+
+#[test]
+fn with_no_window_open_the_server_answers_every_read_from_its_own_state() {
+    let home = tempfile::tempdir().expect("a home");
+    let work = tempfile::tempdir().expect("a working directory");
+    let shell = if cfg!(windows) { "cmd.exe" } else { "/bin/sh" };
+    std::fs::write(
+        home.path().join("paneflow.json"),
+        serde_json::to_vec(&json!({
+            "default_shell": shell,
+            "shell_integration": false,
+            "ipc": {"orchestration": true, "scripting": true},
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let server = start_server(home.path());
+    worker_identity(home.path());
+    HostControl::connect(
+        &paneflow_home::serve_endpoint_path(home.path()),
+        "one-server-test",
+    )
+    .expect("worker hello")
+    .request(
+        "workspace.create",
+        json!({"name": "served", "cwd": work.path().display().to_string()}),
+    )
+    .expect("workspace.create answers");
+    let endpoint = paneflow_home::host_endpoint_path(home.path());
+    let mut client =
+        HostClient::connect(&endpoint, &ClientHello::local("one-server-test")).expect("host hello");
+    let deadline = Instant::now() + PATIENCE;
+    let launched = loop {
+        if let Some(row) = client.list(None).expect("session.list").into_iter().next() {
+            break row;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the workspace launched no terminal"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let session = launched.session.to_string();
+    let mut lane = control(home.path());
+    let mut call = |method: &str, params: serde_json::Value| {
+        let reply = lane.call(method, params).expect("a reply");
+        assert!(reply.get("error").is_none(), "{method}: {reply}");
+        reply["payload"].clone()
+    };
+
+    let listed = call("surface.list", json!({}));
+    assert!(listed.to_string().contains(&session), "{listed}");
+    let deadline = Instant::now() + PATIENCE;
+    let read = loop {
+        let read = call("surface.read", json!({"session": session}));
+        if read["text"]
+            .as_str()
+            .is_some_and(|text| text.contains("Microsoft") || text.contains('$'))
+            || Instant::now() >= deadline
+        {
+            break read;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    assert!(read["text"].is_string(), "{read}");
+    let found = call(
+        "surface.search",
+        json!({"session": session, "pattern": "."}),
+    );
+    assert!(found.is_object(), "{found}");
+    let status = call("surface.status", json!({"session": session}));
+    assert!(status.to_string().contains(&session), "{status}");
+    let fleet = call("fleet.list", json!({}));
+    assert!(fleet.is_object() || fleet.is_array(), "{fleet}");
+    let workspaces = call("workspace.list", json!({}));
+    assert_eq!(
+        workspaces["workspaces"][0]["title"], "served",
+        "{workspaces}"
+    );
+    assert_eq!(workspaces["workspaces"][0]["panes"], 1, "{workspaces}");
+
+    let unknown = lane
+        .call(
+            "surface.read",
+            json!({"session": paneflow_config::schema::SessionId::new().to_string()}),
+        )
+        .expect("a reply");
+    assert_eq!(unknown["error"]["code"], "not_found", "{unknown}");
+
+    let current = pane_answer(
+        &mut client,
+        &endpoint,
+        launched.workspace.clone(),
+        "workspace.current",
+    );
+    assert_eq!(current["payload"]["title"], "served", "{current}");
+    assert_eq!(
+        own_process_connections(home.path()),
+        0,
+        "the server answered from its own state"
+    );
+    stop_server(server);
+}
+
+fn server_with_a_terminal(scripting: bool) -> (tempfile::TempDir, Server, String) {
+    let home = tempfile::tempdir().expect("a home");
+    let shell = if cfg!(windows) { "cmd.exe" } else { "/bin/sh" };
+    std::fs::write(
+        home.path().join("paneflow.json"),
+        serde_json::to_vec(&json!({
+            "default_shell": shell,
+            "shell_integration": false,
+            "ipc": {"orchestration": true, "scripting": scripting},
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let server = start_server(home.path());
+    worker_identity(home.path());
+    HostControl::connect(
+        &paneflow_home::serve_endpoint_path(home.path()),
+        "one-server-test",
+    )
+    .expect("worker hello")
+    .request(
+        "workspace.create",
+        json!({"name": "typed", "cwd": std::env::temp_dir().display().to_string()}),
+    )
+    .expect("workspace.create answers");
+    let mut client = HostClient::connect(
+        &paneflow_home::host_endpoint_path(home.path()),
+        &ClientHello::local("one-server-test"),
+    )
+    .expect("host hello");
+    let deadline = Instant::now() + PATIENCE;
+    let session = loop {
+        if let Some(row) = client.list(None).expect("session.list").into_iter().next() {
+            break row.session.to_string();
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the workspace launched no terminal"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    (home, server, session)
+}
+
+#[test]
+fn with_no_window_open_the_server_writes_text_and_keystrokes_to_the_pty() {
+    let (home, server, session) = server_with_a_terminal(true);
+    let mut lane = control(home.path());
+    let mut call = |method: &str, params: serde_json::Value| {
+        let reply = lane.call(method, params).expect("a reply");
+        assert!(reply.get("error").is_none(), "{method}: {reply}");
+        reply["payload"].clone()
+    };
+    call(
+        "surface.send_text",
+        json!({"session": session, "text": "echo pf-ke"}),
+    );
+    call(
+        "surface.send_keystroke",
+        json!({"session": session, "keystroke": "y"}),
+    );
+    call(
+        "surface.send_text",
+        json!({"session": session, "text": "", "submit": true}),
+    );
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        let text = call("surface.read", json!({"session": session}))["text"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        if text.lines().any(|line| line.trim() == "pf-key") {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the keystroke never reached the shell: {text}"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    stop_server(server);
+}
+
+#[test]
+fn with_the_scripting_grant_off_an_outside_caller_cannot_send_text_or_keystrokes() {
+    let (home, server, session) = server_with_a_terminal(false);
+    let mut lane = control(home.path());
+    for (method, params) in [
+        (
+            "surface.send_text",
+            json!({"session": session, "text": "echo pf-refused"}),
+        ),
+        (
+            "surface.send_keystroke",
+            json!({"session": session, "keystroke": "y"}),
+        ),
+    ] {
+        let reply = lane.call(method, params).expect("a reply");
+        assert_eq!(
+            reply["error"]["data"]["reason"], "gate_closed",
+            "{method}: {reply}"
+        );
+    }
+    stop_server(server);
+}
+
+#[test]
+fn client_perform_reaches_the_named_client_and_returns_its_reply() {
+    let home = tempfile::tempdir().expect("a home");
+    let server = start_server(home.path());
+    worker_identity(home.path());
+    let mut target = control_within(home.path(), PATIENCE);
+    let target_id = target.client_id().to_string();
+    let answering = std::thread::spawn(move || {
+        let event = target.event().expect("the perform event arrives");
+        let asked = event["payload"]["payload"].clone();
+        assert_eq!(event["payload"]["type"], "client.perform", "{event}");
+        assert_eq!(asked["action"], "counters", "{event}");
+        let replied = target
+            .call(
+                "client.reply",
+                json!({"request_id": asked["request_id"], "result": {"root_renders": 7}}),
+            )
+            .expect("client.reply answers");
+        assert_eq!(replied["payload"]["delivered"], true, "{replied}");
+        target
+    });
+
+    let mut caller = control_within(home.path(), PATIENCE);
+    let performed = caller
+        .call(
+            "client.perform",
+            json!({"client_id": target_id, "action": "counters", "args": {}, "timeout_ms": 20000}),
+        )
+        .expect("client.perform answers");
+    assert_eq!(
+        performed["payload"],
+        json!({"root_renders": 7}),
+        "{performed}"
+    );
+    let target = answering.join().expect("the target answered");
+
+    let unknown = caller
+        .call(
+            "client.perform",
+            json!({"client_id": "nobody", "action": "counters"}),
+        )
+        .expect("a reply");
+    assert_eq!(unknown["error"]["code"], "not_found", "{unknown}");
+    let writing = caller
+        .call(
+            "client.perform",
+            json!({"client_id": target.client_id(), "action": "close_workspace"}),
+        )
+        .expect("a reply");
+    assert_eq!(writing["error"]["code"], "not_supported", "{writing}");
+    stop_server(server);
+}
+
+#[test]
+fn a_client_that_never_answers_times_out_at_ten_seconds_by_default_and_thirty_at_most() {
+    let home = tempfile::tempdir().expect("a home");
+    let server = start_server(home.path());
+    worker_identity(home.path());
+    let silent = control_within(home.path(), PATIENCE);
+    let silent_id = silent.client_id().to_string();
+    let waits: Vec<_> = [None, Some(120_000_u64)]
+        .into_iter()
+        .map(|timeout_ms| {
+            let home = home.path().to_path_buf();
+            let silent_id = silent_id.clone();
+            std::thread::spawn(move || {
+                let mut caller = control_within(&home, Duration::from_secs(90));
+                let mut asked = json!({"client_id": silent_id, "action": "counters"});
+                if let Some(timeout_ms) = timeout_ms {
+                    asked["timeout_ms"] = json!(timeout_ms);
+                }
+                caller.call("client.perform", asked).expect("a reply")
+            })
+        })
+        .collect();
+    let replies: Vec<serde_json::Value> = waits
+        .into_iter()
+        .map(|wait| wait.join().expect("the caller returned"))
+        .collect();
+    for (reply, waited) in replies.iter().zip(["10000 ms", "30000 ms"]) {
+        assert_eq!(reply["error"]["code"], "timeout", "{reply}");
+        let message = reply["error"]["message"].as_str().unwrap_or_default();
+        assert!(message.contains(waited), "{message}");
+    }
+    drop(silent);
+    stop_server(server);
+}
+
+#[test]
+fn with_no_window_open_the_server_answers_the_system_methods_itself() {
+    let home = tempfile::tempdir().expect("a home");
+    let server = start_server(home.path());
+    worker_identity(home.path());
+    let mut lane = control(home.path());
+    let mut call = |method: &str, params: serde_json::Value| {
+        let reply = lane.call(method, params).expect("a reply");
+        assert!(reply.get("error").is_none(), "{method}: {reply}");
+        reply["payload"].clone()
+    };
+    assert_eq!(call("system.ping", json!({})), json!({"pong": true}));
+    let identity = call("system.identify", json!({}));
+    assert_eq!(identity["name"], "Paneflow server", "{identity}");
+    let capabilities = call("system.capabilities", json!({}));
+    let methods = capabilities["methods"].to_string();
+    for served in [
+        "client.perform",
+        "workspace.list",
+        "surface.read",
+        "session.create",
+    ] {
+        assert!(methods.contains(served), "{served}: {capabilities}");
+    }
+    let described = call("system.describe", json!({"method": "workspace.current"}));
+    assert_eq!(described["callable"], true, "{described}");
+    let whoami = call("system.whoami", json!({}));
+    assert_eq!(whoami["principal"], "external", "{whoami}");
+    stop_server(server);
+}
+
+const TEAM_STEPS_ENV: &str = "PANEFLOW_TEST_TEAM_STEPS";
+const TEAM_GO_ENV: &str = "PANEFLOW_TEST_TEAM_GO";
+
+#[test]
+fn tmux_team_pane_client() {
+    let (Some(endpoint), Some(steps)) = (
+        std::env::var_os(PANE_CLIENT_ENV),
+        std::env::var(TEAM_STEPS_ENV).ok(),
+    ) else {
+        return;
+    };
+    let team = std::env::var("PANEFLOW_TMUX_TEAM").unwrap_or_default();
+    let surface: u64 = std::env::var("PANEFLOW_SURFACE_ID")
+        .ok()
+        .and_then(|raw| raw.parse().ok())
+        .unwrap_or_default();
+    let mut hello = paneflow_wire::client::hello(1, 1, None);
+    hello["client"]["kind"] = json!("app");
+    let Ok(Opened::Welcome(mut control)) =
+        Control::open(Path::new(&endpoint), &hello, Duration::from_secs(10))
+    else {
+        println!("tmux-answer failed to open");
+        return;
+    };
+    let steps: Vec<Vec<String>> = serde_json::from_str(&steps).unwrap_or_default();
+    for (index, argv) in steps.into_iter().enumerate() {
+        if argv.first().is_some_and(|verb| verb == "wait-for-go") {
+            let go = std::env::var_os(TEAM_GO_ENV).map(std::path::PathBuf::from);
+            let deadline = Instant::now() + PATIENCE;
+            while go.as_ref().is_some_and(|go| !go.exists()) && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            continue;
+        }
+        if argv.first().is_some_and(|verb| verb == "whoami") {
+            println!(
+                "tmux-whoami {}",
+                control.call("system.whoami", json!({})).unwrap_or_default()
+            );
+            continue;
+        }
+        let answer = control
+            .call(
+                "tmux.compat",
+                json!({"team": team, "surface_id": surface, "argv": argv}),
+            )
+            .unwrap_or_else(|error| json!({"error": error.to_string()}));
+        println!("tmux-answer {index} {answer}");
+    }
+    std::thread::sleep(Duration::from_secs(30));
+}
+
+fn live_launches(client: &mut HostClient) -> Vec<(String, BTreeMap<String, String>)> {
+    let rows = client.list(None).unwrap_or_default();
+    rows.into_iter()
+        .filter_map(|row| client.inspect(&row.session).ok())
+        .filter(|summary| summary.live)
+        .map(|summary| {
+            (
+                summary.manifest.session.to_string(),
+                summary.manifest.launch.env,
+            )
+        })
+        .collect()
+}
+
+fn session_of_surface(client: &mut HostClient, surface: u64) -> Option<String> {
+    live_launches(client)
+        .into_iter()
+        .find(|(_, env)| env.get("PANEFLOW_SURFACE_ID") == Some(&surface.to_string()))
+        .map(|(session, _)| session)
+}
+
+fn team_members(client: &mut HostClient) -> Vec<u64> {
+    live_launches(client)
+        .into_iter()
+        .filter(|(_, env)| env.get("PANEFLOW_TMUX_TEAM").map(String::as_str) == Some("team-alpha"))
+        .filter_map(|(_, env)| env.get("PANEFLOW_SURFACE_ID")?.parse().ok())
+        .collect()
+}
+
+fn tmux_answers(text: &str) -> BTreeMap<usize, serde_json::Value> {
+    text.lines()
+        .filter_map(|line| line.split_once("tmux-answer ").map(|(_, rest)| rest))
+        .filter_map(|rest| rest.split_once(' '))
+        .filter_map(|(index, reply)| {
+            Some((
+                index.parse().ok()?,
+                serde_json::from_str(reply.trim()).ok()?,
+            ))
+        })
+        .collect()
+}
+
+fn wait_for_answers(
+    read: &mut dyn FnMut() -> String,
+    count: usize,
+) -> BTreeMap<usize, serde_json::Value> {
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        let screen = read();
+        let answers = tmux_answers(&screen);
+        if answers.len() >= count {
+            return answers;
+        }
+        assert!(Instant::now() < deadline, "the leader stopped: {screen}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+#[test]
+fn with_no_window_open_a_team_pane_drives_tmux_through_the_server() {
+    let home = tempfile::tempdir().expect("a home");
+    let shell = if cfg!(windows) { "cmd.exe" } else { "/bin/sh" };
+    std::fs::write(
+        home.path().join("paneflow.json"),
+        serde_json::to_vec(&json!({
+            "default_shell": shell,
+            "shell_integration": false,
+            "ai_unrestricted": true,
+            "ipc": {"orchestration": true, "scripting": true},
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let server = start_server(home.path());
+    worker_identity(home.path());
+    let endpoint = paneflow_home::host_endpoint_path(home.path());
+    HostControl::connect(
+        &paneflow_home::serve_endpoint_path(home.path()),
+        "one-server-test",
+    )
+    .expect("worker hello")
+    .request(
+        "workspace.create",
+        json!({"name": "team", "cwd": std::env::temp_dir().display().to_string()}),
+    )
+    .expect("workspace.create answers");
+    let mut lane = control(home.path());
+    let go = home.path().join("go");
+    let steps = json!([
+        ["whoami"],
+        ["select-pane", "-T", "team-lead"],
+        ["display-message", "-p", "#{pane_title}"],
+        ["split-window", "-h", "-P", "-F", "#{pane_id}", "sleep 30"],
+        ["list-panes", "-F", "#{pane_id}"],
+        ["send-keys", "-t", "%1", "echo pf-team", "Enter"],
+        ["wait-for-go"],
+        ["kill-pane", "-t", "%1"],
+        ["choose-tree"],
+    ]);
+    let client = format!(
+        "{} tmux_team_pane_client --exact --nocapture",
+        std::env::current_exe().unwrap().display()
+    );
+    let split = lane
+        .call(
+            "surface.split",
+            json!({
+                "direction": "vertical",
+                "command": client,
+                "env": {
+                    "PANEFLOW_TMUX_TEAM": "team-alpha",
+                    (PANE_CLIENT_ENV): endpoint.display().to_string(),
+                    (TEAM_STEPS_ENV): steps.to_string(),
+                    (TEAM_GO_ENV): go.display().to_string(),
+                },
+            }),
+        )
+        .expect("surface.split answers");
+    let leader = split["payload"]["surface_id"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("the leader did not split: {split}"));
+    let mut sessions =
+        HostClient::connect(&endpoint, &ClientHello::local("one-server-test")).expect("host hello");
+    let mut read = |surface: u64| {
+        let Some(session) = session_of_surface(&mut sessions, surface) else {
+            return String::new();
+        };
+        lane.call("surface.read", json!({"session": session}))
+            .map(|reply| {
+                reply["payload"]["text"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string()
+            })
+            .unwrap_or_default()
+    };
+
+    let answers = wait_for_answers(&mut || read(leader), 5);
+    assert_eq!(answers[&1]["payload"]["exit"], 0, "{}", answers[&1]);
+    assert_eq!(
+        answers[&2]["payload"]["stdout"], "team-lead",
+        "{}",
+        answers[&2]
+    );
+    let view = control(home.path())
+        .call("layout.view", json!({}))
+        .expect("layout.view answers");
+    assert!(
+        view.to_string().contains("team-lead"),
+        "select-pane renamed nothing: {view}"
+    );
+
+    let mut members =
+        HostClient::connect(&endpoint, &ClientHello::local("one-server-test")).expect("host hello");
+    if cfg!(unix) {
+        assert_eq!(answers[&3]["payload"]["stdout"], "%1", "{}", answers[&3]);
+        assert_eq!(
+            answers[&4]["payload"]["stdout"], "%0\n%1",
+            "{}",
+            answers[&4]
+        );
+        assert_eq!(answers[&5]["payload"]["exit"], 0, "{}", answers[&5]);
+        let teammate = team_members(&mut members)
+            .into_iter()
+            .find(|surface| *surface != leader)
+            .unwrap_or_else(|| panic!("the team split no pane"));
+        let deadline = Instant::now() + PATIENCE;
+        while !read(teammate).contains("pf-team") {
+            assert!(
+                Instant::now() < deadline,
+                "send-keys never reached %1: {}",
+                read(teammate)
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        std::fs::write(&go, b"go").expect("the go file");
+        let answers = wait_for_answers(&mut || read(leader), 7);
+        assert_eq!(answers[&7]["payload"]["exit"], 0, "{}", answers[&7]);
+        assert_eq!(
+            answers[&8]["error"]["code"], "not_supported",
+            "{}",
+            answers[&8]
+        );
+        let deadline = Instant::now() + PATIENCE;
+        while team_members(&mut members).contains(&teammate) {
+            assert!(Instant::now() < deadline, "kill-pane left %1 running");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    } else {
+        let refused = answers[&3]["payload"]["stderr"]
+            .as_str()
+            .unwrap_or_default();
+        assert!(refused.contains("a shell would expand"), "{}", answers[&3]);
+        assert_eq!(answers[&4]["payload"]["stdout"], "%0", "{}", answers[&4]);
+        assert_eq!(team_members(&mut members), vec![leader]);
+        std::fs::write(&go, b"go").expect("the go file");
+        let answers = wait_for_answers(&mut || read(leader), 7);
+        assert_eq!(
+            answers[&8]["error"]["code"], "not_supported",
+            "{}",
+            answers[&8]
+        );
+    }
+    stop_server(server);
+}

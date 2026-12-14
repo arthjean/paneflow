@@ -169,7 +169,7 @@ try {
     Write-Host '== building the debug desktop, host and scroll-metrics'
     & (Join-Path $PSScriptRoot 'fetch-conpty.ps1')
     if ($LASTEXITCODE -ne 0) { Exit-Run $LASTEXITCODE }
-    cargo build --locked -p paneflow-app -p paneflow-host -p paneflow-scroll
+    cargo build --locked -p paneflow-app -p paneflow-server -p paneflow-scroll
     if ($LASTEXITCODE -ne 0) { Exit-Run 1 }
     $targetDir = (cargo metadata --format-version 1 --no-deps --locked | ConvertFrom-Json).target_directory
     $paneflow = Join-Path $targetDir 'debug/paneflow.exe'

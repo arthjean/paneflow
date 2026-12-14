@@ -1,6 +1,9 @@
 use std::path::Path;
-use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError, sync_channel};
 use std::time::Duration;
+
+use paneflow_host::SessionHost;
 
 use paneflow_ipc_client::host_control::{HostControl, METHOD_AGENT_FOLLOW};
 use serde_json::{Value, json};
@@ -42,9 +45,17 @@ impl CoreWaker {
 }
 
 impl CoreLink {
-    pub fn follow(home: &Path) -> std::io::Result<Self> {
-        let endpoint = paneflow_home::host_endpoint_path(home);
-        Self::spawn(move |tx| follow_once(&endpoint, tx))
+    pub fn follow(core: &crate::core::Core) -> std::io::Result<Self> {
+        match core {
+            crate::core::Core::InServer(host) => {
+                let host = Arc::clone(host);
+                Self::spawn(move |tx| follow_in_server(&host, tx))
+            }
+            crate::core::Core::Endpoint(endpoint) => {
+                let endpoint = endpoint.clone();
+                Self::spawn(move |tx| follow_once(&endpoint, tx))
+            }
+        }
     }
 
     fn spawn(
@@ -91,9 +102,29 @@ impl CoreLink {
     }
 }
 
-pub fn call_core(endpoint: &Path, method: &str, params: &Value) -> Result<Value, String> {
-    let mut control = HostControl::connect(endpoint, CLIENT_NAME)?;
-    control.request(method, params.clone())
+fn follow_in_server(host: &SessionHost, tx: &SyncSender<CoreFrame>) -> FollowEnd {
+    let subscription = host.follow_agents();
+    let sessions = host
+        .agent_snapshot()
+        .into_iter()
+        .filter_map(|entry| serde_json::to_value(entry).ok())
+        .collect();
+    let ended = send(tx, CoreFrame::Snapshot(sessions)).and_then(|()| {
+        loop {
+            match subscription.frames.recv_timeout(STREAM_READ_TIMEOUT) {
+                Ok(frame) => forward(tx, frame)?,
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => {
+                    return Err("the server dropped the agent stream".to_string());
+                }
+            }
+        }
+    });
+    host.unsubscribe_agents(subscription.id);
+    match ended {
+        Ok(()) => FollowEnd::Dropped("the server ended the agent stream".to_string()),
+        Err(reason) => FollowEnd::Dropped(reason),
+    }
 }
 
 fn follow_once(endpoint: &Path, tx: &SyncSender<CoreFrame>) -> FollowEnd {
@@ -123,25 +154,26 @@ fn stream_frames(control: &mut HostControl, tx: &SyncSender<CoreFrame>) -> Resul
         let Ok(value) = serde_json::from_str::<Value>(line.trim()) else {
             continue;
         };
-        match value["type"].as_str() {
-            Some("event") => send(tx, CoreFrame::Event(Box::new(value)))?,
-            Some(paneflow_host::host::PLAN_LIMITS_FRAME) => {
-                send(tx, CoreFrame::PlanLimits(Box::new(value)))?
-            }
-            Some("session") => send(tx, CoreFrame::Session(Box::new(value["entry"].clone())))?,
-            Some("session_removed") => {
-                if let Some(session) = value["session"].as_str() {
-                    send(tx, CoreFrame::SessionRemoved(session.to_string()))?;
-                }
-            }
-            Some("end") => {
-                return Err(value["reason"]
-                    .as_str()
-                    .unwrap_or("the core ended the agent stream")
-                    .to_string());
-            }
-            _ => {}
+        forward(tx, value)?;
+    }
+}
+
+fn forward(tx: &SyncSender<CoreFrame>, value: Value) -> Result<(), String> {
+    match value["type"].as_str() {
+        Some("event") => send(tx, CoreFrame::Event(Box::new(value))),
+        Some(paneflow_host::host::PLAN_LIMITS_FRAME) => {
+            send(tx, CoreFrame::PlanLimits(Box::new(value)))
         }
+        Some("session") => send(tx, CoreFrame::Session(Box::new(value["entry"].clone()))),
+        Some("session_removed") => match value["session"].as_str() {
+            Some(session) => send(tx, CoreFrame::SessionRemoved(session.to_string())),
+            None => Ok(()),
+        },
+        Some("end") => Err(value["reason"]
+            .as_str()
+            .unwrap_or("the core ended the agent stream")
+            .to_string()),
+        _ => Ok(()),
     }
 }
 

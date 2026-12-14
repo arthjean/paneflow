@@ -1487,8 +1487,8 @@ To run the spike test again on a Linux machine with Xvfb and Mesa lavapipe
 (`mesa-vulkan-drivers`, `xvfb`, `xauth`):
 
 ```bash
-cargo build --release --locked -p paneflow-app -p paneflow-host
-harness=$(cargo test --release --locked -p paneflow-host --test persistent_baseline --no-run --message-format=json \
+cargo build --release --locked -p paneflow-app -p paneflow-server
+harness=$(cargo test --release --locked -p paneflow-server --test persistent_baseline --no-run --message-format=json \
   | grep -o '"executable":"[^"]*persistent_baseline-[^"]*"' | tail -n 1 | sed 's/^"executable":"//; s/"$//')
 cd crates/paneflow-host
 PANEFLOW_BENCH_OUT=$PWD/../../benchmarks/results/desktop-spike-xvfb.json \
@@ -1515,8 +1515,8 @@ other platforms report it pending and the test fails), and the desktop work
 counters. It needs a display and the release binaries:
 
 ```bash
-cargo build --release --locked -p paneflow-app -p paneflow-host
-harness=$(cargo test --release --locked -p paneflow-host --test persistent_baseline --no-run --message-format=json \
+cargo build --release --locked -p paneflow-app -p paneflow-server
+harness=$(cargo test --release --locked -p paneflow-server --test persistent_baseline --no-run --message-format=json \
   | grep -o '"executable":"[^"]*persistent_baseline-[^"]*"' | tail -n 1 | sed 's/^"executable":"//; s/"$//')
 cd crates/paneflow-host
 PANEFLOW_BENCH_HOST=$PWD/../../target/release/paneflow-host \

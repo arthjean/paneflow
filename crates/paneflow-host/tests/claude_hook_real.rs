@@ -133,7 +133,7 @@ fn terminate_tree(pid: u32) {
 }
 
 #[test]
-#[ignore = "needs a real Claude Code: PANEFLOW_REAL_CLAUDE=1 cargo test -p paneflow-host --test claude_hook_real -- --ignored"]
+#[ignore = "needs a real Claude Code: PANEFLOW_REAL_CLAUDE=1 cargo test -p paneflow-server --test claude_hook_real -- --ignored"]
 fn real_claude_hooks_report_a_hand_typed_prompt_and_survive_controller_loss() {
     if std::env::var("PANEFLOW_REAL_CLAUDE").as_deref() != Ok("1") {
         eprintln!("skipped: set PANEFLOW_REAL_CLAUDE=1 to run against a real Claude Code");
@@ -241,7 +241,7 @@ fn real_claude_hooks_report_a_hand_typed_prompt_and_survive_controller_loss() {
 }
 
 #[test]
-#[ignore = "needs a real Claude Code: PANEFLOW_REAL_CLAUDE=1 cargo test -p paneflow-host --test claude_hook_real -- --ignored"]
+#[ignore = "needs a real Claude Code: PANEFLOW_REAL_CLAUDE=1 cargo test -p paneflow-server --test claude_hook_real -- --ignored"]
 fn a_hard_kill_of_paneflow_never_rewrites_the_claude_integration() {
     if std::env::var("PANEFLOW_REAL_CLAUDE").as_deref() != Ok("1") {
         eprintln!("skipped: set PANEFLOW_REAL_CLAUDE=1 to run against a real Claude Code");

@@ -235,10 +235,11 @@ impl Worker {
     }
 
     pub fn push_grants_to_host(&self, set: &GrantSet) {
+        if matches!(self.core, crate::core::Core::InServer(_)) {
+            return;
+        }
         let params = serde_json::to_value(set).unwrap_or_else(|_| json!({}));
-        if let Err(error) =
-            crate::core_link::call_core(&self.core_endpoint, METHOD_HOST_GRANTS_SET, &params)
-        {
+        if let Err(error) = self.core.call(METHOD_HOST_GRANTS_SET, params) {
             log::debug!(
                 "paneflow-serve: cannot send grant revision {} to the host: {error}",
                 set.revision

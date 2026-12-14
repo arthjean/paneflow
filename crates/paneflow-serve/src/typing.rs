@@ -1,4 +1,3 @@
-use std::path::PathBuf;
 use std::time::Duration;
 
 use paneflow_config::schema::SessionId;
@@ -44,11 +43,11 @@ pub fn prompt_input(prompt: &str) -> String {
     }
 }
 
-pub fn type_when_settled(core_endpoint: PathBuf, typed: Typed) {
+pub fn type_when_settled(core: crate::core::Core, typed: Typed) {
     let spawned = std::thread::Builder::new()
         .name("paneflow-serve-typing".into())
         .spawn(move || {
-            if let Err(error) = type_now(&core_endpoint, &typed) {
+            if let Err(error) = type_now(&core, &typed) {
                 log::warn!(
                     "paneflow-serve: the launch input for session {} was not typed: {error}",
                     typed.session
@@ -60,8 +59,9 @@ pub fn type_when_settled(core_endpoint: PathBuf, typed: Typed) {
     }
 }
 
-fn type_now(core_endpoint: &std::path::Path, typed: &Typed) -> Result<(), String> {
-    let mut client = HostClient::connect(core_endpoint, &ClientHello::local(HOST_CLIENT))
+fn type_now(core: &crate::core::Core, typed: &Typed) -> Result<(), String> {
+    let mut client = core
+        .connect(&ClientHello::local(HOST_CLIENT))
         .map_err(|error| error.to_string())?;
     if let Some(command) = &typed.command {
         let settled = wait_for_settle(

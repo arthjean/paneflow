@@ -69,7 +69,7 @@ if ($exe) {
     $version = (& $exe --version 2>$null | Select-Object -First 1)
 }
 
-$harness = cargo test --release --locked -p paneflow-host --test persistent_baseline --no-run --message-format=json |
+$harness = cargo test --release --locked -p paneflow-server --test persistent_baseline --no-run --message-format=json |
     ForEach-Object { $_ | ConvertFrom-Json } |
     Where-Object { $_.reason -eq "compiler-artifact" -and $_.target.name -eq "persistent_baseline" -and $_.executable } |
     Select-Object -Last 1 -ExpandProperty executable

@@ -408,6 +408,36 @@ paneflow.client.dispatch_action = function(params) end
 ---@return integer? code
 paneflow.client.list_actions = function(params) end
 
+---@class paneflow.client.perform.params
+---@field action string The client action to run: counters, scroll_replay or list_actions, each authorized as the method it stands for
+---@field args? any
+---@field client_id string The client_id a connected client received in its welcome
+---@field timeout_ms? integer How long to wait for the answer, 10000 by default and 30000 at most
+
+---@class paneflow.client.perform.result
+
+---Ask a connected client to run one of its own actions and return its answer.
+---@param params paneflow.client.perform.params
+---@return paneflow.client.perform.result? result
+---@return string? message
+---@return integer? code
+paneflow.client.perform = function(params) end
+
+---@class paneflow.client.reply.params
+---@field error? string Why the client could not run the action
+---@field request_id string The request_id of the client.perform event being answered
+---@field result? any
+
+---@class paneflow.client.reply.result
+---@field delivered boolean
+
+---Answer a client.perform event this client received.
+---@param params paneflow.client.reply.params
+---@return paneflow.client.reply.result? result
+---@return string? message
+---@return integer? code
+paneflow.client.reply = function(params) end
+
 ---@class paneflow.config
 paneflow.config = {}
 

@@ -144,11 +144,11 @@ function Build-Side([string]$Side, [string]$Sha) {
     Write-Host "== building $Side $($Sha.Substring(0, 12))"
     $steps = @(
         @{ FilePath = $pwsh; Arguments = @("-NoLogo", "-NoProfile", "-File", "scripts/fetch-libghostty.ps1", "-Target", $hostTriple) },
-        @{ FilePath = $cargo; Arguments = @("build", "--profile", $abProfile, "--locked", "-p", "paneflow-host") },
+        @{ FilePath = $cargo; Arguments = @("build", "--profile", $abProfile, "--locked", "-p", "paneflow-server") },
         @{ FilePath = $cargo; Arguments = @("test", "--profile", $abProfile, "--locked", "-p", "paneflow-app", "--bin", "paneflow", "--no-run", "--message-format=json-render-diagnostics"); Stdout = (Join-Path $bin "terminal.jsonl") }
     )
     if ($Side -eq "head") {
-        $steps += @{ FilePath = $cargo; Arguments = @("test", "--profile", $abProfile, "--locked", "-p", "paneflow-host", "--test", "persistent_baseline", "--no-run", "--message-format=json-render-diagnostics"); Stdout = (Join-Path $bin "harness.jsonl") }
+        $steps += @{ FilePath = $cargo; Arguments = @("test", "--profile", $abProfile, "--locked", "-p", "paneflow-server", "--test", "persistent_baseline", "--no-run", "--message-format=json-render-diagnostics"); Stdout = (Join-Path $bin "harness.jsonl") }
     }
     foreach ($step in $steps) {
         $status = Invoke-Logged -Directory $worktree -Log $log -FilePath $step.FilePath -Arguments $step.Arguments -Stdout $step.Stdout

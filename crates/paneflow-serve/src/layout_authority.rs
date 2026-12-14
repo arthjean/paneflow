@@ -76,7 +76,7 @@ struct Core {
 pub struct LayoutAuthority {
     home: PathBuf,
     path: PathBuf,
-    core_endpoint: PathBuf,
+    host: crate::core::Core,
     epoch: String,
     core: Mutex<Core>,
     wake: Condvar,
@@ -366,20 +366,14 @@ pub fn export_for_file(model: &Model) -> SessionState {
 }
 
 impl LayoutAuthority {
-    pub fn open(home: &Path, core_endpoint: PathBuf, epoch: String) -> Self {
-        let starter = crate::launcher::HostStarter::shared(core_endpoint.clone());
-        Self::open_with(
-            home,
-            core_endpoint,
-            epoch,
-            LaunchSupport::default(),
-            starter,
-        )
+    pub fn open(home: &Path, host: crate::core::Core, epoch: String) -> Self {
+        let starter = crate::launcher::HostStarter::shared(host.clone());
+        Self::open_with(home, host, epoch, LaunchSupport::default(), starter)
     }
 
     pub fn open_with(
         home: &Path,
-        core_endpoint: PathBuf,
+        host: crate::core::Core,
         epoch: String,
         support: LaunchSupport,
         starter: Arc<dyn SessionStarter>,
@@ -392,7 +386,7 @@ impl LayoutAuthority {
         Self {
             home: home.to_path_buf(),
             path,
-            core_endpoint,
+            host,
             epoch,
             core: Mutex::new(Core {
                 model,
@@ -1057,13 +1051,12 @@ impl LayoutAuthority {
             ));
         }
         let hello = paneflow_host::protocol::ClientHello::control(HOST_CLIENT);
-        let mut client =
-            paneflow_host::HostClient::connect(&self.core_endpoint, &hello).map_err(|error| {
-                refused(
-                    HOST_UNREACHABLE,
-                    format!("the terminal host is unreachable: {error}"),
-                )
-            })?;
+        let mut client = self.host.connect(&hello).map_err(|error| {
+            refused(
+                HOST_UNREACHABLE,
+                format!("the terminal host is unreachable: {error}"),
+            )
+        })?;
         let rows = client.list(None).map_err(|error| {
             refused(
                 HOST_UNREACHABLE,
@@ -1313,7 +1306,7 @@ impl LayoutAuthority {
             return;
         }
         let hello = paneflow_host::protocol::ClientHello::control(HOST_CLIENT);
-        let mut client = match paneflow_host::HostClient::connect(&self.core_endpoint, &hello) {
+        let mut client = match self.host.connect(&hello) {
             Ok(client) => client,
             Err(error) => {
                 log::warn!(

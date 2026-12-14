@@ -67,6 +67,7 @@ pub struct ApiError {
     pub code: ErrorCode,
     pub message: String,
     pub status: u16,
+    pub data: Option<Value>,
 }
 
 impl ApiError {
@@ -75,7 +76,13 @@ impl ApiError {
             code,
             message: message.into(),
             status: code.status(),
+            data: None,
         }
+    }
+
+    pub fn with_data(mut self, data: Option<Value>) -> Self {
+        self.data = data.filter(|data| !data.is_null());
+        self
     }
 
     pub fn with_status(mut self, status: u16) -> Self {
@@ -84,11 +91,15 @@ impl ApiError {
     }
 
     pub fn to_value(&self) -> Value {
-        json!({
+        let mut value = json!({
             "code": self.code.as_str(),
             "message": self.message,
             "status": self.status,
-        })
+        });
+        if let Some(data) = &self.data {
+            value["data"] = data.clone();
+        }
+        value
     }
 }
 

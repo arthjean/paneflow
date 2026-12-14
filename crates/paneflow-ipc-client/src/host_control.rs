@@ -384,9 +384,10 @@ impl HostControl {
     }
 }
 
+type HostRequest = dyn Fn(&str, Value) -> Result<Value, String> + Send + Sync;
+
 pub struct HostTransport {
-    endpoint: PathBuf,
-    client: String,
+    send: Box<HostRequest>,
     calls: AtomicU64,
     listed_sessions: Mutex<Vec<(u64, String)>>,
 }
@@ -394,17 +395,26 @@ pub struct HostTransport {
 impl HostTransport {
     pub fn connect(endpoint: &Path, client: &str) -> Result<Self, String> {
         HostControl::connect(endpoint, client)?;
-        Ok(Self {
-            endpoint: endpoint.to_path_buf(),
-            client: client.to_owned(),
+        let endpoint = endpoint.to_path_buf();
+        let client = client.to_owned();
+        Ok(Self::through(move |method, params| {
+            HostControl::connect(&endpoint, &client)?.request(method, params)
+        }))
+    }
+
+    pub fn through(
+        send: impl Fn(&str, Value) -> Result<Value, String> + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            send: Box::new(send),
             calls: AtomicU64::new(0),
             listed_sessions: Mutex::new(Vec::new()),
-        })
+        }
     }
 
     fn request(&self, method: &str, params: Value) -> Result<Value, String> {
         self.calls.fetch_add(1, Ordering::Relaxed);
-        let result = HostControl::connect(&self.endpoint, &self.client)?.request(method, params)?;
+        let result = (self.send)(method, params)?;
         if method == SURFACE_LIST {
             *self.lock_listed_sessions() = listed_sessions(&result);
         }

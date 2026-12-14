@@ -58,6 +58,8 @@ pub struct WorkerIdentity {
     pub endpoint: String,
     pub started_at_ms: u64,
     pub capabilities: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub in_server: bool,
 }
 
 pub fn executable_build_id(path: &std::path::Path) -> std::io::Result<String> {

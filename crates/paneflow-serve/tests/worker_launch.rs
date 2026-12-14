@@ -226,6 +226,7 @@ fn open_worker(home: &Path, starter: &FakeStarter) -> paneflow_serve::worker::Ru
         paneflow_serve::Launching {
             support: paneflow_serve::launcher::LaunchSupport::default(),
             starter: Some(Arc::new(starter.clone())),
+            ..Default::default()
         },
     )
     .expect("the worker opens")
@@ -493,7 +494,7 @@ fn a_terminal_the_worker_starts_is_never_shown_without_its_session() {
     let sightings = Arc::new(Mutex::new(Vec::new()));
     let authority = Arc::new(LayoutAuthority::open_with(
         home.path(),
-        paneflow_home::host_endpoint_path(home.path()),
+        paneflow_serve::core::Core::of_home(home.path()),
         "epoch".to_string(),
         paneflow_serve::launcher::LaunchSupport::default(),
         Arc::new(Observing {

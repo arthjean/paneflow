@@ -290,9 +290,10 @@ impl Registry {
         let entry = self
             .get(method)
             .ok_or_else(|| ServeError::method_not_found(method))?;
-        entry.validate(params)?;
+        let sent = params;
         let mut params = params.clone();
         let authority = authorize_call(worker, acting, &entry.descriptor, &mut params)?;
+        entry.validate(sent)?;
         let params = &params;
         match &entry.serve {
             Serve::Ready(handler) => handler(worker, params, ConnectionId::INTERNAL, &authority),
@@ -304,6 +305,40 @@ impl Registry {
             Serve::Stream(_) => Err(ServeError::invalid_params(format!(
                 "{method} is a stream and answers no single call"
             ))),
+        }
+    }
+
+    pub(crate) fn reply(
+        &self,
+        worker: &Arc<Worker>,
+        method: &str,
+        params: &Value,
+        connection: ConnectionId,
+    ) -> Result<Value, ServeError> {
+        let entry = self
+            .get(method)
+            .ok_or_else(|| ServeError::method_not_found(method))?;
+        let principal = worker.principal_of(connection);
+        let sent = params;
+        let mut params = params.clone();
+        let authority = authorize_call(worker, &principal, &entry.descriptor, &mut params)?;
+        entry.validate(sent)?;
+        let params = &params;
+        match &entry.serve {
+            Serve::Ready(handler) => handler(worker, params, connection, &authority),
+            Serve::Closing(handler, after) => {
+                let answer = handler(worker, params, connection, &authority);
+                after(worker);
+                answer
+            }
+            Serve::Stream(_) => Err(ServeError {
+                code: paneflow_host::worker_lane::ERR_STREAM_ON_CONTROL,
+                message: format!(
+                    "{method} is a stream; follow the workspace with {}",
+                    paneflow_host::worker_lane::ATTACH_INSTEAD
+                ),
+                data: None,
+            }),
         }
     }
 
@@ -324,15 +359,16 @@ impl Registry {
         let Some(entry) = self.get(method) else {
             return Served::Reply(Err(ServeError::method_not_found(method)));
         };
-        if let Err(error) = entry.validate(params) {
-            return Served::Reply(Err(error));
-        }
         let principal = worker.principal_of(connection);
+        let sent = params;
         let mut params = params.clone();
         let authority = match authorize_call(worker, &principal, &entry.descriptor, &mut params) {
             Ok(authority) => authority,
             Err(error) => return Served::Reply(Err(error)),
         };
+        if let Err(error) = entry.validate(sent) {
+            return Served::Reply(Err(error));
+        }
         let params = &params;
         match &entry.serve {
             Serve::Ready(handler) => Served::Reply(handler(worker, params, connection, &authority)),

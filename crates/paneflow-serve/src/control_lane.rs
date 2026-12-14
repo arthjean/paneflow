@@ -1,0 +1,310 @@
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError, Weak};
+
+use paneflow_host::worker_lane::{LaneCaller, LaneError, TeamSplit, WorkerLane};
+use serde_json::Value;
+
+use crate::layout_authority::ConnectionId;
+use crate::server::Worker;
+
+pub struct ControlLane {
+    worker: Weak<Worker>,
+    clients: Mutex<HashMap<String, ConnectionId>>,
+}
+
+impl ControlLane {
+    pub fn new(worker: &Arc<Worker>) -> Self {
+        Self {
+            worker: Arc::downgrade(worker),
+            clients: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn connection_of(&self, worker: &Worker, caller: &LaneCaller<'_>) -> ConnectionId {
+        let mut clients = self.clients.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(connection) = clients.get(caller.client_id) {
+            return *connection;
+        }
+        let connection = crate::server::next_connection();
+        worker.admit_connection(connection, caller.principal.clone(), caller.peer);
+        clients.insert(caller.client_id.to_string(), connection);
+        connection
+    }
+}
+
+pub const WORKSPACE_READS: &[&str] = &["workspace.list", "workspace.current"];
+
+fn workspace_value(
+    index: usize,
+    workspace: &paneflow_layout::Workspace,
+    config: &paneflow_config::schema::PaneFlowConfig,
+) -> Value {
+    let panes: usize = workspace
+        .tabs
+        .iter()
+        .map(|tab| tab.root.as_ref().map_or(0, |root| root.panes().len()))
+        .sum();
+    let space = workspace
+        .space
+        .as_ref()
+        .and_then(|id| config.space(id))
+        .map_or(
+            Value::Null,
+            |space| serde_json::json!({"id": space.id, "name": space.name}),
+        );
+    serde_json::json!({
+        "index": index,
+        "title": workspace.title,
+        "cwd": workspace.cwd,
+        "panes": panes,
+        "space": space,
+    })
+}
+
+fn read_workspaces(
+    worker: &Worker,
+    principal: &paneflow_api::Principal,
+    method: &str,
+) -> Result<Value, LaneError> {
+    let state = worker.layout.snapshot().state;
+    let config = paneflow_config::loader::load_config_from_path(&paneflow_home::config_path_in(
+        &worker.home,
+    ));
+    if method == "workspace.list" {
+        let list: Vec<Value> = state
+            .workspaces
+            .iter()
+            .enumerate()
+            .map(|(index, workspace)| {
+                let mut value = workspace_value(index, workspace, &config);
+                value["active"] = Value::Bool(index == state.active_workspace);
+                value
+            })
+            .collect();
+        return Ok(serde_json::json!({"workspaces": list}));
+    }
+    let index = match principal {
+        paneflow_api::Principal::Pane { workspace, .. } => state
+            .workspaces
+            .iter()
+            .position(|candidate| {
+                candidate
+                    .extras
+                    .durable_id
+                    .as_ref()
+                    .map(ToString::to_string)
+                    .as_ref()
+                    == workspace.as_ref()
+            })
+            .ok_or_else(|| LaneError {
+                code: paneflow_host::worker_lane::ERR_NOT_FOUND,
+                message: format!(
+                    "the workspace of this pane ({}) is not in the server's layout",
+                    workspace.as_deref().unwrap_or("none")
+                ),
+                data: None,
+            })?,
+        _ => state.active_workspace,
+    };
+    Ok(state
+        .workspaces
+        .get(index)
+        .map_or(Value::Null, |workspace| {
+            workspace_value(index, workspace, &config)
+        }))
+}
+
+fn lane_error(error: crate::registry::ServeError) -> LaneError {
+    LaneError {
+        code: error.code,
+        message: error.message,
+        data: error.data,
+    }
+}
+
+impl ControlLane {
+    fn worker(&self) -> Result<Arc<Worker>, LaneError> {
+        self.worker.upgrade().ok_or_else(|| LaneError {
+            code: crate::protocol::ERR_INTERNAL,
+            message: "the Paneflow server is stopping".to_string(),
+            data: None,
+        })
+    }
+}
+
+impl WorkerLane for ControlLane {
+    fn team_split(&self, split: TeamSplit<'_>) -> Result<u64, LaneError> {
+        let worker = self.worker()?;
+        let params = paneflow_api::methods::surface::SplitParams {
+            direction: if split.side_by_side {
+                paneflow_api::methods::surface::SplitDirection::Vertical
+            } else {
+                paneflow_api::methods::surface::SplitDirection::Horizontal
+            },
+            surface_id: Some(split.anchor),
+            cwd: split.cwd,
+            command: Some(split.command),
+            prompt: None,
+            env: Some(split.env),
+            profile: None,
+            label: None,
+            name: split.name,
+            managed_worktree: None,
+            worktree: None,
+        };
+        crate::structural::team_split(&worker, split.leader, params)
+            .map_err(lane_error)?
+            .get("surface_id")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| LaneError {
+                code: crate::protocol::ERR_INTERNAL,
+                message: "the split created no surface".to_string(),
+                data: None,
+            })
+    }
+
+    fn team_rename(&self, surface: u64, name: &str) -> Result<(), LaneError> {
+        crate::structural::team_rename(&self.worker()?, surface, name).map_err(lane_error)
+    }
+
+    fn team_close(&self, surface: u64) -> Result<(), LaneError> {
+        crate::structural::team_close(&self.worker()?, surface).map_err(lane_error)
+    }
+
+    fn call(
+        &self,
+        caller: &LaneCaller<'_>,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, LaneError> {
+        let worker = self.worker()?;
+        if WORKSPACE_READS.contains(&method) {
+            return read_workspaces(&worker, caller.principal, method);
+        }
+        let connection = self.connection_of(&worker, caller);
+        crate::registry::registry()
+            .and_then(|registry| registry.reply(&worker, method, &params, connection))
+            .map_err(lane_error)
+    }
+
+    fn client_ended(&self, client_id: &str) {
+        let ended = self
+            .clients
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(client_id);
+        if let (Some(connection), Some(worker)) = (ended, self.worker.upgrade()) {
+            worker.layout.disconnect(connection);
+            worker.forget_connection(connection);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use paneflow_api::Principal;
+    use serde_json::json;
+
+    use super::*;
+
+    const DECISION_TABLE: &str = include_str!("../../paneflow-api/tests/decision_table.txt");
+
+    const AUTHORIZATION_REASONS: &[&str] = &[
+        "principal_refused",
+        "unverified_caller",
+        "gate_closed",
+        "scope_refused",
+        "source_mismatch",
+        "grants_unsynced",
+    ];
+
+    fn table_principal(kind: &str) -> Principal {
+        match kind {
+            "window" => Principal::Window,
+            "pane" => Principal::Pane {
+                session: "s-caller".into(),
+                workspace: Some("w-caller".into()),
+            },
+            "external" => Principal::External,
+            "unverified" => Principal::Unverified {
+                reason: "the peer exited".into(),
+            },
+            other => panic!("the decision table names an unknown principal {other}"),
+        }
+    }
+
+    fn decided(method: &str, kind: &str, answer: &Result<Value, LaneError>) -> String {
+        let reason = answer
+            .as_ref()
+            .err()
+            .and_then(|error| error.data.as_ref())
+            .and_then(|data| data["reason"].as_str());
+        match reason {
+            Some(paneflow_api::methods::layout::NOT_ATTACHED)
+                if kind == "external" && matches!(method, "layout.launch" | "layout.sweep") =>
+            {
+                "refused:principal_refused".to_string()
+            }
+            Some(reason) if AUTHORIZATION_REASONS.contains(&reason) => format!("refused:{reason}"),
+            _ => "allowed".to_string(),
+        }
+    }
+
+    #[test]
+    fn every_worker_case_of_the_decision_table_decides_the_same_on_api_control() {
+        if std::env::var_os(paneflow_api::policy::SCRIPTING_ENV).is_some()
+            || std::env::var_os(paneflow_api::policy::ORCHESTRATION_ENV).is_some()
+        {
+            return;
+        }
+        let home = tempfile::tempdir().expect("a temporary home");
+        let config = home.path().join("paneflow.json");
+        let running = crate::open(home.path()).expect("a worker takes the home");
+        let lane = ControlLane::new(running.worker());
+        let mut rows: Vec<Vec<&str>> = DECISION_TABLE
+            .lines()
+            .skip(1)
+            .take_while(|row| !row.starts_with('#'))
+            .map(|row| row.split_whitespace().collect::<Vec<_>>())
+            .filter(|fields| fields.get(1) == Some(&"worker"))
+            .collect();
+        rows.sort_by_key(|fields| fields[0] == "worker.shutdown");
+        let mut checked = 0;
+        for (column, body) in [
+            (3, r#"{"ipc": {}}"#),
+            (4, r#"{"ipc": {"scripting": true}}"#),
+        ] {
+            std::fs::write(&config, body).expect("the config is written");
+            for fields in &rows {
+                let (method, kind) = (fields[0], fields[2]);
+                if method == "worker.shutdown" && column == 3 {
+                    continue;
+                }
+                let principal = table_principal(kind);
+                let client_id = format!("{kind}-{column}");
+                let answer = lane.call(
+                    &LaneCaller {
+                        client_id: &client_id,
+                        principal: &principal,
+                        peer: None,
+                    },
+                    method,
+                    json!({"scope_session": "s-claimed"}),
+                );
+                let expected = if fields[column].starts_with("allowed") {
+                    "allowed"
+                } else {
+                    fields[column]
+                };
+                assert_eq!(
+                    decided(method, kind, &answer),
+                    expected,
+                    "{method} as {kind} under {body}: {answer:?}"
+                );
+                checked += 1;
+            }
+        }
+        assert!(checked >= 2 * 4 * 30, "{checked}");
+        running.stop();
+    }
+}

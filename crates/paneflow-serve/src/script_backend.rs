@@ -1,10 +1,10 @@
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Duration;
 
 use paneflow_api::{Catalog, Owner, Principal};
-use paneflow_ipc_client::host_control::{ControlTarget, HostTransport, resolve_control_target};
+use paneflow_ipc_client::host_control::{ControlTarget, resolve_control_target};
 use paneflow_ipc_client::{IpcClient, IpcTransport};
 use paneflow_script::{
     Backend, CallError, Discovery, EventFeed, FeedFrame, PaneContext, SessionIds,
@@ -68,9 +68,7 @@ impl WorkerBackend {
                 }
                 .map_err(|message| wire_error(&message))
             }
-            Some(ControlTarget::Host(endpoint)) if fallback => {
-                self.call_host(&endpoint, method, params)
-            }
+            Some(ControlTarget::Host(_)) if fallback => self.call_host(method, params),
             _ => Err(Self::unreachable(
                 method,
                 "the Paneflow window",
@@ -79,8 +77,13 @@ impl WorkerBackend {
         }
     }
 
-    fn call_host(&self, endpoint: &Path, method: &str, params: Value) -> Result<Value, CallError> {
-        let transport = HostTransport::connect(endpoint, CLIENT_NAME)
+    fn call_host(&self, method: &str, params: Value) -> Result<Value, CallError> {
+        let worker = self.worker.upgrade().ok_or_else(|| {
+            CallError::new("the Paneflow worker is stopping", CallError::UNAVAILABLE)
+        })?;
+        let transport = worker
+            .core
+            .transport(CLIENT_NAME)
             .map_err(|reason| Self::unreachable(method, "the local Paneflow host", reason))?;
         transport
             .call(method, params)
@@ -216,10 +219,7 @@ impl Backend for WorkerBackend {
                 descriptor.spec.fallback == Some(Owner::Host),
                 window_grant.as_deref(),
             ),
-            Owner::Host | Owner::Worker => {
-                let endpoint = paneflow_home::host_endpoint_path(&self.home);
-                self.call_host(&endpoint, method, params)
-            }
+            Owner::Host | Owner::Worker => self.call_host(method, params),
         }
     }
 

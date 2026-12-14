@@ -4670,8 +4670,6 @@ name = "paneflow-host"
 version = "0.20.0"
 dependencies = [
  "base64 0.22.1",
- "clap",
- "env_logger",
  "getrandom 0.4.3",
  "interprocess",
  "libc",
@@ -4693,6 +4691,7 @@ dependencies = [
  "sha2 0.10.9",
  "tempfile",
  "thiserror 2.0.20",
+ "uuid",
  "which",
  "widestring",
  "windows-sys 0.59.0",
@@ -4869,6 +4868,34 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.20",
  "which",
+ "windows-sys 0.59.0",
+]
+
+[[package]]
+name = "paneflow-server"
+version = "0.20.0"
+dependencies = [
+ "clap",
+ "env_logger",
+ "libc",
+ "log",
+ "paneflow-agent-config",
+ "paneflow-api",
+ "paneflow-config",
+ "paneflow-home",
+ "paneflow-host",
+ "paneflow-ipc-client",
+ "paneflow-launch",
+ "paneflow-peer",
+ "paneflow-program-resume",
+ "paneflow-serve",
+ "paneflow-terminal-ghostty",
+ "paneflow-wire",
+ "portable-pty",
+ "serde_json",
+ "tempfile",
+ "which",
+ "widestring",
  "windows-sys 0.59.0",
 ]
 

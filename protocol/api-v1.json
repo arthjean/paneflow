@@ -1959,7 +1959,7 @@
           }
         }
       ],
-      "fallback": null,
+      "fallback": "host",
       "gate": "scripting",
       "gate_note": "Refused with -32601 unless ipc.scripting or ai_unrestricted is true in paneflow.json, or a write grant covers the calling pane.",
       "in_capabilities": true,
@@ -3466,6 +3466,132 @@
       "scope_note": null,
       "stream": false,
       "summary": "Say whether a process runs inside one of the host's panes, and which one."
+    },
+    {
+      "audience": "anyone",
+      "examples": [
+        {
+          "params": {
+            "action": "counters",
+            "client_id": "c-3"
+          },
+          "result": {
+            "counters": {
+              "root_renders": 12
+            }
+          }
+        }
+      ],
+      "fallback": null,
+      "gate": "none",
+      "gate_note": null,
+      "in_capabilities": false,
+      "name": "client.perform",
+      "ordered": false,
+      "owner": "host",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "action": {
+            "description": "The client action to run: counters, scroll_replay or list_actions, each authorized as the method it stands for",
+            "type": "string"
+          },
+          "args": true,
+          "client_id": {
+            "description": "The client_id a connected client received in its welcome",
+            "type": "string"
+          },
+          "timeout_ms": {
+            "description": "How long to wait for the answer, 10000 by default and 30000 at most",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "client_id",
+          "action"
+        ],
+        "title": "PerformParams",
+        "type": "object"
+      },
+      "reply": "deferred",
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "AnyValue"
+      },
+      "scope": "none",
+      "scope_note": null,
+      "stream": false,
+      "summary": "Ask a connected client to run one of its own actions and return its answer."
+    },
+    {
+      "audience": "anyone",
+      "examples": [
+        {
+          "params": {
+            "request_id": "p-1",
+            "result": {
+              "counters": {
+                "root_renders": 12
+              }
+            }
+          },
+          "result": {
+            "delivered": true
+          }
+        }
+      ],
+      "fallback": null,
+      "gate": "none",
+      "gate_note": null,
+      "in_capabilities": false,
+      "name": "client.reply",
+      "ordered": false,
+      "owner": "host",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "error": {
+            "description": "Why the client could not run the action",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "request_id": {
+            "description": "The request_id of the client.perform event being answered",
+            "type": "string"
+          },
+          "result": true
+        },
+        "required": [
+          "request_id"
+        ],
+        "title": "ReplyParams",
+        "type": "object"
+      },
+      "reply": "inline",
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "delivered": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "delivered"
+        ],
+        "title": "ReplyTaken",
+        "type": "object"
+      },
+      "scope": "none",
+      "scope_note": null,
+      "stream": false,
+      "summary": "Answer a client.perform event this client received."
     },
     {
       "audience": "anyone",

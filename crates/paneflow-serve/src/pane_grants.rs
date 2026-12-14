@@ -37,7 +37,7 @@ pub struct Change {
 
 #[derive(Debug)]
 pub struct PaneGrantStore {
-    path: PathBuf,
+    path: Option<PathBuf>,
     state: Mutex<StoreState>,
 }
 
@@ -149,11 +149,34 @@ impl PaneGrantStore {
             .collect();
         state.drop_with_delegations(expired);
         let store = Self {
-            path,
+            path: Some(path),
             state: Mutex::new(state),
         };
         store.persist(&store.lock());
         store
+    }
+
+    pub fn in_memory(home: &Path, now_ms: u64) -> Self {
+        let leftover = paneflow_home::serve_grants_path_in(home);
+        match std::fs::remove_file(&leftover) {
+            Ok(()) => log::info!(
+                "paneflow-serve: removed {}, a grant file no server reads",
+                leftover.display()
+            ),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => log::warn!(
+                "paneflow-serve: cannot remove {}: {error}",
+                leftover.display()
+            ),
+        }
+        let state = StoreState {
+            revision: now_ms,
+            ..StoreState::default()
+        };
+        Self {
+            path: None,
+            state: Mutex::new(state),
+        }
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, StoreState> {
@@ -161,14 +184,14 @@ impl PaneGrantStore {
     }
 
     fn persist(&self, state: &StoreState) {
+        let Some(path) = self.path.as_deref() else {
+            return;
+        };
         let Ok(bytes) = serde_json::to_vec_pretty(&state.file()) else {
             return;
         };
-        if let Err(error) = paneflow_host::manifest::write_atomically(&self.path, &bytes) {
-            log::warn!(
-                "paneflow-serve: cannot write {}: {error}",
-                self.path.display()
-            );
+        if let Err(error) = paneflow_host::manifest::write_atomically(path, &bytes) {
+            log::warn!("paneflow-serve: cannot write {}: {error}", path.display());
         }
     }
 

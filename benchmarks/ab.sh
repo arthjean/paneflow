@@ -132,11 +132,11 @@ build() {
     cd "$worktree"
     export "$strip_variable=false"
     bash scripts/fetch-libghostty.sh --target "$host_triple"
-    "$cargo" build --profile "$ab_profile" --locked -p paneflow-host
+    "$cargo" build --profile "$ab_profile" --locked -p paneflow-server
     "$cargo" test --profile "$ab_profile" --locked -p paneflow-app --bin paneflow --no-run \
       --message-format=json-render-diagnostics >"$bin/terminal.jsonl"
     if [ "$side" = head ]; then
-      "$cargo" test --profile "$ab_profile" --locked -p paneflow-host --test persistent_baseline --no-run \
+      "$cargo" test --profile "$ab_profile" --locked -p paneflow-server --test persistent_baseline --no-run \
         --message-format=json-render-diagnostics >"$bin/harness.jsonl"
     fi
   ) >"$log" 2>&1

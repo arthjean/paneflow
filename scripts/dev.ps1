@@ -24,7 +24,7 @@ if ($Release) {
     $profileArgs = @('--release')
     $profileDir = 'release'
 }
-cargo build -p paneflow-app -p paneflow-host --locked @profileArgs
+cargo build -p paneflow-app -p paneflow-server --locked @profileArgs
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 $targetDir = (cargo metadata --format-version 1 --no-deps --locked | ConvertFrom-Json).target_directory
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

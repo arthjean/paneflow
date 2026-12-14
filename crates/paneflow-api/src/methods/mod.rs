@@ -272,6 +272,8 @@ pub fn host_declarations() -> Vec<Descriptor> {
     vec![
         Descriptor::of::<host::PaneWrite>(),
         Descriptor::of::<host::PeerClassify>(),
+        Descriptor::of::<host::ClientPerform>(),
+        Descriptor::of::<host::ClientReply>(),
     ]
 }
 

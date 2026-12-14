@@ -85,7 +85,7 @@ if [ -n "$exe" ] && [ -x "$exe" ]; then
   fi
 fi
 
-harness=$(cargo test --release --locked -p paneflow-host --test persistent_baseline --no-run --message-format=json \
+harness=$(cargo test --release --locked -p paneflow-server --test persistent_baseline --no-run --message-format=json \
   | grep -o '"executable":"[^"]*persistent_baseline-[^"]*"' | tail -n 1 | sed 's/^"executable":"//; s/"$//')
 if [ ! -x "$harness" ]; then
   echo "the persistent_baseline harness was not built: $harness" >&2

@@ -7,6 +7,8 @@ use paneflow_host::protocol::ClientHello;
 use paneflow_host::{HostClient, HostClientError, HostError};
 use serde_json::{Value, json};
 
+mod server;
+
 const EXIT_OK: i32 = 0;
 const EXIT_RUNTIME: i32 = 1;
 const EXIT_USAGE: i32 = 2;
@@ -19,7 +21,7 @@ const HOST_MALLOC_ARENAS: i32 = 2;
 #[command(
     name = "paneflow-host",
     version,
-    about = "GPU-free local host that owns Paneflow terminal sessions"
+    about = "The Paneflow server: owns terminal sessions, workspaces, layouts and agent state"
 )]
 struct Cli {
     #[arg(
@@ -34,7 +36,9 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    #[command(about = "Serve the local host endpoint in the foreground until `paneflow host stop`")]
+    #[command(
+        about = "Serve the host and worker endpoints in the foreground until `paneflow host stop`"
+    )]
     Serve {
         #[arg(long, help = "Override the local endpoint derived from the state home")]
         endpoint: Option<PathBuf>,
@@ -44,6 +48,11 @@ enum Command {
             help = "End every session and stop once the process with this id exits"
         )]
         exit_with: Option<u32>,
+        #[arg(
+            long,
+            help = "Refresh the installed agent integrations and import usage history once serving, as a server the app starts does"
+        )]
+        maintain_integrations: bool,
     },
     #[command(about = "Print the protocol and terminal engine identity this executable offers")]
     Identity,
@@ -153,7 +162,8 @@ fn main() {
         Command::Serve {
             endpoint,
             exit_with,
-        } => serve(&home, endpoint, exit_with),
+            maintain_integrations,
+        } => serve(&home, endpoint, exit_with, maintain_integrations),
         Command::Session(command) => session(&home, command),
     };
     std::process::exit(code);
@@ -171,14 +181,19 @@ fn identity(home: &Path) -> i32 {
     print_json(&identity)
 }
 
-fn serve(home: &Path, endpoint: Option<PathBuf>, exit_with: Option<u32>) -> i32 {
+fn serve(
+    home: &Path,
+    endpoint: Option<PathBuf>,
+    exit_with: Option<u32>,
+    maintain_integrations: bool,
+) -> i32 {
     cap_malloc_arenas();
     let owner = exit_with.map(paneflow_host::owner_watch::OwnerWatch::arm);
     let endpoint = endpoint.unwrap_or_else(|| paneflow_host::endpoint::host_endpoint_path(home));
     let host = match paneflow_host::SessionHost::open(home, &endpoint) {
         Ok(host) => host,
         Err(HostError::OwnerBusy(message)) => {
-            eprintln!("paneflow-host: {message}");
+            eprintln!("paneflow-host: {}", server::busy_home(home, &message));
             return EXIT_UNREACHABLE;
         }
         Err(error) => {
@@ -195,7 +210,19 @@ fn serve(home: &Path, endpoint: Option<PathBuf>, exit_with: Option<u32>) -> i32 
         host.retire();
         return EXIT_RUNTIME;
     }
+    let worker = match server::open_worker(home, &host) {
+        Ok(worker) => worker,
+        Err(message) => {
+            eprintln!("paneflow-host: {message}");
+            host.retire();
+            return EXIT_UNREACHABLE;
+        }
+    };
+    if maintain_integrations {
+        worker.start_maintenance();
+    }
     let served = paneflow_host::serve(Arc::clone(&host), &endpoint, shutdown);
+    worker.stop();
     host.retire();
     match served {
         Ok(()) => {

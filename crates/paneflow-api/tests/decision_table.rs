@@ -10,7 +10,6 @@ const TABLE_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/decision_ta
 fn principals() -> Vec<Principal> {
     vec![
         Principal::Window,
-        Principal::Worker,
         Principal::Pane {
             session: "s-caller".into(),
             workspace: Some("w-caller".into()),

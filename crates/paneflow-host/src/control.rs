@@ -31,6 +31,7 @@ pub const CONTROL_METHODS: &[&str] = &[
     "surface.search",
     "surface.status",
     "surface.send_text",
+    "surface.send_keystroke",
     "pane.write",
     "fleet.list",
 ];
@@ -39,7 +40,6 @@ pub const CONTROLLER_ONLY_METHODS: &[&str] = &[
     "surface.focus",
     "surface.split",
     "surface.rename",
-    "surface.send_keystroke",
     "workspace.list",
     "workspace.current",
     "workspace.create",
@@ -450,8 +450,18 @@ pub fn send_text_gate(permissions: ControlPermissions) -> Result<(), ControlErro
     if permissions.scripting {
         return Ok(());
     }
-    Err(ControlError::Params(
+    Err(ControlError::Disabled(
         "surface.send_text disabled; set PANEFLOW_IPC_SCRIPTING=1 to enable".to_string(),
+    ))
+}
+
+pub fn send_keystroke_gate(permissions: ControlPermissions) -> Result<(), ControlError> {
+    if permissions.scripting {
+        return Ok(());
+    }
+    Err(ControlError::Disabled(
+        "surface.send_keystroke disabled; set PANEFLOW_IPC_SCRIPTING=1 or enable ai_unrestricted to use"
+            .to_string(),
     ))
 }
 
@@ -735,6 +745,37 @@ fn answer(
             Ok(json!({"agents": agents}))
         }
         "pane.write" => crate::agent_write::pane_write(host, permissions, params, now_ms),
+        "surface.send_keystroke" => {
+            send_keystroke_gate(permissions)?;
+            let keystroke = params
+                .get("keystroke")
+                .and_then(Value::as_str)
+                .filter(|keystroke| !keystroke.is_empty())
+                .ok_or_else(|| ControlError::Params("Missing 'keystroke' parameter".to_string()))?;
+            if keystroke.contains(['\r', '\n']) {
+                return Err(ControlError::Params(
+                    "keystroke must not contain CR or LF bytes".to_string(),
+                ));
+            }
+            let input = crate::keystroke::parse(keystroke).map_err(ControlError::Params)?;
+            let session = resolve_session(aliases, params)?;
+            authorize_write_scope(host, params, permissions, &session)?;
+            let generation = Some(host.inspect(&session)?.manifest.generation);
+            let bytes = host.encode_key(&session, generation, input)?;
+            if bytes.is_empty() {
+                return Err(ControlError::Params(format!(
+                    "keystroke '{keystroke}' produces no input"
+                )));
+            }
+            if bytes.contains(&b'\r') || bytes.contains(&b'\n') {
+                return Err(ControlError::Params(format!(
+                    "keystroke '{keystroke}' would submit (CR/LF); use surface.send_text with \
+                     submit=true (`paneflow send --submit`) instead"
+                )));
+            }
+            host.input_from(&session, generation, bytes, InputOrigin::Program)?;
+            Ok(json!({"sent": true}))
+        }
         "surface.send_text" => {
             send_text_gate(permissions)?;
             let text = params.get("text").and_then(Value::as_str).unwrap_or("");
@@ -932,7 +973,7 @@ mod tests {
             let _ = permissions;
         }
         assert!(CONTROLLER_ONLY_METHODS.contains(&"surface.focus"));
-        assert!(CONTROLLER_ONLY_METHODS.contains(&"surface.send_keystroke"));
+        assert!(CONTROL_METHODS.contains(&"surface.send_keystroke"));
         assert!(CONTROL_METHODS.contains(&"surface.send_text"));
     }
 
@@ -1102,7 +1143,7 @@ mod tests {
         };
         let error = send_text_gate(closed).unwrap_err();
         assert!(
-            matches!(error, ControlError::Params(ref message) if message.contains("PANEFLOW_IPC_SCRIPTING"))
+            matches!(error, ControlError::Disabled(ref message) if message.contains("PANEFLOW_IPC_SCRIPTING"))
         );
         assert_eq!(
             send_text_gate(ControlPermissions {

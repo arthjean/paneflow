@@ -97,3 +97,70 @@ method! {
         ],
     }
 }
+
+pub const PERFORM_DEFAULT_TIMEOUT_MS: u64 = 10_000;
+pub const PERFORM_MAX_TIMEOUT_MS: u64 = 30_000;
+pub const PERFORM_ACTIONS: &[(&str, &str)] = &[
+    ("counters", "system.counters"),
+    ("scroll_replay", "debug.scroll_replay"),
+    ("list_actions", "client.list_actions"),
+];
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct PerformParams {
+    #[schemars(description = "The client_id a connected client received in its welcome")]
+    pub client_id: String,
+    #[schemars(
+        description = "The client action to run: counters, scroll_replay or list_actions, each authorized as the method it stands for"
+    )]
+    pub action: String,
+    pub args: Option<serde_json::Value>,
+    #[schemars(
+        description = "How long to wait for the answer, 10000 by default and 30000 at most"
+    )]
+    pub timeout_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ReplyParams {
+    #[schemars(description = "The request_id of the client.perform event being answered")]
+    pub request_id: String,
+    pub result: Option<serde_json::Value>,
+    #[schemars(description = "Why the client could not run the action")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ReplyTaken {
+    pub delivered: bool,
+}
+
+method! {
+    ClientPerform {
+        name: "client.perform",
+        summary: "Ask a connected client to run one of its own actions and return its answer.",
+        owner: Owner::Host,
+        fallback: NO_FALLBACK,
+        gate: Gate::Open,
+        audience: Audience::Anyone,
+        reply: Reply::Deferred,
+        params: PerformParams,
+        result: serde_json::Value,
+        examples: [({"client_id": "c-3", "action": "counters"} => {"counters": {"root_renders": 12}})],
+    }
+}
+
+method! {
+    ClientReply {
+        name: "client.reply",
+        summary: "Answer a client.perform event this client received.",
+        owner: Owner::Host,
+        fallback: NO_FALLBACK,
+        gate: Gate::Open,
+        audience: Audience::Anyone,
+        reply: Reply::Inline,
+        params: ReplyParams,
+        result: ReplyTaken,
+        examples: [({"request_id": "p-1", "result": {"counters": {"root_renders": 12}}} => {"delivered": true})],
+    }
+}

@@ -28,7 +28,7 @@ CRATE_LICENSES="$("$SCRIPT_DIR/require-crate-licenses.sh" "${TARGET_TRIPLE:-$(ru
 for required in "$BIN" "$HOST_BIN"; do
     if [ ! -x "$required" ]; then
         echo "error: release binary not found at $required" >&2
-        echo "hint:  run 'cargo build --release${TARGET_TRIPLE:+ --target $TARGET_TRIPLE} -p paneflow-app -p paneflow-host' first" >&2
+        echo "hint:  run 'cargo build --release${TARGET_TRIPLE:+ --target $TARGET_TRIPLE} -p paneflow-app -p paneflow-server' first" >&2
         exit 1
     fi
 done

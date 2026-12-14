@@ -43,5 +43,5 @@ gh run list --workflow perf-ab.yml --status completed --limit 1000 \
     echo "== run $run"
   done
 
-PANEFLOW_AB_PROMOTION_DIR="$out" cargo test --locked -q -p paneflow-host --test persistent_baseline \
+PANEFLOW_AB_PROMOTION_DIR="$out" cargo test --locked -q -p paneflow-server --test persistent_baseline \
   -- ab::perf_ab_promotion --ignored --exact --nocapture --test-threads=1

@@ -15,6 +15,7 @@ pub const HOST_COUNTERS: &[&str] = &[
     "agent_bus_session_removed_broadcasts",
     "agent_bus_event_broadcasts",
     "agent_bus_snapshot_broadcasts",
+    "own_process_connections",
 ];
 
 pub const WORKER_COUNTERS: &[&str] = &["snapshot_broadcasts", "projection_broadcasts", "sweeps"];
@@ -55,6 +56,8 @@ impl Counter {
 pub static PROCESS_LISTINGS: Counter = Counter::new();
 
 pub static FOREGROUND_OBSERVATIONS: Counter = Counter::new();
+
+pub static OWN_PROCESS_CONNECTIONS: Counter = Counter::new();
 
 pub fn process_identity() -> ProcessIdentity {
     static IDENTITY: OnceLock<ProcessIdentity> = OnceLock::new();

@@ -364,7 +364,7 @@ fn type_into(
         return;
     };
     if let Some(typed) = Typed::new(session, command, prompt) {
-        crate::typing::type_when_settled(worker.core_endpoint.clone(), typed);
+        crate::typing::type_when_settled(worker.core.clone(), typed);
     }
 }
 
@@ -655,6 +655,51 @@ pub(crate) fn surface_rename(
     Ok(json!({"renamed": true, "name": name}))
 }
 
+pub(crate) fn team_split(
+    worker: &Arc<Worker>,
+    leader: &paneflow_api::Principal,
+    params: surface::SplitParams,
+) -> Result<Value, ServeError> {
+    let authority = crate::authority::Authority {
+        principal: leader.clone(),
+        gates: paneflow_api::Gates::OPEN,
+        switches: paneflow_api::Gates::OPEN,
+    };
+    let raw = Value::Null;
+    surface_split(
+        worker,
+        Call {
+            params,
+            raw: &raw,
+            connection: crate::server::next_connection(),
+            authority: &authority,
+        },
+    )
+}
+
+pub(crate) fn team_rename(
+    worker: &Arc<Worker>,
+    surface: u64,
+    name: &str,
+) -> Result<(), ServeError> {
+    let state = worker.layout.current_state();
+    let surface = surface_or_focused(&state, Some(surface))?;
+    apply(
+        worker,
+        Op::RenameSurface {
+            surface,
+            name: sanitize_pane_name(name),
+        },
+    )
+    .map(drop)
+}
+
+pub(crate) fn team_close(worker: &Arc<Worker>, surface: u64) -> Result<(), ServeError> {
+    let state = worker.layout.current_state();
+    let surface = surface_or_focused(&state, Some(surface))?;
+    apply(worker, Op::CloseSurface { surface }).map(drop)
+}
+
 pub(crate) fn surface_focus(
     worker: &Arc<Worker>,
     call: Call<'_, surface::FocusParams>,
@@ -768,9 +813,11 @@ pub(crate) fn workspace_close(
 
 const WORKTREE_HOST_CLIENT: &str = "paneflow-serve-worktrees";
 
-fn live_host_sessions(endpoint: &Path) -> paneflow_git::worktree::SessionListing<SessionId> {
+fn live_host_sessions(
+    core: &crate::core::Core,
+) -> paneflow_git::worktree::SessionListing<SessionId> {
     let hello = paneflow_host::protocol::ClientHello::control(WORKTREE_HOST_CLIENT);
-    let mut client = match paneflow_host::HostClient::connect(endpoint, &hello) {
+    let mut client = match core.connect(&hello) {
         Ok(client) => client,
         Err(error) if error.is_endpoint_absent() => return Ok(None),
         Err(error) => return Err(error.to_string()),
@@ -867,10 +914,10 @@ fn tear_down_closed_worktrees(
     let spawned = std::thread::Builder::new()
         .name("paneflow-serve-worktree-teardown".into())
         .spawn(move || {
-            let endpoint = worker.core_endpoint.clone();
+            let core = worker.core.clone();
             let seen = worktree::after_sessions_end(
                 &sessions,
-                || live_host_sessions(&endpoint),
+                || live_host_sessions(&core),
                 || std::thread::sleep(worktree::SESSION_END_PAUSE),
                 worktree::SESSION_END_POLLS,
             );

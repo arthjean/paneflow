@@ -142,7 +142,7 @@ entitlements:
 prints `paneflow <workspace version>`):
 
 ```bash
-cargo build --release --target aarch64-apple-darwin -p paneflow-app -p paneflow-host
+cargo build --release --target aarch64-apple-darwin -p paneflow-app -p paneflow-server
 scripts/generate-crate-licenses.sh aarch64-apple-darwin target/licenses/CRATE_LICENSES.md
 VERSION="$(target/aarch64-apple-darwin/release/paneflow --version | cut -d' ' -f2)"
 bash scripts/bundle-macos.sh --version "$VERSION" --arch aarch64

@@ -19,6 +19,7 @@ pub mod env;
 pub mod genuine;
 pub mod helpers;
 pub mod host;
+pub mod keystroke;
 pub mod maintenance;
 pub mod manifest;
 pub mod owner_facts;
@@ -43,8 +44,10 @@ pub mod sandbox;
 pub mod server;
 pub mod stream;
 pub mod tail;
+pub mod tmux_compat;
 pub mod viewport_scan;
 pub mod work_counters;
+pub mod worker_lane;
 
 pub use paneflow_config::schema::{HostInstanceToken, SessionGeneration, SessionId};
 

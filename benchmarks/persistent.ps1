@@ -50,14 +50,14 @@ $env:PANEFLOW_BENCH_DIRTY = $dirty
 $env:PANEFLOW_BENCH_STAMP = $stamp
 $env:PANEFLOW_BENCH_BASELINE_DIR = Join-Path $root "benchmarks"
 
-$harness = cargo test --release --locked -p paneflow-host --test persistent_baseline --no-run --message-format=json |
+$harness = cargo test --release --locked -p paneflow-server --test persistent_baseline --no-run --message-format=json |
     ForEach-Object { $_ | ConvertFrom-Json } |
     Where-Object { $_.reason -eq "compiler-artifact" -and $_.target.name -eq "persistent_baseline" -and $_.executable } |
     Select-Object -Last 1 -ExpandProperty executable
 if ($LASTEXITCODE -ne 0) {
     exit $LASTEXITCODE
 }
-cargo build --release --locked -p paneflow-app -p paneflow-host
+cargo build --release --locked -p paneflow-app -p paneflow-server
 if ($LASTEXITCODE -ne 0) {
     exit $LASTEXITCODE
 }

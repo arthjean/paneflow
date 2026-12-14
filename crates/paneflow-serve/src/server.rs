@@ -36,7 +36,7 @@ const IMPORT_PROGRESS_INTERVAL: Duration = Duration::from_millis(250);
 pub struct Worker {
     pub identity: WorkerIdentity,
     pub home: PathBuf,
-    pub core_endpoint: PathBuf,
+    pub core: crate::core::Core,
     pub state: Mutex<WorkerState>,
     pub bus: AgentBus,
     pub sweeps: Counter,
@@ -107,7 +107,20 @@ impl Worker {
             Some(pane) => pane,
             None => self.classifier.principal(&read, "worker"),
         };
-        if let (Principal::Pane { session, .. }, Some(identity)) = (&principal, read.identity()) {
+        let outside = principal == Principal::External;
+        self.admit_connection(connection, principal, read.identity());
+        if outside && let PeerRead::Identified(identity) = read {
+            self.lock_outside_callers().insert(connection, identity);
+        }
+    }
+
+    pub(crate) fn admit_connection(
+        &self,
+        connection: ConnectionId,
+        principal: Principal,
+        peer: Option<&paneflow_peer::PeerIdentity>,
+    ) {
+        if let (Principal::Pane { session, .. }, Some(identity)) = (&principal, peer) {
             let verdict = crate::agent_caller::classify_caller(
                 &paneflow_peer::LiveLineage,
                 &crate::agent_caller::LiveProcesses,
@@ -119,11 +132,6 @@ impl Worker {
                 identity.pid()
             );
             self.lock_agent_callers().insert(connection, verdict);
-        }
-        if principal == Principal::External
-            && let PeerRead::Identified(identity) = read
-        {
-            self.lock_outside_callers().insert(connection, identity);
         }
         self.lock_principals().insert(connection, principal);
     }
@@ -216,7 +224,7 @@ impl Worker {
         }
     }
 
-    fn forget_connection(&self, connection: ConnectionId) {
+    pub(crate) fn forget_connection(&self, connection: ConnectionId) {
         self.lock_principals().remove(&connection);
         self.lock_outside_callers().remove(&connection);
         self.lock_agent_callers().remove(&connection);
@@ -447,6 +455,12 @@ impl Worker {
         }
     }
 
+    pub fn shutdown_unless_in_server(&self) {
+        if !self.identity.in_server {
+            self.request_shutdown();
+        }
+    }
+
     pub fn request_shutdown(&self) {
         self.layout.flush();
         let _gate = self
@@ -670,6 +684,12 @@ fn wake_until_finished(endpoint: &Path, thread: &JoinHandle<io::Result<()>>) {
     }
 }
 
+pub fn in_server_refusal(pid: u32) -> String {
+    format!(
+        "the worker runs inside the Paneflow server (pid {pid}); `paneflow host stop` stops the server"
+    )
+}
+
 pub fn snapshot_fingerprint(sessions: &[Value]) -> Vec<Value> {
     sessions
         .iter()
@@ -758,7 +778,7 @@ impl Drop for Attachment<'_> {
     }
 }
 
-fn next_connection() -> crate::layout_authority::ConnectionId {
+pub(crate) fn next_connection() -> crate::layout_authority::ConnectionId {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     crate::layout_authority::ConnectionId(NEXT.fetch_add(1, Ordering::Relaxed))
 }
@@ -910,8 +930,17 @@ pub(crate) fn register_methods(builder: RegistryBuilder) -> RegistryBuilder {
         .ready::<worker::Hello>(|worker, _| Ok(worker.identity_value()))
         .ready::<worker::Status>(|worker, _| Ok(worker.status_frame()))
         .closing::<worker::Shutdown>(
-            |worker, _| Ok(json!({"stopping": true, "pid": worker.identity.pid})),
-            Worker::request_shutdown,
+            |worker, _| {
+                if worker.identity.in_server {
+                    return Err(ServeError {
+                        code: crate::protocol::ERR_INVALID_REQUEST,
+                        message: in_server_refusal(worker.identity.pid),
+                        data: None,
+                    });
+                }
+                Ok(json!({"stopping": true, "pid": worker.identity.pid}))
+            },
+            Worker::shutdown_unless_in_server,
         )
         .ready::<worker::Snapshot>(|worker, _| Ok(worker.snapshot_frame()))
         .stream::<worker::Follow>(|stream| {

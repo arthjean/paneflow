@@ -19,6 +19,7 @@ pub const HOST_EXECUTABLE_FILE_NAME: &str = if cfg!(windows) {
 pub const OWNER_LOCK_FILE_NAME: &str = "owner.lock";
 pub const BOOTSTRAP_LOCK_FILE_NAME: &str = "bootstrap.lock";
 pub const HOST_LOG_FILE_NAME: &str = "host.log";
+pub const MAINTAIN_INTEGRATIONS_FLAG: &str = "--maintain-integrations";
 pub const STARTUP_WAIT: Duration = Duration::from_secs(10);
 pub const RETIRE_WAIT: Duration = Duration::from_secs(10);
 const BOOTSTRAP_LOCK_WAIT: Duration = Duration::from_secs(15);
@@ -304,7 +305,7 @@ pub enum BootstrapError {
     Lock(io::Error),
     #[error("the controller executable {0} has no parent directory")]
     NoControllerDirectory(PathBuf),
-    #[error("no host executable at {0}; build it with `cargo build -p paneflow-host`")]
+    #[error("no host executable at {0}; build it with `cargo build -p paneflow-server`")]
     HostExecutableMissing(PathBuf),
     #[error(
         "the current Job Object denies breakaway, so a detached host cannot be started from this process ({0})"
@@ -631,6 +632,7 @@ fn spawn_detached_host(
         std::ffi::OsStr::new("--home"),
         home.as_os_str(),
         std::ffi::OsStr::new("serve"),
+        std::ffi::OsStr::new(MAINTAIN_INTEGRATIONS_FLAG),
     ];
     if lifetime == HostLifetime::EndsWithCaller {
         arguments.push(std::ffi::OsStr::new("--exit-with"));

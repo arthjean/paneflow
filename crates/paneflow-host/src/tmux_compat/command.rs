@@ -1,5 +1,5 @@
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Target {
+pub enum Target {
     Caller,
     Pane(u32),
     Window,
@@ -7,7 +7,7 @@ pub(crate) enum Target {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum TmuxCommand {
+pub enum TmuxCommand {
     Display {
         target: Target,
         format: Option<String>,
@@ -46,7 +46,7 @@ pub(crate) enum TmuxCommand {
     Unsupported(String),
 }
 
-pub(crate) const VERSION_LINE: &str = "tmux 3.5a";
+pub const VERSION_LINE: &str = "tmux 3.5a";
 const DEFAULT_PANE_FORMAT: &str = "#{session_name}:#{window_index}.#{pane_index}";
 const DEFAULT_LIST_PANES_FORMAT: &str = "#{pane_index}: #{pane_id}";
 const DEFAULT_LIST_WINDOWS_FORMAT: &str = "#{window_index}: #{window_name}";
@@ -120,7 +120,7 @@ fn parse_flags(args: &[String], value_flags: &str) -> Result<Parsed, String> {
     Ok(parsed)
 }
 
-pub(crate) fn parse_target(raw: &str) -> Target {
+pub fn parse_target(raw: &str) -> Target {
     let pane = raw.rsplit('.').next().unwrap_or(raw);
     if let Some(id) = pane.strip_prefix('%') {
         return id
@@ -133,7 +133,7 @@ pub(crate) fn parse_target(raw: &str) -> Target {
     Target::Unknown(raw.to_string())
 }
 
-pub(crate) fn strip_global_flags(argv: &[String]) -> &[String] {
+pub fn strip_global_flags(argv: &[String]) -> &[String] {
     let mut rest = argv;
     while let Some(first) = rest.first() {
         match first.as_str() {
@@ -145,14 +145,14 @@ pub(crate) fn strip_global_flags(argv: &[String]) -> &[String] {
     rest
 }
 
-pub(crate) fn is_version_request(argv: &[String]) -> bool {
+pub fn is_version_request(argv: &[String]) -> bool {
     matches!(
         strip_global_flags(argv).first().map(String::as_str),
         Some("-V" | "-v")
     )
 }
 
-pub(crate) fn parse(argv: &[String]) -> Result<TmuxCommand, String> {
+pub fn parse(argv: &[String]) -> Result<TmuxCommand, String> {
     let argv = strip_global_flags(argv);
     let Some((verb, args)) = argv.split_first() else {
         return Err("missing command".to_string());
@@ -254,17 +254,17 @@ pub(crate) fn parse(argv: &[String]) -> Result<TmuxCommand, String> {
     Ok(command)
 }
 
-pub(crate) fn unsupported_verb_message(verb: &str) -> String {
+pub fn unsupported_verb_message(verb: &str) -> String {
     format!("paneflow tmux-compat: unsupported verb: {verb}")
 }
 
-pub(crate) struct PaneContext<'a> {
-    pub(crate) local: u32,
-    pub(crate) title: &'a str,
-    pub(crate) active: bool,
+pub struct PaneContext<'a> {
+    pub local: u32,
+    pub title: &'a str,
+    pub active: bool,
 }
 
-pub(crate) fn expand_format(format: &str, pane: &PaneContext<'_>) -> String {
+pub fn expand_format(format: &str, pane: &PaneContext<'_>) -> String {
     let mut out = String::with_capacity(format.len());
     let mut rest = format;
     while let Some(start) = rest.find('#') {
@@ -319,7 +319,7 @@ fn format_variable(name: &str, pane: &PaneContext<'_>) -> String {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum KeyStep {
+pub enum KeyStep {
     Type { text: String, submit: bool },
     Press(String),
 }
@@ -449,7 +449,7 @@ fn tmux_key(key: &str) -> TmuxKey<'_> {
     TmuxKey::Press(modifiers.chord(&letter.to_ascii_lowercase().to_string()))
 }
 
-pub(crate) fn key_steps(keys: &[String], literal: bool) -> Vec<KeyStep> {
+pub fn key_steps(keys: &[String], literal: bool) -> Vec<KeyStep> {
     let mut steps = Vec::new();
     let mut typed = String::new();
     for key in keys {
@@ -494,7 +494,8 @@ mod tests {
 
     #[test]
     fn every_form_in_the_linux_inventory_parses_to_a_supported_command() {
-        let inventory = include_str!("../../tests/fixtures/claude-teams-tmux-linux.log");
+        let inventory =
+            include_str!("../../../../src-app/tests/fixtures/claude-teams-tmux-linux.log");
         let mut forms = 0;
         for line in inventory.lines() {
             let Some(rest) = line.strip_prefix("  argv: ") else {

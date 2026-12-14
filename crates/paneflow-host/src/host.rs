@@ -253,6 +253,9 @@ pub struct SessionHost {
     fenced_reads: bool,
     policy: crate::policy::PolicySource,
     pane_grants: crate::pane_grants::GrantMirror,
+    shared_grants: std::sync::OnceLock<Arc<dyn crate::pane_grants::GrantSource>>,
+    worker_lane: std::sync::OnceLock<Arc<dyn crate::worker_lane::WorkerLane>>,
+    control_shared: std::sync::OnceLock<Arc<crate::server::api_lane::ControlShared>>,
     pane_endpoints: crate::pane_endpoint::PaneEndpoints,
     genuine_callers: crate::genuine::GenuineCallers,
     sandbox_helper: Mutex<Option<PathBuf>>,
@@ -423,6 +426,9 @@ impl SessionHost {
             fenced_reads,
             policy: crate::policy::PolicySource::for_home(home),
             pane_grants: crate::pane_grants::GrantMirror::for_home(home),
+            shared_grants: std::sync::OnceLock::new(),
+            worker_lane: std::sync::OnceLock::new(),
+            control_shared: std::sync::OnceLock::new(),
             pane_endpoints: crate::pane_endpoint::PaneEndpoints::default(),
             genuine_callers: crate::genuine::GenuineCallers::of_this_installation(),
             sandbox_helper: Mutex::new(None),
@@ -688,6 +694,32 @@ impl SessionHost {
 
     pub fn pane_grants(&self) -> &crate::pane_grants::GrantMirror {
         &self.pane_grants
+    }
+
+    pub fn share_grants(&self, source: Arc<dyn crate::pane_grants::GrantSource>) -> bool {
+        self.shared_grants.set(source).is_ok()
+    }
+
+    pub fn serve_worker_lane(&self, lane: Arc<dyn crate::worker_lane::WorkerLane>) -> bool {
+        self.worker_lane.set(lane).is_ok()
+    }
+
+    pub(crate) fn control_shared(&self) -> Arc<crate::server::api_lane::ControlShared> {
+        Arc::clone(
+            self.control_shared
+                .get_or_init(|| Arc::new(crate::server::api_lane::ControlShared::new())),
+        )
+    }
+
+    pub fn worker_lane(&self) -> Option<&Arc<dyn crate::worker_lane::WorkerLane>> {
+        self.worker_lane.get()
+    }
+
+    pub fn grant_snapshot(&self) -> crate::pane_grants::MirrorSnapshot {
+        match self.shared_grants.get() {
+            Some(source) => source.snapshot(),
+            None => self.pane_grants.snapshot(),
+        }
     }
 
     pub fn session_generation(&self, session: &str) -> Option<u64> {
@@ -956,6 +988,16 @@ impl SessionHost {
             .collect()
     }
 
+    pub(crate) fn live_launches(&self) -> Vec<(SessionId, BTreeMap<String, String>)> {
+        let sessions = self.lock_sessions();
+        sessions
+            .values()
+            .map(|record| self.summary_of(record))
+            .filter(|summary| summary.live && summary.manifest.lifecycle.is_running())
+            .map(|summary| (summary.manifest.session, summary.manifest.launch.env))
+            .collect()
+    }
+
     pub fn rows(
         &self,
         workspace: Option<&WorkspaceId>,
@@ -984,7 +1026,9 @@ impl SessionHost {
     }
 
     pub fn work_counters(&self) -> Value {
-        use crate::work_counters::{FOREGROUND_OBSERVATIONS, PROCESS_LISTINGS, counters_value};
+        use crate::work_counters::{
+            FOREGROUND_OBSERVATIONS, OWN_PROCESS_CONNECTIONS, PROCESS_LISTINGS, counters_value,
+        };
         let broadcasts = self.agent_bus.broadcasts();
         let mut counters = serde_json::Map::new();
         for (name, value) in [
@@ -997,6 +1041,7 @@ impl SessionHost {
             ),
             ("agent_bus_event_broadcasts", broadcasts.event.get()),
             ("agent_bus_snapshot_broadcasts", self.agent_snapshots.get()),
+            ("own_process_connections", OWN_PROCESS_CONNECTIONS.get()),
         ] {
             counters.insert(name.to_string(), json!(value));
         }
@@ -2807,6 +2852,15 @@ impl SessionHost {
                 tail_end: end.end_offset,
             })),
         }
+    }
+
+    pub fn encode_key(
+        &self,
+        session: &SessionId,
+        generation: Option<SessionGeneration>,
+        input: paneflow_terminal_ghostty::KeyInput,
+    ) -> Result<Vec<u8>, HostError> {
+        self.with_live_runtime(session, generation, |runtime| runtime.encode_key(input))
     }
 
     pub fn input(

@@ -777,6 +777,7 @@ mod tests {
             endpoint: "endpoint".to_string(),
             started_at_ms: 0,
             capabilities: crate::protocol::advertised_capabilities(),
+            in_server: false,
         }
     }
 

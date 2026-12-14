@@ -56,6 +56,7 @@ fn open_with_starter(
         paneflow_serve::Launching {
             support: LaunchSupport::default(),
             starter: Some(starter),
+            ..Default::default()
         },
     )
     .expect("the worker opens")

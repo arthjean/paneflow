@@ -96,8 +96,13 @@ pub struct OutputEnd {
     pub stopped_by_client: bool,
 }
 
+enum Transport {
+    Wire(Wire),
+    InProcess(Box<crate::server::in_process::InProcess>),
+}
+
 pub struct HostClient {
-    wire: Wire,
+    transport: Transport,
     next_id: u64,
     identity: HostIdentity,
 }
@@ -118,8 +123,28 @@ impl HostClient {
                     endpoint: endpoint.display().to_string(),
                     source,
                 })?;
+        Self::greet(Transport::Wire(wire), hello, handshake_deadline)
+    }
+
+    pub fn in_process(
+        host: std::sync::Arc<crate::host::SessionHost>,
+        hello: &ClientHello,
+    ) -> Result<Self, HostClientError> {
+        let caller = crate::server::in_process::InProcess::new(host);
+        Self::greet(
+            Transport::InProcess(Box::new(caller)),
+            hello,
+            REQUEST_DEADLINE,
+        )
+    }
+
+    fn greet(
+        transport: Transport,
+        hello: &ClientHello,
+        handshake_deadline: Duration,
+    ) -> Result<Self, HostClientError> {
         let mut client = Self {
-            wire,
+            transport,
             next_id: 1,
             identity: HostIdentity {
                 name: String::new(),
@@ -170,7 +195,10 @@ impl HostClient {
     }
 
     fn pending_refusal(&mut self) -> Option<HostClientError> {
-        let LineRead::Line(line) = self.wire.read_line(SHORTEST_PROBE).ok()? else {
+        let Transport::Wire(wire) = &mut self.transport else {
+            return None;
+        };
+        let LineRead::Line(line) = wire.read_line(SHORTEST_PROBE).ok()? else {
             return None;
         };
         let value: Value = serde_json::from_str(line.trim()).ok()?;
@@ -196,7 +224,11 @@ impl HostClient {
     ) -> Result<Value, HostClientError> {
         let id = self.next_id;
         self.next_id += 1;
-        self.wire.write_json(&request(id, method, params))?;
+        let wire = match &mut self.transport {
+            Transport::InProcess(caller) => return result_or_error(caller.call(method, params)),
+            Transport::Wire(wire) => wire,
+        };
+        wire.write_json(&request(id, method, params))?;
         let value = self.read_value_within(deadline)?;
         expect_id(&value, id)?;
         result_or_error(value)
@@ -207,7 +239,12 @@ impl HostClient {
     }
 
     fn read_value_within(&mut self, deadline: Duration) -> Result<Value, HostClientError> {
-        match self.wire.read_line(deadline)? {
+        let Transport::Wire(wire) = &mut self.transport else {
+            return Err(HostClientError::Protocol(
+                "a caller inside the Paneflow server reads no stream from the host".to_string(),
+            ));
+        };
+        match wire.read_line(deadline)? {
             LineRead::Line(line) => serde_json::from_str(&line)
                 .map_err(|e| HostClientError::Protocol(format!("invalid host frame: {e}"))),
             LineRead::Eof => Err(HostClientError::Protocol(

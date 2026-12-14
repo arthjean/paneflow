@@ -180,7 +180,7 @@ fn a_layout_verb_that_carries_a_command_is_refused_with_no_window_as_with_one() 
 
 #[cfg(unix)]
 #[test]
-fn a_layout_verb_starts_the_worker_when_none_runs() {
+fn a_layout_verb_is_served_by_the_worker_inside_the_running_server() {
     let home = tempfile::tempdir().unwrap();
     let work = tempfile::tempdir().unwrap();
     std::fs::write(
@@ -189,17 +189,13 @@ fn a_layout_verb_starts_the_worker_when_none_runs() {
             .unwrap(),
     )
     .unwrap();
-    let core_endpoint = paneflow_home::host_endpoint_path(home.path());
-    let core = paneflow_host::SessionHost::open(home.path(), &core_endpoint).expect("a host");
-    core.vouch_for_executable(Path::new(env!("CARGO_BIN_EXE_paneflow")))
-        .expect("the built paneflow is the worker this host trusts");
-    let core_server = paneflow_host::ServerHandle::spawn(Arc::clone(&core), core_endpoint)
-        .expect("the host serves its endpoint");
     let worker_endpoint = paneflow_home::serve_endpoint_path(home.path());
     assert!(
         paneflow_ipc_client::host_control::HostControl::connect(&worker_endpoint, "probe").is_err(),
-        "no worker runs yet"
+        "no server runs yet"
     );
+    let started = paneflow(home.path(), &["host", "start"]);
+    assert_eq!(started.0, 0, "the server starts: {}", started.2);
 
     let (code, created, stderr) = paneflow(
         home.path(),
@@ -211,11 +207,15 @@ fn a_layout_verb_starts_the_worker_when_none_runs() {
             work.path().to_str().unwrap(),
         ],
     );
-    let stopped = paneflow(home.path(), &["serve", "stop"]);
-    assert_eq!(code, 0, "the CLI started the worker: {stderr}");
+    let server = paneflow_serve::bootstrap::read_instance_record(home.path());
+    let stopped = paneflow(home.path(), &["host", "stop", "--force"]);
+    assert_eq!(code, 0, "the server served the layout verb: {stderr}");
     assert_eq!(created["title"], "boot", "{created}");
-    assert_eq!(stopped.0, 0, "the started worker stops: {}", stopped.2);
-    core_server.stop().unwrap();
+    assert!(
+        server.is_some_and(|identity| identity.in_server),
+        "the worker endpoint was served by the server"
+    );
+    assert_eq!(stopped.0, 0, "the started server stops: {}", stopped.2);
 }
 
 #[cfg(unix)]

@@ -61,14 +61,36 @@ fn run_worker(home: Option<PathBuf>) -> Result<i32, CliError> {
         helper_bin_dir: crate::ai_hooks::extract::ensure_binaries_extracted()
             .map_err(|error| format!("{error:#}")),
     };
+    if let Some(server) = serving_server(&home) {
+        return Err(CliError::runtime(server));
+    }
     match paneflow_serve::run_with(&home, support) {
         Ok(()) => Ok(EXIT_OK),
-        Err(paneflow_serve::WorkerError::AlreadyRunning(lock)) => {
-            eprintln!("paneflow serve: already running (owner lock {lock})");
-            Ok(EXIT_OK)
-        }
+        Err(paneflow_serve::WorkerError::AlreadyRunning(lock)) => match serving_server(&home) {
+            Some(server) => Err(CliError::runtime(server)),
+            None => {
+                eprintln!("paneflow serve: already running (owner lock {lock})");
+                Ok(EXIT_OK)
+            }
+        },
         Err(error) => Err(CliError::runtime(error.to_string())),
     }
+}
+
+fn serving_server(home: &Path) -> Option<String> {
+    let identity = match bootstrap::probe(home, &paneflow_home::serve_endpoint_path(home)) {
+        Probe::Running(identity) => *identity,
+        Probe::Unreachable(_) | Probe::Busy(_) | Probe::Faulted(_) => {
+            bootstrap::read_instance_record(home)?
+        }
+    };
+    identity.in_server.then(|| {
+        format!(
+            "the Paneflow server (pid {}) already serves the worker endpoint of {}; no separate worker runs",
+            identity.pid,
+            home.display()
+        )
+    })
 }
 
 fn start(home: &Path) -> Result<i32, CliError> {
@@ -162,13 +184,27 @@ fn worker_status(endpoint: &Path) -> Option<Value> {
 
 fn stop(home: &Path, drain: std::time::Duration) -> Result<i32, CliError> {
     let endpoint = paneflow_home::serve_endpoint_path(home);
-    if matches!(bootstrap::probe(home, &endpoint), Probe::Unreachable(_)) {
-        super::print_json(&json!({
-            "home": home.display().to_string(),
-            "stopped": true,
-            "state": "not running",
-        }))?;
-        return Ok(EXIT_OK);
+    match bootstrap::probe(home, &endpoint) {
+        Probe::Unreachable(_) => {
+            super::print_json(&json!({
+                "home": home.display().to_string(),
+                "stopped": true,
+                "state": "not running",
+            }))?;
+            return Ok(EXIT_OK);
+        }
+        Probe::Running(identity) if identity.in_server => {
+            super::print_json(&json!({
+                "home": home.display().to_string(),
+                "endpoint": endpoint.display().to_string(),
+                "stopped": false,
+                "state": "in server",
+                "pid": identity.pid,
+                "message": paneflow_serve::server::in_server_refusal(identity.pid),
+            }))?;
+            return Ok(super::EXIT_RUNTIME);
+        }
+        Probe::Running(_) | Probe::Busy(_) | Probe::Faulted(_) => {}
     }
     let stopped = bootstrap::stop_worker(home, drain);
     super::print_json(&json!({

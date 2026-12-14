@@ -111,9 +111,9 @@ export PANEFLOW_BENCH_STAMP="$stamp"
 export PANEFLOW_BENCH_BASELINE_DIR="$root/benchmarks"
 
 if [ -z "$prebuilt" ]; then
-  harness=$(cargo test --release --locked -p paneflow-host --test persistent_baseline --no-run --message-format=json \
+  harness=$(cargo test --release --locked -p paneflow-server --test persistent_baseline --no-run --message-format=json \
     | grep -o '"executable":"[^"]*persistent_baseline-[^"]*"' | tail -n 1 | sed 's/^"executable":"//; s/"$//')
-  cargo build --release --locked -p paneflow-app -p paneflow-host
+  cargo build --release --locked -p paneflow-app -p paneflow-server
   if [ ! -x "$harness" ]; then
     echo "the persistent_baseline harness was not built: $harness" >&2
     exit 2

@@ -2,21 +2,21 @@ use std::collections::HashMap;
 
 use super::command::Target;
 
-pub(crate) const LEADER: u32 = 0;
+pub const LEADER: u32 = 0;
 const MAX_TEAM_PANES: usize = 64;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct TeamPane {
-    pub(crate) local: u32,
-    pub(crate) surface: Option<u64>,
-    pub(crate) anchor: u32,
-    pub(crate) side_by_side: bool,
-    pub(crate) title: String,
-    pub(crate) spawning: bool,
+pub struct TeamPane {
+    pub local: u32,
+    pub surface: Option<u64>,
+    pub anchor: u32,
+    pub side_by_side: bool,
+    pub title: String,
+    pub spawning: bool,
 }
 
 #[derive(Debug, Default)]
-pub(crate) struct Team {
+pub struct Team {
     leader: Option<u64>,
     leader_title: String,
     panes: Vec<TeamPane>,
@@ -24,7 +24,7 @@ pub(crate) struct Team {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum TeamError {
+pub enum TeamError {
     UnknownTeam,
     LeaderClosed,
     NotInTeam,
@@ -33,7 +33,7 @@ pub(crate) enum TeamError {
 }
 
 impl TeamError {
-    pub(crate) fn message(&self) -> String {
+    pub fn message(&self) -> String {
         match self {
             Self::UnknownTeam => {
                 "paneflow tmux-compat: this pane does not belong to a Paneflow team".to_string()
@@ -53,12 +53,12 @@ impl TeamError {
 }
 
 #[derive(Debug, Default)]
-pub(crate) struct TmuxTeams {
+pub struct TmuxTeams {
     teams: HashMap<String, Team>,
 }
 
 impl TmuxTeams {
-    pub(crate) fn issue(&mut self) -> String {
+    pub fn issue(&mut self) -> String {
         let token = uuid::Uuid::new_v4().simple().to_string();
         self.teams.insert(
             token.clone(),
@@ -70,11 +70,18 @@ impl TmuxTeams {
         token
     }
 
-    pub(crate) fn team_mut(&mut self, token: &str) -> Result<&mut Team, TeamError> {
+    pub fn adopt(&mut self, token: &str) {
+        self.teams.entry(token.to_string()).or_insert_with(|| Team {
+            next_local: LEADER + 1,
+            ..Team::default()
+        });
+    }
+
+    pub fn team_mut(&mut self, token: &str) -> Result<&mut Team, TeamError> {
         self.teams.get_mut(token).ok_or(TeamError::UnknownTeam)
     }
 
-    pub(crate) fn enter(
+    pub fn enter(
         &mut self,
         token: &str,
         caller: u64,
@@ -112,7 +119,7 @@ impl Team {
         }
     }
 
-    pub(crate) fn resolve(&self, target: &Target, caller: u32) -> Result<u32, TeamError> {
+    pub fn resolve(&self, target: &Target, caller: u32) -> Result<u32, TeamError> {
         match target {
             Target::Caller => Ok(caller),
             Target::Window => Ok(LEADER),
@@ -122,15 +129,15 @@ impl Team {
         }
     }
 
-    pub(crate) fn pane(&self, local: u32) -> Option<&TeamPane> {
+    pub fn pane(&self, local: u32) -> Option<&TeamPane> {
         self.panes.iter().find(|pane| pane.local == local)
     }
 
-    pub(crate) fn pane_mut(&mut self, local: u32) -> Option<&mut TeamPane> {
+    pub fn pane_mut(&mut self, local: u32) -> Option<&mut TeamPane> {
         self.panes.iter_mut().find(|pane| pane.local == local)
     }
 
-    pub(crate) fn reserve(&mut self, anchor: u32, side_by_side: bool) -> Result<u32, TeamError> {
+    pub fn reserve(&mut self, anchor: u32, side_by_side: bool) -> Result<u32, TeamError> {
         if self.panes.len() >= MAX_TEAM_PANES {
             return Err(TeamError::TooManyPanes);
         }
@@ -147,7 +154,7 @@ impl Team {
         Ok(local)
     }
 
-    pub(crate) fn surface_of(&self, local: u32) -> Option<u64> {
+    pub fn surface_of(&self, local: u32) -> Option<u64> {
         if local == LEADER {
             self.leader
         } else {
@@ -155,25 +162,25 @@ impl Team {
         }
     }
 
-    pub(crate) fn anchor_surface(&self, local: u32) -> Option<u64> {
+    pub fn anchor_surface(&self, local: u32) -> Option<u64> {
         self.pane(local)
             .and_then(|pane| self.surface_of(pane.anchor))
             .or(self.leader)
     }
 
-    pub(crate) fn attach(&mut self, local: u32, surface: u64) {
+    pub fn attach(&mut self, local: u32, surface: u64) {
         if let Some(pane) = self.pane_mut(local) {
             pane.surface = Some(surface);
             pane.spawning = false;
         }
     }
 
-    pub(crate) fn remove(&mut self, local: u32) -> Option<TeamPane> {
+    pub fn remove(&mut self, local: u32) -> Option<TeamPane> {
         let index = self.panes.iter().position(|pane| pane.local == local)?;
         Some(self.panes.remove(index))
     }
 
-    pub(crate) fn title(&self, local: u32) -> &str {
+    pub fn title(&self, local: u32) -> &str {
         if local == LEADER {
             &self.leader_title
         } else {
@@ -181,7 +188,7 @@ impl Team {
         }
     }
 
-    pub(crate) fn set_title(&mut self, local: u32, title: String) {
+    pub fn set_title(&mut self, local: u32, title: String) {
         if local == LEADER {
             self.leader_title = title;
         } else if let Some(pane) = self.pane_mut(local) {
@@ -189,7 +196,7 @@ impl Team {
         }
     }
 
-    pub(crate) fn locals(&self) -> Vec<u32> {
+    pub fn locals(&self) -> Vec<u32> {
         std::iter::once(LEADER)
             .chain(self.panes.iter().map(|pane| pane.local))
             .collect()

@@ -27,6 +27,7 @@ members = [
     "crates/paneflow-script",
     "crates/paneflow-scroll",
     "crates/paneflow-serve",
+    "crates/paneflow-server",
     "crates/paneflow-shim",
     "crates/paneflow-telemetry",
     "crates/paneflow-terminal-ghostty",

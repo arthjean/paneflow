@@ -1,0 +1,50 @@
+use std::collections::BTreeMap;
+
+use paneflow_api::Principal;
+use paneflow_peer::PeerIdentity;
+use serde_json::Value;
+
+pub const ATTACH_INSTEAD: &str = "workspace.attach";
+pub const DATA_INSTEAD: &str = "data.connect";
+pub const ERR_STREAM_ON_CONTROL: i64 = -32095;
+pub const ERR_NOT_FOUND: i64 = -32096;
+
+pub struct LaneCaller<'a> {
+    pub client_id: &'a str,
+    pub principal: &'a Principal,
+    pub peer: Option<&'a PeerIdentity>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct LaneError {
+    pub code: i64,
+    pub message: String,
+    pub data: Option<Value>,
+}
+
+pub struct TeamSplit<'a> {
+    pub leader: &'a Principal,
+    pub anchor: u64,
+    pub side_by_side: bool,
+    pub command: String,
+    pub env: BTreeMap<String, String>,
+    pub name: Option<String>,
+    pub cwd: Option<String>,
+}
+
+pub trait WorkerLane: Send + Sync {
+    fn team_split(&self, split: TeamSplit<'_>) -> Result<u64, LaneError>;
+
+    fn team_rename(&self, surface: u64, name: &str) -> Result<(), LaneError>;
+
+    fn team_close(&self, surface: u64) -> Result<(), LaneError>;
+
+    fn call(
+        &self,
+        caller: &LaneCaller<'_>,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, LaneError>;
+
+    fn client_ended(&self, client_id: &str);
+}

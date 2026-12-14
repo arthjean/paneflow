@@ -28,7 +28,7 @@ export PANEFLOW_BENCH_DIRTY="$dirty"
 export PANEFLOW_BENCH_STAMP="$stamp"
 export PANEFLOW_BENCH_BASELINE_DIR="$root/benchmarks"
 
-app_exe=$(cargo build --release --locked -p paneflow-app -p paneflow-host --message-format=json-render-diagnostics \
+app_exe=$(cargo build --release --locked -p paneflow-app -p paneflow-server --message-format=json-render-diagnostics \
   | { grep -o '"executable":"[^"]*/paneflow"' || true; } | tail -n 1 | sed 's/^"executable":"//; s/"$//')
 if [ ! -x "$app_exe" ]; then
   echo "cargo reported no paneflow binary for the release profile" >&2

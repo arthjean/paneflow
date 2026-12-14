@@ -32,6 +32,6 @@ if [ -n "$tag" ]; then
     export PANEFLOW_HOME="$HOME/.paneflow-dev-$tag"
     echo "dev.sh: tag '$tag' runs on its own state home $PANEFLOW_HOME" >&2
 fi
-cargo build -p paneflow-app -p paneflow-host --locked ${profile[@]+"${profile[@]}"}
+cargo build -p paneflow-app -p paneflow-server --locked ${profile[@]+"${profile[@]}"}
 target_dir=$(cargo metadata --format-version 1 --no-deps --locked | sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p')
 exec "$target_dir/$profile_dir/paneflow" "$@"

@@ -49,6 +49,7 @@ fn open_accepting(home: &Path, config: &str) -> crate::worker::RunningWorker {
         crate::Launching {
             support: crate::launcher::LaunchSupport::default(),
             starter: Some(Arc::new(Accepting)),
+            ..Default::default()
         },
     )
     .unwrap()

@@ -6,22 +6,41 @@ rust-version.workspace = true
 license.workspace = true
 description = "GPU-free local host that owns Paneflow terminal sessions, their child processes and canonical libghostty state"
 publish = false
+autotests = false
 
 [lib]
 path = "src/lib.rs"
 
-[[bin]]
-name = "paneflow-host"
-path = "src/main.rs"
+[[test]]
+name = "conformance"
+path = "tests/conformance.rs"
 
-[[bin]]
-name = "paneflow-session-fixture"
-path = "src/bin/paneflow-session-fixture.rs"
+[[test]]
+name = "conpty"
+path = "tests/conpty.rs"
+
+[[test]]
+name = "ctrl_c"
+path = "tests/ctrl_c.rs"
+
+[[test]]
+name = "pty_descriptor_inheritance"
+path = "tests/pty_descriptor_inheritance.rs"
+
+[[test]]
+name = "pty_signals"
+path = "tests/pty_signals.rs"
+
+[[test]]
+name = "windows_layer_one"
+path = "tests/windows_layer_one.rs"
+
+[[test]]
+name = "work_counters"
+path = "tests/work_counters.rs"
 
 [dependencies]
 base64 = "0.22"
-clap = { version = "4.5", features = ["derive"] }
-env_logger = "0.11"
 getrandom = "0.4.3"
 interprocess.workspace = true
 log.workspace = true
@@ -39,6 +58,7 @@ portable-pty = "0.9.0"
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+uuid.workspace = true
 which.workspace = true
 
 [target.'cfg(unix)'.dependencies]

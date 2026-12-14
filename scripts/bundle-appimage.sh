@@ -81,7 +81,7 @@ fi
 
 HOST_BIN="${PANEFLOW_HOST_BIN:-$(dirname "$BIN")/paneflow-host}"
 if [ ! -x "$HOST_BIN" ]; then
-    echo "error: host binary not found at $HOST_BIN (set PANEFLOW_HOST_BIN or run 'cargo build --release -p paneflow-host')" >&2
+    echo "error: host binary not found at $HOST_BIN (set PANEFLOW_HOST_BIN or run 'cargo build --release -p paneflow-server')" >&2
     exit 1
 fi
 

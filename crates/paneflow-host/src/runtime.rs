@@ -182,6 +182,10 @@ enum Command {
     Text(SyncSender<Result<String, RuntimeError>>),
     Viewport(SyncSender<Result<ViewportScan, RuntimeError>>),
     BracketedPaste(SyncSender<Result<bool, RuntimeError>>),
+    EncodeKey(
+        Box<ghostty::KeyInput>,
+        SyncSender<Result<Vec<u8>, RuntimeError>>,
+    ),
     MemoryUsage(SyncSender<Result<SessionMemory, RuntimeError>>),
     Input(
         Vec<u8>,
@@ -725,6 +729,10 @@ impl SessionRuntime {
 
     pub fn viewport_scan(&self, budget: Duration) -> Result<ViewportScan, RuntimeError> {
         self.ask_within(budget, Command::Viewport)
+    }
+
+    pub fn encode_key(&self, input: ghostty::KeyInput) -> Result<Vec<u8>, RuntimeError> {
+        self.ask(|reply| Command::EncodeKey(Box::new(input), reply))
     }
 
     pub fn bracketed_paste_enabled(&self) -> Result<bool, RuntimeError> {
@@ -1645,6 +1653,13 @@ impl Session {
                     .map_err(|e| RuntimeError::Engine(e.to_string()));
                 let _ = reply.send(modes.map(|modes| modes.bracketed_paste));
             }
+            Command::EncodeKey(input, reply) => {
+                let _ = reply.send(
+                    terminal
+                        .encode_key(&input)
+                        .map_err(|e| RuntimeError::Engine(e.to_string())),
+                );
+            }
             Command::MemoryUsage(reply) => {
                 let usage = terminal
                     .memory_usage()
@@ -2101,6 +2116,9 @@ fn refuse(command: Command, error: RuntimeError) {
             let _ = reply.send(Err(error));
         }
         Command::BracketedPaste(reply) => {
+            let _ = reply.send(Err(error));
+        }
+        Command::EncodeKey(_, reply) => {
             let _ = reply.send(Err(error));
         }
         Command::MemoryUsage(reply) => {

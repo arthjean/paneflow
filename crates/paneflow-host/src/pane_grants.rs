@@ -42,6 +42,10 @@ impl MirrorSnapshot {
     }
 }
 
+pub trait GrantSource: Send + Sync {
+    fn snapshot(&self) -> MirrorSnapshot;
+}
+
 #[derive(Deserialize)]
 struct PublishedRevision {
     revision: u64,

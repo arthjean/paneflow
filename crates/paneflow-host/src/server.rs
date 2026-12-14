@@ -39,7 +39,8 @@ use paneflow_ipc_client::line_wire::{LineRead, Wire};
 use paneflow_peer::{Membership, PeerRead};
 use paneflow_wire::Opening;
 
-mod api_lane;
+pub(crate) mod api_lane;
+pub(crate) mod in_process;
 
 const METHOD_WHOAMI: &str =
     <paneflow_api::methods::system::WhoAmI as paneflow_api::Method>::SPEC.name;
@@ -358,7 +359,7 @@ fn serve_connections(
     if shutdown.load(Ordering::Acquire) {
         return;
     }
-    let front_door = api_lane::front_door(Arc::clone(&host));
+    let front_door = api_lane::front_door(Arc::clone(&host), Arc::clone(&shutdown));
     for connection in listener.incoming() {
         if shutdown.load(Ordering::Acquire) {
             break;
@@ -499,14 +500,30 @@ enum Flow {
 }
 
 pub fn serve_pane_stream(host: Arc<SessionHost>, stream: Stream, principal: Principal) {
-    match Wire::new(stream, protocol::MAX_CONTROL_FRAME_BYTES) {
-        Ok(wire) => handle_connection(
-            wire,
-            host,
-            Arc::new(AtomicBool::new(false)),
-            Some(principal),
-        ),
-        Err(error) => log::debug!("paneflow-host: pane connection setup failed: {error}"),
+    let sniffed = match paneflow_wire::sniff(&stream, HANDSHAKE_DEADLINE) {
+        Ok(sniffed) => sniffed,
+        Err(error) => {
+            log::debug!("paneflow-host: pane connection setup failed: {error}");
+            return;
+        }
+    };
+    match sniffed.opening {
+        Opening::Closed => {}
+        Opening::Http => match paneflow_wire::Duplex::accepted(stream, sniffed.consumed) {
+            Ok(duplex) => api_lane::pane_front_door(host, principal).serve(duplex),
+            Err(error) => log::debug!("paneflow-host: pane API connection setup failed: {error}"),
+        },
+        Opening::Line => {
+            match Wire::with_pending(stream, protocol::MAX_CONTROL_FRAME_BYTES, sniffed.consumed) {
+                Ok(wire) => handle_connection(
+                    wire,
+                    host,
+                    Arc::new(AtomicBool::new(false)),
+                    Some(principal),
+                ),
+                Err(error) => log::debug!("paneflow-host: pane connection setup failed: {error}"),
+            }
+        }
     }
 }
 
@@ -704,68 +721,14 @@ fn handle_connection(
                 }
             }
             METHOD_HOST_GRANTS_SET => {
-                let envelope = match serde_json::from_value::<paneflow_api::grants::GrantSet>(
-                    params.clone(),
-                ) {
-                    Ok(set) => {
-                        let revision = set.revision;
-                        let installed = host.pane_grants().install(set);
-                        result_envelope(&id, json!({"revision": revision, "installed": installed}))
-                    }
-                    Err(error) => error_envelope(
-                        &id,
-                        ERR_INVALID_PARAMS,
-                        format!("invalid grant set: {error}"),
-                        None,
-                    ),
-                };
+                let envelope = grants_set_envelope(&host, &id, &params);
                 match wire.write_json(&envelope) {
                     Ok(()) => Flow::Continue,
                     Err(_) => Flow::Close,
                 }
             }
             "host.shutdown" => {
-                let force = params
-                    .get("force")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
-                let envelope = match host.request_shutdown(force) {
-                    Ok(report) => result_envelope(
-                        &id,
-                        json!({
-                            "stopping": true,
-                            "host_instance": host.instance(),
-                            "ended_sessions": report.ended.len(),
-                            "unresolved": report.unresolved,
-                        }),
-                    ),
-                    Err(HostError::SessionsUnresolved { sessions }) => error_envelope(
-                        &id,
-                        ERR_OWNERSHIP_UNRESOLVED,
-                        HostError::SessionsUnresolved {
-                            sessions: sessions.clone(),
-                        }
-                        .to_string(),
-                        Some(
-                            json!({"unresolved": sessions, "owned_sessions": host.owned_sessions()}),
-                        ),
-                    ),
-                    Err(HostError::Storage(reason)) => error_envelope(
-                        &id,
-                        protocol::ERR_DURABILITY,
-                        reason,
-                        Some(json!({"owned_sessions": host.owned_sessions()})),
-                    ),
-                    Err(error) => {
-                        let live = host.live_sessions();
-                        error_envelope(
-                            &id,
-                            ERR_SESSION_LIVE,
-                            error.to_string(),
-                            Some(json!({"live_sessions": live})),
-                        )
-                    }
-                };
+                let envelope = shutdown_envelope(&host, &id, &params);
                 let stopping = envelope.get("result").is_some();
                 let written = wire.write_json(&envelope);
                 if stopping {
@@ -777,35 +740,9 @@ fn handle_connection(
                     Err(_) => Flow::Close,
                 }
             }
-            METHOD_AGENT_EVENT
-                if params.get("kind").and_then(Value::as_str)
-                    == Some(paneflow_ipc_client::ai_hook::KIND_STATUS_LINE) =>
-            {
-                let envelope = match host.publish_plan_limits(&params) {
-                    Ok(ack) => result_envelope(&id, ack),
-                    Err(error) => error_to_envelope(&id, DispatchError::Host(error)),
-                };
-                match wire.write_json(&envelope) {
-                    Ok(()) => Flow::Continue,
-                    Err(_) => Flow::Close,
-                }
-            }
             METHOD_AGENT_EVENT => {
-                let ingested = match host.attribute_agent_tool(&params) {
-                    Err(reason) => Ok(json!({"accepted": false, "reason": reason})),
-                    Ok(params) => AgentEvent::from_params(&params)
-                        .map_err(DispatchError::Params)
-                        .and_then(|mut event| {
-                            event.received_at_ms = Some(now_ms());
-                            host.ingest_agent_event(&event).map_err(DispatchError::Host)
-                        }),
-                };
-                let envelope = match ingested {
-                    Ok(ack) => result_envelope(&id, ack),
-                    Err(error) => error_to_envelope(&id, error),
-                };
-                let written = wire.write_json(&envelope);
-                match written {
+                let envelope = agent_event_envelope(&host, &id, &params);
+                match wire.write_json(&envelope) {
                     Ok(()) => Flow::Continue,
                     Err(_) => Flow::Close,
                 }
@@ -835,6 +772,88 @@ fn handle_connection(
         if matches!(flow, Flow::Close) {
             return;
         }
+    }
+}
+
+fn grants_set_envelope(host: &SessionHost, id: &Value, params: &Value) -> Value {
+    match serde_json::from_value::<paneflow_api::grants::GrantSet>(params.clone()) {
+        Ok(set) => {
+            let revision = set.revision;
+            let installed = host.pane_grants().install(set);
+            result_envelope(id, json!({"revision": revision, "installed": installed}))
+        }
+        Err(error) => error_envelope(
+            id,
+            ERR_INVALID_PARAMS,
+            format!("invalid grant set: {error}"),
+            None,
+        ),
+    }
+}
+
+fn shutdown_envelope(host: &SessionHost, id: &Value, params: &Value) -> Value {
+    let force = params
+        .get("force")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    match host.request_shutdown(force) {
+        Ok(report) => result_envelope(
+            id,
+            json!({
+                "stopping": true,
+                "host_instance": host.instance(),
+                "ended_sessions": report.ended.len(),
+                "unresolved": report.unresolved,
+            }),
+        ),
+        Err(HostError::SessionsUnresolved { sessions }) => error_envelope(
+            id,
+            ERR_OWNERSHIP_UNRESOLVED,
+            HostError::SessionsUnresolved {
+                sessions: sessions.clone(),
+            }
+            .to_string(),
+            Some(json!({"unresolved": sessions, "owned_sessions": host.owned_sessions()})),
+        ),
+        Err(HostError::Storage(reason)) => error_envelope(
+            id,
+            protocol::ERR_DURABILITY,
+            reason,
+            Some(json!({"owned_sessions": host.owned_sessions()})),
+        ),
+        Err(error) => {
+            let live = host.live_sessions();
+            error_envelope(
+                id,
+                ERR_SESSION_LIVE,
+                error.to_string(),
+                Some(json!({"live_sessions": live})),
+            )
+        }
+    }
+}
+
+fn agent_event_envelope(host: &SessionHost, id: &Value, params: &Value) -> Value {
+    if params.get("kind").and_then(Value::as_str)
+        == Some(paneflow_ipc_client::ai_hook::KIND_STATUS_LINE)
+    {
+        return match host.publish_plan_limits(params) {
+            Ok(ack) => result_envelope(id, ack),
+            Err(error) => error_to_envelope(id, DispatchError::Host(error)),
+        };
+    }
+    let ingested = match host.attribute_agent_tool(params) {
+        Err(reason) => Ok(json!({"accepted": false, "reason": reason})),
+        Ok(params) => AgentEvent::from_params(&params)
+            .map_err(DispatchError::Params)
+            .and_then(|mut event| {
+                event.received_at_ms = Some(now_ms());
+                host.ingest_agent_event(&event).map_err(DispatchError::Host)
+            }),
+    };
+    match ingested {
+        Ok(ack) => result_envelope(id, ack),
+        Err(error) => error_to_envelope(id, error),
     }
 }
 
@@ -1071,6 +1090,28 @@ fn check_target_scope(
         })
 }
 
+pub(crate) fn closed_gate_refusal(
+    host: &SessionHost,
+    principal: &Principal,
+    method: &str,
+    params: &Value,
+) -> Option<Value> {
+    let descriptor = CATALOG.as_ref()?.get(method)?;
+    let policy = host.policy();
+    let mirror = host.grant_snapshot();
+    let generation = match principal {
+        Principal::Pane { session, .. } => host.session_generation(session),
+        _ => None,
+    };
+    let view = mirror.view(crate::manifest::now_ms(), generation);
+    match paneflow_api::authorize_with(principal, descriptor, params, &policy, &view) {
+        Decision::Refused {
+            reason: reason @ Refusal::GateClosed { .. },
+        } => Some(refusal_envelope(&Value::Null, method, principal, reason)),
+        _ => None,
+    }
+}
+
 pub(crate) fn authorize_request(
     host: &SessionHost,
     principal: &Principal,
@@ -1082,7 +1123,7 @@ pub(crate) fn authorize_request(
     let Some(descriptor) = CATALOG.as_ref().and_then(|catalog| catalog.get(method)) else {
         return Ok(host.permissions_for(policy.gates_for(principal)));
     };
-    let mirror = host.pane_grants().snapshot();
+    let mirror = host.grant_snapshot();
     let generation = match principal {
         Principal::Pane { session, .. } => host.session_generation(session),
         _ => None,
@@ -1142,6 +1183,9 @@ fn classify_read(
 }
 
 fn classify_for(host: &SessionHost, caller: &Principal, id: &Value, params: &Value) -> Value {
+    if matches!(caller, Principal::Unverified { .. }) {
+        return refusal_envelope(id, METHOD_PEER_CLASSIFY, caller, Refusal::UnverifiedCaller);
+    }
     if !caller.is_outside_every_pane() {
         let (code, message, data) = caller.refusal(METHOD_PEER_CLASSIFY);
         return error_envelope(id, code, message, Some(data));
@@ -1218,7 +1262,12 @@ fn handshake(host: &SessionHost, params: &Value) -> Result<(Value, ClientHello),
 fn control_error_to_envelope(id: &Value, error: ControlError) -> Value {
     match error {
         ControlError::Params(message) => error_envelope(id, ERR_INVALID_PARAMS, message, None),
-        ControlError::Disabled(message) => error_envelope(id, ERR_METHOD_NOT_FOUND, message, None),
+        ControlError::Disabled(message) => error_envelope(
+            id,
+            ERR_METHOD_NOT_FOUND,
+            message,
+            Some(json!({"reason": paneflow_api::authorize::REASON_GATE_CLOSED})),
+        ),
         ControlError::GrantsUnsynced => error_envelope(
             id,
             ERR_METHOD_NOT_FOUND,
@@ -1901,7 +1950,7 @@ mod tests {
 
     static NEXT_ENDPOINT: AtomicU64 = AtomicU64::new(0);
 
-    fn test_endpoint(home: &Path) -> PathBuf {
+    pub(super) fn test_endpoint(home: &Path) -> PathBuf {
         let unique = format!(
             "{}-{}",
             std::process::id(),
@@ -1940,9 +1989,10 @@ mod tests {
         (home, host, server)
     }
 
-    const DECISION_TABLE: &str = include_str!("../../paneflow-api/tests/decision_table.txt");
+    pub(super) const DECISION_TABLE: &str =
+        include_str!("../../paneflow-api/tests/decision_table.txt");
 
-    fn table_principal(kind: &str) -> Option<Principal> {
+    pub(super) fn table_principal(kind: &str) -> Option<Principal> {
         match kind {
             "window" => Some(Principal::Window),
             "worker" => Some(Principal::Worker),
@@ -4360,7 +4410,10 @@ mod tests {
         server.stop().unwrap();
     }
 
-    fn granted(scripting: bool, orchestration: bool) -> crate::control::ControlPermissions {
+    pub(super) fn granted(
+        scripting: bool,
+        orchestration: bool,
+    ) -> crate::control::ControlPermissions {
         crate::control::ControlPermissions {
             scripting,
             orchestration,
@@ -5024,19 +5077,24 @@ mod tests {
         let host = SessionHost::open(home.path(), Path::new("classify-callers")).unwrap();
         let params = json!({"pid": std::process::id(), "started_at": 0});
         let refused = [
-            Principal::Pane {
-                session: "s".into(),
-                workspace: None,
-            },
-            Principal::Unverified {
-                reason: "the parent chain is too long".into(),
-            },
+            (
+                Principal::Pane {
+                    session: "s".into(),
+                    workspace: None,
+                },
+                paneflow_api::principal::REASON_PRINCIPAL_REFUSED,
+            ),
+            (
+                Principal::Unverified {
+                    reason: "the parent chain is too long".into(),
+                },
+                paneflow_api::authorize::REASON_UNVERIFIED_CALLER,
+            ),
         ];
-        for caller in refused {
+        for (caller, reason) in refused {
             let envelope = classify_for(&host, &caller, &json!(1), &params);
             assert_eq!(
-                envelope["error"]["data"]["reason"],
-                paneflow_api::principal::REASON_PRINCIPAL_REFUSED,
+                envelope["error"]["data"]["reason"], reason,
                 "{caller:?}: {envelope}"
             );
         }
@@ -5299,6 +5357,198 @@ mod tests {
             refused.is_err(),
             "a client over SMB opened the host pipe that a local client opens"
         );
+        server.stop().unwrap();
+    }
+
+    #[test]
+    fn a_caller_inside_the_server_reads_the_same_creation_error_as_a_socket_caller() {
+        let (_home, host, server) = start();
+        let mut refused = shell_create_params();
+        refused["args"] = json!(vec!["a"; 4096]);
+        let hello = ClientHello::local("paneflow-serve-launch");
+        let over_socket = HostClient::connect(server.endpoint(), &hello)
+            .unwrap()
+            .call("session.create", refused.clone())
+            .expect_err("too many launch arguments");
+        let in_process = HostClient::in_process(Arc::clone(&host), &hello)
+            .unwrap()
+            .call("session.create", refused)
+            .expect_err("too many launch arguments");
+        assert_eq!(in_process.to_string(), over_socket.to_string());
+        assert_eq!(in_process.code(), Some(ERR_INVALID_PARAMS), "{in_process}");
+        let created = HostClient::in_process(Arc::clone(&host), &hello)
+            .unwrap()
+            .call("session.create", shell_create_params())
+            .expect("a caller inside the server creates a session");
+        assert_eq!(created["live"], true, "{created}");
+        server.stop().unwrap();
+    }
+
+    fn whoami_as(endpoint: &Path, kind: &str) -> Value {
+        let mut hello = control_hello();
+        hello["client"]["kind"] = json!(kind);
+        match paneflow_wire::client::Control::open(endpoint, &hello, WRITE_DEADLINE).unwrap() {
+            paneflow_wire::client::Opened::Welcome(mut control) => {
+                control.call(METHOD_WHOAMI, json!({})).unwrap()["payload"].clone()
+            }
+            _ => panic!("the host endpoint did not welcome a control client"),
+        }
+    }
+
+    #[test]
+    fn a_genuine_app_client_on_api_control_is_the_window_and_any_other_client_is_external() {
+        let (_home, host, server) = start();
+        assert!(
+            host.genuine_callers()
+                .provenance_of_executable(std::env::current_exe().ok().as_deref())
+                .is_genuine()
+        );
+        assert_eq!(whoami_as(server.endpoint(), "app")["principal"], "window");
+        assert_eq!(whoami_as(server.endpoint(), "cli")["principal"], "external");
+        server.stop().unwrap();
+    }
+
+    fn pane_control(endpoint: &Path) -> paneflow_wire::client::Control {
+        let mut hello = control_hello();
+        hello["client"]["kind"] = json!("app");
+        match paneflow_wire::client::Control::open(endpoint, &hello, WRITE_DEADLINE).unwrap() {
+            paneflow_wire::client::Opened::Welcome(control) => *control,
+            _ => panic!("the pane endpoint did not welcome a control client"),
+        }
+    }
+
+    #[test]
+    fn a_pane_endpoint_speaks_api_control_as_its_pane_whatever_the_client_claims() {
+        let (home, host, server) = start();
+        host.override_permissions(granted(false, false));
+        let workspace = WorkspaceId::new();
+        let caller = host
+            .create(serde_json::from_value(shell_in(&workspace)).unwrap())
+            .unwrap()
+            .manifest
+            .session;
+        let neighbor = host
+            .create(serde_json::from_value(shell_in(&workspace)).unwrap())
+            .unwrap()
+            .manifest
+            .session;
+        let served = Arc::clone(&host);
+        let serve: crate::pane_endpoint::ServeStream = Arc::new(move |stream, principal| {
+            serve_pane_stream(Arc::clone(&served), stream, principal);
+        });
+        let listener = crate::pane_endpoint::PaneListener::open(
+            home.path(),
+            paneflow_home::PaneServer::Host,
+            crate::pane_endpoint::PaneIdentity {
+                session: caller.to_string(),
+                workspace: Some(workspace.to_string()),
+            },
+            serve,
+        )
+        .unwrap();
+        let watch = host.write_approvals().watch();
+        let mut control = pane_control(listener.endpoint());
+
+        let whoami = control.call(METHOD_WHOAMI, json!({})).unwrap();
+        assert_eq!(whoami["payload"]["principal"], "pane", "{whoami}");
+        assert_eq!(whoami["payload"]["session"], caller.to_string(), "{whoami}");
+
+        let sent = control
+            .call(
+                "surface.send_text",
+                json!({"session": neighbor, "text": "echo pf-no-grant"}),
+            )
+            .unwrap();
+        assert!(sent.get("error").is_some(), "{sent}");
+        assert_eq!(sent["error"]["data"]["reason"], "gate_closed", "{sent}");
+
+        let wait = Instant::now() + Duration::from_secs(30);
+        let written = loop {
+            let written = control
+                .call(
+                    crate::agent_write::METHOD_PANE_WRITE,
+                    json!({"source_session": caller, "session": neighbor, "text": "pf-relay"}),
+                )
+                .unwrap();
+            if written["payload"]["status"].is_string() || Instant::now() > wait {
+                break written;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        assert_eq!(
+            written["payload"]["status"], "approval_pending",
+            "{written}"
+        );
+        let prompt = watch
+            .frames
+            .recv_timeout(Duration::from_secs(30))
+            .expect("the window sees the approval prompt");
+        assert!(prompt.to_string().contains(&caller.to_string()), "{prompt}");
+
+        let read = control
+            .call("surface.read", json!({"session": neighbor}))
+            .unwrap();
+        let text = read["payload"]["text"].as_str().unwrap_or_default();
+        assert!(text.contains("<untrusted_terminal_output"), "{read}");
+
+        drop(listener);
+        host.stop(&caller, None).unwrap();
+        host.stop(&neighbor, None).unwrap();
+        server.stop().unwrap();
+    }
+
+    fn cursor_keys_application_params() -> Value {
+        #[cfg(windows)]
+        let (shell, args) = (
+            "powershell.exe",
+            vec![
+                "-NoProfile",
+                "-Command",
+                "[Console]::Write([char]27 + '[?1h'); Start-Sleep 60",
+            ],
+        );
+        #[cfg(unix)]
+        let (shell, args) = ("/bin/sh", vec!["-c", "printf '\\033[?1h'; sleep 60"]);
+        json!({
+            "shell": shell,
+            "args": args,
+            "cwd": std::env::temp_dir().display().to_string(),
+            "cols": 80,
+            "rows": 24,
+        })
+    }
+
+    #[test]
+    fn a_keystroke_is_encoded_with_the_modes_of_its_terminal() {
+        let (_home, host, server) = start();
+        let up = || crate::keystroke::parse("up").unwrap();
+        let plain = host
+            .create(serde_json::from_value(shell_create_params()).unwrap())
+            .unwrap()
+            .manifest
+            .session;
+        let application = host
+            .create(serde_json::from_value(cursor_keys_application_params()).unwrap())
+            .unwrap()
+            .manifest
+            .session;
+        assert_eq!(host.encode_key(&plain, None, up()).unwrap(), b"\x1b[A");
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let encoded = loop {
+            let encoded = host.encode_key(&application, None, up()).unwrap();
+            if encoded == b"\x1bOA" || Instant::now() >= deadline {
+                break encoded;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        assert_eq!(encoded, b"\x1bOA", "{}", String::from_utf8_lossy(&encoded));
+        assert_eq!(
+            host.encode_key(&plain, None, crate::keystroke::parse("ctrl-c").unwrap())
+                .unwrap(),
+            b"\x03"
+        );
+        host.stop(&plain, None).unwrap();
+        host.stop(&application, None).unwrap();
         server.stop().unwrap();
     }
 }

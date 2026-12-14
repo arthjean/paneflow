@@ -23,7 +23,7 @@ $env:PANEFLOW_BENCH_DIRTY = $dirty
 $env:PANEFLOW_BENCH_STAMP = $stamp
 $env:PANEFLOW_BENCH_BASELINE_DIR = Join-Path $root "benchmarks"
 
-$built = cargo build --release --locked -p paneflow-app -p paneflow-host --message-format=json-render-diagnostics
+$built = cargo build --release --locked -p paneflow-app -p paneflow-server --message-format=json-render-diagnostics
 if ($LASTEXITCODE -ne 0) {
     exit $LASTEXITCODE
 }

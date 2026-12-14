@@ -65,12 +65,12 @@ pub trait SessionStarter: Send + Sync {
 }
 
 pub struct HostStarter {
-    endpoint: PathBuf,
+    core: crate::core::Core,
 }
 
 impl HostStarter {
-    pub fn shared(endpoint: PathBuf) -> Arc<dyn SessionStarter> {
-        Arc::new(Self { endpoint })
+    pub fn shared(core: crate::core::Core) -> Arc<dyn SessionStarter> {
+        Arc::new(Self { core })
     }
 }
 
@@ -78,7 +78,8 @@ struct HostLink(HostClient);
 
 impl SessionStarter for HostStarter {
     fn connect(&self) -> Result<Box<dyn SessionLink>, LaunchError> {
-        HostClient::connect(&self.endpoint, &ClientHello::local(HOST_CLIENT))
+        self.core
+            .connect(&ClientHello::local(HOST_CLIENT))
             .map(|client| Box::new(HostLink(client)) as Box<dyn SessionLink>)
             .map_err(|error| LaunchError::Unreachable(error.to_string()))
     }

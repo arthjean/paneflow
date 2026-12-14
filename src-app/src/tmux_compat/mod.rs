@@ -1,15 +1,12 @@
-pub(crate) mod command;
-pub(crate) mod teams;
+pub(crate) use paneflow_host::tmux_compat::{
+    TEAM_ENV, command, compat_dir_in, env_prefix, teammate_command, teams,
+};
 
 use std::path::{Path, PathBuf};
 
 use paneflow_ipc_client::{IpcClient, IpcTransport};
 
-pub(crate) const TEAM_ENV: &str = "PANEFLOW_TMUX_TEAM";
 const SHIM_NAME: &str = "tmux";
-const COMPAT_DIR: &str = "tmux-compat";
-const TMUX_VALUE: &str = "paneflow-tmux-compat,0,0";
-const TRUECOLOR_ENV: &str = "CLAUDE_CODE_TMUX_TRUECOLOR";
 
 pub(crate) fn is_shim_invocation(argv0: Option<&std::ffi::OsStr>) -> bool {
     argv0
@@ -17,10 +14,6 @@ pub(crate) fn is_shim_invocation(argv0: Option<&std::ffi::OsStr>) -> bool {
         .and_then(Path::file_stem)
         .and_then(std::ffi::OsStr::to_str)
         .is_some_and(|stem| stem.eq_ignore_ascii_case(SHIM_NAME))
-}
-
-pub(crate) fn compat_dir_in(home: &Path) -> PathBuf {
-    home.join("bin").join(COMPAT_DIR)
 }
 
 pub(crate) fn compat_dir() -> Option<PathBuf> {
@@ -60,25 +53,6 @@ pub(crate) fn ensure_shim_link() {
             compat_dir_in(&home).display()
         );
     }
-}
-
-fn double_quotable(text: &str) -> Option<&str> {
-    (!text.contains(['"', '$', '`', '\\', '\n', '\r'])).then_some(text)
-}
-
-pub(crate) fn env_prefix(dir: &Path, pane: u32) -> Result<String, String> {
-    let dir = dir.to_string_lossy();
-    let dir = double_quotable(&dir).ok_or_else(|| {
-        format!("the Paneflow home path {dir} has characters a shell would expand")
-    })?;
-    Ok(format!(
-        "{TRUECOLOR_ENV}=1 TMUX={TMUX_VALUE} TMUX_PANE=%{pane} PATH=\"{dir}:$PATH\""
-    ))
-}
-
-pub(crate) fn teammate_command(dir: &Path, pane: u32, command: &str) -> Result<String, String> {
-    let quoted = command.replace('\'', "'\\''");
-    Ok(format!("{} sh -c '{quoted}'", env_prefix(dir, pane)?))
 }
 
 pub(crate) fn run_shim(argv: &[String]) -> i32 {
@@ -237,7 +211,10 @@ mod tests {
         );
         let config = paneflow_config::schema::PaneFlowConfig::default();
         let command = ordinary.launch_command(&config);
-        assert!(!command.contains(COMPAT_DIR), "{command}");
+        assert!(
+            !command.contains(paneflow_host::tmux_compat::COMPAT_DIR),
+            "{command}"
+        );
         assert!(!command.contains("TMUX"), "{command}");
         assert!(ordinary.process_env().is_none());
     }

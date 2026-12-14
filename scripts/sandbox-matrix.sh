@@ -136,7 +136,7 @@ build() {
       export DEBIAN_FRONTEND=noninteractive
       apt-get update -qq >/dev/null
       apt-get install -y -qq gcc libc6-dev >/dev/null
-      cargo test --locked --offline -p paneflow-host --test sandboxed_pane --test caller_identity --test linux_kernel_matrix --no-run
+      cargo test --locked --offline -p paneflow-server --test sandboxed_pane --test caller_identity --test linux_kernel_matrix --no-run
     ' >&2
 }
 

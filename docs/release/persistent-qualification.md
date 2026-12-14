@@ -13,12 +13,12 @@ One candidate is one commit SHA plus one artifact manifest. Produce the
 manifest with the tracked script after building the release artifacts:
 
 ```bash
-cargo build --release --locked -p paneflow-app -p paneflow-host
+cargo build --release --locked -p paneflow-app -p paneflow-server
 scripts/candidate-manifest.sh                      # writes benchmarks/results/candidate-<sha12>-<target>.json
 ```
 
 ```powershell
-cargo build --release --locked -p paneflow-app -p paneflow-host
+cargo build --release --locked -p paneflow-app -p paneflow-server
 scripts/candidate-manifest.ps1
 ```
 
@@ -181,10 +181,10 @@ compares against is recorded; it is refused on a dirty tree and ignored for an
 endurance run.
 
 Without `--prebuilt`, both scripts build the harness first and then
-`cargo build --release --locked -p paneflow-app -p paneflow-host`, the
+`cargo build --release --locked -p paneflow-app -p paneflow-server`, the
 command `release.yml` ships from, and point the harness at that host and
 fixture through `PANEFLOW_BENCH_HOST` and `PANEFLOW_BENCH_FIXTURE`. The order
-matters: `cargo test -p paneflow-host` rebuilds `target/release/paneflow-host`
+matters: `cargo test -p paneflow-server` rebuilds `target/release/paneflow-host`
 with the host's own features, and without the `paneflow-app` unification
 (`serde_json` `preserve_order` and `raw_value`, `tracing` `log`, among others)
 that host is not the shipped binary. With `CARGO_TARGET_DIR` unset, the last

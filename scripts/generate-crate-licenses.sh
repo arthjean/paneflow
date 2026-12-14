@@ -48,7 +48,7 @@ done
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MIT_TEXT="$REPO_ROOT/packaging/licenses/MIT.txt"
 APACHE_TEXT="$REPO_ROOT/packaging/licenses/Apache-2.0.txt"
-ROOTS='["paneflow-app","paneflow-host","paneflow-shim","paneflow-ai-hook","paneflow-resume"]'
+ROOTS='["paneflow-app","paneflow-server","paneflow-shim","paneflow-ai-hook","paneflow-resume"]'
 TAB="$(printf '\t')"
 export LC_ALL=C
 

@@ -1,0 +1,162 @@
+[package]
+name = "paneflow-server"
+version.workspace = true
+edition = "2024"
+rust-version.workspace = true
+license.workspace = true
+description = "The Paneflow server: one process that owns terminal sessions, workspaces, layouts and agent state, shipped as paneflow-host"
+publish = false
+autotests = false
+
+[[bin]]
+name = "paneflow-host"
+path = "src/main.rs"
+
+[[bin]]
+name = "paneflow-session-fixture"
+path = "src/bin/paneflow-session-fixture.rs"
+
+[[test]]
+name = "one_server"
+path = "tests/one_server.rs"
+
+[[test]]
+name = "caller_identity"
+path = "../paneflow-host/tests/caller_identity.rs"
+
+[[test]]
+name = "claude_hook_real"
+path = "../paneflow-host/tests/claude_hook_real.rs"
+
+[[test]]
+name = "cmd_program_resume"
+path = "../paneflow-host/tests/cmd_program_resume.rs"
+
+[[test]]
+name = "declared_observation_hold_windows"
+path = "../paneflow-host/tests/declared_observation_hold_windows.rs"
+
+[[test]]
+name = "detect_program_resume_unix"
+path = "../paneflow-host/tests/detect_program_resume_unix.rs"
+
+[[test]]
+name = "detect_program_resume_windows"
+path = "../paneflow-host/tests/detect_program_resume_windows.rs"
+
+[[test]]
+name = "genuine_callers"
+path = "../paneflow-host/tests/genuine_callers.rs"
+
+[[test]]
+name = "hook_program_resume"
+path = "../paneflow-host/tests/hook_program_resume.rs"
+
+[[test]]
+name = "hook_program_resume_windows"
+path = "../paneflow-host/tests/hook_program_resume_windows.rs"
+
+[[test]]
+name = "lifecycle"
+path = "../paneflow-host/tests/lifecycle.rs"
+
+[[test]]
+name = "linux_kernel_matrix"
+path = "../paneflow-host/tests/linux_kernel_matrix.rs"
+
+[[test]]
+name = "ownership_probes"
+path = "../paneflow-host/tests/ownership_probes.rs"
+
+[[test]]
+name = "pane_authorization"
+path = "../paneflow-host/tests/pane_authorization.rs"
+
+[[test]]
+name = "pane_facts"
+path = "../paneflow-host/tests/pane_facts.rs"
+
+[[test]]
+name = "persistent_baseline"
+path = "../paneflow-host/tests/persistent_baseline.rs"
+
+[[test]]
+name = "program_resume"
+path = "../paneflow-host/tests/program_resume.rs"
+
+[[test]]
+name = "program_resume_launch"
+path = "../paneflow-host/tests/program_resume_launch.rs"
+
+[[test]]
+name = "program_resume_windows"
+path = "../paneflow-host/tests/program_resume_windows.rs"
+
+[[test]]
+name = "restore_burst"
+path = "../paneflow-host/tests/restore_burst.rs"
+
+[[test]]
+name = "sandboxed_pane"
+path = "../paneflow-host/tests/sandboxed_pane.rs"
+
+[[test]]
+name = "sandboxed_pane_macos"
+path = "../paneflow-host/tests/sandboxed_pane_macos.rs"
+
+[[test]]
+name = "sandboxed_pane_windows"
+path = "../paneflow-host/tests/sandboxed_pane_windows.rs"
+
+[dependencies]
+clap = { version = "4.5", features = ["derive"] }
+env_logger = "0.11"
+log.workspace = true
+paneflow-home.workspace = true
+paneflow-host.workspace = true
+paneflow-ipc-client.workspace = true
+paneflow-program-resume = { path = "../paneflow-program-resume" }
+paneflow-serve.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[dev-dependencies]
+paneflow-agent-config = { workspace = true, features = ["config-io"] }
+paneflow-api.workspace = true
+paneflow-config.workspace = true
+paneflow-launch.workspace = true
+paneflow-peer.workspace = true
+paneflow-terminal-ghostty = { path = "../paneflow-terminal-ghostty", features = ["native"] }
+portable-pty = "0.9.0"
+paneflow-wire.workspace = true
+tempfile.workspace = true
+which.workspace = true
+
+[target.'cfg(windows)'.dev-dependencies]
+widestring.workspace = true
+windows-sys = { version = "0.59", features = [
+    "Wdk_System_SystemInformation",
+    "Wdk_System_Threading",
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Console",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_JobObjects",
+    "Win32_System_Kernel",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Pipes",
+    "Win32_System_ProcessStatus",
+    "Win32_System_SystemInformation",
+    "Win32_System_SystemServices",
+    "Win32_System_Threading",
+    "Win32_System_WindowsProgramming",
+    "Win32_UI_Shell",
+] }
+
+[lints]
+workspace = true

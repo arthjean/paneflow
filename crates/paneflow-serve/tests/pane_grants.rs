@@ -101,6 +101,34 @@ fn host_endpoint(home: &Path) -> PathBuf {
 }
 
 impl Instance {
+    fn in_server(config: Value) -> Self {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(
+            home.path().join("paneflow.json"),
+            serde_json::to_vec(&config).unwrap(),
+        )
+        .unwrap();
+        let endpoint = host_endpoint(home.path());
+        let host = paneflow_host::SessionHost::open(home.path(), &endpoint).unwrap();
+        let server = paneflow_host::ServerHandle::spawn(Arc::clone(&host), endpoint).unwrap();
+        let worker = paneflow_serve::open_with(
+            home.path(),
+            paneflow_serve::worker::Launching {
+                in_server: true,
+                core: Some(paneflow_serve::core::Core::InServer(Arc::clone(&host))),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(host.share_grants(worker.grant_source()));
+        Self {
+            home,
+            host,
+            server: Some(server),
+            worker: Some(worker),
+        }
+    }
+
     fn start(config: Value) -> Self {
         let home = tempfile::tempdir().unwrap();
         std::fs::write(
@@ -382,6 +410,57 @@ fn a_denied_or_unanswered_request_stores_no_grant_and_only_a_pane_may_ask() {
         .worker("grant.request", json!({"rights": ["write"]}))
         .unwrap_err();
     assert_eq!(outside["data"]["reason"], "principal_refused", "{outside}");
+}
+
+#[test]
+fn in_the_server_a_revoked_grant_binds_the_next_call_and_no_grant_file_is_written() {
+    let instance = Instance::in_server(json!({
+        "shell_integration": false,
+        "ipc": {"scripting": false, "orchestration": false}
+    }));
+    let workspace = WorkspaceId::new();
+    let target = instance.idle(&workspace);
+    let marker = instance.home.path().join("revoked-marker");
+    let human = Human::answering(instance.home.path(), vec!["allow"]);
+    let session = instance.create(
+        &workspace,
+        vec![
+            (
+                STEPS_ENV,
+                json!([
+                    {"label": "request", "method": "grant.request",
+                     "params": {"rights": ["write"], "duration_secs": 600}},
+                    input("granted", &target),
+                    {"wait_file": marker.display().to_string()},
+                    input("revoked", &target)
+                ])
+                .to_string(),
+            ),
+            (HOME_ENV, instance.home.path().display().to_string()),
+        ],
+    );
+    human.shown();
+    instance.wait_reported(&session, "granted");
+    let reported = reports(&instance.client().text(&session).unwrap().text);
+    let grant = labelled(&reported, "request")["ok"]["id"].clone();
+    let revoked = instance.worker("grant.revoke", json!({"id": grant}));
+    std::fs::write(&marker, "go").unwrap();
+    let lines = instance.wait_done(&session);
+
+    assert!(revoked.is_ok(), "{revoked:?}");
+    assert!(labelled(&lines, "granted")["ok"].is_object(), "{lines:?}");
+    let after = labelled(&lines, "revoked");
+    assert_eq!(after["error"]["code"], -32601, "{after}");
+    assert_ne!(refused_reason(after), "grants_unsynced", "{after}");
+    assert!(
+        !paneflow_home::serve_grants_path_in(instance.home.path()).exists(),
+        "the server writes no grant file"
+    );
+    assert_eq!(
+        instance.host.pane_grants().held_revision(),
+        0,
+        "no grant set was pushed to a host mirror"
+    );
 }
 
 #[test]

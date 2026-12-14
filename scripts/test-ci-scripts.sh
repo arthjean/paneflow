@@ -1606,7 +1606,7 @@ crate_licenses_metadata() {
     def pkg($name; $license; $authors): {id: "\($name) 1.0.0", name: $name, version: "1.0.0", license: $license, authors: $authors, manifest_path: "\($dir)/\($name)/Cargo.toml"};
     def normal($id): {pkg: $id, dep_kinds: [{kind: null}]};
     def dev($id): {pkg: $id, dep_kinds: [{kind: "dev"}]};
-    ([pkg("paneflow-app"; "GPL-3.0-or-later"; []), pkg("paneflow-host"; "GPL-3.0-or-later"; []),
+    ([pkg("paneflow-app"; "GPL-3.0-or-later"; []), pkg("paneflow-server"; "GPL-3.0-or-later"; []),
       pkg("paneflow-shim"; "GPL-3.0-or-later"; []), pkg("paneflow-ai-hook"; "GPL-3.0-or-later"; []),
       pkg("paneflow-resume"; "GPL-3.0-or-later"; []), pkg("paneflow-config"; "GPL-3.0-or-later"; [])]) as $members
     | {
@@ -1616,7 +1616,7 @@ crate_licenses_metadata() {
           pkg("gamma"; "Apache-2.0"; []), pkg("devonly"; "MIT"; []), pkg("delta"; "GPL-2.0-only"; [])]),
         resolve: {nodes: [
           {id: "paneflow-app 1.0.0", deps: ([normal("paneflow-config 1.0.0"), normal("alpha 1.0.0"), dev("devonly 1.0.0")] + (if $extra then [normal("delta 1.0.0")] else [] end))},
-          {id: "paneflow-host 1.0.0", deps: [normal("alpha-twin 1.0.0")]},
+          {id: "paneflow-server 1.0.0", deps: [normal("alpha-twin 1.0.0")]},
           {id: "paneflow-shim 1.0.0", deps: [normal("beta 1.0.0")]},
           {id: "paneflow-ai-hook 1.0.0", deps: [normal("gamma 1.0.0")]},
           {id: "paneflow-resume 1.0.0", deps: [normal("paneflow-config 1.0.0")]},

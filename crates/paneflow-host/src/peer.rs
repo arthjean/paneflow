@@ -262,11 +262,23 @@ impl ClassifiedBy {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct PeerClassifier {
     host_endpoint: Option<PathBuf>,
+    host: Option<std::sync::Arc<crate::host::SessionHost>>,
     home: Option<PathBuf>,
     client: String,
+}
+
+impl std::fmt::Debug for PeerClassifier {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PeerClassifier")
+            .field("host_endpoint", &self.host_endpoint)
+            .field("in_process", &self.host.is_some())
+            .field("home", &self.home)
+            .field("client", &self.client)
+            .finish()
+    }
 }
 
 impl PeerClassifier {
@@ -277,12 +289,29 @@ impl PeerClassifier {
     ) -> Self {
         Self {
             host_endpoint,
+            host: None,
+            home,
+            client: client.into(),
+        }
+    }
+
+    pub fn in_process(
+        host: std::sync::Arc<crate::host::SessionHost>,
+        home: Option<PathBuf>,
+        client: impl Into<String>,
+    ) -> Self {
+        Self {
+            host_endpoint: None,
+            host: Some(host),
             home,
             client: client.into(),
         }
     }
 
     fn ask_host(&self, pid: u32, started_at: u64) -> Result<Membership, String> {
+        if let Some(host) = &self.host {
+            return Ok(host.classify_peer(pid, started_at));
+        }
         let endpoint = self
             .host_endpoint
             .as_deref()
@@ -332,6 +361,7 @@ impl PeerClassifier {
             }
         };
         match self.ask_host(identity.pid(), identity.started_at()) {
+            Ok(membership) if self.host.is_some() => (membership, ClassifiedBy::Local),
             Ok(membership) => (membership, ClassifiedBy::Host),
             Err(error) => {
                 log::debug!(
@@ -366,6 +396,11 @@ pub fn log_classification(
     by: ClassifiedBy,
     took: Duration,
 ) {
+    if let PeerRead::Identified(identity) = read
+        && identity.pid() == std::process::id()
+    {
+        crate::work_counters::OWN_PROCESS_CONNECTIONS.increment();
+    }
     log::debug!("{}", classification_line(server, read, principal, by, took));
 }
 

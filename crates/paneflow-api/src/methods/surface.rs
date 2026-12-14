@@ -530,7 +530,7 @@ method! {
         name: "surface.send_keystroke",
         summary: "Send a named key such as escape or ctrl-c to a surface.",
         owner: WINDOW,
-        fallback: NO_FALLBACK,
+        fallback: HOST_FALLBACK,
         gate: Gate::Scripting {
             refusal: "surface.send_keystroke disabled; set PANEFLOW_IPC_SCRIPTING=1 or enable ai_unrestricted to use",
         },
