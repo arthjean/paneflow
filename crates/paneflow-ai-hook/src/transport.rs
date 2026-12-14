@@ -3,9 +3,9 @@ use std::path::Path;
 use std::time::Duration;
 
 use paneflow_ipc_client::ai_hook::AiHookFrame;
-use paneflow_ipc_client::host_control::{HostControl, METHOD_AGENT_EVENT};
+use paneflow_ipc_client::call_lane::{call_once, CallFailure};
+use paneflow_ipc_client::host_control::METHOD_AGENT_EVENT;
 
-const HOST_CLIENT_NAME: &str = "paneflow-ai-hook";
 pub(crate) const HOOK_REQUEST_DEADLINE: Duration = Duration::from_millis(350);
 
 pub(crate) fn send_agent_event(
@@ -42,9 +42,10 @@ pub(crate) fn send_request(
     params: serde_json::Value,
     deadline: Duration,
 ) -> io::Result<serde_json::Value> {
-    let mut control = HostControl::connect_with_deadline(endpoint, HOST_CLIENT_NAME, deadline)
-        .map_err(|error| io::Error::new(io::ErrorKind::ConnectionRefused, error))?;
-    control
-        .request_with_deadline(method, params, deadline)
-        .map_err(io::Error::other)
+    call_once(endpoint, method, &params, deadline).map_err(|failure| match failure {
+        CallFailure::Unreachable(reason) => {
+            io::Error::new(io::ErrorKind::ConnectionRefused, reason)
+        }
+        other => io::Error::other(other.to_string()),
+    })
 }

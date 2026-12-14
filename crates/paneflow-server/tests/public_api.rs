@@ -1,0 +1,338 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+use paneflow_host::HostClient;
+use paneflow_host::protocol::ClientHello;
+use paneflow_wire::client::{Control, Opened};
+use paneflow_wire::link::{LinkEvent, LinkHello};
+use serde_json::{Value, json};
+
+const PATIENCE: Duration = Duration::from_secs(30);
+
+struct Server {
+    home: PathBuf,
+    child: Option<Child>,
+}
+
+impl Server {
+    fn endpoint(&self) -> PathBuf {
+        paneflow_home::host_endpoint_path(&self.home)
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let Some(mut child) = self.child.take() else {
+            return;
+        };
+        if let Ok(mut client) =
+            HostClient::connect(&self.endpoint(), &ClientHello::local("public-api-test"))
+        {
+            let _ = client.call("host.shutdown", json!({"force": true}));
+        }
+        let deadline = Instant::now() + PATIENCE;
+        while Instant::now() < deadline {
+            if matches!(child.try_wait(), Ok(Some(_))) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
+
+fn start_server(home: &Path) -> Server {
+    let child = Command::new(PathBuf::from(env!("CARGO_BIN_EXE_paneflow-host")))
+        .arg("--home")
+        .arg(home)
+        .arg("serve")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("the server starts");
+    let server = Server {
+        home: home.to_path_buf(),
+        child: Some(child),
+    };
+    let deadline = Instant::now() + PATIENCE;
+    while HostClient::connect(&server.endpoint(), &ClientHello::local("public-api-test")).is_err() {
+        assert!(Instant::now() < deadline, "the server never answered");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    server
+}
+
+fn control(server: &Server) -> Box<Control> {
+    match Control::open(
+        &server.endpoint(),
+        &paneflow_wire::client::hello(1, 1, None),
+        Duration::from_secs(10),
+    )
+    .expect("the control upgrade answers")
+    {
+        Opened::Welcome(control) => control,
+        Opened::Closed(reason) => panic!("the server closed the control connection: {reason:?}"),
+        Opened::Refused(response) => panic!("the server refused /api/control: {}", response.status),
+        Opened::Dropped => panic!("the server dropped the control connection"),
+    }
+}
+
+fn get(server: &Server, path: &str) -> paneflow_wire::client::HttpResponse {
+    paneflow_wire::client::get(&server.endpoint(), path, Duration::from_secs(10))
+        .expect("the GET answers")
+}
+
+fn names(listed: &Value) -> Vec<String> {
+    listed
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry["name"].as_str().or(entry.as_str()))
+        .map(str::to_string)
+        .collect()
+}
+
+#[test]
+fn api_help_lists_every_served_method_with_the_schemas_of_its_arguments_and_result() {
+    let home = tempfile::tempdir().expect("a home");
+    let server = start_server(home.path());
+
+    let response = get(&server, "/api/help");
+    assert_eq!(response.status, 200);
+    assert_eq!(response.header("content-type"), Some("application/json"));
+    let help = response.json().expect("the help is JSON");
+
+    let capabilities = control(&server)
+        .call("system.capabilities", json!({}))
+        .expect("system.capabilities answers");
+    let served = names(&capabilities["payload"]["methods"]);
+    assert!(served.len() > 40, "{served:?}");
+    let listed = names(&help["methods"]);
+    for method in &served {
+        assert!(
+            listed.contains(method),
+            "{method} is served but not in /api/help"
+        );
+    }
+    let catalog = paneflow_api::host_catalog().expect("the catalog builds");
+    for entry in help["methods"].as_array().expect("methods") {
+        let name = entry["name"].as_str().expect("a name");
+        let descriptor = catalog.get(name).expect("every listed method is declared");
+        assert!(descriptor.is_published(), "{name}");
+        assert!(
+            entry["description"]
+                .as_str()
+                .is_some_and(|text| !text.is_empty()),
+            "{name}"
+        );
+        assert!(entry["params"].is_object(), "{name} has no argument schema");
+        assert!(entry["result"].is_object(), "{name} has no result schema");
+        assert!(entry.get("owner").is_none(), "{name} names an owner");
+    }
+    let read = help["methods"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["name"] == "surface.read")
+        .expect("surface.read is listed");
+    assert!(read["params"]["properties"]["lines"].is_object(), "{read}");
+    assert!(
+        read["result"]["properties"]["total_lines"].is_object(),
+        "{read}"
+    );
+    assert_eq!(
+        help["protocol"]["api_revision"],
+        paneflow_api::history::History::shipped().newest()
+    );
+}
+
+#[test]
+fn llms_txt_renders_the_protocol_the_limits_every_method_and_every_event() {
+    let home = tempfile::tempdir().expect("a home");
+    let server = start_server(home.path());
+
+    let help = get(&server, "/api/help").json().expect("the help is JSON");
+    let response = get(&server, "/llms.txt");
+    assert_eq!(response.status, 200);
+    assert!(
+        response
+            .header("content-type")
+            .is_some_and(|kind| kind.starts_with("text/plain")),
+        "{:?}",
+        response.headers
+    );
+    let guide = String::from_utf8(response.body).expect("the guide is UTF-8");
+    for section in ["## Protocol", "## Limits", "## Methods", "## Events"] {
+        assert!(guide.contains(section), "{section} missing");
+    }
+    for expected in [
+        "/api/control",
+        "/api/data",
+        "/api/call",
+        "paneflow.control.v1",
+        "- message size: 1048576",
+        "- event backlog: 8388608",
+        "- reconnect grace (s): 60",
+    ] {
+        assert!(guide.contains(expected), "{expected} missing");
+    }
+    for method in names(&help["methods"]) {
+        assert!(
+            guide.contains(&format!("### {method}\n")),
+            "{method} missing"
+        );
+    }
+    for event in names(&help["events"]) {
+        assert!(guide.contains(&format!("`{event}`")), "{event} missing");
+    }
+}
+
+fn link(
+    server: &Server,
+) -> (
+    paneflow_wire::link::Link,
+    std::sync::mpsc::Receiver<LinkEvent>,
+) {
+    paneflow_wire::link::Link::open_with_channel(
+        &server.endpoint(),
+        LinkHello::new("cli", "public-api-test", "0"),
+    )
+    .expect("the link opens")
+}
+
+fn next_followed(
+    received: &std::sync::mpsc::Receiver<LinkEvent>,
+    stream: &str,
+    wanted: impl Fn(&Value) -> bool,
+) -> Value {
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        assert!(!left.is_zero(), "no {stream} frame arrived");
+        if let Ok(LinkEvent::Event {
+            event_type,
+            payload,
+        }) = received.recv_timeout(left)
+            && event_type == stream
+            && wanted(&payload)
+        {
+            return payload;
+        }
+    }
+}
+
+#[test]
+fn client_follow_delivers_a_stream_as_control_events_and_a_dropped_link_resumes_the_same_client() {
+    let home = tempfile::tempdir().expect("a home");
+    let work = tempfile::tempdir().expect("a work directory");
+    let server = start_server(home.path());
+    let (link, received) = link(&server);
+    let first_id = link.client_id();
+
+    let header = link
+        .follow("events.follow", json!({}))
+        .expect("client.follow answers");
+    assert_eq!(header["type"], "following", "{header}");
+
+    let created = || {
+        link.call(
+            "workspace.create",
+            json!({"name": "followed", "cwd": work.path().display().to_string()}),
+            PATIENCE,
+        )
+        .expect("workspace.create answers")
+    };
+    created();
+    let event = next_followed(&received, "events.follow", |payload| {
+        payload["type"]
+            .as_str()
+            .is_some_and(|kind| !kind.is_empty())
+    });
+    assert!(event["seq"].as_u64().is_some(), "{event}");
+
+    link.drop_connection_for_test();
+    let deadline = Instant::now() + PATIENCE;
+    let resumed = loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        assert!(!left.is_zero(), "the link never reconnected");
+        if let Ok(LinkEvent::Connected { client_id, resumed }) = received.recv_timeout(left) {
+            break (client_id, resumed);
+        }
+    };
+    assert_eq!(resumed, (first_id.clone(), true));
+    assert_eq!(link.client_id(), first_id);
+
+    created();
+    next_followed(&received, "events.follow", |payload| {
+        payload["seq"].is_u64()
+    });
+
+    assert_eq!(
+        link.call(
+            "client.unfollow",
+            json!({"method": "events.follow"}),
+            PATIENCE
+        )
+        .expect("client.unfollow answers"),
+        json!({"followed": true})
+    );
+    let refused = link
+        .follow("session.output", json!({}))
+        .expect_err("session.output cannot be followed on the control connection");
+    assert_eq!(refused.code, "not_supported", "{refused}");
+    let refused = link
+        .follow("approval.follow", json!({}))
+        .expect_err("only the window follows approvals");
+    assert_eq!(refused.code, "refused", "{refused}");
+    link.close();
+}
+
+#[test]
+fn the_helpers_call_lane_reaches_agent_event_and_resume_attempt_on_the_real_server() {
+    use paneflow_ipc_client::call_lane::{CallFailure, call_once};
+    let home = tempfile::tempdir().unwrap();
+    let server = start_server(home.path());
+    let event = call_once(
+        &server.endpoint(),
+        "agent.event",
+        &json!({
+            "session": "00000000-0000-4000-8000-000000000000",
+            "event": "ai.session_start",
+            "payload": {},
+        }),
+        Duration::from_secs(10),
+    );
+    match &event {
+        Ok(answer) => assert!(answer.get("accepted").is_some(), "{answer}"),
+        Err(CallFailure::Refused(refusal)) => assert!(
+            !matches!(refusal.code.as_str(), "method_not_found" | "not_supported"),
+            "{refusal:?}"
+        ),
+        Err(other) => panic!("agent.event did not cross /api/call: {other:?}"),
+    }
+    let attempt = call_once(
+        &server.endpoint(),
+        "session.resume_attempt",
+        &json!({
+            "session": "00000000-0000-4000-8000-000000000000",
+            "attempt": "0123456789abcdef0123456789abcdef",
+            "outcome": "started",
+            "pid": 1,
+        }),
+        Duration::from_secs(10),
+    );
+    match &attempt {
+        Ok(_) => {}
+        Err(CallFailure::Refused(refusal)) => assert!(
+            !matches!(refusal.code.as_str(), "method_not_found" | "not_supported"),
+            "{refusal:?}"
+        ),
+        Err(other) => panic!("session.resume_attempt did not cross /api/call: {other:?}"),
+    }
+    eprintln!("agent.event: {event:?}; session.resume_attempt: {attempt:?}");
+}

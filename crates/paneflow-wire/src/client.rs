@@ -139,6 +139,12 @@ pub fn post_json(
         .ok_or_else(|| invalid("the server closed the connection without an answer"))
 }
 
+pub fn get(endpoint: &Path, path: &str, timeout: Duration) -> io::Result<HttpResponse> {
+    let request = format!("GET {path} HTTP/1.1\r\nHost: paneflow\r\n\r\n");
+    exchange(endpoint, request.as_bytes(), timeout)?
+        .ok_or_else(|| invalid("the server closed the connection without an answer"))
+}
+
 pub fn call_once(endpoint: &Path, body: &Value, timeout: Duration) -> io::Result<HttpResponse> {
     post_json(endpoint, CALL_PATH, body.to_string().as_bytes(), timeout)
 }
@@ -281,6 +287,10 @@ impl Socket {
 
     pub fn drop_without_close(self) {
         self.peer.break_off();
+    }
+
+    pub fn into_parts(self) -> (MessageReader, MessageWriter, Peer) {
+        (self.reader, self.writer, self.peer)
     }
 }
 

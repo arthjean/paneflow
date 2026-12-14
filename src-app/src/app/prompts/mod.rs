@@ -10,14 +10,12 @@ use gpui::Context;
 use paneflow_api::methods::prompt::{
     OriginKind, PromptAnswer, PromptKind, PromptOrigin, PromptSpec, RequestedFrame,
 };
-use paneflow_ipc_client::host_control::HostControl;
 use serde_json::{Value, json};
 
 use crate::PaneFlowApp;
 
 pub(crate) use view::ShownPrompt;
 
-const CLIENT_NAME: &str = "paneflow-window-prompts";
 const THREAD_NAME: &str = "paneflow-prompts";
 const REPLY_THREAD_NAME: &str = "paneflow-prompt-reply";
 const RECONNECT_DELAY: Duration = Duration::from_secs(2);
@@ -191,30 +189,7 @@ fn now_ms() -> u64 {
         })
 }
 
-fn open_stream(endpoint: &Path) -> Result<HostControl, String> {
-    let mut control = HostControl::connect(endpoint, CLIENT_NAME)?;
-    let id = control
-        .write_request("prompt.follow", json!({"kinds": SHOWN_KINDS}))
-        .map_err(|error| error.to_string())?;
-    loop {
-        let line = control
-            .read_stream_line(STREAM_SILENCE)
-            .map_err(|error| error.to_string())?
-            .ok_or_else(|| "the worker closed the prompt stream".to_string())?;
-        let envelope: Value =
-            serde_json::from_str(line.trim()).map_err(|error| error.to_string())?;
-        if envelope["id"].as_u64() != Some(id) {
-            continue;
-        }
-        if envelope["error"].is_object() {
-            return Err(envelope["error"]["message"]
-                .as_str()
-                .unwrap_or("the worker refused prompt.follow")
-                .to_string());
-        }
-        return Ok(control);
-    }
-}
+const FOLLOW_METHOD: &str = "prompt.follow";
 
 fn follow(endpoint: &Path, frames: &Sender<PromptFrame>, wake: &crate::app::wake::AppWake) {
     let send = |frame: PromptFrame| {
@@ -224,24 +199,41 @@ fn follow(endpoint: &Path, frames: &Sender<PromptFrame>, wake: &crate::app::wake
     };
     loop {
         let mut delivered = false;
-        match open_stream(endpoint) {
-            Ok(mut control) => {
-                while let Ok(Some(line)) = control.read_stream_line(STREAM_SILENCE) {
-                    match parse_line(&line, now_ms()) {
-                        StreamLine::Frame(frame) => {
-                            delivered = true;
-                            if !send(frame) {
-                                return;
+        let mut desktop_gone = false;
+        match crate::control_link::follow(endpoint, FOLLOW_METHOD, json!({"kinds": SHOWN_KINDS})) {
+            Ok((_, stream)) => loop {
+                match stream.recv_timeout(STREAM_SILENCE) {
+                    Ok(crate::control_link::StreamFrame::Frame(value)) => {
+                        match parse_line(&value.to_string(), now_ms()) {
+                            StreamLine::Frame(frame) => {
+                                delivered = true;
+                                if !send(frame) {
+                                    desktop_gone = true;
+                                    break;
+                                }
                             }
+                            StreamLine::Quiet => {}
+                            StreamLine::End => break,
                         }
-                        StreamLine::Quiet => {}
-                        StreamLine::End => break,
                     }
+                    Ok(crate::control_link::StreamFrame::Restarted(_)) => {
+                        if delivered && !send(PromptFrame::Reset) {
+                            desktop_gone = true;
+                            break;
+                        }
+                        delivered = false;
+                    }
+                    Ok(
+                        crate::control_link::StreamFrame::Disconnected
+                        | crate::control_link::StreamFrame::Resumed,
+                    )
+                    | Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
                 }
-            }
-            Err(error) => log::debug!("paneflow: cannot follow the worker's prompts: {error}"),
+            },
+            Err(error) => log::debug!("paneflow: cannot follow the server's prompts: {error}"),
         }
-        if delivered && !send(PromptFrame::Reset) {
+        if desktop_gone || (delivered && !send(PromptFrame::Reset)) {
             return;
         }
         std::thread::sleep(RECONNECT_DELAY);
@@ -251,7 +243,7 @@ fn follow(endpoint: &Path, frames: &Sender<PromptFrame>, wake: &crate::app::wake
 pub(crate) fn spawn_prompt_thread(
     wake: crate::app::wake::AppWake,
 ) -> Option<Receiver<PromptFrame>> {
-    let endpoint = paneflow_home::serve_endpoint_path_for_current_home()?;
+    let endpoint = crate::terminal::host_link::host_endpoint()?.endpoint;
     let (tx, rx) = channel();
     let spawned = std::thread::Builder::new()
         .name(THREAD_NAME.into())
@@ -281,15 +273,20 @@ pub(crate) fn reply_params(
 }
 
 pub(crate) fn send_reply(id: u64, token: Option<AnswerToken>, answer: Option<PromptAnswer>) {
-    let Some(endpoint) = paneflow_home::serve_endpoint_path_for_current_home() else {
+    let Some(endpoint) = crate::terminal::host_link::host_endpoint().map(|target| target.endpoint)
+    else {
         return;
     };
     let params = reply_params(id, token.as_ref(), answer);
     let spawned = std::thread::Builder::new()
         .name(REPLY_THREAD_NAME.into())
         .spawn(move || {
-            let replied = HostControl::connect(&endpoint, CLIENT_NAME)
-                .and_then(|mut control| control.request("prompt.reply", params));
+            let replied = crate::control_link::link(&endpoint)
+                .map_err(|error| error.to_string())
+                .and_then(|link| {
+                    link.call("prompt.reply", params, STREAM_SILENCE)
+                        .map_err(|error| error.to_string())
+                });
             if let Err(error) = replied {
                 log::debug!("paneflow: the worker did not take the reply to prompt {id}: {error}");
             }

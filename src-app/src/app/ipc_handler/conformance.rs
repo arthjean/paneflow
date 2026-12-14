@@ -398,10 +398,6 @@ impl FixtureChild {
         }
     }
 
-    fn home(&self) -> &Path {
-        self._home.path()
-    }
-
     fn finish(mut self) {
         drop(self.stdin.take());
         let deadline = Instant::now() + REPLY_WAIT;
@@ -660,94 +656,6 @@ fn system_describe_answers_over_the_real_endpoint() {
         .as_array()
         .expect("methods");
     assert!(!advertised.iter().any(|name| name == "system.describe"));
-    fixture.finish();
-}
-
-#[test]
-fn the_api_cli_routes_each_method_to_the_window_or_the_worker_that_owns_it() {
-    use crate::cli::api_cmd::{call_value, describe_value, list_rows};
-    use paneflow_ipc_client::host_control::ControlTarget;
-
-    let fixture = FixtureChild::spawn(Gates::Closed);
-    let worker = paneflow_serve::open(fixture.home()).expect("a worker takes the fixture home");
-    let endpoints = crate::cli::router::Endpoints {
-        control: Some(ControlTarget::Controller(fixture.endpoint.clone())),
-        host: None,
-        worker: Some(paneflow_home::serve_endpoint_path(fixture.home())),
-    };
-    let catalog = paneflow_api::catalog().expect("catalog");
-
-    let rows = list_rows(&catalog, &endpoints).expect("the window and the worker answer");
-    let owner_of = |name: &str| {
-        rows.iter()
-            .find(|row| row["name"] == name)
-            .map(|row| row["owner"].clone())
-    };
-    assert_eq!(owner_of("surface.list"), Some(json!("window")));
-    assert_eq!(owner_of("worker.status"), Some(json!("worker")));
-    assert_eq!(owner_of("usage.snapshot"), Some(json!("worker")));
-    assert_eq!(
-        owner_of("pane.write"),
-        None,
-        "no host runs for this fixture"
-    );
-    assert!(rows.iter().all(|row| row["summary"].is_string()));
-
-    let described = describe_value(&catalog, &endpoints, "surface.read").expect("described");
-    assert_eq!(described["callable"], true);
-    let worker_method = describe_value(&catalog, &endpoints, "worker.status").expect("described");
-    assert_eq!(worker_method["owner"], "worker");
-    assert_eq!(
-        worker_method["callable"], false,
-        "the window does not serve it"
-    );
-
-    let listed = call_value(&catalog, &endpoints, "surface.list", &[], None, None).expect("listed");
-    let surface = listed["surfaces"][0]["surface_id"]
-        .as_u64()
-        .expect("a surface");
-    let read = call_value(
-        &catalog,
-        &endpoints,
-        "surface.read",
-        &[
-            format!("surface_id={surface}"),
-            "lines=1".into(),
-            "fenced=false".into(),
-        ],
-        None,
-        None,
-    )
-    .expect("read through the window");
-    assert_eq!(read["lines"], 1);
-    let status = call_value(&catalog, &endpoints, "worker.status", &[], None, None)
-        .expect("worker.status goes to the worker");
-    assert_eq!(status["pid"], std::process::id());
-
-    let refused = call_value(
-        &catalog,
-        &endpoints,
-        "surface.read",
-        &["lines=many".into()],
-        None,
-        None,
-    )
-    .expect_err("the schema refuses the pair");
-    assert!(refused.message.contains("'lines'"), "{}", refused.message);
-
-    worker.stop();
-    let unreachable = call_value(&catalog, &endpoints, "worker.status", &[], None, None)
-        .expect_err("the worker is gone");
-    assert!(
-        unreachable.message.contains("worker.status"),
-        "{}",
-        unreachable.message
-    );
-    assert!(
-        unreachable.message.contains("Paneflow worker"),
-        "{}",
-        unreachable.message
-    );
     fixture.finish();
 }
 

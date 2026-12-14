@@ -64,7 +64,7 @@ impl Recorder {
         let thread = std::thread::spawn(move || loop {
             let stream = listener.accept().expect("accept");
             let mut reader = BufReader::new(stream);
-            let first = read_json_line(&mut reader);
+            let first = read_call(&mut reader);
             let method = first["method"].as_str().unwrap_or_default().to_string();
             if method == RECORDER_STOP {
                 return;
@@ -86,7 +86,7 @@ impl Recorder {
             .expect("IPC name");
         let mut stream = Stream::connect(name).expect("connect to the recorder");
         stream
-            .write_all(format!("{{\"method\":\"{RECORDER_STOP}\"}}\n").as_bytes())
+            .write_all(&call_request(RECORDER_STOP))
             .expect("stop the recorder");
         self.thread.join().expect("recorder thread");
         self.seen.try_iter().collect()
@@ -116,6 +116,14 @@ impl MockHost {
         reply: Value,
         order: Order,
     ) -> Self {
+        Self::script(endpoint, keepalive, vec![(method, reply, order)])
+    }
+
+    fn script(
+        endpoint: PathBuf,
+        keepalive: Option<PathKeepalive>,
+        steps: Vec<(&'static str, Value, Order)>,
+    ) -> Self {
         let name = endpoint
             .as_path()
             .to_fs_name::<GenericFilePath>()
@@ -126,24 +134,24 @@ impl MockHost {
             .expect("IPC listener");
         let (event_tx, event_rx) = mpsc::channel();
         let thread = std::thread::spawn(move || {
-            let stream = listener.accept().expect("accept reporter");
-            let mut writer = stream.try_clone().expect("clone stream");
-            let mut reader = BufReader::new(stream);
-            let hello = read_json_line(&mut reader);
-            assert_eq!(hello["method"], "host.hello");
-            write_result(&mut writer, &hello, json!({"protocol": 1}));
-            let event = read_json_line(&mut reader);
-            assert_eq!(event["method"], method);
-            let ordered = order
-                .requires
-                .is_none_or(|flag| flag.load(Ordering::SeqCst));
-            if let Some(flag) = order.sets {
-                flag.store(true, Ordering::SeqCst);
+            for (method, reply, order) in steps {
+                let stream = listener.accept().expect("accept reporter");
+                let mut writer = stream.try_clone().expect("clone stream");
+                let mut reader = BufReader::new(stream);
+                let event = read_call(&mut reader);
+                assert_eq!(event["path"], "/api/call");
+                assert_eq!(event["method"], method);
+                let ordered = order
+                    .requires
+                    .is_none_or(|flag| flag.load(Ordering::SeqCst));
+                if let Some(flag) = order.sets {
+                    flag.store(true, Ordering::SeqCst);
+                }
+                event_tx
+                    .send(json!({"request": event.clone(), "ordered": ordered}))
+                    .expect("send event");
+                write_result(&mut writer, reply);
             }
-            event_tx
-                .send(json!({"request": event.clone(), "ordered": ordered}))
-                .expect("send event");
-            write_result(&mut writer, &event, reply);
         });
         Self {
             endpoint,
@@ -184,21 +192,54 @@ impl Drop for MockHost {
     }
 }
 
-fn read_json_line(reader: &mut BufReader<Stream>) -> Value {
-    let mut line = String::new();
-    reader.read_line(&mut line).expect("read frame");
-    serde_json::from_str(line.trim()).expect("frame JSON")
+fn read_call(reader: &mut BufReader<Stream>) -> Value {
+    let mut request_line = String::new();
+    reader
+        .read_line(&mut request_line)
+        .expect("read request line");
+    let path = request_line
+        .split_whitespace()
+        .nth(1)
+        .unwrap_or_default()
+        .to_string();
+    let mut length = 0;
+    loop {
+        let mut header = String::new();
+        reader.read_line(&mut header).expect("read header");
+        let header = header.trim_end();
+        if header.is_empty() {
+            break;
+        }
+        if let Some((name, value)) = header.split_once(':') {
+            if name.trim().eq_ignore_ascii_case("content-length") {
+                length = value.trim().parse().expect("content length");
+            }
+        }
+    }
+    let mut body = vec![0; length];
+    reader.read_exact(&mut body).expect("read body");
+    let body: Value = serde_json::from_slice(&body).expect("body JSON");
+    json!({"path": path, "method": body["method"], "params": body["payload"]})
 }
 
-fn write_result(writer: &mut Stream, request: &Value, result: Value) {
-    let mut response = serde_json::to_vec(&json!({
-        "jsonrpc": "2.0",
-        "id": request["id"],
-        "result": result
-    }))
-    .expect("response JSON");
-    response.push(b'\n');
-    writer.write_all(&response).expect("write response");
+fn call_request(method: &str) -> Vec<u8> {
+    let body = json!({"method": method, "payload": {}}).to_string();
+    format!(
+        "POST /api/call HTTP/1.1\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    )
+    .into_bytes()
+}
+
+fn write_result(writer: &mut Stream, result: Value) {
+    let body = json!({"payload": result}).to_string();
+    let response = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    writer
+        .write_all(response.as_bytes())
+        .expect("write response");
     writer.flush().expect("flush response");
 }
 
@@ -943,6 +984,40 @@ fn the_status_line_relay_exits_zero_when_the_host_is_down_or_silent() {
     }
 }
 
+#[test]
+fn a_hook_event_exits_zero_when_the_server_accepts_but_never_answers() {
+    let (silent, _keepalive) = unique_ipc_path();
+    let name = silent
+        .as_path()
+        .to_fs_name::<GenericFilePath>()
+        .expect("IPC name");
+    let listener = ListenerOptions::new()
+        .name(name)
+        .create_sync()
+        .expect("IPC listener");
+    let held = std::thread::spawn(move || listener.accept().is_ok());
+    let directory = tempfile::tempdir().expect("session directory");
+    let (status, _, stdout) = run_reporter(
+        Path::new(HOOK_BIN),
+        &["Stop"],
+        &HookEnv {
+            endpoint: Some(&silent),
+            session: Some(SESSION_ID),
+            session_dir: Some(directory.path()),
+            tool: "claude",
+            generation: Some(1),
+            hook_log: None,
+        },
+        b"{}",
+    );
+    assert!(status.success());
+    assert!(stdout.is_empty());
+    assert!(
+        held.join().expect("silent server"),
+        "the hook reached the server"
+    );
+}
+
 fn answering_env<'a>(endpoint: &'a Path) -> HookEnv<'a> {
     HookEnv {
         endpoint: Some(endpoint),
@@ -968,28 +1043,30 @@ fn answered_output() -> Value {
 }
 
 #[test]
-fn an_answered_question_reports_to_the_host_first_then_prints_the_workers_output() {
-    let (host_path, serve_path, keepalive) = paired_ipc_paths();
+fn an_answered_question_reports_to_the_host_first_then_prints_the_servers_output() {
+    let (host_path, _serve_path, keepalive) = paired_ipc_paths();
     let reported = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let host = MockHost::at(
+    let host = MockHost::script(
         host_path.clone(),
         Some(keepalive),
-        "agent.event",
-        json!({"accepted": true}),
-        Order {
-            sets: Some(reported.clone()),
-            requires: None,
-        },
-    );
-    let worker = MockHost::at(
-        serve_path,
-        None,
-        "agent_prompt.resolve",
-        json!({"status": "answered", "output": answered_output()}),
-        Order {
-            sets: None,
-            requires: Some(reported),
-        },
+        vec![
+            (
+                "agent.event",
+                json!({"accepted": true}),
+                Order {
+                    sets: Some(reported.clone()),
+                    requires: None,
+                },
+            ),
+            (
+                "agent_prompt.resolve",
+                json!({"status": "answered", "output": answered_output()}),
+                Order {
+                    sets: None,
+                    requires: Some(reported),
+                },
+            ),
+        ],
     );
     let (status, _, stdout) = run_reporter(
         Path::new(HOOK_BIN),
@@ -999,10 +1076,10 @@ fn an_answered_question_reports_to_the_host_first_then_prints_the_workers_output
     );
     assert!(status.success());
     assert_eq!(host.event()["method"], "agent.event");
-    let resolved = worker.request();
+    let resolved = host.request();
     assert_eq!(
         resolved["ordered"], true,
-        "the host hears the event before the worker is asked"
+        "the server hears the event before the question is resolved"
     );
     let params = &resolved["request"]["params"];
     assert_eq!(params["event"], "ask_user_question");
@@ -1020,20 +1097,18 @@ fn an_answered_question_reports_to_the_host_first_then_prints_the_workers_output
 
 #[test]
 fn a_declined_answer_or_a_hook_without_the_answer_argument_writes_nothing() {
-    let (host_path, serve_path, keepalive) = paired_ipc_paths();
-    let _host = MockHost::at(
+    let (host_path, _serve_path, keepalive) = paired_ipc_paths();
+    let host = MockHost::script(
         host_path.clone(),
         Some(keepalive),
-        "agent.event",
-        json!({"accepted": true}),
-        Order::default(),
-    );
-    let worker = MockHost::at(
-        serve_path,
-        None,
-        "agent_prompt.resolve",
-        json!({"status": "declined", "reason": "terminal"}),
-        Order::default(),
+        vec![
+            ("agent.event", json!({"accepted": true}), Order::default()),
+            (
+                "agent_prompt.resolve",
+                json!({"status": "declined", "reason": "terminal"}),
+                Order::default(),
+            ),
+        ],
     );
     let (status, _, stdout) = run_reporter(
         Path::new(HOOK_BIN),
@@ -1043,20 +1118,14 @@ fn a_declined_answer_or_a_hook_without_the_answer_argument_writes_nothing() {
     );
     assert!(status.success());
     assert!(stdout.is_empty());
+    assert_eq!(host.event()["method"], "agent.event");
     assert_eq!(
-        worker.request()["request"]["params"]["event"],
+        host.request()["request"]["params"]["event"],
         "ask_user_question"
     );
 
-    let (host_path, serve_path, keepalive) = paired_ipc_paths();
-    let _host = MockHost::at(
-        host_path.clone(),
-        Some(keepalive),
-        "agent.event",
-        json!({"accepted": true}),
-        Order::default(),
-    );
-    let recorder = Recorder::start(serve_path);
+    let (host_path, _serve_path, _keepalive) = paired_ipc_paths();
+    let recorder = Recorder::start(host_path.clone());
     let (status, _, stdout) = run_reporter(
         Path::new(HOOK_BIN),
         &["PreToolUse"],
@@ -1065,9 +1134,10 @@ fn a_declined_answer_or_a_hook_without_the_answer_argument_writes_nothing() {
     );
     assert!(status.success());
     assert!(stdout.is_empty());
-    assert!(
-        recorder.contacts().is_empty(),
-        "without the answer argument, which only agent_prompts paneflow writes, the worker is never asked"
+    assert_eq!(
+        recorder.contacts(),
+        ["agent.event"],
+        "without the answer argument, which only agent_prompts paneflow writes, the question is never resolved"
     );
 }
 
@@ -1090,15 +1160,8 @@ fn an_unreachable_worker_or_a_question_permission_writes_nothing_within_the_hook
     assert!(status.success());
     assert!(stdout.is_empty());
 
-    let (host_path, serve_path, keepalive) = paired_ipc_paths();
-    let _host = MockHost::at(
-        host_path.clone(),
-        Some(keepalive),
-        "agent.event",
-        json!({"accepted": true}),
-        Order::default(),
-    );
-    let recorder = Recorder::start(serve_path);
+    let (host_path, _serve_path, _keepalive) = paired_ipc_paths();
+    let recorder = Recorder::start(host_path.clone());
     let (status, _, stdout) = run_reporter(
         Path::new(HOOK_BIN),
         &["PermissionRequest", "answer"],
@@ -1107,8 +1170,9 @@ fn an_unreachable_worker_or_a_question_permission_writes_nothing_within_the_hook
     );
     assert!(status.success());
     assert!(stdout.is_empty());
-    assert!(
-        recorder.contacts().is_empty(),
+    assert_eq!(
+        recorder.contacts(),
+        ["agent.event"],
         "the permission Claude Code raises for a declined question is never asked"
     );
 }

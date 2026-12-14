@@ -89,6 +89,7 @@ pub fn launch_env(
         "PANEFLOW_HOST_ENDPOINT",
         "PANEFLOW_RUNTIME_GENERATION",
         "PANEFLOW_HOME",
+        paneflow_home::SERVER_ENV,
         paneflow_home::PANE_HOST_ENDPOINT_ENV,
         paneflow_home::PANE_SERVE_ENDPOINT_ENV,
         paneflow_home::PANE_WINDOW_ENDPOINT_ENV,
@@ -135,6 +136,10 @@ pub fn launch_env(
         endpoint.display().to_string(),
     );
     env.insert(
+        paneflow_home::SERVER_ENV.to_string(),
+        paneflow_home::server_url(endpoint),
+    );
+    env.insert(
         "PANEFLOW_RUNTIME_GENERATION".to_string(),
         generation.to_string(),
     );
@@ -169,6 +174,10 @@ pub fn sandbox_env(env: &mut BTreeMap<String, String>, home: &Path, session: &Se
             .to_string();
         match server {
             paneflow_home::PaneServer::Host => {
+                env.insert(
+                    paneflow_home::SERVER_ENV.to_string(),
+                    paneflow_home::server_url(Path::new(&endpoint)),
+                );
                 env.insert("PANEFLOW_HOST_ENDPOINT".to_string(), endpoint.clone());
             }
             paneflow_home::PaneServer::Window => {
@@ -177,5 +186,39 @@ pub fn sandbox_env(env: &mut BTreeMap<String, String>, home: &Path, session: &Se
             paneflow_home::PaneServer::Worker => {}
         }
         env.insert(server.env().to_string(), endpoint);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_terminal_names_the_server_it_was_started_by_and_a_user_value_cannot_replace_it() {
+        let home = tempfile::tempdir().expect("a home");
+        let endpoint = paneflow_home::host_endpoint_path(home.path());
+        let session = SessionId::new();
+        let user = BTreeMap::from([(
+            paneflow_home::SERVER_ENV.to_string(),
+            "unix:///elsewhere.sock".to_string(),
+        )]);
+        let env = launch_env(
+            &session,
+            SessionGeneration::FIRST,
+            None,
+            home.path(),
+            &endpoint,
+            None,
+            &user,
+        );
+        let named = env
+            .get(paneflow_home::SERVER_ENV)
+            .expect("the terminal names its server");
+        assert_eq!(named, &paneflow_home::server_url(&endpoint));
+        assert_eq!(
+            paneflow_home::server_endpoint_from_url(named),
+            Some(endpoint)
+        );
+        assert!(paneflow_home::PANE_CONTEXT_ENV.contains(&paneflow_home::SERVER_ENV));
     }
 }

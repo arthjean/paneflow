@@ -201,9 +201,8 @@ fn a_pane_reads_lists_and_searches_only_its_own_workspace_through_the_cli() {
         ("surface.read", ""),
         ("surface.search", ", \"pattern\": \"secret\""),
     ] {
-        let command = format!(
-            "paneflow api call {method} --on host --args '{{\"session\": \"{beta}\"{extra}}}'"
-        );
+        let command =
+            format!("paneflow api call {method} --args '{{\"session\": \"{beta}\"{extra}}}'");
         let (code, refused) = instance.run_in_a_pane(&command);
         assert_ne!(code, 0, "{method}: {refused}");
         assert!(unwrapped(&refused).contains(&hint), "{method}: {refused}");
@@ -216,14 +215,14 @@ fn a_pane_reads_lists_and_searches_only_its_own_workspace_through_the_cli() {
     assert!(!missed.contains(FOREIGN_LINE), "{missed}");
 
     let claimed = format!(
-        "paneflow api call surface.read --on host --args '{{\"session\": \"{}\", \"scope_session\": \"{beta}\", \"fenced\": false}}'",
+        "paneflow api call surface.read --args '{{\"session\": \"{}\", \"scope_session\": \"{beta}\", \"fenced\": false}}'",
         instance.alpha
     );
     let (code, own) = instance.run_in_a_pane(&claimed);
     assert_eq!(code, 0, "{own}");
     assert!(own.contains(OWN_LINE), "{own}");
 
-    let everything = instance.outside(&["api", "call", "surface.list", "--on", "host"]);
+    let everything = instance.outside(&["api", "call", "surface.list"]);
     assert!(
         everything.status.success(),
         "{}",

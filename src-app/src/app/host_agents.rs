@@ -5,7 +5,7 @@ use std::time::Duration;
 use gpui::Context;
 use paneflow_config::schema::SessionId;
 use paneflow_ipc_client::agent::AgentState;
-use paneflow_ipc_client::host_control::{HostControl, METHOD_AGENT_FOLLOW};
+use paneflow_ipc_client::host_control::METHOD_AGENT_FOLLOW;
 use serde_json::{Value, json};
 
 use crate::PaneFlowApp;
@@ -13,7 +13,6 @@ use crate::agent_launcher::TerminalAgent;
 use crate::ai_types::{AgentSession, AgentStateSource};
 use crate::app::declared_status::NotificationKind;
 
-const CLIENT_NAME: &str = "paneflow-desktop";
 const FRAME_QUEUE_SLOTS: usize = 512;
 const RECONNECT_DELAY: Duration = Duration::from_secs(2);
 const STREAM_READ_TIMEOUT: Duration = Duration::from_secs(30);
@@ -435,9 +434,57 @@ struct FrameSink {
     wake: crate::app::wake::AppWake,
 }
 
+fn send_header(
+    tx: &FrameSink,
+    header: &Value,
+    capabilities: &[String],
+    initial: bool,
+) -> Result<(), String> {
+    let sessions = header
+        .get("sessions")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    send(
+        tx,
+        HostAgentFrame::Snapshot {
+            sessions,
+            capabilities: capabilities.to_vec(),
+            initial,
+        },
+    )?;
+    if let Some(usage) = header.get(paneflow_serve::usage::FRAME_TYPE) {
+        send(tx, HostAgentFrame::Usage(Box::new(usage.clone())))?;
+    }
+    Ok(())
+}
+
+fn send_frame(tx: &FrameSink, value: Value, capabilities: &[String]) -> Result<(), String> {
+    match value.get("type").and_then(Value::as_str) {
+        Some("event") => send(tx, HostAgentFrame::Event(Box::new(value))),
+        Some(paneflow_serve::usage::FRAME_TYPE) => {
+            let usage = value
+                .get(paneflow_serve::usage::FRAME_TYPE)
+                .cloned()
+                .unwrap_or_default();
+            send(tx, HostAgentFrame::Usage(Box::new(usage)))
+        }
+        Some("snapshot") => send_header(tx, &value, capabilities, false),
+        Some("end") => Err(value
+            .get("reason")
+            .and_then(Value::as_str)
+            .unwrap_or("the worker ended the agent stream")
+            .to_string()),
+        _ => Ok(()),
+    }
+}
+
 fn follow_once(endpoint: &std::path::Path, tx: &FrameSink) -> Result<(), String> {
-    let mut control = HostControl::connect(endpoint, CLIENT_NAME)?;
-    let capabilities: Vec<String> = control.identity()["capabilities"]
+    let link = crate::control_link::link(endpoint).map_err(|error| error.to_string())?;
+    let identity = link
+        .call("worker.hello", json!({}), STREAM_READ_TIMEOUT)
+        .map_err(|error| error.to_string())?;
+    let capabilities: Vec<String> = identity["capabilities"]
         .as_array()
         .map(|entries| {
             entries
@@ -448,71 +495,29 @@ fn follow_once(endpoint: &std::path::Path, tx: &FrameSink) -> Result<(), String>
         .unwrap_or_default();
     if !capabilities
         .iter()
-        .any(|capability| capability == "agent.follow")
+        .any(|capability| capability == METHOD_AGENT_FOLLOW)
     {
         return Err(
             "the worker does not advertise the required agent.follow capability".to_string(),
         );
     }
-    let header = control.request(METHOD_AGENT_FOLLOW, json!({}))?;
-    let sessions = header
-        .get("sessions")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    send(
-        tx,
-        HostAgentFrame::Snapshot {
-            sessions,
-            capabilities: capabilities.clone(),
-            initial: true,
-        },
-    )?;
-    if let Some(usage) = header.get(paneflow_serve::usage::FRAME_TYPE) {
-        send(tx, HostAgentFrame::Usage(Box::new(usage.clone())))?;
-    }
+    let (header, frames) = crate::control_link::follow(endpoint, METHOD_AGENT_FOLLOW, json!({}))
+        .map_err(|error| error.to_string())?;
+    send_header(tx, &header, &capabilities, true)?;
     loop {
-        let line = control
-            .read_stream_line(STREAM_READ_TIMEOUT)
-            .map_err(|error| error.to_string())?;
-        let Some(line) = line else {
-            return Err("the worker closed the agent stream".to_string());
-        };
-        let Ok(value) = serde_json::from_str::<Value>(line.trim()) else {
-            continue;
-        };
-        match value.get("type").and_then(Value::as_str) {
-            Some("event") => send(tx, HostAgentFrame::Event(Box::new(value)))?,
-            Some(paneflow_serve::usage::FRAME_TYPE) => {
-                let usage = value
-                    .get(paneflow_serve::usage::FRAME_TYPE)
-                    .cloned()
-                    .unwrap_or_default();
-                send(tx, HostAgentFrame::Usage(Box::new(usage)))?;
+        match frames.recv_timeout(STREAM_READ_TIMEOUT) {
+            Ok(crate::control_link::StreamFrame::Frame(value)) => {
+                send_frame(tx, value, &capabilities)?;
             }
-            Some("snapshot") => {
-                let sessions = value
-                    .get("sessions")
-                    .and_then(Value::as_array)
-                    .cloned()
-                    .unwrap_or_default();
-                send(
-                    tx,
-                    HostAgentFrame::Snapshot {
-                        sessions,
-                        capabilities: capabilities.clone(),
-                        initial: false,
-                    },
-                )?;
+            Ok(crate::control_link::StreamFrame::Restarted(header)) => {
+                send_header(tx, &header, &capabilities, true)?;
             }
-            Some("end") => {
-                let reason = value
-                    .get("reason")
-                    .and_then(Value::as_str)
-                    .unwrap_or("the worker ended the agent stream");
-                return Err(reason.to_string());
+            Ok(crate::control_link::StreamFrame::Resumed)
+            | Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Ok(crate::control_link::StreamFrame::Disconnected)
+            | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                return Err("the agent stream closed".to_string());
             }
-            _ => {}
         }
     }
 }
@@ -530,7 +535,7 @@ fn send(sink: &FrameSink, frame: HostAgentFrame) -> Result<(), String> {
 pub(crate) fn spawn_follow_thread(
     wake: crate::app::wake::AppWake,
 ) -> Option<Receiver<HostAgentFrame>> {
-    let endpoint = paneflow_home::serve_endpoint_path_for_current_home()?;
+    let endpoint = crate::terminal::host_link::host_endpoint()?.endpoint;
     let (tx, rx) = sync_channel(FRAME_QUEUE_SLOTS);
     let tx = FrameSink { tx, wake };
     let spawned = std::thread::Builder::new()

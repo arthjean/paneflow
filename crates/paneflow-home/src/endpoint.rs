@@ -224,6 +224,33 @@ fn runtime_dir_is_usable(dir: &Path) -> bool {
     unsafe { libc::access(raw.as_ptr(), libc::W_OK | libc::X_OK) == 0 }
 }
 
+pub const SERVER_ENV: &str = "PANEFLOW_SERVER";
+
+const PIPE_PREFIX: &str = r"\\.\pipe\";
+
+const NPIPE_SCHEME: &str = "npipe://";
+
+const UNIX_SCHEME: &str = "unix://";
+
+pub fn server_url(endpoint: &Path) -> String {
+    let text = endpoint.to_string_lossy();
+    match text.strip_prefix(PIPE_PREFIX) {
+        Some(name) => format!("{NPIPE_SCHEME}{name}"),
+        None => format!("{UNIX_SCHEME}{text}"),
+    }
+}
+
+pub fn server_endpoint_from_url(url: &str) -> Option<PathBuf> {
+    let url = url.trim();
+    if let Some(name) = url.strip_prefix(NPIPE_SCHEME) {
+        let name = name.trim_start_matches(['/', '\\']);
+        return (!name.is_empty() && !name.contains(['/', '\\']))
+            .then(|| PathBuf::from(format!("{PIPE_PREFIX}{name}")));
+    }
+    let path = url.strip_prefix(UNIX_SCHEME)?;
+    path.starts_with('/').then(|| PathBuf::from(path))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -510,5 +537,37 @@ mod tests {
         assert_eq!(endpoint.path, tmpdir.path().join(subdir));
         assert!(endpoint.owned_parent);
         assert_eq!(ipc_endpoint_in(&env), Some(endpoint));
+    }
+
+    #[test]
+    fn a_named_pipe_and_a_unix_socket_round_trip_through_their_server_url() {
+        let pipe = PathBuf::from(r"\\.\pipe\paneflow-host-abc");
+        assert_eq!(server_url(&pipe), "npipe://paneflow-host-abc");
+        assert_eq!(
+            server_endpoint_from_url("npipe://paneflow-host-abc"),
+            Some(pipe)
+        );
+        assert_eq!(
+            server_url(Path::new("/run/user/1000/paneflow-host-abc.sock")),
+            "unix:///run/user/1000/paneflow-host-abc.sock"
+        );
+        assert_eq!(
+            server_endpoint_from_url("unix:///run/user/1000/paneflow-host-abc.sock"),
+            Some(PathBuf::from("/run/user/1000/paneflow-host-abc.sock"))
+        );
+    }
+
+    #[test]
+    fn a_url_without_a_known_scheme_or_target_names_no_endpoint() {
+        for url in [
+            "",
+            "unix://",
+            "unix://relative.sock",
+            "npipe://",
+            "npipe://a/b",
+            "http://x",
+        ] {
+            assert_eq!(server_endpoint_from_url(url), None, "{url}");
+        }
     }
 }

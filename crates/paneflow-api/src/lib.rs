@@ -3,6 +3,7 @@
 pub mod authorize;
 pub mod descriptor;
 pub mod grants;
+pub mod help;
 pub mod history;
 #[macro_use]
 pub mod methods;

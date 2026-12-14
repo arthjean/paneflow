@@ -72,6 +72,7 @@ fn a_root_owned_xdg_runtime_dir_keeps_ipc_reachable_from_an_external_terminal() 
         .env_remove(paneflow_home::SOCKET_PATH_ENV)
         .env_remove(paneflow_home::ALLOW_SOCKET_OVERRIDE_ENV)
         .env_remove("PANEFLOW_HOST_ENDPOINT")
+        .env_remove(paneflow_home::SERVER_ENV)
         .output()
         .expect("the paneflow CLI runs");
     assert!(

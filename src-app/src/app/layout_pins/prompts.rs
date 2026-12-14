@@ -2,7 +2,6 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use gpui::{AppContext as _, Entity, TestAppContext, VisualTestContext};
-use paneflow_ipc_client::host_control::HostControl;
 use serde_json::{Value, json};
 
 use super::forget_the_previous_pin;
@@ -33,14 +32,11 @@ paneflow.action{ name = 'last', title = 'Last', run = function() return last end
 paneflow.bind('ctrl-alt-shift-b', 'new_branch')\n";
 
 fn endpoint(home: &Path) -> PathBuf {
-    paneflow_home::serve_endpoint_path(home)
+    paneflow_home::host_endpoint_path(home)
 }
 
 fn call(home: &Path, method: &str, params: Value) -> Value {
-    HostControl::connect(&endpoint(home), "layout-pin-prompts")
-        .expect("the worker answers")
-        .request_with_deadline(method, params, Duration::from_secs(120))
-        .unwrap_or_else(|error| panic!("{method}: {error}"))
+    crate::test_server::call(&endpoint(home), method, params, Duration::from_secs(120))
 }
 
 fn last(home: &Path) -> Value {
@@ -111,12 +107,12 @@ fn start(
     Entity<PaneFlowApp>,
     &mut VisualTestContext,
     PathBuf,
-    paneflow_serve::worker::RunningWorker,
+    crate::test_server::TestServer,
 ) {
     let home = paneflow_home::paneflow_home().expect("the isolated home");
     std::fs::write(paneflow_home::init_lua_path_in(&home), INIT_LUA).expect("init.lua");
     let (app, cx) = mount(cx);
-    let worker = paneflow_serve::open(&home).expect("a worker in the isolated home");
+    let worker = crate::test_server::TestServer::start(&home);
     cx.update(|_, cx| {
         app.update(cx, |app, _| {
             app.start_lua_config_stream();
@@ -129,7 +125,7 @@ fn start(
     (app, cx, home, worker)
 }
 
-fn finish(cx: &mut VisualTestContext, worker: paneflow_serve::worker::RunningWorker, home: &Path) {
+fn finish(cx: &mut VisualTestContext, worker: crate::test_server::TestServer, home: &Path) {
     worker.stop();
     cx.run_until_parked();
     let _ = std::fs::remove_file(paneflow_home::init_lua_path_in(home));

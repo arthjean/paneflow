@@ -32,7 +32,17 @@ pub struct TeamSplit<'a> {
     pub cwd: Option<String>,
 }
 
+pub type FrameSink = Box<dyn FnMut(Value) -> bool + Send>;
+
 pub trait WorkerLane: Send + Sync {
+    fn follow(
+        &self,
+        caller: &LaneCaller<'_>,
+        method: &str,
+        params: Value,
+        sink: FrameSink,
+    ) -> Result<Value, LaneError>;
+
     fn team_split(&self, split: TeamSplit<'_>) -> Result<u64, LaneError>;
 
     fn team_rename(&self, surface: u64, name: &str) -> Result<(), LaneError>;

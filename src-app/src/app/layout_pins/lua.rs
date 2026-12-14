@@ -4,7 +4,6 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{AppContext as _, Entity, TestAppContext, VisualTestContext};
-use paneflow_ipc_client::host_control::HostControl;
 use serde_json::{Value, json};
 
 use super::forget_the_previous_pin;
@@ -31,10 +30,12 @@ paneflow.action{ name = 'needs_file', title = 'Needs a file', category = 'Dev', 
 paneflow.bind('ctrl-alt-shift-k', 'record', { file = 'app.log' })\n";
 
 fn call(home: &Path, method: &str, params: Value) -> Value {
-    HostControl::connect(&paneflow_home::serve_endpoint_path(home), "layout-pin-lua")
-        .expect("the worker answers")
-        .request_with_deadline(method, params, Duration::from_secs(60))
-        .unwrap_or_else(|error| panic!("{method}: {error}"))
+    crate::test_server::call(
+        &paneflow_home::host_endpoint_path(home),
+        method,
+        params,
+        Duration::from_secs(60),
+    )
 }
 
 fn seen(home: &Path) -> Value {
@@ -138,7 +139,7 @@ fn pin_init_lua_actions_join_the_palette_and_run_from_it(cx: &mut TestAppContext
     }
     close_palette(&app, cx);
 
-    let worker = paneflow_serve::open(&home).expect("a worker in the isolated home");
+    let worker = crate::test_server::TestServer::start(&home);
     cx.update(|_, cx| app.update(cx, |app, _| app.start_lua_config_stream()));
     pump_until(&app, cx, "the window reaching the worker", |app, _| {
         app.lua_config_reachable()
@@ -161,7 +162,7 @@ fn pin_init_lua_actions_join_the_palette_and_run_from_it(cx: &mut TestAppContext
         |app, _| !app.lua_config_reachable(),
     );
     std::fs::write(paneflow_home::init_lua_path_in(&home), INIT_LUA).expect("init.lua");
-    let worker = paneflow_serve::open(&home).expect("a worker that finds init.lua");
+    let worker = crate::test_server::TestServer::start(&home);
     pump_until(
         &app,
         cx,
@@ -286,7 +287,7 @@ fn pin_a_broken_init_lua_shows_one_toast_with_its_line(cx: &mut TestAppContext) 
     )
     .expect("init.lua");
     let (app, cx) = mount(cx);
-    let worker = paneflow_serve::open(&home).expect("a worker in the isolated home");
+    let worker = crate::test_server::TestServer::start(&home);
     cx.update(|_, cx| app.update(cx, |app, _| app.start_lua_config_stream()));
     pump_until(&app, cx, "the load error toast", |app, _| {
         !app.toast_messages().is_empty()

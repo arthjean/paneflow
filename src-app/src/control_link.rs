@@ -1,0 +1,590 @@
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+use std::time::Duration;
+
+use paneflow_api::methods::host::PERFORM_ACTIONS;
+use paneflow_host::protocol::ClientHello;
+use paneflow_host::{HostClient, HostClientError};
+use paneflow_wire::link::{Link, LinkError, LinkEvent, LinkHello};
+use serde_json::{Value, json};
+
+pub(crate) const APP_KIND: &str = "app";
+const PERFORM_EVENT: &str = "client.perform";
+const REPLY_METHOD: &str = "client.reply";
+const REPLY_DEADLINE: Duration = Duration::from_secs(10);
+const REACHABILITY_PROBE: Duration = Duration::from_secs(1);
+const COUNTERS_METHOD: &str = "system.counters";
+
+static LINKS: LazyLock<Mutex<HashMap<PathBuf, Link>>> = LazyLock::new(Mutex::default);
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum StreamFrame {
+    Frame(Value),
+    Restarted(Value),
+    Disconnected,
+    Resumed,
+}
+
+struct Subscriber {
+    id: u64,
+    endpoint: PathBuf,
+    method: String,
+    sender: Sender<StreamFrame>,
+}
+
+static SUBSCRIBERS: LazyLock<Mutex<Vec<Subscriber>>> = LazyLock::new(Mutex::default);
+static NEXT_SUBSCRIBER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+type StreamKey = (PathBuf, String);
+
+static STREAM_GATES: LazyLock<Mutex<HashMap<StreamKey, Arc<Mutex<()>>>>> =
+    LazyLock::new(Mutex::default);
+
+fn stream_gate(endpoint: &Path, method: &str) -> Arc<Mutex<()>> {
+    Arc::clone(
+        STREAM_GATES
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry((endpoint.to_path_buf(), method.to_string()))
+            .or_default(),
+    )
+}
+
+pub(crate) struct Subscription {
+    id: u64,
+    endpoint: PathBuf,
+    method: String,
+    frames: Receiver<StreamFrame>,
+}
+
+impl Subscription {
+    pub(crate) fn recv_timeout(
+        &self,
+        wait: Duration,
+    ) -> Result<StreamFrame, std::sync::mpsc::RecvTimeoutError> {
+        self.frames.recv_timeout(wait)
+    }
+
+    pub(crate) fn recv(&self) -> Result<StreamFrame, std::sync::mpsc::RecvError> {
+        self.frames.recv()
+    }
+}
+
+impl Drop for Subscription {
+    fn drop(&mut self) {
+        let gate = stream_gate(&self.endpoint, &self.method);
+        let _held = gate.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut subscribers = SUBSCRIBERS.lock().unwrap_or_else(PoisonError::into_inner);
+        subscribers.retain(|subscriber| subscriber.id != self.id);
+        let last = !subscribers.iter().any(|subscriber| {
+            subscriber.endpoint == self.endpoint && subscriber.method == self.method
+        });
+        drop(subscribers);
+        if !last {
+            return;
+        }
+        let link = LINKS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&self.endpoint)
+            .cloned();
+        if let Some(link) = link {
+            let _ = link.unfollow(&self.method);
+        }
+    }
+}
+
+pub(crate) fn follow(
+    endpoint: &Path,
+    method: &str,
+    params: Value,
+) -> Result<(Value, Subscription), HostClientError> {
+    let link = link(endpoint)?;
+    let gate = stream_gate(endpoint, method);
+    let held = gate.lock().unwrap_or_else(PoisonError::into_inner);
+    let (sender, frames) = channel();
+    let id = NEXT_SUBSCRIBER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let shared = {
+        let mut subscribers = SUBSCRIBERS.lock().unwrap_or_else(PoisonError::into_inner);
+        let shared = subscribers
+            .iter()
+            .any(|subscriber| subscriber.endpoint == endpoint && subscriber.method == method);
+        subscribers.push(Subscriber {
+            id,
+            endpoint: endpoint.to_path_buf(),
+            method: method.to_string(),
+            sender,
+        });
+        shared
+    };
+    let subscription = Subscription {
+        id,
+        endpoint: endpoint.to_path_buf(),
+        method: method.to_string(),
+        frames,
+    };
+    if shared {
+        return Ok((Value::Null, subscription));
+    }
+    match link.follow(method, params) {
+        Ok(header) => Ok((header, subscription)),
+        Err(error) => {
+            drop(held);
+            drop(subscription);
+            Err(HostClientError::Protocol(error.to_string()))
+        }
+    }
+}
+
+fn forward(endpoint: &Path, method: Option<&str>, frame: StreamFrame) {
+    SUBSCRIBERS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .retain(|subscriber| {
+            subscriber.endpoint != endpoint
+                || method.is_some_and(|method| subscriber.method != method)
+                || subscriber.sender.send(frame.clone()).is_ok()
+        });
+}
+
+pub(crate) fn link(endpoint: &Path) -> Result<Link, HostClientError> {
+    let mut links = LINKS.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(link) = links.get(endpoint) {
+        return Ok(link.clone());
+    }
+    let hello = LinkHello::new(
+        APP_KIND,
+        crate::terminal::host_link::CLIENT_NAME,
+        env!("CARGO_PKG_VERSION"),
+    );
+    let link =
+        Link::open(endpoint, hello, answer_event).map_err(|error| refusal(endpoint, error))?;
+    links.insert(endpoint.to_path_buf(), link.clone());
+    Ok(link)
+}
+
+pub(crate) fn request(
+    endpoint: &Path,
+    method: &str,
+    params: Value,
+    deadline: Duration,
+) -> Result<Value, String> {
+    link(endpoint)
+        .map_err(|error| error.to_string())?
+        .call(method, params, deadline)
+        .map_err(|error| error.message)
+}
+
+pub(crate) fn forget(endpoint: &Path) {
+    let removed = LINKS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .remove(endpoint);
+    SUBSCRIBERS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .retain(|subscriber| subscriber.endpoint != endpoint);
+    if let Some(link) = removed {
+        link.close();
+    }
+}
+
+pub(crate) fn current_endpoint() -> Option<PathBuf> {
+    crate::terminal::host_link::host_endpoint().map(|target| target.endpoint)
+}
+
+pub(crate) fn client(endpoint: &Path, hello: &ClientHello) -> Result<HostClient, HostClientError> {
+    HostClient::over_control(link(endpoint)?, hello)
+}
+
+#[cfg(test)]
+pub(crate) fn opened_links() -> Vec<PathBuf> {
+    LINKS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .keys()
+        .cloned()
+        .collect()
+}
+
+fn refusal(endpoint: &Path, error: LinkError) -> HostClientError {
+    match paneflow_ipc_client::line_wire::Wire::connect_with_timeout(
+        endpoint,
+        1024,
+        REACHABILITY_PROBE,
+    ) {
+        Err(source) => HostClientError::Unreachable {
+            endpoint: endpoint.display().to_string(),
+            source,
+        },
+        Ok(_) => HostClientError::Protocol(format!(
+            "the Paneflow server on {} refused its control connection: {error}",
+            endpoint.display()
+        )),
+    }
+}
+
+fn answer_event(link: &Link, event: LinkEvent) {
+    let (event_type, payload) = match event {
+        LinkEvent::Event {
+            event_type,
+            payload,
+        } => (event_type, payload),
+        LinkEvent::Followed { method, header } => {
+            forward(
+                link.endpoint(),
+                Some(&method),
+                StreamFrame::Restarted(header),
+            );
+            return;
+        }
+        LinkEvent::Connected { resumed: true, .. } => {
+            forward(link.endpoint(), None, StreamFrame::Resumed);
+            return;
+        }
+        LinkEvent::Connected { .. } => return,
+        LinkEvent::Disconnected => {
+            forward(link.endpoint(), None, StreamFrame::Disconnected);
+            return;
+        }
+    };
+    if event_type != PERFORM_EVENT {
+        forward(
+            link.endpoint(),
+            Some(&event_type),
+            StreamFrame::Frame(payload),
+        );
+        return;
+    }
+    let link = link.clone();
+    let _ = std::thread::Builder::new()
+        .name("paneflow-client-perform".into())
+        .spawn(move || {
+            let reply = match perform(&payload) {
+                Ok(result) => json!({"request_id": payload["request_id"], "result": result}),
+                Err(reason) => json!({"request_id": payload["request_id"], "error": reason}),
+            };
+            if let Err(error) = link.call(REPLY_METHOD, reply, REPLY_DEADLINE) {
+                log::warn!("client.reply for {} failed: {error}", payload["action"]);
+            }
+        });
+}
+
+pub(crate) fn perform(payload: &Value) -> Result<Value, String> {
+    let action = payload["action"].as_str().unwrap_or_default();
+    let method = PERFORM_ACTIONS
+        .iter()
+        .find(|(name, _)| *name == action)
+        .map(|(_, method)| *method)
+        .ok_or_else(|| format!("this client runs no action named {action}"))?;
+    if method == COUNTERS_METHOD {
+        return Ok(crate::work_counters::counters());
+    }
+    let args = match &payload["args"] {
+        Value::Null => json!({}),
+        args => args.clone(),
+    };
+    crate::ipc::perform_on_window(method, args)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Instant;
+
+    use paneflow_host::CreateSession;
+    use serde_json::json;
+
+    use super::*;
+
+    const WAIT: Duration = Duration::from_secs(30);
+
+    struct Server {
+        _running: crate::test_server::TestServer,
+        endpoint: PathBuf,
+        _home: tempfile::TempDir,
+    }
+
+    impl Server {
+        fn start() -> Self {
+            let home = tempfile::tempdir().expect("a server home");
+            let running = crate::test_server::TestServer::start(home.path());
+            Self {
+                endpoint: running.endpoint.clone(),
+                _running: running,
+                _home: home,
+            }
+        }
+    }
+
+    fn shell() -> CreateSession {
+        #[cfg(windows)]
+        let (shell, args) = ("cmd.exe", vec!["/Q".to_string(), "/D".to_string()]);
+        #[cfg(unix)]
+        let (shell, args) = ("/bin/sh", vec!["-s".to_string()]);
+        CreateSession {
+            shell: Some(shell.to_string()),
+            args,
+            cwd: Some(std::env::temp_dir().display().to_string()),
+            cols: Some(80),
+            rows: Some(24),
+            ..CreateSession::default()
+        }
+    }
+
+    fn over_the_link<T>(link: &Link, what: &str, request: impl FnOnce() -> T) -> T {
+        let before = link.requests_sent();
+        let answered = request();
+        assert!(
+            link.requests_sent() > before,
+            "{what} sent no request over the control link"
+        );
+        answered
+    }
+
+    #[test]
+    fn the_app_runs_terminal_requests_and_reads_over_one_control_link() {
+        let server = Server::start();
+        let endpoint = &server.endpoint;
+        let mut terminals =
+            crate::terminal::host_link::connect(endpoint).expect("the app connects");
+        let link = link(endpoint).expect("the app's control link");
+
+        let created = over_the_link(&link, "create", || terminals.create(&shell()))
+            .expect("the terminal starts");
+        let session = created.manifest.session.clone();
+        let generation = created.manifest.generation;
+        over_the_link(&link, "resize", || {
+            terminals.resize(&session, generation, 100, 30, None)
+        })
+        .expect("the terminal resizes");
+        over_the_link(&link, "clear", || {
+            terminals.clear_history(&session, generation)
+        })
+        .expect("the history clears");
+        over_the_link(&link, "stop", || terminals.stop(&session, Some(generation)))
+            .expect("the terminal stops");
+        let restarted = over_the_link(&link, "restart", || terminals.restart(&session, None))
+            .expect("the terminal restarts");
+        terminals
+            .stop(&session, Some(restarted.manifest.generation))
+            .expect("the restarted terminal stops");
+
+        over_the_link(&link, "usage", || {
+            request(endpoint, "usage.snapshot", json!({}), WAIT)
+        })
+        .expect("usage answers");
+        over_the_link(&link, "grants", || {
+            request(endpoint, "grant.list", json!({}), WAIT)
+        })
+        .expect("grants answer");
+        let (agents, _agent_frames) = over_the_link(&link, "agent activity", || {
+            follow(endpoint, "agent.follow", json!({}))
+        })
+        .expect("agent activity answers");
+        assert!(agents["sessions"].is_array(), "{agents}");
+        over_the_link(&link, "prompts", || {
+            follow(endpoint, "prompt.follow", json!({"kinds": ["input"]}))
+        })
+        .expect("prompts answer");
+
+        assert_eq!(opened_links(), vec![endpoint.clone()]);
+        let again = crate::terminal::host_link::connect(endpoint).expect("a second request");
+        drop(again);
+        assert_eq!(
+            opened_links().len(),
+            1,
+            "every request shares the one control link"
+        );
+    }
+
+    #[test]
+    fn a_dropped_control_link_resumes_with_the_same_client_id() {
+        let server = Server::start();
+        let link = link(&server.endpoint).expect("the app's control link");
+        let before = link.client_id();
+        link.drop_connection_for_test();
+        let deadline = Instant::now() + WAIT;
+        while !(link.is_connected() && link.call("system.ping", json!({}), WAIT).is_ok()) {
+            assert!(
+                Instant::now() < deadline,
+                "the control link never reconnected"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(link.client_id(), before);
+    }
+
+    const SHARED_STREAM: &str = "events.follow";
+    const HANDOVER_ROUNDS: usize = 6;
+    const HANDOVER_GAP: Duration = Duration::from_millis(50);
+
+    fn reloaded(subscription: &Subscription) -> bool {
+        let deadline = Instant::now() + WAIT;
+        while let Some(left) = deadline.checked_duration_since(Instant::now()) {
+            match subscription.recv_timeout(left) {
+                Ok(StreamFrame::Frame(frame))
+                    if frame["type"] == paneflow_api::methods::config::CONFIG_RELOADED =>
+                {
+                    return true;
+                }
+                Ok(_) => {}
+                Err(_) => return false,
+            }
+        }
+        false
+    }
+
+    #[test]
+    fn a_follower_leaving_while_another_joins_during_a_reconnect_keeps_the_stream_followed() {
+        let server = Server::start();
+        let endpoint = server.endpoint.clone();
+        let link = link(&endpoint).expect("the app's control link");
+        let (_, mut held) =
+            follow(&endpoint, SHARED_STREAM, json!({})).expect("the first follower");
+        for round in 0..HANDOVER_ROUNDS {
+            link.drop_connection_for_test();
+            let deadline = Instant::now() + WAIT;
+            while link.is_connected() {
+                assert!(
+                    Instant::now() < deadline,
+                    "the control link never noticed its dropped connection"
+                );
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let leaving = std::thread::spawn(move || drop(held));
+            std::thread::sleep(HANDOVER_GAP);
+            let (_, joined) =
+                follow(&endpoint, SHARED_STREAM, json!({})).expect("the next follower");
+            leaving.join().expect("the leaving follower");
+            held = joined;
+            request(&endpoint, "config.reload", json!({}), WAIT)
+                .expect("the server reloads init.lua");
+            assert!(
+                reloaded(&held),
+                "round {round}: the server no longer follows {SHARED_STREAM} for the follower that stayed"
+            );
+        }
+    }
+
+    #[test]
+    fn client_perform_counters_answers_what_system_counters_answers() {
+        let server = Server::start();
+        let app = link(&server.endpoint).expect("the app's control link");
+        let asker = Link::open(
+            &server.endpoint,
+            LinkHello::new("cli", "perform-test", "test"),
+            |_, _| {},
+        )
+        .expect("another client connects");
+        let performed = asker
+            .call(
+                "client.perform",
+                json!({"client_id": app.client_id(), "action": "counters"}),
+                WAIT,
+            )
+            .expect("the app answers client.perform");
+        let local = crate::work_counters::counters();
+        let names = |value: &Value| {
+            let mut names: Vec<String> = value
+                .as_object()
+                .map(|fields| fields.keys().cloned().collect())
+                .unwrap_or_default();
+            names.sort();
+            names
+        };
+        assert!(!names(&local).is_empty());
+        assert_eq!(names(&performed), names(&local), "{performed}");
+        assert_eq!(
+            performed["process_identity"]["pid"],
+            local["process_identity"]["pid"]
+        );
+    }
+
+    #[test]
+    fn client_perform_runs_scroll_replay_and_list_actions_through_the_window_dispatcher() {
+        let (queue, requests) = smol::channel::bounded::<crate::ipc::IpcRequest>(4);
+        assert!(crate::ipc::install_perform_queue_for_test(queue));
+        let window = std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            while seen.len() < 2 {
+                let Ok(request) = requests.recv_blocking() else {
+                    break;
+                };
+                assert_eq!(request.caller, paneflow_api::Principal::Window);
+                seen.push((request.method.clone(), request.params.clone()));
+                let _ = request
+                    .response_tx
+                    .send(json!({"answered": request.method}));
+            }
+            seen
+        });
+        let replay = perform(&json!({"action": "scroll_replay", "args": {"surface_id": 3}}))
+            .expect("scroll_replay answers");
+        let actions = perform(&json!({"action": "list_actions"})).expect("list_actions answers");
+        assert_eq!(replay, json!({"answered": "debug.scroll_replay"}));
+        assert_eq!(actions, json!({"answered": "client.list_actions"}));
+        assert_eq!(
+            window.join().expect("the window thread"),
+            vec![
+                ("debug.scroll_replay".to_string(), json!({"surface_id": 3})),
+                ("client.list_actions".to_string(), json!({})),
+            ]
+        );
+        assert!(perform(&json!({"action": "unknown"})).is_err());
+    }
+
+    #[test]
+    fn the_desktop_opens_no_line_protocol_connection_to_the_server() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut offenders = Vec::new();
+        let mut pending = vec![root.clone()];
+        while let Some(dir) = pending.pop() {
+            for entry in std::fs::read_dir(&dir).expect("the source tree").flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    if path.file_name().is_some_and(|name| {
+                        name == "cli" || name == "layout_pins" || name == "layout_bridge"
+                    }) {
+                        continue;
+                    }
+                    pending.push(path);
+                    continue;
+                }
+                if path.extension().is_none_or(|extension| extension != "rs")
+                    || path.to_string_lossy().ends_with("_tests.rs")
+                {
+                    continue;
+                }
+                let text = std::fs::read_to_string(&path).expect("a source file");
+                let production = text
+                    .match_indices("#[cfg(")
+                    .find(|(at, _)| {
+                        let rest = &text[*at..];
+                        rest.split_once(']').is_some_and(|(attribute, item)| {
+                            attribute.contains("test") && item.trim_start().starts_with("mod ")
+                        })
+                    })
+                    .map_or(text.as_str(), |(at, _)| &text[..at]);
+                for needle in [
+                    "HostClient::connect(",
+                    "HostControl::connect(",
+                    "Controller::connect(",
+                    "EventStream::open(",
+                ] {
+                    if production.contains(needle) {
+                        offenders.push(format!(
+                            "{}: {needle}",
+                            path.strip_prefix(&root).unwrap_or(&path).display()
+                        ));
+                    }
+                }
+            }
+        }
+        assert!(
+            offenders.is_empty(),
+            "the desktop reaches the server outside its control link: {offenders:#?}"
+        );
+    }
+}

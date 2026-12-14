@@ -7,16 +7,19 @@ use std::time::{Duration, Instant};
 
 use paneflow_config::schema::{SessionGeneration, SessionId, WorkspaceId};
 use paneflow_host::protocol::{ClientHello, METHOD_AGENT_EVENT};
-use paneflow_host::{HostClient, ServerHandle, SessionHost, SessionSummary};
+use paneflow_host::{HostClient, SessionHost, SessionSummary};
 use serde_json::{Value, json};
+
+#[path = "support/server.rs"]
+mod support;
+use support::InProcessServer;
 
 const STATE_WAIT: Duration = Duration::from_secs(10);
 
 struct Instance {
     home: tempfile::TempDir,
     core: Arc<SessionHost>,
-    server: Option<ServerHandle>,
-    worker: Option<paneflow_serve::worker::RunningWorker>,
+    server: Option<InProcessServer>,
     owner: HostClient,
     emitted_at: AtomicU64,
 }
@@ -33,24 +36,17 @@ impl Instance {
             std::fs::write(home.path().join(name), contents).expect("isolated instance state");
         }
         let endpoint = paneflow_home::host_endpoint_path(home.path());
-        let core = SessionHost::open(home.path(), &endpoint).expect("a core opens");
-        let server =
-            ServerHandle::spawn(Arc::clone(&core), endpoint.clone()).expect("the core serves");
+        let server = InProcessServer::start(home.path());
+        let core = Arc::clone(&server.host);
         let owner = HostClient::connect(&endpoint, &ClientHello::local("cli-delivery-test"))
             .expect("the core accepts the window");
         Self {
             home,
             core,
             server: Some(server),
-            worker: None,
             owner,
             emitted_at: AtomicU64::new(1_000),
         }
-    }
-
-    fn start_worker(&mut self) {
-        self.worker =
-            Some(paneflow_serve::open(self.home.path()).expect("the worker takes the home"));
     }
 
     fn create(
@@ -167,11 +163,8 @@ impl Instance {
         for session in sessions {
             let _ = self.core.stop(session, None);
         }
-        if let Some(worker) = self.worker.take() {
-            worker.stop();
-        }
         if let Some(server) = self.server.take() {
-            let _ = server.stop();
+            server.stop();
         }
     }
 }
@@ -211,7 +204,6 @@ fn send_refuses_an_agent_that_waits_for_a_decision_or_left_the_foreground() {
     let mut instance = Instance::open();
     let (blocked, blocked_gen) = instance.create("agent-blocked", None);
     let (departed, departed_gen) = instance.create("agent-departed", None);
-    instance.start_worker();
 
     instance.hook(
         &blocked,
@@ -265,7 +257,6 @@ fn send_refuses_an_agent_that_waits_for_a_decision_or_left_the_foreground() {
 fn a_submit_reports_a_start_only_after_a_state_transition() {
     let mut instance = Instance::open();
     let (session, generation) = instance.create("agent-turn", None);
-    instance.start_worker();
     instance.hook(&session, generation, "ai.prompt_submit", "UserPromptSubmit");
     instance.declare(&session, generation, "done");
     instance.await_state("agent-turn", "finished");
@@ -307,7 +298,6 @@ fn a_submit_reports_a_start_only_after_a_state_transition() {
 fn a_submit_reports_the_start_of_a_turn_that_ended_before_any_sample() {
     let mut instance = Instance::open();
     let (session, generation) = instance.create("agent-quick", None);
-    instance.start_worker();
     instance.hook(&session, generation, "ai.prompt_submit", "UserPromptSubmit");
     instance.declare(&session, generation, "done");
     instance.await_state("agent-quick", "finished");
@@ -337,7 +327,6 @@ fn a_submit_reports_the_start_of_a_turn_that_ended_before_any_sample() {
 fn wait_idle_returns_on_the_declared_turn_end_and_not_on_a_silent_tool() {
     let mut instance = Instance::open();
     let (session, generation) = instance.create("agent-silent", None);
-    instance.start_worker();
     instance.hook(&session, generation, "ai.prompt_submit", "UserPromptSubmit");
     instance.hook(&session, generation, "ai.tool_use", "PreToolUse");
     instance.declare(&session, generation, "working");
@@ -447,7 +436,6 @@ fn an_agent_pane_submits_to_its_workspace_with_the_migration_lines_and_is_refuse
     let mut instance = Instance::open();
     let workspace = WorkspaceId::new();
     let (target, _) = instance.create("migration-target", Some(&workspace));
-    instance.start_worker();
     let config = instance.home.path().join("paneflow.json");
     let send_from_a_pane = |instance: &mut Instance, marker: &str| -> String {
         let script = format!(

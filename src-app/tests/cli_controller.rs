@@ -2,7 +2,6 @@
 
 use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Stdio};
-use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::time::{Duration, Instant};
 
@@ -10,8 +9,12 @@ use paneflow_host::protocol::{ClientHello, METHOD_AGENT_EVENT};
 use paneflow_host::{HostClient, SessionSummary};
 use serde_json::{Value, json};
 
-const RECONNECT_BUDGET: Duration = Duration::from_secs(3);
+#[path = "support/server.rs"]
+mod support;
+use support::ServerProcess;
+
 const LINE_WAIT: Duration = Duration::from_secs(10);
+const RESTART_WAIT: Duration = Duration::from_secs(60);
 
 struct Follower {
     child: Child,
@@ -23,6 +26,7 @@ impl Follower {
         let mut child = Command::new(env!("CARGO_BIN_EXE_paneflow"))
             .args(["sessions", "--follow", "--json"])
             .env(paneflow_home::HOME_ENV, home)
+            .env_remove(paneflow_home::SERVER_ENV)
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
             .spawn()
@@ -121,27 +125,8 @@ fn declare_command(state: &str) -> String {
     return format!("printf '\\033]7501;state={state}\\007'\n");
 }
 
-fn reopen_once_the_endpoint_is_released(
-    home: &std::path::Path,
-) -> (paneflow_serve::worker::RunningWorker, Instant) {
-    let released_by = Instant::now() + Duration::from_secs(10);
-    loop {
-        let attempt = Instant::now();
-        match paneflow_serve::open(home) {
-            Ok(worker) => return (worker, attempt),
-            Err(paneflow_serve::WorkerError::Endpoint { source, .. })
-                if source.kind() == std::io::ErrorKind::PermissionDenied
-                    && Instant::now() < released_by =>
-            {
-                std::thread::sleep(Duration::from_millis(50));
-            }
-            Err(error) => panic!("a replacement worker takes the home: {error:?}"),
-        }
-    }
-}
-
 #[test]
-fn the_cli_renders_the_same_session_projection_as_the_app_and_survives_a_worker_restart() {
+fn the_cli_renders_the_same_session_projection_as_the_app_and_survives_a_server_restart() {
     let home = tempfile::tempdir().expect("a temporary home");
     for (name, contents) in [
         ("paneflow.json", "{}"),
@@ -151,10 +136,8 @@ fn the_cli_renders_the_same_session_projection_as_the_app_and_survives_a_worker_
     ] {
         std::fs::write(home.path().join(name), contents).expect("isolated Controller state");
     }
+    let server = ServerProcess::start(home.path());
     let core_endpoint = paneflow_home::host_endpoint_path(home.path());
-    let core = paneflow_host::SessionHost::open(home.path(), &core_endpoint).expect("a core opens");
-    let core_server = paneflow_host::ServerHandle::spawn(Arc::clone(&core), core_endpoint.clone())
-        .expect("the core serves its endpoint");
 
     let hello = ClientHello::local("cli-controller-test");
     let mut owner =
@@ -168,7 +151,6 @@ fn the_cli_renders_the_same_session_projection_as_the_app_and_survives_a_worker_
     let session = created.manifest.session.clone();
     let generation = created.manifest.generation;
 
-    let worker = paneflow_serve::open(home.path()).expect("the worker takes the home");
     let follower = Follower::spawn(home.path());
 
     let bootstrap = follower.next_of_type("bootstrap", LINE_WAIT);
@@ -244,36 +226,27 @@ fn the_cli_renders_the_same_session_projection_as_the_app_and_survives_a_worker_
         "seen is the desktop's own receipts, never a worker flag: {settled}"
     );
 
-    worker.stop();
-    let (replacement, restarted) = reopen_once_the_endpoint_is_released(home.path());
-    let startup = restarted.elapsed();
-    let resumed = follower.next_of_type("bootstrap", RECONNECT_BUDGET + LINE_WAIT);
-    assert!(
-        restarted.elapsed() < RECONNECT_BUDGET,
-        "the CLI resumed in {:?} (worker startup {startup:?}), over the {RECONNECT_BUDGET:?} budget",
-        restarted.elapsed()
+    drop(owner);
+    server.stop();
+    let server = ServerProcess::start(home.path());
+    let resumed = follower.next_of_type("bootstrap", RESTART_WAIT);
+    assert_eq!(resumed["resumed"], true, "{resumed}");
+    assert_eq!(
+        resumed["fresh"], resumed["sessions"],
+        "a resumed bootstrap reprints the whole fleet: {resumed}"
     );
-    assert_eq!(resumed["resumed"], true);
-    assert!(
-        resumed["sessions"]
-            .as_array()
-            .expect("sessions")
-            .iter()
-            .any(|row| row["session"] == session.to_string()),
-        "the fresh bootstrap still carries the whole fleet"
+    let ended = resumed["sessions"]
+        .as_array()
+        .expect("sessions")
+        .iter()
+        .find(|row| row["session"] == session.to_string())
+        .expect("the resumed bootstrap keeps the session's record");
+    assert_eq!(
+        ended["live"], false,
+        "a server restart ends the programs it ran: {ended}"
     );
-    assert!(
-        !resumed["fresh"]
-            .as_array()
-            .expect("the resumed bootstrap names the rows that moved")
-            .iter()
-            .any(|row| row["session"] == session.to_string()),
-        "a row whose projection did not move is not reprinted after a reconnect: {}",
-        resumed["fresh"]
-    );
+    assert_eq!(ended["lifecycle"]["state"], "exited", "{ended}");
 
     drop(follower);
-    replacement.stop();
-    let _ = core_server.stop();
-    let _ = core;
+    server.stop();
 }

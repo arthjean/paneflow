@@ -29,6 +29,7 @@ mod color_emoji_raster;
 mod command_sessions;
 mod config_snapshot;
 mod config_writer;
+mod control_link;
 mod device_svg;
 mod diff;
 mod editor;
@@ -88,6 +89,8 @@ mod system_info;
 mod tab_stops;
 mod telemetry;
 mod terminal;
+#[cfg(test)]
+mod test_server;
 #[cfg(test)]
 mod text_wrap_probe;
 pub mod theme;

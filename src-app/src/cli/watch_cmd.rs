@@ -1,62 +1,59 @@
-use std::path::Path;
-
 use paneflow_ipc_client::IpcTransport;
 use serde_json::{Value, json};
 
 use super::selector::resolve_target;
+use super::server::Frame;
 use super::{CliError, EXIT_OK};
+
+const FRAME_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
+
+fn concerns(event: &Value, surface: Option<u64>) -> bool {
+    surface.is_none_or(|surface| event["surface_id"].as_u64() == Some(surface))
+}
 
 pub fn watch(
     client: &impl IpcTransport,
-    socket: &Path,
     surface: Option<&str>,
     types: &[String],
     events_only: bool,
 ) -> Result<i32, CliError> {
-    let mut params = serde_json::Map::new();
-    if let Some(sel) = surface {
-        let id = resolve_target(client, sel).map_err(|e| CliError::target(e.message))?;
-        params.insert("surfaces".into(), json!([id]));
-    }
+    let surface = match surface {
+        Some(selector) => {
+            Some(resolve_target(client, selector).map_err(|e| CliError::target(e.message))?)
+        }
+        None => None,
+    };
+    let mut params = json!({});
     if !types.is_empty() {
-        params.insert("types".into(), json!(types));
+        params["types"] = json!(types);
     }
-
+    let server = super::server::server()?;
+    let header = server
+        .follow("events.follow", params.clone())
+        .map_err(|error| CliError::target(format!("watch failed: {}", error.message)))?;
     let _ = ctrlc::set_handler(|| std::process::exit(EXIT_OK));
-
-    let mut stream_error = None;
-    match paneflow_ipc_client::subscribe_stream(socket, Value::Object(params), |line| {
-        if let Some(err) = paneflow_ipc_client::jsonrpc_error_message(line) {
-            stream_error = Some(err);
-            return false;
-        }
-        if events_only && is_protocol_frame(line) {
-            return true;
-        }
-        println!("{line}");
-        true
-    }) {
-        Ok(()) => {
-            if let Some(err) = stream_error {
-                Err(CliError::target(format!("watch failed: {err}")))
-            } else {
-                Ok(EXIT_OK)
+    if !events_only {
+        println!("{header}");
+    }
+    loop {
+        match server.next_frame("events.follow", FRAME_WAIT) {
+            Frame::Data(event) if event["seq"].is_u64() => {
+                if concerns(&event, surface) {
+                    println!("{event}");
+                }
+            }
+            Frame::Data(_) | Frame::Quiet => {}
+            Frame::Restarted => {
+                let header = server.follow("events.follow", params.clone())?;
+                if !events_only {
+                    println!("{header}");
+                }
+            }
+            Frame::Ended(reason) => {
+                return Err(CliError::target(format!("watch failed: {reason}")));
             }
         }
-        Err(e) => Err(CliError::target(format!(
-            "watch failed: {e}; is Paneflow running?"
-        ))),
     }
-}
-
-fn is_protocol_frame(line: &str) -> bool {
-    let kind = serde_json::from_str::<Value>(line)
-        .ok()
-        .and_then(|v| v.get("type").and_then(Value::as_str).map(str::to_owned));
-    matches!(
-        kind.as_deref(),
-        Some("subscribed") | Some("heartbeat") | Some("dropped")
-    )
 }
 
 #[cfg(test)]
@@ -64,13 +61,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn events_only_protocol_filter_matches_meta_frames_only() {
-        assert!(is_protocol_frame(r#"{"type":"subscribed","id":1}"#));
-        assert!(is_protocol_frame(r#"{"type":"heartbeat"}"#));
-        assert!(is_protocol_frame(r#"{"type":"dropped","count":2}"#));
-        assert!(!is_protocol_frame(
-            r#"{"type":"surface_changed","surface_id":1}"#
+    fn a_surface_filter_keeps_only_the_events_that_name_that_surface() {
+        assert!(concerns(
+            &json!({"type": "pane.created", "surface_id": 4}),
+            Some(4)
         ));
-        assert!(!is_protocol_frame("not json"));
+        assert!(!concerns(
+            &json!({"type": "pane.created", "surface_id": 5}),
+            Some(4)
+        ));
+        assert!(!concerns(&json!({"type": "workspace.created"}), Some(4)));
+        assert!(concerns(&json!({"type": "workspace.created"}), None));
     }
 }

@@ -4532,6 +4532,7 @@ dependencies = [
  "paneflow-telemetry",
  "paneflow-terminal-ghostty",
  "paneflow-textdiff",
+ "paneflow-wire",
  "parking_lot",
  "portable-pty",
  "pulldown-cmark",

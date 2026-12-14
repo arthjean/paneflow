@@ -1,6 +1,4 @@
 use clap::{Parser, Subcommand, ValueEnum};
-use paneflow_ipc_client::host_control::{ControlTarget, HostTransport, resolve_control_target};
-use paneflow_ipc_client::{IpcClient, IpcTransport};
 use serde_json::Value;
 
 pub(crate) mod api_cmd;
@@ -20,6 +18,7 @@ pub(crate) mod router;
 mod selector;
 mod send_cmd;
 mod serve_cmd;
+mod server;
 mod sessions_cmd;
 mod sliced_wait;
 mod surface_read;
@@ -773,15 +772,15 @@ pub fn run() -> i32 {
         };
     }
 
-    let client = match connect() {
+    let client = match server::server() {
         Ok(client) => client,
-        Err(message) => {
-            eprintln!("{message}");
-            return EXIT_RUNTIME;
+        Err(e) => {
+            eprintln!("paneflow: {}", e.message);
+            return e.code;
         }
     };
 
-    match dispatch(command, &client) {
+    match dispatch(command, client) {
         Ok(code) => code,
         Err(e) => {
             eprintln!("paneflow: {}", e.message);
@@ -790,180 +789,9 @@ pub fn run() -> i32 {
     }
 }
 
-pub(super) enum CliTransport {
-    Controller(IpcClient),
-    Host(Box<HostTransport>),
-}
-
-impl CliTransport {
-    pub(super) fn controller_socket(&self) -> Option<std::path::PathBuf> {
-        match self {
-            Self::Controller(_) => paneflow_home::ipc_endpoint().map(|endpoint| endpoint.path),
-            Self::Host(_) => None,
-        }
-    }
-
-    pub(super) fn no_controller(action: &str) -> CliError {
-        CliError::runtime(format!(
-            "{action} needs an open Paneflow window; the local host answers session and terminal \
-             operations, not machine-local window actions"
-        ))
-    }
-}
-
-fn worker_owned(method: &str) -> bool {
-    paneflow_api::catalog().ok().is_some_and(|catalog| {
-        catalog
-            .get(method)
-            .is_some_and(|descriptor| descriptor.spec.owner == paneflow_api::Owner::Worker)
-    })
-}
-
-fn worker_lacks(error: &str, method: &str) -> bool {
-    error.ends_with(&format!("method not handled by the worker: {method}"))
-}
-
-const PANE_ENDPOINT_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
-
-fn worker_endpoint_for(
-    home: &std::path::Path,
-    pane_endpoint: Option<&std::ffi::OsStr>,
-) -> (std::path::PathBuf, bool) {
-    match paneflow_home::pane_endpoint_from(home, paneflow_home::PaneServer::Worker, pane_endpoint)
-    {
-        Some(endpoint) => (endpoint, true),
-        None => (paneflow_home::serve_endpoint_path(home), false),
-    }
-}
-
-fn wait_for_pane_endpoint(endpoint: &std::path::Path) {
-    use paneflow_ipc_client::host_control::{HostControl, REQUEST_DEADLINE};
-    let deadline = std::time::Instant::now() + PANE_ENDPOINT_WAIT;
-    while std::time::Instant::now() < deadline
-        && HostControl::open(endpoint, CLIENT_NAME, REQUEST_DEADLINE).is_err()
-    {
-        std::thread::sleep(std::time::Duration::from_millis(100));
-    }
-}
-
-fn worker_call(method: &str, params: Value) -> Result<Value, String> {
-    use paneflow_ipc_client::host_control::{HostControl, REQUEST_DEADLINE};
-    let home = paneflow_home::paneflow_home()
-        .ok_or("cannot resolve the Paneflow state home; set PANEFLOW_HOME")?;
-    let (endpoint, sandboxed) = worker_endpoint_for(
-        &home,
-        std::env::var_os(paneflow_home::PANE_SERVE_ENDPOINT_ENV).as_deref(),
-    );
-    let unreachable = |reason: String| {
-        format!("{method} is served by the Paneflow worker, which is not reachable: {reason}")
-    };
-    if sandboxed {
-        wait_for_pane_endpoint(&endpoint);
-    } else if HostControl::open(&endpoint, CLIENT_NAME, REQUEST_DEADLINE).is_err() {
-        let controller = std::env::current_exe().map_err(|error| {
-            unreachable(format!("cannot locate the paneflow executable: {error}"))
-        })?;
-        paneflow_serve::ensure_worker_running(&home, &controller)
-            .map_err(|error| unreachable(error.to_string()))?;
-    }
-    let mut control = HostControl::open(&endpoint, CLIENT_NAME, REQUEST_DEADLINE)
-        .map_err(|error| unreachable(format!("{} ({error:?})", endpoint.display())))?;
-    control.request_with_deadline(
-        method,
-        params,
-        paneflow_api::methods::config::reply_deadline(method, REQUEST_DEADLINE),
-    )
-}
-
-impl IpcTransport for CliTransport {
-    fn call(&self, method: &str, params: Value) -> Result<Value, String> {
-        if worker_owned(method) {
-            let answer = match (worker_call(method, params.clone()), self) {
-                (Err(error), Self::Controller(client)) if worker_lacks(&error, method) => {
-                    client.call(method, params)
-                }
-                (answer, _) => answer,
-            };
-            return answer.map(|result| worker_state::with_worker_state(method, result));
-        }
-        match self {
-            Self::Controller(client) => client
-                .call(method, params)
-                .map(|result| worker_state::with_worker_state(method, result)),
-            Self::Host(transport) => match headless::current_worker_layout() {
-                Some(layout) => windowless_call(transport, &layout, method, params),
-                None => transport
-                    .call(method, params)
-                    .map(|result| worker_state::with_worker_state(method, result)),
-            },
-        }
-    }
-}
-
-fn windowless_call(
-    transport: &HostTransport,
-    layout: &headless::WorkerLayout,
-    method: &str,
-    params: Value,
-) -> Result<Value, String> {
-    let requested = headless::requested_layout_surface(&params, layout);
-    let params = headless::name_sessions(params, layout);
-    match method {
-        "surface.list" => transport.call(method, params).map(|listed| {
-            headless::with_layout_ids(listed, layout, &paneflow_config::loader::load_config())
-        }),
-        "fleet.list" => {
-            let listed = transport.call("surface.list", serde_json::json!({}))?;
-            let listed = headless::with_layout_ids(
-                listed,
-                layout,
-                &paneflow_config::schema::PaneFlowConfig::default(),
-            );
-            let projections = worker_state::worker_projections().unwrap_or_default();
-            Ok(headless::fleet(
-                layout,
-                &headless::surface_names(&listed),
-                &projections,
-            ))
-        }
-        "surface.status" => transport.call(method, params).map(|status| {
-            let projections = worker_state::worker_projections().unwrap_or_default();
-            let status = headless::with_requested_surface(status, requested);
-            worker_state::with_projections(
-                method,
-                headless::agent_status(status, &projections),
-                &projections,
-            )
-        }),
-        _ => transport
-            .call(method, params)
-            .map(|result| headless::with_requested_surface(result, requested)),
-    }
-}
-
 const CLIENT_NAME: &str = "paneflow-cli";
 
-fn connect() -> Result<CliTransport, String> {
-    match resolve_control_target(
-        paneflow_home::ipc_endpoint(),
-        paneflow_host::endpoint::host_endpoint_path_for_current_home(),
-        paneflow_home::reserved_host_endpoint(),
-    ) {
-        Some(ControlTarget::Controller(socket)) => {
-            Ok(CliTransport::Controller(IpcClient::new(socket)))
-        }
-        Some(ControlTarget::Host(endpoint)) => HostTransport::connect(&endpoint, CLIENT_NAME)
-            .map(|transport| CliTransport::Host(Box::new(transport)))
-            .map_err(|error| format!("paneflow: {error}; start it with `paneflow host start`")),
-        None => Err(
-            "paneflow: cannot locate the IPC socket; is Paneflow running? \
-         (set PANEFLOW_SOCKET_PATH if you launched the CLI outside a Paneflow pane)"
-                .to_string(),
-        ),
-    }
-}
-
-fn dispatch(command: Commands, client: &CliTransport) -> Result<i32, CliError> {
+fn dispatch(command: Commands, client: &server::Server) -> Result<i32, CliError> {
     match command {
         Commands::Ls {
             human,
@@ -1079,14 +907,7 @@ fn dispatch(command: Commands, client: &CliTransport) -> Result<i32, CliError> {
             all,
         } => {
             if idle {
-                wait_cmd::wait_idle(
-                    client,
-                    client.controller_socket().as_deref(),
-                    &selector,
-                    for_ms,
-                    timeout,
-                    pattern.as_deref(),
-                )
+                wait_cmd::wait_idle(client, &selector, for_ms, timeout, pattern.as_deref())
             } else {
                 let Some(pattern) = pattern else {
                     return Err(CliError::runtime(
@@ -1107,12 +928,7 @@ fn dispatch(command: Commands, client: &CliTransport) -> Result<i32, CliError> {
             surface,
             types,
             events_only,
-        } => match client.controller_socket() {
-            Some(socket) => {
-                watch_cmd::watch(client, &socket, surface.as_deref(), &types, events_only)
-            }
-            None => Err(CliTransport::no_controller("paneflow watch")),
-        },
+        } => watch_cmd::watch(client, surface.as_deref(), &types, events_only),
         Commands::Api(command) => api_cmd::run(command),
         Commands::Write(args) => write_cmd::run(&args),
         Commands::Ask(args) => ask_cmd::run(&args),
@@ -1156,44 +972,6 @@ mod tests {
     use super::*;
 
     #[cfg(unix)]
-    #[test]
-    fn a_worker_owned_call_from_a_sandboxed_pane_goes_to_the_pane_endpoint() {
-        let home = std::path::Path::new("/home/someone/.paneflow-dev");
-        let pane = paneflow_home::pane_endpoint_path(
-            home,
-            "0b5f3c1e-7d1a-4f0e-9a4b-2c8d6e1f3a5b",
-            paneflow_home::PaneServer::Worker,
-        );
-        assert_eq!(
-            worker_endpoint_for(home, Some(pane.as_os_str())),
-            (pane, true)
-        );
-        let shared = paneflow_home::serve_endpoint_path(home);
-        assert_eq!(worker_endpoint_for(home, None), (shared.clone(), false));
-        assert_eq!(
-            worker_endpoint_for(home, Some("/run/user/1000/elsewhere.sock".as_ref())),
-            (shared, false),
-            "a path outside the home's panes directory is not a pane endpoint"
-        );
-    }
-
-    #[test]
-    fn only_a_worker_that_lacks_the_method_sends_the_call_to_the_window() {
-        assert!(worker_lacks(
-            "paneflow error -32601: method not handled by the worker: surface.split",
-            "surface.split"
-        ));
-        assert!(!worker_lacks(
-            "paneflow error -32601: method not handled by the worker: surface.split",
-            "workspace.up"
-        ));
-        assert!(!worker_lacks(
-            "paneflow error -32601: surface.split orchestration disabled; set PANEFLOW_IPC_ORCHESTRATION=1 \
-             or PANEFLOW_IPC_SCRIPTING=1 to enable command, prompt, or env",
-            "surface.split"
-        ));
-    }
-
     #[test]
     fn global_help_lists_every_verb() {
         for macos in [false, true] {
@@ -1280,34 +1058,6 @@ mod tests {
         );
         assert!(!looks_like_unknown_verb(Some("help")));
         assert!(is_help_verb(Some("help")));
-    }
-
-    #[test]
-    fn a_window_only_action_names_what_the_host_cannot_do() {
-        let error = CliTransport::no_controller("paneflow watch");
-        assert_eq!(error.code, EXIT_RUNTIME);
-        assert!(
-            error.message.contains("paneflow watch"),
-            "{}",
-            error.message
-        );
-        assert!(
-            error.message.contains("Paneflow window"),
-            "{}",
-            error.message
-        );
-    }
-
-    #[test]
-    fn a_host_transport_offers_no_controller_socket() {
-        let socket = std::path::PathBuf::from("/tmp/paneflow-host.sock");
-        assert_eq!(
-            paneflow_ipc_client::host_control::choose_control_target(None, false, Some(socket)),
-            Some(ControlTarget::Host(std::path::PathBuf::from(
-                "/tmp/paneflow-host.sock"
-            ))),
-            "with no window listening the CLI targets the local host"
-        );
     }
 
     #[test]

@@ -620,6 +620,7 @@ fn answer(
                 .map(|lines| lines.clamp(1, MAX_READ_LINES))
                 .unwrap_or(DEFAULT_READ_LINES);
             let offset = param_usize(params, "offset").unwrap_or(0);
+            let generation = output_generation(host, &session).unwrap_or_default();
             let full = host.text(&session)?.text;
             let (text, returned, total, eof) = paginate_scrollback(&full, lines, offset);
             if offset > total {
@@ -653,7 +654,7 @@ fn answer(
                 "lines": returned,
                 "total_lines": total,
                 "eof": eof,
-                "output_generation": 0,
+                "output_generation": generation,
                 "truncated": truncated,
             }))
         }

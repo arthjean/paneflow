@@ -2,7 +2,6 @@ use std::io::Write;
 use std::path::Path;
 use std::time::Duration;
 
-use paneflow_ipc_client::host_control::HostControl;
 use serde_json::{Map, Value};
 
 use crate::event::HookEvent;
@@ -10,7 +9,6 @@ use crate::event::HookEvent;
 pub(crate) const ANSWER_ARG: &str = "answer";
 pub(crate) const RESOLVE_METHOD: &str = "agent_prompt.resolve";
 pub(crate) const RESOLVE_DEADLINE: Duration = Duration::from_secs(330);
-const WORKER_CLIENT_NAME: &str = "paneflow-ai-hook";
 const ASK_USER_QUESTION: &str = "AskUserQuestion";
 
 pub(crate) fn resolve_event(event: HookEvent, payload: &Value) -> Option<&'static str> {
@@ -29,11 +27,14 @@ pub(crate) fn resolve(
     connect_deadline: Duration,
     params: Value,
 ) -> Option<Value> {
-    let endpoint = paneflow_home::serve_endpoint_beside_host_endpoint(host_endpoint)?;
-    let reply = HostControl::connect_with_deadline(&endpoint, WORKER_CLIENT_NAME, connect_deadline)
-        .ok()?
-        .request_with_deadline(RESOLVE_METHOD, params, RESOLVE_DEADLINE)
-        .ok()?;
+    let reply = paneflow_ipc_client::call_lane::call_with_deadlines(
+        host_endpoint,
+        RESOLVE_METHOD,
+        &params,
+        connect_deadline,
+        RESOLVE_DEADLINE,
+    )
+    .ok()?;
     (reply.get("status").and_then(Value::as_str) == Some("answered")
         && reply.get("output").is_some_and(Value::is_object))
     .then_some(reply)

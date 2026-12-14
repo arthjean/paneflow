@@ -153,7 +153,7 @@ fn reconcile_loop(home: &Path, host: &Path, serve: &ServeStream) {
     let mut client: Option<HostClient> = None;
     loop {
         if client.is_none() {
-            client = HostClient::connect(host, &ClientHello::control(PANES_CLIENT)).ok();
+            client = crate::control_link::client(host, &ClientHello::control(PANES_CLIENT)).ok();
         }
         if let Some(connected) = client.as_mut() {
             match sandboxed_rows(connected) {

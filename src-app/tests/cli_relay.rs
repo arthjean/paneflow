@@ -45,9 +45,22 @@ impl Instance {
         std::fs::write(paneflow_home::init_lua_path_in(home.path()), INIT_LUA).unwrap();
         let endpoint = paneflow_home::host_endpoint_path(home.path());
         let core = SessionHost::open(home.path(), &endpoint).unwrap();
+        let worker = with_worker.then(|| {
+            let worker = paneflow_serve::open_with(
+                home.path(),
+                paneflow_serve::Launching {
+                    in_server: true,
+                    core: Some(paneflow_serve::core::Core::InServer(Arc::clone(&core))),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            core.share_grants(worker.grant_source());
+            core.serve_worker_lane(worker.control_lane());
+            worker
+        });
         let server = ServerHandle::spawn(Arc::clone(&core), endpoint.clone()).unwrap();
         let owner = HostClient::connect(&endpoint, &ClientHello::local("cli-relay-test")).unwrap();
-        let worker = with_worker.then(|| paneflow_serve::open(home.path()).unwrap());
         let scripts = tempfile::tempdir().unwrap();
         let agent = scripts.path().join("claude");
         std::os::unix::fs::symlink("/bin/sh", &agent).unwrap();

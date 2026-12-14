@@ -2,9 +2,13 @@
 
 use std::path::Path;
 use std::process::{Command, Output};
-use std::sync::Arc;
+use std::time::Duration;
 
 use serde_json::Value;
+
+#[path = "support/server.rs"]
+mod support;
+use support::{InProcessServer, ServerProcess};
 
 fn paneflow(home: &Path, args: &[&str]) -> Output {
     let mut command = Command::new(env!("CARGO_BIN_EXE_paneflow"));
@@ -27,136 +31,193 @@ fn stderr(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
-#[test]
-fn with_nothing_running_every_api_verb_fails_like_the_existing_verbs() {
-    let home = tempfile::tempdir().expect("a temporary home");
-    let existing = paneflow(home.path(), &["ls"]);
-    assert!(!existing.status.success());
-    for args in [
-        &["api", "list"][..],
-        &["api", "describe", "surface.read"],
-        &["api", "call", "surface.list"],
-    ] {
-        let output = paneflow(home.path(), args);
-        assert_eq!(output.status.code(), existing.status.code(), "{args:?}");
-        assert_eq!(stderr(&output), stderr(&existing), "{args:?}");
-        assert!(output.stdout.is_empty(), "{args:?}");
-    }
+fn help(server: &InProcessServer) -> Value {
+    paneflow_wire::client::get(
+        &server.endpoint(),
+        paneflow_api::help::HELP_PATH,
+        Duration::from_secs(10),
+    )
+    .expect("the server answers GET /api/help")
+    .json()
+    .expect("the help is JSON")
 }
 
 #[test]
-fn with_a_host_and_a_worker_the_api_verbs_route_each_method_to_its_owner() {
+fn api_list_prints_every_method_the_server_describes_with_its_description_and_no_owner() {
     let home = tempfile::tempdir().expect("a temporary home");
-    let core_endpoint = paneflow_home::host_endpoint_path(home.path());
-    let core = paneflow_host::SessionHost::open(home.path(), &core_endpoint).expect("a core opens");
-    let core_server = paneflow_host::ServerHandle::spawn(Arc::clone(&core), core_endpoint)
-        .expect("the core serves its endpoint");
-    let worker = paneflow_serve::open(home.path()).expect("the worker takes the home");
+    let server = InProcessServer::start(home.path());
+    let described = help(&server);
+    let methods = described["methods"].as_array().expect("methods");
 
     let listed = paneflow(home.path(), &["api", "list"]);
     assert!(listed.status.success(), "{}", stderr(&listed));
-    let lines = stdout(&listed);
-    let owner_of = |name: &str| {
-        lines
-            .lines()
+    let text = stdout(&listed);
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), methods.len(), "{text}");
+    for method in methods {
+        let name = method["name"].as_str().expect("a name");
+        let description = method["description"].as_str().expect("a description");
+        let line = lines
+            .iter()
             .find(|line| line.split_whitespace().next() == Some(name))
-            .and_then(|line| line.split_whitespace().nth(1))
-            .map(str::to_string)
-    };
-    assert_eq!(owner_of("pane.write").as_deref(), Some("host"), "{lines}");
-    assert_eq!(
-        owner_of("worker.status").as_deref(),
-        Some("worker"),
-        "{lines}"
-    );
-    assert_eq!(
-        owner_of("surface.list").as_deref(),
-        Some("window"),
-        "{lines}"
-    );
-    assert_eq!(
-        owner_of("surface.focus").as_deref(),
-        Some("worker"),
-        "the worker serves the structural methods with no window: {lines}"
-    );
-    assert_eq!(
-        owner_of("client.dispatch_action"),
-        None,
-        "no window serves it: {lines}"
-    );
+            .unwrap_or_else(|| panic!("{name} is not listed:\n{text}"));
+        assert_eq!(
+            line.split_once(name).map(|(_, rest)| rest.trim()),
+            Some(description),
+            "{line}"
+        );
+    }
+    for line in &lines {
+        let second = line.split_whitespace().nth(1);
+        assert!(
+            !matches!(second, Some("window" | "worker" | "host")),
+            "a line names an owner process: {line}"
+        );
+    }
 
     let as_json = paneflow(home.path(), &["api", "list", "--json"]);
     let rows: Value = serde_json::from_slice(&as_json.stdout).expect("JSON descriptors");
+    assert_eq!(rows, described["methods"]);
     assert!(
         rows.as_array()
-            .expect("an array")
+            .unwrap()
             .iter()
-            .all(|row| row["params"]["$schema"].is_string())
+            .all(|row| row.get("owner").is_none())
     );
+    server.stop();
+}
 
-    let described = paneflow(home.path(), &["api", "describe", "surface.read"]);
-    assert!(described.status.success(), "{}", stderr(&described));
-    let text = stdout(&described);
-    for expected in [
-        "Parameters:",
-        "lines",
-        "optional",
-        "200",
-        "Result fields:",
-        "total_lines",
-    ] {
-        assert!(text.contains(expected), "{expected} missing from\n{text}");
+#[test]
+fn api_describe_prints_the_argument_and_result_schemas_of_api_help() {
+    let home = tempfile::tempdir().expect("a temporary home");
+    let server = InProcessServer::start(home.path());
+    let described = help(&server);
+    let read = described["methods"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|method| method["name"] == "surface.read")
+        .expect("surface.read is described")
+        .clone();
+
+    let output = paneflow(home.path(), &["api", "describe", "surface.read"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let text = stdout(&output);
+    assert!(text.contains("Parameters:"), "{text}");
+    assert!(text.contains("Result fields:"), "{text}");
+    for field in read["params"]["properties"]
+        .as_object()
+        .expect("argument properties")
+        .keys()
+    {
+        assert!(
+            text.contains(field.as_str()),
+            "{field} missing from\n{text}"
+        );
     }
-    assert!(text.contains("paneflow api call surface.read"), "{text}");
+    for field in read["result"]["properties"]
+        .as_object()
+        .expect("result properties")
+        .keys()
+    {
+        assert!(
+            text.contains(field.as_str()),
+            "{field} missing from\n{text}"
+        );
+    }
 
-    let surfaces = paneflow(home.path(), &["api", "call", "surface.list"]);
-    assert!(surfaces.status.success(), "{}", stderr(&surfaces));
-    let surfaces: Value = serde_json::from_slice(&surfaces.stdout).expect("JSON result");
-    assert!(surfaces["surfaces"].is_array(), "{surfaces}");
+    let as_json = paneflow(home.path(), &["api", "describe", "surface.read", "--json"]);
+    let printed: Value = serde_json::from_slice(&as_json.stdout).expect("JSON description");
+    assert_eq!(printed["params"], read["params"]);
+    assert_eq!(printed["result"], read["result"]);
+    server.stop();
+}
 
-    let status = paneflow(home.path(), &["api", "call", "worker.status"]);
-    assert!(status.status.success(), "{}", stderr(&status));
-    let status: Value = serde_json::from_slice(&status.stdout).expect("JSON result");
-    assert_eq!(status["pid"], std::process::id());
+#[test]
+fn api_call_prints_the_result_and_reports_refusals_with_their_code() {
+    let home = tempfile::tempdir().expect("a temporary home");
+    let server = InProcessServer::start(home.path());
+
+    let created = paneflow(
+        home.path(),
+        &[
+            "api",
+            "call",
+            "workspace.create",
+            "--args",
+            r#"{"name": "from-args"}"#,
+            "name=from-pair",
+        ],
+    );
+    assert_eq!(created.status.code(), Some(0), "{}", stderr(&created));
+    let created: Value = serde_json::from_slice(&created.stdout).expect("JSON result");
+    let listed = paneflow(home.path(), &["api", "call", "workspace.list"]);
+    assert_eq!(listed.status.code(), Some(0), "{}", stderr(&listed));
+    let listed: Value = serde_json::from_slice(&listed.stdout).expect("JSON result");
+    let titles: Vec<&str> = listed["workspaces"]
+        .as_array()
+        .expect("workspaces")
+        .iter()
+        .filter_map(|workspace| workspace["title"].as_str())
+        .collect();
+    assert!(
+        titles.contains(&"from-pair") && !titles.contains(&"from-args"),
+        "the pair overrides the --args key: {listed} (created {created})"
+    );
 
     let unknown = paneflow(home.path(), &["api", "call", "surface.teleport"]);
-    assert_eq!(unknown.status.code(), Some(1));
-    assert_eq!(
-        stderr(&unknown).trim(),
-        "paneflow: Method not found: surface.teleport"
+    assert_ne!(unknown.status.code(), Some(0));
+    assert!(
+        stderr(&unknown).contains("method_not_found"),
+        "{}",
+        stderr(&unknown)
     );
+    assert!(unknown.stdout.is_empty());
+
+    let missing = paneflow(
+        home.path(),
+        &[
+            "api",
+            "call",
+            "session.stop",
+            "session=00000000-0000-4000-8000-000000000000",
+        ],
+    );
+    assert_ne!(missing.status.code(), Some(0));
+    let message = stderr(&missing);
+    assert!(message.contains("not_found"), "{message}");
+    assert!(missing.stdout.is_empty());
 
     let mistyped = paneflow(home.path(), &["api", "call", "surface.read", "lines=many"]);
-    assert_eq!(mistyped.status.code(), Some(1));
+    assert_ne!(mistyped.status.code(), Some(0));
     assert!(
         stderr(&mistyped).contains("'lines'"),
         "{}",
         stderr(&mistyped)
     );
+    server.stop();
+}
 
-    let refused = paneflow(
-        home.path(),
-        &[
-            "api",
-            "call",
-            "surface.read",
-            "--args",
-            "{\"lines\": \"5\"}",
-        ],
+#[test]
+fn with_no_server_running_a_command_starts_the_server_through_the_app_start_path() {
+    let home = tempfile::tempdir().expect("a temporary home");
+    let endpoint = paneflow_home::host_endpoint_path(home.path());
+    assert!(
+        paneflow_host::HostClient::connect(
+            &endpoint,
+            &paneflow_host::protocol::ClientHello::local("cli-api-test")
+        )
+        .is_err(),
+        "no server runs before the command"
     );
-    assert_eq!(refused.status.code(), Some(1));
-    assert_eq!(
-        stderr(&refused).trim(),
-        "paneflow: 'lines' must be a non-negative integer"
-    );
-
-    worker.stop();
-    let gone = paneflow(home.path(), &["api", "call", "usage.snapshot"]);
-    assert_eq!(gone.status.code(), Some(1));
-    let message = stderr(&gone);
-    assert!(message.contains("usage.snapshot"), "{message}");
-    assert!(message.contains("Paneflow worker"), "{message}");
-
-    let _ = core_server.stop();
-    drop(core);
+    let listed = paneflow(home.path(), &["api", "list"]);
+    let started = ServerProcess::adopt(home.path());
+    assert!(listed.status.success(), "{}", stderr(&listed));
+    assert!(!stdout(&listed).is_empty());
+    let record = paneflow_host::bootstrap::read_instance_record(home.path())
+        .expect("the started server wrote its instance record");
+    assert_ne!(record.pid, std::process::id());
+    let ls = paneflow(home.path(), &["ls", "--raw"]);
+    assert!(ls.status.success(), "{}", stderr(&ls));
+    started.stop();
 }

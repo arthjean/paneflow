@@ -2,7 +2,6 @@
 
 use std::path::Path;
 use std::process::{Command, Output};
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use paneflow_api::grants::{GrantHolder, GrantOrigin, GrantScope, Right};
@@ -10,6 +9,10 @@ use paneflow_host::protocol::ClientHello;
 use paneflow_host::{CreateSession, HostClient, SessionId};
 use paneflow_serve::pane_grants::NewGrant;
 use serde_json::Value;
+
+#[path = "support/server.rs"]
+mod support;
+use support::InProcessServer;
 
 fn paneflow(home: &Path, args: &[&str]) -> Output {
     let mut command = Command::new(env!("CARGO_BIN_EXE_paneflow"));
@@ -87,14 +90,12 @@ fn grants_ls_lists_and_grants_revoke_revokes_a_grant_with_its_delegations() {
     )
     .unwrap();
     let core_endpoint = paneflow_home::host_endpoint_path(home.path());
-    let core = paneflow_host::SessionHost::open(home.path(), &core_endpoint).expect("a core opens");
-    let core_server = paneflow_host::ServerHandle::spawn(Arc::clone(&core), core_endpoint.clone())
-        .expect("the core serves its endpoint");
-    let worker = paneflow_serve::open(home.path()).expect("the worker takes the home");
+    let server = InProcessServer::start(home.path());
+    let worker = server.worker();
     let mut client =
         HostClient::connect(&core_endpoint, &ClientHello::local("cli-grants")).unwrap();
     let holder = pane_running(&mut client, &["events"]);
-    wait_running(&worker, &holder);
+    wait_running(worker, &holder);
     let grant = |delegated_from: Option<String>| NewGrant {
         holder: GrantHolder {
             session: holder.to_string(),
@@ -147,7 +148,6 @@ fn grants_ls_lists_and_grants_revoke_revokes_a_grant_with_its_delegations() {
     );
     assert_eq!(listed(home.path())["grants"], serde_json::json!([]));
 
-    worker.stop();
-    let _ = core.request_shutdown(true);
-    core_server.stop().unwrap();
+    drop(client);
+    server.stop();
 }

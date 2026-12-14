@@ -3,6 +3,7 @@ pub mod control;
 pub mod data;
 pub mod error;
 pub mod http;
+pub mod link;
 pub mod transport;
 pub mod ws;
 

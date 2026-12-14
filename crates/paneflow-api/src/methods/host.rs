@@ -201,3 +201,62 @@ method! {
         examples: [({"request_id": "p-1", "result": {"counters": {"root_renders": 12}}} => {"delivered": true})],
     }
 }
+
+pub const FOLLOWABLE: &[&str] = &[
+    "events.follow",
+    "agent.follow",
+    "approval.follow",
+    "prompt.follow",
+];
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct FollowParams {
+    #[schemars(
+        description = "The stream to follow on this connection: events.follow, agent.follow, approval.follow or prompt.follow, authorized as that method"
+    )]
+    pub method: String,
+    #[schemars(description = "The stream's own parameters, as its method describes them")]
+    pub params: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct UnfollowParams {
+    #[schemars(description = "The stream client.follow named")]
+    pub method: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Unfollowed {
+    #[schemars(description = "True when this connection was following the stream")]
+    pub followed: bool,
+}
+
+method! {
+    ClientFollow {
+        name: "client.follow",
+        summary: "Follow one of the server's streams on this control connection: the stream's header answers the call, then each frame arrives as an event named after the stream. Following a stream again replaces the earlier follow.",
+        owner: Owner::Host,
+        fallback: NO_FALLBACK,
+        gate: Gate::Open,
+        audience: Audience::Anyone,
+        reply: Reply::Ready,
+        params: FollowParams,
+        result: serde_json::Value,
+        examples: [({"method": "events.follow", "params": {"types": ["pane.*"]}} => {"type": "following", "seq": 41, "epoch": "e-1a2b", "replay": []})],
+    }
+}
+
+method! {
+    ClientUnfollow {
+        name: "client.unfollow",
+        summary: "Stop following a stream that client.follow started on this connection.",
+        owner: Owner::Host,
+        fallback: NO_FALLBACK,
+        gate: Gate::Open,
+        audience: Audience::Anyone,
+        reply: Reply::Inline,
+        params: UnfollowParams,
+        result: Unfollowed,
+        examples: [({"method": "events.follow"} => {"followed": true})],
+    }
+}

@@ -1,0 +1,222 @@
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::RecvTimeoutError;
+use std::sync::{Arc, Weak};
+use std::time::Duration;
+
+use paneflow_api::Principal;
+use paneflow_host::worker_lane::FrameSink;
+use serde_json::{Value, json};
+
+use crate::event_log::{Delivery, Filter};
+use crate::protocol::ERR_EVICTED;
+use crate::registry::{ServeError, registry};
+use crate::server::Worker;
+
+const LIVENESS_CHECK: Duration = Duration::from_secs(1);
+
+fn keepalive() -> Value {
+    json!({"type": "keepalive"})
+}
+
+fn end(reason: &str) -> Value {
+    json!({"type": "end", "reason": reason})
+}
+
+fn spawn(name: &str, run: impl FnOnce() + Send + 'static) -> Result<(), ServeError> {
+    std::thread::Builder::new()
+        .name(name.to_string())
+        .spawn(run)
+        .map(drop)
+        .map_err(|error| ServeError {
+            code: crate::protocol::ERR_INTERNAL,
+            message: format!("the follow could not start: {error}"),
+            data: None,
+        })
+}
+
+pub fn follow(
+    worker: &Arc<Worker>,
+    method: &str,
+    params: &Value,
+    principal: &Principal,
+    sink: FrameSink,
+) -> Result<Value, ServeError> {
+    let (params, authority) = registry()?.authorize_stream(worker, method, params, principal)?;
+    match method {
+        "agent.follow" => follow_agents(worker, sink),
+        "events.follow" => follow_events(worker, &params, sink),
+        "prompt.follow" => follow_prompts(worker, &params, authority.principal, sink),
+        _ => Err(ServeError::invalid_params(format!(
+            "{method} cannot be followed on a control connection"
+        ))),
+    }
+}
+
+fn follow_agents(worker: &Arc<Worker>, mut sink: FrameSink) -> Result<Value, ServeError> {
+    let subscription = worker.bus.subscribe();
+    let mut header = worker.snapshot_frame();
+    if let Some(map) = header.as_object_mut() {
+        map.insert("following".to_string(), Value::Bool(true));
+    }
+    let weak = Arc::downgrade(worker);
+    let shutdown = Arc::clone(&worker.shutdown);
+    spawn("paneflow-follow-agents", move || {
+        let unsubscribe = |weak: &Weak<Worker>| {
+            if let Some(worker) = weak.upgrade() {
+                worker.bus.unsubscribe(subscription.id);
+            }
+        };
+        loop {
+            if shutdown.load(Ordering::Acquire) {
+                return unsubscribe(&weak);
+            }
+            let alive = match subscription.frames.recv_timeout(LIVENESS_CHECK) {
+                Ok(frame) => sink(frame),
+                Err(RecvTimeoutError::Timeout) => sink(keepalive()),
+                Err(RecvTimeoutError::Disconnected) => {
+                    if !shutdown.load(Ordering::Acquire) {
+                        sink(end("the stream was dropped"));
+                    }
+                    false
+                }
+            };
+            if !alive {
+                return unsubscribe(&weak);
+            }
+        }
+    })?;
+    Ok(header)
+}
+
+fn follow_events(
+    worker: &Arc<Worker>,
+    params: &Value,
+    mut sink: FrameSink,
+) -> Result<Value, ServeError> {
+    let params: paneflow_api::methods::events::FollowParams =
+        serde_json::from_value(params.clone()).map_err(|error| {
+            ServeError::invalid_params(format!("invalid events.follow params: {error}"))
+        })?;
+    let filter = Filter::new(params.types.as_deref(), params.workspace_id)
+        .map_err(ServeError::invalid_params)?;
+    let subscription = worker
+        .events
+        .follow(params.since, params.epoch.as_deref(), filter)
+        .map_err(|evicted| ServeError {
+            code: ERR_EVICTED,
+            message: format!(
+                "evicted: the events after seq {} are no longer in the log; resume from seq {} of epoch {}",
+                params.since.unwrap_or_default(),
+                evicted.seq,
+                evicted.epoch
+            ),
+            data: Some(json!({"reason": "evicted", "seq": evicted.seq, "epoch": evicted.epoch})),
+        })?;
+    let header = json!({
+        "type": "following",
+        "seq": subscription.seq,
+        "epoch": subscription.epoch,
+    });
+    let weak = Arc::downgrade(worker);
+    let shutdown = Arc::clone(&worker.shutdown);
+    spawn("paneflow-follow-events", move || {
+        let parse = |line: &str| serde_json::from_str::<Value>(line).unwrap_or(Value::Null);
+        let unfollow = |weak: &Weak<Worker>| {
+            if let Some(worker) = weak.upgrade() {
+                worker.events.unfollow(subscription.id);
+            }
+        };
+        for logged in &subscription.replay {
+            if !sink(parse(&logged.line)) {
+                return unfollow(&weak);
+            }
+        }
+        loop {
+            if shutdown.load(Ordering::Acquire) {
+                return unfollow(&weak);
+            }
+            let alive = match subscription.next(LIVENESS_CHECK) {
+                Delivery::Event(logged) => sink(parse(&logged.line)),
+                Delivery::Quiet => sink(keepalive()),
+                Delivery::Overflowed => {
+                    sink(end(
+                        "the follower fell more than 8 MiB behind the event log; follow again with since",
+                    ));
+                    false
+                }
+                Delivery::Closed => {
+                    if !shutdown.load(Ordering::Acquire) {
+                        sink(end("the stream was dropped"));
+                    }
+                    false
+                }
+            };
+            if !alive {
+                return unfollow(&weak);
+            }
+        }
+    })?;
+    Ok(header)
+}
+
+fn follow_prompts(
+    worker: &Arc<Worker>,
+    params: &Value,
+    principal: Principal,
+    mut sink: FrameSink,
+) -> Result<Value, ServeError> {
+    use paneflow_api::methods::prompt::{FollowHeader, FollowParams, FollowingKind};
+    let params: FollowParams = serde_json::from_value(params.clone()).map_err(|error| {
+        ServeError::invalid_params(format!("invalid prompt.follow params: {error}"))
+    })?;
+    if params.kinds.is_empty() {
+        return Err(ServeError::invalid_params(
+            "'kinds' must name at least one of input and pick",
+        ));
+    }
+    let feed = worker.prompts.follow(params.kinds.clone(), principal);
+    let header = serde_json::to_value(FollowHeader {
+        kind: FollowingKind::Following,
+        kinds: params.kinds,
+        pending: feed.pending.len(),
+    })
+    .unwrap_or(Value::Null);
+    let weak = Arc::downgrade(worker);
+    let shutdown: Arc<AtomicBool> = Arc::clone(&worker.shutdown);
+    spawn("paneflow-follow-prompts", move || {
+        let unfollow = |weak: &Weak<Worker>| {
+            if let Some(worker) = weak.upgrade() {
+                worker.prompts.unfollow(feed.id);
+            }
+        };
+        for frame in &feed.pending {
+            if !sink(frame.clone()) {
+                return unfollow(&weak);
+            }
+        }
+        loop {
+            if shutdown.load(Ordering::Acquire) {
+                return unfollow(&weak);
+            }
+            let alive = match feed.frames.recv_timeout(LIVENESS_CHECK) {
+                Ok(frame) => sink(frame),
+                Err(RecvTimeoutError::Timeout) => {
+                    if let Some(worker) = weak.upgrade() {
+                        worker.prompts.sweep();
+                    }
+                    sink(keepalive())
+                }
+                Err(RecvTimeoutError::Disconnected) => {
+                    if !shutdown.load(Ordering::Acquire) {
+                        sink(end("the stream was dropped"));
+                    }
+                    false
+                }
+            };
+            if !alive {
+                return unfollow(&weak);
+            }
+        }
+    })?;
+    Ok(header)
+}

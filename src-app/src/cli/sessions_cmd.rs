@@ -1,14 +1,12 @@
-use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use clap::Subcommand;
-use paneflow_serve::controller::{
-    Bootstrap, Controller, ControllerError, FollowFrame, FollowSession,
-};
+use paneflow_serve::controller::Bootstrap;
 use paneflow_serve::protocol::CAPABILITY_SESSION_RUNTIME_RESUME;
-use serde_json::Value;
+use serde_json::{Value, json};
 
-use super::{CliError, EXIT_OK, EXIT_RUNTIME};
+use super::server::{Frame, Server};
+use super::{CliError, EXIT_OK};
 
 const FRAME_WAIT: Duration = Duration::from_millis(250);
 
@@ -28,44 +26,32 @@ pub fn run(
     follow: bool,
     json_out: bool,
 ) -> Result<i32, CliError> {
-    let endpoint = endpoint()?;
+    let server = super::server::server()?;
     match command {
-        Some(SessionsCommand::Resume { session }) => resume(&endpoint, &session),
-        None if follow => stream(&endpoint, json_out),
-        None => list(&endpoint, json_out),
+        Some(SessionsCommand::Resume { session }) => resume(server, &session),
+        None if follow => stream(server, json_out),
+        None => list(server, json_out),
     }
 }
 
-fn endpoint() -> Result<PathBuf, CliError> {
-    paneflow_home::serve_endpoint_path_for_current_home().ok_or_else(|| {
-        CliError::runtime("cannot resolve the Paneflow state home; set PANEFLOW_HOME")
+fn bootstrap_of(answered: &Value, resumed: bool) -> Result<Bootstrap, CliError> {
+    let identity = serde_json::from_value(answered["worker"].clone()).map_err(|error| {
+        CliError::runtime(format!(
+            "the server did not answer with a worker identity: {error}"
+        ))
+    })?;
+    let sessions: Vec<Value> = answered["sessions"].as_array().cloned().unwrap_or_default();
+    Ok(Bootstrap {
+        identity: Box::new(identity),
+        core_connected: answered["core_connected"].as_bool().unwrap_or_default(),
+        fresh: sessions.clone(),
+        sessions,
+        resumed,
     })
 }
 
-pub fn cli_error(error: ControllerError) -> CliError {
-    match error {
-        ControllerError::PermissionDenied(path) => CliError {
-            code: EXIT_RUNTIME,
-            message: format!(
-                "permission denied: {} is owned by another user account",
-                path.display()
-            ),
-        },
-        ControllerError::Unreachable { endpoint, reason } => CliError::runtime(format!(
-            "the paneflow worker is not reachable at {} ({reason}); start it with `paneflow serve start`",
-            endpoint.display()
-        )),
-        other => CliError::runtime(other.to_string()),
-    }
-}
-
-fn connect(endpoint: &Path) -> Result<Controller, CliError> {
-    Controller::connect(endpoint).map_err(cli_error)
-}
-
-fn list(endpoint: &Path, json_out: bool) -> Result<i32, CliError> {
-    let mut controller = connect(endpoint)?;
-    let bootstrap = controller.snapshot().map_err(cli_error)?;
+fn list(server: &Server, json_out: bool) -> Result<i32, CliError> {
+    let bootstrap = bootstrap_of(&server.call("agent.snapshot", json!({}))?, false)?;
     if json_out {
         print_line(&bootstrap.to_value())?;
     } else {
@@ -74,40 +60,57 @@ fn list(endpoint: &Path, json_out: bool) -> Result<i32, CliError> {
     Ok(EXIT_OK)
 }
 
-fn resume(endpoint: &Path, session: &str) -> Result<i32, CliError> {
-    let controller = connect(endpoint)?;
-    controller
-        .require(CAPABILITY_SESSION_RUNTIME_RESUME)
-        .map_err(cli_error)?;
+fn resume(server: &Server, session: &str) -> Result<i32, CliError> {
+    let identity = server.call("worker.hello", json!({}))?;
+    let advertised = identity["capabilities"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|capability| capability == CAPABILITY_SESSION_RUNTIME_RESUME);
+    if !advertised {
+        return Err(CliError::runtime(format!(
+            "capability not advertised: {CAPABILITY_SESSION_RUNTIME_RESUME}"
+        )));
+    }
     Err(CliError::runtime(format!(
         "the worker advertises {CAPABILITY_SESSION_RUNTIME_RESUME} but this CLI cannot drive it yet \
          (session {session})"
     )))
 }
 
-fn stream(endpoint: &Path, json_out: bool) -> Result<i32, CliError> {
+fn print_header(header: &Value, resumed: bool, json_out: bool) -> Result<(), CliError> {
+    let bootstrap = bootstrap_of(header, resumed)?;
+    if json_out {
+        print_line(&bootstrap.to_value())
+    } else {
+        print_bootstrap(&bootstrap);
+        Ok(())
+    }
+}
+
+fn stream(server: &Server, json_out: bool) -> Result<i32, CliError> {
     let _ = ctrlc::set_handler(|| std::process::exit(EXIT_OK));
-    let mut stream = FollowSession::open(endpoint).map_err(cli_error)?;
+    let header = server.follow("agent.follow", json!({}))?;
+    print_header(&header, false, json_out)?;
     loop {
-        match stream.next(FRAME_WAIT) {
-            FollowFrame::Bootstrap(bootstrap) => {
-                if json_out {
-                    print_line(&bootstrap.to_value())?;
-                } else {
-                    print_bootstrap(&bootstrap);
-                }
-            }
-            FollowFrame::Event(event) => {
+        match server.next_frame("agent.follow", FRAME_WAIT) {
+            Frame::Data(event) if event["type"] == "event" => {
                 if json_out {
                     print_line(&event)?;
                 } else {
                     println!("{}", human_event(&event));
                 }
             }
-            FollowFrame::Disconnected(reason) => {
-                eprintln!("paneflow: the worker stream dropped ({reason}); reconnecting");
+            Frame::Data(_) | Frame::Quiet => {}
+            Frame::Restarted => {
+                let header = server.follow("agent.follow", json!({}))?;
+                print_header(&header, true, json_out)?;
             }
-            FollowFrame::Idle => {}
+            Frame::Ended(reason) => {
+                return Err(CliError::runtime(format!(
+                    "the agent stream ended: {reason}"
+                )));
+            }
         }
     }
 }
@@ -153,44 +156,6 @@ fn human_event(value: &Value) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
-
-    #[test]
-    fn a_capability_the_worker_never_advertises_is_refused_before_any_request() {
-        let home = tempfile::tempdir().expect("a temporary home");
-        let running = paneflow_serve::open(home.path()).expect("a worker takes the home");
-        let endpoint = paneflow_home::serve_endpoint_path(home.path());
-
-        let refused = resume(&endpoint, "01JABCDEFGHJKMNPQRSTVWXYZ")
-            .expect_err("the CLI refuses a capability the worker does not advertise");
-        assert_eq!(
-            refused.message,
-            format!("capability not advertised: {CAPABILITY_SESSION_RUNTIME_RESUME}")
-        );
-        assert_eq!(refused.code, EXIT_RUNTIME);
-
-        assert_eq!(list(&endpoint, true).expect("the snapshot prints"), EXIT_OK);
-        running.stop();
-    }
-
-    #[test]
-    fn an_unreachable_worker_names_the_endpoint_and_a_denial_names_the_account() {
-        let home = tempfile::tempdir().expect("a temporary home");
-        let endpoint = paneflow_home::serve_endpoint_path(home.path());
-        let unreachable = list(&endpoint, true).expect_err("no worker serves the home");
-        assert!(
-            unreachable.message.contains("paneflow serve start"),
-            "unexpected message: {}",
-            unreachable.message
-        );
-
-        let denied = cli_error(ControllerError::PermissionDenied(endpoint));
-        assert!(
-            denied.message.starts_with("permission denied"),
-            "unexpected message: {}",
-            denied.message
-        );
-        assert_eq!(denied.code, EXIT_RUNTIME);
-    }
 
     #[test]
     fn the_human_line_names_the_state_its_source_and_its_attention() {

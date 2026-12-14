@@ -2,21 +2,7 @@ pub(super) use paneflow_agent_config::delivery::{
     ATTENTION, BLOCKED, IDLE, agent_runtime, reduced_state, reports_turns,
 };
 use paneflow_agent_config::delivery::{FOREGROUND_RUNTIME, reduce_row};
-use paneflow_ipc_client::IpcTransport;
-use paneflow_ipc_client::host_control::HostTransport;
 use serde_json::Value;
-
-const REDUCED_METHODS: [&str; 2] = ["surface.status", "fleet.list"];
-
-pub(super) fn with_worker_state(method: &str, mut result: Value) -> Value {
-    if !REDUCED_METHODS.contains(&method) {
-        return result;
-    }
-    if let Some(projections) = worker_projections() {
-        apply_projections(method, &mut result, &projections);
-    }
-    result
-}
 
 pub(super) fn with_projections(method: &str, mut result: Value, projections: &[Value]) -> Value {
     apply_projections(method, &mut result, projections);
@@ -39,18 +25,12 @@ pub(super) fn with_host_foreground(status: &mut Value) {
 }
 
 fn host_foreground(session: &str) -> Option<Value> {
-    let endpoint = paneflow_host::endpoint::host_endpoint_path_for_current_home()?;
-    let host = HostTransport::connect(&endpoint, super::CLIENT_NAME).ok()?;
-    host.call("surface.status", serde_json::json!({ "session": session }))
+    super::server::server()
+        .ok()?
+        .raw("surface.status", serde_json::json!({ "session": session }))
         .ok()?
         .get(FOREGROUND_RUNTIME)
         .cloned()
-}
-
-pub(super) fn worker_projections() -> Option<Vec<Value>> {
-    let endpoint = paneflow_home::serve_endpoint_path_for_current_home()?;
-    let mut controller = paneflow_serve::controller::Controller::connect(&endpoint).ok()?;
-    Some(controller.snapshot().ok()?.sessions)
 }
 
 fn apply_projections(method: &str, result: &mut Value, projections: &[Value]) {

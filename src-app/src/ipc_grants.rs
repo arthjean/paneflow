@@ -5,7 +5,6 @@ use std::time::Duration;
 use paneflow_api::methods::grant::GRANT_CHANGED;
 use paneflow_api::{Policy, Principal};
 use paneflow_host::pane_grants::GrantMirror;
-use paneflow_serve::controller::{Controller, EventFrame, EventRequest, EventStream};
 use serde_json::{Value, json};
 
 use crate::app::ipc_handler::Admission;
@@ -18,9 +17,11 @@ pub(crate) struct WindowGrants {
     home: Option<PathBuf>,
 }
 
+const EVENTS_FOLLOW: &str = "events.follow";
+
 fn read_set(endpoint: &Path) -> Option<paneflow_api::grants::GrantSet> {
-    let mut controller = Controller::connect(endpoint).ok()?;
-    let listed = controller.call("grant.list", json!({})).ok()?;
+    let listed =
+        crate::control_link::request(endpoint, "grant.list", json!({}), EVENT_SLICE).ok()?;
     serde_json::from_value(listed).ok()
 }
 
@@ -34,31 +35,42 @@ fn sync(mirror: &GrantMirror, endpoint: &Path) {
 }
 
 fn follow(mirror: &GrantMirror, endpoint: &Path) {
-    let request = EventRequest {
-        types: vec![GRANT_CHANGED.to_string()],
-        ..Default::default()
-    };
     loop {
-        let mut stream = match EventStream::open(endpoint, request.clone()) {
-            Ok(stream) => stream,
+        let stream = match crate::control_link::follow(endpoint, EVENTS_FOLLOW, json!({})) {
+            Ok((_, stream)) => stream,
             Err(_) => {
                 std::thread::sleep(RETRY);
                 continue;
             }
         };
+        sync(mirror, endpoint);
         loop {
-            match stream.next(EVENT_SLICE) {
-                EventFrame::Following { .. } => sync(mirror, endpoint),
-                EventFrame::Event(event) => {
+            match stream.recv_timeout(EVENT_SLICE) {
+                Ok(
+                    crate::control_link::StreamFrame::Restarted(_)
+                    | crate::control_link::StreamFrame::Resumed,
+                ) => sync(mirror, endpoint),
+                Ok(crate::control_link::StreamFrame::Frame(event))
+                    if event["type"] == GRANT_CHANGED =>
+                {
                     if let Some(revision) = event["data"]["revision"].as_u64() {
                         mirror.announce(revision);
                     }
                     sync(mirror, endpoint);
                 }
-                EventFrame::Idle => {}
-                EventFrame::Disconnected(_) => break,
+                Ok(crate::control_link::StreamFrame::Frame(event)) if event["type"] == "end" => {
+                    break;
+                }
+                Ok(
+                    crate::control_link::StreamFrame::Frame(_)
+                    | crate::control_link::StreamFrame::Disconnected,
+                )
+                | Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
             }
         }
+        drop(stream);
+        std::thread::sleep(RETRY);
     }
 }
 
@@ -72,7 +84,7 @@ fn followed_mirror(home: &Path) -> Arc<GrantMirror> {
         return Arc::clone(mirror);
     }
     let mirror = Arc::new(GrantMirror::for_home(home));
-    let endpoint = paneflow_home::serve_endpoint_path(home);
+    let endpoint = paneflow_home::host_endpoint_path(home);
     let follower = Arc::clone(&mirror);
     match std::thread::Builder::new()
         .name("paneflow-grant-follow".into())
@@ -287,9 +299,9 @@ mod tests {
     #[test]
     fn the_window_reads_the_grant_set_after_each_grant_changed_event() {
         let home = tempfile::tempdir().unwrap();
-        let running = paneflow_serve::open(home.path()).unwrap();
+        let running = crate::test_server::TestServer::start(home.path());
         let grants = WindowGrants::start(Some(home.path().to_path_buf()));
-        let worker = running.worker();
+        let worker = running.worker().worker();
         let (_, change) = worker.pane_grants.create(
             paneflow_serve::pane_grants::NewGrant {
                 holder: GrantHolder {
@@ -319,10 +331,10 @@ mod tests {
     }
 
     #[test]
-    fn windows_beyond_the_worker_connection_cap_share_one_grant_follower_and_the_worker_still_answers()
+    fn windows_beyond_the_worker_connection_cap_share_one_grant_follower_and_the_server_still_answers()
      {
         let home = tempfile::tempdir().unwrap();
-        let running = paneflow_serve::open(home.path()).unwrap();
+        let running = crate::test_server::TestServer::start(home.path());
         let windows: Vec<Arc<WindowGrants>> = (0..paneflow_serve::server::MAX_CONNECTIONS + 32)
             .map(|_| WindowGrants::start(Some(home.path().to_path_buf())))
             .collect();
@@ -334,19 +346,23 @@ mod tests {
         {
             std::thread::sleep(Duration::from_millis(20));
         }
-        let answered = paneflow_ipc_client::host_control::HostControl::connect(
-            &paneflow_home::serve_endpoint_path(home.path()),
-            "grant-windows",
-        )
-        .map(drop);
-        assert_eq!(answered, Ok(()), "the worker answers another client");
+        let answered = crate::test_server::call(
+            &running.endpoint,
+            "grant.list",
+            json!({}),
+            Duration::from_secs(30),
+        );
+        assert!(
+            answered["revision"].is_u64(),
+            "the server answers another client: {answered}"
+        );
         let unsynced = windows
             .iter()
             .filter(|window| window.mirror.held_revision() == 0)
             .count();
         assert_eq!(unsynced, 0, "every window read the grant set");
         assert_eq!(
-            running.worker().events.follower_count(),
+            running.worker().worker().events.follower_count(),
             1,
             "one follower serves every window of the process"
         );

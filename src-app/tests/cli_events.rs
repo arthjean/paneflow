@@ -8,6 +8,10 @@ use std::time::Duration;
 use paneflow_api::methods::events::{EventIds, PublishedEvent};
 use serde_json::Value;
 
+#[path = "support/server.rs"]
+mod support;
+use support::{InProcessServer, ServerProcess};
+
 const LINE_WAIT: Duration = Duration::from_secs(20);
 
 struct Follower {
@@ -21,6 +25,7 @@ impl Follower {
             .arg("events")
             .args(args)
             .env(paneflow_home::HOME_ENV, home)
+            .env_remove(paneflow_home::SERVER_ENV)
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
             .spawn()
@@ -69,14 +74,17 @@ fn layout_event(kind: &str, pane: u64) -> PublishedEvent {
     }
 }
 
-fn publish(worker: &paneflow_serve::worker::RunningWorker, events: &[PublishedEvent]) -> Vec<u64> {
-    worker.worker().append_layout_events(events.to_vec())
+fn publish(server: &InProcessServer, events: &[PublishedEvent]) -> Vec<u64> {
+    server
+        .worker()
+        .worker()
+        .append_layout_events(events.to_vec())
 }
 
 #[test]
-fn paneflow_events_prints_filtered_events_and_survives_a_worker_restart() {
+fn paneflow_events_prints_filtered_events_from_the_server() {
     let home = tempfile::tempdir().unwrap();
-    let worker = paneflow_serve::open(home.path()).expect("the worker takes the home");
+    let worker = InProcessServer::start(home.path());
     let first = publish(&worker, &[layout_event("pane.created", 1)]);
 
     let follower = Follower::spawn(
@@ -109,20 +117,51 @@ fn paneflow_events_prints_filtered_events_and_survives_a_worker_restart() {
     assert_eq!(closed["pane_id"], 1);
 
     worker.stop();
-    let worker = paneflow_serve::open(home.path()).expect("a new worker takes the home");
+}
+
+#[test]
+fn paneflow_events_prints_restarted_when_the_server_restarts_and_keeps_following() {
+    let home = tempfile::tempdir().unwrap();
+    let server = ServerProcess::start(home.path());
+    let follower = Follower::spawn(home.path(), &["--json", "--types", "workspace.created"]);
+    let created = |name: &str| {
+        let output = Command::new(env!("CARGO_BIN_EXE_paneflow"))
+            .args(["new", "--name", name])
+            .env(paneflow_home::HOME_ENV, home.path())
+            .env_remove(paneflow_home::SERVER_ENV)
+            .output()
+            .expect("paneflow new runs");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    created("before");
+    let before = follower.json();
+    assert_eq!(before["type"], "workspace.created", "{before}");
+
+    server.stop();
+    let server = ServerProcess::start(home.path());
     let restarted = follower.json();
     assert_eq!(restarted["type"], "restarted", "{restarted}");
-    let after = publish(&worker, &[layout_event("pane.created", 2)]);
-    let event = follower.json();
-    assert_eq!(event["seq"].as_u64(), Some(after[0]));
-    assert_eq!(event["pane_id"], 2);
-    worker.stop();
+    created("after");
+    let after = follower.json();
+    assert_eq!(after["type"], "workspace.created", "{after}");
+    created("again");
+    let again = follower.json();
+    assert_eq!(
+        again["type"], "workspace.created",
+        "the --types filter outlives the restart: {again}"
+    );
+    drop(follower);
+    server.stop();
 }
 
 #[test]
 fn paneflow_events_prints_one_human_line_per_event() {
     let home = tempfile::tempdir().unwrap();
-    let worker = paneflow_serve::open(home.path()).expect("the worker takes the home");
+    let worker = InProcessServer::start(home.path());
     let first = publish(&worker, &[layout_event("pane.created", 3)]);
     let follower = Follower::spawn(home.path(), &["--since", &(first[0] - 1).to_string()]);
     assert_eq!(
@@ -133,14 +172,32 @@ fn paneflow_events_prints_one_human_line_per_event() {
 }
 
 #[test]
-fn paneflow_events_with_no_worker_exits_with_the_no_instance_code() {
+fn paneflow_events_with_paneflow_server_naming_a_silent_endpoint_uses_the_local_server() {
     let home = tempfile::tempdir().unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_paneflow"))
-        .arg("events")
+    let server = InProcessServer::start(home.path());
+    let first = publish(&server, &[layout_event("pane.created", 4)]);
+    let silent = paneflow_home::server_url(&home.path().join("nobody-listens-here.sock"));
+    let mut child = Command::new(env!("CARGO_BIN_EXE_paneflow"))
+        .args(["events", "--since", &(first[0] - 1).to_string()])
         .env(paneflow_home::HOME_ENV, home.path())
-        .output()
-        .expect("the paneflow CLI runs");
-    assert_eq!(output.status.code(), Some(1));
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("worker is not reachable"), "{stderr}");
+        .env(paneflow_home::SERVER_ENV, silent)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .expect("the paneflow CLI starts");
+    let stdout = child.stdout.take().expect("stdout is piped");
+    let (tx, lines) = channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            if tx.send(line).is_err() {
+                return;
+            }
+        }
+    });
+    let follower = Follower { child, lines };
+    assert_eq!(
+        follower.line(),
+        format!("{} pane.created workspace_id=1 pane_id=4", first[0])
+    );
+    server.stop();
 }

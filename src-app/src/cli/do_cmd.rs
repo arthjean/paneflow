@@ -10,10 +10,8 @@ use paneflow_script::{
     Backend, CallError, Discovery, EventFeed, FeedFrame, Level, Options, Outcome, PaneContext,
     Runtime, SessionIds, Sink,
 };
-use paneflow_serve::controller::{EventFrame, EventRequest, EventStream};
 use serde_json::{Map, Value, json};
 
-use super::router::{self, Endpoints};
 use super::sliced_wait::{Budget, Clock, SystemClock};
 use super::{CliError, EXIT_RUNTIME, EXIT_TIMEOUT};
 
@@ -213,6 +211,31 @@ pub(super) fn error_code(message: &str) -> i64 {
         .unwrap_or(CallError::UNAVAILABLE)
 }
 
+fn window_socket() -> Option<PathBuf> {
+    match paneflow_ipc_client::host_control::resolve_control_target(
+        paneflow_home::ipc_endpoint(),
+        paneflow_host::endpoint::host_endpoint_path_for_current_home(),
+        paneflow_home::reserved_host_endpoint(),
+    ) {
+        Some(paneflow_ipc_client::host_control::ControlTarget::Controller(socket)) => Some(socket),
+        _ => None,
+    }
+}
+
+fn link_code(message: &str) -> i64 {
+    let code = message
+        .rsplit_once('(')
+        .and_then(|(_, rest)| rest.strip_suffix(')'))
+        .unwrap_or_default();
+    match code {
+        "method_not_found" => CallError::METHOD_NOT_FOUND,
+        "bad_request" => CallError::INVALID_PARAMS,
+        "not_found" | "session_not_found" => -32004,
+        "refused" => -32010,
+        _ => CallError::UNAVAILABLE,
+    }
+}
+
 fn env_id(name: &str) -> Option<u64> {
     std::env::var(name)
         .ok()
@@ -220,55 +243,64 @@ fn env_id(name: &str) -> Option<u64> {
 }
 
 struct EventsFeed {
-    stream: EventStream,
+    server: &'static super::server::Server,
 }
 
 impl EventFeed for EventsFeed {
     fn next(&mut self, timeout: Duration) -> FeedFrame {
-        match self.stream.next(timeout) {
-            EventFrame::Following {
-                restarted: true, ..
-            } => FeedFrame::Resync,
-            EventFrame::Following { .. } | EventFrame::Idle => FeedFrame::Idle,
-            EventFrame::Event(event) => FeedFrame::Event(*event),
-            EventFrame::Disconnected(reason) => FeedFrame::Disconnected(reason),
+        match self.server.next_frame("events.follow", timeout) {
+            super::server::Frame::Data(event) if event["seq"].is_u64() => FeedFrame::Event(event),
+            super::server::Frame::Data(_) | super::server::Frame::Quiet => FeedFrame::Idle,
+            super::server::Frame::Restarted => FeedFrame::Resync,
+            super::server::Frame::Ended(reason) => FeedFrame::Disconnected(reason),
         }
     }
 }
 
+const WINDOW_ONLY: &[&str] = &["client.dispatch_action"];
+
 pub(crate) struct CliBackend {
     catalog: Catalog,
-    endpoints: Endpoints,
     sessions: Mutex<HashMap<String, SessionIds>>,
 }
 
 impl CliBackend {
-    pub(crate) fn new(catalog: Catalog, endpoints: Endpoints) -> Self {
+    pub(crate) fn new(catalog: Catalog) -> Self {
         Self {
             catalog,
-            endpoints,
             sessions: Mutex::new(HashMap::new()),
         }
     }
 
     fn send(&self, method: &str, params: Value) -> Result<Value, CallError> {
-        let endpoint = router::route(&self.catalog, &self.endpoints, method)
-            .map_err(|error| CallError::new(error.message, CallError::METHOD_NOT_FOUND))
-            .and_then(|endpoint| {
-                router::send(&self.catalog, &endpoint, method, params).map_err(|error| {
-                    let code = error_code(&error.message);
-                    CallError::new(error.message, code)
-                })
-            });
-        if let Err(error) = &endpoint
-            && error.message.starts_with("Method not found")
+        if WINDOW_ONLY.contains(&method)
+            && let Some(socket) = window_socket()
         {
-            return Err(CallError::new(
-                error.message.clone(),
-                CallError::METHOD_NOT_FOUND,
-            ));
+            return paneflow_ipc_client::IpcTransport::call(
+                &paneflow_ipc_client::IpcClient::new(socket),
+                method,
+                params,
+            )
+            .map_err(|message| {
+                let code = error_code(&message);
+                CallError::new(message, code)
+            });
         }
-        endpoint
+        let server = super::server::server()
+            .map_err(|error| CallError::new(error.message, CallError::UNAVAILABLE))?;
+        paneflow_ipc_client::IpcTransport::try_call(server, method, params).map_err(|error| {
+            match error {
+                paneflow_ipc_client::IpcCallError::Unreachable(message)
+                | paneflow_ipc_client::IpcCallError::TimedOut(message) => {
+                    CallError::new(message, CallError::UNAVAILABLE)
+                }
+                paneflow_ipc_client::IpcCallError::Busy(message)
+                | paneflow_ipc_client::IpcCallError::Failed(message) => {
+                    let code = link_code(&message);
+                    CallError::new(message, code)
+                }
+            }
+        })
     }
 
     fn context(&self, reachable: bool) -> PaneContext {
@@ -364,8 +396,15 @@ impl Backend for CliBackend {
                 .map(|descriptor| descriptor.describe_from(false))
                 .collect::<Vec<_>>()
         };
-        match super::api_cmd::list_rows(&self.catalog, &self.endpoints) {
+        match super::api_cmd::running_list_rows() {
             Ok(mut rows) => {
+                for row in &mut rows {
+                    if let Some(fields) = row.as_object_mut()
+                        && let Some(description) = fields.get("description").cloned()
+                    {
+                        fields.entry("summary").or_insert(description);
+                    }
+                }
                 let served: HashSet<String> = rows
                     .iter()
                     .filter_map(|row| row["name"].as_str().map(str::to_string))
@@ -381,9 +420,9 @@ impl Backend for CliBackend {
                     context: self.context(true),
                 }
             }
-            Err(error) => Discovery {
+            Err(_) => Discovery {
                 methods: linked(),
-                unavailable: Some(CallError::new(error.message, CallError::UNAVAILABLE)),
+                unavailable: None,
                 context: self.context(false),
             },
         }
@@ -396,33 +435,20 @@ impl Backend for CliBackend {
     }
 
     fn follow(&self) -> Result<Box<dyn EventFeed>, CallError> {
-        let endpoint = self.endpoints.worker.as_deref().ok_or_else(|| {
+        let server = super::server::running_server().ok_or_else(|| {
             CallError::new(
-                "cannot resolve the Paneflow state home; set PANEFLOW_HOME",
+                "no Paneflow server is running for this PANEFLOW_HOME",
                 CallError::UNAVAILABLE,
             )
         })?;
-        let request = EventRequest {
-            types: Vec::new(),
-            workspace_id: None,
-            since: None,
-            epoch: None,
-        };
-        EventStream::open(endpoint, request)
-            .map(|stream| Box::new(EventsFeed { stream }) as Box<dyn EventFeed>)
-            .map_err(|error| {
-                CallError::new(
-                    format!("the Paneflow worker does not answer: {error}"),
-                    CallError::UNAVAILABLE,
-                )
-            })
+        server
+            .follow("events.follow", json!({}))
+            .map(|_| Box::new(EventsFeed { server }) as Box<dyn EventFeed>)
+            .map_err(|error| CallError::new(error.message, CallError::UNAVAILABLE))
     }
 
     fn window_attached(&self) -> bool {
-        matches!(
-            self.endpoints.control,
-            Some(paneflow_ipc_client::host_control::ControlTarget::Controller(_))
-        )
+        window_socket().is_some()
     }
 
     fn resolve_session(&self, session: &str) -> Option<SessionIds> {
@@ -561,15 +587,12 @@ pub(super) fn invoke_on_worker(
     args: Value,
     context: paneflow_api::methods::config::InvokeContext,
 ) -> Result<Option<Value>, CliError> {
-    let catalog = paneflow_api::catalog().map_err(|error| CliError::runtime(error.to_string()))?;
-    let endpoints = Endpoints::from_environment();
-    let endpoint = router::route(&catalog, &endpoints, "action.invoke")?;
     let params = json!({
         "name": name,
         "args": args,
         "ctx": serde_json::to_value(context).unwrap_or_else(|_| json!({})),
     });
-    let reply = router::send(&catalog, &endpoint, "action.invoke", params)?;
+    let reply = super::server::call("action.invoke", params)?;
     Ok(reply
         .get("result")
         .filter(|value| !value.is_null())
@@ -659,7 +682,7 @@ fn run_with_wait(start: RunStart, args: &DoArgs) -> i32 {
         Ok(limit) => limit,
         Err(error) => return report_error(&error.message),
     };
-    let owners = match router::Owners::from_environment() {
+    let owners = match super::router::Owners::from_environment() {
         Ok(owners) => owners,
         Err(error) => return report_error(&error.message),
     };
@@ -732,7 +755,7 @@ fn run_local_action(action: &str, path: &std::path::Path, pairs: &[String], args
         Ok(catalog) => catalog,
         Err(error) => return report_error(&error.to_string()),
     };
-    let backend = Arc::new(CliBackend::new(catalog, Endpoints::from_environment()));
+    let backend = Arc::new(CliBackend::new(catalog));
     let runtime = match Runtime::new(backend, options) {
         Ok(runtime) => runtime,
         Err(message) => return report_error(&message),
@@ -810,7 +833,7 @@ pub(super) fn run(args: DoArgs) -> i32 {
         Ok(catalog) => catalog,
         Err(error) => return report_error(&error.to_string()),
     };
-    let backend = Arc::new(CliBackend::new(catalog, Endpoints::from_environment()));
+    let backend = Arc::new(CliBackend::new(catalog));
     let runtime = match Runtime::new(backend, options) {
         Ok(runtime) => runtime,
         Err(message) => return report_error(&message),

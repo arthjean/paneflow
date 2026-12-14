@@ -8,9 +8,9 @@ mod write;
 #[cfg(unix)]
 pub use endpoint::runtime_dir;
 pub use endpoint::{
-    ALLOW_SOCKET_OVERRIDE_ENV, EndpointEnv, IpcEndpoint, SOCKET_PATH_ENV, endpoint_from_env,
-    endpoint_override_allowed, honored_endpoint_override, ipc_endpoint, ipc_endpoint_in,
-    same_endpoint,
+    ALLOW_SOCKET_OVERRIDE_ENV, EndpointEnv, IpcEndpoint, SERVER_ENV, SOCKET_PATH_ENV,
+    endpoint_from_env, endpoint_override_allowed, honored_endpoint_override, ipc_endpoint,
+    ipc_endpoint_in, same_endpoint, server_endpoint_from_url, server_url,
 };
 
 pub use pane::{

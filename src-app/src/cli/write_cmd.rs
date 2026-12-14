@@ -104,14 +104,12 @@ pub(super) fn printed(reply: &Value, as_json: bool) -> Result<(String, i32), Cli
 pub(super) fn run(args: &WriteArgs) -> Result<i32, CliError> {
     let source =
         super::send_cmd::caller_session().ok_or_else(|| CliError::runtime(NO_CALLING_PANE))?;
-    let client = super::connect().map_err(|message| {
-        CliError::runtime(message.trim_start_matches("paneflow: ").to_string())
-    })?;
+    let client = super::server::server()?;
     let scope_all = args.scope == "all";
-    let surface_id = resolve_target_in(&client, &args.target, Reach::from_scope_all(scope_all))
+    let surface_id = resolve_target_in(client, &args.target, Reach::from_scope_all(scope_all))
         .map_err(|error| CliError::runtime(error.message))?;
-    let session = session_of(&client, surface_id)?;
-    let reply = super::router::Owners::from_environment()?.call(
+    let session = session_of(client, surface_id)?;
+    let reply = client.call(
         "pane.write",
         write_params(&source, &session, &args.text, args.submit, scope_all),
     )?;

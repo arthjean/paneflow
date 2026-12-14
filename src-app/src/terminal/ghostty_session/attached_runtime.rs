@@ -305,7 +305,7 @@ impl HostControl {
             {
                 return None;
             }
-            match HostClient::connect(&self.attachment.endpoint, &self.attachment.hello) {
+            match crate::control_link::client(&self.attachment.endpoint, &self.attachment.hello) {
                 Ok(client) => self.client = Some(client),
                 Err(error) => {
                     log::debug!(
@@ -1078,7 +1078,8 @@ fn settled_end(attachment: &HostAttachment, link: &HostLinkShared) -> Option<Hos
         if link.stopped() {
             return None;
         }
-        if let Ok(mut client) = HostClient::connect(&attachment.endpoint, &attachment.hello) {
+        if let Ok(mut client) = crate::control_link::client(&attachment.endpoint, &attachment.hello)
+        {
             let still_live = client.inspect(&attachment.session).is_ok_and(|summary| {
                 summary.live && summary.manifest.generation == attachment.generation
             });
@@ -1131,7 +1132,8 @@ fn reopen_host_stream(
             }
             continue;
         }
-        let mut client = match HostClient::connect(&attachment.endpoint, &attachment.hello) {
+        let mut client = match crate::control_link::client(&attachment.endpoint, &attachment.hello)
+        {
             Ok(client) => client,
             Err(HostClientError::Incompatible(message)) => {
                 finish_host_link(link, mailbox, HostLinkEnd::incompatible(message));
@@ -1527,6 +1529,7 @@ mod tests {
             "{ended:?}"
         );
         assert!(!HostLinkState::Ended(ended).accepts_input());
+        crate::control_link::forget(&endpoint);
         let deadline = Instant::now() + Duration::from_secs(5);
         while server.active_connections() > 1 && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(25));
@@ -1534,7 +1537,7 @@ mod tests {
         assert_eq!(
             server.active_connections(),
             1,
-            "US-009: a passive final view keeps no host connection besides the test's own client"
+            "US-009: a passive final view keeps no host connection besides the test's own client and the app's shared control link"
         );
 
         mirror.shutdown();

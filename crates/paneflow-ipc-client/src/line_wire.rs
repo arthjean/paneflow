@@ -226,6 +226,43 @@ impl Wire {
         }
     }
 
+    #[cfg(not(windows))]
+    pub fn read_exact_with_timeout(
+        &mut self,
+        len: usize,
+        timeout: Duration,
+    ) -> io::Result<Vec<u8>> {
+        use std::io::Read;
+        let _ = self.reader.get_ref().set_recv_timeout(Some(timeout));
+        let mut buf = vec![0u8; len];
+        self.reader.read_exact(&mut buf)?;
+        Ok(buf)
+    }
+
+    #[cfg(windows)]
+    pub fn read_exact_with_timeout(
+        &mut self,
+        len: usize,
+        timeout: Duration,
+    ) -> io::Result<Vec<u8>> {
+        use crate::windows_pipe::read_some;
+        let deadline = std::time::Instant::now() + timeout;
+        let mut scratch = [0u8; 4096];
+        while self.pending.len() < len {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            let read = match read_some(self.stream.pipe(), &mut scratch, remaining) {
+                Ok(read) => read,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) => return Err(error),
+            };
+            if read == 0 {
+                return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
+            }
+            self.pending.extend_from_slice(&scratch[..read]);
+        }
+        Ok(self.pending.drain(..len).collect())
+    }
+
     pub fn write_line_with_timeout(&mut self, line: &[u8], timeout: Duration) -> io::Result<()> {
         if line.len() > self.max_write {
             return Err(io::Error::new(

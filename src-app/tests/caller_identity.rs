@@ -2,12 +2,15 @@
 
 use std::path::Path;
 use std::process::{Command, Output};
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use paneflow_host::protocol::ClientHello;
 use paneflow_host::{CreateSession, HostClient, SessionId};
 use serde_json::Value;
+
+#[path = "support/server.rs"]
+mod support;
+use support::InProcessServer;
 
 fn paneflow(home: &Path, args: &[&str]) -> Output {
     let mut command = Command::new(env!("CARGO_BIN_EXE_paneflow"));
@@ -60,45 +63,25 @@ fn pane_text_with(client: &mut HostClient, session: &SessionId, marker: &str) ->
 }
 
 #[test]
-fn whoami_answers_pane_from_a_pane_and_external_outside_on_the_host_and_the_worker() {
+fn whoami_answers_pane_from_a_pane_and_external_outside_on_the_server() {
     let home = tempfile::tempdir().expect("a temporary home");
-    let core_endpoint = paneflow_home::host_endpoint_path(home.path());
-    let core = paneflow_host::SessionHost::open(home.path(), &core_endpoint).expect("a core opens");
-    let core_server = paneflow_host::ServerHandle::spawn(Arc::clone(&core), core_endpoint.clone())
-        .expect("the core serves its endpoint");
-    let worker = paneflow_serve::open(home.path()).expect("the worker takes the home");
+    let server = InProcessServer::start(home.path());
     let mut client =
-        HostClient::connect(&core_endpoint, &ClientHello::local("caller-identity")).unwrap();
+        HostClient::connect(&server.endpoint(), &ClientHello::local("caller-identity")).unwrap();
 
-    for process in ["host", "worker"] {
-        let outside = answer(&paneflow(
-            home.path(),
-            &["api", "call", "system.whoami", "--on", process],
-        ));
-        assert_eq!(
-            outside,
-            serde_json::json!({"principal": "external"}),
-            "{process}"
-        );
+    let outside = answer(&paneflow(home.path(), &["api", "call", "system.whoami"]));
+    assert_eq!(outside, serde_json::json!({"principal": "external"}));
 
-        let session = pane_running(
-            &mut client,
-            &["api", "call", "system.whoami", "--on", process],
-        );
-        let text = pane_text_with(&mut client, &session, "\"principal\"");
-        assert!(
-            text.contains("\"principal\": \"pane\""),
-            "{process}: {text}"
-        );
-        assert!(
-            text.contains(&format!("\"session\": \"{session}\"")),
-            "{process}: {text}"
-        );
-    }
+    let session = pane_running(&mut client, &["api", "call", "system.whoami"]);
+    let text = pane_text_with(&mut client, &session, "\"principal\"");
+    assert!(text.contains("\"principal\": \"pane\""), "{text}");
+    assert!(
+        text.contains(&format!("\"session\": \"{session}\"")),
+        "{text}"
+    );
 
-    drop(worker);
-    let _ = core.request_shutdown(true);
-    core_server.stop().unwrap();
+    drop(client);
+    server.stop();
 }
 
 fn worker_call(

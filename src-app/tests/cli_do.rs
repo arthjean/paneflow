@@ -3,12 +3,15 @@
 use std::io::{BufRead, BufReader};
 use std::path::Path;
 use std::process::{Child, Command, Output, Stdio};
-use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::time::Duration;
 
 use paneflow_api::methods::events::{EventIds, PublishedEvent};
 use serde_json::{Value, json};
+
+#[path = "support/server.rs"]
+mod support;
+use support::{InProcessServer, ServerProcess};
 
 const LINE_WAIT: Duration = Duration::from_secs(30);
 
@@ -135,8 +138,11 @@ fn layout_event(kind: &str, pane: u64) -> PublishedEvent {
     }
 }
 
-fn publish(worker: &paneflow_serve::worker::RunningWorker, events: &[PublishedEvent]) -> Vec<u64> {
-    worker.worker().append_layout_events(events.to_vec())
+fn publish(server: &InProcessServer, events: &[PublishedEvent]) -> Vec<u64> {
+    server
+        .worker()
+        .worker()
+        .append_layout_events(events.to_vec())
 }
 
 #[test]
@@ -239,12 +245,14 @@ fn a_missing_or_broken_file_exits_1_without_contacting_paneflow() {
     assert!(!paneflow_home::serve_dir_in(home.path()).exists());
 
     let output = run(home.path(), &["deploy"]);
+    let started = ServerProcess::adopt(home.path());
     assert_eq!(output.status.code(), Some(1));
     assert!(
-        stderr(&output).contains("action.invoke is served by the Paneflow worker"),
-        "{}",
+        stderr(&output).contains("no action named 'deploy'"),
+        "an action name starts the server and asks it: {}",
         stderr(&output)
     );
+    started.stop();
 }
 
 const DEV_LAYOUT: &str = "paneflow.action{ name = 'dev_layout', title = 'Dev layout', args = { file = 'string' },\n\
@@ -273,14 +281,14 @@ fn wait_loaded(home: &Path) {
 }
 
 #[test]
-fn an_action_name_runs_the_worker_action_and_prints_its_result() {
+fn an_action_name_runs_the_server_action_and_prints_its_result() {
     let home = tempfile::tempdir().unwrap();
     std::fs::write(
         paneflow_home::init_lua_path_in(home.path()),
         format!("WHERE = 'worker'\n{DEV_LAYOUT}"),
     )
     .unwrap();
-    let worker = paneflow_serve::open(home.path()).expect("the worker takes the home");
+    let worker = InProcessServer::start(home.path());
     wait_loaded(home.path());
     let output = run(home.path(), &["dev_layout", "file=app.log"]);
     assert!(output.status.success(), "{}", stderr(&output));
@@ -402,43 +410,27 @@ fn config_check_prints_problems_with_their_line_and_exits_1_on_an_error() {
 }
 
 #[test]
-fn with_no_instance_a_method_returns_nil_and_the_no_instance_message() {
+fn with_no_server_running_a_script_method_starts_the_server_and_returns_its_result() {
     let home = tempfile::tempdir().unwrap();
     let output = run(
         home.path(),
         &[
             "-e",
-            "local r, message, code = paneflow.surface.list() return { r = r == nil, message = message, code = code }",
+            "local r, message = paneflow.surface.list() return { listed = type(r) == 'table', message = message }",
         ],
     );
+    let started = ServerProcess::adopt(home.path());
     assert!(output.status.success(), "{}", stderr(&output));
     let value: Value = serde_json::from_str(&stdout(&output)).unwrap();
-    assert_eq!(value["r"], true);
-    let mut verb = Command::new(env!("CARGO_BIN_EXE_paneflow"));
-    verb.args(["api", "call", "surface.list"])
-        .env(paneflow_home::HOME_ENV, home.path())
-        .env_remove("PANEFLOW_SOCKET_PATH");
-    for key in paneflow_host::env::PANE_CONTEXT_ENV {
-        verb.env_remove(key);
-    }
-    let existing = verb.output().unwrap();
-    assert!(!existing.status.success());
-    assert_eq!(
-        format!("paneflow: {}\n", value["message"].as_str().unwrap()),
-        stderr(&existing),
-        "{value}"
-    );
-    assert!(value["code"].as_i64().is_some());
+    assert_eq!(value, json!({"listed": true}), "{value}");
+    assert!(paneflow_host::bootstrap::read_instance_record(home.path()).is_some());
+    started.stop();
 }
 
 #[test]
-fn a_worker_method_is_routed_to_the_worker_from_a_script() {
+fn a_worker_method_is_served_by_the_server_from_a_script() {
     let home = tempfile::tempdir().unwrap();
-    let core_endpoint = paneflow_home::host_endpoint_path(home.path());
-    let core = paneflow_host::SessionHost::open(home.path(), &core_endpoint).expect("a core opens");
-    let _core_server = paneflow_host::ServerHandle::spawn(Arc::clone(&core), core_endpoint)
-        .expect("the core serves its endpoint");
-    let worker = paneflow_serve::open(home.path()).expect("the worker takes the home");
+    let server = InProcessServer::start(home.path());
     let output = run(
         home.path(),
         &[
@@ -450,40 +442,45 @@ fn a_worker_method_is_routed_to_the_worker_from_a_script() {
     let value: Value = serde_json::from_str(&stdout(&output)).unwrap();
     assert_eq!(value["pid"], "integer", "{value}");
     assert_eq!(value["focus"], true, "{value}");
-    worker.stop();
+    server.stop();
 }
 
 #[test]
-fn handlers_hear_worker_events_and_a_worker_restart_calls_the_resync_handlers() {
+fn handlers_hear_server_events_and_a_server_restart_calls_the_resync_handlers() {
     let home = tempfile::tempdir().unwrap();
-    let worker = paneflow_serve::open(home.path()).expect("the worker takes the home");
+    let server = ServerProcess::start(home.path());
     let script = Script::spawn(
         home.path(),
         &[
             "-e",
-            "paneflow.on('events.resync', function() print('resync') io.stdout:flush() end) \
-             paneflow.on('pane.created', function(ctx, ev) print('pane ' .. ctx.pane_id) io.stdout:flush() \
-               if ctx.pane_id == 2 then paneflow.stop(0) end end) \
+            "local seen = 0 \
+             paneflow.on('events.resync', function() print('resync') io.stdout:flush() end) \
+             paneflow.on('workspace.created', function(ctx, ev) seen = seen + 1 print('workspace ' .. seen) io.stdout:flush() \
+               if seen == 2 then paneflow.stop(0) end end) \
              paneflow.log('ready')",
         ],
     );
     script.stderr_until("ready");
-    publish(&worker, &[layout_event("pane.created", 1)]);
-    assert_eq!(script.stdout_line(), "pane 1");
-    worker.stop();
-    let worker = paneflow_serve::open(home.path()).expect("a new worker takes the home");
+    let created = |name: &str| {
+        let output = paneflow(home.path(), &["new", "--name", name]);
+        assert!(output.status.success(), "{}", stderr(&output));
+    };
+    created("one");
+    assert_eq!(script.stdout_line(), "workspace 1");
+    server.stop();
+    let server = ServerProcess::start(home.path());
     assert_eq!(script.stdout_line(), "resync");
     script.stderr_until("restarted");
-    publish(&worker, &[layout_event("pane.created", 2)]);
-    assert_eq!(script.stdout_line(), "pane 2");
+    created("two");
+    assert_eq!(script.stdout_line(), "workspace 2");
     assert_eq!(script.status(), Some(0));
-    worker.stop();
+    server.stop();
 }
 
 #[test]
-fn wait_returns_a_worker_event_and_for_ends_a_listening_script_with_status_zero() {
+fn wait_returns_a_server_event_and_for_ends_a_listening_script_with_status_zero() {
     let home = tempfile::tempdir().unwrap();
-    let worker = paneflow_serve::open(home.path()).expect("the worker takes the home");
+    let worker = InProcessServer::start(home.path());
     let script = Script::spawn(
         home.path(),
         &[
@@ -602,7 +599,7 @@ fn limit_flags_and_fail_fast_are_read_from_the_command_line() {
 #[test]
 fn a_script_prompt_returns_no_client_with_no_window_and_the_answer_of_a_follower() {
     let home = tempfile::tempdir().unwrap();
-    let worker = paneflow_serve::open(home.path()).expect("the worker takes the home");
+    let worker = InProcessServer::start(home.path());
     let script = home.path().join("ask.lua");
     std::fs::write(
         &script,
@@ -616,12 +613,13 @@ fn a_script_prompt_returns_no_client_with_no_window_and_the_answer_of_a_follower
     let value: Value = serde_json::from_str(&stdout(&output)).unwrap();
     assert_eq!(value, json!({"reason": "no_client"}));
 
-    let endpoint = paneflow_home::serve_endpoint_path(home.path());
-    let mut follower =
-        paneflow_ipc_client::host_control::HostControl::connect(&endpoint, "cli-do-prompts")
-            .unwrap();
+    let (follower, frames) = paneflow_wire::link::Link::open_with_channel(
+        &worker.endpoint(),
+        paneflow_wire::link::LinkHello::new("app", "cli-do-prompts", "test"),
+    )
+    .unwrap();
     follower
-        .request("prompt.follow", json!({"kinds": ["input"]}))
+        .follow("prompt.follow", json!({"kinds": ["input"]}))
         .unwrap();
     let asking = command(home.path(), &[&script_arg])
         .stdout(Stdio::piped())
@@ -629,13 +627,17 @@ fn a_script_prompt_returns_no_client_with_no_window_and_the_answer_of_a_follower
         .spawn()
         .unwrap();
     let requested = loop {
-        let line = follower
-            .read_stream_line(LINE_WAIT)
-            .unwrap()
-            .expect("the stream stays open");
-        let frame: Value = serde_json::from_str(&line).unwrap();
-        if frame["type"] == "requested" {
-            break frame;
+        match frames
+            .recv_timeout(LINE_WAIT)
+            .expect("the stream stays open")
+        {
+            paneflow_wire::link::LinkEvent::Event {
+                event_type,
+                payload,
+            } if event_type == "prompt.follow" && payload["type"] == "requested" => {
+                break payload;
+            }
+            _ => {}
         }
     };
     assert_eq!(requested["spec"]["placeholder"], "staging");
@@ -643,11 +645,11 @@ fn a_script_prompt_returns_no_client_with_no_window_and_the_answer_of_a_follower
         requested["origin"],
         json!({"kind": "script", "file": "ask.lua"})
     );
-    paneflow_ipc_client::host_control::HostControl::connect(&endpoint, "cli-do-reply")
-        .unwrap()
-        .request(
+    follower
+        .call(
             "prompt.reply",
             json!({"id": requested["id"], "answer": "production"}),
+            Duration::from_secs(10),
         )
         .unwrap();
     let output = asking.wait_with_output().unwrap();

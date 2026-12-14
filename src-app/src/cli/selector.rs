@@ -178,7 +178,7 @@ impl Listing {
 
 fn no_match(target: &str, listing: &Listing) -> CliError {
     match (listing.scoped, listing.reach) {
-        (false, _) => CliError::target(format!("no pane matches target '{target}'")),
+        (false, _) => CliError::target(format!("no pane matches target '{target}' (not_found)")),
         (true, Reach::Workspace) => CliError::target(format!(
             "no pane of the calling pane's workspace matches target '{target}'; \
              panes of other workspaces need --scope all with ipc.orchestration set to true in paneflow.json"

@@ -1,0 +1,320 @@
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::{Mutex, OnceLock, PoisonError};
+use std::time::{Duration, Instant};
+
+use paneflow_ipc_client::{IpcCallError, IpcTransport};
+use paneflow_wire::link::{
+    DISCONNECTED, Link, LinkError, LinkEvent, LinkHello, TIMED_OUT, UNREACHABLE,
+};
+use serde_json::{Value, json};
+
+use super::{
+    CLIENT_NAME, CliError, EXIT_RUNTIME, EXIT_TARGET, EXIT_TIMEOUT, headless, worker_state,
+};
+
+const CLIENT_KIND: &str = "cli";
+const CALL_DEADLINE: Duration = Duration::from_secs(30);
+const FOLLOW_SLICE: Duration = Duration::from_millis(500);
+
+pub(super) struct Server {
+    link: Link,
+    events: Mutex<Receiver<LinkEvent>>,
+}
+
+#[derive(Debug)]
+pub(super) enum Frame {
+    Data(Value),
+    Restarted,
+    Quiet,
+    Ended(String),
+}
+
+fn hello() -> LinkHello {
+    LinkHello::new(CLIENT_KIND, CLIENT_NAME, env!("CARGO_PKG_VERSION"))
+}
+
+fn open(endpoint: &Path) -> Result<Server, LinkError> {
+    let (link, events) = Link::open_with_channel(endpoint, hello())?;
+    Ok(Server {
+        link,
+        events: Mutex::new(events),
+    })
+}
+
+fn honored_server(url: Option<&str>, reserved: Option<&Path>, allow: bool) -> Option<PathBuf> {
+    paneflow_home::honored_endpoint_override(
+        url.and_then(paneflow_home::server_endpoint_from_url),
+        None,
+        reserved,
+        allow,
+    )
+}
+
+fn named_server() -> Option<PathBuf> {
+    honored_server(
+        std::env::var(paneflow_home::SERVER_ENV).ok().as_deref(),
+        paneflow_home::reserved_host_endpoint().as_deref(),
+        paneflow_home::endpoint_override_allowed(),
+    )
+}
+
+fn start_local(endpoint: &Path) -> Result<Server, CliError> {
+    let pane_endpoint =
+        paneflow_home::pane_endpoint_for_current_home(paneflow_home::PaneServer::Host);
+    let unreachable = |reason: String| {
+        CliError::runtime(format!(
+            "the Paneflow server on {} is not reachable: {reason}",
+            endpoint.display()
+        ))
+    };
+    if pane_endpoint.as_deref() == Some(endpoint) {
+        return Err(unreachable(
+            "this pane's own endpoint did not answer".to_string(),
+        ));
+    }
+    let home = paneflow_home::paneflow_home().ok_or_else(|| {
+        CliError::runtime("cannot resolve the Paneflow state home; set PANEFLOW_HOME")
+    })?;
+    let controller = std::env::current_exe()
+        .map_err(|error| unreachable(format!("cannot locate the paneflow executable: {error}")))?;
+    paneflow_host::ensure_host_running(&home, &controller, CLIENT_NAME)
+        .map_err(|error| unreachable(error.to_string()))?;
+    open(endpoint).map_err(|error| unreachable(error.message))
+}
+
+fn local_endpoint() -> Result<PathBuf, CliError> {
+    paneflow_home::host_endpoint_path_for_current_home().ok_or_else(|| {
+        CliError::runtime("cannot resolve the Paneflow state home; set PANEFLOW_HOME")
+    })
+}
+
+fn connect_running() -> Option<Server> {
+    if let Some(named) = named_server()
+        && let Ok(server) = open(&named)
+    {
+        return Some(server);
+    }
+    open(&local_endpoint().ok()?).ok()
+}
+
+fn connect() -> Result<Server, CliError> {
+    if let Some(server) = connect_running() {
+        return Ok(server);
+    }
+    start_local(&local_endpoint()?)
+}
+
+static SERVER: OnceLock<Result<Server, (i32, String)>> = OnceLock::new();
+
+pub(super) fn server() -> Result<&'static Server, CliError> {
+    SERVER
+        .get_or_init(|| connect().map_err(|error| (error.code, error.message)))
+        .as_ref()
+        .map_err(|(code, message)| CliError {
+            code: *code,
+            message: message.clone(),
+        })
+}
+
+pub(super) fn running_server() -> Option<&'static Server> {
+    if let Some(Ok(server)) = SERVER.get() {
+        return Some(server);
+    }
+    let server = connect_running()?;
+    let _ = SERVER.set(Ok(server));
+    SERVER.get().and_then(|server| server.as_ref().ok())
+}
+
+pub(super) fn call(method: &str, params: Value) -> Result<Value, CliError> {
+    server()?.call(method, params)
+}
+
+pub(super) fn error_text(error: &LinkError) -> String {
+    format!("{} ({})", error.message, error.code)
+}
+
+pub(super) fn cli_error(error: &LinkError) -> CliError {
+    let code = match error.code.as_str() {
+        "not_found" | "session_not_found" => EXIT_TARGET,
+        TIMED_OUT => EXIT_TIMEOUT,
+        _ => EXIT_RUNTIME,
+    };
+    CliError {
+        code,
+        message: error_text(error),
+    }
+}
+
+fn deadline_of(method: &str) -> Duration {
+    paneflow_api::methods::config::reply_deadline(method, CALL_DEADLINE).max(CALL_DEADLINE)
+}
+
+impl Server {
+    pub(super) fn endpoint(&self) -> &Path {
+        self.link.endpoint()
+    }
+
+    pub(super) fn raw(&self, method: &str, params: Value) -> Result<Value, LinkError> {
+        self.link.call(method, params, deadline_of(method))
+    }
+
+    pub(super) fn call(&self, method: &str, params: Value) -> Result<Value, CliError> {
+        self.raw(method, params).map_err(|error| cli_error(&error))
+    }
+
+    pub(super) fn follow(&self, method: &str, params: Value) -> Result<Value, CliError> {
+        self.link
+            .follow(method, params)
+            .map_err(|error| cli_error(&error))
+    }
+
+    pub(super) fn next_frame(&self, stream: &str, wait: Duration) -> Frame {
+        let deadline = Instant::now() + wait;
+        let events = self.events.lock().unwrap_or_else(PoisonError::into_inner);
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match events.recv_timeout(left.min(FOLLOW_SLICE)) {
+                Ok(LinkEvent::Event {
+                    event_type,
+                    payload,
+                }) if event_type == stream => {
+                    return match payload["type"].as_str() {
+                        Some("end") => Frame::Ended(
+                            payload["reason"]
+                                .as_str()
+                                .unwrap_or("the server ended the stream")
+                                .to_string(),
+                        ),
+                        _ => Frame::Data(payload),
+                    };
+                }
+                Ok(LinkEvent::Followed { method, .. }) if method == stream => {
+                    return Frame::Restarted;
+                }
+                Ok(_) | Err(RecvTimeoutError::Timeout) => {
+                    if Instant::now() >= deadline {
+                        return Frame::Quiet;
+                    }
+                }
+                Err(RecvTimeoutError::Disconnected) => {
+                    return Frame::Ended("the connection to the Paneflow server closed".into());
+                }
+            }
+        }
+    }
+
+    fn layout(&self) -> Option<headless::WorkerLayout> {
+        let view = self.raw("layout.view", json!({})).ok()?;
+        view.get("view")
+            .filter(|view| view.get("state").is_some())
+            .map(headless::worker_layout_of)
+    }
+
+    pub(super) fn projections(&self) -> Vec<Value> {
+        self.raw("agent.snapshot", json!({}))
+            .ok()
+            .and_then(|snapshot| snapshot["sessions"].as_array().cloned())
+            .unwrap_or_default()
+    }
+
+    fn decorated(&self, method: &str, params: Value) -> Result<Value, LinkError> {
+        let Some(layout) = self.layout() else {
+            return self
+                .raw(method, params)
+                .map(|result| worker_state::with_projections(method, result, &self.projections()));
+        };
+        let requested = headless::requested_layout_surface(&params, &layout);
+        let params = if paneflow_host::control::CONTROLLER_ONLY_METHODS.contains(&method) {
+            params
+        } else {
+            headless::name_sessions(params, &layout)
+        };
+        match method {
+            "surface.list" => self.raw(method, params).map(|listed| {
+                headless::with_layout_ids(listed, &layout, &paneflow_config::loader::load_config())
+            }),
+            "fleet.list" => {
+                let listed = self.raw("surface.list", json!({}))?;
+                let listed = headless::with_layout_ids(
+                    listed,
+                    &layout,
+                    &paneflow_config::schema::PaneFlowConfig::default(),
+                );
+                Ok(headless::fleet(
+                    &layout,
+                    &headless::surface_names(&listed),
+                    &self.projections(),
+                ))
+            }
+            "surface.status" => self.raw(method, params).map(|status| {
+                let projections = self.projections();
+                let status = headless::with_requested_surface(status, requested);
+                worker_state::with_projections(
+                    method,
+                    headless::agent_status(status, &projections),
+                    &projections,
+                )
+            }),
+            _ => self
+                .raw(method, params)
+                .map(|result| headless::with_requested_surface(result, requested)),
+        }
+    }
+}
+
+fn call_error(error: LinkError) -> IpcCallError {
+    let text = error_text(&error);
+    match error.code.as_str() {
+        UNREACHABLE | DISCONNECTED => IpcCallError::Unreachable(text),
+        TIMED_OUT => IpcCallError::TimedOut(text),
+        "conflict" if error.reason() == Some("busy") => IpcCallError::Busy(text),
+        _ => IpcCallError::Failed(text),
+    }
+}
+
+impl IpcTransport for Server {
+    fn call(&self, method: &str, params: Value) -> Result<Value, String> {
+        self.decorated(method, params)
+            .map_err(|error| error_text(&error))
+    }
+
+    fn try_call(&self, method: &str, params: Value) -> Result<Value, IpcCallError> {
+        self.decorated(method, params).map_err(call_error)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paneflow_server_naming_the_installed_app_is_ignored_even_when_overrides_are_allowed() {
+        let reserved = paneflow_home::host_endpoint_path(Path::new(if cfg!(windows) {
+            r"C:\Users\someone\.paneflow"
+        } else {
+            "/home/someone/.paneflow"
+        }));
+        let installed = paneflow_home::server_url(&reserved);
+        let other = paneflow_home::host_endpoint_path(Path::new(if cfg!(windows) {
+            r"C:\Users\someone\.paneflow-dev-review"
+        } else {
+            "/home/someone/.paneflow-dev-review"
+        }));
+        let named = paneflow_home::server_url(&other);
+
+        assert_eq!(
+            honored_server(Some(&installed), Some(&reserved), false),
+            None
+        );
+        assert_eq!(
+            honored_server(Some(&installed), Some(&reserved), true),
+            None
+        );
+        assert_eq!(
+            honored_server(Some(&named), Some(&reserved), false),
+            Some(other)
+        );
+        assert_eq!(honored_server(None, Some(&reserved), false), None);
+    }
+}

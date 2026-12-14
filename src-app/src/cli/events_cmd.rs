@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use paneflow_serve::controller::{EventFrame, EventRequest, EventStream};
+use paneflow_serve::controller::EventRequest;
 use serde_json::{Value, json};
 
 use super::{CliError, EXIT_OK};
@@ -54,35 +54,61 @@ pub(super) fn restarted_line(seq: u64, epoch: &str, json_out: bool) -> String {
     }
 }
 
+pub(super) fn follow_params(request: &EventRequest) -> Value {
+    let mut params = json!({});
+    if !request.types.is_empty() {
+        params["types"] = json!(request.types);
+    }
+    if let Some(workspace) = request.workspace_id {
+        params["workspace_id"] = json!(workspace);
+    }
+    if let Some(since) = request.since {
+        params["since"] = json!(since);
+    }
+    params
+}
+
 pub(super) fn run(
     types: &[String],
     since: Option<u64>,
     workspace: Option<u64>,
     json_out: bool,
 ) -> Result<i32, CliError> {
-    let endpoint = paneflow_home::serve_endpoint_path_for_current_home().ok_or_else(|| {
-        CliError::runtime("cannot resolve the Paneflow state home; set PANEFLOW_HOME")
-    })?;
-    let mut stream = EventStream::open(&endpoint, request(types, since, workspace))
-        .map_err(super::sessions_cmd::cli_error)?;
+    let server = super::server::server()?;
+    let header = server.follow(
+        "events.follow",
+        follow_params(&request(types, since, workspace)),
+    )?;
+    let mut epoch = header["epoch"].as_str().unwrap_or_default().to_string();
     let _ = ctrlc::set_handler(|| std::process::exit(EXIT_OK));
     loop {
-        match stream.next(FRAME_WAIT) {
-            EventFrame::Following {
-                seq,
-                epoch,
-                restarted: true,
-            } => println!("{}", restarted_line(seq, &epoch, json_out)),
-            EventFrame::Following { .. } | EventFrame::Idle => {}
-            EventFrame::Event(event) => {
+        match server.next_frame("events.follow", FRAME_WAIT) {
+            super::server::Frame::Data(event) if event["seq"].is_u64() => {
                 if json_out {
                     println!("{event}");
                 } else {
                     println!("{}", human_line(&event));
                 }
             }
-            EventFrame::Disconnected(reason) => {
-                eprintln!("paneflow: the worker event stream dropped ({reason}); reconnecting");
+            super::server::Frame::Data(_) | super::server::Frame::Quiet => {}
+            super::server::Frame::Restarted => {
+                let header = server.follow(
+                    "events.follow",
+                    follow_params(&request(types, None, workspace)),
+                )?;
+                let now = header["epoch"].as_str().unwrap_or_default().to_string();
+                if now != epoch {
+                    println!(
+                        "{}",
+                        restarted_line(header["seq"].as_u64().unwrap_or_default(), &now, json_out)
+                    );
+                    epoch = now;
+                }
+            }
+            super::server::Frame::Ended(reason) => {
+                return Err(CliError::runtime(format!(
+                    "the event stream ended: {reason}"
+                )));
             }
         }
     }

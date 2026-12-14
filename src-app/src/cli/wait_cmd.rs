@@ -1,9 +1,8 @@
 use std::collections::HashMap;
-use std::io;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-use paneflow_ipc_client::{IpcTransport, StreamEvent};
+use paneflow_ipc_client::IpcTransport;
 use regex::Regex;
 use serde_json::{Value, json};
 
@@ -188,59 +187,6 @@ fn read_matches_since(
     })
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum IdleSignal {
-    Activity,
-    Quiet,
-    Tick,
-    Closed,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum IdleOutcome {
-    Continue,
-    Idle,
-    Dead,
-    TimedOut,
-}
-
-fn idle_decision(
-    sig: IdleSignal,
-    since_change: Duration,
-    for_window: Duration,
-    past_deadline: bool,
-) -> IdleOutcome {
-    match sig {
-        IdleSignal::Closed => IdleOutcome::Dead,
-        IdleSignal::Tick => {
-            if since_change >= for_window {
-                IdleOutcome::Idle
-            } else if past_deadline {
-                IdleOutcome::TimedOut
-            } else {
-                IdleOutcome::Continue
-            }
-        }
-        IdleSignal::Activity | IdleSignal::Quiet => {
-            if past_deadline {
-                IdleOutcome::TimedOut
-            } else {
-                IdleOutcome::Continue
-            }
-        }
-    }
-}
-
-fn classify_event_line(line: &str) -> IdleSignal {
-    let kind = serde_json::from_str::<Value>(line)
-        .ok()
-        .and_then(|v| v.get("type").and_then(Value::as_str).map(str::to_owned));
-    match kind.as_deref() {
-        Some("surface_changed") | Some("dropped") => IdleSignal::Activity,
-        _ => IdleSignal::Quiet,
-    }
-}
-
 fn pane_matches_since(
     client: &impl IpcTransport,
     id: u64,
@@ -310,7 +256,6 @@ fn wait_turn_end(
 
 pub fn wait_idle(
     client: &impl IpcTransport,
-    socket: Option<&std::path::Path>,
     target: &str,
     for_ms: Option<u64>,
     timeout_secs: Option<u64>,
@@ -324,7 +269,6 @@ pub fn wait_idle(
     };
     let window_ms = for_ms.unwrap_or(DEFAULT_IDLE_FOR_MS);
     let for_window = Duration::from_millis(window_ms);
-    let slice = Duration::from_millis(window_ms.clamp(1, IDLE_SLICE_CAP_MS));
     let timeout = Duration::from_secs(timeout_secs.unwrap_or(DEFAULT_TIMEOUT_SECS));
     let deadline = Instant::now() + timeout;
     let Some(id) = resolve_target_once_drawn(client, target, deadline)? else {
@@ -334,86 +278,21 @@ pub fn wait_idle(
     if let Some(status) = status_of(client, id).filter(follows_turns) {
         return wait_turn_end(client, id, status, deadline, re.as_ref());
     }
-    let Some(socket) = socket else {
-        return Err(super::CliTransport::no_controller("paneflow wait --idle"));
-    };
-
-    let Some(baseline) = read_baseline(client, id, READ_WINDOW_LINES).map_err(CliError::runtime)?
-    else {
+    let baseline = read_baseline(client, id, READ_WINDOW_LINES).map_err(CliError::runtime)?;
+    if baseline.is_none() {
         return Err(CliError::runtime(
             "target pane closed before idle wait started",
         ));
-    };
-    let baseline = Some(baseline);
-
+    }
     let _ = ctrlc::set_handler(|| std::process::exit(130));
-
-    let params = json!({ "surfaces": [id], "types": ["surface_changed"] });
-    let mut since_change = Instant::now();
-    let mut outcome = IdleOutcome::Dead;
-    let mut matched = false;
-
-    let stream_result = paneflow_ipc_client::subscribe_stream_timed(socket, params, slice, |ev| {
-        let past_deadline = Instant::now() >= deadline;
-        let sig = match ev {
-            StreamEvent::Line(l) => classify_event_line(l),
-            StreamEvent::Tick => IdleSignal::Tick,
-            StreamEvent::Closed => IdleSignal::Closed,
-        };
-        if sig == IdleSignal::Activity {
-            if let Some(re) = &re
-                && pane_matches_since(client, id, re, baseline.as_ref())
-            {
-                matched = true;
-                outcome = IdleOutcome::Idle;
-                return false;
-            }
-            since_change = Instant::now();
-        }
-        match idle_decision(sig, since_change.elapsed(), for_window, past_deadline) {
-            IdleOutcome::Continue => true,
-            other => {
-                outcome = other;
-                false
-            }
-        }
-    });
-
-    match stream_result {
-        Ok(()) => match outcome {
-            IdleOutcome::Idle => report_idle(client, id, matched),
-            IdleOutcome::TimedOut => {
-                eprintln!(
-                    "paneflow: timeout after {}s waiting for surface {id} to go idle",
-                    timeout.as_secs()
-                );
-                Ok(EXIT_TIMEOUT)
-            }
-            IdleOutcome::Dead => Err(CliError::runtime(
-                "the Paneflow event stream closed before the pane went idle (did Paneflow exit?)",
-            )),
-            IdleOutcome::Continue => Err(CliError::runtime(
-                "idle wait ended without a verdict (internal)",
-            )),
-        },
-        Err(e) if e.kind() == io::ErrorKind::Unsupported => wait_idle_poll(
-            client,
-            id,
-            for_window,
-            timeout,
-            re.as_ref(),
-            baseline.as_ref(),
-        ),
-        Err(e) => Err(CliError::target(format!("wait --idle failed: {e}"))),
-    }
-}
-
-fn report_idle(client: &impl IpcTransport, id: u64, matched: bool) -> Result<i32, CliError> {
-    if !matched && matches!(read_snapshot(client, id)?, SurfaceRead::Gone) {
-        return Err(CliError::runtime("target pane closed before it went idle"));
-    }
-    super::print_json(&json!({ "surface_id": id, "idle": !matched, "matched": matched }))?;
-    Ok(EXIT_OK)
+    wait_idle_poll(
+        client,
+        id,
+        for_window,
+        timeout,
+        re.as_ref(),
+        baseline.as_ref(),
+    )
 }
 
 fn wait_idle_poll(
@@ -544,9 +423,8 @@ mod tests {
             statuses: std::cell::RefCell::new(statuses),
             status_calls: std::cell::Cell::new(0),
         };
-        let never_listened = std::path::Path::new("paneflow-no-such-event-stream");
-        let code = wait_idle(&agent, Some(never_listened), "1", Some(5), Some(30), None)
-            .expect("the turn end ends the wait");
+        let code =
+            wait_idle(&agent, "1", Some(5), Some(30), None).expect("the turn end ends the wait");
         assert_eq!(code, EXIT_OK);
         assert_eq!(
             agent.status_calls.get(),
@@ -562,7 +440,7 @@ mod tests {
             status_calls: std::cell::Cell::new(0),
         };
         assert_eq!(
-            wait_idle(&agent, None, "1", None, Some(5), None).expect("settled"),
+            wait_idle(&agent, "1", None, Some(5), None).expect("settled"),
             EXIT_OK
         );
         assert_eq!(agent.status_calls.get(), 1);
@@ -574,9 +452,11 @@ mod tests {
             statuses: std::cell::RefCell::new(vec![json!({"state": "idle", "state_seq": 0})]),
             status_calls: std::cell::Cell::new(0),
         };
-        let err = wait_idle(&shell, None, "1", None, Some(5), None)
-            .expect_err("a shell needs the output stream");
-        assert!(err.message.contains("wait --idle"), "{}", err.message);
+        assert_eq!(
+            wait_idle(&shell, "1", Some(5), Some(5), None)
+                .expect("a shell settles once its output stops moving"),
+            EXIT_OK
+        );
         let quiet_runtime = HookedAgent {
             statuses: std::cell::RefCell::new(vec![json!({
                 "state": "thinking",
@@ -585,7 +465,11 @@ mod tests {
             })]),
             status_calls: std::cell::Cell::new(0),
         };
-        assert!(wait_idle(&quiet_runtime, None, "1", None, Some(5), None).is_err());
+        assert_eq!(
+            wait_idle(&quiet_runtime, "1", Some(5), Some(5), None)
+                .expect("a runtime without turn signals settles on its output"),
+            EXIT_OK
+        );
     }
 
     #[test]
@@ -838,15 +722,6 @@ mod tests {
     }
 
     #[test]
-    fn an_idle_verdict_on_a_gone_pane_is_an_error() {
-        let gone = FakeWait::new(vec![None]);
-        let err = report_idle(&gone, 1, false).unwrap_err();
-        assert!(err.message.contains("closed"), "got: {}", err.message);
-        let live = FakeWait::new(vec![Some("quiet\n")]);
-        assert_eq!(report_idle(&live, 1, false).expect("idle"), EXIT_OK);
-    }
-
-    #[test]
     fn wait_idle_polling_a_gone_pane_exits_nonzero() {
         let fake = FakeWait::new(vec![Some("prompt\n"), None]);
         let err = wait_idle_poll(
@@ -859,84 +734,6 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.message.contains("closed"), "got: {}", err.message);
-    }
-
-    const FW: Duration = Duration::from_millis(1000);
-
-    #[test]
-    fn idle_decision_tick_idles_only_after_window() {
-        assert_eq!(
-            idle_decision(IdleSignal::Tick, Duration::from_millis(1000), FW, false),
-            IdleOutcome::Idle
-        );
-        assert_eq!(
-            idle_decision(IdleSignal::Tick, Duration::from_millis(1500), FW, false),
-            IdleOutcome::Idle
-        );
-        assert_eq!(
-            idle_decision(IdleSignal::Tick, Duration::from_millis(300), FW, false),
-            IdleOutcome::Continue
-        );
-    }
-
-    #[test]
-    fn idle_decision_exit_code_matrix() {
-        assert_eq!(
-            idle_decision(IdleSignal::Activity, Duration::from_millis(10), FW, true),
-            IdleOutcome::TimedOut
-        );
-        assert_eq!(
-            idle_decision(IdleSignal::Tick, Duration::from_millis(10), FW, true),
-            IdleOutcome::TimedOut
-        );
-        assert_eq!(
-            idle_decision(IdleSignal::Tick, Duration::from_millis(1000), FW, true),
-            IdleOutcome::Idle
-        );
-        assert_eq!(
-            idle_decision(IdleSignal::Closed, Duration::from_millis(10), FW, false),
-            IdleOutcome::Dead
-        );
-        assert_eq!(
-            idle_decision(IdleSignal::Closed, Duration::from_millis(9999), FW, true),
-            IdleOutcome::Dead
-        );
-    }
-
-    #[test]
-    fn idle_decision_activity_and_heartbeat_keep_waiting() {
-        assert_eq!(
-            idle_decision(IdleSignal::Activity, Duration::from_millis(9999), FW, false),
-            IdleOutcome::Continue
-        );
-        assert_eq!(
-            idle_decision(IdleSignal::Quiet, Duration::from_millis(9999), FW, false),
-            IdleOutcome::Continue
-        );
-    }
-
-    #[test]
-    fn classify_event_line_only_surface_changed_is_activity() {
-        assert_eq!(
-            classify_event_line(
-                r#"{"type":"surface_changed","surface_id":1,"output_generation":5}"#
-            ),
-            IdleSignal::Activity
-        );
-        assert_eq!(
-            classify_event_line(r#"{"type":"dropped","count":2}"#),
-            IdleSignal::Activity
-        );
-        assert_eq!(
-            classify_event_line(r#"{"type":"heartbeat"}"#),
-            IdleSignal::Quiet
-        );
-        assert_eq!(
-            classify_event_line(r#"{"type":"subscribed","id":1}"#),
-            IdleSignal::Quiet
-        );
-        assert_eq!(classify_event_line("not json at all"), IdleSignal::Quiet);
-        assert_eq!(classify_event_line(r#"{"no":"type"}"#), IdleSignal::Quiet);
     }
 
     struct NotDrawnYet {
@@ -1030,7 +827,7 @@ mod tests {
     fn a_wait_on_a_pane_the_window_has_not_drawn_yet_waits_for_it() {
         let fake = NotDrawnYet::new(2, "");
         let target = fake.surface_id.to_string();
-        let code = wait_idle(&fake, None, &target, None, Some(30), None)
+        let code = wait_idle(&fake, &target, None, Some(30), None)
             .expect("a pane the layout holds is waited for");
         assert_eq!(code, EXIT_OK);
         assert_eq!(fake.lists.get(), 3, "the target resolved once it was drawn");

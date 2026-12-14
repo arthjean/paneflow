@@ -38,6 +38,9 @@ const ONE_SHOT_CLIENT: &str = "paneflow-call";
 const METHOD_CLIENT_PERFORM: &str = "client.perform";
 const SERVER_NAME: &str = "Paneflow server";
 const METHOD_CLIENT_REPLY: &str = "client.reply";
+const METHOD_CLIENT_FOLLOW: &str = "client.follow";
+const METHOD_CLIENT_UNFOLLOW: &str = "client.unfollow";
+const FOLLOW_LIVENESS: Duration = Duration::from_secs(1);
 pub(crate) const PERFORM_EVENT: &str = "client.perform";
 const APP_KIND: &str = "app";
 const CONTROL_CLAIM: &str = "paneflow-control";
@@ -67,6 +70,7 @@ pub(crate) struct ControlShared {
     performs: Mutex<HashMap<String, Pending>>,
     next_request: AtomicU64,
     teams: Mutex<crate::tmux_compat::teams::TmuxTeams>,
+    follows: Mutex<HashMap<(String, String), Arc<AtomicBool>>>,
 }
 
 impl ControlShared {
@@ -77,7 +81,42 @@ impl ControlShared {
             performs: Mutex::new(HashMap::new()),
             next_request: AtomicU64::new(1),
             teams: Mutex::new(crate::tmux_compat::teams::TmuxTeams::default()),
+            follows: Mutex::new(HashMap::new()),
         }
+    }
+
+    fn follows(&self) -> std::sync::MutexGuard<'_, HashMap<(String, String), Arc<AtomicBool>>> {
+        self.follows.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn start_follow(&self, client_id: &str, method: &str) -> crate::worker_lane::FrameSink {
+        let alive = Arc::new(AtomicBool::new(true));
+        if let Some(earlier) = self.follows().insert(
+            (client_id.to_string(), method.to_string()),
+            Arc::clone(&alive),
+        ) {
+            earlier.store(false, Ordering::Release);
+        }
+        let hub = Arc::clone(&self.hub);
+        let client = client_id.to_string();
+        let event = method.to_string();
+        Box::new(move |frame: Value| {
+            if !alive.load(Ordering::Acquire) {
+                return false;
+            }
+            if frame.get("type").and_then(Value::as_str) == Some("keepalive") {
+                return true;
+            }
+            hub.publish(&client, &event, frame);
+            alive.load(Ordering::Acquire)
+        })
+    }
+
+    fn stop_follow(&self, client_id: &str, method: &str) -> bool {
+        self.follows()
+            .remove(&(client_id.to_string(), method.to_string()))
+            .inspect(|alive| alive.store(false, Ordering::Release))
+            .is_some()
     }
 
     fn teams(&self) -> std::sync::MutexGuard<'_, crate::tmux_compat::teams::TmuxTeams> {
@@ -195,6 +234,13 @@ impl ControlShared {
     }
 
     fn client_ended(&self, client_id: &str) {
+        self.follows().retain(|(client, _), alive| {
+            if client != client_id {
+                return true;
+            }
+            alive.store(false, Ordering::Release);
+            false
+        });
         let mut performs = self.performs();
         performs.retain(|_, pending| {
             if pending.client != client_id {
@@ -247,6 +293,22 @@ fn door(api: HostApi) -> FrontDoor {
     let service = Arc::new(api);
     Api::new(service, hub, ControlLimits::default())
         .front_door(FrontDoorLimits::default())
+        .get(
+            paneflow_api::help::HELP_PATH,
+            Arc::new(|_, _| paneflow_wire::http::Page {
+                status: 200,
+                content_type: "application/json",
+                body: serde_json::to_vec(&*HELP).unwrap_or_default(),
+            }),
+        )
+        .get(
+            paneflow_api::help::LLMS_PATH,
+            Arc::new(|_, _| paneflow_wire::http::Page {
+                status: 200,
+                content_type: "text/plain; charset=utf-8",
+                body: LLMS.as_bytes().to_vec(),
+            }),
+        )
         .websocket_any_subprotocol(
             paneflow_wire::data::DATA_PATH,
             Arc::new(move |upgrade| {
@@ -282,7 +344,19 @@ fn api_error(envelope: &Value) -> ApiError {
         .as_str()
         .unwrap_or("the host refused the call")
         .to_string();
-    let code = match error["code"].as_i64().unwrap_or_default() {
+    let legacy = error["code"].as_i64().unwrap_or_default();
+    let reason = match legacy {
+        ERR_BUSY => Some("busy"),
+        ERR_GENERATION_MISMATCH => Some("generation_mismatch"),
+        ERR_SESSION_NOT_LIVE => Some("session_not_live"),
+        ERR_SESSION_LIVE => Some("session_live"),
+        ERR_LAUNCH_PENDING => Some("launch_pending"),
+        ERR_OWNERSHIP_UNRESOLVED => Some("ownership_unresolved"),
+        ERR_SHUTTING_DOWN => Some("shutting_down"),
+        ERR_OUTPUT_EVICTED => Some("output_evicted"),
+        _ => None,
+    };
+    let code = match legacy {
         paneflow_api::principal::ERR_PRINCIPAL_REFUSED
         | ERR_ENGINE_REQUIRED
         | ERR_PROCESS_UNVERIFIED => ErrorCode::Refused,
@@ -304,7 +378,17 @@ fn api_error(envelope: &Value) -> ApiError {
         ERR_DEADLINE => ErrorCode::Timeout,
         _ => ErrorCode::Internal,
     };
-    ApiError::new(code, message).with_data(error.get("data").cloned())
+    let data = match (error.get("data").cloned(), reason) {
+        (Some(Value::Object(mut fields)), Some(reason)) => {
+            fields
+                .entry("reason")
+                .or_insert_with(|| Value::from(reason));
+            Some(Value::Object(fields))
+        }
+        (None | Some(Value::Null), Some(reason)) => Some(serde_json::json!({"reason": reason})),
+        (data, _) => data,
+    };
+    ApiError::new(code, message).with_data(data)
 }
 
 const SERVER_SYSTEM_METHODS: &[&str] = &[
@@ -314,6 +398,85 @@ const SERVER_SYSTEM_METHODS: &[&str] = &[
     "system.describe",
     METHOD_WHOAMI,
 ];
+
+pub(crate) const FOLLOWABLE: &[&str] = &[
+    "events.follow",
+    METHOD_AGENT_FOLLOW,
+    METHOD_APPROVAL_FOLLOW,
+    "prompt.follow",
+];
+
+fn listed_in_help(descriptor: &paneflow_api::Descriptor) -> bool {
+    descriptor.is_published()
+        && (served_on_control(descriptor) || FOLLOWABLE.contains(&descriptor.name()))
+}
+
+fn protocol_value() -> Value {
+    let control = ControlLimits::default();
+    let data = paneflow_wire::data::DataLimits::default();
+    let history = History::shipped();
+    serde_json::json!({
+        "api_revision": history.newest(),
+        "api_min_revision": history.min(),
+        "control": {
+            "path": paneflow_wire::CONTROL_PATH,
+            "subprotocol": paneflow_wire::CONTROL_SUBPROTOCOL,
+            "hello_bytes": control.hello_bytes,
+            "hello_deadline_s": control.hello_deadline.as_secs(),
+            "max_message_bytes": control.max_message_bytes,
+            "event_backlog_bytes": control.event_backlog_bytes,
+            "ping_interval_s": control.ping_interval.as_secs(),
+            "pong_timeout_s": control.pong_timeout.as_secs(),
+            "missed_pings": control.missed_pings,
+            "reconnect_grace_s": control.reconnect_grace.as_secs(),
+        },
+        "data": {
+            "path": paneflow_wire::data::DATA_PATH,
+            "subprotocol": paneflow_wire::data::TERMINAL_SUBPROTOCOL,
+            "inband_prefix": paneflow_wire::data::INBAND_PREFIX,
+            "max_message_bytes": paneflow_wire::data::MAX_STREAM_MESSAGE,
+            "ticket_lifetime_s": paneflow_wire::data::TICKET_LIFETIME.as_secs(),
+            "handshake_deadline_s": data.handshake_deadline.as_secs(),
+            "resume_window_s": paneflow_wire::data::RESUME_WINDOW.as_secs(),
+        },
+        "call": {
+            "path": paneflow_wire::CALL_PATH,
+            "body_bytes": control.max_message_bytes,
+        },
+    })
+}
+
+pub(crate) fn help_document() -> Value {
+    let history = History::shipped();
+    let methods = CATALOG
+        .as_ref()
+        .map(|catalog| {
+            catalog
+                .iter()
+                .filter(|descriptor| listed_in_help(descriptor))
+                .map(|descriptor| {
+                    paneflow_api::help::method_entry(
+                        descriptor,
+                        history.method_since(descriptor.name()),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    paneflow_api::help::help_document(
+        serde_json::json!({
+            "name": SERVER_NAME,
+            "version": env!("CARGO_PKG_VERSION"),
+        }),
+        protocol_value(),
+        methods,
+    )
+}
+
+static HELP: std::sync::LazyLock<Value> = std::sync::LazyLock::new(help_document);
+
+static LLMS: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| paneflow_api::help::llms_txt(&HELP));
 
 fn served_on_control(descriptor: &paneflow_api::Descriptor) -> bool {
     let name = descriptor.name();
@@ -492,6 +655,118 @@ impl HostApi {
         Ok(serde_json::json!({"ticket": ticket.encode()}))
     }
 
+    fn follow(&self, call: &Call<'_, Caller>, params: Value) -> Result<Value, ApiError> {
+        let asked: paneflow_api::methods::host::FollowParams = serde_json::from_value(params)
+            .map_err(|error| {
+                ApiError::new(
+                    ErrorCode::BadRequest,
+                    format!("invalid client.follow params: {error}"),
+                )
+            })?;
+        let method = asked.method.as_str();
+        if !FOLLOWABLE.contains(&method) {
+            return Err(ApiError::new(
+                ErrorCode::NotSupported,
+                format!(
+                    "client.follow follows only {}; {method} is not one of them",
+                    FOLLOWABLE.join(", ")
+                ),
+            ));
+        }
+        let stream_params = match asked.params {
+            None | Some(Value::Null) => serde_json::json!({}),
+            Some(params) => params,
+        };
+        if method == METHOD_APPROVAL_FOLLOW {
+            return self.follow_approvals(call, stream_params);
+        }
+        let Some(lane) = self.host.worker_lane() else {
+            return Err(ApiError::new(
+                ErrorCode::NotSupported,
+                format!("{method} is served by the Paneflow server, and this host runs no worker"),
+            ));
+        };
+        let caller = LaneCaller {
+            client_id: call.client_id,
+            principal: &call.principal.principal,
+            peer: call.principal.peer.as_ref(),
+        };
+        let sink = self.shared.start_follow(call.client_id, method);
+        lane.follow(&caller, method, stream_params, sink)
+            .inspect_err(|_| {
+                self.shared.stop_follow(call.client_id, method);
+            })
+            .map_err(|error| {
+                api_error(&serde_json::json!({
+                    "error": {"code": error.code, "message": error.message, "data": error.data}
+                }))
+            })
+    }
+
+    fn follow_approvals(&self, call: &Call<'_, Caller>, params: Value) -> Result<Value, ApiError> {
+        let principal = &call.principal.principal;
+        let mut params = params;
+        authorize_request(
+            &self.host,
+            principal,
+            &Value::Null,
+            METHOD_APPROVAL_FOLLOW,
+            &mut params,
+        )
+        .map_err(|envelope| api_error(&envelope))?;
+        if *principal != Principal::Window {
+            return Err(ApiError::new(
+                ErrorCode::Refused,
+                format!(
+                    "{METHOD_APPROVAL_FOLLOW} belongs to the Paneflow window: only the window sees write approvals"
+                ),
+            ));
+        }
+        let mut sink = self
+            .shared
+            .start_follow(call.client_id, METHOD_APPROVAL_FOLLOW);
+        let host = Arc::clone(&self.host);
+        let shutdown = Arc::clone(&self.shutdown);
+        let watch = host.write_approvals().watch();
+        let header = host.write_approvals().snapshot(Instant::now());
+        let spawned = std::thread::Builder::new()
+            .name("paneflow-follow-approvals".into())
+            .spawn(move || {
+                let approvals = host.write_approvals();
+                loop {
+                    if shutdown.load(Ordering::Acquire) {
+                        sink(serde_json::json!({"type": "end", "reason": "the Paneflow server is stopping"}));
+                        break;
+                    }
+                    let wait = approvals
+                        .next_expiry(Instant::now())
+                        .map_or(FOLLOW_LIVENESS, |due| due.min(FOLLOW_LIVENESS))
+                        .max(Duration::from_millis(10));
+                    let alive = match watch.frames.recv_timeout(wait) {
+                        Ok(frame) => sink(frame),
+                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                            approvals.expire(Instant::now());
+                            sink(serde_json::json!({"type": "keepalive"}))
+                        }
+                        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => false,
+                    };
+                    if !alive {
+                        break;
+                    }
+                }
+                approvals.unwatch(watch.id);
+            });
+        if let Err(error) = spawned {
+            self.shared
+                .stop_follow(call.client_id, METHOD_APPROVAL_FOLLOW);
+            return Err(ApiError::new(
+                ErrorCode::Internal,
+                format!("the approval follow could not start: {error}"),
+            ));
+        }
+        Ok(header)
+    }
+
     fn aliases_of(&self, client_id: &str) -> Arc<Mutex<ConnectionAliases>> {
         Arc::clone(
             self.aliases
@@ -542,7 +817,7 @@ impl Service for HostApi {
             .is_some_and(|descriptor| descriptor.is_ordered())
     }
 
-    fn call(&self, call: Call<'_, Caller>) -> Result<Value, ApiError> {
+    fn call(&self, mut call: Call<'_, Caller>) -> Result<Value, ApiError> {
         let host = &*self.host;
         let principal = &call.principal.principal;
         let method = call.method;
@@ -565,9 +840,23 @@ impl Service for HostApi {
         if method == METHOD_DATA_CONNECT {
             return self.data_connect(call.client_id, principal, call.payload);
         }
-        let mut params = call.payload;
+        let mut params = std::mem::take(&mut call.payload);
         let permissions = authorize_request(host, principal, &id, method, &mut params)
             .map_err(|envelope| api_error(&envelope))?;
+        if method == METHOD_CLIENT_FOLLOW {
+            return self.follow(&call, params);
+        }
+        if method == METHOD_CLIENT_UNFOLLOW {
+            let asked: paneflow_api::methods::host::UnfollowParams = serde_json::from_value(params)
+                .map_err(|error| {
+                    ApiError::new(
+                        ErrorCode::BadRequest,
+                        format!("invalid client.unfollow params: {error}"),
+                    )
+                })?;
+            let followed = self.shared.stop_follow(call.client_id, &asked.method);
+            return Ok(serde_json::json!({"followed": followed}));
+        }
         if let Some(answer) = system_answer(method, &params, permissions) {
             return answer;
         }
@@ -582,6 +871,16 @@ impl Service for HostApi {
                     .map_err(|envelope| api_error(&envelope))?;
                 if let Some(envelope) = closed_gate_refusal(host, principal, performed, &args) {
                     return Err(api_error(&envelope));
+                }
+                if args.get("scope_session").is_some()
+                    && args.get("scope").and_then(Value::as_str) == Some("all")
+                {
+                    return Err(api_error(&super::refusal_envelope(
+                        &id,
+                        performed,
+                        principal,
+                        paneflow_api::Refusal::ScopeRefused,
+                    )));
                 }
                 if let Some(fields) = params.as_object_mut() {
                     fields.insert("args".to_string(), args);
@@ -769,6 +1068,47 @@ mod tests {
         host.override_permissions(granted(true, true));
         let replay = perform("scroll_replay").expect_err("no such client");
         assert_eq!(replay.code, ErrorCode::NotFound, "{replay:?}");
+        let _ = host.request_shutdown(true);
+    }
+
+    #[test]
+    fn client_perform_refuses_scope_all_to_a_pane_without_orchestration() {
+        let home = tempfile::tempdir().unwrap();
+        let host = SessionHost::open(home.path(), &test_endpoint(home.path())).unwrap();
+        let api = HostApi {
+            shared: host.control_shared(),
+            host: Arc::clone(&host),
+            pane: None,
+            shutdown: Arc::new(AtomicBool::new(false)),
+            aliases: Mutex::new(HashMap::new()),
+        };
+        let pane = Caller {
+            principal: table_principal("pane").expect("a pane principal"),
+            client: "perform-scope".to_string(),
+            peer: None,
+        };
+        let replay_everywhere = || {
+            api.call(Call {
+                client_id: "perform-scope",
+                principal: &pane,
+                method: "client.perform",
+                payload: serde_json::json!({
+                    "client_id": "no-such-client",
+                    "action": "scroll_replay",
+                    "args": {"surface_id": 3, "scope": "all"},
+                }),
+                revision: 1,
+            })
+        };
+        host.override_permissions(granted(true, false));
+        assert_eq!(
+            decided(&replay_everywhere()),
+            "refused:scope_refused",
+            "the window runs a performed action with its own open gates"
+        );
+        host.override_permissions(granted(true, true));
+        let reached = replay_everywhere().expect_err("no such client");
+        assert_eq!(reached.code, ErrorCode::NotFound, "{reached:?}");
         let _ = host.request_shutdown(true);
     }
 

@@ -254,8 +254,15 @@ pub fn well_formed_subprotocol(text: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_'))
 }
 
+pub struct Page {
+    pub status: u16,
+    pub content_type: &'static str,
+    pub body: Vec<u8>,
+}
+
 pub type UpgradeHandler = Arc<dyn Fn(Upgrade) + Send + Sync>;
 pub type PostHandler = Arc<dyn Fn(Post) -> Reply + Send + Sync>;
+pub type GetHandler = Arc<dyn Fn(&Head, &Peer) -> Page + Send + Sync>;
 
 #[derive(Clone)]
 enum Handler {
@@ -264,6 +271,7 @@ enum Handler {
         serve: UpgradeHandler,
     },
     Post(PostHandler),
+    Get(GetHandler),
 }
 
 #[derive(Clone)]
@@ -325,6 +333,14 @@ impl FrontDoor {
         self
     }
 
+    pub fn get(mut self, path: &'static str, serve: GetHandler) -> Self {
+        self.routes.push(Route {
+            path,
+            handler: Handler::Get(serve),
+        });
+        self
+    }
+
     fn linger(&self, recv: &mut RecvHalf) {
         recv.discard(
             Instant::now() + self.limits.linger,
@@ -380,6 +396,7 @@ impl FrontDoor {
             .find_map(|route| match (&route.handler, upgrade) {
                 (Handler::WebSocket { .. }, true) if head.method == "GET" => Some(&route.handler),
                 (Handler::Post(_), false) if head.method == "POST" => Some(&route.handler),
+                (Handler::Get(_), false) if head.method == "GET" => Some(&route.handler),
                 _ => None,
             });
         match handler {
@@ -387,6 +404,17 @@ impl FrontDoor {
                 self.upgrade(head, recv, send, peer, *subprotocol, serve);
             }
             Some(Handler::Post(serve)) => self.serve_post(head, recv, send, peer, serve),
+            Some(Handler::Get(serve)) => {
+                let page = serve(&head, &peer);
+                let _ = write_response(
+                    &mut send,
+                    page.status,
+                    &[("Content-Type", page.content_type)],
+                    &page.body,
+                    write_deadline,
+                );
+                self.linger(&mut recv);
+            }
             None => {
                 let expects_upgrade = matching
                     .iter()

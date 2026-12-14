@@ -80,4 +80,3 @@ src-app/src/update/verified_download_tests.rs a_server_that_stops_sending_fails_
 src-app/src/update/verified_download_tests.rs a_slow_transfer_longer_than_the_old_global_timeout_completes 1
 src-app/src/window_state.rs a_fifo_window_state_is_refused_at_once 1
 src-app/src/workspace/git.rs the_badge_probes_share_one_deadline 1
-src-app/tests/cli_controller.rs the_cli_renders_the_same_session_projection_as_the_app_and_survives_a_worker_restart 1

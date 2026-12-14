@@ -10,7 +10,6 @@ use crate::terminal::view::conversation::WriteRequest;
 
 const THREAD_NAME: &str = "paneflow-write-approvals";
 const DECISION_THREAD_NAME: &str = "paneflow-write-decision";
-const CLIENT_NAME: &str = "paneflow-desktop-approvals";
 const RECONNECT_DELAY: Duration = Duration::from_secs(2);
 const SNAPSHOT_QUEUE_SLOTS: usize = 8;
 
@@ -77,21 +76,50 @@ fn spawn_follow_thread(wake: crate::app::wake::AppWake) -> Option<Receiver<Vec<P
     let spawned = std::thread::Builder::new()
         .name(THREAD_NAME.into())
         .spawn(move || {
-            let hello = paneflow_host::protocol::ClientHello::local(CLIENT_NAME);
+            let method = paneflow_host::agent_write::METHOD_APPROVAL_FOLLOW;
             let mut shown_any = false;
             loop {
                 let mut desktop_gone = false;
-                if let Ok(mut client) =
-                    paneflow_host::client::HostClient::connect(&target.endpoint, &hello)
-                {
-                    let followed = client.follow_approvals(|snapshot| {
-                        let pending = pending_writes(snapshot);
-                        shown_any = !pending.is_empty();
-                        desktop_gone = !publish(&tx, &wake, pending);
-                        !desktop_gone
-                    });
-                    if let Err(error) = followed {
-                        log::debug!("paneflow: the write approval stream ended: {error}");
+                match crate::control_link::follow(&target.endpoint, method, serde_json::json!({})) {
+                    Ok((header, frames)) => {
+                        let mut show = |snapshot: &serde_json::Value| {
+                            let pending = pending_writes(snapshot);
+                            shown_any = !pending.is_empty();
+                            desktop_gone = !publish(&tx, &wake, pending);
+                            !desktop_gone
+                        };
+                        if show(&header) {
+                            while let Ok(frame) = frames.recv() {
+                                let alive = match frame {
+                                    crate::control_link::StreamFrame::Restarted(header) => {
+                                        show(&header)
+                                    }
+                                    crate::control_link::StreamFrame::Frame(frame)
+                                        if frame["type"] == "approvals" =>
+                                    {
+                                        show(&frame)
+                                    }
+                                    crate::control_link::StreamFrame::Frame(frame)
+                                        if frame["type"] == "end" =>
+                                    {
+                                        log::debug!(
+                                            "paneflow: the write approval stream ended: {}",
+                                            frame["reason"]
+                                        );
+                                        break;
+                                    }
+                                    crate::control_link::StreamFrame::Disconnected => break,
+                                    crate::control_link::StreamFrame::Frame(_)
+                                    | crate::control_link::StreamFrame::Resumed => true,
+                                };
+                                if !alive {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        log::debug!("paneflow: cannot follow write approvals: {error}");
                     }
                 }
                 if desktop_gone {

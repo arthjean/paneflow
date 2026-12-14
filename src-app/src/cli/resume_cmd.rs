@@ -1,9 +1,9 @@
 use std::path::Path;
 
 use clap::Subcommand;
+use paneflow_host::Probe;
 use paneflow_host::protocol::ClientHello;
 use paneflow_host::resume_rules::{ResumeConfig, builtin_rules};
-use paneflow_host::{HostClient, Probe};
 use paneflow_program_resume::rules::NotInForceCause;
 use serde_json::{Value, json};
 
@@ -77,15 +77,11 @@ fn records_report(home: &Path, session: Option<&str>) -> Result<Value, CliError>
             )));
         }
     }
-    let mut client =
-        HostClient::connect(&endpoint, &hello).map_err(|e| CliError::runtime(e.to_string()))?;
     let params = match session {
         Some(session) => json!({"session": session}),
         None => json!({}),
     };
-    client
-        .call("session.resume_records", params)
-        .map_err(|e| CliError::runtime(e.to_string()))
+    super::server::call("session.resume_records", params)
 }
 
 fn words(value: &Value) -> Option<String> {

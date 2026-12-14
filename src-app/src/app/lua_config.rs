@@ -8,15 +8,14 @@ use paneflow_api::methods::config::{
     ACTION_INVOKE, ACTION_REPLY_DEADLINE, ActionList, ActionSummary, CONFIG_RELOADED,
     ConfigProblem, ConfigStatus, InvokeContext, Keymap, Severity,
 };
-use paneflow_ipc_client::host_control::HostControl;
-use paneflow_serve::controller::{EventFrame, EventRequest, EventStream};
 use serde_json::{Map, Value, json};
 
 use crate::PaneFlowApp;
 use crate::app::notifications::ToastAction;
 use crate::keybindings::{LuaKeymap, LuaKeymapWarnings, RunLuaAction};
 
-const CLIENT_NAME: &str = "paneflow-window-config";
+const EVENTS_FOLLOW: &str = "events.follow";
+const REQUEST_DEADLINE: Duration = Duration::from_secs(10);
 const FRAME_SLOTS: usize = 8;
 const RECONNECT_DELAY: Duration = Duration::from_secs(2);
 const STREAM_SLICE: Duration = Duration::from_secs(60);
@@ -100,7 +99,8 @@ impl LuaConfigView {
 }
 
 fn fetch(endpoint: &Path, reloaded: bool) -> Result<ConfigSnapshot, String> {
-    let mut control = HostControl::connect(endpoint, CLIENT_NAME)?;
+    let request =
+        |method: &str| crate::control_link::request(endpoint, method, json!({}), REQUEST_DEADLINE);
     let decode = |value: Value, what: &str| -> Result<Value, String> {
         if value.is_null() {
             Err(format!("{what} answered nothing"))
@@ -108,21 +108,14 @@ fn fetch(endpoint: &Path, reloaded: bool) -> Result<ConfigSnapshot, String> {
             Ok(value)
         }
     };
-    let actions: ActionList = serde_json::from_value(decode(
-        control.request("action.list", json!({}))?,
-        "action.list",
-    )?)
-    .map_err(|error| error.to_string())?;
-    let keymap: Keymap = serde_json::from_value(decode(
-        control.request("keymap.list", json!({}))?,
-        "keymap.list",
-    )?)
-    .map_err(|error| error.to_string())?;
-    let status: ConfigStatus = serde_json::from_value(decode(
-        control.request("config.status", json!({}))?,
-        "config.status",
-    )?)
-    .map_err(|error| error.to_string())?;
+    let actions: ActionList =
+        serde_json::from_value(decode(request("action.list")?, "action.list")?)
+            .map_err(|error| error.to_string())?;
+    let keymap: Keymap = serde_json::from_value(decode(request("keymap.list")?, "keymap.list")?)
+        .map_err(|error| error.to_string())?;
+    let status: ConfigStatus =
+        serde_json::from_value(decode(request("config.status")?, "config.status")?)
+            .map_err(|error| error.to_string())?;
     Ok(ConfigSnapshot {
         actions: actions.actions,
         keymap,
@@ -148,58 +141,75 @@ impl Sink {
 }
 
 fn follow(endpoint: &Path, sink: &Sink) {
-    let request = EventRequest {
-        types: vec![CONFIG_RELOADED.to_string()],
-        workspace_id: None,
-        since: None,
-        epoch: None,
-    };
+    let params = json!({});
     let mut connected = false;
     loop {
-        let Ok(mut stream) = EventStream::open(endpoint, request.clone()) else {
-            if connected && !sink.send(ConfigFrame::Disconnected) {
-                return;
+        let stream = match crate::control_link::follow(endpoint, EVENTS_FOLLOW, params.clone()) {
+            Ok((_, stream)) => stream,
+            Err(_) => {
+                if connected && !sink.send(ConfigFrame::Disconnected) {
+                    return;
+                }
+                connected = false;
+                std::thread::sleep(RECONNECT_DELAY);
+                continue;
             }
-            connected = false;
-            std::thread::sleep(RECONNECT_DELAY);
-            continue;
         };
-        if let Ok(snapshot) = fetch(endpoint, false) {
-            connected = true;
-            if !sink.send(ConfigFrame::Loaded(Box::new(snapshot))) {
-                return;
+        let mut refetch = Some(false);
+        let desktop_gone = loop {
+            if let Some(reloaded) = refetch.take() {
+                match fetch(endpoint, reloaded) {
+                    Ok(snapshot) => {
+                        connected = true;
+                        if !sink.send(ConfigFrame::Loaded(Box::new(snapshot))) {
+                            break true;
+                        }
+                    }
+                    Err(error) => {
+                        log::debug!("paneflow: cannot read the server's init.lua: {error}")
+                    }
+                }
             }
-        }
-        loop {
-            let reloaded = match stream.next(STREAM_SLICE) {
-                EventFrame::Following { .. } => false,
-                EventFrame::Event(_) => true,
-                EventFrame::Idle => continue,
-                EventFrame::Disconnected(_) => {
+            match stream.recv_timeout(STREAM_SLICE) {
+                Ok(crate::control_link::StreamFrame::Frame(frame)) if frame["type"] == "end" => {
+                    break false;
+                }
+                Ok(crate::control_link::StreamFrame::Frame(frame))
+                    if frame["type"] == CONFIG_RELOADED =>
+                {
+                    refetch = Some(true);
+                }
+                Ok(crate::control_link::StreamFrame::Frame(_))
+                | Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                Ok(crate::control_link::StreamFrame::Restarted(_)) => {
                     if connected && !sink.send(ConfigFrame::Disconnected) {
-                        return;
+                        break true;
                     }
                     connected = false;
-                    continue;
+                    refetch = Some(false);
                 }
-            };
-            match fetch(endpoint, reloaded) {
-                Ok(snapshot) => {
-                    connected = true;
-                    if !sink.send(ConfigFrame::Loaded(Box::new(snapshot))) {
-                        return;
+                Ok(crate::control_link::StreamFrame::Disconnected) => {
+                    if connected && !sink.send(ConfigFrame::Disconnected) {
+                        break true;
                     }
+                    connected = false;
                 }
-                Err(error) => log::debug!("paneflow: cannot read the worker's init.lua: {error}"),
+                Ok(crate::control_link::StreamFrame::Resumed) => refetch = Some(false),
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break false,
             }
+        };
+        drop(stream);
+        if desktop_gone {
+            return;
         }
+        std::thread::sleep(RECONNECT_DELAY);
     }
 }
 
 pub(crate) fn spawn_config_thread(
     wake: crate::app::wake::AppWake,
 ) -> Option<Receiver<ConfigFrame>> {
-    let endpoint = paneflow_home::serve_endpoint_path_for_current_home()?;
+    let endpoint = crate::control_link::current_endpoint()?;
     let (tx, rx) = sync_channel(FRAME_SLOTS);
     let sink = Sink { tx, wake };
     let spawned = std::thread::Builder::new()
@@ -216,13 +226,6 @@ pub(crate) fn spawn_config_thread(
 
 pub(crate) fn first_line(message: &str) -> &str {
     message.lines().next().unwrap_or(message).trim()
-}
-
-pub(crate) fn wire_message(error: &str) -> &str {
-    error
-        .strip_prefix("paneflow error ")
-        .and_then(|rest| rest.split_once(": "))
-        .map_or(error, |(_, message)| message)
 }
 
 pub(crate) fn problem_notice(problem: &ConfigProblem) -> String {
@@ -290,17 +293,21 @@ fn invoke_blocking(
     context: InvokeContext,
 ) -> Result<(), InvokeFailure> {
     let endpoint = endpoint.ok_or(InvokeFailure::Unreachable)?;
-    let mut control =
-        HostControl::connect(&endpoint, CLIENT_NAME).map_err(|_| InvokeFailure::Unreachable)?;
+    let link = crate::control_link::link(&endpoint).map_err(|_| InvokeFailure::Unreachable)?;
     let params = json!({
         "name": name,
         "args": args.unwrap_or_default(),
         "ctx": serde_json::to_value(context).unwrap_or_else(|_| json!({})),
     });
-    control
-        .request_with_deadline(ACTION_INVOKE, params, ACTION_REPLY_DEADLINE)
+    link.call(ACTION_INVOKE, params, ACTION_REPLY_DEADLINE)
         .map(|_| ())
-        .map_err(|error| InvokeFailure::Failed(wire_message(&error).to_string()))
+        .map_err(|error| {
+            if error.is_transport() {
+                InvokeFailure::Unreachable
+            } else {
+                InvokeFailure::Failed(error.message)
+            }
+        })
 }
 
 impl PaneFlowApp {
@@ -462,7 +469,7 @@ impl PaneFlowApp {
             .then(|| self.lua_config.grants.mint(Instant::now()));
         context.grant = grant.clone();
         let title = self.lua_config.title_of(&name);
-        let endpoint = paneflow_home::serve_endpoint_path_for_current_home();
+        let endpoint = crate::control_link::current_endpoint();
         cx.spawn(async move |this, cx: &mut gpui::AsyncApp| {
             let result =
                 smol::unblock(move || invoke_blocking(endpoint, name, args, context)).await;
@@ -612,14 +619,5 @@ mod tests {
             assert_eq!(message, "init.lua:5: 'Bad' is not an action name");
             assert_eq!(problem.and_then(|problem| problem.line), Some(5));
         }
-    }
-
-    #[test]
-    fn a_wire_error_prints_without_its_code() {
-        assert_eq!(
-            wire_message("paneflow error -32050: init.lua:3: it broke"),
-            "init.lua:3: it broke"
-        );
-        assert_eq!(wire_message("plain"), "plain");
     }
 }

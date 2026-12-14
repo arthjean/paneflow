@@ -3598,6 +3598,113 @@
       "examples": [
         {
           "params": {
+            "method": "events.follow",
+            "params": {
+              "types": [
+                "pane.*"
+              ]
+            }
+          },
+          "result": {
+            "epoch": "e-1a2b",
+            "replay": [],
+            "seq": 41,
+            "type": "following"
+          }
+        }
+      ],
+      "fallback": null,
+      "gate": "none",
+      "gate_note": null,
+      "in_capabilities": false,
+      "name": "client.follow",
+      "ordered": false,
+      "owner": "host",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "method": {
+            "description": "The stream to follow on this connection: events.follow, agent.follow, approval.follow or prompt.follow, authorized as that method",
+            "type": "string"
+          },
+          "params": {
+            "description": "The stream's own parameters, as its method describes them"
+          }
+        },
+        "required": [
+          "method"
+        ],
+        "title": "FollowParams",
+        "type": "object"
+      },
+      "reply": "ready",
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "AnyValue"
+      },
+      "scope": "none",
+      "scope_note": null,
+      "stream": false,
+      "summary": "Follow one of the server's streams on this control connection: the stream's header answers the call, then each frame arrives as an event named after the stream. Following a stream again replaces the earlier follow."
+    },
+    {
+      "audience": "anyone",
+      "examples": [
+        {
+          "params": {
+            "method": "events.follow"
+          },
+          "result": {
+            "followed": true
+          }
+        }
+      ],
+      "fallback": null,
+      "gate": "none",
+      "gate_note": null,
+      "in_capabilities": false,
+      "name": "client.unfollow",
+      "ordered": false,
+      "owner": "host",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "method": {
+            "description": "The stream client.follow named",
+            "type": "string"
+          }
+        },
+        "required": [
+          "method"
+        ],
+        "title": "UnfollowParams",
+        "type": "object"
+      },
+      "reply": "inline",
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "followed": {
+            "description": "True when this connection was following the stream",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "followed"
+        ],
+        "title": "Unfollowed",
+        "type": "object"
+      },
+      "scope": "none",
+      "scope_note": null,
+      "stream": false,
+      "summary": "Stop following a stream that client.follow started on this connection."
+    },
+    {
+      "audience": "anyone",
+      "examples": [
+        {
+          "params": {
             "subprotocol": "paneflow.data.terminal.v1",
             "surface_id": 1
           },

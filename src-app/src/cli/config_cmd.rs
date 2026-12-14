@@ -7,7 +7,6 @@ use paneflow_script::{Level, Options, Runtime, Sink};
 use serde_json::{Value, json};
 
 use super::do_cmd::CliBackend;
-use super::router::{self, Endpoints};
 use super::{CliError, EXIT_OK, EXIT_RUNTIME};
 
 #[derive(Subcommand, Debug)]
@@ -44,10 +43,7 @@ pub(super) fn problem_line(problem: &ConfigProblem) -> String {
 }
 
 fn call_worker(method: &str) -> Result<Value, CliError> {
-    let catalog = paneflow_api::catalog().map_err(|error| CliError::runtime(error.to_string()))?;
-    let endpoints = Endpoints::from_environment();
-    let endpoint = router::route(&catalog, &endpoints, method)?;
-    router::send(&catalog, &endpoint, method, json!({}))
+    super::server::call(method, json!({}))
 }
 
 fn decode<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, CliError> {
@@ -121,7 +117,7 @@ fn check(path: Option<PathBuf>) -> Result<i32, CliError> {
     options.serving = true;
     options.memory_limit = Some(paneflow_serve::config_runtime::MEMORY_LIMIT);
     let catalog = paneflow_api::catalog().map_err(|error| CliError::runtime(error.to_string()))?;
-    let backend = Arc::new(CliBackend::new(catalog, Endpoints::from_environment()));
+    let backend = Arc::new(CliBackend::new(catalog));
     let runtime = Runtime::new(backend, options).map_err(CliError::runtime)?;
     let name = path.file_name().map_or_else(
         || path.display().to_string(),

@@ -142,6 +142,7 @@ pub fn start_server() -> (
     }
 
     let (tx, rx) = smol::channel::bounded(IPC_REQUEST_QUEUE_CAPACITY);
+    let _ = PERFORM_QUEUE.set(tx.clone());
     let status = IpcStatus::online();
     let thread_status = status.clone();
 
@@ -1416,6 +1417,41 @@ fn request_grant(request: &Value) -> Option<String> {
         .get(paneflow_ipc_client::GRANT_FIELD)
         .and_then(Value::as_str)
         .map(str::to_string)
+}
+
+static PERFORM_QUEUE: std::sync::OnceLock<smol::channel::Sender<IpcRequest>> =
+    std::sync::OnceLock::new();
+
+#[cfg(test)]
+pub(crate) fn install_perform_queue_for_test(queue: smol::channel::Sender<IpcRequest>) -> bool {
+    PERFORM_QUEUE.set(queue).is_ok()
+}
+
+pub(crate) fn perform_on_window(method: &str, params: Value) -> Result<Value, String> {
+    let queue = PERFORM_QUEUE
+        .get()
+        .ok_or_else(|| "this Paneflow process runs no window".to_string())?;
+    let principal = paneflow_api::Principal::Window;
+    let gates = window_policy().current().gates_for(&principal);
+    let envelope = dispatch_to_gpui(
+        queue,
+        method.to_string(),
+        params,
+        json!(method),
+        Caller {
+            pid: None,
+            principal,
+        },
+        None,
+        gates,
+    );
+    match envelope.get("error") {
+        Some(error) if !error.is_null() => Err(error["message"]
+            .as_str()
+            .unwrap_or("the window refused the action")
+            .to_string()),
+        _ => Ok(envelope.get("result").cloned().unwrap_or(Value::Null)),
+    }
 }
 
 fn dispatch_to_gpui(

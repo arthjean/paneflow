@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
-use paneflow_host::worker_lane::{LaneCaller, LaneError, TeamSplit, WorkerLane};
+use paneflow_host::worker_lane::{FrameSink, LaneCaller, LaneError, TeamSplit, WorkerLane};
 use serde_json::Value;
 
 use crate::layout_authority::ConnectionId;
@@ -133,6 +133,20 @@ impl ControlLane {
 }
 
 impl WorkerLane for ControlLane {
+    fn follow(
+        &self,
+        caller: &LaneCaller<'_>,
+        method: &str,
+        params: Value,
+        sink: FrameSink,
+    ) -> Result<Value, LaneError> {
+        let worker = self.worker()?;
+        let connection = self.connection_of(&worker, caller);
+        let principal = worker.principal_of(connection);
+        crate::control_follow::follow(&worker, method, &params, &principal, sink)
+            .map_err(lane_error)
+    }
+
     fn team_split(&self, split: TeamSplit<'_>) -> Result<u64, LaneError> {
         let worker = self.worker()?;
         let params = paneflow_api::methods::surface::SplitParams {

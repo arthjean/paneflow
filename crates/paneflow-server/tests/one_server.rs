@@ -295,6 +295,8 @@ const CONTROL_ONLY: &[&str] = &[
     "client.perform",
     "client.reply",
     "data.connect",
+    "client.follow",
+    "client.unfollow",
 ];
 
 fn line_outcome(answer: Result<serde_json::Value, String>) -> Result<(), String> {

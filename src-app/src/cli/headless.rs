@@ -9,7 +9,6 @@ pub(super) use paneflow_ipc_client::headless::{
     worker_layout_of,
 };
 
-use super::CLIENT_NAME;
 use crate::agent_launcher::TerminalAgent;
 use crate::ai_types::AgentSession;
 use crate::app::host_agents::{
@@ -27,13 +26,6 @@ const WINDOW_STATUS_FIELDS: [&str; 8] = [
     "waiting_ms",
     "idle_ms",
 ];
-
-pub(super) fn current_worker_layout() -> Option<WorkerLayout> {
-    paneflow_ipc_client::headless::worker_layout(
-        &paneflow_home::serve_endpoint_path_for_current_home()?,
-        CLIENT_NAME,
-    )
-}
 
 fn space_of(surface: &LayoutSurface) -> Option<SpaceId> {
     surface

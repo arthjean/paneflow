@@ -10,6 +10,7 @@
 
 pub mod agent;
 pub mod ai_hook;
+pub mod call_lane;
 pub mod headless;
 pub mod hook_log;
 pub mod host_control;

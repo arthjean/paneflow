@@ -2,8 +2,7 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use paneflow_ipc_client::host_control::{host_endpoint_from, session_id_from, HostControl};
-use paneflow_resume_handoff::LAUNCHER_STEM;
+use paneflow_ipc_client::host_control::{host_endpoint_from, session_id_from};
 use serde_json::{json, Value};
 
 use crate::diagnose::diagnose;
@@ -62,12 +61,14 @@ pub(crate) fn report(attempt: &str, outcome: Outcome<'_>) {
 }
 
 fn relay(endpoint: &Path, params: Value) -> Result<(), String> {
-    let mut control = HostControl::connect_with_deadline(endpoint, LAUNCHER_STEM, REQUEST_DEADLINE)
-        .map_err(|error| error.to_string())?;
-    control
-        .request_with_deadline(METHOD_RESUME_ATTEMPT, params, REQUEST_DEADLINE)
-        .map(|_| ())
-        .map_err(|error| error.to_string())
+    paneflow_ipc_client::call_lane::call_once(
+        endpoint,
+        METHOD_RESUME_ATTEMPT,
+        &params,
+        REQUEST_DEADLINE,
+    )
+    .map(|_| ())
+    .map_err(|error| error.to_string())
 }
 
 #[cfg(test)]

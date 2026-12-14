@@ -1,6 +1,7 @@
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError, sync_channel};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Duration;
 
 use paneflow_host::SessionHost;
@@ -34,6 +35,47 @@ enum FollowEnd {
 pub struct CoreLink {
     frames: Receiver<CoreFrame>,
     wake: SyncSender<CoreFrame>,
+    reader: Arc<Reader>,
+}
+
+#[derive(Default)]
+struct Reader {
+    gone: AtomicBool,
+    following: Mutex<Option<(Weak<SessionHost>, u64)>>,
+}
+
+impl Reader {
+    fn following(&self, host: &Arc<SessionHost>, id: u64) -> bool {
+        *self
+            .following
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some((Arc::downgrade(host), id));
+        !self.gone.load(Ordering::Acquire)
+    }
+
+    fn done(&self) {
+        self.following
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+    }
+}
+
+impl Drop for CoreLink {
+    fn drop(&mut self) {
+        self.reader.gone.store(true, Ordering::Release);
+        let following = self
+            .reader
+            .following
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some((host, id)) = following
+            && let Some(host) = host.upgrade()
+        {
+            host.unsubscribe_agents(id);
+        }
+    }
 }
 
 pub struct CoreWaker(SyncSender<CoreFrame>);
@@ -49,25 +91,30 @@ impl CoreLink {
         match core {
             crate::core::Core::InServer(host) => {
                 let host = Arc::clone(host);
-                Self::spawn(move |tx| follow_in_server(&host, tx))
+                Self::spawn(move |tx, reader| follow_in_server(&host, tx, reader))
             }
             crate::core::Core::Endpoint(endpoint) => {
                 let endpoint = endpoint.clone();
-                Self::spawn(move |tx| follow_once(&endpoint, tx))
+                Self::spawn(move |tx, _| follow_once(&endpoint, tx))
             }
         }
     }
 
     fn spawn(
-        mut follow: impl FnMut(&SyncSender<CoreFrame>) -> FollowEnd + Send + 'static,
+        mut follow: impl FnMut(&SyncSender<CoreFrame>, &Reader) -> FollowEnd + Send + 'static,
     ) -> std::io::Result<Self> {
         let (tx, frames) = sync_channel(FRAME_QUEUE_SLOTS);
         let wake = tx.clone();
+        let reader = Arc::new(Reader::default());
+        let followed = Arc::clone(&reader);
         std::thread::Builder::new()
             .name("paneflow-serve-core".into())
             .spawn(move || {
                 loop {
-                    let (frame, delay) = match follow(&tx) {
+                    if followed.gone.load(Ordering::Acquire) {
+                        return;
+                    }
+                    let (frame, delay) = match follow(&tx, &followed) {
                         FollowEnd::Dropped(reason) => {
                             (CoreFrame::Disconnected(reason), RECONNECT_DELAY)
                         }
@@ -79,7 +126,11 @@ impl CoreLink {
                     std::thread::sleep(delay);
                 }
             })?;
-        Ok(Self { frames, wake })
+        Ok(Self {
+            frames,
+            wake,
+            reader,
+        })
     }
 
     pub fn waker(&self) -> CoreWaker {
@@ -102,8 +153,17 @@ impl CoreLink {
     }
 }
 
-fn follow_in_server(host: &SessionHost, tx: &SyncSender<CoreFrame>) -> FollowEnd {
+fn follow_in_server(
+    host: &Arc<SessionHost>,
+    tx: &SyncSender<CoreFrame>,
+    reader: &Reader,
+) -> FollowEnd {
     let subscription = host.follow_agents();
+    if !reader.following(host, subscription.id) {
+        reader.done();
+        host.unsubscribe_agents(subscription.id);
+        return FollowEnd::Dropped("the worker stopped reading".to_string());
+    }
     let sessions = host
         .agent_snapshot()
         .into_iter()
@@ -120,6 +180,7 @@ fn follow_in_server(host: &SessionHost, tx: &SyncSender<CoreFrame>) -> FollowEnd
             }
         }
     });
+    reader.done();
     host.unsubscribe_agents(subscription.id);
     match ended {
         Ok(()) => FollowEnd::Dropped("the server ended the agent stream".to_string()),
@@ -195,7 +256,7 @@ mod tests {
     fn a_refused_subscription_is_reported_and_retried_only_after_the_refusal_delay() {
         let attempts = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let counted = std::sync::Arc::clone(&attempts);
-        let link = CoreLink::spawn(move |_| {
+        let link = CoreLink::spawn(move |_, _| {
             counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             FollowEnd::Refused("unknown method agent.follow".to_string())
         })
@@ -215,7 +276,7 @@ mod tests {
     fn a_dropped_stream_resubscribes_within_a_second() {
         let attempts = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let counted = std::sync::Arc::clone(&attempts);
-        let link = CoreLink::spawn(move |_| {
+        let link = CoreLink::spawn(move |_, _| {
             counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             FollowEnd::Dropped("the core closed the agent stream".to_string())
         })
@@ -228,6 +289,27 @@ mod tests {
             started.elapsed() < Duration::from_secs(1),
             "{:?}",
             started.elapsed()
+        );
+    }
+
+    #[test]
+    fn dropping_an_in_server_link_ends_its_follower_and_releases_the_host() {
+        let home = tempfile::tempdir().unwrap();
+        let host = SessionHost::open(home.path(), Path::new("core-link-release")).unwrap();
+        let link = CoreLink::follow(&crate::core::Core::InServer(Arc::clone(&host))).unwrap();
+        assert!(matches!(
+            link.wait(Duration::from_secs(30)),
+            Some(CoreFrame::Snapshot(_))
+        ));
+        drop(link);
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while Arc::strong_count(&host) > 1 && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(
+            Arc::strong_count(&host),
+            1,
+            "the follower thread still holds the host after its reader left"
         );
     }
 

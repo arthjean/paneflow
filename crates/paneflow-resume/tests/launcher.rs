@@ -1,7 +1,7 @@
 #![cfg(unix)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -61,32 +61,46 @@ impl MockHost {
 fn serve(stream: Stream, recorded: &Mutex<Vec<Value>>) {
     let mut writer = stream.try_clone().unwrap();
     let mut reader = BufReader::new(stream);
-    let Some(hello) = read_frame(&mut reader) else {
-        return;
-    };
-    reply(&mut writer, &hello, json!({"protocol": 1}));
-    let Some(request) = read_frame(&mut reader) else {
+    let Some(request) = read_call(&mut reader) else {
         return;
     };
     recorded
         .lock()
         .unwrap()
-        .push(json!({"method": request["method"], "params": request["params"]}));
-    reply(&mut writer, &request, json!({}));
+        .push(json!({"method": request["method"], "params": request["payload"]}));
+    let body = json!({"payload": {}}).to_string();
+    let _ = writer.write_all(
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+        .as_bytes(),
+    );
 }
 
-fn read_frame(reader: &mut BufReader<Stream>) -> Option<Value> {
-    let mut line = String::new();
-    reader.read_line(&mut line).ok()?;
-    serde_json::from_str(line.trim()).ok()
-}
-
-fn reply(writer: &mut Stream, request: &Value, result: Value) {
-    let mut frame =
-        serde_json::to_vec(&json!({"jsonrpc": "2.0", "id": request["id"], "result": result}))
-            .unwrap();
-    frame.push(b'\n');
-    let _ = writer.write_all(&frame);
+fn read_call(reader: &mut BufReader<Stream>) -> Option<Value> {
+    let mut request_line = String::new();
+    reader.read_line(&mut request_line).ok()?;
+    if !request_line.starts_with("POST /api/call ") {
+        return None;
+    }
+    let mut length = 0;
+    loop {
+        let mut header = String::new();
+        reader.read_line(&mut header).ok()?;
+        let header = header.trim_end();
+        if header.is_empty() {
+            break;
+        }
+        if let Some((name, value)) = header.split_once(':') {
+            if name.trim().eq_ignore_ascii_case("content-length") {
+                length = value.trim().parse().ok()?;
+            }
+        }
+    }
+    let mut body = vec![0; length];
+    reader.read_exact(&mut body).ok()?;
+    serde_json::from_slice(&body).ok()
 }
 
 fn resume_attempt(outcome: Value) -> Value {

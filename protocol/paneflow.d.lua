@@ -396,6 +396,19 @@ paneflow.agent_prompt.resolve = function(params) end
 ---@return integer? code
 paneflow.client.dispatch_action = function(params) end
 
+---@class paneflow.client.follow.params
+---@field method string The stream to follow on this connection: events.follow, agent.follow, approval.follow or prompt.follow, authorized as that method
+---@field params? any The stream's own parameters, as its method describes them
+
+---@class paneflow.client.follow.result
+
+---Follow one of the server's streams on this control connection: the stream's header answers the call, then each frame arrives as an event named after the stream. Following a stream again replaces the earlier follow.
+---@param params paneflow.client.follow.params
+---@return paneflow.client.follow.result? result
+---@return string? message
+---@return integer? code
+paneflow.client.follow = function(params) end
+
 ---@class paneflow.client.list_actions.params
 
 ---@class paneflow.client.list_actions.result
@@ -437,6 +450,19 @@ paneflow.client.perform = function(params) end
 ---@return string? message
 ---@return integer? code
 paneflow.client.reply = function(params) end
+
+---@class paneflow.client.unfollow.params
+---@field method string The stream client.follow named
+
+---@class paneflow.client.unfollow.result
+---@field followed boolean
+
+---Stop following a stream that client.follow started on this connection.
+---@param params paneflow.client.unfollow.params
+---@return paneflow.client.unfollow.result? result
+---@return string? message
+---@return integer? code
+paneflow.client.unfollow = function(params) end
 
 ---@class paneflow.config
 paneflow.config = {}
@@ -484,6 +510,24 @@ paneflow.config.reload = function(params) end
 ---@return string? message
 ---@return integer? code
 paneflow.config.status = function(params) end
+
+---@class paneflow.data
+paneflow.data = {}
+
+---@class paneflow.data.connect.params
+---@field session? string Session to stream; give this or surface_id
+---@field subprotocol? string Subprotocol the data connection will use, such as paneflow.data.terminal.v1; when set, the ticket works only on a connection that uses it
+---@field surface_id? integer Connection-local surface alias from surface.list
+
+---@class paneflow.data.connect.result
+---@field ticket string
+
+---Get a one-time ticket for a data connection that streams a surface's terminal bytes at /api/data.
+---@param params paneflow.data.connect.params?
+---@return paneflow.data.connect.result? result
+---@return string? message
+---@return integer? code
+paneflow.data.connect = function(params) end
 
 ---@class paneflow.events
 paneflow.events = {}

@@ -112,6 +112,7 @@ impl Bench {
         let (host, server) = self.host.take().unwrap();
         let _ = host.request_shutdown(true);
         server.stop().unwrap();
+        crate::control_link::forget(&self.endpoint);
         wait_for("the old host releasing its state", || {
             (Arc::strong_count(&host) == 1).then_some(())
         });

@@ -342,6 +342,27 @@ impl Registry {
         }
     }
 
+    pub(crate) fn authorize_stream(
+        &self,
+        worker: &Arc<Worker>,
+        method: &str,
+        params: &Value,
+        acting: &Principal,
+    ) -> Result<(Value, Authority), ServeError> {
+        let entry = self
+            .get(method)
+            .ok_or_else(|| ServeError::method_not_found(method))?;
+        if !matches!(entry.serve, Serve::Stream(_)) {
+            return Err(ServeError::invalid_params(format!(
+                "{method} is not a stream; call it instead of following it"
+            )));
+        }
+        let mut authorized = params.clone();
+        let authority = authorize_call(worker, acting, &entry.descriptor, &mut authorized)?;
+        entry.validate(params)?;
+        Ok((authorized, authority))
+    }
+
     #[allow(
         clippy::too_many_arguments,
         reason = "a served request carries its wire, worker, shutdown flag, id, method, params and connection"

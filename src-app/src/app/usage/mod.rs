@@ -198,10 +198,13 @@ fn worker_usage(snapshot: &Value) -> WorkerUsage {
 }
 
 fn read_worker_snapshot() -> Option<WorkerUsage> {
-    let endpoint = paneflow_home::serve_endpoint_path_for_current_home()?;
-    match paneflow_serve::Controller::connect(&endpoint)
-        .and_then(|mut controller| controller.usage_snapshot())
-    {
+    let endpoint = crate::control_link::current_endpoint()?;
+    match crate::control_link::request(
+        &endpoint,
+        paneflow_serve::protocol::METHOD_USAGE_SNAPSHOT,
+        serde_json::json!({}),
+        paneflow_ipc_client::host_control::REQUEST_DEADLINE,
+    ) {
         Ok(snapshot) => Some(worker_usage(&snapshot)),
         Err(error) => {
             log::debug!("paneflow: the worker did not answer the usage snapshot: {error}");
@@ -219,16 +222,19 @@ pub(super) fn day_at(now_ms: u64, utc_offset_secs: i32) -> Date {
 }
 
 fn refresh_worker_usage(entries: &[InventoryEntry]) -> Option<WorkerUsage> {
-    let endpoint = paneflow_home::serve_endpoint_path_for_current_home()?;
+    let endpoint = crate::control_link::current_endpoint()?;
     let params = paneflow_serve::usage::probe::refresh_params(
         entries
             .iter()
             .filter(|entry| !entry.account.api_billing)
             .map(|entry| (entry.account.agent, entry.account.config_dir.as_path())),
     );
-    match paneflow_serve::Controller::connect(&endpoint)
-        .and_then(|mut controller| controller.refresh_usage(params))
-    {
+    match crate::control_link::request(
+        &endpoint,
+        paneflow_serve::protocol::METHOD_USAGE_REFRESH,
+        params,
+        paneflow_ipc_client::host_control::REQUEST_DEADLINE,
+    ) {
         Ok(snapshot) => {
             let usage = worker_usage(&snapshot);
             if usage.plans.is_none() {
@@ -244,16 +250,19 @@ fn refresh_worker_usage(entries: &[InventoryEntry]) -> Option<WorkerUsage> {
 }
 
 fn import_worker_usage(entries: &[InventoryEntry]) -> Option<WorkerUsage> {
-    let endpoint = paneflow_home::serve_endpoint_path_for_current_home()?;
+    let endpoint = crate::control_link::current_endpoint()?;
     let mut params = paneflow_serve::usage::probe::refresh_params(
         entries
             .iter()
             .map(|entry| (entry.account.agent, entry.account.config_dir.as_path())),
     );
     params["force"] = Value::Bool(true);
-    match paneflow_serve::Controller::connect(&endpoint)
-        .and_then(|mut controller| controller.import_usage(params))
-    {
+    match crate::control_link::request(
+        &endpoint,
+        paneflow_serve::protocol::METHOD_USAGE_IMPORT,
+        params,
+        paneflow_ipc_client::host_control::REQUEST_DEADLINE,
+    ) {
         Ok(snapshot) => Some(worker_usage(&snapshot)),
         Err(error) => {
             log::warn!("paneflow: the worker did not start the activity import: {error}");

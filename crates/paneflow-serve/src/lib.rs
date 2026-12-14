@@ -16,6 +16,7 @@ pub mod agent_prompts;
 mod authority;
 pub mod bootstrap;
 pub mod config_runtime;
+pub mod control_follow;
 pub mod control_lane;
 pub mod controller;
 pub mod core;

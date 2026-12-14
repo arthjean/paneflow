@@ -112,7 +112,7 @@ impl HostLinkError {
 }
 
 pub(crate) fn connect(endpoint: &Path) -> Result<HostClient, HostClientError> {
-    HostClient::connect(endpoint, &hello())
+    crate::control_link::client(endpoint, &hello())
 }
 
 pub(crate) fn connect_or_start(target: &HostEndpoint) -> Result<HostClient, HostLinkError> {
@@ -870,8 +870,7 @@ pub(crate) fn stop_session(
     session: &SessionId,
     generation: SessionGeneration,
 ) -> Result<SessionSummary, HostClientError> {
-    HostClient::connect(endpoint, &ClientHello::control(CLIENT_NAME))?
-        .stop(session, Some(generation))
+    connect(endpoint)?.stop(session, Some(generation))
 }
 
 fn window_endpoint() -> Result<PathBuf, String> {
@@ -897,8 +896,8 @@ pub(crate) fn resume_attempt_at(
 }
 
 pub(crate) fn shutdown_host(endpoint: &Path) -> Result<(), HostClientError> {
-    HostClient::connect(endpoint, &ClientHello::control(CLIENT_NAME))?
-        .call("host.shutdown", serde_json::json!({}))?;
+    connect(endpoint)?.call("host.shutdown", serde_json::json!({}))?;
+    crate::control_link::forget(endpoint);
     Ok(())
 }
 
@@ -1044,9 +1043,7 @@ fn stop_sessions_until(
 ) -> StopAllOutcome {
     let mut outcome = StopAllOutcome::default();
     if let Some(endpoint) = host.as_ref() {
-        match HostClient::connect(endpoint, &ClientHello::control(CLIENT_NAME))
-            .and_then(|mut client| client.list(None))
-        {
+        match connect(endpoint).and_then(|mut client| client.list(None)) {
             Ok(sessions) => {
                 for row in sessions {
                     if row.owned
@@ -1178,8 +1175,7 @@ fn remove_stopped_sessions(stopped: &[(PathBuf, SessionId)], deadline: std::time
 
 pub(crate) fn host_is_serving() -> Option<usize> {
     let target = host_endpoint()?;
-    let mut client = match HostClient::connect(&target.endpoint, &ClientHello::control(CLIENT_NAME))
-    {
+    let mut client = match connect(&target.endpoint) {
         Ok(client) => client,
         Err(error) if error.is_endpoint_absent() => return Some(0),
         Err(_) => return None,

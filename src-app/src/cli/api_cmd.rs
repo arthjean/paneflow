@@ -1,29 +1,30 @@
-use clap::{Subcommand, ValueEnum};
-use paneflow_api::{Catalog, Owner};
-use paneflow_ipc_client::host_control::{ControlTarget, HostTransport};
-use paneflow_ipc_client::{IpcClient, IpcTransport};
-use serde_json::{Map, Value, json};
+use clap::Subcommand;
+use paneflow_api::Catalog;
+use serde_json::{Map, Value};
 
-use super::router::{self, Endpoint, Endpoints};
-use super::{CLIENT_NAME, CliError, EXIT_OK};
+use super::{CliError, EXIT_OK};
 
 #[derive(Subcommand, Debug)]
 pub(super) enum ApiCommand {
-    #[command(about = "List every method the running processes serve, with its owner and summary")]
+    #[command(
+        about = "List every method the Paneflow server serves, with its one-line description"
+    )]
     List {
-        #[arg(long, help = "Print the full method descriptors as JSON")]
-        json: bool,
-    },
-    #[command(about = "Show a method's parameters, result fields and an example invocation")]
-    Describe {
-        #[arg(help = "Method name, such as surface.read")]
-        method: String,
-        #[arg(long, help = "Print the descriptor as JSON")]
+        #[arg(long, help = "Print the full method entries of /api/help as JSON")]
         json: bool,
     },
     #[command(
-        about = "Call a method on the process that owns it and print the JSON result",
-        long_about = "Call a method on the process that owns it and print the JSON result.\n\nParameters are `key=value` pairs typed from the method's schema (`lines=50` is an integer, `fenced=true` a boolean), or raw JSON with `--args '{...}'` or `--args @file.json`. Pairs override keys from `--args`."
+        about = "Show a method's arguments, result fields and an example invocation, from /api/help"
+    )]
+    Describe {
+        #[arg(help = "Method name, such as surface.read")]
+        method: String,
+        #[arg(long, help = "Print the method entry as JSON")]
+        json: bool,
+    },
+    #[command(
+        about = "Call a method on the Paneflow server and print the JSON result",
+        long_about = "Call a method on the Paneflow server over its control connection and print the JSON result.\n\nParameters are `key=value` pairs typed from the method's schema (`lines=50` is an integer, `fenced=true` a boolean), or raw JSON with `--args '{...}'` or `--args @file.json`. Pairs override keys from `--args`. A refused call prints its error code and message and exits non-zero."
     )]
     Call {
         #[arg(help = "Method name, such as surface.list")]
@@ -36,13 +37,6 @@ pub(super) enum ApiCommand {
             help = "Raw JSON params object, or @path to read one from a file"
         )]
         args: Option<String>,
-        #[arg(
-            long,
-            value_enum,
-            value_name = "PROCESS",
-            help = "Send the call to this process instead of the method's owner, for a method every process answers such as system.whoami"
-        )]
-        on: Option<Process>,
     },
     #[command(
         about = "Print a Lua language server definition file for paneflow do scripts, from the registry linked into this binary",
@@ -55,97 +49,51 @@ pub(super) enum ApiCommand {
     Docs,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
-pub(crate) enum Process {
-    Window,
-    Worker,
-    Host,
+const HELP_DEADLINE: std::time::Duration = std::time::Duration::from_secs(10);
+
+pub(crate) fn help_document() -> Result<Value, CliError> {
+    help_document_of(super::server::server()?)
 }
 
-enum Source {
-    Window(std::path::PathBuf),
-    Local,
-}
-
-struct Reachable {
-    source: Source,
-    owners: Vec<Owner>,
-}
-
-fn host_answers(endpoint: &std::path::Path) -> Result<(), CliError> {
-    HostTransport::connect(endpoint, CLIENT_NAME)
-        .map(drop)
-        .map_err(|error| CliError::runtime(format!("{error}; start it with `paneflow host start`")))
-}
-
-fn reachable(endpoints: &Endpoints) -> Result<Reachable, CliError> {
-    let worker = router::worker_listens(endpoints);
-    let mut owners = Vec::new();
-    let source = match &endpoints.control {
-        Some(ControlTarget::Controller(socket)) => {
-            owners.push(Owner::Window);
-            if endpoints
-                .host
-                .as_deref()
-                .is_some_and(|endpoint| host_answers(endpoint).is_ok())
-            {
-                owners.push(Owner::Host);
-            }
-            Source::Window(socket.clone())
-        }
-        Some(ControlTarget::Host(endpoint)) => match host_answers(endpoint) {
-            Ok(()) => {
-                owners.push(Owner::Host);
-                Source::Local
-            }
-            Err(_) if worker => Source::Local,
-            Err(error) => return Err(error),
-        },
-        None if worker => Source::Local,
-        None => return Err(router::no_instance()),
-    };
-    if worker {
-        owners.push(Owner::Worker);
+fn help_document_of(server: &super::server::Server) -> Result<Value, CliError> {
+    let endpoint = server.endpoint().to_path_buf();
+    let response =
+        paneflow_wire::client::get(&endpoint, paneflow_api::help::HELP_PATH, HELP_DEADLINE)
+            .map_err(|error| {
+                CliError::runtime(format!(
+                    "the Paneflow server on {} did not serve {}: {error}",
+                    endpoint.display(),
+                    paneflow_api::help::HELP_PATH
+                ))
+            })?;
+    if response.status != 200 {
+        return Err(CliError::runtime(format!(
+            "the Paneflow server answered {} with HTTP {}",
+            paneflow_api::help::HELP_PATH,
+            response.status
+        )));
     }
-    Ok(Reachable { source, owners })
+    response
+        .json()
+        .ok_or_else(|| CliError::runtime(format!("{} is not JSON", paneflow_api::help::HELP_PATH)))
 }
 
-fn descriptions(catalog: &Catalog, source: &Source) -> Result<Vec<Value>, CliError> {
-    match source {
-        Source::Window(socket) => {
-            let described = IpcClient::new(socket.clone())
-                .call("system.describe", json!({}))
-                .map_err(CliError::runtime)?;
-            Ok(described["methods"].as_array().cloned().unwrap_or_default())
-        }
-        Source::Local => Ok(catalog.iter().map(|d| d.describe_from(false)).collect()),
-    }
+fn methods_of(help: &Value) -> Vec<Value> {
+    help["methods"].as_array().cloned().unwrap_or_default()
 }
 
-fn owner_of(description: &Value) -> Option<Owner> {
-    match description["owner"].as_str()? {
-        "window" => Some(Owner::Window),
-        "host" => Some(Owner::Host),
-        "worker" => Some(Owner::Worker),
-        _ => None,
-    }
+pub(crate) fn list_rows() -> Result<Vec<Value>, CliError> {
+    Ok(methods_of(&help_document()?))
 }
 
-fn served(description: &Value, owners: &[Owner]) -> bool {
-    owner_of(description).is_some_and(|owner| owners.contains(&owner))
-        || (description["fallback"] == "host" && owners.contains(&Owner::Host))
+pub(crate) fn running_list_rows() -> Result<Vec<Value>, CliError> {
+    let server = super::server::running_server()
+        .ok_or_else(|| CliError::runtime("no Paneflow server is running for this PANEFLOW_HOME"))?;
+    Ok(methods_of(&help_document_of(server)?))
 }
 
-pub(crate) fn list_rows(catalog: &Catalog, endpoints: &Endpoints) -> Result<Vec<Value>, CliError> {
-    let reachable = reachable(endpoints)?;
-    Ok(descriptions(catalog, &reachable.source)?
-        .into_iter()
-        .filter(|description| served(description, &reachable.owners))
-        .collect())
-}
-
-fn list(catalog: &Catalog, json_output: bool) -> Result<i32, CliError> {
-    let rows = list_rows(catalog, &Endpoints::from_environment())?;
+fn list(json_output: bool) -> Result<i32, CliError> {
+    let rows = list_rows()?;
     if json_output {
         println!(
             "{}",
@@ -160,10 +108,9 @@ fn list(catalog: &Catalog, json_output: bool) -> Result<i32, CliError> {
         .unwrap_or(0);
     for row in rows {
         println!(
-            "{:<width$}  {:<6}  {}",
+            "{:<width$}  {}",
             row["name"].as_str().unwrap_or_default(),
-            row["owner"].as_str().unwrap_or_default(),
-            row["summary"].as_str().unwrap_or_default(),
+            row["description"].as_str().unwrap_or_default(),
         );
     }
     Ok(EXIT_OK)
@@ -291,14 +238,12 @@ fn example_invocation(name: &str, params: &Value) -> String {
 
 fn render_description(description: &Value) -> String {
     let name = description["name"].as_str().unwrap_or_default();
+    let summary = description["description"]
+        .as_str()
+        .or_else(|| description["summary"].as_str())
+        .unwrap_or_default();
     let mut out = format!(
-        "{name}\n  {}\n\n  owner: {}{}   gate: {}   reply: {}\n",
-        description["summary"].as_str().unwrap_or_default(),
-        description["owner"].as_str().unwrap_or_default(),
-        description["fallback"]
-            .as_str()
-            .map(|fallback| format!(" (falls back to the {fallback})"))
-            .unwrap_or_default(),
+        "{name}\n  {summary}\n\n  gate: {}   reply: {}\n",
         description["gate"].as_str().unwrap_or_default(),
         description["reply"].as_str().unwrap_or_default(),
     );
@@ -355,25 +300,15 @@ fn render_description(description: &Value) -> String {
     out
 }
 
-pub(crate) fn describe_value(
-    catalog: &Catalog,
-    endpoints: &Endpoints,
-    method: &str,
-) -> Result<Value, CliError> {
-    let reachable = reachable(endpoints)?;
-    match &reachable.source {
-        Source::Window(socket) => IpcClient::new(socket.clone())
-            .call("system.describe", json!({"method": method}))
-            .map_err(CliError::runtime),
-        Source::Local => Ok(catalog
-            .get(method)
-            .ok_or_else(|| router::unknown_method(method))?
-            .describe_from(false)),
-    }
+pub(crate) fn describe_value(method: &str) -> Result<Value, CliError> {
+    list_rows()?
+        .into_iter()
+        .find(|row| row["name"] == method)
+        .ok_or_else(|| super::router::unknown_method(method))
 }
 
-fn describe(catalog: &Catalog, method: &str, json_output: bool) -> Result<i32, CliError> {
-    let description = describe_value(catalog, &Endpoints::from_environment(), method)?;
+fn describe(method: &str, json_output: bool) -> Result<i32, CliError> {
+    let description = describe_value(method)?;
     if json_output {
         println!(
             "{}",
@@ -481,47 +416,31 @@ pub(super) fn build_params(
 }
 
 pub(crate) fn call_value(
-    catalog: &Catalog,
-    endpoints: &Endpoints,
     method: &str,
     pairs: &[String],
     args: Option<&str>,
-    on: Option<Process>,
 ) -> Result<Value, CliError> {
-    let descriptor = catalog
-        .get(method)
-        .ok_or_else(|| router::unknown_method(method))?;
-    if descriptor.is_stream() {
+    let entry = list_rows()?.into_iter().find(|row| row["name"] == method);
+    if entry.as_ref().is_some_and(|entry| entry["stream"] == true) {
         return Err(CliError::runtime(format!(
-            "{method} is a stream; `paneflow api call` answers one request (use `paneflow watch` or `paneflow sessions --follow`)"
+            "{method} is a stream; `paneflow api call` answers one request (follow it with client.follow, or use `paneflow events` or `paneflow sessions --follow`)"
         )));
     }
-    let schema = descriptor.params_schema();
+    let schema = entry.as_ref().map_or_else(
+        || Value::Object(Map::new()),
+        |entry| entry["params"].clone(),
+    );
     let params = build_params(&schema, pairs, args)?;
-    paneflow_api::schema::validate(&schema, &params)
-        .map_err(|violation| CliError::runtime(violation.message))?;
-    let endpoint: Endpoint = match on {
-        Some(process) => router::route_to(endpoints, process)?,
-        None => router::route(catalog, endpoints, method)?,
-    };
-    router::send(catalog, &endpoint, method, params)
+    if entry.is_some() {
+        paneflow_api::schema::validate(&schema, &params).map_err(|violation| {
+            CliError::runtime(format!("{} (bad_request)", violation.message))
+        })?;
+    }
+    super::server::call(method, params)
 }
 
-fn call(
-    catalog: &Catalog,
-    method: &str,
-    pairs: &[String],
-    args: Option<&str>,
-    on: Option<Process>,
-) -> Result<i32, CliError> {
-    let result = call_value(
-        catalog,
-        &Endpoints::from_environment(),
-        method,
-        pairs,
-        args,
-        on,
-    )?;
+fn call(method: &str, pairs: &[String], args: Option<&str>) -> Result<i32, CliError> {
+    let result = call_value(method, pairs, args)?;
     println!(
         "{}",
         serde_json::to_string_pretty(&result).unwrap_or_default()
@@ -529,18 +448,21 @@ fn call(
     Ok(EXIT_OK)
 }
 
+fn linked_catalog() -> Result<Catalog, CliError> {
+    paneflow_api::catalog().map_err(|error| CliError::runtime(error.to_string()))
+}
+
 pub(super) fn run(command: ApiCommand) -> Result<i32, CliError> {
-    let catalog = paneflow_api::catalog().map_err(|error| CliError::runtime(error.to_string()))?;
     match command {
-        ApiCommand::List { json } => list(&catalog, json),
-        ApiCommand::Describe { method, json } => describe(&catalog, &method, json),
+        ApiCommand::List { json } => list(json),
+        ApiCommand::Describe { method, json } => describe(&method, json),
         ApiCommand::Call {
             method,
             pairs,
             args,
-            on,
-        } => call(&catalog, &method, &pairs, args.as_deref(), on),
+        } => call(&method, &pairs, args.as_deref()),
         ApiCommand::Stubs => {
+            let catalog = linked_catalog()?;
             print!(
                 "{}",
                 paneflow_script::stubs::lua_stubs(&paneflow_api::published_descriptions(&catalog))
@@ -548,6 +470,7 @@ pub(super) fn run(command: ApiCommand) -> Result<i32, CliError> {
             Ok(EXIT_OK)
         }
         ApiCommand::Docs => {
+            let catalog = linked_catalog()?;
             print!(
                 "{}",
                 paneflow_script::stubs::markdown_reference(&paneflow_api::published_descriptions(
@@ -562,6 +485,7 @@ pub(super) fn run(command: ApiCommand) -> Result<i32, CliError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     fn schema_of(method: &str) -> Value {
         paneflow_api::catalog()

@@ -99,6 +99,7 @@ pub struct OutputEnd {
 enum Transport {
     Wire(Wire),
     InProcess(Box<crate::server::in_process::InProcess>),
+    Control(paneflow_wire::link::Link),
 }
 
 pub struct HostClient {
@@ -124,6 +125,20 @@ impl HostClient {
                     source,
                 })?;
         Self::greet(Transport::Wire(wire), hello, handshake_deadline)
+    }
+
+    pub fn over_control(
+        link: paneflow_wire::link::Link,
+        hello: &ClientHello,
+    ) -> Result<Self, HostClientError> {
+        match Self::greet(Transport::Control(link), hello, REQUEST_DEADLINE) {
+            Err(HostClientError::Rpc { code, message, .. })
+                if code == protocol::ERR_INVALID_PARAMS =>
+            {
+                Err(HostClientError::Incompatible(message))
+            }
+            greeted => greeted,
+        }
     }
 
     pub fn in_process(
@@ -226,6 +241,11 @@ impl HostClient {
         self.next_id += 1;
         let wire = match &mut self.transport {
             Transport::InProcess(caller) => return result_or_error(caller.call(method, params)),
+            Transport::Control(link) => {
+                return link
+                    .call(method, params, deadline)
+                    .map_err(|error| control_error(link.endpoint(), error));
+            }
             Transport::Wire(wire) => wire,
         };
         wire.write_json(&request(id, method, params))?;
@@ -684,6 +704,53 @@ fn expect_id(value: &Value, id: u64) -> Result<(), HostClientError> {
             "response id {other:?} does not match request {id}"
         ))),
     }
+}
+
+fn legacy_code(error: &paneflow_wire::link::LinkError) -> i64 {
+    let by_reason = match error.reason() {
+        Some("busy") => Some(protocol::ERR_BUSY),
+        Some("generation_mismatch") => Some(protocol::ERR_GENERATION_MISMATCH),
+        Some("session_not_live") => Some(protocol::ERR_SESSION_NOT_LIVE),
+        Some("session_live") => Some(protocol::ERR_SESSION_LIVE),
+        Some("launch_pending") => Some(protocol::ERR_LAUNCH_PENDING),
+        Some("ownership_unresolved") => Some(protocol::ERR_OWNERSHIP_UNRESOLVED),
+        Some("shutting_down") => Some(protocol::ERR_SHUTTING_DOWN),
+        Some("output_evicted") => Some(protocol::ERR_OUTPUT_EVICTED),
+        _ => None,
+    };
+    by_reason.unwrap_or(match error.code.as_str() {
+        "session_not_found" => protocol::ERR_SESSION_NOT_FOUND,
+        "method_not_found" => protocol::ERR_METHOD_NOT_FOUND,
+        "bad_request" => protocol::ERR_INVALID_PARAMS,
+        "refused" => paneflow_api::principal::ERR_PRINCIPAL_REFUSED,
+        "client_unavailable" => protocol::ERR_NO_CONTROLLER,
+        "not_found" => crate::worker_lane::ERR_NOT_FOUND,
+        "not_supported" => crate::worker_lane::ERR_STREAM_ON_CONTROL,
+        "too_large" => protocol::ERR_FRAME_TOO_LARGE,
+        "timeout" => protocol::ERR_DEADLINE,
+        _ => protocol::ERR_INTERNAL,
+    })
+}
+
+fn control_error(endpoint: &Path, error: paneflow_wire::link::LinkError) -> HostClientError {
+    if !error.is_transport() {
+        return HostClientError::Rpc {
+            code: legacy_code(&error),
+            message: error.message,
+            data: error.data,
+        };
+    }
+    let kind = match error.code.as_str() {
+        paneflow_wire::link::TIMED_OUT => io::ErrorKind::TimedOut,
+        paneflow_wire::link::UNREACHABLE => {
+            return HostClientError::Unreachable {
+                endpoint: endpoint.display().to_string(),
+                source: io::Error::new(io::ErrorKind::NotFound, error.message),
+            };
+        }
+        _ => io::ErrorKind::ConnectionReset,
+    };
+    HostClientError::Io(io::Error::new(kind, error.message))
 }
 
 fn result_or_error(value: Value) -> Result<Value, HostClientError> {

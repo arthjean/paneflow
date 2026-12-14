@@ -3,7 +3,6 @@ use paneflow_api::grants::{GrantOrigin, GrantSet, PaneGrant};
 use paneflow_api::methods::grant::Revoked;
 use serde_json::{Value, json};
 
-use super::router::{self, Endpoints};
 use super::{CliError, EXIT_OK};
 
 #[derive(Subcommand, Debug)]
@@ -32,10 +31,7 @@ pub enum GrantsCommand {
 }
 
 fn call_worker(method: &str, params: Value) -> Result<Value, CliError> {
-    let catalog = paneflow_api::catalog().map_err(|error| CliError::runtime(error.to_string()))?;
-    let endpoints = Endpoints::from_environment();
-    let endpoint = router::route(&catalog, &endpoints, method)?;
-    router::send(&catalog, &endpoint, method, params)
+    super::server::call(method, params)
 }
 
 fn decode<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, CliError> {
