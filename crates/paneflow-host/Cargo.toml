@@ -31,6 +31,7 @@ paneflow-config.workspace = true
 paneflow-home.workspace = true
 paneflow-ipc-client.workspace = true
 paneflow-peer.workspace = true
+paneflow-wire.workspace = true
 paneflow-program-resume = { path = "../paneflow-program-resume" }
 paneflow-resume-handoff.workspace = true
 paneflow-terminal-ghostty = { path = "../paneflow-terminal-ghostty", features = ["native"] }

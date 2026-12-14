@@ -1,0 +1,382 @@
+use std::io;
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use interprocess::local_socket::Stream;
+#[cfg(windows)]
+use interprocess::os::windows::named_pipe::{DuplexPipeStream, pipe_mode};
+
+const READ_CHUNK: usize = 64 * 1024;
+const SHORTEST_WAIT: Duration = Duration::from_millis(1);
+
+#[cfg(windows)]
+enum Pipe {
+    Accepted(Stream),
+    Connected(DuplexPipeStream<pipe_mode::Bytes>),
+}
+
+#[cfg(windows)]
+impl Pipe {
+    fn get(&self) -> &DuplexPipeStream<pipe_mode::Bytes> {
+        match self {
+            Self::Accepted(Stream::NamedPipe(stream)) => stream.inner(),
+            Self::Connected(stream) => stream,
+        }
+    }
+}
+
+struct Shared {
+    broken: AtomicBool,
+    #[cfg(windows)]
+    pipe: Pipe,
+    #[cfg(not(windows))]
+    socket: Stream,
+}
+
+impl Shared {
+    fn break_off(&self) {
+        if self.broken.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::io::{AsHandle, AsRawHandle};
+            let handle = self.pipe.get().as_handle().as_raw_handle();
+            unsafe {
+                windows_sys::Win32::System::IO::CancelIoEx(handle, std::ptr::null());
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            use std::os::fd::{AsFd, AsRawFd};
+            let Stream::UdSocket(socket) = &self.socket;
+            unsafe {
+                libc::shutdown(socket.as_fd().as_raw_fd(), libc::SHUT_RDWR);
+            }
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct Peer(Arc<Shared>);
+
+impl Peer {
+    #[cfg(windows)]
+    pub fn pipe_handle(&self) -> std::os::windows::io::BorrowedHandle<'_> {
+        use std::os::windows::io::AsHandle;
+        self.0.pipe.get().as_handle()
+    }
+
+    #[cfg(not(windows))]
+    pub fn socket_fd(&self) -> std::os::fd::BorrowedFd<'_> {
+        use std::os::fd::AsFd;
+        let Stream::UdSocket(socket) = &self.0.socket;
+        socket.as_fd()
+    }
+
+    pub fn break_off(&self) {
+        self.0.break_off();
+    }
+
+    pub fn is_broken(&self) -> bool {
+        self.0.broken.load(Ordering::Acquire)
+    }
+}
+
+pub struct RecvHalf {
+    shared: Arc<Shared>,
+    pending: Vec<u8>,
+    #[cfg(not(windows))]
+    socket: Stream,
+}
+
+pub struct SendHalf {
+    shared: Arc<Shared>,
+    #[cfg(not(windows))]
+    socket: Stream,
+}
+
+pub struct Duplex {
+    recv: RecvHalf,
+    send: SendHalf,
+}
+
+fn timed_out() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::TimedOut,
+        "the paneflow endpoint did not answer in time",
+    )
+}
+
+fn broken_off() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::BrokenPipe,
+        "the connection was closed by its other half",
+    )
+}
+
+pub fn is_timeout(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+    )
+}
+
+impl Duplex {
+    pub fn accepted(stream: Stream, consumed: Vec<u8>) -> io::Result<Self> {
+        #[cfg(windows)]
+        {
+            let shared = Arc::new(Shared {
+                broken: AtomicBool::new(false),
+                pipe: Pipe::Accepted(stream),
+            });
+            Ok(Self::from_shared(shared, consumed))
+        }
+        #[cfg(not(windows))]
+        {
+            use interprocess::TryClone;
+            let recv = stream.try_clone()?;
+            let send = stream.try_clone()?;
+            let shared = Arc::new(Shared {
+                broken: AtomicBool::new(false),
+                socket: stream,
+            });
+            Ok(Self {
+                recv: RecvHalf {
+                    shared: Arc::clone(&shared),
+                    pending: consumed,
+                    socket: recv,
+                },
+                send: SendHalf {
+                    shared,
+                    socket: send,
+                },
+            })
+        }
+    }
+
+    #[cfg(windows)]
+    fn from_shared(shared: Arc<Shared>, consumed: Vec<u8>) -> Self {
+        Self {
+            recv: RecvHalf {
+                shared: Arc::clone(&shared),
+                pending: consumed,
+            },
+            send: SendHalf { shared },
+        }
+    }
+
+    pub fn connect(endpoint: &Path, timeout: Duration) -> io::Result<Self> {
+        #[cfg(windows)]
+        {
+            use interprocess::ConnectWaitMode;
+            let pipe = DuplexPipeStream::<pipe_mode::Bytes>::connect_by_path_with_wait_mode(
+                endpoint.as_os_str(),
+                ConnectWaitMode::Timeout(timeout),
+            )?;
+            let shared = Arc::new(Shared {
+                broken: AtomicBool::new(false),
+                pipe: Pipe::Connected(pipe),
+            });
+            Ok(Self::from_shared(shared, Vec::new()))
+        }
+        #[cfg(not(windows))]
+        {
+            Self::accepted(
+                paneflow_ipc_client::connect_with_timeout(endpoint, timeout)?,
+                Vec::new(),
+            )
+        }
+    }
+
+    pub fn peer(&self) -> Peer {
+        Peer(Arc::clone(&self.send.shared))
+    }
+
+    pub fn split(self) -> (RecvHalf, SendHalf) {
+        (self.recv, self.send)
+    }
+
+    pub fn recv_half(&mut self) -> &mut RecvHalf {
+        &mut self.recv
+    }
+
+    pub fn send_half(&mut self) -> &mut SendHalf {
+        &mut self.send
+    }
+}
+
+impl RecvHalf {
+    pub fn peer(&self) -> Peer {
+        Peer(Arc::clone(&self.shared))
+    }
+
+    pub fn unread(&mut self, mut bytes: Vec<u8>) {
+        bytes.extend_from_slice(&self.pending);
+        self.pending = bytes;
+    }
+
+    pub fn discard(&mut self, deadline: Instant, max_bytes: usize) {
+        self.pending.clear();
+        let mut scratch = vec![0u8; READ_CHUNK];
+        let mut discarded = 0usize;
+        while discarded < max_bytes {
+            match self.recv(&mut scratch, deadline) {
+                Ok(0) => return,
+                Ok(read) => discarded += read,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(_) => return,
+            }
+        }
+    }
+
+    pub fn recv(&mut self, buffer: &mut [u8], deadline: Instant) -> io::Result<usize> {
+        if !self.pending.is_empty() {
+            let taken = self.pending.len().min(buffer.len());
+            buffer[..taken].copy_from_slice(&self.pending[..taken]);
+            self.pending.drain(..taken);
+            return Ok(taken);
+        }
+        if self.shared.broken.load(Ordering::Acquire) {
+            return Ok(0);
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(timed_out());
+        }
+        let outcome = self.recv_raw(buffer, remaining.max(SHORTEST_WAIT));
+        match &outcome {
+            Ok(0) => self.shared.break_off(),
+            Err(error) if !is_timeout(error) && error.kind() != io::ErrorKind::Interrupted => {
+                if self.shared.broken.load(Ordering::Acquire) {
+                    return Ok(0);
+                }
+                self.shared.break_off();
+            }
+            _ => {}
+        }
+        outcome
+    }
+
+    #[cfg(windows)]
+    fn recv_raw(&mut self, buffer: &mut [u8], timeout: Duration) -> io::Result<usize> {
+        let wanted = buffer.len().min(READ_CHUNK);
+        paneflow_ipc_client::windows_pipe::read_some(
+            self.shared.pipe.get(),
+            &mut buffer[..wanted],
+            timeout,
+        )
+    }
+
+    #[cfg(not(windows))]
+    fn recv_raw(&mut self, buffer: &mut [u8], timeout: Duration) -> io::Result<usize> {
+        use interprocess::local_socket::traits::Stream as _;
+        use std::io::Read;
+        let wanted = buffer.len().min(READ_CHUNK);
+        let Stream::UdSocket(socket) = &self.socket;
+        let _ = socket.set_recv_timeout(Some(timeout));
+        (&self.socket).read(&mut buffer[..wanted])
+    }
+}
+
+impl SendHalf {
+    pub fn peer(&self) -> Peer {
+        Peer(Arc::clone(&self.shared))
+    }
+
+    pub fn send_all(&mut self, payload: &[u8], timeout: Duration) -> io::Result<()> {
+        if self.shared.broken.load(Ordering::Acquire) {
+            return Err(broken_off());
+        }
+        self.send_raw(payload, timeout.max(SHORTEST_WAIT))
+    }
+
+    #[cfg(windows)]
+    fn send_raw(&mut self, payload: &[u8], timeout: Duration) -> io::Result<()> {
+        let pipe = self.shared.pipe.get();
+        paneflow_ipc_client::windows_pipe::write_all(pipe, payload, timeout)?;
+        pipe.mark_dirty();
+        Ok(())
+    }
+
+    #[cfg(not(windows))]
+    fn send_raw(&mut self, payload: &[u8], timeout: Duration) -> io::Result<()> {
+        use interprocess::local_socket::traits::Stream as _;
+        use std::io::Write;
+        let Stream::UdSocket(socket) = &self.socket;
+        let _ = socket.set_send_timeout(Some(timeout));
+        (&self.socket).write_all(payload)?;
+        (&self.socket).flush()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Opening {
+    Http,
+    Line,
+    Closed,
+}
+
+pub struct Sniffed {
+    pub opening: Opening,
+    pub consumed: Vec<u8>,
+}
+
+pub fn opening_of(first: u8) -> Opening {
+    if first.is_ascii_uppercase() {
+        Opening::Http
+    } else {
+        Opening::Line
+    }
+}
+
+#[cfg(windows)]
+pub fn sniff(stream: &Stream, timeout: Duration) -> io::Result<Sniffed> {
+    let Stream::NamedPipe(pipe) = stream;
+    let mut buffer = vec![0u8; 4096];
+    let read = loop {
+        match paneflow_ipc_client::windows_pipe::read_some(pipe.inner(), &mut buffer, timeout) {
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            other => break other?,
+        }
+    };
+    buffer.truncate(read);
+    let opening = buffer
+        .first()
+        .map_or(Opening::Closed, |first| opening_of(*first));
+    Ok(Sniffed {
+        opening,
+        consumed: buffer,
+    })
+}
+
+#[cfg(not(windows))]
+pub fn sniff(stream: &Stream, timeout: Duration) -> io::Result<Sniffed> {
+    use interprocess::local_socket::traits::Stream as _;
+    use std::os::fd::{AsFd, AsRawFd};
+    let Stream::UdSocket(socket) = stream;
+    socket.set_recv_timeout(Some(timeout.max(SHORTEST_WAIT)))?;
+    let fd = socket.as_fd().as_raw_fd();
+    let mut first = 0u8;
+    loop {
+        let peeked =
+            unsafe { libc::recv(fd, std::ptr::addr_of_mut!(first).cast(), 1, libc::MSG_PEEK) };
+        if peeked >= 0 {
+            let opening = if peeked == 0 {
+                Opening::Closed
+            } else {
+                opening_of(first)
+            };
+            return Ok(Sniffed {
+                opening,
+                consumed: Vec::new(),
+            });
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
+}

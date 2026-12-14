@@ -1,0 +1,44 @@
+[package]
+name = "paneflow-wire"
+version.workspace = true
+edition = "2024"
+rust-version.workspace = true
+license.workspace = true
+description = "Paneflow's public protocol: the HTTP front door, the control WebSocket and the one-shot call lane over the local endpoint"
+publish = false
+
+[dependencies]
+base64 = "0.22"
+getrandom = "0.4.3"
+httparse = "1.10"
+interprocess.workspace = true
+log.workspace = true
+paneflow-api.workspace = true
+paneflow-ipc-client.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tungstenite = "0.29"
+uuid.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_System_IO",
+] }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_System_IO",
+] }
+
+[lints]
+workspace = true

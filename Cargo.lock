@@ -1390,6 +1390,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "data-encoding"
+version = "2.11.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4583a4551df46e2792f82ceeac45e850d2e2d5debba0b91f102385cda5b11f06"
+
+[[package]]
 name = "data-url"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4680,6 +4686,7 @@ dependencies = [
  "paneflow-program-resume",
  "paneflow-resume-handoff",
  "paneflow-terminal-ghostty",
+ "paneflow-wire",
  "portable-pty",
  "serde",
  "serde_json",
@@ -4914,6 +4921,26 @@ dependencies = [
  "anyhow",
  "wayland-client",
  "wayland-protocols-wlr",
+]
+
+[[package]]
+name = "paneflow-wire"
+version = "0.20.0"
+dependencies = [
+ "base64 0.22.1",
+ "getrandom 0.4.3",
+ "httparse",
+ "interprocess",
+ "libc",
+ "log",
+ "paneflow-api",
+ "paneflow-ipc-client",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tungstenite",
+ "uuid",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -6288,6 +6315,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "sha1"
+version = "0.10.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a978451301f4db1d02937a4ab3ccce137717b81826e79b7d49ffe3244a13c3b8"
+dependencies = [
+ "cfg-if",
+ "cpufeatures 0.2.17",
+ "digest 0.10.7",
+]
+
+[[package]]
 name = "sha1_smol"
 version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7305,6 +7343,22 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d2df906b07856748fa3f6e0ad0cbaa047052d4a7dd609e231c4f72cee8c36f31"
 dependencies = [
  "core_maths",
+]
+
+[[package]]
+name = "tungstenite"
+version = "0.29.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6c01152af293afb9c7c2a57e4b559c5620b421f6d133261c60dd2d0cdb38e6b8"
+dependencies = [
+ "bytes",
+ "data-encoding",
+ "http",
+ "httparse",
+ "log",
+ "rand 0.9.5",
+ "sha1",
+ "thiserror 2.0.20",
 ]
 
 [[package]]

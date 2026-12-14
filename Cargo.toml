@@ -32,6 +32,7 @@ members = [
     "crates/paneflow-terminal-ghostty",
     "crates/paneflow-textdiff",
     "crates/paneflow-wayland-inject",
+    "crates/paneflow-wire",
     "src-app",
 ]
 # Scope bare `cargo run` / `cargo build` / `cargo test` to the desktop app.
@@ -102,6 +103,7 @@ paneflow-script = { path = "crates/paneflow-script" }
 paneflow-scroll = { path = "crates/paneflow-scroll" }
 paneflow-telemetry = { path = "crates/paneflow-telemetry" }
 paneflow-textdiff = { path = "crates/paneflow-textdiff" }
+paneflow-wire = { path = "crates/paneflow-wire" }
 
 # Workspace-wide clippy lint policy (US-007). Mirrors the mandatory
 # cherry-picked restriction set. `warn` is preferred over `deny`

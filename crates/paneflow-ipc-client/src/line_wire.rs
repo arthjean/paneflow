@@ -106,6 +106,25 @@ impl Wire {
         self.max_write = max_write.max(self.max_frame);
     }
 
+    pub fn with_pending(stream: Stream, max_frame: usize, consumed: Vec<u8>) -> io::Result<Self> {
+        #[cfg(windows)]
+        {
+            let mut wire = Self::new(stream, max_frame)?;
+            wire.pending = consumed;
+            Ok(wire)
+        }
+        #[cfg(not(windows))]
+        {
+            if !consumed.is_empty() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "a Unix socket is sniffed by peeking, so nothing can have been consumed",
+                ));
+            }
+            Self::new(stream, max_frame)
+        }
+    }
+
     pub fn new(stream: Stream, max_frame: usize) -> io::Result<Self> {
         #[cfg(windows)]
         {

@@ -37,6 +37,9 @@ use paneflow_api::methods::host::PeerClassifyParams;
 use paneflow_api::{Decision, Principal, Refusal, Scope, ScopeRule};
 use paneflow_ipc_client::line_wire::{LineRead, Wire};
 use paneflow_peer::{Membership, PeerRead};
+use paneflow_wire::Opening;
+
+mod api_lane;
 
 const METHOD_WHOAMI: &str =
     <paneflow_api::methods::system::WhoAmI as paneflow_api::Method>::SPEC.name;
@@ -200,9 +203,28 @@ pub fn bind_with_sddl(endpoint: &Path, label: &str, sddl: &str) -> io::Result<Li
     let listener = ListenerOptions::new()
         .name(name)
         .security_descriptor(descriptor)
-        .create_sync()?;
+        .create_sync()
+        .map_err(|error| held_pipe(endpoint, error))?;
     log::info!("{label}: listening on {}", endpoint.display());
     Ok(listener)
+}
+
+#[cfg(windows)]
+fn held_pipe(endpoint: &Path, error: io::Error) -> io::Error {
+    if error.raw_os_error() == Some(windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED as i32) {
+        io::Error::new(
+            io::ErrorKind::AddrInUse,
+            format!(
+                "{} is already held by another process; it is left untouched",
+                endpoint.display()
+            ),
+        )
+    } else {
+        io::Error::new(
+            error.kind(),
+            format!("cannot serve {}: {error}", endpoint.display()),
+        )
+    }
 }
 
 #[cfg(unix)]
@@ -336,6 +358,7 @@ fn serve_connections(
     if shutdown.load(Ordering::Acquire) {
         return;
     }
+    let front_door = api_lane::front_door(Arc::clone(&host));
     for connection in listener.incoming() {
         if shutdown.load(Ordering::Acquire) {
             break;
@@ -353,13 +376,38 @@ fn serve_connections(
         };
         let host = Arc::clone(&host);
         let shutdown = Arc::clone(&shutdown);
+        let front_door = front_door.clone();
         let spawned = std::thread::Builder::new()
             .name("paneflow-host-conn".into())
             .spawn(move || {
                 let _guard = guard;
-                match Wire::new(stream, protocol::MAX_CONTROL_FRAME_BYTES) {
-                    Ok(wire) => handle_connection(wire, host, shutdown, None),
-                    Err(error) => log::debug!("paneflow-host: connection setup failed: {error}"),
+                let sniffed = match paneflow_wire::sniff(&stream, HANDSHAKE_DEADLINE) {
+                    Ok(sniffed) => sniffed,
+                    Err(error) => {
+                        log::debug!("paneflow-host: connection setup failed: {error}");
+                        return;
+                    }
+                };
+                match sniffed.opening {
+                    Opening::Closed => {}
+                    Opening::Http => {
+                        match paneflow_wire::Duplex::accepted(stream, sniffed.consumed) {
+                            Ok(duplex) => front_door.serve(duplex),
+                            Err(error) => {
+                                log::debug!("paneflow-host: API connection setup failed: {error}");
+                            }
+                        }
+                    }
+                    Opening::Line => match Wire::with_pending(
+                        stream,
+                        protocol::MAX_CONTROL_FRAME_BYTES,
+                        sniffed.consumed,
+                    ) {
+                        Ok(wire) => handle_connection(wire, host, shutdown, None),
+                        Err(error) => {
+                            log::debug!("paneflow-host: connection setup failed: {error}");
+                        }
+                    },
                 }
             });
         if let Err(error) = spawned {
@@ -474,7 +522,7 @@ fn handle_connection(
     let mut principal = Principal::Unverified {
         reason: "no request has been read yet".into(),
     };
-    let mut aliases = ConnectionAliases::default();
+    let aliases = std::sync::Mutex::new(ConnectionAliases::default());
     loop {
         if shutdown.load(Ordering::Acquire) {
             return;
@@ -763,36 +811,16 @@ fn handle_connection(
                 }
             }
             _ => {
-                let envelope = match crate::control::authorize_session_write(
+                let envelope = match answer_request(
                     &host,
+                    &aliases,
                     permissions,
-                    method,
-                    &params,
+                    (&id, method, &params),
+                    typed_input,
+                    &client,
                 ) {
-                    Err(error) => control_error_to_envelope(&id, error),
-                    Ok(()) => {
-                        let answered = crate::control::dispatch(
-                            &host,
-                            &mut aliases,
-                            permissions,
-                            method,
-                            &params,
-                            now_ms(),
-                        );
-                        match answered {
-                            Some(Ok(result)) => result_envelope(&id, result),
-                            Some(Err(error)) => control_error_to_envelope(&id, error),
-                            None => match dispatch(&host, method, &params, typed_input) {
-                                Ok(result) => {
-                                    if method == "session.input" && !typed_input {
-                                        audit_control_input(&client, &params, &result);
-                                    }
-                                    fit_control_frame(&id, result_envelope(&id, result))
-                                }
-                                Err(error) => error_to_envelope(&id, error),
-                            },
-                        }
-                    }
+                    Ok(result) => fit_control_frame(&id, result_envelope(&id, result)),
+                    Err(envelope) => envelope,
                 };
                 #[cfg(test)]
                 if method == "session.input" && drops_the_connection_after_this_input(&params) {
@@ -807,6 +835,37 @@ fn handle_connection(
         if matches!(flow, Flow::Close) {
             return;
         }
+    }
+}
+
+fn answer_request(
+    host: &SessionHost,
+    aliases: &std::sync::Mutex<ConnectionAliases>,
+    permissions: crate::control::ControlPermissions,
+    (id, method, params): (&Value, &str, &Value),
+    typed_input: bool,
+    client: &str,
+) -> Result<Value, Value> {
+    crate::control::authorize_session_write(host, permissions, method, params)
+        .map_err(|error| control_error_to_envelope(id, error))?;
+    let answered = {
+        let mut aliases = aliases
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        crate::control::dispatch(host, &mut aliases, permissions, method, params, now_ms())
+    };
+    match answered {
+        Some(Ok(result)) => Ok(result),
+        Some(Err(error)) => Err(control_error_to_envelope(id, error)),
+        None => match dispatch(host, method, params, typed_input) {
+            Ok(result) => {
+                if method == "session.input" && !typed_input {
+                    audit_control_input(client, params, &result);
+                }
+                Ok(result)
+            }
+            Err(error) => Err(error_to_envelope(id, error)),
+        },
     }
 }
 
@@ -1055,8 +1114,16 @@ pub(crate) fn authorize_request(
 
 fn classify_connection(host: &SessionHost, wire: &Wire, hello: &ClientHello) -> Principal {
     let started = std::time::Instant::now();
-    let read = crate::peer::read_wire_peer(wire);
-    let membership = match &read {
+    classify_read(host, &crate::peer::read_wire_peer(wire), hello, started)
+}
+
+fn classify_read(
+    host: &SessionHost,
+    read: &PeerRead,
+    hello: &ClientHello,
+    started: std::time::Instant,
+) -> Principal {
+    let membership = match read {
         PeerRead::Identified(identity) => host.classify_peer(identity.pid(), identity.started_at()),
         PeerRead::Unverified { reason } => Membership::Unverified {
             reason: reason.clone(),
@@ -1066,7 +1133,7 @@ fn classify_connection(host: &SessionHost, wire: &Wire, hello: &ClientHello) -> 
         crate::peer::host_principal(membership, hello, host.genuine_callers(), read.identity());
     crate::peer::log_classification(
         "host",
-        &read,
+        read,
         &principal,
         ClassifiedBy::Local,
         started.elapsed(),
@@ -5037,6 +5104,200 @@ mod tests {
         assert!(
             listed <= crate::host::INACTIVE_ROWS_PER_WORKSPACE as u64,
             "{listed} rows"
+        );
+        server.stop().unwrap();
+    }
+
+    fn control_hello() -> Value {
+        paneflow_wire::client::hello(1, 1, None)
+    }
+
+    fn open_control(endpoint: &Path) -> paneflow_wire::client::Control {
+        match paneflow_wire::client::Control::open(endpoint, &control_hello(), WRITE_DEADLINE)
+            .unwrap()
+        {
+            paneflow_wire::client::Opened::Welcome(control) => *control,
+            _ => panic!("the host endpoint did not welcome a control client"),
+        }
+    }
+
+    #[test]
+    fn the_host_endpoint_serves_the_line_protocol_and_both_api_lanes_side_by_side() {
+        let (_home, _host, server) = start();
+        let mut line = HostClient::connect(
+            server.endpoint(),
+            &ClientHello::control("paneflow-host-test"),
+        )
+        .unwrap();
+        let on_line = line.call(METHOD_WHOAMI, json!({})).unwrap();
+
+        let mut control = open_control(server.endpoint());
+        assert_eq!(control.welcome["protocol"], "paneflow.control.v1");
+        let on_control = control.call(METHOD_WHOAMI, json!({})).unwrap();
+        assert_eq!(on_control["payload"], on_line);
+        let status = control.call("host.status", json!({})).unwrap();
+        assert!(
+            status["payload"]["resources"].is_object(),
+            "host.status answered {status}"
+        );
+
+        let on_call = paneflow_wire::client::call_once(
+            server.endpoint(),
+            &json!({"api_revision": 1, "method": METHOD_WHOAMI, "payload": {}}),
+            WRITE_DEADLINE,
+        )
+        .unwrap();
+        assert_eq!(on_call.status, 200);
+        assert_eq!(on_call.json().unwrap()["payload"], on_line);
+
+        let after = line.call(METHOD_WHOAMI, json!({})).unwrap();
+        assert_eq!(after, on_line, "the line client still works beside the API");
+        server.stop().unwrap();
+    }
+
+    #[test]
+    fn a_call_the_line_protocol_refuses_is_refused_the_same_way_on_both_api_lanes() {
+        let (_home, _host, server) = start();
+        let mut params = shell_create_params();
+        params["resume"] = json!({"program": "claude", "args": []});
+        let mut line = HostClient::connect(
+            server.endpoint(),
+            &ClientHello::control("paneflow-host-test"),
+        )
+        .unwrap();
+        let Err(HostClientError::Rpc { message, .. }) = line.call("session.create", params.clone())
+        else {
+            panic!("an outside caller created a session with resume on the line protocol");
+        };
+
+        let mut control = open_control(server.endpoint());
+        let on_control = control.call("session.create", params.clone()).unwrap();
+        assert_eq!(on_control["error"]["message"], message.as_str());
+        let on_call = paneflow_wire::client::call_once(
+            server.endpoint(),
+            &json!({"api_revision": 1, "method": "session.create", "payload": params}),
+            WRITE_DEADLINE,
+        )
+        .unwrap();
+        let body = on_call.json().unwrap();
+        assert_eq!(body["error"], on_control["error"]);
+        assert_eq!(
+            u64::from(on_call.status),
+            body["error"]["status"].as_u64().unwrap()
+        );
+        server.stop().unwrap();
+    }
+
+    #[test]
+    fn a_second_server_on_a_held_endpoint_refuses_to_start_and_names_it() {
+        let (_home, _host, server) = start();
+        let refused = bind_owner_only(server.endpoint(), "paneflow-host")
+            .expect_err("a held endpoint is refused");
+        assert_eq!(refused.kind(), io::ErrorKind::AddrInUse, "{refused}");
+        assert!(
+            refused
+                .to_string()
+                .contains(&server.endpoint().display().to_string()),
+            "{refused}"
+        );
+        server.stop().unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_served_named_pipe_grants_access_to_its_owner_only() {
+        use interprocess::os::windows::named_pipe::{DuplexPipeStream, pipe_mode};
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Foundation::LocalFree;
+        use windows_sys::Win32::Security::Authorization::{
+            ConvertSecurityDescriptorToStringSecurityDescriptorW, GetSecurityInfo, SDDL_REVISION_1,
+            SE_KERNEL_OBJECT,
+        };
+        use windows_sys::Win32::Security::{DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR};
+
+        let (_home, _host, server) = start();
+        let pipe =
+            DuplexPipeStream::<pipe_mode::Bytes>::connect_by_path(server.endpoint().as_os_str())
+                .unwrap();
+        let mut descriptor: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+        let read = unsafe {
+            GetSecurityInfo(
+                pipe.as_raw_handle(),
+                SE_KERNEL_OBJECT,
+                DACL_SECURITY_INFORMATION,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &mut descriptor,
+            )
+        };
+        assert_eq!(read, 0, "GetSecurityInfo failed with {read}");
+        let mut text: *mut u16 = std::ptr::null_mut();
+        let converted = unsafe {
+            ConvertSecurityDescriptorToStringSecurityDescriptorW(
+                descriptor,
+                SDDL_REVISION_1,
+                DACL_SECURITY_INFORMATION,
+                &mut text,
+                std::ptr::null_mut(),
+            )
+        };
+        assert_ne!(converted, 0);
+        let sddl = unsafe { widestring::U16CStr::from_ptr_str(text) }.to_string_lossy();
+        unsafe {
+            LocalFree(text.cast());
+            LocalFree(descriptor);
+        }
+        let aces: Vec<&str> = sddl
+            .split('(')
+            .skip(1)
+            .map(|ace| ace.trim_end_matches(')'))
+            .collect();
+        assert!(!aces.is_empty(), "the pipe has no ACE: {sddl}");
+        for ace in &aces {
+            let fields: Vec<&str> = ace.split(';').collect();
+            assert_eq!(fields.len(), 6, "{sddl}");
+            assert_eq!(fields[0], "A", "{sddl}");
+            assert_eq!(fields[5], "OW", "a trustee other than the owner: {sddl}");
+        }
+        drop(pipe);
+        server.stop().unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_client_over_smb_is_refused_by_the_served_pipe() {
+        use interprocess::os::windows::named_pipe::{
+            DuplexPipeStream, PipeListenerOptions, pipe_mode,
+        };
+        let (_home, _host, server) = start();
+        let served = server.endpoint().display().to_string();
+        let name = served.trim_start_matches(r"\\.\pipe\").to_string();
+
+        let control_path = format!(r"\\.\pipe\{name}-smb-control");
+        let control = PipeListenerOptions::new()
+            .path(control_path.as_str())
+            .accept_remote(true)
+            .create_duplex::<pipe_mode::Bytes>()
+            .unwrap();
+        let accepting = std::thread::spawn(move || control.accept().map(drop));
+        let over_smb = |pipe: &str| {
+            DuplexPipeStream::<pipe_mode::Bytes>::connect_by_path(
+                format!(r"\\localhost\pipe\{pipe}").as_str(),
+            )
+        };
+        if let Err(error) = over_smb(&format!("{name}-smb-control")) {
+            eprintln!(
+                "SKIPPED: this machine does not serve named pipes over SMB on localhost ({error}); the refusal is unproven here"
+            );
+            return;
+        }
+        let _ = accepting.join();
+        let refused = over_smb(&name);
+        assert!(
+            refused.is_err(),
+            "a client over SMB opened the host pipe that a local client opens"
         );
         server.stop().unwrap();
     }

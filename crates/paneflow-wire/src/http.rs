@@ -1,0 +1,494 @@
+use std::io;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+
+use crate::error::{ApiError, ErrorCode};
+use crate::transport::{Duplex, Peer, RecvHalf, SendHalf, is_timeout};
+use crate::ws::{FrameReader, FrameWriter, MessageReader, MessageWriter};
+
+const MAX_HEADERS: usize = 64;
+const WEBSOCKET_VERSION: &str = "13";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FrontDoorLimits {
+    pub head_bytes: usize,
+    pub head_deadline: Duration,
+    pub body_bytes: usize,
+    pub body_deadline: Duration,
+    pub write_deadline: Duration,
+    pub linger: Duration,
+    pub linger_bytes: usize,
+}
+
+impl Default for FrontDoorLimits {
+    fn default() -> Self {
+        Self {
+            head_bytes: 8 * 1024,
+            head_deadline: Duration::from_secs(5),
+            body_bytes: 1024 * 1024,
+            body_deadline: Duration::from_secs(5),
+            write_deadline: Duration::from_secs(5),
+            linger: Duration::from_secs(2),
+            linger_bytes: 4 * 1024 * 1024,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Head {
+    pub method: String,
+    pub path: String,
+    pub query: Option<String>,
+    pub headers: Vec<(String, String)>,
+}
+
+impl Head {
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
+    }
+
+    pub fn tokens(&self, name: &str) -> Vec<String> {
+        self.headers
+            .iter()
+            .filter(|(key, _)| key.eq_ignore_ascii_case(name))
+            .flat_map(|(_, value)| value.split(','))
+            .map(|token| token.trim().to_string())
+            .filter(|token| !token.is_empty())
+            .collect()
+    }
+
+    fn has_token(&self, name: &str, wanted: &str) -> bool {
+        self.tokens(name)
+            .iter()
+            .any(|token| token.eq_ignore_ascii_case(wanted))
+    }
+
+    pub fn is_websocket_upgrade(&self) -> bool {
+        self.has_token("upgrade", "websocket")
+    }
+}
+
+pub enum HeadRead {
+    Head(Head),
+    TooLarge,
+    Malformed(String),
+    Closed,
+}
+
+fn parse_head(buffer: &[u8]) -> Result<Option<(Head, usize)>, String> {
+    let mut headers = [httparse::EMPTY_HEADER; MAX_HEADERS];
+    let mut request = httparse::Request::new(&mut headers);
+    match request.parse(buffer) {
+        Ok(httparse::Status::Partial) => Ok(None),
+        Ok(httparse::Status::Complete(length)) => {
+            let target = request.path.unwrap_or("/");
+            let (path, query) = match target.split_once('?') {
+                Some((path, query)) => (path.to_string(), Some(query.to_string())),
+                None => (target.to_string(), None),
+            };
+            let headers = request
+                .headers
+                .iter()
+                .map(|header| {
+                    (
+                        header.name.to_string(),
+                        String::from_utf8_lossy(header.value).into_owned(),
+                    )
+                })
+                .collect();
+            Ok(Some((
+                Head {
+                    method: request.method.unwrap_or_default().to_string(),
+                    path,
+                    query,
+                    headers,
+                },
+                length,
+            )))
+        }
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+pub fn read_head(recv: &mut RecvHalf, limit: usize, deadline: Instant) -> io::Result<HeadRead> {
+    let mut buffer = Vec::new();
+    let mut scratch = vec![0u8; limit.saturating_add(1).min(16 * 1024)];
+    loop {
+        match parse_head(&buffer) {
+            Ok(Some((head, length))) => {
+                if length > limit {
+                    return Ok(HeadRead::TooLarge);
+                }
+                recv.unread(buffer.split_off(length));
+                return Ok(HeadRead::Head(head));
+            }
+            Ok(None) if buffer.len() > limit => return Ok(HeadRead::TooLarge),
+            Ok(None) => {}
+            Err(_) if buffer.len() > limit => return Ok(HeadRead::TooLarge),
+            Err(reason) => return Ok(HeadRead::Malformed(reason)),
+        }
+        match recv.recv(&mut scratch, deadline) {
+            Ok(0) => return Ok(HeadRead::Closed),
+            Ok(read) => buffer.extend_from_slice(&scratch[..read]),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) if is_timeout(&error) => return Ok(HeadRead::Closed),
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+pub fn read_body(
+    recv: &mut RecvHalf,
+    length: usize,
+    deadline: Instant,
+) -> io::Result<Option<Vec<u8>>> {
+    let mut body = Vec::with_capacity(length);
+    let mut scratch = vec![0u8; length.clamp(1, 64 * 1024)];
+    while body.len() < length {
+        let wanted = (length - body.len()).min(scratch.len());
+        match recv.recv(&mut scratch[..wanted], deadline) {
+            Ok(0) => return Ok(None),
+            Ok(read) => body.extend_from_slice(&scratch[..read]),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) if is_timeout(&error) => return Ok(None),
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(Some(body))
+}
+
+pub fn reason_phrase(status: u16) -> &'static str {
+    match status {
+        101 => "Switching Protocols",
+        200 => "OK",
+        400 => "Bad Request",
+        403 => "Forbidden",
+        404 => "Not Found",
+        405 => "Method Not Allowed",
+        409 => "Conflict",
+        411 => "Length Required",
+        413 => "Content Too Large",
+        426 => "Upgrade Required",
+        431 => "Request Header Fields Too Large",
+        500 => "Internal Server Error",
+        504 => "Gateway Timeout",
+        _ => "Status",
+    }
+}
+
+pub fn write_response(
+    send: &mut SendHalf,
+    status: u16,
+    headers: &[(&str, &str)],
+    body: &[u8],
+    timeout: Duration,
+) -> io::Result<()> {
+    let mut response = format!("HTTP/1.1 {status} {}\r\n", reason_phrase(status));
+    for (name, value) in headers {
+        response.push_str(name);
+        response.push_str(": ");
+        response.push_str(value);
+        response.push_str("\r\n");
+    }
+    if status != 101 {
+        response.push_str(&format!(
+            "Content-Length: {}\r\nConnection: close\r\n",
+            body.len()
+        ));
+    }
+    response.push_str("\r\n");
+    let mut bytes = response.into_bytes();
+    bytes.extend_from_slice(body);
+    send.send_all(&bytes, timeout)
+}
+
+pub fn write_json(
+    send: &mut SendHalf,
+    status: u16,
+    body: &Value,
+    timeout: Duration,
+) -> io::Result<()> {
+    let bytes = serde_json::to_vec(body).unwrap_or_default();
+    write_response(
+        send,
+        status,
+        &[("Content-Type", "application/json")],
+        &bytes,
+        timeout,
+    )
+}
+
+pub fn error_body(error: &ApiError) -> Value {
+    json!({"error": error.to_value()})
+}
+
+pub struct Upgrade {
+    pub head: Head,
+    pub reader: MessageReader,
+    pub writer: MessageWriter,
+    pub peer: Peer,
+}
+
+pub struct Post {
+    pub head: Head,
+    pub body: Vec<u8>,
+    pub peer: Peer,
+}
+
+pub struct Reply {
+    pub status: u16,
+    pub body: Value,
+}
+
+pub type UpgradeHandler = Arc<dyn Fn(Upgrade) + Send + Sync>;
+pub type PostHandler = Arc<dyn Fn(Post) -> Reply + Send + Sync>;
+
+#[derive(Clone)]
+enum Handler {
+    WebSocket {
+        subprotocol: &'static str,
+        serve: UpgradeHandler,
+    },
+    Post(PostHandler),
+}
+
+#[derive(Clone)]
+struct Route {
+    path: &'static str,
+    handler: Handler,
+}
+
+#[derive(Clone, Default)]
+pub struct FrontDoor {
+    routes: Vec<Route>,
+    limits: FrontDoorLimits,
+}
+
+impl FrontDoor {
+    pub fn new(limits: FrontDoorLimits) -> Self {
+        Self {
+            routes: Vec::new(),
+            limits,
+        }
+    }
+
+    pub fn limits(&self) -> FrontDoorLimits {
+        self.limits
+    }
+
+    pub fn websocket(
+        mut self,
+        path: &'static str,
+        subprotocol: &'static str,
+        serve: UpgradeHandler,
+    ) -> Self {
+        self.routes.push(Route {
+            path,
+            handler: Handler::WebSocket { subprotocol, serve },
+        });
+        self
+    }
+
+    pub fn post(mut self, path: &'static str, serve: PostHandler) -> Self {
+        self.routes.push(Route {
+            path,
+            handler: Handler::Post(serve),
+        });
+        self
+    }
+
+    fn linger(&self, recv: &mut RecvHalf) {
+        recv.discard(
+            Instant::now() + self.limits.linger,
+            self.limits.linger_bytes,
+        );
+    }
+
+    pub fn serve(&self, duplex: Duplex) {
+        let peer = duplex.peer();
+        let (mut recv, mut send) = duplex.split();
+        let write_deadline = self.limits.write_deadline;
+        let head_deadline = Instant::now() + self.limits.head_deadline;
+        let head = match read_head(&mut recv, self.limits.head_bytes, head_deadline) {
+            Ok(HeadRead::Head(head)) => head,
+            Ok(HeadRead::TooLarge) => {
+                let error = ApiError::new(
+                    ErrorCode::TooLarge,
+                    format!(
+                        "the request head passes the {} byte limit",
+                        self.limits.head_bytes
+                    ),
+                )
+                .with_status(431);
+                let _ = write_json(&mut send, 431, &error_body(&error), write_deadline);
+                self.linger(&mut recv);
+                return;
+            }
+            Ok(HeadRead::Malformed(reason)) => {
+                let error = ApiError::new(
+                    ErrorCode::BadRequest,
+                    format!("malformed request head: {reason}"),
+                );
+                let _ = write_json(&mut send, 400, &error_body(&error), write_deadline);
+                self.linger(&mut recv);
+                return;
+            }
+            Ok(HeadRead::Closed) | Err(_) => return,
+        };
+        let matching: Vec<&Route> = self
+            .routes
+            .iter()
+            .filter(|route| route.path == head.path)
+            .collect();
+        if matching.is_empty() {
+            let error = ApiError::new(ErrorCode::NotFound, format!("no handler for {}", head.path));
+            let _ = write_json(&mut send, 404, &error_body(&error), write_deadline);
+            self.linger(&mut recv);
+            return;
+        }
+        let upgrade = head.is_websocket_upgrade();
+        let handler = matching
+            .iter()
+            .find_map(|route| match (&route.handler, upgrade) {
+                (Handler::WebSocket { .. }, true) if head.method == "GET" => Some(&route.handler),
+                (Handler::Post(_), false) if head.method == "POST" => Some(&route.handler),
+                _ => None,
+            });
+        match handler {
+            Some(Handler::WebSocket { subprotocol, serve }) => {
+                self.upgrade(head, recv, send, peer, subprotocol, serve);
+            }
+            Some(Handler::Post(serve)) => self.serve_post(head, recv, send, peer, serve),
+            None => {
+                let expects_upgrade = matching
+                    .iter()
+                    .any(|route| matches!(route.handler, Handler::WebSocket { .. }));
+                let (status, message) = if expects_upgrade && !upgrade {
+                    (426, format!("{} expects a WebSocket upgrade", head.path))
+                } else {
+                    (
+                        405,
+                        format!("{} does not accept {}", head.path, head.method),
+                    )
+                };
+                let error = ApiError::new(ErrorCode::BadRequest, message).with_status(status);
+                let _ = write_json(&mut send, status, &error_body(&error), write_deadline);
+                self.linger(&mut recv);
+            }
+        }
+    }
+
+    fn upgrade(
+        &self,
+        head: Head,
+        mut recv: RecvHalf,
+        mut send: SendHalf,
+        peer: Peer,
+        subprotocol: &'static str,
+        serve: &UpgradeHandler,
+    ) {
+        let write_deadline = self.limits.write_deadline;
+        let refuse = |send: &mut SendHalf, message: String| {
+            let error = ApiError::new(ErrorCode::BadRequest, message);
+            let _ = write_json(send, 400, &error_body(&error), write_deadline);
+        };
+        let Some(key) = head.header("sec-websocket-key").map(str::trim) else {
+            refuse(&mut send, "the upgrade carries no Sec-WebSocket-Key".into());
+            self.linger(&mut recv);
+            return;
+        };
+        if head.header("sec-websocket-version").map(str::trim) != Some(WEBSOCKET_VERSION) {
+            refuse(&mut send, "only WebSocket version 13 is spoken".into());
+            self.linger(&mut recv);
+            return;
+        }
+        if !head.has_token("connection", "upgrade") {
+            refuse(
+                &mut send,
+                "the upgrade's Connection header names no upgrade".into(),
+            );
+            self.linger(&mut recv);
+            return;
+        }
+        if !head.has_token("sec-websocket-protocol", subprotocol) {
+            refuse(
+                &mut send,
+                format!("{} speaks only the subprotocol {subprotocol}", head.path),
+            );
+            self.linger(&mut recv);
+            return;
+        }
+        let accept = tungstenite::handshake::derive_accept_key(key.as_bytes());
+        let switched = write_response(
+            &mut send,
+            101,
+            &[
+                ("Upgrade", "websocket"),
+                ("Connection", "Upgrade"),
+                ("Sec-WebSocket-Accept", &accept),
+                ("Sec-WebSocket-Protocol", subprotocol),
+            ],
+            &[],
+            write_deadline,
+        );
+        if switched.is_err() {
+            return;
+        }
+        serve(Upgrade {
+            head,
+            reader: MessageReader::new(FrameReader::new(recv, true)),
+            writer: MessageWriter::new(FrameWriter::new(send, false)),
+            peer,
+        });
+    }
+
+    fn serve_post(
+        &self,
+        head: Head,
+        mut recv: RecvHalf,
+        mut send: SendHalf,
+        peer: Peer,
+        serve: &PostHandler,
+    ) {
+        let write_deadline = self.limits.write_deadline;
+        let length = match head.header("content-length").map(str::trim) {
+            Some(raw) => match raw.parse::<usize>() {
+                Ok(length) => length,
+                Err(_) => {
+                    let error =
+                        ApiError::new(ErrorCode::BadRequest, "Content-Length is not a number");
+                    let _ = write_json(&mut send, 400, &error_body(&error), write_deadline);
+                    self.linger(&mut recv);
+                    return;
+                }
+            },
+            None => {
+                let error = ApiError::new(ErrorCode::BadRequest, "a POST needs a Content-Length")
+                    .with_status(411);
+                let _ = write_json(&mut send, 411, &error_body(&error), write_deadline);
+                self.linger(&mut recv);
+                return;
+            }
+        };
+        if length > self.limits.body_bytes {
+            let error = ApiError::new(
+                ErrorCode::TooLarge,
+                format!("the body passes the {} byte limit", self.limits.body_bytes),
+            );
+            let _ = write_json(&mut send, 413, &error_body(&error), write_deadline);
+            self.linger(&mut recv);
+            return;
+        }
+        let deadline = Instant::now() + self.limits.body_deadline;
+        let Ok(Some(body)) = read_body(&mut recv, length, deadline) else {
+            return;
+        };
+        let reply = serve(Post { head, body, peer });
+        let _ = write_json(&mut send, reply.status, &reply.body, write_deadline);
+    }
+}
