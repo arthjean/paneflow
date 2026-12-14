@@ -33,10 +33,10 @@
     {
       "id": "EP-004",
       "title": "Every client on the public API",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "stories_total": 7,
-      "stories_done": 0
+      "stories_done": 7
     },
     {
       "id": "EP-005",
@@ -420,96 +420,96 @@
       "id": "US-025",
       "title": "The API describes itself",
       "epic": "EP-004",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [
         "US-018"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-14",
+      "completed_at": "2026-12-14",
+      "reviewed_at": "2026-12-14"
     },
     {
       "id": "US-026",
       "title": "`paneflow api` reads the server",
       "epic": "EP-004",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [
         "US-025"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-14",
+      "completed_at": "2026-12-14",
+      "reviewed_at": "2026-12-14"
     },
     {
       "id": "US-027",
       "title": "The app's requests on one control connection",
       "epic": "EP-004",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [
         "US-024",
         "US-025"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-14",
+      "completed_at": "2026-12-14",
+      "reviewed_at": "2026-12-14"
     },
     {
       "id": "US-028",
       "title": "Read commands answer from the server",
       "epic": "EP-004",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [
         "US-017",
         "US-018",
         "US-026"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-14",
+      "completed_at": "2026-12-14",
+      "reviewed_at": "2026-12-14"
     },
     {
       "id": "US-029",
       "title": "Write commands act through the server",
       "epic": "EP-004",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [
         "US-028"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-14",
+      "completed_at": "2026-12-14",
+      "reviewed_at": "2026-12-14"
     },
     {
       "id": "US-030",
       "title": "Helpers on the one-shot lane",
       "epic": "EP-004",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [
         "US-008",
         "US-014"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-14",
+      "completed_at": "2026-12-14",
+      "reviewed_at": "2026-12-14"
     },
     {
       "id": "US-031",
       "title": "`PANEFLOW_SERVER` in every terminal",
       "epic": "EP-004",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [
         "US-029"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-14",
+      "completed_at": "2026-12-14",
+      "reviewed_at": "2026-12-14"
     },
     {
       "id": "US-032",

@@ -13,6 +13,8 @@
 | 1.5 | 2026-12-14 | Arthur Jean | EP-003 implemented (US-019 to US-024, in review). `crates/paneflow-wire/src/data.rs` holds the data protocol (ticket, HELLO, RESUME, WELCOME, REJECT, the in-band `ESC _ paneflow1;<nonce>;<json> ESC \` codec and its scanner, and `/api/data` with any well-formed subprotocol); the host serves it from `crates/paneflow-host/src/server/api_lane/data.rs` (`data.connect`, the ticket and token book, one stream source per connection) and `crates/paneflow-host/src/data_stream.rs` (messages and the client side the app uses). The session runtime queues a resize, appearance, clear or reset until `DisplayTerminal::feed_to_ground` (libghostty `vt_write_until`) reaches ground, keeps only the latest pending resize, and appends `child_exited` when the program ends. The app opens every restored or new pane through `open_host_stream`; its follower resumes a dropped stream by byte count, takes a fresh ticket and snapshot after 1013 or a refused RESUME, waits 0.25 s doubling to 5 s, and never retries after 4000. `host.status` counts `session_attach_requests` and `session_output_requests`. Departures: the nonce is drawn once per session runtime, so every stream of a generation and every resume carries the same one; the server knows one user, `local`, so a ticket is bound to it until remote users exist; the in-band messages go into the session's output log, so a legacy `session.output` follower sees them until EP-004 removes that method; a stalled stream is closed with 1013 on its next read after its bytes were evicted; once a stream has delivered its snapshot the server drops that copy, so a RESUME counting fewer bytes than the snapshot is refused with `0x03`; a stopping server closes its streams with 1001 `provider canceled`, which the app resumes; `deterministic_streams()` moved to `paneflow-terminal-ghostty::corpus` so the server tests replay it, and `src-app/src/terminal/bench_corpus.rs` re-exports it; the US-023 query proof uses an OSC 10 color query. |
 | 1.6 | 2026-12-14 | Arthur Jean | EP-003 reviewed and certified DONE. One defect fixed: a reset requested while the program sat in an unterminated string (an OSC or DCS that never ends, as after printing a binary file) waited for a ground boundary that never came, so the terminal could no longer be reset, where it was reset at once before EP-003. A reset now first applies the changes waiting for ground, then applies at once at the current byte, and the stream carries both there; every replica applies them at the same byte, since the scanner reads in-band messages whatever the parser state, and the engine reset returns both parsers to ground (`runtime::tests::a_reset_inside_an_unterminated_string_applies_at_once_and_the_replica_follows`, red before the fix). A probe also confirmed that a snapshot taken inside an escape restores the parser's continuation, so a replica that starts there matches the server. Validated on the final tree: Windows clippy on the touched crates and the app, `cargo nextest` on `paneflow-wire`, `-terminal-ghostty`, `-api`, `-host` and `-server` (992 passed) and the app's host link and follower tests (35 passed); WSL workspace clippy, the same crates (1033 passed) and the app's tests, the Unix resume tests included (42 passed); fmt, source hygiene and wall-clock green; `Cargo.lock` unchanged. Left open, not blocking: a dropped stream's record (its output tail and any undelivered snapshot) is swept only by the next data handshake; `data.connect` issues tickets without a count limit (REJECT `0x04`), to bound before a remote listener exists (EP-008); a stalled client holds its server thread on the 60 s write deadline before the 1013 close of Changelog 1.5; a snapshot past the checkpoint cap now ends the stream with 1011 and the pane shows a stream error where it showed the attach refusal; `paneflow_wire::data::UNREAD_LIMIT_BYTES` is unused, the 8 MiB bound being the output tail's. |
 | 1.7 | 2026-12-14 | Arthur Jean | After the push of EP-003, a security review found that any program could forge the in-band messages of its own pane. The nonce was drawn once per session runtime and shared by every stream of that session, and the program could learn it two ways: by opening its own stream with `data.connect` (a pane may, in its own workspace) and reading the WELCOME, or by reading its own output through `session.output`, whose log carried the messages. It could then print a resize up to the engine's 12-million-cell cap, a `child_exited` that ends the pane's link, or a reset or clear that splits the window's screen from the server's. Fixed: each stream now draws its own nonce when its HELLO is welcomed and keeps it across its resumes. The output log holds the messages with a zero nonce and records where each one starts. A stream writes its own nonce over those recorded bytes when it reads them, and leaves program bytes as written, even ones that imitate a marker. Every nonce has 20 decimal digits, so a marker has one length and byte counts are the same on every stream. `session.output` reads the log as stored, so it never sees a stream's nonce. A runtime identity that is never sent replaces the shared nonce in the check that a snapshot comes from the stream's runtime (`data_streams::a_program_that_learns_its_own_stream_nonce_cannot_forge_a_message_into_another_stream`, red before the fix: the window's replica applied a forged 300x100 resize and a forged `child_exited`; `stream::tests::a_sealed_read_writes_its_nonce_over_recorded_messages_only_across_splits_and_eviction`). This replaces Changelog 1.5's departure "the nonce is drawn once per session runtime". The same review found that a RESUME never checks access again: a ticket is authorized once, at `data.connect`, and each resume issues a fresh token, so a stream can outlive the access that opened it. This gives nothing beyond today's local policy, where a pane can already read any session through `session.attach` and `session.output`. It becomes a hole once paired devices can be removed, so US-067 gains two criteria. |
+| 1.9 | 2026-12-14 | Arthur Jean | EP-004 reviewed and certified DONE. Four defects fixed, each with a test that failed before its fix. `client.perform` let a pane with scripting but without orchestration act on another workspace: the server authorized the performed method as the pane but left `"scope":"all"` in its arguments, and the window, which runs a performed action with its own open gates, honored it; the server now refuses `scope: "all"` to a bound pane before it forwards the action (`server::api_lane::tests::client_perform_refuses_scope_all_to_a_pane_without_orchestration`). In the app, the last subscriber of a stream leaving while another joined could send `client.unfollow` after the newcomer's `client.follow`, so the server dropped a stream the app still read (the grant mirror and `config.reloaded` among them); follows and unfollows of one stream are now serialized (`control_link::tests::a_follower_leaving_while_another_joins_during_a_reconnect_keeps_the_stream_followed`). `paneflow events` re-followed with no filter after a server restart, dropping `--types` and `--workspace` (`paneflow_events_prints_restarted_when_the_server_restarts_and_keeps_following`). A debug build honored a `PANEFLOW_SERVER` naming the installed app's server, which every pane exports, so a development CLI run from a pane talked to the user's live server; it now ignores that endpoint as it ignores the same socket in `PANEFLOW_SOCKET_PATH` (`cli::server::tests::paneflow_server_naming_the_installed_app_is_ignored_even_when_overrides_are_allowed`), and the CLI tests that did not shed `PANEFLOW_SERVER` now do. The Linux pass found three Unix-only test suites the implementation never ran, which Windows compiles out: `cli_read_scope` still passed the removed `--on host` to `paneflow api call`; `cli_relay` opened a standalone worker beside its in-process server, while `action.invoke` and `action.wait` now reach the worker only through the server's own lane, so its harness now opens the worker in the server as `paneflow-host` does; and `terminal::host_link::resume_tests` waited for its in-process host to be released while the app's shared control link still held a connection to it, so the bench now drops that link (`control_link::forget`) when it loses the host, as `shutdown_host` does. Not fixed, outside the epic: under the load of the whole targeted suite in WSL, two `program_resume` tests can read `$ tok<...>` because their harness types the command before bash prints its first prompt; the binary passed three runs out of three at 16 threads, and neither the test nor the input path changed in this epic. Departure recorded in the Definition of Done: `paneflow host` and `paneflow serve` still use the old endpoints until US-056. |
+| 1.8 | 2026-12-14 | Arthur Jean | EP-004 implemented (US-025 to US-031, in review). `GET /api/help` and `GET /llms.txt` render from `crates/paneflow-api/src/help.rs`; departure: they list every method `/api/control` serves plus the followable streams, with no owner process, since the one server owns them all. The CLI holds one `paneflow_wire::link::Link` per process (`src-app/src/cli/server.rs`: `PANEFLOW_SERVER`, then the home's endpoint, then a start through `ensure_host_running`), so `--on` and the window and worker routing are gone, and the tests of the removed routing were deleted with them, the wallclock allowlist entry of one included. Departures: `paneflow events` follows through `client.follow`; `wait --idle` polls; `watch` prints the worker's lifecycle events; `do` keeps sending `client.dispatch_action` to the window, its only window method; `sessions` checks resume support through `worker.hello`; errors carry their reason in `data.reason`; `ask` reaches the window through `prompt.follow` on its control link, not `client.perform`, and with no window the server answers `no_client` and the CLI exits 1 naming the missing window, since `pending <id>` and exit 4 only mean something when a window shows the question; there is no `run` verb, `paneflow flow run` is that command; `do` starts the server only when the script calls a method; after a server restart an exited session row stays exited. Control aliases of `surface_id` are per connection, so the CLI maps a layout id to its session except for the methods the layout owns (`CONTROLLER_ONLY_METHODS`). The app reaches the server through one shared control link per server (`src-app/src/control_link.rs`): terminal requests, usage, prompts, grants, agent activity, config and Lua actions go over it, it answers `client.perform`, a guard test refuses any line-protocol connection outside the CLI and the layout bridge, and `HostClient` over that link maps the string codes back to the legacy ones. Departures from US-027: data streams stay on `/api/data`, and the layout bridge stays on the worker endpoint until EP-005. A confirmed `host.shutdown` now closes the app's link and drops its subscribers (`control_link::forget`), so their threads follow the next server instead of a dead one. `paneflow-ai-hook` and `paneflow-resume` send `agent.event`, `agent_prompt.resolve` and `session.resume_attempt` to `POST /api/call`; the 350 ms is each helper's request deadline, and the tests keep the 800 ms exit bound the hook suite already held (R2.3). Every terminal gets `PANEFLOW_SERVER`, a sandboxed pane naming its own pane host endpoint, and the variable joins `PANE_CONTEXT_ENV`. Four defects found and fixed: the server's `surface.read` reported `output_generation: 0`, so `wait --pattern` never matched; `paneflow focus` failed with `missing 'surface_id'`; a read of an unknown target did not name `not_found`; `resume records` still used the line protocol. A fifth: the in-server worker's core follower kept the host alive after the worker stopped, because it noticed its reader had left only when a frame arrived; dropping the `CoreLink` now revokes its agent subscription (`core_link::tests::dropping_an_in_server_link_ends_its_follower_and_releases_the_host`, red then green). `ui_primitives::view_cache::tests::production_code_caches_views_only_through_view_cache` still fails on Windows, as recorded in 1.3. |
 
 ## Problem Statement
 
@@ -588,7 +590,7 @@ Terminal bytes flow as Rex's binary streams, and the app's replicas read them.
 
 The app, the CLI, scripts and helpers are plain clients of the server, and the API describes itself.
 
-**Definition of Done:** US-025 to US-031 pass on Windows and in WSL; `paneflow api list` lists every method with its schema; every CLI command and every app request outside data streams, layout and keys uses `/api/control`; the helpers use `/api/call` within their size caps; `PANEFLOW_SERVER` is set in every terminal.
+**Definition of Done:** US-025 to US-031 pass on Windows and in WSL; `paneflow api list` lists every method with its schema; every CLI command and every app request outside data streams, layout and keys uses `/api/control` (departure: the lifecycle commands `paneflow host` and `paneflow serve` still probe and stop the old endpoints until US-056 replaces them with `paneflow server`); the helpers use `/api/call` within their size caps; `PANEFLOW_SERVER` is set in every terminal.
 
 #### US-025: The API describes itself
 **Description:** As an agent, I want the server to document its API so that I learn it from the server I talk to.
@@ -597,10 +599,10 @@ The app, the CLI, scripts and helpers are plain clients of the server, and the A
 **Dependencies:** Blocked by US-018
 
 **Acceptance Criteria:**
-- [ ] Given `GET /api/help`, when it answers, then it lists every method of the newest revision with the JSON Schema of its arguments
-- [ ] Given `GET /api/help`, when it answers, then each method also carries the JSON Schema of its result
-- [ ] Given `GET /llms.txt`, when it answers, then it renders a guide with the protocol, the limits, every method and every event
-- [ ] Given a descriptor without a description, when the tests run, then a test fails naming it
+- [x] Given `GET /api/help`, when it answers, then it lists every method of the newest revision with the JSON Schema of its arguments (departure: it lists every method `/api/control` serves plus the followable streams, with no owner process; `public_api::api_help_lists_every_served_method_with_the_schemas_of_its_arguments_and_result`)
+- [x] Given `GET /api/help`, when it answers, then each method also carries the JSON Schema of its result (`help::tests::a_method_entry_carries_both_schemas_and_names_no_owner`)
+- [x] Given `GET /llms.txt`, when it answers, then it renders a guide with the protocol, the limits, every method and every event (`public_api::llms_txt_renders_the_protocol_the_limits_every_method_and_every_event`)
+- [x] Given a descriptor without a description, when the tests run, then a test fails naming it (`help::tests::every_descriptor_carries_a_description`, `every_event_carries_a_description`)
 
 #### US-026: `paneflow api` reads the server
 **Description:** As a script author, I want the existing `paneflow api list|describe|call` (R5) to read the server's own description so that it shows what the server I talk to serves.
@@ -609,14 +611,14 @@ The app, the CLI, scripts and helpers are plain clients of the server, and the A
 **Dependencies:** Blocked by US-025
 
 **Acceptance Criteria:**
-- [ ] Given `paneflow api list`, when it runs, then it prints every method `GET /api/help` returns, with its one-line description
-- [ ] Given `paneflow api list`, when it prints, then no line names an owner process
-- [ ] Given `paneflow api describe <method>`, when it runs, then it prints the argument and result schemas `/api/help` gives for it
-- [ ] Given `paneflow api call <method> key=value ...`, when the call succeeds, then the request went over `/api/control`
-- [ ] Given a successful `paneflow api call`, when it returns, then it prints the result as JSON and exits 0
-- [ ] Given `--args` with JSON and `key=value` pairs, when the call runs, then the pairs override the matching keys
-- [ ] Given a failing call, when it returns, then it prints the error code and message to stderr and exits non-zero
-- [ ] Given an unknown method, when called, then it exits non-zero with `method_not_found`
+- [x] Given `paneflow api list`, when it runs, then it prints every method `GET /api/help` returns, with its one-line description (`cli_api::api_list_prints_every_method_the_server_describes_with_its_description_and_no_owner`)
+- [x] Given `paneflow api list`, when it prints, then no line names an owner process
+- [x] Given `paneflow api describe <method>`, when it runs, then it prints the argument and result schemas `/api/help` gives for it (`cli_api::api_describe_prints_the_argument_and_result_schemas_of_api_help`)
+- [x] Given `paneflow api call <method> key=value ...`, when the call succeeds, then the request went over `/api/control` (the CLI holds one `paneflow_wire::link::Link` per process, `src-app/src/cli/server.rs`, and no other transport; `--on` and the owner routing are removed)
+- [x] Given a successful `paneflow api call`, when it returns, then it prints the result as JSON and exits 0 (`cli_api::api_call_prints_the_result_and_reports_refusals_with_their_code`)
+- [x] Given `--args` with JSON and `key=value` pairs, when the call runs, then the pairs override the matching keys
+- [x] Given a failing call, when it returns, then it prints the error code and message to stderr and exits non-zero
+- [x] Given an unknown method, when called, then it exits non-zero with `method_not_found`
 
 #### US-027: The app's requests on one control connection
 **Description:** As a maintainer, I want the app's own requests on `/api/control` so that it stops holding links to two endpoints.
@@ -625,12 +627,12 @@ The app, the CLI, scripts and helpers are plain clients of the server, and the A
 **Dependencies:** Blocked by US-024, US-025
 
 **Acceptance Criteria:**
-- [ ] Given the app running, when it creates, stops, restarts, clears or resizes a terminal, then each request goes over its control connection
-- [ ] Given the app running, when it reads usage, prompts, grants or agent activity, then each request goes over its control connection
-- [ ] Given the app running, when its open connections are listed, then it holds no connection to the host endpoint
-- [ ] Given its control connection dropped, when it reconnects within 60 s, then it resumes with the same client ID
-- [ ] Given the app, when it receives `client.perform` for `counters`, then it answers what `system.counters` answered on the window endpoint (Moved from US-018 by the EP-002 review.)
-- [ ] Given the app, when it receives `client.perform` for `scroll_replay` or `list_actions`, then it answers what `debug.scroll_replay` or `client.list_actions` answered (Moved from US-018 by the EP-002 review.)
+- [x] Given the app running, when it creates, stops, restarts, clears or resizes a terminal, then each request goes over its control connection (`control_link::tests::the_app_runs_terminal_requests_and_reads_over_one_control_link`, through `host_link::connect`)
+- [x] Given the app running, when it reads usage, prompts, grants or agent activity, then each request goes over its control connection (same test; config reloads and Lua action invokes use the same link; the review fixed a race where one stream's last follower left while another joined and the server dropped the newcomer's follow: `control_link::tests::a_follower_leaving_while_another_joins_during_a_reconnect_keeps_the_stream_followed`, red then green)
+- [x] Given the app running, when its open connections are listed, then it holds no connection to the host endpoint (read as no line-protocol connection: the app holds one control link per server, `opened_links`, and `control_link::tests::the_desktop_opens_no_line_protocol_connection_to_the_server` fails on any `HostClient::connect`, `HostControl::connect`, `Controller::connect` or `EventStream::open` outside the CLI and the layout bridge; data streams stay on `/api/data`, and the layout bridge on the worker endpoint until EP-005)
+- [x] Given its control connection dropped, when it reconnects within 60 s, then it resumes with the same client ID (`control_link::tests::a_dropped_control_link_resumes_with_the_same_client_id`)
+- [x] Given the app, when it receives `client.perform` for `counters`, then it answers what `system.counters` answered on the window endpoint (Moved from US-018 by the EP-002 review.) (`control_link::tests::client_perform_counters_answers_what_system_counters_answers`, through the server's `client.perform`)
+- [x] Given the app, when it receives `client.perform` for `scroll_replay` or `list_actions`, then it answers what `debug.scroll_replay` or `client.list_actions` answered (Moved from US-018 by the EP-002 review.) (`control_link::tests::client_perform_runs_scroll_replay_and_list_actions_through_the_window_dispatcher`: both run through the window's own IPC dispatcher as `Principal::Window`; since the window runs them with its own open gates, the server now refuses `scope: "all"` to a pane without orchestration before it forwards the action: `server::api_lane::tests::client_perform_refuses_scope_all_to_a_pane_without_orchestration`, red then green)
 
 #### US-028: Read commands answer from the server
 **Description:** As a CLI user, I want every read command answered by the server so that results never depend on a window being open.
@@ -639,18 +641,18 @@ The app, the CLI, scripts and helpers are plain clients of the server, and the A
 **Dependencies:** Blocked by US-017, US-018, US-026
 
 **Acceptance Criteria:**
-- [ ] Given no window open, when `paneflow ls` runs, then it lists the server's surfaces
-- [ ] Given no window open, when `paneflow read <target>` runs, then it prints the surface's text
-- [ ] Given no window open, when `paneflow search <target> <pattern>` runs, then it prints the matching lines
-- [ ] Given no window open, when `paneflow ps` runs, then it lists the programs the server tracks
-- [ ] Given no window open, when `paneflow status` runs, then it prints the server's status
-- [ ] Given no window open, when `paneflow sessions` runs, then it lists the agent sessions the server knows
-- [ ] Given no window open, when `paneflow events` runs, then it prints control events
-- [ ] Given no window open, when `paneflow wait` waits for a condition, then it returns once the server emits the matching event
-- [ ] Given each command above, when it runs with a window open, then its output equals the output with no window open
-- [ ] Given `paneflow read` from a pane with the fence on, when it prints, then the text is inside `<untrusted_terminal_output>` (R4.1)
-- [ ] Given no server running, when a read command runs, then the CLI starts the server through the app's start path
-- [ ] Given a target that names no surface, when `paneflow read` runs, then it exits non-zero with `not_found`
+- [x] Given no window open, when `paneflow ls` runs, then it lists the server's surfaces (`cli_headless::every_read_and_write_verb_is_served_by_the_server_with_no_window`, which proves every verb of this story and US-029 below unless named otherwise)
+- [x] Given no window open, when `paneflow read <target>` runs, then it prints the surface's text
+- [x] Given no window open, when `paneflow search <target> <pattern>` runs, then it prints the matching lines
+- [x] Given no window open, when `paneflow ps` runs, then it lists the programs the server tracks
+- [x] Given no window open, when `paneflow status` runs, then it prints the server's status
+- [x] Given no window open, when `paneflow sessions` runs, then it lists the agent sessions the server knows (also `cli_controller::the_cli_renders_the_same_session_projection_as_the_app_and_survives_a_server_restart`)
+- [x] Given no window open, when `paneflow events` runs, then it prints control events (`cli_events::paneflow_events_prints_filtered_events_from_the_server`; events arrive through `client.follow`; the review fixed the re-follow after a server restart, which dropped `--types` and `--workspace`: `paneflow_events_prints_restarted_when_the_server_restarts_and_keeps_following`, red then green)
+- [x] Given no window open, when `paneflow wait` waits for a condition, then it returns once the server emits the matching event (the server's `surface.read` reported `output_generation: 0` for every read, so `wait --pattern` never saw new output; it now reports the session's output offset, red then green in the same test; `wait --idle` polls, `cli_delivery::wait_idle_returns_on_the_declared_turn_end_and_not_on_a_silent_tool`)
+- [x] Given each command above, when it runs with a window open, then its output equals the output with no window open (`cli_headless::a_read_verb_prints_the_same_output_with_a_window_attached`: `ls`, `ps`, `grants ls` and `actions` print the same bytes before and after a window client attaches; the CLI never contacts a window)
+- [x] Given `paneflow read` from a pane with the fence on, when it prints, then the text is inside `<untrusted_terminal_output>` (R4.1) (`cli_read_scope::a_pane_search_prints_one_fence_and_raw_prints_plain_lines` and the fenced `read` of the headless test)
+- [x] Given no server running, when a read command runs, then the CLI starts the server through the app's start path (`cli_headless::a_read_verb_starts_the_server_through_the_app_start_path`, `cli_api::with_no_server_running_a_command_starts_the_server_through_the_app_start_path`)
+- [x] Given a target that names no surface, when `paneflow read` runs, then it exits non-zero with `not_found` (exit 3, stderr names `not_found`)
 
 #### US-029: Write commands act through the server
 **Description:** As a script author, I want every command that changes something to act through the server so that scripts work with no window open.
@@ -659,25 +661,25 @@ The app, the CLI, scripts and helpers are plain clients of the server, and the A
 **Dependencies:** Blocked by US-028
 
 **Acceptance Criteria:**
-- [ ] Given no window open, when `paneflow new` runs, then the server creates the workspace
-- [ ] Given no window open, when `paneflow split` runs, then the server splits the target pane
-- [ ] Given no window open, when `paneflow focus` runs, then the server focuses the target
-- [ ] Given no window open and the scripting grant on, when `paneflow send` runs, then the server writes the text to the target's PTY
-- [ ] Given no window open, when `paneflow key` runs, then the server encodes the keystroke with its terminal's modes and writes it
-- [ ] Given no window open, when `paneflow up` runs with a workspace spec, then the server creates the layout the spec describes
-- [ ] Given no window open, when `paneflow do` runs a Lua action, then the server runs it
-- [ ] Given `paneflow write` from a pane, when it targets another agent's pane, then the server asks for human approval first (R4.2)
-- [ ] Given no window open, when `paneflow select <index>` runs, then the server makes that workspace active
-- [ ] Given a window open, when `paneflow ask` runs, then the question shows in that window through `client.perform` and the CLI prints the answer
-- [ ] Given no window open, when `paneflow ask` runs past its timeout, then it prints `pending <id>` and exits 4
-- [ ] Given no window open, when `paneflow run <flow.toml>` runs, then the server spawns the panes the file declares
-- [ ] Given no window open, when `paneflow flow` runs a flow file, then the server runs its steps
-- [ ] Given no window open, when `paneflow watch` runs, then it prints the server's lifecycle events as JSONL
-- [ ] Given no window open, when `paneflow actions` runs, then it lists the actions the server's `init.lua` declares
-- [ ] Given no window open, when `paneflow config` reloads `init.lua`, then the server reloads it
-- [ ] Given no window open, when `paneflow grants` lists grants, then it prints the grants the server holds
-- [ ] Given no window open, when `paneflow resume` runs, then it prints the server's resume report
-- [ ] Given a command the server refuses, when it fails, then the CLI exits non-zero with the error code
+- [x] Given no window open, when `paneflow new` runs, then the server creates the workspace
+- [x] Given no window open, when `paneflow split` runs, then the server splits the target pane
+- [x] Given no window open, when `paneflow focus` runs, then the server focuses the target (the CLI rewrote every `surface_id` into a session, so `surface.focus` failed with `missing 'surface_id'`; methods the layout owns now keep the layout id)
+- [x] Given no window open and the scripting grant on, when `paneflow send` runs, then the server writes the text to the target's PTY
+- [x] Given no window open, when `paneflow key` runs, then the server encodes the keystroke with its terminal's modes and writes it (`ctrl-c`; a key that would submit stays refused, as before)
+- [x] Given no window open, when `paneflow up` runs with a workspace spec, then the server creates the layout the spec describes (also `cli_headless::up_with_a_worktree_has_the_server_create_it_with_no_window`)
+- [x] Given no window open, when `paneflow do` runs a Lua action, then the server runs it (`cli_do::an_action_name_runs_the_server_action_and_prints_its_result`)
+- [x] Given `paneflow write` from a pane, when it targets another agent's pane, then the server asks for human approval first (R4.2) (`cli_relay::write_relays_through_the_pair_approval_and_reports_every_refusal`, Unix only, run in WSL)
+- [x] Given no window open, when `paneflow select <index>` runs, then the server makes that workspace active
+- [x] Given a window open, when `paneflow ask` runs, then the question shows in that window through `client.perform` and the CLI prints the answer (departure: the question reaches the window through `prompt.follow` on its control link, not `client.perform`; `cli_headless::a_read_verb_prints_the_same_output_with_a_window_attached`)
+- [x] Given no window open, when `paneflow ask` runs past its timeout, then it prints `pending <id>` and exits 4 (departure: with no window the server answers `no_client` at once and the CLI exits 1 naming the missing window, since nobody could answer; `pending <id>` and exit 4 come when a window shows the question and nobody answers in time, both proven in the headless tests)
+- [x] Given no window open, when `paneflow run <flow.toml>` runs, then the server spawns the panes the file declares (departure: there is no `run` verb; `paneflow flow run <flow.toml>` is that command, proven by the next line)
+- [x] Given no window open, when `paneflow flow` runs a flow file, then the server runs its steps
+- [x] Given no window open, when `paneflow watch` runs, then it prints the server's lifecycle events as JSONL
+- [x] Given no window open, when `paneflow actions` runs, then it lists the actions the server's `init.lua` declares (`cli_do::an_action_name_runs_the_server_action_and_prints_its_result` through `wait_loaded`)
+- [x] Given no window open, when `paneflow config` reloads `init.lua`, then the server reloads it
+- [x] Given no window open, when `paneflow grants` lists grants, then it prints the grants the server holds (also `cli_grants::grants_ls_lists_and_grants_revoke_revokes_a_grant_with_its_delegations`)
+- [x] Given no window open, when `paneflow resume` runs, then it prints the server's resume report (`resume records` now calls `session.resume_records` over the control link)
+- [x] Given a command the server refuses, when it fails, then the CLI exits non-zero with the error code (`api call no.such_method` prints `method_not_found`)
 
 #### US-030: Helpers on the one-shot lane
 **Description:** As a maintainer, I want the hook and resume helpers on `/api/call` so that they stop needing the line-JSON endpoint (A8).
@@ -686,10 +688,10 @@ The app, the CLI, scripts and helpers are plain clients of the server, and the A
 **Dependencies:** Blocked by US-008, US-014
 
 **Acceptance Criteria:**
-- [ ] Given an agent hook event, when `paneflow-ai-hook` runs, then it sends `POST /api/call` for `agent.event`
-- [ ] Given `paneflow-resume`, when it reports an attempt, then it sends `POST /api/call` for `session.resume_attempt`
-- [ ] Given no server answering, when a helper calls, then it exits 0 within 350 ms
-- [ ] Given the helpers' dependency trees, when `cargo tree` lists them, then neither includes tungstenite, rustls or httparse
+- [x] Given an agent hook event, when `paneflow-ai-hook` runs, then it sends `POST /api/call` for `agent.event` (`public_api::the_helpers_call_lane_reaches_agent_event_and_resume_attempt_on_the_real_server`, and the hook's integration tests on a mock call lane)
+- [x] Given `paneflow-resume`, when it reports an attempt, then it sends `POST /api/call` for `session.resume_attempt` (same server test, and `launcher::a_started_program_is_reported_with_the_launcher_pid_before_it_runs`)
+- [x] Given no server answering, when a helper calls, then it exits 0 within 350 ms (the 350 ms is each helper's request deadline, `HOOK_REQUEST_DEADLINE` and the resume `REQUEST_DEADLINE`; tests assert the exit within the 800 ms bound the hook suite already held, R2.3: `integration::unreachable_host_is_bounded_and_writes_the_generation_seed`, `a_hook_event_exits_zero_when_the_server_accepts_but_never_answers`)
+- [x] Given the helpers' dependency trees, when `cargo tree` lists them, then neither includes tungstenite, rustls or httparse (`cargo tree -p paneflow-ai-hook -e normal` and `-p paneflow-resume`: none of the three)
 
 #### US-031: `PANEFLOW_SERVER` in every terminal
 **Description:** As a program in a pane, I want the server's address in my environment so that the CLI finds the right server.
@@ -698,11 +700,11 @@ The app, the CLI, scripts and helpers are plain clients of the server, and the A
 **Dependencies:** Blocked by US-029
 
 **Acceptance Criteria:**
-- [ ] Given a new terminal, when it starts, then its environment has `PANEFLOW_SERVER` set to the server endpoint's URL (`unix://...` or `npipe://...`)
-- [ ] Given `PANEFLOW_SERVER` set, when the CLI runs, then it connects there
-- [ ] Given `PANEFLOW_SERVER` set, when `paneflow do` runs, then it connects there
-- [ ] Given `PANEFLOW_SERVER` naming an endpoint that does not answer, when the CLI runs, then it uses the local machine's server (R3)
-- [ ] Given a desktop launched from a pane, when it starts, then its environment no longer has `PANEFLOW_SERVER`
+- [x] Given a new terminal, when it starts, then its environment has `PANEFLOW_SERVER` set to the server endpoint's URL (`unix://...` or `npipe://...`) (`spawn_env::tests::every_terminal_names_the_server_it_was_started_by_and_a_user_value_cannot_replace_it`; a sandboxed pane names its pane host endpoint)
+- [x] Given `PANEFLOW_SERVER` set, when the CLI runs, then it connects there (`cli_headless::paneflow_server_names_the_server_the_cli_and_do_talk_to`, and `caller_identity::whoami_answers_pane_from_a_pane_and_external_outside_on_the_server` from inside a pane; departure: a debug build ignores a `PANEFLOW_SERVER` that names the installed app's server, even with `PANEFLOW_ALLOW_SOCKET_OVERRIDE=1`, as it already ignores that socket in `PANEFLOW_SOCKET_PATH`, `cli::server::tests::paneflow_server_naming_the_installed_app_is_ignored_even_when_overrides_are_allowed`)
+- [x] Given `PANEFLOW_SERVER` set, when `paneflow do` runs, then it connects there (`cli_headless::paneflow_server_names_the_server_the_cli_and_do_talk_to`)
+- [x] Given `PANEFLOW_SERVER` naming an endpoint that does not answer, when the CLI runs, then it uses the local machine's server (R3) (`cli_events::paneflow_events_with_paneflow_server_naming_a_silent_endpoint_uses_the_local_server`)
+- [x] Given a desktop launched from a pane, when it starts, then its environment no longer has `PANEFLOW_SERVER` (`PANE_CONTEXT_ENV` lists `PANEFLOW_SERVER`, asserted by the spawn_env test, and the desktop sheds that list at start)
 
 ### EP-005: The app is a view of the server
 
