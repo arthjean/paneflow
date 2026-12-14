@@ -1,0 +1,1132 @@
+{
+  "prd": {
+    "file": "tasks/prd-rex-client-server.md",
+    "title": "One Paneflow server, every client on one public protocol, as Rex does it",
+    "created_at": "2026-12-14",
+    "status": "IN_PROGRESS"
+  },
+  "epics": [
+    {
+      "id": "EP-001",
+      "title": "The wire protocol",
+      "status": "DONE",
+      "priority": "P0",
+      "stories_total": 8,
+      "stories_done": 8
+    },
+    {
+      "id": "EP-002",
+      "title": "One server process",
+      "status": "TODO",
+      "priority": "P0",
+      "stories_total": 10,
+      "stories_done": 0
+    },
+    {
+      "id": "EP-003",
+      "title": "Terminal data streams",
+      "status": "TODO",
+      "priority": "P0",
+      "stories_total": 6,
+      "stories_done": 0
+    },
+    {
+      "id": "EP-004",
+      "title": "Every client on the public API",
+      "status": "TODO",
+      "priority": "P0",
+      "stories_total": 7,
+      "stories_done": 0
+    },
+    {
+      "id": "EP-005",
+      "title": "The app is a view of the server",
+      "status": "TODO",
+      "priority": "P0",
+      "stories_total": 10,
+      "stories_done": 0
+    },
+    {
+      "id": "EP-006",
+      "title": "Keys, input and ownership on the server",
+      "status": "TODO",
+      "priority": "P0",
+      "stories_total": 8,
+      "stories_done": 0
+    },
+    {
+      "id": "EP-007",
+      "title": "The server outlives app updates",
+      "status": "TODO",
+      "priority": "P0",
+      "stories_total": 7,
+      "stories_done": 0
+    },
+    {
+      "id": "EP-008",
+      "title": "Other machines",
+      "status": "TODO",
+      "priority": "P0",
+      "stories_total": 11,
+      "stories_done": 0
+    },
+    {
+      "id": "EP-009",
+      "title": "The old paths leave",
+      "status": "TODO",
+      "priority": "P0",
+      "stories_total": 4,
+      "stories_done": 0
+    },
+    {
+      "id": "EP-010",
+      "title": "Linux validation on Fedora",
+      "status": "TODO",
+      "priority": "P0",
+      "stories_total": 3,
+      "stories_done": 0
+    },
+    {
+      "id": "EP-011",
+      "title": "macOS validation",
+      "status": "TODO",
+      "priority": "P0",
+      "stories_total": 1,
+      "stories_done": 0
+    },
+    {
+      "id": "EP-012",
+      "title": "Every CI leg green",
+      "status": "TODO",
+      "priority": "P0",
+      "stories_total": 3,
+      "stories_done": 0
+    }
+  ],
+  "stories": [
+    {
+      "id": "US-001",
+      "title": "WebSocket frames over split local sockets (validation)",
+      "epic": "EP-001",
+      "status": "DONE",
+      "priority": "P0",
+      "blocked_by": [],
+      "started_at": "2026-12-14",
+      "completed_at": "2026-12-14",
+      "reviewed_at": "2026-12-14"
+    },
+    {
+      "id": "US-002",
+      "title": "The HTTP front door",
+      "epic": "EP-001",
+      "status": "DONE",
+      "priority": "P0",
+      "blocked_by": [
+        "US-001"
+      ],
+      "started_at": "2026-12-14",
+      "completed_at": "2026-12-14",
+      "reviewed_at": "2026-12-14"
+    },
+    {
+      "id": "US-003",
+      "title": "The control handshake and messages",
+      "epic": "EP-001",
+      "status": "DONE",
+      "priority": "P0",
+      "blocked_by": [
+        "US-002"
+      ],
+      "started_at": "2026-12-14",
+      "completed_at": "2026-12-14",
+      "reviewed_at": "2026-12-14"
+    },
+    {
+      "id": "US-004",
+      "title": "Control limits and keepalive",
+      "epic": "EP-001",
+      "status": "DONE",
+      "priority": "P0",
+      "blocked_by": [
+        "US-003"
+      ],
+      "started_at": "2026-12-14",
+      "completed_at": "2026-12-14",
+      "reviewed_at": "2026-12-14"
+    },
+    {
+      "id": "US-005",
+      "title": "Ordered and concurrent requests",
+      "epic": "EP-001",
+      "status": "DONE",
+      "priority": "P0",
+      "blocked_by": [
+        "US-003"
+      ],
+      "started_at": "2026-12-14",
+      "completed_at": "2026-12-14",
+      "reviewed_at": "2026-12-14"
+    },
+    {
+      "id": "US-006",
+      "title": "Reconnect within the grace",
+      "epic": "EP-001",
+      "status": "DONE",
+      "priority": "P0",
+      "blocked_by": [
+        "US-003"
+      ],
+      "started_at": "2026-12-14",
+      "completed_at": "2026-12-14",
+      "reviewed_at": "2026-12-14"
+    },
+    {
+      "id": "US-007",
+      "title": "API revisions",
+      "epic": "EP-001",
+      "status": "DONE",
+      "priority": "P0",
+      "blocked_by": [
+        "US-003"
+      ],
+      "started_at": "2026-12-14",
+      "completed_at": "2026-12-14",
+      "reviewed_at": "2026-12-14"
+    },
+    {
+      "id": "US-008",
+      "title": "The one-shot lane",
+      "epic": "EP-001",
+      "status": "DONE",
+      "priority": "P0",
+      "blocked_by": [
+        "US-007"
+      ],
+      "started_at": "2026-12-14",
+      "completed_at": "2026-12-14",
+      "reviewed_at": "2026-12-14"
+    },
+    {
+      "id": "US-009",
+      "title": "The server binary",
+      "epic": "EP-002",
+      "status": "TODO",
+      "priority": "P0",
+      "blocked_by": [
+        "US-008"
+      ],
+      "started_at": null,
+      "completed_at": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "US-010",
+      "title": "The app adopts the server's worker endpoint",
+      "epic": "EP-002",
+      "status": "TODO",
+      "priority": "P0",
+      "blocked_by": [
+        "US-009"
+      ],
+      "started_at": null,
+      "completed_at": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "US-011",
+      "title": "The host link runs in process",
+      "epic": "EP-002",
+      "status": "TODO",
+      "priority": "P0",
+      "blocked_by": [
+        "US-009"
+      ],
+      "started_at": null,
+      "completed_at": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "US-012",
+      "title": "Grants and caller classification in process",
+      "epic": "EP-002",
+      "status": "TODO",
+      "priority": "P0",
+      "blocked_by": [
+        "US-011"
+      ],
+      "started_at": null,
+      "completed_at": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "US-013",
+      "title": "Host-owned methods on the control connection",
+      "epic": "EP-002",
+      "status": "TODO",
+      "priority": "P0",
+      "blocked_by": [
+        "US-012"
+      ],
+      "started_at": null,
+      "completed_at": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "US-014",
+      "title": "Worker-owned methods and the decision table over the new transport",
+      "epic": "EP-002",
+      "status": "TODO",
+      "priority": "P0",
+      "blocked_by": [
+        "US-013"
+      ],
+      "started_at": null,
+      "completed_at": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "US-015",
+      "title": "Pane endpoints speak the same protocol",
+      "epic": "EP-002",
+      "status": "TODO",
+      "priority": "P0",
+      "blocked_by": [
+        "US-014"
+      ],
+      "started_at": null,
+      "completed_at": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "US-016",
+      "title": "Window-owned reads served by the server",
+      "epic": "EP-002",
+      "status": "TODO",
+      "priority": "P0",
+      "blocked_by": [
+        "US-014"
+      ],
+      "started_at": null,
+      "completed_at": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "US-017",
+      "title": "Window-owned writes served by the server",
+      "epic": "EP-002",
+      "status": "TODO",
+      "priority": "P0",
+      "blocked_by": [
+        "US-016"
+      ],
+      "started_at": null,
+      "completed_at": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "US-018",
+      "title": "Client-only data through the server",
+      "epic": "EP-002",
+      "status": "TODO",
+      "priority": "P0",
+      "blocked_by": [
+        "US-016"
+      ],
+      "started_at": null,
+      "completed_at": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "US-019",
+      "title": "Tickets and the binary handshake",
+      "epic": "EP-003",
+      "status": "TODO",
+      "priority": "P0",
+      "blocked_by": [
+        "US-018"
+      ],
+      "started_at": null,
+      "completed_at": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "US-020",
+      "title": "Snapshot then bytes",
+      "epic": "EP-003",
+      "status": "TODO",
+      "priority": "P0",
+      "blocked_by": [
+        "US-019"
+      ],
+      "started_at": null,
+      "completed_at": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "US-021",
+      "title": "In-band messages at the ground boundary",
+      "epic": "EP-003",
+      "status": "TODO",
+      "priority": "P0",
+      "blocked_by": [
+        "US-020"
+      ],
+      "started_at": null,
+      "completed_at": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "US-022",
+      "title": "Resume and closing",
+      "epic": "EP-003",
+      "status": "TODO",
+      "priority": "P0",
+      "blocked_by": [
+        "US-020"
+      ],
+      "started_at": null,
+      "completed_at": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "US-023",
+      "title": "Backpressure and queries",
+      "epic": "EP-003",
+      "status": "TODO",
+      "priority": "P0",
+      "blocked_by": [
+        "US-020"
+      ],
+      "started_at": null,
+      "completed_at": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "US-024",
+      "title": "The app reads data streams",
+      "epic": "EP-003",
+      "status": "TODO",
+      "priority": "P0",
+      "blocked_by": [
+        "US-021",
+        "US-022",
+        "US-023"
+      ],
+      "started_at": null,
+      "completed_at": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "US-025",
+      "title": "The API describes itself",
+      "epic": "EP-004",
+      "status": "TODO",
+      "priority": "P0",
+      "blocked_by": [
+        "US-018"
+      ],
+      "started_at": null,
+      "completed_at": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "US-026",
+      "title": "`paneflow api` reads the server",
+      "epic": "EP-004",
+      "status": "TODO",
+      "priority": "P0",
+      "blocked_by": [
+        "US-025"
+      ],
+      "started_at": null,
+      "completed_at": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "US-027",
+      "title": "The app's requests on one control connection",
+      "epic": "EP-004",
+      "status": "TODO",
+      "priority": "P0",
+      "blocked_by": [
+        "US-024",
+        "US-025"
+      ],
+      "started_at": null,
+      "completed_at": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "US-028",
+      "title": "Read commands answer from the server",
+      "epic": "EP-004",
+      "status": "TODO",
+      "priority": "P0",
+      "blocked_by": [
+        "US-017",
+        "US-018",
+        "US-026"
+      ],
+      "started_at": null,
+      "completed_at": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "US-029",
+      "title": "Write commands act through the server",
+      "epic": "EP-004",
+      "status": "TODO",
+      "priority": "P0",
+      "blocked_by": [
+        "US-028"
+      ],
+      "started_at": null,
+      "completed_at": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "US-030",
+      "title": "Helpers on the one-shot lane",
+      "epic": "EP-004",
+      "status": "TODO",
+      "priority": "P0",
+      "blocked_by": [
+        "US-008",
+        "US-014"
+      ],
+      "started_at": null,
+      "completed_at": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "US-031",
+      "title": "`PANEFLOW_SERVER` in every terminal",
+      "epic": "EP-004",
+      "status": "TODO",
+      "priority": "P0",
+      "blocked_by": [
+        "US-029"
+      ],
+      "started_at": null,
+      "completed_at": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "US-032",
+      "title": "The workspace view",
+      "epic": "EP-005",
+      "status": "TODO",
+      "priority": "P0",
+      "blocked_by": [
+        "US-018"
+      ],
+      "started_at": null,
+      "completed_at": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "US-033",
+      "title": "Attachment and bootstrap",
+      "epic": "EP-005",
+      "status": "TODO",
+      "priority": "P0",
+      "blocked_by": [
+        "US-032"
+      ],
+      "started_at": null,
+      "completed_at": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "US-034",
+      "title": "Layout requests run on the server",
+      "epic": "EP-005",
+      "status": "TODO",
+      "priority": "P0",
+      "blocked_by": [
+        "US-032"
+      ],
+      "started_at": null,
+      "completed_at": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "US-035",
+      "title": "The app renders the server's view",
+      "epic": "EP-005",
+      "status": "TODO",
+      "priority": "P0",
+      "blocked_by": [
+        "US-033",
+        "US-034"
+      ],
+      "started_at": null,
+      "completed_at": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "US-036",
+      "title": "Pane gestures go to the server",
+      "epic": "EP-005",
+      "status": "TODO",
+      "priority": "P0",
+      "blocked_by": [
+        "US-035"
+      ],
+      "started_at": null,
+      "completed_at": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "US-037",
+      "title": "Navigation goes to the server",
+      "epic": "EP-005",
+      "status": "TODO",
+      "priority": "P0",
+      "blocked_by": [
+        "US-036"
+      ],
+      "started_at": null,
+      "completed_at": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "US-038",
+      "title": "Tab close, motion and failures",
+      "epic": "EP-005",
+      "status": "TODO",
+      "priority": "P0",
+      "blocked_by": [
+        "US-037"
+      ],
+      "started_at": null,
+      "completed_at": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "US-039",
+      "title": "Gestures without prediction",
+      "epic": "EP-005",
+      "status": "TODO",
+      "priority": "P0",
+      "blocked_by": [
+        "US-036"
+      ],
+      "started_at": null,
+      "completed_at": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "US-040",
+      "title": "Status, titles and agents as events",
+      "epic": "EP-005",
+      "status": "TODO",
+      "priority": "P0",
+      "blocked_by": [
+        "US-033"
+      ],
+      "started_at": null,
+      "completed_at": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "US-041",
+      "title": "One writer for persistence",
+      "epic": "EP-005",
+      "status": "TODO",
+      "priority": "P0",
+      "blocked_by": [
+        "US-037"
+      ],
+      "started_at": null,
+      "completed_at": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "US-042",
+      "title": "Key encoding equivalence (validation)",
+      "epic": "EP-006",
+      "status": "TODO",
+      "priority": "P0",
+      "blocked_by": [
+        "US-024"
+      ],
+      "started_at": null,
+      "completed_at": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "US-043",
+      "title": "`client.key`",
+      "epic": "EP-006",
+      "status": "TODO",
+      "priority": "P0",
+      "blocked_by": [
+        "US-042"
+      ],
+      "started_at": null,
+      "completed_at": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "US-044",
+      "title": "The keymap on the server",
+      "epic": "EP-006",
+      "status": "TODO",
+      "priority": "P0",
+      "blocked_by": [
+        "US-043"
+      ],
+      "started_at": null,
+      "completed_at": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "US-045",
+      "title": "The app's shortcuts come from the server",
+      "epic": "EP-006",
+      "status": "TODO",
+      "priority": "P0",
+      "blocked_by": [
+        "US-044"
+      ],
+      "started_at": null,
+      "completed_at": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "US-046",
+      "title": "Lua bindings with Rex's time limit",
+      "epic": "EP-006",
+      "status": "TODO",
+      "priority": "P0",
+      "blocked_by": [
+        "US-044"
+      ],
+      "started_at": null,
+      "completed_at": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "US-047",
+      "title": "Client actions",
+      "epic": "EP-006",
+      "status": "TODO",
+      "priority": "P0",
+      "blocked_by": [
+        "US-045"
+      ],
+      "started_at": null,
+      "completed_at": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "US-048",
+      "title": "Pointer, paste and focus events",
+      "epic": "EP-006",
+      "status": "TODO",
+      "priority": "P0",
+      "blocked_by": [
+        "US-043"
+      ],
+      "started_at": null,
+      "completed_at": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "US-049",
+      "title": "Ownership",
+      "epic": "EP-006",
+      "status": "TODO",
+      "priority": "P0",
+      "blocked_by": [
+        "US-043"
+      ],
+      "started_at": null,
+      "completed_at": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "US-050",
+      "title": "The server runs from a versioned copy",
+      "epic": "EP-007",
+      "status": "TODO",
+      "priority": "P0",
+      "blocked_by": [
+        "US-049"
+      ],
+      "started_at": null,
+      "completed_at": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "US-051",
+      "title": "Start and readiness",
+      "epic": "EP-007",
+      "status": "TODO",
+      "priority": "P0",
+      "blocked_by": [
+        "US-050"
+      ],
+      "started_at": null,
+      "completed_at": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "US-052",
+      "title": "The out-of-date server",
+      "epic": "EP-007",
+      "status": "TODO",
+      "priority": "P0",
+      "blocked_by": [
+        "US-051"
+      ],
+      "started_at": null,
+      "completed_at": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "US-053",
+      "title": "An app update keeps the server (validation)",
+      "epic": "EP-007",
+      "status": "TODO",
+      "priority": "P0",
+      "blocked_by": [
+        "US-052",
+        "US-027",
+        "US-041",
+        "US-047",
+        "US-048"
+      ],
+      "started_at": null,
+      "completed_at": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "US-054",
+      "title": "Restart restores and resumes",
+      "epic": "EP-007",
+      "status": "TODO",
+      "priority": "P0",
+      "blocked_by": [
+        "US-053"
+      ],
+      "started_at": null,
+      "completed_at": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "US-055",
+      "title": "The first upgrade from the legacy host",
+      "epic": "EP-007",
+      "status": "TODO",
+      "priority": "P0",
+      "blocked_by": [
+        "US-054"
+      ],
+      "started_at": null,
+      "completed_at": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "US-056",
+      "title": "`server.status` and `paneflow server`",
+      "epic": "EP-007",
+      "status": "TODO",
+      "priority": "P0",
+      "blocked_by": [
+        "US-054"
+      ],
+      "started_at": null,
+      "completed_at": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "US-057",
+      "title": "The host list",
+      "epic": "EP-008",
+      "status": "TODO",
+      "priority": "P0",
+      "blocked_by": [
+        "US-056"
+      ],
+      "started_at": null,
+      "completed_at": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "US-058",
+      "title": "SSH",
+      "epic": "EP-008",
+      "status": "TODO",
+      "priority": "P0",
+      "blocked_by": [
+        "US-057"
+      ],
+      "started_at": null,
+      "completed_at": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "US-059",
+      "title": "Remote hosts in the sidebar",
+      "epic": "EP-008",
+      "status": "TODO",
+      "priority": "P0",
+      "blocked_by": [
+        "US-058"
+      ],
+      "started_at": null,
+      "completed_at": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "US-060",
+      "title": "Remote workspaces route to their server",
+      "epic": "EP-008",
+      "status": "TODO",
+      "priority": "P0",
+      "blocked_by": [
+        "US-059"
+      ],
+      "started_at": null,
+      "completed_at": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "US-061",
+      "title": "Remote connection loss and local-only features",
+      "epic": "EP-008",
+      "status": "TODO",
+      "priority": "P0",
+      "blocked_by": [
+        "US-060"
+      ],
+      "started_at": null,
+      "completed_at": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "US-062",
+      "title": "Tailnet backend (validation)",
+      "epic": "EP-008",
+      "status": "TODO",
+      "priority": "P0",
+      "blocked_by": [
+        "US-008"
+      ],
+      "started_at": null,
+      "completed_at": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "US-063",
+      "title": "The tailnet listener",
+      "epic": "EP-008",
+      "status": "TODO",
+      "priority": "P0",
+      "blocked_by": [
+        "US-062"
+      ],
+      "started_at": null,
+      "completed_at": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "US-064",
+      "title": "Pairing link and request",
+      "epic": "EP-008",
+      "status": "TODO",
+      "priority": "P0",
+      "blocked_by": [
+        "US-056"
+      ],
+      "started_at": null,
+      "completed_at": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "US-065",
+      "title": "Pairing confirmation and paired access",
+      "epic": "EP-008",
+      "status": "TODO",
+      "priority": "P0",
+      "blocked_by": [
+        "US-064"
+      ],
+      "started_at": null,
+      "completed_at": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "US-066",
+      "title": "Pairing in the app",
+      "epic": "EP-008",
+      "status": "TODO",
+      "priority": "P1",
+      "blocked_by": [
+        "US-065"
+      ],
+      "started_at": null,
+      "completed_at": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "US-067",
+      "title": "Remote listener safety",
+      "epic": "EP-008",
+      "status": "TODO",
+      "priority": "P0",
+      "blocked_by": [
+        "US-063",
+        "US-065"
+      ],
+      "started_at": null,
+      "completed_at": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "US-068",
+      "title": "Remove the line-JSON endpoints",
+      "epic": "EP-009",
+      "status": "TODO",
+      "priority": "P0",
+      "blocked_by": [
+        "US-067"
+      ],
+      "started_at": null,
+      "completed_at": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "US-069",
+      "title": "Remove the window endpoint and owner routing",
+      "epic": "EP-009",
+      "status": "TODO",
+      "priority": "P0",
+      "blocked_by": [
+        "US-068"
+      ],
+      "started_at": null,
+      "completed_at": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "US-070",
+      "title": "Perf gates and benches name the server",
+      "epic": "EP-009",
+      "status": "TODO",
+      "priority": "P0",
+      "blocked_by": [
+        "US-069"
+      ],
+      "started_at": null,
+      "completed_at": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "US-071",
+      "title": "The repository documents one server",
+      "epic": "EP-009",
+      "status": "TODO",
+      "priority": "P0",
+      "blocked_by": [
+        "US-070"
+      ],
+      "started_at": null,
+      "completed_at": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "US-072",
+      "title": "Caller identity on real kernels",
+      "epic": "EP-010",
+      "status": "TODO",
+      "priority": "P0",
+      "blocked_by": [
+        "US-071"
+      ],
+      "started_at": null,
+      "completed_at": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "US-073",
+      "title": "Perf gates and baselines",
+      "epic": "EP-010",
+      "status": "TODO",
+      "priority": "P0",
+      "blocked_by": [
+        "US-072"
+      ],
+      "started_at": null,
+      "completed_at": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "US-074",
+      "title": "Live pass on Fedora",
+      "epic": "EP-010",
+      "status": "TODO",
+      "priority": "P0",
+      "blocked_by": [
+        "US-073"
+      ],
+      "started_at": null,
+      "completed_at": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "US-075",
+      "title": "The server copy and the endpoint on macOS (validation)",
+      "epic": "EP-011",
+      "status": "TODO",
+      "priority": "P0",
+      "blocked_by": [
+        "US-074"
+      ],
+      "started_at": null,
+      "completed_at": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "US-076",
+      "title": "Linux and style legs green",
+      "epic": "EP-012",
+      "status": "TODO",
+      "priority": "P0",
+      "blocked_by": [
+        "US-075"
+      ],
+      "started_at": null,
+      "completed_at": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "US-077",
+      "title": "Windows leg green",
+      "epic": "EP-012",
+      "status": "TODO",
+      "priority": "P0",
+      "blocked_by": [
+        "US-076"
+      ],
+      "started_at": null,
+      "completed_at": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "US-078",
+      "title": "macOS leg green",
+      "epic": "EP-012",
+      "status": "TODO",
+      "priority": "P0",
+      "blocked_by": [
+        "US-077"
+      ],
+      "started_at": null,
+      "completed_at": null,
+      "reviewed_at": null
+    }
+  ]
+}
