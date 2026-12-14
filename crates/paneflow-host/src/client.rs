@@ -558,6 +558,12 @@ impl HostClient {
                 cols,
                 rows,
                 snapshot,
+                cell: crate::host::CellSize {
+                    width: 0,
+                    height: 0,
+                },
+                appearance: None,
+                nonce: 0,
             },
         })
     }

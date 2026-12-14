@@ -229,6 +229,7 @@ pub fn error_body(error: &ApiError) -> Value {
 
 pub struct Upgrade {
     pub head: Head,
+    pub subprotocol: String,
     pub reader: MessageReader,
     pub writer: MessageWriter,
     pub peer: Peer,
@@ -245,13 +246,21 @@ pub struct Reply {
     pub body: Value,
 }
 
+pub fn well_formed_subprotocol(text: &str) -> bool {
+    !text.is_empty()
+        && text.len() <= 128
+        && text
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_'))
+}
+
 pub type UpgradeHandler = Arc<dyn Fn(Upgrade) + Send + Sync>;
 pub type PostHandler = Arc<dyn Fn(Post) -> Reply + Send + Sync>;
 
 #[derive(Clone)]
 enum Handler {
     WebSocket {
-        subprotocol: &'static str,
+        subprotocol: Option<&'static str>,
         serve: UpgradeHandler,
     },
     Post(PostHandler),
@@ -289,7 +298,21 @@ impl FrontDoor {
     ) -> Self {
         self.routes.push(Route {
             path,
-            handler: Handler::WebSocket { subprotocol, serve },
+            handler: Handler::WebSocket {
+                subprotocol: Some(subprotocol),
+                serve,
+            },
+        });
+        self
+    }
+
+    pub fn websocket_any_subprotocol(mut self, path: &'static str, serve: UpgradeHandler) -> Self {
+        self.routes.push(Route {
+            path,
+            handler: Handler::WebSocket {
+                subprotocol: None,
+                serve,
+            },
         });
         self
     }
@@ -361,7 +384,7 @@ impl FrontDoor {
             });
         match handler {
             Some(Handler::WebSocket { subprotocol, serve }) => {
-                self.upgrade(head, recv, send, peer, subprotocol, serve);
+                self.upgrade(head, recv, send, peer, *subprotocol, serve);
             }
             Some(Handler::Post(serve)) => self.serve_post(head, recv, send, peer, serve),
             None => {
@@ -389,7 +412,7 @@ impl FrontDoor {
         mut recv: RecvHalf,
         mut send: SendHalf,
         peer: Peer,
-        subprotocol: &'static str,
+        subprotocol: Option<&'static str>,
         serve: &UpgradeHandler,
     ) {
         let write_deadline = self.limits.write_deadline;
@@ -415,14 +438,25 @@ impl FrontDoor {
             self.linger(&mut recv);
             return;
         }
-        if !head.has_token("sec-websocket-protocol", subprotocol) {
-            refuse(
-                &mut send,
-                format!("{} speaks only the subprotocol {subprotocol}", head.path),
-            );
+        let chosen = match subprotocol {
+            Some(wanted) if head.has_token("sec-websocket-protocol", wanted) => {
+                Some(wanted.to_string())
+            }
+            Some(_) => None,
+            None => head
+                .tokens("sec-websocket-protocol")
+                .into_iter()
+                .find(|token| well_formed_subprotocol(token)),
+        };
+        let Some(chosen) = chosen else {
+            let message = match subprotocol {
+                Some(wanted) => format!("{} speaks only the subprotocol {wanted}", head.path),
+                None => format!("{} needs a well-formed subprotocol", head.path),
+            };
+            refuse(&mut send, message);
             self.linger(&mut recv);
             return;
-        }
+        };
         let accept = tungstenite::handshake::derive_accept_key(key.as_bytes());
         let switched = write_response(
             &mut send,
@@ -431,7 +465,7 @@ impl FrontDoor {
                 ("Upgrade", "websocket"),
                 ("Connection", "Upgrade"),
                 ("Sec-WebSocket-Accept", &accept),
-                ("Sec-WebSocket-Protocol", subprotocol),
+                ("Sec-WebSocket-Protocol", &chosen),
             ],
             &[],
             write_deadline,
@@ -441,6 +475,7 @@ impl FrontDoor {
         }
         serve(Upgrade {
             head,
+            subprotocol: chosen,
             reader: MessageReader::new(FrameReader::new(recv, true)),
             writer: MessageWriter::new(FrameWriter::new(send, false)),
             peer,

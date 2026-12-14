@@ -8,9 +8,7 @@
 
 use paneflow_terminal_ghostty::{Content, DisplayTerminal, Scroll, TerminalAppearance, WindowSize};
 
-#[allow(dead_code, reason = "the corpus module is shared with the app suite")]
-#[path = "../../../src-app/src/terminal/bench_corpus.rs"]
-mod bench_corpus;
+use paneflow_terminal_ghostty::corpus as bench_corpus;
 
 const PUBLISHED_CORPUS_DIGEST: u64 = 4_802_858_128_671_786_933;
 const PRE_ROW_REUSE_CONTENT_DIGEST: u64 = 11_315_952_540_898_940_023;

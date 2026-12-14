@@ -1,5 +1,6 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
+pub mod corpus;
 #[cfg(ghostty_native)]
 mod encode;
 #[cfg(all(test, ghostty_native))]
@@ -91,7 +92,7 @@ pub use selection_gesture::{
     GestureState, PressOptions,
 };
 #[cfg(ghostty_native)]
-pub use snapshot_codec::{SnapshotDecoder, SnapshotRestore};
+pub use snapshot_codec::{SnapshotDecoder, SnapshotRestore, snapshot_length};
 #[cfg(ghostty_native)]
 pub use sys::{DecodedImage, PngDecoder, set_png_decoder};
 #[cfg(ghostty_native)]

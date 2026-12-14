@@ -389,18 +389,18 @@ fn a_pane_following_its_host_when_the_host_dies_ends_with_its_record_to_resume()
         HostClient::connect(&bench.endpoint, &hello).ok()
     });
     let generation = client.inspect(&session).unwrap().manifest.generation;
-    let attached = client.attach(&session, Some(generation)).unwrap();
-    let (attachment, checkpoint) = HostAttachment::from_checkpoint(
-        bench.endpoint.clone(),
+    let attachment = HostAttachment {
+        endpoint: bench.endpoint.clone(),
         hello,
-        session.clone(),
-        attached.host_instance,
-        attached.checkpoint,
-    );
+        session: session.clone(),
+        generation,
+        host_instance: client.identity().host_instance.clone(),
+    };
+    let stream = open_host_stream(&bench.endpoint, &session).unwrap();
     let (mirror, pending, mut events) =
         GhosttySession::pending(TerminalWindowSize::new(200, 50, 8, 16));
     mirror
-        .start_attached(pending, attachment, checkpoint, 1_000)
+        .start_attached(pending, attachment, stream, 1_000)
         .unwrap();
     mirror.promote();
     drop(client);

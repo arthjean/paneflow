@@ -2,7 +2,7 @@ use std::io::{Read, Write};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::Duration;
 
-const USAGE: &str = "paneflow-session-fixture <idle|declare|emit [--after=<ms>] <osc>...|echo|flood <bytes>|stream <bytes-per-second> <seconds>|history <lines>|delayed-exit <ms> <code>|blocked-stdin|descendants <count> <parent-ms>|descendants-orphan <count> <parent-ms>|split-sequences|whoami <host|worker|window> <endpoint> [engine|desktop|control|worker]|call <host|worker|window> <endpoint> <engine|desktop|control|worker> <method> <params>|setsid-whoami <args>|orphan-whoami <args>|escape-whoami <args>|outlive-host <socket>|resume-report <step>...|argv-dump <arg>...|--resume <arg>...|--session <arg>...|session <arg>...>";
+const USAGE: &str = "paneflow-session-fixture <idle|declare|emit [--after=<ms>] <osc>...|echo|flood <bytes>|replay <file>|query|stream <bytes-per-second> <seconds>|history <lines>|delayed-exit <ms> <code>|blocked-stdin|descendants <count> <parent-ms>|descendants-orphan <count> <parent-ms>|split-sequences|whoami <host|worker|window> <endpoint> [engine|desktop|control|worker]|call <host|worker|window> <endpoint> <engine|desktop|control|worker> <method> <params>|setsid-whoami <args>|orphan-whoami <args>|escape-whoami <args>|outlive-host <socket>|resume-report <step>...|argv-dump <arg>...|--resume <arg>...|--session <arg>...|session <arg>...>";
 
 const HOOK_REPORTER_ENV: &str = "PANEFLOW_FIXTURE_HOOK_REPORTER";
 const HOOK_SESSION_ENV: &str = "PANEFLOW_FIXTURE_HOOK_SESSION";
@@ -34,6 +34,8 @@ fn main() -> ExitCode {
         "declare" => declare(),
         "emit" => emit_sequences(&args[1..]),
         "echo" => echo(),
+        "replay" => replay(args.get(1).map(String::as_str).unwrap_or("")),
+        "query" => query(),
         "flood" => flood(arg_u64(&args, 1).unwrap_or(1 << 20)),
         "stream" => stream(
             arg_u64(&args, 1).unwrap_or(1 << 20),
@@ -269,6 +271,56 @@ fn echo() -> Result<(), u8> {
         }
         stdout.write_all(&buffer[..read]).map_err(|_| 3)?;
         stdout.flush().map_err(|_| 3)?;
+    }
+}
+
+fn replay(path: &str) -> Result<(), u8> {
+    silence_terminal_echo();
+    let bytes = std::fs::read(path).map_err(|_| 2_u8)?;
+    #[cfg(windows)]
+    let bytes = String::from_utf8_lossy(&bytes).into_owned().into_bytes();
+    announce("fixture replay")?;
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line).map_err(|_| 3)?;
+    let mut stdout = std::io::stdout().lock();
+    stdout.write_all(&bytes).map_err(|_| 3)?;
+    stdout.flush().map_err(|_| 3)?;
+    drop(stdout);
+    announce("\x1b[0mfixture replay done")?;
+    loop {
+        std::thread::sleep(Duration::from_secs(3600));
+    }
+}
+
+fn query() -> Result<(), u8> {
+    silence_terminal_echo();
+    announce("fixture query")?;
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line).map_err(|_| 3)?;
+    let mut stdout = std::io::stdout().lock();
+    write_osc(&mut stdout, "10;?")?;
+    stdout.flush().map_err(|_| 3)?;
+    drop(stdout);
+    let mut received = Vec::new();
+    let mut buffer = [0u8; 4096];
+    let mut stdin = std::io::stdin().lock();
+    loop {
+        let read = stdin.read(&mut buffer).map_err(|_| 3)?;
+        if read == 0 {
+            break;
+        }
+        received.extend_from_slice(&buffer[..read]);
+        if received.windows(5).any(|window| window == b"count") {
+            break;
+        }
+    }
+    let answers = received
+        .windows(5)
+        .filter(|window| *window == b"]10;r")
+        .count();
+    announce(&format!("fixture answers={answers}"))?;
+    loop {
+        std::thread::sleep(Duration::from_secs(3600));
     }
 }
 

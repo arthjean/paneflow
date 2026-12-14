@@ -16,6 +16,8 @@ pub const HOST_COUNTERS: &[&str] = &[
     "agent_bus_event_broadcasts",
     "agent_bus_snapshot_broadcasts",
     "own_process_connections",
+    "session_attach_requests",
+    "session_output_requests",
 ];
 
 pub const WORKER_COUNTERS: &[&str] = &["snapshot_broadcasts", "projection_broadcasts", "sweeps"];

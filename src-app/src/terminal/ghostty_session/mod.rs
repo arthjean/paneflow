@@ -15,7 +15,6 @@ use parking_lot::RwLock;
 #[cfg(test)]
 use portable_pty::{CommandBuilder, PtySize};
 
-use paneflow_host::protocol::ERR_OUTPUT_EVICTED;
 use paneflow_host::{HostClient, HostClientError, InputOrigin};
 
 use super::clipboard_gate::ClipboardGate;
@@ -420,7 +419,7 @@ impl GhosttySession {
         &self,
         pending: GhosttyRuntimePending,
         attachment: HostAttachment,
-        snapshot: CheckpointPayload,
+        stream: super::host_link::HostStream,
         max_scrollback: usize,
     ) -> Result<(), GhosttyStartError> {
         let (startup_tx, startup_rx) = sync_channel(1);
@@ -435,7 +434,7 @@ impl GhosttySession {
                         inner,
                         runtime_mailbox,
                         attachment,
-                        snapshot,
+                        stream,
                         max_scrollback,
                         startup_tx,
                     );

@@ -290,7 +290,12 @@ fn callers_on_both_endpoints_are_classified_in_process_with_no_peer_classify_req
     stop_server(server);
 }
 
-const CONTROL_ONLY: &[&str] = &["host.hello", "client.perform", "client.reply"];
+const CONTROL_ONLY: &[&str] = &[
+    "host.hello",
+    "client.perform",
+    "client.reply",
+    "data.connect",
+];
 
 fn line_outcome(answer: Result<serde_json::Value, String>) -> Result<(), String> {
     answer.map(drop).map_err(|text| {

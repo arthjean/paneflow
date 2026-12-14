@@ -113,6 +113,9 @@ pub struct Checkpoint {
     pub cols: u16,
     pub rows: u16,
     pub snapshot: Vec<u8>,
+    pub cell: CellSize,
+    pub appearance: Option<SessionAppearance>,
+    pub nonce: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -358,6 +361,7 @@ struct Shared {
     input_at_ms: AtomicU64,
     resets: AtomicU64,
     stream: Arc<OutputStream>,
+    nonce: u64,
     inbox: PtyInbox,
     containment: Mutex<Option<crate::peer::PaneContainment>>,
     #[cfg(test)]
@@ -378,6 +382,7 @@ impl Shared {
             input_at_ms: AtomicU64::new(0),
             resets: AtomicU64::new(0),
             stream: OutputStream::new(MAX_OUTPUT_TAIL_BYTES),
+            nonce: paneflow_wire::data::random_nonce(),
             inbox: PtyInbox::default(),
             containment: Mutex::new(None),
             #[cfg(test)]
@@ -636,6 +641,10 @@ impl SessionRuntime {
         Arc::clone(&self.shared.stream)
     }
 
+    pub fn nonce(&self) -> u64 {
+        self.shared.nonce
+    }
+
     fn send_bounded(&self, message: Message, budget: Duration) -> Result<(), RuntimeError> {
         use std::sync::mpsc::TrySendError;
         let deadline = Instant::now() + budget;
@@ -868,8 +877,21 @@ struct PendingStop {
     force_at: Option<Instant>,
 }
 
+enum GroundOp {
+    Resize {
+        cols: u16,
+        rows: u16,
+        cell: CellSize,
+    },
+    Appearance(SessionAppearance),
+    Clear,
+    Reset,
+}
+
 struct Session {
     terminal: Option<ghostty::DisplayTerminal>,
+    appearance: Option<SessionAppearance>,
+    pending_ground: Vec<GroundOp>,
     writer: Option<SyncSender<Vec<u8>>>,
     master: Option<Box<dyn portable_pty::MasterPty + Send>>,
     child_pid: u32,
@@ -1024,7 +1046,7 @@ fn stop_is_confirmed(report: &StopReport) -> bool {
 
 type EnginePalette = [ghostty::Rgb; ghostty::PALETTE_LEN];
 
-fn engine_appearance(
+pub(crate) fn engine_appearance(
     appearance: &SessionAppearance,
 ) -> Result<(ghostty::TerminalAppearance, EnginePalette), RuntimeError> {
     let rgb = |[r, g, b]: [u8; 3]| ghostty::Rgb { r, g, b };
@@ -1201,6 +1223,8 @@ fn start(
         .then(|| crate::program_resume::unreadable_start_time_notice(child_pid));
     let mut session = Session {
         terminal: Some(terminal),
+        appearance: spec.appearance.clone(),
+        pending_ground: Vec::new(),
         writer: None,
         master: Some(pair.master),
         child_pid,
@@ -1439,20 +1463,112 @@ impl Session {
     }
 
     fn feed(&mut self, chunk: &[u8]) {
-        self.shared.stream.append(chunk);
         self.shared
             .output_changed_at_ms
             .store(crate::manifest::now_ms(), Ordering::Release);
         if self.listing_check_at.is_none() && self.exit.is_none() {
             self.request_listing(Instant::now() + LISTING_INTERVAL);
         }
+        let mut rest = chunk;
+        while !self.pending_ground.is_empty() && !rest.is_empty() {
+            let Some(terminal) = self.terminal.as_mut() else {
+                break;
+            };
+            match terminal.feed_to_ground(rest) {
+                Ok(Some(consumed)) => {
+                    let consumed = consumed.min(rest.len());
+                    self.shared.stream.append(&rest[..consumed]);
+                    rest = &rest[consumed..];
+                    self.drain_engine_events();
+                    self.apply_pending_ground();
+                }
+                Ok(None) => {
+                    self.shared.stream.append(rest);
+                    rest = &[];
+                    self.drain_engine_events();
+                }
+                Err(error) => {
+                    log::warn!("paneflow-host: terminal feed to the ground state failed: {error}");
+                    break;
+                }
+            }
+        }
+        if rest.is_empty() {
+            return;
+        }
+        self.shared.stream.append(rest);
         let Some(terminal) = self.terminal.as_mut() else {
             return;
         };
-        if let Err(error) = terminal.feed(chunk) {
+        if let Err(error) = terminal.feed(rest) {
             log::warn!("paneflow-host: terminal feed failed: {error}");
         }
         self.drain_engine_events();
+    }
+
+    fn ground_op(&mut self, op: GroundOp) -> Result<(), RuntimeError> {
+        let terminal = self.terminal.as_ref().ok_or(RuntimeError::NotLive)?;
+        let at_ground = terminal
+            .at_ground()
+            .map_err(|e| RuntimeError::Engine(e.to_string()))?;
+        if matches!(op, GroundOp::Reset) {
+            self.apply_pending_ground();
+            return self.apply_ground(op);
+        }
+        if at_ground && self.pending_ground.is_empty() {
+            return self.apply_ground(op);
+        }
+        if matches!(op, GroundOp::Resize { .. }) {
+            self.pending_ground
+                .retain(|pending| !matches!(pending, GroundOp::Resize { .. }));
+        }
+        self.pending_ground.push(op);
+        Ok(())
+    }
+
+    fn apply_pending_ground(&mut self) {
+        for op in std::mem::take(&mut self.pending_ground) {
+            if let Err(error) = self.apply_ground(op) {
+                log::warn!("paneflow-host: a deferred terminal change failed: {error}");
+            }
+        }
+    }
+
+    fn apply_ground(&mut self, op: GroundOp) -> Result<(), RuntimeError> {
+        let terminal = self.terminal.as_mut().ok_or(RuntimeError::NotLive)?;
+        let message = match op {
+            GroundOp::Resize { cols, rows, cell } => {
+                terminal
+                    .resize(window_size(cols, rows, cell)?)
+                    .map_err(|e| RuntimeError::Engine(e.to_string()))?;
+                self.cols = cols;
+                self.rows = rows;
+                self.cell = cell;
+                crate::data_stream::resize_message(cols, rows, cell)
+            }
+            GroundOp::Appearance(appearance) => {
+                apply_appearance(terminal, &appearance)?;
+                let message = crate::data_stream::theme_message(&appearance);
+                self.appearance = Some(appearance);
+                message
+            }
+            GroundOp::Clear => {
+                terminal
+                    .clear_history()
+                    .map_err(|e| RuntimeError::Engine(e.to_string()))?;
+                serde_json::json!({"type": "clear"})
+            }
+            GroundOp::Reset => {
+                terminal.reset();
+                self.shared.resets.fetch_add(1, Ordering::AcqRel);
+                serde_json::json!({"type": "reset"})
+            }
+        };
+        self.drain_engine_events();
+        self.shared
+            .stream
+            .append(&crate::data_stream::encode(self.shared.nonce, &message));
+        Ok(())
     }
 
     fn drain_engine_events(&mut self) {
@@ -1626,13 +1742,21 @@ impl Session {
         };
         match command {
             Command::Checkpoint(reply) => {
-                let _ = reply.send(checkpoint(
-                    terminal,
-                    self.generation,
-                    self.shared.stream.end_offset(),
-                    self.cols,
-                    self.rows,
-                ));
+                let _ = reply.send(
+                    checkpoint(
+                        terminal,
+                        self.generation,
+                        self.shared.stream.end_offset(),
+                        self.cols,
+                        self.rows,
+                    )
+                    .map(|checkpoint| Checkpoint {
+                        cell: self.cell,
+                        appearance: self.appearance.clone(),
+                        nonce: self.shared.nonce,
+                        ..checkpoint
+                    }),
+                );
             }
             Command::CheckpointSize(reply) => {
                 let _ = reply.send(
@@ -1691,21 +1815,16 @@ impl Session {
                 let _ = reply.send(self.resize(cols, rows, cell));
             }
             Command::Appearance(appearance, reply) => {
-                let applied = apply_appearance(terminal, &appearance);
-                self.drain_engine_events();
+                let checked = engine_appearance(&appearance).map(|_| ());
+                let applied =
+                    checked.and_then(|()| self.ground_op(GroundOp::Appearance(appearance)));
                 let _ = reply.send(applied);
             }
             Command::ClearHistory(reply) => {
-                let cleared = terminal
-                    .clear_history()
-                    .map_err(|e| RuntimeError::Engine(e.to_string()));
-                let _ = reply.send(cleared);
+                let _ = reply.send(self.ground_op(GroundOp::Clear));
             }
             Command::Reset(reply) => {
-                terminal.reset();
-                self.drain_engine_events();
-                self.shared.resets.fetch_add(1, Ordering::AcqRel);
-                let _ = reply.send(Ok(()));
+                let _ = reply.send(self.ground_op(GroundOp::Reset));
             }
             Command::Stop { .. } => {}
             #[cfg(test)]
@@ -1761,21 +1880,16 @@ impl Session {
             ));
         }
         let cell = cell.unwrap_or(self.cell);
-        let size = window_size(cols, rows, cell)?;
+        window_size(cols, rows, cell)?;
+        if self.terminal.is_none() {
+            return Err(RuntimeError::NotLive);
+        }
         if let Some(master) = self.master.as_ref() {
             master
                 .resize(pty_size(cols, rows, cell))
                 .map_err(|e| RuntimeError::Pty(e.to_string()))?;
         }
-        self.terminal
-            .as_mut()
-            .ok_or(RuntimeError::NotLive)?
-            .resize(size)
-            .map_err(|e| RuntimeError::Engine(e.to_string()))?;
-        self.cols = cols;
-        self.rows = rows;
-        self.cell = cell;
-        Ok(())
+        self.ground_op(GroundOp::Resize { cols, rows, cell })
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -1948,6 +2062,10 @@ impl Session {
         };
         while self.drain_inbox() {}
         self.completed = true;
+        self.shared.stream.append(&crate::data_stream::encode(
+            self.shared.nonce,
+            &serde_json::json!({"type": "child_exited", "exit_code": exit.code}),
+        ));
         let text = self
             .terminal
             .as_mut()
@@ -2216,6 +2334,9 @@ fn checkpoint(
         cols,
         rows,
         snapshot,
+        cell: DEFAULT_CELL,
+        appearance: None,
+        nonce: 0,
     })
 }
 
@@ -3690,5 +3811,287 @@ mod tests {
                 .iter()
                 .any(|event| matches!(event, ghostty::BackendEvent::UnknownSequence { .. }))
         );
+    }
+
+    fn ask_ok(
+        session: &mut Session,
+        command: impl FnOnce(SyncSender<Result<(), RuntimeError>>) -> Command,
+    ) {
+        let (reply, answered) = sync_channel(1);
+        session.handle(command(reply));
+        answered
+            .recv()
+            .expect("an answer")
+            .expect("the change is accepted");
+    }
+
+    fn take_checkpoint(session: &mut Session) -> Checkpoint {
+        let (reply, answered) = sync_channel(1);
+        session.handle(Command::Checkpoint(reply));
+        answered.recv().expect("an answer").expect("a checkpoint")
+    }
+
+    fn streamed_since(session: &Session, offset: u64) -> Vec<u8> {
+        session
+            .shared
+            .stream
+            .read(offset, usize::MAX)
+            .expect("the tail holds the bytes")
+            .data
+    }
+
+    fn screen(
+        terminal: &mut ghostty::DisplayTerminal,
+    ) -> (Vec<ghostty::Cell>, ghostty::Cursor, usize, usize) {
+        let content = terminal.snapshot().expect("a snapshot");
+        (
+            content.cells.to_vec(),
+            content.cursor.clone(),
+            content.cols,
+            content.rows,
+        )
+    }
+
+    fn tinted_appearance(shift: u8) -> SessionAppearance {
+        let mut palette: Vec<[u8; 3]> = ghostty::default_palette()
+            .iter()
+            .map(|color| [color.r, color.g, color.b])
+            .collect();
+        palette[1] = [shift, 0x40, 0x80];
+        palette[200] = [0x11, shift, 0x22];
+        SessionAppearance {
+            foreground: [0xe0, 0xe0, shift],
+            background: [shift / 4, 0x10, 0x18],
+            cursor: [0xff, shift, 0x00],
+            palette,
+            dark: shift.is_multiple_of(2),
+        }
+    }
+
+    #[test]
+    fn a_resize_inside_an_escape_waits_for_the_ground_boundary_and_keeps_only_the_latest() {
+        let (mut session, _messages, _replies) = status_session();
+        let start = session.shared.stream.end_offset();
+        let cell = CellSize {
+            width: 9,
+            height: 18,
+        };
+        session.feed(b"\x1b[3");
+        ask_ok(&mut session, |reply| Command::Resize {
+            cols: 100,
+            rows: 30,
+            cell: Some(cell),
+            reply,
+        });
+        ask_ok(&mut session, |reply| Command::Resize {
+            cols: 90,
+            rows: 20,
+            cell: Some(cell),
+            reply,
+        });
+        assert_eq!(streamed_since(&session, start), b"\x1b[3");
+        assert_eq!(
+            (session.cols, session.rows),
+            (80, 24),
+            "not applied inside the escape"
+        );
+
+        session.feed(b"1mX");
+
+        let message = crate::data_stream::encode(
+            session.shared.nonce,
+            &crate::data_stream::resize_message(90, 20, cell),
+        );
+        assert_eq!(
+            streamed_since(&session, start),
+            [b"\x1b[3".as_slice(), b"1m", &message, b"X"].concat(),
+            "the latest resize sits at the ground boundary, the earlier one is dropped"
+        );
+        assert_eq!((session.cols, session.rows), (90, 20));
+    }
+
+    #[test]
+    fn a_replica_fed_the_stream_matches_the_session_through_changes_placed_inside_escapes() {
+        let (mut session, _messages, replies) = status_session();
+        let checkpoint = take_checkpoint(&mut session);
+        assert_ne!(checkpoint.nonce, 0);
+        let corpus: Vec<u8> = ghostty::corpus::deterministic_streams().concat();
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = |bound: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            usize::try_from(state % bound as u64).unwrap_or(0)
+        };
+        let mut deferred = 0;
+        let mut rest = corpus.as_slice();
+        let mut step = 0u8;
+        while !rest.is_empty() {
+            let take = (1 + next(97)).min(rest.len());
+            session.feed(&rest[..take]);
+            rest = &rest[take..];
+            while replies.try_recv().is_ok() {}
+            step = step.wrapping_add(1);
+            let cell = CellSize {
+                width: 8 + u16::from(step % 3),
+                height: 16 + u16::from(step % 5),
+            };
+            match step % 7 {
+                0 => ask_ok(&mut session, |reply| Command::Resize {
+                    cols: 60 + u16::from(step % 40),
+                    rows: 15 + u16::from(step % 20),
+                    cell: Some(cell),
+                    reply,
+                }),
+                2 => ask_ok(&mut session, |reply| {
+                    Command::Appearance(tinted_appearance(step), reply)
+                }),
+                4 => ask_ok(&mut session, Command::ClearHistory),
+                6 if step.is_multiple_of(3) => ask_ok(&mut session, Command::Reset),
+                _ => {}
+            }
+            if !session.pending_ground.is_empty() {
+                deferred += 1;
+            }
+        }
+        session.feed(b"\x1b[0m\r\nthe end\r\n");
+        assert!(
+            session.pending_ground.is_empty(),
+            "every change reached its ground boundary"
+        );
+        assert!(deferred > 0, "some changes arrived inside an escape");
+
+        let mut replica = crate::data_stream::Replica::restore(
+            &checkpoint.snapshot,
+            checkpoint.nonce,
+            checkpoint.cell,
+            10_000,
+        )
+        .expect("the replica restores the checkpoint");
+        let streamed = streamed_since(&session, checkpoint.offset);
+        let mut at = 0;
+        while at < streamed.len() {
+            let take = (1 + next(61)).min(streamed.len() - at);
+            replica
+                .feed(&streamed[at..at + take])
+                .expect("the replica applies the stream");
+            at += take;
+        }
+        for kind in ["resize", "theme", "clear", "reset"] {
+            assert!(
+                replica.messages().iter().any(|message| {
+                    matches!(
+                        (kind, message),
+                        ("resize", crate::data_stream::StreamMessage::Resize { .. })
+                            | ("theme", crate::data_stream::StreamMessage::Theme(_))
+                            | ("clear", crate::data_stream::StreamMessage::Clear)
+                            | ("reset", crate::data_stream::StreamMessage::Reset)
+                    )
+                }),
+                "the stream carried a {kind} message"
+            );
+        }
+        let server = screen(session.terminal.as_mut().expect("a terminal"));
+        let mirrored = screen(replica.terminal());
+        assert_eq!(mirrored.2, server.2, "columns");
+        assert_eq!(mirrored.3, server.3, "rows");
+        assert_eq!(mirrored.1, server.1, "cursor");
+        assert_eq!(mirrored.0, server.0, "every cell and style");
+    }
+
+    #[test]
+    fn program_bytes_that_forge_a_message_with_another_nonce_reach_the_replica_engine() {
+        let (mut session, _messages, _replies) = status_session();
+        let checkpoint = take_checkpoint(&mut session);
+        let forged = paneflow_wire::data::inband(
+            checkpoint.nonce.wrapping_add(1),
+            &serde_json::json!({"type": "resize", "cols": 20, "rows": 5}),
+        );
+        session.feed(&forged);
+        session.feed(b"after");
+        let mut replica = crate::data_stream::Replica::restore(
+            &checkpoint.snapshot,
+            checkpoint.nonce,
+            checkpoint.cell,
+            1_000,
+        )
+        .expect("restore");
+        replica
+            .feed(&streamed_since(&session, checkpoint.offset))
+            .expect("feed");
+        assert!(replica.messages().is_empty(), "no message is applied");
+        assert_eq!(
+            screen(replica.terminal()),
+            screen(session.terminal.as_mut().expect("terminal"))
+        );
+        let unknown =
+            crate::data_stream::encode(checkpoint.nonce, &serde_json::json!({"type": "future"}));
+        replica.feed(&unknown).expect("an unknown type is skipped");
+        assert_eq!(
+            replica.messages(),
+            [crate::data_stream::StreamMessage::Unknown]
+        );
+    }
+
+    #[test]
+    fn an_exit_appends_child_exited_and_a_checkpoint_carries_the_cell_theme_and_nonce() {
+        let (mut session, _messages, _replies) = status_session();
+        ask_ok(&mut session, |reply| {
+            Command::Appearance(tinted_appearance(8), reply)
+        });
+        let checkpoint = take_checkpoint(&mut session);
+        assert_eq!(checkpoint.appearance, Some(tinted_appearance(8)));
+        assert_eq!(checkpoint.nonce, session.shared.nonce);
+        assert_eq!(checkpoint.cell, session.cell);
+        session.exit = Some(ExitOutcome {
+            code: 3,
+            signal: None,
+        });
+        session.finalize(true);
+        let tail = streamed_since(&session, checkpoint.offset);
+        let message = crate::data_stream::encode(
+            session.shared.nonce,
+            &serde_json::json!({"type": "child_exited", "exit_code": 3}),
+        );
+        assert!(tail.ends_with(&message), "{tail:?}");
+    }
+
+    #[test]
+    fn a_reset_inside_an_unterminated_string_applies_at_once_and_the_replica_follows() {
+        let (mut session, _messages, _replies) = status_session();
+        let checkpoint = take_checkpoint(&mut session);
+        let cell = CellSize {
+            width: 9,
+            height: 18,
+        };
+        session.feed(b"\x1b]2;a title that never ends ");
+        ask_ok(&mut session, |reply| Command::Resize {
+            cols: 70,
+            rows: 20,
+            cell: Some(cell),
+            reply,
+        });
+        ask_ok(&mut session, Command::Reset);
+        session.feed(b"visible after reset\r\n");
+        assert!(
+            session.pending_ground.is_empty(),
+            "the reset and the resize before it are applied"
+        );
+        assert_eq!((session.cols, session.rows), (70, 20));
+        let server = screen(session.terminal.as_mut().expect("a terminal"));
+        let text: String = server.0.iter().map(|cell| cell.character).collect();
+        assert!(text.contains("visible after reset"), "{text:?}");
+
+        let mut replica = crate::data_stream::Replica::restore(
+            &checkpoint.snapshot,
+            checkpoint.nonce,
+            checkpoint.cell,
+            1_000,
+        )
+        .expect("restore");
+        replica
+            .feed(&streamed_since(&session, checkpoint.offset))
+            .expect("feed");
+        assert_eq!(screen(replica.terminal()), server);
     }
 }

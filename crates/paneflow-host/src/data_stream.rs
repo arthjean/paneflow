@@ -1,0 +1,547 @@
+use std::io;
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use paneflow_config::schema::SessionId;
+use paneflow_terminal_ghostty as ghostty;
+use paneflow_wire::client::{Control, Opened};
+use paneflow_wire::data::inband;
+use serde_json::{Value, json};
+
+use crate::host::{APPEARANCE_PALETTE_LEN, CellSize, SessionAppearance};
+use crate::runtime::{CONTINUATION_MAX_BYTES, engine_appearance};
+
+pub const MAX_STREAM_SNAPSHOT_BYTES: usize = 128 * 1024 * 1024;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StreamMessage {
+    Resize {
+        cols: u16,
+        rows: u16,
+        cell: CellSize,
+    },
+    Theme(SessionAppearance),
+    Clear,
+    Reset,
+    ChildExited {
+        exit_code: Option<i64>,
+    },
+    Unknown,
+}
+
+pub fn resize_message(cols: u16, rows: u16, cell: CellSize) -> Value {
+    json!({
+        "type": "resize",
+        "cols": cols,
+        "rows": rows,
+        "cell_width_px": cell.width,
+        "cell_height_px": cell.height,
+        "owner": Value::Null,
+    })
+}
+
+fn hex([red, green, blue]: [u8; 3]) -> String {
+    format!("{red:02x}{green:02x}{blue:02x}")
+}
+
+fn parse_hex(text: &str) -> Option<[u8; 3]> {
+    let digits = text.strip_prefix('#').unwrap_or(text);
+    if digits.len() != 6 || !digits.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    let channel = |at: usize| u8::from_str_radix(&digits[at..at + 2], 16).ok();
+    Some([channel(0)?, channel(2)?, channel(4)?])
+}
+
+fn rgb_of(color: ghostty::Rgb) -> [u8; 3] {
+    [color.r, color.g, color.b]
+}
+
+pub fn theme_message(appearance: &SessionAppearance) -> Value {
+    let built_in = ghostty::default_palette();
+    let palette: Vec<String> = appearance
+        .palette
+        .iter()
+        .enumerate()
+        .filter(|(index, color)| {
+            built_in
+                .get(*index)
+                .is_none_or(|default| rgb_of(*default) != **color)
+        })
+        .map(|(index, color)| format!("{index}={}", hex(*color)))
+        .collect();
+    json!({
+        "type": "theme",
+        "foreground": hex(appearance.foreground),
+        "background": hex(appearance.background),
+        "cursor": hex(appearance.cursor),
+        "palette": palette,
+        "scheme": if appearance.dark { "dark" } else { "light" },
+    })
+}
+
+fn theme_of(message: &Value) -> SessionAppearance {
+    let defaults = ghostty::TerminalAppearance::default();
+    let color = |field: &str, fallback: ghostty::Rgb| {
+        message[field]
+            .as_str()
+            .and_then(parse_hex)
+            .unwrap_or_else(|| rgb_of(fallback))
+    };
+    let foreground = color("foreground", defaults.foreground);
+    let background = color("background", defaults.background);
+    let cursor = color("cursor", defaults.cursor);
+    let mut palette: Vec<[u8; 3]> = ghostty::default_palette()
+        .iter()
+        .copied()
+        .map(rgb_of)
+        .collect();
+    palette.resize(APPEARANCE_PALETTE_LEN, [0, 0, 0]);
+    for entry in message["palette"].as_array().into_iter().flatten() {
+        let Some((index, value)) = entry.as_str().and_then(|text| text.split_once('=')) else {
+            continue;
+        };
+        if let (Ok(index), Some(value)) = (index.trim().parse::<usize>(), parse_hex(value.trim()))
+            && let Some(slot) = palette.get_mut(index)
+        {
+            *slot = value;
+        }
+    }
+    let dark = match message["scheme"].as_str() {
+        Some("dark") => true,
+        Some("light") => false,
+        _ => {
+            let [red, green, blue] = background;
+            u32::from(red) * 299 + u32::from(green) * 587 + u32::from(blue) * 114 < 128_000
+        }
+    };
+    SessionAppearance {
+        foreground,
+        background,
+        cursor,
+        palette,
+        dark,
+    }
+}
+
+fn dimension(value: &Value) -> Option<u16> {
+    value.as_u64().and_then(|value| u16::try_from(value).ok())
+}
+
+pub fn parse_message(message: &Value) -> StreamMessage {
+    match message["type"].as_str() {
+        Some("resize") => match (dimension(&message["cols"]), dimension(&message["rows"])) {
+            (Some(cols), Some(rows)) if cols > 0 && rows > 0 => StreamMessage::Resize {
+                cols,
+                rows,
+                cell: CellSize {
+                    width: dimension(&message["cell_width_px"]).unwrap_or(0),
+                    height: dimension(&message["cell_height_px"]).unwrap_or(0),
+                },
+            },
+            _ => StreamMessage::Unknown,
+        },
+        Some("theme") => StreamMessage::Theme(theme_of(message)),
+        Some("clear") => StreamMessage::Clear,
+        Some("reset") => StreamMessage::Reset,
+        Some("child_exited") => StreamMessage::ChildExited {
+            exit_code: message["exit_code"].as_i64(),
+        },
+        _ => StreamMessage::Unknown,
+    }
+}
+
+pub fn encode(nonce: u64, message: &Value) -> Vec<u8> {
+    inband(nonce, message)
+}
+
+pub fn apply_message(
+    terminal: &mut ghostty::DisplayTerminal,
+    message: &StreamMessage,
+    fallback_cell: CellSize,
+) -> Result<(), String> {
+    match message {
+        StreamMessage::Resize { cols, rows, cell } => {
+            let width = if cell.width == 0 {
+                fallback_cell.width
+            } else {
+                cell.width
+            };
+            let height = if cell.height == 0 {
+                fallback_cell.height
+            } else {
+                cell.height
+            };
+            let size = ghostty::WindowSize::new(
+                usize::from(*cols),
+                usize::from(*rows),
+                u32::from(width.max(1)),
+                u32::from(height.max(1)),
+            )
+            .map_err(|error| error.to_string())?;
+            terminal.resize(size).map_err(|error| error.to_string())
+        }
+        StreamMessage::Theme(appearance) => {
+            let (colors, palette) =
+                engine_appearance(appearance).map_err(|error| error.to_string())?;
+            terminal
+                .set_palette(&palette)
+                .and_then(|()| terminal.set_appearance(colors))
+                .map_err(|error| error.to_string())
+        }
+        StreamMessage::Clear => terminal.clear_history().map_err(|error| error.to_string()),
+        StreamMessage::Reset => {
+            terminal.reset();
+            Ok(())
+        }
+        StreamMessage::ChildExited { .. } | StreamMessage::Unknown => Ok(()),
+    }
+}
+
+pub fn split_snapshot<R>(mut read: R) -> io::Result<(Vec<u8>, Vec<u8>)>
+where
+    R: FnMut(&mut [u8]) -> io::Result<usize>,
+{
+    let mut handed = Vec::new();
+    let length = ghostty::snapshot_length(|buffer: &mut [u8]| {
+        if handed.len() > MAX_STREAM_SNAPSHOT_BYTES {
+            return Err(io::Error::other("the stream snapshot passes 128 MiB"));
+        }
+        let count = read(buffer)?;
+        handed.extend_from_slice(&buffer[..count]);
+        Ok(count)
+    })
+    .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error.to_string()))?;
+    if length > handed.len() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "the snapshot decoder reported more bytes than it read",
+        ));
+    }
+    let rest = handed.split_off(length);
+    Ok((handed, rest))
+}
+
+pub fn restore_snapshot(
+    snapshot: &[u8],
+    cell: CellSize,
+    max_scrollback: usize,
+    appearance: ghostty::TerminalAppearance,
+) -> Result<ghostty::DisplayTerminal, String> {
+    let mut decoder = ghostty::SnapshotDecoder::from_bytes(snapshot)
+        .map_err(|error| format!("the stream snapshot could not be opened: {error}"))?;
+    decoder
+        .set_max_continuation_bytes(CONTINUATION_MAX_BYTES)
+        .and_then(|()| decoder.set_retain_continuation(true))
+        .and_then(|()| decoder.set_compress_history(true))
+        .map_err(|error| format!("the stream snapshot decoder could not be set up: {error}"))?;
+    decoder
+        .decode(ghostty::SnapshotRestore {
+            cell_width: u32::from(cell.width.max(1)),
+            cell_height: u32::from(cell.height.max(1)),
+            max_scrollback,
+            appearance,
+        })
+        .map_err(|error| format!("the stream snapshot could not be decoded: {error}"))?;
+    decoder
+        .into_terminal()
+        .ok_or_else(|| "the stream snapshot decoder produced no terminal".to_string())
+}
+
+pub struct Replica {
+    terminal: ghostty::DisplayTerminal,
+    scanner: InbandScanner,
+    cell: CellSize,
+    messages: Vec<StreamMessage>,
+    replies: usize,
+}
+
+impl Replica {
+    pub fn restore(
+        snapshot: &[u8],
+        nonce: u64,
+        cell: CellSize,
+        max_scrollback: usize,
+    ) -> Result<Self, String> {
+        let terminal = restore_snapshot(
+            snapshot,
+            cell,
+            max_scrollback,
+            ghostty::TerminalAppearance::default(),
+        )?;
+        Ok(Self {
+            terminal,
+            scanner: InbandScanner::new(nonce),
+            cell,
+            messages: Vec::new(),
+            replies: 0,
+        })
+    }
+
+    pub fn feed(&mut self, bytes: &[u8]) -> Result<(), String> {
+        for piece in self.scanner.feed(bytes) {
+            match piece {
+                Piece::Bytes(program) => {
+                    self.terminal
+                        .feed(&program)
+                        .map_err(|error| error.to_string())?;
+                }
+                Piece::Message(value) => {
+                    let message = parse_message(&value);
+                    apply_message(&mut self.terminal, &message, self.cell)?;
+                    if let StreamMessage::Resize { cell, .. } = &message
+                        && cell.width > 0
+                        && cell.height > 0
+                    {
+                        self.cell = *cell;
+                    }
+                    self.messages.push(message);
+                }
+            }
+            for event in self.terminal.drain_events() {
+                if matches!(event, ghostty::BackendEvent::WritePty(_)) {
+                    self.replies += 1;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn terminal(&mut self) -> &mut ghostty::DisplayTerminal {
+        &mut self.terminal
+    }
+
+    pub fn messages(&self) -> &[StreamMessage] {
+        &self.messages
+    }
+
+    pub fn unsent_replies(&self) -> usize {
+        self.replies
+    }
+}
+
+pub use paneflow_wire::data::{
+    CLOSE_RECONNECT, CLOSE_STREAM_ENDED, CLOSE_SURFACE_CLOSED, DataStream, InbandScanner,
+    OpenError, Piece, Reject, StreamRead, TERMINAL_SUBPROTOCOL, Ticket, Token,
+};
+
+#[derive(Debug)]
+pub enum StreamOpenError {
+    SessionGone(String),
+    Refused(String),
+    Rejected(Reject),
+    Closed(Option<(u16, String)>),
+    Io(String),
+}
+
+impl StreamOpenError {
+    pub fn surface_closed(&self) -> bool {
+        matches!(self, Self::Closed(Some((code, _))) if *code == CLOSE_SURFACE_CLOSED)
+    }
+
+    pub fn reconnect_required(&self) -> bool {
+        matches!(self, Self::Closed(Some((code, _))) if *code == CLOSE_RECONNECT)
+    }
+}
+
+impl std::fmt::Display for StreamOpenError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::SessionGone(message) | Self::Refused(message) | Self::Io(message) => {
+                formatter.write_str(message)
+            }
+            Self::Rejected(reason) => write!(formatter, "the data stream was rejected: {reason:?}"),
+            Self::Closed(Some((code, reason))) => {
+                write!(formatter, "the data stream closed with {code} {reason}")
+            }
+            Self::Closed(None) => formatter.write_str("the data stream closed"),
+        }
+    }
+}
+
+impl From<OpenError> for StreamOpenError {
+    fn from(error: OpenError) -> Self {
+        match error {
+            OpenError::Rejected(reason, _) => Self::Rejected(reason),
+            OpenError::Closed(reason) => Self::Closed(reason),
+            other => Self::Io(other.to_string()),
+        }
+    }
+}
+
+pub struct TerminalStream {
+    pub stream: DataStream,
+    pub snapshot: Vec<u8>,
+    pub pending: Vec<u8>,
+}
+
+fn control_hello(client: &str) -> Value {
+    json!({
+        "type": "hello",
+        "api_revision": paneflow_api::history::API_REVISION,
+        "api_min_revision": paneflow_api::history::API_MIN_REVISION,
+        "client": {
+            "kind": "app",
+            "platform": std::env::consts::OS,
+            "name": client,
+            "version": env!("CARGO_PKG_VERSION"),
+        },
+    })
+}
+
+pub fn ticket(
+    endpoint: &Path,
+    client: &str,
+    session: &SessionId,
+    timeout: Duration,
+) -> Result<Ticket, StreamOpenError> {
+    let mut control = match Control::open(endpoint, &control_hello(client), timeout)
+        .map_err(|error| StreamOpenError::Io(error.to_string()))?
+    {
+        Opened::Welcome(control) => control,
+        Opened::Closed(reason) => return Err(StreamOpenError::Closed(reason)),
+        Opened::Refused(response) => {
+            return Err(StreamOpenError::Refused(format!(
+                "the host refused /api/control with HTTP {}",
+                response.status
+            )));
+        }
+        Opened::Dropped => {
+            return Err(StreamOpenError::Io(
+                "the host dropped the control connection".to_string(),
+            ));
+        }
+    };
+    let reply = control
+        .call(
+            "data.connect",
+            json!({"session": session, "subprotocol": TERMINAL_SUBPROTOCOL}),
+        )
+        .map_err(|error| StreamOpenError::Io(error.to_string()))?;
+    if let Some(error) = reply.get("error") {
+        let message = error["message"]
+            .as_str()
+            .unwrap_or("data.connect failed")
+            .to_string();
+        return Err(if error["code"] == "not_found" {
+            StreamOpenError::SessionGone(message)
+        } else {
+            StreamOpenError::Refused(message)
+        });
+    }
+    reply["payload"]["ticket"]
+        .as_str()
+        .and_then(Ticket::decode)
+        .ok_or_else(|| StreamOpenError::Io(format!("data.connect answered {reply}")))
+}
+
+pub fn read_snapshot(
+    stream: &mut DataStream,
+    timeout: Duration,
+) -> Result<(Vec<u8>, Vec<u8>), StreamOpenError> {
+    let deadline = Instant::now() + timeout;
+    let mut carry: Vec<u8> = Vec::new();
+    let mut ended: Option<StreamOpenError> = None;
+    let split = split_snapshot(|buffer| {
+        while carry.is_empty() {
+            if Instant::now() >= deadline {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "the stream snapshot did not arrive in time",
+                ));
+            }
+            match stream.read(Duration::from_millis(250)) {
+                StreamRead::Bytes(bytes) => carry = bytes,
+                StreamRead::Idle => {}
+                StreamRead::Closed(reason) => {
+                    ended = Some(StreamOpenError::Closed(reason));
+                    return Ok(0);
+                }
+                StreamRead::Dropped => {
+                    ended = Some(StreamOpenError::Closed(None));
+                    return Ok(0);
+                }
+            }
+        }
+        let count = buffer.len().min(carry.len());
+        buffer[..count].copy_from_slice(&carry[..count]);
+        carry.drain(..count);
+        Ok(count)
+    });
+    if let Some(ended) = ended {
+        return Err(ended);
+    }
+    let (snapshot, mut rest) = split.map_err(|error| StreamOpenError::Io(error.to_string()))?;
+    rest.append(&mut carry);
+    Ok((snapshot, rest))
+}
+
+pub fn open_terminal(
+    endpoint: &Path,
+    client: &str,
+    session: &SessionId,
+    timeout: Duration,
+) -> Result<TerminalStream, StreamOpenError> {
+    let ticket = ticket(endpoint, client, session, timeout)?;
+    let mut stream = DataStream::hello(endpoint, TERMINAL_SUBPROTOCOL, ticket, timeout)?;
+    let (snapshot, pending) = read_snapshot(&mut stream, timeout)?;
+    Ok(TerminalStream {
+        stream,
+        snapshot,
+        pending,
+    })
+}
+
+pub fn resume_terminal(
+    endpoint: &Path,
+    token: Token,
+    count: u64,
+    timeout: Duration,
+) -> Result<DataStream, StreamOpenError> {
+    Ok(DataStream::resume(
+        endpoint,
+        TERMINAL_SUBPROTOCOL,
+        token,
+        count,
+        timeout,
+    )?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_theme_round_trips_and_lists_only_the_palette_entries_that_differ() {
+        let mut palette: Vec<[u8; 3]> = ghostty::default_palette()
+            .iter()
+            .copied()
+            .map(rgb_of)
+            .collect();
+        palette[3] = [1, 2, 3];
+        let appearance = SessionAppearance {
+            foreground: [0xaa, 0xbb, 0xcc],
+            background: [0x10, 0x20, 0x30],
+            cursor: [0xff, 0x00, 0x7f],
+            palette,
+            dark: true,
+        };
+        let message = theme_message(&appearance);
+        assert_eq!(message["palette"], json!(["3=010203"]));
+        assert_eq!(message["foreground"], "aabbcc");
+        assert_eq!(message["scheme"], "dark");
+        assert_eq!(parse_message(&message), StreamMessage::Theme(appearance));
+    }
+
+    #[test]
+    fn an_unknown_type_parses_as_unknown_and_applies_nothing() {
+        assert_eq!(
+            parse_message(&json!({"type": "future", "x": 1})),
+            StreamMessage::Unknown
+        );
+        assert_eq!(
+            parse_message(&json!({"type": "resize", "cols": 0, "rows": 4})),
+            StreamMessage::Unknown
+        );
+    }
+}

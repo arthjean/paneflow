@@ -1,6 +1,14 @@
 use super::*;
 
-const FOLLOW_RECONNECT_DELAY: Duration = Duration::from_millis(500);
+use paneflow_host::data_stream::{
+    self, CLOSE_STREAM_ENDED as CLOSE_STREAM_DONE, DataStream, InbandScanner, Piece, StreamRead,
+};
+
+use crate::terminal::host_link::{HostStream, STREAM_OPEN_DEADLINE, open_host_stream};
+
+const FOLLOW_RECONNECT_DELAY: Duration = Duration::from_millis(250);
+const FOLLOW_READ_SLICE: Duration = Duration::from_millis(250);
+const EXIT_SETTLE_BUDGET: Duration = Duration::from_secs(10);
 const FOLLOW_RECONNECT_MAX_DELAY: Duration = Duration::from_secs(5);
 const FOLLOW_RECONNECT_SLICE: Duration = Duration::from_millis(50);
 const CONTROL_RECONNECT_BACKOFF: Duration = Duration::from_millis(500);
@@ -21,9 +29,14 @@ impl ReconnectBackoff {
         self.delay = FOLLOW_RECONNECT_DELAY;
     }
 
-    fn wait(&mut self, link: &HostLinkShared) -> bool {
-        let deadline = Instant::now() + self.delay;
+    fn next_delay(&mut self) -> Duration {
+        let delay = self.delay;
         self.delay = (self.delay * 2).min(FOLLOW_RECONNECT_MAX_DELAY);
+        delay
+    }
+
+    fn wait(&mut self, link: &HostLinkShared) -> bool {
+        let deadline = Instant::now() + self.next_delay();
         while Instant::now() < deadline {
             if link.stopped() {
                 return false;
@@ -461,11 +474,16 @@ pub(super) fn run_attached_runtime(
     inner: Arc<SessionInner>,
     mailbox: Arc<RuntimeMailbox>,
     attachment: HostAttachment,
-    snapshot: CheckpointPayload,
+    stream: HostStream,
     max_scrollback: usize,
     startup_tx: SyncSender<Result<(), String>>,
 ) {
     let _mailbox_close = MailboxCloseGuard(mailbox.clone());
+    let HostStream {
+        snapshot,
+        stream,
+        pending,
+    } = stream;
     let initial_size = inner
         .resize
         .lock()
@@ -506,8 +524,10 @@ pub(super) fn run_attached_runtime(
         if let Err(error) = std::thread::Builder::new()
             .name("paneflow-ghostty-follower".into())
             .spawn(move || {
-                follow_host_output(
+                follow_host_stream(
                     follower_attachment,
+                    stream,
+                    pending,
                     follower_mailbox,
                     follower_link,
                     follower_inner,
@@ -662,6 +682,9 @@ pub(super) fn run_attached_runtime(
                         .events_tx
                         .unbounded_send(GhosttyUiEvent::HostLink(HostLinkState::Ended(end)));
                 }
+            }
+            Ok(Some(RuntimeMessage::HostStream(message))) => {
+                apply_host_stream_message(&inner, &mut terminal, &mut publish_gate, &message);
             }
             Ok(Some(RuntimeMessage::RestoreCheckpoint { snapshot })) => {
                 let size = inner
@@ -865,6 +888,62 @@ pub(super) fn run_attached_runtime(
     stop_session_input(&inner);
 }
 
+fn apply_host_stream_message(
+    inner: &SessionInner,
+    terminal: &mut ghostty::DisplayTerminal,
+    publish_gate: &mut PublishGate,
+    message: &data_stream::StreamMessage,
+) {
+    let applied = match message {
+        data_stream::StreamMessage::Resize { cols, rows, cell } => {
+            let current = terminal
+                .snapshot()
+                .map(|content| (content.cols, content.rows))
+                .ok();
+            if current == Some((usize::from(*cols), usize::from(*rows))) {
+                Ok(())
+            } else {
+                window_size(TerminalWindowSize::new(
+                    usize::from(*cols),
+                    usize::from(*rows),
+                    cell.width.max(1),
+                    cell.height.max(1),
+                ))
+                .and_then(|size| terminal.resize(size))
+                .map_err(|error| error.to_string())
+            }
+        }
+        data_stream::StreamMessage::Clear => {
+            forget_command_marks(inner);
+            terminal.clear_history().map_err(|error| error.to_string())
+        }
+        data_stream::StreamMessage::Reset => {
+            forget_command_marks(inner);
+            terminal.reset();
+            handle_engine_events_to(inner, terminal, &mut |_| Ok(())).map(|_| ())
+        }
+        data_stream::StreamMessage::Theme(_)
+        | data_stream::StreamMessage::ChildExited { .. }
+        | data_stream::StreamMessage::Unknown => return,
+    };
+    if let Err(error) = applied {
+        log::warn!(
+            target: "paneflow::terminal::ghostty",
+            "the mirror could not apply a host stream message: {error}"
+        );
+        return;
+    }
+    if let Err(error) = publish_gate.publish_now(inner, terminal) {
+        log::warn!(
+            target: "paneflow::terminal::ghostty",
+            "the mirror could not publish a host stream message: {error}"
+        );
+    }
+    if matches!(message, data_stream::StreamMessage::Resize { .. }) {
+        record_host_size(inner, terminal);
+    }
+}
+
 fn push_host_output(mailbox: &RuntimeMailbox, bytes: &[u8]) -> bool {
     for chunk in bytes.chunks(OUTPUT_CHUNK_BYTES) {
         let Some(mut buffer) = mailbox.take_output_buffer() else {
@@ -940,186 +1019,249 @@ fn end_from_host(client: &mut HostClient, attachment: &HostAttachment) -> Option
     })
 }
 
-fn follow_host_output(
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AfterClose {
+    Finish,
+    Reopen,
+    Resume,
+}
+
+fn after_close(close: Option<u16>) -> AfterClose {
+    match close {
+        Some(data_stream::CLOSE_SURFACE_CLOSED) => AfterClose::Finish,
+        Some(data_stream::CLOSE_RECONNECT) => AfterClose::Reopen,
+        _ => AfterClose::Resume,
+    }
+}
+
+enum Forwarded {
+    Streaming,
+    Exited,
+    SinkClosed,
+}
+
+fn forward_stream_bytes(
+    scanner: &mut InbandScanner,
+    bytes: &[u8],
+    mailbox: &RuntimeMailbox,
+    link: &HostLinkShared,
+) -> Forwarded {
+    let mut exited = false;
+    for piece in scanner.feed(bytes) {
+        match piece {
+            Piece::Bytes(bytes) => {
+                if !push_host_output(mailbox, &bytes) {
+                    return Forwarded::SinkClosed;
+                }
+            }
+            Piece::Message(message) => match data_stream::parse_message(&message) {
+                data_stream::StreamMessage::ChildExited { .. } => exited = true,
+                data_stream::StreamMessage::Unknown => {}
+                message => {
+                    if !send_control_until(mailbox, link, RuntimeMessage::HostStream(message)) {
+                        return Forwarded::SinkClosed;
+                    }
+                }
+            },
+        }
+    }
+    if exited {
+        Forwarded::Exited
+    } else {
+        Forwarded::Streaming
+    }
+}
+
+fn settled_end(attachment: &HostAttachment, link: &HostLinkShared) -> Option<HostLinkEnd> {
+    let deadline = Instant::now() + EXIT_SETTLE_BUDGET;
+    loop {
+        if link.stopped() {
+            return None;
+        }
+        if let Ok(mut client) = HostClient::connect(&attachment.endpoint, &attachment.hello) {
+            let still_live = client.inspect(&attachment.session).is_ok_and(|summary| {
+                summary.live && summary.manifest.generation == attachment.generation
+            });
+            if !still_live || Instant::now() >= deadline {
+                return end_from_host(&mut client, attachment);
+            }
+        } else if Instant::now() >= deadline {
+            return None;
+        }
+        std::thread::sleep(FOLLOW_RECONNECT_SLICE);
+    }
+}
+
+fn finish_after_close(
+    attachment: &HostAttachment,
+    link: &HostLinkShared,
+    mailbox: &RuntimeMailbox,
+) {
+    let end = settled_end(attachment, link).unwrap_or_else(HostLinkEnd::missing);
+    finish_host_link(link, mailbox, end);
+}
+
+fn reopen_host_stream(
+    attachment: &HostAttachment,
+    mailbox: &RuntimeMailbox,
+    link: &HostLinkShared,
+    resume: Option<(data_stream::Token, u64, InbandScanner)>,
+    backoff: &mut ReconnectBackoff,
+) -> Option<(DataStream, InbandScanner)> {
+    let mut resume = resume;
+    loop {
+        if link.stopped() {
+            return None;
+        }
+        if let Some((token, count, scanner)) = resume.take() {
+            match data_stream::resume_terminal(
+                &attachment.endpoint,
+                token,
+                count,
+                STREAM_OPEN_DEADLINE,
+            ) {
+                Ok(stream) => return Some((stream, scanner)),
+                Err(data_stream::StreamOpenError::Rejected(_)) => {}
+                Err(_) => {
+                    resume = Some((token, count, scanner));
+                    if !backoff.wait(link) {
+                        return None;
+                    }
+                }
+            }
+            continue;
+        }
+        let mut client = match HostClient::connect(&attachment.endpoint, &attachment.hello) {
+            Ok(client) => client,
+            Err(HostClientError::Incompatible(message)) => {
+                finish_host_link(link, mailbox, HostLinkEnd::incompatible(message));
+                return None;
+            }
+            Err(_) => {
+                if !backoff.wait(link) {
+                    return None;
+                }
+                continue;
+            }
+        };
+        let same_session = client.identity().host_instance == attachment.host_instance
+            && client.inspect(&attachment.session).is_ok_and(|summary| {
+                summary.live && summary.manifest.generation == attachment.generation
+            });
+        if !same_session {
+            if let Some(end) = end_from_host(&mut client, attachment) {
+                finish_host_link(link, mailbox, end);
+                return None;
+            }
+            if !backoff.wait(link) {
+                return None;
+            }
+            continue;
+        }
+        drop(client);
+        match open_host_stream(&attachment.endpoint, &attachment.session) {
+            Ok(opened) => {
+                if !send_control_until(
+                    mailbox,
+                    link,
+                    RuntimeMessage::RestoreCheckpoint {
+                        snapshot: opened.snapshot,
+                    },
+                ) {
+                    return None;
+                }
+                let mut scanner = InbandScanner::new(opened.stream.nonce());
+                match forward_stream_bytes(&mut scanner, &opened.pending, mailbox, link) {
+                    Forwarded::Streaming => return Some((opened.stream, scanner)),
+                    Forwarded::Exited => {
+                        finish_after_close(attachment, link, mailbox);
+                        return None;
+                    }
+                    Forwarded::SinkClosed => return None,
+                }
+            }
+            Err(error) if error.surface_closed() => {
+                finish_after_close(attachment, link, mailbox);
+                return None;
+            }
+            Err(_) => {
+                if !backoff.wait(link) {
+                    return None;
+                }
+            }
+        }
+    }
+}
+
+fn follow_host_stream(
     attachment: HostAttachment,
+    stream: DataStream,
+    pending: Vec<u8>,
     mailbox: Arc<RuntimeMailbox>,
     link: Arc<HostLinkShared>,
     inner: Arc<SessionInner>,
 ) {
-    let mut next_offset = attachment.offset;
-    let mut need_checkpoint = false;
-    let mut reconnecting = false;
-    let mut backoff = ReconnectBackoff::new();
     let announce = |state: HostLinkState| {
         let _ = inner
             .events_tx
             .unbounded_send(GhosttyUiEvent::HostLink(state));
     };
-    let lose_link = |reconnecting: &mut bool| {
-        link.attached.store(false, Ordering::Release);
-        if !*reconnecting {
-            *reconnecting = true;
-            announce(HostLinkState::Reconnecting);
-        }
-    };
-    loop {
-        if link.stopped() {
+    let mut backoff = ReconnectBackoff::new();
+    let mut scanner = InbandScanner::new(stream.nonce());
+    let mut stream = stream;
+    match forward_stream_bytes(&mut scanner, &pending, &mailbox, &link) {
+        Forwarded::Streaming => {}
+        Forwarded::Exited => {
+            stream.close(CLOSE_STREAM_DONE);
+            finish_after_close(&attachment, &link, &mailbox);
             return;
         }
-        let mut client = match HostClient::connect(&attachment.endpoint, &attachment.hello) {
-            Ok(client) => client,
-            Err(HostClientError::Incompatible(message)) => {
-                finish_host_link(&link, &mailbox, HostLinkEnd::incompatible(message));
-                return;
-            }
-            Err(_) => {
-                lose_link(&mut reconnecting);
-                need_checkpoint = true;
-                if !backoff.wait(&link) {
-                    return;
+        Forwarded::SinkClosed => return,
+    }
+    loop {
+        if link.stopped() {
+            stream.close(CLOSE_STREAM_DONE);
+            return;
+        }
+        let resume = match stream.read(FOLLOW_READ_SLICE) {
+            StreamRead::Idle => continue,
+            StreamRead::Bytes(bytes) => {
+                match forward_stream_bytes(&mut scanner, &bytes, &mailbox, &link) {
+                    Forwarded::Streaming => continue,
+                    Forwarded::Exited => {
+                        stream.close(CLOSE_STREAM_DONE);
+                        finish_after_close(&attachment, &link, &mailbox);
+                        return;
+                    }
+                    Forwarded::SinkClosed => {
+                        stream.close(CLOSE_STREAM_DONE);
+                        return;
+                    }
                 }
-                continue;
             }
+            StreamRead::Closed(reason) => {
+                match after_close(reason.as_ref().map(|(code, _)| *code)) {
+                    AfterClose::Finish => {
+                        finish_after_close(&attachment, &link, &mailbox);
+                        return;
+                    }
+                    AfterClose::Reopen => None,
+                    AfterClose::Resume => Some((stream.token(), stream.received(), scanner)),
+                }
+            }
+            StreamRead::Dropped => Some((stream.token(), stream.received(), scanner)),
         };
-        if client.identity().host_instance != attachment.host_instance {
-            if let Some(end) = end_from_host(&mut client, &attachment) {
-                finish_host_link(&link, &mailbox, end);
-                return;
+        link.attached.store(false, Ordering::Release);
+        announce(HostLinkState::Reconnecting);
+        match reopen_host_stream(&attachment, &mailbox, &link, resume, &mut backoff) {
+            Some((reopened, reopened_scanner)) => {
+                stream = reopened;
+                scanner = reopened_scanner;
+                link.attached.store(true, Ordering::Release);
+                backoff.reset();
+                announce(HostLinkState::Attached);
             }
-            lose_link(&mut reconnecting);
-            need_checkpoint = true;
-            if !backoff.wait(&link) {
-                return;
-            }
-            continue;
-        }
-        if need_checkpoint {
-            match client.attach(&attachment.session, Some(attachment.generation)) {
-                Ok(fresh) => {
-                    next_offset = fresh.checkpoint.offset;
-                    if !send_control_until(
-                        &mailbox,
-                        &link,
-                        RuntimeMessage::RestoreCheckpoint {
-                            snapshot: CheckpointPayload::new(fresh.checkpoint.snapshot),
-                        },
-                    ) {
-                        return;
-                    }
-                }
-                Err(error) if error.is_session_gone() => {
-                    if let Some(end) = end_from_host(&mut client, &attachment) {
-                        finish_host_link(&link, &mailbox, end);
-                        return;
-                    }
-                    lose_link(&mut reconnecting);
-                    need_checkpoint = true;
-                    if !backoff.wait(&link) {
-                        return;
-                    }
-                    continue;
-                }
-                Err(error) if error.is_connection_loss() || error.is_capacity_refusal() => {
-                    lose_link(&mut reconnecting);
-                    if !backoff.wait(&link) {
-                        return;
-                    }
-                    continue;
-                }
-                Err(error) => {
-                    finish_host_link(
-                        &link,
-                        &mailbox,
-                        HostLinkEnd::attach_refused(error.to_string()),
-                    );
-                    return;
-                }
-            }
-        }
-        link.attached.store(true, Ordering::Release);
-        backoff.reset();
-        if reconnecting {
-            reconnecting = false;
-            announce(HostLinkState::Attached);
-        }
-        let mut gap = false;
-        let mut sink_closed = false;
-        let stream = client.output(
-            &attachment.session,
-            Some(attachment.generation),
-            next_offset,
-            true,
-            |offset, bytes| {
-                if offset > next_offset {
-                    gap = true;
-                    return false;
-                }
-                let skip = usize::try_from(next_offset - offset).unwrap_or(usize::MAX);
-                if skip >= bytes.len() {
-                    return true;
-                }
-                let fresh = &bytes[skip..];
-                if !push_host_output(&mailbox, fresh) {
-                    sink_closed = true;
-                    return false;
-                }
-                next_offset += fresh.len() as u64;
-                true
-            },
-            || !link.stopped(),
-        );
-        match stream {
-            Ok(end) if end.stopped_by_client => {
-                if sink_closed || link.stopped() {
-                    return;
-                }
-                if gap {
-                    need_checkpoint = true;
-                    continue;
-                }
-                return;
-            }
-            Ok(end) if !end.live => {
-                if let Some(end) = end_from_host(&mut client, &attachment) {
-                    finish_host_link(&link, &mailbox, end);
-                    return;
-                }
-                lose_link(&mut reconnecting);
-                need_checkpoint = true;
-                if !backoff.wait(&link) {
-                    return;
-                }
-                continue;
-            }
-            Ok(_) => {
-                lose_link(&mut reconnecting);
-                need_checkpoint = true;
-                if !backoff.wait(&link) {
-                    return;
-                }
-            }
-            Err(error) if error.code() == Some(ERR_OUTPUT_EVICTED) => {
-                need_checkpoint = true;
-            }
-            Err(error) if error.is_session_gone() => {
-                if let Some(end) = end_from_host(&mut client, &attachment) {
-                    finish_host_link(&link, &mailbox, end);
-                    return;
-                }
-                lose_link(&mut reconnecting);
-                need_checkpoint = true;
-                if !backoff.wait(&link) {
-                    return;
-                }
-                continue;
-            }
-            Err(_) => {
-                lose_link(&mut reconnecting);
-                need_checkpoint = true;
-                if !backoff.wait(&link) {
-                    return;
-                }
-            }
+            None => return,
         }
     }
 }
@@ -1129,6 +1271,30 @@ mod tests {
     use super::*;
 
     static CHECKPOINT_ACCOUNTING: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn reconnect_waits_start_at_a_quarter_second_and_double_up_to_five_seconds() {
+        let mut backoff = ReconnectBackoff::new();
+        let waits: Vec<u128> = (0..8).map(|_| backoff.next_delay().as_millis()).collect();
+        assert_eq!(waits, [250, 500, 1000, 2000, 4000, 5000, 5000, 5000]);
+        backoff.reset();
+        assert_eq!(backoff.next_delay(), Duration::from_millis(250));
+    }
+
+    #[test]
+    fn a_surface_closed_stream_ends_the_link_and_only_other_closes_reconnect() {
+        assert_eq!(
+            after_close(Some(data_stream::CLOSE_SURFACE_CLOSED)),
+            AfterClose::Finish
+        );
+        assert_eq!(
+            after_close(Some(data_stream::CLOSE_RECONNECT)),
+            AfterClose::Reopen
+        );
+        for close in [None, Some(1000), Some(1001), Some(1008), Some(1011)] {
+            assert_eq!(after_close(close), AfterClose::Resume, "{close:?}");
+        }
+    }
 
     fn checkpoint_accounting_lock() -> std::sync::MutexGuard<'static, ()> {
         CHECKPOINT_ACCOUNTING
@@ -1141,13 +1307,17 @@ mod tests {
         hello: &paneflow_host::ClientHello,
         session: &paneflow_config::schema::SessionId,
         attachment: paneflow_host::Attachment,
-    ) -> (HostAttachment, CheckpointPayload) {
-        HostAttachment::from_checkpoint(
-            endpoint.to_path_buf(),
-            hello.clone(),
-            session.clone(),
-            attachment.host_instance,
-            attachment.checkpoint,
+    ) -> (HostAttachment, HostStream) {
+        let stream = open_host_stream(endpoint, session).expect("the data stream opens");
+        (
+            HostAttachment {
+                endpoint: endpoint.to_path_buf(),
+                hello: hello.clone(),
+                session: session.clone(),
+                generation: attachment.checkpoint.generation,
+                host_instance: attachment.host_instance,
+            },
+            stream,
         )
     }
 
@@ -1979,10 +2149,19 @@ mod tests {
             .attach(&session, Some(generation))
             .expect("checkpoint");
         let (host_attachment, genuine) = test_attachment(&endpoint, &hello, &session, attachment);
-        drop(genuine);
+        let HostStream {
+            snapshot: genuine_snapshot,
+            stream: genuine_stream,
+            ..
+        } = genuine;
+        drop(genuine_snapshot);
         let (mirror, pending, _events_rx) =
             GhosttySession::pending(TerminalWindowSize::new(80, 24, 8, 16));
-        let corrupt = CheckpointPayload::new(vec![0xFF; 96]);
+        let corrupt = HostStream {
+            snapshot: CheckpointPayload::new(vec![0xFF; 96]),
+            stream: genuine_stream,
+            pending: Vec::new(),
+        };
         let refused = mirror.start_attached(pending, host_attachment, corrupt, 1_000);
         assert!(
             refused.is_err(),
@@ -2315,7 +2494,7 @@ mod tests {
     }
 
     #[test]
-    fn a_follower_refused_by_full_checkpoint_staging_reconnects_instead_of_ending() {
+    fn a_follower_whose_resume_was_evicted_waits_out_full_checkpoint_staging() {
         use paneflow_host::server::ServerHandle;
         use paneflow_host::{ClientHello, CreateSession, HostClient, SessionHost};
 
@@ -2394,6 +2573,30 @@ mod tests {
             seen.contains(&HostLinkState::Reconnecting),
             "the follower loses its link when the server stops: {seen:?}"
         );
+        let evicting = home.path().join("evict.txt");
+        let line = format!("{}\r\n", "e".repeat(126));
+        std::fs::write(
+            &evicting,
+            line.repeat(10 * 1024 * 1024 / line.len()) + "EVICTED_END\r\n",
+        )
+        .expect("the eviction file");
+        #[cfg(windows)]
+        let print = format!("type \"{}\"\r\n", evicting.display());
+        #[cfg(unix)]
+        let print = format!("cat '{}'\r\n", evicting.display());
+        host.input(&session, Some(generation), print.into_bytes())
+            .expect("output past the resume window");
+        let printed = Instant::now() + Duration::from_secs(180);
+        while !host
+            .text(&session)
+            .is_ok_and(|text| text.text.contains("EVICTED_END"))
+        {
+            assert!(
+                Instant::now() < printed,
+                "the session never printed the eviction file"
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        }
         let mut respawned = None;
         while respawned.is_none() && Instant::now() < deadline {
             match ServerHandle::spawn(Arc::clone(&host), endpoint.clone()) {
@@ -2409,7 +2612,7 @@ mod tests {
         }
         assert!(
             host.resource_report().checkpoints.refused >= 1,
-            "the resuming checkpoint met a full staging"
+            "the fresh snapshot of an evicted resume met a full staging"
         );
         drop(held);
 

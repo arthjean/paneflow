@@ -1,5 +1,6 @@
 pub mod client;
 pub mod control;
+pub mod data;
 pub mod error;
 pub mod http;
 pub mod transport;

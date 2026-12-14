@@ -267,6 +267,7 @@ pub(crate) const READ_DISCRIMINANTS: &[(&str, i64)] = discriminants![
     GhosttySgrUnderline_GHOSTTY_SGR_UNDERLINE_DOUBLE,
     GhosttySgrUnderline_GHOSTTY_SGR_UNDERLINE_NONE,
     GhosttySgrUnderline_GHOSTTY_SGR_UNDERLINE_SINGLE,
+    GhosttySnapshotDecoderData_GHOSTTY_SNAPSHOT_DECODER_DATA_SOURCE_OFFSET,
     GhosttySnapshotDecoderOption_GHOSTTY_SNAPSHOT_DECODER_OPT_COMPRESS_HISTORY,
     GhosttySnapshotDecoderOption_GHOSTTY_SNAPSHOT_DECODER_OPT_MAX_CONTINUATION_BYTES,
     GhosttySnapshotDecoderOption_GHOSTTY_SNAPSHOT_DECODER_OPT_RETAIN_CONTINUATION,

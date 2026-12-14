@@ -3,12 +3,12 @@ use std::path::{Path, PathBuf};
 
 use paneflow_config::schema::{HostInstanceToken, SessionGeneration, SessionId, WorkspaceId};
 use paneflow_host::protocol::{
-    ClientHello, ERR_CHECKPOINT_TOO_LARGE, ERR_GENERATION_MISMATCH, ERR_LAUNCH_PENDING,
-    ERR_SESSION_NOT_FOUND, ERR_SESSION_NOT_LIVE,
+    ClientHello, ERR_GENERATION_MISMATCH, ERR_LAUNCH_PENDING, ERR_SESSION_NOT_FOUND,
+    ERR_SESSION_NOT_LIVE,
 };
 use paneflow_host::{
-    BootstrapError, CellSize, Checkpoint, CreateSession, HostClient, HostClientError,
-    SessionAppearance, SessionReconnection, SessionRow, SessionSummary,
+    BootstrapError, CellSize, CreateSession, HostClient, HostClientError, SessionAppearance,
+    SessionReconnection, SessionRow, SessionSummary,
 };
 
 use super::pty_session::SpawnParams;
@@ -36,6 +36,7 @@ pub(crate) enum HostLinkError {
     NoHome,
     Bootstrap(BootstrapError),
     Client(HostClientError),
+    Stream(paneflow_host::data_stream::StreamOpenError),
     Launch(String),
 }
 
@@ -68,6 +69,7 @@ impl std::fmt::Display for HostLinkError {
             }
             Self::Bootstrap(error) => write!(formatter, "{error}"),
             Self::Client(error) => write!(formatter, "{error}"),
+            Self::Stream(error) => write!(formatter, "{error}"),
             Self::Launch(message) => formatter.write_str(message),
         }
     }
@@ -101,6 +103,9 @@ impl HostLinkError {
                 "The local host is not reachable.".to_string()
             }
             Self::Client(error) => format!("The local host refused the request: {error}"),
+            Self::Stream(error) => {
+                format!("The local host could not stream this terminal: {error}")
+            }
             Self::Launch(message) => format!("The terminal could not be started: {message}"),
         }
     }
@@ -482,27 +487,41 @@ pub(crate) struct HostAttachment {
     pub(crate) session: SessionId,
     pub(crate) generation: SessionGeneration,
     pub(crate) host_instance: HostInstanceToken,
-    pub(crate) offset: u64,
 }
 
-impl HostAttachment {
-    pub(crate) fn from_checkpoint(
-        endpoint: PathBuf,
-        hello: ClientHello,
-        session: SessionId,
-        host_instance: HostInstanceToken,
-        checkpoint: Checkpoint,
-    ) -> (Self, CheckpointPayload) {
-        let attachment = Self {
-            endpoint,
-            hello,
-            session,
-            generation: checkpoint.generation,
-            host_instance,
-            offset: checkpoint.offset,
-        };
-        (attachment, CheckpointPayload::new(checkpoint.snapshot))
+pub(crate) const STREAM_OPEN_DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
+
+pub(crate) struct HostStream {
+    pub(crate) snapshot: CheckpointPayload,
+    pub(crate) stream: paneflow_host::data_stream::DataStream,
+    pub(crate) pending: Vec<u8>,
+}
+
+impl std::fmt::Debug for HostStream {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("HostStream")
+            .field("snapshot_bytes", &self.snapshot.as_slice().len())
+            .field("pending_bytes", &self.pending.len())
+            .finish_non_exhaustive()
     }
+}
+
+pub(crate) fn open_host_stream(
+    endpoint: &Path,
+    session: &SessionId,
+) -> Result<HostStream, paneflow_host::data_stream::StreamOpenError> {
+    let opened = paneflow_host::data_stream::open_terminal(
+        endpoint,
+        CLIENT_NAME,
+        session,
+        STREAM_OPEN_DEADLINE,
+    )?;
+    Ok(HostStream {
+        snapshot: CheckpointPayload::new(opened.snapshot),
+        stream: opened.stream,
+        pending: opened.pending,
+    })
 }
 
 #[derive(Debug, Clone)]
@@ -532,7 +551,7 @@ pub(super) struct AttachRequest {
 }
 
 pub(crate) enum ResolveOutcome {
-    Attached(Box<HostedAttachment>, CheckpointPayload),
+    Attached(Box<HostedAttachment>, HostStream),
     Ended(HostLinkEnd, Option<FinalText>),
     Starting,
 }
@@ -731,23 +750,20 @@ fn resolve_at(
         );
     }
     let generation = live.manifest.generation;
-    let attachment = match client.attach(&request.session, Some(generation)) {
-        Ok(attachment) => attachment,
-        Err(error) if error.code() == Some(ERR_CHECKPOINT_TOO_LARGE) => {
-            return Ok(ResolveOutcome::Ended(
-                HostLinkEnd::attach_refused(error.to_string()),
-                None,
-            ));
+    let stream = match open_host_stream(&target.endpoint, &request.session) {
+        Ok(stream) => stream,
+        Err(error) if error.surface_closed() => {
+            return Ok(ResolveOutcome::Ended(HostLinkEnd::missing(), None));
         }
-        Err(error) => return Err(error.into()),
+        Err(error) => return Err(HostLinkError::Stream(error)),
     };
-    let (attachment, snapshot) = HostAttachment::from_checkpoint(
-        target.endpoint,
-        hello(),
-        request.session,
-        attachment.host_instance,
-        attachment.checkpoint,
-    );
+    let attachment = HostAttachment {
+        endpoint: target.endpoint,
+        hello: hello(),
+        session: request.session,
+        generation,
+        host_instance: client.identity().host_instance.clone(),
+    };
     Ok(ResolveOutcome::Attached(
         Box::new(HostedAttachment {
             attachment,
@@ -759,7 +775,7 @@ fn resolve_at(
                 .unwrap_or(live.manifest.cwd),
             resume_attempt: live.resume_attempt,
         }),
-        snapshot,
+        stream,
     ))
 }
 
@@ -785,6 +801,7 @@ pub(crate) fn is_transient(result: &Result<ResolveOutcome, HostLinkError>) -> bo
     match result {
         Ok(ResolveOutcome::Starting) => true,
         Err(HostLinkError::Client(error)) => error.is_capacity_refusal(),
+        Err(HostLinkError::Stream(error)) => error.reconnect_required(),
         Ok(_) | Err(_) => false,
     }
 }
@@ -2076,7 +2093,7 @@ mod tests {
                 source: std::io::Error::from(std::io::ErrorKind::ConnectionRefused),
             }),
             HostLinkError::Client(HostClientError::Rpc {
-                code: ERR_CHECKPOINT_TOO_LARGE,
+                code: paneflow_host::protocol::ERR_CHECKPOINT_TOO_LARGE,
                 message: "fixture".into(),
                 data: None,
             }),
@@ -2571,6 +2588,111 @@ mod tests {
             host.stop(&summary.manifest.session, None).unwrap();
         }
         worker.stop();
+        server.stop().unwrap();
+    }
+
+    fn request_count(host: &paneflow_host::SessionHost, name: &str) -> u64 {
+        host.work_counters()[name]
+            .as_u64()
+            .unwrap_or_else(|| panic!("{name}: {}", host.work_counters()))
+    }
+
+    #[test]
+    fn restored_and_new_panes_read_api_data_streams_and_never_attach_or_follow_output() {
+        use super::super::ghostty_session::GhosttySession;
+        use super::super::types::TerminalWindowSize;
+
+        let home = tempfile::tempdir().unwrap();
+        let endpoint = paneflow_host::endpoint::host_endpoint_path(home.path());
+        let host = paneflow_host::SessionHost::open(home.path(), &endpoint).unwrap();
+        let server =
+            paneflow_host::ServerHandle::spawn(std::sync::Arc::clone(&host), endpoint.clone())
+                .unwrap();
+        let target = HostEndpoint {
+            home: home.path().to_path_buf(),
+            endpoint: endpoint.clone(),
+        };
+        let corpus = home.path().join("corpus.bin");
+        let mut bytes: Vec<u8> = crate::terminal::bench_corpus::deterministic_streams().concat();
+        bytes.extend_from_slice(b"\x1b[?1049l\x1b[0m\r\nPANE_DONE\r\n");
+        std::fs::write(&corpus, bytes).unwrap();
+        #[cfg(windows)]
+        let print = format!("type \"{}\"\r\n", corpus.display());
+        #[cfg(unix)]
+        let print = format!("cat '{}'\r\n", corpus.display());
+
+        let mut client = connect(&endpoint).unwrap();
+        let restored: Vec<SessionId> = (0..4)
+            .map(|_| {
+                let session = SessionId::new();
+                client
+                    .create(&create_request(&shell_request(
+                        SessionIntent::Create,
+                        session.clone(),
+                    )))
+                    .unwrap();
+                session
+            })
+            .collect();
+        let before = (
+            request_count(&host, "session_attach_requests"),
+            request_count(&host, "session_output_requests"),
+        );
+
+        let mut panes = Vec::new();
+        let opened = restored
+            .iter()
+            .map(|session| (SessionIntent::Reattach, session.clone()))
+            .chain(std::iter::once((SessionIntent::Create, SessionId::new())));
+        for (intent, session) in opened {
+            let Ok(ResolveOutcome::Attached(hosted, stream)) =
+                resolve_at(shell_request(intent, session.clone()), target.clone())
+            else {
+                panic!("{session} attaches");
+            };
+            let (mirror, pending, _events) =
+                GhosttySession::pending(TerminalWindowSize::new(80, 24, 8, 16));
+            mirror
+                .start_attached(pending, hosted.attachment.clone(), stream, 1_000)
+                .expect("the pane reads its data stream");
+            mirror.promote();
+            panes.push((session, hosted.attachment.generation, mirror));
+        }
+        for (session, generation, _) in &panes {
+            client
+                .input(session, *generation, print.as_bytes())
+                .expect("the pane prints the corpus");
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+        for (session, _, mirror) in &panes {
+            while !mirror
+                .screen_text()
+                .is_some_and(|text| text.contains("PANE_DONE"))
+            {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "pane {session} never rendered the corpus: {:?}",
+                    mirror.screen_text()
+                );
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+        }
+        assert_eq!(
+            (
+                request_count(&host, "session_attach_requests"),
+                request_count(&host, "session_output_requests"),
+            ),
+            before,
+            "no pane asked for a checkpoint or followed session.output"
+        );
+        assert_eq!(before, (0, 0));
+
+        for (_, _, mirror) in panes {
+            mirror.shutdown();
+        }
+        for summary in host.list(None) {
+            host.stop(&summary.manifest.session, None).unwrap();
+        }
         server.stop().unwrap();
     }
 }

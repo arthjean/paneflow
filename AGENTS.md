@@ -1394,6 +1394,8 @@ Nested counters are addressed with dots, for example
 | host, `host.status` | `agent_bus_session_removed_broadcasts` | frames of type `session_removed` | `AgentBus::broadcast` |
 | host, `host.status` | `agent_bus_event_broadcasts` | hook event frames | `AgentBus::broadcast` |
 | host, `host.status` | `agent_bus_snapshot_broadcasts` | full agent snapshots served (`agent.snapshot` replies and follow headers) | `SessionHost::agent_snapshot` |
+| host, `host.status` | `session_attach_requests` | `session.attach` requests, on the line protocol or refused on `/api/control`; a pane that reads `/api/data` makes none | `SessionHost::count_attach_request` |
+| host, `host.status` | `session_output_requests` | `session.output` requests, counted the same way | `SessionHost::count_output_request` |
 | worker, `worker.status` | `snapshot_broadcasts` | full snapshots broadcast to controllers, only when their content (without `updated_at_ms`) changed since the last broadcast | `AgentBus::broadcast` of type `snapshot`, through `Worker::broadcast_snapshot_if_changed`; a follower still receives the full snapshot as its stream header |
 | worker, `worker.status` | `projection_broadcasts` | per-session projections broadcast | `AgentBus::broadcast` of type `event` |
 | worker, `worker.status` | `sweeps` | 2 s state sweeps | `worker::sweep` |

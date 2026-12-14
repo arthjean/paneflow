@@ -21,6 +21,10 @@ name = "one_server"
 path = "tests/one_server.rs"
 
 [[test]]
+name = "data_streams"
+path = "tests/data_streams.rs"
+
+[[test]]
 name = "caller_identity"
 path = "../paneflow-host/tests/caller_identity.rs"
 

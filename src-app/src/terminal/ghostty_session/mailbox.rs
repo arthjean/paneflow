@@ -80,6 +80,7 @@ pub(super) enum RuntimeMessage {
     RestoreCheckpoint {
         snapshot: CheckpointPayload,
     },
+    HostStream(paneflow_host::data_stream::StreamMessage),
     #[cfg(test)]
     SimulateWorkerCrash,
     #[cfg(test)]

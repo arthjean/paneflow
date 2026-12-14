@@ -248,6 +248,8 @@ pub struct SessionHost {
     shutdown_attempts: AtomicU64,
     agent_bus: AgentBus,
     agent_snapshots: crate::work_counters::Counter,
+    attach_requests: crate::work_counters::Counter,
+    output_requests: crate::work_counters::Counter,
     write_approvals: crate::agent_write::WriteApprovals,
     helper_dir: Option<PathBuf>,
     fenced_reads: bool,
@@ -421,6 +423,8 @@ impl SessionHost {
             shutdown_attempts: AtomicU64::new(0),
             agent_bus: AgentBus::new(),
             agent_snapshots: crate::work_counters::Counter::new(),
+            attach_requests: crate::work_counters::Counter::new(),
+            output_requests: crate::work_counters::Counter::new(),
             write_approvals: crate::agent_write::WriteApprovals::default(),
             helper_dir,
             fenced_reads,
@@ -1025,6 +1029,14 @@ impl SessionHost {
         self.snapshot_entries(None)
     }
 
+    pub fn count_attach_request(&self) {
+        self.attach_requests.increment();
+    }
+
+    pub fn count_output_request(&self) {
+        self.output_requests.increment();
+    }
+
     pub fn work_counters(&self) -> Value {
         use crate::work_counters::{
             FOREGROUND_OBSERVATIONS, OWN_PROCESS_CONNECTIONS, PROCESS_LISTINGS, counters_value,
@@ -1042,6 +1054,8 @@ impl SessionHost {
             ("agent_bus_event_broadcasts", broadcasts.event.get()),
             ("agent_bus_snapshot_broadcasts", self.agent_snapshots.get()),
             ("own_process_connections", OWN_PROCESS_CONNECTIONS.get()),
+            ("session_attach_requests", self.attach_requests.get()),
+            ("session_output_requests", self.output_requests.get()),
         ] {
             counters.insert(name.to_string(), json!(value));
         }
@@ -2786,6 +2800,22 @@ impl SessionHost {
             live: false,
             complete: final_output.complete,
         })
+    }
+
+    pub fn data_source(
+        &self,
+        session: &SessionId,
+        generation: Option<SessionGeneration>,
+    ) -> Result<(SessionGeneration, u64, Arc<crate::stream::OutputStream>), HostError> {
+        self.with_live_runtime(session, generation, |runtime| {
+            Ok((runtime.generation(), runtime.nonce(), runtime.stream()))
+        })
+    }
+
+    pub fn current_generation(&self, session: &SessionId) -> Option<SessionGeneration> {
+        self.lock_sessions()
+            .get(session)
+            .map(SessionRecord::generation)
     }
 
     pub fn output_stream(

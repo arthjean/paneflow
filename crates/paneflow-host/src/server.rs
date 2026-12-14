@@ -696,8 +696,14 @@ fn handle_connection(
                     Err(_) => Flow::Close,
                 }
             }
-            "session.attach" => stream_attach(&mut wire, &host, &id, &params),
-            "session.output" => stream_output(&mut wire, &host, &shutdown, &id, &params),
+            "session.attach" => {
+                host.count_attach_request();
+                stream_attach(&mut wire, &host, &id, &params)
+            }
+            "session.output" => {
+                host.count_output_request();
+                stream_output(&mut wire, &host, &shutdown, &id, &params)
+            }
             METHOD_APPROVAL_FOLLOW => stream_approvals(&mut wire, &host, &shutdown, &id),
             METHOD_APPROVAL_DECIDE => {
                 let envelope = match decide_approval(&host, &client, &params) {
@@ -3044,7 +3050,7 @@ mod tests {
                         }
                     }
                 }
-                Some(']') => {
+                Some(']' | '_') => {
                     let mut previous = '\0';
                     for c in chars.by_ref() {
                         if c == '\u{7}' || (previous == '\u{1b}' && c == '\\') {

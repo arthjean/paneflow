@@ -67,6 +67,61 @@ impl DisplayTerminal {
     }
 }
 
+pub fn snapshot_length<R>(mut read: R) -> Result<usize>
+where
+    R: FnMut(&mut [u8]) -> std::io::Result<usize>,
+{
+    crate::abi::validate()?;
+    unsafe extern "C" fn trampoline<R>(
+        userdata: *mut c_void,
+        buffer: *mut u8,
+        capacity: usize,
+        out_read: *mut usize,
+    ) -> bool
+    where
+        R: FnMut(&mut [u8]) -> std::io::Result<usize>,
+    {
+        let read = unsafe { &mut *userdata.cast::<R>() };
+        let target = unsafe { std::slice::from_raw_parts_mut(buffer, capacity) };
+        match read(target) {
+            Ok(count) => {
+                unsafe { *out_read = count.min(capacity) };
+                true
+            }
+            Err(_) => false,
+        }
+    }
+    let reader = sys::GhosttyReader {
+        read: Some(trampoline::<R>),
+        userdata: (&raw mut read).cast::<c_void>(),
+    };
+    let mut raw: sys::GhosttySnapshotDecoder = std::ptr::null_mut();
+    let result = unsafe { sys::ghostty_snapshot_decoder_new(std::ptr::null(), &mut raw, reader) };
+    check("snapshot_decoder_new", result)?;
+    let decoder = SnapshotDecoder::wrap(raw)?;
+    let mut raw_terminal: sys::GhosttyTerminal = std::ptr::null_mut();
+    let decoded = unsafe { sys::ghostty_snapshot_decoder_decode(decoder.raw, &mut raw_terminal) };
+    let mut offset = 0usize;
+    let measured = if decoded == sys::GhosttyResult_GHOSTTY_SUCCESS {
+        unsafe {
+            sys::ghostty_snapshot_decoder_get(
+                decoder.raw,
+                sys::GhosttySnapshotDecoderData_GHOSTTY_SNAPSHOT_DECODER_DATA_SOURCE_OFFSET,
+                (&raw mut offset).cast::<c_void>(),
+            )
+        }
+    } else {
+        decoded
+    };
+    drop(decoder);
+    if !raw_terminal.is_null() {
+        unsafe { sys::ghostty_terminal_free(raw_terminal) };
+    }
+    check("snapshot_decoder_decode", decoded)?;
+    check("snapshot_decoder_get_source_offset", measured)?;
+    Ok(offset)
+}
+
 pub struct SnapshotDecoder<'src> {
     raw: sys::GhosttySnapshotDecoder,
     terminal: Option<DisplayTerminal>,

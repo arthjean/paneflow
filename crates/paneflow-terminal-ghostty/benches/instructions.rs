@@ -5,9 +5,7 @@ use std::hint::black_box;
 use gungraun::{library_benchmark, library_benchmark_group, main};
 use paneflow_terminal_ghostty::{Content, DisplayTerminal, TerminalAppearance, WindowSize};
 
-#[allow(dead_code, reason = "the corpus module is shared with the app suite")]
-#[path = "../../../src-app/src/terminal/bench_corpus.rs"]
-mod bench_corpus;
+use paneflow_terminal_ghostty::corpus as bench_corpus;
 
 const CORPUS_BYTES: usize = 1024 * 1024;
 const SCROLLBACK_LINES: usize = 10_000;

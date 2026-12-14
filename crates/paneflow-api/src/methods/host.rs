@@ -54,6 +54,43 @@ method! {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct DataConnectParams {
+    #[schemars(description = "Session to stream; give this or surface_id")]
+    pub session: Option<String>,
+    #[schemars(description = "Connection-local surface alias from surface.list")]
+    pub surface_id: Option<u64>,
+    #[schemars(
+        description = "Subprotocol the data connection will use, such as paneflow.data.terminal.v1; when set, the ticket works only on a connection that uses it"
+    )]
+    pub subprotocol: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DataTicket {
+    #[schemars(
+        description = "One-time ticket: 16 bytes as 22 base64url characters, valid for 60 s"
+    )]
+    pub ticket: String,
+}
+
+method! {
+    DataConnect {
+        name: "data.connect",
+        summary: "Get a one-time ticket for a data connection that streams a surface's terminal bytes at /api/data.",
+        owner: Owner::Host,
+        fallback: NO_FALLBACK,
+        gate: Gate::Open,
+        audience: Audience::Anyone,
+        scope: ScopeRule::Workspace,
+        reply: Reply::Inline,
+        params: DataConnectParams,
+        result: DataTicket,
+        examples: [({"surface_id": 1, "subprotocol": "paneflow.data.terminal.v1"} => {"ticket": "q2l0LWEtZGF0YS10aWNrZXQ"})],
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct PeerClassifyParams {
     #[schemars(description = "PID of the process to classify")]
     pub pid: u32,

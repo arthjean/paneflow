@@ -1,0 +1,987 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+use paneflow_host::data_stream::{Replica, StreamMessage, restore_snapshot, split_snapshot};
+use paneflow_host::host::{CellSize, CreateSession, SessionAppearance};
+use paneflow_host::protocol::ClientHello;
+use paneflow_host::{HostClient, SessionGeneration, SessionId};
+use paneflow_terminal_ghostty as ghostty;
+use paneflow_wire::client::{Control, Opened};
+use paneflow_wire::data::{
+    CLOSE_RECONNECT, CLOSE_SURFACE_CLOSED, DataStream, Handshake, MAX_STREAM_MESSAGE, OpenError,
+    REJECT, Reject, StreamRead, TERMINAL_SUBPROTOCOL, Ticket, WELCOME,
+};
+use paneflow_wire::ws::{Message, MessageRead};
+use serde_json::{Value, json};
+
+const PATIENCE: Duration = Duration::from_secs(30);
+const CELL: CellSize = CellSize {
+    width: 9,
+    height: 18,
+};
+
+struct Server {
+    home: PathBuf,
+    child: Option<Child>,
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        if let Some(child) = self.child.take() {
+            stop_child(&self.home, child);
+        }
+    }
+}
+
+fn stop_child(home: &Path, mut server: Child) {
+    let endpoint = paneflow_home::host_endpoint_path(home);
+    if let Ok(mut client) = HostClient::connect(&endpoint, &ClientHello::local("data-test")) {
+        let _ = client.call("host.shutdown", json!({"force": true}));
+    }
+    let deadline = Instant::now() + PATIENCE;
+    while Instant::now() < deadline {
+        if matches!(server.try_wait(), Ok(Some(_))) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let _ = server.kill();
+    let _ = server.wait();
+}
+
+struct Harness {
+    _home: tempfile::TempDir,
+    _server: Server,
+    endpoint: PathBuf,
+    client: HostClient,
+    lane: Box<Control>,
+}
+
+fn harness() -> Harness {
+    let home = tempfile::tempdir().expect("a home");
+    let child = Command::new(env!("CARGO_BIN_EXE_paneflow-host"))
+        .arg("--home")
+        .arg(home.path())
+        .arg("serve")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("the server starts");
+    let server = Server {
+        home: home.path().to_path_buf(),
+        child: Some(child),
+    };
+    let endpoint = paneflow_home::host_endpoint_path(home.path());
+    let deadline = Instant::now() + PATIENCE;
+    let client = loop {
+        match HostClient::connect(&endpoint, &ClientHello::local("data-test")) {
+            Ok(client) => break client,
+            Err(error) => {
+                assert!(
+                    Instant::now() < deadline,
+                    "the host never answered: {error}"
+                );
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+    };
+    let lane = match Control::open(
+        &endpoint,
+        &paneflow_wire::client::hello(1, 1, None),
+        Duration::from_secs(10),
+    )
+    .expect("the control upgrade answers")
+    {
+        Opened::Welcome(control) => control,
+        _ => panic!("the control connection was not welcomed"),
+    };
+    Harness {
+        _home: home,
+        _server: server,
+        endpoint,
+        client,
+        lane,
+    }
+}
+
+impl Harness {
+    fn create(&mut self, args: &[&str]) -> (SessionId, SessionGeneration) {
+        let summary = self
+            .client
+            .create(&CreateSession {
+                shell: Some(env!("CARGO_BIN_EXE_paneflow-session-fixture").to_string()),
+                args: args.iter().map(|arg| (*arg).to_string()).collect(),
+                cwd: Some(std::env::temp_dir().display().to_string()),
+                cols: Some(120),
+                rows: Some(40),
+                cell: Some(CELL),
+                ..CreateSession::default()
+            })
+            .expect("the fixture session starts");
+        (summary.manifest.session, summary.manifest.generation)
+    }
+
+    fn wait_text(&mut self, session: &SessionId, needle: &str) {
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            let text = self.client.text(session).map(|reply| reply.text);
+            if text.as_deref().is_ok_and(|text| text.contains(needle)) {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the session never showed {needle:?}: {text:?}"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    fn connect_reply(&mut self, params: Value) -> Value {
+        self.lane.call("data.connect", params).expect("a reply")
+    }
+
+    fn ticket_for(&mut self, session: &SessionId, subprotocol: &str) -> Ticket {
+        let reply = self.connect_reply(json!({"session": session, "subprotocol": subprotocol}));
+        let text = reply["payload"]["ticket"]
+            .as_str()
+            .unwrap_or_else(|| panic!("data.connect answered {reply}"));
+        assert_eq!(text.len(), 22, "{text}");
+        assert!(
+            text.bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_'),
+            "{text}"
+        );
+        Ticket::decode(text).expect("a 16-byte ticket")
+    }
+
+    fn ticket(&mut self, session: &SessionId) -> Ticket {
+        self.ticket_for(session, TERMINAL_SUBPROTOCOL)
+    }
+
+    fn open(&mut self, session: &SessionId) -> Reader {
+        let ticket = self.ticket(session);
+        Reader::new(
+            DataStream::hello(&self.endpoint, TERMINAL_SUBPROTOCOL, ticket, PATIENCE)
+                .expect("the server welcomes the ticket"),
+        )
+    }
+
+    fn server_screen(&mut self, session: &SessionId) -> Screen {
+        let attachment = self
+            .client
+            .attach(session, None)
+            .expect("the server checkpoint");
+        let mut terminal = restore_snapshot(
+            &attachment.checkpoint.snapshot,
+            CELL,
+            10_000,
+            ghostty::TerminalAppearance::default(),
+        )
+        .expect("the checkpoint decodes");
+        screen(&mut terminal)
+    }
+}
+
+type Screen = (Vec<ghostty::Cell>, ghostty::Cursor, usize, usize);
+
+fn screen(terminal: &mut ghostty::DisplayTerminal) -> Screen {
+    let content = terminal.snapshot().expect("a snapshot");
+    (
+        content.cells.to_vec(),
+        content.cursor.clone(),
+        content.cols,
+        content.rows,
+    )
+}
+
+struct Reader {
+    stream: Option<DataStream>,
+    carry: Vec<u8>,
+    sizes: Vec<usize>,
+    closed: Option<Option<(u16, String)>>,
+    replica: Option<Replica>,
+    program_bytes: u64,
+    log: Vec<u8>,
+}
+
+impl Reader {
+    fn new(stream: DataStream) -> Self {
+        Self {
+            stream: Some(stream),
+            carry: Vec::new(),
+            sizes: Vec::new(),
+            closed: None,
+            replica: None,
+            program_bytes: 0,
+            log: Vec::new(),
+        }
+    }
+
+    fn stream(&mut self) -> &mut DataStream {
+        self.stream.as_mut().expect("an open stream")
+    }
+
+    fn next(&mut self, wait: Duration) -> Option<Vec<u8>> {
+        if self.closed.is_some() {
+            return None;
+        }
+        match self.stream().read(wait) {
+            StreamRead::Bytes(bytes) => {
+                self.sizes.push(bytes.len());
+                Some(bytes)
+            }
+            StreamRead::Closed(reason) => {
+                self.closed = Some(reason);
+                None
+            }
+            StreamRead::Dropped => {
+                self.closed = Some(None);
+                None
+            }
+            StreamRead::Idle => None,
+        }
+    }
+
+    fn fill(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let deadline = Instant::now() + PATIENCE;
+        while self.carry.is_empty() {
+            if let Some(bytes) = self.next(Duration::from_millis(200)) {
+                self.carry = bytes;
+            } else if self.closed.is_some() || Instant::now() >= deadline {
+                return Ok(0);
+            }
+        }
+        let count = buffer.len().min(self.carry.len());
+        buffer[..count].copy_from_slice(&self.carry[..count]);
+        self.carry.drain(..count);
+        Ok(count)
+    }
+
+    fn attach_replica(&mut self) {
+        let nonce = self.stream().nonce();
+        let (snapshot, mut rest) =
+            split_snapshot(|buffer| self.fill(buffer)).expect("the stream starts with a snapshot");
+        rest.append(&mut self.carry);
+        let mut replica =
+            Replica::restore(&snapshot, nonce, CELL, 10_000).expect("the snapshot restores");
+        replica.feed(&rest).expect("the replica applies the stream");
+        let deadline = Instant::now() + PATIENCE;
+        while replica.messages().is_empty() {
+            assert!(
+                Instant::now() < deadline,
+                "no message followed the snapshot"
+            );
+            if let Some(bytes) = self.next(Duration::from_millis(200)) {
+                replica.feed(&bytes).expect("feed");
+            }
+        }
+        assert!(
+            matches!(replica.messages()[0], StreamMessage::Resize { .. }),
+            "a resize follows the snapshot: {:?}",
+            replica.messages()
+        );
+        self.replica = Some(replica);
+    }
+
+    fn pump(&mut self, wait: Duration) -> bool {
+        let Some(bytes) = self.next(wait) else {
+            return false;
+        };
+        self.program_bytes += bytes.len() as u64;
+        self.log.extend_from_slice(&bytes);
+        self.replica
+            .as_mut()
+            .expect("a replica")
+            .feed(&bytes)
+            .expect("the replica applies the stream");
+        true
+    }
+
+    fn replica_screen(&mut self) -> Screen {
+        screen(self.replica.as_mut().expect("a replica").terminal())
+    }
+
+    fn replica_text(&mut self) -> String {
+        let (cells, ..) = self.replica_screen();
+        cells.iter().map(|cell| cell.character).collect()
+    }
+
+    fn pump_until_text(&mut self, needle: &str) {
+        let deadline = Instant::now() + PATIENCE;
+        while !self.replica_text().contains(needle) {
+            assert!(
+                Instant::now() < deadline,
+                "the replica never showed {needle:?}: {:?} shape {:?} closed {:?}",
+                self.replica_text().trim_end(),
+                {
+                    let shown = self.replica_screen();
+                    (
+                        shown.0.len(),
+                        shown.2,
+                        shown.3,
+                        self.replica.as_ref().map(|r| r.messages().to_vec()),
+                    )
+                },
+                self.closed
+            );
+            assert!(self.closed.is_none(), "closed early: {:?}", self.closed);
+            self.pump(Duration::from_millis(100));
+        }
+    }
+
+    fn pump_until_message(&mut self, wanted: &StreamMessage) {
+        let deadline = Instant::now() + PATIENCE;
+        while !self
+            .replica
+            .as_ref()
+            .expect("a replica")
+            .messages()
+            .contains(wanted)
+        {
+            assert!(
+                Instant::now() < deadline,
+                "the stream never carried {wanted:?}"
+            );
+            assert!(self.closed.is_none(), "closed early: {:?}", self.closed);
+            self.pump(Duration::from_millis(100));
+        }
+    }
+
+    fn pump_until_closed(&mut self) -> Option<(u16, String)> {
+        let deadline = Instant::now() + PATIENCE;
+        while self.closed.is_none() {
+            assert!(Instant::now() < deadline, "the stream never closed");
+            if self.replica.is_some() {
+                self.pump(Duration::from_millis(200));
+            } else {
+                self.next(Duration::from_millis(200));
+            }
+        }
+        self.closed.clone().flatten()
+    }
+}
+
+fn matches_server(harness: &mut Harness, session: &SessionId, reader: &mut Reader) {
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        while reader.pump(Duration::from_millis(50)) {}
+        let server = harness.server_screen(session);
+        let mirrored = reader.replica_screen();
+        if mirrored == server {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the replica never matched the server: cols {} vs {}, rows {} vs {}, cursor {:?} vs {:?}",
+            mirrored.2,
+            server.2,
+            mirrored.3,
+            server.3,
+            mirrored.1,
+            server.1
+        );
+    }
+}
+
+fn corpus_file(dir: &Path) -> PathBuf {
+    let path = dir.join("corpus.bin");
+    std::fs::write(&path, ghostty::corpus::deterministic_streams().concat()).expect("the corpus");
+    path
+}
+
+fn tinted() -> SessionAppearance {
+    let mut palette: Vec<[u8; 3]> = ghostty::default_palette()
+        .iter()
+        .map(|color| [color.r, color.g, color.b])
+        .collect();
+    palette[4] = [0x12, 0x34, 0x56];
+    SessionAppearance {
+        foreground: [0xdd, 0xcc, 0xbb],
+        background: [0x10, 0x12, 0x14],
+        cursor: [0xff, 0x80, 0x00],
+        palette,
+        dark: true,
+    }
+}
+
+fn reject_of(result: Result<DataStream, OpenError>) -> Reject {
+    match result {
+        Err(OpenError::Rejected(reason, _)) => reason,
+        Err(other) => panic!("expected a REJECT, got {other}"),
+        Ok(_) => panic!("expected a REJECT, got a WELCOME"),
+    }
+}
+
+fn raw_reply(endpoint: &Path, handshake: &[u8]) -> (Vec<u8>, Option<(u16, String)>) {
+    let mut socket = DataStream::open_raw(endpoint, TERMINAL_SUBPROTOCOL, handshake, PATIENCE)
+        .expect("the data upgrade answers");
+    let deadline = Instant::now() + PATIENCE;
+    let mut first = None;
+    loop {
+        match socket.reader().read(MAX_STREAM_MESSAGE, deadline) {
+            Ok(MessageRead::Message(Message::Binary(bytes))) if first.is_none() => {
+                first = Some(bytes);
+            }
+            Ok(MessageRead::Message(Message::Close(reason))) => {
+                return (first.unwrap_or_default(), reason);
+            }
+            Ok(MessageRead::Idle) if Instant::now() < deadline => {}
+            Ok(MessageRead::Message(_)) => {}
+            other => panic!("unexpected read: {:?}", other.map(|_| ())),
+        }
+    }
+}
+
+#[test]
+fn a_stream_opens_with_a_ticket_and_its_replicas_match_the_server_over_the_corpus() {
+    let mut harness = harness();
+    let corpus = corpus_file(harness._home.path());
+    let (session, generation) = harness.create(&["replay", &corpus.display().to_string()]);
+    harness.wait_text(&session, "fixture replay");
+
+    let mut first = harness.open(&session);
+    let welcome = first.stream().welcome;
+    assert_ne!(welcome.nonce, 0, "the nonce is never zero");
+    assert_eq!(welcome.resume_window_ms, 60_000);
+    first.attach_replica();
+    let mut second = harness.open(&session);
+    second.attach_replica();
+    assert_eq!(second.stream().nonce(), welcome.nonce);
+
+    harness
+        .client
+        .input(&session, generation, b"go\r")
+        .expect("input");
+    harness
+        .client
+        .resize(&session, generation, 100, 30, Some(CELL))
+        .expect("resize");
+    harness
+        .client
+        .set_appearance(&session, generation, &tinted())
+        .expect("appearance");
+    for reader in [&mut first, &mut second] {
+        reader.pump_until_message(&StreamMessage::Theme(tinted()));
+        reader.pump_until_text("fixture replay done");
+    }
+    matches_server(&mut harness, &session, &mut first);
+    matches_server(&mut harness, &session, &mut second);
+    harness
+        .client
+        .clear_history(&session, generation)
+        .expect("clear");
+    for reader in [&mut first, &mut second] {
+        reader.pump_until_message(&StreamMessage::Clear);
+    }
+    matches_server(&mut harness, &session, &mut first);
+    matches_server(&mut harness, &session, &mut second);
+    for reader in [&first, &second] {
+        assert!(
+            reader
+                .sizes
+                .iter()
+                .all(|size| (1..=MAX_STREAM_MESSAGE).contains(size)),
+            "{:?}",
+            reader.sizes
+        );
+        let messages = reader.replica.as_ref().expect("replica").messages();
+        assert!(
+            messages.contains(&StreamMessage::Resize {
+                cols: 100,
+                rows: 30,
+                cell: CELL,
+            }),
+            "{messages:?}"
+        );
+        assert!(
+            messages.contains(&StreamMessage::Theme(tinted())),
+            "{messages:?}"
+        );
+        assert!(messages.contains(&StreamMessage::Clear), "{messages:?}");
+    }
+    assert_eq!(
+        first.replica_screen(),
+        second.replica_screen(),
+        "both clients received every byte"
+    );
+}
+
+#[test]
+fn bad_tickets_and_handshakes_are_rejected() {
+    let mut harness = harness();
+    let (session, _) = harness.create(&["idle"]);
+    harness.wait_text(&session, "fixture idle");
+    let endpoint = harness.endpoint.clone();
+
+    let used = harness.ticket(&session);
+    let mut extended = Handshake::Hello { ticket: used }.encode();
+    extended.extend_from_slice(b"fields of a later version");
+    let (welcome, _) = {
+        let mut socket =
+            DataStream::open_raw(&endpoint, TERMINAL_SUBPROTOCOL, &extended, PATIENCE).unwrap();
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            match socket.reader().read(MAX_STREAM_MESSAGE, deadline).unwrap() {
+                MessageRead::Message(Message::Binary(bytes)) => break (bytes, ()),
+                MessageRead::Idle => {}
+                _ => panic!("no WELCOME for a HELLO with trailing bytes"),
+            }
+        }
+    };
+    assert_eq!(welcome.len(), 32);
+    assert_eq!(
+        welcome[0], WELCOME,
+        "bytes after the fixed part are ignored"
+    );
+
+    assert_eq!(
+        reject_of(DataStream::hello(
+            &endpoint,
+            TERMINAL_SUBPROTOCOL,
+            used,
+            PATIENCE
+        )),
+        Reject::Unknown,
+        "a used ticket"
+    );
+    assert_eq!(
+        reject_of(DataStream::hello(
+            &endpoint,
+            TERMINAL_SUBPROTOCOL,
+            Ticket::random(),
+            PATIENCE
+        )),
+        Reject::Unknown,
+        "an unknown ticket"
+    );
+    let other = harness.ticket_for(&session, "paneflow.data.bytes.v1");
+    assert_eq!(
+        reject_of(DataStream::hello(
+            &endpoint,
+            TERMINAL_SUBPROTOCOL,
+            other,
+            PATIENCE
+        )),
+        Reject::WrongSubprotocol
+    );
+
+    let (reply, closed) = raw_reply(&endpoint, &[0x01, 1, 2, 3]);
+    assert_eq!(
+        reply,
+        [REJECT, Reject::Malformed as u8],
+        "a short handshake"
+    );
+    assert_eq!(
+        closed.map(|(_, reason)| reason).as_deref(),
+        Some("data handshake rejected")
+    );
+    let (reply, _) = raw_reply(&endpoint, &[]);
+    assert_eq!(
+        reply,
+        [REJECT, Reject::Malformed as u8],
+        "no handshake within 5 s"
+    );
+
+    let missing = harness.connect_reply(json!({"subprotocol": TERMINAL_SUBPROTOCOL}));
+    assert_eq!(missing["error"]["code"], "bad_request", "{missing}");
+}
+
+#[test]
+fn a_dropped_stream_resumes_with_a_new_token_and_the_same_nonce() {
+    let mut harness = harness();
+    let (session, generation) = harness.create(&["emit"]);
+    harness.wait_text(&session, "fixture emit");
+    let mut reader = harness.open(&session);
+    reader.attach_replica();
+    let welcome = reader.stream().welcome;
+    harness
+        .client
+        .input(&session, generation, b"before-drop\r")
+        .unwrap();
+    reader.pump_until_text("before-drop");
+    let count = reader.stream().received();
+    reader.stream.take().expect("open").drop_without_close();
+
+    harness
+        .client
+        .input(&session, generation, b"while-dropped\r")
+        .unwrap();
+    harness.wait_text(&session, "while-dropped");
+    assert_eq!(
+        reject_of(DataStream::resume(
+            &harness.endpoint,
+            TERMINAL_SUBPROTOCOL,
+            welcome.token,
+            count + 1_000_000,
+            PATIENCE
+        )),
+        Reject::Malformed,
+        "a count above the bytes sent"
+    );
+    let resumed = DataStream::resume(
+        &harness.endpoint,
+        TERMINAL_SUBPROTOCOL,
+        welcome.token,
+        count,
+        PATIENCE,
+    )
+    .expect("the stream resumes");
+    assert_ne!(resumed.welcome.token, welcome.token, "a new token");
+    assert_eq!(resumed.welcome.nonce, welcome.nonce, "the same nonce");
+    let token = resumed.welcome.token;
+    reader.stream = Some(resumed);
+    reader.pump_until_text("while-dropped");
+    matches_server(&mut harness, &session, &mut reader);
+    assert_eq!(
+        reject_of(DataStream::resume(
+            &harness.endpoint,
+            TERMINAL_SUBPROTOCOL,
+            welcome.token,
+            count,
+            PATIENCE
+        )),
+        Reject::Unknown,
+        "the old token no longer works"
+    );
+    assert_eq!(
+        reject_of(DataStream::resume(
+            &harness.endpoint,
+            TERMINAL_SUBPROTOCOL,
+            token,
+            count,
+            PATIENCE
+        )),
+        Reject::AlreadyConnected
+    );
+
+    harness
+        .client
+        .input(&session, generation, b"exit\r")
+        .unwrap();
+    let deadline = Instant::now() + PATIENCE;
+    while !reader
+        .replica
+        .as_ref()
+        .unwrap()
+        .messages()
+        .iter()
+        .any(|message| matches!(message, StreamMessage::ChildExited { .. }))
+    {
+        assert!(Instant::now() < deadline, "no child_exited message");
+        reader.pump(Duration::from_millis(100));
+    }
+    reader.pump(Duration::from_secs(2));
+    assert!(
+        reader.closed.is_none(),
+        "the stream stays open after the exit"
+    );
+
+    harness.client.remove(&session).expect("remove");
+    assert_eq!(
+        reader.pump_until_closed(),
+        Some((CLOSE_SURFACE_CLOSED, "surface closed".to_string()))
+    );
+}
+
+#[test]
+fn a_surface_closed_before_its_snapshot_closes_the_stream_with_4000() {
+    let mut harness = harness();
+    let (session, generation) = harness.create(&["idle"]);
+    harness.wait_text(&session, "fixture idle");
+    let ticket = harness.ticket(&session);
+    harness
+        .client
+        .stop(&session, Some(generation))
+        .expect("stop");
+    harness.client.remove(&session).expect("remove");
+    let mut reader = Reader::new(
+        DataStream::hello(&harness.endpoint, TERMINAL_SUBPROTOCOL, ticket, PATIENCE)
+            .expect("the ticket is still welcomed"),
+    );
+    assert_eq!(
+        reader.pump_until_closed(),
+        Some((CLOSE_SURFACE_CLOSED, "surface closed".to_string()))
+    );
+}
+
+#[test]
+fn a_resume_past_the_held_output_is_rejected_with_1013() {
+    let mut harness = harness();
+    let big = harness._home.path().join("twelve-mib.txt");
+    let line = format!("{}\r\n", "y".repeat(126));
+    std::fs::write(&big, line.repeat(12 * 1024 * 1024 / line.len())).unwrap();
+    let (session, generation) = harness.create(&["replay", &big.display().to_string()]);
+    harness.wait_text(&session, "fixture replay");
+    let mut reader = harness.open(&session);
+    reader.attach_replica();
+    let welcome = reader.stream().welcome;
+    let count = reader.stream().received();
+    reader.stream.take().expect("open").drop_without_close();
+    harness.client.input(&session, generation, b"go\r").unwrap();
+    harness.wait_text(&session, "fixture replay done");
+    let socket = DataStream::open_raw(
+        &harness.endpoint,
+        TERMINAL_SUBPROTOCOL,
+        &Handshake::Resume {
+            token: welcome.token,
+            count,
+        }
+        .encode(),
+        PATIENCE,
+    )
+    .unwrap();
+    let mut socket = socket;
+    let deadline = Instant::now() + PATIENCE;
+    let mut reply = None;
+    loop {
+        match socket.reader().read(MAX_STREAM_MESSAGE, deadline).unwrap() {
+            MessageRead::Message(Message::Binary(bytes)) => reply = Some(bytes),
+            MessageRead::Message(Message::Close(reason)) => {
+                assert_eq!(
+                    reply.as_deref(),
+                    Some([REJECT, Reject::Unavailable as u8].as_slice())
+                );
+                assert_eq!(reason.map(|(code, _)| code), Some(CLOSE_RECONNECT));
+                return;
+            }
+            MessageRead::Idle => {}
+            _ => panic!("unexpected frame"),
+        }
+    }
+}
+
+#[test]
+fn a_stalled_client_costs_the_program_nothing_and_is_closed_with_1013() {
+    let mut harness = harness();
+    let (session, generation) = harness.create(&["query"]);
+    harness.wait_text(&session, "fixture query");
+    let mut stalled = harness.open(&session);
+    let mut reading = harness.open(&session);
+    reading.attach_replica();
+    harness
+        .client
+        .input(&session, generation, b"ask\r")
+        .unwrap();
+    let deadline = Instant::now() + PATIENCE;
+    while reading.replica.as_ref().unwrap().unsent_replies() == 0 {
+        assert!(
+            Instant::now() < deadline,
+            "the replica never parsed the query"
+        );
+        reading.pump(Duration::from_millis(100));
+    }
+    harness
+        .client
+        .input(&session, generation, b"count\r")
+        .unwrap();
+    reading.pump_until_text("fixture answers=");
+    harness.wait_text(&session, "fixture answers=");
+    let text = harness.client.text(&session).unwrap().text;
+    assert!(
+        text.contains("fixture answers=1"),
+        "the server answered the query once: {text}"
+    );
+
+    let (flood, flood_generation) = harness.create(&["flood", "33554432"]);
+    let _ = flood_generation;
+    let mut stalled_flood = harness.open(&flood);
+    let mut reader = harness.open(&flood);
+    reader.attach_replica();
+    let deadline = Instant::now() + Duration::from_secs(120);
+    loop {
+        let summary = harness.client.inspect(&flood).unwrap();
+        if !summary.live || reader.replica_text().contains("fixture flood done") {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the flood never finished");
+        reader.pump(Duration::from_millis(20));
+    }
+    reader.pump_until_text("fixture flood done");
+    assert!(
+        reader.program_bytes >= 32 * 1024 * 1024,
+        "the reading client received all 32 MiB: {}",
+        reader.program_bytes
+    );
+    assert_eq!(
+        stalled_flood.pump_until_closed().map(|(code, _)| code),
+        Some(CLOSE_RECONNECT),
+        "the stalled client passed 8 MiB unread"
+    );
+    drop(stalled.stream.take());
+}
+
+const PANE_ENDPOINT_ENV: &str = "PANEFLOW_TEST_DATA_PANE_ENDPOINT";
+const PANE_PARAMS_ENV: &str = "PANEFLOW_TEST_DATA_PANE_PARAMS";
+
+#[test]
+fn data_pane_client() {
+    let (Some(endpoint), Some(params)) = (
+        std::env::var_os(PANE_ENDPOINT_ENV),
+        std::env::var(PANE_PARAMS_ENV).ok(),
+    ) else {
+        return;
+    };
+    let params: Value = serde_json::from_str(&params).unwrap_or_default();
+    let answer = match Control::open(
+        Path::new(&endpoint),
+        &paneflow_wire::client::hello(1, 1, None),
+        Duration::from_secs(10),
+    ) {
+        Ok(Opened::Welcome(mut control)) => control
+            .call("data.connect", params)
+            .unwrap_or_else(|error| json!({"error": error.to_string()})),
+        _ => json!({"error": "the control connection did not open"}),
+    };
+    println!("data-connect {answer}");
+    std::thread::sleep(Duration::from_secs(30));
+}
+
+fn pane_data_connect(
+    harness: &mut Harness,
+    workspace: paneflow_config::schema::WorkspaceId,
+    target: &SessionId,
+) -> Value {
+    let request = CreateSession {
+        shell: Some(std::env::current_exe().unwrap().display().to_string()),
+        args: ["data_pane_client", "--exact", "--nocapture"]
+            .map(str::to_string)
+            .to_vec(),
+        env: [
+            (
+                PANE_ENDPOINT_ENV.to_string(),
+                harness.endpoint.display().to_string(),
+            ),
+            (
+                PANE_PARAMS_ENV.to_string(),
+                json!({"session": target, "subprotocol": TERMINAL_SUBPROTOCOL}).to_string(),
+            ),
+        ]
+        .into_iter()
+        .collect(),
+        cwd: Some(std::env::temp_dir().display().to_string()),
+        workspace: Some(workspace),
+        cols: Some(400),
+        rows: Some(40),
+        ..CreateSession::default()
+    };
+    let pane = harness
+        .client
+        .create(&request)
+        .expect("the pane starts")
+        .manifest
+        .session;
+    let deadline = Instant::now() + PATIENCE;
+    let line = loop {
+        let text = harness.client.text(&pane).expect("session.text").text;
+        if let Some(line) = text.lines().find(|line| line.contains("data-connect ")) {
+            break line.to_string();
+        }
+        assert!(Instant::now() < deadline, "the pane never answered: {text}");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    serde_json::from_str(
+        line.split_once("data-connect ")
+            .map(|(_, reply)| reply.trim())
+            .unwrap_or_default(),
+    )
+    .unwrap_or_else(|error| panic!("{error}: {line}"))
+}
+
+#[test]
+fn a_pane_gets_a_ticket_for_its_own_workspace_and_is_refused_another() {
+    let mut harness = harness();
+    let mine = paneflow_config::schema::WorkspaceId::new();
+    let other = paneflow_config::schema::WorkspaceId::new();
+    let target = harness
+        .client
+        .create(&CreateSession {
+            shell: Some(env!("CARGO_BIN_EXE_paneflow-session-fixture").to_string()),
+            args: vec!["idle".to_string()],
+            cwd: Some(std::env::temp_dir().display().to_string()),
+            workspace: Some(mine.clone()),
+            ..CreateSession::default()
+        })
+        .expect("the target starts")
+        .manifest
+        .session;
+    harness.wait_text(&target, "fixture idle");
+
+    let allowed = pane_data_connect(&mut harness, mine.clone(), &target);
+    assert!(
+        allowed["payload"]["ticket"]
+            .as_str()
+            .is_some_and(|ticket| Ticket::decode(ticket).is_some()),
+        "{allowed}"
+    );
+    let refused = pane_data_connect(&mut harness, other, &target);
+    assert_eq!(refused["error"]["code"], "refused", "{refused}");
+}
+
+#[test]
+fn an_unsupported_subprotocol_closes_after_the_handshake_with_1008() {
+    let mut harness = harness();
+    let (session, _) = harness.create(&["idle"]);
+    harness.wait_text(&session, "fixture idle");
+    let reply = harness.connect_reply(json!({"session": session}));
+    let ticket = Ticket::decode(reply["payload"]["ticket"].as_str().expect("a ticket")).unwrap();
+    let mut reader = Reader::new(
+        DataStream::hello(
+            &harness.endpoint,
+            "paneflow.data.bytes.v1",
+            ticket,
+            PATIENCE,
+        )
+        .expect("any well-formed subprotocol is welcomed"),
+    );
+    assert_eq!(
+        reader.pump_until_closed(),
+        Some((
+            paneflow_wire::data::CLOSE_UNAVAILABLE,
+            "data provider unavailable".to_string()
+        ))
+    );
+    let malformed = harness.connect_reply(json!({"session": session, "subprotocol": "bad proto"}));
+    assert_eq!(malformed["error"]["code"], "bad_request", "{malformed}");
+    let gone = harness.connect_reply(json!({"session": SessionId::new()}));
+    assert_eq!(gone["error"]["code"], "not_found", "{gone}");
+}
+
+#[test]
+fn a_ticket_and_a_token_past_sixty_seconds_are_unknown() {
+    let mut harness = harness();
+    let (session, _) = harness.create(&["idle"]);
+    harness.wait_text(&session, "fixture idle");
+    let stale = harness.ticket(&session);
+    let mut reader = harness.open(&session);
+    reader.attach_replica();
+    let token = reader.stream().welcome.token;
+    let count = reader.stream().received();
+    reader.stream.take().expect("open").drop_without_close();
+    std::thread::sleep(Duration::from_secs(62));
+    assert_eq!(
+        reject_of(DataStream::hello(
+            &harness.endpoint,
+            TERMINAL_SUBPROTOCOL,
+            stale,
+            PATIENCE
+        )),
+        Reject::Unknown,
+        "an expired ticket"
+    );
+    assert_eq!(
+        reject_of(DataStream::resume(
+            &harness.endpoint,
+            TERMINAL_SUBPROTOCOL,
+            token,
+            count,
+            PATIENCE
+        )),
+        Reject::Unknown,
+        "an expired token"
+    );
+}

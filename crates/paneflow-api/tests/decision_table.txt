@@ -127,6 +127,10 @@ client.reply host window allowed:instance allowed:instance allowed:instance none
 client.reply host pane allowed:instance allowed:instance allowed:instance none
 client.reply host external allowed:instance allowed:instance allowed:instance none
 client.reply host unverified refused:unverified_caller refused:unverified_caller refused:unverified_caller none
+data.connect host window allowed:claimed allowed:claimed allowed:instance workspace
+data.connect host pane allowed:pane allowed:instance allowed:pane workspace
+data.connect host external allowed:claimed allowed:claimed allowed:instance workspace
+data.connect host unverified refused:unverified_caller refused:unverified_caller refused:unverified_caller workspace
 worker.hello worker window allowed:instance allowed:instance allowed:instance none
 worker.hello worker pane allowed:instance allowed:instance allowed:instance none
 worker.hello worker external allowed:instance allowed:instance allowed:instance none

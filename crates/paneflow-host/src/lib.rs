@@ -14,6 +14,7 @@ pub mod bootstrap;
 pub mod client;
 pub mod cold_text;
 pub mod control;
+pub mod data_stream;
 pub mod endpoint;
 pub mod env;
 pub mod genuine;

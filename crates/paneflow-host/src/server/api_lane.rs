@@ -1,3 +1,4 @@
+mod data;
 mod tmux;
 
 use std::collections::HashMap;
@@ -43,6 +44,8 @@ const CONTROL_CLAIM: &str = "paneflow-control";
 
 const DATA_STREAMS: &[&str] = &["session.attach", "session.output"];
 
+const METHOD_DATA_CONNECT: &str = crate::worker_lane::DATA_INSTEAD;
+
 const SERVER_WORKSPACE_READS: &[&str] = &["workspace.list", "workspace.current"];
 
 const FOLLOWED: &[&str] = &[METHOD_APPROVAL_FOLLOW, METHOD_AGENT_FOLLOW];
@@ -60,6 +63,7 @@ struct Pending {
 
 pub(crate) struct ControlShared {
     hub: Arc<Hub>,
+    data: Arc<data::DataBook>,
     performs: Mutex<HashMap<String, Pending>>,
     next_request: AtomicU64,
     teams: Mutex<crate::tmux_compat::teams::TmuxTeams>,
@@ -69,6 +73,7 @@ impl ControlShared {
     pub(crate) fn new() -> Self {
         Self {
             hub: Hub::new(History::shipped()),
+            data: Arc::new(data::DataBook::default()),
             performs: Mutex::new(HashMap::new()),
             next_request: AtomicU64::new(1),
             teams: Mutex::new(crate::tmux_compat::teams::TmuxTeams::default()),
@@ -233,8 +238,25 @@ pub(super) fn pane_front_door(host: Arc<SessionHost>, pane: Principal) -> FrontD
 
 fn door(api: HostApi) -> FrontDoor {
     let hub = Arc::clone(&api.shared.hub);
+    let provider = Arc::new(data::HostData {
+        host: Arc::clone(&api.host),
+        book: Arc::clone(&api.shared.data),
+        user: data::LOCAL_USER.to_string(),
+        shutdown: Arc::clone(&api.shutdown),
+    });
     let service = Arc::new(api);
-    Api::new(service, hub, ControlLimits::default()).front_door(FrontDoorLimits::default())
+    Api::new(service, hub, ControlLimits::default())
+        .front_door(FrontDoorLimits::default())
+        .websocket_any_subprotocol(
+            paneflow_wire::data::DATA_PATH,
+            Arc::new(move |upgrade| {
+                paneflow_wire::data::serve(
+                    &*provider,
+                    upgrade,
+                    paneflow_wire::data::DataLimits::default(),
+                );
+            }),
+        )
 }
 
 #[cfg(windows)]
@@ -408,6 +430,68 @@ impl HostApi {
         })
     }
 
+    fn data_connect(
+        &self,
+        client_id: &str,
+        principal: &Principal,
+        payload: Value,
+    ) -> Result<Value, ApiError> {
+        let subprotocol = match payload.get("subprotocol") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(text)) if paneflow_wire::http::well_formed_subprotocol(text) => {
+                Some(text.clone())
+            }
+            Some(_) => {
+                return Err(ApiError::new(
+                    ErrorCode::BadRequest,
+                    "subprotocol must be a WebSocket subprotocol token such as paneflow.data.terminal.v1",
+                ));
+            }
+        };
+        let resolved = {
+            let aliases = self.aliases_of(client_id);
+            let aliases = aliases.lock().unwrap_or_else(PoisonError::into_inner);
+            crate::control::resolve_session(&aliases, &payload)
+        };
+        let mut params = payload;
+        if let (Ok(session), Some(fields)) = (&resolved, params.as_object_mut()) {
+            fields.insert(
+                "session".to_string(),
+                Value::String(session.as_str().to_string()),
+            );
+            fields.remove("surface_id");
+        }
+        authorize_request(
+            &self.host,
+            principal,
+            &Value::Null,
+            METHOD_DATA_CONNECT,
+            &mut params,
+        )
+        .map_err(|envelope| {
+            let error = api_error(&envelope);
+            ApiError::new(ErrorCode::Refused, error.message).with_data(error.data)
+        })?;
+        let session = resolved.map_err(|error| {
+            let message = match error {
+                crate::control::ControlError::Params(message) => message,
+                other => format!("{other:?}"),
+            };
+            ApiError::new(ErrorCode::BadRequest, message)
+        })?;
+        let (generation, _, _) = self.host.data_source(&session, None).map_err(|error| {
+            ApiError::new(
+                ErrorCode::NotFound,
+                format!("surface {session} has no terminal data to offer: {error}"),
+            )
+        })?;
+        let ticket = self
+            .shared
+            .data
+            .issue(session, generation, subprotocol, data::LOCAL_USER);
+        Ok(serde_json::json!({"ticket": ticket.encode()}))
+    }
+
     fn aliases_of(&self, client_id: &str) -> Arc<Mutex<ConnectionAliases>> {
         Arc::clone(
             self.aliases
@@ -478,6 +562,9 @@ impl Service for HostApi {
                 None => Err(api_error(&envelope)),
             };
         }
+        if method == METHOD_DATA_CONNECT {
+            return self.data_connect(call.client_id, principal, call.payload);
+        }
         let mut params = call.payload;
         let permissions = authorize_request(host, principal, &id, method, &mut params)
             .map_err(|envelope| api_error(&envelope))?;
@@ -515,6 +602,11 @@ impl Service for HostApi {
             });
         }
         if DATA_STREAMS.contains(&method) {
+            if method == "session.attach" {
+                self.host.count_attach_request();
+            } else {
+                self.host.count_output_request();
+            }
             return Err(ApiError::new(
                 ErrorCode::NotSupported,
                 format!(

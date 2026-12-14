@@ -78,6 +78,28 @@ impl DisplayTerminal {
         Ok(())
     }
 
+    pub fn feed_to_ground(&mut self, bytes: &[u8]) -> Result<Option<usize>> {
+        if self.at_ground()? {
+            return Ok(Some(0));
+        }
+        let (result, consumed) = write_until_ground(self.terminal.raw(), bytes);
+        self.invalidate_search_rail();
+        match result {
+            sys::GhosttyResult_GHOSTTY_SUCCESS => {
+                if self.history_clear_pending {
+                    self.history_clear_pending = false;
+                    self.write_history_clear()?;
+                }
+                Ok(Some(consumed))
+            }
+            sys::GhosttyResult_GHOSTTY_NO_VALUE => Ok(None),
+            other => {
+                check("terminal_vt_write_until", other)?;
+                Ok(None)
+            }
+        }
+    }
+
     pub fn clear_history(&mut self) -> Result<()> {
         if self.at_ground()? {
             self.write_history_clear()
@@ -109,7 +131,7 @@ impl DisplayTerminal {
         self.snapshot_cache.invalidate();
     }
 
-    fn at_ground(&self) -> Result<bool> {
+    pub fn at_ground(&self) -> Result<bool> {
         let (result, _) = write_until_ground(self.terminal.raw(), &[]);
         if result == sys::GhosttyResult_GHOSTTY_NO_VALUE {
             return Ok(false);
