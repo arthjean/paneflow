@@ -8,6 +8,8 @@
 | 1.0 | 2026-12-14 | Arthur Jean | Initial PRD. Sources: the Rex server's own API guide, rendered on 2026-12-14 by an isolated Rex server of the build installed on the Windows machine (`bin\rex.exe`, sha1 c07d5191, API revision 41), and a read of both Rex binaries (Go pclntab of the server, Ghidra on the `rexapp.exe` client), recorded in `tasks/rex-re/client-server.md` and `tasks/rex-re/api/` (local evidence, not tracked); a read-only map of the Paneflow code at `9a4cf156`; library documentation for tungstenite 0.29, interprocess 2.4.3 and mlua 0.12.2 (Context7 and the crate sources); web research on embedded Tailscale, SSH bootstrapping and local server security. Arthur's decisions of 2026-12-14 (D1 to D3). A fresh read-only review against the write-prd rubric failed ten checks on the first draft and eight on the second; this version fixes them, with Rex's pairing relays and data close codes read again from the guide and the server binary. 12 epics, 78 stories. |
 | 1.1 | 2026-12-14 | Arthur Jean | EP-001 implemented (US-001 to US-008, in review). New crate `crates/paneflow-wire` (frames, HTTP front door, control lane, one-shot lane) and `crates/paneflow-api/src/history/` (revision 1, negotiation, `up` and `down` rewrites); descriptors gain `ordered`, set on the mutations of TD-10 and TD-09 and published in `protocol/api-v1.json`. The host endpoint sniffs the first byte of each connection and serves HTTP beside line-JSON (TD-04) through `crates/paneflow-host/src/server/api_lane.rs`, with the line protocol's authorization path. `paneflow-host` release size on Windows x86_64: 11,760,128 B at `9a4cf156`, 12,092,928 B with tungstenite 0.29 and the wire crate (+332,800 B). Departures: the welcome puts `resumed` inside `client` (US-003); a call without `api_revision` runs at the newest revision (US-008); every connection the server closes on its own (keepalive, backlog, protocol error) stays resumable within the grace, and only a client close frame ends it (US-006). Scope left to later epics: the host's API lanes answer `not_supported` for the streaming and handshake methods of the line protocol (`session.attach`, `session.output`, the follow methods, `host.hello`, `host.shutdown`, `host.grants.set`, `session.resume_attempt`, `agent.event`) until EP-002 and EP-003 move them; the host publishes no control event before EP-005, so event delivery, `event_dropped` and the backlog are proven through a test service over the real pipe and socket. |
 | 1.2 | 2026-12-14 | Arthur Jean | EP-001 reviewed and certified DONE. Two defects fixed. A client that stopped reading but kept sending requests had its responses queued without bound, because only an event checked the 8 MiB backlog: every queued item (response, pong, event) now counts, and passing the limit closes with 1008 `event backlog exceeded` (`a_client_that_stops_reading_its_responses_is_closed_once_they_pass_eight_mib`, red before the fix). `client::Opened::Welcome` now boxes its `Control`, which Linux clippy refused as a large enum variant. Helper sizes unchanged byte for byte against `9a4cf156` (WSL, `release-min`). Left open: a connection's in-flight requests are not bounded (the unordered pool queue and the pending set grow with what a client sends before reading), to settle before a remote listener exists (EP-008). |
+| 1.3 | 2026-12-14 | Arthur Jean | EP-002 implemented (US-009 to US-018, in review). New crate `crates/paneflow-server` builds the `paneflow-host` and `paneflow-session-fixture` binaries and the integration tests that drive them; the worker runs inside it (`Core::InServer`), reaches the host part by function calls and shares its grants in memory, and the host's `/api/control` serves the host's methods, the worker's through `WorkerLane`, and the window's reads and writes the server can answer alone. Scripts and docs that built `-p paneflow-host` now build `-p paneflow-server`, and the crate license roots name it; the workflows still build `-p paneflow-host` and break until EP-012 (`.github/**` is out of scope here). `paneflow-host` gains `uuid` (already in the lockfile). Departures: the app's `tmux_compat` parser and team model moved to `paneflow-host` (import paths in the app change, beyond US-010); the host now encodes keystrokes (ahead of EP-006); `ApiError` carries `data`, so a refusal keeps its `reason` on the new transport; `peer.classify` refuses an unverified caller with `unverified_caller`; `host.hello` is authorized on `/api/control`; a stream method is refused `not_supported` only after authorization, and the worker validates parameters after authorization, as the host does; a closed scripting gate answers `gate_closed` with the window's code; a window-owned method the server does not serve yet is refused `gate_closed` when the descriptor's gate is closed and otherwise fails `not_supported` naming the window, where the host answered `method_not_found`; `client.perform` runs only three actions, each authorized as the method it stands for; `session.create` stays stricter than the decision table for a pane or external caller with every gate closed (Arthur to decide); a server refuses `worker.shutdown`, since the worker part stops with the server; the agent integration refresh and usage import the worker ran at start now run only in a server started with `--maintain-integrations`, which the bootstrap passes, so tests that start a bare server touch no agent configuration; the host's `surface_id` on `/api/control` is still a per-connection alias, not the layout's surface id (EP-004 to settle); the `worker_round_trip` benchmark still measures a standalone worker. Deferred: the two app criteria of US-018 to US-027. Failures found during validation that predate EP-002 and are not fixed here: on Windows, `view_cache::tests::production_code_caches_views_only_through_view_cache` reads a CRLF checkout of `redraw_guard.rs` and counts its test module as production; in WSL (Ubuntu 26.04), the pane token tests of `resume_tests` and `program_resume` lose a race with the `/bin/sh` prompt whenever `paneflow-app` is built in the same run, and fail identically on `fae30dea`. |
+| 1.4 | 2026-12-14 | Arthur Jean | EP-002 reviewed and certified DONE. No blocking defect. Two stale build hints fixed: `BootstrapError::HostExecutableMissing` told a developer to run `cargo build -p paneflow-host`, which since US-009 builds only the library, and the `claude_hook_real` ignore notes named the package the test left; both now name `paneflow-server`. US-018's two app criteria (the app answering `client.perform` for `counters`, `scroll_replay` and `list_actions`) moved to US-027: the app opens no `/api/control` connection before EP-004, and this epic's Definition of Done forbids app changes beyond US-010. Validated on the final tree: Windows clippy on the touched crates and the app, `cargo nextest` on `paneflow-api`, `-wire`, `-host`, `-serve`, `-server` and `-ipc-client` (1075 passed) and the app's targeted tests (12 passed); WSL workspace clippy, the same crates (1161 passed) and the app's targeted tests (14 passed), helper sizes under their caps (`paneflow-ai-hook` 372,672 B of 384,000 B); fmt, source hygiene, wall-clock and `cargo deny` green. Open for Arthur: `session.create` from a pane or an external caller with every gate closed stays stricter than the decision table; the release and test workflows still build `-p paneflow-host`, which no longer produces the `paneflow-host` binary, so `main` is not releasable from a commit of this epic until EP-012 (or a workflow fix) lands; after an app update, a running pre-EP-002 host is incompatible, so the worker part fails to start (banner with retry) until the pane path stops that host, which EP-007's US-055 replaces. |
 
 ## Problem Statement
 
@@ -361,11 +363,11 @@ The host and the worker run as one process that serves every method on the new p
 **Dependencies:** Blocked by US-008
 
 **Acceptance Criteria:**
-- [ ] Given the new crate `crates/paneflow-server`, when the workspace builds, then it produces the `paneflow-host` binary linking `paneflow-host` and `paneflow-serve`
-- [ ] Given the server started, when its endpoints are probed, then the host endpoint, the worker endpoint and `/api/control` all answer
-- [ ] Given the server started, when the process list is read, then one process serves all three
-- [ ] Given the existing app and host tests, when they run against the server, then they pass
-- [ ] Given a server already running on a home, when a second `paneflow-host` starts on it, then the second exits non-zero naming the running server's pid
+- [x] Given the new crate `crates/paneflow-server`, when the workspace builds, then it produces the `paneflow-host` binary linking `paneflow-host` and `paneflow-serve` (The integration tests that drive the binary moved with it: `crates/paneflow-server/Cargo.toml` declares them from `../paneflow-host/tests/`, so build and test commands name `-p paneflow-server`.)
+- [x] Given the server started, when its endpoints are probed, then the host endpoint, the worker endpoint and `/api/control` all answer
+- [x] Given the server started, when the process list is read, then one process serves all three
+- [x] Given the existing app and host tests, when they run against the server, then they pass
+- [x] Given a server already running on a home, when a second `paneflow-host` starts on it, then the second exits non-zero naming the running server's pid
 
 #### US-010: The app adopts the server's worker endpoint
 **Description:** As a user, I want the app to stop starting a separate worker so that one process holds my state.
@@ -374,9 +376,9 @@ The host and the worker run as one process that serves every method on the new p
 **Dependencies:** Blocked by US-009
 
 **Acceptance Criteria:**
-- [ ] Given a running server, when the app calls `ensure_worker_running`, then it starts no process and connects to the server's worker endpoint
-- [ ] Given `paneflow serve run` started while a server serves the worker endpoint, when it starts, then it exits non-zero with a message naming the server's pid
-- [ ] Given no server running, when the app starts, then it starts one server and no worker process
+- [x] Given a running server, when the app calls `ensure_worker_running`, then it starts no process and connects to the server's worker endpoint (A standalone worker found on the endpoint is drained and replaced by the server; the replacement of a worker by a newer build is gone, since the worker part now updates with the server.)
+- [x] Given `paneflow serve run` started while a server serves the worker endpoint, when it starts, then it exits non-zero with a message naming the server's pid
+- [x] Given no server running, when the app starts, then it starts one server and no worker process
 
 #### US-011: The host link runs in process
 **Description:** As a maintainer, I want the worker's calls to the host to be function calls so that nothing crosses a socket inside one process.
@@ -385,9 +387,9 @@ The host and the worker run as one process that serves every method on the new p
 **Dependencies:** Blocked by US-009
 
 **Acceptance Criteria:**
-- [ ] Given the server running, when its open connections are listed, then none connects the server to its own endpoints
-- [ ] Given a layout launch that creates a terminal, when it runs, then the terminal exists in the host part with no `session.create` call on any endpoint
-- [ ] Given a host part that refuses a creation, when the worker part asks, then the error reaches the caller as before
+- [x] Given the server running, when its open connections are listed, then none connects the server to its own endpoints (Proven by a counter, `own_process_connections` in `host.status`, of connections the server's own classifier attributes to its own pid; it stays 0 through a layout launch.)
+- [x] Given a layout launch that creates a terminal, when it runs, then the terminal exists in the host part with no `session.create` call on any endpoint
+- [x] Given a host part that refuses a creation, when the worker part asks, then the error reaches the caller as before
 
 #### US-012: Grants and caller classification in process
 **Description:** As a maintainer, I want grants and caller classification read from memory so that no file or call can be out of date (R4.3).
@@ -396,11 +398,11 @@ The host and the worker run as one process that serves every method on the new p
 **Dependencies:** Blocked by US-011
 
 **Acceptance Criteria:**
-- [ ] Given a grant revoked, when the next pane method is authorized, then the revocation applies
-- [ ] Given the server running, when `PANEFLOW_HOME` is listed, then no grant mirror file is written
-- [ ] Given a caller on the main endpoint, when it is classified, then the server calls `PeerClassifier` in process, with no `peer.classify` request
-- [ ] Given the decision table, when it runs, then no row names the `worker` principal or the `GrantsUnsynced` refusal
-- [ ] Given every other row of the decision table, when it runs, then its decision is unchanged
+- [x] Given a grant revoked, when the next pane method is authorized, then the revocation applies
+- [x] Given the server running, when `PANEFLOW_HOME` is listed, then no grant mirror file is written
+- [x] Given a caller on the main endpoint, when it is classified, then the server calls `PeerClassifier` in process, with no `peer.classify` request
+- [x] Given the decision table, when it runs, then no row names the `worker` principal or the `GrantsUnsynced` refusal (`Principal::Worker` stays in the code for a standalone `paneflow serve run`, which tests still start; the table no longer lists it.)
+- [x] Given every other row of the decision table, when it runs, then its decision is unchanged
 
 #### US-013: Host-owned methods on the control connection
 **Description:** As a client author, I want the host's methods on `/api/control` so that one connection reaches the terminals.
@@ -409,9 +411,9 @@ The host and the worker run as one process that serves every method on the new p
 **Dependencies:** Blocked by US-012
 
 **Acceptance Criteria:**
-- [ ] Given each request-response descriptor owned by the host, when it is called on `/api/control`, then it answers as on the host endpoint
-- [ ] Given the same descriptors, when called on `POST /api/call`, then each answers the same
-- [ ] Given `session.attach` or `session.output` on `/api/control`, when called, then it fails `not_supported` and the message names `data.connect`
+- [x] Given each request-response descriptor owned by the host, when it is called on `/api/control`, then it answers as on the host endpoint
+- [x] Given the same descriptors, when called on `POST /api/call`, then each answers the same
+- [x] Given `session.attach` or `session.output` on `/api/control`, when called, then it fails `not_supported` and the message names `data.connect`
 
 #### US-014: Worker-owned methods and the decision table over the new transport
 **Description:** As a client author, I want the worker's methods on `/api/control` with the same authorization so that grants hold on the new path (R4.2, R4.3).
@@ -420,12 +422,12 @@ The host and the worker run as one process that serves every method on the new p
 **Dependencies:** Blocked by US-013
 
 **Acceptance Criteria:**
-- [ ] Given each request-response descriptor owned by the worker, when it is called on `/api/control`, then it answers as on the worker endpoint
-- [ ] Given `agent.follow` or `events.follow` on `/api/control`, when called, then it fails `not_supported` and the message names `workspace.attach`
-- [ ] Given every case of `crates/paneflow-api/tests/decision_table.txt`, when it runs through `/api/control`, then its decision matches
-- [ ] Given a caller in a pane on the main endpoint, when it calls, then it is the `Pane` principal
-- [ ] Given a non-pane caller whose `hello` declares `client.kind: "app"`, when it calls, then it is the `Window` principal
-- [ ] Given a non-pane caller with another kind, when it calls, then it is the `External` principal
+- [x] Given each request-response descriptor owned by the worker, when it is called on `/api/control`, then it answers as on the worker endpoint
+- [x] Given `agent.follow` or `events.follow` on `/api/control`, when called, then it fails `not_supported` and the message names `workspace.attach`
+- [x] Given every case of `crates/paneflow-api/tests/decision_table.txt`, when it runs through `/api/control`, then its decision matches (Each case runs through the `/api/control` service with its principal injected, host and window rows through `HostApi`, worker rows through the server's `ControlLane`; how a socket caller becomes that principal is proven separately on real sockets. Two rows are stricter than the table, as on the host endpoint today: `session.create` from a pane or an external caller is refused `gate_closed` with every gate closed, because the host's creation gate wants scripting. Decision left to Arthur.)
+- [x] Given a caller in a pane on the main endpoint, when it calls, then it is the `Pane` principal
+- [x] Given a non-pane caller whose `hello` declares `client.kind: "app"`, when it calls, then it is the `Window` principal (Only a genuine Paneflow executable, as `GenuineCallers` attests: any other process declaring `app` stays `External`.)
+- [x] Given a non-pane caller with another kind, when it calls, then it is the `External` principal
 
 #### US-015: Pane endpoints speak the same protocol
 **Description:** As an agent in a pane, I want my pane's endpoint to speak the new protocol so that my identity still comes from where I connect (R4.2, R4.3).
@@ -434,10 +436,10 @@ The host and the worker run as one process that serves every method on the new p
 **Dependencies:** Blocked by US-014
 
 **Acceptance Criteria:**
-- [ ] Given a pane endpoint, when a client opens `/api/control` on it and declares `client.kind: "app"`, then its principal is still that pane's `Pane` principal
-- [ ] Given a pane caller without the scripting grant, when it calls `surface.send_text` into another pane, then it is refused
-- [ ] Given a pane caller, when it calls `pane.write`, then the human approval prompt appears
-- [ ] Given a pane caller and the fence on, when it calls `surface.read`, then the text is inside `<untrusted_terminal_output>` (R4.1)
+- [x] Given a pane endpoint, when a client opens `/api/control` on it and declares `client.kind: "app"`, then its principal is still that pane's `Pane` principal (The host's pane endpoints only; the worker's pane endpoints keep the line protocol until EP-009.)
+- [x] Given a pane caller without the scripting grant, when it calls `surface.send_text` into another pane, then it is refused
+- [x] Given a pane caller, when it calls `pane.write`, then the human approval prompt appears
+- [x] Given a pane caller and the fence on, when it calls `surface.read`, then the text is inside `<untrusted_terminal_output>` (R4.1)
 
 #### US-016: Window-owned reads served by the server
 **Description:** As a CLI user, I want `paneflow ls`, `read` and `search` answered with no window open so that the server alone answers them.
@@ -446,14 +448,14 @@ The host and the worker run as one process that serves every method on the new p
 **Dependencies:** Blocked by US-014
 
 **Acceptance Criteria:**
-- [ ] Given no window open, when `surface.list` is called, then the server lists every surface from its own state
-- [ ] Given no window open, when `surface.read` is called, then the server reads its own terminal
-- [ ] Given no window open, when `surface.search` is called, then the server searches its own terminal
-- [ ] Given no window open, when `surface.status` is called, then the server answers from its own state
-- [ ] Given no window open, when `fleet.list` is called, then the server lists the agents it tracks
-- [ ] Given no window open, when `workspace.list` is called, then the server lists its workspaces
-- [ ] Given no window open, when `workspace.current` is called from a pane, then the server names that pane's workspace
-- [ ] Given a surface the server does not know, when a read names it, then it fails `not_found`
+- [x] Given no window open, when `surface.list` is called, then the server lists every surface from its own state
+- [x] Given no window open, when `surface.read` is called, then the server reads its own terminal
+- [x] Given no window open, when `surface.search` is called, then the server searches its own terminal
+- [x] Given no window open, when `surface.status` is called, then the server answers from its own state
+- [x] Given no window open, when `fleet.list` is called, then the server lists the agents it tracks
+- [x] Given no window open, when `workspace.list` is called, then the server lists its workspaces (Index, title, cwd, pane count, space and `active`.)
+- [x] Given no window open, when `workspace.current` is called from a pane, then the server names that pane's workspace (Without the window's `layout` field, which `workspace.view` replaces in EP-005.)
+- [x] Given a surface the server does not know, when a read names it, then it fails `not_found` (On `/api/control` and `/api/call`; the line endpoint keeps `session_not_found` for its existing clients.)
 
 #### US-017: Window-owned writes served by the server
 **Description:** As a script author, I want `send` and tmux compatibility to work with no window open.
@@ -462,11 +464,11 @@ The host and the worker run as one process that serves every method on the new p
 **Dependencies:** Blocked by US-016
 
 **Acceptance Criteria:**
-- [ ] Given the scripting grant on, when `surface.send_text` is called, then the server writes the text to the PTY
-- [ ] Given the scripting grant on, when `surface.send_keystroke` is called, then the server encodes the keystroke with its terminal's modes and writes it
-- [ ] Given the scripting grant off, when either is called from outside a window, then it is refused as today
-- [ ] Given `tmux.compat` with a supported tmux command, when called, then the server performs the mapped method
-- [ ] Given an unsupported tmux command, when called, then it fails `not_supported`
+- [x] Given the scripting grant on, when `surface.send_text` is called, then the server writes the text to the PTY
+- [x] Given the scripting grant on, when `surface.send_keystroke` is called, then the server encodes the keystroke with its terminal's modes and writes it (The host now parses a chord into a libghostty `KeyInput` and encodes it on the session thread with the live terminal's modes, ahead of EP-006, which still owns key equivalence with the app.)
+- [x] Given the scripting grant off, when either is called from outside a window, then it is refused as today (Refused `gate_closed` with the window's code; the host used to answer an invalid-params error for `send_text`.)
+- [x] Given `tmux.compat` with a supported tmux command, when called, then the server performs the mapped method (The host serves it: a team is proven by the caller session's launch environment (`PANEFLOW_TMUX_TEAM`), so no window needs to issue the token; split, rename and close go to the layout through `WorkerLane`, the split with the gates the window used and the leader's sandbox, and `send-keys` goes through `surface.send_text` and `surface.send_keystroke` as the caller. The parser and the team model moved from the app to `paneflow-host::tmux_compat`, which the app re-exports. On Windows a team cannot spawn a pane, on the server as in the window, because the shim is Unix-only and the command wrapper refuses a home path with backslashes: the Windows proof covers rename, display, list and the refusal, WSL the whole flow.)
+- [x] Given an unsupported tmux command, when called, then it fails `not_supported` (The window's own handler still answers exit 1 on its endpoint until EP-004 retires it.)
 
 #### US-018: Client-only data through the server
 **Description:** As a script author, I want to reach a client's own data through the server so that no client needs an endpoint of its own.
@@ -475,17 +477,16 @@ The host and the worker run as one process that serves every method on the new p
 **Dependencies:** Blocked by US-016
 
 **Acceptance Criteria:**
-- [ ] Given `client.perform {client_id, action, args, timeout_ms}`, when the client answers with `client.reply`, then the server returns its answer
-- [ ] Given no `timeout_ms`, when the client never answers, then the call fails `timeout` after 10 s
-- [ ] Given `timeout_ms` above 30000, when the call waits, then it waits 30 s at most
-- [ ] Given a client ID that names no connected client, when `client.perform` names it, then it fails `not_found`
-- [ ] Given the app, when it receives `client.perform` for `counters`, then it answers what `system.counters` answered on the window endpoint
-- [ ] Given the app, when it receives `client.perform` for `scroll_replay` or `list_actions`, then it answers what `debug.scroll_replay` or `client.list_actions` answered
-- [ ] Given no window open, when `system.ping` is called on `/api/control`, then the server answers it
-- [ ] Given no window open, when `system.identify` is called, then the server names itself
-- [ ] Given no window open, when `system.capabilities` is called, then the server lists its capabilities
-- [ ] Given no window open, when `system.describe` is called, then the server describes its methods
-- [ ] Given no window open, when `system.whoami` is called, then the server names the caller's principal
+- [x] Given `client.perform {client_id, action, args, timeout_ms}`, when the client answers with `client.reply`, then the server returns its answer (New host-owned descriptors `client.perform` and `client.reply` in `protocol/api-v1.json`; the server publishes a `client.perform` event to the named client with a `request_id`, and the client answers `client.reply {request_id, result}` or `{request_id, error}`, which fails the call `conflict`. The server runs only the actions `counters`, `scroll_replay` and `list_actions`, and authorizes each as the method it stands for (`system.counters`, `debug.scroll_replay`, `client.list_actions`), so a pane without the scripting grant cannot replay scrolling through it; any other action fails `not_supported`.)
+- [x] Given no `timeout_ms`, when the client never answers, then the call fails `timeout` after 10 s
+- [x] Given `timeout_ms` above 30000, when the call waits, then it waits 30 s at most
+- [x] Given a client ID that names no connected client, when `client.perform` names it, then it fails `not_found`
+- Moved to US-027 (review of 2026-12-14): the app's answers to `client.perform` for `counters`, `scroll_replay` and `list_actions`. The app opens no `/api/control` connection before EP-004, and this epic's Definition of Done forbids app changes beyond US-010.
+- [x] Given no window open, when `system.ping` is called on `/api/control`, then the server answers it
+- [x] Given no window open, when `system.identify` is called, then the server names itself (`Paneflow server`, its version and `paneflow.control.v1`.)
+- [x] Given no window open, when `system.capabilities` is called, then the server lists its capabilities (The methods it serves on `/api/control`, with its scripting and orchestration gates.)
+- [x] Given no window open, when `system.describe` is called, then the server describes its methods (`callable` is true for the methods it serves.)
+- [x] Given no window open, when `system.whoami` is called, then the server names the caller's principal
 
 ### EP-003: Terminal data streams
 
@@ -625,6 +626,8 @@ The app, the CLI, scripts and helpers are plain clients of the server, and the A
 - [ ] Given the app running, when it reads usage, prompts, grants or agent activity, then each request goes over its control connection
 - [ ] Given the app running, when its open connections are listed, then it holds no connection to the host endpoint
 - [ ] Given its control connection dropped, when it reconnects within 60 s, then it resumes with the same client ID
+- [ ] Given the app, when it receives `client.perform` for `counters`, then it answers what `system.counters` answered on the window endpoint (Moved from US-018 by the EP-002 review.)
+- [ ] Given the app, when it receives `client.perform` for `scroll_replay` or `list_actions`, then it answers what `debug.scroll_replay` or `client.list_actions` answered (Moved from US-018 by the EP-002 review.)
 
 #### US-028: Read commands answer from the server
 **Description:** As a CLI user, I want every read command answered by the server so that results never depend on a window being open.

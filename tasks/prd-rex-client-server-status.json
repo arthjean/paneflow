@@ -17,10 +17,10 @@
     {
       "id": "EP-002",
       "title": "One server process",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "stories_total": 10,
-      "stories_done": 0
+      "stories_done": 10
     },
     {
       "id": "EP-003",
@@ -210,131 +210,131 @@
       "id": "US-009",
       "title": "The server binary",
       "epic": "EP-002",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [
         "US-008"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-14",
+      "completed_at": "2026-12-14",
+      "reviewed_at": "2026-12-14"
     },
     {
       "id": "US-010",
       "title": "The app adopts the server's worker endpoint",
       "epic": "EP-002",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [
         "US-009"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-14",
+      "completed_at": "2026-12-14",
+      "reviewed_at": "2026-12-14"
     },
     {
       "id": "US-011",
       "title": "The host link runs in process",
       "epic": "EP-002",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [
         "US-009"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-14",
+      "completed_at": "2026-12-14",
+      "reviewed_at": "2026-12-14"
     },
     {
       "id": "US-012",
       "title": "Grants and caller classification in process",
       "epic": "EP-002",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [
         "US-011"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-14",
+      "completed_at": "2026-12-14",
+      "reviewed_at": "2026-12-14"
     },
     {
       "id": "US-013",
       "title": "Host-owned methods on the control connection",
       "epic": "EP-002",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [
         "US-012"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-14",
+      "completed_at": "2026-12-14",
+      "reviewed_at": "2026-12-14"
     },
     {
       "id": "US-014",
       "title": "Worker-owned methods and the decision table over the new transport",
       "epic": "EP-002",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [
         "US-013"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-14",
+      "completed_at": "2026-12-14",
+      "reviewed_at": "2026-12-14"
     },
     {
       "id": "US-015",
       "title": "Pane endpoints speak the same protocol",
       "epic": "EP-002",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [
         "US-014"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-14",
+      "completed_at": "2026-12-14",
+      "reviewed_at": "2026-12-14"
     },
     {
       "id": "US-016",
       "title": "Window-owned reads served by the server",
       "epic": "EP-002",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [
         "US-014"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-14",
+      "completed_at": "2026-12-14",
+      "reviewed_at": "2026-12-14"
     },
     {
       "id": "US-017",
       "title": "Window-owned writes served by the server",
       "epic": "EP-002",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [
         "US-016"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-14",
+      "completed_at": "2026-12-14",
+      "reviewed_at": "2026-12-14"
     },
     {
       "id": "US-018",
       "title": "Client-only data through the server",
       "epic": "EP-002",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [
         "US-016"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-14",
+      "completed_at": "2026-12-14",
+      "reviewed_at": "2026-12-14"
     },
     {
       "id": "US-019",
