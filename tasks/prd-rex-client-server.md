@@ -10,6 +10,8 @@
 | 1.2 | 2026-12-14 | Arthur Jean | EP-001 reviewed and certified DONE. Two defects fixed. A client that stopped reading but kept sending requests had its responses queued without bound, because only an event checked the 8 MiB backlog: every queued item (response, pong, event) now counts, and passing the limit closes with 1008 `event backlog exceeded` (`a_client_that_stops_reading_its_responses_is_closed_once_they_pass_eight_mib`, red before the fix). `client::Opened::Welcome` now boxes its `Control`, which Linux clippy refused as a large enum variant. Helper sizes unchanged byte for byte against `9a4cf156` (WSL, `release-min`). Left open: a connection's in-flight requests are not bounded (the unordered pool queue and the pending set grow with what a client sends before reading), to settle before a remote listener exists (EP-008). |
 | 1.3 | 2026-12-14 | Arthur Jean | EP-002 implemented (US-009 to US-018, in review). New crate `crates/paneflow-server` builds the `paneflow-host` and `paneflow-session-fixture` binaries and the integration tests that drive them; the worker runs inside it (`Core::InServer`), reaches the host part by function calls and shares its grants in memory, and the host's `/api/control` serves the host's methods, the worker's through `WorkerLane`, and the window's reads and writes the server can answer alone. Scripts and docs that built `-p paneflow-host` now build `-p paneflow-server`, and the crate license roots name it; the workflows still build `-p paneflow-host` and break until EP-012 (`.github/**` is out of scope here). `paneflow-host` gains `uuid` (already in the lockfile). Departures: the app's `tmux_compat` parser and team model moved to `paneflow-host` (import paths in the app change, beyond US-010); the host now encodes keystrokes (ahead of EP-006); `ApiError` carries `data`, so a refusal keeps its `reason` on the new transport; `peer.classify` refuses an unverified caller with `unverified_caller`; `host.hello` is authorized on `/api/control`; a stream method is refused `not_supported` only after authorization, and the worker validates parameters after authorization, as the host does; a closed scripting gate answers `gate_closed` with the window's code; a window-owned method the server does not serve yet is refused `gate_closed` when the descriptor's gate is closed and otherwise fails `not_supported` naming the window, where the host answered `method_not_found`; `client.perform` runs only three actions, each authorized as the method it stands for; `session.create` stays stricter than the decision table for a pane or external caller with every gate closed (Arthur to decide); a server refuses `worker.shutdown`, since the worker part stops with the server; the agent integration refresh and usage import the worker ran at start now run only in a server started with `--maintain-integrations`, which the bootstrap passes, so tests that start a bare server touch no agent configuration; the host's `surface_id` on `/api/control` is still a per-connection alias, not the layout's surface id (EP-004 to settle); the `worker_round_trip` benchmark still measures a standalone worker. Deferred: the two app criteria of US-018 to US-027. Failures found during validation that predate EP-002 and are not fixed here: on Windows, `view_cache::tests::production_code_caches_views_only_through_view_cache` reads a CRLF checkout of `redraw_guard.rs` and counts its test module as production; in WSL (Ubuntu 26.04), the pane token tests of `resume_tests` and `program_resume` lose a race with the `/bin/sh` prompt whenever `paneflow-app` is built in the same run, and fail identically on `fae30dea`. |
 | 1.4 | 2026-12-14 | Arthur Jean | EP-002 reviewed and certified DONE. No blocking defect. Two stale build hints fixed: `BootstrapError::HostExecutableMissing` told a developer to run `cargo build -p paneflow-host`, which since US-009 builds only the library, and the `claude_hook_real` ignore notes named the package the test left; both now name `paneflow-server`. US-018's two app criteria (the app answering `client.perform` for `counters`, `scroll_replay` and `list_actions`) moved to US-027: the app opens no `/api/control` connection before EP-004, and this epic's Definition of Done forbids app changes beyond US-010. Validated on the final tree: Windows clippy on the touched crates and the app, `cargo nextest` on `paneflow-api`, `-wire`, `-host`, `-serve`, `-server` and `-ipc-client` (1075 passed) and the app's targeted tests (12 passed); WSL workspace clippy, the same crates (1161 passed) and the app's targeted tests (14 passed), helper sizes under their caps (`paneflow-ai-hook` 372,672 B of 384,000 B); fmt, source hygiene, wall-clock and `cargo deny` green. Open for Arthur: `session.create` from a pane or an external caller with every gate closed stays stricter than the decision table; the release and test workflows still build `-p paneflow-host`, which no longer produces the `paneflow-host` binary, so `main` is not releasable from a commit of this epic until EP-012 (or a workflow fix) lands; after an app update, a running pre-EP-002 host is incompatible, so the worker part fails to start (banner with retry) until the pane path stops that host, which EP-007's US-055 replaces. |
+| 1.5 | 2026-12-14 | Arthur Jean | EP-003 implemented (US-019 to US-024, in review). `crates/paneflow-wire/src/data.rs` holds the data protocol (ticket, HELLO, RESUME, WELCOME, REJECT, the in-band `ESC _ paneflow1;<nonce>;<json> ESC \` codec and its scanner, and `/api/data` with any well-formed subprotocol); the host serves it from `crates/paneflow-host/src/server/api_lane/data.rs` (`data.connect`, the ticket and token book, one stream source per connection) and `crates/paneflow-host/src/data_stream.rs` (messages and the client side the app uses). The session runtime queues a resize, appearance, clear or reset until `DisplayTerminal::feed_to_ground` (libghostty `vt_write_until`) reaches ground, keeps only the latest pending resize, and appends `child_exited` when the program ends. The app opens every restored or new pane through `open_host_stream`; its follower resumes a dropped stream by byte count, takes a fresh ticket and snapshot after 1013 or a refused RESUME, waits 0.25 s doubling to 5 s, and never retries after 4000. `host.status` counts `session_attach_requests` and `session_output_requests`. Departures: the nonce is drawn once per session runtime, so every stream of a generation and every resume carries the same one; the server knows one user, `local`, so a ticket is bound to it until remote users exist; the in-band messages go into the session's output log, so a legacy `session.output` follower sees them until EP-004 removes that method; a stalled stream is closed with 1013 on its next read after its bytes were evicted; once a stream has delivered its snapshot the server drops that copy, so a RESUME counting fewer bytes than the snapshot is refused with `0x03`; a stopping server closes its streams with 1001 `provider canceled`, which the app resumes; `deterministic_streams()` moved to `paneflow-terminal-ghostty::corpus` so the server tests replay it, and `src-app/src/terminal/bench_corpus.rs` re-exports it; the US-023 query proof uses an OSC 10 color query. |
+| 1.6 | 2026-12-14 | Arthur Jean | EP-003 reviewed and certified DONE. One defect fixed: a reset requested while the program sat in an unterminated string (an OSC or DCS that never ends, as after printing a binary file) waited for a ground boundary that never came, so the terminal could no longer be reset, where it was reset at once before EP-003. A reset now first applies the changes waiting for ground, then applies at once at the current byte, and the stream carries both there; every replica applies them at the same byte, since the scanner reads in-band messages whatever the parser state, and the engine reset returns both parsers to ground (`runtime::tests::a_reset_inside_an_unterminated_string_applies_at_once_and_the_replica_follows`, red before the fix). A probe also confirmed that a snapshot taken inside an escape restores the parser's continuation, so a replica that starts there matches the server. Validated on the final tree: Windows clippy on the touched crates and the app, `cargo nextest` on `paneflow-wire`, `-terminal-ghostty`, `-api`, `-host` and `-server` (992 passed) and the app's host link and follower tests (35 passed); WSL workspace clippy, the same crates (1033 passed) and the app's tests, the Unix resume tests included (42 passed); fmt, source hygiene and wall-clock green; `Cargo.lock` unchanged. Left open, not blocking: a dropped stream's record (its output tail and any undelivered snapshot) is swept only by the next data handshake; `data.connect` issues tickets without a count limit (REJECT `0x04`), to bound before a remote listener exists (EP-008); a stalled client holds its server thread on the 60 s write deadline before the 1013 close of Changelog 1.5; a snapshot past the checkpoint cap now ends the stream with 1011 and the pane shows a stream error where it showed the attach refusal; `paneflow_wire::data::UNREAD_LIMIT_BYTES` is unused, the 8 MiB bound being the output tail's. |
 
 ## Problem Statement
 
@@ -501,13 +503,13 @@ Terminal bytes flow as Rex's binary streams, and the app's replicas read them.
 **Dependencies:** Blocked by US-018
 
 **Acceptance Criteria:**
-- [ ] Given `data.connect {surface_id, subprotocol: "paneflow.data.terminal.v1"}` from a caller who may read the surface, when it answers, then it returns a 16-byte ticket as 22 base64url characters
-- [ ] Given a caller who may not read the surface, when it calls `data.connect`, then it fails `refused`
-- [ ] Given `/api/data` and HELLO `0x01` with a valid ticket, when it arrives, then the server answers the 32-byte WELCOME of R1 in little-endian, with a nonce that is never zero
-- [ ] Given a ticket already used, expired after 60 s, or issued to another user, when a HELLO presents it, then the server answers REJECT `0x01` and closes
-- [ ] Given a ticket issued for another subprotocol, when a HELLO presents it, then the server answers REJECT `0x07`
-- [ ] Given a handshake shorter than its fixed part or later than 5 s, when it fails, then the server answers REJECT `0x05`
-- [ ] Given a HELLO with bytes after its 17-byte fixed part, when it arrives, then the server ignores them
+- [x] Given `data.connect {surface_id, subprotocol: "paneflow.data.terminal.v1"}` from a caller who may read the surface, when it answers, then it returns a 16-byte ticket as 22 base64url characters
+- [x] Given a caller who may not read the surface, when it calls `data.connect`, then it fails `refused`
+- [x] Given `/api/data` and HELLO `0x01` with a valid ticket, when it arrives, then the server answers the 32-byte WELCOME of R1 in little-endian, with a nonce that is never zero
+- [x] Given a ticket already used, expired after 60 s, or issued to another user, when a HELLO presents it, then the server answers REJECT `0x01` and closes. *(Changelog 1.5: the server has one user, `local`, until remote users exist; a foreign user is proven on the ticket book.)*
+- [x] Given a ticket issued for another subprotocol, when a HELLO presents it, then the server answers REJECT `0x07`
+- [x] Given a handshake shorter than its fixed part or later than 5 s, when it fails, then the server answers REJECT `0x05`
+- [x] Given a HELLO with bytes after its 17-byte fixed part, when it arrives, then the server ignores them
 
 #### US-020: Snapshot then bytes
 **Description:** As a client, I want a stream that starts from the server's screen so that my replica shows what the server shows.
@@ -516,12 +518,12 @@ Terminal bytes flow as Rex's binary streams, and the app's replicas read them.
 **Dependencies:** Blocked by US-019
 
 **Acceptance Criteria:**
-- [ ] Given a welcomed stream, when it starts, then its first bytes are the libghostty snapshot of the server terminal
-- [ ] Given the snapshot sent, when it ends, then a `resize` message follows it
-- [ ] Given output, when it is sent, then each binary message holds 1 to 65,536 bytes
-- [ ] Given a replica fed the stream while the server terminal replays `deterministic_streams()` (R11), when both are compared, then every cell, style and the cursor match
-- [ ] Given two clients on one surface, when output flows, then both receive every byte
-- [ ] Given a surface that closes during its snapshot, when the stream ends, then it closes with 4000 `surface closed`
+- [x] Given a welcomed stream, when it starts, then its first bytes are the libghostty snapshot of the server terminal. *(Changelog 1.5: once the snapshot is delivered the server drops its copy, so a RESUME whose count falls inside it is answered REJECT `0x03`.)*
+- [x] Given the snapshot sent, when it ends, then a `resize` message follows it
+- [x] Given output, when it is sent, then each binary message holds 1 to 65,536 bytes
+- [x] Given a replica fed the stream while the server terminal replays `deterministic_streams()` (R11), when both are compared, then every cell, style and the cursor match
+- [x] Given two clients on one surface, when output flows, then both receive every byte
+- [x] Given a surface that closes during its snapshot, when the stream ends, then it closes with 4000 `surface closed`
 
 #### US-021: In-band messages at the ground boundary
 **Description:** As a client, I want size, theme, clear, reset and exit at the byte where the server applied them so that my replica never diverges (A2).
@@ -530,15 +532,15 @@ Terminal bytes flow as Rex's binary streams, and the app's replicas read them.
 **Dependencies:** Blocked by US-020
 
 **Acceptance Criteria:**
-- [ ] Given a resize while the program is inside an escape sequence, when the server applies it, then it first writes up to the ground boundary with `vt_write_until`
-- [ ] Given that ground offset, when the server applies the resize, then the stream carries `ESC _ paneflow1;<nonce in decimal>;{"type":"resize","cols":...,"rows":...,"cell_width_px":...,"cell_height_px":...,"owner":...} ESC \` at that offset
-- [ ] Given a theme change, when it applies, then the stream carries a `theme` message with R1's fields and color formats
-- [ ] Given a clear or a reset, when it applies, then the stream carries `{"type":"clear"}` or `{"type":"reset"}`
-- [ ] Given the program exits, when the server sees it, then the stream carries `child_exited {exit_code}` and stays open
-- [ ] Given several resizes before one ground boundary, when they are encoded, then only the latest is sent
-- [ ] Given a replica fed a stream with resizes, themes, clears and resets inserted inside escapes, when compared with the server terminal, then every cell matches
-- [ ] Given program output containing `ESC _ paneflow1;` with a wrong nonce, when the replica reads it, then it feeds it to the engine as program bytes and applies no message
-- [ ] Given a message with an unknown `type`, when the replica reads it, then it skips it
+- [x] Given a resize while the program is inside an escape sequence, when the server applies it, then it first writes up to the ground boundary with `vt_write_until`
+- [x] Given that ground offset, when the server applies the resize, then the stream carries `ESC _ paneflow1;<nonce in decimal>;{"type":"resize","cols":...,"rows":...,"cell_width_px":...,"cell_height_px":...,"owner":...} ESC \` at that offset
+- [x] Given a theme change, when it applies, then the stream carries a `theme` message with R1's fields and color formats
+- [x] Given a clear or a reset, when it applies, then the stream carries `{"type":"clear"}` or `{"type":"reset"}`. *(Changelog 1.6: a reset does not wait for ground: it applies at once, after the changes still waiting, so a terminal stuck in an unterminated string can still be reset.)*
+- [x] Given the program exits, when the server sees it, then the stream carries `child_exited {exit_code}` and stays open. *(Changelog 1.5: the in-band messages are written into the session's output log, so a legacy `session.output` follower also receives them until EP-004 removes that method.)*
+- [x] Given several resizes before one ground boundary, when they are encoded, then only the latest is sent
+- [x] Given a replica fed a stream with resizes, themes, clears and resets inserted inside escapes, when compared with the server terminal, then every cell matches
+- [x] Given program output containing `ESC _ paneflow1;` with a wrong nonce, when the replica reads it, then it feeds it to the engine as program bytes and applies no message
+- [x] Given a message with an unknown `type`, when the replica reads it, then it skips it
 
 #### US-022: Resume and closing
 **Description:** As a user on a flaky link, I want a stream to resume where it stopped so that a short drop costs no snapshot.
@@ -547,13 +549,13 @@ Terminal bytes flow as Rex's binary streams, and the app's replicas read them.
 **Dependencies:** Blocked by US-020
 
 **Acceptance Criteria:**
-- [ ] Given a dropped stream, when RESUME `0x02` with its latest token and the exact count of stream bytes the client used arrives within 60 s, then the stream continues from the next byte
-- [ ] Given that resume, when its WELCOME is sent, then it carries a new token and the same nonce
-- [ ] Given a RESUME whose count falls before the oldest stream byte the server still holds, when it arrives, then the server answers REJECT `0x03` and closes with 1013
-- [ ] Given a RESUME counting more bytes than the server sent, when it arrives, then the server answers REJECT `0x05`
-- [ ] Given a stream dropped while its program printed more than 8 MiB, when the client resumes with the exact count, then the server answers REJECT `0x03` and closes with 1013
-- [ ] Given a surface closed, when its stream ends, then it closes with 4000 `surface closed`
-- [ ] Given a token presented after 60 s, when RESUME arrives, then the server answers REJECT `0x01`
+- [x] Given a dropped stream, when RESUME `0x02` with its latest token and the exact count of stream bytes the client used arrives within 60 s, then the stream continues from the next byte
+- [x] Given that resume, when its WELCOME is sent, then it carries a new token and the same nonce
+- [x] Given a RESUME whose count falls before the oldest stream byte the server still holds, when it arrives, then the server answers REJECT `0x03` and closes with 1013
+- [x] Given a RESUME counting more bytes than the server sent, when it arrives, then the server answers REJECT `0x05`
+- [x] Given a stream dropped while its program printed more than 8 MiB, when the client resumes with the exact count, then the server answers REJECT `0x03` and closes with 1013
+- [x] Given a surface closed, when its stream ends, then it closes with 4000 `surface closed`
+- [x] Given a token presented after 60 s, when RESUME arrives, then the server answers REJECT `0x01`
 
 #### US-023: Backpressure and queries
 **Description:** As a user, I want a stalled client to cost nothing to my terminal or to other clients.
@@ -562,11 +564,11 @@ Terminal bytes flow as Rex's binary streams, and the app's replicas read them.
 **Dependencies:** Blocked by US-020
 
 **Acceptance Criteria:**
-- [ ] Given one client that stops reading and another that reads, when the program prints the 32 MiB flood of W03 (R11), then the program finishes writing
-- [ ] Given the same run, when it ends, then the reading client received all 32 MiB
-- [ ] Given the stalled client's unread output passing 8 MiB, when the limit is reached, then the server closes its stream with 1013
-- [ ] Given a program that sends a terminal query (DA, DSR, OSC color query), when the server terminal parses it, then the server writes the answer to the PTY once
-- [ ] Given the same query reaching a replica, when the replica parses it, then the replica sends nothing to the server
+- [x] Given one client that stops reading and another that reads, when the program prints the 32 MiB flood of W03 (R11), then the program finishes writing
+- [x] Given the same run, when it ends, then the reading client received all 32 MiB
+- [x] Given the stalled client's unread output passing 8 MiB, when the limit is reached, then the server closes its stream with 1013. *(Changelog 1.5: the close is sent on the stalled stream's next read, the moment the server would have sent it the evicted bytes.)*
+- [x] Given a program that sends a terminal query (DA, DSR, OSC color query), when the server terminal parses it, then the server writes the answer to the PTY once. *(Changelog 1.5: proven with an OSC 10 color query.)*
+- [x] Given the same query reaching a replica, when the replica parses it, then the replica sends nothing to the server
 
 #### US-024: The app reads data streams
 **Description:** As a user, I want my panes fed by data streams so that base64 chunks leave the app's path.
@@ -575,11 +577,11 @@ Terminal bytes flow as Rex's binary streams, and the app's replicas read them.
 **Dependencies:** Blocked by US-021, US-022, US-023
 
 **Acceptance Criteria:**
-- [ ] Given a restored or new pane, when it attaches, then the app opens a `/api/data` stream
-- [ ] Given the app restoring four panes and opening a fifth, when each pane's program prints `deterministic_streams()` (R11), then the server counts no `session.attach` or `session.output` request
-- [ ] Given a dropped stream, when the app retries, then the pane shows a "Reconnecting" row
-- [ ] Given repeated failures, when the app retries, then it waits 0.25 s, then doubles the wait up to 5 s
-- [ ] Given a stream closed with 4000 because its surface closed, when it ends, then the app does not retry
+- [x] Given a restored or new pane, when it attaches, then the app opens a `/api/data` stream
+- [x] Given the app restoring four panes and opening a fifth, when each pane's program prints `deterministic_streams()` (R11), then the server counts no `session.attach` or `session.output` request
+- [x] Given a dropped stream, when the app retries, then the pane shows a "Reconnecting" row
+- [x] Given repeated failures, when the app retries, then it waits 0.25 s, then doubles the wait up to 5 s
+- [x] Given a stream closed with 4000 because its surface closed, when it ends, then the app does not retry
 
 ### EP-004: Every client on the public API
 

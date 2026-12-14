@@ -25,10 +25,10 @@
     {
       "id": "EP-003",
       "title": "Terminal data streams",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "stories_total": 6,
-      "stories_done": 0
+      "stories_done": 6
     },
     {
       "id": "EP-004",
@@ -340,81 +340,81 @@
       "id": "US-019",
       "title": "Tickets and the binary handshake",
       "epic": "EP-003",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [
         "US-018"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-14",
+      "completed_at": "2026-12-14",
+      "reviewed_at": "2026-12-14"
     },
     {
       "id": "US-020",
       "title": "Snapshot then bytes",
       "epic": "EP-003",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [
         "US-019"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-14",
+      "completed_at": "2026-12-14",
+      "reviewed_at": "2026-12-14"
     },
     {
       "id": "US-021",
       "title": "In-band messages at the ground boundary",
       "epic": "EP-003",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [
         "US-020"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-14",
+      "completed_at": "2026-12-14",
+      "reviewed_at": "2026-12-14"
     },
     {
       "id": "US-022",
       "title": "Resume and closing",
       "epic": "EP-003",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [
         "US-020"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-14",
+      "completed_at": "2026-12-14",
+      "reviewed_at": "2026-12-14"
     },
     {
       "id": "US-023",
       "title": "Backpressure and queries",
       "epic": "EP-003",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [
         "US-020"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-14",
+      "completed_at": "2026-12-14",
+      "reviewed_at": "2026-12-14"
     },
     {
       "id": "US-024",
       "title": "The app reads data streams",
       "epic": "EP-003",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [
         "US-021",
         "US-022",
         "US-023"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-14",
+      "completed_at": "2026-12-14",
+      "reviewed_at": "2026-12-14"
     },
     {
       "id": "US-025",
