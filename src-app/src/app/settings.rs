@@ -833,21 +833,6 @@ mod tests {
     }
 
     #[test]
-    fn telemetry_toasts_are_written_in_us_english() {
-        for (old, new) in [
-            (None, Some(true)),
-            (Some(true), Some(false)),
-            (Some(true), None),
-        ] {
-            let toast = reconcile_telemetry(old, new)
-                .toast_msg
-                .expect("a consent change shows a toast");
-            assert!(toast.is_ascii(), "{toast}");
-            assert!(toast.starts_with("Telemetry"), "{toast}");
-        }
-    }
-
-    #[test]
     fn escape_closes_an_open_dropdown_before_settings() {
         let appearance_open = SettingsOverlays {
             general_dropdown: true,

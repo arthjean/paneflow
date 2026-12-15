@@ -1135,18 +1135,6 @@ fn push_windows_editor_search_paths(paths: &mut Vec<std::path::PathBuf>) {
 mod tests {
     use super::*;
 
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn reveal_linux_missing_xdg_open_surfaces_install_hint() {
-        let err = std::io::Error::from(std::io::ErrorKind::NotFound);
-        let msg = if err.kind() == std::io::ErrorKind::NotFound {
-            "xdg-open not found - install xdg-utils to use this feature".to_string()
-        } else {
-            format!("Could not open file manager: {err}")
-        };
-        assert!(msg.contains("xdg-utils"), "unhappy-path AC text: {msg}");
-    }
-
     const EXE_SUFFIX: &str = if cfg!(windows) { ".exe" } else { "" };
 
     fn make_stub_binary(dir: &std::path::Path, command: &str) -> std::path::PathBuf {
@@ -1200,13 +1188,6 @@ mod tests {
             resolved.display(),
             expected.display()
         );
-    }
-
-    #[test]
-    fn resolver_returns_bare_command_when_nothing_resolves() {
-        let bare = "paneflow_no_such_editor_zzz_99";
-        let resolved = resolve_editor_binary_in(bare, &[]);
-        assert_eq!(resolved, std::path::PathBuf::from(bare));
     }
 
     #[test]
@@ -1320,7 +1301,9 @@ mod tests {
 
         let mut workspaces = vec![named_workspace(1, None, &["left", "renamed"])];
         let key = crate::TabKey::of(&workspaces[0], 1).expect("the tab exists");
-        workspaces[0].close_tab(0);
+        let mut tabs = workspaces[0].take_tabs();
+        tabs.remove(0);
+        workspaces[0].project_tabs(tabs, 0);
         assert_eq!(
             key.resolve(&workspaces),
             Some((0, 0)),

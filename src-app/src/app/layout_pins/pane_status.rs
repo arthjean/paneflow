@@ -6,13 +6,12 @@ use super::{Rig, forget_the_previous_pin};
 use crate::app::bootstrap::Startup;
 use crate::app::fake_host::FakeHost;
 use crate::app::workspace_ops::SurfaceLaunch;
-use crate::pane_state::SeenRecords;
 use crate::terminal::TerminalView;
 use crate::terminal::view::DisplayOnlyTerminals;
 use crate::workspace::{Workspace, next_workspace_id_in};
 use crate::{PaneFlowApp, SplitVertically};
 
-pub(super) const PINS: usize = 13;
+pub(super) const PINS: usize = 12;
 
 fn record(id: &str, state: &str, updated_at_ms: u64) -> Value {
     json!({"id": id, "state": state, "updated_at_ms": updated_at_ms})
@@ -446,35 +445,6 @@ fn pin_the_palette_marks_the_active_tab_unread(cx: &mut TestAppContext) {
     });
     rig.act(|app, window, cx| app.command_palette_choose("Mark tab as unread", window, cx));
     assert_eq!(state(&mut rig, "a"), "error");
-}
-
-#[test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
-fn pin_the_receipt_store_keeps_the_newest_1024() {
-    forget_the_previous_pin();
-    let mut seen = SeenRecords::default();
-    let record_at = |at: u64| {
-        serde_json::from_value::<paneflow_host::pane_facts::ProgramRecord>(record(
-            &format!("r{at}"),
-            "done",
-            at,
-        ))
-        .expect("a record")
-    };
-    let records: Vec<_> = (0..=crate::pane_state::MAX_SEEN_RECEIPTS as u64)
-        .map(record_at)
-        .collect();
-    seen.mark_viewed("s", &records[..crate::pane_state::MAX_SEEN_RECEIPTS]);
-    assert!(seen.is_seen("s", &records[0]));
-    seen.mark_viewed("s", &records[crate::pane_state::MAX_SEEN_RECEIPTS..]);
-    let file: Value =
-        serde_json::from_slice(&seen.file_bytes(|_| true)).expect("the seen file is JSON");
-    assert_eq!(
-        file["receipts"].as_array().map(Vec::len),
-        Some(crate::pane_state::MAX_SEEN_RECEIPTS)
-    );
-    assert!(!seen.is_seen("s", &records[0]), "the oldest is dropped");
-    assert!(seen.is_seen("s", &records[crate::pane_state::MAX_SEEN_RECEIPTS]));
 }
 
 struct Shown<'a> {

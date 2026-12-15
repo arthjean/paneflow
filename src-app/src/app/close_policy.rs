@@ -212,7 +212,9 @@ mod tests {
                 Workspace::with_id(id, format!("ws{id}"), pane)
             })
             .collect();
-        assert!(workspaces[0].open_tab(Tab::new("second", None)));
+        let mut tabs = workspaces[0].take_tabs();
+        tabs.push(Tab::new("second", None));
+        workspaces[0].project_tabs(tabs, 1);
         let tab = CloseTarget::Tab {
             ws_idx: 0,
             tab_idx: 1,
@@ -223,7 +225,9 @@ mod tests {
         assert_eq!(tab_seen.len(), 1);
         assert_eq!(workspace_seen.len(), 1);
 
-        workspaces[0].close_tab(0);
+        let mut tabs = workspaces[0].take_tabs();
+        tabs.remove(0);
+        workspaces[0].project_tabs(tabs, 0);
         assert_ne!(
             close_target_tabs(&workspaces, &tab),
             tab_seen,

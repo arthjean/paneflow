@@ -804,13 +804,6 @@ mod tests {
         blocked.message = "Apply the plan?".to_string();
         assert_eq!(
             attention_notification_text(&blocked, "infra"),
-            Some((
-                "terraform needs input in infra".to_string(),
-                "Apply the plan?".to_string()
-            ))
-        );
-        assert_eq!(
-            attention_notification_text(&blocked, "infra"),
             Some(blocked_notification_text(&blocked, "infra"))
         );
         for wire in ["working", "idle", "done", "bogus"] {

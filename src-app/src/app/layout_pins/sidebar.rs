@@ -244,6 +244,7 @@ fn pin_rounded_panes_rise_into_the_title_row_beside_the_window_controls_card(
     cx.run_until_parked();
     cx.update(|_, cx| {
         app.update(cx, |app, cx| {
+            crate::ui_primitives::set_reduce_motion(true, cx);
             let rounded = paneflow_config::schema::InterfaceStyle::Rounded;
             app.cached_config.interface_style = Some(rounded);
             crate::ui_primitives::interface_style::set_interface_style(rounded, cx);
@@ -653,6 +654,7 @@ fn pin_dock_tabs_wear_their_surface_badge(cx: &mut TestAppContext) {
     cx.run_until_parked();
     let kinds = cx.update(|window, cx| {
         app.update(cx, |app, cx| {
+            crate::ui_primitives::set_reduce_motion(true, cx);
             let ws_id = next_workspace_id_in(None);
             let terminal = cx.new(|cx| TerminalView::new(ws_id, cx));
             let pane = app.create_pane(terminal, ws_id, cx);

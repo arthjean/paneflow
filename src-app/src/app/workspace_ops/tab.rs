@@ -667,18 +667,26 @@ mod tests {
         };
         let (front, behind, other_tab, other_workspace) =
             (terminal(cx), terminal(cx), terminal(cx), terminal(cx));
-        let stacked = cx.new(|cx| Pane::new(behind.clone(), 1, cx));
-        stacked.update(cx, |pane, cx| {
-            pane.push_surface(crate::pane::PaneSurface::Terminal(front.clone()), cx);
+        let stacked = cx.new(|cx| {
+            Pane::new_with_surfaces(
+                vec![
+                    crate::pane::PaneSurface::Terminal(behind.clone()),
+                    crate::pane::PaneSurface::Terminal(front.clone()),
+                ],
+                1,
+                1,
+                cx,
+            )
         });
         let second_tab_pane = cx.new(|cx| Pane::new(other_tab.clone(), 1, cx));
         let second_workspace_pane = cx.new(|cx| Pane::new(other_workspace.clone(), 2, cx));
         let mut first = crate::workspace::Workspace::with_id(1, "first", stacked.clone());
-        assert!(first.open_tab(crate::workspace::Tab::new(
+        let mut tabs = first.take_tabs();
+        tabs.push(crate::workspace::Tab::new(
             "second",
-            Some(LayoutTree::Leaf(second_tab_pane))
-        )));
-        first.set_active_tab(0);
+            Some(LayoutTree::Leaf(second_tab_pane)),
+        ));
+        first.project_tabs(tabs, 0);
         let workspaces = vec![
             first,
             crate::workspace::Workspace::with_id(2, "second", second_workspace_pane),
@@ -709,9 +717,16 @@ mod tests {
         let front = cx.new(|cx| TerminalView::display_only_for_test(1, cx));
         let behind = cx.new(|cx| TerminalView::display_only_for_test(1, cx));
         let other = cx.new(|cx| TerminalView::display_only_for_test(1, cx));
-        let stacked = cx.new(|cx| Pane::new(behind.clone(), 1, cx));
-        stacked.update(cx, |pane, cx| {
-            pane.push_surface(crate::pane::PaneSurface::Terminal(front.clone()), cx);
+        let stacked = cx.new(|cx| {
+            Pane::new_with_surfaces(
+                vec![
+                    crate::pane::PaneSurface::Terminal(behind.clone()),
+                    crate::pane::PaneSurface::Terminal(front.clone()),
+                ],
+                1,
+                1,
+                cx,
+            )
         });
         let single = cx.new(|cx| Pane::new(other.clone(), 1, cx));
 

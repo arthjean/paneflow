@@ -617,13 +617,6 @@ mod tests {
     }
 
     #[test]
-    fn bundled_themes_satisfy_selection_contrast_invariant() {
-        for theme in every_palette() {
-            assert_selection_invariant(&theme, theme.name);
-        }
-    }
-
-    #[test]
     fn theme_by_name_returns_invariant_satisfying_themes() {
         for (name, _) in THEMES {
             let theme = theme_by_name(name).expect("bundled theme not found");

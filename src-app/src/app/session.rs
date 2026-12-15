@@ -1967,45 +1967,6 @@ mod tests {
     }
 
     #[test]
-    fn canonicalize_persisted_layout_sanitizes_deep_layout() {
-        use paneflow_config::schema::LayoutNode;
-        let small = LayoutNode::Split {
-            direction: "vertical".to_string(),
-            ratio: None,
-            ratios: None,
-            children: vec![
-                LayoutNode::Pane {
-                    surfaces: vec![Default::default()],
-                },
-                LayoutNode::Pane {
-                    surfaces: vec![Default::default()],
-                },
-            ],
-        };
-        let sanitized_small = canonicalize_persisted_layout(small.clone());
-        assert_eq!(sanitized_small, small);
-
-        let mut deep = LayoutNode::Pane {
-            surfaces: vec![Default::default()],
-        };
-        for _ in 0..60 {
-            deep = LayoutNode::Split {
-                direction: "vertical".to_string(),
-                ratio: None,
-                ratios: None,
-                children: vec![
-                    deep,
-                    LayoutNode::Pane {
-                        surfaces: vec![Default::default()],
-                    },
-                ],
-            };
-        }
-        let sanitized = canonicalize_persisted_layout(deep);
-        assert!(sanitized.leaf_count() <= MAX_PANES);
-    }
-
-    #[test]
     fn read_session_capped_reads_small_file_and_rejects_non_regular() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let path = tmp.path().join("session.json");

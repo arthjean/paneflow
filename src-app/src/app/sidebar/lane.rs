@@ -699,19 +699,9 @@ mod tests {
     }
 
     #[gpui::test]
-    fn one_thinking_agent_wakes_the_view_at_most_twelve_times_per_second(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let (view, cx, notifies) = spinner_view(cx, 1, true);
-        assert!(view.read_with(cx, |view, _| view.clock.running()));
-        run_for(cx, Duration::from_secs(1));
-        let woken = notifies.get();
-        assert!((10..=12).contains(&woken), "{woken} wakes in one second");
-    }
-
-    #[gpui::test]
     fn eight_thinking_agents_share_one_clock(cx: &mut gpui::TestAppContext) {
-        let (_view, cx, notifies) = spinner_view(cx, 8, true);
+        let (view, cx, notifies) = spinner_view(cx, 8, true);
+        assert!(view.read_with(cx, |view, _| view.clock.running()));
         run_for(cx, Duration::from_secs(1));
         let woken = notifies.get();
         assert!((10..=12).contains(&woken), "{woken} wakes in one second");

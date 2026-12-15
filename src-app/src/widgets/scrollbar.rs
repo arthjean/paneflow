@@ -233,12 +233,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn no_overflow_returns_none() {
-        let handle = ScrollHandle::new();
-        assert!(track_click_offset(&handle, px(50.)).is_none());
-    }
-
-    #[test]
     fn metrics_are_proportional_and_clamped() {
         let top = metrics_from(400.0, 1200.0, 0.0).expect("overflow");
         assert_eq!(top.thumb_h, 400.0 * 400.0 / 1600.0);
@@ -261,15 +255,48 @@ mod tests {
         assert!(metrics_from(400.0, NO_OVERFLOW_EPSILON / 2.0, 0.0).is_none());
         assert!(metrics_from(0.0, 1200.0, 0.0).is_none());
         assert!(metrics(&ScrollHandle::new()).is_none());
-    }
-
-    #[test]
-    fn drag_offset_no_overflow_returns_none() {
-        let handle = ScrollHandle::new();
         let drag = ScrollDragState {
             start_mouse_y: px(100.),
             start_offset_y: px(0.),
         };
-        assert!(drag_offset(&handle, &drag, px(120.)).is_none());
+        assert!(track_click_offset(&ScrollHandle::new(), px(50.)).is_none());
+        assert!(drag_offset(&ScrollHandle::new(), &drag, px(120.)).is_none());
+    }
+
+    struct TrackHandle {
+        offset_y: f32,
+    }
+
+    impl ScrollableHandle for TrackHandle {
+        fn viewport(&self) -> Bounds<Pixels> {
+            Bounds::new(
+                gpui::point(px(0.), px(100.)),
+                gpui::size(px(300.), px(400.)),
+            )
+        }
+
+        fn max_offset(&self) -> Point<Pixels> {
+            gpui::point(px(0.), px(1200.))
+        }
+
+        fn offset(&self) -> Point<Pixels> {
+            gpui::point(px(0.), px(self.offset_y))
+        }
+
+        fn set_offset(&self, _offset: Point<Pixels>) {}
+    }
+
+    #[test]
+    fn a_track_click_centers_the_thumb_and_a_drag_scales_to_the_content() {
+        let handle = TrackHandle { offset_y: -300.0 };
+
+        assert_eq!(track_click_offset(&handle, px(300.)), Some(-600.0));
+        assert_eq!(track_click_offset(&handle, px(50.)), Some(0.0));
+        assert_eq!(track_click_offset(&handle, px(900.)), Some(-1200.0));
+
+        let drag = begin_drag(&handle, px(100.));
+        assert_eq!(drag_offset(&handle, &drag, px(130.)), Some(-420.0));
+        assert_eq!(drag_offset(&handle, &drag, px(5000.)), Some(-1200.0));
+        assert_eq!(drag_offset(&handle, &drag, px(-5000.)), Some(0.0));
     }
 }

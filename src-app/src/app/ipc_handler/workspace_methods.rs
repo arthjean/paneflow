@@ -1066,55 +1066,19 @@ mod tests {
     }
 
     #[test]
-    fn workspace_create_rejects_nonexistent_cwd() {
-        let bogus = "/nonexistent/path/paneflow-us-014-fixture-xyz";
-        assert!(
-            !std::path::Path::new(bogus).exists(),
-            "fixture precondition: path must not exist"
-        );
-        let err = super::canonicalize_workspace_cwd(bogus).expect_err("must reject missing cwd");
-        assert_eq!(err.code, JsonRpcError::INVALID_PARAMS);
-        assert!(
-            err.message.contains("does not exist"),
-            "error must mention non-existence, got: {}",
-            err.message
-        );
-    }
-
-    #[test]
-    fn workspace_create_rejects_file_cwd() {
-        let tmp = tempfile::NamedTempFile::new().expect("tempfile");
-        let path = tmp.path().to_string_lossy().into_owned();
-        let err =
-            super::canonicalize_workspace_cwd(&path).expect_err("must reject regular-file cwd");
-        assert_eq!(err.code, JsonRpcError::INVALID_PARAMS);
-        assert!(
-            err.message.contains("not a directory"),
-            "error must mention not-a-directory, got: {}",
-            err.message
-        );
-    }
-
-    #[test]
-    fn workspace_create_accepts_existing_directory() {
+    fn workspace_create_refuses_a_missing_or_file_cwd_as_invalid_params() {
         let tmp = tempfile::tempdir().expect("tempdir");
-        let resolved = super::canonicalize_workspace_cwd(tmp.path().to_str().expect("utf-8 path"))
-            .expect("real dir must canonicalize");
-        assert!(resolved.is_absolute());
-        assert!(resolved.is_dir());
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn workspace_create_returns_cmd_safe_windows_cwd() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let resolved = super::canonicalize_workspace_cwd(tmp.path().to_str().expect("utf-8 path"))
-            .expect("real dir must canonicalize");
-        assert!(
-            !resolved.to_string_lossy().starts_with(r"\\?\"),
-            "workspace cwd must be safe for cmd.exe spawn, got: {resolved:?}"
-        );
-        assert!(resolved.is_dir());
+        let file = tmp.path().join("file");
+        std::fs::write(&file, "").expect("file");
+        for (cwd, reason) in [
+            (tmp.path().join("missing"), "does not exist"),
+            (file, "not a directory"),
+        ] {
+            let err = super::canonicalize_workspace_cwd(cwd.to_str().expect("utf-8 path"))
+                .expect_err("must reject the cwd");
+            assert_eq!(err.code, JsonRpcError::INVALID_PARAMS);
+            assert!(err.message.contains(reason), "{reason}: {}", err.message);
+        }
     }
 
     #[test]

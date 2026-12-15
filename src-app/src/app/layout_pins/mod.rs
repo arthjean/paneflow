@@ -9,6 +9,7 @@ mod parity;
 mod prompts;
 mod read_scope;
 mod rearrange;
+mod settings_writes;
 mod sidebar;
 mod team_tokens;
 mod worker;
@@ -94,6 +95,7 @@ fn every_layout_pin_holds_in_an_isolated_home() {
                 + prompts::PINS
                 + read_scope::PINS
                 + rearrange::PINS
+                + settings_writes::PINS
                 + sidebar::PINS
                 + worker::PINS
                 + worktree_flows::PINS

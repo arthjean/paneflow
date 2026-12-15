@@ -1333,19 +1333,6 @@ impl Pane {
         self.surfaces.len() < MAX_PANE_TABS
     }
 
-    #[cfg(test)]
-    pub fn push_surface(&mut self, surface: PaneSurface, cx: &mut Context<Self>) {
-        if let PaneSurface::Terminal(t) = &surface {
-            Self::subscribe_terminal(t, cx);
-            Self::apply_terminal_render_config(t, &self.cached_config, cx);
-        }
-        self.surfaces.push(surface);
-        self.active_surface = self.surfaces.len() - 1;
-        self.tab_scroll.scroll_to_item(self.active_surface);
-        cx.emit(PaneEvent::ActiveSurfaceChanged);
-        cx.notify();
-    }
-
     pub(crate) fn project_surfaces(
         &mut self,
         surfaces: Vec<PaneSurface>,
@@ -1411,19 +1398,6 @@ impl Pane {
                 crate::app::layout_bridge::surface_entity(&self.surfaces[idx]),
             )),
         }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn remove_surface_at(&mut self, idx: usize, cx: &mut Context<Self>) {
-        if idx >= self.surfaces.len() || self.surfaces.len() == 1 {
-            return;
-        }
-        self.surfaces.remove(idx);
-        if self.active_surface > idx || self.active_surface >= self.surfaces.len() {
-            self.active_surface = self.active_surface.saturating_sub(1);
-        }
-        cx.emit(PaneEvent::SurfacesChanged);
-        cx.notify();
     }
 
     pub fn set_attention(&mut self, attention: bool, cx: &mut Context<Self>) {
@@ -3399,18 +3373,37 @@ mod tests {
     }
 
     #[gpui::test]
-    fn push_surface_activates_the_new_tab_and_close_keeps_the_neighbor(cx: &mut TestAppContext) {
+    fn a_projected_tab_list_replaces_the_tabs_and_activates_the_given_one(cx: &mut TestAppContext) {
         let cx = cx.add_empty_window();
         let pane = tabbed_pane(1, cx);
+        let first = cx.update(|_, cx| pane.read(cx).surfaces()[0].clone());
         let extra = cx.update(|_, cx| terminal_surface(cx));
-        pane.update(cx, |pane, cx| pane.push_surface(extra, cx));
+        let extra_id = extra.entity_id();
+        pane.update(cx, |pane, cx| {
+            pane.project_surfaces(vec![first, extra.clone()], 1, cx)
+        });
         assert_eq!(tab_state(&pane, cx), (2, 1));
 
         pane.update(cx, |pane, cx| pane.activate_surface(0, cx));
         assert_eq!(tab_state(&pane, cx), (2, 0));
 
-        pane.update(cx, |pane, cx| pane.remove_surface_at(0, cx));
-        assert_eq!(tab_state(&pane, cx), (1, 0));
+        pane.update(cx, |pane, cx| pane.project_surfaces(vec![extra], 5, cx));
+        assert_eq!(
+            tab_state(&pane, cx),
+            (1, 0),
+            "an out-of-range index is clamped"
+        );
+        assert_eq!(
+            cx.update(|_, cx| pane.read(cx).surfaces()[0].entity_id()),
+            extra_id
+        );
+
+        pane.update(cx, |pane, cx| pane.project_surfaces(Vec::new(), 0, cx));
+        assert_eq!(
+            tab_state(&pane, cx),
+            (1, 0),
+            "an empty projection keeps the tabs"
+        );
     }
 
     #[gpui::test]
@@ -3434,18 +3427,35 @@ mod tests {
     }
 
     #[gpui::test]
-    fn closing_a_tab_before_the_active_one_shifts_the_active_index(cx: &mut TestAppContext) {
+    fn dropping_a_tab_before_the_active_one_keeps_the_active_terminal_and_reports_once(
+        cx: &mut TestAppContext,
+    ) {
         let cx = cx.add_empty_window();
         let pane = tabbed_pane(3, cx);
         pane.update(cx, |pane, cx| pane.activate_surface(2, cx));
         let active_before =
             cx.update(|_, cx| pane.read(cx).surface().as_terminal().map(Entity::entity_id));
+        let changes = std::rc::Rc::new(std::cell::Cell::new(0usize));
+        let changes_for_sub = changes.clone();
+        cx.update(|_, cx| {
+            cx.subscribe(&pane, move |_, event: &PaneEvent, _| {
+                if matches!(event, PaneEvent::SurfacesChanged) {
+                    changes_for_sub.set(changes_for_sub.get() + 1);
+                }
+            })
+            .detach();
+        });
 
-        pane.update(cx, |pane, cx| pane.remove_surface_at(0, cx));
+        let kept = cx.update(|_, cx| pane.read(cx).surfaces()[1..].to_vec());
+        pane.update(cx, |pane, cx| pane.project_surfaces(kept.clone(), 1, cx));
         assert_eq!(tab_state(&pane, cx), (2, 1));
         let active_after =
             cx.update(|_, cx| pane.read(cx).surface().as_terminal().map(Entity::entity_id));
         assert_eq!(active_after, active_before);
+        assert_eq!(changes.get(), 1);
+
+        pane.update(cx, |pane, cx| pane.project_surfaces(kept, 1, cx));
+        assert_eq!(changes.get(), 1, "the same projection changes nothing");
     }
 
     #[gpui::test]
@@ -3519,8 +3529,11 @@ mod tests {
         let target = tabbed_pane(1, cx);
         let surface = cx.update(|_, cx| source.read(cx).surfaces()[0].clone());
         let terminal = surface.as_terminal().unwrap().clone();
-        target.update(cx, |pane, cx| pane.push_surface(surface, cx));
-        source.update(cx, |pane, cx| pane.remove_surface_at(0, cx));
+        let mut destination = cx.update(|_, cx| target.read(cx).surfaces().to_vec());
+        destination.push(surface);
+        target.update(cx, |pane, cx| pane.project_surfaces(destination, 1, cx));
+        let remaining = cx.update(|_, cx| source.read(cx).surfaces()[1..].to_vec());
+        source.update(cx, |pane, cx| pane.project_surfaces(remaining, 0, cx));
         cx.update(|_, cx| {
             assert!(!source.read(cx).contains_terminal(&terminal));
             assert_eq!(target.read(cx).active_terminal_opt(), Some(&terminal));

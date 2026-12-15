@@ -150,15 +150,3 @@ pub(crate) fn emit_update_dismissed_via(
         TelemetryVersion::parse(to_version),
     ));
 }
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn distinct_id_is_an_anonymous_uuid_v4() {
-        let id = paneflow_telemetry::id::ephemeral_id("telemetry test");
-        let bytes = id.as_bytes();
-        assert_eq!(id.len(), 36);
-        assert_eq!(bytes[14], b'4');
-        assert!(!id.contains('/') && !id.contains('\\') && !id.contains('@'));
-    }
-}

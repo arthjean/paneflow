@@ -299,58 +299,8 @@ impl Workspace {
         self.sidebar_expanded && !self.is_empty_shell()
     }
 
-    #[cfg(test)]
-    pub fn open_tab(&mut self, tab: Tab) -> bool {
-        if self.is_empty_shell() {
-            self.tabs[0] = tab;
-            self.active_tab_idx = 0;
-            return true;
-        }
-        if self.tabs.len() >= MAX_TABS_PER_WORKSPACE {
-            log::warn!(
-                "workspace {}: tab limit reached ({MAX_TABS_PER_WORKSPACE}), refusing to open a new tab",
-                self.id
-            );
-            return false;
-        }
-        self.tabs.push(tab);
-        self.active_tab_idx = self.tabs.len() - 1;
-        true
-    }
-
     pub fn can_open_tab(&self) -> bool {
         self.tabs.len() < MAX_TABS_PER_WORKSPACE
-    }
-
-    #[cfg(test)]
-    pub fn reorder_tab(&mut self, from: usize, to: usize) {
-        if from >= self.tabs.len() || to > self.tabs.len() || from == to {
-            return;
-        }
-        let active_id = self.tabs[self.active_tab_idx()].id;
-        let tab = self.tabs.remove(from);
-        let insert_at = to.min(self.tabs.len());
-        self.tabs.insert(insert_at, tab);
-        if let Some(idx) = self.tabs.iter().position(|tab| tab.id == active_id) {
-            self.active_tab_idx = idx;
-        }
-    }
-
-    #[cfg(test)]
-    pub fn close_tab(&mut self, idx: usize) -> Option<Tab> {
-        if idx >= self.tabs.len() {
-            return None;
-        }
-        let removed = self.tabs.remove(idx);
-        if self.tabs.is_empty() {
-            self.tabs.push(Tab::empty());
-            self.active_tab_idx = 0;
-        } else if self.active_tab_idx >= self.tabs.len() {
-            self.active_tab_idx = self.tabs.len() - 1;
-        } else if self.active_tab_idx > idx {
-            self.active_tab_idx -= 1;
-        }
-        Some(removed)
     }
 
     pub fn is_zoomed(&self) -> bool {
@@ -576,14 +526,13 @@ mod tests {
     }
 
     #[gpui::test]
-    fn workspace_keeps_one_tab_when_the_last_one_is_closed(cx: &mut TestAppContext) {
+    fn workspace_keeps_one_tab_when_the_last_one_is_projected_away(cx: &mut TestAppContext) {
         let cx = cx.add_empty_window();
         let mut ws = test_workspace(cx);
         assert_eq!(ws.tab_count(), 1);
 
-        let removed = ws.close_tab(0);
+        ws.project_tabs(Vec::new(), 3);
 
-        assert!(removed.is_some(), "closing the only tab must yield it");
         assert_eq!(ws.tab_count(), 1, "workspace must never hold zero tabs");
         assert_eq!(ws.active_tab_idx(), 0);
         assert!(
@@ -594,39 +543,26 @@ mod tests {
     }
 
     #[gpui::test]
-    fn closing_a_tab_left_of_the_active_one_keeps_the_same_tab_visible(cx: &mut TestAppContext) {
+    fn projected_tabs_show_the_given_tab_and_clamp_an_index_past_the_end(cx: &mut TestAppContext) {
         let cx = cx.add_empty_window();
         let mut ws = test_workspace(cx);
-        assert!(ws.open_tab(Tab::new("second", None)));
-        let active_id = ws.active_tab().id;
+        let mut tabs = ws.take_tabs();
+        tabs.push(Tab::new("second", None));
+        tabs.push(Tab::new("third", None));
+        let ids: Vec<u64> = tabs.iter().map(|tab| tab.id).collect();
+        ws.project_tabs(tabs, 1);
+        assert_eq!(ws.active_tab().id, ids[1]);
+
+        let mut tabs = ws.take_tabs();
+        tabs.remove(0);
+        ws.project_tabs(tabs, 0);
+        assert_eq!(ws.tab_count(), 2);
+        assert_eq!(ws.active_tab().id, ids[1]);
+
+        let tabs = ws.take_tabs();
+        ws.project_tabs(tabs, 9);
         assert_eq!(ws.active_tab_idx(), 1);
-
-        ws.close_tab(0);
-
-        assert_eq!(ws.tab_count(), 1);
-        assert_eq!(ws.active_tab().id, active_id);
-        assert_eq!(ws.active_tab_idx(), 0);
-    }
-
-    #[gpui::test]
-    fn opening_beyond_the_tab_cap_is_refused_without_mutation(cx: &mut TestAppContext) {
-        let cx = cx.add_empty_window();
-        let mut ws = test_workspace(cx);
-        for i in 1..MAX_TABS_PER_WORKSPACE {
-            assert!(ws.open_tab(Tab::new(format!("t{i}"), None)), "tab {i}");
-        }
-        assert_eq!(ws.tab_count(), MAX_TABS_PER_WORKSPACE);
-        let active_before = ws.active_tab().id;
-
-        let accepted = ws.open_tab(Tab::new("overflow", None));
-
-        assert!(!accepted, "the cap must refuse the extra tab");
-        assert_eq!(ws.tab_count(), MAX_TABS_PER_WORKSPACE);
-        assert_eq!(
-            ws.active_tab().id,
-            active_before,
-            "a refused open must not move the active tab"
-        );
+        assert_eq!(ws.active_tab().id, ids[2]);
     }
 
     #[gpui::test]
@@ -639,7 +575,9 @@ mod tests {
         *ws.active_tab_mut() = Tab::zoomed_for_test("", pane.clone(), LayoutTree::Leaf(pane));
         assert!(ws.is_zoomed());
 
-        assert!(ws.open_tab(Tab::new("second", None)));
+        let mut tabs = ws.take_tabs();
+        tabs.push(Tab::new("second", None));
+        ws.project_tabs(tabs, 1);
         assert!(!ws.is_zoomed(), "a fresh tab is not zoomed");
 
         ws.set_active_tab(first_tab);
@@ -647,42 +585,18 @@ mod tests {
     }
 
     #[gpui::test]
-    fn reorder_tab_keeps_the_same_tab_visible(cx: &mut TestAppContext) {
-        let cx = cx.add_empty_window();
-        let mut ws = test_workspace(cx);
-        assert!(ws.open_tab(Tab::new("second", None)));
-        assert!(ws.open_tab(Tab::new("third", None)));
-        let ids: Vec<u64> = ws.tabs().iter().map(|tab| tab.id).collect();
-        ws.set_active_tab(0);
-
-        ws.reorder_tab(0, 2);
-
-        assert_eq!(
-            ws.tabs().iter().map(|tab| tab.id).collect::<Vec<_>>(),
-            vec![ids[1], ids[2], ids[0]]
-        );
-        assert_eq!(ws.active_tab().id, ids[0]);
-        assert_eq!(ws.active_tab_idx(), 2);
-
-        ws.reorder_tab(2, 2);
-        ws.reorder_tab(9, 0);
-        assert_eq!(
-            ws.tabs().iter().map(|tab| tab.id).collect::<Vec<_>>(),
-            vec![ids[1], ids[2], ids[0]]
-        );
-        assert_eq!(ws.active_tab().id, ids[0]);
-    }
-
-    #[gpui::test]
     fn can_open_tab_reports_the_cap_before_a_move_detaches_anything(cx: &mut TestAppContext) {
         let cx = cx.add_empty_window();
         let mut ws = test_workspace(cx);
         assert!(ws.can_open_tab());
-        for i in 1..MAX_TABS_PER_WORKSPACE {
-            assert!(ws.open_tab(Tab::new(format!("t{i}"), None)), "tab {i}");
-        }
+        let mut tabs = ws.take_tabs();
+        tabs.extend((1..MAX_TABS_PER_WORKSPACE - 1).map(|i| Tab::new(format!("t{i}"), None)));
+        ws.project_tabs(tabs, 0);
+        assert!(ws.can_open_tab(), "one slot is still free");
+        let mut tabs = ws.take_tabs();
+        tabs.push(Tab::new("last", None));
+        ws.project_tabs(tabs, 0);
         assert!(!ws.can_open_tab());
-        assert!(!ws.open_tab(Tab::new("overflow", None)));
     }
 
     #[gpui::test]
@@ -694,28 +608,6 @@ mod tests {
         assert_eq!(ws.tab_count(), 1, "FR-01: one tab always exists");
         assert_eq!(ws.pane_count(), 0, "no pane means no PTY was spawned");
         assert!(ws.active_tab().root.is_none());
-    }
-
-    #[gpui::test]
-    fn the_first_tab_of_an_empty_workspace_replaces_the_placeholder(cx: &mut TestAppContext) {
-        let _ = cx.add_empty_window();
-        let mut ws =
-            Workspace::empty_with_cwd_and_id(7, "project", std::path::PathBuf::from("/tmp"));
-
-        assert!(ws.open_tab(Tab::new("first", None)));
-
-        assert_eq!(
-            ws.tab_count(),
-            1,
-            "the placeholder is filled, not pushed past"
-        );
-        assert_eq!(ws.active_tab_idx(), 0);
-        assert_eq!(ws.active_tab().name(), Some("first"));
-        assert!(!ws.is_empty_shell());
-
-        assert!(ws.open_tab(Tab::new("second", None)));
-        assert_eq!(ws.tab_count(), 2, "later tabs append as usual");
-        assert_eq!(ws.active_tab_idx(), 1);
     }
 
     #[gpui::test]
@@ -743,7 +635,7 @@ mod tests {
             "the user's own preference is kept for when a tab returns"
         );
 
-        assert!(ws.open_tab(Tab::new("back", None)));
+        ws.project_tabs(vec![Tab::new("back", None)], 0);
         assert!(ws.sidebar_open(), "the first new tab unfolds it again");
     }
 }

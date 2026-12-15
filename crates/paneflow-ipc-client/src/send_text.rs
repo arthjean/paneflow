@@ -132,6 +132,14 @@ mod tests {
             Ok(true),
             "an active bracketed paste mode upgrades an implicit multiline write to a paste"
         );
+        assert_eq!(
+            resolve_send_text_body_mode("line one\nline two", Some(true), true, true),
+            Ok(true)
+        );
+        assert!(
+            resolve_send_text_body_mode("line one\nline two", Some(false), false, true).is_err(),
+            "explicit paste=false must not bypass the CR/LF guard"
+        );
     }
 
     #[test]

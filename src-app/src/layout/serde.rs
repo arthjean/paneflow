@@ -192,7 +192,9 @@ mod tests {
                 LayoutTree::Leaf(d.clone()),
             ),
         );
-        assert!(ws.open_tab(zoomed), "opening the second tab must succeed");
+        let mut tabs = ws.take_tabs();
+        tabs.push(zoomed);
+        ws.project_tabs(tabs, 1);
         assert_eq!(ws.active_tab_idx(), 1);
         assert!(ws.is_zoomed(), "the active tab is the zoomed one");
 

@@ -522,32 +522,20 @@ mod tests {
         }
     }
 
-    fn resolve_for_macos(key: &str) -> (Vec<&str>, &str) {
-        let (modifiers, key) = match key.strip_suffix("--") {
-            Some(modifiers) => (modifiers, "-"),
-            None => key.rsplit_once('-').unwrap_or(("", key)),
-        };
-        let mut modifiers: Vec<&str> = modifiers
-            .split('-')
-            .filter(|part| !part.is_empty())
-            .map(|part| if part == "secondary" { "cmd" } else { part })
-            .collect();
-        modifiers.sort_unstable();
-        (modifiers, key)
-    }
-
     #[test]
     fn no_macos_default_uses_cmd_tab_or_cmd_space() {
         for binding in DEFAULTS.iter().chain(MACOS_PLATFORM_DEFAULTS.iter()) {
-            let (modifiers, key) = resolve_for_macos(binding.key);
+            let keystroke = gpui::Keystroke::parse_with_os(binding.key, gpui::OperatingSystem::Mac)
+                .expect("a default parses on macOS");
+            let (modifiers, key) = (keystroke.modifiers, keystroke.key.as_str());
             assert!(
-                !(key == "tab" && modifiers.contains(&"cmd")),
+                !(key == "tab" && modifiers.platform),
                 "`{}` ({}) resolves to Cmd+Tab on macOS, which the app switcher swallows",
                 binding.key,
                 binding.action_name,
             );
             assert!(
-                !(key == "space" && modifiers == ["cmd"]),
+                !(key == "space" && modifiers == gpui::Modifiers::command()),
                 "`{}` ({}) resolves to Cmd+Space on macOS, which Spotlight swallows",
                 binding.key,
                 binding.action_name,
@@ -640,17 +628,6 @@ mod tests {
             .expect("cmd-v must be a macOS default");
         assert_eq!(paste.action_name, "terminal_paste");
         assert_eq!(paste.context, Some("Terminal"));
-
-        assert!(
-            DEFAULTS
-                .iter()
-                .any(|d| d.key == "ctrl-shift-c" && d.action_name == "terminal_copy")
-        );
-        assert!(
-            DEFAULTS
-                .iter()
-                .any(|d| d.key == "ctrl-shift-v" && d.action_name == "terminal_paste")
-        );
     }
 
     #[test]

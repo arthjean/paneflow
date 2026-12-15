@@ -382,6 +382,12 @@ mod tests {
         assert!(!seen.is_seen("s", &record("r", "done", 0)));
         assert!(seen.is_seen("s", &record("r", "done", 1)));
         assert!(seen.is_seen("s", &record("r", "done", 99_999)));
+        let file: serde_json::Value =
+            serde_json::from_slice(&seen.file_bytes(|_| true)).expect("the seen file is JSON");
+        assert_eq!(
+            file["receipts"].as_array().map(Vec::len),
+            Some(MAX_SEEN_RECEIPTS)
+        );
     }
 
     #[test]

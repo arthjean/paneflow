@@ -620,41 +620,41 @@ mod tests {
     }
 
     #[test]
-    fn hiding_the_agents_section_round_trips_through_the_config_writer() {
+    fn hiding_a_sidebar_section_or_detail_round_trips_through_the_config_writer() {
+        type Hide = fn(&mut SidebarShow);
+        type Shown = fn(&SidebarShow) -> bool;
+        let cases: [(Hide, Shown); 3] = [
+            (
+                |show| show.agents = Some(false),
+                SidebarShow::agents_enabled,
+            ),
+            (
+                |show| show.agent_workspace = Some(false),
+                SidebarShow::agent_workspace_enabled,
+            ),
+            (|show| show.usage = Some(false), SidebarShow::usage_enabled),
+        ];
         let config = PaneFlowConfig::default();
-        assert!(config.sidebar_show.agents_enabled());
-        let mut show = config.sidebar_show;
-        show.agents = Some(!show.agents_enabled());
+        for (hide, shown) in cases {
+            assert!(shown(&config.sidebar_show));
+            let mut show = config.sidebar_show;
+            hide(&mut show);
 
-        let next = crate::config_writer::with_field(
-            &config,
-            false,
-            "sidebar_show",
-            sidebar_show_value(show),
-        )
-        .expect("written");
+            let next = crate::config_writer::with_field(
+                &config,
+                false,
+                "sidebar_show",
+                sidebar_show_value(show),
+            )
+            .expect("written");
 
-        assert!(!next.sidebar_show.agents_enabled());
-        assert_eq!(next.sidebar_show.indent_guide, Some(false));
-    }
-
-    #[test]
-    fn hiding_an_agent_row_detail_round_trips_through_the_config_writer() {
-        let config = PaneFlowConfig::default();
-        let mut show = config.sidebar_show;
-        show.agent_workspace = Some(false);
-
-        let next = crate::config_writer::with_field(
-            &config,
-            false,
-            "sidebar_show",
-            sidebar_show_value(show),
-        )
-        .expect("written");
-
-        assert!(!next.sidebar_show.agent_workspace_enabled());
-        assert!(next.sidebar_show.agent_logo_enabled());
-        assert!(next.sidebar_show.agents_enabled());
+            assert!(!shown(&next.sidebar_show));
+            assert_eq!(
+                sidebar_show_value(next.sidebar_show),
+                sidebar_show_value(show),
+                "every other line keeps its value"
+            );
+        }
     }
 
     #[test]
@@ -713,24 +713,5 @@ mod tests {
         )
         .expect("written");
         assert!(!active_only.sidebar_show.agent_all_spaces_enabled());
-    }
-
-    #[test]
-    fn hiding_the_usage_capsule_round_trips_through_the_config_writer() {
-        let config = PaneFlowConfig::default();
-        assert!(config.sidebar_show.usage_enabled());
-        let mut show = config.sidebar_show;
-        show.usage = Some(false);
-
-        let next = crate::config_writer::with_field(
-            &config,
-            false,
-            "sidebar_show",
-            sidebar_show_value(show),
-        )
-        .expect("written");
-
-        assert!(!next.sidebar_show.usage_enabled());
-        assert!(next.sidebar_show.agents_enabled());
     }
 }

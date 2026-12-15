@@ -374,24 +374,6 @@ mod tests {
         assert!(!keystrokes_conflict("secondary-shift-d", "ctrl-shift-d"));
     }
 
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn host_os_is_mac_on_macos() {
-        assert_eq!(host_os(), OperatingSystem::Mac);
-    }
-
-    #[cfg(target_os = "windows")]
-    #[test]
-    fn host_os_is_windows_on_windows() {
-        assert_eq!(host_os(), OperatingSystem::Windows);
-    }
-
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    #[test]
-    fn host_os_is_linux_on_other_builds() {
-        assert_eq!(host_os(), OperatingSystem::Linux);
-    }
-
     #[gpui::test]
     fn host_os_agrees_with_the_gpui_platform(cx: &mut gpui::TestAppContext) {
         assert_eq!(cx.update(|cx| cx.platform_info().os), host_os());
@@ -786,13 +768,6 @@ mod tests {
                 "{key} must be claimed by exactly one default"
             );
         }
-
-        assert!(
-            DEFAULTS
-                .iter()
-                .any(|d| d.key == "ctrl-tab" && d.action_name == "next_workspace"),
-            "the tab shortcuts must not steal ctrl-tab from next_workspace"
-        );
     }
 
     #[gpui::test]

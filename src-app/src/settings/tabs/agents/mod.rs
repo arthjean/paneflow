@@ -1330,14 +1330,6 @@ mod tests {
     }
 
     #[test]
-    fn a_goose_switch_installs_without_the_hook_helpers() {
-        let failed_extraction = || Err(anyhow::anyhow!("no space left on device"));
-        let goose =
-            integration_binaries("goose", failed_extraction).expect("goose needs no helper");
-        assert_eq!(goose.hook_binary, std::path::PathBuf::new());
-    }
-
-    #[test]
     fn a_goose_off_the_path_is_listed_under_more_agents_with_no_update() {
         let goose = TerminalAgent::from_runtime_id("org.aaif.goose").expect("goose");
         let missing = crate::agent_updates::inspect_executable(

@@ -2170,14 +2170,15 @@ mod tests {
             match workspace.as_mut() {
                 None => workspace = Some(Workspace::with_id(id, name, pane)),
                 Some(workspace) => {
-                    workspace.open_tab(crate::workspace::Tab::new(
+                    let mut opened = workspace.take_tabs();
+                    opened.push(crate::workspace::Tab::new(
                         *title,
                         Some(crate::layout::LayoutTree::Leaf(pane)),
                     ));
+                    workspace.project_tabs(opened, index);
                 }
             }
             let workspace = workspace.as_mut().expect("workspace");
-            workspace.set_active_tab(index);
             workspace.active_tab_mut().set_name(title);
         }
         let mut workspace = workspace.expect("workspace");
@@ -2619,8 +2620,9 @@ mod tests {
         let pane = workspace.tabs()[1].collect_panes()[0].clone();
         cx.update(|_, cx| {
             pane.update(cx, |pane, cx| {
-                pane.push_surface(crate::pane::PaneSurface::Terminal(second_terminal), cx);
-                pane.activate_surface(0, cx);
+                let mut surfaces = pane.surfaces().to_vec();
+                surfaces.push(crate::pane::PaneSurface::Terminal(second_terminal));
+                pane.project_surfaces(surfaces, 0, cx);
             });
         });
         let workspaces = vec![workspace];

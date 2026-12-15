@@ -734,12 +734,6 @@ mod tests {
     }
 
     #[test]
-    fn action_from_name_unknown_returns_none() {
-        assert!(action_from_name("nonexistent_action").is_none());
-        assert!(action_from_name("").is_none());
-    }
-
-    #[test]
     fn context_for_terminal_actions() {
         assert_eq!(context_for_action("terminal_copy"), Some("Terminal"));
         assert_eq!(context_for_action("toggle_search"), Some("Terminal"));

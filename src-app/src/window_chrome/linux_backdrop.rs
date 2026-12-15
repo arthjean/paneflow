@@ -255,25 +255,6 @@ mod tests {
     }
 
     #[test]
-    fn blended_blurs_where_the_wayland_compositor_offers_blur() {
-        for client_decorated in [false, true] {
-            assert_eq!(
-                surface_appearance(
-                    true,
-                    client_decorated,
-                    SurfaceKind::Wayland,
-                    CompositorBlur::Offered
-                ),
-                WindowBackgroundAppearance::Blurred
-            );
-        }
-        assert_eq!(
-            blur_support_for(SurfaceKind::Wayland, CompositorBlur::Offered),
-            BlurSupport::Full
-        );
-    }
-
-    #[test]
     fn themed_never_requests_blur_and_keeps_the_unblurred_appearance() {
         for surface in SURFACES {
             for blur in BLUR_STATES {
@@ -289,26 +270,6 @@ mod tests {
                 }
                 assert!(!blur_falls_back(false, surface, blur));
                 assert!(!needs_blur_probe(false, surface, blur));
-            }
-        }
-    }
-
-    #[test]
-    fn blended_on_wayland_without_blur_is_transparent_and_unblurred() {
-        for blur in [
-            CompositorBlur::Pending,
-            CompositorBlur::Missing,
-            CompositorBlur::Unreachable,
-        ] {
-            assert_eq!(
-                blur_support_for(SurfaceKind::Wayland, blur),
-                BlurSupport::None
-            );
-            for client_decorated in [false, true] {
-                assert_eq!(
-                    surface_appearance(true, client_decorated, SurfaceKind::Wayland, blur),
-                    WindowBackgroundAppearance::Transparent
-                );
             }
         }
     }

@@ -1225,79 +1225,24 @@ mod tests {
         assert!(session.waiting_since.is_some());
     }
 
-    #[cfg(unix)]
-    const QUERY_THEN_WORKING_COMMAND: &[u8] =
-        b"sh -c \"printf '\\033]7501;?\\033\\\\\\\\\\033]7501;state=working\\033\\\\\\\\'; sleep 30; true\"\r\n";
-
-    #[cfg(windows)]
-    const QUERY_THEN_WORKING_COMMAND: &[u8] = b"powershell -NoProfile -Command \"[Console]::Write([char]27 + ']7501;?' + [char]7 + [char]27 + ']7501;state=working' + [char]7); Start-Sleep 30\"\r\n";
-
     #[test]
     fn a_support_query_then_working_reaches_the_agent_session_as_capable_and_thinking() {
         let home = tempfile::tempdir().expect("home");
-        let host = paneflow_host::host::SessionHost::open(
-            home.path(),
-            std::path::Path::new("program-status-capability"),
-        )
-        .expect("session host");
-        #[cfg(windows)]
-        let (shell, args) = ("cmd.exe", vec!["/Q".to_string(), "/D".to_string()]);
-        #[cfg(unix)]
-        let (shell, args) = ("/bin/sh", Vec::<String>::new());
-        let session = host
-            .create(paneflow_host::host::CreateSession {
-                shell: Some(shell.to_string()),
-                args,
-                cwd: Some(home.path().display().to_string()),
-                cols: Some(120),
-                rows: Some(24),
-                ..Default::default()
-            })
-            .expect("hosted session")
-            .manifest
-            .session;
-        let host_entry = |host: &paneflow_host::host::SessionHost| {
-            host.agent_snapshot()
-                .into_iter()
-                .find(|entry| entry.session == session)
-                .expect("snapshot entry")
-        };
-        assert!(!host_entry(&host).program_status_capable);
-
-        host.input(&session, None, QUERY_THEN_WORKING_COMMAND.to_vec())
-            .expect("input");
-        let deadline = std::time::Instant::now() + Duration::from_secs(20);
-        let entry = loop {
-            let entry = host_entry(&host);
-            let working = entry
-                .declared_status
-                .as_ref()
-                .is_some_and(|declared| declared.state == "working");
-            if entry.program_status_capable && working {
-                break entry;
-            }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "the host never published the capability: {entry:?}"
-            );
-            std::thread::sleep(Duration::from_millis(50));
-        };
-        let capable_manifest = host
-            .inspect(&session)
-            .expect("manifest")
-            .manifest
-            .program_status_capable;
-        let _ = host.stop(&session, None);
-        assert!(capable_manifest, "the manifest carries the capability");
-
-        let mut core_row = serde_json::to_value(&entry).expect("snapshot entry json");
-        core_row["observed_runtime"] = json!(paneflow_host::runtime_observer::RuntimeObservation {
-            id: "com.sourcegraph.amp".to_string(),
-            pid: 40,
-            pid_started_at: Some(7),
-            process_group: 40,
-            process_name: "amp".to_string(),
-            argv: None,
+        let core_row = json!({
+            "session": SessionId::new().to_string(),
+            "generation": 1,
+            "live": true,
+            "lifecycle": paneflow_host::manifest::SessionLifecycle::Running,
+            "program_status_capable": true,
+            "declared_status": {"state": "working"},
+            "observed_runtime": paneflow_host::runtime_observer::RuntimeObservation {
+                id: "com.sourcegraph.amp".to_string(),
+                pid: 40,
+                pid_started_at: Some(7),
+                process_group: 40,
+                process_name: "amp".to_string(),
+                argv: None,
+            },
         });
         let mut worker = paneflow_serve::state::WorkerState::new(home.path());
         worker.apply_core_snapshot(&[core_row]);

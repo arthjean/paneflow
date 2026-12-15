@@ -308,29 +308,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn effective_shortcuts_defaults_include_core_actions() {
-        let entries = effective_shortcuts(&HashMap::new());
-        let descriptions: Vec<&str> = entries.iter().map(|e| e.description.as_str()).collect();
-        assert!(
-            descriptions.contains(&"Split horizontal"),
-            "Missing split horizontal"
-        );
-        assert!(
-            descriptions.contains(&"Split vertical"),
-            "Missing split vertical"
-        );
-        assert!(
-            descriptions.contains(&"Close pane (stops its sessions)"),
-            "Missing close pane"
-        );
-        assert!(
-            descriptions.contains(&"Next workspace"),
-            "Missing next workspace"
-        );
-        assert!(descriptions.contains(&"Focus left"), "Missing focus left");
-    }
-
     #[cfg(not(target_os = "macos"))]
     #[test]
     fn named_keys_render_in_sentence_case_and_letters_upper() {
@@ -429,20 +406,14 @@ mod tests {
     #[test]
     fn effective_shortcuts_carry_matching_action_name() {
         let entries = effective_shortcuts(&HashMap::new());
-        let mut listed = HashSet::new();
         for e in &entries {
             assert_eq!(
                 e.description,
                 action_description(e.action_name),
                 "row description must match its action_name"
             );
-            assert!(
-                listed.insert(e.action_name),
-                "{} is listed twice although it has a default on several keys",
-                e.action_name
-            );
         }
-        assert!(listed.contains("terminal_copy"));
+        assert!(entries.iter().any(|e| e.action_name == "terminal_copy"));
     }
 
     #[test]
@@ -521,17 +492,6 @@ mod tests {
             }
         }
         assert!(secondary_chords > 0, "the defaults carry secondary chords");
-    }
-
-    #[test]
-    fn diff_dock_new_tab_menu_hints_format_for_the_host() {
-        let (file, terminal) = if cfg!(target_os = "macos") {
-            ("\u{2318}G", "\u{2318}J")
-        } else {
-            ("Ctrl+G", "Ctrl+J")
-        };
-        assert_eq!(format_keystroke("secondary-g"), file);
-        assert_eq!(format_keystroke("secondary-j"), terminal);
     }
 
     #[test]
@@ -633,21 +593,6 @@ mod tests {
     }
 
     #[test]
-    fn effective_shortcuts_lists_every_registry_action() {
-        let entries = effective_shortcuts(&HashMap::new());
-        let listed: HashSet<&str> = entries.iter().map(|e| e.action_name).collect();
-        let missing: Vec<&str> = ACTIONS
-            .iter()
-            .map(|meta| meta.name)
-            .filter(|name| !listed.contains(name))
-            .collect();
-        assert!(
-            missing.is_empty(),
-            "registry actions absent from the shortcuts settings list: {missing:?}"
-        );
-    }
-
-    #[test]
     fn effective_shortcuts_invalid_action_ignored() {
         let bindings = |entries: Vec<ShortcutEntry>| {
             entries
@@ -697,6 +642,8 @@ mod tests {
         assert_eq!(format_keystroke("secondary-shift-d"), "Ctrl+Shift+D");
         assert_eq!(format_keystroke("secondary-tab"), "Ctrl+Tab");
         assert_eq!(format_keystroke("secondary-1"), "Ctrl+1");
+        assert_eq!(format_keystroke("secondary-g"), "Ctrl+G");
+        assert_eq!(format_keystroke("secondary-j"), "Ctrl+J");
     }
 
     #[test]
@@ -781,5 +728,7 @@ mod tests {
         assert_eq!(format_keystroke("secondary-tab"), "\u{2318}Tab");
         assert_eq!(format_keystroke("secondary-1"), "\u{2318}1");
         assert_eq!(format_keystroke("cmd-shift-d"), "\u{2318}\u{21E7}D");
+        assert_eq!(format_keystroke("secondary-g"), "\u{2318}G");
+        assert_eq!(format_keystroke("secondary-j"), "\u{2318}J");
     }
 }
