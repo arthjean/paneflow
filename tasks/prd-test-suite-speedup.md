@@ -9,6 +9,7 @@
 | 1.1 | 2026-12-15 | Arthur Jean | EP-001 implemented, at `IN_REVIEW`. US-001: AGENTS.md, CONTRIBUTING.md, the pull request template, the release runbook and also the release skill's Step 1 (`.claude/skills/release/SKILL.md`, which said `cargo test`) name `cargo nextest run --workspace --locked --profile ci`; the runbook is ignored by git in the uncommitted sweep (`.gitignore` line `**/.claude/`), so its edit ships only once the sweep tracks it. US-002: A8 held: with the `server::Server` error text, both engine tests failed before the fix (split: `CliError "the layout op split was refused: pane_limit (refused)"`; send: `instance unreachable: ... (bad_request)`). The fix classifies the transport's `IpcCallError` instead of parsing a `paneflow error N:` prefix: `Failed` and `Busy` fail the step, `Unreachable` and `TimedOut` abort as unreachable; the report is built by `Engine::report_document`, which the tests read. US-003: the Vibe reader adds `Listing.rejected` to its omitted count, as Grok does; the red test failed before the fix with `left: None, right: Some("1 older session hidden")`. Its proof reads the reader the sidebar scan calls (`vibe_sessions::read_sessions_under`, now `pub(crate)`) and the note the sidebar renders (`hidden_sessions_note`, factored out of `render_sessions_group`), not a GPUI render. US-004: the profiling build of the baseline also picks `paneflow-server` or `paneflow-host` by the baseline tree, as US-006 does. US-005, A10: CI run 49538481432 (`042d16d6`, Performance gates green) measured a dead worker: its `worker` pid 54111 was the exited `serve run` (1 thread, `cpu_ns` 10,000,000 before and after the 30 s window), so `worker.idle.cpu_ms` passed vacuously at 0 ms; the worker counters (15 sweeps, 0 snapshots) were live, read from the server's in-process worker on the same endpoint. The harness now measures an in-server worker as the server process (`worker.idle.cpu_ms` then counts the whole `paneflow-host` process, 20 ms in that run against the 30 ms bound) and records W04 and the endurance worker cycles as pending for it. |
 | 1.2 | 2026-12-15 | Arthur Jean | EP-001 review on Windows (uncommitted tree on `49c1e92a`). US-001, US-002 and US-003 are `DONE`; US-004, US-005 and US-006 stay `IN_REVIEW`, each on its one criterion only CI on a pushed commit proves (the macOS qualification dispatch, the `Performance gates` run, the `perf-ab.yml` dispatch with an empty base). Entry points checked: `paneflow flow run` reaches `flow_cmd::run` through `cli::dispatch` with `server::Server`, whose `try_call` maps `unreachable` and `disconnected` to `Unreachable` and every other refusal to `Failed`; the sidebar scan reaches `vibe_sessions::read_sessions_for_cwd_with_omitted` through `agent_sessions.rs:401`. Red runs reproduced by the reviewer: with the old prefix parse put back in `request_refusal`, the split and send tests fail (`instance unreachable: the layout op split was refused: pane_limit (refused)`); without `listing.rejected` in the Vibe count, the note test fails (`left: None`). Gates: `cargo fmt --check`, workspace clippy, `check-source-hygiene.sh`, `check-test-wallclock.sh`, `check-workflows.sh` and zizmor pass; nextest passes the 48 flow, sidebar and Vibe tests of `paneflow-app` and the 57 non-ignored tests of `paneflow-server --test persistent_baseline`; `cargo test -p paneflow-host --test persistent_baseline --no-run` fails with "no test target named `persistent_baseline`". Outside this epic: `release-linux.yml`, `release-macos.yml`, `release-windows.yml`, `run_tests.yml` (macOS smoke build) and `libghostty-linux.yml` still build `-p paneflow-host`, which declares no binary since `e5613f9a`, while the bundle scripts expect `target/.../paneflow-host` from `paneflow-server`. |
 | 1.3 | 2026-12-15 | Arthur Jean | Arthur's decision: no criterion of this PRD is proven by CI while the client/server rework of `tasks/prd-rex-client-server.md` is in progress, because CI does not reflect the real state of the code until it ends. EP-001 is `DONE` on local proof: US-004's dispatch criterion is dropped, US-005's gates run after the fix and US-006's "base is measured" are reworded to their local proof (see each criterion). What the pushed commit `e28d11e1` showed anyway: perf-ab run 49558764290 built the `v0.20.0` base from `paneflow-host`, then its active scenario stopped with `the detached host starts: ExitedEarly` (exit 2), because the head harness starts the host with `--maintain-integrations` (`paneflow-host/src/bootstrap.rs`, added by `e5613f9a`), which a host older than that commit refuses; an A/B against any base before `e5613f9a` cannot measure until the harness starts an older host without it. Its instruction-count regression is in the editor benchmarks (`editor::open_300kb_highlighted` +305 %), outside this epic. run_tests 49558737984 failed `ipc_endpoint_fallback::a_root_owned_xdg_runtime_dir_keeps_ipc_reachable_from_an_external_terminal` on both Linux legs and the `paneflow-ai-hook` size cap (387,008 B against 384,000 B), both already failing identically on `49c1e92a` (run 49553988372). |
+| 1.4 | 2026-12-15 | Arthur Jean | Following 1.3, every CI-based proof of EP-002 to EP-007 becomes a local measurement (Arthur's choice): the Goals compare a full local run on the Windows host and in WSL against a local baseline taken before EP-002, since the CI numbers of run 49131109087 are not comparable with a local machine; the Definitions of Done of EP-003, EP-004 and EP-005 and the criteria of US-019, US-028/029, US-030, US-032, US-040 and US-051 name local runs (see the Constraint "No proof on CI"). EP-002's removed-test seconds come from `durations.tsv`. US-052's nightly workflow stays a deliverable as written; only its proof is local. |
 
 ## Problem Statement
 
@@ -40,14 +41,14 @@ Key decisions and their evidence:
 
 ## Goals
 
-| Goal | Baseline (CI run 49131109087) | Target | Measured by |
+| Goal | Baseline | Target | Measured by |
 |------|------|--------|-------------|
-| Less summed test time | 1,003 s Linux, 1,832 s Windows | 500 s Linux and 950 s Windows or less once EP-001 to EP-005 are done | the summed JUnit durations of the first `main` run after EP-005, parsed like `durations.tsv`, recorded in the Changelog |
-| A lower floor for one local run | longest test 61 s Linux, 144 s Windows | no test above 20 s on any leg | same run |
+| Less summed test time | the local baseline: a full local run (`cargo nextest run --workspace --locked --profile ci` on the Windows host and in WSL Linux, one after the other, its `target/nextest/ci/junit.xml` parsed like `durations.tsv`) at the commit before EP-002's first change, recorded in the Changelog by EP-002's first story (CI run 49131109087 gave 1,003 s Linux, 1,832 s Windows) | half the local baseline or less on each platform once EP-001 to EP-005 are done | the same local run after EP-005, recorded in the Changelog |
+| A lower floor for one local run | the longest test of the local baseline on each platform (61 s Linux, 144 s Windows on CI run 49131109087) | no test above 20 s on either platform | same local run |
 | A faster inner loop | every change runs every test | median selected share under 10 % over the ten replays of US-054 | US-054 |
 | No lost detection | n/a | each of the ten seeded breaks of US-054 is caught by the selected tests | US-054 |
 
-The first two targets subtract the audit's estimated savings (about 590 s on Linux, 988 s on Windows) from the baseline, with margin for the tests added since `da496152` (Assumption A1).
+The first two targets come from the audit's estimated savings (about 590 s of 1,003 s on Linux, 988 s of 1,832 s on Windows on CI), with margin for the tests added since `da496152` (Assumption A1). They are measured locally, never on CI (Changelog 1.3).
 
 ## Research Findings
 
@@ -62,7 +63,7 @@ The first two targets subtract the audit's estimated savings (about 590 s on Lin
 
 | # | Assumption | Risk if wrong | Validated by |
 |---|------------|---------------|--------------|
-| A1 | The worklists' savings hold within 25 % once applied | Goal rows 1 and 2 missed | The Definition of Done of EP-002 to EP-005 records measured CI sums; EP-005 checks the goal |
+| A1 | The worklists' savings hold within 25 % once applied | Goal rows 1 and 2 missed | The Definition of Done of EP-003 to EP-005 records measured local sums; EP-005 checks the goal |
 | A2 | The cut counts the race rows propose (500 to 50 and 40 to 10 in US-019; 40 to 15, 40 to 8, 1,000 to 250 and the others of US-020's rows) still reproduce their races with the fix reverted | A cut hides the race | US-019 and US-020 red runs; a row that does not go red keeps its count |
 | A3 | Per-test coverage through a nextest wrapper works on Linux and Windows MSVC, and an instrumented full run fits a 90 min CI job | EP-007 needs another collection method | US-051 |
 | A4 | A selection that unions coverage hits with a crate-level fallback for unmapped lines misses no test a seeded break makes fail | False confidence in a green selection | US-054 |
@@ -79,6 +80,7 @@ The first two targets subtract the audit's estimated savings (about 590 s on Lin
 - RULES.md wins over this PRD and AGENTS.md. R7.1 (a fix lands red-then-green, read where the user sees it), R7.2 and R2.3 (no new duration assertion in a unit test; the wall-clock allowlist only shrinks), R7.3 (no test deleted to pass; a missing prerequisite is ignored with its reason or prints why), R6.1 (no comments), R6.3 (nothing after a test module), R6.4 (no new documentation file: measurements go into this Changelog), R3.2 and R3.3 (every shipping target; Windows proven on real hardware).
 - Tests RULES.md names as a rule's enforcement keep their name and stay tests: `only_reviewed_files_resolve_a_platform_state_directory` (R1.5, row IC103), `no_lockfile_resolves_an_in_process_git_implementation` (R1.4), `the_conductor_skill_states_the_fence_rule_and_the_cli_surface_and_names_no_mcp_tool` (R4.1), `alacritty_is_absent_from_the_app_crate` (R1.1).
 - Heavy local runs on Arthur's machine: one targeted run at a time, below normal priority; the full suite runs in CI.
+- **No proof on CI** (Arthur, 2026-12-15, Changelog 1.3): while the client/server rework of `tasks/prd-rex-client-server.md` is in progress, CI does not reflect the real state of the code, so no criterion and no measurement of this PRD rests on a CI run. A measurement is a full local run (`cargo nextest run --workspace --locked --profile ci` on the Windows host and in WSL Linux, one after the other, its `target/nextest/ci/junit.xml` parsed like `durations.tsv`), run below normal priority with no other heavy run; a Linux-only check runs in WSL.
 - **Rows shared between worklists.** The infra worklist's scope includes some src-app tests, so a test can appear under an `IC` row and a `CR`, `TD` or `AU` row (74 location matches, for example IC014 and CR-17 on `config_writer.rs:880`). The story with the lower ID handles the test once, and the later story counts that row as applied. When the two rows disagree, the change that keeps a behavior asserted wins (a rewrite over a deletion). Stories that share rows list the earlier one as a dependency.
 - **A story that names a category covers every row of that category** in the worklists it names, minus the rows another story claims by ID.
 - **Allowlist counts.** A story that removes or converts a budget listed in `scripts/wallclock-allowlist.txt` lowers that entry's count in the same commit.
@@ -200,7 +202,7 @@ The documented suite command is the CI runner, and each defect the audit suspect
 
 The VACUOUS, DUPLICATE, DEAD-CODE and TEST-ONLY-COPY rows of the five worklists, except the PTY runtime of EP-005, are applied, each with the test that keeps its behavior proven.
 
-**Definition of Done:** `cargo nextest list --workspace` on Linux counts at least 200 fewer tests than at `042d16d6`; every production item of the DEAD-CODE rows is gone or recorded as kept; this Changelog holds, per story, the applied, kept and stale counts and the summed CI seconds of the removed tests.
+**Definition of Done:** the local baseline of Goal row 1 is recorded in this Changelog before the epic's first change; `cargo nextest list --workspace` on Linux counts at least 200 fewer tests than at `042d16d6`; every production item of the DEAD-CODE rows is gone or recorded as kept; this Changelog holds, per story, the applied, kept and stale counts and the summed seconds of the removed tests in `durations.tsv`.
 
 Shared rules, restated as criteria in each story: a test leaves only when its row names a covering test that exists and asserts the behavior, or when it is VACUOUS; a VACUOUS test whose name states a real contract no other test covers is rewritten to assert it; the commit lists every removed test by path and name (R8.5).
 
@@ -354,7 +356,7 @@ Shared rules, restated as criteria in each story: a test leaves only when its ro
 
 Iterations, fixtures, fixed waits, source scans and skips are cut where the code under test does not change.
 
-**Definition of Done:** on the first `main` run after the epic, the summed CI seconds of the tests EP-003 touched are at most half their `durations.tsv` sum on Linux and on Windows, recorded in this Changelog; `scripts/check-test-wallclock.sh` detects every budget form of US-025; no layout pin shard runs above 20 s on Linux.
+**Definition of Done:** in the full local run after the epic, the summed seconds of the tests EP-003 touched are at most half their sum in the local baseline, on the Windows host and in WSL, recorded in this Changelog; `scripts/check-test-wallclock.sh` detects every budget form of US-025; no layout pin shard runs above 20 s in WSL.
 
 #### US-019: src-app git race tests run fewer rounds after proving they still catch the race
 **Description:** As a maintainer, I want `git_command_tests`' race tests to run fewer rounds only where the smaller count still fails without the fix so that their 144 s and 171 s on Windows fall without losing the races.
@@ -367,7 +369,7 @@ Iterations, fixtures, fixed waits, source scans and skips are cut where the code
 - [ ] Given the four truncating-write tests (CR-82, IC089), when `PROBE_ROUNDS` drops from 40 to 10, then a Windows run with the #124 fix reverted fails at 10
 - [ ] Given a row whose test does not fail at the lower count with the fix reverted, when tried, then the count stays and this Changelog records the count tried
 - [ ] Given every `GitProfile::Probe` command, when a new deterministic test builds one, then it asserts `GIT_OPTIONAL_LOCKS=0` is set
-- [ ] Given the Windows CI leg after the story, when measured, then `agent_commits_never_hit_index_lock_while_probes_run` runs under 20 s
+- [ ] Given a local run on the Windows host after the story, when measured, then `agent_commits_never_hit_index_lock_while_probes_run` runs under 20 s
 
 #### US-020: crate race tests run fewer rounds after proving they still catch the race
 **Description:** As a maintainer, I want the paneflow-git, shell, pipe and listener race tests cut the same way so that their Windows cost falls without losing their races.
@@ -473,7 +475,7 @@ Iterations, fixtures, fixed waits, source scans and skips are cut where the code
 **Acceptance Criteria:**
 - [ ] Given the SLOW-OTHER rows HS112 to HS130 and IC132 to IC142, when the story is done, then at least 25 of their 30 rows are applied and each kept row is recorded
 - [ ] Given a refused-connection case that retries about 2 s on Windows (IC136, IC141), when rewritten, then it uses a local listener that accepts and drops
-- [ ] Given a shortened child lifetime, when the test runs under CI load, then its outcome deadline still has at least the margin of the original (a child that must outlive a check is still checked alive)
+- [ ] Given a shortened child lifetime, when the test runs inside a full local run, then its outcome deadline still has at least the margin of the original (a child that must outlive a check is still checked alive)
 
 #### US-029: slow src-app tests lose their slow children and long test deadlines
 **Description:** As a maintainer, I want the src-app tests of the SLOW-OTHER rows shortened the same way so that the unit and integration suites stop waiting on avoidable time.
@@ -495,7 +497,7 @@ Iterations, fixtures, fixed waits, source scans and skips are cut where the code
 **Acceptance Criteria:**
 - [ ] Given the SILENT-SKIP rows of the five worklists, when the story is done, then each test either carries `#[ignore = "<reason and the command that runs it>"]` or prints one line naming the missing tool before returning (D9)
 - [ ] Given a test that needs a real agent binary (HS109) or a language server (IC128, IC129), when handled, then it is ignored with the command that runs it on demand
-- [ ] Given a Linux runner without zsh or fish (IC127, HS108), when the test runs, then the CI log shows its skip line
+- [ ] Given a Linux environment without zsh or fish (IC127, HS108; WSL with both off `PATH`), when the test runs, then the nextest output shows its skip line
 - [ ] Given the tool is installed, when the test runs, then it asserts as before
 
 #### US-031: tests stop sharing process-global state
@@ -520,7 +522,7 @@ Iterations, fixtures, fixed waits, source scans and skips are cut where the code
 - [ ] Given the 16 pin modules declared under `app/layout_pins/`, when the story is done, then each of the 15 that `mod.rs:60` runs today gets its own parent `#[test]` running its child with the filter `app::layout_pins::<module>::` and `--test-threads=1`, as `team_tokens.rs:25` already does for the sixteenth
 - [ ] Given a shard whose child reports fewer passed pins than that module's `PINS` constant, when it runs, then it fails naming the module
 - [ ] Given a pin module added without a shard, when the suite runs, then a guard test fails naming it, by comparing the modules the child lists under `--list --ignored` with the shard list
-- [ ] Given the CI legs after the story, when measured, then no pin shard runs above 20 s on Linux
+- [ ] Given a local run in WSL after the story, when measured, then no pin shard runs above 20 s
 
 ---
 
@@ -528,7 +530,7 @@ Iterations, fixtures, fixed waits, source scans and skips are cut where the code
 
 Every production timing a test waits out in real time becomes a setting whose production default is today's value.
 
-**Definition of Done:** the 48 WAIT-CONST rows of the five worklists are applied or recorded as kept; no test sleeps through `CONTROL_IDLE_SLICE`, `FOLLOW_KEEPALIVE`, a launch budget, `SUBMIT_START_TIMEOUT`, `DEFAULT_ASK_WAIT`, `TICK` or `EXIT_GRACE` at its production value; on the first `main` run after the epic, the summed CI seconds of the WAIT-CONST tests are at most a quarter of their `durations.tsv` sum, recorded in this Changelog.
+**Definition of Done:** the 48 WAIT-CONST rows of the five worklists are applied or recorded as kept; no test sleeps through `CONTROL_IDLE_SLICE`, `FOLLOW_KEEPALIVE`, a launch budget, `SUBMIT_START_TIMEOUT`, `DEFAULT_ASK_WAIT`, `TICK` or `EXIT_GRACE` at its production value; in the full local run after the epic, the summed seconds of the WAIT-CONST tests are at most a quarter of their sum in the local baseline, on the Windows host and in WSL, recorded in this Changelog.
 
 #### US-033: host timings are a setting of SessionHost
 **Description:** As a maintainer, I want the host's deadlines, budgets and keepalives grouped in a `HostTimings` struct passed to `SessionHost::open` so that in-process tests run them at a tenth of their production value.
@@ -598,7 +600,7 @@ Every production timing a test waits out in real time becomes a setting whose pr
 
 The three stress gates and the behaviors only the in-process runtime tests are proven on `paneflow-host` sessions, then the runtime and its test-only code are removed.
 
-**Definition of Done:** `libghostty-linux.yml` and `qualify-libghostty-windows.ps1` run the host workloads; each of the 12 "Must port" rows of the "PTY runtime dependents" table of `worklist-terminal-diff.md` cites a test on the shipped path, except the stress gates (moved by US-038 to US-040) and the idle probes (TD-049, dropped under D7); `GhosttySession::start`, `run_runtime`, `ghostty_stress.rs` and the `portable-pty` dev-dependency of `paneflow-app` are gone; this Changelog records the summed CI durations of the first `main` run after the epic against Goal rows 1 and 2.
+**Definition of Done:** `libghostty-linux.yml` and `qualify-libghostty-windows.ps1` run the host workloads; each of the 12 "Must port" rows of the "PTY runtime dependents" table of `worklist-terminal-diff.md` cites a test on the shipped path, except the stress gates (moved by US-038 to US-040) and the idle probes (TD-049, dropped under D7); `GhosttySession::start`, `run_runtime`, `ghostty_stress.rs` and the `portable-pty` dev-dependency of `paneflow-app` are gone; this Changelog records the summed durations of the full local run after the epic against Goal rows 1 and 2.
 
 #### US-038: a spawn, resize and close leak gate on host sessions
 **Description:** As the release owner, I want the leak gate to cycle real host sessions so that a leak in the shipped terminal path fails qualification.
@@ -635,7 +637,7 @@ The three stress gates and the behaviors only the in-process runtime tests are p
 - [ ] Given `scripts/qualify-libghostty-windows.ps1`'s stress section, when the story is done, then it runs the three host workloads and reads their records for its checks
 - [ ] Given a host workload that fails, when the Windows script runs, then the script exits nonzero naming the workload
 - [ ] Given `bash scripts/check-workflows.sh`, when run, then every script the workflow cites exists
-- [ ] Given a pull request touching `native/libghostty/**`, when CI runs, then the leak workload passes (deferred to `/review-epic`)
+- [ ] Given the leak workload, when the commands `libghostty-linux.yml` runs are run in WSL and `qualify-libghostty-windows.ps1` on the Windows host, then it passes
 
 #### US-041: process behaviors only the in-process runtime proves are proven on the host
 **Description:** As a maintainer, I want the process-level "Must port" behaviors tested on `paneflow-host` so that removing the runtime loses no process contract.
@@ -773,7 +775,7 @@ Integration tests link once per crate, and the debug-info and optimization setti
 
 A command built in the repository runs only the tests whose executed lines a change touches, and falls back to wider sets wherever the map cannot answer.
 
-**Definition of Done:** `cargo run -p paneflow-test-select -- run` selects and runs tests on Linux and Windows from a map built by CI on `main`; all ten seeded breaks of US-054 are caught; the median selected share of US-054 is recorded against the 10 % goal; AGENTS.md tells agents when to use the selector and that CI keeps the full suite.
+**Definition of Done:** `cargo run -p paneflow-test-select -- run` selects and runs tests on Linux and Windows from a map built by the US-052 build (built locally for the proof); all ten seeded breaks of US-054 are caught; the median selected share of US-054 is recorded against the 10 % goal; AGENTS.md tells agents when to use the selector and that CI keeps the full suite.
 
 #### US-051: spike: per-test coverage through nextest on Linux and Windows
 **Description:** As the PRD owner, I want per-test coverage proven on both platforms before building the selector so that EP-007 rests on a method that works (A3).
@@ -784,7 +786,7 @@ A command built in the repository runs only the tests whose executed lines a cha
 **Acceptance Criteria:**
 - [ ] Given a nextest wrapper script that sets `LLVM_PROFILE_FILE` from `NEXTEST_BINARY_ID` and `NEXTEST_TEST_NAME`, when `cargo nextest run` runs an instrumented build (`-C instrument-coverage`) of two crates on Linux and on Windows MSVC, then each test writes its own profile file
 - [ ] Given those profiles, when `llvm-profdata` and `llvm-cov export` from the `llvm-tools` component process them, then a script lists for each test the files and line ranges it executed, and this Changelog records the JSON fields used
-- [ ] Given a full instrumented run on the CI Linux runner, when measured, then this Changelog records its duration, the raw profile volume and the reduced map size, and a run above 90 min or a map above 200 MB (A3) ends the spike with the method marked not viable
+- [ ] Given a full instrumented run in WSL Linux, the local stand-in for the US-052 job, when measured, then this Changelog records its duration, the raw profile volume and the reduced map size, and a run above 90 min or a map above 200 MB (A3) ends the spike with the method marked not viable
 - [ ] Given a nextest filterset of 2,000 `test(=name)` terms, when passed to `cargo nextest run`, then this Changelog records whether it runs and how the selector must pass large sets
 
 #### US-052: the coverage map is built nightly on main
@@ -798,6 +800,7 @@ A command built in the repository runs only the tests whose executed lines a cha
 - [ ] Given a scheduled workflow on `main` for `linux-x86_64` and `windows-x86_64`, when it runs, then it uploads the map as an artifact, and the workflow has a timeout, pins every action to a SHA and passes `scripts/check-workflows.sh` and zizmor
 - [ ] Given an instrumented test that fails during the map run, when the workflow ends, then the map still records the lines that test executed and the job reports the failure
 - [ ] Given a run that produces no map, when it ends, then the previous artifact stays the latest and the job is red
+- The workflow stays a deliverable, but its proof is local (Changelog 1.3): `scripts/check-workflows.sh` and zizmor on the workflow, its build commands run in WSL and on the Windows host, and the upload, failure and no-map behaviors read from the workflow; no criterion waits for a scheduled run.
 
 #### US-053: the selector picks and runs the affected tests
 **Description:** As an agent, I want `paneflow-test-select run` to run only the tests a change can affect so that my inner loop takes seconds for a local change.
