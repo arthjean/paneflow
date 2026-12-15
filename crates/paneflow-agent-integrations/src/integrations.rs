@@ -1014,6 +1014,18 @@ fn adopt_and_refresh_runtimes_at(
     mode: InstallMode,
     included: impl Fn(&Runtime) -> bool,
 ) -> Vec<(String, Result<(), String>)> {
+    adopt_and_refresh_detected_at(paths, binaries, mode, included, |paths, runtime| {
+        runtime.supports_current_platform() && runtime_detected_in(paths, runtime)
+    })
+}
+
+fn adopt_and_refresh_detected_at(
+    paths: &ConfigPaths,
+    binaries: &IntegrationBinaries,
+    mode: InstallMode,
+    included: impl Fn(&Runtime) -> bool,
+    detected: impl Fn(&ConfigPaths, &Runtime) -> bool,
+) -> Vec<(String, Result<(), String>)> {
     let launch_time_install = paths.launch_time_evidence
         && paths.launch_time_hooks_evidence().is_dir()
         && !paths.launch_time_adoption_record().exists();
@@ -1027,10 +1039,7 @@ fn adopt_and_refresh_runtimes_at(
             None
         } else if owned_hooks_present(paths, runtime) {
             Some(UNMARKED_HOOKS_ADOPTION)
-        } else if launch_time_install
-            && runtime.supports_current_platform()
-            && runtime_detected_in(paths, runtime)
-        {
+        } else if launch_time_install && detected(paths, runtime) {
             Some(LAUNCH_TIME_HOOKS_ADOPTION)
         } else {
             None
@@ -4295,7 +4304,15 @@ mod tests {
     fn a_launch_time_upgrade_never_adopts_a_skill_only_integration() {
         let (_directory, paths, binaries) = fixture();
         with_launch_time_install_evidence(&paths);
-        let results = adopt_and_refresh_installed_at(&paths, &binaries, InstallMode::default());
+        let fx = integration_runtime("fx").expect("fx runtime");
+        assert!(is_skill_only(fx));
+        let results = adopt_and_refresh_detected_at(
+            &paths,
+            &binaries,
+            InstallMode::default(),
+            |runtime| runtime.slug == "fx",
+            |_, _| true,
+        );
         assert!(results.iter().all(|(slug, _)| slug != "fx"), "{results:?}");
         assert!(!paths.marker("fx").exists());
     }

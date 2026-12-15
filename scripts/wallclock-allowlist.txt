@@ -45,7 +45,6 @@ crates/paneflow-textdiff/src/tests.rs ten_thousand_cjk_chars_compare_under_fifty
 crates/paneflow-textdiff/src/tests.rs ten_thousand_different_lines_compare_under_two_hundred_milliseconds 1
 crates/paneflow-textdiff/src/tracker.rs range_changed_over_a_thousand_blocks_stays_under_fifty_microseconds 1
 crates/paneflow-textdiff/src/tracker.rs refreshing_a_hundred_line_block_in_a_large_document_stays_under_five_milliseconds 1
-src-app/src/agent_launcher.rs installed_binary_reads_never_scan_on_the_caller_thread_once_warm 1
 src-app/src/app/diff_dock/code/view/mod.rs returning_focus_makes_the_caret_visible_immediately 1
 src-app/src/app/event_handlers/cwd_tracking.rs a_trip_out_of_the_repository_and_back_restores_the_workspace_state 1
 src-app/src/app/ipc_handler/mod.rs a_closed_request_channel_ends_the_loop_instead_of_spinning 1

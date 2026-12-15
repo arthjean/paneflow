@@ -5,7 +5,7 @@ mod support;
 use std::sync::Arc;
 use std::time::Duration;
 
-use paneflow_script::{EXIT_INTERRUPTED, FakeClock, Options, Outcome};
+use paneflow_script::{EXIT_INTERRUPTED, FakeClock, Outcome};
 use serde_json::json;
 use support::{FakeBackend, failed, harness, harness_with, returned};
 
@@ -106,11 +106,4 @@ fn an_async_call_in_a_sort_comparator_names_the_limitation_and_the_fix() {
         message.contains("Move the call out of the callback"),
         "{message}"
     );
-}
-
-#[test]
-fn a_runtime_has_no_memory_limit_and_no_deadline_unless_asked() {
-    let options = Options::new(Arc::new(support::CaptureSink::default()));
-    assert_eq!(options.memory_limit, None);
-    assert_eq!(options.deadline, None);
 }

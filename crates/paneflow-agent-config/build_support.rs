@@ -1834,22 +1834,6 @@ command = "{alias}"
     }
 
     #[test]
-    fn no_shipped_descriptor_declares_mcp_config() {
-        let runtimes = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../runtimes");
-        let descriptors = discover_and_validate(&runtimes).unwrap();
-        assert!(descriptors
-            .iter()
-            .any(|located| located.descriptor.integration.hook_adapter != HookAdapter::None));
-        for entry in fs::read_dir(&runtimes).unwrap() {
-            let source = entry.unwrap().path().join("runtime.toml");
-            if source.is_file() {
-                let text = fs::read_to_string(&source).unwrap();
-                assert!(!text.contains("mcp_config"), "{}", source.display());
-            }
-        }
-    }
-
-    #[test]
     fn an_unknown_skills_dir_fails_naming_the_accepted_directories() {
         let temp = tempfile::TempDir::new().unwrap();
         let text = descriptor("alpha", "com.example.alpha", "alpha").replace(

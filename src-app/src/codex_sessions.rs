@@ -183,12 +183,13 @@ mod tests {
         write_manifest(
             home.path(),
             serde_json::json!({
+                "hook_event_name": "ai.stop",
                 "tool": "claude-code",
-                "state": "idle",
-                "source": "hook",
-                "provider_session_id": "session",
-                "updated_at_ms": 42,
-                "stale": false
+                "tool_name": "Implement the runtime system",
+                "runtime_generation": 1,
+                "provider_session_id": "019dc9ea-38d7-7372-9cc4-253ce944d41b",
+                "transcript_path": "C:\\Users\\Arthur\\.claude\\projects\\session.jsonl",
+                "received_at_ms": 42
             }),
         );
         assert!(

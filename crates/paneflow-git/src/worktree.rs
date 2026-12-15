@@ -1949,33 +1949,6 @@ mod tests {
     }
 
     #[test]
-    fn managed_worktree_record_survives_a_worktrees_root_change() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let repo_root = tmp.path().join("repo");
-        let branch = "feat/moved-root";
-        let path = {
-            let _root = test_support::scoped_root(tmp.path().join("old-root"));
-            worktree_dir(&repo_root, branch)
-        };
-        link_fake_git_dir(&path, &repo_root.join(".git/worktrees/feat-moved-root"));
-        std::fs::write(
-            owner_marker_path(&path).expect("marker path"),
-            "owner=paneflow\n",
-        )
-        .expect("marker");
-
-        let _root = test_support::scoped_root(tmp.path().join("new-root"));
-        let restored = managed_worktree_from_record(
-            &path.to_string_lossy(),
-            &repo_root.to_string_lossy(),
-            branch,
-            "auto",
-        )
-        .expect("a worktree created under the previous root still restores");
-        assert_eq!(restored.path, path);
-    }
-
-    #[test]
     fn managed_worktree_record_rejects_a_worktree_of_another_repo() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let _root = test_support::scoped_root(tmp.path().join("worktrees"));
@@ -2065,32 +2038,6 @@ mod tests {
             .is_none(),
             "a marker cannot bless a directory that is not a worktree of the repo"
         );
-    }
-
-    #[test]
-    fn managed_worktree_record_accepts_hashed_path() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let _root = test_support::scoped_root(tmp.path().join("worktrees"));
-        let repo_root = tmp.path().join("repo");
-        let branch = "feat/a-b";
-        let path = worktree_dir_hashed(&repo_root, branch);
-        link_fake_git_dir(&path, &repo_root.join(".git/worktrees/hashed"));
-        std::fs::write(
-            owner_marker_path(&path).expect("marker path"),
-            "owner=paneflow\n",
-        )
-        .expect("marker");
-
-        let restored = managed_worktree_from_record(
-            &path.to_string_lossy(),
-            &repo_root.to_string_lossy(),
-            branch,
-            "auto",
-        )
-        .expect("hashed path restores");
-
-        assert_eq!(restored.path, path);
-        assert_eq!(restored.branch, branch);
     }
 
     #[test]

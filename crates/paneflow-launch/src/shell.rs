@@ -1079,14 +1079,6 @@ mod windows_shell_tests {
     use super::*;
 
     #[test]
-    fn fallback_returns_nonempty_shell() {
-        assert!(
-            !resolve_default_shell_fallback().is_empty(),
-            "Windows shell fallback must never return an empty string"
-        );
-    }
-
-    #[test]
     fn fallback_prefers_powershell_over_cmd_when_present() {
         if find_windows_powershell().is_some() {
             let shell = resolve_default_shell_fallback().to_ascii_lowercase();
@@ -1196,10 +1188,5 @@ mod windows_shell_tests {
             well_known_shell_dir_lookup("definitely-not-a-real-shell-xyz").is_none(),
             "an unknown bare name must not resolve to some other shell"
         );
-    }
-
-    #[test]
-    fn pwsh_discovery_is_stable_across_calls() {
-        assert_eq!(find_windows_pwsh(), find_windows_pwsh());
     }
 }

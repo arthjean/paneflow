@@ -490,7 +490,7 @@ mod tests {
     #[test]
     fn an_fx_failure_lists_no_session() {
         let fake = fake_fx(
-            r#"{"kind":"sessions","error":"the session store is locked","code":"SessionStoreBusy"}"#,
+            r#"{"kind":"sessions","error":"the session store is locked","code":"SessionStoreBusy","count":1,"sessions":[{"id":"Ab3dEf6hIj9k","title":"kept","updated_at_ms":1}]}"#,
             1,
         );
         let program = fake.program.to_string_lossy().into_owned();

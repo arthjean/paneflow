@@ -9,6 +9,9 @@ use crate::event::HookEvent;
 pub(crate) const ANSWER_ARG: &str = "answer";
 pub(crate) const RESOLVE_METHOD: &str = "agent_prompt.resolve";
 pub(crate) const RESOLVE_DEADLINE: Duration = Duration::from_secs(330);
+
+const _: () = assert!(RESOLVE_DEADLINE.as_secs() > 300 && RESOLVE_DEADLINE.as_secs() < 600);
+
 const ASK_USER_QUESTION: &str = "AskUserQuestion";
 
 pub(crate) fn resolve_event(event: HookEvent, payload: &Value) -> Option<&'static str> {
@@ -119,12 +122,6 @@ mod tests {
             None
         );
         assert_eq!(resolve_event(HookEvent::Stop, &ask), None);
-    }
-
-    #[test]
-    fn the_helper_waits_past_the_workers_300_seconds_and_inside_the_600_second_hook_timeout() {
-        assert!(RESOLVE_DEADLINE > Duration::from_secs(300));
-        assert!(RESOLVE_DEADLINE < Duration::from_secs(600));
     }
 
     #[test]

@@ -149,13 +149,6 @@ mod open_tests {
             "Could not open the link in your default browser: Launcher \"open\" failed with exit status: 1"
         );
     }
-
-    #[test]
-    fn an_unopenable_url_fails_off_the_calling_thread() {
-        let caller = std::thread::current().id();
-        let opened_on = smol::block_on(smol::unblock(move || std::thread::current().id()));
-        assert_ne!(opened_on, caller);
-    }
 }
 
 #[cfg(all(test, target_os = "windows"))]

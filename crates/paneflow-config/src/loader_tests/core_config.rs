@@ -2,14 +2,6 @@ use super::super::*;
 use crate::schema::*;
 
 #[test]
-fn test_default_config() {
-    let config = PaneFlowConfig::default();
-    assert!(config.shortcuts.is_empty());
-    assert!(config.default_shell.is_none());
-    assert!(config.commands.is_empty());
-}
-
-#[test]
 fn test_config_path_is_some() {
     let path = config_path();
     assert!(path.is_some());

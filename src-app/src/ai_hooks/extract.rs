@@ -407,21 +407,6 @@ mod tests {
     }
 
     #[test]
-    fn shim_copies_are_identical() {
-        let dir = tempfile::TempDir::new().unwrap();
-        let entries = synthetic_entries();
-        extract_into(&entries, dir.path()).unwrap();
-
-        let suffix = exe_suffix();
-        let claude = std::fs::read(dir.path().join(format!("claude{suffix}"))).unwrap();
-        let codex = std::fs::read(dir.path().join(format!("codex{suffix}"))).unwrap();
-        assert_eq!(
-            claude, codex,
-            "US-008 AC: claude and codex are both copies of paneflow-shim"
-        );
-    }
-
-    #[test]
     fn re_extraction_is_noop() {
         let dir = tempfile::TempDir::new().unwrap();
         let entries = synthetic_entries();

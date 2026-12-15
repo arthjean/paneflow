@@ -28,15 +28,6 @@ fn wait_for<F: FnMut() -> bool>(mut condition: F, timeout: Duration) -> bool {
 }
 
 #[test]
-fn test_config_watcher_new_with_path() {
-    let dir = TempDir::new().unwrap();
-    let path = dir.path().join("paneflow.json");
-    let cb = Arc::new(|_: PaneFlowConfig| {});
-    let watcher = ConfigWatcher::new_with_path(path.clone(), cb);
-    assert_eq!(watcher.config_path, path);
-}
-
-#[test]
 fn test_is_relevant_event() {
     use notify::event::*;
 

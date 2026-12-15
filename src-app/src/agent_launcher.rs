@@ -692,16 +692,18 @@ mod tests {
     fn installed_binary_reads_never_scan_on_the_caller_thread_once_warm() {
         super::prime_installed_binary_cache(std::collections::HashSet::from(["claude"]));
         assert!(!super::installed_binary_scan_pending());
-        let started = std::time::Instant::now();
-        for _ in 0..1_000 {
+        let primed_at = super::lock_installed_binary_cache().checked_at;
+        for _ in 0..100 {
             assert!(super::installed_binaries_contains("claude"));
             assert!(!super::installed_binaries_contains(
                 "paneflow-no-such-agent-binary"
             ));
         }
-        assert!(
-            started.elapsed() < std::time::Duration::from_secs(2),
-            "warm reads must not walk PATH"
+        let cache = super::lock_installed_binary_cache();
+        assert!(!cache.refreshing, "a warm read must not start a scan");
+        assert_eq!(
+            cache.checked_at, primed_at,
+            "a warm read must not walk PATH"
         );
     }
 
@@ -873,18 +875,6 @@ mod tests {
     }
 
     #[test]
-    fn icon_paths_are_embedded_assets() {
-        for agent in TerminalAgent::all() {
-            let p = agent.icon_path();
-            assert!(
-                p.starts_with("icons/") || p.starts_with("agents/"),
-                "{} icon path `{p}` is not under an embedded asset root",
-                agent.display_name()
-            );
-        }
-    }
-
-    #[test]
     fn tab_badges_follow_the_agent_tile_set() {
         assert_eq!(TerminalAgent::Pi.badge_icon(true), None);
         assert_eq!(TerminalAgent::Codex.accent(), None);
@@ -913,8 +903,17 @@ mod tests {
     }
 
     #[test]
-    fn every_badge_icon_is_an_embedded_svg() {
+    fn every_icon_and_badge_icon_is_an_embedded_svg() {
         for agent in TerminalAgent::all() {
+            let icon = agent.icon_path();
+            let asset = crate::assets::Assets::get(icon).unwrap_or_else(|| {
+                panic!("{} icon `{icon}` is not embedded", agent.display_name())
+            });
+            assert!(
+                asset.data.starts_with(b"<svg"),
+                "{} icon `{icon}` is not an SVG",
+                agent.display_name()
+            );
             for light in [true, false] {
                 let Some(path) = agent.badge_icon(light) else {
                     continue;

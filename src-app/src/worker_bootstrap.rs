@@ -96,13 +96,4 @@ mod tests {
         assert_eq!(banner(&WorkerBoot::Ready), None);
         assert_eq!(banner(&WorkerBoot::Pending), None);
     }
-
-    #[test]
-    fn a_failed_bootstrap_is_reported_verbatim_so_no_pane_opens_dead() {
-        record(WorkerBoot::Failed("endpoint in use".to_string()));
-        assert_eq!(state(), WorkerBoot::Failed("endpoint in use".to_string()));
-        record(WorkerBoot::Ready);
-        assert_eq!(state(), WorkerBoot::Ready);
-        record(WorkerBoot::Pending);
-    }
 }

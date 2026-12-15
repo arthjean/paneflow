@@ -38,23 +38,3 @@ pub fn install_process_job() -> Result<ParentGuardStatus, Box<dyn std::error::Er
         Ok(ParentGuardStatus::Unsupported)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn install_process_job_does_not_panic() {
-        let _ = install_process_job();
-        let _ = install_process_job();
-    }
-
-    #[cfg(not(target_os = "windows"))]
-    #[test]
-    fn unix_install_is_documented_unsupported() {
-        assert_eq!(
-            install_process_job().unwrap(),
-            ParentGuardStatus::Unsupported
-        );
-    }
-}

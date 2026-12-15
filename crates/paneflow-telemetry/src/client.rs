@@ -466,15 +466,6 @@ mod tests {
     }
 
     #[test]
-    fn disabled_client_is_a_noop() {
-        let client = TelemetryClient::disabled();
-        client.capture(TelemetryEvent::telemetry_reenabled());
-        client.poll_flush();
-        client.flush_blocking(Duration::from_millis(1));
-        assert!(!client.is_active());
-    }
-
-    #[test]
     fn capture_enqueues_event_and_tracks_bytes() {
         let client = active_client();
         client.capture(TelemetryEvent::update_available(

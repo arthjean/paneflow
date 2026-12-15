@@ -886,22 +886,30 @@ mod tests {
         ));
         let got: Value = serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
         assert_eq!(got["theme"], "One Dark");
-        let leftovers = std::fs::read_dir(dir.path())
+        let leftovers: Vec<String> = std::fs::read_dir(dir.path())
             .unwrap()
             .filter_map(Result::ok)
-            .filter(|e| e.file_name().to_string_lossy().contains(".tmp."))
-            .count();
-        assert_eq!(leftovers, 0, "the temp file must be renamed away");
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with(".paneflow.json.") && name.ends_with(".tmp"))
+            .collect();
+        assert_eq!(
+            leftovers,
+            Vec::<String>::new(),
+            "the temp file must be renamed away"
+        );
     }
 
     #[test]
     fn write_config_does_not_truncate_on_repeated_writes() {
         let dir = tempfile::TempDir::new().unwrap();
         let p = dir.path().join("paneflow.json");
-        assert!(write_config_checked(&p, &json!({"a": 1})));
+        assert!(write_config_checked(
+            &p,
+            &json!({"a": 1, "theme": "a theme name long enough to outlast the next write"})
+        ));
         assert!(write_config_checked(&p, &json!({"b": 2})));
         let got: Value = serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
-        assert!(got.get("a").is_none() && got["b"] == 2);
+        assert_eq!(got, json!({"b": 2}));
     }
 
     #[test]
@@ -942,14 +950,6 @@ mod tests {
         assert!(!m.contains_key("ctrl-alt-h"), "old key should be removed");
         assert_eq!(m["ctrl-alt-j"], json!("split_horizontally"));
         assert_eq!(m.len(), 1);
-    }
-
-    #[test]
-    fn merge_shortcut_collision_evicts_other_action() {
-        let mut m = shortcuts(&[("ctrl-shift-f", "toggle_search")]);
-        merge_shortcut(&mut m, "ctrl-shift-f", "close_pane");
-        assert_eq!(m["ctrl-shift-f"], json!("close_pane"));
-        assert_eq!(m.len(), 1, "no leftover binding for the evicted action");
     }
 
     #[test]

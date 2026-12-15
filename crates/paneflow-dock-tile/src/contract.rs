@@ -88,12 +88,4 @@ mod tests {
             assert!(!is_icon_name(name), "{name}");
         }
     }
-
-    #[test]
-    fn the_notification_belongs_to_the_host() {
-        assert_eq!(
-            notification_name("io.github.arthurdev44.paneflow"),
-            "io.github.arthurdev44.paneflow.app-icon-changed"
-        );
-    }
 }

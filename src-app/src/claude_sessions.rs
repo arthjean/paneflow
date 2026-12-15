@@ -630,17 +630,6 @@ mod tests {
     }
 
     #[test]
-    fn read_session_meta_truncates_oversize_lines() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("oversize.jsonl");
-        let big = "x".repeat(1024 * 1024);
-        std::fs::write(&path, &big).expect("write fixture");
-        let meta = std::fs::metadata(&path).expect("metadata");
-        assert_eq!(meta.len(), 1024 * 1024);
-        assert!(read_session_meta(claude(), &path).is_none());
-    }
-
-    #[test]
     fn read_session_meta_returns_none_when_no_cwd_envelope_in_header() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("no-cwd.jsonl");
@@ -796,10 +785,14 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("oversized.jsonl");
         let line = format!(
-            r#"{{"cwd":"/tmp/proj","p":"{}"#,
+            r#"{{"sessionId":"550e8400-e29b-41d4-a716-446655440000","cwd":"/tmp/proj","p":"{}"}}"#,
             "x".repeat(MAX_LINE_BYTES as usize + 2000)
         );
-        std::fs::write(&path, &line).expect("write");
+        assert!(
+            serde_json::from_str::<serde_json::Value>(&line).is_ok(),
+            "the oversized line is a complete envelope"
+        );
+        std::fs::write(&path, format!("{line}\n")).expect("write");
         assert!(
             read_session_meta(claude(), &path).is_none(),
             "an oversized line must be skipped, not parsed"
