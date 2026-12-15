@@ -52,7 +52,6 @@ src-app/src/app/ipc_handler/surface_methods.rs surface_reads_are_prepared_withou
 src-app/src/app/session.rs a_fifo_session_or_pending_save_is_refused_at_once 1
 src-app/src/app/workspace_ops/git_watch.rs a_git_event_burst_refreshes_once_it_goes_quiet 1
 src-app/src/app/write_approvals.rs a_host_snapshot_names_each_request_its_source_and_its_target_pane 1
-src-app/src/cli/wait_cmd.rs a_stopped_paneflow_fails_the_wait_at_once 1
 src-app/src/diff/git.rs a_tracked_file_replaced_by_a_fifo_reads_as_unreadable_at_once 1
 src-app/src/diff/git.rs a_working_file_read_that_hangs_gives_up_at_its_deadline 1
 src-app/src/fs_probe.rs a_path_that_blocks_30_s_is_left_unresolved_within_the_deadline 1

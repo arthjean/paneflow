@@ -1006,6 +1006,9 @@ mod tests {
                 assert!(is_cli_verb(Some(name)), "`{name}` is not routed to the CLI");
             }
         }
+        assert!(!is_cli_verb(Some("mcp")));
+        assert!(!is_cli_verb(Some("--version")));
+        assert!(!is_cli_verb(None));
     }
 
     #[test]
@@ -1061,21 +1064,7 @@ mod tests {
     }
 
     #[test]
-    fn is_cli_verb_matches_known_verbs() {
-        assert!(is_cli_verb(Some("ls")));
-        assert!(is_cli_verb(Some("send")));
-        assert!(is_cli_verb(Some("focus")));
-        assert!(is_cli_verb(Some("key")));
-        assert!(!is_cli_verb(Some("mcp")));
-        assert!(!is_cli_verb(Some("--version")));
-        assert!(!is_cli_verb(None));
-    }
-
-    #[test]
     fn mcp_tool_names_alias_to_their_verbs() {
-        assert!(is_cli_verb(Some("search_pane")));
-        assert!(is_cli_verb(Some("read_pane")));
-        assert!(is_cli_verb(Some("list_panes")));
         let cli = Cli::try_parse_from(["paneflow", "search_pane", "backend", "needle"])
             .expect("parse search_pane");
         assert!(matches!(cli.command, Some(Commands::Search { .. })));

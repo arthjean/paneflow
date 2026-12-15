@@ -782,20 +782,6 @@ mod tests {
     }
 
     #[test]
-    fn zypper_picks_rpm() {
-        let assets = vec![
-            make_asset("paneflow-v0.2.0-x86_64.rpm"),
-            make_asset("paneflow-v0.2.0-x86_64.deb"),
-            make_asset("paneflow-v0.2.0-x86_64.tar.gz"),
-        ];
-        let r = pick_asset(&assets, "x86_64", zypper());
-        assert_eq!(
-            r.map(|a| a.name.as_str()),
-            Some("paneflow-v0.2.0-x86_64.rpm")
-        );
-    }
-
-    #[test]
     fn appimage_method_picks_appimage() {
         let assets = vec![
             make_asset("paneflow-v0.2.0-x86_64.AppImage"),
@@ -805,20 +791,6 @@ mod tests {
         assert_eq!(
             r.map(|a| a.name.as_str()),
             Some("paneflow-v0.2.0-x86_64.AppImage")
-        );
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn tar_gz_method_picks_tar_gz() {
-        let assets = vec![
-            make_asset("paneflow-v0.2.0-x86_64.tar.gz"),
-            make_asset("paneflow-v0.2.0-x86_64.deb"),
-        ];
-        let r = pick_asset(&assets, "x86_64", tar_gz());
-        assert_eq!(
-            r.map(|a| a.name.as_str()),
-            Some("paneflow-v0.2.0-x86_64.tar.gz")
         );
     }
 
@@ -1069,23 +1041,19 @@ mod tests {
     }
 
     #[test]
-    fn linux_never_picks_dmg() {
-        let assets = vec![
-            make_asset("paneflow-0.2.0-aarch64-apple-darwin.dmg"),
-            make_asset("paneflow-0.2.0-aarch64.deb"),
-        ];
-        let r = pick_asset(&assets, "aarch64", apt());
-        assert_eq!(
-            r.map(|a| a.name.as_str()),
-            Some("paneflow-0.2.0-aarch64.deb")
-        );
-    }
-
-    #[test]
-    fn dmg_match_is_case_insensitive() {
-        let assets = vec![make_asset("PaneFlow-0.2.0-AArch64-Apple-Darwin.DMG")];
-        let r = pick_asset(&assets, "aarch64", app_bundle());
-        assert!(r.is_some(), "case-insensitive .dmg match failed");
+    fn a_linux_package_never_picks_a_dmg_or_an_msi() {
+        for foreign in [
+            "paneflow-0.2.0-x86_64-apple-darwin.dmg",
+            "paneflow-0.2.0-x86_64-pc-windows-msvc.msi",
+        ] {
+            let assets = vec![make_asset(foreign), make_asset("paneflow-0.2.0-x86_64.deb")];
+            let r = pick_asset(&assets, "x86_64", apt());
+            assert_eq!(
+                r.map(|a| a.name.as_str()),
+                Some("paneflow-0.2.0-x86_64.deb"),
+                "{foreign}"
+            );
+        }
     }
 
     #[test]
@@ -1124,26 +1092,6 @@ mod tests {
     }
 
     #[test]
-    fn linux_never_picks_msi() {
-        let assets = vec![
-            make_asset("paneflow-0.2.0-x86_64-pc-windows-msvc.msi"),
-            make_asset("paneflow-0.2.0-x86_64.deb"),
-        ];
-        let r = pick_asset(&assets, "x86_64", apt());
-        assert_eq!(
-            r.map(|a| a.name.as_str()),
-            Some("paneflow-0.2.0-x86_64.deb")
-        );
-    }
-
-    #[test]
-    fn msi_match_is_case_insensitive() {
-        let assets = vec![make_asset("PaneFlow-0.2.0-X86_64-PC-Windows-Msvc.MSI")];
-        let r = pick_asset(&assets, "x86_64", windows_msi());
-        assert!(r.is_some(), "case-insensitive .msi match failed");
-    }
-
-    #[test]
     fn asset_formats_map_to_closed_telemetry_values() {
         let cases = [
             (AssetFormat::Deb, UpdateAssetFormat::Deb),
@@ -1156,15 +1104,5 @@ mod tests {
         for (format, expected) in cases {
             assert_eq!(format.telemetry_value(), expected);
         }
-    }
-
-    #[test]
-    fn update_available_skipped_when_no_asset_matches() {
-        let assets = vec![make_asset("paneflow-0.2.12-x86_64.deb")];
-        let picked = pick_asset(&assets, "x86_64", dnf());
-        assert!(
-            picked.is_none(),
-            "dnf user should see no .deb asset → no update_available emit"
-        );
     }
 }

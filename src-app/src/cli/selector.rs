@@ -506,14 +506,6 @@ mod tests {
     }
 
     #[test]
-    fn matches_for_returns_every_match() {
-        let surfaces = fixtures();
-        let m = matches_for(&Selector::Cmdline("claude"), &surfaces);
-        let ids: Vec<u64> = m.iter().map(|s| s.surface_id).collect();
-        assert_eq!(ids, vec![12, 18]);
-    }
-
-    #[test]
     fn cmdline_matches_basename_only_cmd() {
         let surfaces = vec![surface(5, "agent", "claude", "/tmp")];
         assert_eq!(

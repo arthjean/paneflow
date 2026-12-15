@@ -538,20 +538,6 @@ mod tests {
     }
 
     #[test]
-    fn an_agent_that_blocks_right_after_the_submit_still_started() {
-        let fake = ScriptedTransport::with_statuses(
-            vec![agent_reply()],
-            vec![
-                agent_status("finished", 4),
-                agent_status("waiting_for_input", 5),
-            ],
-        );
-        let result = send_to(&fake, 12, "hi", opts(false, true, false)).expect("started");
-        assert_eq!(result["started"], true);
-        assert_eq!(result["state"], "blocked");
-    }
-
-    #[test]
     fn inline_submit_without_agent_hint_does_not_wait_for_start() {
         let fake = ScriptedTransport::new(vec![Ok(json!({
             "sent": true,

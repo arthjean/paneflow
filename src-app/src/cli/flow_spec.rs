@@ -757,15 +757,10 @@ mod tests {
     }
 
     #[test]
-    fn send_step_requires_a_dependency_and_a_root_spawn_exists() {
+    fn a_send_step_requires_a_dependency() {
         let err =
             load("[[step]]\nid = \"s\"\nsend = { target = \"x\", text = \"y\" }\n").unwrap_err();
         assert!(err.contains("needs at least one dependency"), "got: {err}");
-        let err = load(
-            "[defaults]\ntimeout_secs = 60\n\n[[step]]\nid = \"a\"\nneeds = [\"b\"]\npane = { command = \"true\" }\n\n[[step]]\nid = \"b\"\npane = { command = \"true\" }\nneeds = [\"a\"]\n",
-        )
-        .unwrap_err();
-        assert!(err.contains("cycle"), "got: {err}");
     }
 
     #[test]

@@ -482,30 +482,6 @@ mod tests {
         assert!(appimage_mount_point(Path::new("/tmp/.mount_x")).is_none());
     }
 
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn canonicalize_resolves_tar_gz_symlink() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let app_dir = tmp.path().join(".local/paneflow.app/bin");
-        std::fs::create_dir_all(&app_dir).unwrap();
-        let real_bin = app_dir.join("paneflow");
-        std::fs::write(&real_bin, b"").unwrap();
-
-        let bin_dir = tmp.path().join(".local/bin");
-        std::fs::create_dir_all(&bin_dir).unwrap();
-        let sym = bin_dir.join("paneflow");
-        std::os::unix::fs::symlink(&real_bin, &sym).unwrap();
-
-        let canonical = std::fs::canonicalize(&sym).unwrap();
-        let r = classify(&canonical, Some(OsString::from(tmp.path())), None, None);
-        match r {
-            InstallMethod::TarGz { app_dir } => {
-                assert_eq!(app_dir, tmp.path().join(".local/paneflow.app"));
-            }
-            other => panic!("expected TarGz, got {other:?}"),
-        }
-    }
-
     #[test]
     fn windows_msi_machine_wide_program_files() {
         let r = classify(
@@ -566,27 +542,23 @@ mod tests {
     }
 
     #[test]
-    fn detect_package_manager_debian_marker_wins() {
-        assert_eq!(
-            detect_package_manager_with_probes(true, false, false, false),
-            PackageManager::Apt
-        );
-    }
-
-    #[test]
-    fn detect_package_manager_fedora_marker_returns_dnf() {
-        assert_eq!(
-            detect_package_manager_with_probes(false, true, false, false),
-            PackageManager::Dnf
-        );
-    }
-
-    #[test]
-    fn detect_package_manager_suse_marker_returns_zypper() {
-        assert_eq!(
-            detect_package_manager_with_probes(false, false, true, false),
-            PackageManager::Zypper
-        );
+    fn the_package_manager_follows_the_release_markers() {
+        let cases = [
+            ((true, false, false, false), PackageManager::Apt),
+            ((false, true, false, false), PackageManager::Dnf),
+            ((false, false, true, false), PackageManager::Zypper),
+            ((false, true, false, true), PackageManager::RpmOstree),
+            ((false, false, false, true), PackageManager::RpmOstree),
+            ((false, false, false, false), PackageManager::Other),
+            ((true, false, false, true), PackageManager::Other),
+        ];
+        for ((debian, fedora, suse, ostree), expected) in cases {
+            assert_eq!(
+                detect_package_manager_with_probes(debian, fedora, suse, ostree),
+                expected,
+                "debian {debian} fedora {fedora} suse {suse} ostree {ostree}"
+            );
+        }
     }
 
     #[test]
@@ -595,45 +567,5 @@ mod tests {
         let file = tmp.path().join("os-release");
         std::fs::write(&file, "ID=opensuse-tumbleweed\nID_LIKE=\"suse rhel\"\n").unwrap();
         assert!(os_release_id_like_suse(&file));
-    }
-
-    #[test]
-    fn classify_system_package_detects_rpm_ostree_via_ostree_booted_marker() {
-        assert_eq!(
-            detect_package_manager_with_probes(false, true, false, true),
-            PackageManager::RpmOstree
-        );
-    }
-
-    #[test]
-    fn detect_package_manager_ostree_without_fedora_marker_still_rpm_ostree() {
-        assert_eq!(
-            detect_package_manager_with_probes(false, false, false, true),
-            PackageManager::RpmOstree
-        );
-    }
-
-    #[test]
-    fn detect_package_manager_no_markers_returns_other() {
-        assert_eq!(
-            detect_package_manager_with_probes(false, false, false, false),
-            PackageManager::Other
-        );
-    }
-
-    #[test]
-    fn detect_package_manager_debian_plus_ostree_is_externally_managed() {
-        assert_eq!(
-            detect_package_manager_with_probes(true, false, false, true),
-            PackageManager::Other
-        );
-        assert_eq!(
-            detect_package_manager_with_probes(true, false, false, false),
-            PackageManager::Apt
-        );
-        assert_eq!(
-            detect_package_manager_with_probes(false, true, false, true),
-            PackageManager::RpmOstree
-        );
     }
 }

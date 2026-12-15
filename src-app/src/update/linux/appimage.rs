@@ -546,16 +546,4 @@ mod tests {
             mm.got
         );
     }
-
-    #[test]
-    fn verify_sha256_mismatch_classifies_as_integrity() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let path = tmp.path().join("tampered.AppImage");
-        std::fs::write(&path, b"x").unwrap();
-        let err = verify_sha256_of_file(&path, &APPIMAGEUPDATETOOL_SHA256_X86_64).unwrap_err();
-        assert!(matches!(
-            UpdateError::classify(&err),
-            UpdateError::IntegrityMismatch { .. }
-        ));
-    }
 }

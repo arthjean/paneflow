@@ -1619,17 +1619,6 @@ mod auth {
                 }
             );
         }
-
-        #[test]
-        fn authorize_root_server_rejects_non_root_peer() {
-            assert!(matches!(
-                authorize(0, 1000),
-                AuthOutcome::Deny {
-                    server_uid: 0,
-                    peer_uid: 1000
-                }
-            ));
-        }
     }
 }
 

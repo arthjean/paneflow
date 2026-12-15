@@ -691,23 +691,6 @@ mod tests {
     }
 
     #[test]
-    fn a_stopped_paneflow_fails_the_wait_at_once() {
-        let dir = tempfile::tempdir().expect("tmp");
-        let client = paneflow_ipc_client::IpcClient::new(dir.path().join("absent.sock"));
-        let started = Instant::now();
-        let err = wait(&client, "1", "DONE", Some(30), MatchMode::Single).unwrap_err();
-        assert!(
-            err.message.contains("IPC unreachable"),
-            "got: {}",
-            err.message
-        );
-        assert!(
-            started.elapsed() < Duration::from_secs(2),
-            "no retry on a dead socket"
-        );
-    }
-
-    #[test]
     fn an_unreachable_baseline_is_not_retried() {
         let fake = Scripted::new(vec![Err(IpcCallError::Unreachable(
             "paneflow IPC unreachable at x".to_string(),

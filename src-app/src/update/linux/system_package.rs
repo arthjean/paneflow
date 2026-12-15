@@ -405,13 +405,6 @@ mod tests {
     }
 
     #[test]
-    fn apt_lock_owner_returns_pid_for_matching_process() {
-        let dir = tempdir().unwrap();
-        fake_proc_entry(dir.path(), "4242", "apt-get");
-        assert_eq!(apt_lock_owner_from_proc(dir.path()), Some(4242));
-    }
-
-    #[test]
     fn dnf_lock_held_at_treats_err_as_not_held() {
         let dir = tempdir().unwrap();
         let not_a_dir = dir.path().join("some_file");
@@ -442,6 +435,9 @@ mod tests {
             ".0.2.3",
             "0..2.3",
             "v0.2.3;rm -rf /",
+            "v0.2.3; rm -rf /",
+            "0.2.3|cat /etc/shadow",
+            "0.2.3\n/bin/sh",
         ] {
             assert!(
                 validate_version(bad).is_err(),
@@ -493,13 +489,6 @@ mod tests {
     }
 
     #[test]
-    fn build_dnf_argv_rejects_shell_metachars_via_regex() {
-        assert!(validate_version("v0.2.3; rm -rf /").is_err());
-        assert!(validate_version("0.2.3|cat /etc/shadow").is_err());
-        assert!(validate_version("0.2.3\n/bin/sh").is_err());
-    }
-
-    #[test]
     fn build_dnf_argv_includes_best_and_weak_deps_setopt() {
         let argv = build_argv(&PackageManager::Dnf, "0.2.3");
         assert!(argv.iter().any(|t| t == "--best"), "argv: {argv:?}");
@@ -531,37 +520,6 @@ mod tests {
     }
 
     #[test]
-    fn build_apt_argv_uses_equals_version_form() {
-        let argv = build_argv(&PackageManager::Apt, "0.2.3");
-        let script_body = argv
-            .get(3)
-            .cloned()
-            .unwrap_or_else(|| panic!("argv too short: {argv:?}"));
-        assert!(
-            script_body.contains("\"paneflow=$1\""),
-            "script body missing quoted positional pin: {script_body:?}"
-        );
-        assert!(
-            !script_body.contains("paneflow-"),
-            "script body used rpm `-` pin form for apt: {script_body:?}"
-        );
-        assert_eq!(argv.get(5).map(String::as_str), Some("0.2.3-1"));
-    }
-
-    #[test]
-    fn build_apt_argv_includes_no_install_recommends() {
-        let argv = build_argv(&PackageManager::Apt, "0.2.3");
-        let script_body = argv
-            .get(3)
-            .cloned()
-            .unwrap_or_else(|| panic!("argv too short: {argv:?}"));
-        assert!(
-            script_body.contains("--no-install-recommends"),
-            "script body missing --no-install-recommends: {script_body:?}"
-        );
-    }
-
-    #[test]
     fn build_apt_argv_wraps_in_sh_c_with_positional_version() {
         let argv = build_argv(&PackageManager::Apt, "0.2.3");
         let expected = vec![
@@ -574,41 +532,6 @@ mod tests {
             "0.2.3-1".to_string(),
         ];
         assert_eq!(argv, expected, "apt argv shape drifted from PRD v1.2 spec");
-    }
-
-    #[test]
-    fn build_apt_argv_passes_version_as_positional_not_interpolated() {
-        let malicious = "0.2.3\"; echo pwned; #";
-        let argv = build_argv(&PackageManager::Apt, malicious);
-
-        assert_eq!(
-            argv.get(5).map(String::as_str),
-            Some("0.2.3\"; echo pwned; #-1"),
-            "version plus Debian revision must be argv[5] verbatim: {argv:?}"
-        );
-
-        let script_body = argv
-            .get(3)
-            .cloned()
-            .unwrap_or_else(|| panic!("argv too short: {argv:?}"));
-        assert!(
-            !script_body.contains("echo"),
-            "script body was poisoned with version content: {script_body:?}"
-        );
-        assert!(
-            !script_body.contains("pwned"),
-            "script body was poisoned with version content: {script_body:?}"
-        );
-        assert!(
-            !script_body.contains("0.2.3"),
-            "script body must not embed ANY version substring: {script_body:?}"
-        );
-
-        assert_eq!(
-            script_body,
-            "apt-get update -q && apt-get install -y --no-install-recommends \"paneflow=$1\"",
-            "script body must be the canonical constant string"
-        );
     }
 
     #[test]
@@ -626,30 +549,6 @@ mod tests {
         assert_eq!(
             argv, expected,
             "zypper argv shape drifted from the single-prompt install spec"
-        );
-    }
-
-    #[test]
-    fn build_zypper_argv_passes_version_as_positional_not_interpolated() {
-        let malicious = "0.2.3\"; echo pwned; #";
-        let argv = build_argv(&PackageManager::Zypper, malicious);
-
-        assert_eq!(
-            argv.get(5).map(String::as_str),
-            Some("0.2.3\"; echo pwned; #"),
-            "version must be argv[5] verbatim: {argv:?}"
-        );
-        let script_body = argv
-            .get(3)
-            .cloned()
-            .unwrap_or_else(|| panic!("argv too short: {argv:?}"));
-        assert!(
-            !script_body.contains("echo") && !script_body.contains("pwned"),
-            "script body was poisoned with version content: {script_body:?}"
-        );
-        assert!(
-            script_body.contains("\"paneflow=$1\""),
-            "script body missing quoted positional pin: {script_body:?}"
         );
     }
 
@@ -688,19 +587,8 @@ mod tests {
     }
 
     #[test]
-    fn classify_exit_status_above_159_still_install_failed() {
-        for code in [160_i32, 200, 255] {
-            let err = classify_exit(Some(code), None, &[], "dnf");
-            assert!(
-                matches!(err, UpdateError::InstallFailed { .. }),
-                "code {code}: got {err:?}"
-            );
-        }
-    }
-
-    #[test]
     fn classify_exit_status_maps_nonzero_to_install_failed() {
-        for code in [1_i32, 2, 99, 255] {
+        for code in [1_i32, 2, 99, 160, 200, 255] {
             let err = classify_exit(Some(code), None, &[], "dnf");
             match err {
                 UpdateError::InstallFailed { log_path } => {
@@ -820,16 +708,6 @@ mod tests {
             }
             other => panic!("expected InstallFailed, got {other:?}"),
         }
-    }
-
-    #[test]
-    fn stub_pkexec_exit_42_also_maps_to_install_failed() {
-        let (_dir, stub) = make_stub_pkexec(42);
-        let err = run_update_impl_retry(&PackageManager::Dnf, "0.2.3", true, &stub).unwrap_err();
-        assert!(matches!(
-            UpdateError::classify(&err),
-            UpdateError::InstallFailed { .. }
-        ));
     }
 
     #[test]

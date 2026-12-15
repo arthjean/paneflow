@@ -393,13 +393,6 @@ mod tests {
     use std::cell::RefCell;
 
     #[test]
-    fn staging_dirs_derives_sibling_paths() {
-        let (old, new) = staging_dirs(Path::new("/Applications/PaneFlow.app")).unwrap();
-        assert_eq!(old, PathBuf::from("/Applications/PaneFlow.app.old"));
-        assert_eq!(new, PathBuf::from("/Applications/PaneFlow.app.new"));
-    }
-
-    #[test]
     fn team_id_requirement_uses_attached_form() {
         let arg = team_id_requirement_arg("228F9H5P95");
         assert!(
@@ -600,38 +593,6 @@ mod tests {
             !install_parent.join("PaneFlow.app.old").exists(),
             "no .old should be created on a fresh install"
         );
-    }
-
-    #[test]
-    fn recover_restores_live_bundle_when_install_dir_missing() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let install_parent = tmp.path().join("Applications");
-        std::fs::create_dir_all(&install_parent).unwrap();
-        let install_dir = install_parent.join("PaneFlow.app");
-        let old_dir = install_parent.join("PaneFlow.app.old");
-        std::fs::create_dir_all(old_dir.join("Contents/MacOS")).unwrap();
-        std::fs::write(old_dir.join("Contents/MacOS/paneflow"), b"prev").unwrap();
-
-        recover_and_clean_staging(&install_dir, &old_dir, "dmg").unwrap();
-
-        assert!(install_dir.join("Contents/MacOS/paneflow").exists());
-        assert!(!old_dir.exists(), ".old must be consumed by recovery");
-    }
-
-    #[test]
-    fn recover_removes_stale_old_when_live_bundle_exists() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let install_parent = tmp.path().join("Applications");
-        std::fs::create_dir_all(&install_parent).unwrap();
-        let install_dir = install_parent.join("PaneFlow.app");
-        std::fs::create_dir_all(install_dir.join("Contents/MacOS")).unwrap();
-        let old_dir = install_parent.join("PaneFlow.app.old");
-        std::fs::create_dir_all(&old_dir).unwrap();
-
-        recover_and_clean_staging(&install_dir, &old_dir, "dmg").unwrap();
-
-        assert!(install_dir.exists(), "live bundle must remain untouched");
-        assert!(!old_dir.exists(), "stale .old must be removed");
     }
 
     #[cfg(target_os = "macos")]

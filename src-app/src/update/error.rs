@@ -191,16 +191,69 @@ mod tests {
     }
 
     #[test]
-    fn classify_direct_update_error_roundtrips() {
-        let tagged = UpdateError::Fuse2Missing;
-        let err = anyhow::Error::new(tagged);
-        assert_eq!(UpdateError::classify(&err), UpdateError::Fuse2Missing);
-    }
-
-    #[test]
-    fn timeout_variant_roundtrips_and_has_user_copy() {
-        let err = anyhow::Error::new(UpdateError::Timeout);
-        assert_eq!(UpdateError::classify(&err), UpdateError::Timeout);
+    fn every_tagged_update_error_is_recovered_bare_and_through_its_context() {
+        let cases = [
+            (UpdateError::Fuse2Missing, None),
+            (UpdateError::Timeout, None),
+            (
+                UpdateError::ReleaseAssetMissing {
+                    url: "https://example.test/asset.AppImage".into(),
+                },
+                Some("self-update/appimage"),
+            ),
+            (
+                UpdateError::InstallDeclined {
+                    message: "Unable to replace /Applications/PaneFlow.app - reinstall manually"
+                        .into(),
+                },
+                Some("self-update/dmg"),
+            ),
+            (
+                UpdateError::InstallFailed {
+                    log_path: PathBuf::from(
+                        "C:\\Users\\u\\AppData\\Local\\Temp\\paneflow-msi-1234.log",
+                    ),
+                },
+                Some("self-update/msi"),
+            ),
+            (
+                UpdateError::EnvironmentBroken {
+                    message:
+                        "msiexec.exe not found on PATH - Windows system install appears broken"
+                            .into(),
+                },
+                Some("self-update/msi"),
+            ),
+            (
+                UpdateError::InstallDeclined {
+                    message: "Authentication cancelled".into(),
+                },
+                Some("pkexec exited with code 126"),
+            ),
+            (
+                UpdateError::EnvironmentBroken {
+                    message: "pkexec returned 127 (no polkit agent or command missing)".into(),
+                },
+                Some("pkexec exited with code 127"),
+            ),
+            (
+                UpdateError::InstallFailed {
+                    log_path: PathBuf::new(),
+                },
+                Some("pkexec exited with code 1"),
+            ),
+            (
+                UpdateError::Other("package manager killed by signal 9".into()),
+                Some("pkexec killed by signal 9"),
+            ),
+        ];
+        for (tagged, context) in cases {
+            let mut err = anyhow::Error::new(tagged.clone());
+            if let Some(context) = context {
+                err = err.context(context);
+            }
+            assert_eq!(UpdateError::classify(&err), tagged);
+        }
         assert!(!UpdateError::Timeout.user_message().is_empty());
     }
 
@@ -411,15 +464,6 @@ mod tests {
     }
 
     #[test]
-    fn classify_release_asset_missing_roundtrips() {
-        let tagged = UpdateError::ReleaseAssetMissing {
-            url: "https://example.test/asset.AppImage".into(),
-        };
-        let err = anyhow::Error::new(tagged.clone()).context("self-update/appimage");
-        assert_eq!(UpdateError::classify(&err), tagged);
-    }
-
-    #[test]
     fn user_message_release_asset_missing_includes_url() {
         let err = UpdateError::ReleaseAssetMissing {
             url: "https://example.test/tool.AppImage".into(),
@@ -430,15 +474,6 @@ mod tests {
             "got: {msg}"
         );
         assert!(msg.contains("no longer published"), "got: {msg}");
-    }
-
-    #[test]
-    fn classify_install_declined_roundtrips() {
-        let tagged = UpdateError::InstallDeclined {
-            message: "Unable to replace /Applications/PaneFlow.app - reinstall manually".into(),
-        };
-        let err = anyhow::Error::new(tagged.clone()).context("self-update/dmg");
-        assert_eq!(UpdateError::classify(&err), tagged);
     }
 
     #[test]
@@ -453,15 +488,6 @@ mod tests {
     }
 
     #[test]
-    fn classify_install_failed_roundtrips() {
-        let tagged = UpdateError::InstallFailed {
-            log_path: PathBuf::from("C:\\Users\\u\\AppData\\Local\\Temp\\paneflow-msi-1234.log"),
-        };
-        let err = anyhow::Error::new(tagged.clone()).context("self-update/msi");
-        assert_eq!(UpdateError::classify(&err), tagged);
-    }
-
-    #[test]
     fn user_message_install_failed_includes_log_path() {
         let err = UpdateError::InstallFailed {
             log_path: PathBuf::from("C:\\Temp\\paneflow-msi-9.log"),
@@ -472,47 +498,11 @@ mod tests {
     }
 
     #[test]
-    fn classify_environment_broken_roundtrips() {
-        let tagged = UpdateError::EnvironmentBroken {
-            message: "msiexec.exe not found on PATH - Windows system install appears broken".into(),
-        };
-        let err = anyhow::Error::new(tagged.clone()).context("self-update/msi");
-        assert_eq!(UpdateError::classify(&err), tagged);
-    }
-
-    #[test]
     fn user_message_environment_broken_passes_through() {
         let err = UpdateError::EnvironmentBroken {
             message: "msiexec.exe not found on PATH".into(),
         };
         assert_eq!(err.user_message(), "msiexec.exe not found on PATH");
-    }
-
-    #[test]
-    fn classify_recovers_install_declined_through_pkexec_context() {
-        let tagged = UpdateError::InstallDeclined {
-            message: "Authentication cancelled".into(),
-        };
-        let err = anyhow::Error::new(tagged.clone()).context("pkexec exited with code 126");
-        assert_eq!(UpdateError::classify(&err), tagged);
-    }
-
-    #[test]
-    fn classify_recovers_environment_broken_through_pkexec_context() {
-        let tagged = UpdateError::EnvironmentBroken {
-            message: "pkexec returned 127 (no polkit agent or command missing)".into(),
-        };
-        let err = anyhow::Error::new(tagged.clone()).context("pkexec exited with code 127");
-        assert_eq!(UpdateError::classify(&err), tagged);
-    }
-
-    #[test]
-    fn classify_recovers_install_failed_through_pkexec_context() {
-        let tagged = UpdateError::InstallFailed {
-            log_path: PathBuf::new(),
-        };
-        let err = anyhow::Error::new(tagged.clone()).context("pkexec exited with code 1");
-        assert_eq!(UpdateError::classify(&err), tagged);
     }
 
     #[test]
@@ -538,12 +528,5 @@ mod tests {
             !msg.contains("Verbose log saved"),
             "empty-path branch must not advertise a log file that does not exist: {msg}"
         );
-    }
-
-    #[test]
-    fn classify_recovers_other_through_pkexec_signal_context() {
-        let tagged = UpdateError::Other("package manager killed by signal 9".into());
-        let err = anyhow::Error::new(tagged.clone()).context("pkexec killed by signal 9");
-        assert_eq!(UpdateError::classify(&err), tagged);
     }
 }
