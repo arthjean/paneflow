@@ -28,139 +28,6 @@ pub fn parse(input: &str) -> Result<Value, JsoncError> {
         .map_err(|error| JsoncError::invalid(format!("invalid JSONC: {error}")))
 }
 
-pub fn upsert_entry(
-    input: &str,
-    container_key: &str,
-    entry_key: &str,
-    entry_value: &Value,
-) -> Result<Option<String>, JsoncError> {
-    let semantic = parse(input)?;
-    let root = semantic
-        .as_object()
-        .ok_or_else(|| JsoncError::invalid("config root must be a JSON object"))?;
-    let mut existing_entry = None;
-    if let Some(container) = root.get(container_key) {
-        let container = container.as_object().ok_or_else(|| {
-            JsoncError::invalid(format!("config key `{container_key}` must be an object"))
-        })?;
-        if container.get(entry_key) == Some(entry_value) {
-            return Ok(None);
-        }
-        existing_entry = container.get(entry_key);
-    }
-    let mut expected = root.clone();
-    if let Value::Object(container) = expected
-        .entry(container_key.to_string())
-        .or_insert_with(|| Value::Object(serde_json::Map::new()))
-    {
-        container.insert(entry_key.to_string(), entry_value.clone());
-    }
-
-    let updated = match (
-        existing_entry.and_then(Value::as_object),
-        entry_value.as_object(),
-    ) {
-        (Some(_), Some(target)) => splice_entry_members(input, container_key, entry_key, target)?,
-        _ => replace_or_insert_entry(input, container_key, entry_key, entry_value)?,
-    };
-    ensure_only_entry_changed(&updated, &Value::Object(expected))?;
-    Ok(Some(updated))
-}
-
-fn replace_or_insert_entry(
-    input: &str,
-    container_key: &str,
-    entry_key: &str,
-    entry_value: &Value,
-) -> Result<String, JsoncError> {
-    let document = Parser::new(input).parse_document()?;
-    let root_object = document
-        .object
-        .as_ref()
-        .ok_or_else(|| JsoncError::invalid("config root must be a JSON object"))?;
-    if let Some(container_index) = member_index(root_object, container_key) {
-        let container = root_object.members[container_index]
-            .value
-            .object
-            .as_ref()
-            .ok_or_else(|| {
-                JsoncError::invalid(format!("config key `{container_key}` must be an object"))
-            })?;
-        if let Some(entry_index) = member_index(container, entry_key) {
-            replace_value(input, &container.members[entry_index].value, entry_value)
-        } else {
-            insert_member(input, container, entry_key, entry_value)
-        }
-    } else {
-        let mut container = serde_json::Map::new();
-        container.insert(entry_key.to_string(), entry_value.clone());
-        insert_member(input, root_object, container_key, &Value::Object(container))
-    }
-}
-
-fn splice_entry_members(
-    input: &str,
-    container_key: &str,
-    entry_key: &str,
-    target: &serde_json::Map<String, Value>,
-) -> Result<String, JsoncError> {
-    let mut current = input.to_string();
-    let budget = target.len()
-        + parse(input)?
-            .get(container_key)
-            .and_then(|container| container.get(entry_key))
-            .and_then(Value::as_object)
-            .map_or(0, serde_json::Map::len);
-    for _ in 0..=budget {
-        let semantic = parse(&current)?;
-        let existing = semantic
-            .get(container_key)
-            .and_then(|container| container.get(entry_key))
-            .and_then(Value::as_object)
-            .ok_or_else(|| JsoncError::invalid(format!("could not locate entry `{entry_key}`")))?;
-        let document = Parser::new(&current).parse_document()?;
-        let entry = entry_object(&document, container_key, entry_key)
-            .ok_or_else(|| JsoncError::invalid(format!("could not locate entry `{entry_key}`")))?;
-        let next = if let Some((key, value)) = target
-            .iter()
-            .find(|(key, value)| existing.get(key.as_str()) != Some(value))
-        {
-            match member_index(entry, key) {
-                Some(index) => replace_value(&current, &entry.members[index].value, value)?,
-                None => insert_member(&current, entry, key, value)?,
-            }
-        } else if let Some(index) = entry
-            .members
-            .iter()
-            .position(|member| !target.contains_key(&member.key))
-        {
-            remove_member(&current, entry, index)
-        } else {
-            return Ok(current);
-        };
-        current = next;
-    }
-    Err(JsoncError::invalid(format!(
-        "editing entry `{entry_key}` did not converge"
-    )))
-}
-
-fn entry_object<'n>(
-    document: &'n Node,
-    container_key: &str,
-    entry_key: &str,
-) -> Option<&'n ObjectNode> {
-    let root = document.object.as_ref()?;
-    let container = root.members[member_index(root, container_key)?]
-        .value
-        .object
-        .as_ref()?;
-    container.members[member_index(container, entry_key)?]
-        .value
-        .object
-        .as_ref()
-}
-
 fn ensure_only_entry_changed(updated: &str, expected: &Value) -> Result<(), JsoncError> {
     if parse(updated)? == *expected {
         Ok(())
@@ -216,62 +83,6 @@ pub fn remove_entry(
     Ok(Some(updated))
 }
 
-fn replace_value(input: &str, node: &Node, value: &Value) -> Result<String, JsoncError> {
-    let serialized = serde_json::to_string(value)
-        .map_err(|error| JsoncError::invalid(format!("serialize JSON value failed: {error}")))?;
-    Ok(apply_edits(input, vec![(node.start..node.end, serialized)]))
-}
-
-fn insert_member(
-    input: &str,
-    object: &ObjectNode,
-    key: &str,
-    value: &Value,
-) -> Result<String, JsoncError> {
-    let key = serde_json::to_string(key)
-        .map_err(|error| JsoncError::invalid(format!("serialize JSON key failed: {error}")))?;
-    let value = serde_json::to_string(value)
-        .map_err(|error| JsoncError::invalid(format!("serialize JSON value failed: {error}")))?;
-    let close_line_start = line_start(input, object.close);
-    let close_indent = &input[close_line_start..object.close];
-    let close_is_indented = close_indent
-        .bytes()
-        .all(|byte| matches!(byte, b' ' | b'\t'));
-
-    if close_is_indented && input[object.open..object.close].contains('\n') {
-        let newline = if input.contains("\r\n") { "\r\n" } else { "\n" };
-        let child_indent = object
-            .members
-            .first()
-            .and_then(|member| indentation_at(input, member.start))
-            .map(str::to_string)
-            .unwrap_or_else(|| format!("{close_indent}  "));
-        let preserves_trailing_comma = object
-            .members
-            .last()
-            .is_some_and(|member| member.comma.is_some());
-        let trailing_comma = if preserves_trailing_comma { "," } else { "" };
-        let insertion = format!("{child_indent}{key}: {value}{trailing_comma}{newline}");
-        let mut edits = vec![(close_line_start..close_line_start, insertion)];
-        if let Some(last) = object.members.last() {
-            if last.comma.is_none() {
-                edits.push((last.value.end..last.value.end, ",".to_string()));
-            }
-        }
-        return Ok(apply_edits(input, edits));
-    }
-
-    let insertion = match object.members.last() {
-        None => format!("{key}: {value}"),
-        Some(last) if last.comma.is_some() => format!(" {key}: {value},"),
-        Some(_) => format!(", {key}: {value}"),
-    };
-    Ok(apply_edits(
-        input,
-        vec![(object.close..object.close, insertion)],
-    ))
-}
-
 fn remove_member(input: &str, object: &ObjectNode, index: usize) -> String {
     let member = &object.members[index];
     let range = if let Some(comma) = &member.comma {
@@ -299,34 +110,18 @@ fn apply_edits(input: &str, mut edits: Vec<(Range<usize>, String)>) -> String {
     output
 }
 
-fn line_start(input: &str, position: usize) -> usize {
-    input[..position].rfind('\n').map_or(0, |index| index + 1)
-}
-
-fn indentation_at(input: &str, position: usize) -> Option<&str> {
-    let start = line_start(input, position);
-    let indentation = &input[start..position];
-    indentation
-        .bytes()
-        .all(|byte| matches!(byte, b' ' | b'\t'))
-        .then_some(indentation)
-}
-
 fn member_index(object: &ObjectNode, key: &str) -> Option<usize> {
     object.members.iter().position(|member| member.key == key)
 }
 
 #[derive(Debug)]
 struct Node {
-    start: usize,
     end: usize,
     object: Option<ObjectNode>,
 }
 
 #[derive(Debug)]
 struct ObjectNode {
-    open: usize,
-    close: usize,
     members: Vec<Member>,
 }
 
@@ -382,14 +177,12 @@ impl<'a> Parser<'a> {
 
     fn parse_value(&mut self) -> Result<Node, JsoncError> {
         self.skip_trivia()?;
-        let start = self.position;
         match self.peek() {
             Some(b'{') => self.nested(Self::parse_object),
             Some(b'[') => self.nested(Self::parse_array),
             Some(b'"') => {
                 self.parse_string()?;
                 Ok(Node {
-                    start,
                     end: self.position,
                     object: None,
                 })
@@ -400,23 +193,15 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_object(&mut self) -> Result<Node, JsoncError> {
-        let start = self.position;
         self.expect(b'{')?;
-        let open = start;
         let mut members: Vec<Member> = Vec::new();
         loop {
             self.skip_trivia()?;
             if self.peek() == Some(b'}') {
-                let close = self.position;
                 self.position += 1;
                 return Ok(Node {
-                    start,
                     end: self.position,
-                    object: Some(ObjectNode {
-                        open,
-                        close,
-                        members,
-                    }),
+                    object: Some(ObjectNode { members }),
                 });
             }
 
@@ -454,14 +239,12 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_array(&mut self) -> Result<Node, JsoncError> {
-        let start = self.position;
         self.expect(b'[')?;
         loop {
             self.skip_trivia()?;
             if self.peek() == Some(b']') {
                 self.position += 1;
                 return Ok(Node {
-                    start,
                     end: self.position,
                     object: None,
                 });
@@ -511,7 +294,6 @@ impl<'a> Parser<'a> {
             return Err(self.error("expected a JSON value"));
         }
         Ok(Node {
-            start,
             end: self.position,
             object: None,
         })
@@ -677,128 +459,22 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    const SOURCE: &str = r#"{
-  // this comment must survive
-  "$schema": "https://example.test/schema.json",
-  "mcp": {
-    "weather": { "command": ["weather-mcp"] },
-    // Paneflow entry comment
-    "paneflow": { "command": ["/old"] },
-  },
-}"#;
-
     #[test]
-    fn upsert_changes_only_managed_value() {
-        let updated = upsert_entry(
-            SOURCE,
-            "mcp",
-            "paneflow",
-            &json!({ "command": ["/new"], "enabled": true }),
-        )
-        .unwrap()
-        .unwrap();
-        assert!(updated.contains("// this comment must survive"));
-        assert!(updated.contains("// Paneflow entry comment"));
-        assert!(updated.contains("\"weather\": { \"command\": [\"weather-mcp\"] }"));
-        assert!(
-            updated.contains("},\n  },"),
-            "trailing commas should survive: {updated}"
-        );
-        assert_eq!(
-            parse(&updated).unwrap()["mcp"]["paneflow"]["command"],
-            json!(["/new"])
-        );
-    }
-
-    #[test]
-    fn insert_and_remove_preserve_comments_and_siblings() {
+    fn remove_preserves_comments_and_siblings() {
         let source = r#"{
   "mcp": {
     // existing provider
     "weather": { "command": ["weather-mcp"] },
+    "paneflow": { "command": ["/p"] },
   },
   "theme": "dark",
 }"#;
-        let inserted = upsert_entry(source, "mcp", "paneflow", &json!({ "command": ["/p"] }))
-            .unwrap()
-            .unwrap();
-        assert!(inserted.contains("// existing provider"));
-        assert!(inserted.contains("\"theme\": \"dark\""));
-        let removed = remove_entry(&inserted, "mcp", "paneflow").unwrap().unwrap();
+        let removed = remove_entry(source, "mcp", "paneflow").unwrap().unwrap();
         assert!(removed.contains("// existing provider"));
         assert!(removed.contains("weather-mcp"));
+        assert!(removed.contains("\"theme\": \"dark\""));
         assert!(parse(&removed).unwrap()["mcp"].get("paneflow").is_none());
-    }
-
-    #[test]
-    fn missing_container_is_inserted_without_reformatting_root() {
-        let source = "{\r\n\t// keep CRLF and tab style\r\n\t\"theme\": \"dark\"\r\n}\r\n";
-        let updated = upsert_entry(source, "mcp", "paneflow", &json!({ "command": ["/p"] }))
-            .unwrap()
-            .unwrap();
-        assert!(updated.contains("// keep CRLF and tab style\r\n"));
-        assert!(updated.contains("\r\n"));
-        assert_eq!(parse(&updated).unwrap()["theme"], json!("dark"));
-        assert_eq!(
-            parse(&updated).unwrap()["mcp"]["paneflow"]["command"],
-            json!(["/p"])
-        );
-    }
-
-    #[test]
-    fn semantic_noop_preserves_source_byte_for_byte() {
-        let result =
-            upsert_entry(SOURCE, "mcp", "paneflow", &json!({ "command": ["/old"] })).unwrap();
-        assert_eq!(result, None);
-    }
-
-    #[test]
-    fn upsert_updates_managed_members_in_place_and_keeps_user_members() {
-        let source = r#"{
-  "mcp": {
-    // the bridge
-    "paneflow": {
-      "type": "local",
-      "command": ["/old"], // managed
-      "enabled": false, // user choice
-      "environment": { "A": "1" },
-      "timeout": 9000
-    },
-    "other": { "command": ["x"] }
-  }
-}
-"#;
-        let target = json!({
-            "type": "local",
-            "command": ["/new"],
-            "enabled": false,
-            "environment": { "A": "1" },
-            "timeout": 9000
-        });
-        let updated = upsert_entry(source, "mcp", "paneflow", &target)
-            .unwrap()
-            .unwrap();
-        assert!(updated.contains("// the bridge"));
-        assert!(updated.contains("// user choice"));
-        assert!(updated.contains("// managed"));
-        let parsed = parse(&updated).unwrap();
-        assert_eq!(parsed["mcp"]["paneflow"], target);
-        assert_eq!(parsed["mcp"]["other"], json!({ "command": ["x"] }));
-        assert_eq!(
-            updated.replace("\"/new\"", "\"/old\""),
-            source,
-            "only the managed member changed"
-        );
-    }
-
-    #[test]
-    fn upsert_inserts_missing_members_into_an_existing_entry() {
-        let source = "{\n  \"mcp\": {\n    \"paneflow\": {\n      \"command\": [\"/p\"],\n      \"timeout\": 5\n    }\n  }\n}\n";
-        let target = json!({ "command": ["/p"], "timeout": 5, "type": "local" });
-        let updated = upsert_entry(source, "mcp", "paneflow", &target)
-            .unwrap()
-            .unwrap();
-        assert_eq!(parse(&updated).unwrap()["mcp"]["paneflow"], target);
+        assert_eq!(remove_entry(&removed, "mcp", "paneflow").unwrap(), None);
     }
 
     #[test]
@@ -821,7 +497,7 @@ mod tests {
 
         let deep_objects = format!("{}1{}", "{\"a\":".repeat(10_000), "}".repeat(10_000));
         assert!(parse(&deep_objects).is_err());
-        assert!(upsert_entry(&deep_objects, "mcp", "paneflow", &json!({})).is_err());
+        assert!(remove_entry(&deep_objects, "mcp", "paneflow").is_err());
 
         let at_limit = format!("{}{}", "[".repeat(MAX_DEPTH), "]".repeat(MAX_DEPTH));
         assert!(Parser::new(&at_limit).parse_document().is_ok());
@@ -829,20 +505,13 @@ mod tests {
 
     #[test]
     fn invalid_boundaries_and_duplicate_keys_are_refused() {
-        assert!(upsert_entry("[]", "mcp", "paneflow", &json!({})).is_err());
-        assert!(upsert_entry("{\"mcp\": 1}", "mcp", "paneflow", &json!({})).is_err());
-        assert!(upsert_entry("{\"mcp\": {}, \"mcp\": {}}", "mcp", "paneflow", &json!({})).is_err());
+        assert!(remove_entry("[]", "mcp", "paneflow").is_err());
+        assert!(remove_entry("{\"mcp\": 1}", "mcp", "paneflow").is_err());
+        assert!(remove_entry("{\"mcp\": {}, \"mcp\": {}}", "mcp", "paneflow").is_err());
         let duplicate_current =
             r#"{"mcp":{"paneflow":{"command":["/old"]},"paneflow":{"command":["/old"]}}}"#;
         assert!(parse(duplicate_current).is_err());
-        assert!(upsert_entry(
-            duplicate_current,
-            "mcp",
-            "paneflow",
-            &json!({ "command": ["/old"] })
-        )
-        .is_err());
-        assert!(remove_entry(r#"{"mcp":{},"mcp":{}}"#, "mcp", "paneflow").is_err());
+        assert!(remove_entry(duplicate_current, "mcp", "paneflow").is_err());
         assert!(parse("{/* unterminated").is_err());
     }
 }

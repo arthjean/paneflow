@@ -68,80 +68,12 @@ impl AgentStateSource {
 
 pub const SOURCE_TAKEOVER_SILENCE: Duration = Duration::from_secs(20);
 
-pub fn accepts_source(
-    existing: Option<(AgentStateSource, Duration)>,
-    incoming: AgentStateSource,
-) -> bool {
-    match existing {
-        None => true,
-        Some((held, silence)) => incoming >= held || silence >= SOURCE_TAKEOVER_SILENCE,
-    }
-}
-
 pub fn accepts_event(last: Option<u64>, incoming: Option<u64>) -> bool {
     match (last, incoming) {
         (Some(last), Some(incoming)) if incoming < last => {
             last - incoming > EVENT_REORDER_TOLERANCE_MS
         }
         _ => true,
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum FieldUpdate<T> {
-    Keep,
-    Set(T),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum AgentLifecycleEvent {
-    PromptSubmit,
-    ToolUse { tool_name: Option<String> },
-    Notification { message: Option<String> },
-    Stop { summary: Option<String> },
-    Exit { exit_code: i32 },
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SessionTransition {
-    pub state: AgentState,
-    pub active_tool_name: Option<String>,
-    pub message: FieldUpdate<Option<String>>,
-    pub last_result: FieldUpdate<Option<String>>,
-}
-
-pub fn reduce_lifecycle_event(event: AgentLifecycleEvent) -> SessionTransition {
-    match event {
-        AgentLifecycleEvent::PromptSubmit => SessionTransition {
-            state: AgentState::Thinking,
-            active_tool_name: None,
-            message: FieldUpdate::Set(None),
-            last_result: FieldUpdate::Keep,
-        },
-        AgentLifecycleEvent::ToolUse { tool_name } => SessionTransition {
-            state: AgentState::Thinking,
-            active_tool_name: tool_name,
-            message: FieldUpdate::Keep,
-            last_result: FieldUpdate::Keep,
-        },
-        AgentLifecycleEvent::Notification { message } => SessionTransition {
-            state: AgentState::WaitingForInput,
-            active_tool_name: None,
-            message: FieldUpdate::Set(message),
-            last_result: FieldUpdate::Keep,
-        },
-        AgentLifecycleEvent::Stop { summary } => SessionTransition {
-            state: AgentState::Finished,
-            active_tool_name: None,
-            message: FieldUpdate::Set(None),
-            last_result: FieldUpdate::Set(summary),
-        },
-        AgentLifecycleEvent::Exit { exit_code } => SessionTransition {
-            state: state_for_exit(exit_code),
-            active_tool_name: None,
-            message: FieldUpdate::Set(None),
-            last_result: FieldUpdate::Keep,
-        },
     }
 }
 
@@ -164,54 +96,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_weaker_source_never_talks_over_a_live_stronger_one() {
-        let fresh = Duration::from_secs(1);
-
-        assert!(accepts_source(None, AgentStateSource::Terminal));
-
-        assert!(!accepts_source(
-            Some((AgentStateSource::Hook, fresh)),
-            AgentStateSource::Terminal
-        ));
-        assert!(!accepts_source(
-            Some((AgentStateSource::Hook, fresh)),
-            AgentStateSource::SessionRegistry
-        ));
-        assert!(!accepts_source(
-            Some((AgentStateSource::SessionRegistry, fresh)),
-            AgentStateSource::Terminal
-        ));
-
-        for held in [
-            AgentStateSource::Terminal,
-            AgentStateSource::SessionRegistry,
-            AgentStateSource::Hook,
-        ] {
-            assert!(accepts_source(Some((held, fresh)), AgentStateSource::Hook));
-            assert!(accepts_source(Some((held, fresh)), held));
-        }
-        assert!(accepts_source(
-            Some((AgentStateSource::Terminal, fresh)),
-            AgentStateSource::SessionRegistry
-        ));
-    }
-
-    #[test]
-    fn a_silent_source_hands_over_instead_of_freezing_the_session() {
-        assert!(accepts_source(
-            Some((AgentStateSource::Hook, SOURCE_TAKEOVER_SILENCE)),
-            AgentStateSource::Terminal
-        ));
-        assert!(!accepts_source(
-            Some((
-                AgentStateSource::Hook,
-                SOURCE_TAKEOVER_SILENCE - Duration::from_millis(1)
-            )),
-            AgentStateSource::Terminal
-        ));
-    }
-
-    #[test]
     fn out_of_order_frames_are_rejected_but_a_clock_jump_is_not() {
         assert!(accepts_event(None, Some(1_000)));
         assert!(accepts_event(Some(1_000), None));
@@ -227,52 +111,6 @@ mod tests {
             Some(1_000_000),
             Some(1_000_000 - EVENT_REORDER_TOLERANCE_MS - 1)
         ));
-    }
-
-    #[test]
-    fn lifecycle_events_reduce_to_their_session_state() {
-        let prompt = reduce_lifecycle_event(AgentLifecycleEvent::PromptSubmit);
-        assert_eq!(prompt.state, AgentState::Thinking);
-        assert_eq!(prompt.message, FieldUpdate::Set(None));
-        assert_eq!(prompt.last_result, FieldUpdate::Keep);
-
-        let tool_use = reduce_lifecycle_event(AgentLifecycleEvent::ToolUse {
-            tool_name: Some("Edit".into()),
-        });
-        assert_eq!(tool_use.state, AgentState::Thinking);
-        assert_eq!(tool_use.active_tool_name.as_deref(), Some("Edit"));
-        assert_eq!(tool_use.message, FieldUpdate::Keep);
-
-        let notification = reduce_lifecycle_event(AgentLifecycleEvent::Notification {
-            message: Some("Approve edit?".into()),
-        });
-        assert_eq!(notification.state, AgentState::WaitingForInput);
-        assert_eq!(
-            notification.message,
-            FieldUpdate::Set(Some("Approve edit?".into()))
-        );
-        assert!(notification.active_tool_name.is_none());
-
-        let stop = reduce_lifecycle_event(AgentLifecycleEvent::Stop {
-            summary: Some("3 files changed".into()),
-        });
-        assert_eq!(stop.state, AgentState::Finished);
-        assert_eq!(stop.message, FieldUpdate::Set(None));
-        assert_eq!(
-            stop.last_result,
-            FieldUpdate::Set(Some("3 files changed".into()))
-        );
-
-        for code in [0, 130, 129, 143] {
-            let exit = reduce_lifecycle_event(AgentLifecycleEvent::Exit { exit_code: code });
-            assert_eq!(exit.state, AgentState::Finished, "exit code {code}");
-            assert_eq!(exit.message, FieldUpdate::Set(None));
-            assert_eq!(exit.last_result, FieldUpdate::Keep);
-        }
-        assert_eq!(
-            reduce_lifecycle_event(AgentLifecycleEvent::Exit { exit_code: 139 }).state,
-            AgentState::Errored
-        );
     }
 
     #[test]

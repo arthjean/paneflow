@@ -79,27 +79,6 @@ impl Changes {
     pub(crate) fn unchanged(&self) -> Vec<Range> {
         complement(&self.changed, self.len1, self.len2)
     }
-
-    #[cfg(test)]
-    pub(crate) fn iterate_all(&self) -> Vec<(Range, bool)> {
-        let mut all = Vec::with_capacity(self.changed.len() * 2 + 1);
-        let mut last1 = 0;
-        let mut last2 = 0;
-        for change in &self.changed {
-            let gap = Range::new(last1, change.start1, last2, change.start2);
-            if !gap.is_empty() {
-                all.push((gap, true));
-            }
-            all.push((*change, false));
-            last1 = change.end1;
-            last2 = change.end2;
-        }
-        let tail = Range::new(last1, self.len1, last2, self.len2);
-        if !tail.is_empty() {
-            all.push((tail, true));
-        }
-        all
-    }
 }
 
 fn complement(ranges: &[Range], len1: usize, len2: usize) -> Vec<Range> {

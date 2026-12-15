@@ -162,7 +162,6 @@ pub fn a_server_without_sync_gets_no_did_open_and_the_document_is_unsupported() 
     f.wait_for_event("the document marked unsupported", |event| {
         matches!(event, paneflow_lsp::ClientEvent::Unsupported { document } if *document == id)
     });
-    assert!(f.client.is_unsupported(id));
     assert_eq!(count(&f.entries(), "textDocument/didOpen"), 0);
     assert_eq!(f.client.state(&key), Some(ServerState::Running));
 }

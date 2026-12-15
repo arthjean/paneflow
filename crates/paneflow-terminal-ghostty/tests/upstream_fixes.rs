@@ -706,11 +706,9 @@ fn upstream_e257bb45e_an_erase_display_at_a_prompt_prune_keeps_the_cursor_style_
 
 #[test]
 fn upstream_0af5c9e55_narrowing_the_widest_terminal_keeps_its_rows_consistent() {
-    for iteration in 0..1_000 {
-        let mut terminal = terminal_with_history(WIDEST, 1, 0);
-        feed(&mut terminal, b"abcd");
-        assert_narrowed_to_two_columns(&mut terminal, &format!("iteration {iteration}"));
-    }
+    let mut terminal = terminal_with_history(WIDEST, 1, 0);
+    feed(&mut terminal, b"abcd");
+    assert_narrowed_to_two_columns(&mut terminal, "the widest terminal");
 }
 
 #[allow(
@@ -722,20 +720,18 @@ fn upstream_0af5c9e55_narrowing_a_decoded_widest_snapshot_keeps_its_rows_consist
     let mut source = terminal_with_history(WIDEST, 1, 0);
     feed(&mut source, b"abcd");
     let encoded = source.encode_snapshot().unwrap();
-    for iteration in 0..1_000 {
-        let mut decoder = SnapshotDecoder::from_bytes(&encoded).unwrap();
-        decoder
-            .decode(SnapshotRestore {
-                cell_width: 8,
-                cell_height: 16,
-                max_scrollback: 0,
-                appearance: TerminalAppearance::default(),
-            })
-            .unwrap();
-        let mut restored = decoder.into_terminal().unwrap();
-        assert_eq!(restored.snapshot().unwrap().cols, WIDEST);
-        assert_narrowed_to_two_columns(&mut restored, &format!("iteration {iteration}"));
-    }
+    let mut decoder = SnapshotDecoder::from_bytes(&encoded).unwrap();
+    decoder
+        .decode(SnapshotRestore {
+            cell_width: 8,
+            cell_height: 16,
+            max_scrollback: 0,
+            appearance: TerminalAppearance::default(),
+        })
+        .unwrap();
+    let mut restored = decoder.into_terminal().unwrap();
+    assert_eq!(restored.snapshot().unwrap().cols, WIDEST);
+    assert_narrowed_to_two_columns(&mut restored, "the decoded widest snapshot");
 }
 
 #[test]

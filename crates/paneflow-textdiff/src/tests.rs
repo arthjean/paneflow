@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 
 use crate::manager::{squash, MAX_BAD_LINES};
 use crate::{
-    compare_chars, compare_lines, compare_lines_inner, compare_words, split_lines,
-    ComparisonPolicy, DiffFragment, DiffTooBig, HighlightPolicy, LineFragment, Range,
+    compare_lines, compare_lines_inner, compare_words, split_lines, ComparisonPolicy, DiffFragment,
+    DiffTooBig, HighlightPolicy, LineFragment, Range,
 };
 
 pub(crate) fn budget(local: Duration) -> Duration {
@@ -51,7 +51,6 @@ fn empty_texts_produce_no_fragments() {
             assert!(compare_lines_inner("", "", policy, highlight).is_empty());
         }
         assert_eq!(compare_words("", "", policy), Ok(Vec::new()));
-        assert_eq!(compare_chars("", "", policy), Ok(Vec::new()));
     }
 }
 
@@ -175,7 +174,6 @@ fn a_side_over_twenty_thousand_chunks_is_too_big() {
         assert_eq!(compare_words(&big, "x", policy), Err(DiffTooBig));
         assert_eq!(compare_words("x", &big, policy), Err(DiffTooBig));
         assert!(compare_words(&limit, "x", policy).is_ok());
-        assert_eq!(compare_chars(&big, "x", policy), Err(DiffTooBig));
     }
 }
 
@@ -226,19 +224,7 @@ fn ten_thousand_cjk_chars_compare_under_fifty_milliseconds() {
 }
 
 #[test]
-fn ignore_whitespaces_matches_the_space_before_an_inserted_char() {
-    for policy in POLICIES {
-        assert_eq!(
-            compare_chars("x y", "x zy", policy),
-            Ok(vec![DiffFragment {
-                start1: 2,
-                end1: 2,
-                start2: 2,
-                end2: 3
-            }]),
-            "{policy:?}"
-        );
-    }
+fn a_word_diff_widens_to_the_word_an_inserted_char_joins() {
     assert_eq!(
         compare_words("x y", "x zy", ComparisonPolicy::Default),
         Ok(vec![DiffFragment {
@@ -253,17 +239,6 @@ fn ignore_whitespaces_matches_the_space_before_an_inserted_char() {
 #[test]
 fn punctuation_only_lines_stay_fair() {
     for policy in POLICIES {
-        let fragments = compare_chars("...;;", ",,,;;", policy).unwrap();
-        assert_fair(&fragments, "...;;", ",,,;;");
-        assert_eq!(
-            fragments,
-            vec![DiffFragment {
-                start1: 0,
-                end1: 3,
-                start2: 0,
-                end2: 3
-            }]
-        );
         let text1 = "{\n...\n}\n";
         let text2 = "{\n,,,\n}\n";
         let fragments = compare_lines_inner(text1, text2, policy, HighlightPolicy::Words);

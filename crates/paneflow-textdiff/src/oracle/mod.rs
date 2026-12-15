@@ -4,19 +4,16 @@
 )]
 
 mod auto;
-mod chars;
 mod lines;
 mod split;
 mod trim;
 mod words;
 
-use crate::by_char;
-use crate::by_word;
 use crate::manager::{self, LineOffsets};
 use crate::text::is_equals;
 use crate::{
-    compare_chars, compare_lines_inner, compare_words, ComparisonPolicy, DiffFragment,
-    HighlightPolicy, LineFragment, Range,
+    compare_lines_inner, compare_words, ComparisonPolicy, DiffFragment, HighlightPolicy,
+    LineFragment, Range,
 };
 
 pub(crate) const CH_SMILE: &str = "\u{1F602}";
@@ -29,9 +26,6 @@ enum Kind {
     Line,
     LineInner,
     Word,
-    Char,
-    CharSmart,
-    CharRaw,
     Splitter { squash: bool, trim: bool },
 }
 
@@ -109,18 +103,6 @@ pub(crate) fn lines_inner(f: impl FnOnce(&mut TestBuilder)) {
 
 pub(crate) fn words(f: impl FnOnce(&mut TestBuilder)) {
     run(Kind::Word, f);
-}
-
-pub(crate) fn chars(f: impl FnOnce(&mut TestBuilder)) {
-    run(Kind::Char, f);
-}
-
-pub(crate) fn chars_raw(f: impl FnOnce(&mut TestBuilder)) {
-    run(Kind::CharRaw, f);
-}
-
-pub(crate) fn chars_smart(f: impl FnOnce(&mut TestBuilder)) {
-    run(Kind::CharSmart, f);
 }
 
 pub(crate) fn splitter(f: impl FnOnce(&mut TestBuilder)) {
@@ -238,18 +220,6 @@ impl TestBuilder {
                 word_test(&before, &after, matchings, changes, policy, &context);
             }
             Kind::Word => word_test(&before, &after, matchings, changes, policy, &context),
-            Kind::Char => {
-                char_test(&before, &after, matchings, changes, policy, &context);
-                if policy == ComparisonPolicy::Default {
-                    char_raw_test(&before, &after, matchings, changes, &context);
-                }
-            }
-            Kind::CharSmart => char_test(&before, &after, matchings, changes, policy, &context),
-            Kind::CharRaw => {
-                if policy == ComparisonPolicy::Default {
-                    char_raw_test(&before, &after, matchings, changes, &context);
-                }
-            }
             Kind::Splitter { squash, trim } => {
                 assert!(matchings.is_none());
                 splitter_test(&before, &after, squash, trim, changes, policy, &context);
@@ -324,42 +294,6 @@ fn word_test(
     }
     if let Some(changes) = changes {
         check_diff_changes(&fragments, changes, context);
-    }
-}
-
-fn char_test(
-    before: &str,
-    after: &str,
-    matchings: Option<&Matching>,
-    changes: Option<&Vec<Range>>,
-    policy: ComparisonPolicy,
-    context: &str,
-) {
-    let fragments = compare_chars(before, after, policy).expect("small fixture");
-    check_diff_consistency(&fragments, context);
-    if let Some(matchings) = matchings {
-        check_diff_matching(&fragments, matchings, before, after, context);
-    }
-    if let Some(changes) = changes {
-        check_diff_changes(&fragments, changes, context);
-    }
-}
-
-fn char_raw_test(
-    before: &str,
-    after: &str,
-    matchings: Option<&Matching>,
-    changes: Option<&Vec<Range>>,
-    context: &str,
-) {
-    let context = format!("raw, {context}");
-    let fragments = by_word::convert_into_fragments(&by_char::compare(before, after));
-    check_diff_consistency(&fragments, &context);
-    if let Some(matchings) = matchings {
-        check_diff_matching(&fragments, matchings, before, after, &context);
-    }
-    if let Some(changes) = changes {
-        check_diff_changes(&fragments, changes, &context);
     }
 }
 

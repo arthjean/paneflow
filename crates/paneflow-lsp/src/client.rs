@@ -199,14 +199,6 @@ impl LanguageClient {
             .cloned()
     }
 
-    pub fn is_unsupported(&self, id: DocumentId) -> bool {
-        self.shared
-            .unsupported
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .contains(&id)
-    }
-
     pub fn shutdown_all(&self, budget: Duration) {
         let (done, finished) = mpsc::channel();
         self.send(Message::ShutdownAll { budget, done });

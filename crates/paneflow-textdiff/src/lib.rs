@@ -88,16 +88,6 @@ pub fn compare_words(
 }
 
 #[cfg(test)]
-pub fn compare_chars(
-    text1: &str,
-    text2: &str,
-    policy: ComparisonPolicy,
-) -> Result<Vec<DiffFragment>, DiffTooBig> {
-    let changes = by_char::compare_chars(text1, text2, policy)?;
-    Ok(by_word::convert_into_fragments(&changes))
-}
-
-#[cfg(test)]
 mod oracle;
 #[cfg(test)]
 mod tests;

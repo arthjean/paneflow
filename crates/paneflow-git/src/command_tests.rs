@@ -61,7 +61,9 @@ fn only_the_probe_profile_isolates_config_and_disables_diff_programs() {
     for setting in PROBE_CONFIG {
         assert!(probe.iter().any(|arg| arg == setting), "missing {setting}");
     }
-    let hooks = format!("core.hooksPath={}", empty_hooks_dir().display());
+    let hooks_dir = empty_hooks_dir();
+    assert!(hooks_dir.is_dir(), "{} must exist", hooks_dir.display());
+    let hooks = format!("core.hooksPath={}", hooks_dir.display());
     assert!(probe.contains(&hooks));
     let diff_at = probe.iter().position(|arg| arg == "diff").expect("diff");
     assert_eq!(
@@ -84,21 +86,6 @@ fn only_the_probe_profile_isolates_config_and_disables_diff_programs() {
         !probe_with_options.contains(&"--no-ext-diff".to_string()),
         "the value of -C is never mistaken for the subcommand"
     );
-}
-
-#[test]
-fn the_empty_hooks_dir_is_a_real_directory_that_tests_keep_out_of_the_paneflow_home() {
-    let dir = empty_hooks_dir();
-    assert!(dir.is_dir(), "{} must exist", dir.display());
-    assert_eq!(dir, empty_hooks_dir_in(&empty_hooks_parent()));
-    if let Some(home) = paneflow_home::paneflow_home() {
-        assert!(
-            !dir.starts_with(home),
-            "tests never write under the Paneflow home"
-        );
-    }
-    let cache = Path::new("cache-root");
-    assert_eq!(empty_hooks_dir_in(cache), cache.join("git-empty-hooks"));
 }
 
 fn write_filter_script(script: &Path, marker: &Path) {

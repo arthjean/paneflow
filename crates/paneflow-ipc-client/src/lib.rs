@@ -164,11 +164,6 @@ fn parse_call_response(line: &str) -> Result<Value, IpcCallError> {
     })
 }
 
-pub fn jsonrpc_error_message(line: &str) -> Option<String> {
-    let value: Value = serde_json::from_str(line.trim()).ok()?;
-    jsonrpc_error_message_from_value(&value)
-}
-
 pub(crate) fn jsonrpc_error_message_from_value(value: &Value) -> Option<String> {
     let err = value.get("error")?;
     let code = err.get("code").and_then(Value::as_i64).unwrap_or(0);
@@ -679,15 +674,6 @@ mod tests {
         let line = r#"{"jsonrpc":"2.0","result":{"surfaces":[]},"id":1}"#;
         let result = parse_response(line).expect("ok");
         assert_eq!(result, json!({"surfaces": []}));
-    }
-
-    #[test]
-    fn jsonrpc_error_message_detects_stream_error_line() {
-        let line = r#"{"jsonrpc":"2.0","error":{"code":-32602,"message":"bad filter"},"id":null}"#;
-        let err = jsonrpc_error_message(line).expect("error");
-        assert!(err.contains("-32602"), "got: {err}");
-        assert!(err.contains("bad filter"), "got: {err}");
-        assert!(jsonrpc_error_message(r#"{"type":"subscribed"}"#).is_none());
     }
 
     #[test]

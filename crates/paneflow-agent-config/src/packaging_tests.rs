@@ -2,7 +2,6 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::build_support;
 use crate::RUNTIMES;
 
 const AI_HOOK_EXE: &str = "paneflow-ai-hook.exe";
@@ -100,52 +99,6 @@ fn windows_packaging_ships_one_shim_per_shimmed_catalog_runtime() {
     let (wix, script) = packaged_lists();
     let drift = check_packaging(&expected, &wix, &script).err();
     assert!(drift.is_none(), "{}", drift.unwrap_or_default());
-}
-
-#[test]
-fn a_fixture_runtime_without_a_wix_entry_fails_naming_its_alias() {
-    let catalog = tempfile::tempdir().unwrap();
-    let runtimes = repository_root().join("runtimes");
-    for entry in fs::read_dir(&runtimes).unwrap() {
-        let source = entry.unwrap().path().join("runtime.toml");
-        if source.is_file() {
-            let slug = source.parent().unwrap().file_name().unwrap();
-            fs::create_dir_all(catalog.path().join(slug)).unwrap();
-            fs::copy(&source, catalog.path().join(slug).join("runtime.toml")).unwrap();
-        }
-    }
-    let fixture = fs::read_to_string(runtimes.join("amp").join("runtime.toml"))
-        .unwrap()
-        .replace("com.sourcegraph.amp", "dev.example.alpha")
-        .replace("slug = \"amp\"", "slug = \"alpha\"")
-        .replace("label = \"Amp\"", "label = \"Alpha\"")
-        .replace("order = 6", "order = 99")
-        .replace("amp_button_visible", "alpha_button_visible")
-        .replace("[\"amp\"]", "[\"alpha-cli\"]")
-        .replace("id = \"amp\"", "id = \"alpha\"")
-        .replace("command = \"amp\"", "command = \"alpha-cli\"");
-    fs::create_dir_all(catalog.path().join("alpha")).unwrap();
-    fs::write(catalog.path().join("alpha").join("runtime.toml"), fixture).unwrap();
-
-    let descriptors = build_support::discover_and_validate(catalog.path()).unwrap();
-    let expected = shim_files(
-        descriptors
-            .iter()
-            .filter(|located| located.descriptor.detection.status_app.is_none())
-            .map(|located| located.descriptor.detection.command_aliases[0].as_str()),
-    );
-    let (wix, script) = packaged_lists();
-    let error = check_packaging(&expected, &wix, &script).unwrap_err();
-    assert!(
-        error.contains("packaging/wix/main.wxs: missing catalog aliases [\"alpha-cli.exe\"]"),
-        "{error}"
-    );
-    assert!(
-        error.contains(
-            "scripts/stage-windows-helpers.ps1: missing catalog aliases [\"alpha-cli.exe\"]"
-        ),
-        "{error}"
-    );
 }
 
 #[test]

@@ -31,27 +31,6 @@ impl WorkerLayout {
             .iter()
             .any(|surface| surface.surface_id == surface_id && surface.session.is_some())
     }
-
-    pub fn listed_sessions_only(&self, listed: &Value) -> Self {
-        let listed: HashSet<&str> = array(&listed["surfaces"])
-            .iter()
-            .filter_map(|row| row["session"].as_str())
-            .collect();
-        Self {
-            surfaces: self
-                .surfaces
-                .iter()
-                .filter(|surface| {
-                    surface
-                        .session
-                        .as_deref()
-                        .is_some_and(|session| listed.contains(session))
-                })
-                .cloned()
-                .collect(),
-            ..self.clone()
-        }
-    }
 }
 
 pub fn worker_layout_of(view: &Value) -> WorkerLayout {
@@ -313,15 +292,6 @@ mod tests {
         assert_eq!(status["surface_id"], 41);
         let sent = with_requested_surface(json!({"sent": true}), requested);
         assert!(sent.get("surface_id").is_none());
-    }
-
-    #[test]
-    fn only_the_layout_surfaces_the_host_listed_are_kept() {
-        let listed = json!({"surfaces": [{"surface_id": 1, "session": SERVER}]});
-        let kept = layout().listed_sessions_only(&listed);
-        assert_eq!(kept.surfaces.len(), 1);
-        assert_eq!(kept.surfaces[0].surface_id, 41);
-        assert_eq!(kept.active_pane_count, 2);
     }
 
     #[test]
