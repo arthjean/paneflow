@@ -7,9 +7,6 @@
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>GPL-3.0-or-later</project_license>
 
-  <!-- Legacy pre-AppStream-1.0 form. The newer <developer id=..> block
-       is rejected by the appstream package on ubuntu-22.04 (release.yml
-       build base). -->
   <developer_name>Arthur Jean</developer_name>
 
   <description>
@@ -35,10 +32,6 @@
 
   <url type="homepage">https://paneflow.dev</url>
   <url type="bugtracker">https://github.com/arthjean/paneflow/issues</url>
-  <!-- vcs-browser URL type is flagged url-invalid-type by the
-       appstream package on ubuntu-22.04; homepage already points at
-       the repo so no information is lost. -->
-
 
   <categories>
     <category>System</category>

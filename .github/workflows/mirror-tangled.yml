@@ -1,15 +1,3 @@
-# Mirrors `main` and every tag to the Tangled copy of this repository,
-# https://tangled.org/arthjean.tngl.sh/paneflow, on each push. GitHub stays the
-# primary repository, so commits merged on GitHub reach Tangled without a
-# local push. Tangled offers no pull mirror, hence a push from here.
-#
-# The job clones this public repository without a token and pushes over SSH
-# with the `TANGLED_MIRROR_KEY` secret, an ed25519 key registered on the
-# Tangled account. The tangled.org host key is pinned below: Tangled does not
-# publish it, so it was read with `ssh-keyscan` on 2026-12-15
-# (SHA256:fLyp6ivr5HqmGI8yJiPYstTiJa2AXF/RAa9kF/ur1xo). A push that is not a
-# fast-forward fails the job instead of rewriting the mirror.
-
 name: Mirror to Tangled
 
 on:

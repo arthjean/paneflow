@@ -1,8 +1,18 @@
-<#
-.SYNOPSIS
+[CmdletBinding()]
+param(
+    [switch]$SetBaseline,
+    [switch]$LexerPrototype,
+    [switch]$Help
+)
+
+$ErrorActionPreference = "Stop"
+
+if ($Help) {
+    Write-Output @'
+Usage: benchmarks/editor.ps1 [-SetBaseline] [-LexerPrototype] [-Help]
+
 Runs the paneflow-editor-bench suite and compares it against its baseline.
 
-.DESCRIPTION
 Builds the paneflow test binary under the release profile, runs the
 editor_pipeline_benchmark suite, writes
 benchmarks/results/editor-<stamp>-<sha>.json, and prints a Markdown table between
@@ -16,35 +26,22 @@ PANEFLOW_BENCH_STAMP are recorded in the result, PANEFLOW_BENCH_ALLOW_DEBUG
 allows a debug-profile run that the suite otherwise refuses, and
 PANEFLOW_BENCH_SKIP_SHAPE skips the platform shaping probe.
 
-.PARAMETER SetBaseline
-Copy the fresh result over benchmarks/editor.<os>-<arch>.json. Refused
-from a dirty tracked worktree, and when the run reports a cpu_share below 0.90, because a contended run inflates every timing
-it would freeze.
+-SetBaseline
+    Copy the fresh result over benchmarks/editor.<os>-<arch>.json. Refused
+    from a dirty tracked worktree, and when the run reports a cpu_share below 0.90, because a contended run inflates every timing
+    it would freeze.
 
-.PARAMETER LexerPrototype
-Retired. The lexer metrics are part of the default suite, so the switch exits
-with an error.
+-LexerPrototype
+    Retired. The lexer metrics are part of the default suite, so the switch exits
+    with an error.
 
-.PARAMETER Help
-Print this help and exit.
+-Help
+    Print this help and exit.
 
-.EXAMPLE
-benchmarks/editor.ps1
-
-.EXAMPLE
-benchmarks/editor.ps1 -SetBaseline
-#>
-[CmdletBinding()]
-param(
-    [switch]$SetBaseline,
-    [switch]$LexerPrototype,
-    [switch]$Help
-)
-
-$ErrorActionPreference = "Stop"
-
-if ($Help) {
-    Get-Help $PSCommandPath -Detailed
+Examples:
+    benchmarks/editor.ps1
+    benchmarks/editor.ps1 -SetBaseline
+'@
     exit 0
 }
 

@@ -12,15 +12,10 @@ on:
 permissions:
   contents: read
 
-# Same posture as run_tests.yml: -e fail-on-error, -u error-on-unset,
-# -o pipefail propagate pipe failures. Several steps below build a path
-# through `find ... -print -quit` and pipe it, which silently passed a
-# missing artifact through before pipefail was on.
 defaults:
   run:
     shell: bash -euo pipefail {0}
 
-# The nightly gets a group of its own, so a push to main never cancels it.
 concurrency:
   group: ${{ github.event_name == 'schedule' && format('{0}-schedule', github.workflow) || format('{0}-{1}', github.workflow, github.ref) }}
   cancel-in-progress: ${{ github.event_name != 'schedule' }}
@@ -30,19 +25,10 @@ env:
   RUSTFLAGS: "-D warnings"
 
 jobs:
-  # Gating lives here, at job level, not in a `paths:` filter on the trigger.
-  # A workflow that a trigger-level `paths:` filtered out reports no status at
-  # all, which leaves a required status check pending forever and blocks the
-  # PR. This job always runs, always reports, and costs seconds; the expensive
-  # lanes below read its output. Same pattern as `run_tests.yml::orchestrate`.
   changes:
     name: Detect libghostty inputs
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    # `recipe` gates the engine lanes (reproducible rebuild, bindings, fuzz):
-    # only the manifest, the build scripts, the -sys crate, this workflow and
-    # the recipe workflow change what the engine build produces. `native`
-    # gates the consumer lanes, which link the published archive.
     outputs:
       native: ${{ steps.filter.outputs.native == 'true' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
       recipe: ${{ steps.filter.outputs.recipe == 'true' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
@@ -92,9 +78,6 @@ jobs:
               - 'scripts/install-minisign.sh'
               - 'scripts/install-zig.sh'
 
-  # The reproducibility proof: two clean builds per Linux target, compared
-  # with the manifest and with the published archive. It runs when the
-  # recipe changed, on the nightly and on demand.
   recipe:
     name: Reproducible rebuild
     needs: changes
@@ -118,24 +101,9 @@ jobs:
             target: aarch64-unknown-linux-gnu
             runs-on: ubuntu-24.04-arm
     runs-on: ${{ matrix.runs-on }}
-    # Same Ubuntu 22.04 userland as the `build` job of `release-linux.yml`,
-    # on a 24.04 host: `distro-smoke` installs these packages on Ubuntu 22.04
-    # and Debian 12, where a binary linked against the host's glibc 2.39
-    # would not start. `--init` puts an init process at PID 1: the runner
-    # starts the container on `tail`, which never reaps an orphan, so a
-    # descendant the PTY stress check killed would stay a zombie and still
-    # answer `kill(pid, 0)`, which is how that test looks for survivors.
     container:
       image: ubuntu:22.04@sha256:0e0a0fc6d18feda9db1590da249ac93e8d5abfea8f4c3c0c849ce512b5ef8982
       options: --init
-    # A release build against the published archive, and four package
-    # formats. The engine rebuild is the `recipe` job above, in
-    # `libghostty-recipe.yml`. The workspace tests and cargo-deny do not run
-    # here: `run_tests.yml` runs them on both arches against the same
-    # published archive.
-    # The release build stays because the static-link check, the PTY stress
-    # test, the four package formats and `distro-smoke` all consume it, and
-    # no other job builds the Linux x86_64 release binary before a tag.
     timeout-minutes: 85
     steps:
       - name: Prepare the Ubuntu 22.04 build container
@@ -158,16 +126,11 @@ jobs:
           extra-packages: >-
             appstream binutils elfutils icnsutils imagemagick jq patchelf rpm
 
-      # This workflow keeps no rust-cache entry: the repository's cache quota
-      # is reserved for the `run_tests.yml` jobs, which run on every push.
       - name: Install pinned packaging tools
         run: |
           cargo install cargo-deb --version 3.6.3 --locked
           cargo install cargo-generate-rpm --version 0.20.0 --locked
 
-      # The consumer lanes link the published archive, exactly as
-      # run_tests.yml and the release workflows do. The `recipe` job proves
-      # that archive is the one the recipe produces.
       - uses: ./.github/actions/fetch-libghostty
 
       - name: Release candidate and package smoke binary
@@ -194,12 +157,6 @@ jobs:
             ghostty_spawn_resize_close_stress_has_no_residual_growth \
             -- --ignored --nocapture
 
-      # The old 15 MiB gate measured this binary against a second, engine-less
-      # build of the same commit. Ghostty is the only engine now, so there is
-      # no second build to diff against and no absolute ceiling has been
-      # measured for the whole application binary. What remains is the part
-      # that still has a hard contract: libghostty must be statically linked
-      # and its notices must ship.
       - name: Enforce static link and shipped notices
         run: |
           scripts/verify-libghostty-package.sh \
@@ -223,13 +180,6 @@ jobs:
         env:
           TARGET: ${{ matrix.target }}
         run: |
-          # Capture-then-grep via here-strings instead of a pipe, the same
-          # way release.yml checks apt-cache policy. Under `set -o pipefail`,
-          # `tar -tzf | grep -Fq` flakes with exit 2: grep closes its stdin
-          # on the first match, tar takes EPIPE on its next write and reports
-          # `tar: stdout: write error`, and pipefail turns that into a step
-          # failure. Every listing here is multi-line, so all three have the
-          # same surface. Observed on the aarch64 and x86_64 lanes.
           bundle=$(tar -tzf "$(find target/bundle -name '*.tar.gz' -print -quit)")
           grep -Fq 'paneflow.app/THIRD_PARTY_NOTICES.md' <<< "$bundle"
           grep -Fq 'paneflow.app/CRATE_LICENSES.md' <<< "$bundle"
@@ -302,17 +252,10 @@ jobs:
         env:
           PANEFLOW_GHOSTTY_SOURCE_DIR: ${{ github.workspace }}/.ghostty-source
         run: scripts/generate-libghostty-bindings.sh
-      # The native tests link the published archive that fetch-libghostty
-      # places, with `PANEFLOW_LIBGHOSTTY_DIR` unset. `recipe` proves that
-      # archive byte-identical to what the recipe produces, so a third Zig
-      # build here would only reproduce the same bytes.
       - uses: ./.github/actions/fetch-libghostty
       - name: Run the native tests against the published archive
         run: cargo test --locked -p paneflow-terminal-ghostty --features native
 
-  # Fuzzes the published archive that fetch-libghostty places, the one
-  # `recipe` proves byte-identical to the recipe's output, so it starts with
-  # the first wave of jobs instead of waiting for both rebuilds.
   fuzz:
     name: Fuzz ${{ matrix.target }}
     needs: changes
@@ -367,10 +310,6 @@ jobs:
           - distro: opensuse
             arch: x86_64
             runs-on: ubuntu-24.04
-            # Tag rather than digest, unlike every other leg: Tumbleweed rolls
-            # daily and its registry drops the superseded manifests, so a pin
-            # turns this job red with "manifest unknown" within weeks. The smoke
-            # test wants today's Tumbleweed anyway. Matches release.yml.
             image: registry.opensuse.org/opensuse/tumbleweed:latest
             format: rpm
           - distro: arch
@@ -378,10 +317,6 @@ jobs:
             runs-on: ubuntu-24.04
             image: archlinux:base@sha256:fe6972d4dc1f660c0c10f4c41b2de8986bab89e7e2955378f8beadb8ebcd7433
             format: tar
-          # The `native` job builds and uploads aarch64 .deb / .rpm / tarball /
-          # AppImage on every run, and until now nothing ever installed them.
-          # One leg per package format on a native ARM runner covers the
-          # shipping aarch64 artifacts without doubling the whole matrix.
           - distro: debian
             arch: aarch64
             runs-on: ubuntu-24.04-arm
@@ -422,30 +357,17 @@ jobs:
           case "$DISTRO" in
             ubuntu|debian)
               apt-get update
-              # Minimal Debian-family images exclude /usr/share/doc by default.
               apt-get -o "Dpkg::Options::=--path-include=/usr/share/doc/paneflow/*" \
                 install -y --no-install-recommends binutils ca-certificates "$package"
               binary=/usr/bin/paneflow
               notice=/usr/share/doc/paneflow/THIRD_PARTY_NOTICES.md
               ;;
             fedora)
-              # Clear the minimal image's nodocs transaction flag so regular
-              # package documentation remains covered by this smoke test.
               dnf --setopt=tsflags= install -y binutils "$package"
               binary=/usr/bin/paneflow
               notice=/usr/share/doc/paneflow/THIRD_PARTY_NOTICES.md
               ;;
             opensuse)
-              # download.opensuse.org and cdn.opensuse.org answer every repodata
-              # and RPM request with a 302 to a nearby community mirror, and from
-              # a US-hosted runner that mirror is regularly lagging or dead: both
-              # 2026-09-03 failures burned 60 s connect timeouts on the 9 MB
-              # appdata.xml.gz through all three retries, and a rerun on another
-              # runner passed. libzypp downloads appdata unconditionally, so the
-              # fix is the host: downloadcontentcdn.opensuse.org is the MirrorCache
-              # origin behind Fastly and serves every file itself. The `:latest`
-              # image's baked metadata still goes stale, so the forced refresh
-              # stays, and the retry now only covers a publish in progress.
               sed -i 's#^baseurl=https\?://download\.opensuse\.org/#baseurl=https://downloadcontentcdn.opensuse.org/#' /etc/zypp/repos.d/*.repo
               grep -q 'downloadcontentcdn' /etc/zypp/repos.d/*.repo
               zypper --non-interactive repos --uri
@@ -468,10 +390,6 @@ jobs:
               notice=/usr/share/doc/paneflow/THIRD_PARTY_NOTICES.md
               ;;
             arch)
-              # `-Sy` without `-u` is the documented Arch partial-upgrade trap:
-              # it refreshes the package index but keeps the image's older
-              # libraries, so a package built against a newer soname installs
-              # cleanly and then fails to link at runtime.
               pacman -Syu --noconfirm --needed binutils fontconfig freetype2 glibc \
                 libx11 libxcb libxkbcommon libxkbcommon-x11 vulkan-icd-loader
               mkdir -p /opt/paneflow-candidate
@@ -500,11 +418,6 @@ jobs:
     steps:
       - name: Require every automated check
         env:
-          # Fail-closed in both directions: a lane whose inputs changed must be
-          # green, and a lane whose inputs did not must have actually skipped.
-          # `skipped` is never silently accepted, so a lane dropped because
-          # `native` failed still turns this job red. The consumer lanes follow
-          # `native`, the engine lanes (recipe, bindings, fuzz) follow `recipe`.
           CONSUMER_EXPECTED: ${{ needs.changes.outputs.native }}
           ENGINE_EXPECTED: ${{ needs.changes.outputs.recipe }}
           NATIVE: ${{ needs.native.result }}

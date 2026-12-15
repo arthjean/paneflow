@@ -6,6 +6,3 @@ slow-timeout = { period = "60s", terminate-after = 5 }
 
 [profile.ci.junit]
 path = "junit.xml"
-
-# Quarantine: at most four tests, each with its tracking issue. A quarantined
-# test is retried twice and reported as a warning when it passes on a retry.

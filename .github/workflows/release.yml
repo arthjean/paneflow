@@ -1,17 +1,8 @@
 name: release
 
-# The orchestrator of a release. `preflight` resolves the commit once,
-# `ci-verdict` requires `run_tests` green on it, one reusable workflow per
-# platform builds, signs and smokes its own artifacts, the Linux packages are
-# installed on five distributions, and the last job publishes. Every step
-# calls a script: docs/release/runbook.md, "Release scripts", lists them.
 on:
   push:
     tags: ["v*"]
-  # A dispatch is a dry-run. It builds the whole matrix and publishes
-  # nothing: the publish job runs on a tag push only, and `update_cask.yml`
-  # and `repo_publish.yml` ignore a release run that a push did not start.
-  # Its artifacts stay 7 days, listed with their SHA-256 in the run summary.
   workflow_dispatch:
     inputs:
       version:
@@ -32,46 +23,24 @@ on:
 permissions:
   contents: read
 
-# A release builds from a clean state and never touches the Actions cache: a
-# tag-scoped entry serves only a re-run of that tag and evicts an entry
-# `run_tests` restores on `main`. The setting applies to the called workflows.
 cache-mode: none
 
-# One release at a time, never cancelled. `queue: max` keeps every waiting
-# run, so two tags pushed a minute apart both publish, in the order pushed.
 concurrency:
   group: ${{ github.workflow }}
   cancel-in-progress: false
   queue: max
 
-# Never -x: xtrace writes secrets into the public log, and
-# scripts/check-workflows.sh rejects it.
 defaults:
   run:
     shell: bash -euo pipefail {0}
 
 env:
-  # `v<version>`: the pushed tag, or the version a dry-run was dispatched
-  # with, so asset names are the same in both modes.
   RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && format('v{0}', inputs.version) || github.ref_name }}
-  # A dry-run may exercise an upgrade while the source still reports the
-  # released version: the override changes only the unpublished MSI.
   WINDOWS_MSI_VERSION: ${{ github.event_name == 'workflow_dispatch' && (inputs.msi_upgrade_version || inputs.version) || github.ref_name }}
   RELEASE_MODE: ${{ github.event_name == 'workflow_dispatch' && 'dry-run' || 'release' }}
-  # Signing secrets live in the `release` environment, whose deployment
-  # policy admits only `main` and `v*` tags and checks the ref the run was
-  # started from, not the `target_ref` it builds. So a run signs on a tag
-  # push, or on a dispatch from `main` that also builds `main`. Any other
-  # run uses no environment, gets no secret and builds unsigned artifacts.
   SIGNED: ${{ (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.ref == 'refs/heads/main' && (inputs.target_ref || 'main') == 'main') }}
 
 jobs:
-  # The commit this run builds is resolved once, here, and every other
-  # checkout uses `needs.preflight.outputs.sha`: a tag re-created or a push
-  # to `main` mid-run can no longer mix two commits in one release. The
-  # checkout below is the workflow's own commit (the tag's commit on a tag
-  # push), which only supplies the script. Every input and version invariant
-  # is checked here, in seconds, instead of 38 minutes into the MSI smoke.
   preflight:
     name: Resolve the release commit and check its inputs
     runs-on: ubuntu-24.04
@@ -102,19 +71,12 @@ jobs:
           MSI_SMOKES: ${{ env.SIGNED }}
         run: scripts/release-preflight.sh
 
-      # Every build leg bakes the embedded update key into the binary, and a
-      # keyless build refuses every future update. Only the `_NEXT` rotation
-      # slot may be empty.
       - name: Verify minisign public keys
         env:
           PANEFLOW_MINISIGN_PUBKEY: ${{ vars.PANEFLOW_MINISIGN_PUBKEY }}
           PANEFLOW_MINISIGN_PUBKEY_NEXT: ${{ vars.PANEFLOW_MINISIGN_PUBKEY_NEXT }}
         run: scripts/check-minisign-pubkeys.sh
 
-      # The package smokes run in bare distribution containers with no
-      # checkout. They download this artifact: the smoke script, and the retry
-      # wrapper it runs its apt, dnf and zypper calls through, which retries a
-      # transient mirror failure and fails at once on anything else.
       - name: Upload the package smoke scripts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -125,11 +87,6 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # fmt, clippy --all-targets and the tests of all four platforms already ran
-  # in `run_tests` on this exact commit. This job reads that verdict instead of
-  # re-running a Linux-only subset, in parallel with the builds, and the
-  # publish job needs it. It waits for a `run_tests` still in progress, and
-  # names the job and the command to re-run when one is red or skipped.
   ci-verdict:
     name: run_tests verdict on the release commit
     needs: preflight
@@ -154,10 +111,6 @@ jobs:
           RESUME_REF: ${{ github.event_name == 'workflow_dispatch' && (inputs.target_ref || 'main') || github.ref_name }}
         run: scripts/require-ci-verdict.sh "$RELEASE_SHA" "$RESUME_REF"
 
-  # One reusable workflow per platform. Each receives only the secrets of its
-  # platform, by name, and declares its own permissions and timeouts. "Re-run
-  # failed jobs" re-runs only the platform that failed. A leg that fails
-  # blocks the publish job, which needs all three.
   linux:
     name: Linux
     needs: preflight
@@ -210,11 +163,6 @@ jobs:
       AZURE_TRUSTED_SIGNING_ACCOUNT: ${{ secrets.AZURE_TRUSTED_SIGNING_ACCOUNT }}
       AZURE_TRUSTED_SIGNING_CERT_PROFILE: ${{ secrets.AZURE_TRUSTED_SIGNING_CERT_PROFILE }}
 
-  # Each leg installs the x86_64 package the way its distribution does, in a
-  # bare container, through `scripts/smoke-linux-package.sh`. Ubuntu 22.04
-  # is the glibc 2.35 floor: its leg runs `paneflow --version`. Arch
-  # installs the tarball, there is no PKGBUILD. `fail-fast: false` keeps
-  # every distribution's verdict, and the publish job needs the matrix.
   smoke-linux:
     name: Smoke test - ${{ matrix.name }}
     needs: linux
@@ -288,12 +236,6 @@ jobs:
           DRYRUN_REF: ${{ inputs.target_ref || 'main' }} at ${{ needs.preflight.outputs.sha }}
         run: scripts/release-dry-run-summary.sh "$DRYRUN_TAG" "$DRYRUN_REF" release-assets
 
-  # The only job that writes: it runs on a tag push, after the verdict, the
-  # three platforms with their MSI and auto-update gates, and the package
-  # smokes. It uploads to a draft, compares every digest GitHub computed
-  # with the built file, attests the assets, then publishes: a published
-  # release is immutable, so nothing is ever replaced afterwards. The tag
-  # must still point at the built commit before anything is uploaded.
   release:
     name: Publish GitHub Release
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')

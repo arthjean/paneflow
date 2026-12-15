@@ -1,39 +1,9 @@
 name: update_cask
 
-# US-017 AC4. Chained off the `release` workflow's completion (via
-# workflow_run): grabs the freshly-attached .dmg assets, computes their
-# SHA-256, renders Casks/paneflow.rb from the canonical template at
-# packaging/homebrew/paneflow.rb, and pushes the result into the external
-# tap repo https://github.com/arthjean/homebrew-paneflow.
-#
-# Prereqs (one-time, manual):
-#   - arthjean/homebrew-paneflow exists (empty Casks/ dir).
-#   - Repo secret HOMEBREW_TAP_DEPLOY_KEY holds the PRIVATE half of an
-#     ed25519 SSH deploy key whose PUBLIC half is registered as a
-#     write-enabled deploy key on the tap repo. A deploy key is
-#     repo-scoped and non-expiring (unlike a PAT, which lapses in ≤1y
-#     and silently breaks this job); the default GITHUB_TOKEN cannot
-#     push to an external repo. Provisioned 2026-05-29.
-#
-# Why `workflow_run` and not `release: published`:
-#   - A release published by the default GITHUB_TOKEN (softprops/
-#     action-gh-release in release.yml) does NOT emit a `release` event
-#     other workflows can observe -- GitHub suppresses events triggered
-#     by GITHUB_TOKEN to prevent recursion. A `release: published`
-#     trigger here would therefore NEVER fire (confirmed: 0 historical
-#     runs on this workflow before 2026-05-28).
-#   - `workflow_run` bypasses that: it fires whenever release.yml
-#     completes, by which point the .dmg assets are already uploaded.
-#     Mirrors repo_publish.yml's trigger.
-
 on:
   workflow_run:
-    # MUST match the parent workflow's `name:` exactly (GitHub matches
-    # workflow_run events by declared name, not filename).
     workflows: ["release"]
     types: [completed]
-  # Allow manual re-runs so operator can recover from a transient network
-  # hiccup without cutting a new release tag.
   workflow_dispatch:
     inputs:
       tag:
@@ -43,18 +13,11 @@ on:
 permissions:
   contents: read
 
-# Serialize cask updates. Two concurrent runs would race-write
-# `Casks/paneflow.rb` in the homebrew tap and one would lose. We never
-# want to interrupt a half-written formula either - `cancel-in-progress:
-# false`. Group by workflow (not tag) so back-to-back tag publishes
-# queue rather than overlap, and `queue: max` so every waiting publish runs
-# instead of the newest canceling the one already waiting.
 concurrency:
   group: ${{ github.workflow }}
   cancel-in-progress: false
   queue: max
 
-# -euo pipefail on every bash step, never -x: xtrace would echo secrets.
 defaults:
   run:
     shell: bash -euo pipefail {0}
@@ -64,11 +27,6 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     environment: release
-    # Run on: (a) manual workflow_dispatch (always); (b) workflow_run
-    # chained from release.yml, require event == 'push' (the tag-push that
-    # cut the release; a dry-run release.yml is 'workflow_dispatch' and is
-    # filtered out), and skip prerelease tags (rc/alpha/beta) which are not
-    # distributed via Homebrew.
     if: >-
       github.event_name == 'workflow_dispatch'
       || (
@@ -83,11 +41,6 @@ jobs:
         id: tag
         env:
           EVENT_NAME: ${{ github.event_name }}
-          # For a tag-push-triggered release.yml run, workflow_run.head_branch
-          # is the tag short-name (e.g. "v0.3.4"). The strict regex below
-          # rejects anything that is not vMAJOR.MINOR.PATCH, so a non-tag
-          # head_branch (e.g. "main") fails fast rather than rendering a
-          # bogus cask. Both inputs go through env -- never inline in run.
           RUN_TAG: ${{ github.event.workflow_run.head_branch }}
           DISPATCH_TAG: ${{ github.event.inputs.tag }}
         run: |
@@ -101,25 +54,14 @@ jobs:
             echo "::error::could not resolve tag from event payload"
             exit 1
           fi
-          # The tag comes from an attacker-controllable input in the
-          # workflow_dispatch branch, and is later interpolated into
-          # `sed` substitution patterns (lines below that render
-          # Casks/paneflow.rb). Validate strictly before use: leading
-          # `v`, then semver major.minor.patch, optional `-prerelease`
-          # where prerelease is dot-separated alphanumerics. Anything
-          # else rejects the run - no sed injection via crafted tag.
           if ! [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.]+)?$ ]]; then
             echo "::error::tag '$tag' does not match expected format vMAJOR.MINOR.PATCH[-PRERELEASE]"
             exit 1
           fi
-          # Cask DSL `version` is tag-minus-leading-v (matches cargo's SemVer).
           version="${tag#v}"
           echo "tag=$tag"      | tee -a "$GITHUB_OUTPUT"
           echo "version=$version" | tee -a "$GITHUB_OUTPUT"
 
-      # The cask is rendered from the template of the commit the release
-      # built, never from whatever `main` holds when this run starts: a
-      # chained run checks out the release run's head_sha, a dispatch the tag.
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
         with:
           ref: ${{ github.event.workflow_run.head_sha || format('refs/tags/{0}', steps.tag.outputs.tag) }}
@@ -129,7 +71,6 @@ jobs:
         run: bash scripts/install-minisign.sh "$RUNNER_TEMP/minisign"
 
       - name: Download the .dmg and its signature from the release
-        # Homebrew is ARM-only: paneflow-<version>-aarch64-apple-darwin.dmg.
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.tag.outputs.tag }}
@@ -161,10 +102,6 @@ jobs:
           arm_sha="$(sha256sum "$arm_dmg" | awk '{print $1}')"
           echo "arm=$arm_sha" | tee -a "$GITHUB_OUTPUT"
 
-      # The tap is public, so it is cloned without credentials. The render
-      # refuses a version that differs from the tag, a leftover template
-      # placeholder, invalid Ruby, and a version lower than the one the tap
-      # already publishes, all before the deploy key is ever read.
       - name: Render and check Casks/paneflow.rb against the tap
         env:
           VERSION: ${{ steps.tag.outputs.version }}
@@ -181,8 +118,6 @@ jobs:
 
       - name: Push to tap repo
         env:
-          # SSH deploy key for arthjean/homebrew-paneflow (write), repo-scoped
-          # and non-expiring.
           DEPLOY_KEY: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
           VERSION: ${{ steps.tag.outputs.version }}
         run: |
@@ -191,7 +126,6 @@ jobs:
             echo "::error::HOMEBREW_TAP_DEPLOY_KEY secret is not set - cannot push to tap repo. See packaging/homebrew/paneflow.rb header for setup steps."
             exit 1
           fi
-          # Only the key file PATH reaches argv; the file is removed on exit.
           keyfile="$(mktemp)"
           chmod 600 "$keyfile"
           printf '%s\n' "$DEPLOY_KEY" > "$keyfile"

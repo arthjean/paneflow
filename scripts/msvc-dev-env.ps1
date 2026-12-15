@@ -1,20 +1,4 @@
 #Requires -Version 7
-<#
-.SYNOPSIS
-Loads the Visual Studio developer environment into the following workflow steps.
-
-.DESCRIPTION
-Finds the latest Visual Studio installation that carries the MSVC x86/x64 build tools, runs its
-vcvarsall.bat for the requested architecture, and exports every variable that vcvarsall.bat adds
-or changes. Each new PATH entry goes to $env:GITHUB_PATH, every other variable to $env:GITHUB_ENV.
-Without those two files, the script prints the variables it would export.
-
-.PARAMETER Arch
-The vcvarsall.bat architecture argument: x64, x86, arm64, x86_arm64, or amd64_arm64.
-
-.EXAMPLE
-./scripts/msvc-dev-env.ps1 -Arch x64
-#>
 param(
     [ValidateSet('x64', 'x86', 'arm64', 'x86_arm64', 'amd64_arm64')]
     [string]$Arch = 'x64'

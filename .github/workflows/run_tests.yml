@@ -7,27 +7,13 @@ on:
     branches: [main]
   workflow_dispatch:
 
-# Match Zed's pattern (run_tests.yml): on PR branches, collapse runs on the
-# same ref so a new push cancels any in-flight CI for that branch. On main,
-# every commit gets its own group (keyed by SHA) so we never cancel a real
-# post-merge run. Without this, fast successive pushes on a feature branch
-# pile up 30-min-cancelled runs in the history.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref_name }}-${{ github.ref_name == 'main' && github.sha || 'anysha' }}
   cancel-in-progress: true
 
-# Least-privilege default for GITHUB_TOKEN. Every job in this workflow
-# only reads the repo (checkout + cargo + cache). If a future job ever
-# needs write (push a tag, post a PR comment), it must elevate
-# explicitly via `permissions: contents: write` at the job level -
-# making the escalation visible in code review rather than implicit.
 permissions:
   contents: read
 
-# -e fail-on-error, -u error-on-unset, -o pipefail propagate pipe
-# failures. Never -x: xtrace echoes secrets and multi-line values into the
-# public log, and scripts/check-workflows.sh rejects it. Per-step
-# `shell: pwsh` overrides this default.
 defaults:
   run:
     shell: bash -euo pipefail {0}
@@ -35,34 +21,9 @@ defaults:
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: "-D warnings"
-  # Line tables keep file and line in a panic backtrace and drop the rest of
-  # the debug info, most of what a debug `target/` weighs. The rust-cache
-  # entries of this workflow share the repository's cache limit
-  # with the one of `perf-ab.yml`.
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
 jobs:
-  # Mirrors Zed's `orchestrate` job pattern (run_tests.yml in
-  # zed-industries/zed): a cheap ubuntu-24.04 filter that gates every
-  # expensive downstream leg on what the PR actually touched.
-  #
-  # Outputs:
-  #   - rust:             any file the build reads changed: whole source
-  #                       directories, manifests, and the non-Rust inputs that
-  #                       scripts/check-ci-filter-coverage.sh finds cited by
-  #                       include_str!, include_bytes!, #[folder] and
-  #                       rerun-if-changed
-  #   - rendering:        the GPUI paint / font / theme paths the visual
-  #                       smoke jobs are designed to protect
-  #
-  # Gating posture (US-018 AC5 etc.): the macos-15 / windows-2022
-  # runners are 14× / 2× pricier than ubuntu-24.04 and contribute
-  # most of CI wall-clock. The path filter short-circuits them on
-  # docs-only / non-workflow .github/** PRs.
-  #
-  # Filter scope: CI, release, security, and packaging files get their
-  # own signals so workflow-gate changes cannot self-skip into a false
-  # green. Rust jobs still skip for docs-only changes.
   orchestrate:
     name: Detect changed paths
     runs-on: ubuntu-24.04
@@ -75,8 +36,6 @@ jobs:
       release_packaging: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.release_packaging }}
       workflows: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.workflows }}
     steps:
-      # `dorny/paths-filter` fetches the base ref it needs on its own, so a
-      # shallow checkout is enough here.
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
         with:
           persist-credentials: false
@@ -131,74 +90,16 @@ jobs:
               - 'assets/**'
               - 'scripts/**'
             rendering:
-              # GPUI Element + paint pipeline (where c3e2331 lived)
               - 'src-app/src/terminal/element/**'
               - 'src-app/src/terminal/view.rs'
               - 'src-app/src/terminal/view/**'
-              # Font resolution + embedded fallback wiring
               - 'src-app/src/fonts.rs'
               - 'src-app/src/terminal/element/font.rs'
-              # Theme model + active_theme() (affects glyph colors,
-              # contrast, and the resolved family chain on macOS Core
-              # Text + Windows DirectWrite).
               - 'src-app/src/theme/**'
-              # Window chrome / CSD - affects content rect + DPR on both
-              # macOS (NSWindow) and Windows (HWND).
               - 'src-app/src/window_chrome/**'
-              # Pane / layout - emits the GPUI flex tree that hosts the
-              # terminal element; a regression here can produce 0-sized
-              # frames that no-op the paint pass without crashing.
               - 'src-app/src/pane.rs'
               - 'src-app/src/layout/render.rs'
               - 'src-app/tests/flex_nchild.rs'
-
-  # Linux quality gates run as 2 parallel jobs, style and tests, so the
-  # wall-clock time of the CI run is max(jobs) instead of sum(steps). The
-  # helper size budget runs inside the test job, on the `release-min`
-  # helpers the test build already produces. The thin-LTO release build of
-  # the workspace is covered by `linux_aarch64_check` and, for the
-  # application and the host on x86_64, by `perf_gates` and the release.
-  #
-  # Each job names its image, ubuntu-24.04, never the floating
-  # ubuntu-latest: `scripts/check-workflows.sh` rejects a floating label
-  # and the retired 22.04 images. These jobs build and run on the same
-  # host, so they do not need the glibc 2.35 floor of the packages: only
-  # `release.yml` and the libghostty package lane build in the
-  # `ubuntu:22.04` container, and the release gates the floor itself.
-  #
-  # rust-cache keys per job so they don't fight over the same cache
-  # slot. Only a run on `main` saves an entry (`save-if`): a pull request
-  # restores the entry `main` wrote and never writes one of its own.
-  #
-  # Four jobs keep an entry: `run_tests_linux`, `linux_aarch64_check`,
-  # `macos_check` and `windows_check`. Every entry carries its own copy of
-  # the cargo registry and git checkouts, about 0.85 GB of which the Zed
-  # repository alone is 406 MB, so six entries measured 9.9 GB on
-  # 2026-11-10 and left no room for the `perf-ab.yml` entry under the
-  # 10 GiB limit. `check_style` and `perf_gates` build without a cache: on
-  # that day their entries saved 5.3 and 3.6 minutes for 1.1 and 1.4 GB,
-  # the two worst ratios of the six.
-  #
-  # A key carries the hash of the lockfile, so a dependency change makes
-  # every job save a new entry next to the one it supersedes: the four
-  # entries weigh about 8.3 GB, the two generations 16.6 GB, and past the
-  # limit GitHub evicts the least recently used entry. A pull request still
-  # on the old lockfile restores the superseded entries and keeps them
-  # recent, so on 2026-12-08 the eviction took the entry `main` had just
-  # saved for `run_tests_linux`, and its next run built cold (#153). Each of
-  # the four jobs therefore ends, on `main` and only when it succeeded,
-  # with `scripts/prune-rust-cache.sh`, which deletes the entries its new
-  # key supersedes before the post step of rust-cache saves it: `main`
-  # keeps one entry per job, and the total never passes the sum of the
-  # four. The deletion needs `actions: write`, which only these jobs hold;
-  # `persist-credentials: false` keeps the token out of the code they
-  # build and run. `scripts/check-workflows.sh` refuses a rust-cache step
-  # whose job does not prune, and `cache_budget` checks the result after
-  # every run on `main`. Since 2026-12-08 the repository's limit is 20 GB,
-  # and storage past the free 10 GB is billed as it is used: with one
-  # entry per job the cache stays near 10 GB, and the extra room only
-  # holds the two generations of a lockfile change until each job prunes
-  # its old entry.
 
   check_style:
     name: Style (fmt + clippy)
@@ -214,11 +115,6 @@ jobs:
         with:
           persist-credentials: false
 
-      # Every action in every workflow and composite action, `actions/*`
-      # included, runs pinned to a full commit SHA, and the GitHub API
-      # confirms each SHA is a commit rather than an annotated tag object.
-      # No shell traces with -x, and only `main` writes a rust-cache entry.
-      # `test-ci-scripts.sh` runs the CI scripts against fixtures.
       - name: Workflow lint (action pins, no xtrace, cache policy)
         env:
           GH_TOKEN: ${{ github.token }}
@@ -291,14 +187,6 @@ jobs:
       - name: Test
         run: cargo nextest run --workspace --locked --profile ci
 
-      # The three embedded helpers have hard size caps, measured on Linux
-      # x86_64 only. `src-app/build.rs` builds them under the `release-min`
-      # profile with every build of `paneflow-app`, the test build included,
-      # so the test step above has already produced the exact binaries a
-      # release embeds and no separate release build is needed to measure
-      # them. The per-helper caps live in the script; the total is read from
-      # `EMBED_SIZE_LIMIT_BYTES` in `src-app/build.rs`. It runs after a
-      # failing test too, so a flaky test cannot hide a size regression.
       - name: Helper binary size budget
         if: ${{ !cancelled() }}
         run: scripts/check-helper-sizes.sh
@@ -316,9 +204,6 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-      # On main, and only once every step above succeeded, delete the
-      # entries this job's new key supersedes before the post step of
-      # rust-cache saves it (see the note above `check_style`).
       - name: Prune the superseded cache entries
         if: github.ref == 'refs/heads/main'
         env:
@@ -326,17 +211,6 @@ jobs:
           CACHE_KEY_PREFIX: v1-rust-run_tests_linux-${{ github.job }}-
           CACHE_HIT: ${{ steps.rust-cache.outputs.cache-hit }}
         run: scripts/prune-rust-cache.sh "$CACHE_KEY_PREFIX" "$CACHE_HIT"
-  # Performance gates (prd-performance-gates EP-003). Deterministic work
-  # budgets for the host, the worker and the desktop, the allocation columns
-  # of the terminal and editor suites, and two wide time bounds that protect
-  # a written contract (hook response, stale-socket startup). The budgets
-  # live in crates/paneflow-host/tests/persistent_baseline/gates.rs and
-  # benchmarks/gates.sh reproduces the job locally. The desktop runs the
-  # release build under Xvfb with Mesa lavapipe, the configuration the
-  # US-003 spike validated on ubuntu-24.04 (AGENTS.md, "Desktop sans
-  # écran"). It builds without a cache: the `gates` profile
-  # keeps a cold build inside the job's bound, and its rust-cache entry
-  # saved 3.6 minutes for 1.4 GB of the cache quota.
   perf_gates:
     name: Performance gates (Linux x86_64)
     needs: orchestrate
@@ -371,31 +245,6 @@ jobs:
           retention-days: 14
           if-no-files-found: warn
 
-  # cargo-deny gate. BLOCKING since 2026-05-27 - promoted from
-  # warn-only after the lockfile reached audit-clean (Marvin Attack
-  # ignored with documented rationale, GPL-3 transitive deps from
-  # GPUI accepted globally, bitstream-io 4.10 dropped yanked core2).
-  #
-  # The graduated severity belongs to deny.toml, not to a CI flag:
-  #   * advisories.vulnerabilities → hard error (deny, cargo-deny default)
-  #   * advisories.unmaintained → workspace-scoped warn
-  #   * advisories.yanked → warn
-  #   * advisories.ignore = [...] → explicit list with re-evaluation
-  #     triggers (per-advisory rationale documented inline)
-  #   * licenses → allow-list including GPL-3 + GPL-3-or-later
-  #   * sources → unknown-registry / unknown-git = deny
-  # `unused-ignored-advisory = "warn"` in deny.toml surfaces stale
-  # ignores as the dep graph evolves, so the list doesn't rot.
-  #
-  # The previous `continue-on-error: true` posture was an anti-pattern
-  # (shnatsel's cargo-audit retirement post explicitly names it):
-  # the job appeared green in the UI, branch protection became
-  # decorative, and a real CVE could ship while looking the same as
-  # a noisy false positive. Following Bevy's reference pattern
-  # (bevyengine/bevy/.github/workflows/dependencies.yml).
-  #
-  # Gate on dependency/security inputs plus CI changes, so deny.toml and
-  # audit workflow edits cannot land with the audit job skipped.
   security_audit:
     name: Security Audit (cargo-deny)
     needs: orchestrate
@@ -414,16 +263,9 @@ jobs:
         with:
           toolchain: "1.100.0"
 
-      # The release binary, at the version and SHA-256 pinned in the script.
-      # Nothing compiles in this job, so it has no rust-cache entry.
       - name: Install cargo-deny (prebuilt, pinned digest)
         run: scripts/install-cargo-deny.sh
 
-      # Only the network fetches are retried, and only on a transient network
-      # signature. The check runs offline and is never retried: a real
-      # advisory (`error[vulnerability]`, `error[unmaintained]`) fails once,
-      # immediately. An unreachable advisory database fails the fetch, so it
-      # can never silently pass.
       - name: Fetch crates and the advisory database
         run: |
           scripts/ci-retry-network.sh cargo fetch --locked
@@ -432,10 +274,6 @@ jobs:
       - name: cargo deny check advisories licenses sources
         run: cargo deny --frozen check --disable-fetch advisories licenses sources
 
-      # Every package refuses to build without CRATE_LICENSES.md, and the
-      # Windows one is generated only by the release. Writing it here for every
-      # shipping target turns a new dependency without a license text into a
-      # failure of the pull request that adds it, not of the tagged release.
       - name: Generate the crate licenses of every shipping target
         env:
           CARGO_NET_OFFLINE: "true"
@@ -444,11 +282,6 @@ jobs:
             scripts/generate-crate-licenses.sh "$target" "$RUNNER_TEMP/crate-licenses/$target.md"
           done
 
-  # zizmor audits every workflow and composite action whenever anything
-  # under .github/ changes, and fails on a finding of high severity. Its
-  # online audits (impostor commits, known-vulnerable actions, ref and
-  # version mismatches) read the GitHub API with the job token. Justified
-  # exceptions live in .github/zizmor.yml, each with its reason.
   workflow_audit:
     name: Workflow audit (zizmor)
     needs: orchestrate
@@ -469,28 +302,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: zizmor --config .github/zizmor.yml --format github --min-severity high .github
 
-  # US-001 (prd-macos-port.md): smoke build on Apple Silicon so the PaneFlow
-  # dependency closure at the pinned GPUI rev is proven to compile
-  # on aarch64-apple-darwin before any of EP-002..EP-005 lands. The job runs
-  # on every PR so a regression in platform-gated code is caught at the PR
-  # gate rather than at release cut.
-  #
-  # Runner: macos-15 (Apple Silicon M1, 3 vCPU / 7 GB, Xcode + CLT preinstalled).
-  # Fallback: if a PR consistently exceeds 20 min wall time on macos-15,
-  # swap to `macos-15-xlarge` (6 vCPU, paid tier) and note the rationale
-  # in the PR description per US-001 AC5.
   macos_check:
     name: macOS aarch64 smoke build
-    # US-018 AC5: only run when Rust-relevant files change. `needs: orchestrate`
-    # waits for the cheap filter job (runs on ubuntu-24.04, ~seconds) and
-    # short-circuits the 14× pricier macos-15 runner on docs-only /
-    # non-workflow .github/** PRs.
-    #
-    # The `rust` filter matches whole directories (native/**, crates/**,
-    # src-app/**), so a change to the pinned archive, its manifest, the -sys
-    # crate or the ghostty crate also runs this job: it is the only PR gate
-    # that type-checks the Ghostty runtime against aarch64-apple-darwin. A
-    # docs-only PR still skips it.
     needs: orchestrate
     if: >-
       needs.orchestrate.outputs.rust == 'true' ||
@@ -500,10 +313,6 @@ jobs:
     runs-on: macos-15
     outputs:
       binary: ${{ steps.binary.outputs.artifact-id }}
-    # US-013 AC5: the libghostty steps add a native archive link to every
-    # cargo invocation here. Budget is a 25 min median over the first five
-    # runs; past that, switch to `macos-15-xlarge` and record the rationale in
-    # the PR per the US-001 AC5 note above. The timeout is the hard backstop.
     timeout-minutes: 55
     permissions:
       contents: read
@@ -514,15 +323,6 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/fetch-libghostty
 
-      # US-003 - fail fast if the runner image drifts away from a full Xcode
-      # install. The macos-15 hosted image ships Xcode 15+ with the Metal
-      # toolchain preinstalled, so under normal conditions every check here
-      # succeeds silently; the value is turning an otherwise cryptic mid-compile
-      # "Metal.h: no such file" error into a clearly labelled preflight failure
-      # that points at the runner configuration rather than the Rust source.
-      #
-      # The same step is expected to be ported to release.yml's macos-15 matrix
-      # leg when US-019 adds it - keep this block in sync across workflows.
       - name: Verify Xcode CLT + Metal toolchain
         run: |
           set -euo pipefail
@@ -558,9 +358,6 @@ jobs:
         with:
           toolchain: "1.100.0"
           targets: aarch64-apple-darwin
-          # US-018 AC2 adds cargo fmt + cargo clippy steps below - those
-          # need the rustfmt + clippy components, which dtolnay's action
-          # does NOT install by default even when `targets:` is set.
           components: rustfmt, clippy
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -570,30 +367,17 @@ jobs:
           key: aarch64-apple-darwin
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      # US-018 AC2 - formatting + lint on macOS. fmt is platform-agnostic
-      # but runs here too so formatter version drift between local Linux
-      # dev machines and the macOS runner never sneaks past the gate.
       - name: cargo fmt --check
         run: cargo fmt --check
 
-      # clippy is scoped to the aarch64-apple-darwin target so it
-      # type-checks platform-gated modules (runtime_paths.rs macOS arm,
-      # install_method::AppBundle, update::checker::AssetFormat::Dmg,
-      # etc.) that the ubuntu `check` job would otherwise miss.
-      #
-      # Ghostty is the only terminal engine and is linked unconditionally, so
-      # this is what type-checks the native modules against a Darwin target.
       - name: cargo clippy (aarch64-apple-darwin)
         run: >-
           cargo clippy --workspace --all-targets --locked
           --target aarch64-apple-darwin -- -D warnings
 
-      # The release build and its artifact come before the unit tests, so a
-      # failing test still leaves macos_render_smoke a binary to render.
       - name: cargo build --release (aarch64-apple-darwin)
         run: cargo build --release -p paneflow-app -p paneflow-host --locked --target aarch64-apple-darwin
 
-      # AC3 - verify the produced binary is a Mach-O arm64 executable.
       - name: Verify Mach-O arm64 binary
         run: |
           BIN=target/aarch64-apple-darwin/release/paneflow
@@ -601,16 +385,9 @@ jobs:
           file "$BIN"
           file "$BIN" | grep -q 'Mach-O 64-bit executable arm64'
 
-      # The Dock tile plug-in runs inside the Dock's helper process, which
-      # nothing else in CI exercises. This links it as a Mach-O bundle, loads
-      # it the way the Dock does, and checks that its principal class shows
-      # the chosen icon and follows a change posted by the app.
       - name: Dock tile plug-in loads and follows the app icon
         run: bash scripts/check-dock-tile-plugin.sh aarch64-apple-darwin
 
-      # AC4 - on failure the job logs already capture the failing crate and
-      # error; uploading the binary on success gives reviewers an artifact
-      # they can `file`/`otool` locally if something downstream misbehaves.
       - name: Upload aarch64 binary artifact
         id: binary
         if: success()
@@ -624,23 +401,12 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-      # The two libghostty gates below used to run in `libghostty-macos.yml`
-      # on a second macos-15 runner, after rebuilding the release binary this
-      # job has just built. `PANEFLOW_LIBGHOSTTY_DIR` stays unset, so cargo
-      # links `native/libghostty/prebuilt/<target>`, the archive a release
-      # links. libghostty must be statically linked into the binary and its
-      # notices must ship.
       - name: Enforce the libghostty static link and shipped notices
         run: |
           scripts/verify-libghostty-macos.sh \
             --binary target/aarch64-apple-darwin/release/paneflow \
             --notice native/libghostty/THIRD_PARTY_NOTICES.md
 
-      # The only end-to-end proof on this runner: it opens a real Darwin PTY,
-      # spawns `/bin/sh`, drives a resize through both the PTY and the engine,
-      # reads the shell's `stty size` answer back, asserts the marker reached
-      # the libghostty snapshot, and checks the child was reaped. It is the
-      # same binary and the same assertions the Linux leg runs.
       - name: End-to-end libghostty PTY smoke
         run: |
           cargo build --release --locked \
@@ -653,9 +419,6 @@ jobs:
         with:
           tool: cargo-nextest@0.9.146
 
-      # `--target` pins compilation to aarch64-apple-darwin so test
-      # binaries are native Mach-O and the test run exercises the real
-      # macOS codepath, not a Linux-host proxy.
       - name: cargo nextest run --workspace
         run: >-
           cargo nextest run --workspace --locked --profile ci
@@ -674,9 +437,6 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-      # On main, and only once every step above succeeded, delete the
-      # entries this job's new key supersedes before the post step of
-      # rust-cache saves it (see the note above `check_style`).
       - name: Prune the superseded cache entries
         if: github.ref == 'refs/heads/main'
         env:
@@ -684,50 +444,9 @@ jobs:
           CACHE_KEY_PREFIX: v1-rust-aarch64-apple-darwin-${{ github.job }}-
           CACHE_HIT: ${{ steps.rust-cache.outputs.cache-hit }}
         run: scripts/prune-rust-cache.sh "$CACHE_KEY_PREFIX" "$CACHE_HIT"
-  # ───────────────────────────────────────────────────────────────────────
-  # Visual rendering smoke test - macOS aarch64.
-  #
-  # Catches the exact class of regression fixed in commit c3e2331
-  # ("fix(font): macOS empty-text rendering across sidebar, tabs, and
-  # terminal"): a PaneFlow build that compiles, links, and notarizes
-  # cleanly but renders zero glyphs because Core Text inside a `.app`
-  # bundle silently fails to surface the configured monospace family
-  # and no embedded font fallback is wired. The release pipeline never
-  # noticed because no leg ever launched the `.app` - every gate was
-  # compile/sign/notarize, none was visual. This job closes that hole at
-  # the PR gate so the regression cannot reach `main`.
-  #
-  # Pipeline: download the binary built by `macos_check` → wrap it in
-  # the same `.app` skeleton `release.yml` ships → launch the binary
-  # inside the bundle (so Core Text sees the bundle context, exactly
-  # like an end-user install) → screencapture → soft OCR sanity check.
-  # The screenshot is always uploaded so reviewers can eyeball the
-  # PR's macOS rendering even when the OCR gate is happy.
-  #
-  # Gates:
-  #   * HARD - `font: family=...` line MUST appear in the app
-  #     log (proves the renderer reached `cached_font_config()`, i.e.
-  #     the app didn't crash before first frame).
-  #   * SOFT - OCR finds ≥10 alphanumeric chars (the macOS menubar
-  #     alone passes this trivially when rendering works; failure
-  #     means we're staring at a black screen or empty cells).
-  #
-  # Runner: macos-15 hosts a real macOS user session with WindowServer
-  # access - GUI apps launch and render normally, exactly the pattern
-  # used by Electron / Flutter / native-Cocoa CI setups.
-  # ───────────────────────────────────────────────────────────────────────
   macos_render_smoke:
     name: macOS aarch64 render smoke (visual)
     needs: [orchestrate, macos_check]
-    # Gate on the `rendering` sub-filter (not the broad `rust` filter):
-    # the c3e2331-class regression this job exists to catch can only
-    # ride in on edits to the rendering paths declared by the `changes`
-    # job. A pure config-file or non-render Rust PR cannot regress
-    # macOS Core Text empty-text rendering, so spending 10-15 min on a
-    # macos-15 runner on every such PR is wasted spend.
-    #
-    # It runs whenever macos_check uploaded its binary, even if a unit test
-    # failed after the upload, and is skipped when the build itself failed.
     if: >-
       ${{ !cancelled() && needs.macos_check.outputs.binary != '' && (
       needs.orchestrate.outputs.rendering == 'true' ||
@@ -747,19 +466,9 @@ jobs:
           path: target/aarch64-apple-darwin/release/
 
       - name: Restore executable bit
-        # actions/upload-artifact strips the executable bit on macOS/
-        # Linux outputs (https://github.com/actions/upload-artifact/issues/38).
-        # Without this, `bundle-macos.sh`'s `install -m 0755` would copy
-        # a non-executable file and `open` would fail with EACCES.
         run: chmod +x target/aarch64-apple-darwin/release/paneflow target/aarch64-apple-darwin/release/paneflow-host target/aarch64-apple-darwin/release/paneflow-session-fixture
 
       - name: Bundle .app
-        # Reuse the production bundling script so the smoke test exercises
-        # the SAME `.app` skeleton end-users get - Info.plist, .icns,
-        # MacOS/paneflow layout. Unsigned: signing is not what the bug
-        # was about (the original c3e2331 root cause reproduced equally
-        # in unsigned bundles per Core Text's bundle-context behavior),
-        # and skipping codesign keeps this gate free of Apple secrets.
         run: |
           set -euo pipefail
           version="$(grep -m 1 '^version = ' Cargo.toml | cut -d '"' -f 2)"
@@ -795,24 +504,11 @@ jobs:
           set -euo pipefail
           APP="dist/PaneFlow.app"
 
-          # Launch the binary INSIDE the bundle directly (rather than
-          # `open -a`) so stdout/stderr can be redirected - `open` does
-          # not tee child output and the `font: family=` log
-          # line is our hard gate. The bundle path is preserved, so
-          # Info.plist + Resources/ load correctly and Core Text sees
-          # the same bundle context as a real install.
           RUST_LOG=info "$APP/Contents/MacOS/paneflow" \
             >paneflow.log 2>&1 &
           APP_PID=$!
           trap 'kill "$APP_PID" 2>/dev/null || true; sleep 2; kill -9 "$APP_PID" 2>/dev/null || true; wait "$APP_PID" 2>/dev/null || true' EXIT
 
-          # Poll for the first-paint marker instead of betting the job on a
-          # fixed cold-launch budget. Typical first paint on macos-15 (M1,
-          # 3 vCPU) is under 5s, but the gate below is HARD: a contended
-          # runner that pushed past a flat 10s sleep would have failed the
-          # job for a timing race rather than a rendering regression.
-          # Stop early if the process dies, so a crash is still reported by
-          # the missing-log gate rather than waiting out the whole deadline.
           launched_at=$SECONDS
           while [ $((SECONDS - launched_at)) -lt 90 ]; do
             if grep -q "font: family=" paneflow.log 2>/dev/null; then
@@ -837,12 +533,8 @@ jobs:
             sleep 1
           done
 
-          # The log line fires when the renderer resolves the font, a moment
-          # before the frame is actually presented. Let the compositor land it
-          # before the screenshot.
           sleep 3
 
-          # `-x` skips the camera-shutter sound; captures every display.
           screencapture -x screenshot.png
 
           if [ "$fixture_ready" != true ]; then
@@ -850,11 +542,6 @@ jobs:
             exit 1
           fi
 
-          # HARD GATE: the resolved-font log line must be present.
-          # Absence means the app crashed before reaching
-          # cached_font_config() - i.e. before the renderer ever asked
-          # for a font, which is upstream of every rendering-correctness
-          # property this job exists to verify.
           echo "── Resolved font ──"
           if ! grep "font: family=" paneflow.log; then
             echo "::error::No 'font: family=' line in app log. The app likely crashed before first render - paneflow.log + screenshot.png artifacts will pin down the exact failure."
@@ -870,10 +557,6 @@ jobs:
           fi
 
       - name: OCR sanity check (text rendered?)
-        # Soft gate: tesseract output is fuzzy and we don't want flaky
-        # OCR to block PRs. The signal still surfaces in the CI log
-        # (alphanumeric char count) and the screenshot artifact is
-        # available for human review on every run.
         continue-on-error: true
         run: |
           set -euo pipefail
@@ -883,11 +566,6 @@ jobs:
           echo "$text" | head -50
           char_count="$(echo "$text" | tr -cd '[:alnum:]' | wc -c | tr -d ' ')"
           echo "OCR alphanumeric chars: $char_count"
-          # Threshold rationale: the macOS menubar (Apple logo,
-          # "Finder", clock, date) alone OCRs to ~30+ chars on a healthy
-          # session. <10 chars almost always means rendering is broken
-          # - either the screen is black or every glyph rendered as a
-          # blank cell, which is the c3e2331 failure mode.
           if [ "$char_count" -lt 10 ]; then
             echo "::warning::OCR found <10 alphanumeric chars. Visual rendering may be broken - inspect screenshot.png artifact."
           fi
@@ -907,27 +585,8 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
-  # US-003 + US-018 (prd-windows-port.md): windows-2022 PR gate. Runs the
-  # full Rust quality suite (fmt + clippy + test) against the
-  # x86_64-pc-windows-msvc target, plus toolchain/WiX verification. US-003
-  # stood up the runner + WiX scaffolding; US-018 promotes the job from
-  # "smoke cargo check with continue-on-error" to a required quality gate
-  # now that EP-W2 (US-004..US-008) + EP-W3 (US-009) have cfg-guarded the
-  # POSIX-locked code that previously broke the cross-compile.
-  #
-  # Runner: windows-2022 hosted image ships VS 2022 Build Tools + the
-  # Windows SDK preinstalled but does NOT expose cl/link on the default
-  # shell PATH. scripts/msvc-dev-env.ps1 loads the VS dev env (cl, link,
-  # lib) from vcvarsall.bat.
-  #
-  # Time budget (US-018 AC-4): <5 min cached. Swatinem/rust-cache handles
-  # cargo's share (keyed on `x86_64-pc-windows-msvc` so Linux/macOS cache
-  # slots don't collide); actions/cache covers WiX's ~10 MB global tool
-  # install. `timeout-minutes` is a runaway guard, not the SLA.
   windows_check:
     name: Windows x86_64 libghostty check
-    # Runs for Rust, CI, and release-packaging changes so Windows MSVC
-    # regressions are caught before a tag cut.
     needs: orchestrate
     if: >-
       needs.orchestrate.outputs.rust == 'true' ||
@@ -935,11 +594,6 @@ jobs:
       needs.orchestrate.outputs.ci == 'true' ||
       needs.orchestrate.outputs.release_packaging == 'true'
     runs-on: windows-2022
-    # cargo steps must run under pwsh, NOT the workflow-default bash: Git
-    # Bash prepends C:\Program Files\Git\usr\bin to PATH, whose coreutils
-    # `link.exe` shadows the MSVC linker and breaks every build-script link
-    # ("/usr/bin/link: extra operand"). pwsh keeps the vcvarsall.bat PATH so
-    # the real link.exe wins. (The pwsh-explicit steps above are unchanged.)
     defaults:
       run:
         shell: pwsh
@@ -955,24 +609,16 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/fetch-libghostty
 
-      # Load VS 2022 Build Tools env: cl.exe, link.exe, lib.exe on PATH,
-      # INCLUDE/LIB/LIBPATH set. Required by AC-2's `where cl.exe link.exe`.
-      # x64 arch targets the same toolchain the rustc msvc triple uses.
       - name: Setup MSVC developer environment
         shell: pwsh
         run: ./scripts/msvc-dev-env.ps1 -Arch x64
 
-      # AC-2 - the compiler and the linker are on PATH. Nothing in this
-      # workflow signs, so signtool.exe is only resolved by `release-windows.yml`.
       - name: Verify cl.exe / link.exe on PATH
         shell: pwsh
         run: |
           where.exe cl.exe
           where.exe link.exe
 
-      # US-003 AC-1 + US-018 AC-1: Rust toolchain with rustfmt + clippy
-      # components (required by the fmt/clippy steps below) and the MSVC
-      # cross-compile target.
       - uses: dtolnay/rust-toolchain@fa04a1451ff1842e2626ccb99004d0195b455a88
         with:
           toolchain: "1.100.0"
@@ -986,68 +632,18 @@ jobs:
           key: x86_64-pc-windows-msvc
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      # Enabling the app feature makes every relevant Cargo command compile
-      # the Windows Ghostty host and link the reviewed static archive from
-      # native/libghostty/prebuilt. The sys build script validates that native
-      # inventory, including the absence of a ghostty-vt DLL, before linking.
-
-      # Note: WiX toolset is NOT installed in this PR gate. The MSI build
-      # lives in release.yml only (US-016), which uses WiX v3 (candle.exe +
-      # light.exe) via the windows-2022 preinstalled toolset paired with
-      # cargo-wix 0.3.9 (cargo-wix has no WiX v4/v5 backend - see
-      # volks73/cargo-wix#202). Installing `dotnet tool install --global wix`
-      # here would surface WiX v5 - incompatible with the release pipeline
-      # and unused by the fmt/clippy/test gate below, so it's omitted
-      # to keep the CI check accurate to what it verifies.
-
-      # ─── US-018 AC-2: quality-gate steps in mandated order ────────────────
-      # fmt → clippy → release build → test. Each step fails the job fast (`-D
-      # warnings` on clippy, `set -e` semantics from GitHub Actions on
-      # every step) so a Windows-specific regression surfaces at the PR
-      # gate with the exact file:line from rustc/clippy output rather
-      # than slipping into release.yml's best-effort Windows leg.
-
-      # AC-2 step 1/3: formatting. `--all` forces every workspace member;
-      # `--check` is the non-destructive mode that fails on unformatted
-      # code. Runs first because a format failure is cheap and the 3
-      # later steps then operate on consistently-formatted source.
       - name: cargo fmt --all --check
         run: cargo fmt --all --check
 
-      # AC-2 step 2/3: clippy. `--target x86_64-pc-windows-msvc` selects
-      # the Windows codepaths - cfg-gated modules (terminal::TerminateProcess,
-      # install_method::WindowsMsi, ipc's interprocess branch, etc.) are
-      # only type-checked when this target is chosen. `-D warnings`
-      # promotes every clippy lint + unused-import warning to an error,
-      # matching the Linux `check` job pattern (line 74) and the release
-      # pipeline's clippy gate.
       - name: cargo clippy --target x86_64-pc-windows-msvc
         run: cargo clippy --workspace --all-targets --locked --target x86_64-pc-windows-msvc -- -D warnings
 
-      # US-012 (prd-ai-hooks-cross-platform.md) AC - the matrix requires
-      # `cargo build --workspace --release` on every leg. On Windows this
-      # also triggers the `src-app/build.rs` nested build of
-      # `paneflow-shim`, `paneflow-ai-hook` and `paneflow-resume`, ensuring their PE binaries
-      # embed cleanly via rust-embed and the AI-hook pipeline compiles
-      # end-to-end on MSVC. It runs before the unit tests so a failing test
-      # still leaves windows_render_smoke a binary to render.
       - name: cargo build --workspace --release
-        # LTO ("thin") + codegen-units=1 from [profile.release] are runtime-perf
-        # knobs, irrelevant to a CI compile gate, and roughly double the link
-        # time. From a cold cache the release build blew past the 30-min timeout
-        # - and the kill skips the rust-cache save step, so every run restarted
-        # cold (a vicious cycle). Override them here to keep the gate fast; the
-        # real LTO release build is still validated by release.yml on every tag.
         env:
           CARGO_PROFILE_RELEASE_LTO: "false"
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
         run: cargo build --workspace --release --locked --target x86_64-pc-windows-msvc
 
-      # Mirror of the macos_check `Upload aarch64 binary artifact` step:
-      # exposes the just-built `paneflow.exe` as a workflow artifact so
-      # the downstream `windows_render_smoke` job can pull it without
-      # paying a second `cargo build` (the cache hit path on subsequent
-      # PRs is fast, but the from-scratch path on cold runs is ~5 min).
       - name: Upload x86_64 binary artifact
         id: binary
         if: success()
@@ -1061,10 +657,6 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-      # Layered syntax highlighting US-039 (assumption A3): the MSVC compile
-      # of the wasm2c lexers is printed on every run. The crate's build script
-      # is cleaned first so a warm cache still compiles highlights.c, and the
-      # same profile overrides as the build above keep its dependencies fresh.
       - name: Time the MSVC compile of highlights.c
         env:
           CARGO_PROFILE_RELEASE_LTO: "false"
@@ -1082,11 +674,6 @@ jobs:
         with:
           tool: cargo-nextest@0.9.146
 
-      # AC-2 step 3/3: tests. Ghostty is linked unconditionally, so the
-      # workspace run executes the Windows backend corpus against the real
-      # engine. nextest runs each test in its own process inside a job
-      # object, so a test killed at its timeout takes its children with it.
-      # Only the tests quarantined in .config/nextest.toml are retried.
       - name: cargo nextest run --workspace --target x86_64-pc-windows-msvc
         run: cargo nextest run --workspace --locked --profile ci --target x86_64-pc-windows-msvc
 
@@ -1104,9 +691,6 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-      # On main, and only once every step above succeeded, delete the
-      # entries this job's new key supersedes before the post step of
-      # rust-cache saves it (see the note above `check_style`).
       - name: Prune the superseded cache entries
         if: github.ref == 'refs/heads/main'
         shell: bash
@@ -1115,36 +699,9 @@ jobs:
           CACHE_KEY_PREFIX: v1-rust-x86_64-pc-windows-msvc-${{ github.job }}-
           CACHE_HIT: ${{ steps.rust-cache.outputs.cache-hit }}
         run: scripts/prune-rust-cache.sh "$CACHE_KEY_PREFIX" "$CACHE_HIT"
-  # ───────────────────────────────────────────────────────────────────────
-  # Visual rendering smoke test - Windows x86_64.
-  #
-  # Mirrors `macos_render_smoke` for the Windows GPUI rendering stack
-  # (Direct2D / DirectWrite, DX11 backend GA Oct 2025). Catches the
-  # same class of regression: a build that compiles + signs cleanly
-  # but renders no glyphs because DirectWrite font enumeration silently
-  # fails to surface the configured monospace family. The embedded
-  # JetBrains Mono fallback wired by commit c3e2331 protects against
-  # this on Windows too - this job verifies the safety net actually
-  # holds end-to-end on a hosted runner.
-  #
-  # Gates:
-  #   * HARD - `font: family=...` must appear in the app log.
-  #   * SOFT - visual artifact uploaded for human review (no OCR gate
-  #     because tesseract on Windows requires a heavier install path
-  #     and the screenshot+log signal is already enough to spot the
-  #     "boxes drawn, no glyphs" failure mode).
-  #
-  # Runner: windows-2022 hosts a real Windows desktop session - GUI
-  # apps launch and render normally, exactly the pattern used by
-  # WPF / WinUI / Electron CI setups.
-  # ───────────────────────────────────────────────────────────────────────
   windows_render_smoke:
     name: Windows x86_64 render smoke (visual)
     needs: [orchestrate, windows_check]
-    # Depends on windows_check because the smoke job loads the artifact
-    # produced by that job. It runs whenever windows_check uploaded it, even
-    # if a unit test failed after the upload, and is skipped when the build
-    # itself failed.
     if: >-
       ${{ !cancelled() && needs.windows_check.outputs.binary != '' && (
       needs.orchestrate.outputs.rendering == 'true' ||
@@ -1224,11 +781,6 @@ jobs:
             throw "Expected $exe to exist after download-artifact step."
           }
 
-          # Launch detached so we can sleep + capture, with stdout +
-          # stderr teed to a log file. RUST_LOG=info is required to
-          # surface the `font: family=` line emitted by
-          # terminal/element/font.rs:215 - the hard gate below greps
-          # for it.
           $env:RUST_LOG = 'info'
           $proc = Start-Process -FilePath $exe `
                                 -WindowStyle Normal `
@@ -1237,12 +789,6 @@ jobs:
                                 -RedirectStandardError  'paneflow.err.log'
           try {
 
-            # Poll for the first-paint marker rather than betting the job on a
-            # fixed cold-launch budget; the font gate below is HARD, so a
-            # contended runner that pushed past a flat 10s sleep would have
-            # failed the job for a timing race, not a rendering regression.
-            # stdout and stderr are separate files here, and env_logger writes
-            # to stderr, so watch both.
             $deadline = (Get-Date).AddSeconds(90)
             while ((Get-Date) -lt $deadline) {
               $seen = @('paneflow.log', 'paneflow.err.log') |
@@ -1274,14 +820,8 @@ jobs:
               Start-Sleep -Seconds 1
             }
 
-            # The log line fires when the renderer resolves the font, a moment
-            # before the frame is actually presented.
             Start-Sleep -Seconds 3
 
-            # Capture the primary display via System.Drawing - works on
-            # every windows-2022 runner without external tooling. The
-            # bounds-then-CopyFromScreen pattern is the canonical .NET
-            # screenshot recipe used by every Windows GUI CI setup.
             Add-Type -AssemblyName System.Windows.Forms
             Add-Type -AssemblyName System.Drawing
             $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
@@ -1302,8 +842,6 @@ jobs:
             }
           }
 
-          # Merge stderr into the main log so the grep below picks up
-          # log::info! lines (env_logger writes to stderr by default).
           if (Test-Path 'paneflow.err.log') {
             Get-Content 'paneflow.err.log' | Add-Content 'paneflow.log'
           }
@@ -1343,21 +881,6 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
-  # ───────────────────────────────────────────────────────────────────────
-  # US-012 (prd-ai-hooks-cross-platform.md) - matrix completion.
-  # Existing jobs cover:
-  #   * check         - x86_64-unknown-linux-gnu   (Linux x64 full gate)
-  #   * macos_check   - aarch64-apple-darwin       (Apple Silicon full gate)
-  #   * windows_check - x86_64-pc-windows-msvc     (Windows x64 full gate)
-  # The job below closes the remaining shipping triple:
-  #   * linux_aarch64_check   - aarch64-unknown-linux-gnu
-  # x86_64-apple-darwin and aarch64-pc-windows-msvc are NOT shipping targets:
-  # `native/libghostty/manifest.toml` pins an archive for four triples only,
-  # and Ghostty is the sole terminal engine, so there is no portable build to
-  # gate on those two. The leg is gated on Rust, CI, and release-packaging
-  # paths so docs-only PRs don't burn minutes on the extended matrix.
-  # ───────────────────────────────────────────────────────────────────────
-
   linux_aarch64_check:
     name: Linux aarch64 (aarch64-unknown-linux-gnu)
     needs: orchestrate
@@ -1365,18 +888,6 @@ jobs:
       needs.orchestrate.outputs.rust == 'true' ||
       needs.orchestrate.outputs.ci == 'true' ||
       needs.orchestrate.outputs.release_packaging == 'true'
-    # Native ARM runner (GitHub public preview since late 2024, used
-    # by the aarch64 leg of release-linux.yml on the same pattern).
-    # Same image basis as ubuntu-24.04 so the
-    # system-deps list mirrors the x86_64 `check` job above without
-    # drift.
-    #
-    # Fallback posture (US-012 AC unhappy path): if the
-    # `ubuntu-24.04-arm` label is ever withdrawn or starts queuing
-    # >30 min, fall back to `cross = "0.2.5"` emulated build
-    # documented in the AC. `cross`'s Vulkan + X11 sysroot for
-    # aarch64-unknown-linux-gnu needs manual header staging; that
-    # complexity is why this job prefers the native runner.
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 49
     permissions:
@@ -1405,8 +916,6 @@ jobs:
           key: aarch64-unknown-linux-gnu
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      # fmt runs here too so formatter-version drift between dev boxes
-      # (x86_64) and the arm runner is caught at the PR gate.
       - name: cargo fmt --check
         run: cargo fmt --check
 
@@ -1436,9 +945,6 @@ jobs:
       - name: cargo build --workspace --release (aarch64-unknown-linux-gnu)
         run: cargo build --workspace --release --locked --target aarch64-unknown-linux-gnu
 
-      # On main, and only once every step above succeeded, delete the
-      # entries this job's new key supersedes before the post step of
-      # rust-cache saves it (see the note above `check_style`).
       - name: Prune the superseded cache entries
         if: github.ref == 'refs/heads/main'
         env:
@@ -1447,22 +953,6 @@ jobs:
           CACHE_HIT: ${{ steps.rust-cache.outputs.cache-hit }}
         run: scripts/prune-rust-cache.sh "$CACHE_KEY_PREFIX" "$CACHE_HIT"
 
-  # ───────────────────────────────────────────────────────────────────────
-  # After every run on `main`, check what the prune steps keep
-  # (`scripts/check-actions-cache.sh`): it fails when the cache total passes
-  # the repository's limit minus a headroom for one entry to grow, and warns
-  # about a superseded entry a prune left behind, since two runs of `main`
-  # with different lockfiles can save next to each other and the next run
-  # of that job deletes it. It waits for the four cached jobs whatever their
-  # result, because a failed job neither saves nor prunes. It stays out of
-  # `tests_pass` and of the jobs `scripts/require-ci-verdict.sh` requires: a
-  # cache over budget turns `main` red and names its entries, but never
-  # blocks a pull request or a release.
-  # The job's token cannot read the limit from the Actions settings: the
-  # storage-limit endpoint answers 403 to it. `ACTIONS_CACHE_LIMIT_GB`
-  # declares the limit set there, and the script still prefers the setting
-  # when it can read it and warns when the two differ.
-  # ───────────────────────────────────────────────────────────────────────
   cache_budget:
     name: Actions cache budget
     needs: [run_tests_linux, macos_check, windows_check, linux_aarch64_check]
@@ -1490,27 +980,6 @@ jobs:
           v1-rust-x86_64-pc-windows-msvc-windows_check-
           perf-ab--perf_ab-ab-
 
-  # ───────────────────────────────────────────────────────────────────────
-  # Single aggregator job - mirrors Zed's run_tests.yml `tests_pass`
-  # pattern. Every upstream job is listed here; the step body iterates
-  # over each result and fails the aggregator if any non-skipped job
-  # came back as anything other than "success".
-  #
-  # Why this exists (vs. listing every job individually in branch
-  # protection): when CI grows or shrinks, only this `needs:` list and
-  # the `check_result` block below need editing. The required-status
-  # check in branch protection stays pointed at `tests_pass` forever,
-  # so PRs don't get stuck on stale required-check names after a
-  # workflow refactor. `if: ${{ !cancelled() }}` ensures the aggregator
-  # still reports even when upstream jobs fail, so the merge gate can see
-  # the red, while a run canceled by a newer push reports canceled rather
-  # than failure.
-  #
-  # `security_audit` is INCLUDED in the gate (since 2026-05-27). Its
-  # warn-vs-deny graduation lives in deny.toml, not in CI flags, so
-  # a green job means "no unignored advisories, all licenses
-  # allow-listed, all sources accepted" - which is exactly what we
-  # want to enforce.
   tests_pass:
     name: tests_pass
     needs:

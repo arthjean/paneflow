@@ -12,7 +12,6 @@ on:
 permissions:
   contents: read
 
-# The nightly gets a group of its own, so a push to main never cancels it.
 concurrency:
   group: ${{ github.event_name == 'schedule' && format('{0}-schedule', github.workflow) || format('{0}-{1}', github.workflow, github.ref) }}
   cancel-in-progress: ${{ github.event_name != 'schedule' }}
@@ -22,11 +21,6 @@ env:
   TARGET: x86_64-pc-windows-msvc
 
 jobs:
-  # Gating lives here, at job level, not in a `paths:` filter on the trigger.
-  # A workflow that a trigger-level `paths:` filtered out reports no status at
-  # all, which leaves a required status check pending forever and blocks the
-  # PR. This job always runs, always reports, and costs seconds; the expensive
-  # lanes below read its output. Same pattern as `run_tests.yml::orchestrate`.
   changes:
     name: Detect libghostty inputs
     runs-on: ubuntu-24.04
@@ -58,15 +52,6 @@ jobs:
               - 'src-app/Cargo.toml'
               - 'src-app/src/terminal/**'
 
-  # There is no rebuild-and-compare lane on Windows any more. Clean upstream
-  # builds are not bit-for-bit reproducible on this target, and the source
-  # patch that used to force them to be was retired: it had to be rebased
-  # against every upstream change to `src/terminal/formatter.zig`. The archive
-  # is built once, in `libghostty-bump.yml`, and its provenance is the
-  # build-provenance attestation that run publishes alongside the release
-  # asset (`gh attestation verify`). What a PR needs is that the published
-  # archive is intact, which `paneflow-libghostty-sys` asserts against
-  # `manifest.archive_sha256` on every cargo invocation below.
   consumer-qualification:
     needs: changes
     if: >-
@@ -74,13 +59,7 @@ jobs:
       github.event_name == 'schedule' ||
       github.event_name == 'workflow_dispatch'
     name: Repository consumer and release budgets
-    # Windows Server 2022 build 20348 carries microsoft/terminal#8706:
-    # ClosePseudoConsole leaks its internal OpenConsole process handle once per
-    # session. Run resource gates on the build-26100 ConPTY line so they measure
-    # Paneflow ownership; supported Windows 10/11 remain in the manual matrix.
     runs-on: windows-2025
-    # Was 120 for fmt + clippy --all-targets + test + qualification. Only the
-    # qualification build is left.
     timeout-minutes: 60
     defaults:
       run:
@@ -101,12 +80,6 @@ jobs:
           toolchain: "1.100.0"
           targets: x86_64-pc-windows-msvc
 
-      # fmt, clippy --all-targets and `cargo test` used to run here. They are
-      # what `run_tests.yml::windows_check` runs on every commit against the
-      # same committed archive, and it now passes `--all-targets` too, so this
-      # was a second Windows runner producing the same answer. What is left is
-      # the part only this lane can do: qualification on the build-26100
-      # ConPTY line.
       - name: Qualify repository artifact on the controlled runner
         env:
           QUALIFICATION_DIR: ${{ runner.temp }}\libghostty-windows-qualification
@@ -132,11 +105,6 @@ jobs:
     steps:
       - name: Require the consumer lane
         env:
-          # Fail-closed in both directions: a lane that was supposed to run
-          # must be green, and a lane that was not must have actually skipped.
-          # `skipped` is never silently accepted, which is the hole that once
-          # let this workflow report success while a lane was timing out on
-          # every real execution.
           CONSUMER_EXPECTED: ${{ needs.changes.outputs.native == 'true' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
           CONSUMER: ${{ needs.consumer-qualification.result }}
         run: |

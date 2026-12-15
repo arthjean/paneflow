@@ -1,38 +1,9 @@
 name: repo_publish
 
-# Runs automatically after release.yml completes (US-003). The chain uses
-# GitHub Actions' `workflow_run` trigger rather than `release: types:
-# [published]` because a release created via GITHUB_TOKEN in the same
-# workflow run does NOT fire the release.published event (GitHub
-# anti-loop protection) - v0.2.0 required a manual `gh workflow run`
-# after every tag push. `workflow_run` bypasses the anti-loop because
-# it keys off the parent workflow's completion, not the release event.
-# Can also be dispatched manually via the UI or
-# `gh workflow run repo_publish.yml -f tag=vX.Y.Z` to re-publish a
-# previous release (e.g., after fixing a bucket issue).
-#
-# Output: pkg.paneflow.dev/apt + pkg.paneflow.dev/rpm, both GPG-signed.
-# Clients point their apt/dnf sources at those URLs and `apt upgrade` /
-# `dnf upgrade` pulls subsequent releases automatically.
-#
-# --- Failure-preservation contract (US-015 AC7) -----------------------------
-# All signing and metadata generation happens on the runner's local
-# filesystem. `rclone sync staging→R2` is the LAST step. `set -euo pipefail`
-# on every bash step aborts the whole script on signing failure, so the
-# remote R2 state is never mutated after a signing error.
-# ---------------------------------------------------------------------------
-
 on:
-  # US-003 auto-chain. `workflows: ["release"]` MUST match the parent
-  # workflow's `name:` field VERBATIM - not the filename. GitHub pairs
-  # `workflow_run` events by the declared name, so a typo here produces
-  # a silent no-fire (the parent succeeds, this workflow never starts,
-  # and there is no error surface). Cross-ref: release.yml line 1.
   workflow_run:
     workflows: ["release"]
     types: [completed]
-  # Manual fallback for re-publishing a previous tag after fixing a
-  # bucket issue, or for operator-driven re-publishes from the UI.
   workflow_dispatch:
     inputs:
       tag:
@@ -43,16 +14,10 @@ permissions:
   contents: read
 
 concurrency:
-  # Serialize repo publishes - two concurrent workflows racing on the
-  # same R2 prefix would corrupt reprepro's db/ and produce undefined
-  # final state. `cancel-in-progress: false` because we want the first
-  # one to finish cleanly rather than being interrupted half-way, and
-  # `queue: max` so a third publish waits instead of canceling the second.
   group: repo-publish
   cancel-in-progress: false
   queue: max
 
-# -euo pipefail on every bash step, never -x: xtrace would echo secrets.
 defaults:
   run:
     shell: bash -euo pipefail {0}
@@ -62,18 +27,6 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 24
     environment: release
-    # US-003 chain guard. Three cases:
-    #   (a) workflow_dispatch: operator-driven - always allow. No filter
-    #       on prerelease markers, the maintainer chose this tag
-    #       intentionally (e.g., staging validation of an -rc.N tag).
-    #   (b) workflow_run (chained from release.yml): require a successful
-    #       parent run. A failed parent means at least one required build,
-    #       package, smoke, signing, or publish gate failed. Manual
-    #       `workflow_dispatch` remains the explicit recovery path.
-    #   (c) workflow_run with a prerelease tag (rc/alpha/beta): SKIP.
-    #       Preserves v0.2.0 behavior that only stable tags hit the
-    #       stable apt/rpm repo. An operator who wants to push a
-    #       prerelease can still do so via `workflow_dispatch`.
     if: >-
       github.event_name == 'workflow_dispatch' ||
       (github.event.workflow_run.conclusion == 'success'
@@ -82,20 +35,7 @@ jobs:
         && !contains(github.event.workflow_run.head_branch, 'alpha')
         && !contains(github.event.workflow_run.head_branch, 'beta'))
     env:
-      # Release tag we're publishing - sourced from either the parent
-      # workflow_run event (tag-push-triggered release.yml: head_branch
-      # holds the tag name for tag-push parents) or the manual dispatch
-      # input. Plumbed through `env:` so the expression never reaches
-      # bash as an expression-substituted string (injection-hardening).
-      # The first step below sanity-checks the resolved TAG to catch the
-      # community-reported risk that `workflow_run.head_branch` might
-      # not populate as expected on some GitHub Actions edge cases
-      # (PRD v0.2.1 US-003 Open Question / Risk #10).
       TAG: ${{ github.event.workflow_run.head_branch || github.event.inputs.tag }}
-      # rclone - env-var-only config. `NO_CHECK_BUCKET=true` is mandatory
-      # for Cloudflare R2 (HEAD bucket returns 403 even with correct
-      # credentials, per Cloudflare's rclone guide). The R2 credentials
-      # themselves are only in the env of the two rclone steps.
       RCLONE_CONFIG_R2_TYPE: s3
       RCLONE_CONFIG_R2_PROVIDER: Cloudflare
       RCLONE_CONFIG_R2_REGION: auto
@@ -103,12 +43,6 @@ jobs:
 
     steps:
       - name: Sanity-check resolved TAG (US-003 defensive)
-        # First step, before checkout. Logs the exact trigger context so
-        # the v0.2.2+ first-real-fire leaves a searchable breadcrumb if
-        # `workflow_run.head_branch` ever populates differently than
-        # GitHub's docs suggest. Fails fast on an empty / non-semver TAG
-        # so a misconfiguration aborts loudly here instead of silently
-        # publishing under the wrong pool path downstream.
         env:
           GITHUB_EVENT_NAME: ${{ github.event_name }}
           WORKFLOW_RUN_HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
@@ -125,9 +59,6 @@ jobs:
             echo "::error::TAG is empty. Probable cause: workflow_run.head_branch did not populate."
             exit 1
           fi
-          # Semver with optional -qualifier (alpha, beta, rc.N, etc).
-          # Anchored `^` / `$` so a malformed-but-longer string like
-          # "v1.2.3 && rm -rf /" does not sneak through.
           if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.]+)?$ ]]; then
             echo "::error::TAG='${TAG}' does not look like a semver tag (expected vX.Y.Z[-qualifier])."
             exit 1
@@ -137,9 +68,6 @@ jobs:
         with:
           persist-credentials: false
 
-      # Ground-truth gate after the strict parent-success guard. Missing
-      # release means the parent publish job did not create the artifact
-      # set we are about to index.
       - name: Verify GitHub Release exists for tag
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -158,8 +86,6 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p ./assets
-          # `$TAG` and `$REPO` come from env, never from an expression
-          # inlined into the script (injection-hardening).
           gh release download "$TAG" \
             --repo "$REPO" \
             --pattern "*.deb" \
@@ -172,10 +98,6 @@ jobs:
       - name: Install minisign
         run: bash scripts/install-minisign.sh "$RUNNER_TEMP/minisign"
 
-      # FR-09: only a package whose minisign signature verifies against the
-      # key embedded in every shipped binary reaches the repositories. This
-      # runs before the GPG key is imported and before any R2 read or write,
-      # so a replaced or tampered asset stops the job with nothing signed.
       - name: Verify the minisign signature of every package
         env:
           PANEFLOW_MINISIGN_PUBKEY: ${{ vars.PANEFLOW_MINISIGN_PUBKEY }}
@@ -201,15 +123,6 @@ jobs:
             gnupg
 
       - name: Verify required secrets are present
-        # Fail fast with a human-readable error rather than bubbling up
-        # the individual tool's "key not loaded" / 403 / etc later. This
-        # is US-015 AC7's "signing failure doesn't silently produce an
-        # unsigned release" guarantee, extended one step upstream.
-        #
-        # US-003 adds CLOUDFLARE_ZONE + CLOUDFLARE_AUTH_KEY - required by
-        # the post-sync edge cache purge. A missing secret here surfaces
-        # as a loud ::error:: instead of silently shipping stale metadata
-        # until the edge TTL expires.
         env:
           GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
           GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
@@ -230,23 +143,11 @@ jobs:
             echo "::error::Missing required secrets (US-017 + R2 + Cloudflare setup): ${missing[*]}" >&2
             exit 1
           fi
-          # GPG_KEY_ID must be the 40-char hex fingerprint. Short 16-char
-          # key IDs are collision-vulnerable (see https://evil32.com/) -
-          # an attacker who could populate `GPG_KEY_ID` with a short ID
-          # pointing at a rogue key would satisfy any later fingerprint
-          # match against keys whose full fingerprints end in those 16
-          # hex chars. This regex is harmonised with the equivalent
-          # validation in release.yml - both workflows MUST reject short
-          # key IDs identically to eliminate the attack class entirely.
           if ! [[ "$GPG_KEY_ID" =~ ^[0-9A-Fa-f]{40}$ ]]; then
             echo "::error::GPG_KEY_ID must be the 40-char hex fingerprint (got ${#GPG_KEY_ID} chars)." >&2
             echo "::error::Short key IDs are rejected because they are collision-vulnerable (evil32.com)." >&2
             exit 1
           fi
-          # Cloudflare Zone IDs are 32 lowercase hex chars. A malformed
-          # zone would otherwise surface as an opaque Cloudflare 400
-          # mid-purge, after R2 is already written. Fail early with a
-          # clear message - mirrors the GPG_KEY_ID shape check above.
           if ! [[ "$CLOUDFLARE_ZONE" =~ ^[0-9a-f]{32}$ ]]; then
             echo "::error::CLOUDFLARE_ZONE must be a 32-char lowercase hex Zone ID (got ${#CLOUDFLARE_ZONE} chars)." >&2
             echo "::error::Copy it from the Cloudflare dashboard → Overview → API → Zone ID." >&2
@@ -260,13 +161,8 @@ jobs:
           set -euo pipefail
           mkdir -p ~/.gnupg
           chmod 700 ~/.gnupg
-          # `allow-loopback-pinentry` lets us pass the passphrase via
-          # `--pinentry-mode loopback --passphrase-fd 0` instead of
-          # requiring a TTY - GPG has no interactive pinentry in CI.
           echo "allow-loopback-pinentry" >> ~/.gnupg/gpg-agent.conf
           gpgconf --kill gpg-agent || true
-          # `--batch` silences prompts; `--import` reads the ASCII-armored
-          # private key from stdin. `<<<` here-string preserves newlines.
           gpg --batch --import <<< "$GPG_PRIVATE_KEY"
 
       - name: Pull current R2 repo state into local staging
@@ -278,20 +174,8 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p ./staging/apt ./staging/rpm/Packages
-          # `--fast-list` batches LIST calls (1000 per API call) - keeps
-          # R2 Class A operation costs under control. On an empty remote
-          # prefix rclone returns 0 with 0 files transferred (thanks to
-          # `NO_CHECK_BUCKET=true`), so no fallback is needed. A network
-          # / auth error MUST surface - a swallowed error here would let
-          # reprepro rebuild from an empty db/ and clobber a real pool.
           rclone sync "R2:${R2_BUCKET}/apt/" ./staging/apt/ --fast-list
           rclone sync "R2:${R2_BUCKET}/rpm/" ./staging/rpm/ --fast-list
-          # Copy `conf/` AFTER the sync. Doing it before (then syncing
-          # against an empty remote) would wipe it back out - `rclone
-          # sync` is mirror-semantics. Post-sync copy handles both the
-          # empty-bucket (first publish) case and the re-publish case
-          # uniformly: the checked-in `conf/distributions` + `options`
-          # are always the source of truth.
           cp -af packaging/apt/conf/. ./staging/apt/conf/
 
       - name: Publish .deb via reprepro
@@ -300,31 +184,8 @@ jobs:
           GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
         run: |
           set -euo pipefail
-          # Substitute the GPG fingerprint into conf/distributions. The
-          # checked-in file has `SignWith: REPLACE_WITH_GPG_KEY_ID` - we
-          # rewrite it per-run so the fingerprint never hits git history.
-          # GPG_KEY_ID is pre-validated to match ^[0-9A-Fa-f]{16,40}$ in
-          # the secrets-check step, so it's safe as a sed replacement.
           sed -i "s/REPLACE_WITH_GPG_KEY_ID/${GPG_KEY_ID}/g" ./staging/apt/conf/distributions
 
-          # Prime the gpg-agent passphrase cache by signing a throwaway
-          # payload. reprepro invokes gpg through gpgme, which talks to
-          # the agent - we need the passphrase cached there BEFORE
-          # `includedeb` runs, otherwise the agent prompts for a TTY and
-          # the step hangs.
-          #
-          # An earlier draft of this workflow primed the cache via
-          # `gpg --quick-set-expire $KEY 0`, which has the side effect
-          # of setting the key's expiry to "never" on every run - a
-          # silent security regression. Signing a throwaway payload
-          # has no key-metadata side effect.
-          #
-          # `--passphrase-file <(...)` uses bash process substitution to
-          # give gpg a transient FD backed by the passphrase. This
-          # avoids (a) leaking the passphrase via `/proc/<pid>/cmdline`
-          # as with `--passphrase "$VAR"`, and (b) the stdin-collision
-          # we'd have with `--passphrase-fd 0` + a `--clearsign` that
-          # also wants to read from stdin.
           printf 'prime-agent' | gpg --batch --yes \
             --passphrase-file <(printf '%s' "$GPG_PASSPHRASE") \
             --pinentry-mode loopback \
@@ -332,31 +193,11 @@ jobs:
             --armor --clearsign \
             --output /dev/null
 
-          # `includedeb stable <file.deb>` adds the package to the `stable`
-          # distribution's pool and regenerates + re-signs dists/stable/
-          # Release, Release.gpg, InRelease atomically. Multiple .deb
-          # files (e.g., amd64 + arm64) can be added in one run.
-          #
-          # Idempotency: reprepro refuses to add a (package, version,
-          # arch) that's already in the db. Re-dispatching the same tag
-          # without this check would fail at the first duplicate. We
-          # pre-check and skip instead - lets a maintainer safely
-          # rerun a failed publish.
           for deb in ./assets/paneflow-*.deb; do
             [ -f "$deb" ] || continue
             package=$(dpkg-deb --field "$deb" Package)
             version=$(dpkg-deb --field "$deb" Version)
             arch=$(dpkg-deb --field "$deb" Architecture)
-            # `reprepro list` output format is
-            #   stable|main|<arch>: paneflow <version>
-            # The previous awk check only matched the version on $NF and
-            # ignored $arch entirely - so after the first `.deb` in the
-            # loop was included, every subsequent arch was skipped because
-            # reprepro already had paneflow 0.2.0-1 (for some arch) in the
-            # db, and the awk predicate `$NF == v` matched regardless of
-            # which arch it was. The symptom in v0.2.0 was a repo with
-            # arm64 packages only and an empty `binary-amd64/Packages`
-            # file. Match on the full `stable|main|<arch>` prefix instead.
             existing=$(reprepro -b ./staging/apt list stable "$package" | \
               grep -Fx "stable|main|${arch}: ${package} ${version}" || true)
             if [ -n "$existing" ]; then
@@ -367,7 +208,6 @@ jobs:
             reprepro -b ./staging/apt includedeb stable "$deb"
           done
 
-          # Sanity check: the signed Release files exist.
           test -f ./staging/apt/dists/stable/Release
           test -f ./staging/apt/dists/stable/Release.gpg
           test -f ./staging/apt/dists/stable/InRelease
@@ -377,39 +217,15 @@ jobs:
           GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
         run: |
           set -euo pipefail
-          # Recreate Packages/ AFTER the rclone sync (upstream task).
-          # `rclone sync` has mirror semantics: on a first publish the
-          # R2 rpm/ prefix is empty, so the earlier `mkdir -p ./staging/
-          # rpm/Packages` gets wiped when sync aligns the local dir
-          # with the empty remote. Recreating here makes the step
-          # idempotent for both first-publish and re-publish cases.
           mkdir -p ./staging/rpm/Packages
 
-          # Copy the new RPMs into the pool dir. `cp -n` (no-clobber)
-          # would let us preserve existing files, but reprepro-style
-          # idempotency for RPM means we just overwrite - the RPM
-          # filename includes the version, so old versions keep
-          # distinct names and stay in the pool until manual pruning.
           for rpm in ./assets/paneflow-*.rpm; do
             [ -f "$rpm" ] || continue
             cp -f "$rpm" ./staging/rpm/Packages/
           done
 
-          # Generate (or incrementally update) the repodata. `--update`
-          # reuses existing metadata for RPMs unchanged since the last
-          # run (size + mtime check) - essential for repos with dozens
-          # of packages.
           createrepo_c --update ./staging/rpm/
 
-          # Sign repomd.xml - createrepo_c itself does not sign.
-          # `--detach-sign --armor` → repomd.xml.asc. Clients with
-          # `repo_gpgcheck=1` verify this signature before trusting the
-          # metadata.
-          #
-          # Use `--passphrase-file <(...)` (process-substituted FD) rather
-          # than `--passphrase "$VAR"` so the passphrase never appears
-          # in `/proc/<pid>/cmdline`. Consistent with the reprepro
-          # priming step above.
           gpg --batch --yes \
             --passphrase-file <(printf '%s' "$GPG_PASSPHRASE") \
             --pinentry-mode loopback \
@@ -423,18 +239,9 @@ jobs:
           GPG_KEY_ID: ${{ secrets.GPG_KEY_ID }}
         run: |
           set -euo pipefail
-          # Publish the public key at the repo root so clients can do
-          # `curl https://pkg.paneflow.dev/gpg | gpg --dearmor ...`. The
-          # ASCII-armored format is what apt's `signed-by` trust anchor
-          # and dnf's `gpgkey=` expect.
           gpg --armor --export "$GPG_KEY_ID" > ./staging/gpg
           test -s ./staging/gpg
 
-      # ─── POINT OF NO RETURN ────────────────────────────────────────────
-      # Everything above ran locally. The next step is the first (and
-      # only) write to R2. If we've gotten here, all signing succeeded,
-      # so the sync is safe. If any prior step failed, `set -euo pipefail`
-      # aborted the job before reaching this point - R2 stays untouched.
       - name: Sync local staging → R2
         env:
           R2_BUCKET: ${{ secrets.R2_BUCKET }}
@@ -443,28 +250,6 @@ jobs:
           RCLONE_CONFIG_R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
         run: |
           set -euo pipefail
-          # Push ordering matters for client atomicity:
-          #
-          #   1. GPG key - clients refreshing `/gpg` mid-publish must
-          #      not see a 404. Idempotent single-object copyto.
-          #   2. APT pool/ (the .deb binaries) - referenced by hash
-          #      from dists/**/Packages.gz. If a client fetched new
-          #      Packages.gz before we've uploaded the new .deb, the
-          #      subsequent GET would return 404 until the pool sync
-          #      completes. So: pool first, metadata last.
-          #   3. APT full tree - pool is already a no-op (same bytes),
-          #      only dists/* changes. Client sees new Release* pointing
-          #      at new Packages.gz pointing at a pool that already
-          #      exists. Worst case during sync: client sees new
-          #      InRelease with old Packages.gz - hash mismatch, `apt
-          #      update` errors, and a retry succeeds once Packages.gz
-          #      lands. Acceptable transient (seconds-long) window.
-          #   4. RPM Packages/ (the .rpm binaries) - same reason as pool.
-          #   5. RPM full tree - only repodata/* changes.
-          #
-          # `--fast-list --transfers 8` are the R2-recommended defaults;
-          # `--s3-no-head` is explicitly NOT set (we want rclone to
-          # verify each upload landed).
           rclone copyto ./staging/gpg            "R2:${R2_BUCKET}/gpg"              --checksum
           rclone sync   ./staging/apt/pool/      "R2:${R2_BUCKET}/apt/pool/"        --fast-list --transfers 8
           rclone sync   ./staging/apt/           "R2:${R2_BUCKET}/apt/"             --fast-list --transfers 8
@@ -472,28 +257,12 @@ jobs:
           rclone sync   ./staging/rpm/           "R2:${R2_BUCKET}/rpm/"             --fast-list --transfers 8
           echo "✓ published $TAG to R2:${R2_BUCKET}"
 
-      # ─── Cloudflare edge cache purge (US-003) ────────────────────────────
-      # Without this, Cloudflare caches InRelease / Packages.gz / repomd.xml
-      # at the edge for up to the zone-configured TTL (default 4 hours). A
-      # client running `apt update` immediately after a publish would see
-      # the old metadata → the new .deb has a hash mismatch → apt errors.
-      # Purging the specific files gives us P95 < 60 s end-to-end freshness
-      # (per Cloudflare Instant Purge: < 150 ms globally + HTTP RTT).
-      #
-      # The purge talks to the Cloudflare API directly: no third-party action
-      # ever holds the Cloudflare token, the HTTP status and the `success`
-      # field are both checked, and 5xx / 429 answers are retried with
-      # exponential backoff (1 s, 2 s, 4 s between the four attempts).
       - name: Purge Cloudflare edge cache
         env:
           CLOUDFLARE_ZONE: ${{ secrets.CLOUDFLARE_ZONE }}
           CLOUDFLARE_AUTH_KEY: ${{ secrets.CLOUDFLARE_AUTH_KEY }}
         run: |
           set -euo pipefail
-          # Seven URLs: APT InRelease + Release + Release.gpg + Packages.gz
-          # (per arch), RPM repomd.xml + repomd.xml.asc. Bulk .deb / .rpm
-          # files are content-addressed from that metadata, so only the
-          # metadata needs the cache busted.
           body="$(
             jq -n \
               --arg u1 "https://pkg.paneflow.dev/apt/dists/stable/InRelease" \
@@ -516,8 +285,6 @@ jobs:
                   echo "→ Cloudflare purge attempt $attempt/$max_attempts in ${backoff}s…"
                   sleep "$backoff"
               fi
-              # Truncate before each call so a request that writes nothing
-              # cannot pair with a stale body from an earlier attempt.
               : > "$response_file"
               http=$(curl -sS --max-time 15 \
                   -o "$response_file" \
@@ -545,13 +312,6 @@ jobs:
           echo "::error::Cloudflare API unreachable - metadata may be stale up to the edge TTL (failed after ${max_attempts} attempts)" >&2
           exit 1
 
-      # The published streams are read back through the CDN with a
-      # cache-busting query: the signed InRelease and repomd.xml must verify
-      # against packaging/paneflow-release.asc, the Packages.gz and primary
-      # metadata must match their signed hashes, and every architecture must
-      # list this version. Five attempts 60 s apart absorb the purge window;
-      # a stream still stale after that is named in the error. The same
-      # script is Step 5 of docs/release/runbook.md.
       - name: Verify the published apt and rpm streams
         run: |
           set -euo pipefail

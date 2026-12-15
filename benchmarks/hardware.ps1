@@ -1,30 +1,3 @@
-<#
-.SYNOPSIS
-Measures the one Paneflow instance running on this machine for the real hardware protocol.
-
-.DESCRIPTION
-Samples the desktop, host and worker for 60 s and writes
-benchmarks/results/hardware-windows-<arch>-windows-<state>-<label>-<stamp>.json:
-CPU and resident memory per process, their work counters (root_renders among
-them), the desktop's 3D engine load from the "GPU Engine" performance counter,
-and frame times from -FrameLog. A source that cannot be read is recorded
-not_measured with its reason, never 0. See "Real hardware protocol" in
-AGENTS.md.
-
-.PARAMETER State
-idle-4-panes, agent-thinking, stream-4, panes-8 or tui-30-workspaces. The last
-one needs benchmarks/tui-agent.ps1 running in the active pane of the
-measured instance (AGENTS.md).
-
-.PARAMETER Label
-The build under test, for example v0.17.5 or main-0a74eb30.
-
-.PARAMETER FrameLog
-A PresentMon CSV captured over the same window.
-
-.PARAMETER Window
-Window length in seconds, 60 unless overridden.
-#>
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)]
