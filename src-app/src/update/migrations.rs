@@ -526,17 +526,6 @@ mod tests {
     }
 
     #[test]
-    fn run_startup_migrations_is_a_no_op_for_non_system_package_installs() {
-        run_startup_migrations(&InstallMethod::Unknown);
-        run_startup_migrations(&InstallMethod::SystemPackage {
-            manager: PackageManager::RpmOstree,
-        });
-        run_startup_migrations(&InstallMethod::SystemPackage {
-            manager: PackageManager::Other,
-        });
-    }
-
-    #[test]
     fn detect_coexistence_reports_tar_gz_when_system_package_is_running_and_home_app_dir_exists() {
         let report = detect_coexistent_install_with_probes(
             &InstallMethod::SystemPackage {

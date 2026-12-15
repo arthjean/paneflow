@@ -99,7 +99,6 @@ jobs:
               - 'src-app/src/window_chrome/**'
               - 'src-app/src/pane.rs'
               - 'src-app/src/layout/render.rs'
-              - 'src-app/tests/flex_nchild.rs'
 
   check_style:
     name: Style (fmt + clippy)

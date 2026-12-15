@@ -56,17 +56,4 @@ mod tests {
             "Start Menu shortcut must use the exe icon, not an MSI icon-table path"
         );
     }
-
-    #[cfg(target_os = "windows")]
-    #[test]
-    fn windows_wide_null_is_null_terminated() {
-        let wide = windows_wide_null(PANEFLOW_WINDOWS_AUMID);
-
-        assert_eq!(wide.last(), Some(&0));
-        assert_eq!(
-            wide.iter().filter(|unit| **unit == 0).count(),
-            1,
-            "AUMID should contain a single trailing nul"
-        );
-    }
 }

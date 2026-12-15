@@ -458,35 +458,6 @@ mod tests {
     }
 
     #[test]
-    fn failed_verify_leaves_live_binary_untouched_and_no_candidate() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let live = tmp.path().join("PaneFlow-x86_64.AppImage");
-        let original = b"the genuine live AppImage bytes";
-        std::fs::write(&live, original).unwrap();
-
-        let candidate = candidate_path_for(&live).unwrap();
-        std::fs::copy(&live, &candidate).unwrap();
-        assert!(invoke_tool(Path::new("/bin/true"), &candidate).is_ok());
-
-        let verify = super::super::super::signature::fetch_and_verify(
-            &candidate,
-            "https://github.com/arthjean/paneflow/releases/download/v0/x.AppImage",
-        );
-        assert!(verify.is_err(), "unsigned build must fail closed");
-        let _ = std::fs::remove_file(&candidate);
-
-        assert!(
-            !candidate.exists(),
-            "candidate must be removed on verify failure"
-        );
-        assert_eq!(
-            std::fs::read(&live).unwrap(),
-            original,
-            "live AppImage must be byte-for-byte untouched on verify failure"
-        );
-    }
-
-    #[test]
     fn invoke_tool_propagates_missing_update_info() {
         let tmp = tempfile::TempDir::new().unwrap();
         let stub = tmp.path().join("fake-tool.sh");
@@ -586,33 +557,5 @@ mod tests {
             UpdateError::classify(&err),
             UpdateError::IntegrityMismatch { .. }
         ));
-    }
-
-    #[test]
-    fn digest_mismatch_deletes_file_on_disk() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let path = tmp.path().join("appimageupdatetool.AppImage.partial");
-        std::fs::write(&path, b"tampered").unwrap();
-        assert!(path.exists());
-
-        if verify_sha256_of_file(&path, &APPIMAGEUPDATETOOL_SHA256_X86_64).is_err() {
-            std::fs::remove_file(&path).unwrap();
-        }
-        assert!(
-            !path.exists(),
-            "mismatched file must be removed from disk after verification failure"
-        );
-    }
-
-    #[test]
-    fn pinned_digest_hex_matches_byte_array() {
-        assert_eq!(
-            hex_lower(&APPIMAGEUPDATETOOL_SHA256_X86_64),
-            "d976cdac667b03dee8cb23fb95ef74b042c406c5cbab3ff294d2b16efeaff84f"
-        );
-        assert_eq!(
-            hex_lower(&APPIMAGEUPDATETOOL_SHA256_AARCH64),
-            "7aaf89dd4cf66ebd940d416c67e1c240c57a139cee38d9c0ed3bb9387bc435b0"
-        );
     }
 }

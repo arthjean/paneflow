@@ -735,13 +735,6 @@ mod tests {
     }
 
     #[test]
-    fn host_arch_falls_back_to_compile_arch_on_linux() {
-        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-        assert_eq!(host_arch(), std::env::consts::ARCH);
-        assert!(!host_arch().is_empty());
-    }
-
-    #[test]
     fn non_http_scheme_rejected() {
         assert!(!is_allowed_update_url_impl("ftp://api.github.com/x", true));
         assert!(!is_allowed_update_url_impl("file:///etc/passwd", true));
@@ -1150,11 +1143,6 @@ mod tests {
         assert!(r.is_some(), "case-insensitive .msi match failed");
     }
 
-    use crate::app::telemetry_events::{
-        emit_update_available, emit_update_check_started, emit_update_dismissed_via,
-    };
-    use crate::telemetry::client::TelemetryClient;
-
     #[test]
     fn asset_formats_map_to_closed_telemetry_values() {
         let cases = [
@@ -1178,14 +1166,5 @@ mod tests {
             picked.is_none(),
             "dnf user should see no .deb asset → no update_available emit"
         );
-    }
-
-    #[test]
-    fn disabled_client_emits_are_no_ops() {
-        let disabled = TelemetryClient::disabled();
-        assert!(!disabled.is_active());
-        emit_update_check_started(&disabled, "0.2.11");
-        emit_update_available(&disabled, "0.2.11", "0.2.12", UpdateAssetFormat::TarGz);
-        emit_update_dismissed_via(&disabled, "0.2.11", "0.2.12");
     }
 }

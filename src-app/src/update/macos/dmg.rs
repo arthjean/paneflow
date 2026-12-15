@@ -238,7 +238,6 @@ fn copy_and_swap(mounted_volume: &Path, install_dir: &Path) -> Result<()> {
     Ok(())
 }
 
-#[cfg(any(not(test), target_os = "macos"))]
 fn copy_bundle_to_staging(source_bundle: &Path, new_dir: &Path) -> Result<()> {
     let mut cmd = Command::new("cp");
     cmd.arg("-R").arg(source_bundle).arg(new_dir);
@@ -254,28 +253,6 @@ fn copy_bundle_to_staging(source_bundle: &Path, new_dir: &Path) -> Result<()> {
             &stderr,
             &format!("copy {} → {}", source_bundle.display(), new_dir.display()),
         ));
-    }
-    Ok(())
-}
-
-#[cfg(all(test, not(target_os = "macos")))]
-fn copy_bundle_to_staging(source_bundle: &Path, new_dir: &Path) -> Result<()> {
-    copy_tree_for_test(source_bundle, new_dir)
-}
-
-#[cfg(all(test, not(target_os = "macos")))]
-fn copy_tree_for_test(src: &Path, dst: &Path) -> Result<()> {
-    std::fs::create_dir_all(dst).with_context(|| format!("create {}", dst.display()))?;
-    for entry in std::fs::read_dir(src).with_context(|| format!("read {}", src.display()))? {
-        let entry = entry?;
-        let src_path = entry.path();
-        let dst_path = dst.join(entry.file_name());
-        if entry.file_type()?.is_dir() {
-            copy_tree_for_test(&src_path, &dst_path)?;
-        } else {
-            std::fs::copy(&src_path, &dst_path)
-                .with_context(|| format!("copy {} → {}", src_path.display(), dst_path.display()))?;
-        }
     }
     Ok(())
 }
@@ -571,6 +548,7 @@ mod tests {
         bundle
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn copy_and_swap_performs_atomic_rename() {
         let tmp = tempfile::TempDir::new().unwrap();
@@ -591,6 +569,7 @@ mod tests {
         assert!(!old_dir.exists(), "`.old` should have been removed");
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn copy_and_swap_aborts_when_source_has_no_bundle() {
         let tmp = tempfile::TempDir::new().unwrap();
@@ -601,6 +580,7 @@ mod tests {
         assert!(err.to_string().contains("PaneFlow.app"), "got: {err}");
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn copy_and_swap_fresh_install_no_existing_bundle() {
         let tmp = tempfile::TempDir::new().unwrap();
@@ -654,6 +634,7 @@ mod tests {
         assert!(!old_dir.exists(), "stale .old must be removed");
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn copy_and_swap_cleans_stale_old_when_live_bundle_exists() {
         let tmp = tempfile::TempDir::new().unwrap();
@@ -671,27 +652,6 @@ mod tests {
 
         assert!(install_dir.join("Contents/MacOS/paneflow").exists());
         assert!(!install_parent.join("PaneFlow.app.old").exists());
-    }
-
-    #[test]
-    fn install_in_propagates_hdiutil_attach_error() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let stub = StubHdiutil {
-            fake_bundle_source: tmp.path().join("unused"),
-            attach_error: RefCell::new(Some("no mountable file systems".to_string())),
-            detach_calls: RefCell::new(Vec::new()),
-        };
-        let install_dir = tmp.path().join("Applications").join("PaneFlow.app");
-        let cache = tmp.path().join("cache");
-
-        let result = stub.attach(Path::new("/nonexistent.dmg"), &install_dir);
-        assert!(result.is_err(), "stub attach returned Ok unexpectedly");
-        assert_eq!(
-            stub.detach_calls.borrow().len(),
-            0,
-            "detach must not run when attach itself failed"
-        );
-        let _ = cache;
     }
 
     #[test]

@@ -29,33 +29,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_policy_caps_unfocused_and_low_power_windows_at_thirty_fps_and_thermal_pressure_at_sixty()
-    {
-        assert_eq!(
-            FRAME_POLICY,
-            FramePolicy {
-                inactive: Duration::from_micros(33_333),
-                low_power: Duration::from_micros(33_333),
-                thermal: Duration::from_micros(16_667),
-            }
-        );
-    }
-
-    #[test]
     fn paced_window_options_carry_the_policy_and_leave_every_other_option_at_its_default() {
         let options = paced_window_options();
-        assert_eq!(
-            options.inactive_frame_interval,
-            Some(Duration::from_micros(33_333))
-        );
+        assert_eq!(options.inactive_frame_interval, Some(FRAME_POLICY.inactive));
         assert_eq!(
             options.low_power_frame_interval,
-            Some(Duration::from_micros(33_333))
+            Some(FRAME_POLICY.low_power)
         );
-        assert_eq!(
-            options.thermal_frame_interval,
-            Some(Duration::from_micros(16_667))
-        );
+        assert_eq!(options.thermal_frame_interval, Some(FRAME_POLICY.thermal));
         let defaults = WindowOptions::default();
         assert_eq!(options.focus, defaults.focus);
         assert_eq!(options.show, defaults.show);

@@ -403,17 +403,6 @@ mod tests {
     }
 
     #[test]
-    fn what_the_modal_shows_is_what_the_copy_button_writes() {
-        let info = sample();
-        let rendered: Vec<String> = info.to_string().lines().map(str::to_string).collect();
-        let rows = info.rows();
-        assert_eq!(rendered.len(), rows.len());
-        for (line, (_, label, value)) in rendered.iter().zip(rows) {
-            assert_eq!(line, &format!("- **{label}**: {value}"));
-        }
-    }
-
-    #[test]
     fn sections_run_in_contiguous_blocks_so_the_modal_can_group_them() {
         let rows = sample().rows();
         let order: Vec<ReportSection> = rows

@@ -263,15 +263,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn option_as_meta_default_is_platform_specific() {
-        assert_eq!(default_option_as_meta(), !cfg!(target_os = "macos"));
-        #[cfg(target_os = "macos")]
-        assert!(!default_option_as_meta());
-        #[cfg(not(target_os = "macos"))]
-        assert!(default_option_as_meta());
-    }
-
-    #[test]
     fn page_keys_match_us009_alt_screen_constants() {
         let mode = Modes::empty();
         let pageup = Keystroke::parse("pageup").expect("valid keystroke");

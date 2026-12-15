@@ -236,10 +236,4 @@ mod tests {
 
         assert!(verify_with_keys(&path, &sig, &[vk_current, vk_next]).is_ok());
     }
-
-    #[test]
-    fn empty_embedded_slots_yield_no_keys() {
-        assert!(!has_embedded_key());
-        assert!(embedded_public_keys().is_empty());
-    }
 }

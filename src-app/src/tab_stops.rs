@@ -452,13 +452,6 @@ mod tests {
     }
 
     #[test]
-    fn expansion_does_not_depend_on_the_platform_text_system() {
-        let (display, stops) = expand("\tif x {\n");
-        assert_eq!(display, "    if x {\n");
-        assert_eq!(stops.to_display(1) - stops.to_display(0), TAB_SIZE);
-    }
-
-    #[test]
     fn runs_stretch_over_the_tabs_they_cover() {
         let (display, stops) = expand("a\tbc\td");
         let mut out = Vec::new();

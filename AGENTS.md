@@ -245,7 +245,6 @@ PANEFLOW_DEV_FORCE_UPDATE=9.9.9 cargo run # fake an available update to exercise
 PANEFLOW_DEV_BLUR_SUPPORT=none cargo run # force the veil's blur support (full or none) under Blended, debug only
 cargo build --release                    # thin LTO, strip, codegen-units=1
 cargo test -p paneflow-config            # single crate
-cargo test -p paneflow-app --test flex_nchild -- --nocapture   # layout integration
 ```
 
 Paneflow can be developed from inside a Paneflow pane. A debug build never

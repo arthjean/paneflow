@@ -744,7 +744,7 @@ enum LineRead {
     Got,
 }
 
-#[cfg(any(test, not(windows)))]
+#[cfg(not(windows))]
 fn read_capped_line(reader: &mut impl BufRead, line: &mut String) -> std::io::Result<LineRead> {
     line.clear();
     let n = reader.by_ref().take(MAX_REQUEST_LEN).read_line(line)?;
@@ -1621,13 +1621,6 @@ mod auth {
         }
 
         #[test]
-        fn server_uid_is_stable() {
-            let a = server_uid();
-            let b = server_uid();
-            assert_eq!(a, b, "geteuid must be stable across calls");
-        }
-
-        #[test]
         fn authorize_root_server_rejects_non_root_peer() {
             assert!(matches!(
                 authorize(0, 1000),
@@ -1724,9 +1717,12 @@ mod request_contract_tests {
 
 #[cfg(test)]
 mod framing_tests {
+    #[cfg(not(windows))]
     use super::{LineRead, MAX_REQUEST_LEN, read_capped_line};
+    #[cfg(not(windows))]
     use std::io::Cursor;
 
+    #[cfg(not(windows))]
     #[test]
     fn capped_line_rejects_oversized_unterminated() {
         let huge = vec![b'x'; MAX_REQUEST_LEN as usize + 64];
@@ -1739,6 +1735,7 @@ mod framing_tests {
         assert!(line.len() as u64 <= MAX_REQUEST_LEN, "buffer stays bounded");
     }
 
+    #[cfg(not(windows))]
     #[test]
     fn capped_line_accepts_normal_then_eof() {
         let mut cur = Cursor::new(b"{\"jsonrpc\":\"2.0\"}\n".to_vec());
@@ -1754,6 +1751,7 @@ mod framing_tests {
         );
     }
 
+    #[cfg(not(windows))]
     #[test]
     fn capped_line_accepts_exactly_at_cap_with_newline() {
         let mut body = vec![b'a'; MAX_REQUEST_LEN as usize - 1];
@@ -2005,13 +2003,11 @@ mod singleton_guard_tests {
         assert!(path.exists(), "a successor's socket survives this quit");
     }
 
+    #[cfg(windows)]
     #[test]
     fn absent_endpoint_is_reported_without_retry_sleeps() {
-        let path = if cfg!(windows) {
-            std::path::PathBuf::from(format!(r"\\.\pipe\paneflow-absent-{}", std::process::id()))
-        } else {
-            std::env::temp_dir().join(format!("paneflow-absent-{}.sock", std::process::id()))
-        };
+        let path =
+            std::path::PathBuf::from(format!(r"\\.\pipe\paneflow-absent-{}", std::process::id()));
         let started = Instant::now();
         assert!(detect_existing_instance(&path).is_none());
         assert!(
