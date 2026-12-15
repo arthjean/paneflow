@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use paneflow_config::schema::PaneFlowConfig;
-use paneflow_ipc_client::IpcTransport;
+use paneflow_ipc_client::{IpcCallError, IpcTransport};
 use regex::Regex;
 use serde_json::{Value, json};
 
@@ -25,11 +25,21 @@ fn settle_fire(elapsed: Duration, stable: u8, floor: Duration, max: Duration) ->
     elapsed >= max || (stable >= 2 && elapsed >= floor)
 }
 
-fn request_refusal(error: &str) -> Option<&str> {
-    let rest = error.strip_prefix("paneflow error ")?;
-    let (code, message) = rest.split_once(": ")?;
-    code.parse::<i64>().ok()?;
-    Some(message)
+fn request_refusal(error: IpcCallError) -> Result<String, String> {
+    match error {
+        IpcCallError::Unreachable(lost) | IpcCallError::TimedOut(lost) => Err(lost),
+        IpcCallError::Busy(refusal) | IpcCallError::Failed(refusal) => {
+            Ok(without_error_code(&refusal).to_string())
+        }
+    }
+}
+
+fn without_error_code(error: &str) -> &str {
+    error
+        .strip_prefix("paneflow error ")
+        .and_then(|rest| rest.split_once(": "))
+        .filter(|(code, _)| code.parse::<i64>().is_ok())
+        .map_or(error, |(_, message)| message)
 }
 
 fn send_refusal_reason(sid: u64, text: &str, refusal: &str) -> String {
@@ -628,7 +638,7 @@ impl<T: IpcTransport> Engine<'_, T> {
         };
         match self
             .client
-            .call("surface.send_text", self.feed_params(i, sid, &text, submit))
+            .try_call("surface.send_text", self.feed_params(i, sid, &text, submit))
         {
             Ok(result) => {
                 if let Some(msg) = result.get("error").and_then(Value::as_str) {
@@ -659,17 +669,17 @@ impl<T: IpcTransport> Engine<'_, T> {
                 self.transition(i, next);
                 Ok(())
             }
-            Err(e) if super::send_cmd::is_send_text_disabled_error(&e) => Err(format!(
+            Err(e) if super::send_cmd::is_send_text_disabled_error(&e.to_string()) => Err(format!(
                 "text injection is disabled on the instance: {}",
                 paneflow_api::policy::OPEN_SCRIPTING
             )),
-            Err(e) => match request_refusal(&e) {
-                Some(refusal) => {
-                    let reason = send_refusal_reason(sid, &text, refusal);
+            Err(e) => match request_refusal(e) {
+                Ok(refusal) => {
+                    let reason = send_refusal_reason(sid, &text, &refusal);
                     self.fail(i, &reason, false);
                     Ok(())
                 }
-                None => Err(format!("instance unreachable: {e}")),
+                Err(lost) => Err(format!("instance unreachable: {lost}")),
             },
         }
     }
@@ -753,7 +763,7 @@ impl<T: IpcTransport> Engine<'_, T> {
                     "name": s.name,
                     "managed_worktree": r.worktree.as_ref().map(up_cmd::managed_json),
                 });
-                match self.client.call("surface.split", params) {
+                match self.client.try_call("surface.split", params) {
                     Ok(result) => {
                         if let Some(msg) = result.get("error").and_then(Value::as_str) {
                             let msg = msg.to_string();
@@ -772,10 +782,16 @@ impl<T: IpcTransport> Engine<'_, T> {
                     }
                     Err(e) => {
                         self.rollback_unit_worktree(i, created_worktree);
-                        let Some(refusal) = request_refusal(&e) else {
-                            return Err(CliError::runtime(e));
-                        };
-                        self.fail(i, &format!("surface.split refused: {refusal}"), false);
+                        match request_refusal(e) {
+                            Ok(refusal) => {
+                                self.fail(i, &format!("surface.split refused: {refusal}"), false)
+                            }
+                            Err(lost) => {
+                                return Err(CliError::runtime(format!(
+                                    "instance unreachable: {lost}"
+                                )));
+                            }
+                        }
                     }
                 }
             }
@@ -914,11 +930,7 @@ impl<T: IpcTransport> Engine<'_, T> {
         }
     }
 
-    fn report(self, aborted: Option<String>) -> Result<i32, CliError> {
-        let any_timeout = self
-            .runs
-            .iter()
-            .any(|r| matches!(r.state, State::Failed { timeout: true }));
+    fn report_document(&self, aborted: Option<&str>) -> Value {
         let all_ready = self.runs.iter().all(|r| matches!(r.state, State::Ready));
         let status = if aborted.is_some() {
             "aborted"
@@ -927,7 +939,6 @@ impl<T: IpcTransport> Engine<'_, T> {
         } else {
             "failed"
         };
-
         let steps: Vec<Value> = self
             .runs
             .iter()
@@ -944,12 +955,21 @@ impl<T: IpcTransport> Engine<'_, T> {
                 })
             })
             .collect();
-        let report = json!({
+        json!({
             "flow": self.name,
             "status": status,
             "aborted": aborted,
             "steps": steps,
-        });
+        })
+    }
+
+    fn report(self, aborted: Option<String>) -> Result<i32, CliError> {
+        let any_timeout = self
+            .runs
+            .iter()
+            .any(|r| matches!(r.state, State::Failed { timeout: true }));
+        let all_ready = self.runs.iter().all(|r| matches!(r.state, State::Ready));
+        let report = self.report_document(aborted.as_deref());
         if self.json_out {
             super::print_json(&report)?;
         } else {
@@ -1174,6 +1194,7 @@ mod tests {
         calls: RefCell<Vec<(String, Value)>>,
         reads: RefCell<HashMap<u64, Vec<Option<String>>>>,
         refusals: RefCell<HashMap<&'static str, String>>,
+        lost: RefCell<HashSet<&'static str>>,
         scripting: bool,
     }
     impl FakeInstance {
@@ -1182,11 +1203,15 @@ mod tests {
                 calls: RefCell::new(Vec::new()),
                 reads: RefCell::new(HashMap::new()),
                 refusals: RefCell::new(HashMap::new()),
+                lost: RefCell::new(HashSet::new()),
                 scripting,
             }
         }
         fn refuse(&self, method: &'static str, error: &str) {
             self.refusals.borrow_mut().insert(method, error.to_string());
+        }
+        fn lose_connection_on(&self, method: &'static str) {
+            self.lost.borrow_mut().insert(method);
         }
         fn push_reads(&self, sid: u64, texts: &[&str]) {
             self.reads
@@ -1201,6 +1226,15 @@ mod tests {
         }
     }
     impl IpcTransport for FakeInstance {
+        fn try_call(&self, method: &str, params: Value) -> Result<Value, IpcCallError> {
+            if self.lost.borrow().contains(method) {
+                return Err(IpcCallError::Unreachable(
+                    "the server connection was lost (disconnected)".to_string(),
+                ));
+            }
+            self.call(method, params).map_err(IpcCallError::Failed)
+        }
+
         fn call(&self, method: &str, params: Value) -> Result<Value, String> {
             self.calls
                 .borrow_mut()
@@ -1392,7 +1426,7 @@ mod tests {
         let fake = FakeInstance::new(true);
         fake.refuse(
             "surface.split",
-            "paneflow error -32070: the layout op split was refused: pane_limit",
+            "the layout op split was refused: pane_limit (refused)",
         );
         let plan = flow_spec::load(&std::fs::read_to_string(&file).unwrap()).expect("valid");
         let runs = prepare_runs(&plan, &PaneFlowConfig::default(), |_| true).expect("runs");
@@ -1420,9 +1454,14 @@ mod tests {
 
         let fan = &engine.runs[1];
         assert!(matches!(fan.state, State::Failed { timeout: false }));
+        let report = engine.report_document(None);
+        assert_eq!(report["status"], "failed");
+        assert_eq!(report["aborted"], Value::Null);
+        assert_eq!(report["steps"][1]["id"], fan.unit.id.as_str());
+        assert_eq!(report["steps"][1]["status"], "FAILED");
         assert_eq!(
-            fan.error.as_deref(),
-            Some("surface.split refused: the layout op split was refused: pane_limit")
+            report["steps"][1]["error"],
+            "surface.split refused: the layout op split was refused: pane_limit (refused)"
         );
         let code = run_flow(&fake, &file);
         assert_eq!(
@@ -1443,7 +1482,7 @@ mod tests {
         fake.push_reads(1, &["edited a\nedited b\ntests passed"]);
         fake.refuse(
             "surface.send_text",
-            "paneflow error -32602: text contains CR or LF; multiline surface.send_text requires active bracketed paste",
+            "text contains CR or LF; multiline surface.send_text requires active bracketed paste (bad_request)",
         );
         let plan = flow_spec::load(&std::fs::read_to_string(&file).unwrap()).expect("valid");
         let runs = prepare_runs(&plan, &PaneFlowConfig::default(), |_| true).expect("runs");
@@ -1474,7 +1513,10 @@ mod tests {
 
         let review = &engine.runs[1];
         assert!(matches!(review.state, State::Failed { timeout: false }));
-        let error = review.error.as_deref().expect("a reason");
+        let report = engine.report_document(None);
+        assert_eq!(report["status"], "failed");
+        assert_eq!(report["steps"][1]["status"], "FAILED");
+        let error = report["steps"][1]["error"].as_str().expect("a reason");
         assert!(
             error.contains("spans 3 lines") && error.contains("bracketed paste"),
             "{error}"
@@ -1486,6 +1528,64 @@ mod tests {
             code, EXIT_RUNTIME,
             "the report is printed and the run fails"
         );
+    }
+
+    #[test]
+    fn a_lost_connection_on_a_split_or_a_send_still_aborts_the_run_as_unreachable() {
+        let dir = tempfile::tempdir().expect("tmp");
+        let _root = crate::workspace::worktree::test_support::scoped_root(dir.path().join("wt"));
+        let split_flow = flow_file(
+            &dir,
+            "[defaults]\ntimeout_secs = 30\n\n[[step]]\nid = \"root\"\npane = { command = \"true\" }\n\n[[step]]\nid = \"fan\"\nneeds = [\"root\"]\npane = { name = \"fan\" }\n",
+        );
+        let fake = FakeInstance::new(true);
+        fake.lose_connection_on("surface.split");
+        let error = run(&fake, split_flow.to_str().unwrap(), false, true, false)
+            .expect_err("a lost connection aborts the run");
+        assert!(
+            error.message.starts_with("instance unreachable: "),
+            "{}",
+            error.message
+        );
+
+        let send_flow = flow_file(
+            &dir,
+            "[defaults]\ntimeout_secs = 30\n\n[[step]]\nid = \"impl\"\npane = { command = \"true\" }\nready = { pattern = \"done\" }\n\n[[step]]\nid = \"review\"\nneeds = [\"impl\"]\nsend = { target = \"impl\", text = \"next\" }\n",
+        );
+        let fake = FakeInstance::new(true);
+        fake.push_reads(1, &["done"]);
+        fake.lose_connection_on("surface.send_text");
+        let plan = flow_spec::load(&std::fs::read_to_string(&send_flow).unwrap()).expect("valid");
+        let runs = prepare_runs(&plan, &PaneFlowConfig::default(), |_| true).expect("runs");
+        let mut engine = Engine {
+            client: &fake,
+            on_failure: plan.on_failure,
+            name: plan.name.clone(),
+            layout: plan.layout.as_ipc(),
+            runs,
+            vars: HashMap::new(),
+            started: Instant::now(),
+            json_out: true,
+            split_count: 0,
+            anchor: None,
+            caller: None,
+            scope_all: false,
+            created: HashSet::new(),
+            shown: HashSet::new(),
+        };
+        engine.bootstrap_wave0().expect("impl spawns");
+        engine.progress().expect("impl reaches its pattern");
+        engine.propagate_and_schedule().expect("review starts");
+        let lost = engine
+            .fire_feed(1)
+            .expect_err("a lost connection is not a step failure");
+        assert_eq!(
+            lost,
+            "instance unreachable: the server connection was lost (disconnected)"
+        );
+        let report = engine.report_document(Some(&lost));
+        assert_eq!(report["status"], "aborted");
+        assert_eq!(report["aborted"], lost.as_str());
     }
 
     #[test]
