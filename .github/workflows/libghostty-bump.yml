@@ -1,32 +1,5 @@
 name: libghostty bump
 
-# Re-pins native/libghostty/manifest.toml onto a newer Ghostty commit,
-# publishes the four rebuilt archives as a `libghostty-vt-<sha>` pre-release
-# with a build-provenance attestation, and opens a pull request carrying the
-# manifest, bindings, headers, and metadata that point at that release.
-#
-# The build recipes read source_sha, header_sha256, bindings_sha256, and their
-# own archive hashes from the manifest and refuse to run against a checkout that
-# does not match, so the order here is fixed: stage the manifest, regenerate the
-# bindings, then build every target against the staged manifest with
-# --allow-hash-drift, and only then write the hashes the builds produced.
-#
-# Nothing here merges. The pull request goes through the ordinary
-# libghostty-{linux,macos,windows} gates, and those runs start in an
-# approval-required state because a GITHUB_TOKEN opened the pull request.
-# Provenance is established here rather than there: Linux and macOS prove
-# bit-for-bit reproducibility with two clean builds, Windows is built once (its
-# clean builds are not reproducible upstream), and every archive is attested
-# by this run. A pull request lane only checks the published archive against
-# the manifest hash, which a bump commit writes itself, so a bump that did not
-# establish its own provenance would be circular.
-#
-# `recipe_repin` rebuilds and republishes the archives at the commit the
-# manifest already pins, for the case where a build recipe changed and the
-# hashes have to move without a Ghostty bump. The release tag then carries the
-# Paneflow commit that holds the recipe, so it never collides with the bump
-# release of the same Ghostty commit.
-
 on:
   workflow_dispatch:
     inputs:
@@ -138,10 +111,6 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      # This preflight costs seconds and guards hours. A Zig bump needs new
-      # distribution URLs and checksums, which this workflow may not decide on
-      # its own, and it should not surface as a Windows job failing forty
-      # minutes in.
       - name: Preflight the pin this workflow cannot move
         if: steps.target.outputs.needed == 'true'
         env:
@@ -182,22 +151,12 @@ jobs:
             exit 1
           fi
 
-          # The canonical build roots carry the short commit id, and their
-          # *length* is part of the macOS recipe: debug sections embed absolute
-          # paths, and llvm-strip leaves a hole whose size follows that length.
-          # A same-width short id keeps the recipe intact.
           old_sha="$(scripts/libghostty-manifest.sh source_sha)"
           old_short="$(printf '%s' "$old_sha" | cut -c1-8)"
           macos_root="$(scripts/libghostty-manifest.sh macos_canonical_source_path)"
           windows_root="$(scripts/libghostty-manifest.sh windows_canonical_source_path)"
           short_app_sha="$(printf '%s' "$SOURCE_SHA" | cut -c1-9)"
 
-          # Upstream derives the library version from git: the `vt-X.Y.Z` tag
-          # when it points at the built commit, otherwise the build.zig
-          # constant plus the short commit id. The recipes build from shallow
-          # checkouts and `git archive` exports that see no tag, so the
-          # version is resolved here once and passed to every target as
-          # -Dlib-version-string.
           lib_constant="$(
             sed -nE 's/^const lib_version = "([^"]+)";.*/\1/p' "$SOURCE_DIR/build.zig" | head -1
           )"
@@ -297,10 +256,6 @@ jobs:
           retention-days: 5
           if-no-files-found: error
 
-  # The Linux and macOS archives come from the recipe workflow, the same
-  # one the nightly runs: two clean builds per target against the staged
-  # manifest. `allow_hash_drift` because this run produces the hashes, and
-  # `assemble` below writes them.
   recipe:
     name: Reproducible rebuild
     needs: [resolve, bindings]
@@ -342,15 +297,6 @@ jobs:
         id: toolchain
         uses: ./.github/actions/libghostty-windows-toolchain
 
-      # One clean build. Windows archives are not bit-for-bit reproducible
-      # upstream, so there is no second build to compare against; the
-      # provenance of this one is the attestation the assemble job publishes.
-      # The build fetches the Zig packages Ghostty depends on, so it runs
-      # through the retry wrapper like the Linux and macOS rebuilds: a
-      # transient `ReadFailed` or `ProtocolError` restarts it instead of
-      # failing the bump. The wrapper is the PowerShell one, which reads the
-      # signature list of `ci-retry-network.sh`: under Git Bash the build
-      # script would resolve MSYS `tar` and `link` instead of the Windows ones.
       - name: Build
         env:
           PANEFLOW_GHOSTTY_SOURCE_DIR: ${{ github.workspace }}\.ghostty-source
@@ -372,10 +318,6 @@ jobs:
           retention-days: 5
           if-no-files-found: error
 
-  # Every build step that consumes the rebuilt trees runs here, with the
-  # workflow's read-only token and no OIDC identity. `publish` below holds the
-  # write permissions and runs no build script: it only checks out, downloads
-  # what this job verified, attests, publishes, and pushes.
   assemble:
     name: Stage the rebuilt archives and verify the re-pinned manifest
     needs: [resolve, bindings, recipe, windows]
@@ -417,12 +359,6 @@ jobs:
 
             rm -rf "$dst"
             mkdir -p "$dst"
-            # Copy exactly what a reviewed prebuilt tree carries. build.zig.zon
-            # and the build evidence stay out of the repository, and lib/ is
-            # gitignored: the archive is copied so the consumer build below
-            # links it, but it ships as a release asset, not as a commit. Only
-            # the Windows tree tracks the full installed header set, indexed by
-            # headers.sha256; the Linux and macOS trees carry vt.h alone.
             for entry in bindings.rs build-info.txt headers.sha256 symbols.txt lib; do
               if [ -e "$src/$entry" ]; then
                 cp -r "$src/$entry" "$dst/$entry"
@@ -451,13 +387,9 @@ jobs:
             archive_sha="$(sha256sum "$dst/$archive_path" | awk '{print $1}')"
             scripts/repin-libghostty-manifest.sh \
               --set-target "$target:archive_sha256=$archive_sha"
-            # One asset per target, named the way scripts/fetch-libghostty.sh
-            # derives it: <target>-<archive basename>.
             cp "$dst/$archive_path" "$RELEASE_ASSETS/$target-$(basename "$archive_path")"
 
             if [ "$target" = "x86_64-pc-windows-msvc" ]; then
-              # The Windows recipe names the normalization it implements in
-              # build-info.txt, and the manifest follows that file.
               normalization="$(sed -n 's/^archive_normalization=//p' "$dst/build-info.txt")"
               scripts/repin-libghostty-manifest.sh \
                 --set-target "$target:archive_normalization=$normalization" \
@@ -469,9 +401,6 @@ jobs:
           done
           ls -l "$RELEASE_ASSETS"
 
-      # The consumer crate re-derives every hash it links against, so building
-      # it here is the cheapest end-to-end check that the re-pinned manifest and
-      # the published trees agree before a human is asked to look.
       - uses: dtolnay/rust-toolchain@fa04a1451ff1842e2626ccb99004d0195b455a88
         with:
           toolchain: "1.100.0"
@@ -516,17 +445,11 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
-      # actions/attest-build-provenance signs with the job's OIDC identity and
-      # stores the attestation on this repository.
       id-token: write
       attestations: write
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
 
-      # Never overwrite an existing bump branch: a human fixing a binding
-      # break works on exactly this branch, and a re-run must not throw that
-      # away. Checked before the attestation and the release, so a refused run
-      # publishes nothing.
       - name: Refuse an existing bump branch or release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -568,18 +491,11 @@ jobs:
           name: libghostty-release-assets
           path: ${{ runner.temp }}/release-assets
 
-      # SLSA build provenance for the four archives, signed with this job's
-      # OIDC identity. Consumers verify it with
-      # `gh attestation verify <archive> --repo <owner>/paneflow`.
       - name: Attest the archives
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: ${{ runner.temp }}/release-assets/*
 
-      # A pre-release so it never becomes the repository's `latest` release,
-      # which the in-app updater and the website read. Published before the
-      # pull request so its CI can fetch the archives; a bump that is closed
-      # unmerged leaves this release behind, and it is deleted by hand.
       - name: Publish the archives as a pre-release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -654,4 +570,3 @@ jobs:
             --body-file "$RUNNER_TEMP/pr-body.md" \
             --base main \
             --head "$branch"
-

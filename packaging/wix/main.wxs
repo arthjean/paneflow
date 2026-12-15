@@ -1,33 +1,4 @@
 <?xml version='1.0' encoding='utf-8'?>
-<!--
-  PaneFlow Windows installer (US-013 - prd-windows-port.md).
-  Seeded from `cargo wix init` on the paneflow-app crate (cargo-wix 0.3.9),
-  then customized for US-013 AC-2 and EP-004 US-015:
-    - Install dir: %ProgramFiles%\PaneFlow\
-    - paneflow.exe at the install root (no `bin` subdirectory - matches
-      the PRD `%ProgramFiles%\PaneFlow\paneflow.exe` detection rule
-      used by `InstallMethod::WindowsMsi` in US-010).
-    - Start Menu shortcut under "PaneFlow", using the target exe icon so
-      taskbar pins keep a stable icon path across major upgrades.
-    - ARP (Add or Remove Programs) entry with publisher "Strivex" and
-      the multi-resolution icon at `assets/PaneFlow.ico`.
-    - GPL license and libghostty provenance/compliance files beside the
-      executable, with no runtime Ghostty DLL.
-    - User state at %USERPROFILE%\.paneflow\ is preserved on uninstall
-      (AC-6); WiX only removes the files it installed.
-
-  GUIDs baked in here MUST match `[package.metadata.wix]` in
-  src-app/Cargo.toml:
-    * UpgradeCode           = upgrade-guid (breaking this breaks
-                              in-place upgrades for existing users).
-    * Component Id='Path'   = path-guid    (breaks the PATH entry for
-                              existing users if changed).
-    * Component Id='ApplicationShortcut' = Start Menu shortcut GUID
-                              (AC-2b). Stable for the lifetime of the
-                              installer product line.
-    * Component Id='GhosttyCompliance' = fixed compliance inventory GUID.
-                              Keep it stable across upgrades.
--->
 
 <?if $(sys.BUILDARCH) = x64 or $(sys.BUILDARCH) = arm64 ?>
     <?define PlatformProgramFilesFolder = "ProgramFiles64Folder" ?>
@@ -65,12 +36,9 @@
         <Property Id='DiskPrompt' Value='PaneFlow Installation'/>
 
         <Directory Id='TARGETDIR' Name='SourceDir'>
-            <!-- Install root: %ProgramFiles%\PaneFlow\ -->
             <Directory Id='$(var.PlatformProgramFilesFolder)' Name='PFiles'>
                 <Directory Id='APPLICATIONFOLDER' Name='PaneFlow'>
 
-                    <!-- Full GPL license sidecar. License.rtf is only the short
-                         notice displayed by the installer UI. -->
                     <Component Id='License' Guid='*'>
                         <File Id='LicenseFile'
                             Name='LICENSE.txt'
@@ -95,8 +63,6 @@
                             KeyPath='yes'/>
                     </Component>
 
-                    <!-- Static libghostty compliance inventory. These are
-                         provenance and license records, not runtime DLLs. -->
                     <Component Id='GhosttyCompliance' Guid='67E44FE2-1DB5-4353-8BA0-3C7C58E1A471'>
                         <File Id='GhosttyThirdPartyNotices'
                             Name='THIRD_PARTY_NOTICES.md'
@@ -117,9 +83,6 @@
                             Source='native/libghostty/prebuilt/x86_64-pc-windows-msvc/build-info.txt'/>
                     </Component>
 
-                    <!-- paneflow.exe lives directly under %ProgramFiles%\PaneFlow\
-                         (no `bin\` subdir), matching the canonical MSI layout
-                         assumed by `InstallMethod::WindowsMsi` (US-010). -->
                     <Component Id='binary0' Guid='*'>
                         <File
                             Id='exe0'
@@ -129,10 +92,6 @@
                             KeyPath='yes'/>
                     </Component>
 
-                    <!-- paneflow-host.exe sits next to paneflow.exe because
-                         `resolve_host_executable` only looks in the directory
-                         of the running controller: a host anywhere else is
-                         invisible and every terminal pane opens dead. -->
                     <Component Id='binary1' Guid='*'>
                         <File
                             Id='exe1'
@@ -142,10 +101,6 @@
                             KeyPath='yes'/>
                     </Component>
 
-                    <!-- Signed helper shims live under Program Files so Windows
-                         Application Control / AppLocker policies that block
-                         user-writable AppData executables do not prevent
-                         `claude`, `codex`, etc. from launching in PaneFlow. -->
                     <Directory Id='HelperBinFolder' Name='bin'>
                         <Component Id='HelperBinaries' Guid='4DCEBD33-BD8D-4875-BA94-EFF72C6C8717'>
                             <File Id='HelperClaude' Name='claude.exe' DiskId='1' Source='$(var.CargoTargetBinDir)\paneflow-helpers\claude.exe' KeyPath='yes'/>
@@ -167,9 +122,6 @@
                         </Component>
                     </Directory>
 
-                    <!-- PATH environment variable: add the install dir so
-                         `paneflow` is discoverable in cmd.exe, PowerShell,
-                         and Windows Terminal without the full path. -->
                     <Component Id='Path' Guid='49700ADE-7E1B-466E-A25E-A138A2FC96F3' KeyPath='yes'>
                         <Environment
                             Id='PATH'
@@ -183,16 +135,9 @@
                 </Directory>
             </Directory>
 
-            <!-- Start Menu → PaneFlow\PaneFlow shortcut (AC-2b). -->
             <Directory Id='ProgramMenuFolder'>
                 <Directory Id='ApplicationProgramsFolder' Name='PaneFlow'>
                     <Component Id='ApplicationShortcut' Guid='E369E12B-8CFA-4A4E-BDBF-5EA5BD50DA28'>
-                        <!-- Do not set Shortcut/@Icon here. WiX Icon table
-                             paths resolve through C:\Windows\Installer and
-                             include the ProductCode, so taskbar pins copied
-                             from this shortcut can keep a stale icon after a
-                             major upgrade. Let Explorer use paneflow.exe's
-                             embedded icon instead. -->
                         <Shortcut Id='ApplicationStartMenuShortcut'
                                   Name='PaneFlow'
                                   Description='Run coding agents in parallel'
@@ -200,15 +145,9 @@
                                   WorkingDirectory='APPLICATIONFOLDER'>
                             <ShortcutProperty Key='System.AppUserModel.ID' Value='Strivex.PaneFlow'/>
                         </Shortcut>
-                        <!-- RemoveFolder keeps the uninstall clean; the
-                             ApplicationProgramsFolder is dropped when
-                             the component is removed. -->
                         <RemoveFolder Id='CleanUpShortCut'
                                       Directory='ApplicationProgramsFolder'
                                       On='uninstall'/>
-                        <!-- WiX ICE38/ICE43 require HKCU as the KeyPath
-                             for non-advertised Start Menu shortcuts. The
-                             binaries and PATH component stay machine-wide. -->
                         <RegistryValue Root='HKCU'
                                        Key='Software\Strivex\PaneFlow'
                                        Name='installed'
@@ -265,10 +204,6 @@
             <Custom Action='StopInstalledHost' Before='InstallValidate'>WIX_UPGRADE_DETECTED</Custom>
         </InstallExecuteSequence>
 
-        <!-- AC-2c - ARP icon + publisher. ARPPRODUCTICON is referenced
-             from "Apps & features" and the legacy "Programs and Features"
-             control panel. Multi-resolution (16/32/48/128/256) built
-             from assets/PaneFlow.ico. -->
         <Icon Id='PaneflowICO' SourceFile='assets/PaneFlow.ico'/>
         <Property Id='ARPPRODUCTICON' Value='PaneflowICO'/>
 

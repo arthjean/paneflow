@@ -1,49 +1,34 @@
-# Rust
 /target/
 **/target/
-# `**/target/` only matches directories; the fuzz crate's build dir is a
-# symlink out of the tree, which the pattern above lets through.
 /fuzz/target
 /target
 **/*.rs.bk
 
-# Packaging output: scripts/bundle-{macos,tarball,appimage}.sh write here.
-# Generated artifacts, not source.
 /dist/
-# Occasional rustc `--emit=link` leftovers at the repo root (name chosen by
-# the compiler when stdout is piped to a file). Ignored because they can be
-# multi-MB binaries with no reason to exist in the tree.
 /rust_out
 
-# IDE
 .idea/
 .vscode/
 *.swp
 *.swo
 *~
 
-# OS
 .DS_Store
 Thumbs.db
 
-# Environment
 .env
 .env.*
 !.env.example
 
-# Logs
 *.log
 !src-app/tests/fixtures/claude-teams-tmux-*.log
 LOG_*.text
 
-# Local development artifacts
 .codex
 
-# Benchmark results are local; CI uploads the ones it needs as artifacts.
 /benchmarks/results/*
 !/benchmarks/results/.gitkeep
 
-# Local-only release plans and internal deep-dives (kept out of the public repo)
 /RELEASE_MACOS_PLAN.md
 /RELEASE_V0.2.0_PLAN.md
 /RELEASE_WINDOWS_PLAN.md
@@ -52,22 +37,15 @@ LOG_*.text
 /CMUX_PULL_REPORT.md
 /zed-terminal-architecture.md
 
-# PRDs and their story-status files are tracked; everything else under tasks/
-# is local evidence and review scratch space (see AGENTS.md).
 /tasks/*
 !/tasks/prd-*.md
 !/tasks/prd-*-status.json
 
-# Local-only logo explorations (kept out of the public repo)
 /logo-concepts/
 
-# Local Claude Code agent state (memory, skills, scheduled tasks) - never share
-# publicly.
 **/.claude/
 .vercel
 
-# Local-only security pipeline artifacts (vuln-scan/triage/patch). Contain
-# exploit recipes for live findings - never publish to the OSS repo.
 /VULN-FINDINGS.json
 /VULN-FINDINGS.md
 /TRIAGE.json
@@ -77,30 +55,18 @@ LOG_*.text
 /PATCHES.md
 /.patch-state/
 
-# Local-only /ultron deep-audit reports (finding details, same class as the
-# security pipeline output above) - never publish to the OSS repo.
 /ULTRON/
 
-# Local-only LinkedIn post drafts (personal marketing, not project source).
 /linkedin/
 
-# Local-only distribution/growth strategy notes (personal marketing, not
-# project source) - never publish to the OSS repo.
 /DISTRIBUTION.md
 /distribution-plan.md
 
-# Windows debug symbols emitted next to release builds (multi-MB .pdb tree).
-# Build artifact, not source.
 /pf-symbols/
 
-# Local-only diff/render audit reports (same class as /ULTRON/ above): generated
-# tool output with finding-level detail, kept out of the public repo.
 /.paneflow-audit/
 
-# libghostty-vt archives: fetched from the GitHub Release named by
-# native/libghostty/manifest.toml (scripts/fetch-libghostty.sh), never tracked.
 /native/libghostty/prebuilt/*/lib/
 /native/conpty/prebuilt/
 
-# Python bytecode left by the CI script tests.
 __pycache__/

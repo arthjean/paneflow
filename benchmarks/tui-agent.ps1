@@ -1,16 +1,3 @@
-<#
-.SYNOPSIS
-Animates an agent-like terminal interface for the performance scenarios.
-
-.DESCRIPTION
-Prints 40 lines of text, then rewrites the three bottom lines every 50 ms
-inside a DEC 2026 synchronized output block and changes the OSC title every
-100 ms, for the given number of seconds. benchmarks/tui-agent.sh is the
-POSIX shell twin.
-
-.PARAMETER Seconds
-How long the interface animates.
-#>
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)]

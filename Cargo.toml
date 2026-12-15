@@ -36,10 +36,6 @@ members = [
     "crates/paneflow-wire",
     "src-app",
 ]
-# Scope bare `cargo run` / `cargo build` / `cargo test` to the desktop app.
-# The AI-hook callback and shim binaries are helpers built on demand (via
-# `-p` or the release-min profile); including them here would make `cargo
-# run` ambiguous across three binaries.
 default-members = ["src-app"]
 
 [workspace.package]
@@ -55,19 +51,15 @@ keywords = ["terminal", "coding-agents", "ai-agents", "gpui", "rust"]
 categories = ["command-line-utilities"]
 
 [workspace.dependencies]
-# Serialization
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 schemars = "1.2.2"
 
-# Calendar dates and the local time zone
 jiff = { version = "0.2.35", default-features = false, features = ["std", "tz-system", "tzdb-bundle-platform", "tzdb-zoneinfo"] }
 
-# Error handling
 thiserror = "2"
 anyhow = "1"
 
-# Shared runtime utilities
 ctrlc = "3.4"
 dirs = "6"
 interprocess = "2.4"
@@ -81,7 +73,6 @@ uuid = { version = "1", features = ["v4"] }
 which = "8"
 widestring = "1"
 
-# Internal crates
 paneflow-agent-config = { path = "crates/paneflow-agent-config", default-features = false }
 paneflow-agent-integrations = { path = "crates/paneflow-agent-integrations" }
 paneflow-api = { path = "crates/paneflow-api" }
@@ -106,12 +97,6 @@ paneflow-telemetry = { path = "crates/paneflow-telemetry" }
 paneflow-textdiff = { path = "crates/paneflow-textdiff" }
 paneflow-wire = { path = "crates/paneflow-wire" }
 
-# Workspace-wide clippy lint policy (US-007). Mirrors the mandatory
-# cherry-picked restriction set. `warn` is preferred over `deny`
-# for the unwrap/expect family per documented community practice and the
-# `allow-unwrap-in-tests` / `allow-expect-in-tests` escape hatches in
-# `clippy.toml`. Each member crate declares `[lints] workspace = true`
-# (or overrides specific lints locally where justified).
 [workspace.lints.clippy]
 panic = "deny"
 unimplemented = "deny"
@@ -122,34 +107,21 @@ expect_used = "warn"
 unwrap_in_result = "warn"
 missing_safety_doc = "allow"
 
-# Required by GPUI - these forks must stay in sync with the pinned Zed rev
-# in src-app/Cargo.toml. When bumping GPUI rev, verify these still resolve.
 [patch.crates-io]
 async-process = { git = "https://github.com/zed-industries/async-process.git", rev = "0b6d6713570af61806e1e5cb40e0f757cb93fd9d" }
 async-task = { git = "https://github.com/smol-rs/async-task", rev = "41fd3359c75e221bd8b187a8ee361aa309c1714c" }
 calloop = { git = "https://github.com/zed-industries/calloop", rev = "3759371fee14c40066d64777e2a36b6ffcc22590" }
 khronos-egl = { git = "https://github.com/zed-industries/khronos-egl", rev = "42214b36347b108fd9630ca6254b96dde59e04fe" }
-# Not a GPUI fork: portable-pty 0.9.0 with an atomic O_CLOEXEC openpty, see
-# vendor/portable-pty/Cargo.toml.
 portable-pty = { path = "vendor/portable-pty" }
-# Not a GPUI fork: cosmic-text 0.19.0 shaping a word that mixes scripts one
-# script at a time, see vendor/cosmic-text/Cargo.toml.
 cosmic-text = { path = "vendor/cosmic-text" }
 
-# gpui_wgpu and gpui_linux at the pinned Zed revision, vendored so that Linux
-# paints COLRv1 color emoji and the Wayland client survives seats whose devices
-# change, see vendor/gpui_wgpu/Cargo.toml and vendor/gpui_linux/Cargo.toml.
 [patch."https://github.com/zed-industries/zed"]
 gpui_wgpu = { path = "vendor/gpui_wgpu" }
 gpui_linux = { path = "vendor/gpui_linux" }
 
-# The worker hashes its own executable for its build id; an unoptimized sha2
-# takes ~18 s on the debug binary and misses the 10 s worker startup window.
 [profile.dev.package.sha2]
 opt-level = 3
 
-# Turning a 12 MP photo into a space image takes ~5 s with unoptimized decoders
-# and ~0.2 s with these, so debug builds keep the image pipeline optimized.
 [profile.dev.package.image]
 opt-level = 3
 
@@ -179,26 +151,13 @@ lto = "thin"
 codegen-units = 1
 strip = true
 
-# Release split into 16 codegen units for the perf_gates CI job
-# (benchmarks/gates.sh). The work counters and allocation columns it gates
-# are identical to release; a cold build is about a quarter shorter, which
-# keeps the job inside its 30 minute bound.
 [profile.gates]
 inherits = "release"
 codegen-units = 16
 
-# Gungraun instruction counts (US-017): Callgrind toggles collection on the
-# benchmark function by symbol name, so a stripped binary measures nothing.
 [profile.bench]
 strip = false
 
-# Size-optimized profile for the embedded AI-hook callback and shim binaries
-# (US-001 / US-004 / US-008). The hook callback runs ~6 times per AI turn, so
-# it's a hot path; smaller binaries also reduce the rust-embed footprint per
-# PaneFlow build. `panic = "abort"` and `lto = "fat"` are not available via
-# per-package profile overrides, hence the dedicated profile.
-#
-# Build: `cargo build -p paneflow-ai-hook --profile release-min`
 [profile.release-min]
 inherits = "release"
 opt-level = "z"

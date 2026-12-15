@@ -115,10 +115,6 @@ runs:
           throw "The manifest-pinned Windows SDK was not found at $sdkPath."
         }
 
-        # The archive normalization recipe is LLVM-version-sensitive, and the
-        # build script hard-fails on any other version. Surface that as a
-        # labelled preflight failure rather than an opaque llvm-objcopy error
-        # 40 minutes into the rebuild.
         $expectedLlvm = Get-ManifestString 'windows_llvm_version'
         $llvmObjcopy = Join-Path $installationPath 'VC\Tools\Llvm\x64\bin\llvm-objcopy.exe'
         if (-not (Test-Path -LiteralPath $llvmObjcopy -PathType Leaf)) {

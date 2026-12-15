@@ -1,8 +1,17 @@
-<#
-.SYNOPSIS
+[CmdletBinding()]
+param(
+    [switch]$SetBaseline,
+    [switch]$Help
+)
+
+$ErrorActionPreference = "Stop"
+
+if ($Help) {
+    Write-Output @'
+Usage: benchmarks/tree.ps1 [-SetBaseline] [-Help]
+
 Runs the paneflow-tree-bench suite and compares it against its baseline.
 
-.DESCRIPTION
 Builds the paneflow test binary under the release profile, runs the
 tree_pipeline_benchmark suite, writes
 benchmarks/results/tree-<stamp>-<sha>.json, and prints a Markdown table between
@@ -15,30 +24,18 @@ own platform and otherwise drops the comparison columns), PANEFLOW_BENCH_SHA, PA
 PANEFLOW_BENCH_STAMP are recorded in the result, PANEFLOW_BENCH_ALLOW_DEBUG
 allows a debug-profile run that the suite otherwise refuses.
 
-.PARAMETER SetBaseline
-Copy the fresh result over benchmarks/tree.<os>-<arch>.json. Refused
-from a dirty tracked worktree, and when the run reports a cpu_share below 0.90, because a contended run inflates every timing
-it would freeze.
+-SetBaseline
+    Copy the fresh result over benchmarks/tree.<os>-<arch>.json. Refused
+    from a dirty tracked worktree, and when the run reports a cpu_share below 0.90, because a contended run inflates every timing
+    it would freeze.
 
-.PARAMETER Help
-Print this help and exit.
+-Help
+    Print this help and exit.
 
-.EXAMPLE
-benchmarks/tree.ps1
-
-.EXAMPLE
-benchmarks/tree.ps1 -SetBaseline
-#>
-[CmdletBinding()]
-param(
-    [switch]$SetBaseline,
-    [switch]$Help
-)
-
-$ErrorActionPreference = "Stop"
-
-if ($Help) {
-    Get-Help $PSCommandPath -Detailed
+Examples:
+    benchmarks/tree.ps1
+    benchmarks/tree.ps1 -SetBaseline
+'@
     exit 0
 }
 

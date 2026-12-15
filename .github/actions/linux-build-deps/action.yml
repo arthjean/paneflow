@@ -35,11 +35,6 @@ runs:
         if [ "$CONTAINER_TOOLCHAIN" = "true" ]; then
           toolchain="build-essential clang file libclang-dev pkg-config python3 unzip xz-utils zstd"
         fi
-        # Azure's apt mirrors return the odd 5xx or truncated Release file, and
-        # a bare `apt-get update` has no retry of its own. Every Linux cargo job
-        # in run_tests.yml, release.yml, and the libghostty workflows shares
-        # this step, so the apt retry setting and the update loop here cover
-        # all of them: apt retries each download 3 times, the install included.
         printf 'Acquire::Retries "3";\nAcquire::http::Timeout "30";\nAcquire::https::Timeout "30";\n' \
           | sudo tee /etc/apt/apt.conf.d/80-ci-retries >/dev/null
         for attempt in 1 2 3; do
@@ -48,8 +43,6 @@ runs:
           [ "$attempt" -lt 3 ] || { echo "::error::apt-get update failed 3 times"; exit 1; }
           sleep $((attempt * 10))
         done
-        # sudo resets the environment, and tzdata waits on a prompt in a
-        # container unless the frontend is non-interactive.
         # shellcheck disable=SC2086 # word splitting is the point for the package lists
         sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y \
           libfontconfig1-dev \

@@ -1,15 +1,5 @@
 name: libghostty recipe
 
-# The one place that rebuilds libghostty-vt from the Ghostty source. Each
-# target is built twice from clean trees (`--verify-reproducible`), the result
-# is compared with `archive_sha256` in the manifest, then with the archive
-# published on the pinned GitHub Release, the one every build links.
-#
-# Called by `libghostty-linux.yml` (recipe changes and the nightly),
-# `libghostty-macos.yml` (the nightly) and `libghostty-bump.yml`, which passes
-# its staged manifest and `allow_hash_drift`, because a bump produces the
-# hashes instead of matching them. The Windows archive is not reproducible
-# upstream: it is built once, in `libghostty-bump.yml`.
 on:
   workflow_call:
     inputs:
@@ -49,13 +39,8 @@ jobs:
     name: Rebuild ${{ matrix.target }}
     if: inputs.targets != 'macos'
     runs-on: ${{ matrix.runs-on }}
-    # The recipe normalizes the archive with the `ar` and `eu-strip` of the
-    # system, so it runs in the Ubuntu 22.04 userland that produced the
-    # published archives, on a 24.04 host: same image and digest as the
-    # `build` job of `release-linux.yml`.
     container:
       image: ubuntu:22.04@sha256:0e0a0fc6d18feda9db1590da249ac93e8d5abfea8f4c3c0c849ce512b5ef8982
-    # Two clean Ghostty builds on one CPU, plus the system packages.
     timeout-minutes: 25
     strategy:
       fail-fast: false
@@ -105,10 +90,6 @@ jobs:
           container-toolchain: "true"
           extra-packages: binutils elfutils
 
-      # No native object cache: the canonical source and cache prefixes are
-      # part of the reproducibility contract. The script fails, naming the
-      # target and both hashes, when the archive differs from the manifest,
-      # unless the caller allows the drift.
       - name: Rebuild twice and compare with the manifest
         env:
           PANEFLOW_GHOSTTY_SOURCE_DIR: ${{ github.workspace }}/.ghostty-source
@@ -125,10 +106,6 @@ jobs:
             --verify-reproducible \
             "${drift[@]}"
 
-      # The manifest gate above does not cover a tampered release asset that
-      # matches a tampered manifest. This does: the archive every build
-      # links is byte-identical to what the recipe produces. A bump has no
-      # published archive yet, it publishes the one built here.
       - name: Fetch the published archives
         if: ${{ !inputs.allow_hash_drift }}
         uses: ./.github/actions/fetch-libghostty
@@ -150,16 +127,10 @@ jobs:
           retention-days: 14
           if-no-files-found: error
 
-  # Cross-built on a Linux host on purpose: Ghostty only takes the Apple
-  # `libtool` combine path when the build host is Darwin, and the reviewed
-  # recipe normalizes the `zig ar -M` combine that a Linux host keeps, with
-  # `llvm-ar --format=darwin`. See docs/release/macos-libghostty.md.
   macos:
     name: Rebuild aarch64-apple-darwin (Linux host)
     if: inputs.targets != 'linux'
     runs-on: ubuntu-24.04
-    # Two clean ReleaseFast builds at -j1, which is what the reproducibility
-    # contract requires; the seed and job count are manifest-pinned.
     timeout-minutes: 19
     env:
       TARGET: aarch64-apple-darwin
@@ -193,20 +164,11 @@ jobs:
           ZIG_VERSION: ${{ steps.pins.outputs.zig_version }}
         run: bash scripts/install-zig.sh "$ZIG_VERSION"
 
-      # `llvm-tools` carries llvm-strip, llvm-ar, llvm-nm and llvm-objdump at
-      # exactly `macos_llvm_version` in the manifest. The build script refuses
-      # any other LLVM, because the normalization is version-sensitive. This
-      # toolchain is deliberately NOT the channel of `rust-toolchain.toml`: it
-      # moves only with `macos_llvm_version` and a fresh `archive_sha256`,
-      # never with a workspace toolchain bump.
       - uses: dtolnay/rust-toolchain@fa04a1451ff1842e2626ccb99004d0195b455a88
         with:
           toolchain: ${{ steps.pins.outputs.macos_rust_toolchain }}
           components: llvm-tools
 
-      # The build script resolves llvm-strip through `rustc --print sysroot`,
-      # and the `rust-toolchain.toml` of the directory outranks the toolchain
-      # the step above made default. Only RUSTUP_TOOLCHAIN wins.
       - name: Rebuild twice and compare with the manifest
         env:
           PANEFLOW_GHOSTTY_SOURCE_DIR: ${{ github.workspace }}/.ghostty-source

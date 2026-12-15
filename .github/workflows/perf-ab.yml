@@ -150,10 +150,6 @@ jobs:
           retention-days: 90
           if-no-files-found: warn
 
-      # On main, and only once every step above succeeded, delete the
-      # entries this job's new key supersedes before the post step of
-      # rust-cache saves it (see the note above `check_style` in
-      # run_tests.yml).
       - name: Prune the superseded cache entries
         if: github.ref == 'refs/heads/main'
         env:

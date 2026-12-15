@@ -1,4 +1,3 @@
-# yaml-language-server: $schema=https://www.schemastore.org/github-issue-forms.json
 name: Report a bug
 description: Paneflow behaves incorrectly, crashes, or freezes.
 labels: ["type: bug", "state: needs triage"]
@@ -136,5 +135,3 @@ body:
           required: true
         - label: The bug still happens on the [latest release](https://github.com/arthjean/paneflow/releases/latest).
           required: false
-
-# AGENTS: Follow the technical-writer skill in .agents/skills/technical-writer/SKILL.md when writing the content for this issue.
