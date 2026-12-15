@@ -25,7 +25,7 @@ bash scripts/check-workflows.sh                     # when .github/** changes: e
 uvx zizmor@1.32.0 --config .github/zizmor.yml --min-severity high .github   # when .github/** changes: the Workflow audit job; set GH_TOKEN for the online audits
 bash scripts/test-ci-scripts.sh                     # when a CI script changes: runs the scripts against fixtures
 bash scripts/check-test-wallclock.sh                # when a test changes: no new wall-clock budget, and the allowlist never above origin/main's
-bash scripts/check-source-hygiene.sh                # before every commit: no comment in Rust, shell or PowerShell, nothing after a test module
+bash scripts/check-source-hygiene.sh                # before every commit: no comment in code or configuration, no documentation file outside R6.4, nothing after a test module
 bash scripts/sandbox-matrix.sh                      # when crates/paneflow-host/src/sandbox/** changes: the sandbox tests on each distribution's own kernel, in throwaway KVM machines (Linux host with /dev/kvm and podman; about 10 minutes)
 bash scripts/sandbox-matrix.sh --suite identity     # when crates/paneflow-peer/** or crates/paneflow-host/src/peer.rs changes: the caller identity tests on Ubuntu 22.04 (5.15, the SO_PEERCRED fallback) and 24.04 (6.8, SO_PEERPIDFD), plain and with /proc hidepid=2
 ```
@@ -324,14 +324,22 @@ on Windows, `~/dev/paneflow` on Linux): copy every status change and every
 ticked acceptance criterion back to both files there, a review verdict
 included, before you report the work done.
 
-## No comments in source code
+## No comments and no documentation
 
-R6.1 holds because agent-written comments drift from the code they describe.
-`scripts/check-source-hygiene.sh` enforces it on Rust, shell (extensionless
-scripts with a shell shebang included) and PowerShell, and skips `vendor/`,
-`crates/*/vendor/` and `native/`. Text a tool consumes stays code, so clap
+R6.1 and R6.4 hold because agent-written comments and documents drift from the
+code they describe. `scripts/check-source-hygiene.sh` enforces R6.1 on Rust,
+shell (extensionless scripts with a shell shebang included, and the `run`
+blocks of workflows), PowerShell (comment-based help included), TOML, YAML,
+Ruby, the XML packaging files and git's own files, and skips `vendor/`,
+`crates/*/vendor/` and `native/`. It enforces R6.4 by refusing any `docs/`
+path, any README below the root, and any Markdown file outside the allowed
+list. A script that offers `-Help` prints a here-string, never `Get-Help` on
+its own comment-based help. Text a tool consumes stays code, so clap
 help lives in `#[command(about = ...)]` and `#[arg(help = ...)]` attributes,
-never in `///`. Generated bindings under `native/libghostty/` keep whatever
+never in `///`. A procedure an agent repeats belongs in a skill reference
+(`.agents/skills/maintainer/` or `.claude/skills/release/references/`); a
+measurement, verdict or decision belongs in the PRD Changelog or the pull
+request. Generated bindings under `native/libghostty/` keep whatever
 bindgen emits. Vendored crates under `vendor/` keep their upstream text; before
 editing one or bumping its crates.io version, read the header of its
 `Cargo.toml`, which states the Paneflow change and when to drop the copy.

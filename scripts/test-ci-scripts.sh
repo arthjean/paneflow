@@ -836,13 +836,34 @@ echo "$value" ${#value}
 EOF
   cat > "$dir/scripts/tool.ps1" <<'EOF'
 #Requires -Version 7
-<#
-.SYNOPSIS
-Runs the tool.
-#>
 $value = "a # b"
 Write-Output $value
 EOF
+  mkdir -p "$dir/.github/workflows" "$dir/tasks"
+  cat > "$dir/Cargo.toml" <<'EOF'
+[package]
+name = "a # b"
+description = """
+# not a comment
+"""
+EOF
+  cat > "$dir/.github/workflows/ci.yml" <<'EOF'
+on: push
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@0123456789abcdef0123456789abcdef01234567 # v4.2.2
+      - name: "Step # one"
+        run: |
+          # shellcheck disable=SC2034
+          value="a # b"
+          cat <<'TEXT'
+          # a heredoc line is data
+          TEXT
+EOF
+  printf '# Project\n' > "$dir/README.md"
+  printf '# PRD\n' > "$dir/tasks/prd-example.md"
   printf '// upstream text\nfn kept() {}\n' > "$dir/vendor/upstream/lib.rs"
   git -C "$dir" init -q
   printf '%s' "$dir"
@@ -853,7 +874,7 @@ source_hygiene_cases() {
   local dir
 
   dir="$(hygiene_repo clean)"
-  expect "strings, char literals, shebangs, directives and help are not comments" 0 "no comment and no item after a test module in 1 Rust, 1 shell and 1 PowerShell file" env HYGIENE_ROOT="$dir" "$check"
+  expect "strings, char literals, shebangs, directives, pinned versions and allowed prose files pass" 0 "no comment and no item after a test module in 1 Rust, 1 shell, 1 PowerShell and 2 configuration file" env HYGIENE_ROOT="$dir" "$check"
 
   dir="$(hygiene_repo rust-comment)"
   printf 'fn a() {}\n/// documents b\nfn b() {} // trailing\n' > "$dir/src/more.rs"
@@ -871,7 +892,33 @@ source_hygiene_cases() {
   dir="$(hygiene_repo powershell-comment)"
   printf '$value = 1 # counts\n<#\nnot help\n#>\n' > "$dir/scripts/other.ps1"
   expect "a trailing PowerShell comment fails" 1 "scripts/other.ps1:1: a comment in a PowerShell script" env HYGIENE_ROOT="$dir" "$check"
-  expect "a block comment that is not help fails" 1 "scripts/other.ps1:2: a block comment that is not comment-based help" env HYGIENE_ROOT="$dir" "$check"
+  expect "a block comment fails" 1 "scripts/other.ps1:2: a block comment in a PowerShell script" env HYGIENE_ROOT="$dir" "$check"
+
+  dir="$(hygiene_repo powershell-help)"
+  printf '<#\n.SYNOPSIS\nRuns the tool.\n#>\nparam()\n' > "$dir/scripts/help.ps1"
+  expect "comment-based help fails" 1 "scripts/help.ps1:1: a block comment in a PowerShell script, comment-based help included" env HYGIENE_ROOT="$dir" "$check"
+
+  dir="$(hygiene_repo toml-comment)"
+  printf '[package]\n# explains\nname = "a" # trailing\n' > "$dir/extra.toml"
+  expect "a whole-line TOML comment fails" 1 "extra.toml:2: a comment in a configuration file" env HYGIENE_ROOT="$dir" "$check"
+  expect "a trailing TOML comment fails" 1 "extra.toml:3: a comment in a configuration file" env HYGIENE_ROOT="$dir" "$check"
+
+  dir="$(hygiene_repo yaml-comment)"
+  printf 'on: push\n# explains\njobs:\n  build:\n    runs-on: ubuntu-24.04 # trailing\n    steps:\n      - run: |\n          echo one\n          # explains the step\n' > "$dir/.github/workflows/more.yml"
+  expect "a whole-line YAML comment fails" 1 ".github/workflows/more.yml:2: a comment in a configuration file" env HYGIENE_ROOT="$dir" "$check"
+  expect "a trailing YAML comment fails" 1 ".github/workflows/more.yml:5: a comment in a configuration file" env HYGIENE_ROOT="$dir" "$check"
+  expect "a comment in the shell of a workflow step fails with its line" 1 ".github/workflows/more.yml:9: a comment in a shell script" env HYGIENE_ROOT="$dir" "$check"
+
+  dir="$(hygiene_repo xml-comment)"
+  printf '<?xml version="1.0"?>\n<!-- explains -->\n<a/>\n' > "$dir/installer.wxs"
+  expect "an XML comment fails" 1 "installer.wxs:2: a comment in a configuration file" env HYGIENE_ROOT="$dir" "$check"
+
+  dir="$(hygiene_repo documentation)"
+  mkdir -p "$dir/docs" "$dir/crates/a"
+  printf '# Guide\n' > "$dir/docs/guide.md"
+  printf '# Crate\n' > "$dir/crates/a/README.md"
+  expect "a file under docs/ fails" 1 "docs/guide.md:1: a documentation file outside the prose files RULES.md R6.4 allows" env HYGIENE_ROOT="$dir" "$check"
+  expect "a README in a subdirectory fails" 1 "crates/a/README.md:1: a documentation file outside the prose files RULES.md R6.4 allows" env HYGIENE_ROOT="$dir" "$check"
 }
 
 release_staging_cases() {

@@ -31,7 +31,26 @@ skipped_prefixes = ("vendor/", "native/", "target/")
 shell_shebang = re.compile(r"^#!\s*(?:/usr)?/bin/(?:env\s+)?(?:ba|da|z)?sh\b")
 shellcheck_directive = re.compile(r"#\s*shellcheck\s")
 heredoc_start = re.compile(r"(?<!<)<<(?!<)(-?)\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\2")
-help_keyword = re.compile(r"^\s*\.(?:SYNOPSIS|DESCRIPTION|PARAMETER|EXAMPLE|NOTES|INPUTS|OUTPUTS|LINK)\b", re.M)
+yaml_block = re.compile(r"^(\s*)(?:-\s+)?([A-Za-z0-9_.\-]+)\s*:\s*[|>][-+0-9]*\s*$")
+tool_comment = re.compile(r"#\s*(?:shellcheck\s|zizmor:)")
+pinned_version = re.compile(r"\buses:\s*\S+@[0-9a-f]{40}\s+#\s*\S+\s*$")
+config_names = (".gitignore", ".gitattributes", ".git-blame-ignore-revs", "CODEOWNERS")
+markup_suffixes = (".xml", ".wxs", ".plist", ".entitlements")
+prose_suffixes = (".md", ".mdx", ".markdown", ".rst", ".adoc", ".org")
+prose_files = {
+    "README.md",
+    "CHANGELOG.md",
+    "DESIGN.md",
+    "CONTRIBUTING.md",
+    "CODE_OF_CONDUCT.md",
+    "AGENTS.md",
+    "RULES.md",
+    "THIRD_PARTY_NOTICES.md",
+    ".github/SECURITY.md",
+    ".github/PULL_REQUEST_TEMPLATE.md",
+}
+prose_prefixes = (".agents/skills/", ".claude/skills/", "skills/")
+prd_file = re.compile(r"^tasks/prd-[^/]+\.md$")
 raw_string_start = re.compile(r"(?:b|c)?r(#*)\"")
 char_literal = re.compile(r"'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F_]{1,6}\}|['\"\\nrt0])|[^'\\\n])'")
 test_cfg = re.compile(r"#\[\s*cfg\s*\([^\]]*\btest\b")
@@ -269,17 +288,17 @@ def trailing_comment(line, state, quotes, escape):
     return None
 
 
-def check_shell(relative, text):
+def check_shell(relative, text, offset=0):
     state = {"quote": None}
     terminator = None
     strip_tabs = False
-    for number, line in enumerate(text.split("\n"), 1):
+    for number, line in enumerate(text.split("\n"), 1 + offset):
         if terminator is not None:
             candidate = line.lstrip("\t") if strip_tabs else line
             if candidate == terminator:
                 terminator = None
             continue
-        if number == 1 and line.startswith("#!"):
+        if number == 1 + offset and line.startswith("#!"):
             continue
         quoted_at_start = state["quote"] is not None
         position = trailing_comment(line, state, "'\"", "\\")
@@ -306,18 +325,13 @@ def check_powershell(relative, text):
                 here_string = None
             continue
         if block is not None:
-            block[1].append(line)
             if "#>" in line:
-                if not help_keyword.search("\n".join(block[1])):
-                    report(relative, block[0], "a block comment that is not comment-based help (RULES.md R6.1)")
                 block = None
             continue
         if state["quote"] is None and stripped.startswith("<#"):
-            if "#>" in stripped[2:]:
-                if not help_keyword.search(stripped):
-                    report(relative, number, "a block comment that is not comment-based help (RULES.md R6.1)")
-            else:
-                block = (number, [line])
+            report(relative, number, "a block comment in a PowerShell script, comment-based help included (RULES.md R6.1)")
+            if "#>" not in stripped[2:]:
+                block = number
             continue
         if state["quote"] is None and stripped.startswith("#Requires"):
             continue
@@ -328,8 +342,55 @@ def check_powershell(relative, text):
             here_string = "'@" if line.rstrip().endswith("'") else '"@'
 
 
-rust_files = shell_files = powershell_files = 0
+def check_hash_comments(relative, text, carry_quotes):
+    state = {"quote": None}
+    for number, line in enumerate(text.split("\n"), 1):
+        if not carry_quotes:
+            state = {"quote": None}
+        if line.lstrip().startswith("#") and state["quote"] is None:
+            position = len(line) - len(line.lstrip())
+        else:
+            position = trailing_comment(line, state, "'\"", "\\")
+        if position is None or tool_comment.match(line[position:]) or pinned_version.search(line):
+            continue
+        report(relative, number, "a comment in a configuration file (RULES.md R6.1)")
+
+
+def check_yaml(relative, text):
+    lines = text.split("\n")
+    outside = []
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        outside.append(line)
+        index += 1
+        block = yaml_block.match(line)
+        if not block:
+            continue
+        indent = len(block.group(1))
+        start = index
+        while index < len(lines) and (not lines[index].strip() or len(lines[index]) - len(lines[index].lstrip(" ")) > indent):
+            index += 1
+        body = lines[start:index]
+        outside.extend("" for _ in body)
+        if block.group(2) == "run":
+            margin = min((len(item) - len(item.lstrip(" ")) for item in body if item.strip()), default=0)
+            check_shell(relative, "\n".join(item[margin:] for item in body), offset=start)
+    check_hash_comments(relative, "\n".join(outside), carry_quotes=False)
+
+
+def check_prose(relative):
+    name = relative.rsplit("/", 1)[-1]
+    if not (relative.lower().endswith(prose_suffixes) or name.lower().startswith("readme") or relative.startswith("docs/")):
+        return
+    if relative in prose_files or relative.startswith(prose_prefixes) or prd_file.match(relative):
+        return
+    report(relative, 1, "a documentation file outside the prose files RULES.md R6.4 allows")
+
+
+rust_files = shell_files = powershell_files = config_files = 0
 for relative in tracked_files():
+    check_prose(relative)
     if relative.endswith(".rs"):
         rust_files += 1
         check_rust(relative)
@@ -339,6 +400,20 @@ for relative in tracked_files():
         check_powershell(relative, read(relative))
         continue
     name = relative.rsplit("/", 1)[-1]
+    if relative.endswith((".yml", ".yaml")):
+        config_files += 1
+        check_yaml(relative, read(relative))
+        continue
+    if relative.endswith((".toml", ".rb")) or name in config_names:
+        config_files += 1
+        check_hash_comments(relative, read(relative), carry_quotes=relative.endswith(".toml"))
+        continue
+    if relative.endswith(markup_suffixes):
+        config_files += 1
+        for number, line in enumerate(read(relative).split("\n"), 1):
+            if "<!--" in line:
+                report(relative, number, "a comment in a configuration file (RULES.md R6.1)")
+        continue
     if relative.endswith(".sh") or "." not in name:
         text = read(relative)
         if relative.endswith(".sh") or shell_shebang.match(text):
@@ -350,5 +425,5 @@ for path, line, message in errors:
 if errors:
     print(f"{len(errors)} source hygiene error(s); vendored code under vendor/ and generated code under native/ are exempt")
     sys.exit(1)
-print(f"no comment and no item after a test module in {rust_files} Rust, {shell_files} shell and {powershell_files} PowerShell file(s)")
+print(f"no comment and no item after a test module in {rust_files} Rust, {shell_files} shell, {powershell_files} PowerShell and {config_files} configuration file(s), and no documentation outside RULES.md R6.4")
 PY
