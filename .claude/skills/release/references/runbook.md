@@ -216,7 +216,7 @@ Before tagging a minor version (`X.Y.0`), when the version changes rendering
 hardware protocol of
 [AGENTS.md](../../../../AGENTS.md#real-hardware-protocol) must also have
 been run on this commit under Linux against the previous minor version, with
-its results and summary committed. No CI gate covers it.
+its summary quoted in the release pull request or notes (RULES.md R6.4). No CI gate covers it.
 
 ```bash
 git tag -a "v$VERSION" -m "Release v$VERSION"
