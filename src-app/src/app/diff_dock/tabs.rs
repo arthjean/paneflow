@@ -117,14 +117,16 @@ impl PaneFlowApp {
             .map(std::path::PathBuf::from);
         let cwd = self.new_terminal_cwd(cwd);
 
-        let terminal = cx.new(|cx| {
-            TerminalView::spawned(
-                ws_id,
-                cwd,
-                None,
-                paneflow_config::schema::TerminalSurfaceProfile::Normal,
-                cx,
-            )
+        let terminal = crate::layout_ids::launching_now(|| {
+            cx.new(|cx| {
+                TerminalView::spawned(
+                    ws_id,
+                    cwd,
+                    None,
+                    paneflow_config::schema::TerminalSurfaceProfile::Normal,
+                    cx,
+                )
+            })
         });
         cx.subscribe(
             &terminal,

@@ -7,7 +7,6 @@ use paneflow_api::methods::events::{EventIds, PublishedEvent};
 use paneflow_api::methods::layout::{
     Adopted, AppliedOp, Attached, ERR_LAYOUT_REFUSED, HOST_UNREACHABLE, LAUNCH_FAILED,
     LaunchParams, Launched, LayoutSnapshot, Lease, NOT_ATTACHED, SweepParams, Swept, View,
-    WINDOW_OWNS_LAYOUT,
 };
 use paneflow_config::schema::{SessionId, SessionState};
 use paneflow_layout::{
@@ -23,7 +22,6 @@ pub const SAVE_DEBOUNCE: Duration = Duration::from_millis(150);
 pub const MAX_LAYOUT_FRAME_BYTES: usize = 16 * 1024 * 1024;
 use crate::sweep::{ListedRecord, layout_sessions, orphan_sweep};
 
-const WINDOW_PROBE: Duration = Duration::from_millis(200);
 const LAUNCH_BIND_GRACE: Duration = Duration::from_secs(120);
 const IDLE_WAKE: Duration = Duration::from_secs(5);
 const HOST_CLIENT: &str = "paneflow-serve-layout";
@@ -71,6 +69,7 @@ struct Core {
     launching: HashMap<SessionId, Instant>,
     writes: u64,
     closed: bool,
+    views: crate::workspace_views::ViewBook,
 }
 
 pub struct LayoutAuthority {
@@ -82,12 +81,44 @@ pub struct LayoutAuthority {
     wake: Condvar,
     support: LaunchSupport,
     starter: Arc<dyn SessionStarter>,
+    lease_calls: std::sync::atomic::AtomicU64,
+    adopt_calls: std::sync::atomic::AtomicU64,
 }
 
 pub struct ApplyOutcome {
     pub applied: AppliedOp,
     pub events: Vec<PublishedEvent>,
     pub launch_error: Option<ServeError>,
+}
+
+pub const PLACEHOLDER_FLOOR: u64 = 1 << 52;
+
+pub struct BatchOutcome {
+    pub revisions: BTreeMap<String, u64>,
+    pub ids: BTreeMap<String, u64>,
+    pub events: Vec<PublishedEvent>,
+    pub launch_error: Option<ServeError>,
+}
+
+fn remap_placeholders(value: &mut Value, assigned: &BTreeMap<u64, u64>) {
+    match value {
+        Value::Number(number) => {
+            if let Some(id) = number.as_u64().and_then(|raw| assigned.get(&raw)) {
+                *value = Value::from(*id);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                remap_placeholders(item, assigned);
+            }
+        }
+        Value::Object(map) => {
+            for item in map.values_mut() {
+                remap_placeholders(item, assigned);
+            }
+        }
+        _ => {}
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -383,6 +414,8 @@ impl LayoutAuthority {
         let aside_pending = matches!(loaded, Loaded::Unreadable(_));
         let live_sweep_due = !aside_pending;
         let stamp = file_stamp(&path);
+        let mut views = crate::workspace_views::ViewBook::starting_at(crate::state::now_ms());
+        views.refresh(model.state());
         Self {
             home: home.to_path_buf(),
             path,
@@ -407,10 +440,13 @@ impl LayoutAuthority {
                 launching: HashMap::new(),
                 writes: 0,
                 closed: false,
+                views,
             }),
             wake: Condvar::new(),
             support,
             starter,
+            lease_calls: std::sync::atomic::AtomicU64::new(0),
+            adopt_calls: std::sync::atomic::AtomicU64::new(0),
         }
     }
 
@@ -485,16 +521,11 @@ impl LayoutAuthority {
     }
 
     pub fn lease(&self, connection: ConnectionId) -> Result<Lease, ServeError> {
+        self.lease_calls
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         if connection == ConnectionId::INTERNAL {
             return Err(invalid_params(
                 "layout.lease_ids needs a connection; the worker allocates its own ids",
-            ));
-        }
-        if !self.has_attached_window() && self.window_listening() {
-            self.lock().reload_before_next = true;
-            return Err(refused(
-                WINDOW_OWNS_LAYOUT,
-                "a Paneflow window of an earlier build owns the layout; ids are leased once that window restarts",
             ));
         }
         let mut core = self.lock();
@@ -518,12 +549,6 @@ impl LayoutAuthority {
         if core.dirty_since.is_none() {
             core.dirty_since = Some(Instant::now());
         }
-    }
-
-    fn window_listening(&self) -> bool {
-        let endpoint = paneflow_home::ipc_endpoint_path(&self.home);
-        paneflow_ipc_client::line_wire::Wire::connect_with_timeout(&endpoint, 1024, WINDOW_PROBE)
-            .is_ok()
     }
 
     fn reload_if_needed(&self, core: &mut Core) {
@@ -599,13 +624,8 @@ impl LayoutAuthority {
         let kind = op_kind(&op);
         let op: Op = serde_json::from_value(op)
             .map_err(|error| invalid_params(format!("the op is not a layout op: {error}")))?;
-        let attached = self.has_attached_window();
-        if !attached && connection != ConnectionId::INTERNAL && self.window_listening() {
-            self.lock().reload_before_next = true;
-            return Err(refused(
-                WINDOW_OWNS_LAYOUT,
-                "a Paneflow window of an earlier build owns the layout; it is applied there until that window restarts",
-            ));
+        if matches!(op, Op::UndoClose { .. }) {
+            self.forget_ended_holds();
         }
         let launches_here = connection == ConnectionId::INTERNAL || !self.is_attached(connection);
         let mut link: Option<Box<dyn SessionLink>> = None;
@@ -704,6 +724,7 @@ impl LayoutAuthority {
                 }
             }
             Self::mark_dirty(&mut core);
+            events.extend(Self::settle_views(&mut core));
             let state = (!late.is_empty()).then(|| core.model.state().clone());
             break Ok(Committed {
                 events,
@@ -759,6 +780,8 @@ impl LayoutAuthority {
             applied: AppliedOp {
                 revision,
                 events: events.clone(),
+                revisions: None,
+                ids: None,
             },
             events,
             launch_error,
@@ -965,13 +988,16 @@ impl LayoutAuthority {
             Self::queue_effect(&mut core, effect);
         }
         Self::mark_dirty(&mut core);
+        let mut events = published_events(&applied.events, &applied.scopes, applied.revision);
+        events.extend(Self::settle_views(&mut core));
         drop(core);
         self.wake.notify_all();
-        let events = published_events(&applied.events, &applied.scopes, applied.revision);
         Ok((
             AppliedOp {
                 revision: applied.revision,
                 events: events.clone(),
+                revisions: None,
+                ids: None,
             },
             events,
         ))
@@ -1042,12 +1068,13 @@ impl LayoutAuthority {
     pub fn sweep(
         &self,
         connection: ConnectionId,
+        window: bool,
         params: SweepParams,
     ) -> Result<Swept, ServeError> {
-        if connection == ConnectionId::INTERNAL || !self.is_attached(connection) {
+        if !window && (connection == ConnectionId::INTERNAL || !self.is_attached(connection)) {
             return Err(refused(
                 NOT_ATTACHED,
-                "layout.sweep needs a connection attached with layout.attach",
+                "layout.sweep belongs to the Paneflow window or a connection attached with layout.attach",
             ));
         }
         let hello = paneflow_host::protocol::ClientHello::control(HOST_CLIENT);
@@ -1163,6 +1190,8 @@ impl LayoutAuthority {
         view: LayoutSnapshot,
         acknowledged: u64,
     ) -> Result<(Adopted, Vec<PublishedEvent>), ServeError> {
+        self.adopt_calls
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let snapshot = snapshot_from(view)?;
         let mut core = self.lock();
         if connection != ConnectionId::INTERNAL && !core.attached.contains_key(&connection) {
@@ -1201,8 +1230,9 @@ impl LayoutAuthority {
             .iter()
             .map(|event| event.scope(&before, core.model.state()))
             .collect();
-        let published = published_events(&events, &scopes, revision);
+        let mut published = published_events(&events, &scopes, revision);
         Self::mark_dirty(&mut core);
+        published.extend(Self::settle_views(&mut core));
         drop(core);
         self.wake.notify_all();
         Ok((
@@ -1215,12 +1245,230 @@ impl LayoutAuthority {
         ))
     }
 
+    fn settle_views(core: &mut Core) -> Vec<PublishedEvent> {
+        let Core { views, model, .. } = core;
+        views.refresh(model.state()).events()
+    }
+
+    pub fn workspace_view(
+        &self,
+        workspace_id: u64,
+    ) -> (
+        Option<paneflow_api::methods::workspace::WorkspaceView>,
+        Vec<PublishedEvent>,
+    ) {
+        let mut core = self.lock();
+        self.reload_if_rewritten_unattached(&mut core);
+        let events = Self::settle_views(&mut core);
+        let id = paneflow_layout::WorkspaceId(workspace_id);
+        let view = core.model.state().workspace(id).and_then(|workspace| {
+            let revision = core.views.revision(id)?;
+            Some(crate::workspace_views::workspace_view(workspace, revision))
+        });
+        (view, events)
+    }
+
+    pub fn session_bindings(&self) -> HashMap<String, (u64, u64)> {
+        let core = self.lock();
+        crate::workspace_views::session_bindings(core.model.state())
+    }
+
+    pub fn listed(
+        &self,
+    ) -> (
+        paneflow_layout::State,
+        HashMap<u64, u64>,
+        Vec<PublishedEvent>,
+    ) {
+        let mut core = self.lock();
+        self.reload_if_rewritten_unattached(&mut core);
+        let events = Self::settle_views(&mut core);
+        let state = core.model.state().clone();
+        let revisions = state
+            .workspaces
+            .iter()
+            .filter_map(|workspace| {
+                core.views
+                    .revision(workspace.id)
+                    .map(|revision| (workspace.id.get(), revision))
+            })
+            .collect();
+        (state, revisions, events)
+    }
+
+    fn forget_ended_holds(&self) {
+        let held = self.lock().model.held_sessions();
+        if held.is_empty() {
+            return;
+        }
+        let hello = paneflow_host::protocol::ClientHello::control(HOST_CLIENT);
+        let rows = match self
+            .host
+            .connect(&hello)
+            .and_then(|mut client| client.list(None))
+        {
+            Ok(rows) => rows,
+            Err(error) => {
+                log::debug!("paneflow-serve: cannot read which held programs still run: {error}");
+                return;
+            }
+        };
+        let live: HashSet<SessionId> = rows
+            .into_iter()
+            .filter(|row| row.live)
+            .map(|row| row.session)
+            .collect();
+        let ended: HashSet<SessionId> = held
+            .into_iter()
+            .filter(|session| !live.contains(session))
+            .collect();
+        if ended.is_empty() {
+            return;
+        }
+        let mut core = self.lock();
+        core.model.forget_sessions(&ended);
+        Self::mark_dirty(&mut core);
+    }
+
+    pub fn apply_batch(
+        &self,
+        ops: Vec<Value>,
+        now_ms: u64,
+        may_spawn: bool,
+    ) -> Result<BatchOutcome, ServeError> {
+        if ops.is_empty() {
+            return Err(invalid_params("ops must hold at least one layout op"));
+        }
+        if ops.iter().any(|op| op_kind(op) == "undo_close") {
+            self.forget_ended_holds();
+        }
+        let mut assigned: BTreeMap<u64, u64> = BTreeMap::new();
+        let mut core = self.lock();
+        self.reload_if_rewritten_unattached(&mut core);
+        let mut trial = core.model.clone();
+        let mut applied_ops = Vec::new();
+        let mut spawns = Vec::new();
+        for mut raw in ops {
+            let kind = op_kind(&raw);
+            remap_placeholders(&mut raw, &assigned);
+            let named: Op = serde_json::from_value(raw.clone()).map_err(|error| {
+                invalid_params(format!("the op {kind} is not a layout op: {error}"))
+            })?;
+            for id in named.new_ids() {
+                if id < PLACEHOLDER_FLOOR || assigned.contains_key(&id) {
+                    return Err(op_refused(
+                        &kind,
+                        OpError::Invalid,
+                        Some(format!(
+                            "new id {id} is not an unused placeholder; the server assigns every new id, so name each new element with its own id from {PLACEHOLDER_FLOOR} up"
+                        )),
+                    ));
+                }
+                assigned.insert(id, trial.reserve());
+            }
+            remap_placeholders(&mut raw, &assigned);
+            let op: Op = serde_json::from_value(raw).map_err(|error| {
+                invalid_params(format!("the op {kind} is not a layout op: {error}"))
+            })?;
+            let ids = trial.ids();
+            let applied = trial
+                .apply_with_ids(op.clone(), now_ms, &ids)
+                .map_err(|error| {
+                    op_refused(&kind, error, refusal_cause(trial.state(), &op, error))
+                })?;
+            spawns.extend(spawned_surfaces(&applied.effects));
+            applied_ops.push(applied);
+        }
+        let gated = !may_spawn
+            && spawns.iter().any(|surface| {
+                trial.state().surface(*surface).is_some_and(|known| {
+                    crate::launcher::surface_needs_orchestration(&known.definition)
+                })
+            });
+        if gated {
+            return Err(orchestration_refused("layout.apply"));
+        }
+        core.model = trial;
+        let mut events = Vec::new();
+        for applied in &applied_ops {
+            for effect in &applied.effects {
+                Self::queue_effect(&mut core, effect);
+            }
+            events.extend(published_events(
+                &applied.events,
+                &applied.scopes,
+                applied.revision,
+            ));
+        }
+        Self::mark_dirty(&mut core);
+        events.extend(Self::settle_views(&mut core));
+        let state = core.model.state().clone();
+        drop(core);
+        self.wake.notify_all();
+        let mut launch_error = None;
+        if !spawns.is_empty() {
+            match self.starter.connect() {
+                Ok(mut link) => {
+                    for surface in spawns {
+                        let brought = state
+                            .surface(surface)
+                            .is_some_and(|known| known.session().is_some());
+                        if brought {
+                            continue;
+                        }
+                        let Some(inputs) = crate::launcher::inputs_from_model(&state, surface)
+                        else {
+                            continue;
+                        };
+                        match self.start_session(
+                            link.as_mut(),
+                            &state,
+                            surface,
+                            SessionId::default(),
+                            inputs,
+                            true,
+                        ) {
+                            Ok(started) => events.extend(started.events),
+                            Err(error) => launch_error = Some(error),
+                        }
+                    }
+                }
+                Err(error) => launch_error = Some(launch_refused(&error)),
+            }
+        }
+        let touched: std::collections::BTreeSet<u64> = events
+            .iter()
+            .filter_map(|event| event.ids.workspace_id)
+            .collect();
+        let core = self.lock();
+        let revisions = touched
+            .into_iter()
+            .filter_map(|workspace| {
+                core.views
+                    .revision(paneflow_layout::WorkspaceId(workspace))
+                    .map(|revision| (workspace.to_string(), revision))
+            })
+            .collect();
+        drop(core);
+        Ok(BatchOutcome {
+            revisions,
+            ids: assigned
+                .into_iter()
+                .map(|(placeholder, id)| (placeholder.to_string(), id))
+                .collect(),
+            events,
+            launch_error,
+        })
+    }
+
     pub fn status(&self) -> Value {
         let core = self.lock();
         json!({
             "revision": core.model.revision(),
             "epoch": self.epoch,
             "attached": core.attached.values().collect::<Vec<_>>(),
+            "lease_calls": self.lease_calls.load(std::sync::atomic::Ordering::Relaxed),
+            "adopt_calls": self.adopt_calls.load(std::sync::atomic::Ordering::Relaxed),
             "loaded": match &core.loaded {
                 Loaded::Missing => "missing".to_string(),
                 Loaded::Read => "read".to_string(),

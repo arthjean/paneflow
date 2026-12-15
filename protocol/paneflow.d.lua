@@ -382,6 +382,22 @@ paneflow.agent_prompt = {}
 ---@return integer? code
 paneflow.agent_prompt.resolve = function(params) end
 
+---@class paneflow.client.bootstrap.params
+---@field preferred_workspace_id? integer The workspace to return the view of; the active workspace when it is absent or names no workspace
+
+---@class paneflow.client.bootstrap.result
+---@field status any
+---@field tickets table[]
+---@field view? table
+---@field workspaces table[]
+
+---Return in one round trip what a client needs for its first frame: the server's status, the workspace list, the preferred workspace's view (the active one when it names none) and a data ticket for each visible terminal of that view.
+---@param params paneflow.client.bootstrap.params?
+---@return paneflow.client.bootstrap.result? result
+---@return string? message
+---@return integer? code
+paneflow.client.bootstrap = function(params) end
+
 ---@class paneflow.client.dispatch_action.params
 ---@field name string A name from client.list_actions, such as toggle_zoom
 
@@ -682,15 +698,18 @@ paneflow.layout.adopt = function(params) end
 
 ---@class paneflow.layout.apply.params
 ---@field ids_from? integer The client's next id when it applied the op; ids the op allocates are taken from the client's leases from here
----@field op table One layout operation, named by its op field: split, close_pane, focus_pane, rename_surface, set_ratios, bind_session and the others of paneflow-layout, with the ids it acts on
+---@field op? table One op, applied with ids the client leased; exclusive with ops
+---@field ops? table[] Ops applied in order, all or none. The server assigns every new id: name each element an op creates with its own placeholder id of 2^52 or more, which later ops of the request may name, and read the ids the server gave in the answer's ids
 ---@field spawned_by? string The session of the pane that asked the window for this op; the worker records it as the spawner of the terminals the op creates. Only the attached window may send it
 
 ---@class paneflow.layout.apply.result
 ---@field events table[]
+---@field ids? table<string, integer>
 ---@field revision integer
+---@field revisions? table<string, integer>
 
----Apply one layout op to the worker's model and return the new revision and its events. A refused op fails with -32070 and data {reason}: not_found, zoomed, pane_limit, tab_limit, surface_limit, ids_exhausted, invalid, or window_owns_layout while a window of an earlier build owns the layout.
----@param params paneflow.layout.apply.params
+---Apply layout ops to the server's model in order, all or none, and return the view revision of each workspace they touched and the ids the server gave the elements they created. A refused op fails not_found when it names an id that no longer exists, and otherwise refused with data {reason}: zoomed, pane_limit, tab_limit, surface_limit, ids_exhausted or invalid.
+---@param params paneflow.layout.apply.params?
 ---@return paneflow.layout.apply.result? result
 ---@return string? message
 ---@return integer? code
@@ -1317,6 +1336,34 @@ paneflow.worker.status = function(params) end
 ---@class paneflow.workspace
 paneflow.workspace = {}
 
+---@class paneflow.workspace.attach.params
+---@field workspace_id integer The workspace's stable id, as workspace.list gives it
+
+---@class paneflow.workspace.attach.result
+---@field event_scope "workspace"|"all"
+---@field workspace_ids? integer[]
+
+---Send this client the structural events of one workspace until it closes: its tab, pane and surface events, then workspace_view_changed, and workspaces_changed. Attachments survive a resumed connection.
+---@param params paneflow.workspace.attach.params
+---@return paneflow.workspace.attach.result? result
+---@return string? message
+---@return integer? code
+paneflow.workspace.attach = function(params) end
+
+---@class paneflow.workspace.attach_all.params
+---@field event_scope? "workspace"|"all" workspace sends the structural events of every workspace; all also sends every surface's events
+
+---@class paneflow.workspace.attach_all.result
+---@field event_scope "workspace"|"all"
+---@field workspace_ids? integer[]
+
+---Send this client the structural events of every workspace, and with event_scope all also every surface's events, until it closes.
+---@param params paneflow.workspace.attach_all.params?
+---@return paneflow.workspace.attach_all.result? result
+---@return string? message
+---@return integer? code
+paneflow.workspace.attach_all = function(params) end
+
 ---@class paneflow.workspace.close.params
 ---@field index integer Zero-based workspace index
 
@@ -1370,7 +1417,7 @@ paneflow.workspace.current = function(params) end
 ---@class paneflow.workspace.list.result
 ---@field workspaces table[]
 
----List every workspace with its title, directory, pane count and space.
+---List every workspace with its stable id, the revision of its view, its title, directory, pane count and space.
 ---@param params paneflow.workspace.list.params?
 ---@return paneflow.workspace.list.result? result
 ---@return string? message
@@ -1424,3 +1471,21 @@ paneflow.workspace.select = function(params) end
 ---@return string? message
 ---@return integer? code
 paneflow.workspace.up = function(params) end
+
+---@class paneflow.workspace.view.params
+---@field workspace_id integer The workspace's stable id, as workspace.list gives it
+
+---@class paneflow.workspace.view.result
+---@field active_tab_id? integer
+---@field layout table
+---@field revision integer
+---@field tabs table[]
+---@field title string
+---@field workspace_id integer
+
+---Return one workspace's view: its tabs, split trees, panes and surfaces with their ids, and the revision workspace_view_changed announces. Fails not_found for an unknown workspace.
+---@param params paneflow.workspace.view.params
+---@return paneflow.workspace.view.result? result
+---@return string? message
+---@return integer? code
+paneflow.workspace.view = function(params) end

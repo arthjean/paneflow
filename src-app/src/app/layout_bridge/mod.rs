@@ -10,7 +10,7 @@ mod select;
 mod stage;
 pub(crate) mod sync;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::panic::AssertUnwindSafe;
 use std::time::Instant;
 
@@ -30,6 +30,12 @@ pub(crate) use gestures::model_direction;
 
 pub(crate) type Spawner =
     Box<dyn FnOnce(&mut PaneFlowApp, u64, &mut Context<PaneFlowApp>) -> PaneSurface>;
+
+pub(crate) struct ClosingWorktrees {
+    pub(crate) workspace: u64,
+    pub(crate) worktrees: Vec<crate::workspace::worktree::ManagedWorktree>,
+    pub(crate) sessions: Vec<SessionId>,
+}
 
 pub(crate) struct LayoutBridge {
     model: Model,
@@ -51,6 +57,8 @@ pub(crate) struct LayoutBridge {
     held: HashMap<SessionId, HeldSurface>,
     pub(crate) sync: sync::LayoutSync,
     pub(crate) acting_pane: Option<String>,
+    focus_sent: Option<PaneId>,
+    pub(crate) closing_worktrees: Vec<ClosingWorktrees>,
     #[cfg(test)]
     published: std::cell::RefCell<Vec<paneflow_api::methods::events::PublishedEvent>>,
 }
@@ -83,6 +91,8 @@ impl LayoutBridge {
             held: HashMap::new(),
             sync: sync::LayoutSync::default(),
             acting_pane: None,
+            focus_sent: None,
+            closing_worktrees: Vec::new(),
             #[cfg(test)]
             published: std::cell::RefCell::new(Vec::new()),
         }
@@ -125,36 +135,147 @@ impl LayoutBridge {
     pub(crate) fn publish_resync(&self, _: &[paneflow_layout::Event], _: &paneflow_layout::State) {}
 
     pub(crate) fn apply_recorded(&mut self, op: Op, now_ms: u64) -> Result<Applied, OpError> {
-        let ids_from = self.model.next_id();
-        let wire = op.clone();
+        if self.sync.is_live() {
+            return Ok(self.submit(&op));
+        }
         let applied = self.model.apply(op, now_ms)?;
         self.publish_applied(&applied);
-        self.sync
-            .record_op(&wire, ids_from, applied.revision, self.acting_pane.clone());
         Ok(applied)
     }
 
-    pub(crate) fn sync_snapshot(&mut self) {
-        if !self.sync.is_live() {
-            return;
+    pub(crate) fn submit(&mut self, op: &Op) -> Applied {
+        let workspace = op_workspace(self.model.state(), op);
+        self.sync.submit(op, workspace);
+        self.pending_applied()
+    }
+
+    pub(crate) fn submit_ratios(&mut self, op: &Op) -> Applied {
+        let workspace = op_workspace(self.model.state(), op);
+        self.sync.submit_ratios(op, workspace);
+        self.pending_applied()
+    }
+
+    fn pending_applied(&self) -> Applied {
+        Applied {
+            revision: self.model.revision(),
+            events: Vec::new(),
+            scopes: Vec::new(),
+            effects: Vec::new(),
+            focus: None,
         }
-        let before = self.model.revision();
-        self.model.set_revision(before + 1);
-        let snapshot = self.model.snapshot();
-        self.sync.record_sync(&snapshot, before);
     }
 
     pub(crate) fn resync_recorded(
         &mut self,
         state: paneflow_layout::State,
     ) -> Option<Vec<paneflow_layout::Event>> {
-        let before = self.model.revision();
+        if self.sync.is_live() {
+            for op in self.workspace_updates(&state) {
+                self.submit(&op);
+            }
+            return Some(Vec::new());
+        }
         let previous = self.model.state().clone();
         let events = self.model.resync(state)?;
         self.publish_resync(&events, &previous);
-        let snapshot = self.model.snapshot();
-        self.sync.record_sync(&snapshot, before);
         Some(events)
+    }
+
+    fn workspace_updates(&self, wanted: &paneflow_layout::State) -> Vec<Op> {
+        let held = self.model.state();
+        let mut ops = Vec::new();
+        for ws in &wanted.workspaces {
+            let Some(current) = held.workspace(ws.id) else {
+                continue;
+            };
+            let tabs: Vec<(TabId, paneflow_layout::TabExtras)> = ws
+                .tabs
+                .iter()
+                .filter(|tab| {
+                    current
+                        .tabs
+                        .iter()
+                        .any(|known| known.id == tab.id && known.extras != tab.extras)
+                })
+                .map(|tab| (tab.id, tab.extras.clone()))
+                .collect();
+            let extras = paneflow_layout::WorkspaceExtras {
+                legacy_layout: current.extras.legacy_layout.clone(),
+                ..ws.extras.clone()
+            };
+            if current.space != ws.space || current.extras != extras || !tabs.is_empty() {
+                ops.push(Op::UpdateWorkspace {
+                    workspace: ws.id,
+                    space: ws.space.clone(),
+                    extras: Box::new(extras),
+                    tabs,
+                });
+            }
+            if current.title != ws.title {
+                ops.push(Op::RenameWorkspace {
+                    workspace: ws.id,
+                    title: ws.title.clone(),
+                });
+            }
+        }
+        ops
+    }
+
+    pub(crate) fn rekey_placeholders(
+        &mut self,
+        placeholders: &[u64],
+        ids: &BTreeMap<u64, u64>,
+    ) -> Vec<(u64, u64)> {
+        let mut surfaces = Vec::new();
+        for placeholder in placeholders {
+            let Some(id) = ids.get(placeholder).copied() else {
+                continue;
+            };
+            if let Some(pane) = self.panes.remove(&PaneId(*placeholder)) {
+                self.pane_ids.insert(pane.entity_id(), PaneId(id));
+                self.panes.insert(PaneId(id), pane);
+            }
+            if let Some(surface) = self.surfaces.remove(&SurfaceId(*placeholder)) {
+                self.surface_ids
+                    .insert(surface_entity(&surface), SurfaceId(id));
+                self.surfaces.insert(SurfaceId(id), surface);
+                surfaces.push((*placeholder, id));
+            }
+            if let Some(spawner) = self.staged_surfaces.remove(&SurfaceId(*placeholder)) {
+                self.staged_surfaces.insert(SurfaceId(id), spawner);
+            }
+            if let Some(app_tab) = self.tabs.remove(&TabId(*placeholder)) {
+                self.tab_ids.insert(app_tab, TabId(id));
+                self.tabs.insert(TabId(id), app_tab);
+            }
+            if let Some(app_ws) = self.workspaces.remove(&WorkspaceId(*placeholder)) {
+                self.workspace_ids.insert(app_ws, WorkspaceId(id));
+                self.workspaces.insert(WorkspaceId(id), app_ws);
+            }
+            if let Some(staged) = self.staged_workspaces.remove(&WorkspaceId(*placeholder)) {
+                self.staged_workspaces.insert(WorkspaceId(id), staged);
+            }
+        }
+        surfaces
+    }
+
+    pub(crate) fn drop_placeholders(&mut self, placeholders: &[u64]) {
+        for placeholder in placeholders {
+            if let Some(pane) = self.panes.remove(&PaneId(*placeholder)) {
+                self.pane_ids.remove(&pane.entity_id());
+            }
+            if let Some(surface) = self.surfaces.remove(&SurfaceId(*placeholder)) {
+                self.surface_ids.remove(&surface_entity(&surface));
+            }
+            self.staged_surfaces.remove(&SurfaceId(*placeholder));
+            if let Some(app_tab) = self.tabs.remove(&TabId(*placeholder)) {
+                self.tab_ids.remove(&app_tab);
+            }
+            if let Some(app_ws) = self.workspaces.remove(&WorkspaceId(*placeholder)) {
+                self.workspace_ids.remove(&app_ws);
+            }
+            self.staged_workspaces.remove(&WorkspaceId(*placeholder));
+        }
     }
 
     #[cfg(test)]
@@ -289,6 +410,11 @@ impl LayoutBridge {
                 }
             }
         }
+        let waiting = self.sync.placeholders_in_flight();
+        panes.extend(waiting.iter().map(|id| PaneId(*id)));
+        surfaces.extend(waiting.iter().map(|id| SurfaceId(*id)));
+        tabs.extend(waiting.iter().map(|id| TabId(*id)));
+        workspaces.extend(waiting.iter().map(|id| WorkspaceId(*id)));
         self.panes.retain(|id, _| panes.contains(id));
         self.pane_ids.retain(|_, id| panes.contains(id));
         self.surfaces.retain(|id, _| surfaces.contains(id));
@@ -299,9 +425,93 @@ impl LayoutBridge {
         self.tab_ids.retain(|_, id| tabs.contains(id));
         self.workspaces.retain(|id, _| workspaces.contains(id));
         self.workspace_ids.retain(|_, id| workspaces.contains(id));
-        self.staged_surfaces.clear();
-        self.staged_workspaces.clear();
+        self.staged_surfaces.retain(|id, _| {
+            waiting.contains(&id.0) || surfaces.contains(id) && self.sync.is_live()
+        });
+        self.staged_workspaces
+            .retain(|id, _| waiting.contains(&id.0));
     }
+}
+
+fn name_sessions(value: &mut serde_json::Value, sessions: &HashMap<u64, SessionId>) {
+    match value {
+        serde_json::Value::Object(object) => {
+            let named = object
+                .get("id")
+                .and_then(serde_json::Value::as_u64)
+                .and_then(|id| sessions.get(&id));
+            if let Some(session) = named
+                && let Some(definition) = object
+                    .get_mut("definition")
+                    .and_then(serde_json::Value::as_object_mut)
+            {
+                definition.insert(
+                    "session".to_string(),
+                    serde_json::Value::String(session.to_string()),
+                );
+            }
+            for child in object.values_mut() {
+                name_sessions(child, sessions);
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                name_sessions(item, sessions);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn op_workspace(state: &paneflow_layout::State, op: &Op) -> Option<u64> {
+    let encoded = serde_json::to_value(op).ok()?;
+    let named = [
+        "workspace",
+        "tab",
+        "pane",
+        "target",
+        "surface",
+        "split",
+        "a",
+    ]
+    .iter()
+    .filter_map(|key| encoded[*key].as_u64());
+    for id in named {
+        let found = state
+            .workspace(WorkspaceId(id))
+            .map(|ws| ws.id)
+            .or_else(|| {
+                state
+                    .find_tab(TabId(id))
+                    .map(|(ws, _)| state.workspaces[ws].id)
+            })
+            .or_else(|| {
+                state
+                    .find_pane(PaneId(id))
+                    .map(|(ws, _)| state.workspaces[ws].id)
+            })
+            .or_else(|| state.find_surface(SurfaceId(id)).map(|at| at.workspace))
+            .or_else(|| {
+                state
+                    .workspaces
+                    .iter()
+                    .find(|ws| {
+                        ws.tabs.iter().any(|tab| {
+                            tab.root
+                                .as_ref()
+                                .is_some_and(|root| root.split_ids().contains(&SplitId(id)))
+                        })
+                    })
+                    .map(|ws| ws.id)
+            });
+        if let Some(ws) = found {
+            return Some(ws.0);
+        }
+    }
+    state
+        .workspaces
+        .get(state.active_workspace)
+        .map(|ws| ws.id.0)
 }
 
 pub(crate) fn subscribed_terminal(
@@ -336,6 +546,51 @@ impl PaneFlowApp {
         )
     }
 
+    fn build_staged_surfaces_for(&mut self, op: &mut Op, cx: &mut Context<Self>) {
+        let placeholders = op.new_ids();
+        let app_ws = placeholders
+            .iter()
+            .find_map(|id| self.layout.staged_workspaces.get(&WorkspaceId(*id)))
+            .map(|ws| ws.id)
+            .or_else(|| {
+                op_workspace(self.layout.model.state(), op)
+                    .and_then(|ws| self.layout.workspaces.get(&WorkspaceId(ws)).copied())
+            });
+        let mut sessions = HashMap::new();
+        for id in placeholders {
+            let surface = SurfaceId(id);
+            let Some(spawner) = self.layout.staged_surfaces.remove(&surface) else {
+                continue;
+            };
+            let Some(app_ws) = app_ws else {
+                continue;
+            };
+            let built = crate::layout_ids::assigning_surface(id, || spawner(self, app_ws, cx));
+            if let PaneSurface::Terminal(view) = &built {
+                sessions.insert(id, view.read(cx).terminal.session_id.clone());
+            }
+            self.layout.register_surface(surface, built);
+        }
+        if sessions.is_empty() {
+            return;
+        }
+        let Ok(mut encoded) = serde_json::to_value(&*op) else {
+            return;
+        };
+        name_sessions(&mut encoded, &sessions);
+        if let Ok(named) = serde_json::from_value(encoded) {
+            *op = named;
+        }
+    }
+
+    pub(crate) fn launch_surfaces_named(&mut self, ids: &[(u64, u64)], cx: &mut Context<Self>) {
+        for (_, id) in ids {
+            if let Some(PaneSurface::Terminal(view)) = self.layout.surface(SurfaceId(*id)) {
+                view.update(cx, |view, cx| view.launch_as_surface(*id, cx));
+            }
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn apply_panicking_layout_op(&mut self, cx: &mut Context<Self>) -> OpError {
         let outcome = self.apply_layout_with(
@@ -355,19 +610,26 @@ impl PaneFlowApp {
         cx: &mut Context<Self>,
     ) -> Result<Applied, OpError> {
         self.adopt_layout(cx);
+        if self.layout.sync.is_live() {
+            let Some(mut wire) = wire else {
+                return Err(OpError::Invalid);
+            };
+            self.build_staged_surfaces_for(&mut wire, cx);
+            let applied = match wire {
+                Op::SetRatios { .. } => self.layout.submit_ratios(&wire),
+                _ => self.layout.submit(&wire),
+            };
+            if matches!(wire, Op::CloseTab { .. }) {
+                self.render_layout_views(cx);
+            }
+            return Ok(applied);
+        }
         let now_ms = self.layout.ms_at(Instant::now());
-        let ids_from = self.layout.model.next_id();
         let model = &mut self.layout.model;
         let outcome = std::panic::catch_unwind(AssertUnwindSafe(|| apply(model, now_ms)));
         let applied = match outcome {
             Ok(Ok(applied)) => {
                 self.layout.publish_applied(&applied);
-                if let Some(wire) = &wire {
-                    let spawned_by = self.layout.acting_pane.clone();
-                    self.layout
-                        .sync
-                        .record_op(wire, ids_from, applied.revision, spawned_by);
-                }
                 applied
             }
             Ok(Err(error)) => {

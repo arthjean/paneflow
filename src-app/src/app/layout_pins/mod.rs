@@ -114,6 +114,7 @@ pub(super) fn forget_the_previous_pin() {
     assert_isolated_home();
     #[cfg(target_os = "linux")]
     crate::window_chrome::csd::override_decorations_for_test(None);
+    crate::layout_ids::restart_below_the_placeholders();
     let deadline = Instant::now() + Duration::from_secs(60);
     while crate::app::session::session_writes_in_flight() > 0 {
         assert!(
@@ -373,9 +374,7 @@ impl<'a> Rig<'a> {
         for request in self.host.take() {
             if matches!(
                 request,
-                HostRequest::Create { .. }
-                    | HostRequest::Launch { .. }
-                    | HostRequest::Reattach { .. }
+                HostRequest::Create { .. } | HostRequest::Reattach { .. }
             ) && self.name_of(request.session()).is_none()
             {
                 let name = ((b'a' + self.names.len() as u8 % 26) as char).to_string();
@@ -625,7 +624,6 @@ impl<'a> Rig<'a> {
                 let name = self.named(request.session());
                 match request {
                     HostRequest::Create { .. } => format!("create {name}"),
-                    HostRequest::Launch { .. } => format!("launch {name}"),
                     HostRequest::Reattach { .. } => format!("reattach {name}"),
                     HostRequest::Hold { .. } => format!("hold {name}"),
                     HostRequest::Stop { .. } => format!("stop {name}"),

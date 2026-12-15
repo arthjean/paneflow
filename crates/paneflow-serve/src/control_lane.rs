@@ -53,6 +53,7 @@ fn workspace_value(
             |space| serde_json::json!({"id": space.id, "name": space.name}),
         );
     serde_json::json!({
+        "workspace_id": workspace.id.get(),
         "index": index,
         "title": workspace.title,
         "cwd": workspace.cwd,
@@ -66,7 +67,8 @@ fn read_workspaces(
     principal: &paneflow_api::Principal,
     method: &str,
 ) -> Result<Value, LaneError> {
-    let state = worker.layout.snapshot().state;
+    let (state, revisions, events) = worker.layout.listed();
+    worker.append_layout_events(events);
     let config = paneflow_config::loader::load_config_from_path(&paneflow_home::config_path_in(
         &worker.home,
     ));
@@ -78,6 +80,12 @@ fn read_workspaces(
             .map(|(index, workspace)| {
                 let mut value = workspace_value(index, workspace, &config);
                 value["active"] = Value::Bool(index == state.active_workspace);
+                value["revision"] = Value::from(
+                    revisions
+                        .get(&workspace.id.get())
+                        .copied()
+                        .unwrap_or_default(),
+                );
                 value
             })
             .collect();

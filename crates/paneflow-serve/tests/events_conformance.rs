@@ -498,7 +498,17 @@ fn case_since_replays_exactly_the_missed_events(
     let missed: Vec<u64> = seen.iter().copied().filter(|seq| *seq > since).collect();
     assert_eq!(resumed.seqs(), missed, "no gap and no duplicate");
     let live = publish(log, json!([{"type": "surface.renamed", "surface_id": 4}])).unwrap();
-    assert_eq!(resumed.next_event()["seq"].as_u64(), Some(live[0]));
+    let renamed = loop {
+        let event = resumed.next_event();
+        if event["type"] == "surface.renamed" {
+            break event;
+        }
+        assert!(
+            event["type"] == "workspace_view_changed" || event["type"] == "usage.changed",
+            "only a view change of a session bound meanwhile or a usage import may come first: {event}"
+        );
+    };
+    assert_eq!(renamed["seq"].as_u64(), Some(live[0]));
     "since_replays_exactly_the_missed_events".to_string()
 }
 

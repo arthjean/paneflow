@@ -530,7 +530,7 @@ fn closing_a_tab_records_it_and_holds_one_surface_per_pane() {
 }
 
 #[test]
-fn closing_a_tab_without_its_sessions_stops_them_and_undo_spawns_fresh() {
+fn closing_a_tab_without_its_sessions_stops_them_and_records_nothing() {
     let mut fx = Fixture::new();
     let ws = fx.workspace("alpha", "a");
     let second = fx.tab(ws, "two", "b");
@@ -541,13 +541,10 @@ fn closing_a_tab_without_its_sessions_stops_them_and_undo_spawns_fresh() {
     });
     assert_eq!(effects(&applied, &fx), ["stop b", "stop c"]);
     assert!(fx.model.held_sessions().is_empty());
-    let applied = fx.apply(Op::UndoClose { tab: Some(second) });
-    assert_eq!(applied.effects.len(), 2);
-    assert!(
-        applied
-            .effects
-            .iter()
-            .all(|effect| matches!(effect, Effect::Spawn { .. }))
+    assert!(fx.model.undo_history().is_empty());
+    assert_eq!(
+        fx.try_apply(Op::UndoClose { tab: Some(second) }).err(),
+        Some(OpError::NotFound)
     );
 }
 
@@ -564,8 +561,10 @@ fn a_forgotten_session_is_neither_held_nor_reattached_by_undo() {
     fx.model
         .forget_sessions(&std::iter::once(session("b")).collect());
     assert!(fx.model.held_sessions().is_empty());
-    let applied = fx.apply(Op::UndoClose { tab: None });
-    assert!(matches!(applied.effects.as_slice(), [Effect::Spawn { .. }]));
+    assert_eq!(
+        fx.try_apply(Op::UndoClose { tab: None }).err(),
+        Some(OpError::NotFound)
+    );
 }
 
 #[test]
@@ -1343,7 +1342,7 @@ fn restore_layout_reuses_panes_in_order_and_stops_the_surplus() {
 }
 
 #[test]
-fn undo_within_the_hold_reattaches_and_after_it_spawns() {
+fn undo_within_the_hold_reattaches_and_after_it_finds_nothing() {
     let mut fx = Fixture::new();
     fx.workspace("alpha", "a");
     fx.split("a", Direction::Vertical, "b");
@@ -1376,15 +1375,10 @@ fn undo_within_the_hold_reattaches_and_after_it_spawns() {
             session: session("b")
         }]
     );
-    let applied = fx.apply(Op::UndoClose { tab: None });
-    let restored = fx.pane_id("b");
-    let surface = fx.model.state().pane(restored).unwrap().surfaces[0].clone();
-    assert_eq!(surface.session(), None);
+    assert!(fx.model.undo_history().is_empty());
     assert_eq!(
-        applied.effects,
-        [Effect::Spawn {
-            surface: surface.id
-        }]
+        fx.try_apply(Op::UndoClose { tab: None }).err(),
+        Some(OpError::NotFound)
     );
 }
 
@@ -1419,7 +1413,7 @@ fn undo_with_an_empty_history_fails_and_changes_nothing() {
 }
 
 #[test]
-fn undo_is_refused_on_a_zoomed_tab_and_keeps_the_record() {
+fn undo_on_a_zoomed_tab_ends_the_zoom_and_brings_the_pane_back() {
     let mut fx = Fixture::new();
     fx.workspace("alpha", "a");
     fx.split("a", Direction::Vertical, "b");
@@ -1433,11 +1427,10 @@ fn undo_is_refused_on_a_zoomed_tab_and_keeps_the_record() {
         tab,
         pane: Some(fx.pane_id("a")),
     });
-    assert_eq!(
-        fx.try_apply(Op::UndoClose { tab: None }),
-        Err(OpError::Zoomed)
-    );
-    assert_eq!(fx.model.undo_history().len(), 1);
+    let applied = fx.apply(Op::UndoClose { tab: None });
+    assert_eq!(effects(&applied, &fx), ["reattach c"]);
+    assert!(!fx.model.state().workspaces[0].tabs[0].is_zoomed());
+    assert_eq!(fx.focused(0, 0).as_deref(), Some("c"));
 }
 
 #[test]
@@ -1790,12 +1783,17 @@ fn a_thousand_random_ops_keep_every_invariant() {
 fn a_spawned_surface_takes_its_session_within_the_same_revision() {
     let mut fx = Fixture::new();
     let ws = fx.workspace("alpha", "keep");
-    let second = fx.tab(ws, "two", "gone");
-    fx.apply(Op::CloseTab {
-        tab: second,
-        keep_sessions: false,
+    fx.tab(ws, "two", "gone");
+    let mut pane = fx.pane(&["fresh"]);
+    pane.surfaces[0].definition.session = None;
+    let target = fx.pane_id("gone");
+    let applied = fx.apply(Op::Split {
+        target,
+        direction: Direction::Vertical,
+        edge: paneflow_layout::Edge::After,
+        pane,
+        focus: false,
     });
-    let applied = fx.apply(Op::UndoClose { tab: Some(second) });
     let surface = applied
         .effects
         .iter()
@@ -1803,7 +1801,7 @@ fn a_spawned_surface_takes_its_session_within_the_same_revision() {
             Effect::Spawn { surface } => Some(*surface),
             _ => None,
         })
-        .expect("undoing a tab closed without its sessions spawns a fresh one");
+        .expect("a pane with no session spawns one");
     let revision = fx.model.revision();
     assert!(fx.model.complete_spawn(surface, session("fresh")));
     assert_eq!(fx.model.revision(), revision);

@@ -4,7 +4,7 @@ use std::collections::{HashSet, VecDeque};
 use paneflow_config::schema::{LayoutNode, SessionId, SpaceId};
 
 use crate::ids::{PaneId, TabId, WorkspaceId};
-use crate::model::{Pane, WorkspaceExtras};
+use crate::model::{Pane, SurfaceKind, WorkspaceExtras};
 
 pub const MAX_CLOSED_RECORDS: usize = 32;
 pub const CLOSED_SESSION_GRACE_MS: u64 = 60_000;
@@ -67,6 +67,18 @@ impl ClosedRecord {
             .flat_map(|pane| pane.surfaces.iter())
             .filter_map(|surface| surface.session().cloned())
             .collect()
+    }
+
+    fn can_come_back(&self, held: &[HeldSession]) -> bool {
+        self.panes()
+            .iter()
+            .flat_map(|pane| pane.surfaces.iter())
+            .any(|surface| match surface.kind() {
+                SurfaceKind::Terminal => surface
+                    .session()
+                    .is_some_and(|session| held.iter().any(|kept| &kept.session == session)),
+                SurfaceKind::Markdown => true,
+            })
     }
 
     pub fn pane_ids(&self) -> Vec<PaneId> {
@@ -179,7 +191,13 @@ impl UndoHistory {
             .map(|held| held.session.clone())
             .collect();
         self.held.retain(|held| held.until_ms > now_ms);
+        self.forget_what_cannot_come_back();
         expired
+    }
+
+    fn forget_what_cannot_come_back(&mut self) {
+        let held = &self.held;
+        self.records.retain(|record| record.can_come_back(held));
     }
 
     pub(crate) fn pop(&mut self) -> Option<ClosedRecord> {
@@ -192,6 +210,19 @@ impl UndoHistory {
             .iter()
             .rposition(|record| matches!(record, ClosedRecord::Tab(closed) if closed.tab == tab))?;
         self.records.remove(position)
+    }
+
+    pub(crate) fn take_workspace(&mut self, workspace: WorkspaceId) -> Vec<ClosedRecord> {
+        let (taken, kept) = std::mem::take(&mut self.records)
+            .into_iter()
+            .partition(|record| match record {
+                ClosedRecord::Pane(closed) => closed.workspace == workspace,
+                ClosedRecord::Tab(closed) => {
+                    closed.workspace == workspace && closed.removed_workspace.is_none()
+                }
+            });
+        self.records = kept;
+        taken.into_iter().collect()
     }
 
     pub(crate) fn superseded_by(&mut self, sessions: &HashSet<SessionId>) {
@@ -212,5 +243,6 @@ impl UndoHistory {
             }
         }
         self.held.retain(|held| !sessions.contains(&held.session));
+        self.forget_what_cannot_come_back();
     }
 }

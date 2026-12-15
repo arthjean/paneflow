@@ -398,7 +398,7 @@ fn an_unreadable_session_file_starts_an_empty_model_and_is_kept_aside_before_the
 
 #[cfg(unix)]
 #[test]
-fn a_window_of_an_earlier_build_owns_the_layout_and_the_worker_reloads_its_file_afterwards() {
+fn a_window_listening_on_the_home_endpoint_owns_no_layout_and_never_blocks_a_client() {
     use interprocess::local_socket::{GenericFilePath, ListenerOptions, prelude::*};
     let home = tempfile::tempdir().unwrap();
     write_session(home.path(), &session_file("alpha", 3));
@@ -415,32 +415,14 @@ fn a_window_of_an_earlier_build_owns_the_layout_and_the_worker_reloads_its_file_
                 .unwrap(),
         )
         .create_sync()
-        .expect("an earlier window listens on the home's IPC endpoint");
+        .expect("a window listens on the home's IPC endpoint");
     let mut client = Client::connect(&endpoint(home.path()));
-    let refused = client
-        .call("layout.apply", json!({"op": rename_op(13, "cli")}))
-        .expect_err("the earlier window owns the layout");
-    assert_eq!(refused["code"], ERR_LAYOUT_REFUSED);
-    assert_eq!(refused["data"]["reason"], "window_owns_layout");
-    let unleased = client
-        .call("layout.lease_ids", json!({}))
-        .expect_err("the earlier window owns the layout and its file");
-    assert_eq!(unleased["data"]["reason"], "window_owns_layout");
-    assert_eq!(
-        client.ok("worker.status", json!({}))["layout"]["writes"],
-        0,
-        "a lease wrote the session file an earlier window owns"
-    );
-    write_session(home.path(), &session_file("written-by-the-old-window", 3));
-    drop(listener);
-    let _ = std::fs::remove_file(&window_socket);
     client.ok("layout.apply", json!({"op": rename_op(13, "cli")}));
+    let lease = client.ok("layout.lease_ids", json!({}));
+    assert!(lease["end"].as_u64() > lease["start"].as_u64(), "{lease}");
     let view = client.ok("layout.view", json!({}));
-    assert_eq!(
-        view["view"]["state"]["workspaces"][0]["title"],
-        "written-by-the-old-window"
-    );
     assert_eq!(surface_names(&view), ["cli"]);
+    drop(listener);
     worker.stop();
 }
 
@@ -633,8 +615,7 @@ fn a_model_a_window_handed_over_is_not_replaced_by_the_file_after_an_earlier_ref
         .create_sync()
         .expect("a window listens before it attaches");
     let mut cli = Client::connect(&endpoint(home.path()));
-    cli.call("layout.apply", json!({"op": rename_op(13, "cli")}))
-        .expect_err("the window that listens owns the layout until it attaches");
+    cli.ok("layout.apply", json!({"op": rename_op(13, "cli")}));
 
     let mut window = Client::connect(&endpoint(home.path()));
     let attached = window.ok("layout.attach", json!({"client": "window"}));

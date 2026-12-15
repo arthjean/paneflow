@@ -166,9 +166,7 @@ impl PaneFlowApp {
                 match result {
                     Ok(written) => {
                         app.session_save_error_shown = false;
-                        if written == FallbackWrite::Written {
-                            app.layout.sync.file_revision = revision;
-                        }
+                        let _ = (written, revision);
                     }
                     Err(error) => {
                         log::warn!("session save failed: {error:#}");
@@ -256,7 +254,7 @@ impl PaneFlowApp {
         if self.layout_is_attached() {
             self.adopt_layout(cx);
             if forget_sessions {
-                self.unbind_layout_sessions();
+                self.unbind_layout_sessions(cx);
             }
         }
         cx.spawn(async move |this, cx| {
@@ -272,7 +270,7 @@ impl PaneFlowApp {
                 let Ok(drained) = this.update(cx, |app, _| app.layout_sync_drained()) else {
                     return;
                 };
-                if drained {
+                if drained || std::time::Instant::now() >= deadline {
                     smol::unblock(crate::window_state::save).await;
                     let _ = this.update(cx, |app, cx| {
                         app.session_exit_pending = false;
@@ -281,9 +279,6 @@ impl PaneFlowApp {
                         }
                     });
                     return;
-                }
-                if std::time::Instant::now() >= deadline {
-                    break;
                 }
                 smol::Timer::after(ATTACHED_EXIT_POLL).await;
             }
@@ -1381,17 +1376,12 @@ fn archive_session_file(path: &Path) -> anyhow::Result<Option<PathBuf>> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FallbackOwner {
     Window,
-    WorkerWithoutLayout,
     QuittingWindow,
 }
 
 impl FallbackOwner {
-    fn of(app: &PaneFlowApp) -> Self {
-        if app.layout.sync.worker_lacks_layout() {
-            Self::WorkerWithoutLayout
-        } else {
-            Self::Window
-        }
+    fn of(_: &PaneFlowApp) -> Self {
+        Self::Window
     }
 }
 
@@ -3144,19 +3134,6 @@ mod tests {
             "the window wrote while a worker holds the lock"
         );
 
-        let older = write_fallback_session(
-            &path,
-            &state,
-            FallbackOwner::WorkerWithoutLayout,
-            false,
-            &AtomicU64::new(1),
-            1,
-        )
-        .expect("the write succeeds");
-        assert_eq!(older, FallbackWrite::Written);
-        assert!(path.exists());
-
-        let _ = std::fs::remove_file(&path);
         let quitting = write_fallback_session(
             &path,
             &state,

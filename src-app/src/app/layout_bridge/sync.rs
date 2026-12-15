@@ -1,40 +1,66 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::{Duration, Instant};
+
 use gpui::Context;
-use paneflow_layout::{Op, Snapshot, SurfaceId};
+use paneflow_api::methods::workspace::{WorkspaceRow, WorkspaceView};
+use paneflow_layout::{Op, Snapshot, State, SurfaceId};
 use serde_json::Value;
 
-use super::client::{Incoming, LayoutLink, Outgoing, Request};
+use super::client::{Connected, Incoming, LayoutLink, Request};
 use crate::PaneFlowApp;
 use crate::layout::MAX_PANES;
 
 const DRAIN_MAX_PER_TICK: usize = 256;
-pub(crate) const LAYOUT_REFRESHED: &str = "The layout was refreshed from the background process";
+const BOOTSTRAP_WAIT: Duration = Duration::from_secs(3);
+pub(crate) const PLACEHOLDER_FLOOR: u64 = paneflow_serve::layout_authority::PLACEHOLDER_FLOOR;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Phase {
     Local,
-    Attaching,
+    Connecting,
     Live,
     Away,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Pending {
+    kind: &'static str,
+    placeholders: Vec<u64>,
+    workspace: Option<u64>,
+    closing_tab: Option<u64>,
+    divider: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reread {
+    Wanted,
+    Sent,
+}
+
+#[derive(Debug, Default)]
+struct Divider {
+    in_flight: Option<u64>,
+    queued: Option<(Value, Option<u64>)>,
 }
 
 pub(crate) struct LayoutSync {
     link: Option<LayoutLink>,
     phase: Phase,
-    generation: u64,
-    epoch: Option<String>,
-    seq: u64,
-    pending: u64,
-    acked_revision: u64,
-    pub(crate) file_revision: u64,
-    without_layout: bool,
-    diverged: bool,
-    mistrusted: bool,
-    view_seq: Option<u64>,
-    lease_seq: Option<u64>,
-    adopt_seq: Option<u64>,
-    revision_at_adopt: u64,
-    seen_revision: u64,
-    seen_unrevisioned: bool,
+    next_token: u64,
+    pending: BTreeMap<u64, Pending>,
+    rows: Vec<WorkspaceRow>,
+    views: BTreeMap<u64, WorkspaceView>,
+    wanted: BTreeSet<u64>,
+    reading: BTreeSet<u64>,
+    list_wanted: bool,
+    list_reading: bool,
+    closing_tabs: BTreeSet<u64>,
+    divider: Divider,
+    requests: u64,
+    status_reread: bool,
+    render_due: bool,
+    rereads: BTreeMap<u64, Reread>,
+    list_reread: Option<Reread>,
 }
 
 impl Default for LayoutSync {
@@ -42,228 +68,428 @@ impl Default for LayoutSync {
         Self {
             link: None,
             phase: Phase::Local,
-            generation: 0,
-            epoch: None,
-            seq: 0,
-            pending: 0,
-            acked_revision: 0,
-            file_revision: 0,
-            without_layout: false,
-            diverged: false,
-            mistrusted: false,
-            view_seq: None,
-            lease_seq: None,
-            adopt_seq: None,
-            revision_at_adopt: 0,
-            seen_revision: 0,
-            seen_unrevisioned: false,
+            next_token: 1,
+            pending: BTreeMap::new(),
+            rows: Vec::new(),
+            views: BTreeMap::new(),
+            wanted: BTreeSet::new(),
+            reading: BTreeSet::new(),
+            list_wanted: false,
+            list_reading: false,
+            closing_tabs: BTreeSet::new(),
+            divider: Divider::default(),
+            requests: 0,
+            status_reread: false,
+            render_due: false,
+            rereads: BTreeMap::new(),
+            list_reread: None,
         }
     }
 }
 
 impl LayoutSync {
     pub(crate) fn is_live(&self) -> bool {
-        matches!(self.phase, Phase::Live | Phase::Attaching)
-    }
-
-    pub(crate) fn has_link(&self) -> bool {
         self.link.is_some()
     }
 
     pub(crate) fn is_drained(&self) -> bool {
-        self.pending == 0
+        self.pending.is_empty()
     }
 
-    pub(crate) fn worker_lacks_layout(&self) -> bool {
-        self.without_layout
+    pub(crate) fn held_revision(&self, workspace: u64) -> Option<u64> {
+        self.views.get(&workspace).map(|view| view.revision)
     }
 
     #[cfg(test)]
-    pub(crate) fn sent(&self) -> u64 {
-        self.seq
+    pub(crate) fn requests_sent(&self) -> u64 {
+        self.requests
     }
 
     #[cfg(test)]
     pub(crate) fn is_settled(&self) -> bool {
         self.phase == Phase::Live
-            && self.pending == 0
-            && !self.diverged
-            && self.view_seq.is_none()
-            && self.lease_seq.is_none()
-            && self.adopt_seq.is_none()
+            && self.pending.is_empty()
+            && self.wanted.is_empty()
+            && self.reading.is_empty()
+            && !self.list_wanted
+            && !self.list_reading
     }
 
     pub(crate) fn attach_link(&mut self, link: LayoutLink) {
         self.link = Some(link);
+        self.phase = Phase::Connecting;
     }
 
-    pub(crate) fn launch_route(&self) -> Option<crate::terminal::host_link::LaunchRoute> {
-        if self.phase != Phase::Live {
-            return None;
-        }
-        self.link.as_ref().map(LayoutLink::launch_route)
+    pub(crate) fn placeholders_in_flight(&self) -> BTreeSet<u64> {
+        self.pending
+            .values()
+            .flat_map(|pending| pending.placeholders.iter().copied())
+            .collect()
     }
 
-    pub(crate) fn sweeper(&self) -> Option<super::client::Sweeper> {
-        if self.phase != Phase::Live {
-            return None;
-        }
-        self.link.as_ref().map(LayoutLink::sweeper)
+    fn push(&mut self, request: Request) -> bool {
+        let Some(link) = self.link.as_ref() else {
+            return false;
+        };
+        self.requests += 1;
+        link.send(request);
+        true
     }
 
-    fn push(&mut self, request: Request) -> Option<u64> {
-        let link = self.link.as_ref()?;
-        self.seq += 1;
-        self.pending += 1;
-        link.send(Outgoing {
-            generation: self.generation,
-            seq: self.seq,
-            request,
-        });
-        Some(self.seq)
+    fn token(&mut self) -> u64 {
+        let token = self.next_token;
+        self.next_token += 1;
+        token
     }
 
-    fn settle(&mut self) {
-        self.pending = self.pending.saturating_sub(1);
-    }
-
-    pub(crate) fn record_op(
-        &mut self,
-        op: &Op,
-        ids_from: u64,
-        revision: u64,
-        spawned_by: Option<String>,
-    ) {
-        if self.phase != Phase::Live {
-            return;
-        }
-        match serde_json::to_value(op) {
-            Ok(op) => {
-                self.push(Request::Op {
-                    op,
-                    ids_from,
-                    expected: revision,
-                    spawned_by,
-                });
-            }
+    pub(crate) fn submit(&mut self, op: &Op, workspace: Option<u64>) -> Option<u64> {
+        let encoded = match serde_json::to_value(op) {
+            Ok(encoded) => encoded,
             Err(error) => {
                 log::warn!("paneflow: a layout op did not encode: {error}");
-                self.diverged = true;
-                self.mistrusted = true;
+                return None;
+            }
+        };
+        let closing_tab = match op {
+            Op::CloseTab { tab, .. } => Some(tab.0),
+            _ => None,
+        };
+        let token = self.token();
+        self.pending.insert(
+            token,
+            Pending {
+                kind: op.label(),
+                placeholders: op.new_ids(),
+                workspace,
+                closing_tab,
+                divider: false,
+            },
+        );
+        if let Some(tab) = closing_tab {
+            self.closing_tabs.insert(tab);
+        }
+        self.push(Request::Apply {
+            token,
+            ops: vec![encoded],
+        });
+        Some(token)
+    }
+
+    pub(crate) fn submit_ratios(&mut self, op: &Op, workspace: Option<u64>) {
+        let Ok(encoded) = serde_json::to_value(op) else {
+            return;
+        };
+        if self.divider.in_flight.is_some() {
+            self.divider.queued = Some((encoded, workspace));
+            return;
+        }
+        self.send_ratios(encoded, workspace);
+    }
+
+    fn send_ratios(&mut self, encoded: Value, workspace: Option<u64>) {
+        let token = self.token();
+        self.pending.insert(
+            token,
+            Pending {
+                kind: "set_ratios",
+                placeholders: Vec::new(),
+                workspace,
+                closing_tab: None,
+                divider: true,
+            },
+        );
+        self.divider.in_flight = Some(token);
+        self.push(Request::Apply {
+            token,
+            ops: vec![encoded],
+        });
+    }
+
+    fn settle(&mut self, token: u64) -> Option<Pending> {
+        let pending = self.pending.remove(&token)?;
+        if let Some(tab) = pending.closing_tab {
+            self.closing_tabs.remove(&tab);
+        }
+        if pending.divider && self.divider.in_flight == Some(token) {
+            self.divider.in_flight = None;
+            if let Some((encoded, workspace)) = self.divider.queued.take() {
+                self.send_ratios(encoded, workspace);
+            }
+        }
+        Some(pending)
+    }
+
+    fn reread(&mut self, workspace: Option<u64>) {
+        match workspace {
+            Some(workspace) => {
+                self.views
+                    .entry(workspace)
+                    .and_modify(|view| view.revision = 0);
+                self.wanted.insert(workspace);
+            }
+            None => self.wanted.extend(self.views.keys().copied()),
+        }
+        self.list_wanted = true;
+    }
+
+    fn note_changed(&mut self, workspace: u64, revision: u64) {
+        if self
+            .held_revision(workspace)
+            .is_none_or(|held| revision > held)
+        {
+            self.wanted.insert(workspace);
+        }
+    }
+
+    fn absorb_list(&mut self, rows: Vec<WorkspaceRow>) {
+        let listed: BTreeSet<u64> = rows.iter().map(|row| row.workspace_id).collect();
+        if self.list_reread == Some(Reread::Sent) {
+            self.list_reread = None;
+            for workspace in &listed {
+                if !self.views.contains_key(workspace) {
+                    self.rereads.entry(*workspace).or_insert(Reread::Wanted);
+                }
+            }
+        }
+        let lost: BTreeSet<u64> = self
+            .views
+            .iter()
+            .filter(|(workspace, _)| !listed.contains(workspace))
+            .flat_map(|(_, view)| view_surfaces(view))
+            .collect();
+        if !lost.is_empty() {
+            self.reread_all_but(None);
+        }
+        self.views.retain(|workspace, _| listed.contains(workspace));
+        for row in &rows {
+            if self
+                .held_revision(row.workspace_id)
+                .is_none_or(|held| row.revision > held)
+            {
+                self.wanted.insert(row.workspace_id);
+            }
+        }
+        self.rows = rows;
+    }
+
+    fn absorb_view(&mut self, view: WorkspaceView) -> bool {
+        let workspace = view.workspace_id;
+        self.reading.remove(&workspace);
+        self.settle_reread(workspace);
+        if self
+            .held_revision(workspace)
+            .is_some_and(|held| view.revision <= held)
+        {
+            return false;
+        }
+        if !self.rows.iter().any(|row| row.workspace_id == workspace) {
+            self.list_wanted = true;
+        }
+        let now = view_surfaces(&view);
+        let elsewhere: BTreeSet<u64> = self
+            .views
+            .iter()
+            .filter(|(other, _)| **other != workspace)
+            .flat_map(|(_, other)| view_surfaces(other))
+            .collect();
+        let lost = self.views.get(&workspace).is_some_and(|held| {
+            view_surfaces(held)
+                .iter()
+                .any(|surface| !now.contains(surface) && !elsewhere.contains(surface))
+        });
+        let arrived = !elsewhere.is_disjoint(&now);
+        if lost || arrived {
+            self.reread_all_but(Some(workspace));
+        }
+        self.views.insert(workspace, view);
+        true
+    }
+
+    fn forget_view(&mut self, workspace: u64) {
+        self.reading.remove(&workspace);
+        self.settle_reread(workspace);
+        if let Some(gone) = self.views.remove(&workspace)
+            && !view_surfaces(&gone).is_empty()
+        {
+            self.reread_all_but(Some(workspace));
+        }
+        self.rows.retain(|row| row.workspace_id != workspace);
+        self.list_wanted = true;
+    }
+
+    fn settle_reread(&mut self, workspace: u64) {
+        if self.rereads.get(&workspace) == Some(&Reread::Sent) {
+            self.rereads.remove(&workspace);
+        }
+    }
+
+    fn reread_all_but(&mut self, changed: Option<u64>) {
+        let others: Vec<u64> = self
+            .views
+            .keys()
+            .copied()
+            .chain(self.rows.iter().map(|row| row.workspace_id))
+            .filter(|workspace| Some(*workspace) != changed)
+            .collect();
+        for workspace in others {
+            self.rereads.insert(workspace, Reread::Wanted);
+            self.wanted.insert(workspace);
+        }
+        self.list_reread = Some(Reread::Wanted);
+        self.list_wanted = true;
+    }
+
+    fn rendering_waits(&self) -> bool {
+        !self.rereads.is_empty() || self.list_reread.is_some()
+    }
+
+    fn converge(&mut self) {
+        if self.phase != Phase::Live {
+            return;
+        }
+        let waiting_for_ids = self
+            .pending
+            .values()
+            .any(|pending| !pending.placeholders.is_empty());
+        if waiting_for_ids {
+            return;
+        }
+        if self.list_wanted && !self.list_reading {
+            self.list_wanted = false;
+            self.list_reading = self.push(Request::List);
+            if self.list_reading && self.list_reread == Some(Reread::Wanted) {
+                self.list_reread = Some(Reread::Sent);
+            }
+        }
+        let due: Vec<u64> = self.wanted.difference(&self.reading).copied().collect();
+        for workspace in due {
+            self.wanted.remove(&workspace);
+            if self.push(Request::View { workspace }) {
+                self.reading.insert(workspace);
+                if let Some(reread) = self.rereads.get_mut(&workspace) {
+                    *reread = Reread::Sent;
+                }
             }
         }
     }
 
-    pub(crate) fn record_sync(&mut self, snapshot: &Snapshot, before: u64) {
-        if self.phase != Phase::Live {
-            return;
+    pub(crate) fn view_state(&self) -> State {
+        let mut rows: Vec<&WorkspaceRow> = self.rows.iter().collect();
+        rows.sort_by_key(|row| row.index);
+        let mut listed: Vec<u64> = rows.iter().map(|row| row.workspace_id).collect();
+        listed.extend(
+            self.views
+                .keys()
+                .copied()
+                .filter(|workspace| !rows.iter().any(|row| row.workspace_id == *workspace)),
+        );
+        let mut workspaces = Vec::with_capacity(listed.len());
+        let mut active_workspace = 0;
+        let mut active_space = None;
+        for workspace in listed {
+            let Some(view) = self.views.get(&workspace) else {
+                continue;
+            };
+            let Ok(mut ws) = serde_json::from_value::<paneflow_layout::Workspace>(Value::Object(
+                view.layout.0.clone(),
+            )) else {
+                log::warn!("paneflow: the view of workspace {workspace} did not parse");
+                continue;
+            };
+            let shown = ws.tabs.get(ws.active_tab).map(|tab| tab.id);
+            ws.tabs.retain(|tab| !self.closing_tabs.contains(&tab.id.0));
+            ws.active_tab = shown
+                .and_then(|shown| ws.tabs.iter().position(|tab| tab.id == shown))
+                .unwrap_or_else(|| ws.active_tab.min(ws.tabs.len().saturating_sub(1)));
+            if rows
+                .iter()
+                .any(|row| row.workspace_id == workspace && row.active)
+            {
+                active_workspace = workspaces.len();
+                active_space.clone_from(&ws.space);
+            }
+            workspaces.push(ws);
         }
-        if let Ok(view) = serde_json::to_value(snapshot) {
-            self.push(Request::Adopt {
-                view,
-                acknowledged: before,
-                reconnect: false,
-            });
+        State {
+            version: paneflow_config::schema::SESSION_SCHEMA_VERSION,
+            workspaces,
+            active_workspace,
+            active_space,
         }
     }
 
-    pub(crate) fn wants_lease(&self, remaining: Option<u64>) -> bool {
-        self.phase == Phase::Live
-            && self.lease_seq.is_none()
-            && remaining.is_some_and(|left| left < super::client::LEASE_REFILL_BELOW)
-    }
-
-    pub(crate) fn request_lease(&mut self) {
-        self.lease_seq = self.push(Request::Lease);
-    }
-
-    fn note_changed(&mut self, revision: Option<u64>) {
-        if self.phase != Phase::Live {
-            return;
-        }
-        match revision {
-            Some(revision) => self.seen_revision = self.seen_revision.max(revision),
-            None => self.seen_unrevisioned = true,
-        }
-    }
-
-    fn absorb_changes(&mut self, model_revision: u64) {
-        if self.phase != Phase::Live || self.pending != 0 {
-            return;
-        }
-        if self.seen_unrevisioned || self.seen_revision > model_revision {
-            self.diverged = true;
-        }
-        self.seen_unrevisioned = false;
-    }
-
-    fn acknowledged_for_reconnect(&self, epoch: &str) -> u64 {
-        match &self.epoch {
-            Some(previous) if previous == epoch => self.acked_revision,
-            _ => self.acked_revision.max(self.file_revision),
-        }
+    fn view_revision(&self) -> u64 {
+        self.views
+            .values()
+            .map(|view| view.revision)
+            .max()
+            .unwrap_or_default()
     }
 }
 
-pub(crate) fn refusal_message(op: &Value, reason: &str) -> Option<String> {
-    let kind = op["op"].as_str().unwrap_or_default();
+fn view_surfaces(view: &WorkspaceView) -> BTreeSet<u64> {
+    view.tabs
+        .iter()
+        .flat_map(|tab| tab.panes.iter())
+        .flat_map(|pane| pane.surfaces.iter())
+        .map(|surface| surface.surface_id)
+        .collect()
+}
+
+pub(crate) fn refusal_message(kind: &str, reason: &str) -> Option<String> {
     let message = match (kind, reason) {
+        ("split" | "undo_close" | "launch_template", "pane_limit" | "ids_exhausted") => {
+            format!("Maximum pane count reached ({MAX_PANES})")
+        }
         ("split", "zoomed") => "Unzoom before splitting panes".to_string(),
-        ("split", "pane_limit" | "ids_exhausted") => {
-            format!("Maximum pane count reached ({MAX_PANES})")
+        ("undo_close" | "open_tab" | "move_pane_to_new_tab", "tab_limit") => {
+            "Tab limit reached for this workspace".to_string()
         }
-        ("split", _) => "That pane no longer exists".to_string(),
-        ("undo_close", "zoomed") => "Unzoom before restoring a closed pane".to_string(),
-        ("undo_close", "pane_limit" | "ids_exhausted") => {
-            format!("Maximum pane count reached ({MAX_PANES})")
+        ("add_surface" | "move_surface", "surface_limit") => {
+            "This pane holds the most tabs it can".to_string()
         }
-        ("undo_close", "tab_limit") => "Tab limit reached for this workspace".to_string(),
         ("undo_close", _) => "No closed pane to restore".to_string(),
+        ("close_tab", _) => "The tab could not be closed".to_string(),
         _ => return None,
     };
     Some(message)
 }
 
 impl PaneFlowApp {
-    pub(crate) fn start_layout_client(&mut self) {
-        if self.layout.sync.has_link() || self.session_restore_failed {
+    pub(crate) fn start_layout_client(&mut self, cx: &mut Context<Self>) {
+        if self.layout.sync.link.is_some() {
             return;
         }
-        let Some(endpoint) = paneflow_home::serve_endpoint_path_for_current_home() else {
+        let Some(endpoint) = crate::control_link::current_endpoint() else {
             return;
         };
-        if let Some(link) = super::client::LayoutLink::start(endpoint, Some(self.app_wake.clone()))
-        {
-            self.layout.sync.attach_link(link);
-        }
-    }
-
-    pub(crate) fn note_layout_file_revision(&mut self, revision: u64) {
-        self.layout.sync.file_revision = revision;
-        if revision > self.layout.model.revision() {
-            self.layout.model.set_revision(revision);
-        }
-    }
-
-    pub(crate) fn unbind_layout_sessions(&mut self) {
-        let mut state = self.layout.model.state().clone();
-        for pane in state
-            .workspaces
-            .iter_mut()
-            .flat_map(|ws| ws.tabs.iter_mut())
-            .filter_map(|tab| tab.root.as_mut())
-            .flat_map(paneflow_layout::Node::panes_mut)
-        {
-            for surface in pane
-                .surfaces
-                .iter_mut()
-                .filter(|surface| surface.kind() == paneflow_layout::SurfaceKind::Terminal)
-            {
-                surface.definition.session = None;
-                surface.definition.agent = None;
+        crate::layout_ids::claim(PLACEHOLDER_FLOOR - 1);
+        let preferred = self
+            .active_workspace()
+            .and_then(|ws| self.layout.workspace_id(ws.id))
+            .map(|id| id.0);
+        let Some(link) =
+            super::client::LayoutLink::start(endpoint, preferred, Some(self.app_wake.clone()))
+        else {
+            return;
+        };
+        self.layout.sync.attach_link(link);
+        let deadline = Instant::now() + BOOTSTRAP_WAIT;
+        while self.layout.sync.phase == Phase::Connecting && Instant::now() < deadline {
+            let first = self
+                .layout
+                .sync
+                .link
+                .as_ref()
+                .and_then(LayoutLink::try_recv);
+            match first {
+                Some(incoming) => self.handle_layout_incoming(incoming, cx),
+                None => std::thread::sleep(Duration::from_millis(2)),
+            }
+            if matches!(self.layout.sync.phase, Phase::Away) {
+                break;
             }
         }
-        self.layout.resync_recorded(state);
     }
 
     pub(crate) fn layout_is_attached(&self) -> bool {
@@ -290,189 +516,152 @@ impl PaneFlowApp {
         for incoming in received {
             self.handle_layout_incoming(incoming, cx);
         }
-        self.converge_layout();
+        self.layout.sync.converge();
+        if self.layout.sync.render_due && !self.layout.sync.rendering_waits() {
+            self.layout.sync.render_due = false;
+            self.render_layout_views(cx);
+        }
     }
 
-    fn handle_layout_incoming(&mut self, incoming: Incoming, cx: &mut Context<Self>) {
+    pub(crate) fn handle_layout_incoming(&mut self, incoming: Incoming, cx: &mut Context<Self>) {
         match incoming {
-            Incoming::Unavailable => {
-                self.layout.sync.without_layout = false;
-                if self.layout.sync.phase != Phase::Local {
+            Incoming::Unavailable | Incoming::Disconnected => {
+                if self.layout.sync.phase == Phase::Live {
                     self.layout.sync.phase = Phase::Away;
                 }
+                self.host_agents_disconnected("the server link dropped", cx);
             }
-            Incoming::WithoutLayout => {
-                if !self.layout.sync.without_layout {
-                    log::info!(
-                        "layout: the background process predates layout.authority, the window keeps the layout"
-                    );
-                }
-                self.layout.sync.without_layout = true;
-                if self.layout.sync.phase != Phase::Local {
-                    self.layout.sync.phase = Phase::Away;
+            Incoming::Resumed => {
+                self.layout.sync.phase = Phase::Live;
+                self.layout.sync.list_wanted = true;
+                self.layout.sync.status_reread = true;
+                self.reread_surface_states(cx);
+            }
+            Incoming::Connected(connected) => self.layout_connected(*connected, cx),
+            Incoming::Applied { token, ids } => {
+                let Some(pending) = self.layout.sync.settle(token) else {
+                    return;
+                };
+                let surfaces = self.layout.rekey_placeholders(&pending.placeholders, &ids);
+                self.launch_surfaces_named(&surfaces, cx);
+                if let Some(workspace) = pending.workspace {
+                    self.layout.sync.wanted.insert(workspace);
                 }
             }
-            Incoming::Disconnected => {
-                if self.layout.sync.phase != Phase::Local {
-                    self.layout.sync.phase = Phase::Away;
+            Incoming::Refused {
+                token,
+                not_found: _,
+                reason,
+                message,
+            } => {
+                let Some(pending) = self.layout.sync.settle(token) else {
+                    return;
+                };
+                self.layout.drop_placeholders(&pending.placeholders);
+                log::debug!(
+                    "layout: the server refused {}: {reason}: {message}",
+                    pending.kind
+                );
+                self.layout.sync.reread(pending.workspace);
+                if let Some(text) = refusal_message(pending.kind, &reason) {
+                    self.show_toast(text, cx);
                 }
-                self.layout.sync.pending = 0;
-                self.layout.sync.view_seq = None;
-                self.layout.sync.lease_seq = None;
-                self.layout.sync.adopt_seq = None;
-                self.layout.sync.seen_revision = 0;
-                self.layout.sync.seen_unrevisioned = false;
+                if pending.closing_tab.is_some() {
+                    self.render_layout_views(cx);
+                }
             }
-            Incoming::Attached { generation, epoch } => self.layout_attached(generation, epoch),
-            Incoming::Adopted {
-                seq,
-                accepted,
+            Incoming::Viewed(view) => {
+                if self.layout.sync.absorb_view(*view) {
+                    self.layout.sync.render_due = true;
+                }
+            }
+            Incoming::ViewGone { workspace } => {
+                self.layout.sync.forget_view(workspace);
+                self.layout.sync.render_due = true;
+            }
+            Incoming::Listed(rows) => {
+                self.layout.sync.list_reading = false;
+                let before = self.layout.sync.views.len();
+                let order_before: Vec<(u64, usize, bool)> = self
+                    .layout
+                    .sync
+                    .rows
+                    .iter()
+                    .map(|row| (row.workspace_id, row.index, row.active))
+                    .collect();
+                self.layout.sync.absorb_list(rows);
+                let order_after: Vec<(u64, usize, bool)> = self
+                    .layout
+                    .sync
+                    .rows
+                    .iter()
+                    .map(|row| (row.workspace_id, row.index, row.active))
+                    .collect();
+                if before != self.layout.sync.views.len() || order_before != order_after {
+                    self.layout.sync.render_due = true;
+                }
+            }
+            Incoming::ViewChanged {
+                workspace,
                 revision,
-                view,
-                reconnect,
-            } => {
-                self.layout.sync.settle();
-                let startup = self.layout.sync.adopt_seq == Some(seq);
-                if startup {
-                    self.layout.sync.adopt_seq = None;
-                    self.layout.sync.phase = Phase::Live;
-                    if self.owned_sessions_sweep_waits() {
-                        self.refresh_owned_sessions(cx);
-                    }
-                }
-                if accepted {
-                    self.layout.sync.acked_revision = revision;
-                    if !startup
-                        && self.layout.sync.pending == 0
-                        && revision != self.layout.model.revision()
-                    {
-                        self.layout.sync.diverged = true;
-                        self.layout.sync.mistrusted = true;
-                    }
-                    if startup {
-                        let changed_since =
-                            self.layout.model.revision() != self.layout.sync.revision_at_adopt;
-                        self.layout.model.set_revision(revision);
-                        if changed_since {
-                            let snapshot = self.layout.model.snapshot();
-                            self.layout.sync.record_sync(&snapshot, revision);
-                            self.layout.model.set_revision(revision + 1);
-                        }
-                    }
-                } else if let Some(view) = view {
-                    self.layout.sync.acked_revision = revision;
-                    self.reconcile_layout(*view, cx);
-                    if reconnect {
-                        self.show_toast(LAYOUT_REFRESHED, cx);
-                    }
-                }
-            }
-            Incoming::Acked {
-                revision, expected, ..
-            } => {
-                self.layout.sync.settle();
-                self.layout.sync.acked_revision = revision;
-                if revision != expected {
-                    self.layout.sync.diverged = true;
-                    self.layout.sync.mistrusted = true;
-                }
-            }
-            Incoming::Refused { reason, op, .. } => {
-                self.layout.sync.settle();
-                self.layout.sync.diverged = true;
-                self.layout.sync.mistrusted = true;
-                log::debug!("layout: the worker refused {}: {reason}", op["op"]);
-                if let Some(message) = refusal_message(&op, &reason) {
-                    self.show_toast(message, cx);
-                }
-            }
-            Incoming::Leased { seq, block } => {
-                self.layout.sync.settle();
-                if self.layout.sync.lease_seq == Some(seq) {
-                    self.layout.sync.lease_seq = None;
-                }
-                self.layout.model.ids().grant(block);
-            }
-            Incoming::Viewed {
-                seq,
-                revision,
-                view,
-            } => {
-                self.layout.sync.settle();
-                if self.layout.sync.view_seq == Some(seq) {
-                    self.layout.sync.view_seq = None;
-                }
-                if seq == self.layout.sync.seq {
-                    self.layout.sync.diverged = false;
-                    self.layout.sync.acked_revision = revision;
-                    match view {
-                        Some(view) if view.state != *self.layout.model.state() => {
-                            self.reconcile_layout(*view, cx);
-                        }
-                        Some(view) => {
-                            self.layout.model.restore(*view);
-                        }
-                        None => {}
-                    }
-                }
-            }
-            Incoming::Changed { revision } => self.layout.sync.note_changed(revision),
+            } => self.layout.sync.note_changed(workspace, revision),
+            Incoming::ListChanged => self.layout.sync.list_wanted = true,
+            Incoming::Surface(event) => self.apply_surface_event(&event, cx),
+            Incoming::Agent(event) => self.apply_agent_change(&event, cx),
+            Incoming::Usage(usage) => self.apply_worker_usage(&usage, cx),
         }
     }
 
-    fn layout_attached(&mut self, generation: u64, epoch: String) {
+    fn layout_connected(&mut self, connected: Connected, cx: &mut Context<Self>) {
         let sync = &mut self.layout.sync;
-        let reconnect = sync.epoch.is_some();
-        let new_epoch = sync.epoch.as_deref() != Some(epoch.as_str());
-        let acknowledged = sync.acknowledged_for_reconnect(&epoch);
-        sync.generation = generation;
-        sync.pending = 0;
-        sync.view_seq = None;
-        sync.lease_seq = None;
-        sync.diverged = false;
-        sync.mistrusted = false;
-        sync.seen_revision = 0;
-        sync.seen_unrevisioned = false;
-        sync.epoch = Some(epoch);
-        sync.without_layout = false;
-        sync.phase = Phase::Attaching;
-        if new_epoch {
-            self.layout.model.ids().await_lease();
-        }
-        let snapshot = self.layout.model.snapshot();
-        let Ok(view) = serde_json::to_value(&snapshot) else {
+        sync.phase = Phase::Live;
+        sync.pending.clear();
+        sync.closing_tabs.clear();
+        sync.divider = Divider::default();
+        sync.wanted.clear();
+        sync.reading.clear();
+        sync.list_wanted = false;
+        sync.list_reading = false;
+        sync.render_due = false;
+        sync.rereads.clear();
+        sync.list_reread = None;
+        sync.views = connected
+            .views
+            .into_iter()
+            .map(|view| (view.workspace_id, view))
+            .collect();
+        sync.rows = connected.rows;
+        self.render_layout_views(cx);
+        self.reread_surface_states(cx);
+        self.refresh_owned_sessions(cx);
+    }
+
+    pub(crate) fn render_layout_views(&mut self, cx: &mut Context<Self>) {
+        let state = self.layout.sync.view_state();
+        let revision = self.layout.sync.view_revision();
+        if state == *self.layout.model.state() {
+            self.layout.model.set_revision(revision);
             return;
-        };
-        let sync = &mut self.layout.sync;
-        sync.revision_at_adopt = snapshot.revision;
-        sync.adopt_seq = sync.push(Request::Adopt {
-            view,
-            acknowledged,
-            reconnect,
-        });
-        if new_epoch || !self.layout.model.ids().is_leased() {
-            let sync = &mut self.layout.sync;
-            sync.lease_seq = sync.push(Request::Lease);
         }
+        self.reconcile_layout(
+            Snapshot {
+                revision,
+                state,
+                undo: paneflow_layout::UndoHistory::default(),
+            },
+            cx,
+        );
+        self.tear_down_closed_worktrees(cx);
     }
 
-    fn converge_layout(&mut self) {
-        let revision = self.layout.model.revision();
-        let sync = &mut self.layout.sync;
-        sync.absorb_changes(revision);
-        if sync.phase == Phase::Live
-            && sync.diverged
-            && sync.pending == 0
-            && sync.view_seq.is_none()
-        {
-            let unless_revision = (!sync.mistrusted).then(|| self.layout.model.revision());
-            let sync = &mut self.layout.sync;
-            sync.mistrusted = false;
-            sync.view_seq = sync.push(Request::View { unless_revision });
-        }
-        let remaining = self.layout.model.ids().remaining();
-        if self.layout.sync.wants_lease(remaining) {
-            self.layout.sync.request_lease();
+    fn tear_down_closed_worktrees(&mut self, cx: &mut Context<Self>) {
+        let closing = std::mem::take(&mut self.layout.closing_worktrees);
+        for entry in closing {
+            if self.workspaces.iter().any(|ws| ws.id == entry.workspace) {
+                self.layout.closing_worktrees.push(entry);
+            } else {
+                self.spawn_worktree_teardown(entry.worktrees, entry.sessions, cx);
+            }
         }
     }
 
@@ -507,7 +696,8 @@ impl PaneFlowApp {
     pub(crate) fn reconcile_layout(&mut self, view: Snapshot, cx: &mut Context<Self>) {
         let focused_before = model_focus(self.layout.model.state());
         self.layout.model.restore(view);
-        let missing: Vec<(SurfaceId, Option<paneflow_config::schema::SessionId>)> = self
+        let linked = self.layout.sync.is_live();
+        let missing: Vec<(SurfaceId, Option<paneflow_config::schema::SessionId>, bool)> = self
             .layout
             .model
             .state()
@@ -518,12 +708,22 @@ impl PaneFlowApp {
             .flat_map(paneflow_layout::Node::panes)
             .flat_map(|pane| pane.surfaces.iter())
             .filter(|surface| self.layout.surface(surface.id).is_none())
-            .map(|surface| (surface.id, surface.session().cloned()))
+            .map(|surface| {
+                (
+                    surface.id,
+                    surface.session().cloned(),
+                    surface.kind() == paneflow_layout::SurfaceKind::Terminal,
+                )
+            })
             .collect();
-        for (surface, session) in &missing {
+        for (surface, session, terminal) in missing {
             match session {
-                Some(session) => self.reattach_layout_surface(*surface, session.clone(), cx),
-                None => self.spawn_layout_surface(*surface, cx),
+                Some(session) => {
+                    self.layout.staged_surfaces.remove(&surface);
+                    self.reattach_layout_surface(surface, session, cx);
+                }
+                None if linked && terminal => {}
+                None => self.spawn_layout_surface(surface, cx),
             }
         }
         self.adopt_surface_names(cx);
@@ -548,7 +748,21 @@ fn model_focus(
 
 #[cfg(test)]
 mod tests {
+    use paneflow_api::methods::workspace::ModelWorkspace;
+    use serde_json::json;
+
     use super::*;
+
+    fn view(workspace: u64, revision: u64) -> WorkspaceView {
+        WorkspaceView {
+            revision,
+            workspace_id: workspace,
+            title: format!("ws {workspace}"),
+            active_tab_id: None,
+            tabs: Vec::new(),
+            layout: ModelWorkspace::default(),
+        }
+    }
 
     fn live() -> LayoutSync {
         LayoutSync {
@@ -558,45 +772,191 @@ mod tests {
     }
 
     #[test]
-    fn a_foreign_change_seen_while_a_request_is_in_flight_is_fetched_once_it_is_answered() {
+    fn only_a_revision_above_the_held_one_asks_for_the_view() {
         let mut sync = live();
-        sync.pending = 1;
-        sync.note_changed(Some(12));
-        sync.absorb_changes(11);
-        assert!(!sync.diverged, "the answer in flight may still explain it");
-
-        sync.settle();
-        sync.absorb_changes(11);
+        sync.views.insert(4, view(4, 50));
+        sync.note_changed(4, 50);
+        sync.note_changed(4, 49);
         assert!(
-            sync.diverged,
-            "revision 12 was announced and the model is at 11"
+            sync.wanted.is_empty(),
+            "a revision at or below 50 reads nothing"
         );
+        sync.note_changed(4, 51);
+        assert_eq!(sync.wanted, BTreeSet::from([4]));
     }
 
     #[test]
-    fn a_change_the_window_already_holds_asks_for_nothing() {
+    fn a_view_older_than_the_held_one_is_ignored() {
         let mut sync = live();
-        sync.note_changed(Some(11));
-        sync.absorb_changes(11);
-        assert!(!sync.diverged);
-
-        sync.note_changed(None);
-        sync.absorb_changes(11);
-        assert!(sync.diverged, "an event without a revision is checked");
-        sync.diverged = false;
-        sync.absorb_changes(11);
-        assert!(!sync.diverged, "and checked once");
+        assert!(sync.absorb_view(view(4, 50)));
+        assert!(!sync.absorb_view(view(4, 50)));
+        assert!(!sync.absorb_view(view(4, 40)));
+        assert!(sync.absorb_view(view(4, 51)));
     }
 
     #[test]
-    fn a_change_announced_while_the_worker_is_away_is_left_to_the_adopt() {
-        let mut sync = LayoutSync {
-            phase: Phase::Away,
-            ..LayoutSync::default()
+    fn a_divider_keeps_one_request_in_flight_and_only_the_newest_ratio_waits() {
+        let mut sync = live();
+        let ratios = |value: f32| Op::SetRatios {
+            split: paneflow_layout::SplitId(9),
+            ratios: vec![value, 1.0 - value],
         };
-        sync.note_changed(Some(40));
-        sync.phase = Phase::Live;
-        sync.absorb_changes(11);
-        assert!(!sync.diverged);
+        sync.submit_ratios(&ratios(0.3), Some(1));
+        sync.submit_ratios(&ratios(0.4), Some(1));
+        sync.submit_ratios(&ratios(0.6), Some(1));
+        assert_eq!(sync.pending.len(), 1, "one request in flight");
+        let first = sync.divider.in_flight.unwrap();
+        let queued = sync.divider.queued.clone().unwrap().0;
+        assert_eq!(
+            queued["ratios"][0].as_f64().map(|v| (v * 10.0).round()),
+            Some(6.0)
+        );
+        sync.settle(first);
+        assert_eq!(
+            sync.pending.len(),
+            1,
+            "the newest ratio is sent once the first answers"
+        );
+        assert!(sync.divider.queued.is_none());
+    }
+
+    #[test]
+    fn reads_wait_until_the_server_names_the_new_ids() {
+        let mut sync = live();
+        sync.pending.insert(
+            1,
+            Pending {
+                kind: "split",
+                placeholders: vec![PLACEHOLDER_FLOOR],
+                workspace: Some(1),
+                closing_tab: None,
+                divider: false,
+            },
+        );
+        sync.wanted.insert(1);
+        sync.converge();
+        assert!(sync.reading.is_empty());
+        sync.settle(1);
+        sync.converge();
+        assert!(sync.wanted.is_empty());
+    }
+
+    #[test]
+    fn a_closing_tab_is_hidden_from_the_rendered_view_until_its_request_settles() {
+        let mut sync = live();
+        let layout: serde_json::Map<String, Value> = serde_json::from_value(json!({
+            "id": 1, "title": "one", "cwd": "", "space": null, "active_tab": 1,
+            "tabs": [
+                {"id": 2, "name": null, "root": null, "focused": null, "zoomed": null, "worktree": null,
+                 "extras": {"worktree_raw": null, "muted": false, "pull_request": null, "dock": null}},
+                {"id": 3, "name": null, "root": null, "focused": null, "zoomed": null, "worktree": null,
+                 "extras": {"worktree_raw": null, "muted": false, "pull_request": null, "dock": null}}
+            ],
+            "extras": {"durable_id": null, "legacy_layout": null, "custom_buttons": [], "expanded_paths": [],
+                       "managed_worktrees": [], "sidebar_collapsed": false, "muted": false}
+        }))
+        .unwrap();
+        let mut shown = view(1, 10);
+        shown.layout = ModelWorkspace(layout);
+        sync.views.insert(1, shown);
+        assert_eq!(sync.view_state().workspaces[0].tabs.len(), 2);
+        let token = sync
+            .submit(
+                &Op::CloseTab {
+                    tab: paneflow_layout::TabId(3),
+                    keep_sessions: false,
+                },
+                Some(1),
+            )
+            .unwrap();
+        let state = sync.view_state();
+        assert_eq!(state.workspaces[0].tabs.len(), 1);
+        assert_eq!(state.workspaces[0].active_tab, 0);
+        sync.settle(token);
+        assert_eq!(sync.view_state().workspaces[0].tabs.len(), 2);
+    }
+
+    fn holding(workspace: u64, revision: u64, surfaces: &[u64]) -> WorkspaceView {
+        let mut shown = view(workspace, revision);
+        shown.tabs = vec![paneflow_api::methods::workspace::ViewTab {
+            tab_id: workspace * 10,
+            name: None,
+            focused_pane_id: None,
+            zoomed_pane_id: None,
+            root: None,
+            panes: vec![paneflow_api::methods::workspace::ViewPane {
+                pane_id: workspace * 10 + 1,
+                active_surface_id: None,
+                detached: false,
+                surfaces: surfaces
+                    .iter()
+                    .map(|id| paneflow_api::methods::workspace::ViewSurface {
+                        surface_id: *id,
+                        kind: "terminal".to_string(),
+                        name: None,
+                        owner: None,
+                        session: None,
+                    })
+                    .collect(),
+            }],
+        }];
+        shown
+    }
+
+    #[test]
+    fn a_view_that_loses_a_surface_holds_the_render_until_every_other_view_is_read_after_it() {
+        let mut sync = live();
+        assert!(sync.absorb_view(holding(1, 10, &[5, 6])));
+        assert!(sync.absorb_view(holding(2, 11, &[7])));
+        assert!(!sync.rendering_waits());
+        assert!(sync.absorb_view(holding(1, 12, &[5])));
+        assert!(sync.rendering_waits());
+        assert!(sync.wanted.contains(&2));
+        assert!(sync.absorb_view(holding(2, 12, &[6, 7])));
+        assert!(
+            sync.rendering_waits(),
+            "a view read before the loss was seen cannot tell where the surface went"
+        );
+        sync.rereads.insert(2, Reread::Sent);
+        sync.list_reread = None;
+        assert!(!sync.absorb_view(holding(2, 12, &[6, 7])));
+        assert!(!sync.rendering_waits());
+    }
+
+    #[test]
+    fn a_view_that_shows_a_surface_another_view_still_holds_waits_for_that_view() {
+        let mut sync = live();
+        assert!(sync.absorb_view(holding(1, 10, &[5, 6])));
+        assert!(sync.absorb_view(holding(2, 11, &[7])));
+        assert!(sync.absorb_view(holding(2, 12, &[6, 7])));
+        assert!(sync.rendering_waits());
+        assert_eq!(sync.rereads.keys().copied().collect::<Vec<_>>(), [1]);
+        sync.rereads.insert(1, Reread::Sent);
+        sync.list_reread = Some(Reread::Sent);
+        assert!(sync.absorb_view(holding(1, 13, &[5])));
+        assert!(
+            sync.rendering_waits(),
+            "the list read after the move is still due"
+        );
+        let row = |workspace: u64, revision: u64, index: usize| WorkspaceRow {
+            workspace_id: workspace,
+            revision,
+            index,
+            title: String::new(),
+            cwd: String::new(),
+            panes: 1,
+            active: index == 0,
+            space: None,
+        };
+        sync.absorb_list(vec![row(1, 13, 0), row(2, 12, 1)]);
+        assert!(!sync.rendering_waits());
+    }
+
+    #[test]
+    fn a_refused_split_at_the_pane_limit_names_the_limit() {
+        assert_eq!(
+            refusal_message("split", "pane_limit"),
+            Some(format!("Maximum pane count reached ({MAX_PANES})"))
+        );
     }
 }

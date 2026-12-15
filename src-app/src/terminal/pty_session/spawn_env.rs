@@ -225,7 +225,6 @@ mod tests {
             params,
             appearance: fixed_appearance(),
             cell: case.cell,
-            route: None,
             resume: None,
         };
         let created = crate::terminal::host_link::create_request(&request);

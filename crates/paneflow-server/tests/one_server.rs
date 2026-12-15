@@ -88,13 +88,25 @@ fn control(home: &Path) -> Box<Control> {
 
 fn control_within(home: &Path, patience: Duration) -> Box<Control> {
     let endpoint = paneflow_home::host_endpoint_path(home);
-    match Control::open(
-        &endpoint,
-        &paneflow_wire::client::hello(1, 1, None),
-        patience,
-    )
-    .expect("the control upgrade answers")
-    {
+    let deadline = Instant::now() + patience;
+    let opened = loop {
+        match Control::open(
+            &endpoint,
+            &paneflow_wire::client::hello(1, 1, None),
+            patience,
+        ) {
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
+                ) && Instant::now() < deadline =>
+            {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            other => break other.expect("the control upgrade answers"),
+        }
+    };
+    match opened {
         Opened::Welcome(control) => control,
         Opened::Closed(reason) => panic!("the server closed the control connection: {reason:?}"),
         Opened::Refused(response) => panic!("the server refused /api/control: {}", response.status),
@@ -297,6 +309,11 @@ const CONTROL_ONLY: &[&str] = &[
     "data.connect",
     "client.follow",
     "client.unfollow",
+    "client.bootstrap",
+    "workspace.attach",
+    "workspace.attach_all",
+    "layout.lease_ids",
+    "layout.adopt",
 ];
 
 fn line_outcome(answer: Result<serde_json::Value, String>) -> Result<(), String> {

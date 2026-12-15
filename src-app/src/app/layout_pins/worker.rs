@@ -1,16 +1,18 @@
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use gpui::TestAppContext;
+use gpui::{Context, TestAppContext};
 use paneflow_ipc_client::host_control::HostControl;
-use paneflow_layout::{Op, Snapshot};
+use paneflow_layout::{Node, Op, Snapshot};
 use serde_json::{Value, json};
 
 use super::Rig;
 use crate::PaneFlowApp;
-use crate::{ClosePane, SplitVertically};
+use crate::app::layout_bridge::sync::PLACEHOLDER_FLOOR;
+use crate::{ClosePane, CloseTab, NewTab, NextTab, SplitVertically, ToggleZoom, UndoClosePane};
 
-pub(super) const PINS: usize = 17;
+pub(super) const PINS: usize = 21;
 
 const PATIENCE: Duration = Duration::from_secs(60);
 
@@ -21,11 +23,10 @@ fn home() -> PathBuf {
         &session,
     ));
     let _ = std::fs::remove_file(session);
-    crate::layout_ids::source().release_lease();
     home
 }
 
-type Created = std::sync::Arc<std::sync::Mutex<Vec<paneflow_host::CreateSession>>>;
+type Created = Arc<std::sync::Mutex<Vec<paneflow_host::CreateSession>>>;
 
 #[derive(Clone, Default)]
 struct RecordingStarter(Created);
@@ -63,71 +64,98 @@ impl paneflow_serve::launcher::SessionLink for RecordingLink {
     }
 }
 
-struct Running(Option<paneflow_serve::worker::RunningWorker>, Created);
+struct Running {
+    server: Option<paneflow_host::ServerHandle>,
+    worker: Option<paneflow_serve::worker::RunningWorker>,
+    host: Option<Arc<paneflow_host::SessionHost>>,
+    endpoint: PathBuf,
+    created: Created,
+}
 
 impl Running {
     fn open(home: &Path) -> Self {
+        Self::open_at(home, home)
+    }
+
+    fn open_at(home: &Path, client_home: &Path) -> Self {
+        let endpoint = paneflow_home::host_endpoint_path(client_home);
+        let host = paneflow_host::SessionHost::open(home, &endpoint).expect("a host");
         let starter = RecordingStarter::default();
         let created = starter.0.clone();
         let worker = paneflow_serve::open_with(
             home,
             paneflow_serve::Launching {
                 support: paneflow_serve::launcher::LaunchSupport::default(),
-                starter: Some(std::sync::Arc::new(starter)),
-                ..Default::default()
+                starter: Some(Arc::new(starter)),
+                in_server: true,
+                core: Some(paneflow_serve::core::Core::InServer(Arc::clone(&host))),
             },
         )
-        .expect("a worker");
-        Self(Some(worker), created)
+        .expect("the worker part of the server");
+        host.share_grants(worker.grant_source());
+        host.serve_worker_lane(worker.control_lane());
+        let server = paneflow_host::ServerHandle::spawn(Arc::clone(&host), endpoint.clone())
+            .expect("the server endpoint");
+        Self {
+            server: Some(server),
+            worker: Some(worker),
+            host: Some(host),
+            endpoint,
+            created,
+        }
     }
 
     fn created(&self) -> Vec<paneflow_host::CreateSession> {
-        self.1.lock().expect("the record").clone()
+        self.created.lock().expect("the record").clone()
     }
 
     fn stop(mut self) {
-        if let Some(worker) = self.0.take() {
+        self.shut();
+    }
+
+    fn shut(&mut self) {
+        if let Some(server) = self.server.take() {
+            let _ = server.stop();
+        }
+        if let Some(worker) = self.worker.take() {
             worker.stop();
         }
+        if let Some(host) = self.host.take() {
+            host.retire();
+        }
+        crate::control_link::forget(&self.endpoint);
     }
 }
 
 impl Drop for Running {
     fn drop(&mut self) {
-        if let Some(worker) = self.0.take() {
-            worker.stop();
-        }
+        self.shut();
     }
 }
 
 fn control(home: &Path) -> HostControl {
     let mut control = HostControl::connect(
         &paneflow_home::serve_endpoint_path(home),
-        "layout-pin-worker",
+        "layout-pin-server",
     )
-    .expect("the worker answers");
+    .expect("the server answers");
     control.set_max_frame(paneflow_serve::layout_authority::MAX_LAYOUT_FRAME_BYTES);
     control
 }
 
-fn worker_view(home: &Path) -> Snapshot {
-    let view: Value = control(home)
-        .request("layout.view", json!({}))
-        .expect("layout.view answers");
+fn call(home: &Path, method: &str, params: Value) -> Value {
+    control(home)
+        .request(method, params)
+        .unwrap_or_else(|error| panic!("{method} failed: {error:?}"))
+}
+
+fn server_view(home: &Path) -> Snapshot {
+    let view = call(home, "layout.view", json!({}));
     serde_json::from_value(view["view"].clone()).expect("the view is a snapshot")
 }
 
-fn file_revision(home: &Path) -> Option<u64> {
-    let text = std::fs::read_to_string(paneflow_home::session_path_in(home)).ok()?;
-    serde_json::from_str::<paneflow_config::schema::SessionState>(&text)
-        .ok()?
-        .layout_revision
-}
-
-fn exported(snapshot: Snapshot) -> paneflow_config::schema::SessionState {
-    let mut model = paneflow_layout::Model::new();
-    model.restore(snapshot);
-    paneflow_layout::export(&model, &[])
+fn server_layout_status(home: &Path) -> Value {
+    call(home, "worker.status", json!({}))["layout"].clone()
 }
 
 fn window_snapshot(rig: &mut Rig<'_>) -> Snapshot {
@@ -150,222 +178,550 @@ fn pump(rig: &mut Rig<'_>, what: &str, done: impl Fn(&PaneFlowApp) -> bool) {
 
 fn settled(app: &PaneFlowApp) -> bool {
     app.layout.sync.is_settled()
-        && app
-            .layout
-            .model()
-            .ids()
-            .remaining()
-            .is_some_and(|left| left > 0)
 }
 
 fn assert_converged(rig: &mut Rig<'_>, home: &Path) {
-    pump(rig, "the window settling with the worker", settled);
-    let window = window_snapshot(rig);
-    let worker = worker_view(home);
-    assert_eq!(window.revision, worker.revision, "the revisions agree");
-    assert_eq!(
-        window.state, worker.state,
-        "the worker holds the window's layout"
-    );
-    assert_eq!(exported(window), exported(worker));
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        pump(rig, "the window settling with the server", settled);
+        let window = window_snapshot(rig).state;
+        let server = server_view(home).state;
+        if window.workspaces == server.workspaces
+            && window.active_workspace == server.active_workspace
+        {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the window never drew the server's layout\nwindow: {window:#?}\nserver: {server:#?}"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
 
 fn attach(rig: &mut Rig<'_>) {
-    rig.act(|app, _, _| app.start_layout_client());
+    rig.act(|app, _, cx| app.start_layout_client(cx));
     pump(rig, "the window attaching", settled);
 }
 
-fn finish(rig: &mut Rig<'_>, worker: Running, home: &Path) {
+fn finish(rig: &mut Rig<'_>, server: Running) {
     rig.act(|app, _, _| {
         app.session_exit_pending = true;
         app.save_seq
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     });
-    worker.stop();
+    server.stop();
     rig.cx.run_until_parked();
-    let _ = std::fs::remove_file(paneflow_home::session_path_in(home));
+}
+
+fn open_alpha(home: &Path) -> Running {
+    let server = Running::open(home);
+    let opened = call(home, "workspace.create", json!({"name": "alpha"}));
+    assert_eq!(opened["panes"], 1, "{opened}");
+    server
+}
+
+fn shown_panes(app: &PaneFlowApp) -> usize {
+    app.shown_workspace_idx()
+        .and_then(|idx| app.workspaces.get(idx))
+        .and_then(|ws| ws.active_tab().root.as_ref())
+        .map_or(0, |root| root.leaf_count())
+}
+
+fn shown_tabs(app: &PaneFlowApp) -> usize {
+    app.shown_workspace_idx()
+        .and_then(|idx| app.workspaces.get(idx))
+        .map_or(0, |ws| ws.tabs().len())
+}
+
+fn model_focus(app: &PaneFlowApp) -> Option<u64> {
+    let state = app.layout.model().state();
+    let ws = state.workspaces.get(state.active_workspace)?;
+    Some(ws.active_tab()?.focused?.0)
+}
+
+fn model_active_tab(app: &PaneFlowApp) -> Option<usize> {
+    let state = app.layout.model().state();
+    Some(state.workspaces.get(state.active_workspace)?.active_tab)
+}
+
+fn ratios_of(snapshot: &Snapshot) -> Vec<f32> {
+    snapshot
+        .state
+        .workspaces
+        .get(snapshot.state.active_workspace)
+        .and_then(|ws| ws.tabs.get(ws.active_tab))
+        .and_then(|tab| tab.root.as_ref())
+        .map(|root| match root {
+            Node::Split(split) => split.children.iter().map(|child| child.ratio).collect(),
+            Node::Pane(_) => Vec::new(),
+        })
+        .unwrap_or_default()
+}
+
+fn model_pane(rig: &mut Rig<'_>, name: &str) -> u64 {
+    let pane = rig.pane(name);
+    rig.cx
+        .update(|_, cx| rig.app.read(cx).layout_pane_id(&pane))
+        .expect("the pane has a model id")
+        .0
 }
 
 fn split(rig: &mut Rig<'_>) {
     rig.act(|app, window, cx| app.handle_split_v(&SplitVertically, window, cx));
 }
 
+fn gesture<R>(
+    rig: &mut Rig<'_>,
+    act: impl FnOnce(&mut PaneFlowApp, &mut gpui::Window, &mut Context<PaneFlowApp>),
+    shown: impl FnOnce(&PaneFlowApp) -> R,
+) -> R {
+    rig.act(|app, window, cx| {
+        act(app, window, cx);
+        shown(app)
+    })
+}
+
 #[gpui::test]
 #[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
-fn pin_an_attached_window_sends_every_gesture_and_the_worker_holds_the_same_layout(
+fn pin_the_first_frame_draws_the_bootstrap_view_and_pane_gestures_wait_for_the_server(
     cx: &mut TestAppContext,
 ) {
     let home = home();
+    let server = open_alpha(&home);
     let mut rig = Rig::mount(cx);
-    rig.workspace("alpha");
-    let worker = Running::open(&home);
-    attach(&mut rig);
+    rig.act(|app, _, cx| app.start_layout_client(cx));
+    assert_eq!(
+        rig.workspaces(),
+        ["*alpha"],
+        "the first frame draws the view client.bootstrap returned"
+    );
     assert_converged(&mut rig, &home);
+    assert_eq!(rig.shape(0, 0), "a");
+    assert_eq!(rig.requests(), ["reattach a"], "the server started a");
 
     rig.focus("a");
-    split(&mut rig);
-    assert_eq!(rig.shape(0, 0), "V(0.500 a, 0.500 b)");
-    assert_eq!(rig.focused().as_deref(), Some("b"));
+    let shown_a = rig.pane("a").entity_id();
+    let sent = rig
+        .cx
+        .update(|_, cx| rig.app.read(cx).layout.sync.requests_sent());
+    let shown = gesture(
+        &mut rig,
+        |app, window, cx| app.handle_split_v(&SplitVertically, window, cx),
+        shown_panes,
+    );
+    assert_eq!(shown, 1, "a split shows nothing before the server answers");
+    assert_eq!(
+        rig.cx
+            .update(|_, cx| rig.app.read(cx).layout.sync.requests_sent()),
+        sent + 1,
+        "a split is one layout.apply"
+    );
     assert_converged(&mut rig, &home);
-    let bound = worker_view(&home)
+    assert_eq!(rig.shape(0, 0), "V(0.500 a, 0.500 b)");
+    assert_eq!(
+        rig.pane("a").entity_id(),
+        shown_a,
+        "the view renders into the shown pane, so its motion starts from the displayed rect"
+    );
+    assert_eq!(
+        rig.requests(),
+        ["create b"],
+        "the window starts the terminal it built"
+    );
+    assert_eq!(server.created().len(), 1, "the server started only a");
+    let b = rig.surface_id("b");
+    assert!(b < PLACEHOLDER_FLOOR, "b carries the id the server gave");
+    assert!(rig.model_surface_ids().contains(&b));
+
+    rig.focus("b");
+    let zoomed = gesture(
+        &mut rig,
+        |app, window, cx| app.handle_toggle_zoom(&ToggleZoom, window, cx),
+        |app| app.workspaces[0].is_zoomed(),
+    );
+    assert!(!zoomed, "a zoom shows only once the server answers");
+    pump(&mut rig, "the zoom", |app| app.workspaces[0].is_zoomed());
+    assert_converged(&mut rig, &home);
+    rig.act(|app, window, cx| app.handle_toggle_zoom(&ToggleZoom, window, cx));
+    pump(&mut rig, "the unzoom", |app| !app.workspaces[0].is_zoomed());
+
+    rig.focus("b");
+    let shown = gesture(
+        &mut rig,
+        |app, window, cx| app.handle_close_pane(&ClosePane, window, cx),
+        shown_panes,
+    );
+    assert_eq!(shown, 2, "a closed pane stays until the server answers");
+    assert_converged(&mut rig, &home);
+    assert_eq!(rig.shape(0, 0), "a");
+    let status = server_layout_status(&home);
+    assert_eq!(status["lease_calls"], 0, "{status}");
+    assert_eq!(status["adopt_calls"], 0, "{status}");
+    finish(&mut rig, server);
+}
+
+#[gpui::test]
+#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
+fn pin_a_split_at_the_pane_limit_never_shows_a_pane_and_names_the_limit(cx: &mut TestAppContext) {
+    let home = home();
+    let server = open_alpha(&home);
+    let first = server_view(&home)
         .state
+        .workspaces
+        .first()
+        .and_then(|ws| ws.tabs.first())
+        .and_then(|tab| tab.root.as_ref())
+        .and_then(Node::first_pane)
+        .and_then(|pane| pane.surfaces.first())
+        .map(|surface| surface.id.0)
+        .expect("alpha holds a surface");
+    let mut anchor = first;
+    for _ in 1..crate::layout::MAX_PANES {
+        let split = call(
+            &home,
+            "surface.split",
+            json!({"surface_id": anchor, "direction": "vertical"}),
+        );
+        anchor = split["surface_id"].as_u64().expect("the new surface");
+    }
+    let mut rig = Rig::mount(cx);
+    attach(&mut rig);
+    assert_converged(&mut rig, &home);
+    let full = rig.cx.update(|_, cx| shown_panes(rig.app.read(cx)));
+    assert_eq!(full, crate::layout::MAX_PANES);
+    rig.focus("a");
+    split(&mut rig);
+    let limit = format!("Maximum pane count reached ({})", crate::layout::MAX_PANES);
+    let deadline = Instant::now() + PATIENCE;
+    while !rig.toasts().contains(&limit) {
+        rig.act(|app, _, cx| app.process_layout_client(cx));
+        assert_eq!(
+            rig.cx.update(|_, cx| shown_panes(rig.app.read(cx))),
+            full,
+            "the refused split never showed a pane"
+        );
+        assert!(Instant::now() < deadline, "no toast named the limit");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_converged(&mut rig, &home);
+    finish(&mut rig, server);
+}
+
+#[gpui::test]
+#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
+fn pin_navigation_waits_for_the_server_and_asks_for_no_ids(cx: &mut TestAppContext) {
+    let home = home();
+    let server = open_alpha(&home);
+    let mut rig = Rig::mount(cx);
+    attach(&mut rig);
+    rig.focus("a");
+    split(&mut rig);
+    assert_converged(&mut rig, &home);
+
+    let a = model_pane(&mut rig, "a");
+    let b = model_pane(&mut rig, "b");
+    assert_eq!(
+        rig.cx.update(|_, cx| model_focus(rig.app.read(cx))),
+        Some(b)
+    );
+    rig.act(|app, window, cx| app.handle_focus_left(&crate::FocusLeft, window, cx));
+    let focused = gesture(
+        &mut rig,
+        |app, window, cx| {
+            app.note_layout_focus(window, cx);
+        },
+        model_focus,
+    );
+    assert_eq!(focused, Some(b), "the model focus waits for the server");
+    pump(&mut rig, "the focus reaching the view", |app| {
+        model_focus(app) == Some(a)
+    });
+    assert_converged(&mut rig, &home);
+    assert_eq!(rig.requests(), ["reattach a", "create b"]);
+
+    let tabs = gesture(
+        &mut rig,
+        |app, window, cx| app.handle_new_tab(&NewTab, window, cx),
+        shown_tabs,
+    );
+    assert_eq!(tabs, 1, "a new tab appears once the server answers");
+    pump(&mut rig, "the new tab", |app| shown_tabs(app) == 2);
+    assert_converged(&mut rig, &home);
+    assert_eq!(rig.requests(), ["create c"]);
+
+    let active = gesture(
+        &mut rig,
+        |app, window, cx| app.handle_next_tab(&NextTab, window, cx),
+        model_active_tab,
+    );
+    assert_eq!(active, Some(1), "a tab activation waits for the server");
+    pump(&mut rig, "the tab activation", |app| {
+        model_active_tab(app) == Some(0)
+    });
+    assert_converged(&mut rig, &home);
+
+    let folder = tempfile::tempdir().expect("a workspace folder");
+    let named = folder
+        .path()
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .expect("a folder name");
+    let shown = gesture(
+        &mut rig,
+        |app, _, cx| app.open_workspace_folders(&[folder.path().to_path_buf()], cx),
+        |app| app.workspaces.len(),
+    );
+    assert_eq!(shown, 1, "a new workspace waits for workspaces_changed");
+    pump(&mut rig, "the new workspace in the sidebar", |app| {
+        app.workspaces.iter().any(|ws| ws.title == named)
+    });
+    assert_converged(&mut rig, &home);
+    assert_eq!(rig.workspaces(), ["alpha".to_string(), format!("*{named}")]);
+
+    let status = server_layout_status(&home);
+    assert_eq!(status["lease_calls"], 0, "{status}");
+    assert_eq!(status["adopt_calls"], 0, "{status}");
+    assert_eq!(status["attached"], json!([]), "{status}");
+    finish(&mut rig, server);
+}
+
+#[gpui::test]
+#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
+fn pin_a_closed_tab_hides_at_once_and_comes_back_when_the_close_never_lands(
+    cx: &mut TestAppContext,
+) {
+    let home = home();
+    let server = open_alpha(&home);
+    let mut rig = Rig::mount(cx);
+    attach(&mut rig);
+    rig.act(|app, window, cx| app.handle_new_tab(&NewTab, window, cx));
+    pump(&mut rig, "the second tab", |app| shown_tabs(app) == 2);
+    assert_converged(&mut rig, &home);
+
+    let tabs = gesture(
+        &mut rig,
+        |app, window, cx| app.handle_close_tab(&CloseTab, window, cx),
+        shown_tabs,
+    );
+    assert_eq!(tabs, 1, "a closed tab disappears before the server answers");
+    assert_converged(&mut rig, &home);
+    assert_eq!(rig.cx.update(|_, cx| shown_tabs(rig.app.read(cx))), 1);
+
+    rig.act(|app, window, cx| app.handle_new_tab(&NewTab, window, cx));
+    pump(&mut rig, "another second tab", |app| shown_tabs(app) == 2);
+    assert_converged(&mut rig, &home);
+    let endpoint = server.endpoint.clone();
+    drop(server);
+    pump(&mut rig, "the window noticing the server left", |app| {
+        !app.layout.sync.is_settled()
+    });
+    let tabs = gesture(
+        &mut rig,
+        |app, window, cx| app.handle_close_tab(&CloseTab, window, cx),
+        shown_tabs,
+    );
+    assert_eq!(tabs, 1, "the tab hides at once even with the server away");
+    let server = Running::open(&home);
+    assert_eq!(server.endpoint, endpoint);
+    pump(&mut rig, "the tab coming back", |app| shown_tabs(app) == 2);
+    assert_converged(&mut rig, &home);
+    finish(&mut rig, server);
+}
+
+#[gpui::test]
+#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
+fn pin_a_divider_drag_sends_one_request_and_the_released_ratio_reaches_the_server(
+    cx: &mut TestAppContext,
+) {
+    let home = home();
+    let server = open_alpha(&home);
+    let mut rig = Rig::mount(cx);
+    attach(&mut rig);
+    rig.focus("a");
+    split(&mut rig);
+    assert_converged(&mut rig, &home);
+
+    let sent = rig
+        .cx
+        .update(|_, cx| rig.app.read(cx).layout.sync.requests_sent());
+    let drag = rig.drag_divider(&[], 0.3, 0.7);
+    rig.act(|app, _, cx| app.process_layout_client(cx));
+    assert_eq!(
+        rig.cx
+            .update(|_, cx| rig.app.read(cx).layout.sync.requests_sent()),
+        sent,
+        "the divider follows the pointer without a request"
+    );
+    rig.release_divider(drag);
+    assert_eq!(
+        rig.cx
+            .update(|_, cx| rig.app.read(cx).layout.sync.requests_sent()),
+        sent + 1,
+        "the release sends one request"
+    );
+    assert_converged(&mut rig, &home);
+    let ratios = ratios_of(&server_view(&home));
+    assert_eq!(ratios.len(), 2);
+    assert!(
+        (ratios[0] - 0.3).abs() < 1e-3 && (ratios[1] - 0.7).abs() < 1e-3,
+        "the server holds the released ratio: {ratios:?}"
+    );
+    assert_eq!(rig.shape(0, 0), "V(0.300 a, 0.700 b)");
+    finish(&mut rig, server);
+}
+
+fn shown_surfaces(app: &PaneFlowApp) -> usize {
+    let state = app.layout.model().state();
+    state
         .workspaces
         .iter()
         .flat_map(|ws| ws.tabs.iter())
         .filter_map(|tab| tab.root.as_ref())
-        .flat_map(paneflow_layout::Node::panes)
-        .flat_map(|pane| pane.surfaces.iter())
-        .filter(|surface| surface.session().is_some())
-        .count();
-    assert_eq!(bound, 2, "the new terminal's session reached the worker");
-
-    let sent = rig.cx.update(|_, cx| rig.app.read(cx).layout.sync.sent());
-    let drag = rig.drag_divider(&[], 0.3, 0.7);
-    rig.act(|app, _, cx| app.adopt_layout(cx));
-    assert_eq!(
-        rig.cx.update(|_, cx| rig.app.read(cx).layout.sync.sent()),
-        sent,
-        "a divider drag in progress sends nothing"
-    );
-    rig.release_divider(drag);
-    assert_eq!(
-        rig.cx.update(|_, cx| rig.app.read(cx).layout.sync.sent()),
-        sent + 1,
-        "the end of a drag sends one op"
-    );
-    assert_converged(&mut rig, &home);
-
-    rig.focus("b");
-    rig.act(|app, window, cx| app.handle_close_pane(&ClosePane, window, cx));
-    assert_eq!(rig.shape(0, 0), "a");
-    assert_converged(&mut rig, &home);
-    assert!(
-        rig.requests()
-            .iter()
-            .all(|request| !request.starts_with("stop")),
-        "an attached window leaves stops to the worker"
-    );
-    finish(&mut rig, worker, &home);
+        .flat_map(Node::panes)
+        .map(|pane| pane.surfaces.len())
+        .sum()
 }
 
 #[gpui::test]
 #[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
-fn pin_a_keyboard_split_in_an_attached_window_is_started_by_the_worker(cx: &mut TestAppContext) {
-    let home = home();
-    let mut rig = Rig::mount(cx);
-    rig.workspace("alpha");
-    assert_eq!(
-        rig.requests(),
-        ["create a"],
-        "a window alone starts its own terminals"
-    );
-    let worker = Running::open(&home);
-    attach(&mut rig);
-    assert_converged(&mut rig, &home);
-
-    rig.focus("a");
-    split(&mut rig);
-    assert_eq!(rig.shape(0, 0), "V(0.500 a, 0.500 b)");
-    assert_eq!(
-        rig.requests(),
-        ["launch b"],
-        "the attached window asks the worker and creates nothing itself"
-    );
-    let pane = rig.pane("b");
-    let (surface, session) = rig
-        .cx
-        .update(|_, cx| {
-            pane.read(cx).active_terminal_opt().map(|view| {
-                let view = view.read(cx);
-                (view.surface_id(), view.terminal.session_id.clone())
-            })
-        })
-        .expect("b holds a terminal");
-    let deadline = Instant::now() + PATIENCE;
-    while worker.created().is_empty() {
-        assert!(Instant::now() < deadline, "the worker never started b");
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    let created = worker.created();
-    assert_eq!(created.len(), 1, "exactly one creator for b");
-    assert_eq!(created[0].session.as_ref(), Some(&session));
-    let variables = &created[0].env;
-    assert_eq!(
-        variables.get("PANEFLOW_SURFACE_ID"),
-        Some(&surface.to_string())
-    );
-    assert_converged(&mut rig, &home);
-    finish(&mut rig, worker, &home);
-}
-
-fn recorded_spawner(home: &Path, child: &str) -> Option<String> {
-    let text = std::fs::read_to_string(paneflow_home::serve_grants_path_in(home)).ok()?;
-    let file: Value = serde_json::from_str(&text).ok()?;
-    file["spawned_by"][child].as_str().map(str::to_string)
-}
-
-#[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
-fn pin_a_split_a_pane_asks_the_attached_window_for_is_recorded_as_spawned_by_that_pane(
+fn pin_a_surface_drop_sends_one_request_and_a_refused_one_keeps_the_server_view(
     cx: &mut TestAppContext,
 ) {
     let home = home();
+    let server = open_alpha(&home);
     let mut rig = Rig::mount(cx);
-    rig.workspace("alpha");
-    let worker = Running::open(&home);
     attach(&mut rig);
+    rig.focus("a");
+    split(&mut rig);
     assert_converged(&mut rig, &home);
-    let parent = rig.session_of("a").to_string();
-    let caller = paneflow_api::Principal::Pane {
-        session: parent.clone(),
-        workspace: None,
-    };
-    let anchor = rig.surface_id("a");
-    let reply = rig.ipc_as(
-        "surface.split",
-        json!({"surface_id": anchor, "direction": "vertical"}),
-        paneflow_api::Gates::CLOSED,
-        &caller,
+    rig.emit("b", crate::pane::PaneEvent::NewTab);
+    pump(&mut rig, "the new surface of b", |app| {
+        shown_surfaces(app) == 3
+    });
+    assert_converged(&mut rig, &home);
+    assert_eq!(rig.shape(0, 0), "V(0.500 a, 0.500 b+c*)");
+
+    let sent = rig
+        .cx
+        .update(|_, cx| rig.app.read(cx).layout.sync.requests_sent());
+    let source = rig.pane_id("b");
+    let surface = rig.drag_surface_id("c");
+    rig.emit(
+        "a",
+        crate::pane::PaneEvent::DropSurfaceMove {
+            source_pane_id: source,
+            surface_id: surface,
+            edge: None,
+        },
     );
-    assert_eq!(reply["result"]["split"], json!(true), "{reply}");
+    assert_eq!(
+        rig.cx
+            .update(|_, cx| rig.app.read(cx).layout.sync.requests_sent()),
+        sent + 1,
+        "a drop is one request"
+    );
     assert_converged(&mut rig, &home);
-    let child = rig.session_of("b").to_string();
+    assert_eq!(rig.shape(0, 0), "V(0.500 a+c*, 0.500 b)");
+
+    while rig.cx.update(|_, cx| shown_surfaces(rig.app.read(cx)))
+        < 1 + crate::pane::MAX_PANE_TABS + 1
+    {
+        let before = rig.cx.update(|_, cx| shown_surfaces(rig.app.read(cx)));
+        rig.emit("b", crate::pane::PaneEvent::NewTab);
+        pump(&mut rig, "another surface of b", |app| {
+            shown_surfaces(app) == before + 1
+        });
+    }
+    assert_converged(&mut rig, &home);
+    rig.toasts();
+    let full = rig.shape(0, 0);
+    let source = rig.pane_id("a");
+    let surface = rig.drag_surface_id("a");
+    rig.emit(
+        "b",
+        crate::pane::PaneEvent::DropSurfaceMove {
+            source_pane_id: source,
+            surface_id: surface,
+            edge: None,
+        },
+    );
+    let refused = "This pane holds the most tabs it can".to_string();
     let deadline = Instant::now() + PATIENCE;
-    while recorded_spawner(&home, &child).as_deref() != Some(parent.as_str()) {
+    while !rig.toasts().contains(&refused) {
+        rig.act(|app, _, cx| app.process_layout_client(cx));
         assert!(
             Instant::now() < deadline,
-            "the worker never recorded a as the spawner of b"
+            "the refused drop showed no toast"
         );
         std::thread::sleep(Duration::from_millis(5));
     }
-    finish(&mut rig, worker, &home);
+    assert_converged(&mut rig, &home);
+    assert_eq!(
+        rig.shape(0, 0),
+        full,
+        "a refused drop leaves the server's view"
+    );
+    finish(&mut rig, server);
 }
 
 #[gpui::test]
 #[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
-fn pin_a_focus_sent_to_the_worker_moves_the_keyboard_focus_of_the_attached_window(
+fn pin_a_workspace_the_server_no_longer_holds_leaves_the_window(cx: &mut TestAppContext) {
+    let home = home();
+    let server = open_alpha(&home);
+    call(&home, "workspace.create", json!({"name": "beta"}));
+    let mut rig = Rig::mount(cx);
+    attach(&mut rig);
+    assert_converged(&mut rig, &home);
+    assert_eq!(rig.workspaces().len(), 2);
+    let beta = rig.cx.update(|_, cx| {
+        rig.app
+            .read(cx)
+            .workspaces
+            .iter()
+            .position(|ws| ws.title == "beta")
+            .expect("beta")
+    });
+    rig.act(|app, _, cx| {
+        let closed = paneflow_ipc_client::host_control::HostControl::connect(
+            &paneflow_home::serve_endpoint_path(&home),
+            "layout-pin-server",
+        )
+        .expect("the server answers")
+        .request("workspace.close", json!({"index": beta}));
+        assert!(closed.is_ok(), "{closed:?}");
+        app.select_workspace_through_model(beta, cx);
+    });
+    pump(&mut rig, "beta leaving the window", |app| {
+        app.workspaces.iter().all(|ws| ws.title != "beta")
+    });
+    assert_converged(&mut rig, &home);
+    assert_eq!(rig.workspaces(), ["*alpha"]);
+    finish(&mut rig, server);
+}
+
+#[gpui::test]
+#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
+fn pin_a_focus_another_client_sends_moves_the_keyboard_focus_of_the_window(
     cx: &mut TestAppContext,
 ) {
     let home = home();
+    let server = open_alpha(&home);
     let mut rig = Rig::mount(cx);
-    rig.workspace("alpha");
+    attach(&mut rig);
     rig.focus("a");
     split(&mut rig);
-    let worker = Running::open(&home);
-    attach(&mut rig);
     assert_converged(&mut rig, &home);
     rig.focus("b");
     assert_eq!(rig.focused().as_deref(), Some("b"));
     let a = rig.surface_id("a");
 
-    let focused: Value = control(&home)
-        .request("surface.focus", json!({"surface_id": a}))
-        .expect("the worker focuses a");
+    let focused = call(&home, "surface.focus", json!({"surface_id": a}));
     assert_eq!(focused["focused"], true, "{focused}");
     let deadline = Instant::now() + PATIENCE;
     while rig.focused().as_deref() != Some("a") {
         rig.act(|app, _, cx| app.process_layout_client(cx));
-        rig.requests();
         assert!(
             Instant::now() < deadline,
             "the window never moved the keyboard focus to a"
@@ -373,86 +729,49 @@ fn pin_a_focus_sent_to_the_worker_moves_the_keyboard_focus_of_the_attached_windo
         std::thread::sleep(Duration::from_millis(5));
     }
     assert_converged(&mut rig, &home);
-    finish(&mut rig, worker, &home);
+    finish(&mut rig, server);
 }
 
 #[gpui::test]
 #[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
-fn pin_a_window_opened_after_a_headless_up_draws_it_and_attaches_the_worker_sessions(
+fn pin_a_workspace_opened_with_no_window_is_drawn_with_the_server_sessions(
     cx: &mut TestAppContext,
 ) {
     let home = home();
-    let worker = Running::open(&home);
+    let server = Running::open(&home);
     let cwd = tempfile::tempdir().expect("a pane directory");
-    let opened: Value = control(&home)
-        .request(
-            "workspace.up",
-            json!({"name": "headless", "panes": [{"cwd": cwd.path()}, {"cwd": cwd.path()}]}),
-        )
-        .expect("the worker opens the workspace with no window");
+    let opened = call(
+        &home,
+        "workspace.up",
+        json!({"name": "headless", "panes": [{"cwd": cwd.path()}, {"cwd": cwd.path()}]}),
+    );
     assert_eq!(opened["panes"], 2, "{opened}");
-    let created: Vec<paneflow_config::schema::SessionId> = worker
+    let mut created: Vec<_> = server
         .created()
         .into_iter()
         .filter_map(|request| request.session)
         .collect();
-    assert_eq!(created.len(), 2, "the worker started both terminals");
-    let revision = worker_view(&home).revision;
-    let deadline = Instant::now() + PATIENCE;
-    while file_revision(&home) != Some(revision) {
-        assert!(
-            Instant::now() < deadline,
-            "the worker never wrote its layout"
-        );
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    let text =
-        std::fs::read_to_string(paneflow_home::session_path_in(&home)).expect("the session file");
-    let state: paneflow_config::schema::SessionState =
-        serde_json::from_str(&text).expect("a session file");
-
-    let view = worker_view(&home);
-    let session_of_surface = |id: u64| {
-        view.state
-            .surface(paneflow_layout::SurfaceId(id))
-            .and_then(|known| known.definition.session.clone())
-            .expect("a bound surface")
-    };
-    let names = vec![
-        (
-            session_of_surface(opened["surface_ids"][0].as_u64().expect("an id")),
-            "a".to_string(),
-        ),
-        (
-            session_of_surface(opened["surface_ids"][1].as_u64().expect("an id")),
-            "b".to_string(),
-        ),
-    ];
-    let mut rig = Rig::mount_restored(cx, &state, names);
+    assert_eq!(created.len(), 2, "the server started both terminals");
+    let mut rig = Rig::mount(cx);
     attach(&mut rig);
     assert_converged(&mut rig, &home);
     assert_eq!(rig.workspaces(), ["*headless"]);
     assert_eq!(rig.shape(0, 0), "V(0.500 a, 0.500 b)");
     let mut drawn = vec![rig.session_of("a"), rig.session_of("b")];
     drawn.sort();
-    let mut expected = created;
-    expected.sort();
-    assert_eq!(drawn, expected, "the window attached the worker's sessions");
-    assert_eq!(
-        worker.created().len(),
-        2,
-        "nobody created a session when the window opened"
-    );
-    finish(&mut rig, worker, &home);
+    created.sort();
+    assert_eq!(drawn, created, "the window attached the server's sessions");
+    assert_eq!(rig.requests(), ["reattach a", "reattach b"]);
+    assert_eq!(server.created().len(), 2, "nobody created another session");
+    finish(&mut rig, server);
 }
 
 #[gpui::test]
 #[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
-fn pin_an_op_from_another_client_is_drawn_by_the_attached_window(cx: &mut TestAppContext) {
+fn pin_an_op_from_another_client_is_drawn_by_the_window(cx: &mut TestAppContext) {
     let home = home();
+    let server = open_alpha(&home);
     let mut rig = Rig::mount(cx);
-    rig.workspace("alpha");
-    let worker = Running::open(&home);
     attach(&mut rig);
     let workspace = window_snapshot(&mut rig).state.workspaces[0].id;
     let op = serde_json::to_value(Op::RenameWorkspace {
@@ -460,9 +779,7 @@ fn pin_an_op_from_another_client_is_drawn_by_the_attached_window(cx: &mut TestAp
         title: "renamed elsewhere".to_string(),
     })
     .expect("the op encodes");
-    let applied: Value = control(&home)
-        .request("layout.apply", json!({"op": op}))
-        .expect("the worker applies the op");
+    let applied = call(&home, "layout.apply", json!({"ops": [op]}));
     assert!(applied["revision"].as_u64().is_some(), "{applied}");
     pump(&mut rig, "the window drawing the foreign op", |app| {
         app.workspaces
@@ -471,20 +788,17 @@ fn pin_an_op_from_another_client_is_drawn_by_the_attached_window(cx: &mut TestAp
     });
     assert_converged(&mut rig, &home);
     assert_eq!(rig.workspaces(), ["*renamed elsewhere"]);
-    finish(&mut rig, worker, &home);
+    finish(&mut rig, server);
 }
 
 #[gpui::test]
 #[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_a_workspace_another_client_opens_is_drawn_with_its_terminal(cx: &mut TestAppContext) {
     let home = home();
+    let server = open_alpha(&home);
     let mut rig = Rig::mount(cx);
-    rig.workspace("alpha");
-    let worker = Running::open(&home);
     attach(&mut rig);
-    let opened: Value = control(&home)
-        .request("workspace.create", json!({"name": "remote"}))
-        .expect("the worker opens the workspace");
+    let opened = call(&home, "workspace.create", json!({"name": "remote"}));
     assert_eq!(opened["panes"], 1, "{opened}");
     pump(&mut rig, "the window drawing the remote workspace", |app| {
         app.workspaces.iter().any(|ws| ws.title == "remote")
@@ -504,7 +818,7 @@ fn pin_a_workspace_another_client_opens_is_drawn_with_its_terminal(cx: &mut Test
     });
     assert_eq!(terminals, [1], "the remote pane shows its terminal");
     assert_converged(&mut rig, &home);
-    finish(&mut rig, worker, &home);
+    finish(&mut rig, server);
 }
 
 #[gpui::test]
@@ -513,38 +827,36 @@ fn pin_every_pane_of_a_workspace_another_client_opens_shares_its_durable_id(
     cx: &mut TestAppContext,
 ) {
     let home = home();
+    let server = open_alpha(&home);
     let mut rig = Rig::mount(cx);
-    rig.workspace("alpha");
-    let worker = Running::open(&home);
     attach(&mut rig);
-    control(&home)
-        .request("workspace.create", json!({"name": "remote"}))
-        .expect("the worker opens the workspace");
+    call(&home, "workspace.create", json!({"name": "remote"}));
     pump(&mut rig, "the window drawing the remote workspace", |app| {
         app.workspaces.iter().any(|ws| ws.title == "remote")
     });
-    rig.act(|app, _, cx| app.adopt_layout(cx));
     assert_converged(&mut rig, &home);
-    let remote_surface = |snapshot: &Snapshot| {
+    let remote = |snapshot: &Snapshot| {
         snapshot
             .state
             .workspaces
             .iter()
             .find(|ws| ws.title == "remote")
-            .and_then(|ws| ws.tabs.first())
-            .and_then(|tab| tab.root.as_ref())
-            .and_then(|root| root.first_pane())
-            .and_then(|pane| pane.surfaces.first())
-            .map(|surface| surface.id.0)
-            .expect("the remote workspace holds a surface")
+            .cloned()
+            .expect("the remote workspace")
     };
-    let anchor = remote_surface(&worker_view(&home));
-    let split: Value = control(&home)
-        .request(
-            "surface.split",
-            json!({"surface_id": anchor, "direction": "vertical"}),
-        )
-        .expect("the worker splits the remote pane");
+    let anchor = remote(&server_view(&home))
+        .tabs
+        .first()
+        .and_then(|tab| tab.root.as_ref())
+        .and_then(Node::first_pane)
+        .and_then(|pane| pane.surfaces.first())
+        .map(|surface| surface.id.0)
+        .expect("the remote workspace holds a surface");
+    let split = call(
+        &home,
+        "surface.split",
+        json!({"surface_id": anchor, "direction": "vertical"}),
+    );
     assert_eq!(split["split"], true, "{split}");
     pump(&mut rig, "the window drawing the split", |app| {
         app.workspaces
@@ -553,36 +865,31 @@ fn pin_every_pane_of_a_workspace_another_client_opens_shares_its_durable_id(
             .is_some_and(|ws| crate::workspace::panes_across(std::slice::from_ref(ws)).len() == 2)
     });
     assert_converged(&mut rig, &home);
-
-    let window_durable = {
-        let app = rig.app.clone();
-        rig.cx.update(|_, cx| {
-            app.read(cx)
-                .workspaces
-                .iter()
-                .find(|ws| ws.title == "remote")
-                .map(|ws| ws.durable_id.clone())
-                .expect("the remote workspace")
-        })
-    };
-    let registered: Vec<Option<paneflow_config::schema::WorkspaceId>> = worker
+    let window_durable = rig.cx.update(|_, cx| {
+        rig.app
+            .read(cx)
+            .workspaces
+            .iter()
+            .find(|ws| ws.title == "remote")
+            .map(|ws| ws.durable_id.clone())
+            .expect("the remote workspace")
+    });
+    let registered: Vec<_> = server
         .created()
         .into_iter()
+        .skip(1)
         .map(|request| request.workspace)
         .collect();
     assert_eq!(
         registered,
         vec![Some(window_durable.clone()), Some(window_durable.clone())],
-        "the host registers both panes under the window's workspace"
+        "the server registers both panes under the workspace the window shows"
     );
-    let model_durable = worker_view(&home)
-        .state
-        .workspaces
-        .iter()
-        .find(|ws| ws.title == "remote")
-        .and_then(|ws| ws.extras.durable_id.clone());
-    assert_eq!(model_durable, Some(window_durable));
-    finish(&mut rig, worker, &home);
+    assert_eq!(
+        remote(&server_view(&home)).extras.durable_id,
+        Some(window_durable)
+    );
+    finish(&mut rig, server);
 }
 
 #[gpui::test]
@@ -594,16 +901,14 @@ fn pin_a_workspace_another_client_opens_in_a_repository_gets_its_git_location(
     let repo = tempfile::tempdir().expect("a repository root");
     crate::git_fixture::committed_repo(repo.path(), &[("README.md", "one\n")]);
     let expected = repo.path().canonicalize().expect("a canonical repository");
+    let server = open_alpha(&home);
     let mut rig = Rig::mount(cx);
-    rig.workspace("alpha");
-    let worker = Running::open(&home);
     attach(&mut rig);
-    control(&home)
-        .request(
-            "workspace.create",
-            json!({"name": "remote", "cwd": repo.path().display().to_string()}),
-        )
-        .expect("the worker opens the workspace");
+    call(
+        &home,
+        "workspace.create",
+        json!({"name": "remote", "cwd": repo.path().display().to_string()}),
+    );
     pump(
         &mut rig,
         "the window probing the remote repository",
@@ -634,28 +939,26 @@ fn pin_a_workspace_another_client_opens_in_a_repository_gets_its_git_location(
         "the window knows the checked out branch"
     );
     assert_converged(&mut rig, &home);
-    finish(&mut rig, worker, &home);
+    finish(&mut rig, server);
 }
 
 #[gpui::test]
 #[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
-fn pin_a_worktree_the_worker_creates_is_listed_by_the_window_and_removed_when_it_closes(
+fn pin_a_worktree_the_server_creates_is_listed_by_the_window_and_removed_when_it_closes(
     cx: &mut TestAppContext,
 ) {
     let home = home();
     let repo_dir = tempfile::tempdir().expect("a repository directory");
     let repo = repo_dir.path().join("repo");
     paneflow_git::fixture::committed_repo(&repo, &[("README.md", "init\n")]);
+    let server = open_alpha(&home);
     let mut rig = Rig::mount(cx);
-    rig.workspace("alpha");
-    let worker = Running::open(&home);
     attach(&mut rig);
-    control(&home)
-        .request(
-            "workspace.up",
-            json!({"name": "remote", "panes": [{"cwd": repo, "worktree": {"branch": "feat/remote"}}]}),
-        )
-        .expect("the worker creates the worktree");
+    call(
+        &home,
+        "workspace.up",
+        json!({"name": "remote", "panes": [{"cwd": repo, "worktree": {"branch": "feat/remote"}}]}),
+    );
     pump(&mut rig, "the window drawing the remote workspace", |app| {
         app.workspaces.iter().any(|ws| ws.title == "remote")
     });
@@ -670,11 +973,10 @@ fn pin_a_worktree_the_worker_creates_is_listed_by_the_window_and_removed_when_it
             .collect()
     });
     let [(owner, path)] = listed.as_slice() else {
-        panic!("the window lists the worker's worktree once: {listed:?}");
+        panic!("the window lists the server's worktree once: {listed:?}");
     };
     assert_eq!(owner, "remote");
     assert!(path.join("README.md").is_file());
-
     let path = path.clone();
     assert_converged(&mut rig, &home);
     rig.act(|app, window, cx| {
@@ -687,24 +989,15 @@ fn pin_a_worktree_the_worker_creates_is_listed_by_the_window_and_removed_when_it
     });
     let deadline = Instant::now() + PATIENCE;
     while path.exists() {
-        if Instant::now() >= deadline {
-            let toasts = rig.toasts();
-            let titles: Vec<String> = rig.cx.update(|_, cx| {
-                let app = rig.app.read(cx);
-                app.workspaces
-                    .iter()
-                    .map(|ws| format!("{} {:?}", ws.title, ws.managed_worktrees))
-                    .collect()
-            });
-            panic!(
-                "closing the workspace never removed its worktree: {toasts:?} {titles:?} {:?}",
-                worker_view(&home).state.workspaces
-            );
-        }
+        assert!(
+            Instant::now() < deadline,
+            "closing the workspace never removed its worktree: {:?}",
+            rig.toasts()
+        );
         rig.act(|app, _, cx| app.process_layout_client(cx));
         std::thread::sleep(Duration::from_millis(5));
     }
-    finish(&mut rig, worker, &home);
+    finish(&mut rig, server);
 }
 
 fn shown_name(rig: &mut Rig<'_>, surface: u64) -> Option<String> {
@@ -718,339 +1011,394 @@ fn shown_name(rig: &mut Rig<'_>, surface: u64) -> Option<String> {
     })
 }
 
-fn model_name(snapshot: &Snapshot, surface: u64) -> Option<String> {
-    snapshot
-        .state
-        .surface(paneflow_layout::SurfaceId(surface))
-        .and_then(|known| known.definition.custom_name.clone())
-}
-
 #[gpui::test]
 #[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_a_surface_another_client_renames_shows_its_name_and_keeps_it_through_a_gesture(
     cx: &mut TestAppContext,
 ) {
     let home = home();
+    let server = open_alpha(&home);
     let mut rig = Rig::mount(cx);
-    rig.workspace("alpha");
-    let worker = Running::open(&home);
     attach(&mut rig);
     let surface = rig.model_surface_ids()[0];
-    let renamed: Value = control(&home)
-        .request(
-            "surface.rename",
-            json!({"surface_id": surface, "name": "tests"}),
-        )
-        .expect("the worker renames the surface");
+    let renamed = call(
+        &home,
+        "surface.rename",
+        json!({"surface_id": surface, "name": "tests"}),
+    );
     assert_eq!(renamed["renamed"], true, "{renamed}");
-    pump(&mut rig, "the window adopting the foreign rename", |app| {
+    pump(&mut rig, "the window drawing the foreign rename", |app| {
         app.layout
             .model()
             .state()
             .surface(paneflow_layout::SurfaceId(surface))
             .is_some_and(|known| known.definition.custom_name.as_deref() == Some("tests"))
     });
-    assert_eq!(
-        shown_name(&mut rig, surface).as_deref(),
-        Some("tests"),
-        "the window shows the name another client gave"
-    );
+    assert_eq!(shown_name(&mut rig, surface).as_deref(), Some("tests"));
+    rig.focus("a");
     split(&mut rig);
     assert_converged(&mut rig, &home);
     assert_eq!(shown_name(&mut rig, surface).as_deref(), Some("tests"));
     assert_eq!(
-        model_name(&worker_view(&home), surface).as_deref(),
+        server_view(&home)
+            .state
+            .surface(paneflow_layout::SurfaceId(surface))
+            .and_then(|known| known.definition.custom_name.clone())
+            .as_deref(),
         Some("tests"),
         "a gesture in the window keeps the name another client gave"
     );
-    finish(&mut rig, worker, &home);
+    finish(&mut rig, server);
 }
 
 #[gpui::test]
 #[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
-fn pin_a_split_the_worker_refuses_shows_the_split_toast_and_adopts_the_worker_view(
+fn pin_a_restarted_server_is_drawn_again_and_every_surface_state_is_read_once(
     cx: &mut TestAppContext,
 ) {
     let home = home();
+    let server = open_alpha(&home);
     let mut rig = Rig::mount(cx);
-    rig.workspace("alpha");
+    attach(&mut rig);
     rig.focus("a");
     split(&mut rig);
-    let worker = Running::open(&home);
-    attach(&mut rig);
-    let pane = rig.pane("b");
-    let b = rig
+    assert_converged(&mut rig, &home);
+    let reads = rig
         .cx
-        .update(|_, cx| rig.app.read(cx).layout_pane_id(&pane))
-        .expect("b has a model id")
-        .0;
-    let op = serde_json::to_value(Op::ClosePane {
-        pane: paneflow_layout::PaneId(b),
-        keep_undo: true,
-    })
-    .expect("the op encodes");
-    rig.focus("b");
-    pump(&mut rig, "the window settling before the race", settled);
-    rig.act(|app, window, cx| {
-        control(&home)
-            .request("layout.apply", json!({"op": op}))
-            .expect("the worker closes b");
-        app.handle_split_v(&SplitVertically, window, cx);
+        .update(|_, cx| rig.app.read(cx).host_agents.state_reads);
+    drop(server);
+    pump(&mut rig, "the window noticing the server left", |app| {
+        !app.layout.sync.is_settled()
     });
-    pump(&mut rig, "the refusal reaching the window", |app| {
-        app.toast
-            .iter()
-            .chain(app.toast_queue.iter())
-            .any(|toast| toast.message == "That pane no longer exists")
-    });
+    let server = Running::open(&home);
     assert_converged(&mut rig, &home);
-    assert_eq!(rig.shape(0, 0), "a");
-    finish(&mut rig, worker, &home);
-}
-
-#[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
-fn pin_the_window_keeps_every_gesture_while_the_worker_is_replaced_and_converges(
-    cx: &mut TestAppContext,
-) {
-    let home = home();
-    let mut rig = Rig::mount(cx);
-    rig.workspace("alpha");
-    let worker = Running::open(&home);
-    attach(&mut rig);
-    rig.focus("a");
-    split(&mut rig);
-    assert_converged(&mut rig, &home);
-
-    worker.stop();
-    pump(&mut rig, "the window noticing the worker left", |app| {
-        !app.layout_is_attached()
-    });
-    rig.focus("b");
-    split(&mut rig);
-    assert_eq!(rig.shape(0, 0), "V(0.500 a, 0.250 b, 0.250 c)");
-    rig.act(|app, window, cx| app.handle_close_pane(&ClosePane, window, cx));
-    assert_eq!(rig.shape(0, 0), "V(0.625 a, 0.375 b)");
-    assert_eq!(rig.focused().as_deref(), Some("b"));
-    let revision = rig.revision();
-    rig.act(|app, _, cx| app.save_session(cx));
-    pump(&mut rig, "the fallback write", |_| {
-        file_revision(&home) == Some(revision)
-    });
-    let successor = Running::open(&home);
-    assert_converged(&mut rig, &home);
-    assert!(
-        rig.toasts().is_empty(),
-        "a window whose model is newest adopts without a refresh toast: {:?}",
-        rig.toasts()
-    );
-    finish(&mut rig, successor, &home);
-}
-
-#[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
-fn pin_a_reconnect_the_worker_refuses_refreshes_the_layout_with_one_toast(cx: &mut TestAppContext) {
-    let home = home();
-    let mut rig = Rig::mount(cx);
-    rig.workspace("alpha");
-    let worker = Running::open(&home);
-    attach(&mut rig);
-    let workspace = window_snapshot(&mut rig).state.workspaces[0].id;
-    worker.stop();
-    pump(&mut rig, "the window noticing the worker left", |app| {
-        !app.layout_is_attached()
-    });
-    let successor = Running::open(&home);
-    wait_for_the_window(&home);
-    for title in ["first", "second"] {
-        let op = serde_json::to_value(Op::RenameWorkspace {
-            workspace,
-            title: title.to_string(),
-        })
-        .expect("the op encodes");
-        control(&home)
-            .request("layout.apply", json!({"op": op}))
-            .expect("the successor applies the op");
-    }
-    pump(&mut rig, "the refused adopt reaching the window", |app| {
-        app.workspaces
-            .first()
-            .is_some_and(|ws| ws.title == "second")
-    });
-    assert_converged(&mut rig, &home);
-    let refreshed = rig
-        .toasts()
-        .into_iter()
-        .filter(|toast| toast == crate::app::layout_bridge::sync::LAYOUT_REFRESHED)
-        .count();
-    assert_eq!(refreshed, 1, "{:?}", rig.toasts());
-    finish(&mut rig, successor, &home);
-}
-
-fn wait_for_the_window(home: &Path) {
-    let deadline = Instant::now() + PATIENCE;
-    loop {
-        let status: Value = control(home)
-            .request("worker.status", json!({}))
-            .expect("worker.status answers");
-        if status["layout"]["attached"]
-            .as_array()
-            .is_some_and(|attached| !attached.is_empty())
-        {
-            return;
-        }
-        assert!(Instant::now() < deadline, "the window never attached");
-        std::thread::sleep(Duration::from_millis(5));
-    }
-}
-
-#[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
-fn pin_a_lease_used_up_while_the_worker_is_away_refuses_a_split_with_its_toast(
-    cx: &mut TestAppContext,
-) {
-    let home = home();
-    let mut rig = Rig::mount(cx);
-    rig.workspace("alpha");
-    let worker = Running::open(&home);
-    attach(&mut rig);
-    worker.stop();
-    pump(&mut rig, "the window noticing the worker left", |app| {
-        !app.layout_is_attached()
-    });
-    let ids = rig.cx.update(|_, cx| rig.app.read(cx).layout.model().ids());
-    while ids.remaining().is_some_and(|left| left > 0) {
-        ids.allocate();
-    }
-    rig.focus("a");
-    let before = rig.shape(0, 0);
-    split(&mut rig);
-    assert_eq!(rig.shape(0, 0), before, "nothing was created");
+    assert_eq!(rig.shape(0, 0), "V(0.500 a, 0.500 b)");
     assert_eq!(
-        rig.toasts(),
-        [format!(
-            "Maximum pane count reached ({})",
-            crate::layout::MAX_PANES
-        )]
+        rig.cx
+            .update(|_, cx| rig.app.read(cx).host_agents.state_reads),
+        reads + 1,
+        "a resumed window reads every surface's state once"
     );
-    finish(&mut rig, Running(None, Created::default()), &home);
+    finish(&mut rig, server);
 }
 
-fn worker_sessions(home: &Path) -> Vec<Option<paneflow_config::schema::SessionId>> {
-    worker_view(home)
-        .state
-        .workspaces
-        .iter()
-        .flat_map(|ws| ws.tabs.iter())
-        .filter_map(|tab| tab.root.as_ref())
-        .flat_map(paneflow_layout::Node::panes)
-        .flat_map(|pane| pane.surfaces.iter())
-        .map(|surface| surface.definition.session.clone())
-        .collect()
+fn written_panes(path: &Path) -> Option<usize> {
+    fn count(node: &paneflow_config::schema::LayoutNode) -> usize {
+        match node {
+            paneflow_config::schema::LayoutNode::Pane { .. } => 1,
+            paneflow_config::schema::LayoutNode::Split { children, .. } => {
+                children.iter().map(count).sum()
+            }
+        }
+    }
+    let text = std::fs::read_to_string(path).ok()?;
+    let state: paneflow_config::schema::SessionState = serde_json::from_str(&text).ok()?;
+    Some(
+        state
+            .workspaces
+            .iter()
+            .flat_map(|ws| ws.tabs.iter())
+            .filter_map(|tab| tab.layout.as_ref())
+            .map(count)
+            .sum(),
+    )
 }
 
 #[gpui::test]
 #[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
-fn pin_stopping_everything_keeps_the_worker_layout_with_its_panes_and_no_session(
-    cx: &mut TestAppContext,
-) {
+fn pin_only_the_server_writes_the_session_file_even_from_another_home(cx: &mut TestAppContext) {
     let home = home();
+    let elsewhere = tempfile::tempdir().expect("the server's own home");
+    let server = Running::open_at(elsewhere.path(), &home);
+    call(
+        elsewhere.path(),
+        "workspace.create",
+        json!({"name": "alpha"}),
+    );
     let mut rig = Rig::mount(cx);
-    rig.workspace("alpha");
+    attach(&mut rig);
     rig.focus("a");
     split(&mut rig);
-    let worker = Running::open(&home);
+    assert_converged(&mut rig, elsewhere.path());
+    rig.act(|app, _, cx| app.save_session(cx));
+    let deadline = Instant::now() + PATIENCE;
+    while crate::app::session::session_writes_in_flight() > 0
+        || written_panes(&paneflow_home::session_path_in(elsewhere.path())) != Some(2)
+    {
+        assert!(
+            Instant::now() < deadline,
+            "the server never wrote the split"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        !paneflow_home::session_path_in(&home).exists(),
+        "the window's own home holds no session.json"
+    );
+    finish(&mut rig, server);
+}
+
+#[gpui::test]
+#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
+fn pin_stopping_everything_keeps_the_layout_with_its_panes_and_no_session(cx: &mut TestAppContext) {
+    let home = home();
+    let server = open_alpha(&home);
+    let mut rig = Rig::mount(cx);
     attach(&mut rig);
+    rig.focus("a");
+    split(&mut rig);
     assert_converged(&mut rig, &home);
-    assert_eq!(worker_sessions(&home).len(), 2);
     let quit = std::rc::Rc::new(std::cell::Cell::new(false));
     let done = quit.clone();
     rig.act(|app, _, cx| app.save_stopped_session_before_exit(cx, move |_, _| done.set(true)));
     pump(&mut rig, "the stopping quit", |_| quit.get());
-    assert_eq!(
-        worker_sessions(&home),
-        vec![None, None],
-        "the worker keeps both panes and forgets their sessions"
-    );
-    let revision = worker_view(&home).revision;
+    let sessions = |home: &Path| -> Vec<Option<paneflow_config::schema::SessionId>> {
+        server_view(home)
+            .state
+            .workspaces
+            .iter()
+            .flat_map(|ws| ws.tabs.iter())
+            .filter_map(|tab| tab.root.as_ref())
+            .flat_map(Node::panes)
+            .flat_map(|pane| pane.surfaces.iter())
+            .map(|surface| surface.definition.session.clone())
+            .collect()
+    };
     let deadline = Instant::now() + PATIENCE;
-    while file_revision(&home) != Some(revision) {
+    while sessions(&home) != vec![None, None] {
         assert!(
             Instant::now() < deadline,
-            "the worker never wrote the stopped layout"
+            "the server never forgot the sessions: {:?}",
+            sessions(&home)
         );
         std::thread::sleep(Duration::from_millis(10));
     }
-    let text =
-        std::fs::read_to_string(paneflow_home::session_path_in(&home)).expect("the session file");
-    let state: paneflow_config::schema::SessionState =
-        serde_json::from_str(&text).expect("a session file");
-    fn walk<'a>(
-        node: &'a paneflow_config::schema::LayoutNode,
-        found: &mut Vec<&'a paneflow_config::schema::SurfaceDefinition>,
-    ) {
-        match node {
-            paneflow_config::schema::LayoutNode::Pane { surfaces } => found.extend(surfaces),
-            paneflow_config::schema::LayoutNode::Split { children, .. } => {
-                for child in children {
-                    walk(child, found);
-                }
-            }
-        }
+    let deadline = Instant::now() + PATIENCE;
+    while written_panes(&paneflow_home::session_path_in(&home)) != Some(2) {
+        assert!(
+            Instant::now() < deadline,
+            "the server never wrote the stopped layout"
+        );
+        std::thread::sleep(Duration::from_millis(10));
     }
-    let mut written = Vec::new();
-    for layout in state
-        .workspaces
-        .iter()
-        .flat_map(|ws| ws.tabs.iter())
-        .filter_map(|tab| tab.layout.as_ref())
-    {
-        walk(layout, &mut written);
-    }
-    assert_eq!(written.len(), 2, "the file keeps both panes");
-    assert!(
-        written.iter().all(|surface| surface.session.is_none()),
-        "the next start opens a fresh shell per pane"
-    );
-    finish(&mut rig, worker, &home);
+    finish(&mut rig, server);
 }
 
 #[gpui::test]
 #[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
-fn pin_quitting_leaves_the_last_model_on_disk_whoever_writes_it(cx: &mut TestAppContext) {
+fn pin_an_ended_session_no_surface_holds_is_forgotten_once_the_window_attaches(
+    cx: &mut TestAppContext,
+) {
     let home = home();
+    let server = open_alpha(&home);
+    let host = Arc::clone(server.host.as_ref().expect("the host part"));
+    let (shell, args) = if cfg!(windows) {
+        ("cmd.exe", vec!["/c".to_string(), "exit".to_string()])
+    } else {
+        ("/bin/sh", vec!["-c".to_string(), "exit 0".to_string()])
+    };
+    let ended = host
+        .create(paneflow_host::CreateSession {
+            shell: Some(shell.to_string()),
+            args,
+            ..paneflow_host::CreateSession::default()
+        })
+        .expect("a session no surface holds")
+        .manifest
+        .session;
+    let listed = |host: &paneflow_host::SessionHost| {
+        host.list(None)
+            .into_iter()
+            .find(|row| row.manifest.session == ended)
+    };
+    let deadline = Instant::now() + PATIENCE;
+    while listed(&host).is_none_or(|row| row.live) {
+        assert!(Instant::now() < deadline, "the program never ended");
+        std::thread::sleep(Duration::from_millis(10));
+    }
     let mut rig = Rig::mount(cx);
-    rig.workspace("alpha");
-    let worker = Running::open(&home);
+    attach(&mut rig);
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        rig.act(|app, _, cx| app.process_layout_client(cx));
+        rig.cx.run_until_parked();
+        if listed(&host).is_none() {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the window never forgot the ended session no surface holds"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    finish(&mut rig, server);
+}
+
+#[gpui::test]
+#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
+fn pin_undo_close_pane_asks_the_server_whose_history_the_window_does_not_hold(
+    cx: &mut TestAppContext,
+) {
+    let home = home();
+    let server = open_alpha(&home);
+    let mut rig = Rig::mount(cx);
     attach(&mut rig);
     rig.focus("a");
     split(&mut rig);
-    let attached_revision = rig.revision();
-    let quit = std::rc::Rc::new(std::cell::Cell::new(false));
-    let done = quit.clone();
-    rig.act(|app, _, cx| app.save_session_before_exit(cx, move |_, _| done.set(true)));
-    pump(&mut rig, "the attached quit", |_| quit.get());
-    assert!(
-        worker_sessions(&home).iter().all(Option::is_some),
-        "quitting keeps every terminal bound in the worker's layout"
+    assert_converged(&mut rig, &home);
+    assert_eq!(rig.shape(0, 0), "V(0.500 a, 0.500 b)");
+    let host = Arc::clone(server.host.as_ref().expect("the host part"));
+    let (shell, args) = if cfg!(windows) {
+        ("cmd.exe", vec!["/k".to_string()])
+    } else {
+        ("/bin/sh", vec!["-c".to_string(), "sleep 600".to_string()])
+    };
+    let running = host
+        .create(paneflow_host::CreateSession {
+            shell: Some(shell.to_string()),
+            args,
+            ..paneflow_host::CreateSession::default()
+        })
+        .expect("a running program")
+        .manifest
+        .session;
+    let pane = model_pane(&mut rig, "b");
+    let surface = server_view(&home)
+        .state
+        .pane(paneflow_layout::PaneId(pane))
+        .expect("the server holds the pane")
+        .surfaces[0]
+        .id
+        .0;
+    call(
+        &home,
+        "layout.apply",
+        json!({"ops": [
+            {"op": "unbind_session", "surface": surface},
+            {"op": "bind_session", "surface": surface, "session": running},
+        ]}),
     );
-    worker.stop();
-    assert_eq!(
-        file_revision(&home),
-        Some(attached_revision),
-        "the worker flushed the window's last model when it stopped"
-    );
-    pump(&mut rig, "the window noticing the worker left", |app| {
-        !app.layout_is_attached()
-    });
+    assert_converged(&mut rig, &home);
+    rig.focus("b");
     rig.act(|app, window, cx| app.handle_close_pane(&ClosePane, window, cx));
-    let away_revision = rig.revision();
-    let quit = std::rc::Rc::new(std::cell::Cell::new(false));
-    let done = quit.clone();
-    rig.act(|app, _, cx| app.save_session_before_exit(cx, move |_, _| done.set(true)));
-    pump(&mut rig, "the quit while the worker is away", |_| {
-        quit.get()
+    pump(&mut rig, "the close", |app| shown_panes(app) == 1);
+    assert_converged(&mut rig, &home);
+    let sent = rig
+        .cx
+        .update(|_, cx| rig.app.read(cx).layout.sync.requests_sent());
+    rig.act(|app, window, cx| app.handle_undo_close_pane(&UndoClosePane, window, cx));
+    assert_eq!(
+        rig.cx
+            .update(|_, cx| rig.app.read(cx).layout.sync.requests_sent()),
+        sent + 1,
+        "an undo is one layout.apply to the server that holds the closed pane"
+    );
+    pump(&mut rig, "the undone close", |app| shown_panes(app) == 2);
+    assert_converged(&mut rig, &home);
+    finish(&mut rig, server);
+}
+
+#[gpui::test]
+#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
+fn pin_a_tab_moved_to_another_workspace_keeps_its_detached_pane_when_the_source_view_lands_first(
+    cx: &mut TestAppContext,
+) {
+    let home = home();
+    let server = open_alpha(&home);
+    let mut rig = Rig::mount(cx);
+    attach(&mut rig);
+    rig.act(|app, window, cx| app.handle_new_tab(&NewTab, window, cx));
+    pump(&mut rig, "the second tab", |app| shown_tabs(app) == 2);
+    call(&home, "workspace.create", json!({"name": "beta"}));
+    pump(&mut rig, "the beta workspace", |app| {
+        app.workspaces.len() == 2
     });
-    assert_eq!(file_revision(&home), Some(away_revision));
-    finish(&mut rig, Running(None, Created::default()), &home);
+    assert_converged(&mut rig, &home);
+    let state = window_snapshot(&mut rig).state;
+    let alpha = state
+        .workspaces
+        .iter()
+        .find(|ws| ws.title == "alpha")
+        .expect("the alpha workspace");
+    let beta = state
+        .workspaces
+        .iter()
+        .find(|ws| ws.title == "beta")
+        .expect("the beta workspace")
+        .id;
+    let moved = &alpha.tabs[1];
+    let model_pane = moved
+        .root
+        .as_ref()
+        .expect("the moved tab holds a pane")
+        .panes()[0]
+        .id;
+    let alpha = alpha.id;
+    let tab = moved.id;
+    let pane = rig
+        .cx
+        .update(|_, cx| rig.app.read(cx).layout.pane(model_pane))
+        .expect("the window shows the pane");
+    rig.act(|app, window, cx| app.toggle_detached_pane(pane.clone(), window, cx));
+    pump(&mut rig, "the detach reaching the server", settled);
+    let terminals_before: Vec<gpui::EntityId> = rig.cx.update(|_, cx| {
+        pane.read(cx)
+            .terminals()
+            .map(gpui::Entity::entity_id)
+            .collect()
+    });
+    assert!(rig.cx.update(|_, cx| pane.read(cx).is_detached()));
+    call(
+        &home,
+        "layout.apply",
+        json!({"ops": [{"op": "move_tab", "tab": tab.0, "workspace": beta.0, "index": null}]}),
+    );
+    let viewed = |workspace: u64| {
+        let view = call(&home, "workspace.view", json!({"workspace_id": workspace}));
+        crate::app::layout_bridge::client::Incoming::Viewed(Box::new(
+            serde_json::from_value(view).expect("a workspace view"),
+        ))
+    };
+    let source = viewed(alpha.0);
+    let destination = viewed(beta.0);
+    rig.act(|app, _, cx| app.handle_layout_incoming(source, cx));
+    rig.act(|app, _, cx| app.handle_layout_incoming(destination, cx));
+    assert_converged(&mut rig, &home);
+    let app = rig.app.clone();
+    let (shown, detached, terminals_after, saved) = rig.cx.update(|_, cx| {
+        let shown = app
+            .read(cx)
+            .layout
+            .pane(model_pane)
+            .expect("the window still shows the moved pane");
+        (
+            shown == pane,
+            shown.read(cx).is_detached(),
+            shown
+                .read(cx)
+                .terminals()
+                .map(gpui::Entity::entity_id)
+                .collect::<Vec<_>>(),
+            app.read(cx)
+                .serialize_detached_panes(cx)
+                .iter()
+                .filter_map(|placed| placed.pane)
+                .collect::<Vec<_>>(),
+        )
+    });
+    assert!(
+        shown,
+        "the window shows the moved pane it held before the move"
+    );
+    assert!(detached, "the moved pane still shows in its own window");
+    assert_eq!(
+        terminals_after, terminals_before,
+        "the moved pane keeps its terminals"
+    );
+    assert_eq!(
+        saved,
+        [model_pane.0],
+        "the window placement saved for a restart names the moved pane"
+    );
+    finish(&mut rig, server);
 }

@@ -42,6 +42,7 @@ pub mod sweep;
 pub mod typing;
 pub mod usage;
 pub mod worker;
+pub mod workspace_views;
 mod worktrees;
 
 pub use bootstrap::{DRAIN_WAIT, ensure_worker_running, stop_worker};

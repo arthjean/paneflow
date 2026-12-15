@@ -122,6 +122,10 @@ impl PaneFlowApp {
         if let Some(ws) = self.workspaces.get_mut(ws_idx) {
             ws.sidebar_expanded = true;
         }
+        if self.layout.sync.is_live() {
+            cx.notify();
+            return true;
+        }
         let tab_idx = self.workspaces[ws_idx].active_tab_idx();
         self.focus_workspace_tab(ws_idx, tab_idx, window, cx);
         cx.notify();

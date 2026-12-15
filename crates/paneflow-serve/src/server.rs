@@ -238,6 +238,13 @@ impl Worker {
         let frame = self.lock_usage().take_changed_frame();
         if let Some(frame) = frame {
             self.bus.broadcast(&frame);
+            let mut data = serde_json::Map::new();
+            data.insert("usage".to_string(), frame["usage"].clone());
+            self.events.append_all([(
+                paneflow_api::methods::events::USAGE_CHANGED.to_string(),
+                paneflow_api::methods::events::EventIds::default(),
+                data,
+            )]);
         }
     }
 
@@ -475,6 +482,7 @@ impl Worker {
     }
 
     pub fn absorb_state_events(&self) {
+        let bindings = self.layout.session_bindings();
         let mut state = self.lock_state();
         let events = state.drain_events();
         if events.is_empty() {
@@ -485,16 +493,25 @@ impl Worker {
                 self.prompts.cancel_asked_by(&event.session.to_string());
             }
         }
-        self.events.append_all(events.into_iter().map(|event| {
-            (
-                event.kind.to_string(),
-                paneflow_api::methods::events::EventIds {
-                    session: Some(event.session.to_string()),
-                    ..Default::default()
-                },
-                event.data,
-            )
-        }));
+        self.events
+            .append_all(
+                crate::state::newest_of_each_kind(events)
+                    .into_iter()
+                    .map(|event| {
+                        let session = event.session.to_string();
+                        let bound = bindings.get(&session).copied();
+                        (
+                            event.kind.to_string(),
+                            paneflow_api::methods::events::EventIds {
+                                workspace_id: bound.map(|(workspace, _)| workspace),
+                                surface_id: bound.map(|(_, surface)| surface),
+                                session: Some(session),
+                                ..Default::default()
+                            },
+                            event.data,
+                        )
+                    }),
+            );
         drop(state);
     }
 
@@ -594,7 +611,7 @@ impl Worker {
 
     pub fn publish(&self, projection: &crate::state::Projection, source: &Value) {
         let session = &projection.session;
-        self.bus.broadcast(&json!({
+        let frame = json!({
             "type": "event",
             "session": session["session"],
             "title": session["title"],
@@ -621,7 +638,22 @@ impl Worker {
                 .notification
                 .as_ref()
                 .map(crate::notifications::Notification::to_value),
-        }));
+        });
+        self.bus.broadcast(&frame);
+        let session = frame["session"].as_str().map(str::to_string);
+        let bound = session
+            .as_ref()
+            .and_then(|session| self.layout.session_bindings().get(session).copied());
+        self.events.append_all([(
+            paneflow_api::methods::events::AGENT_PROJECTION.to_string(),
+            paneflow_api::methods::events::EventIds {
+                workspace_id: bound.map(|(workspace, _)| workspace),
+                surface_id: bound.map(|(_, surface)| surface),
+                session,
+                ..Default::default()
+            },
+            frame.as_object().cloned().unwrap_or_default(),
+        )]);
     }
 }
 
@@ -1029,11 +1061,38 @@ pub(crate) fn register_methods(builder: RegistryBuilder) -> RegistryBuilder {
             worker.layout.lease(call.connection).and_then(to_value)
         })
         .ready::<layout::Apply>(|worker, call| {
+            if let Some(ops) = call.params.ops {
+                if call.params.op.is_some() || call.params.ids_from.is_some() {
+                    return Err(ServeError::invalid_params(
+                        "ops is exclusive with op and ids_from",
+                    ));
+                }
+                let outcome = worker.layout.apply_batch(
+                    ops.into_iter()
+                        .map(|op| serde_json::Value::Object(op.0))
+                        .collect(),
+                    crate::state::now_ms(),
+                    call.authority.may_spawn(),
+                )?;
+                worker.append_layout_events(outcome.events.clone());
+                if let Some(error) = outcome.launch_error {
+                    return Err(error);
+                }
+                return to_value(paneflow_api::methods::layout::AppliedOp {
+                    revision: worker.layout.revision(),
+                    events: outcome.events,
+                    revisions: Some(outcome.revisions),
+                    ids: Some(outcome.ids),
+                });
+            }
             let spawner = crate::structural::window_spawner(
                 call.params.spawned_by,
                 &call.authority.principal,
             )?;
-            let op = serde_json::Value::Object(call.params.op.0);
+            let Some(op) = call.params.op else {
+                return Err(ServeError::invalid_params("layout.apply needs op or ops"));
+            };
+            let op = serde_json::Value::Object(op.0);
             let created = match spawner {
                 Some(_) => crate::structural::created_ids(&op),
                 None => Vec::new(),
@@ -1056,6 +1115,21 @@ pub(crate) fn register_methods(builder: RegistryBuilder) -> RegistryBuilder {
                 None => to_value(outcome.applied),
             }
         })
+        .ready::<workspace::View>(|worker, call| {
+            let (view, events) = worker.layout.workspace_view(call.params.workspace_id);
+            worker.append_layout_events(events);
+            match view {
+                Some(view) => to_value(view),
+                None => Err(ServeError {
+                    code: paneflow_host::worker_lane::ERR_NOT_FOUND,
+                    message: format!(
+                        "workspace {} is not in the server's layout",
+                        call.params.workspace_id
+                    ),
+                    data: Some(json!({"reason": "not_found"})),
+                }),
+            }
+        })
         .asynchronous::<surface::Split>(crate::structural::surface_split)
         .ready::<surface::Rename>(crate::structural::surface_rename)
         .ready::<surface::Focus>(crate::structural::surface_focus)
@@ -1074,7 +1148,8 @@ pub(crate) fn register_methods(builder: RegistryBuilder) -> RegistryBuilder {
             to_value(launched)
         })
         .ready::<layout::Sweep>(|worker, call| {
-            to_value(worker.layout.sweep(call.connection, call.params)?)
+            let window = call.authority.principal == paneflow_api::Principal::Window;
+            to_value(worker.layout.sweep(call.connection, window, call.params)?)
         })
         .ready::<layout::Adopt>(|worker, call| {
             let (adopted, events) =

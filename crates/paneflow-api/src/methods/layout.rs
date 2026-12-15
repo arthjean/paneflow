@@ -11,7 +11,6 @@ use crate::descriptor::{Audience, Gate, Owner, Reply};
 const WORKER: Owner = Owner::Worker;
 
 pub const ERR_LAYOUT_REFUSED: i64 = -32070;
-pub const WINDOW_OWNS_LAYOUT: &str = "window_owns_layout";
 pub const NOT_ATTACHED: &str = "not_attached";
 pub const LAUNCH_FAILED: &str = "launch_failed";
 pub const HOST_UNREACHABLE: &str = "host_unreachable";
@@ -104,7 +103,14 @@ pub struct Lease {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ApplyParams {
-    pub op: LayoutOp,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "One op, applied with ids the client leased; exclusive with ops")]
+    pub op: Option<LayoutOp>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Ops applied in order, all or none. The server assigns every new id: name each element an op creates with its own placeholder id of 2^52 or more, which later ops of the request may name, and read the ids the server gave in the answer's ids"
+    )]
+    pub ops: Option<Vec<LayoutOp>>,
     #[schemars(
         description = "The client's next id when it applied the op; ids the op allocates are taken from the client's leases from here"
     )]
@@ -120,6 +126,14 @@ pub struct ApplyParams {
 pub struct AppliedOp {
     pub revision: u64,
     pub events: Vec<PublishedEvent>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "For ops: the view revision of each workspace the request touched, by workspace id"
+    )]
+    pub revisions: Option<std::collections::BTreeMap<String, u64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "For ops: the id the server gave each placeholder, by placeholder")]
+    pub ids: Option<std::collections::BTreeMap<String, u64>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -262,7 +276,7 @@ method! {
 method! {
     Apply {
         name: "layout.apply",
-        summary: "Apply one layout op to the worker's model and return the new revision and its events. A refused op fails with -32070 and data {reason}: not_found, zoomed, pane_limit, tab_limit, surface_limit, ids_exhausted, invalid, or window_owns_layout while a window of an earlier build owns the layout.",
+        summary: "Apply layout ops to the server's model in order, all or none, and return the view revision of each workspace they touched and the ids the server gave the elements they created. A refused op fails not_found when it names an id that no longer exists, and otherwise refused with data {reason}: zoomed, pane_limit, tab_limit, surface_limit, ids_exhausted or invalid.",
         owner: WORKER,
         fallback: NO_FALLBACK,
         gate: Gate::OrchestrationWhenSpawning,
@@ -271,7 +285,7 @@ method! {
         ordered: true,
         params: ApplyParams,
         result: AppliedOp,
-        examples: [({"op": {"op": "focus_pane", "pane": 5}} => {"revision": 13, "events": [{"type": "pane.focused", "workspace_id": 1, "tab_id": 2, "pane_id": 5, "data": {}}, {"type": "layout.changed", "workspace_id": 1, "tab_id": 2, "data": {"revision": 13}}]})],
+        examples: [({"ops": [{"op": "focus_pane", "pane": 5}]} => {"revision": 13, "events": [{"type": "pane.focused", "workspace_id": 1, "tab_id": 2, "pane_id": 5, "data": {}}, {"type": "layout.changed", "workspace_id": 1, "tab_id": 2, "data": {"revision": 13}}], "revisions": {"1": 42}, "ids": {}})],
     }
 }
 

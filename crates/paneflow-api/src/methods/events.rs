@@ -63,14 +63,26 @@ pub const LAYOUT_EVENT_TYPES: &[&str] = &[
     "layout.resync",
 ];
 
+pub const WORKSPACE_VIEW_CHANGED: &str = "workspace_view_changed";
+pub const WORKSPACES_CHANGED: &str = "workspaces_changed";
+
+pub fn is_structural_event_type(kind: &str) -> bool {
+    is_layout_event_type(kind) || kind == WORKSPACE_VIEW_CHANGED || kind == WORKSPACES_CHANGED
+}
+
 pub const TERMINAL_EVENT_TYPES: &[&str] = &[
     "terminal.cwd_changed",
     "terminal.title_changed",
     "terminal.bell",
     "terminal.exited",
+    "terminal.foreground_changed",
+    "terminal.program_status_changed",
+    "terminal.resume_record_changed",
 ];
 
-pub const AGENT_EVENT_TYPES: &[&str] = &["agent.state_changed"];
+pub const AGENT_PROJECTION: &str = "agent.projection";
+pub const USAGE_CHANGED: &str = "usage.changed";
+pub const AGENT_EVENT_TYPES: &[&str] = &["agent.state_changed", AGENT_PROJECTION];
 
 pub fn is_layout_event_type(kind: &str) -> bool {
     LAYOUT_EVENT_TYPES.contains(&kind)

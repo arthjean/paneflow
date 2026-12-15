@@ -5,7 +5,6 @@ use std::time::Duration;
 use gpui::Context;
 use paneflow_config::schema::SessionId;
 use paneflow_ipc_client::agent::AgentState;
-use paneflow_ipc_client::host_control::METHOD_AGENT_FOLLOW;
 use serde_json::{Value, json};
 
 use crate::PaneFlowApp;
@@ -14,7 +13,6 @@ use crate::ai_types::{AgentSession, AgentStateSource};
 use crate::app::declared_status::NotificationKind;
 
 const FRAME_QUEUE_SLOTS: usize = 512;
-const RECONNECT_DELAY: Duration = Duration::from_secs(2);
 const STREAM_READ_TIMEOUT: Duration = Duration::from_secs(30);
 const DRAIN_MAX_PER_TICK: usize = 128;
 
@@ -40,9 +38,8 @@ pub(crate) enum HostAgentFrame {
         capabilities: Vec<String>,
         initial: bool,
     },
-    Event(Box<Value>),
     Usage(Box<Value>),
-    Disconnected(String),
+    Read(Option<String>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,6 +72,9 @@ pub(crate) struct HostAgentRow {
 pub(crate) struct HostAgentView {
     rows: BTreeMap<SessionId, HostAgentRow>,
     frames: Option<Receiver<HostAgentFrame>>,
+    sink: Option<SyncSender<HostAgentFrame>>,
+    reading: bool,
+    read_again: bool,
     capabilities: Vec<String>,
     connected: bool,
     bootstrapped: bool,
@@ -82,6 +82,8 @@ pub(crate) struct HostAgentView {
     applied_snapshot: Option<(Vec<Value>, Vec<String>)>,
     pub(crate) declared_watch: crate::app::declared_status::DeclaredWatch,
     pub(crate) notification_limiter: crate::app::declared_status::NotificationLimiter,
+    #[cfg(test)]
+    pub(crate) state_reads: u64,
 }
 
 impl HostAgentView {
@@ -459,31 +461,15 @@ fn send_header(
     Ok(())
 }
 
-fn send_frame(tx: &FrameSink, value: Value, capabilities: &[String]) -> Result<(), String> {
-    match value.get("type").and_then(Value::as_str) {
-        Some("event") => send(tx, HostAgentFrame::Event(Box::new(value))),
-        Some(paneflow_serve::usage::FRAME_TYPE) => {
-            let usage = value
-                .get(paneflow_serve::usage::FRAME_TYPE)
-                .cloned()
-                .unwrap_or_default();
-            send(tx, HostAgentFrame::Usage(Box::new(usage)))
-        }
-        Some("snapshot") => send_header(tx, &value, capabilities, false),
-        Some("end") => Err(value
-            .get("reason")
-            .and_then(Value::as_str)
-            .unwrap_or("the worker ended the agent stream")
-            .to_string()),
-        _ => Ok(()),
-    }
-}
-
-fn follow_once(endpoint: &std::path::Path, tx: &FrameSink) -> Result<(), String> {
+fn read_agent_snapshot(
+    endpoint: &std::path::Path,
+    tx: &FrameSink,
+    initial: bool,
+) -> Result<(), String> {
     let link = crate::control_link::link(endpoint).map_err(|error| error.to_string())?;
     let identity = link
         .call("worker.hello", json!({}), STREAM_READ_TIMEOUT)
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| error.message)?;
     let capabilities: Vec<String> = identity["capabilities"]
         .as_array()
         .map(|entries| {
@@ -493,33 +479,10 @@ fn follow_once(endpoint: &std::path::Path, tx: &FrameSink) -> Result<(), String>
                 .collect()
         })
         .unwrap_or_default();
-    if !capabilities
-        .iter()
-        .any(|capability| capability == METHOD_AGENT_FOLLOW)
-    {
-        return Err(
-            "the worker does not advertise the required agent.follow capability".to_string(),
-        );
-    }
-    let (header, frames) = crate::control_link::follow(endpoint, METHOD_AGENT_FOLLOW, json!({}))
-        .map_err(|error| error.to_string())?;
-    send_header(tx, &header, &capabilities, true)?;
-    loop {
-        match frames.recv_timeout(STREAM_READ_TIMEOUT) {
-            Ok(crate::control_link::StreamFrame::Frame(value)) => {
-                send_frame(tx, value, &capabilities)?;
-            }
-            Ok(crate::control_link::StreamFrame::Restarted(header)) => {
-                send_header(tx, &header, &capabilities, true)?;
-            }
-            Ok(crate::control_link::StreamFrame::Resumed)
-            | Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
-            Ok(crate::control_link::StreamFrame::Disconnected)
-            | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                return Err("the agent stream closed".to_string());
-            }
-        }
-    }
+    let snapshot = link
+        .call("agent.snapshot", json!({}), STREAM_READ_TIMEOUT)
+        .map_err(|error| error.message)?;
+    send_header(tx, &snapshot, &capabilities, initial)
 }
 
 fn send(sink: &FrameSink, frame: HostAgentFrame) -> Result<(), String> {
@@ -527,46 +490,101 @@ fn send(sink: &FrameSink, frame: HostAgentFrame) -> Result<(), String> {
     sink.wake.notify();
     match sent {
         Ok(()) => Ok(()),
-        Err(TrySendError::Full(_)) => Ok(()),
+        Err(TrySendError::Full(_)) => Err("the desktop agent queue is full".to_string()),
         Err(TrySendError::Disconnected(_)) => Err("the desktop stopped reading".to_string()),
     }
 }
 
-pub(crate) fn spawn_follow_thread(
-    wake: crate::app::wake::AppWake,
-) -> Option<Receiver<HostAgentFrame>> {
-    let endpoint = crate::terminal::host_link::host_endpoint()?.endpoint;
-    let (tx, rx) = sync_channel(FRAME_QUEUE_SLOTS);
-    let tx = FrameSink { tx, wake };
-    let spawned = std::thread::Builder::new()
-        .name("paneflow-worker-agents".into())
-        .spawn(move || {
-            loop {
-                let reason = match follow_once(&endpoint, &tx) {
-                    Ok(()) => "the agent stream ended".to_string(),
-                    Err(reason) => reason,
-                };
-                if send(&tx, HostAgentFrame::Disconnected(reason)).is_err() {
-                    return;
-                }
-                std::thread::sleep(RECONNECT_DELAY);
-            }
-        });
-    match spawned {
-        Ok(_) => Some(rx),
-        Err(error) => {
-            log::warn!("paneflow: cannot start the worker agent stream thread: {error}");
-            None
-        }
-    }
-}
-
 impl PaneFlowApp {
-    pub(crate) fn start_host_agent_stream(&mut self) {
-        if self.host_agents.frames.is_some() {
+    pub(crate) fn reread_surface_states(&mut self, _: &mut Context<Self>) {
+        self.read_host_agents(true);
+    }
+
+    fn read_host_agents(&mut self, initial: bool) {
+        if self.host_agents.reading {
+            self.host_agents.read_again = true;
             return;
         }
-        self.host_agents.frames = spawn_follow_thread(self.app_wake.clone());
+        let Some(endpoint) = crate::control_link::current_endpoint() else {
+            return;
+        };
+        if self.host_agents.frames.is_none() {
+            let (tx, rx) = sync_channel(FRAME_QUEUE_SLOTS);
+            self.host_agents.frames = Some(rx);
+            self.host_agents.sink = Some(tx);
+        }
+        let Some(tx) = self.host_agents.sink.clone() else {
+            return;
+        };
+        let sink = FrameSink {
+            tx,
+            wake: self.app_wake.clone(),
+        };
+        self.host_agents.reading = true;
+        #[cfg(test)]
+        {
+            self.host_agents.state_reads += 1;
+        }
+        let spawned = std::thread::Builder::new()
+            .name("paneflow-agent-snapshot".into())
+            .spawn(move || {
+                let outcome = read_agent_snapshot(&endpoint, &sink, initial);
+                let _ = send(&sink, HostAgentFrame::Read(outcome.err()));
+            });
+        if let Err(error) = spawned {
+            self.host_agents.reading = false;
+            log::warn!("paneflow: cannot read the agent snapshot: {error}");
+        }
+    }
+
+    pub(crate) fn host_agents_disconnected(&mut self, reason: &str, cx: &mut Context<Self>) {
+        if !self.host_agents.connected {
+            return;
+        }
+        self.host_agents.connected = false;
+        self.host_agents.disconnect_reason = Some(reason.to_string());
+        for row in self.host_agents.rows.values_mut() {
+            row.stale = true;
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn apply_agent_change(&mut self, event: &Value, cx: &mut Context<Self>) {
+        match event.get("type").and_then(Value::as_str) {
+            Some(paneflow_api::methods::events::AGENT_PROJECTION) => {
+                if let Some(frame) = event.get("payload") {
+                    self.apply_host_agent_event(frame, cx);
+                }
+            }
+            Some(_) => self.read_host_agents(false),
+            None => {}
+        }
+    }
+
+    pub(crate) fn apply_surface_event(&mut self, event: &Value, cx: &mut Context<Self>) {
+        if event.get("type").and_then(Value::as_str) != Some("terminal.program_status_changed") {
+            return;
+        }
+        let Some(session) = event
+            .get("session")
+            .and_then(Value::as_str)
+            .and_then(|raw| SessionId::parse(raw).ok())
+        else {
+            return;
+        };
+        let declared = event["payload"]
+            .get("declared_status")
+            .cloned()
+            .and_then(|declared| serde_json::from_value(declared).ok());
+        let Some(row) = self.host_agents.rows.get_mut(&session) else {
+            return;
+        };
+        if row.declared_status == declared {
+            return;
+        }
+        row.declared_status = declared;
+        self.refresh_declared_status(cx);
+        cx.notify();
     }
 
     pub(crate) fn process_host_agent_frames(&mut self, cx: &mut Context<Self>) {
@@ -596,15 +614,16 @@ impl PaneFlowApp {
                         self.apply_host_agent_snapshot(sessions, capabilities, cx);
                     }
                 }
-                HostAgentFrame::Event(frame) => self.apply_host_agent_event(&frame, cx),
                 HostAgentFrame::Usage(usage) => self.apply_worker_usage(&usage, cx),
-                HostAgentFrame::Disconnected(reason) => {
-                    self.host_agents.connected = false;
-                    self.host_agents.disconnect_reason = Some(reason);
-                    for row in self.host_agents.rows.values_mut() {
-                        row.stale = true;
+                HostAgentFrame::Read(failure) => {
+                    self.host_agents.reading = false;
+                    if let Some(reason) = failure {
+                        log::debug!("paneflow: the agent snapshot read failed: {reason}");
+                        self.host_agents_disconnected(&reason, cx);
                     }
-                    cx.notify();
+                    if std::mem::take(&mut self.host_agents.read_again) {
+                        self.read_host_agents(false);
+                    }
                 }
             }
         }
@@ -1781,5 +1800,32 @@ mod tests {
             2,
             "an unchanged agent is not probed again"
         );
+    }
+
+    #[test]
+    fn the_window_never_follows_the_agent_stream() {
+        let needle = concat!("agent", ".follow");
+        let constant = concat!("METHOD_AGENT", "_FOLLOW");
+        let mut pending = vec![std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/app")];
+        let mut offenders = Vec::new();
+        while let Some(dir) = pending.pop() {
+            for entry in std::fs::read_dir(&dir).expect("the app sources") {
+                let path = entry.expect("a source entry").path();
+                if path.is_dir() {
+                    pending.push(path);
+                    continue;
+                }
+                let text = std::fs::read_to_string(&path).unwrap_or_default();
+                offenders.extend(
+                    text.lines()
+                        .filter(|line| {
+                            line.contains(constant)
+                                || (line.contains("follow(") && line.contains(needle))
+                        })
+                        .map(|line| format!("{}: {}", path.display(), line.trim())),
+                );
+            }
+        }
+        assert!(offenders.is_empty(), "{offenders:#?}");
     }
 }

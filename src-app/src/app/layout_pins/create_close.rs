@@ -859,7 +859,7 @@ fn pin_undo_within_the_hold_reattaches_next_to_the_first_pane(cx: &mut TestAppCo
 
 #[gpui::test]
 #[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
-fn pin_undo_after_the_hold_spawns_a_fresh_terminal(cx: &mut TestAppContext) {
+fn pin_undo_after_the_hold_brings_nothing_back_and_says_so(cx: &mut TestAppContext) {
     let mut rig = Rig::mount(cx);
     rig.workspace("alpha");
     rig.focus("a");
@@ -869,9 +869,9 @@ fn pin_undo_after_the_hold_spawns_a_fresh_terminal(cx: &mut TestAppContext) {
     rig.expire_holds();
     assert_eq!(rig.requests(), ["create b", "hold b", "stop b"]);
     rig.act(|app, window, cx| app.handle_undo_close_pane(&UndoClosePane, window, cx));
-    assert_eq!(rig.shape(0, 0), "H(0.500 a, 0.500 c)");
-    assert_eq!(rig.focused().as_deref(), Some("c"));
-    assert_eq!(rig.requests(), ["create c"]);
+    assert_eq!(rig.shape(0, 0), "a");
+    assert!(rig.requests().is_empty());
+    assert_eq!(rig.toasts(), ["No closed pane to restore"]);
 }
 
 #[gpui::test]

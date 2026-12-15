@@ -1,3 +1,4 @@
+mod attach;
 mod data;
 mod tmux;
 
@@ -71,6 +72,7 @@ pub(crate) struct ControlShared {
     next_request: AtomicU64,
     teams: Mutex<crate::tmux_compat::teams::TmuxTeams>,
     follows: Mutex<HashMap<(String, String), Arc<AtomicBool>>>,
+    attachments: Mutex<HashMap<String, Arc<Mutex<attach::Attachment>>>>,
 }
 
 impl ControlShared {
@@ -82,7 +84,70 @@ impl ControlShared {
             next_request: AtomicU64::new(1),
             teams: Mutex::new(crate::tmux_compat::teams::TmuxTeams::default()),
             follows: Mutex::new(HashMap::new()),
+            attachments: Mutex::new(HashMap::new()),
         }
+    }
+
+    fn attachments(
+        &self,
+    ) -> std::sync::MutexGuard<'_, HashMap<String, Arc<Mutex<attach::Attachment>>>> {
+        self.attachments
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn attach(
+        &self,
+        client_id: &str,
+        change: impl FnOnce(&mut attach::Attachment),
+    ) -> (Arc<Mutex<attach::Attachment>>, bool) {
+        let mut attachments = self.attachments();
+        let fresh = !attachments.contains_key(client_id);
+        let attachment = Arc::clone(attachments.entry(client_id.to_string()).or_default());
+        change(&mut attachment.lock().unwrap_or_else(PoisonError::into_inner));
+        (attachment, fresh)
+    }
+
+    fn attachment_sink(
+        self: &Arc<Self>,
+        client_id: &str,
+        attachment: Arc<Mutex<attach::Attachment>>,
+    ) -> crate::worker_lane::FrameSink {
+        let alive = Arc::new(AtomicBool::new(true));
+        if let Some(earlier) = self.follows().insert(
+            (client_id.to_string(), attach::ATTACH_FOLLOW.to_string()),
+            Arc::clone(&alive),
+        ) {
+            earlier.store(false, Ordering::Release);
+        }
+        let shared = Arc::downgrade(self);
+        let client = client_id.to_string();
+        Box::new(move |frame: Value| {
+            if !alive.load(Ordering::Acquire) {
+                return false;
+            }
+            let Some(shared) = shared.upgrade() else {
+                return false;
+            };
+            match frame.get("type").and_then(Value::as_str) {
+                Some("keepalive") => return true,
+                Some("end") => {
+                    shared.attachments().remove(&client);
+                    shared.stop_follow(&client, attach::ATTACH_FOLLOW);
+                    return false;
+                }
+                _ => {}
+            }
+            let passes = attachment
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .passes(&frame);
+            if passes {
+                let (kind, payload) = attach::delivered(frame);
+                shared.hub.publish(&client, &kind, payload);
+            }
+            alive.load(Ordering::Acquire)
+        })
     }
 
     fn follows(&self) -> std::sync::MutexGuard<'_, HashMap<(String, String), Arc<AtomicBool>>> {
@@ -234,6 +299,7 @@ impl ControlShared {
     }
 
     fn client_ended(&self, client_id: &str) {
+        self.attachments().remove(client_id);
         self.follows().retain(|(client, _), alive| {
             if client != client_id {
                 return true;
@@ -374,6 +440,12 @@ fn api_error(envelope: &Value) -> ApiError {
         ERR_NO_CONTROLLER => ErrorCode::ClientUnavailable,
         crate::worker_lane::ERR_STREAM_ON_CONTROL => ErrorCode::NotSupported,
         crate::worker_lane::ERR_NOT_FOUND => ErrorCode::NotFound,
+        paneflow_api::methods::layout::ERR_LAYOUT_REFUSED
+            if error["data"]["reason"].as_str() == Some("not_found") =>
+        {
+            ErrorCode::NotFound
+        }
+        paneflow_api::methods::layout::ERR_LAYOUT_REFUSED => ErrorCode::Refused,
         ERR_CHECKPOINT_TOO_LARGE | ERR_FRAME_TOO_LARGE => ErrorCode::TooLarge,
         ERR_DEADLINE => ErrorCode::Timeout,
         _ => ErrorCode::Internal,
@@ -405,6 +477,46 @@ pub(crate) const FOLLOWABLE: &[&str] = &[
     METHOD_APPROVAL_FOLLOW,
     "prompt.follow",
 ];
+
+fn retired_on_control(method: &str) -> ApiError {
+    ApiError::new(
+        ErrorCode::MethodNotFound,
+        format!(
+            "{method} is not served on {}: the server assigns every id, so send layout.apply with placeholder ids",
+            paneflow_wire::CONTROL_PATH
+        ),
+    )
+}
+
+fn visible_terminals(view: &Value) -> Vec<(u64, String)> {
+    let active = view["active_tab_id"].as_u64();
+    let Some(tab) = view["tabs"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|tab| tab["tab_id"].as_u64() == active)
+    else {
+        return Vec::new();
+    };
+    let zoomed = tab["zoomed_pane_id"].as_u64();
+    tab["panes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|pane| zoomed.is_none() || pane["pane_id"].as_u64() == zoomed)
+        .filter_map(|pane| {
+            let shown = pane["active_surface_id"].as_u64()?;
+            let surface = pane["surfaces"]
+                .as_array()?
+                .iter()
+                .find(|surface| surface["surface_id"].as_u64() == Some(shown))?;
+            if surface["kind"].as_str() != Some("terminal") {
+                return None;
+            }
+            Some((shown, surface["session"].as_str()?.to_string()))
+        })
+        .collect()
+}
 
 fn listed_in_help(descriptor: &paneflow_api::Descriptor) -> bool {
     descriptor.is_published()
@@ -703,6 +815,150 @@ impl HostApi {
             })
     }
 
+    fn workspace_attach(
+        &self,
+        call: &Call<'_, Caller>,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, ApiError> {
+        let bad = |error: serde_json::Error| {
+            ApiError::new(
+                ErrorCode::BadRequest,
+                format!("invalid {method} params: {error}"),
+            )
+        };
+        let change: Box<dyn FnOnce(&mut attach::Attachment)> = if method == "workspace.attach" {
+            let asked: paneflow_api::methods::workspace::WorkspaceIdParams =
+                serde_json::from_value(params).map_err(bad)?;
+            self.call_worker(&Call {
+                client_id: call.client_id,
+                principal: call.principal,
+                method: "workspace.view",
+                payload: serde_json::json!({"workspace_id": asked.workspace_id}),
+                revision: call.revision,
+            })?;
+            Box::new(move |attachment| attachment.add_workspace(asked.workspace_id))
+        } else {
+            let asked: paneflow_api::methods::workspace::AttachAllParams =
+                serde_json::from_value(params).map_err(bad)?;
+            Box::new(move |attachment| attachment.add_all(asked.event_scope))
+        };
+        let (attachment, fresh) = self.shared.attach(call.client_id, change);
+        if fresh {
+            let Some(lane) = self.host.worker_lane() else {
+                self.shared.attachments().remove(call.client_id);
+                return Err(ApiError::new(
+                    ErrorCode::NotSupported,
+                    format!(
+                        "{method} is served by the Paneflow server, and this host runs no worker"
+                    ),
+                ));
+            };
+            let caller = LaneCaller {
+                client_id: call.client_id,
+                principal: &call.principal.principal,
+                peer: call.principal.peer.as_ref(),
+            };
+            let sink = self
+                .shared
+                .attachment_sink(call.client_id, Arc::clone(&attachment));
+            if let Err(error) =
+                lane.follow(&caller, attach::ATTACH_SOURCE, serde_json::json!({}), sink)
+            {
+                self.shared.attachments().remove(call.client_id);
+                self.shared
+                    .stop_follow(call.client_id, attach::ATTACH_FOLLOW);
+                return Err(api_error(&serde_json::json!({
+                    "error": {"code": error.code, "message": error.message, "data": error.data}
+                })));
+            }
+        }
+        let answer = attachment
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .answer();
+        serde_json::to_value(answer)
+            .map_err(|error| ApiError::new(ErrorCode::Internal, error.to_string()))
+    }
+
+    fn bootstrap(
+        &self,
+        call: &Call<'_, Caller>,
+        permissions: crate::control::ControlPermissions,
+        params: Value,
+    ) -> Result<Value, ApiError> {
+        let asked: paneflow_api::methods::workspace::BootstrapParams =
+            serde_json::from_value(params).map_err(|error| {
+                ApiError::new(
+                    ErrorCode::BadRequest,
+                    format!("invalid client.bootstrap params: {error}"),
+                )
+            })?;
+        let worker = |method: &str, payload: Value| {
+            self.call_worker(&Call {
+                client_id: call.client_id,
+                principal: call.principal,
+                method,
+                payload,
+                revision: call.revision,
+            })
+        };
+        let status = self.answer_control(
+            call.client_id,
+            call.principal,
+            permissions,
+            ("host.status", &serde_json::json!({})),
+        )?;
+        let listed = worker("workspace.list", serde_json::json!({}))?;
+        let rows = listed["workspaces"].as_array().cloned().unwrap_or_default();
+        let named = |id: u64| {
+            rows.iter()
+                .any(|row| row["workspace_id"].as_u64() == Some(id))
+        };
+        let preferred = asked
+            .preferred_workspace_id
+            .filter(|id| named(*id))
+            .or_else(|| {
+                rows.iter()
+                    .find(|row| row["active"].as_bool() == Some(true))
+                    .or_else(|| rows.first())
+                    .and_then(|row| row["workspace_id"].as_u64())
+            });
+        let view = match preferred {
+            Some(id) => Some(worker(
+                "workspace.view",
+                serde_json::json!({"workspace_id": id}),
+            )?),
+            None => None,
+        };
+        let mut tickets = Vec::new();
+        for (surface_id, session) in view.as_ref().map(visible_terminals).unwrap_or_default() {
+            match self.data_connect(
+                call.client_id,
+                &call.principal.principal,
+                serde_json::json!({"session": session}),
+            ) {
+                Ok(issued) => tickets.push(serde_json::json!({
+                    "surface_id": surface_id,
+                    "session": session,
+                    "ticket": issued["ticket"],
+                })),
+                Err(error) => {
+                    log::debug!(
+                        "client.bootstrap issued no ticket for {session}: {}",
+                        error.message
+                    )
+                }
+            }
+        }
+        Ok(serde_json::json!({
+            "status": status,
+            "workspaces": rows,
+            "view": view,
+            "tickets": tickets,
+        }))
+    }
+
     fn follow_approvals(&self, call: &Call<'_, Caller>, params: Value) -> Result<Value, ApiError> {
         let principal = &call.principal.principal;
         let mut params = params;
@@ -825,6 +1081,9 @@ impl Service for HostApi {
         if method == METHOD_WHOAMI {
             return Ok(principal.whoami_value());
         }
+        if matches!(method, "layout.lease_ids" | "layout.adopt") {
+            return Err(retired_on_control(method));
+        }
         if let Some(descriptor) = CATALOG.as_ref().and_then(|catalog| catalog.get(method))
             && descriptor.spec.owner == Owner::Worker
         {
@@ -859,6 +1118,12 @@ impl Service for HostApi {
         }
         if let Some(answer) = system_answer(method, &params, permissions) {
             return answer;
+        }
+        if method == "workspace.attach" || method == "workspace.attach_all" {
+            return self.workspace_attach(&call, method, params);
+        }
+        if method == "client.bootstrap" {
+            return self.bootstrap(&call, permissions, params);
         }
         if method == METHOD_CLIENT_PERFORM {
             let mut params = params;

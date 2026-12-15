@@ -302,6 +302,11 @@ pub(super) fn resolve_hover_links(
     zones
 }
 
+struct DeferredLaunch {
+    intent: SessionIntent,
+    pending: Option<crate::terminal::pty_session::PendingTerminalBackend>,
+}
+
 pub struct TerminalView {
     pub terminal: TerminalState,
     focus_handle: FocusHandle,
@@ -387,7 +392,7 @@ pub struct TerminalView {
     exit_runtime: Option<std::time::Duration>,
     relaunch_pending: bool,
     recover_on_restore: bool,
-    worker_route: Option<crate::terminal::host_link::LaunchRoute>,
+    deferred_launch: Option<DeferredLaunch>,
     conversation: conversation::Conversation,
     program_resume: crate::terminal::program_resume::ResumeState,
     pending_resume: Option<paneflow_host::host::ResumeRequest>,
@@ -720,7 +725,7 @@ impl TerminalView {
         cx: &mut Context<Self>,
     ) -> Self {
         launch.surface_id = crate::layout_ids::surface_id_for_new_terminal();
-        let worker_route = crate::layout_ids::launch_route_for_new_terminal();
+        let deferred = crate::layout_ids::awaits_server_id(launch.surface_id);
         #[cfg(test)]
         if cx.has_global::<DisplayOnlyTerminals>() {
             let mut terminal = TerminalState::new_display_only(24, 80);
@@ -728,39 +733,22 @@ impl TerminalView {
             if let Some(session) = session {
                 terminal.session_id = session;
             }
-            if crate::app::fake_host::installed(cx) {
+            let fake_host = crate::app::fake_host::installed(cx);
+            if fake_host {
                 terminal.hosted = Some(crate::app::fake_host::hosted_session());
-                let session = terminal.session_id.clone();
-                let route = worker_route.filter(|_| intent == SessionIntent::Create);
-                crate::app::fake_host::record(
-                    cx,
-                    match (intent, &route) {
-                        (SessionIntent::Reattach, _) => {
-                            crate::app::fake_host::HostRequest::Reattach {
-                                session: session.clone(),
-                            }
-                        }
-                        (SessionIntent::Create, Some(_)) => {
-                            crate::app::fake_host::HostRequest::Launch {
-                                session: session.clone(),
-                            }
-                        }
-                        (SessionIntent::Create | SessionIntent::Restart { .. }, _) => {
-                            crate::app::fake_host::HostRequest::Create {
-                                session: session.clone(),
-                            }
-                        }
-                    },
-                );
-                if let Some(route) = route {
-                    let params = serde_json::json!({
-                        "surface_id": launch.surface_id,
-                        "session": session.as_str(),
+            }
+            let mut view = Self::from_terminal_state(launch, terminal, cx);
+            if fake_host {
+                if deferred {
+                    view.deferred_launch = Some(DeferredLaunch {
+                        intent,
+                        pending: None,
                     });
-                    std::thread::spawn(move || route.launch(params));
+                } else {
+                    view.record_fake_launch(intent, cx);
                 }
             }
-            return Self::from_terminal_state(launch, terminal, cx);
+            return view;
         }
         let surface_id = launch.surface_id;
         let config = crate::config_snapshot::current(cx);
@@ -776,9 +764,46 @@ impl TerminalView {
             terminal.session_id = session;
         }
         let mut view = Self::from_terminal_state(launch, terminal, cx);
-        view.worker_route = worker_route;
-        view.begin_hosted_attach(intent, params, pending, cx);
+        if deferred {
+            view.deferred_launch = Some(DeferredLaunch {
+                intent,
+                pending: Some(pending),
+            });
+        } else {
+            view.begin_hosted_attach(intent, params, pending, cx);
+        }
         view
+    }
+
+    #[cfg(test)]
+    fn record_fake_launch(&self, intent: SessionIntent, cx: &mut Context<Self>) {
+        let session = self.terminal.session_id.clone();
+        crate::app::fake_host::record(
+            cx,
+            match intent {
+                SessionIntent::Reattach => crate::app::fake_host::HostRequest::Reattach { session },
+                SessionIntent::Create | SessionIntent::Restart { .. } => {
+                    crate::app::fake_host::HostRequest::Create { session }
+                }
+            },
+        );
+    }
+
+    pub(crate) fn launch_as_surface(&mut self, surface_id: u64, cx: &mut Context<Self>) {
+        let Some(deferred) = self.deferred_launch.take() else {
+            return;
+        };
+        self.launch.surface_id = surface_id;
+        crate::layout_ids::claim(surface_id);
+        let Some(pending) = deferred.pending else {
+            #[cfg(test)]
+            self.record_fake_launch(deferred.intent, cx);
+            return;
+        };
+        let config = crate::config_snapshot::current(cx);
+        let (params, shell_notice) = self.launch.spawn_params(surface_id, &config);
+        self.terminal.pending_host_notices.extend(shell_notice);
+        self.begin_hosted_attach(deferred.intent, params, pending, cx);
     }
 
     fn from_terminal_state(
@@ -950,7 +975,7 @@ impl TerminalView {
             exit_runtime: None,
             relaunch_pending: false,
             recover_on_restore: false,
-            worker_route: None,
+            deferred_launch: None,
             conversation: conversation::Conversation::default(),
             program_resume: crate::terminal::program_resume::ResumeState::None,
             pending_resume: None,

@@ -29,6 +29,10 @@ name = "public_api"
 path = "tests/public_api.rs"
 
 [[test]]
+name = "workspace_view"
+path = "tests/workspace_view.rs"
+
+[[test]]
 name = "caller_identity"
 path = "../paneflow-host/tests/caller_identity.rs"
 

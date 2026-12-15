@@ -180,15 +180,19 @@ impl PaneFlowApp {
             active_tab: workspace.active_tab_idx(),
         };
         let app_id = workspace.id;
+        let linked = self.layout.sync.is_live();
         self.layout.stage_workspace(id, workspace);
         if let Err(error) = self.apply_layout_op(
             Op::CreateWorkspace {
                 workspace: new,
-                select: false,
+                select: linked,
             },
             cx,
         ) {
             log::error!("layout: a new workspace was refused: {error}");
+        }
+        if linked {
+            return self.active_idx;
         }
         self.workspaces
             .iter()

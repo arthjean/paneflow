@@ -47,6 +47,11 @@ impl PaneFlowApp {
             return false;
         };
         if state.workspaces[ws].tabs[tab].focused == Some(id) {
+            self.layout.focus_sent = None;
+            return false;
+        }
+        let linked = self.layout.sync.is_live();
+        if linked && self.layout.focus_sent == Some(id) {
             return false;
         }
         let now_ms = self.layout.ms_at(std::time::Instant::now());
@@ -54,7 +59,12 @@ impl PaneFlowApp {
             .layout
             .apply_recorded(Op::FocusPane { pane: id }, now_ms)
         {
-            Ok(_) => true,
+            Ok(_) => {
+                if linked {
+                    self.layout.focus_sent = Some(id);
+                }
+                true
+            }
             Err(error) => {
                 log::debug!("layout: the focused pane was refused: {error}");
                 false
@@ -429,34 +439,6 @@ impl PaneFlowApp {
         had_layout.then_some(tab)
     }
 
-    fn undo_sessions_shown_elsewhere(&self, tab: Option<TabId>) -> bool {
-        let history = self.layout.model.undo_history();
-        let record = match tab {
-            Some(tab) => history.records().find(|record| {
-                matches!(record, paneflow_layout::ClosedRecord::Tab(closed) if closed.tab == tab)
-            }),
-            None => history.newest(),
-        };
-        let Some(record) = record else {
-            return false;
-        };
-        let shown: std::collections::HashSet<_> = self
-            .layout
-            .model
-            .state()
-            .workspaces
-            .iter()
-            .flat_map(|ws| ws.tabs.iter())
-            .filter_map(|tab| tab.root.as_ref())
-            .flat_map(|root| root.panes())
-            .flat_map(|pane| pane.surfaces.iter().filter_map(|s| s.session().cloned()))
-            .collect();
-        record
-            .sessions()
-            .iter()
-            .any(|session| history.holds(session) && shown.contains(session))
-    }
-
     fn recheck_restored_tab_worktree(
         ws_id: u64,
         tab_id: u64,
@@ -488,6 +470,7 @@ impl PaneFlowApp {
     ) {
         let reopening_tab = match tab {
             Some(tab) => Some(tab),
+            None if self.layout.sync.is_live() => None,
             None => match self.layout.model.undo_history().newest() {
                 Some(paneflow_layout::ClosedRecord::Tab(record)) => Some(record.tab),
                 Some(paneflow_layout::ClosedRecord::Pane(_)) => None,
@@ -497,7 +480,6 @@ impl PaneFlowApp {
                 }
             },
         };
-        let shown_elsewhere = self.undo_sessions_shown_elsewhere(tab);
         match self.apply_layout_op(Op::UndoClose { tab }, cx) {
             Ok(_) => {
                 if let Some(tab) = reopening_tab
@@ -518,28 +500,21 @@ impl PaneFlowApp {
                         Self::recheck_restored_tab_worktree(ws_id, app_tab, path, cx);
                     }
                 }
-                if shown_elsewhere {
-                    self.show_toast(
-                        "That session is already open in another view, so a new shell opened instead",
-                        cx,
-                    );
-                }
                 self.settle_layout_focus(window, cx);
             }
             Err(error) => {
                 let message = match (reopening_tab, error) {
-                    (None, OpError::Zoomed) => "Unzoom before restoring a closed pane".to_string(),
                     (None, OpError::PaneLimit) => {
                         format!("Maximum pane count reached ({MAX_PANES})")
                     }
-                    (None, _) => "No active workspace to restore pane".to_string(),
+                    (None, _) => "No closed pane to restore".to_string(),
                     (Some(_), OpError::TabLimit) => {
                         "Tab limit reached for this workspace".to_string()
                     }
                     (Some(_), OpError::NotFound) if tab.is_some() => {
                         "Could not reopen the tab, it left the undo history".to_string()
                     }
-                    (Some(_), _) => "No workspace to reopen the tab in".to_string(),
+                    (Some(_), _) => "No closed pane to restore".to_string(),
                 };
                 self.show_toast(message, cx);
             }

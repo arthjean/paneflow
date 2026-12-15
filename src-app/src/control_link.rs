@@ -31,7 +31,20 @@ struct Subscriber {
     id: u64,
     endpoint: PathBuf,
     method: String,
+    tagged: bool,
     sender: Sender<StreamFrame>,
+}
+
+impl Subscriber {
+    fn deliver(&self, frame: &StreamFrame) -> bool {
+        let frame = match frame {
+            StreamFrame::Frame(payload) if self.tagged => {
+                StreamFrame::Frame(json!({"event": self.method, "payload": payload}))
+            }
+            other => other.clone(),
+        };
+        self.sender.send(frame).is_ok()
+    }
 }
 
 static SUBSCRIBERS: LazyLock<Mutex<Vec<Subscriber>>> = LazyLock::new(Mutex::default);
@@ -56,6 +69,7 @@ pub(crate) struct Subscription {
     id: u64,
     endpoint: PathBuf,
     method: String,
+    followed: bool,
     frames: Receiver<StreamFrame>,
 }
 
@@ -74,6 +88,13 @@ impl Subscription {
 
 impl Drop for Subscription {
     fn drop(&mut self) {
+        if !self.followed {
+            SUBSCRIBERS
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .retain(|subscriber| subscriber.id != self.id);
+            return;
+        }
         let gate = stream_gate(&self.endpoint, &self.method);
         let _held = gate.lock().unwrap_or_else(PoisonError::into_inner);
         let mut subscribers = SUBSCRIBERS.lock().unwrap_or_else(PoisonError::into_inner);
@@ -115,6 +136,7 @@ pub(crate) fn follow(
             id,
             endpoint: endpoint.to_path_buf(),
             method: method.to_string(),
+            tagged: false,
             sender,
         });
         shared
@@ -123,6 +145,7 @@ pub(crate) fn follow(
         id,
         endpoint: endpoint.to_path_buf(),
         method: method.to_string(),
+        followed: true,
         frames,
     };
     if shared {
@@ -138,14 +161,42 @@ pub(crate) fn follow(
     }
 }
 
+pub(crate) fn subscribe_events(
+    endpoint: &Path,
+    event_types: &[&str],
+) -> Result<Subscription, HostClientError> {
+    link(endpoint)?;
+    let (sender, frames) = channel();
+    let id = NEXT_SUBSCRIBER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    SUBSCRIBERS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .extend(event_types.iter().map(|event_type| Subscriber {
+            id,
+            endpoint: endpoint.to_path_buf(),
+            method: (*event_type).to_string(),
+            tagged: true,
+            sender: sender.clone(),
+        }));
+    Ok(Subscription {
+        id,
+        endpoint: endpoint.to_path_buf(),
+        method: event_types.join(","),
+        followed: false,
+        frames,
+    })
+}
+
 fn forward(endpoint: &Path, method: Option<&str>, frame: StreamFrame) {
+    let mut reached = std::collections::HashSet::new();
     SUBSCRIBERS
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .retain(|subscriber| {
             subscriber.endpoint != endpoint
                 || method.is_some_and(|method| subscriber.method != method)
-                || subscriber.sender.send(frame.clone()).is_ok()
+                || !reached.insert(subscriber.id)
+                || subscriber.deliver(&frame)
         });
 }
 

@@ -162,6 +162,8 @@ pub const TERMINAL_CWD_CHANGED: &str = "terminal.cwd_changed";
 pub const TERMINAL_TITLE_CHANGED: &str = "terminal.title_changed";
 pub const TERMINAL_BELL: &str = "terminal.bell";
 pub const TERMINAL_EXITED: &str = "terminal.exited";
+pub const TERMINAL_FOREGROUND_CHANGED: &str = "terminal.foreground_changed";
+pub const TERMINAL_PROGRAM_STATUS_CHANGED: &str = "terminal.program_status_changed";
 pub const AGENT_STATE_CHANGED: &str = "agent.state_changed";
 
 fn terminal_events(
@@ -213,6 +215,17 @@ fn terminal_events(
         events.push(StateEvent::new(TERMINAL_EXITED, session, data));
     }
     events
+}
+
+pub fn newest_of_each_kind(events: Vec<StateEvent>) -> Vec<StateEvent> {
+    let mut kept: Vec<StateEvent> = Vec::with_capacity(events.len());
+    for event in events {
+        if event.kind != TERMINAL_EXITED && event.kind != TERMINAL_BELL {
+            kept.retain(|held| held.kind != event.kind || held.session != event.session);
+        }
+        kept.push(event);
+    }
+    kept
 }
 
 #[derive(Debug, Clone)]
@@ -891,6 +904,29 @@ impl WorkerState {
             }
             let mut entry = merge_core_row(session.clone(), raw, held);
             entry.terminal = facts_after;
+            if facts_before.is_some() {
+                if entry.pane_facts.foreground != pane_facts_before.foreground {
+                    self.events.push(StateEvent::new(
+                        TERMINAL_FOREGROUND_CHANGED,
+                        &session,
+                        json!({"foreground": entry.pane_facts.foreground}),
+                    ));
+                }
+                if entry.declared_status != declared_before
+                    || entry.program_status_capable != capable_before
+                    || entry.program_status_reported != reported_before
+                {
+                    self.events.push(StateEvent::new(
+                        TERMINAL_PROGRAM_STATUS_CHANGED,
+                        &session,
+                        json!({
+                            "declared_status": entry.declared_status,
+                            "program_status_capable": entry.program_status_capable,
+                            "program_status_reported": entry.program_status_reported,
+                        }),
+                    ));
+                }
+            }
             if entry.declared_status != declared_before
                 || entry.program_status_capable != capable_before
                 || entry.program_status_reported != reported_before
@@ -1425,6 +1461,34 @@ mod tests {
         assert!(
             state.apply_core_snapshot(&[capable_core]).is_empty(),
             "an unchanged capability is not announced again"
+        );
+    }
+
+    #[test]
+    fn one_flush_sends_only_the_newest_title_of_a_session_but_every_bell() {
+        let first = SessionId::new();
+        let other = SessionId::new();
+        let kept = newest_of_each_kind(vec![
+            StateEvent::new(TERMINAL_TITLE_CHANGED, &first, json!({"title": "old"})),
+            StateEvent::new(TERMINAL_BELL, &first, json!({"bell_at_ms": 1})),
+            StateEvent::new(TERMINAL_TITLE_CHANGED, &other, json!({"title": "other"})),
+            StateEvent::new(TERMINAL_TITLE_CHANGED, &first, json!({"title": "new"})),
+            StateEvent::new(TERMINAL_BELL, &first, json!({"bell_at_ms": 2})),
+        ]);
+        let titles: Vec<(&SessionId, &Value)> = kept
+            .iter()
+            .filter(|event| event.kind == TERMINAL_TITLE_CHANGED)
+            .map(|event| (&event.session, &event.data["title"]))
+            .collect();
+        assert_eq!(
+            titles,
+            vec![(&other, &json!("other")), (&first, &json!("new"))]
+        );
+        assert_eq!(
+            kept.iter()
+                .filter(|event| event.kind == TERMINAL_BELL)
+                .count(),
+            2
         );
     }
 
@@ -2582,15 +2646,22 @@ mod tests {
 
         state.apply_core_session(&with_declared(agent_row(&session), "working", ""));
         let events = state.drain_events();
-        assert_eq!(kinds(&events), [AGENT_STATE_CHANGED]);
-        assert_eq!(events[0].data["tool"], "claude");
-        assert_eq!(events[0].data["previous"], "idle");
-        assert_eq!(events[0].data["state"], "busy");
+        assert_eq!(
+            kinds(&events),
+            [TERMINAL_PROGRAM_STATUS_CHANGED, AGENT_STATE_CHANGED]
+        );
+        assert_eq!(events[0].data["declared_status"]["state"], "working");
+        assert_eq!(events[1].data["tool"], "claude");
+        assert_eq!(events[1].data["previous"], "idle");
+        assert_eq!(events[1].data["state"], "busy");
 
         state.apply_core_session(&with_declared(agent_row(&session), "done", "All set"));
         let events = state.drain_events();
-        assert_eq!(kinds(&events), [AGENT_STATE_CHANGED]);
-        assert_eq!(events[0].data["previous"], "busy");
-        assert_eq!(events[0].data["state"], "idle");
+        assert_eq!(
+            kinds(&events),
+            [TERMINAL_PROGRAM_STATUS_CHANGED, AGENT_STATE_CHANGED]
+        );
+        assert_eq!(events[1].data["previous"], "busy");
+        assert_eq!(events[1].data["state"], "idle");
     }
 }

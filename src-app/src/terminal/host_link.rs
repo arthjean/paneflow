@@ -37,28 +37,6 @@ pub(crate) enum HostLinkError {
     Bootstrap(BootstrapError),
     Client(HostClientError),
     Stream(paneflow_host::data_stream::StreamOpenError),
-    Launch(String),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum WorkerLaunchAnswer {
-    Launched,
-    Failed(String),
-    Unavailable,
-    Unknown,
-}
-
-pub(crate) trait WorkerLauncher: Send + Sync {
-    fn launch(&self, params: serde_json::Value) -> WorkerLaunchAnswer;
-}
-
-pub(crate) type LaunchRoute = std::sync::Arc<dyn WorkerLauncher>;
-
-#[derive(Clone)]
-pub(super) struct WorkerRoute {
-    pub(super) launcher: LaunchRoute,
-    pub(super) surface_id: u64,
-    pub(super) user_env: Option<std::collections::HashMap<String, String>>,
 }
 
 impl std::fmt::Display for HostLinkError {
@@ -70,7 +48,6 @@ impl std::fmt::Display for HostLinkError {
             Self::Bootstrap(error) => write!(formatter, "{error}"),
             Self::Client(error) => write!(formatter, "{error}"),
             Self::Stream(error) => write!(formatter, "{error}"),
-            Self::Launch(message) => formatter.write_str(message),
         }
     }
 }
@@ -106,7 +83,6 @@ impl HostLinkError {
             Self::Stream(error) => {
                 format!("The local host could not stream this terminal: {error}")
             }
-            Self::Launch(message) => format!("The terminal could not be started: {message}"),
         }
     }
 }
@@ -546,7 +522,6 @@ pub(super) struct AttachRequest {
     pub(super) params: SpawnParams,
     pub(super) appearance: SessionAppearance,
     pub(super) cell: Option<CellSize>,
-    pub(super) route: Option<WorkerRoute>,
     pub(super) resume: Option<paneflow_host::host::ResumeRequest>,
 }
 
@@ -587,50 +562,6 @@ pub(in crate::terminal) fn create_request(request: &AttachRequest) -> CreateSess
             Some(request.appearance.clone()),
             request.cell,
         )
-    }
-}
-
-fn worker_launch_params(request: &AttachRequest, route: &WorkerRoute) -> serde_json::Value {
-    let mut params = serde_json::json!({
-        "surface_id": route.surface_id,
-        "session": request.session.as_str(),
-        "cwd": request.params.cwd.display().to_string(),
-        "cols": u16::try_from(request.params.cols).ok().filter(|cols| *cols > 0),
-        "rows": u16::try_from(request.params.rows).ok().filter(|rows| *rows > 0),
-        "appearance": request.appearance,
-        "cell": request.cell,
-    });
-    if let Some(env) = route.user_env.as_ref().filter(|env| !env.is_empty()) {
-        params["env"] = serde_json::json!(env);
-    }
-    if let Some(object) = params.as_object_mut() {
-        object.retain(|_, value| !value.is_null());
-    }
-    params
-}
-
-enum WorkerCreated {
-    NotRouted,
-    Created(Box<SessionSummary>),
-    NotYet,
-}
-
-fn created_by_worker(
-    client: &mut HostClient,
-    request: &AttachRequest,
-) -> Result<WorkerCreated, HostLinkError> {
-    let Some(route) = &request.route else {
-        return Ok(WorkerCreated::NotRouted);
-    };
-    match route.launcher.launch(worker_launch_params(request, route)) {
-        WorkerLaunchAnswer::Unavailable => Ok(WorkerCreated::NotRouted),
-        WorkerLaunchAnswer::Failed(message) => Err(HostLinkError::Launch(message)),
-        WorkerLaunchAnswer::Launched | WorkerLaunchAnswer::Unknown => {
-            Ok(match inspect_optional(client, &request.session)? {
-                Some(summary) => WorkerCreated::Created(Box::new(summary)),
-                None => WorkerCreated::NotYet,
-            })
-        }
     }
 }
 
@@ -677,23 +608,12 @@ fn resolve_at(
         (_, Some(summary)) if summary.owned && summary.pending_launch => {
             return Ok(ResolveOutcome::Starting);
         }
-        (SessionIntent::Create, None) => match created_by_worker(&mut client, &request)? {
-            WorkerCreated::Created(summary) if summary.live && summary.owned => *summary,
-            WorkerCreated::Created(summary) if summary.owned && summary.pending_launch => {
+        (SessionIntent::Create, None) => match client.create(&create_request(&request)) {
+            Ok(created) => created,
+            Err(error) if error.code() == Some(ERR_LAUNCH_PENDING) => {
                 return Ok(ResolveOutcome::Starting);
             }
-            WorkerCreated::Created(summary) => {
-                let end = end_of(&client, &summary);
-                return Ok(ended_with_final_text(&mut client, &request.session, end));
-            }
-            WorkerCreated::NotYet => return Ok(ResolveOutcome::Starting),
-            WorkerCreated::NotRouted => match client.create(&create_request(&request)) {
-                Ok(created) => created,
-                Err(error) if error.code() == Some(ERR_LAUNCH_PENDING) => {
-                    return Ok(ResolveOutcome::Starting);
-                }
-                Err(error) => return Err(error.into()),
-            },
+            Err(error) => return Err(error.into()),
         },
         (SessionIntent::Create, Some(summary)) => {
             let end = end_of(&client, &summary);
@@ -1605,7 +1525,6 @@ mod tests {
                 width: 9,
                 height: 19,
             }),
-            route: None,
             resume: None,
         };
         let created = create_request(&request);
@@ -1679,7 +1598,6 @@ mod tests {
                     },
                     appearance: crate::terminal::ghostty_session::current_host_appearance(),
                     cell: None,
-                    route: None,
                     resume: None,
                 },
                 target.clone(),
@@ -1691,124 +1609,6 @@ mod tests {
                 host.inspect(&failed).unwrap().manifest.generation,
                 SessionGeneration::FIRST
             );
-        }
-        server.stop().unwrap();
-    }
-
-    #[cfg(unix)]
-    struct StubLauncher {
-        host: std::sync::Arc<paneflow_host::SessionHost>,
-        answer: WorkerLaunchAnswer,
-        seen: std::sync::Mutex<Vec<serde_json::Value>>,
-    }
-
-    #[cfg(unix)]
-    impl WorkerLauncher for StubLauncher {
-        fn launch(&self, params: serde_json::Value) -> WorkerLaunchAnswer {
-            self.seen.lock().unwrap().push(params.clone());
-            if self.answer == WorkerLaunchAnswer::Launched {
-                let session: SessionId = params["session"].as_str().unwrap().parse().unwrap();
-                self.host
-                    .create(CreateSession {
-                        session: Some(session),
-                        shell: Some("/bin/sh".into()),
-                        args: vec!["-s".into()],
-                        cwd: Some(std::env::temp_dir().display().to_string()),
-                        ..CreateSession::default()
-                    })
-                    .unwrap();
-            }
-            self.answer.clone()
-        }
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_routed_create_is_made_by_the_worker_and_the_window_only_attaches() {
-        let home = tempfile::tempdir().unwrap();
-        let endpoint = paneflow_host::endpoint::host_endpoint_path(home.path());
-        let host = paneflow_host::SessionHost::open(home.path(), &endpoint).unwrap();
-        let server =
-            paneflow_host::ServerHandle::spawn(std::sync::Arc::clone(&host), endpoint.clone())
-                .unwrap();
-        let target = HostEndpoint {
-            home: home.path().to_path_buf(),
-            endpoint,
-        };
-        let request = |session: SessionId, launcher: &std::sync::Arc<StubLauncher>| AttachRequest {
-            intent: SessionIntent::Create,
-            session,
-            workspace: None,
-            params: SpawnParams {
-                shell: "/bin/sh".into(),
-                shell_quoting: super::super::types::ShellQuoting::default_for_platform(),
-                extra_args: vec!["-s".into()],
-                env: Default::default(),
-                cwd: home.path().to_path_buf(),
-                cols: 100,
-                rows: 30,
-                profile: paneflow_config::schema::TerminalSurfaceProfile::Normal,
-            },
-            appearance: crate::terminal::ghostty_session::current_host_appearance(),
-            cell: None,
-            route: Some(WorkerRoute {
-                launcher: std::sync::Arc::clone(launcher) as LaunchRoute,
-                surface_id: 42,
-                user_env: None,
-            }),
-            resume: None,
-        };
-        let stub = |answer| {
-            std::sync::Arc::new(StubLauncher {
-                host: std::sync::Arc::clone(&host),
-                answer,
-                seen: std::sync::Mutex::new(Vec::new()),
-            })
-        };
-
-        let worker = stub(WorkerLaunchAnswer::Launched);
-        let routed = SessionId::new();
-        let outcome = resolve_at(request(routed.clone(), &worker), target.clone()).unwrap();
-        assert!(matches!(outcome, ResolveOutcome::Attached(..)));
-        let seen = worker.seen.lock().unwrap().clone();
-        assert_eq!(seen.len(), 1);
-        assert_eq!(seen[0]["surface_id"], 42);
-        assert_eq!(seen[0]["session"], routed.as_str());
-        assert_eq!(
-            (seen[0]["cols"].as_u64(), seen[0]["rows"].as_u64()),
-            (Some(100), Some(30))
-        );
-        assert_eq!(
-            host.list(None).len(),
-            1,
-            "the worker's session is the only one"
-        );
-
-        let refused = stub(WorkerLaunchAnswer::Failed(
-            "the terminal host refused the session: the pty pool is exhausted".into(),
-        ));
-        let error = match resolve_at(request(SessionId::new(), &refused), target.clone()) {
-            Err(error) => error,
-            Ok(_) => panic!("a refused launch attaches nothing"),
-        };
-        assert!(
-            error.user_message().contains("the pty pool is exhausted"),
-            "{error}"
-        );
-        assert_eq!(host.list(None).len(), 1, "a refused launch creates nothing");
-
-        let older = stub(WorkerLaunchAnswer::Unavailable);
-        let fallback = SessionId::new();
-        let outcome = resolve_at(request(fallback.clone(), &older), target).unwrap();
-        assert!(matches!(outcome, ResolveOutcome::Attached(..)));
-        assert_eq!(
-            host.list(None).len(),
-            2,
-            "with no worker to ask, the window creates the session itself"
-        );
-        for session in [routed, fallback] {
-            let generation = host.inspect(&session).unwrap().manifest.generation;
-            let _ = host.stop(&session, Some(generation));
         }
         server.stop().unwrap();
     }
@@ -1873,7 +1673,6 @@ mod tests {
                         },
                         appearance: crate::terminal::ghostty_session::current_host_appearance(),
                         cell: None,
-                        route: None,
                         resume: None,
                     },
                     HostEndpoint {
@@ -1962,7 +1761,6 @@ mod tests {
             },
             appearance: crate::terminal::ghostty_session::current_host_appearance(),
             cell: None,
-            route: None,
             resume: None,
         }
     }

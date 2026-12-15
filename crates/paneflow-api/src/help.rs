@@ -23,6 +23,26 @@ pub const EVENTS: &[EventSpec] = &[
         summary: "An event was larger than the message limit and was not delivered. The payload carries event_type and, when known, session_id: re-read the state it concerned.",
     },
     EventSpec {
+        name: "workspace_view_changed",
+        summary: "Sent to clients attached to the workspace (workspace.attach or workspace.attach_all) when its view changes. The payload carries workspace_id and data.revision, not the view: a client holding a lower revision reads workspace.view. Titles, program status and agent state never send it.",
+    },
+    EventSpec {
+        name: "workspaces_changed",
+        summary: "Sent to every attached client when a workspace is added, removed, renamed, reordered or made active: read workspace.list.",
+    },
+    EventSpec {
+        name: "surface_event",
+        summary: "Sent to attached clients when a terminal's title, working directory, foreground process, program status, resume record or bell changes, or when it exits. The payload carries surface_id, session, type (the terminal.* event) and payload (its newest value); several changes of one kind in one flush send only the newest.",
+    },
+    EventSpec {
+        name: "agent_changed",
+        summary: "Sent to attached clients when the agent in a terminal changes state. The payload carries surface_id, session and payload {tool, previous, state}.",
+    },
+    EventSpec {
+        name: "tab.created",
+        summary: "One of the layout events (workspace.*, tab.*, pane.*, surface.*, layout.changed) of an attached workspace, sent before the workspace_view_changed of the same change. The payload names the workspace, tab, pane or surface it concerns.",
+    },
+    EventSpec {
         name: "events.follow",
         summary: FOLLOWED_EVENT_NOTE,
     },

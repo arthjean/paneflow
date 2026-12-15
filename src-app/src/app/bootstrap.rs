@@ -655,7 +655,7 @@ impl PaneFlowApp {
             app.track_resume_batch(restored_terminals, cx);
         }
 
-        app.note_layout_file_revision(file_revision);
+        let _ = file_revision;
         app.restore_dock_sessions(cx);
         if startup.runs_desktop_services() {
             app.spawn_restore_probe(cx);
@@ -663,10 +663,9 @@ impl PaneFlowApp {
             app.refresh_pull_requests(cx);
             app.refresh_owned_sessions(cx);
             app.refresh_space_integrations_at_launch(cx);
-            app.start_host_agent_stream();
             app.start_lua_config_stream();
             app.start_prompt_stream();
-            app.start_layout_client();
+            app.start_layout_client(cx);
             app.refresh_usage_inventory(false, cx);
             app.start_usage_auto_refresh(cx);
             app.start_write_approval_stream();

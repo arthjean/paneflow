@@ -1,15 +1,13 @@
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::sync::LazyLock;
 
 use paneflow_layout::IdSource;
-
-use crate::terminal::host_link::LaunchRoute;
 
 static IDS: LazyLock<IdSource> = LazyLock::new(IdSource::default);
 
 thread_local! {
     static REQUESTED_SURFACE: Cell<Option<u64>> = const { Cell::new(None) };
-    static LAUNCH_ROUTE: RefCell<Option<LaunchRoute>> = const { RefCell::new(None) };
+    static LAUNCHING_NOW: Cell<bool> = const { Cell::new(false) };
 }
 
 pub(crate) fn source() -> IdSource {
@@ -24,6 +22,11 @@ pub(crate) fn claim(id: u64) {
     IDS.claim(id);
 }
 
+#[cfg(test)]
+pub(crate) fn restart_below_the_placeholders() {
+    IDS.adopt(&IdSource::default());
+}
+
 pub(crate) fn assigning_surface<R>(id: u64, build: impl FnOnce() -> R) -> R {
     claim(id);
     let previous = REQUESTED_SURFACE.with(|requested| requested.replace(Some(id)));
@@ -32,15 +35,16 @@ pub(crate) fn assigning_surface<R>(id: u64, build: impl FnOnce() -> R) -> R {
     built
 }
 
-pub(crate) fn launching_through<R>(route: Option<LaunchRoute>, build: impl FnOnce() -> R) -> R {
-    let previous = LAUNCH_ROUTE.with(|current| current.replace(route));
+pub(crate) fn launching_now<R>(build: impl FnOnce() -> R) -> R {
+    let previous = LAUNCHING_NOW.with(|now| now.replace(true));
     let built = build();
-    LAUNCH_ROUTE.with(|current| current.replace(previous));
+    LAUNCHING_NOW.with(|now| now.set(previous));
     built
 }
 
-pub(crate) fn launch_route_for_new_terminal() -> Option<LaunchRoute> {
-    LAUNCH_ROUTE.with(|current| current.borrow_mut().take())
+pub(crate) fn awaits_server_id(surface_id: u64) -> bool {
+    surface_id >= paneflow_serve::layout_authority::PLACEHOLDER_FLOOR
+        && !LAUNCHING_NOW.with(Cell::get)
 }
 
 pub(crate) fn surface_id_for_new_terminal() -> u64 {

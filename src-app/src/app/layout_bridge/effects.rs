@@ -111,14 +111,11 @@ impl PaneFlowApp {
         let Some((_, app_ws)) = self.surface_workspace(surface) else {
             return;
         };
-        let route = self.layout.sync.launch_route();
-        let built = crate::layout_ids::launching_through(route, || {
-            crate::layout_ids::assigning_surface(surface.0, || {
-                match self.layout.staged_surfaces.remove(&surface) {
-                    Some(spawner) => spawner(self, app_ws, cx),
-                    None => self.default_layout_surface(surface, app_ws, cx),
-                }
-            })
+        let built = crate::layout_ids::assigning_surface(surface.0, || {
+            match self.layout.staged_surfaces.remove(&surface) {
+                Some(spawner) => spawner(self, app_ws, cx),
+                None => self.default_layout_surface(surface, app_ws, cx),
+            }
         });
         let session = match &built {
             PaneSurface::Terminal(view) => Some(view.read(cx).terminal.session_id.clone()),
@@ -296,11 +293,39 @@ impl PaneFlowApp {
 
     pub(crate) fn forget_layout_sessions(&mut self, sessions: &[SessionId]) {
         let sessions: std::collections::HashSet<SessionId> = sessions.iter().cloned().collect();
-        self.layout.model.forget_sessions(&sessions);
-        self.layout.sync_snapshot();
+        if self.layout.sync.is_live() {
+            for surface in self.layout_surfaces_holding(|session| sessions.contains(session)) {
+                self.layout
+                    .submit(&paneflow_layout::Op::UnbindSession { surface });
+            }
+        } else {
+            self.layout.model.forget_sessions(&sessions);
+        }
         self.layout
             .held
             .retain(|session, _| !sessions.contains(session));
+    }
+
+    fn layout_surfaces_holding(&self, holds: impl Fn(&SessionId) -> bool) -> Vec<SurfaceId> {
+        self.layout
+            .model
+            .state()
+            .workspaces
+            .iter()
+            .flat_map(|ws| ws.tabs.iter())
+            .filter_map(|tab| tab.root.as_ref())
+            .flat_map(paneflow_layout::Node::panes)
+            .flat_map(|pane| pane.surfaces.iter())
+            .filter(|surface| surface.session().is_some_and(&holds))
+            .map(|surface| surface.id)
+            .collect()
+    }
+
+    pub(crate) fn unbind_layout_sessions(&mut self, _: &mut Context<Self>) {
+        for surface in self.layout_surfaces_holding(|_| true) {
+            self.layout
+                .submit(&paneflow_layout::Op::UnbindSession { surface });
+        }
     }
 
     pub(crate) fn layout_held_sessions(&self) -> std::collections::HashSet<SessionId> {

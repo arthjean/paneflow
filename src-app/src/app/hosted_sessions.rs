@@ -39,6 +39,8 @@ impl Default for OwnedSessions {
     }
 }
 
+const SWEEP_DEADLINE: std::time::Duration = std::time::Duration::from_secs(10);
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ListedRecord {
     pub(crate) session: SessionId,
@@ -175,12 +177,6 @@ impl PaneFlowApp {
         self.release_layout_holds()
     }
 
-    fn held_session_ids(&self, cx: &App) -> HashSet<SessionId> {
-        let mut held = self.attached_session_ids(cx);
-        held.extend(self.layout_held_sessions());
-        held
-    }
-
     pub(crate) fn stop_hosted_sessions(
         &mut self,
         targets: Vec<StopTarget>,
@@ -257,6 +253,16 @@ impl PaneFlowApp {
         self.stop_listed_session(&session, cx);
     }
 
+    fn held_session_ids(&self, cx: &App) -> HashSet<SessionId> {
+        let mut held: HashSet<SessionId> = self
+            .attached_terminals(cx)
+            .into_iter()
+            .map(|terminal| terminal.read(cx).terminal.session_id.clone())
+            .collect();
+        held.extend(self.layout_held_sessions());
+        held
+    }
+
     pub(crate) fn sweep_live_orphans_on_next_refresh(&mut self, cx: &mut Context<Self>) {
         self.owned_sessions.live_sweep_pending = true;
         self.refresh_owned_sessions(cx);
@@ -306,10 +312,10 @@ impl PaneFlowApp {
                 generation: record.generation,
             })
             .collect();
-        if self.session_restore_failed {
+        if self.session_restore_failed || !self.layout.sync.is_live() {
             return;
         }
-        let Some(sweeper) = self.layout.sync.sweeper() else {
+        let Some(endpoint) = crate::control_link::current_endpoint() else {
             return;
         };
         let live = std::mem::take(&mut self.owned_sessions.live_sweep_pending);
@@ -323,13 +329,21 @@ impl PaneFlowApp {
         let params = serde_json::json!({"live": live, "keep": keep});
         let executor = cx.background_executor().clone();
         cx.spawn(async move |this, cx: &mut gpui::AsyncApp| {
-            let swept = executor.spawn(async move { sweeper.sweep(params) }).await;
+            let swept = executor
+                .spawn(async move {
+                    crate::control_link::request(&endpoint, "layout.sweep", params, SWEEP_DEADLINE)
+                })
+                .await;
             let _ = this.update(cx, |app, cx| {
-                let Some(swept) = swept else {
-                    if live {
-                        app.owned_sessions.live_sweep_pending = true;
+                let swept = match swept {
+                    Ok(swept) => swept,
+                    Err(error) => {
+                        log::debug!("paneflow: layout.sweep failed: {error}");
+                        if live {
+                            app.owned_sessions.live_sweep_pending = true;
+                        }
+                        return;
                     }
-                    return;
                 };
                 let changed = ["forgotten", "stopped"]
                     .iter()
@@ -342,10 +356,6 @@ impl PaneFlowApp {
         .detach();
     }
 
-    pub(crate) fn owned_sessions_sweep_waits(&self) -> bool {
-        self.owned_sessions.live_sweep_pending
-    }
-
     pub(crate) fn attached_terminals(&self, cx: &App) -> Vec<Entity<TerminalView>> {
         self.workspaces
             .iter()
@@ -355,13 +365,6 @@ impl PaneFlowApp {
                 crate::app::diff_dock::DiffDockTab::Terminal(terminal) => Some(terminal.clone()),
                 _ => None,
             }))
-            .collect()
-    }
-
-    pub(crate) fn attached_session_ids(&self, cx: &App) -> HashSet<SessionId> {
-        self.attached_terminals(cx)
-            .into_iter()
-            .map(|terminal| terminal.read(cx).terminal.session_id.clone())
             .collect()
     }
 

@@ -332,8 +332,10 @@
                 "cwd": "/home/me/dev/paneflow",
                 "index": 0,
                 "panes": 2,
+                "revision": 42,
                 "space": null,
-                "title": "paneflow"
+                "title": "paneflow",
+                "workspace_id": 1
               }
             ]
           }
@@ -389,6 +391,13 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "revision": {
+                "default": 0,
+                "description": "The revision of the workspace's view, as workspace.view returns it",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
               "space": {
                 "anyOf": [
                   {
@@ -401,9 +410,18 @@
               },
               "title": {
                 "type": "string"
+              },
+              "workspace_id": {
+                "default": 0,
+                "description": "The workspace's stable id, the one workspace.view takes",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
               }
             },
             "required": [
+              "workspace_id",
+              "revision",
               "index",
               "title",
               "cwd",
@@ -433,7 +451,7 @@
       "scope": "none",
       "scope_note": null,
       "stream": false,
-      "summary": "List every workspace with its title, directory, pane count and space."
+      "summary": "List every workspace with its stable id, the revision of its view, its title, directory, pane count and space."
     },
     {
       "audience": "anyone",
@@ -1156,6 +1174,944 @@
       "scope_note": null,
       "stream": false,
       "summary": "Open a workspace from pane specs, each with its own directory, command or prompt."
+    },
+    {
+      "audience": "anyone",
+      "examples": [
+        {
+          "params": {
+            "workspace_id": 1
+          },
+          "result": {
+            "active_tab_id": 2,
+            "layout": {
+              "id": 1,
+              "title": "paneflow"
+            },
+            "revision": 42,
+            "tabs": [
+              {
+                "focused_pane_id": 3,
+                "name": null,
+                "panes": [
+                  {
+                    "active_surface_id": 4,
+                    "detached": false,
+                    "pane_id": 3,
+                    "surfaces": [
+                      {
+                        "kind": "terminal",
+                        "name": null,
+                        "owner": null,
+                        "session": null,
+                        "surface_id": 4
+                      }
+                    ]
+                  }
+                ],
+                "root": {
+                  "kind": "pane",
+                  "pane_id": 3
+                },
+                "tab_id": 2,
+                "zoomed_pane_id": null
+              }
+            ],
+            "title": "paneflow",
+            "workspace_id": 1
+          }
+        }
+      ],
+      "fallback": null,
+      "gate": "none",
+      "gate_note": null,
+      "in_capabilities": false,
+      "name": "workspace.view",
+      "ordered": false,
+      "owner": "worker",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "workspace_id": {
+            "description": "The workspace's stable id, as workspace.list gives it",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "workspace_id"
+        ],
+        "title": "WorkspaceIdParams",
+        "type": "object"
+      },
+      "reply": "ready",
+      "result": {
+        "$defs": {
+          "ModelWorkspace": {
+            "description": "The workspace as the layout model holds it, with every tab, split, pane and surface definition; a client that renders the workspace reads it",
+            "type": "object"
+          },
+          "ViewChild": {
+            "additionalProperties": false,
+            "properties": {
+              "node": {
+                "$ref": "#/$defs/ViewNode"
+              },
+              "ratio": {
+                "description": "The share of the split this child takes, between 0 and 1",
+                "format": "float",
+                "type": "number"
+              }
+            },
+            "required": [
+              "ratio",
+              "node"
+            ],
+            "type": "object"
+          },
+          "ViewNode": {
+            "oneOf": [
+              {
+                "properties": {
+                  "kind": {
+                    "const": "pane",
+                    "type": "string"
+                  },
+                  "pane_id": {
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "pane_id"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "children": {
+                    "items": {
+                      "$ref": "#/$defs/ViewChild"
+                    },
+                    "type": "array"
+                  },
+                  "direction": {
+                    "description": "horizontal or vertical",
+                    "type": "string"
+                  },
+                  "kind": {
+                    "const": "split",
+                    "type": "string"
+                  },
+                  "split_id": {
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "split_id",
+                  "direction",
+                  "children"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "ViewPane": {
+            "additionalProperties": false,
+            "properties": {
+              "active_surface_id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "detached": {
+                "description": "Whether the pane shows in a window of its own",
+                "type": "boolean"
+              },
+              "pane_id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "surfaces": {
+                "items": {
+                  "$ref": "#/$defs/ViewSurface"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "pane_id",
+              "active_surface_id",
+              "detached",
+              "surfaces"
+            ],
+            "type": "object"
+          },
+          "ViewSurface": {
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "description": "terminal or markdown",
+                "type": "string"
+              },
+              "name": {
+                "description": "The name the user gave the surface, or null",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "owner": {
+                "description": "The client that owns the surface's size, or null",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "session": {
+                "description": "The terminal session bound to the surface, or null",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "surface_id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "surface_id",
+              "kind",
+              "name",
+              "owner",
+              "session"
+            ],
+            "type": "object"
+          },
+          "ViewTab": {
+            "additionalProperties": false,
+            "properties": {
+              "focused_pane_id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "panes": {
+                "items": {
+                  "$ref": "#/$defs/ViewPane"
+                },
+                "type": "array"
+              },
+              "root": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ViewNode"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The split tree of the tab, or null for an empty tab"
+              },
+              "tab_id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "zoomed_pane_id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "tab_id",
+              "name",
+              "focused_pane_id",
+              "zoomed_pane_id",
+              "root",
+              "panes"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "active_tab_id": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "layout": {
+            "$ref": "#/$defs/ModelWorkspace"
+          },
+          "revision": {
+            "description": "Rises with every change of the workspace's structure, above every revision a previous server start served; titles, program status and agent state never raise it",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "tabs": {
+            "items": {
+              "$ref": "#/$defs/ViewTab"
+            },
+            "type": "array"
+          },
+          "title": {
+            "type": "string"
+          },
+          "workspace_id": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "revision",
+          "workspace_id",
+          "title",
+          "active_tab_id",
+          "tabs",
+          "layout"
+        ],
+        "title": "WorkspaceView",
+        "type": "object"
+      },
+      "scope": "none",
+      "scope_note": null,
+      "stream": false,
+      "summary": "Return one workspace's view: its tabs, split trees, panes and surfaces with their ids, and the revision workspace_view_changed announces. Fails not_found for an unknown workspace."
+    },
+    {
+      "audience": "anyone",
+      "examples": [
+        {
+          "params": {
+            "workspace_id": 1
+          },
+          "result": {
+            "event_scope": "workspace",
+            "workspace_ids": [
+              1
+            ]
+          }
+        }
+      ],
+      "fallback": null,
+      "gate": "none",
+      "gate_note": null,
+      "in_capabilities": false,
+      "name": "workspace.attach",
+      "ordered": false,
+      "owner": "host",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "workspace_id": {
+            "description": "The workspace's stable id, as workspace.list gives it",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "workspace_id"
+        ],
+        "title": "WorkspaceIdParams",
+        "type": "object"
+      },
+      "reply": "ready",
+      "result": {
+        "$defs": {
+          "EventScope": {
+            "enum": [
+              "workspace",
+              "all"
+            ],
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "event_scope": {
+            "$ref": "#/$defs/EventScope"
+          },
+          "workspace_ids": {
+            "description": "The workspaces this client is now attached to, or null when attached to all",
+            "items": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "workspace_ids",
+          "event_scope"
+        ],
+        "title": "WorkspaceAttached",
+        "type": "object"
+      },
+      "scope": "none",
+      "scope_note": null,
+      "stream": false,
+      "summary": "Send this client the structural events of one workspace until it closes: its tab, pane and surface events, then workspace_view_changed, and workspaces_changed. Attachments survive a resumed connection."
+    },
+    {
+      "audience": "anyone",
+      "examples": [
+        {
+          "params": {
+            "event_scope": "all"
+          },
+          "result": {
+            "event_scope": "all",
+            "workspace_ids": null
+          }
+        }
+      ],
+      "fallback": null,
+      "gate": "none",
+      "gate_note": null,
+      "in_capabilities": false,
+      "name": "workspace.attach_all",
+      "ordered": false,
+      "owner": "host",
+      "params": {
+        "$defs": {
+          "EventScope": {
+            "enum": [
+              "workspace",
+              "all"
+            ],
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "event_scope": {
+            "$ref": "#/$defs/EventScope",
+            "default": "workspace",
+            "description": "workspace sends the structural events of every workspace; all also sends every surface's events"
+          }
+        },
+        "title": "AttachAllParams",
+        "type": "object"
+      },
+      "reply": "ready",
+      "result": {
+        "$defs": {
+          "EventScope": {
+            "enum": [
+              "workspace",
+              "all"
+            ],
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "event_scope": {
+            "$ref": "#/$defs/EventScope"
+          },
+          "workspace_ids": {
+            "description": "The workspaces this client is now attached to, or null when attached to all",
+            "items": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "workspace_ids",
+          "event_scope"
+        ],
+        "title": "WorkspaceAttached",
+        "type": "object"
+      },
+      "scope": "none",
+      "scope_note": null,
+      "stream": false,
+      "summary": "Send this client the structural events of every workspace, and with event_scope all also every surface's events, until it closes."
+    },
+    {
+      "audience": "anyone",
+      "examples": [
+        {
+          "params": {
+            "preferred_workspace_id": 1
+          },
+          "result": {
+            "status": {},
+            "tickets": [],
+            "view": null,
+            "workspaces": []
+          }
+        }
+      ],
+      "fallback": null,
+      "gate": "none",
+      "gate_note": null,
+      "in_capabilities": false,
+      "name": "client.bootstrap",
+      "ordered": false,
+      "owner": "host",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "preferred_workspace_id": {
+            "description": "The workspace to return the view of; the active workspace when it is absent or names no workspace",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "title": "BootstrapParams",
+        "type": "object"
+      },
+      "reply": "ready",
+      "result": {
+        "$defs": {
+          "BootstrapTicket": {
+            "additionalProperties": false,
+            "properties": {
+              "session": {
+                "type": "string"
+              },
+              "surface_id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "ticket": {
+                "description": "A one-time data ticket for /api/data, valid 60 s",
+                "type": "string"
+              }
+            },
+            "required": [
+              "surface_id",
+              "session",
+              "ticket"
+            ],
+            "type": "object"
+          },
+          "ModelWorkspace": {
+            "description": "The workspace as the layout model holds it, with every tab, split, pane and surface definition; a client that renders the workspace reads it",
+            "type": "object"
+          },
+          "SpaceRef": {
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "name"
+            ],
+            "type": "object"
+          },
+          "ViewChild": {
+            "additionalProperties": false,
+            "properties": {
+              "node": {
+                "$ref": "#/$defs/ViewNode"
+              },
+              "ratio": {
+                "description": "The share of the split this child takes, between 0 and 1",
+                "format": "float",
+                "type": "number"
+              }
+            },
+            "required": [
+              "ratio",
+              "node"
+            ],
+            "type": "object"
+          },
+          "ViewNode": {
+            "oneOf": [
+              {
+                "properties": {
+                  "kind": {
+                    "const": "pane",
+                    "type": "string"
+                  },
+                  "pane_id": {
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "pane_id"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "children": {
+                    "items": {
+                      "$ref": "#/$defs/ViewChild"
+                    },
+                    "type": "array"
+                  },
+                  "direction": {
+                    "description": "horizontal or vertical",
+                    "type": "string"
+                  },
+                  "kind": {
+                    "const": "split",
+                    "type": "string"
+                  },
+                  "split_id": {
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "split_id",
+                  "direction",
+                  "children"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "ViewPane": {
+            "additionalProperties": false,
+            "properties": {
+              "active_surface_id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "detached": {
+                "description": "Whether the pane shows in a window of its own",
+                "type": "boolean"
+              },
+              "pane_id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "surfaces": {
+                "items": {
+                  "$ref": "#/$defs/ViewSurface"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "pane_id",
+              "active_surface_id",
+              "detached",
+              "surfaces"
+            ],
+            "type": "object"
+          },
+          "ViewSurface": {
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "description": "terminal or markdown",
+                "type": "string"
+              },
+              "name": {
+                "description": "The name the user gave the surface, or null",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "owner": {
+                "description": "The client that owns the surface's size, or null",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "session": {
+                "description": "The terminal session bound to the surface, or null",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "surface_id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "surface_id",
+              "kind",
+              "name",
+              "owner",
+              "session"
+            ],
+            "type": "object"
+          },
+          "ViewTab": {
+            "additionalProperties": false,
+            "properties": {
+              "focused_pane_id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "panes": {
+                "items": {
+                  "$ref": "#/$defs/ViewPane"
+                },
+                "type": "array"
+              },
+              "root": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ViewNode"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The split tree of the tab, or null for an empty tab"
+              },
+              "tab_id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "zoomed_pane_id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "tab_id",
+              "name",
+              "focused_pane_id",
+              "zoomed_pane_id",
+              "root",
+              "panes"
+            ],
+            "type": "object"
+          },
+          "WorkspaceRow": {
+            "additionalProperties": false,
+            "properties": {
+              "active": {
+                "type": "boolean"
+              },
+              "cwd": {
+                "type": "string"
+              },
+              "index": {
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "panes": {
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "revision": {
+                "default": 0,
+                "description": "The revision of the workspace's view, as workspace.view returns it",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "space": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/SpaceRef"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "title": {
+                "type": "string"
+              },
+              "workspace_id": {
+                "default": 0,
+                "description": "The workspace's stable id, the one workspace.view takes",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "workspace_id",
+              "revision",
+              "index",
+              "title",
+              "cwd",
+              "panes",
+              "active",
+              "space"
+            ],
+            "type": "object"
+          },
+          "WorkspaceView": {
+            "additionalProperties": false,
+            "properties": {
+              "active_tab_id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "layout": {
+                "$ref": "#/$defs/ModelWorkspace"
+              },
+              "revision": {
+                "description": "Rises with every change of the workspace's structure, above every revision a previous server start served; titles, program status and agent state never raise it",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "tabs": {
+                "items": {
+                  "$ref": "#/$defs/ViewTab"
+                },
+                "type": "array"
+              },
+              "title": {
+                "type": "string"
+              },
+              "workspace_id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "revision",
+              "workspace_id",
+              "title",
+              "active_tab_id",
+              "tabs",
+              "layout"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "status": {
+            "description": "The server's status, as host.status answers it"
+          },
+          "tickets": {
+            "description": "A data ticket for each visible terminal of the view",
+            "items": {
+              "$ref": "#/$defs/BootstrapTicket"
+            },
+            "type": "array"
+          },
+          "view": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/WorkspaceView"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The preferred workspace's view, or null when the server holds none"
+          },
+          "workspaces": {
+            "items": {
+              "$ref": "#/$defs/WorkspaceRow"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "status",
+          "workspaces",
+          "view",
+          "tickets"
+        ],
+        "title": "Bootstrap",
+        "type": "object"
+      },
+      "scope": "none",
+      "scope_note": null,
+      "stream": false,
+      "summary": "Return in one round trip what a client needs for its first frame: the server's status, the workspace list, the preferred workspace's view (the active one when it names none) and a data ticket for each visible terminal of that view."
     },
     {
       "audience": "anyone",
@@ -6576,10 +7532,12 @@
       "examples": [
         {
           "params": {
-            "op": {
-              "op": "focus_pane",
-              "pane": 5
-            }
+            "ops": [
+              {
+                "op": "focus_pane",
+                "pane": 5
+              }
+            ]
           },
           "result": {
             "events": [
@@ -6599,7 +7557,11 @@
                 "workspace_id": 1
               }
             ],
-            "revision": 13
+            "ids": {},
+            "revision": 13,
+            "revisions": {
+              "1": 42
+            }
           }
         }
       ],
@@ -6630,7 +7592,25 @@
             ]
           },
           "op": {
-            "$ref": "#/$defs/LayoutOp"
+            "anyOf": [
+              {
+                "$ref": "#/$defs/LayoutOp"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "One op, applied with ids the client leased; exclusive with ops"
+          },
+          "ops": {
+            "description": "Ops applied in order, all or none. The server assigns every new id: name each element an op creates with its own placeholder id of 2^52 or more, which later ops of the request may name, and read the ids the server gave in the answer's ids",
+            "items": {
+              "$ref": "#/$defs/LayoutOp"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           },
           "spawned_by": {
             "description": "The session of the pane that asked the window for this op; the worker records it as the spawner of the terminals the op creates. Only the attached window may send it",
@@ -6640,9 +7620,6 @@
             ]
           }
         },
-        "required": [
-          "op"
-        ],
         "title": "ApplyParams",
         "type": "object"
       },
@@ -6716,10 +7693,34 @@
             },
             "type": "array"
           },
+          "ids": {
+            "additionalProperties": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "description": "For ops: the id the server gave each placeholder, by placeholder",
+            "type": [
+              "object",
+              "null"
+            ]
+          },
           "revision": {
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
+          },
+          "revisions": {
+            "additionalProperties": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "description": "For ops: the view revision of each workspace the request touched, by workspace id",
+            "type": [
+              "object",
+              "null"
+            ]
           }
         },
         "required": [
@@ -6732,7 +7733,7 @@
       "scope": "none",
       "scope_note": null,
       "stream": false,
-      "summary": "Apply one layout op to the worker's model and return the new revision and its events. A refused op fails with -32070 and data {reason}: not_found, zoomed, pane_limit, tab_limit, surface_limit, ids_exhausted, invalid, or window_owns_layout while a window of an earlier build owns the layout."
+      "summary": "Apply layout ops to the server's model in order, all or none, and return the view revision of each workspace they touched and the ids the server gave the elements they created. A refused op fails not_found when it names an id that no longer exists, and otherwise refused with data {reason}: zoomed, pane_limit, tab_limit, surface_limit, ids_exhausted or invalid."
     },
     {
       "audience": "anyone",

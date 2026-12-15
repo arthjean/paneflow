@@ -113,14 +113,6 @@ impl TerminalView {
                     width: size.cell_width,
                     height: size.cell_height,
                 }),
-            route: (intent == SessionIntent::Create && resume.is_none())
-                .then(|| self.worker_route.clone())
-                .flatten()
-                .map(|launcher| host_link::WorkerRoute {
-                    launcher,
-                    surface_id: self.launch.surface_id,
-                    user_env: self.launch.user_env.clone(),
-                }),
             resume,
         };
         let spawn_rule = crate::workspace::SpawnCwd {

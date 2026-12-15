@@ -270,6 +270,8 @@ impl PaneFlowApp {
         cx: &mut Context<Self>,
     ) {
         let existing = self.workspaces.len();
+        let linked = self.layout.sync.is_live();
+        let mut created = false;
         let mut target = None;
         for path in paths {
             if !path.is_dir() {
@@ -289,11 +291,16 @@ impl PaneFlowApp {
             let ws = Workspace::empty_with_cwd_and_id(ws_id, title, path.clone());
             Self::spawn_initial_git_stats(ws_id, ws.cwd.clone(), cx);
             target = Some(self.add_workspace(ws, cx));
+            created = true;
         }
         let Some(target) = target else {
             return;
         };
         self.record_recent_workspaces(paths, cx);
+        if linked && created {
+            cx.notify();
+            return;
+        }
         if target < existing {
             self.activate_workspace_without_window(target, cx);
             return;
@@ -577,11 +584,24 @@ impl PaneFlowApp {
         let shown_before = self.active_workspace().map(|workspace| workspace.id);
         let worktrees = self.workspaces[idx].managed_worktrees.clone();
         let sessions = self.workspace_session_ids(idx, cx);
+        let closing = self.workspaces[idx].id;
         if !self.close_workspace_through_model(idx, window.is_some(), cx) {
             return;
         }
         self.prune_worktree_states();
-        self.spawn_worktree_teardown(worktrees, sessions, cx);
+        if self.layout.sync.is_live() {
+            if !worktrees.is_empty() {
+                self.layout
+                    .closing_worktrees
+                    .push(crate::app::layout_bridge::ClosingWorktrees {
+                        workspace: closing,
+                        worktrees,
+                        sessions,
+                    });
+            }
+        } else {
+            self.spawn_worktree_teardown(worktrees, sessions, cx);
+        }
         self.dismiss_transient_surfaces();
         if let Some(window) = window {
             if self.active_workspace().is_some() {
