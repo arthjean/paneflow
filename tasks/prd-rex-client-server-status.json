@@ -41,10 +41,10 @@
     {
       "id": "EP-005",
       "title": "The app is a view of the server",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "stories_total": 10,
-      "stories_done": 0
+      "stories_done": 10
     },
     {
       "id": "EP-006",
@@ -515,132 +515,132 @@
       "id": "US-032",
       "title": "The workspace view",
       "epic": "EP-005",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [
         "US-018"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-15",
+      "completed_at": "2026-12-15",
+      "reviewed_at": "2026-12-15"
     },
     {
       "id": "US-033",
       "title": "Attachment and bootstrap",
       "epic": "EP-005",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [
         "US-032"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-15",
+      "completed_at": "2026-12-15",
+      "reviewed_at": "2026-12-15"
     },
     {
       "id": "US-034",
       "title": "Layout requests run on the server",
       "epic": "EP-005",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [
         "US-032"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-15",
+      "completed_at": "2026-12-15",
+      "reviewed_at": "2026-12-15"
     },
     {
       "id": "US-035",
       "title": "The app renders the server's view",
       "epic": "EP-005",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [
         "US-033",
         "US-034"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-15",
+      "completed_at": "2026-12-15",
+      "reviewed_at": "2026-12-15"
     },
     {
       "id": "US-036",
       "title": "Pane gestures go to the server",
       "epic": "EP-005",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [
         "US-035"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-15",
+      "completed_at": "2026-12-15",
+      "reviewed_at": "2026-12-15"
     },
     {
       "id": "US-037",
       "title": "Navigation goes to the server",
       "epic": "EP-005",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [
         "US-036"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-15",
+      "completed_at": "2026-12-15",
+      "reviewed_at": "2026-12-15"
     },
     {
       "id": "US-038",
       "title": "Tab close, motion and failures",
       "epic": "EP-005",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [
         "US-037"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-15",
+      "completed_at": "2026-12-15",
+      "reviewed_at": "2026-12-15"
     },
     {
       "id": "US-039",
       "title": "Gestures without prediction",
       "epic": "EP-005",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [
         "US-036"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-15",
+      "completed_at": "2026-12-15",
+      "reviewed_at": "2026-12-15"
     },
     {
       "id": "US-040",
       "title": "Status, titles and agents as events",
       "epic": "EP-005",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [
         "US-033"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-15",
+      "completed_at": "2026-12-15",
+      "reviewed_at": "2026-12-15"
     },
     {
       "id": "US-041",
       "title": "One writer for persistence",
       "epic": "EP-005",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [
         "US-037"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-15",
+      "completed_at": "2026-12-15",
+      "reviewed_at": "2026-12-15"
     },
     {
       "id": "US-042",
