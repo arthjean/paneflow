@@ -1,0 +1,55 @@
+# Mirrors `main` and every tag to the Tangled copy of this repository,
+# https://tangled.org/arthjean.tngl.sh/paneflow, on each push. GitHub stays the
+# primary repository, so commits merged on GitHub reach Tangled without a
+# local push. Tangled offers no pull mirror, hence a push from here.
+#
+# The job clones this public repository without a token and pushes over SSH
+# with the `TANGLED_MIRROR_KEY` secret, an ed25519 key registered on the
+# Tangled account. The tangled.org host key is pinned below: Tangled does not
+# publish it, so it was read with `ssh-keyscan` on 2026-12-15
+# (SHA256:fLyp6ivr5HqmGI8yJiPYstTiJa2AXF/RAa9kF/ur1xo). A push that is not a
+# fast-forward fails the job instead of rewriting the mirror.
+
+name: Mirror to Tangled
+
+on:
+  push:
+    branches: [main]
+    tags: ["**"]
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mirror-tangled
+  cancel-in-progress: false
+
+jobs:
+  mirror:
+    name: Push main and tags to Tangled
+    if: github.repository == 'arthjean/paneflow'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Push main and tags
+        env:
+          TANGLED_MIRROR_KEY: ${{ secrets.TANGLED_MIRROR_KEY }}
+          REPO_SLUG: ${{ github.repository }}
+          TANGLED_URL: git@tangled.org:arthjean.tngl.sh/paneflow
+          TANGLED_HOST_KEY: tangled.org ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAII2UShEm/FFPmYZUizaPnIqOJuynoCQpcLhl5PPHd02n
+        run: |
+          set -euo pipefail
+          if [ -z "$TANGLED_MIRROR_KEY" ]; then
+            echo "::error::the TANGLED_MIRROR_KEY secret is not set"
+            exit 1
+          fi
+          ssh_dir="$RUNNER_TEMP/tangled-ssh"
+          mkdir -m 700 "$ssh_dir"
+          printf '%s\n' "$TANGLED_MIRROR_KEY" > "$ssh_dir/key"
+          chmod 600 "$ssh_dir/key"
+          printf '%s\n' "$TANGLED_HOST_KEY" > "$ssh_dir/known_hosts"
+          export GIT_SSH_COMMAND="ssh -i $ssh_dir/key -o IdentitiesOnly=yes -o UserKnownHostsFile=$ssh_dir/known_hosts -o StrictHostKeyChecking=yes"
+          git clone --bare --quiet "https://github.com/${REPO_SLUG}.git" source.git
+          git -C source.git push --porcelain "$TANGLED_URL" refs/heads/main:refs/heads/main 'refs/tags/*:refs/tags/*'
+          rm -rf "$ssh_dir"
