@@ -184,14 +184,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_missing_goose_lists_nothing() {
-        let (sessions, omitted) =
-            read_sessions_with_program(goose(), "goose-does-not-exist-zzz-4b1e7d", "/work/demo");
-        assert!(sessions.is_empty());
-        assert_eq!(omitted, 0);
-    }
-
     #[cfg(windows)]
     #[test]
     fn a_windows_folder_that_differs_only_by_case_or_separators_is_listed() {

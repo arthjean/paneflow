@@ -810,41 +810,35 @@ mod tests {
     }
 
     #[test]
-    fn a_hidden_mistral_vibe_button_is_left_out_of_the_launcher() {
-        let vibe = TerminalAgent::from_runtime_id("ai.mistral.vibe").expect("vibe");
-        assert_eq!(vibe.visibility_config_key(), "vibe_button_visible");
-        let shown =
-            paneflow_config::loader::try_parse_and_validate(r#"{ "vibe_button_visible": true }"#)
-                .expect("shown");
-        assert!(TerminalAgent::visible(&shown).contains(&vibe));
-        let hidden =
-            paneflow_config::loader::try_parse_and_validate(r#"{ "vibe_button_visible": false }"#)
-                .expect("hidden");
-        assert!(!TerminalAgent::visible(&hidden).contains(&vibe));
-        assert!(!vibe.is_visible(&hidden));
-    }
-
-    #[test]
-    fn a_hidden_goose_button_is_left_out_of_the_launcher() {
+    fn a_hidden_goose_or_mistral_vibe_button_is_left_out_of_the_launcher() {
+        for (runtime_id, key) in [
+            ("org.aaif.goose", "goose_button_visible"),
+            ("ai.mistral.vibe", "vibe_button_visible"),
+        ] {
+            let agent = TerminalAgent::from_runtime_id(runtime_id).expect(runtime_id);
+            assert_eq!(agent.visibility_config_key(), key);
+            let shown =
+                paneflow_config::loader::try_parse_and_validate(&format!(r#"{{ "{key}": true }}"#))
+                    .expect("shown");
+            assert!(TerminalAgent::visible(&shown).contains(&agent), "{key}");
+            let hidden = paneflow_config::loader::try_parse_and_validate(&format!(
+                r#"{{ "{key}": false }}"#
+            ))
+            .expect("hidden");
+            assert!(!TerminalAgent::visible(&hidden).contains(&agent), "{key}");
+            assert!(!agent.is_visible(&hidden), "{key}");
+            let invalid = paneflow_config::loader::try_parse_and_validate(&format!(
+                r#"{{ "{key}": "yes" }}"#
+            ))
+            .expect("an invalid visibility still loads");
+            assert_eq!(
+                agent.is_visible(&invalid),
+                agent.is_visible(&PaneFlowConfig::default()),
+                "{key}"
+            );
+        }
         let goose = TerminalAgent::from_runtime_id("org.aaif.goose").expect("goose");
-        assert_eq!(goose.visibility_config_key(), "goose_button_visible");
         assert_eq!(goose.icon_path(), "agents/goose.svg");
-        let shown =
-            paneflow_config::loader::try_parse_and_validate(r#"{ "goose_button_visible": true }"#)
-                .expect("shown");
-        assert!(TerminalAgent::visible(&shown).contains(&goose));
-        let hidden =
-            paneflow_config::loader::try_parse_and_validate(r#"{ "goose_button_visible": false }"#)
-                .expect("hidden");
-        assert!(!TerminalAgent::visible(&hidden).contains(&goose));
-        assert!(!goose.is_visible(&hidden));
-        let invalid =
-            paneflow_config::loader::try_parse_and_validate(r#"{ "goose_button_visible": "yes" }"#)
-                .expect("an invalid visibility still loads");
-        assert_eq!(
-            goose.is_visible(&invalid),
-            goose.is_visible(&PaneFlowConfig::default())
-        );
     }
 
     #[test]
@@ -862,16 +856,6 @@ mod tests {
             launch.launch_command(&config),
             crate::terminal::shell::clear_then("goose", None)
         );
-    }
-
-    #[test]
-    fn the_goose_version_line_reads_as_its_release() {
-        assert_eq!(parse_version(" 1.63.0\n").as_deref(), Some("1.63.0"));
-    }
-
-    #[test]
-    fn the_mistral_vibe_version_line_reads_as_its_release() {
-        assert_eq!(parse_version("vibe 3.2.2\n").as_deref(), Some("3.2.2"));
     }
 
     #[test]
@@ -959,23 +943,6 @@ mod tests {
         assert_eq!(TerminalAgent::Codex.command(&config), "codex");
         assert_eq!(TerminalAgent::Pi.command(&config), "pi");
         assert_eq!(TerminalAgent::Hermes.command(&config), "hermes");
-    }
-
-    #[test]
-    fn launch_spec_keeps_program_and_args_structured_until_render() {
-        let cfg = PaneFlowConfig {
-            claude_code_bypass_permissions: Some(true),
-            ..Default::default()
-        };
-
-        let spec = TerminalAgent::ClaudeCode.launch_spec(&cfg);
-
-        assert_eq!(spec.program, "claude");
-        assert_eq!(spec.args, vec!["--permission-mode", "bypassPermissions"]);
-        assert_eq!(
-            spec.render_shell_command(),
-            "claude --permission-mode bypassPermissions"
-        );
     }
 
     #[test]
@@ -1217,6 +1184,8 @@ mod tests {
             parse_version("Gemini CLI version: 0.22.1,"),
             Some("0.22.1".into())
         );
+        assert_eq!(parse_version(" 1.63.0\n"), Some("1.63.0".into()));
+        assert_eq!(parse_version("vibe 3.2.2\n"), Some("3.2.2".into()));
         assert_eq!(parse_version("no numbers here"), None);
         assert_eq!(parse_version("build 20260908"), None);
     }

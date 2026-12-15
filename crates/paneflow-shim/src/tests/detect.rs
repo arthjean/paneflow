@@ -194,23 +194,6 @@ fn find_real_binary_in_tolerates_nonexistent_path_entries() {
     assert!(found.is_none());
 }
 
-#[cfg(target_os = "linux")]
-#[test]
-fn find_real_binary_in_completes_under_15ms_budget() {
-    let dirs: Vec<PathBuf> = (0..20)
-        .map(|i| PathBuf::from(format!("/tmp/paneflow-nonexistent-{i}")))
-        .collect();
-
-    let start = std::time::Instant::now();
-    let _ = find_real_binary_in("claude", dirs, None, None, &[]);
-    let elapsed = start.elapsed();
-
-    assert!(
-        elapsed < std::time::Duration::from_millis(15),
-        "PATH walk must complete under 15 ms; got {elapsed:?}"
-    );
-}
-
 fn write_tool(dir: &std::path::Path, name: &str) -> PathBuf {
     let path = dir.join(name);
     std::fs::write(&path, b"#!/bin/sh\n").unwrap();

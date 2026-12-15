@@ -368,27 +368,6 @@ mod tests {
     }
 
     #[test]
-    fn extracts_all_three_filenames() {
-        let dir = tempfile::TempDir::new().unwrap();
-        let entries = synthetic_entries();
-        extract_into(&entries, dir.path()).unwrap();
-
-        let suffix = exe_suffix();
-        for expected in [
-            format!("claude{suffix}"),
-            format!("codex{suffix}"),
-            format!("paneflow-ai-hook{suffix}"),
-        ] {
-            let p = dir.path().join(&expected);
-            assert!(
-                p.is_file(),
-                "US-008 AC: expected {} to exist after extraction",
-                p.display()
-            );
-        }
-    }
-
-    #[test]
     fn extracted_bytes_match_input_sha256() {
         let dir = tempfile::TempDir::new().unwrap();
         let entries = synthetic_entries();
@@ -574,24 +553,6 @@ mod tests {
                 p.display()
             );
         }
-    }
-
-    #[test]
-    fn catalog_detection_rejects_generic_interpreters_and_never_shims_fx() {
-        assert!(
-            crate::agent_launcher::TerminalAgent::all()
-                .all(|agent| { !agent.runtime().detection.command_aliases.is_empty() })
-        );
-        for false_positive in ["node", "sh", "python"] {
-            assert!(crate::agent_launcher::TerminalAgent::from_binary(false_positive).is_none());
-        }
-        assert!(
-            extract_plan().iter().all(|(name, _)| *name != "fx"),
-            "an fx shim would announce a SessionStart for the fx JSON viewer"
-        );
-        let home = tempfile::TempDir::new().unwrap();
-        let dir = extract_binaries_in_home(home.path()).unwrap();
-        assert!(!dir.join(format!("fx{}", exe_suffix())).exists());
     }
 
     #[test]

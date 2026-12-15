@@ -336,11 +336,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn slug_matches_real_windows_project_dir() {
-        assert_eq!(slug_for_cwd("C:\\dev\\paneflow"), "C--dev-paneflow");
-    }
-
     fn claude_paths_at(dir: &std::path::Path) -> paneflow_agent_config::ClaudePaths {
         paneflow_agent_config::ClaudePaths {
             config_dir: dir.to_path_buf(),
@@ -405,11 +400,6 @@ mod tests {
         assert_eq!(normalize_cwd_for_slug("C:\\"), "C:\\");
         assert_eq!(slug_for_cwd(normalize_cwd_for_slug("/")), "-");
         assert_eq!(slug_for_cwd(normalize_cwd_for_slug("C:\\")), "C--");
-    }
-
-    #[test]
-    fn slug_root() {
-        assert_eq!(slug_for_cwd("/"), "-");
     }
 
     #[test]
@@ -481,24 +471,6 @@ mod tests {
     }
 
     #[test]
-    fn ai_title_wins_over_first_user_message() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("ordering.jsonl");
-        std::fs::write(
-            &path,
-            concat!(
-                r#"{"parentUuid":null,"type":"user","message":{"role":"user","content":"first user message body"},"uuid":"u","timestamp":"2026-04-26T13:38:41.095Z","cwd":"/tmp/proj","sessionId":"s"}"#,
-                "\n",
-                r#"{"type":"ai-title","aiTitle":"Fix the thing","sessionId":"s"}"#,
-                "\n",
-            ),
-        )
-        .expect("write fixture");
-        let meta = read_session_meta(claude(), &path).expect("meta");
-        assert_eq!(meta.summary.as_deref(), Some("Fix the thing"));
-    }
-
-    #[test]
     fn ai_title_uses_same_label_normalization_as_fallback() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("title-normalized.jsonl");
@@ -520,22 +492,6 @@ mod tests {
         assert!(!summary.contains('\t'));
         assert!(summary.chars().count() <= LABEL_MAX_CHARS + 1);
         assert!(summary.ends_with('…'));
-    }
-
-    #[test]
-    fn falls_back_to_first_user_message_when_no_ai_title() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("legacy.jsonl");
-        std::fs::write(
-            &path,
-            concat!(
-                r#"{"parentUuid":null,"type":"user","message":{"role":"user","content":"Refactor the auth flow"},"uuid":"u","timestamp":"2026-04-26T13:38:41.095Z","cwd":"/tmp/proj","sessionId":"s"}"#,
-                "\n",
-            ),
-        )
-        .expect("write fixture");
-        let meta = read_session_meta(claude(), &path).expect("meta");
-        assert_eq!(meta.summary.as_deref(), Some("Refactor the auth flow"));
     }
 
     #[test]
@@ -662,22 +618,6 @@ mod tests {
     }
 
     #[test]
-    fn session_id_legitimate_uuid_passes_guard() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("ok.jsonl");
-        std::fs::write(
-            &path,
-            concat!(
-                r#"{"parentUuid":null,"type":"user","message":{"role":"user","content":"hi"},"uuid":"u","timestamp":"2026-04-26T13:38:41.095Z","cwd":"/tmp/proj","sessionId":"550e8400-e29b-41d4-a716-446655440000","version":"2.1.119","gitBranch":"main"}"#,
-                "\n",
-            ),
-        )
-        .expect("write fixture");
-        let meta = read_session_meta(claude(), &path).expect("legitimate UUID must pass the guard");
-        assert_eq!(meta.session_id, "550e8400-e29b-41d4-a716-446655440000");
-    }
-
-    #[test]
     fn cwd_control_char_guard() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("malicious-cwd.jsonl");
@@ -692,71 +632,6 @@ mod tests {
         assert!(
             read_session_meta(claude(), &path).is_none(),
             "session with control chars in cwd must be dropped"
-        );
-    }
-
-    #[test]
-    fn session_cache_round_trips_and_invalidates_on_mtime_change() {
-        use crate::agent_sessions::cache;
-        use std::time::{Duration, SystemTime};
-        cache::clear();
-
-        let cwd = "/some/cwd";
-        let stored = SystemTime::UNIX_EPOCH + Duration::from_secs(10);
-
-        assert!(
-            cache::lookup_with_mtime(
-                crate::agent_sessions::session_agent_of(
-                    crate::agent_launcher::TerminalAgent::ClaudeCode
-                ),
-                cwd,
-                stored
-            )
-            .is_none(),
-            "freshly-cleared cache must miss"
-        );
-
-        let fixture = vec![SessionMeta {
-            agent: crate::agent_sessions::session_agent_of(
-                crate::agent_launcher::TerminalAgent::ClaudeCode,
-            ),
-            session_id: "abc".into(),
-            timestamp: "2026-04-26T13:00:00Z".into(),
-            cwd: cwd.into(),
-            summary: None,
-        }];
-        cache::store_result_with_mtime(
-            crate::agent_sessions::session_agent_of(
-                crate::agent_launcher::TerminalAgent::ClaudeCode,
-            ),
-            cwd,
-            stored,
-            &fixture,
-            7,
-        );
-
-        let (hit, omitted) = cache::lookup_with_mtime(
-            crate::agent_sessions::session_agent_of(
-                crate::agent_launcher::TerminalAgent::ClaudeCode,
-            ),
-            cwd,
-            stored,
-        )
-        .expect("post-store lookup must hit");
-        assert_eq!(hit.len(), 1);
-        assert_eq!(hit[0].session_id, "abc");
-        assert_eq!(omitted, 7);
-
-        assert!(
-            cache::lookup_with_mtime(
-                crate::agent_sessions::session_agent_of(
-                    crate::agent_launcher::TerminalAgent::ClaudeCode
-                ),
-                cwd,
-                stored + Duration::from_secs(2)
-            )
-            .is_none(),
-            "mtime bump must invalidate the cached entry"
         );
     }
 

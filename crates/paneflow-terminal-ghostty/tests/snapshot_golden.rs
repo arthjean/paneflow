@@ -43,7 +43,7 @@ fn fold(digest: &mut u64, content: &Content, with_dirty_rows: bool) {
     clippy::unwrap_used,
     reason = "test fixture setup must fail immediately"
 )]
-fn corpus_digest(with_dirty_rows: bool, configure: impl FnOnce(&mut DisplayTerminal)) -> u64 {
+fn corpus_digests(configure: impl FnOnce(&mut DisplayTerminal)) -> (u64, u64) {
     let mut terminal = DisplayTerminal::new(
         WindowSize::new(80, 24, 8, 16).unwrap(),
         10_000,
@@ -52,12 +52,15 @@ fn corpus_digest(with_dirty_rows: bool, configure: impl FnOnce(&mut DisplayTermi
     .unwrap();
     terminal.feed(LEGACY_GRAPHEME_WIDTHS).unwrap();
     configure(&mut terminal);
-    let mut digest = 0xcbf2_9ce4_8422_2325;
+    let mut published = 0xcbf2_9ce4_8422_2325;
+    let mut content = 0xcbf2_9ce4_8422_2325;
     for (index, stream) in bench_corpus::deterministic_streams().iter().enumerate() {
         terminal.feed(stream).unwrap();
         terminal.feed(b"\x1b[0m\r\n").unwrap();
         if index % 7 == 0 {
-            fold(&mut digest, &terminal.snapshot().unwrap(), with_dirty_rows);
+            let snapshot = terminal.snapshot().unwrap();
+            fold(&mut published, &snapshot, true);
+            fold(&mut content, &snapshot, false);
         }
     }
     for scroll in [
@@ -67,14 +70,19 @@ fn corpus_digest(with_dirty_rows: bool, configure: impl FnOnce(&mut DisplayTermi
         Scroll::Bottom,
     ] {
         terminal.scroll(scroll).unwrap();
-        fold(&mut digest, &terminal.snapshot().unwrap(), with_dirty_rows);
+        let snapshot = terminal.snapshot().unwrap();
+        fold(&mut published, &snapshot, true);
+        fold(&mut content, &snapshot, false);
     }
-    digest
+    (published, content)
 }
 
 #[test]
 fn the_published_corpus_is_unchanged_without_overscan() {
-    assert_eq!(corpus_digest(true, |_| {}), PUBLISHED_CORPUS_DIGEST);
+    assert_eq!(
+        corpus_digests(|_| {}),
+        (PUBLISHED_CORPUS_DIGEST, PRE_ROW_REUSE_CONTENT_DIGEST)
+    );
 }
 
 #[allow(
@@ -84,7 +92,7 @@ fn the_published_corpus_is_unchanged_without_overscan() {
 #[test]
 fn an_explicit_zero_overscan_publishes_the_same_corpus() {
     assert_eq!(
-        corpus_digest(true, |terminal| terminal.set_overscan(0, 0).unwrap()),
+        corpus_digests(|terminal| terminal.set_overscan(0, 0).unwrap()).0,
         PUBLISHED_CORPUS_DIGEST
     );
 }
@@ -182,9 +190,4 @@ fn every_row_reported_clean_keeps_the_content_of_its_source_row() {
         frame += 1;
     }
     assert!(clean_rows > 0, "the corpus must exercise clean rows");
-}
-
-#[test]
-fn reusing_shifted_rows_publishes_the_same_content_as_a_full_copy() {
-    assert_eq!(corpus_digest(false, |_| {}), PRE_ROW_REUSE_CONTENT_DIGEST);
 }

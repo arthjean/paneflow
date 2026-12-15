@@ -335,19 +335,19 @@ pub mod cache {
                 "/repo",
                 cached,
                 &sessions,
-                0,
+                7,
             );
-            assert!(
-                super::lookup_with_mtime(
-                    crate::agent_sessions::session_agent_of(
-                        crate::agent_launcher::TerminalAgent::ClaudeCode
-                    ),
-                    "/repo",
-                    cached
-                )
-                .is_some(),
-                "same fingerprint should hit"
-            );
+            let (hit, omitted) = super::lookup_with_mtime(
+                crate::agent_sessions::session_agent_of(
+                    crate::agent_launcher::TerminalAgent::ClaudeCode,
+                ),
+                "/repo",
+                cached,
+            )
+            .expect("same fingerprint should hit");
+            assert_eq!(hit.len(), 1);
+            assert_eq!(hit[0].session_id, "s1");
+            assert_eq!(omitted, 7);
             assert!(
                 super::lookup_with_mtime(
                     crate::agent_sessions::session_agent_of(

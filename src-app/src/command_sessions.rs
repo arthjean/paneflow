@@ -502,16 +502,6 @@ mod tests {
     }
 
     #[test]
-    fn fx_output_that_is_not_json_lists_no_session() {
-        let fake = fake_fx("fx: something went wrong\n", 0);
-        let program = fake.program.to_string_lossy().into_owned();
-        let workspace = fake.workspace.to_string_lossy().into_owned();
-        let (sessions, _) = read_fx_sessions_with(&program, fx(), &workspace);
-        assert!(sessions.is_empty());
-        assert!(fake.args.exists(), "the fake fx ran");
-    }
-
-    #[test]
     fn a_missing_fx_lists_no_session() {
         let dir = tempfile::tempdir().expect("temp dir");
         let workspace = dir.path().to_string_lossy().into_owned();

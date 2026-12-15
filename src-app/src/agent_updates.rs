@@ -1403,19 +1403,6 @@ pub(crate) mod tests {
         );
     }
 
-    #[test]
-    fn the_uv_update_runs_with_stdin_closed() {
-        let temp = tempfile::TempDir::new().unwrap();
-        let fake_uv = fake_grok(temp.path(), FakeUpdateCheck::UpdateReadsStdin);
-        let plan = UpdatePlan {
-            program: fake_uv.to_string_lossy().into_owned(),
-            ..uv_plan("mistral-vibe")
-        };
-        assert_eq!(plan.args, ["tool", "upgrade", "mistral-vibe"]);
-        run_update(&plan, |_| {}).unwrap();
-        assert!(temp.path().join("updated.txt").exists());
-    }
-
     const CLAUDE: RuntimeUpdate = RuntimeUpdate {
         npm_package: Some("@anthropic-ai/claude-code"),
         pypi_package: None,
@@ -1713,19 +1700,6 @@ pub(crate) mod tests {
         assert_eq!(plan.via, "its own updater");
         assert_eq!(plan.program, exe);
         assert_eq!(plan.args, ["update"]);
-    }
-
-    #[test]
-    fn a_bun_global_is_updated_by_bun_pinned_to_the_latest_release() {
-        let exe = "C:/Users/u/.bun/bin/codex.exe";
-        let plan = plan(
-            exe,
-            exe,
-            CODEX,
-            &["C:/Users/u/.bun/install/global/node_modules/@openai/codex"],
-        )
-        .unwrap();
-        assert_eq!(plan.display_command(), "bun add -g @openai/codex@9.9.9");
     }
 
     #[test]

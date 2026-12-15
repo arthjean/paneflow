@@ -77,7 +77,8 @@ fn record_to_session(agent: SessionAgent, record: &Value, cwd: &str) -> Option<S
         .and_then(value_as_i64)
         .or_else(|| record.get("created").and_then(value_as_i64))
         .unwrap_or(0);
-    let timestamp = unix_ms_to_iso8601(timestamp_ms);
+    let timestamp =
+        crate::agent_sessions::unix_millis_to_iso8601(u64::try_from(timestamp_ms).unwrap_or(0));
 
     let summary = record
         .get("title")
@@ -97,28 +98,6 @@ fn value_as_i64(v: &Value) -> Option<i64> {
     v.as_i64()
         .or_else(|| v.as_u64().and_then(|u| i64::try_from(u).ok()))
         .or_else(|| v.as_str().and_then(|s| s.parse::<i64>().ok()))
-}
-
-fn unix_ms_to_iso8601(ms: i64) -> String {
-    let secs = ms.div_euclid(1_000);
-    let days_since_epoch = secs.div_euclid(86_400);
-    let secs_of_day = secs.rem_euclid(86_400);
-    let hour = secs_of_day / 3_600;
-    let minute = (secs_of_day % 3_600) / 60;
-    let second = secs_of_day % 60;
-
-    let z = days_since_epoch + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = if month <= 2 { y + 1 } else { y };
-
-    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z")
 }
 
 #[cfg(test)]
@@ -169,7 +148,7 @@ mod tests {
             meta.summary.as_deref(),
             Some("New session - 2026-05-08T14:16:47.441Z")
         );
-        assert_eq!(meta.timestamp, "2026-05-08T14:16:47Z");
+        assert_eq!(meta.timestamp, "2026-05-08T14:16:47.482Z");
     }
 
     #[test]
@@ -244,14 +223,6 @@ mod tests {
         );
         assert_eq!(omitted, 0);
         assert!(sessions.is_empty());
-    }
-
-    #[test]
-    fn unix_ms_to_iso8601_matches_known_epoch() {
-        assert_eq!(
-            unix_ms_to_iso8601(1_736_944_245_000),
-            "2025-01-15T12:30:45Z"
-        );
     }
 
     #[test]

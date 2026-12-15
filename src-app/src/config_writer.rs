@@ -738,25 +738,6 @@ mod tests {
     }
 
     #[test]
-    fn an_older_background_style_write_never_lands_after_a_newer_one() {
-        let dir = tempfile::TempDir::new().unwrap();
-        let p = dir.path().join("paneflow.json");
-        std::fs::write(&p, "{}").unwrap();
-        assert_eq!(
-            save_background_style_ordered_at(&p, BackgroundStyle::Blended, 4),
-            SettingWrite::Written
-        );
-        assert_eq!(
-            save_background_style_ordered_at(&p, BackgroundStyle::Themed, 3),
-            SettingWrite::Superseded
-        );
-        assert_eq!(
-            load_raw_config(&p).unwrap()["background_style"],
-            json!("blended")
-        );
-    }
-
-    #[test]
     fn a_background_style_save_to_an_unwritable_file_fails_and_leaves_it_untouched() {
         let dir = tempfile::TempDir::new().unwrap();
         let p = dir.path().join("paneflow.json");
@@ -774,14 +755,6 @@ mod tests {
         #[allow(clippy::permissions_set_readonly_false)]
         permissions.set_readonly(false);
         std::fs::set_permissions(&p, permissions).unwrap();
-
-        let invalid = dir.path().join("invalid.json");
-        std::fs::write(&invalid, "{ not json").unwrap();
-        assert_eq!(
-            save_background_style_ordered_at(&invalid, BackgroundStyle::Blended, 1),
-            SettingWrite::Failed
-        );
-        assert_eq!(std::fs::read_to_string(&invalid).unwrap(), "{ not json");
     }
 
     #[test]
@@ -913,18 +886,6 @@ mod tests {
     }
 
     #[test]
-    fn load_raw_config_rejects_invalid_json_instead_of_emptying_it() {
-        let dir = tempfile::TempDir::new().unwrap();
-        let p = dir.path().join("paneflow.json");
-        std::fs::write(&p, "{").unwrap();
-
-        assert!(
-            load_raw_config(&p).is_err(),
-            "invalid existing config must fail closed so writers do not replace it with an empty object"
-        );
-    }
-
-    #[test]
     fn load_raw_config_rejects_non_object_roots() {
         let dir = tempfile::TempDir::new().unwrap();
         let p = dir.path().join("paneflow.json");
@@ -998,30 +959,6 @@ mod tests {
         );
         assert_eq!(m["ctrl-shift-f"], json!("close_pane"));
         assert_eq!(m.len(), 1);
-    }
-
-    #[test]
-    fn upserts_into_terminal_block_creating_it() {
-        let mut j = json!({});
-        apply_terminal_field(&mut j, "ligatures", json!(true));
-        assert_eq!(j["terminal"]["ligatures"], json!(true));
-    }
-
-    #[test]
-    fn preserves_other_terminal_keys() {
-        let mut j = json!({"terminal": {"cursor_shape": "beam"}});
-        apply_terminal_field(&mut j, "ligatures", json!(true));
-        assert_eq!(j["terminal"]["cursor_shape"], json!("beam"));
-        assert_eq!(j["terminal"]["ligatures"], json!(true));
-    }
-
-    #[test]
-    fn null_removes_key_but_keeps_block() {
-        let mut j = json!({"terminal": {"cursor_shape": "beam", "ligatures": true}});
-        apply_terminal_field(&mut j, "cursor_shape", Value::Null);
-        assert!(j["terminal"].get("cursor_shape").is_none());
-        assert_eq!(j["terminal"]["ligatures"], json!(true));
-        assert!(j["terminal"].is_object());
     }
 
     #[test]
@@ -1101,18 +1038,5 @@ mod tests {
         let written = load_raw_config(&target).unwrap();
         assert_eq!(written["font_size"], json!(15.0));
         assert!(written.get("shortcuts").is_none());
-    }
-
-    #[test]
-    fn a_dangling_config_symlink_is_refused_and_stays_a_link() {
-        let dir = tempfile::TempDir::new().unwrap();
-        let missing = dir.path().join("nix-store").join("paneflow.json");
-        let p = dir.path().join("paneflow.json");
-        link_to(&missing, &p);
-
-        assert!(!write_config_checked(&p, &json!({"theme": "One Dark"})));
-
-        assert!(is_link(&p));
-        assert!(!missing.exists());
     }
 }

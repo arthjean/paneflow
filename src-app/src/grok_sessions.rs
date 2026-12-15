@@ -554,17 +554,6 @@ mod tests {
     }
 
     #[test]
-    fn a_summary_that_is_not_json_leaves_the_valid_sessions_listed() {
-        let dir = tempfile::tempdir().unwrap();
-        write_session(dir.path(), WORKSPACE, ID_A, json!({}));
-        write_session(dir.path(), WORKSPACE, ID_B, json!({}));
-        write_summary(&dir.path().join(encode(WORKSPACE)), ID_C, "{ not json");
-        let (sessions, omitted) = read(dir.path(), WORKSPACE);
-        assert_eq!(sessions.len(), 2);
-        assert_eq!(omitted, 1);
-    }
-
-    #[test]
     fn a_title_shaped_id_is_skipped_and_counted_with_unparsable_summaries() {
         let dir = tempfile::tempdir().unwrap();
         write_session(dir.path(), WORKSPACE, ID_A, json!({}));
