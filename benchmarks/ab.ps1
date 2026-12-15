@@ -140,11 +140,15 @@ function Build-Side([string]$Side, [string]$Sha) {
     $worktree = Join-Path $scratch $Side
     $bin = Join-Path $scratch "bin-$Side"
     $log = Join-Path $out "build-$Side.log"
+    $hostPackage = "paneflow-host"
+    if (Test-Path -LiteralPath (Join-Path $worktree "crates/paneflow-server/Cargo.toml")) {
+        $hostPackage = "paneflow-server"
+    }
     New-Item -ItemType Directory -Force -Path $bin | Out-Null
     Write-Host "== building $Side $($Sha.Substring(0, 12))"
     $steps = @(
         @{ FilePath = $pwsh; Arguments = @("-NoLogo", "-NoProfile", "-File", "scripts/fetch-libghostty.ps1", "-Target", $hostTriple) },
-        @{ FilePath = $cargo; Arguments = @("build", "--profile", $abProfile, "--locked", "-p", "paneflow-server") },
+        @{ FilePath = $cargo; Arguments = @("build", "--profile", $abProfile, "--locked", "-p", $hostPackage) },
         @{ FilePath = $cargo; Arguments = @("test", "--profile", $abProfile, "--locked", "-p", "paneflow-app", "--bin", "paneflow", "--no-run", "--message-format=json-render-diagnostics"); Stdout = (Join-Path $bin "terminal.jsonl") }
     )
     if ($Side -eq "head") {

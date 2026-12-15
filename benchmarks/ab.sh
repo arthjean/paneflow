@@ -124,6 +124,10 @@ prepare() {
 build() {
   local side=$1
   local worktree="$scratch/$side" bin="$scratch/bin-$side" log="$out/build-$side.log"
+  local host_package=paneflow-host
+  if [ -f "$worktree/crates/paneflow-server/Cargo.toml" ]; then
+    host_package=paneflow-server
+  fi
   mkdir -p "$bin"
   echo "== building $side $(git rev-parse --short=12 "$2") in the $ab_profile profile"
   set +e
@@ -132,7 +136,7 @@ build() {
     cd "$worktree"
     export "$strip_variable=false"
     bash scripts/fetch-libghostty.sh --target "$host_triple"
-    "$cargo" build --profile "$ab_profile" --locked -p paneflow-server
+    "$cargo" build --profile "$ab_profile" --locked -p "$host_package"
     "$cargo" test --profile "$ab_profile" --locked -p paneflow-app --bin paneflow --no-run \
       --message-format=json-render-diagnostics >"$bin/terminal.jsonl"
     if [ "$side" = head ]; then
