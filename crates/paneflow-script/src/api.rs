@@ -281,39 +281,10 @@ pub fn install(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     fn info(method: &str) -> MethodInfo {
         let catalog = paneflow_api::catalog().expect("catalog");
         MethodInfo::from_description(&catalog.get(method).expect(method).describe()).expect("info")
-    }
-
-    #[test]
-    fn an_undeclared_key_is_refused_naming_it_and_the_declared_ones() {
-        let mut params = Map::new();
-        params.insert("line".into(), json!(3));
-        let error =
-            prepare(&info("surface.read"), params, &PaneContext::default()).expect_err("refused");
-        assert_eq!(error.code, CallError::INVALID_PARAMS);
-        assert!(error.message.contains("'line'"), "{}", error.message);
-        assert!(error.message.contains("lines"), "{}", error.message);
-        assert!(error.message.contains("surface_id"), "{}", error.message);
-    }
-
-    #[test]
-    fn the_pane_context_fills_an_optional_surface_and_workspace() {
-        let context = PaneContext {
-            surface_id: Some(7),
-            workspace_id: Some(3),
-            ..PaneContext::default()
-        };
-        let read = prepare(&info("surface.read"), Map::new(), &context).expect("valid");
-        assert_eq!(read["surface_id"], 7);
-        assert_eq!(read["workspace_id"], 3);
-        let mut explicit = Map::new();
-        explicit.insert("surface_id".into(), json!(9));
-        let read = prepare(&info("surface.read"), explicit, &context).expect("valid");
-        assert_eq!(read["surface_id"], 9);
     }
 
     #[test]

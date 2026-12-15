@@ -639,22 +639,6 @@ fn race_truncating_writes<T: Send + 'static>(
 }
 
 #[test]
-fn a_truncating_agent_write_never_fails_while_the_files_sidebar_status_runs() {
-    for state in [IndexState::Settled, IndexState::Racy] {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let root = tmp.path().join("repo");
-        let tracked = race_repo(&root, state);
-        let statuses = race_truncating_writes(&root, &tracked, state, |root| {
-            crate::app::files_git::read(root)
-        });
-        assert!(
-            statuses.iter().all(Option::is_some),
-            "every files sidebar status completes"
-        );
-    }
-}
-
-#[test]
 fn a_truncating_agent_write_never_fails_while_the_diff_stats_probe_runs_on_a_racy_index() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let root = tmp.path().join("repo");

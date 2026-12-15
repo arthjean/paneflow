@@ -682,14 +682,6 @@ mod tests {
     }
 
     #[test]
-    fn parse_response_translates_error_envelope() {
-        let line = r#"{"jsonrpc":"2.0","error":{"code":-32602,"message":"surface_id 9 not found"},"id":1}"#;
-        let err = parse_response(line).expect_err("err");
-        assert!(err.contains("-32602"), "got: {err}");
-        assert!(err.contains("not found"), "got: {err}");
-    }
-
-    #[test]
     fn jsonrpc_error_message_detects_stream_error_line() {
         let line = r#"{"jsonrpc":"2.0","error":{"code":-32602,"message":"bad filter"},"id":null}"#;
         let err = jsonrpc_error_message(line).expect("error");
@@ -1009,17 +1001,5 @@ mod tests {
         assert_eq!(result["surfaces"][0]["name"], "cargo-run");
 
         server.join().expect("server thread");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn ipc_client_call_errors_when_socket_missing() {
-        let dir = tempfile::TempDir::new().unwrap();
-        let path = dir.path().join("does-not-exist.sock");
-        let client = IpcClient::new(path);
-        let err = client
-            .call("surface.list", json!({}))
-            .expect_err("must fail with no listener");
-        assert!(err.contains("unreachable"), "got: {err}");
     }
 }

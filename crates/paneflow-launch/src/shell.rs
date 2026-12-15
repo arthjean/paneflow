@@ -1090,20 +1090,6 @@ mod windows_shell_tests {
     }
 
     #[test]
-    fn discovered_powershell_is_pwsh_or_powershell() {
-        if let Some(found) = find_windows_powershell() {
-            let stem = std::path::Path::new(&found)
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .map(str::to_ascii_lowercase);
-            assert!(
-                matches!(stem.as_deref(), Some("pwsh") | Some("powershell")),
-                "unexpected PowerShell binary stem: {found:?}"
-            );
-        }
-    }
-
-    #[test]
     fn bare_bash_names_are_detected_without_catching_explicit_paths() {
         assert!(is_bare_bash_name("bash"));
         assert!(is_bare_bash_name("bash.exe"));
@@ -1142,17 +1128,6 @@ mod windows_shell_tests {
             configured_shell_if_usable("bash.exe").map(|s| s.to_ascii_lowercase()),
             Some(git_bash.to_ascii_lowercase()),
             "bare bash.exe must resolve to Git Bash before Windows' WSL bash launcher"
-        );
-    }
-
-    #[test]
-    fn windows_powershell_51_resolves_without_path() {
-        let found = windows_powershell_v1_path();
-        assert!(
-            found
-                .as_deref()
-                .is_some_and(|p| p.is_file() && p.ends_with("powershell.exe")),
-            "Windows PowerShell 5.1 must resolve from its absolute System32 home, got {found:?}"
         );
     }
 

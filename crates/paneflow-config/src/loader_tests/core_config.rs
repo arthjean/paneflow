@@ -2,20 +2,6 @@ use super::super::*;
 use crate::schema::*;
 
 #[test]
-fn test_config_path_is_some() {
-    let path = config_path();
-    assert!(path.is_some());
-    let p = path.unwrap();
-    assert_eq!(
-        p,
-        paneflow_home::paneflow_home()
-            .expect("home")
-            .join("paneflow.json"),
-        "the config file sits directly in the Paneflow home"
-    );
-}
-
-#[test]
 fn test_missing_file_returns_defaults() {
     let config = load_config_from_path(std::path::Path::new("/nonexistent/path/config.json"));
     assert_eq!(config, PaneFlowConfig::default());

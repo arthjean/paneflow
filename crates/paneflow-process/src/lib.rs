@@ -1434,15 +1434,18 @@ mod tests {
     }
 
     #[test]
-    fn stderr_cap_rejects_overflow() {
-        let read = read_bounded(
-            std::io::Cursor::new(vec![b'x'; 128 * 1024]),
-            STDERR_CAP as usize,
+    fn a_loud_stderr_fails_the_run_at_the_stderr_cap() {
+        let result = run_with_timeout(loud_stderr_command(), Duration::from_secs(30), 1 << 20);
+        assert!(
+            matches!(
+                result,
+                Err(ProcError::OutputLimitExceeded {
+                    stream: OutputStream::Stderr,
+                    cap: STDERR_CAP
+                })
+            ),
+            "{result:?}"
         );
-        assert!(matches!(
-            read,
-            Err(ReaderFailure::LimitExceeded { cap: STDERR_CAP })
-        ));
     }
 
     #[test]

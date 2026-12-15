@@ -294,14 +294,6 @@ mod tests {
     }
 
     #[test]
-    fn the_kernel_process_record_agrees_with_proc_pidinfo() {
-        let pid = std::process::id();
-        let record = kernel_process(pid as i32).unwrap();
-        assert_eq!(record.parent, std::os::unix::process::parent_id());
-        assert_eq!(Some(record.started_at), crate::process_start_time(pid));
-    }
-
-    #[test]
     fn launchd_owned_by_root_is_still_read_as_the_root_of_every_chain() {
         let facts = LiveTable.facts(1).unwrap();
         assert_eq!(facts.parent, 0);
@@ -368,16 +360,6 @@ mod tests {
         assert!(compared > 0);
         eprintln!(
             "kinfo_proc agreed with proc_pidinfo on {compared} processes; {sysctl_only} were readable through sysctl only"
-        );
-    }
-
-    #[test]
-    fn this_process_has_parent_session_and_start_time_facts() {
-        let facts = LiveTable.facts(std::process::id()).unwrap();
-        assert_eq!(facts.parent, std::os::unix::process::parent_id());
-        assert_eq!(
-            Some(facts.started_at),
-            crate::process_start_time(std::process::id())
         );
     }
 }

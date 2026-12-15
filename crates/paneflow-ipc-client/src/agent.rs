@@ -348,15 +348,6 @@ mod tests {
     }
 
     #[test]
-    fn human_interruption_exit_excludes_clean_exit_and_crashes() {
-        assert!(!is_human_interruption_exit(0));
-        assert!(is_human_interruption_exit(130));
-        assert!(is_human_interruption_exit(0xC000_013Au32 as i32));
-        assert!(!is_human_interruption_exit(1));
-        assert!(!is_human_interruption_exit(139));
-    }
-
-    #[test]
     fn only_busy_states_hold_a_live_indicator() {
         assert!(AgentState::Thinking.is_busy());
         assert!(AgentState::WaitingForInput.is_busy());

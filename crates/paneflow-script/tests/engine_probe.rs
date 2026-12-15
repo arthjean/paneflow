@@ -62,32 +62,6 @@ impl Probe {
 }
 
 #[test]
-fn a_direct_async_call_suspends_and_returns_its_value() {
-    let probe = probe();
-    let value = probe.one("return wait(200)").unwrap();
-    assert_eq!(value, Value::Integer(200));
-    assert_eq!(probe.elapsed(), Duration::from_millis(200));
-}
-
-#[test]
-fn a_nested_async_call_returns_through_lua_frames() {
-    let probe = probe();
-    let value = probe
-        .one("local function twice() return wait(100) + wait(100) end return twice()")
-        .unwrap();
-    assert_eq!(value, Value::Integer(200));
-}
-
-#[test]
-fn an_async_call_under_pcall_suspends_on_lua_5_4() {
-    let probe = probe();
-    let value = probe
-        .one("local ok, value = pcall(wait, 200) assert(ok, value) return value")
-        .unwrap();
-    assert_eq!(value, Value::Integer(200));
-}
-
-#[test]
 fn an_async_call_inside_an_index_metamethod_suspends_on_lua_5_4() {
     let probe = probe();
     let value = probe

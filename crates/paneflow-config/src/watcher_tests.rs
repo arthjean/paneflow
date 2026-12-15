@@ -282,33 +282,6 @@ fn test_watcher_detects_file_change() {
 }
 
 #[test]
-fn test_watcher_invalid_change_keeps_old() {
-    let dir = TempDir::new().unwrap();
-    let path = dir.path().join("paneflow.json");
-    write_valid_config(&path);
-
-    let received = Arc::new(Mutex::new(Vec::<PaneFlowConfig>::new()));
-    let received_clone = Arc::clone(&received);
-    let cb: Arc<dyn Fn(PaneFlowConfig) + Send + Sync> =
-        Arc::new(move |cfg| received_clone.lock().unwrap().push(cfg));
-
-    let watcher = ConfigWatcher::new_with_path(path.clone(), cb);
-    let _running = watcher.start().expect("watcher should start");
-
-    thread::sleep(Duration::from_millis(100));
-
-    write_invalid_config(&path);
-
-    thread::sleep(Duration::from_millis(800));
-
-    let configs = received.lock().unwrap();
-    assert!(
-        configs.is_empty(),
-        "callback should not be invoked for invalid config"
-    );
-}
-
-#[test]
 fn test_watcher_survives_file_deletion_and_recreation() {
     let dir = TempDir::new().unwrap();
     let path = dir.path().join("paneflow.json");

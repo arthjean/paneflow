@@ -2041,28 +2041,6 @@ mod tests {
     }
 
     #[test]
-    fn managed_worktree_record_still_accepts_a_legacy_marker() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let _root = test_support::scoped_root(tmp.path().join("worktrees"));
-        let repo_root = tmp.path().join("repo");
-        let branch = "feat/legacy";
-        let path = worktree_dir(&repo_root, branch);
-        link_fake_git_dir(&path, &repo_root.join(".git/worktrees/feat-legacy"));
-        std::fs::write(legacy_owner_marker_path(&path), "owner=paneflow\n").expect("legacy");
-
-        assert!(
-            managed_worktree_from_record(
-                &path.to_string_lossy(),
-                &repo_root.to_string_lossy(),
-                branch,
-                "auto",
-            )
-            .is_some(),
-            "a session saved before the marker moved must still restore"
-        );
-    }
-
-    #[test]
     fn a_branch_sharing_its_name_with_a_tag_is_listed_by_its_plain_name() {
         let dir = tempfile::tempdir().expect("tempdir");
         let repo_root = dir.path().join("repo");

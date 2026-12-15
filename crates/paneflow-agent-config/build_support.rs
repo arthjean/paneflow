@@ -1701,16 +1701,6 @@ command = "{alias}"
     }
 
     #[test]
-    fn rejects_unknown_fields_with_the_descriptor_path() {
-        let temp = tempfile::TempDir::new().unwrap();
-        let text = descriptor("alpha", "com.example.alpha", "alpha") + "\nunknown = true\n";
-        write_runtime(temp.path(), "alpha", &text);
-        let error = discover_and_validate(temp.path()).unwrap_err();
-        assert!(error.contains("runtime.toml"));
-        assert!(error.contains("unknown field"));
-    }
-
-    #[test]
     fn rejects_every_retired_descriptor_key_by_name() {
         let base = descriptor("alpha", "com.example.alpha", "alpha");
         let cases = [
@@ -1753,6 +1743,14 @@ command = "{alias}"
                     "command = \"alpha\"\nquick_launch = false\n",
                 ),
             ),
+            (
+                "mcp_config",
+                base.replace(
+                    "hook_adapter = \"none\"",
+                    "hook_adapter = \"claude\"\nmcp_config = \"claude\"",
+                ),
+            ),
+            ("unknown", base.clone() + "\nunknown = true\n"),
         ];
         for (key, text) in cases {
             assert_ne!(text, base, "{key} fixture did not change");
@@ -1812,25 +1810,6 @@ command = "{alias}"
             "{generated}"
         );
         assert!(!generated.contains("mcp"), "{generated}");
-    }
-
-    #[test]
-    fn a_descriptor_that_still_declares_mcp_config_fails_with_the_unknown_field_naming_the_file() {
-        let temp = tempfile::TempDir::new().unwrap();
-        let text = descriptor("alpha", "com.example.alpha", "alpha").replace(
-            "hook_adapter = \"none\"",
-            "hook_adapter = \"claude\"\nmcp_config = \"claude\"",
-        );
-        write_runtime(temp.path(), "alpha", &text);
-        let error = discover_and_validate(temp.path()).unwrap_err();
-        assert!(
-            error.contains(&format!(
-                "{}",
-                temp.path().join("alpha").join("runtime.toml").display()
-            )),
-            "{error}"
-        );
-        assert!(error.contains("unknown field `mcp_config`"), "{error}");
     }
 
     #[test]

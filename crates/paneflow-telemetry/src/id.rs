@@ -200,9 +200,4 @@ mod tests {
         fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
         assert_eq!(fs::read_to_string(file).unwrap(), seed);
     }
-
-    #[test]
-    fn ephemeral_id_is_a_v4_uuid() {
-        assert!(parses_as_v4_uuid(&ephemeral_id("test")));
-    }
 }

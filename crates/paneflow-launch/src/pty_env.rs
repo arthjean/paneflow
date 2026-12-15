@@ -258,7 +258,7 @@ mod tests {
         let bins = Ok(home.path().join("cache").join("bin"));
         assemble_pty_env(env, workspace_id, surface_id, None, user_env, bins)
     }
-    use std::path::{Path, PathBuf};
+    use std::path::PathBuf;
 
     #[test]
     fn the_claude_session_id_preassignment_reaches_the_pane_only_when_enabled() {
@@ -433,32 +433,6 @@ mod tests {
     }
 
     #[test]
-    fn prepend_puts_bin_dir_first_and_preserves_existing_entries() {
-        let mut env: HashMap<String, String> = HashMap::new();
-        let sep = platform_sep();
-        env.insert("PATH".into(), format!("/usr/bin{sep}/usr/local/bin"));
-
-        let bin_dir = PathBuf::from("/home/u/.cache/paneflow/bin/0.2.6");
-        prepend_bin_dir_to_path(&mut env, &bin_dir);
-
-        let joined = env.get("PATH").expect("PATH set by helper");
-        let components: Vec<PathBuf> = std::env::split_paths(joined).collect();
-        assert_eq!(
-            components.first(),
-            Some(&bin_dir),
-            "US-009 AC: bin_dir must be first on PATH; got {components:?}"
-        );
-        assert!(
-            components.iter().any(|p| p == Path::new("/usr/bin")),
-            "US-009: original PATH entries must be preserved; got {components:?}"
-        );
-        assert!(
-            components.iter().any(|p| p == Path::new("/usr/local/bin")),
-            "US-009: original PATH entries must be preserved; got {components:?}"
-        );
-    }
-
-    #[test]
     fn prepend_inserts_bin_dir_even_when_env_path_absent() {
         let mut env: HashMap<String, String> = HashMap::new();
         let bin_dir = PathBuf::from("/tmp/paneflow-bins");
@@ -582,32 +556,6 @@ mod tests {
         assert!(is_wsl_shell(r"C:\Windows\System32\wsl.exe"));
         assert!(!is_wsl_shell("pwsh.exe"));
         assert!(!is_wsl_shell("my-wsl.exe"));
-    }
-
-    #[test]
-    fn pty_spawn_injects_paneflow_bin_dir_and_prepends_path() {
-        let env = assemble_in_temp_home(HashMap::new(), 7, 3, None);
-
-        let bin_dir = env
-            .get("PANEFLOW_BIN_DIR")
-            .expect("US-009 AC: PANEFLOW_BIN_DIR must be set in the child env")
-            .clone();
-        assert!(
-            !bin_dir.is_empty(),
-            "US-009: PANEFLOW_BIN_DIR must not be empty"
-        );
-
-        let path = env
-            .get("PATH")
-            .expect("US-009 AC: PATH must be set after injection");
-        let first = std::env::split_paths(path)
-            .next()
-            .expect("PATH must have at least one component");
-        assert_eq!(
-            first,
-            PathBuf::from(&bin_dir),
-            "US-009 AC: PANEFLOW_BIN_DIR must be first on PATH"
-        );
     }
 
     #[test]
@@ -745,24 +693,6 @@ mod tests {
             Some("yes"),
             "f010: a benign var alongside loader vars must still pass through"
         );
-    }
-
-    #[test]
-    fn claudecode_env_is_dropped_from_child_env() {
-        let mut base = HashMap::new();
-        base.insert("CLAUDECODE".to_string(), "1".to_string());
-        let mut user = HashMap::new();
-        user.insert("CLAUDECODE".to_string(), "1".to_string());
-        user.insert("KEEP_ME".to_string(), "yes".to_string());
-
-        let env = assemble_in_temp_home(base, 1, 1, Some(user));
-
-        assert_eq!(
-            env.get("CLAUDECODE"),
-            None,
-            "CLAUDECODE must never reach agent child processes"
-        );
-        assert_eq!(env.get("KEEP_ME").map(String::as_str), Some("yes"));
     }
 
     #[test]

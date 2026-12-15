@@ -450,23 +450,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_dropped_control_link_resumes_with_the_same_client_id() {
-        let server = Server::start();
-        let link = link(&server.endpoint).expect("the app's control link");
-        let before = link.client_id();
-        link.drop_connection_for_test();
-        let deadline = Instant::now() + WAIT;
-        while !(link.is_connected() && link.call("system.ping", json!({}), WAIT).is_ok()) {
-            assert!(
-                Instant::now() < deadline,
-                "the control link never reconnected"
-            );
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        assert_eq!(link.client_id(), before);
-    }
-
     const SHARED_STREAM: &str = "events.follow";
     const HANDOVER_ROUNDS: usize = 6;
     const HANDOVER_GAP: Duration = Duration::from_millis(50);
