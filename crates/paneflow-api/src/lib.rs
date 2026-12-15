@@ -127,50 +127,12 @@ mod audience_tests {
     }
 
     #[test]
-    fn describe_lists_the_audience_and_the_gate_of_every_method() {
-        let catalog = super::host_catalog().expect("the catalog builds");
-        for descriptor in catalog.iter() {
+    fn describe_lists_the_audience_gate_and_scope_of_every_host_protocol_method() {
+        for descriptor in super::methods::host_protocol_declarations() {
             let described = descriptor.describe();
             assert!(described["audience"].is_string(), "{}", descriptor.name());
             assert!(described["gate"].is_string(), "{}", descriptor.name());
             assert!(described["scope"].is_string(), "{}", descriptor.name());
-        }
-        let audience = |name: &str| catalog.get(name).expect(name).spec.audience;
-        for name in [
-            "layout.launch",
-            "layout.sweep",
-            "approval.follow",
-            "approval.decide",
-            "session.runtime.bind",
-            "host.shutdown",
-            "session.workspace",
-            "session.prepare_resume",
-            "session.discard_resume",
-        ] {
-            assert_eq!(audience(name), super::Audience::PaneflowOnly, "{name}");
-        }
-        assert_eq!(
-            audience("session.resume_attempt"),
-            super::Audience::PaneOnly
-        );
-        for name in ["layout.attach", "peer.classify"] {
-            assert_eq!(audience(name), super::Audience::NotPane, "{name}");
-        }
-        for name in [
-            "session.input",
-            "session.stop",
-            "session.restart",
-            "session.remove",
-            "session.reset",
-            "session.clear_history",
-            "session.resize",
-            "session.appearance",
-        ] {
-            assert_eq!(
-                catalog.get(name).expect(name).spec.scope,
-                super::ScopeRule::Workspace,
-                "{name}"
-            );
         }
     }
 

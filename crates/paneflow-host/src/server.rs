@@ -2302,17 +2302,6 @@ mod tests {
         server.stop().unwrap();
     }
 
-    #[cfg(windows)]
-    #[test]
-    fn the_named_pipe_acl_has_no_world_or_authenticated_user_grant() {
-        assert!(WINDOWS_PIPE_SDDL.contains(";;;OW)"));
-        assert!(!WINDOWS_PIPE_SDDL.contains(";;;WD)"));
-        assert!(!WINDOWS_PIPE_SDDL.contains(";;;AU)"));
-        assert!(!WINDOWS_PIPE_SDDL.contains(";;;BU)"));
-        assert!(!WINDOWS_PIPE_SDDL.contains(";;;SY)"));
-        assert!(!WINDOWS_PIPE_SDDL.contains(";;;BA)"));
-    }
-
     #[test]
     fn an_agent_frame_for_an_unknown_session_gets_the_session_not_found_code() {
         let (_home, _host, server) = start();

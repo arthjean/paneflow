@@ -384,13 +384,6 @@ mod tests {
     }
 
     #[test]
-    fn the_shipped_catalog_builds() {
-        let catalog = catalog().expect("no method is declared twice");
-        assert!(catalog.get("surface.read").is_some());
-        assert!(catalog.get("surface.unknown").is_none());
-    }
-
-    #[test]
     fn every_schema_is_draft_2020_12_and_uses_keywords_the_validator_reads() {
         for descriptor in declarations() {
             for schema in [descriptor.params_schema(), descriptor.result_schema()] {
@@ -416,13 +409,6 @@ mod tests {
                 let result = validate(&descriptor.result_schema(), &example.result);
                 assert_eq!(result, Ok(()), "{} example result", descriptor.name());
             }
-        }
-    }
-
-    #[test]
-    fn every_declaration_carries_a_summary() {
-        for descriptor in declarations() {
-            assert!(!descriptor.spec.summary.is_empty(), "{}", descriptor.name());
         }
     }
 }

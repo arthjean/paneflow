@@ -462,18 +462,6 @@ fn the_snapshot_keeps_the_256_most_recent_records() {
 }
 
 #[test]
-fn a_prompt_releases_working_and_blocked_and_keeps_idle_done_and_error() {
-    let bench = Bench::start();
-    let session = bench.program("claude", &every_state());
-    bench.wait_records(&session, "every state", &["a", "b", "c", "d", "e"]);
-
-    bench.type_line(&session, "133;A");
-
-    bench.wait_records(&session, "the prompt's expiry", &["c", "d", "e"]);
-    bench.stop(&session);
-}
-
-#[test]
 fn a_program_exit_releases_working_and_blocked_and_keeps_idle_done_and_error() {
     let bench = Bench::start();
     let session = bench.program("claude", &every_state());

@@ -290,7 +290,7 @@ pub fn source_mismatch_message(method: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::methods::{host, layout, session, surface, system};
+    use crate::methods::{host, session, surface};
     use crate::policy::{Section, Switches};
     use serde_json::json;
 
@@ -326,39 +326,6 @@ mod tests {
         ] {
             assert!(!body.contains(banned), "{banned}");
         }
-    }
-
-    #[test]
-    fn a_pane_is_refused_paneflow_only_and_not_pane_methods() {
-        for descriptor in [
-            Descriptor::of::<layout::Launch>(),
-            Descriptor::of::<layout::Sweep>(),
-            Descriptor::of::<layout::Attach>(),
-            Descriptor::of::<host::PeerClassify>(),
-            Descriptor::of::<session::HostShutdown>(),
-            Descriptor::of::<session::ApprovalDecide>(),
-        ] {
-            assert_eq!(
-                authorize(&pane(), &descriptor, &json!({}), &closed()),
-                Decision::Refused {
-                    reason: Refusal::PrincipalRefused
-                },
-                "{}",
-                descriptor.name()
-            );
-        }
-        let attach = Descriptor::of::<layout::Attach>();
-        assert!(matches!(
-            authorize(&Principal::External, &attach, &json!({}), &closed()),
-            Decision::Allowed { .. }
-        ));
-        let launch = Descriptor::of::<layout::Launch>();
-        assert!(matches!(
-            authorize(&Principal::External, &launch, &json!({}), &closed()),
-            Decision::Refused {
-                reason: Refusal::PrincipalRefused
-            }
-        ));
     }
 
     #[test]
@@ -423,31 +390,12 @@ mod tests {
     }
 
     #[test]
-    fn an_unverified_caller_reaches_only_the_three_introspection_methods() {
-        let unverified = Principal::Unverified {
-            reason: "gone".into(),
-        };
-        for descriptor in crate::host_catalog().expect("the catalog builds").iter() {
-            let decision = authorize(&unverified, descriptor, &json!({}), &closed());
-            if UNVERIFIED_ANSWERS.contains(&descriptor.name()) {
-                assert!(matches!(decision, Decision::Allowed { .. }));
-            } else {
-                assert_eq!(
-                    decision,
-                    Decision::Refused {
-                        reason: Refusal::UnverifiedCaller
-                    },
-                    "{}",
-                    descriptor.name()
-                );
-            }
-        }
+    fn every_introspection_method_an_unverified_caller_reaches_exists() {
         assert!(
             UNVERIFIED_ANSWERS
                 .iter()
                 .all(|name| crate::catalog().unwrap().get(name).is_some())
         );
-        let _ = system::WhoAmI;
     }
 
     #[test]

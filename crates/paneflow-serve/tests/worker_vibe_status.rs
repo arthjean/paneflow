@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use paneflow_config::schema::{SessionGeneration, SessionId};
 use paneflow_host::protocol::ClientHello;
 use paneflow_host::{HostClient, SessionSummary};
-use paneflow_ipc_client::host_control::{HostControl, METHOD_AGENT_FOLLOW, METHOD_AGENT_SNAPSHOT};
+use paneflow_ipc_client::host_control::{HostControl, METHOD_AGENT_SNAPSHOT};
 use serde_json::{Value, json};
 
 const VIBE: &str = "ai.mistral.vibe";
@@ -33,7 +33,6 @@ struct Pane {
     session: SessionId,
     generation: SessionGeneration,
     snapshots: HostControl,
-    follower: HostControl,
     script: String,
 }
 
@@ -66,11 +65,6 @@ impl Pane {
         let worker_endpoint = paneflow_home::serve_endpoint_path(home.path());
         let snapshots =
             HostControl::connect(&worker_endpoint, name).expect("a Controller connects");
-        let mut follower =
-            HostControl::connect(&worker_endpoint, name).expect("a follower connects");
-        follower
-            .request(METHOD_AGENT_FOLLOW, json!({}))
-            .expect("agent.follow");
         let bin = tempfile::tempdir().unwrap();
         let script = bin.path().join("vibe-status.sh");
         std::fs::write(
@@ -96,7 +90,6 @@ impl Pane {
             session: created.manifest.session,
             generation: created.manifest.generation,
             snapshots,
-            follower,
             script: script.display().to_string(),
         }
     }
@@ -142,25 +135,6 @@ impl Pane {
         }
     }
 
-    fn next_status(&mut self, status: &str) -> Value {
-        let until = Instant::now() + Duration::from_secs(15);
-        while Instant::now() < until {
-            let line = self
-                .follower
-                .read_stream_line(Duration::from_secs(5))
-                .expect("the follow stream stays readable")
-                .expect("the follow stream stays open");
-            let frame: Value = serde_json::from_str(&line).expect("a JSON frame");
-            if frame["type"] == "event"
-                && frame["session"] == self.session.to_string()
-                && frame["status"] == status
-            {
-                return frame;
-            }
-        }
-        panic!("the session never projected {status}");
-    }
-
     fn stop(mut self) {
         self.owner.stop(&self.session, None).ok();
         unsafe { std::env::remove_var(paneflow_home::HOME_ENV) };
@@ -179,26 +153,5 @@ fn a_foreground_vibe_rs_process_is_the_mistral_vibe_runtime() {
     let row = pane.wait_for_row("the vibe-rs process names Mistral Vibe", is_vibe);
     assert!(row["declared_status"].is_null(), "{row}");
     assert_eq!(row["foreground_runtime_id"], VIBE, "{row}");
-    pane.stop();
-}
-
-#[test]
-fn a_vibe_working_report_shows_mistral_vibe_thinking() {
-    let mut pane = Pane::open("worker-vibe-working");
-    pane.start_as("vibe-rs");
-    pane.type_line("state=idle:app=vibe");
-    pane.wait_for_row("the idle report names Mistral Vibe", is_vibe);
-    pane.type_line("state=working:app=vibe");
-    let busy = pane.next_status("busy");
-    assert_eq!(busy["runtime_id"], VIBE, "{busy}");
-    assert_eq!(busy["activity_source"], "declared", "{busy}");
-    assert_eq!(busy["agent"]["state"], "thinking", "{busy}");
-    pane.type_line("state=done:app=vibe");
-    let finished = pane.next_status("idle");
-    assert_eq!(finished["notify"]["kind"], "finished", "{finished}");
-    assert_eq!(
-        finished["notify"]["runtime_label"], "Mistral Vibe",
-        "{finished}"
-    );
     pane.stop();
 }

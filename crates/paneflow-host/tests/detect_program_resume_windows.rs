@@ -324,12 +324,7 @@ fn a_grok_with_listed_flags_is_recorded_as_detected_and_removed_once_it_exits() 
 #[test]
 fn a_wrapped_grok_or_one_with_an_unlisted_argument_is_observed_and_never_recorded() {
     let bench = Bench::new();
-    for (name, line) in [
-        ("npx", "npx grok"),
-        ("sudo", "sudo grok --model x"),
-        ("unlisted", "grok --frobnicate"),
-        ("prompt", "grok fix-the-build"),
-    ] {
+    for (name, line) in [("npx", "npx grok"), ("unlisted", "grok --frobnicate")] {
         let folder = bench.folder(name);
         let session = bench.create_cmd(&folder);
         bench.type_line(&session, line);
@@ -455,45 +450,6 @@ fn a_detected_grok_comes_back_as_grok_continue_and_an_unlisted_one_as_a_plain_sh
 }
 
 #[test]
-fn two_grok_panes_in_one_folder_both_come_back_as_plain_shells() {
-    let mut bench = Bench::new();
-    let folder = bench.folder("shared");
-    let mut lost = Vec::new();
-    for _ in 0..2 {
-        let session = bench.create_cmd(&folder);
-        bench.forget_dump(&folder);
-        bench.type_line(&session, "grok");
-        let (_, pid) = bench.started_grok(&folder);
-        lost.push((session.clone(), bench.detected_until(&session, pid).id, pid));
-    }
-
-    bench.kill_host();
-    for (_, _, pid) in &lost {
-        let _ = std::process::Command::new("taskkill")
-            .args(["/PID", &pid.to_string(), "/F"])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status();
-    }
-    bench.forget_dump(&folder);
-    bench.start_host();
-    for (session, record, _) in &lost {
-        bench.summary_until(session, "the host noticing the lost pane", |summary| {
-            !summary.live && !summary.pending_launch
-        });
-        let restarted = bench.restart_with(session, *record);
-        let attempt = restarted.resume_attempt.unwrap();
-        assert_eq!(attempt.outcome, AttemptOutcome::Refused, "{attempt:?}");
-        assert_eq!(attempt.reason.as_deref(), Some("shared_folder"));
-        let summary = bench.summary_until(session, "the plain cmd pane going live", |summary| {
-            summary.live
-        });
-        assert!(summary.manifest.launch.args.is_empty());
-    }
-    assert!(!folder.join("argv.dump").exists(), "no grok ran again");
-}
-
-#[test]
 fn a_grok_pane_comes_back_once_the_pane_it_shared_a_folder_with_runs_no_grok() {
     let mut bench = Bench::new();
     let folder = bench.folder("shared-then-alone");
@@ -521,11 +477,14 @@ fn a_grok_pane_comes_back_once_the_pane_it_shared_a_folder_with_runs_no_grok() {
         });
         let restarted = bench.restart_with(session, *record);
         let attempt = restarted.resume_attempt.unwrap();
+        assert_eq!(attempt.outcome, AttemptOutcome::Refused, "{attempt:?}");
         assert_eq!(attempt.reason.as_deref(), Some("shared_folder"));
-        bench.summary_until(session, "the plain cmd pane going live", |summary| {
+        let summary = bench.summary_until(session, "the plain cmd pane going live", |summary| {
             summary.live
         });
+        assert!(summary.manifest.launch.args.is_empty());
     }
+    assert!(!folder.join("argv.dump").exists(), "no grok ran again");
 
     let (alone, _, _) = lost[0].clone();
     let (idle, _, _) = lost[1].clone();

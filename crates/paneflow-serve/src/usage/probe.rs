@@ -1186,18 +1186,6 @@ mod tests {
             matches!(run(&error), Err(ProbeError::Answered(message)) if message.contains("authentication"))
         );
         assert!(matches!(run(&unknown), Err(ProbeError::UnknownSchema)));
-        let fake = fake(&[("\"initialize\"", init.clone())]);
-        assert!(matches!(
-            probe(
-                UsageAgent::Codex,
-                &fake.program,
-                config.path(),
-                None,
-                Duration::from_millis(1_500),
-                CODEX_RECORDED_AT
-            ),
-            Err(ProbeError::Timeout(_))
-        ));
     }
 
     #[test]

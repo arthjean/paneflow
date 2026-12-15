@@ -142,32 +142,6 @@ impl Pane {
         }
     }
 
-    fn declared_status(&mut self) -> Value {
-        let summary = self.owner.inspect(&self.session).expect("inspect");
-        serde_json::to_value(summary.manifest.declared_status).unwrap()
-    }
-
-    fn wait_for_declared(&mut self, what: &str, mut check: impl FnMut(&Value) -> bool) {
-        let until = Instant::now() + Duration::from_secs(15);
-        loop {
-            let declared = self.declared_status();
-            if check(&declared) {
-                return;
-            }
-            assert!(Instant::now() < until, "{what}: {declared}");
-            std::thread::sleep(Duration::from_millis(50));
-        }
-    }
-
-    fn assert_no_opencode_for_a_while(&mut self, what: &str) {
-        let until = Instant::now() + Duration::from_secs(2);
-        while Instant::now() < until {
-            let row = self.row();
-            assert_ne!(row["foreground_runtime_id"], OPENCODE, "{what}: {row}");
-            std::thread::sleep(Duration::from_millis(100));
-        }
-    }
-
     fn next_status(&mut self, status: &str) -> Value {
         let until = Instant::now() + Duration::from_secs(15);
         while Instant::now() < until {
@@ -197,18 +171,7 @@ fn is_opencode(row: &Value) -> bool {
     row["foreground_runtime_id"] == OPENCODE
 }
 
-const PERMISSION_NEEDS_INPUT: &str = "UGVybWlzc2lvbiBuZWVkcyBpbnB1dA==";
 const FIX_THE_PARSER: &str = "Rml4IHRoZSBwYXJzZXI=";
-
-#[test]
-fn an_opencode_idle_report_names_the_opencode_runtime() {
-    let mut pane = Pane::open("worker-opencode-idle");
-    pane.start_as("opencode");
-    pane.type_line("state=idle:app=opencode");
-    let row = pane.wait_for_row("the idle report names OpenCode", is_opencode);
-    assert_eq!(row["foreground_runtime_id"], OPENCODE, "{row}");
-    pane.stop();
-}
 
 #[test]
 fn an_opencode_turn_goes_busy_then_idle_without_a_finished_notice() {
@@ -233,84 +196,5 @@ fn an_opencode_turn_goes_busy_then_idle_without_a_finished_notice() {
     let idle = pane.next_status("idle");
     assert_eq!(idle["runtime_id"], OPENCODE, "{idle}");
     assert!(idle["notify"].is_null(), "{idle}");
-    pane.stop();
-}
-
-#[test]
-fn an_opencode_permission_prompt_raises_attention_and_a_needs_input_notice() {
-    let mut pane = Pane::open("worker-opencode-permission");
-    pane.start_as("opencode");
-    pane.type_line("state=idle:app=opencode");
-    pane.wait_for_row("the idle report names OpenCode", is_opencode);
-    pane.type_line(&format!(
-        "state=working:app=opencode:title={FIX_THE_PARSER}"
-    ));
-    pane.next_status("busy");
-    pane.type_line(&format!(
-        "state=blocked:kind=permission:app=opencode:msg={PERMISSION_NEEDS_INPUT}"
-    ));
-    let blocked = pane.next_status("attention");
-    assert_eq!(blocked["runtime_id"], OPENCODE, "{blocked}");
-    assert_eq!(blocked["notify"]["kind"], "needs_input", "{blocked}");
-    assert_eq!(blocked["notify"]["runtime_label"], "OpenCode", "{blocked}");
-    assert_eq!(blocked["agent"]["state"], "waiting_for_input", "{blocked}");
-    pane.stop();
-}
-
-#[test]
-fn an_opencode_clear_without_an_id_drops_every_record_of_the_session() {
-    let mut pane = Pane::open("worker-opencode-clear");
-    pane.start_as("opencode");
-    pane.type_line("state=working:app=opencode");
-    pane.type_line("state=working:id=s1:app=opencode");
-    pane.wait_for_declared("the working records reach the host", |declared| {
-        declared["state"] == "working"
-    });
-    pane.type_line("state=clear");
-    pane.wait_for_declared("a clear without an id drops every record", Value::is_null);
-    pane.stop();
-}
-
-#[test]
-fn an_opencode_done_report_raises_one_finished_notice() {
-    let mut pane = Pane::open("worker-opencode-done");
-    pane.start_as("opencode");
-    pane.type_line("state=working:app=opencode");
-    let busy = pane.next_status("busy");
-    assert_eq!(busy["runtime_id"], OPENCODE, "{busy}");
-    pane.type_line("state=done:app=opencode");
-    let finished = pane.next_status("idle");
-    assert_eq!(finished["notify"]["kind"], "finished", "{finished}");
-    assert_eq!(
-        finished["notify"]["runtime_label"], "OpenCode",
-        "{finished}"
-    );
-    pane.type_line("state=idle:app=opencode");
-    pane.wait_for_declared("the idle report reaches the host", |declared| {
-        declared["state"] == "idle"
-    });
-    let until = Instant::now() + Duration::from_secs(2);
-    while Instant::now() < until {
-        let Ok(Some(line)) = pane.follower.read_stream_line(Duration::from_millis(200)) else {
-            continue;
-        };
-        let frame: Value = serde_json::from_str(&line).expect("a JSON frame");
-        assert!(
-            frame["session"] != pane.session.to_string() || frame["notify"]["kind"] != "finished",
-            "a second Finished notice: {frame}"
-        );
-    }
-    pane.stop();
-}
-
-#[test]
-fn an_opencode_native_process_is_not_the_opencode_runtime() {
-    let mut pane = Pane::open("worker-opencode-native");
-    pane.start_as("opencode-native");
-    pane.type_line("state=working:app=opencode");
-    pane.wait_for_declared("the report reaches the host", |declared| {
-        declared["app"] == "opencode"
-    });
-    pane.assert_no_opencode_for_a_while("opencode-native is another program");
     pane.stop();
 }

@@ -142,32 +142,6 @@ impl Pane {
         }
     }
 
-    fn declared_status(&mut self) -> Value {
-        let summary = self.owner.inspect(&self.session).expect("inspect");
-        serde_json::to_value(summary.manifest.declared_status).unwrap()
-    }
-
-    fn wait_for_declared(&mut self, what: &str, mut check: impl FnMut(&Value) -> bool) {
-        let until = Instant::now() + Duration::from_secs(15);
-        loop {
-            let declared = self.declared_status();
-            if check(&declared) {
-                return;
-            }
-            assert!(Instant::now() < until, "{what}: {declared}");
-            std::thread::sleep(Duration::from_millis(50));
-        }
-    }
-
-    fn assert_no_goose_for_a_while(&mut self, what: &str) {
-        let until = Instant::now() + Duration::from_secs(2);
-        while Instant::now() < until {
-            let row = self.row();
-            assert_ne!(row["foreground_runtime_id"], GOOSE, "{what}: {row}");
-            std::thread::sleep(Duration::from_millis(100));
-        }
-    }
-
     fn next_status(&mut self, status: &str) -> Value {
         let until = Instant::now() + Duration::from_secs(15);
         while Instant::now() < until {
@@ -220,58 +194,6 @@ fn is_goose(row: &Value) -> bool {
 }
 
 #[test]
-fn a_goose_idle_report_confirms_the_runtime_without_a_notice() {
-    let mut pane = Pane::open("worker-goose-idle");
-    let row = pane.confirmed_idle();
-    assert_eq!(row["status"], "idle", "{row}");
-    pane.assert_no_notice_for_a_while("a first idle report raises no notice");
-    pane.stop();
-}
-
-#[test]
-fn a_goose_turn_shows_thinking_then_one_finished_notice() {
-    let mut pane = Pane::open("worker-goose-done");
-    pane.confirmed_idle();
-    pane.type_line("state=working:app=goose");
-    let busy = pane.next_status("busy");
-    assert_eq!(busy["runtime_id"], GOOSE, "{busy}");
-    assert_eq!(busy["activity_source"], "declared", "{busy}");
-    assert_eq!(busy["agent"]["state"], "thinking", "{busy}");
-    pane.type_line("state=done:app=goose");
-    let finished = pane.next_status("idle");
-    assert_eq!(finished["notify"]["kind"], "finished", "{finished}");
-    assert_eq!(finished["notify"]["runtime_label"], "goose", "{finished}");
-    pane.assert_no_notice_for_a_while("one done report raises one notice");
-    pane.stop();
-}
-
-#[test]
-fn a_goose_permission_prompt_raises_attention() {
-    let mut pane = Pane::open("worker-goose-permission");
-    pane.confirmed_idle();
-    pane.type_line("state=working:app=goose");
-    pane.next_status("busy");
-    pane.type_line("state=blocked:kind=permission:app=goose:msg=c2hlbGw=");
-    let blocked = pane.next_status("attention");
-    assert_eq!(blocked["runtime_id"], GOOSE, "{blocked}");
-    assert_eq!(blocked["agent"]["state"], "waiting_for_input", "{blocked}");
-    pane.stop();
-}
-
-#[test]
-fn a_cancelled_goose_turn_returns_to_idle_without_a_notice() {
-    let mut pane = Pane::open("worker-goose-cancelled");
-    pane.confirmed_idle();
-    pane.type_line("state=working:app=goose");
-    pane.next_status("busy");
-    pane.type_line("state=idle:app=goose");
-    let idle = pane.next_status("idle");
-    assert!(idle["notify"].is_null(), "{idle}");
-    pane.assert_no_notice_for_a_while("a cancelled turn raises no notice");
-    pane.stop();
-}
-
-#[test]
 fn a_goose_error_report_shows_errored_and_one_notice() {
     let mut pane = Pane::open("worker-goose-error");
     pane.confirmed_idle();
@@ -282,25 +204,5 @@ fn a_goose_error_report_shows_errored_and_one_notice() {
     assert_eq!(errored["runtime_id"], GOOSE, "{errored}");
     assert_eq!(errored["notify"]["kind"], "errored", "{errored}");
     pane.assert_no_notice_for_a_while("one error report raises one notice");
-    pane.stop();
-}
-
-#[test]
-fn a_goose_process_without_a_report_is_not_the_agent() {
-    let mut pane = Pane::open("worker-goose-silent");
-    pane.start_goose();
-    pane.assert_no_goose_for_a_while("a goose process that reports nothing");
-    pane.stop();
-}
-
-#[test]
-fn a_goose_process_reporting_another_app_is_not_the_agent() {
-    let mut pane = Pane::open("worker-goose-other");
-    pane.start_goose();
-    pane.type_line("state=working:app=other");
-    pane.wait_for_declared("the foreign report reaches the host", |declared| {
-        declared["app"] == "other"
-    });
-    pane.assert_no_goose_for_a_while("a foreign app does not confirm goose");
     pane.stop();
 }

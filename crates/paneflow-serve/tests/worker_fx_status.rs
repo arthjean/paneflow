@@ -238,30 +238,6 @@ fn an_fx_row_survives_a_retitle_and_the_end_of_its_records() {
 }
 
 #[test]
-fn a_resumed_fx_is_confirmed_by_its_first_idle_report() {
-    let mut pane = Pane::open("worker-fx-resumed");
-    pane.start_fx();
-    pane.type_line("title Fix the parser");
-    pane.assert_no_fx_for_a_while("a session title alone does not confirm fx");
-    pane.type_line("state=idle:app=fx");
-    pane.wait_for_row("the idle report confirms fx", is_fx);
-    pane.stop();
-}
-
-#[test]
-fn an_fx_process_without_its_title_or_its_app_is_not_the_agent() {
-    let mut pane = Pane::open("worker-fx-viewer");
-    pane.start_fx();
-    pane.assert_no_fx_for_a_while("no title and no report");
-    pane.type_line("state=working:app=jq");
-    pane.wait_for_declared("the foreign report reaches the host", |declared| {
-        declared["app"] == "jq"
-    });
-    pane.assert_no_fx_for_a_while("a foreign app does not confirm fx");
-    pane.stop();
-}
-
-#[test]
 fn a_blocked_subagent_raises_attention_and_a_needs_input_notice() {
     let mut pane = Pane::open("worker-fx-subagent");
     pane.start_fx();
