@@ -20,21 +20,20 @@ const UNBOUNDED: [&str; 5] = [
     "src-app/tests/mcp_bridge_is_gone.rs",
 ];
 
-const BUDGETED: [(&str, usize); 11] = [
+const BUDGETED: [(&str, usize); 10] = [
     ("crates/paneflow-agent-integrations/src/legacy_mcp.rs", 13),
     ("crates/paneflow-agent-integrations/src/integrations.rs", 4),
     (
         "crates/paneflow-agent-integrations/tests/cli_without_bridge.rs",
         5,
     ),
-    ("crates/paneflow-serve/src/integrations.rs", 1),
     ("crates/paneflow-serve/tests/legacy_mcp_upgrade.rs", 4),
     ("src-app/src/ai_hooks/extract.rs", 2),
     ("src-app/src/launch.rs", 1),
     ("src-app/src/settings/tabs/spaces.rs", 1),
     ("crates/paneflow-agent-integrations/src/cli.rs", 1),
     ("src-app/tests/cli_mcp_tombstone.rs", 2),
-    ("crates/paneflow-agent-config/build_support.rs", 6),
+    ("crates/paneflow-agent-config/build_support.rs", 3),
 ];
 
 fn unbounded(path: &str) -> bool {

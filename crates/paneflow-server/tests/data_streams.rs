@@ -880,6 +880,7 @@ const PANE_ENDPOINT_ENV: &str = "PANEFLOW_TEST_DATA_PANE_ENDPOINT";
 const PANE_PARAMS_ENV: &str = "PANEFLOW_TEST_DATA_PANE_PARAMS";
 
 #[test]
+#[ignore = "helper subprocess"]
 fn data_pane_client() {
     let (Some(endpoint), Some(params)) = (
         std::env::var_os(PANE_ENDPOINT_ENV),
@@ -909,7 +910,7 @@ fn pane_data_connect(
 ) -> Value {
     let request = CreateSession {
         shell: Some(std::env::current_exe().unwrap().display().to_string()),
-        args: ["data_pane_client", "--exact", "--nocapture"]
+        args: ["data_pane_client", "--exact", "--ignored", "--nocapture"]
             .map(str::to_string)
             .to_vec(),
         env: [

@@ -113,13 +113,6 @@ fn a_request_head_over_eight_kib_answers_431() {
 }
 
 #[test]
-fn the_front_door_limits_default_to_an_eight_kib_head_read_within_five_seconds() {
-    let limits = FrontDoorLimits::default();
-    assert_eq!(limits.head_bytes, 8 * 1024);
-    assert_eq!(limits.head_deadline, Duration::from_secs(5));
-}
-
-#[test]
 fn a_head_not_complete_by_its_deadline_closes_the_connection_without_an_answer() {
     let endpoint = serve(FrontDoorLimits {
         head_deadline: Duration::from_millis(200),

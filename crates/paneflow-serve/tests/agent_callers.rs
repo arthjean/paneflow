@@ -68,7 +68,13 @@ fn run_as_agent(home: &Path, mode: &str) {
     let dir = tempfile::tempdir().unwrap();
     let agent = agent_named_copy(dir.path());
     let status = std::process::Command::new(&agent)
-        .args([PANE_TEST, "--exact", "--nocapture", "--test-threads=1"])
+        .args([
+            PANE_TEST,
+            "--exact",
+            "--ignored",
+            "--nocapture",
+            "--test-threads=1",
+        ])
         .env(pane::MODE_ENV, mode)
         .env(pane::HOME_ENV, home)
         .status()
@@ -108,6 +114,7 @@ fn wait_on_own_run(home: &Path) {
 }
 
 #[test]
+#[ignore = "helper subprocess"]
 fn pane_client() {
     let Some((mode, home)) = pane::pane_mode() else {
         return;

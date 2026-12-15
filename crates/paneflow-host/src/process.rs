@@ -594,49 +594,6 @@ fn windows_root_exit_time_bounds_adoption(
     }
 }
 
-#[cfg(all(windows, test))]
-fn windows_descendants_postorder(root_pid: u32, entries: &[(u32, u32)]) -> Vec<u32> {
-    fn visit(
-        pid: u32,
-        entries: &[(u32, u32)],
-        seen: &mut std::collections::HashSet<u32>,
-        out: &mut Vec<u32>,
-    ) -> bool {
-        if !seen.insert(pid) {
-            return false;
-        }
-        let mut children: Vec<u32> = entries
-            .iter()
-            .filter_map(|(child, parent)| (*parent == pid).then_some(*child))
-            .collect();
-        children.sort_unstable();
-        for child in children {
-            if visit(child, entries, seen, out) {
-                out.push(child);
-            }
-        }
-        true
-    }
-
-    let mut seen = std::collections::HashSet::new();
-    let mut out = Vec::new();
-    let _ = visit(root_pid, entries, &mut seen, &mut out);
-    out
-}
-
-#[cfg(all(windows, test))]
-fn windows_process_tree_targets(
-    root_pid: u32,
-    entries: &[(u32, u32)],
-    include_root: bool,
-) -> Vec<u32> {
-    let mut targets = windows_descendants_postorder(root_pid, entries);
-    if include_root && root_pid != 0 {
-        targets.push(root_pid);
-    }
-    targets
-}
-
 #[cfg(windows)]
 fn windows_wait_timeout_ms(remaining: Duration) -> Option<u32> {
     const MAX_FINITE_WAIT_MS: u32 = u32::MAX - 1;
@@ -1515,35 +1472,6 @@ mod tests {
                 r"C:\repo\node_modules\.bin\vite".to_string(),
                 "--host".to_string(),
             ]
-        );
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn windows_descendants_postorder_places_children_before_parent() {
-        let entries = vec![(10, 1), (11, 10), (12, 10), (13, 12), (20, 1)];
-        assert_eq!(
-            windows_descendants_postorder(10, &entries),
-            vec![11, 13, 12]
-        );
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn windows_process_tree_targets_stay_scoped_and_put_root_last() {
-        let entries = vec![(10, 1), (11, 10), (12, 10), (13, 12), (20, 1)];
-        assert_eq!(
-            windows_process_tree_targets(10, &entries, true),
-            vec![11, 13, 12, 10]
-        );
-        assert_eq!(
-            windows_process_tree_targets(10, &entries, false),
-            vec![11, 13, 12]
-        );
-        let cyclic_entries = vec![(10, 11), (11, 10), (20, 1)];
-        assert_eq!(
-            windows_process_tree_targets(10, &cyclic_entries, true),
-            vec![11, 10]
         );
     }
 

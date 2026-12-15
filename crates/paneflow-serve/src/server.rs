@@ -40,6 +40,7 @@ pub struct Worker {
     pub state: Mutex<WorkerState>,
     pub bus: AgentBus,
     pub sweeps: Counter,
+    pub core_snapshot_fetches: Counter,
     pub shutdown: Arc<AtomicBool>,
     pub(crate) shutdown_gate: Mutex<()>,
     pub(crate) shutdown_requested: Condvar,
@@ -603,6 +604,7 @@ impl Worker {
             ("snapshot_broadcasts", broadcasts.snapshot.get()),
             ("projection_broadcasts", broadcasts.event.get()),
             ("sweeps", self.sweeps.get()),
+            ("core_snapshot_fetches", self.core_snapshot_fetches.get()),
         ] {
             counters.insert(name.to_string(), json!(value));
         }

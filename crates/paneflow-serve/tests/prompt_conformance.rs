@@ -418,6 +418,7 @@ fn case_reply_without_its_token(endpoint: &Path) -> &'static str {
 const PANE_TEST: &str = "pane_client";
 
 #[test]
+#[ignore = "helper subprocess"]
 fn pane_client() {
     let Some((mode, home)) = pane::pane_mode() else {
         return;

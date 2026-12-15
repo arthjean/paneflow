@@ -335,6 +335,7 @@ fn sleeper() -> std::process::Child {
 }
 
 #[test]
+#[ignore = "helper subprocess"]
 fn child_writes_on_an_inherited_pipe_handle() {
     let Ok(raw) = std::env::var(INHERITED_HANDLE_ENV) else {
         return;
@@ -413,6 +414,7 @@ fn a_pipe_client_cannot_forge_its_pid_through_the_pipe_controls_and_an_inherited
         .args([
             "--exact",
             "child_writes_on_an_inherited_pipe_handle",
+            "--ignored",
             "--nocapture",
         ])
         .env(

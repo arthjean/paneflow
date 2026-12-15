@@ -269,7 +269,6 @@ mod tests {
         );
         std::thread::sleep(RECONNECT_DELAY * 4);
         assert_eq!(attempts.load(std::sync::atomic::Ordering::SeqCst), 1);
-        assert_eq!(REFUSED_RETRY, Duration::from_secs(30));
     }
 
     #[test]

@@ -55,6 +55,7 @@ fn connect_error(outcome: std::io::Result<UnixStream>) -> Value {
 }
 
 #[test]
+#[ignore = "helper subprocess"]
 fn probe_inside_the_sandbox() {
     let Some(out) = std::env::var_os(PROBE_OUT) else {
         return;
@@ -180,6 +181,7 @@ fn run_probe(fixture: &Fixture, unix_scope: bool) -> Option<(String, Value)> {
         args: vec![
             "--exact".into(),
             "probe_inside_the_sandbox".into(),
+            "--ignored".into(),
             "--nocapture".into(),
         ],
         env,

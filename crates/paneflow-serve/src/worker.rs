@@ -177,6 +177,7 @@ fn open_with_build_id(
         state: Mutex::new(state),
         bus: Default::default(),
         sweeps: Default::default(),
+        core_snapshot_fetches: Default::default(),
         shutdown: Arc::new(AtomicBool::new(false)),
         shutdown_gate: Mutex::new(()),
         shutdown_requested: Default::default(),
@@ -492,6 +493,7 @@ fn core_poll_interval(following: bool) -> Duration {
 }
 
 fn refresh_core_snapshot(worker: &Arc<Worker>) {
+    worker.core_snapshot_fetches.increment();
     match worker.core.call(METHOD_AGENT_SNAPSHOT, json!({})) {
         Ok(snapshot) => {
             let entries = snapshot["sessions"].as_array().cloned().unwrap_or_default();

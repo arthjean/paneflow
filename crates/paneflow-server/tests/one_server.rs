@@ -411,6 +411,7 @@ const PANE_CLIENT_ENV: &str = "PANEFLOW_TEST_CONTROL_PANE_ENDPOINT";
 const PANE_METHOD_ENV: &str = "PANEFLOW_TEST_CONTROL_PANE_METHOD";
 
 #[test]
+#[ignore = "helper subprocess"]
 fn control_pane_client() {
     let Some(endpoint) = std::env::var_os(PANE_CLIENT_ENV) else {
         return;
@@ -449,7 +450,7 @@ fn a_caller_in_a_pane_is_the_pane_principal_on_api_control_even_when_it_claims_t
         HostClient::connect(&endpoint, &ClientHello::local("one-server-test")).expect("host hello");
     let request = paneflow_host::CreateSession {
         shell: Some(std::env::current_exe().unwrap().display().to_string()),
-        args: ["control_pane_client", "--exact", "--nocapture"]
+        args: ["control_pane_client", "--exact", "--ignored", "--nocapture"]
             .map(str::to_string)
             .to_vec(),
         env: [(PANE_CLIENT_ENV.to_string(), endpoint.display().to_string())]
@@ -494,7 +495,7 @@ fn pane_answer(
 ) -> serde_json::Value {
     let request = paneflow_host::CreateSession {
         shell: Some(std::env::current_exe().unwrap().display().to_string()),
-        args: ["control_pane_client", "--exact", "--nocapture"]
+        args: ["control_pane_client", "--exact", "--ignored", "--nocapture"]
             .map(str::to_string)
             .to_vec(),
         env: [
@@ -863,6 +864,7 @@ const TEAM_STEPS_ENV: &str = "PANEFLOW_TEST_TEAM_STEPS";
 const TEAM_GO_ENV: &str = "PANEFLOW_TEST_TEAM_GO";
 
 #[test]
+#[ignore = "helper subprocess"]
 fn tmux_team_pane_client() {
     let (Some(endpoint), Some(steps)) = (
         std::env::var_os(PANE_CLIENT_ENV),
@@ -1011,7 +1013,7 @@ fn with_no_window_open_a_team_pane_drives_tmux_through_the_server() {
         ["choose-tree"],
     ]);
     let client = format!(
-        "{} tmux_team_pane_client --exact --nocapture",
+        "{} tmux_team_pane_client --exact --ignored --nocapture",
         std::env::current_exe().unwrap().display()
     );
     let split = lane

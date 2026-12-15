@@ -69,6 +69,7 @@ fn split_op(target: u64, pane: u64, surface: u64) -> Value {
 }
 
 #[test]
+#[ignore = "helper subprocess"]
 fn pane_client() {
     let Ok(mode) = std::env::var(MODE_ENV) else {
         return;
@@ -160,9 +161,15 @@ impl Instance {
         let request = CreateSession {
             workspace: Some(WorkspaceId::new()),
             shell: Some(std::env::current_exe().unwrap().display().to_string()),
-            args: ["pane_client", "--exact", "--nocapture", "--test-threads=1"]
-                .map(str::to_string)
-                .to_vec(),
+            args: [
+                "pane_client",
+                "--exact",
+                "--ignored",
+                "--nocapture",
+                "--test-threads=1",
+            ]
+            .map(str::to_string)
+            .to_vec(),
             env,
             cwd: Some(std::env::temp_dir().display().to_string()),
             cols: Some(400),

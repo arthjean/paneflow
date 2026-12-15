@@ -2419,10 +2419,17 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let session = SessionId::new();
         let mut state = WorkerState::new(home.path());
-        state.apply_core_snapshot(&[with_declared(agent_row(&session), "working", "")]);
+        state.apply_core_snapshot(&[with_declared(
+            agent_row(&session),
+            "blocked",
+            "Allow the edit?",
+        )]);
 
-        let projections =
-            state.apply_core_session(&with_declared(agent_row(&session), "working", "Next step"));
+        let projections = state.apply_core_session(&with_declared(
+            agent_row(&session),
+            "blocked",
+            "Allow the command?",
+        ));
 
         assert!(notifications(&projections).is_empty());
     }

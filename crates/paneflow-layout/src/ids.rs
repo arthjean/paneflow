@@ -156,45 +156,12 @@ impl IdSource {
         *self.lock() = taken;
     }
 
-    pub fn grant(&self, block: IdBlock) {
-        if block.is_empty() {
-            return;
-        }
-        let mut allocator = self.lock();
-        let exhausted = allocator.end.is_none_or(|end| allocator.next >= end);
-        if exhausted && allocator.queued.is_empty() {
-            allocator.next = block.start;
-            allocator.end = Some(block.end);
-            allocator.overdrawn = false;
-        } else {
-            allocator.queued.push_back(block);
-        }
-    }
-
     pub fn is_leased(&self) -> bool {
         self.lock().end.is_some()
     }
 
     pub fn is_overdrawn(&self) -> bool {
         self.lock().overdrawn
-    }
-
-    pub fn remaining(&self) -> Option<u64> {
-        let allocator = self.lock();
-        let end = allocator.end?;
-        let current = if allocator.overdrawn {
-            0
-        } else {
-            end.saturating_sub(allocator.next)
-        };
-        Some(
-            current
-                + allocator
-                    .queued
-                    .iter()
-                    .map(|block| block.len())
-                    .sum::<u64>(),
-        )
     }
 
     pub fn await_lease(&self) {

@@ -2,6 +2,7 @@ use std::fmt::Write as _;
 
 pub const SECRET_BYTES: usize = paneflow_api::methods::prompt::ANSWER_TOKEN_BYTES;
 pub const SECRET_HEX_LEN: usize = SECRET_BYTES * 2;
+const _: () = assert!(SECRET_BYTES * 8 == 128);
 pub const RANDOM_FAILED: &str = "the operating system's random generator failed";
 
 pub fn fresh_secret() -> Result<String, String> {
@@ -35,7 +36,6 @@ mod tests {
         let first = fresh_secret().unwrap();
         let second = fresh_secret().unwrap();
         assert_eq!(first.len(), SECRET_HEX_LEN);
-        assert_eq!(SECRET_BYTES * 8, 128);
         assert!(
             first
                 .chars()

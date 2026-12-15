@@ -9,7 +9,7 @@ use paneflow_config::schema::{
 };
 use paneflow_layout::{
     Direction, Edge, Effect, Event, MAX_PANES, NewNode, Node, Op, OpError, PaneId, Preset, SplitId,
-    SurfaceId, TabId, WorkspaceId, export, load,
+    TabId, WorkspaceId, export, load,
 };
 
 #[test]
@@ -228,18 +228,6 @@ fn a_duplicated_or_corrupt_id_gets_a_fresh_one_and_loading_succeeds() {
 }
 
 #[test]
-fn the_view_is_a_snapshot_with_the_revision() {
-    let mut fx = Fixture::new();
-    fx.workspace("alpha", "a");
-    let one = fx.model.view();
-    let two = fx.model.view();
-    assert_eq!(one, two);
-    assert_eq!(one.revision, fx.model.revision());
-    fx.split("a", Direction::Vertical, "b");
-    assert_ne!(fx.model.view(), one);
-}
-
-#[test]
 fn a_successful_op_bumps_the_revision_once_and_reports_its_effects() {
     let mut fx = Fixture::new();
     fx.workspace("alpha", "a");
@@ -325,7 +313,7 @@ fn split_before_puts_the_new_pane_first() {
 }
 
 #[test]
-fn split_is_refused_while_zoomed_and_at_the_pane_limit() {
+fn split_is_refused_at_the_pane_limit() {
     let mut fx = Fixture::new();
     fx.workspace("alpha", "p0");
     for i in 1..MAX_PANES {
@@ -1777,43 +1765,6 @@ fn a_thousand_random_ops_keep_every_invariant() {
             check_invariants(&fx.model);
         }
     }
-}
-
-#[test]
-fn a_spawned_surface_takes_its_session_within_the_same_revision() {
-    let mut fx = Fixture::new();
-    let ws = fx.workspace("alpha", "keep");
-    fx.tab(ws, "two", "gone");
-    let mut pane = fx.pane(&["fresh"]);
-    pane.surfaces[0].definition.session = None;
-    let target = fx.pane_id("gone");
-    let applied = fx.apply(Op::Split {
-        target,
-        direction: Direction::Vertical,
-        edge: paneflow_layout::Edge::After,
-        pane,
-        focus: false,
-    });
-    let surface = applied
-        .effects
-        .iter()
-        .find_map(|effect| match effect {
-            Effect::Spawn { surface } => Some(*surface),
-            _ => None,
-        })
-        .expect("a pane with no session spawns one");
-    let revision = fx.model.revision();
-    assert!(fx.model.complete_spawn(surface, session("fresh")));
-    assert_eq!(fx.model.revision(), revision);
-    assert_eq!(
-        fx.model.state().surface(surface).and_then(|s| s.session()),
-        Some(&session("fresh"))
-    );
-    assert!(!fx.model.complete_spawn(surface, session("other")));
-    assert!(
-        !fx.model
-            .complete_spawn(SurfaceId(u64::MAX), session("other"))
-    );
 }
 
 #[test]

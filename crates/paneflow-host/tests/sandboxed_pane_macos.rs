@@ -163,6 +163,7 @@ fn tools_report(cwd: &Path) -> Value {
 }
 
 #[test]
+#[ignore = "helper subprocess"]
 fn probe_inside_the_macos_sandbox() {
     let Some(out) = std::env::var_os(PROBE_OUT) else {
         return;
@@ -269,6 +270,7 @@ impl Fixture {
             args: vec![
                 "--exact".into(),
                 "probe_inside_the_macos_sandbox".into(),
+                "--ignored".into(),
                 "--nocapture".into(),
             ],
             env,
@@ -397,6 +399,7 @@ fn a_seatbelt_pane_reaches_only_its_own_endpoints_and_signals_only_its_own_proce
 }
 
 #[test]
+#[ignore = "helper subprocess"]
 fn probe_a_host_that_runs_under_seatbelt() {
     let Some(out) = std::env::var_os(NESTED_HOST) else {
         return;
@@ -423,6 +426,7 @@ fn a_pane_whose_seatbelt_profile_is_refused_fails_its_launch_with_the_error() {
         .args([
             "--exact",
             "probe_a_host_that_runs_under_seatbelt",
+            "--ignored",
             "--nocapture",
         ])
         .env(NESTED_HOST, &out)

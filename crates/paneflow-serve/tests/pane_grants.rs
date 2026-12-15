@@ -49,6 +49,7 @@ fn endpoint_of(home: &Path, server: &str) -> PathBuf {
 }
 
 #[test]
+#[ignore = "helper subprocess"]
 fn grant_pane_client() {
     if std::env::var_os(IDLE_ENV).is_some() {
         std::thread::sleep(Duration::from_secs(600));
@@ -170,6 +171,7 @@ impl Instance {
             args: [
                 "grant_pane_client",
                 "--exact",
+                "--ignored",
                 "--nocapture",
                 "--test-threads=1",
             ]

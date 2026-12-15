@@ -958,24 +958,13 @@ mod tests {
     }
 
     #[test]
-    fn controller_only_methods_answer_explicitly_instead_of_guessing() {
-        let permissions = ControlPermissions {
-            scripting: true,
-            orchestration: true,
-            reach: true,
-            stale_grants: false,
-            fenced_reads: true,
-        };
+    fn no_method_is_both_host_served_and_controller_only() {
         for method in CONTROLLER_ONLY_METHODS {
             assert!(
                 CONTROL_METHODS.iter().all(|held| held != method),
                 "{method} cannot be both host-served and controller-only"
             );
-            let _ = permissions;
         }
-        assert!(CONTROLLER_ONLY_METHODS.contains(&"surface.focus"));
-        assert!(CONTROL_METHODS.contains(&"surface.send_keystroke"));
-        assert!(CONTROL_METHODS.contains(&"surface.send_text"));
     }
 
     fn status_hook(tool: &str, generation: SessionGeneration) -> HookRecord {

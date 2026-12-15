@@ -11,29 +11,18 @@ fn block(start: u64, end: u64) -> IdBlock {
 
 #[test]
 fn a_leased_source_walks_its_blocks_in_order_and_reports_an_overdraft() {
-    let ids = IdSource::starting_at(1);
-    assert_eq!(ids.remaining(), None);
-    ids.grant(block(100, 102));
-    ids.grant(block(500, 501));
-    assert_eq!(ids.remaining(), Some(3));
+    let ids = IdSource::leased(&[block(100, 102), block(500, 501)], 100);
     let taken: Vec<u64> = (0..3).map(|_| ids.allocate()).collect();
     assert_eq!(taken, [100, 101, 500]);
     assert!(!ids.is_overdrawn());
-    assert_eq!(ids.remaining(), Some(0));
     ids.allocate();
     assert!(ids.is_overdrawn());
-    ids.grant(block(900, 910));
-    assert!(!ids.is_overdrawn());
-    assert_eq!(ids.allocate(), 900);
 }
 
 #[test]
 fn a_mirror_positioned_on_a_cursor_allocates_the_same_ids_as_the_client() {
-    let client = IdSource::starting_at(1);
     let blocks = [block(10, 13), block(40, 50)];
-    for leased in blocks {
-        client.grant(leased);
-    }
+    let client = IdSource::leased(&blocks, blocks[0].start);
     client.allocate();
     let cursor = client.next_value();
     let mirror = IdSource::leased(&blocks, cursor);
@@ -53,8 +42,10 @@ fn an_op_replayed_by_the_authority_with_the_client_cursor_gives_the_same_state()
     authority.restore(authority_snapshot);
 
     let blocks = [block(1_000, 1_000 + paneflow_layout::LEASE_BLOCK)];
-    let leased = window.model.ids();
-    leased.grant(blocks[0]);
+    window
+        .model
+        .ids()
+        .adopt(&IdSource::leased(&blocks, blocks[0].start));
     let target = window.pane_id("a");
     let pane = window.pane(&["b"]);
     let ids_from = window.model.next_id();

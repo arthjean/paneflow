@@ -89,12 +89,6 @@ pub struct Applied {
     pub focus: Option<PaneId>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct View {
-    pub revision: u64,
-    pub state: State,
-}
-
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Snapshot {
     pub revision: u64,
@@ -166,13 +160,6 @@ impl Model {
 
     pub fn undo_history(&self) -> &UndoHistory {
         &self.undo
-    }
-
-    pub fn view(&self) -> View {
-        View {
-            revision: self.revision,
-            state: self.state.clone(),
-        }
     }
 
     pub fn reserve(&mut self) -> u64 {
@@ -348,25 +335,6 @@ impl Model {
         self.state = state;
         self.revision += 1;
         Some(events)
-    }
-
-    pub fn complete_spawn(&mut self, surface: SurfaceId, session: SessionId) -> bool {
-        let Some(location) = self.state.find_surface(surface) else {
-            return false;
-        };
-        let Some(target) = self.state.workspaces[location.workspace_index].tabs[location.tab_index]
-            .root
-            .as_mut()
-            .and_then(|root| root.pane_mut(location.pane))
-            .and_then(|pane| pane.surfaces.get_mut(location.index))
-        else {
-            return false;
-        };
-        if target.kind() != SurfaceKind::Terminal || target.definition.session.is_some() {
-            return false;
-        }
-        target.definition.session = Some(session);
-        true
     }
 
     pub fn forget_sessions(&mut self, sessions: &std::collections::HashSet<SessionId>) {

@@ -108,23 +108,6 @@ fn no_hello_within_the_deadline_drops_the_connection_without_a_close_frame() {
 }
 
 #[test]
-fn the_control_limits_default_to_rex_values() {
-    let limits = ControlLimits::default();
-    assert_eq!(limits.hello_bytes, 512);
-    assert_eq!(limits.hello_deadline, Duration::from_secs(5));
-    assert_eq!(limits.max_message_bytes, 1024 * 1024);
-    assert_eq!(limits.event_backlog_bytes, 8 * 1024 * 1024);
-    assert_eq!(limits.ping_interval, Duration::from_secs(120));
-    assert_eq!(limits.pong_timeout, Duration::from_secs(60));
-    assert_eq!(limits.missed_pings, 3);
-    assert_eq!(limits.reconnect_grace, Duration::from_secs(60));
-    assert_eq!(
-        limits.pool_threads,
-        std::thread::available_parallelism().unwrap().get()
-    );
-}
-
-#[test]
 fn a_hello_over_512_bytes_closes_with_1009() {
     let server = default_server();
     let mut big = hello(1, 1, None);

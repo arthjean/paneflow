@@ -163,9 +163,15 @@ impl Instance {
         let request = CreateSession {
             workspace: Some(WorkspaceId::new()),
             shell: Some(program.display().to_string()),
-            args: [test, "--exact", "--nocapture", "--test-threads=1"]
-                .map(str::to_string)
-                .to_vec(),
+            args: [
+                test,
+                "--exact",
+                "--ignored",
+                "--nocapture",
+                "--test-threads=1",
+            ]
+            .map(str::to_string)
+            .to_vec(),
             env,
             cwd: Some(std::env::temp_dir().display().to_string()),
             cols: Some(400),

@@ -8,7 +8,7 @@ use paneflow_host::protocol::ClientHello;
 use paneflow_host::{HostClient, SessionSummary};
 use serde_json::{Value, json};
 
-const SAMPLES: usize = 20;
+const SAMPLES: usize = 3;
 
 fn shell_params() -> Value {
     #[cfg(windows)]
@@ -47,30 +47,24 @@ fn wait_for(deadline: Duration, mut done: impl FnMut() -> bool) -> Option<Durati
     None
 }
 
-fn workspace_change_delays(
+fn change_workspaces(
     owner: &mut HostClient,
     worker: &paneflow_serve::server::Worker,
     session: &SessionId,
     samples: usize,
-) -> Vec<Duration> {
-    (0..samples)
-        .map(|_| {
-            let workspace = WorkspaceId::new();
-            let expected = json!(workspace);
-            let changed = Instant::now();
-            owner.set_workspace(session, &workspace).unwrap();
+) {
+    for _ in 0..samples {
+        let workspace = WorkspaceId::new();
+        let expected = json!(workspace);
+        owner.set_workspace(session, &workspace).unwrap();
+        assert!(
             wait_for(Duration::from_secs(5), || {
                 projected_workspace(worker, session) == expected
             })
-            .map(|_| changed.elapsed())
-            .expect("the manifest change reaches the worker projection")
-        })
-        .collect()
-}
-
-fn p95(mut delays: Vec<Duration>) -> Duration {
-    delays.sort();
-    delays[((delays.len() as f64) * 0.95).ceil() as usize - 1]
+            .is_some(),
+            "the manifest change reaches the worker projection"
+        );
+    }
 }
 
 fn start_core(
@@ -109,9 +103,13 @@ fn host_manifest_changes_reach_the_worker_projection_by_push_and_survive_a_host_
         "the worker subscribes to the core"
     );
 
-    let delays = workspace_change_delays(&mut owner, worker.worker(), &session, SAMPLES);
-    let observed = p95(delays.clone());
-    eprintln!("host to worker projection: {SAMPLES} samples, p95 {observed:?}, all {delays:?}");
+    let fetches = worker.worker().core_snapshot_fetches.get();
+    change_workspaces(&mut owner, worker.worker(), &session, SAMPLES);
+    assert_eq!(
+        worker.worker().core_snapshot_fetches.get(),
+        fetches,
+        "every manifest change reaches the worker by push, never by a full snapshot fetch"
+    );
 
     owner
         .call("session.stop", json!({"session": session}))
@@ -144,13 +142,13 @@ fn host_manifest_changes_reach_the_worker_projection_by_push_and_survive_a_host_
     .expect("the worker takes a full snapshot of the restarted core");
     let resubscribed = restarted_at.elapsed();
     eprintln!("worker resubscribed {resubscribed:?} after the core restarted");
-    let after_restart = p95(workspace_change_delays(
-        &mut owner,
-        worker.worker(),
-        &relaunched,
-        5,
-    ));
-    eprintln!("the restarted core pushes again: p95 {after_restart:?}");
+    let fetches = worker.worker().core_snapshot_fetches.get();
+    change_workspaces(&mut owner, worker.worker(), &relaunched, SAMPLES);
+    assert_eq!(
+        worker.worker().core_snapshot_fetches.get(),
+        fetches,
+        "the restarted core pushes its manifest changes again"
+    );
 
     owner
         .call("session.stop", json!({"session": relaunched}))

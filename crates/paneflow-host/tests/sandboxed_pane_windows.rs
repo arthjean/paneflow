@@ -231,6 +231,7 @@ fn named_pipe_with_default_security() -> Value {
 }
 
 #[test]
+#[ignore = "helper subprocess"]
 fn probe_inside_the_windows_sandbox() {
     let Some(out) = std::env::var_os(PROBE_OUT) else {
         return;
@@ -376,6 +377,7 @@ impl Fixture {
             args: vec![
                 "--exact".into(),
                 "probe_inside_the_windows_sandbox".into(),
+                "--ignored".into(),
                 "--nocapture".into(),
             ],
             env,

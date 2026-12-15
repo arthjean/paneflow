@@ -41,7 +41,6 @@ mod tests {
 
         std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
         std::fs::write(&hook, b"helper").unwrap();
-        assert!(!helper_path(home.path(), "paneflow-mcp").exists());
         assert_eq!(resolve_binaries(home.path()).unwrap().hook_binary, hook);
     }
 

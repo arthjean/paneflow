@@ -618,12 +618,7 @@ mod tests {
                         })
                     })
                     .map_or(text.as_str(), |(at, _)| &text[..at]);
-                for needle in [
-                    "HostClient::connect(",
-                    "HostControl::connect(",
-                    "Controller::connect(",
-                    "EventStream::open(",
-                ] {
+                for needle in ["HostClient::connect(", "HostControl::connect("] {
                     if production.contains(needle) {
                         offenders.push(format!(
                             "{}: {needle}",

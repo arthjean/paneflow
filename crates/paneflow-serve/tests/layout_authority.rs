@@ -311,11 +311,13 @@ fn a_failed_write_keeps_the_model_in_memory_and_reports_the_failure() {
     assert_eq!(attached["view"]["state"]["workspaces"], json!([]));
     let mut model = paneflow_layout::Model::new();
     let lease = client.ok("layout.lease_ids", json!({}));
-    let ids = model.ids();
-    ids.grant(paneflow_layout::IdBlock {
+    let leased = paneflow_layout::IdBlock {
         start: lease["start"].as_u64().unwrap(),
         end: lease["end"].as_u64().unwrap(),
-    });
+    };
+    model
+        .ids()
+        .adopt(&paneflow_layout::IdSource::leased(&[leased], leased.start));
     let pane = model.reserve_pane(vec![SurfaceDefinition::default()], 0);
     let workspace = paneflow_layout::WorkspaceId(model.reserve());
     let tab = paneflow_layout::TabId(model.reserve());
