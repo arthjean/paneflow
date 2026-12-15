@@ -9,10 +9,10 @@
     {
       "id": "EP-001",
       "title": "One documented runner and four suspected defects settled",
-      "status": "IN_REVIEW",
+      "status": "DONE",
       "priority": "P0",
       "stories_total": 6,
-      "stories_done": 3
+      "stories_done": 6
     },
     {
       "id": "EP-002",
@@ -101,33 +101,33 @@
       "id": "US-004",
       "title": "the macOS qualification workflow builds the moved persistent baseline target",
       "epic": "EP-001",
-      "status": "IN_REVIEW",
+      "status": "DONE",
       "priority": "P1",
       "blocked_by": [],
       "started_at": "2026-12-15",
-      "completed_at": null,
+      "completed_at": "2026-12-15",
       "reviewed_at": "2026-12-15"
     },
     {
       "id": "US-005",
       "title": "the perf harness refuses to measure a worker that never answered",
       "epic": "EP-001",
-      "status": "IN_REVIEW",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [],
       "started_at": "2026-12-15",
-      "completed_at": null,
+      "completed_at": "2026-12-15",
       "reviewed_at": "2026-12-15"
     },
     {
       "id": "US-006",
       "title": "the A/B benchmark builds an older base from the package it had",
       "epic": "EP-001",
-      "status": "IN_REVIEW",
+      "status": "DONE",
       "priority": "P2",
       "blocked_by": [],
       "started_at": "2026-12-15",
-      "completed_at": null,
+      "completed_at": "2026-12-15",
       "reviewed_at": "2026-12-15"
     },
     {
