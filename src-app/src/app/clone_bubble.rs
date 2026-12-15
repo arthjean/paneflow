@@ -1297,10 +1297,6 @@ mod tests {
         for step in 0..SWEEP_STEPS {
             assert!(row_sweep_opacity(3, 3, step) >= SWEEP_CENTER_FLOOR);
         }
-    }
-
-    #[test]
-    fn the_sweep_lattice_is_equilateral() {
         let side = 2. * SWEEP_PITCH_X;
         let slant = SWEEP_PITCH_X.hypot(SWEEP_PITCH_Y);
         assert!((side - slant).abs() / side < 0.01);

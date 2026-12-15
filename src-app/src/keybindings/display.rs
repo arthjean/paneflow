@@ -649,13 +649,21 @@ mod tests {
 
     #[test]
     fn effective_shortcuts_invalid_action_ignored() {
+        let bindings = |entries: Vec<ShortcutEntry>| {
+            entries
+                .into_iter()
+                .map(|e| (e.action_name, e.raw_key, e.extra_raw_keys, e.customized))
+                .collect::<Vec<_>>()
+        };
         let mut overrides = HashMap::new();
-        overrides.insert("ctrl+x".to_string(), "bogus_action".to_string());
+        overrides.insert(DEFAULTS[0].key.to_string(), "bogus_action".to_string());
         let entries = effective_shortcuts(&overrides);
-        let has_bogus = entries
-            .iter()
-            .any(|e| e.description == "Unknown" && e.key == "Ctrl+X");
-        assert!(!has_bogus, "Invalid action should not be in effective list");
+        assert!(entries.iter().all(|e| e.action_name != "bogus_action"));
+        assert_eq!(
+            bindings(entries),
+            bindings(effective_shortcuts(&HashMap::new())),
+            "an unknown action neither adds a row nor takes a default's key"
+        );
     }
 
     #[cfg(not(target_os = "macos"))]

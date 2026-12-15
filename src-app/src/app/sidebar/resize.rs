@@ -372,14 +372,8 @@ mod tests {
     }
 
     #[test]
-    fn the_default_width_is_ninety_percent_of_the_widest() {
-        assert_eq!(SIDEBAR_WIDTH, 432.);
-        assert_eq!(SIDEBAR_WIDTH / SIDEBAR_MAX_WIDTH, 0.9);
-        assert!((SIDEBAR_MIN_WIDTH..SIDEBAR_MAX_WIDTH).contains(&SIDEBAR_WIDTH));
-    }
-
-    #[test]
     fn a_missing_or_unusable_width_restores_the_default() {
+        assert!((SIDEBAR_MIN_WIDTH..SIDEBAR_MAX_WIDTH).contains(&SIDEBAR_WIDTH));
         assert_eq!(SidebarResize::restored(None).width(), SIDEBAR_WIDTH);
         assert_eq!(
             SidebarResize::restored(Some(f32::NAN)).width(),

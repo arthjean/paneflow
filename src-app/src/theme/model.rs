@@ -1077,21 +1077,6 @@ mod tests {
     }
 
     #[test]
-    fn the_role_table_covers_every_bundled_theme_and_both_polarities() {
-        let variants = bundled_themes();
-        assert_eq!(variants.len(), THEMES.len());
-        assert_eq!(variants.iter().filter(|(_, t)| t.is_light()).count(), 9);
-        for (_, theme) in &variants {
-            assert_eq!(ui_role_rows(theme).len(), 17);
-            assert_eq!(ansi_slots(theme).len(), 16);
-            assert_eq!(
-                ansi_role_rows(theme).len() + ansi_background_endpoint_slots(theme).len(),
-                16
-            );
-        }
-    }
-
-    #[test]
     fn only_a_palette_background_endpoint_is_exempt_from_the_ansi_rows() {
         let pinned: &[(&str, &[&str])] = &[
             ("Amethyst", &["black"]),

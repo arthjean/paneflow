@@ -2440,7 +2440,6 @@ mod tests {
     #[test]
     fn corruption_backup_rotation_caps_at_five() {
         let tmp = tempfile::tempdir().expect("tempdir");
-        let session_path = tmp.path().join("session.json");
 
         for ts in 1000..1007u64 {
             let p = tmp.path().join(format!("session.json.corrupted-{ts}"));
@@ -2465,9 +2464,6 @@ mod tests {
             vec![1002, 1003, 1004, 1005, 1006],
             "5 newest survive, 2 oldest deleted"
         );
-
-        std::fs::write(&session_path, "{").expect("seed");
-        assert!(session_path.exists());
     }
 
     fn session_with_tabs(count: usize) -> paneflow_config::schema::SessionState {

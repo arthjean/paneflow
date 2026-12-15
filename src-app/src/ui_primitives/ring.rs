@@ -17,14 +17,6 @@ const INNER_ARC_ALPHA: f32 = 0.72;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum RingSize {
     Small,
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "US-010 ships the 44 px size; the capsule and the Usage tiles draw 16 and 76 px"
-        )
-    )]
-    Medium,
     Large,
 }
 
@@ -32,7 +24,6 @@ impl RingSize {
     pub(crate) const fn diameter(self) -> f32 {
         match self {
             Self::Small => 16.,
-            Self::Medium => 44.,
             Self::Large => 76.,
         }
     }
@@ -40,7 +31,6 @@ impl RingSize {
     pub(crate) const fn stroke(self) -> f32 {
         match self {
             Self::Small => 2.5,
-            Self::Medium => 4.5,
             Self::Large => 7.,
         }
     }
@@ -432,31 +422,8 @@ mod tests {
         assert!(!drawable(7.5, 1.));
         assert!(!drawable(16., 8.));
         assert!(!drawable(16., 9.));
-        for size in [RingSize::Small, RingSize::Medium, RingSize::Large] {
+        for size in [RingSize::Small, RingSize::Large] {
             assert!(drawable(size.diameter(), size.stroke()));
-        }
-    }
-
-    #[test]
-    fn test_the_ring_sizes_match_the_design_contract() {
-        assert_eq!(
-            [RingSize::Small, RingSize::Medium, RingSize::Large]
-                .map(|size| (size.diameter(), size.stroke())),
-            [(16., 2.5), (44., 4.5), (76., 7.)]
-        );
-    }
-
-    #[test]
-    fn test_the_concentric_variant_builds_for_every_size() {
-        let ui = crate::theme::active_palette();
-        for size in [RingSize::Small, RingSize::Medium, RingSize::Large] {
-            let _ = concentric_rings(
-                size,
-                (0.54, UsageLevel::Normal),
-                (1.4, UsageLevel::Critical),
-                ui,
-            );
-            let _ = ring(size, 0.9, UsageLevel::Warn, ui);
         }
     }
 }

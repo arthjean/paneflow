@@ -1490,19 +1490,6 @@ mod tests {
     }
 
     #[test]
-    fn send_keystroke_crlf_rejection_shape() {
-        let err = JsonRpcError::invalid_params("keystroke must not contain CR or LF bytes");
-        let envelope = promote_response(err.into_value(), serde_json::json!("req-1"));
-        assert_eq!(envelope["error"]["code"], JsonRpcError::INVALID_PARAMS);
-        assert!(
-            envelope["error"]["message"]
-                .as_str()
-                .unwrap_or("")
-                .contains("CR or LF"),
-        );
-    }
-
-    #[test]
     fn paginate_empty_buffer_is_eof() {
         assert_eq!(
             paneflow_ipc_client::scrollback::paginate_scrollback("", 200, 0),

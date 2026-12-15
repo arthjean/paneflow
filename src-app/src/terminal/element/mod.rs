@@ -2698,7 +2698,7 @@ mod golden_frame_tests {
             dims: test_dims(),
             base_font: test_font(),
             theme: &theme,
-            palette: &ThemePalette::from_theme(&theme),
+            palette: &ThemePalette::with_generation(&theme, crate::theme::theme_generation()),
             exited: None,
             exit_signal: None,
             integrated_glyphs_enabled,
@@ -2710,7 +2710,7 @@ mod golden_frame_tests {
     #[test]
     fn an_overscan_row_is_laid_out_alone() {
         let theme = crate::theme::default_dark();
-        let palette = ThemePalette::from_theme(&theme);
+        let palette = ThemePalette::with_generation(&theme, crate::theme::theme_generation());
         let foreground = Color::Named(NamedColor::Foreground);
         let row = text_row(-1, "above the viewport", foreground, CellFlags::empty());
         let above = overscan_row_layout(
@@ -2730,7 +2730,7 @@ mod golden_frame_tests {
 
     fn scrolled_layout(above: usize, below: usize) -> LayoutState {
         let theme = crate::theme::default_dark();
-        let palette = ThemePalette::from_theme(&theme);
+        let palette = ThemePalette::with_generation(&theme, crate::theme::theme_generation());
         let foreground = Color::Named(NamedColor::Foreground);
         let row = |y: i32| {
             overscan_row_layout(
@@ -2913,7 +2913,7 @@ mod golden_frame_tests {
     #[test]
     fn row_cache_rebuilds_only_changed_rows_across_skipped_publications() {
         let theme = crate::theme::default_dark();
-        let palette = ThemePalette::from_theme(&theme);
+        let palette = ThemePalette::with_generation(&theme, crate::theme::theme_generation());
         let cells = cached_test_cells();
         let mut cache = RowLayoutCache::default();
         let first = layout_from_snapshot_cached(
@@ -2959,7 +2959,7 @@ mod golden_frame_tests {
     #[test]
     fn row_cache_follows_rows_that_moved_up_a_line() {
         let theme = crate::theme::default_dark();
-        let palette = ThemePalette::from_theme(&theme);
+        let palette = ThemePalette::with_generation(&theme, crate::theme::theme_generation());
         let mut cache = RowLayoutCache::default();
         let first = layout_from_snapshot_cached(
             cached_inputs(
@@ -2997,7 +2997,7 @@ mod golden_frame_tests {
     #[test]
     fn row_cache_keeps_rows_in_place_while_a_selection_is_shown() {
         let theme = crate::theme::default_dark();
-        let palette = ThemePalette::from_theme(&theme);
+        let palette = ThemePalette::with_generation(&theme, crate::theme::theme_generation());
         let selection = Some(SelectionRange {
             start: GridPoint::new(0, 0),
             end: GridPoint::new(1, 2),
@@ -3032,7 +3032,7 @@ mod golden_frame_tests {
     #[test]
     fn row_cache_updates_cursor_and_metadata_without_rebuilding_cells() {
         let theme = crate::theme::default_dark();
-        let palette = ThemePalette::from_theme(&theme);
+        let palette = ThemePalette::with_generation(&theme, crate::theme::theme_generation());
         let cells = cached_test_cells();
         let mut cache = RowLayoutCache::default();
         let first = layout_from_snapshot_cached(
@@ -3062,7 +3062,7 @@ mod golden_frame_tests {
     #[test]
     fn row_cache_invalidates_selection_search_geometry_theme_and_scroll() {
         let theme = crate::theme::default_dark();
-        let palette = ThemePalette::from_theme(&theme);
+        let palette = ThemePalette::with_generation(&theme, crate::theme::theme_generation());
         let cells = cached_test_cells();
         let highlight = [SearchHighlight {
             start: GridPoint::new(0, 0),
@@ -3109,7 +3109,7 @@ mod golden_frame_tests {
     #[test]
     fn row_cache_without_complete_versions_rebuilds_every_row() {
         let theme = crate::theme::default_dark();
-        let palette = ThemePalette::from_theme(&theme);
+        let palette = ThemePalette::with_generation(&theme, crate::theme::theme_generation());
         let cells = cached_test_cells();
         let mut cache = RowLayoutCache::default();
         let first = layout_from_snapshot_cached(
@@ -3153,7 +3153,7 @@ mod golden_frame_tests {
             dims: test_dims(),
             base_font: test_font(),
             theme: &theme,
-            palette: &ThemePalette::from_theme(&theme),
+            palette: &ThemePalette::with_generation(&theme, crate::theme::theme_generation()),
             exited: None,
             exit_signal: None,
             integrated_glyphs_enabled: true,
@@ -3184,7 +3184,7 @@ mod golden_frame_tests {
             dims: test_dims(),
             base_font: test_font(),
             theme: &theme,
-            palette: &ThemePalette::from_theme(&theme),
+            palette: &ThemePalette::with_generation(&theme, crate::theme::theme_generation()),
             exited: None,
             exit_signal: None,
             integrated_glyphs_enabled: true,
@@ -3606,7 +3606,7 @@ mod golden_frame_tests {
             dims: test_dims(),
             base_font: test_font(),
             theme: &theme,
-            palette: &ThemePalette::from_theme(&theme),
+            palette: &ThemePalette::with_generation(&theme, crate::theme::theme_generation()),
             exited: None,
             exit_signal: None,
             integrated_glyphs_enabled: true,
@@ -3615,7 +3615,11 @@ mod golden_frame_tests {
         });
         assert_eq!(
             state.batched_runs().next().unwrap().color,
-            convert_color(low, &theme, &ThemePalette::from_theme(&theme))
+            convert_color(
+                low,
+                &theme,
+                &ThemePalette::with_generation(&theme, crate::theme::theme_generation())
+            )
         );
     }
 
@@ -3636,7 +3640,7 @@ mod golden_frame_tests {
             dims: test_dims(),
             base_font: test_font(),
             theme: &theme,
-            palette: &ThemePalette::from_theme(&theme),
+            palette: &ThemePalette::with_generation(&theme, crate::theme::theme_generation()),
             exited: None,
             exit_signal: None,
             integrated_glyphs_enabled: true,
@@ -3658,7 +3662,7 @@ mod golden_frame_tests {
     fn unfocused_terminal_hides_live_cursor() {
         let cursor = renderable_cursor_at(0, CursorShape::Block, 'a');
         let theme = crate::theme::default_dark();
-        let palette = ThemePalette::from_theme(&theme);
+        let palette = ThemePalette::with_generation(&theme, crate::theme::theme_generation());
 
         assert!(
             cursor_from_content(
@@ -3688,7 +3692,7 @@ mod golden_frame_tests {
     fn configured_custom_cursor_shapes_override_native_fallbacks() {
         let block_cursor = renderable_cursor_at(0, CursorShape::Block, 'a');
         let theme = crate::theme::default_dark();
-        let palette = ThemePalette::from_theme(&theme);
+        let palette = ThemePalette::with_generation(&theme, crate::theme::theme_generation());
         let vintage = cursor_from_content(
             block_cursor,
             true,
@@ -3718,7 +3722,7 @@ mod golden_frame_tests {
     #[test]
     fn block_cursor_carries_cell_background_for_inverse_text() {
         let theme = crate::theme::default_dark();
-        let palette = ThemePalette::from_theme(&theme);
+        let palette = ThemePalette::with_generation(&theme, crate::theme::theme_generation());
         let explicit_bg = Color::Spec(Rgb {
             r: 12,
             g: 34,
@@ -3777,7 +3781,7 @@ mod golden_frame_tests {
             crate::theme::palettes_with_appearance(crate::theme::PaletteAppearance::Light).copied()
         {
             let label = theme.name;
-            let palette = ThemePalette::from_theme(&theme);
+            let palette = ThemePalette::with_generation(&theme, crate::theme::theme_generation());
             for cursor in [
                 renderable_cursor_at(0, CursorShape::Block, 'x'),
                 RenderableCursor {
@@ -3957,7 +3961,7 @@ mod golden_frame_tests {
             dims: test_dims(),
             base_font: test_font(),
             theme: &theme,
-            palette: &ThemePalette::from_theme(&theme),
+            palette: &ThemePalette::with_generation(&theme, crate::theme::theme_generation()),
             exited: None,
             exit_signal: None,
             integrated_glyphs_enabled: true,
@@ -4029,7 +4033,7 @@ mod golden_frame_tests {
             dims: test_dims(),
             base_font: test_font(),
             theme: &theme,
-            palette: &ThemePalette::from_theme(&theme),
+            palette: &ThemePalette::with_generation(&theme, crate::theme::theme_generation()),
             exited: None,
             exit_signal: None,
             integrated_glyphs_enabled: true,
@@ -4122,7 +4126,7 @@ mod golden_frame_tests {
             dims: test_dims(),
             base_font: test_font(),
             theme: &theme,
-            palette: &ThemePalette::from_theme(&theme),
+            palette: &ThemePalette::with_generation(&theme, crate::theme::theme_generation()),
             exited: None,
             exit_signal: None,
             integrated_glyphs_enabled: true,
@@ -4141,7 +4145,7 @@ mod golden_frame_tests {
         theme: &crate::theme::ColorPalette,
         minimum_contrast: f32,
     ) -> LayoutState {
-        let palette = ThemePalette::from_theme(theme);
+        let palette = ThemePalette::with_generation(theme, crate::theme::theme_generation());
         layout_from_snapshot(LayoutInputs {
             cells: cells.into(),
             cursor: None,
@@ -4182,7 +4186,7 @@ mod golden_frame_tests {
     }
 
     fn default_background_color(theme: &crate::theme::ColorPalette) -> Hsla {
-        let palette = ThemePalette::from_theme(theme);
+        let palette = ThemePalette::with_generation(theme, crate::theme::theme_generation());
         terminal_panel_background(
             default_bg(),
             convert_color(default_bg(), theme, &palette),
@@ -4364,7 +4368,7 @@ mod golden_frame_tests {
         selection: Option<SelectionRange>,
         highlights: &[SearchHighlight],
     ) -> LayoutState {
-        let palette = ThemePalette::from_theme(theme);
+        let palette = ThemePalette::with_generation(theme, crate::theme::theme_generation());
         layout_from_snapshot(LayoutInputs {
             cells: cells.into(),
             cursor: None,
@@ -4414,7 +4418,7 @@ mod golden_frame_tests {
     #[test]
     fn a_decorative_glyph_forms_its_own_uncorrected_run_between_corrected_neighbors() {
         let theme = corpus_theme("Default Light");
-        let palette = ThemePalette::from_theme(&theme);
+        let palette = ThemePalette::with_generation(&theme, crate::theme::theme_generation());
         let uncorrected = convert_color(pale_spec(), &theme, &palette);
         let cells = text_row(0, "ab\u{2592}cd", pale_spec(), CellFlags::empty());
         let _ = color::take_correction_calls();
@@ -4602,7 +4606,7 @@ mod golden_frame_tests {
         let content = crate::terminal::ghostty_session::CellMirror::default()
             .publish(terminal.snapshot().expect("the snapshot must succeed"));
         let theme = crate::theme::default_dark();
-        let palette = ThemePalette::from_theme(&theme);
+        let palette = ThemePalette::with_generation(&theme, crate::theme::theme_generation());
         let state = corpus_layout(&content, &theme, &palette, 0.0);
         let foreground = state
             .batched_runs()
@@ -4764,7 +4768,8 @@ mod golden_frame_tests {
             let content = corpus_content(fixture);
             for (name, _) in crate::theme::THEMES {
                 let theme = corpus_theme(name);
-                let palette = ThemePalette::from_theme(&theme);
+                let palette =
+                    ThemePalette::with_generation(&theme, crate::theme::theme_generation());
                 let state = corpus_layout(&content, &theme, &palette, 0.0);
                 let cells = corpus_cells(&content, &state, &theme);
                 assert!(
@@ -4788,7 +4793,8 @@ mod golden_frame_tests {
                 crate::theme::palettes_with_appearance(crate::theme::PaletteAppearance::Light)
             {
                 let theme = corpus_theme(light.name);
-                let palette = ThemePalette::from_theme(&theme);
+                let palette =
+                    ThemePalette::with_generation(&theme, crate::theme::theme_generation());
                 let state = corpus_layout(&content, &theme, &palette, 0.0);
                 for cell in corpus_cells(&content, &state, &theme) {
                     let Some(Color::Indexed(index)) = cell.source else {
@@ -4834,7 +4840,7 @@ mod golden_frame_tests {
     fn the_corpus_second_pass_is_served_by_the_contrast_cache() {
         let automatic = paneflow_config::schema::TerminalConfig::DEFAULT_MINIMUM_CONTRAST;
         let theme = corpus_theme("Default Light");
-        let palette = ThemePalette::from_theme(&theme);
+        let palette = ThemePalette::with_generation(&theme, crate::theme::theme_generation());
         let contents: Vec<Content> = CORPUS_FIXTURES
             .iter()
             .map(|fixture| corpus_content(fixture))
@@ -4880,7 +4886,8 @@ mod golden_frame_tests {
             let content = corpus_content(fixture);
             for (name, _) in crate::theme::THEMES {
                 let theme = corpus_theme(name);
-                let palette = ThemePalette::from_theme(&theme);
+                let palette =
+                    ThemePalette::with_generation(&theme, crate::theme::theme_generation());
                 let state = corpus_layout(&content, &theme, &palette, 0.0);
                 let cells = corpus_cells(&content, &state, &theme);
                 let corrected_state = corpus_layout(&content, &theme, &palette, automatic);
@@ -4920,7 +4927,8 @@ mod golden_frame_tests {
             let content = corpus_content(fixture);
             for (name, _) in crate::theme::THEMES {
                 let theme = corpus_theme(name);
-                let palette = ThemePalette::from_theme(&theme);
+                let palette =
+                    ThemePalette::with_generation(&theme, crate::theme::theme_generation());
                 let off = corpus_cells(
                     &content,
                     &corpus_layout(&content, &theme, &palette, 0.0),
@@ -4973,7 +4981,7 @@ mod golden_frame_tests {
         content: &Content,
     ) -> std::collections::BTreeMap<u8, HarmonyRow> {
         let automatic = paneflow_config::schema::TerminalConfig::DEFAULT_MINIMUM_CONTRAST;
-        let palette = ThemePalette::from_theme(theme);
+        let palette = ThemePalette::with_generation(theme, crate::theme::theme_generation());
         let off = corpus_cells(
             content,
             &corpus_layout(content, theme, &palette, 0.0),
@@ -5092,7 +5100,7 @@ mod golden_frame_tests {
         content: &Content,
     ) -> std::collections::BTreeMap<(u8, u8, u8), PullRow> {
         let automatic = paneflow_config::schema::TerminalConfig::DEFAULT_MINIMUM_CONTRAST;
-        let palette = ThemePalette::from_theme(theme);
+        let palette = ThemePalette::with_generation(theme, crate::theme::theme_generation());
         let off = corpus_cells(
             content,
             &corpus_layout(content, theme, &palette, 0.0),
@@ -5194,7 +5202,8 @@ mod golden_frame_tests {
             let content = corpus_content(fixture);
             for (name, _) in crate::theme::THEMES {
                 let theme = corpus_theme(name);
-                let palette = ThemePalette::from_theme(&theme);
+                let palette =
+                    ThemePalette::with_generation(&theme, crate::theme::theme_generation());
                 let off = corpus_cells(
                     &content,
                     &corpus_layout(&content, &theme, &palette, 0.0),
@@ -5243,7 +5252,7 @@ mod golden_frame_tests {
         let automatic = paneflow_config::schema::TerminalConfig::DEFAULT_MINIMUM_CONTRAST;
         let content = corpus_content("lsd-la.ansi");
         let theme = corpus_theme("Default Dark");
-        let palette = ThemePalette::from_theme(&theme);
+        let palette = ThemePalette::with_generation(&theme, crate::theme::theme_generation());
         let off = corpus_cells(
             &content,
             &corpus_layout(&content, &theme, &palette, 0.0),
@@ -5307,7 +5316,7 @@ mod golden_frame_tests {
 
         for name in ["Default Light", "Default Dark"] {
             let theme = corpus_theme(name);
-            let palette = ThemePalette::from_theme(&theme);
+            let palette = ThemePalette::with_generation(&theme, crate::theme::theme_generation());
             let state = corpus_layout(&content, &theme, &palette, 0.0);
             let run = state
                 .batched_runs()
@@ -5363,7 +5372,7 @@ mod golden_frame_tests {
     #[test]
     fn inverse_cells_swap_after_the_palette_resolves_both_sides() {
         let theme = corpus_theme("Default Light");
-        let palette = ThemePalette::from_theme(&theme);
+        let palette = ThemePalette::with_generation(&theme, crate::theme::theme_generation());
         let cells = vec![cell(
             0,
             0,

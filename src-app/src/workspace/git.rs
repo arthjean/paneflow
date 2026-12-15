@@ -950,6 +950,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let stats = GitDiffStats::from_cwd(dir.path().to_str().unwrap());
         assert!(
+            stats.unavailable,
+            "non-repo should be unavailable, got {stats:?}"
+        );
+        assert!(
             stats.is_empty(),
             "non-repo should yield no stats, got {stats:?}"
         );

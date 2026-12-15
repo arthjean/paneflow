@@ -1020,7 +1020,7 @@ mod tests {
     #[test]
     fn default_ground_colors_use_the_terminal_theme_slots() {
         let theme = crate::theme::default_dark();
-        let palette = ThemePalette::from_theme(&theme);
+        let palette = ThemePalette::with_generation(&theme, crate::theme::theme_generation());
 
         assert_eq!(
             convert_color(Color::Named(NamedColor::Foreground), &theme, &palette),
@@ -1040,7 +1040,7 @@ mod tests {
     fn the_cube_and_grey_ramp_resolve_from_the_theme_palette() {
         for name in crate::theme::THEMES {
             let theme = preset(name.0);
-            let palette = ThemePalette::from_theme(&theme);
+            let palette = ThemePalette::with_generation(&theme, crate::theme::theme_generation());
             for index in 16u8..=255 {
                 assert_eq!(
                     convert_color(Color::Indexed(index), &theme, &palette),
@@ -1055,7 +1055,7 @@ mod tests {
     #[test]
     fn the_first_sixteen_indices_stay_on_the_named_slots() {
         let theme = preset("Default Light");
-        let palette = ThemePalette::from_theme(&theme);
+        let palette = ThemePalette::with_generation(&theme, crate::theme::theme_generation());
         let expected = [
             NamedColor::Black,
             NamedColor::Red,
@@ -1087,7 +1087,7 @@ mod tests {
     #[test]
     fn the_light_cube_replaces_the_illegible_xterm_corners() {
         let theme = preset("Default Light");
-        let palette = ThemePalette::from_theme(&theme);
+        let palette = ThemePalette::with_generation(&theme, crate::theme::theme_generation());
         for (index, xterm) in [(230u8, (255u8, 255u8, 215u8)), (187, (215, 215, 175))] {
             let baseline = rgb_to_hsla(xterm.0, xterm.1, xterm.2);
             let baseline_lc = apca_contrast(baseline, theme.background).abs();
@@ -1107,7 +1107,7 @@ mod tests {
     #[test]
     fn the_light_grey_ramp_keeps_its_steps_legible() {
         let theme = preset("Default Light");
-        let palette = ThemePalette::from_theme(&theme);
+        let palette = ThemePalette::with_generation(&theme, crate::theme::theme_generation());
         for index in 240u8..=255 {
             let resolved = convert_color(Color::Indexed(index), &theme, &palette);
             let lc = apca_contrast(resolved, theme.background).abs();

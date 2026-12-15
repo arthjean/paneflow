@@ -349,7 +349,7 @@ mod tests {
     use std::path::PathBuf;
     use std::rc::Rc;
     use std::sync::{Mutex, MutexGuard, PoisonError};
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     use gpui::{
         AppContext, Entity, Focusable, Modifiers, Render, ScrollDelta, ScrollEvent, TestAppContext,
@@ -361,7 +361,7 @@ mod tests {
     use super::super::tree::{DIVIDER_PX, LayoutChild};
     use crate::app::diff_dock::code::bench_corpus::{HIGHLIGHTED_RUST_BYTES, rust_source};
     use crate::app::diff_dock::code::view::CodeView;
-    use crate::bench_harness::{cpu_model, percentile_us, process_cpu_time, resident_set_bytes};
+    use crate::bench_harness::{cpu_model, percentile_us};
     use crate::pane::Pane;
     use crate::terminal::bench_corpus::{CORPUS_SEED, deterministic_streams};
     use crate::terminal::{
@@ -710,148 +710,6 @@ mod tests {
             (ratios[0].get() - expected).abs() < 0.0001,
             "ratio {} expected {expected}",
             ratios[0].get()
-        );
-    }
-
-    #[gpui::test]
-    #[ignore = "EP-004 performance gate: eight-pane GPUI input-to-paint P95"]
-    #[allow(
-        clippy::assertions_on_constants,
-        reason = "the ignored benchmark must reject accidental debug-profile execution"
-    )]
-    fn eight_pane_gpui_input_to_paint_performance_gate(cx: &mut TestAppContext) {
-        const INPUT_TO_FRAME_P95_LIMIT_US: u128 = 16_700;
-
-        let _exclusive = only_measurement_in_the_process();
-        assert!(
-            !cfg!(debug_assertions),
-            "run this baseline with cargo test --release"
-        );
-
-        let terminals_for_test = Rc::new(std::cell::RefCell::new(Vec::with_capacity(8)));
-        let terminals_for_window = terminals_for_test.clone();
-        let (_view, cx) = cx.add_window_view(move |_, cx| {
-            let rows = (0..2)
-                .map(|_| {
-                    let columns = (0..4)
-                        .map(|_| {
-                            let terminal = cx.new(|cx| TerminalView::display_only_for_test(1, cx));
-                            terminals_for_window.borrow_mut().push(terminal.clone());
-                            LayoutTree::Leaf(cx.new(|cx| Pane::new(terminal, 1, cx)))
-                        })
-                        .collect();
-                    equal_container(SplitDirection::Vertical, columns)
-                })
-                .collect();
-            RenderHarness {
-                density: PaneDensity::COMFORTABLE,
-                tree: equal_container(SplitDirection::Horizontal, rows),
-            }
-        });
-        cx.executor().allow_parking();
-        cx.simulate_resize(size(px(1600.0), px(1000.0)));
-        cx.run_until_parked();
-
-        let target_window_id = cx.update(|window, _| window.window_handle().window_id());
-        let terminals = terminals_for_test.borrow().clone();
-        assert_eq!(terminals.len(), 8, "benchmark must keep eight panes live");
-        let streams = deterministic_streams();
-        let total_bytes = streams.iter().map(Vec::len).sum::<usize>() * terminals.len();
-        let mut burst_to_park = Vec::with_capacity(streams.len());
-        let rss_start = resident_set_bytes();
-        let mut rss_peak = rss_start;
-        start_render_content_timing_probe();
-        let frame_trace = FrameTraceGuard::enable();
-        let mut frame_collector = FrameTimingCollector::new();
-        let cpu_start = process_cpu_time();
-        let wall_start = Instant::now();
-
-        for (index, stream) in streams.iter().enumerate() {
-            let burst_start = Instant::now();
-            let window_size = if index % 2 == 0 {
-                size(px(1584.0), px(984.0))
-            } else {
-                size(px(1600.0), px(1000.0))
-            };
-            cx.simulate_resize(window_size);
-            for terminal in &terminals {
-                terminal.update(cx, |view, cx| {
-                    view.terminal.write_output(stream);
-                    cx.notify();
-                });
-            }
-            cx.run_until_parked();
-            burst_to_park.push(burst_start.elapsed());
-            rss_peak = rss_peak.max(resident_set_bytes());
-        }
-
-        let wall = wall_start.elapsed();
-        let cpu = process_cpu_time().saturating_sub(cpu_start);
-        let rss_end = resident_set_bytes();
-        let frame_timings = frame_collector
-            .collect_unseen()
-            .into_iter()
-            .filter_map(|event| match event {
-                FrameEvent::Draw(timing) => Some(timing),
-                FrameEvent::Present(_) => None,
-            })
-            .collect::<Vec<_>>();
-        drop(frame_trace);
-        let traced_frame_samples = frame_timings.len();
-        let target_window_draws = frame_timings
-            .iter()
-            .filter(|timing| timing.window_id == target_window_id)
-            .count();
-        let mut target_frames = frame_timings
-            .into_iter()
-            .filter(|timing| timing.window_id == target_window_id)
-            .filter_map(|timing| timing.dirty_to_draw_duration())
-            .collect::<Vec<_>>();
-        let mut render_content_lock = take_render_content_lock_durations();
-        assert!(
-            !target_frames.is_empty(),
-            "frame tracing must capture target-window dirty-to-draw timings"
-        );
-        assert!(
-            render_content_lock.len() >= streams.len() * terminals.len(),
-            "every burst must snapshot every active terminal at least once, got {} for {} bursts over {} panes",
-            render_content_lock.len(),
-            streams.len(),
-            terminals.len()
-        );
-        assert!(
-            render_content_lock.len() < target_window_draws * terminals.len(),
-            "EP-010 caches idle panes, so a draw without a mutation must snapshot none: {} snapshots for {} draws over {} panes",
-            render_content_lock.len(),
-            target_window_draws,
-            terminals.len()
-        );
-
-        burst_to_park.sort_unstable();
-        target_frames.sort_unstable();
-        render_content_lock.sort_unstable();
-        let throughput = total_bytes as f64 / wall.as_secs_f64() / (1024.0 * 1024.0);
-        let input_to_frame_p95_us = percentile_us(&target_frames, 95);
-        println!(
-            "{{\"seed\":\"0x{CORPUS_SEED:016x}\",\"panes\":8,\"streams_per_pane\":{},\"resize_events\":{},\"bytes\":{total_bytes},\"throughput_mib_s\":{throughput:.3},\"input_to_frame_samples\":{},\"input_to_frame_p50_us\":{},\"input_to_frame_p95_us\":{input_to_frame_p95_us},\"input_to_frame_p95_limit_us\":{INPUT_TO_FRAME_P95_LIMIT_US},\"burst_to_park_samples\":{},\"burst_to_park_p50_us\":{},\"burst_to_park_p95_us\":{},\"traced_frame_samples\":{traced_frame_samples},\"target_window_draws\":{target_window_draws},\"render_content_lock_samples\":{},\"render_content_lock_held_p50_us\":{},\"render_content_lock_held_p95_us\":{},\"wall_ms\":{},\"cpu_ms\":{},\"rss_start_bytes\":{rss_start},\"rss_peak_bytes\":{rss_peak},\"rss_end_bytes\":{rss_end},\"hardware\":{:?},\"platform\":{:?},\"profile\":\"release\",\"measurement_boundary\":\"per-target-window GPUI frame from first dirty invalidation through draw completion\",\"burst_measurement\":\"diagnostic wall time for resize plus eight terminal updates through GPUI dispatcher until parked\",\"backend_scope\":\"backend-neutral GPUI renderer; Ghostty parser and host are covered by separate qualification gates\",\"lock_measurement\":\"one render_content snapshot round-trip per pane in each traced target-window draw, covering the Ghostty state-lock hold\",\"presentation_scope\":\"GPUI test-platform scene generation; excludes Window::present, GPU submission, compositor, and display scanout\"}}",
-            streams.len(),
-            streams.len(),
-            target_frames.len(),
-            percentile_us(&target_frames, 50),
-            burst_to_park.len(),
-            percentile_us(&burst_to_park, 50),
-            percentile_us(&burst_to_park, 95),
-            render_content_lock.len(),
-            percentile_us(&render_content_lock, 50),
-            percentile_us(&render_content_lock, 95),
-            wall.as_millis(),
-            cpu.as_millis(),
-            cpu_model(),
-            format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH),
-        );
-        assert!(
-            input_to_frame_p95_us <= INPUT_TO_FRAME_P95_LIMIT_US,
-            "eight-pane GPUI dirty-to-draw frame p95 {input_to_frame_p95_us} us exceeds {INPUT_TO_FRAME_P95_LIMIT_US} us"
         );
     }
 

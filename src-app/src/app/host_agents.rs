@@ -1115,14 +1115,6 @@ mod tests {
         let status = crate::ai_types::workspace_agent_status([&session], &detected);
         assert_eq!(status.active_labels, vec!["Codex".to_string()]);
         assert!(status.unhooked.is_empty(), "{:?}", status.unhooked);
-        assert_eq!(
-            crate::workspace::PaneScan::default(),
-            crate::workspace::PaneScan {
-                ports: Vec::new(),
-                foreground_command: None,
-            },
-            "the port scan carries no agent evidence that could add a second row"
-        );
     }
 
     #[test]

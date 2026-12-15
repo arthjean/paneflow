@@ -347,24 +347,4 @@ mod tests {
         assert_eq!(role, Role::Tree);
         assert_eq!(node.label(), Some(FILES_TREE_LABEL));
     }
-
-    #[test]
-    fn a_retired_binary_extension_row_is_neither_dimmed_nor_muted() {
-        let ui = crate::theme::default_dark();
-        for name in ["logo.png", "app.wasm", "dump.zip", "font.woff2", "huge.log"] {
-            let node = FileNode {
-                path: std::path::PathBuf::from(format!("/w/{name}")),
-                is_dir: false,
-                is_ignored: false,
-                is_hidden: false,
-                size: 512 * 1024 * 1024,
-            };
-            assert!(!is_dimmed(&node), "{name}");
-            assert_eq!(
-                row_label_color(files_git::GitSummary::default(), ui),
-                ui.text_color,
-                "{name}"
-            );
-        }
-    }
 }

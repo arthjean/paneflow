@@ -985,13 +985,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn agent_index_is_stable() {
-        for (idx, agent) in SessionAgent::all().enumerate() {
-            assert_eq!(agent_index(agent), idx);
-        }
-    }
-
-    #[test]
     fn resume_command_neutralizes_flag_shaped_session_id() {
         let cfg = paneflow_config::schema::PaneFlowConfig::default();
         for agent in SessionAgent::all() {

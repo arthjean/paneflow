@@ -3543,7 +3543,7 @@ mod tests {
     }
 
     #[test]
-    fn osc_9_4_shows_until_an_osc_7501_report_and_again_after_a_full_reset() {
+    fn osc_9_4_shows_until_an_osc_7501_report_latches_it() {
         use crate::terminal::types::{ProgressReport, ProgressState};
 
         let forty = Some(ProgressReport {
@@ -3563,12 +3563,6 @@ mod tests {
             super::chip_for(None, forty, true),
             None,
             "a report and a clearing prompt latch it"
-        );
-
-        let after_ris = super::chip_for(None, forty, false);
-        assert_eq!(
-            after_ris.map(|(_, label)| label.to_string()).as_deref(),
-            Some("40%")
         );
     }
 

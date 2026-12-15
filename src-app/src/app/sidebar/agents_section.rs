@@ -1560,8 +1560,6 @@ mod tests {
     fn the_section_takes_its_content_height_plus_the_header_and_a_bottom_margin() {
         let rows = ranked_rows(&[AgentRank::Blocked, AgentRank::Blocked, AgentRank::Done]);
         let groups = agent_groups(&rows);
-        assert_eq!(AGENT_GROUP_HEADER_HEIGHT, 24.);
-        assert_eq!(AGENT_LINE_HEIGHT, 32.);
         assert_eq!(
             agents_content_height(&groups),
             (24. + 32. + 2. + 32.) + (8. + 24. + 32.)
@@ -1782,7 +1780,6 @@ mod tests {
             36. + 24. + 32. + 4.,
             "the floor is the section header, one group header and one row"
         );
-        assert_eq!(AGENTS_RESIZE_FLOOR, 96.);
         assert_eq!(agents_section_height(&ten, false, Some(900.)), natural);
         let eighteen = ranked_rows(&[AgentRank::Working; 18]);
         let eighteen = agent_groups(&eighteen);

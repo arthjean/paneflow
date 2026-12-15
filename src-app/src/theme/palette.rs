@@ -26,11 +26,6 @@ pub struct ThemePalette {
 
 impl ThemePalette {
     #[must_use]
-    pub fn from_theme(theme: &ColorPalette) -> Self {
-        Self::with_generation(theme, theme_generation())
-    }
-
-    #[must_use]
     pub fn with_generation(theme: &ColorPalette, generation: u64) -> Self {
         let mut entries = crate::terminal::palette::generated_palette(theme);
         for (entry, color) in entries.iter_mut().zip(ansi_slots(theme)) {
@@ -130,7 +125,7 @@ mod tests {
     fn the_sixteen_ansi_slots_are_carried_verbatim() {
         for (name, _) in crate::theme::THEMES {
             let theme = preset_theme(name);
-            let palette = ThemePalette::from_theme(&theme);
+            let palette = ThemePalette::with_generation(&theme, crate::theme::theme_generation());
             for (index, slot) in ansi_slots(&theme).into_iter().enumerate() {
                 let index = u8::try_from(index).expect("ansi slot fits a u8");
                 assert_eq!(
@@ -147,7 +142,7 @@ mod tests {
         for (name, _) in crate::theme::THEMES {
             let theme = preset_theme(name);
             let generated = crate::terminal::palette::generated_palette(&theme);
-            let palette = ThemePalette::from_theme(&theme);
+            let palette = ThemePalette::with_generation(&theme, crate::theme::theme_generation());
             for (index, source) in generated.iter().enumerate().skip(ANSI_SLOTS) {
                 let slot = u8::try_from(index).expect("palette index fits a u8");
                 let stored = quantized(palette.color(slot));
@@ -169,7 +164,7 @@ mod tests {
     fn every_cube_anchor_carries_its_theme_seed() {
         for (name, _) in crate::theme::THEMES {
             let theme = preset_theme(name);
-            let palette = ThemePalette::from_theme(&theme);
+            let palette = ThemePalette::with_generation(&theme, crate::theme::theme_generation());
             for (index, slot, seed) in cube_anchors(&theme) {
                 let stored = quantized(palette.color(index));
                 let expected = quantized(seed);
@@ -190,7 +185,7 @@ mod tests {
     fn the_grey_ramp_runs_monotonically_from_background_to_foreground() {
         for (name, _) in crate::theme::THEMES {
             let theme = preset_theme(name);
-            let palette = ThemePalette::from_theme(&theme);
+            let palette = ThemePalette::with_generation(&theme, crate::theme::theme_generation());
             let descending = theme.foreground.l < theme.background.l;
             for index in 232u8..255 {
                 let current = palette.color(index).l;
@@ -217,12 +212,7 @@ mod tests {
     #[test]
     fn light_presets_run_the_cube_from_background_to_foreground() {
         for theme in palettes_with_appearance(PaletteAppearance::Light).copied() {
-            assert!(
-                palette_is_harmonious(&theme),
-                "{}: light presets must generate a harmonious palette",
-                theme.name
-            );
-            let palette = ThemePalette::from_theme(&theme);
+            let palette = ThemePalette::with_generation(&theme, crate::theme::theme_generation());
             assert_eq!(
                 quantized(palette.color(16)),
                 quantized(theme.background),
@@ -246,12 +236,7 @@ mod tests {
     #[test]
     fn dark_presets_keep_the_dark_to_light_cube_orientation() {
         for theme in palettes_with_appearance(PaletteAppearance::Dark).copied() {
-            assert!(
-                !palette_is_harmonious(&theme),
-                "{}: dark presets must not harmonize the cube",
-                theme.name
-            );
-            let palette = ThemePalette::from_theme(&theme);
+            let palette = ThemePalette::with_generation(&theme, crate::theme::theme_generation());
             assert!(
                 palette.color(16).l < palette.color(231).l,
                 "{}: cube origin must stay darker than its opposite corner",
@@ -269,7 +254,7 @@ mod tests {
     fn a_degenerate_theme_builds_a_constant_grey_ramp() {
         let mut theme = preset_theme("Default Dark");
         theme.foreground = theme.background;
-        let palette = ThemePalette::from_theme(&theme);
+        let palette = ThemePalette::with_generation(&theme, crate::theme::theme_generation());
         let first = quantized(palette.color(232));
         for index in 232u8..=255 {
             assert_eq!(

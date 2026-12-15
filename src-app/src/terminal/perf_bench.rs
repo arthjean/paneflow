@@ -253,7 +253,7 @@ fn acc_overhead_line(baseline_ns: f64, corrected_ns: f64) -> String {
 
 fn layout_scenario(metrics: &mut Vec<Metric>, content: &Content) -> String {
     let theme = crate::theme::default_dark();
-    let palette = ThemePalette::from_theme(&theme);
+    let palette = ThemePalette::with_generation(&theme, crate::theme::theme_generation());
     let automatic = paneflow_config::schema::TerminalConfig::DEFAULT_MINIMUM_CONTRAST;
     let baseline = measure(
         "layout_220x60",
@@ -277,7 +277,7 @@ fn layout_scenario(metrics: &mut Vec<Metric>, content: &Content) -> String {
 
 fn incremental_layout_scenarios(metrics: &mut Vec<Metric>) {
     let theme = crate::theme::default_dark();
-    let palette = ThemePalette::from_theme(&theme);
+    let palette = ThemePalette::with_generation(&theme, crate::theme::theme_generation());
     for (name, cached, scrolling) in [
         ("layout_echo_uncached_220x60", false, false),
         ("layout_echo_cached_220x60", true, false),
@@ -323,7 +323,7 @@ fn shifted_layout_line(unshifted_p95: Option<f64>, shifted_p95: Option<f64>) -> 
 
 fn shifted_layout_scenario(metrics: &mut Vec<Metric>) -> String {
     let theme = crate::theme::default_dark();
-    let palette = ThemePalette::from_theme(&theme);
+    let palette = ThemePalette::with_generation(&theme, crate::theme::theme_generation());
     let dims = CellDimensions {
         cell_width: px(8.0),
         line_height: px(16.0),
@@ -463,7 +463,7 @@ fn row_layouts_per_frame(before: u64) -> f64 {
 
 fn user_scroll_scenarios(metrics: &mut Vec<Metric>) {
     let theme = crate::theme::default_dark();
-    let palette = ThemePalette::from_theme(&theme);
+    let palette = ThemePalette::with_generation(&theme, crate::theme::theme_generation());
 
     let (above, below) = crate::terminal::ghostty_session::SMOOTH_SCROLL_OVERSCAN;
     let mut terminal = scrolled_up_terminal(above, below);
@@ -762,7 +762,7 @@ fn path_layout(bytes: &[u8]) -> super::element::LayoutState {
     term.feed(bytes).expect("path corpus must parse");
     let content = Publisher::default().publish(&mut term).clone();
     let theme = crate::theme::default_dark();
-    let palette = ThemePalette::from_theme(&theme);
+    let palette = ThemePalette::with_generation(&theme, crate::theme::theme_generation());
     layout_from_snapshot(layout_inputs(
         &content,
         PATH_BENCH_COLS,

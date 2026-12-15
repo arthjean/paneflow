@@ -709,7 +709,7 @@ mod tests {
         let leaked_actions: Vec<&'static str> = DEFAULTS
             .iter()
             .chain(PLATFORM_DEFAULTS.iter())
-            .filter(|d| d.key == "ctrl-c")
+            .filter(|d| super::super::apply::keystrokes_conflict(d.key, "ctrl-c"))
             .map(|d| d.action_name)
             .collect();
         assert!(

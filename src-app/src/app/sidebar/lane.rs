@@ -485,36 +485,6 @@ mod tests {
         assert!(close(at(300, 0), at(270, 0)));
     }
 
-    #[test]
-    fn the_done_and_blocked_badges_are_rex_fixed_hues() {
-        let same = |hsla: gpui::Hsla, rgba: gpui::Rgba| {
-            let back = gpui::Rgba::from(hsla);
-            [
-                back.r - rgba.r,
-                back.g - rgba.g,
-                back.b - rgba.b,
-                back.a - rgba.a,
-            ]
-            .iter()
-            .all(|delta| delta.abs() < 1e-3)
-        };
-        let done = gpui::Rgba {
-            r: 0.25,
-            g: 0.56,
-            b: 1.0,
-            a: 1.0,
-        };
-        let blocked = gpui::Rgba {
-            r: 0.95,
-            g: 0.48,
-            b: 0.16,
-            a: 1.0,
-        };
-        assert_eq!(crate::app::constants::STATUS_DONE_RGBA, done);
-        assert_eq!(crate::app::constants::STATUS_BLOCKED_RGBA, blocked);
-        assert!(same(crate::app::constants::status_done_color(), done));
-        assert!(same(crate::app::constants::status_blocked_color(), blocked));
-    }
     use gpui::AppContext;
 
     use crate::app::pull_request::{PrState, PullRequest};

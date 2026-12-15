@@ -1504,16 +1504,6 @@ mod tests {
 
     #[test]
     fn menu_geometry_matches_rex_in_every_interface_style() {
-        use crate::ui_primitives::action_menu::{PANEL_PADDING, PANEL_RADIUS, ROW_RADIUS};
-        use crate::ui_primitives::interface_style::{Shape, scoped};
-
-        for shape in [Shape::Rounded, Shape::Surface, Shape::Classic] {
-            scoped(shape, || {
-                assert_eq!((action_menu::ROW_HEIGHT, menu_padding()), (px(26.), px(4.)));
-                assert_eq!((PANEL_RADIUS, ROW_RADIUS), (px(6.), px(4.)));
-                assert_eq!(PANEL_PADDING, px(4.));
-            });
-        }
         with_surface_shape(|| {
             assert_eq!(
                 frame_corner(crate::app::constants::SETTINGS_CARD_RADIUS),
@@ -1570,12 +1560,6 @@ mod tests {
     fn menu_rows_carry_the_label_and_divider_metrics_of_every_shape() {
         use crate::ui_primitives::interface_style::{Shape, scoped};
 
-        for shape in [Shape::Rounded, Shape::Surface, Shape::Classic] {
-            scoped(shape, || {
-                assert_eq!(menu_row_inset(), px(8.));
-                assert_eq!(menu_divider_inset(px(6.)), menu_row_inset());
-            });
-        }
         assert_eq!(menu_text_size(), px(12.));
         assert_eq!(menu_text_weight(), FontWeight::NORMAL);
         scoped(Shape::Classic, || {

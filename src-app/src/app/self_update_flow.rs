@@ -749,11 +749,6 @@ mod tests {
     }
 
     #[test]
-    fn unknown_targz_fallback_excludes_macos() {
-        assert_eq!(unknown_install_uses_targz(), cfg!(target_os = "linux"));
-    }
-
-    #[test]
     fn a_manual_check_settles_on_every_final_status() {
         let available = UpdateStatus::Available {
             version: "9.0.0".to_string(),

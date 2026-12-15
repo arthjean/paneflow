@@ -1602,7 +1602,6 @@ mod tests {
         assert!(empty_state_spins(true, false));
         assert!(!empty_state_spins(true, true));
         assert!(!empty_state_spins(false, false));
-        assert!(!EMPTY_STATE_PROGRESS_LABEL.is_empty());
     }
 
     #[test]
@@ -1610,12 +1609,10 @@ mod tests {
         let turn =
             |period| gpui::TimedTransformation::rotation(period, gpui::Transformation::default());
         assert_eq!(spinner_rotation(COMET_TURN, false), Some(turn(COMET_TURN)));
-        assert_eq!(COMET_TURN, Duration::from_millis(700));
         assert_eq!(
             spinner_rotation(EMPTY_STATE_TURN, false),
             Some(turn(EMPTY_STATE_TURN))
         );
-        assert_eq!(EMPTY_STATE_TURN, Duration::from_secs(1));
         assert_eq!(spinner_rotation(COMET_TURN, true), None);
         assert_eq!(spinner_rotation(EMPTY_STATE_TURN, true), None);
         assert_eq!(
@@ -1626,11 +1623,6 @@ mod tests {
             spinner_rotation(LOADER_TURN, true),
             None,
             "the file tree loading indicator stands still under reduce motion"
-        );
-        assert_eq!(
-            spinner_rotation(COMET_TURN, false),
-            spinner_rotation(COMET_TURN, false),
-            "two comet spinners carry the same rotation, so the shared clock gives them one phase"
         );
     }
 

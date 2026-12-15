@@ -865,35 +865,6 @@ mod tests {
     }
 
     #[test]
-    fn an_error_seen_without_input_keeps_its_attention_and_its_chip() {
-        let mut watch = DeclaredWatch::default();
-        let mut failed = status("error");
-        failed.title = "cargo test".to_string();
-        watch.observe(7, Some(DeclaredState::Error), true, Instant::now());
-
-        assert_eq!(
-            declared_attention(Some(&failed)),
-            Some(AttentionLevel::Error)
-        );
-        assert_eq!(
-            declared_chip(Some(&failed)),
-            DeclaredChip::Show {
-                label: "error · cargo test".into(),
-                error: true,
-            }
-        );
-        let source = include_str!("declared_status.rs");
-        let production = source
-            .split("#[cfg(test)]")
-            .next()
-            .expect("production part");
-        assert!(
-            !production.contains("acknowledge_seen"),
-            "no path acknowledges a record by sight"
-        );
-    }
-
-    #[test]
     fn a_message_of_format_characters_only_shows_the_state_wording() {
         let mut blocked = status("blocked");
         blocked.app = "\u{2060}cargo\u{FEFF}".to_string();

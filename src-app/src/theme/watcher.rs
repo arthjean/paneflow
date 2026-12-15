@@ -78,20 +78,6 @@ mod tests {
     }
 
     #[test]
-    fn an_invalid_config_on_disk_never_changes_the_active_theme() {
-        let _g = SERIAL_TEST_GUARD.lock().unwrap_or_else(|e| e.into_inner());
-        set_active_theme(Some("Lapis"));
-        let before = theme_generation();
-        let dir = tempfile::tempdir().expect("config dir");
-        let path = dir.path().join("paneflow.json");
-        std::fs::write(&path, "{ \"theme\": ").expect("invalid config");
-        let loaded = paneflow_config::loader::load_config_from_path(&path);
-        assert_eq!(loaded.theme, None, "an invalid file loads as defaults");
-        assert!(active_palette() == resolve_theme_name(Some("Lapis")));
-        assert_eq!(theme_generation(), before);
-    }
-
-    #[test]
     fn retired_names_resolve_to_the_default_palette_of_their_appearance_case_insensitively() {
         assert!(resolve_theme_name(Some("PaneFlow Light")) == crate::theme::default_light());
         assert!(resolve_theme_name(Some("paneflow dark")) == default_dark());

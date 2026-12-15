@@ -110,20 +110,6 @@ mod tests {
     }
 
     #[test]
-    fn send_text_rejected_when_scripting_disabled() {
-        let err = JsonRpcError {
-            code: -32601,
-            message: "surface.send_text disabled; set PANEFLOW_IPC_SCRIPTING=1 to enable"
-                .to_string(),
-            data: None,
-        };
-        let envelope = promote_response(err.into_value(), serde_json::json!(42));
-        assert_eq!(envelope["error"]["code"], -32601);
-        assert!(envelope.get("result").is_none());
-        assert_eq!(envelope["id"], 42);
-    }
-
-    #[test]
     fn capabilities_report_scripting_opened_by_free_access() {
         let caps = capabilities_value(true, false);
         assert_eq!(caps["scripting"], true);

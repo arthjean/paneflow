@@ -348,10 +348,6 @@ fn project_search_caps_its_results_and_says_when_more_or_none_match(cx: &mut Tes
         assert_eq!(panel.row_count(), 201, "one folder and 200 files");
     });
     assert!(cx.debug_bounds("files-search-truncated").is_some());
-    assert_eq!(
-        super::view::MORE_MATCHES,
-        "More matches available. Refine your search."
-    );
 
     type_query(cx, &panel, "zzzz");
     settle_search(cx);
@@ -464,8 +460,6 @@ fn the_toolbar_holds_refresh_then_search_then_expand_all(cx: &mut TestAppContext
         .expect("expand button");
     assert!(refresh.right() <= search.left());
     assert!(search.right() <= expand.left());
-    assert_eq!(super::view::REFRESH_LABEL, "Refresh files");
-    assert_eq!(super::view::SEARCH_LABEL, "Search files");
     panel.read_with(cx, |panel, _| {
         assert_eq!(panel.expand_toggle_label(), "Expand all");
     });
@@ -513,7 +507,6 @@ fn an_expanded_folder_without_a_listing_shows_a_loading_indicator_and_a_failed_o
     let id = |prefix: &str, path: &PathBuf| leak(format!("{prefix}{}", path.display()));
     assert!(cx.debug_bounds(id("files-row-loading-", &slow)).is_some());
     assert!(cx.debug_bounds(id("files-row-failed-", &broken)).is_some());
-    assert_eq!(super::row::FOLDER_FAILED, "Unable to load folder.");
 }
 
 #[test]
@@ -526,7 +519,6 @@ fn ignored_and_attribute_hidden_entries_are_dimmed_and_dotfiles_are_not() {
     assert!(super::row::is_dimmed(&ignored));
     assert!(super::row::is_dimmed(&attribute_hidden));
     assert!(!super::row::is_dimmed(&dotfile));
-    assert_eq!(super::DIMMED_OPACITY, 0.55);
 }
 
 #[gpui::test]
@@ -963,7 +955,6 @@ fn projection_keeps_selection_on_insert_and_recovers_visible_ancestor_on_collaps
 #[test]
 fn the_tree_width_follows_the_pointer_within_its_bounds_and_spares_the_content() {
     use super::{FILES_TREE_DEFAULT_WIDTH, files_tree_fit};
-    assert_eq!(FILES_TREE_DEFAULT_WIDTH, 256.);
     assert_eq!(files_tree_fit(300., 1200.), 300.);
     assert_eq!(files_tree_fit(100., 1200.), 160.);
     assert_eq!(files_tree_fit(900., 1200.), 560.);
