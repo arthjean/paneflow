@@ -108,7 +108,7 @@ pub(super) fn host_worker_idle(
         }
     };
     std::thread::sleep(SETTLE);
-    let worker_pid = worker.map(|worker| worker.child.id());
+    let worker_pid = worker.map(|worker| worker.pid);
     let host_before = active::host_counters(client);
     let worker_before = worker.map(active::worker_counters);
     let host_cpu_before = process_cpu_ns(host_pid);

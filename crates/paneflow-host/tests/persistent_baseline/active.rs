@@ -145,7 +145,7 @@ pub(super) fn run_active_scenario(
         .map(|home| DesktopProcess::start_listing(home, &sessions));
     std::thread::sleep(plan.settle);
 
-    let worker_pid = processes.worker.map(|worker| worker.child.id());
+    let worker_pid = processes.worker.map(|worker| worker.pid);
     let desktop_pid = desktop.as_ref().map(|desktop| desktop.child.id());
     let host_counters_before = host_counters(client);
     let worker_counters_before = processes.worker.map(worker_counters);

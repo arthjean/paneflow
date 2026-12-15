@@ -977,6 +977,8 @@ pub fn workload_churn(
     })
 }
 
+pub const IN_SERVER_WORKER_CYCLES: &str = "the worker runs inside the paneflow-server process, so it cannot be crashed, restarted, or replaced on its own";
+
 pub fn cycle_worker(
     home: &Path,
     live: super::WorkerProcess,
@@ -989,8 +991,10 @@ pub fn cycle_worker(
     let started = Instant::now();
     let mut live = live;
     if crash {
-        let _ = live.child.kill();
-        let _ = live.child.wait();
+        if let Some(child) = live.child.as_mut() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
         std::mem::forget(live);
     } else {
         drop(live);
@@ -1043,6 +1047,10 @@ pub fn workload_worker_replacement(
     let Some(current) = worker.take() else {
         return json!({"status": "pending", "reason": "PANEFLOW_BENCH_CONTROLLER was not supplied; worker crash, restart, and replacement cycles need the existing worker"});
     };
+    if current.runs_in_server() {
+        *worker = Some(current);
+        return json!({"status": "pending", "reason": IN_SERVER_WORKER_CYCLES});
+    }
     let replacement = std::env::var_os("PANEFLOW_BENCH_CONTROLLER_REPLACEMENT");
     let executable = std::env::var_os("PANEFLOW_BENCH_CONTROLLER").unwrap();
     let echo = EchoProbe::start(client, endpoint, ledger);

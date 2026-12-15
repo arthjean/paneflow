@@ -228,8 +228,8 @@ fn persistent_session_baseline() {
     let mut client = HostClient::connect(&endpoint, &hello).unwrap();
     let host_pid = adoption.identity.pid;
     let host_identity = paneflow_host::ProcessIdentity::capture(host_pid);
-    let mut worker = WorkerProcess::start(home.path());
-    let worker_pid = worker.as_ref().map(|worker| worker.child.id());
+    let mut worker = WorkerProcess::start(home.path(), host_pid);
+    let worker_pid = worker.as_ref().map(|worker| worker.pid);
     let runner_pid = std::process::id();
     let protocol = workloads::protocol();
     let ledger = FixtureLedger::new();
@@ -485,7 +485,7 @@ fn persistent_session_active() {
     let hello = ClientHello::local("persistent-bench");
     let mut client = HostClient::connect(&endpoint, &hello).unwrap();
     let host_identity = paneflow_host::ProcessIdentity::capture(adoption.identity.pid);
-    let worker = WorkerProcess::start(home.path());
+    let worker = WorkerProcess::start(home.path(), adoption.identity.pid);
     let desktop_enabled = std::env::var_os("PANEFLOW_BENCH_DESKTOP").is_some();
     let ledger = FixtureLedger::new();
     let echo = workloads::EchoProbe::start(&mut client, &endpoint, &ledger);
@@ -642,6 +642,83 @@ fn an_active_scenario_whose_session_dies_fails_with_its_name_and_publishes_no_av
         "the failure names the session: {failure}"
     );
     assert!(failure.contains("no average is published"), "{failure}");
+    let _ = client.call("host.shutdown", json!({}));
+}
+
+fn worker_start_failure(command: Command, deadline: Duration) -> (String, String) {
+    let home = tempfile::tempdir().unwrap();
+    let home_path = home.path().to_path_buf();
+    let endpoint = paneflow_home::serve_endpoint_path(&home_path)
+        .display()
+        .to_string();
+    let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        WorkerProcess::spawn_answering(&home_path, command, deadline)
+    }))
+    .err()
+    .expect("a worker that never answers is refused");
+    let failure = panic
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| panic.downcast_ref::<&str>().map(|text| text.to_string()))
+        .unwrap_or_default();
+    (failure, endpoint)
+}
+
+#[test]
+fn a_benchmark_worker_that_exits_before_answering_fails_with_its_status_and_log_tail() {
+    let mut command = Command::new(fixture_executable());
+    command.args(["serve", "run"]);
+    let (failure, _) = worker_start_failure(command, Duration::from_secs(60));
+    assert!(
+        failure.contains("the benchmark worker exited with"),
+        "{failure}"
+    );
+    assert!(
+        failure.contains("paneflow-session-fixture <idle|"),
+        "the failure carries the worker log tail: {failure}"
+    );
+}
+
+#[test]
+fn a_benchmark_worker_that_never_answers_fails_naming_the_worker_endpoint() {
+    let mut command = Command::new(fixture_executable());
+    command.arg("idle");
+    let (failure, endpoint) = worker_start_failure(command, Duration::from_secs(1));
+    assert!(
+        failure.contains(&format!("never answered worker.status on {endpoint}")),
+        "the failure names the worker endpoint: {failure}"
+    );
+}
+
+#[test]
+fn a_server_serving_the_worker_endpoint_is_measured_through_its_worker_status_without_a_serve_run()
+{
+    allow_breakaway_like_the_desktop_does();
+    let home = tempfile::tempdir().unwrap();
+    seed_home(home.path());
+    let endpoint = paneflow_host::endpoint::host_endpoint_path(home.path());
+    let adoption =
+        bootstrap::ensure_host_running(home.path(), &host_executable(), "in-server-worker")
+            .expect("the detached host starts");
+    let mut client =
+        HostClient::connect(&endpoint, &ClientHello::local("in-server-worker")).unwrap();
+    let worker = WorkerProcess::start(home.path(), adoption.identity.pid)
+        .expect("the server serves the worker endpoint");
+    assert!(worker.runs_in_server());
+    assert_eq!(worker.pid, adoption.identity.pid);
+    assert!(
+        !home.path().join("worker-benchmark.log").exists(),
+        "no serve run was spawned"
+    );
+    let counters = active::worker_counters(&worker);
+    assert!(
+        matches!(
+            counters.readings.get("sweeps"),
+            Some(paneflow_host::work_counters::Reading::Measured(_))
+        ),
+        "the server's worker.status reports its counters: {counters:?}"
+    );
+    drop(worker);
     let _ = client.call("host.shutdown", json!({}));
 }
 
@@ -1125,7 +1202,7 @@ fn perf_gates() {
     let mut client = HostClient::connect(&endpoint, &hello).unwrap();
     let host_pid = adoption.identity.pid;
     let host_identity = paneflow_host::ProcessIdentity::capture(host_pid);
-    let worker = WorkerProcess::start(home.path());
+    let worker = WorkerProcess::start(home.path(), host_pid);
     let ledger = FixtureLedger::new();
     let mut values = BTreeMap::new();
     let mut measurements = json!({});
@@ -1235,7 +1312,7 @@ fn persistent_session_endurance() {
         HostClient::connect(&endpoint, &ClientHello::local("persistent-endurance-idle")).unwrap();
     let host_pid = adoption.identity.pid;
     let host_identity = paneflow_host::ProcessIdentity::capture(host_pid);
-    let mut worker = WorkerProcess::start(home.path());
+    let mut worker = WorkerProcess::start(home.path(), host_pid);
     let worker_executable = std::env::var_os("PANEFLOW_BENCH_CONTROLLER");
     let replacement = std::env::var_os("PANEFLOW_BENCH_CONTROLLER_REPLACEMENT");
     let ledger = FixtureLedger::new();
@@ -1263,7 +1340,7 @@ fn persistent_session_endurance() {
     let mut samples = vec![endurance_sample(
         &mut client,
         host_pid,
-        worker.as_ref().map(|w| w.child.id()),
+        worker.as_ref().map(|w| w.pid),
         &retained,
         Duration::ZERO,
         "start",
@@ -1357,7 +1434,7 @@ fn persistent_session_endurance() {
             samples.push(endurance_sample(
                 &mut client,
                 host_pid,
-                worker.as_ref().map(|w| w.child.id()),
+                worker.as_ref().map(|w| w.pid),
                 &retained,
                 started.elapsed(),
                 if in_idle { "idle-control" } else { "active" },
@@ -1398,6 +1475,10 @@ fn persistent_session_endurance() {
             && now >= slot(plan.worker_cycles, worker_index)
         {
             let record = match (worker.take(), worker_executable.as_deref()) {
+                (Some(live), _) if live.runs_in_server() => {
+                    worker = Some(live);
+                    json!({"cycle": worker_index, "pending": workloads::IN_SERVER_WORKER_CYCLES})
+                }
                 (Some(live), Some(executable)) => {
                     let (next, mut record) = workloads::cycle_worker(
                         home.path(),
@@ -1440,7 +1521,7 @@ fn persistent_session_endurance() {
     samples.push(endurance_sample(
         &mut client,
         host_pid,
-        worker.as_ref().map(|w| w.child.id()),
+        worker.as_ref().map(|w| w.pid),
         &retained,
         started.elapsed(),
         "end",
