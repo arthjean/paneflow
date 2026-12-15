@@ -617,6 +617,7 @@ fn keyboard_matrix_covers_modifiers_repeat_and_text() {
 #[test]
 fn search_selection_links_and_scrollback_use_fresh_owned_data() {
     let mut terminal = terminal(24, 5);
+    assert_eq!(terminal.extract_scrollback().unwrap(), None);
     terminal.feed(b"first\r\nsecond\r\n").unwrap();
     terminal
         .feed(b"\x1b]8;;https://example.com\x1b\\link\x1b]8;;\x1b\\")

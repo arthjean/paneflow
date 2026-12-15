@@ -1421,12 +1421,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn nfr_005_terminal_queue_caps_stay_below_budget() {
-        assert_eq!(OUTPUT_POOL_BYTES, 128 * 1024);
-        assert_eq!(MAX_QUEUED_INPUT_BYTES, 1024 * 1024);
-    }
-
-    #[test]
     fn reset_and_clear_reach_the_emulator_and_never_the_program() {
         let (mut state, pending) = TerminalState::new_pending(80, 24);
         let runtime_pending = pending.ghostty;

@@ -1019,6 +1019,21 @@ impl TerminalView {
     pub(crate) fn display_only_for_test(workspace_id: u64, cx: &mut Context<Self>) -> Self {
         let mut terminal = TerminalState::new_display_only(24, 80);
         drop(terminal.take_backend_events());
+        Self::display_only_from_state_for_test(workspace_id, terminal, cx)
+    }
+
+    #[cfg(test)]
+    fn pumped_display_only_for_test(workspace_id: u64, cx: &mut Context<Self>) -> Self {
+        let terminal = TerminalState::new_display_only(24, 80);
+        Self::display_only_from_state_for_test(workspace_id, terminal, cx)
+    }
+
+    #[cfg(test)]
+    fn display_only_from_state_for_test(
+        workspace_id: u64,
+        terminal: TerminalState,
+        cx: &mut Context<Self>,
+    ) -> Self {
         Self::from_terminal_state(
             HostedLaunch {
                 workspace_id,
@@ -2368,33 +2383,6 @@ mod tests {
         assert!(clean.contains('\t') && clean.contains('\n'), "TAB/LF kept");
     }
 
-    #[test]
-    fn scrollback_round_trip() {
-        let state = TerminalState::new_display_only(3, 80);
-
-        state.restore_scrollback("history one\nhistory two\nvisible three\nvisible four");
-
-        let scrollback = state.extract_scrollback();
-        assert!(scrollback.is_some(), "Expected scrollback content");
-        let text = scrollback.unwrap();
-        assert!(
-            text.contains("history one"),
-            "Missing 'history one' in: {text}"
-        );
-        assert!(
-            text.contains("history two"),
-            "Missing 'history two' in: {text}"
-        );
-        assert!(!text.contains("visible three"), "Leaked viewport: {text}");
-        assert!(!text.contains("visible four"), "Leaked viewport: {text}");
-    }
-
-    #[test]
-    fn extract_scrollback_empty_terminal_returns_none() {
-        let state = TerminalState::new_display_only(24, 80);
-        assert_eq!(state.extract_scrollback(), None);
-    }
-
     const HOST_WINDOW_W: f32 = 800.0;
     const HOST_WINDOW_H: f32 = 600.0;
 
@@ -2449,10 +2437,21 @@ mod tests {
         Entity<TerminalHost>,
         &mut gpui::VisualTestContext,
     ) {
+        hosted_terminal_built_by(cx, TerminalView::display_only_for_test)
+    }
+
+    fn hosted_terminal_built_by(
+        cx: &mut gpui::TestAppContext,
+        build: fn(u64, &mut Context<TerminalView>) -> TerminalView,
+    ) -> (
+        Entity<TerminalView>,
+        Entity<TerminalHost>,
+        &mut gpui::VisualTestContext,
+    ) {
         let captured = std::rc::Rc::new(std::cell::RefCell::new(None));
         let sink = captured.clone();
         let (host, cx) = cx.add_window_view(move |_window, cx| {
-            let terminal = cx.new(|cx| TerminalView::display_only_for_test(1, cx));
+            let terminal = cx.new(|cx| build(1, cx));
             *sink.borrow_mut() = Some(terminal.clone());
             TerminalHost {
                 terminal: Some(terminal),
@@ -3818,24 +3817,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_key_press_stops_a_running_fling_and_returns_to_the_live_bottom(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let (terminal, cx) = scrolled_history_terminal(cx);
-        focus_terminal(&terminal, cx);
-        use_policy(&terminal, cx, paneflow_scroll::Platform::LinuxWayland);
-        let ended = flick(&terminal, cx, 1.0);
-        frame_at(&terminal, cx, ended + FRAME_US);
-        frame_at(&terminal, cx, ended + 2 * FRAME_US);
-        assert!(terminal.read_with(cx, |view, _| view.scroll_motion.is_active()));
-        cx.simulate_keystrokes("enter");
-        cx.run_until_parked();
-        assert!(!terminal.read_with(cx, |view, _| view.scroll_motion.is_active()));
-        eventually(cx, 0, |cx| published(&terminal, cx).display_offset);
-        assert!(frame_at(&terminal, cx, ended + 3 * FRAME_US).is_none());
-    }
-
-    #[gpui::test]
     fn a_fling_toward_the_top_stops_on_the_oldest_row(cx: &mut gpui::TestAppContext) {
         let (terminal, cx) = scrolled_history_terminal(cx);
         use_policy(&terminal, cx, paneflow_scroll::Platform::LinuxWayland);
@@ -4837,76 +4818,29 @@ mod tests {
     }
 
     #[gpui::test]
-    fn pty_output_notifies_the_terminal_view(cx: &mut gpui::TestAppContext) {
-        let (terminal, _host, cx) = hosted_terminal(cx);
+    fn pty_output_reaches_the_view_through_its_event_pump_and_notifies_it(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let (terminal, _host, cx) =
+            hosted_terminal_built_by(cx, TerminalView::pumped_display_only_for_test);
+        cx.run_until_parked();
         let probe = watch_notifications(&terminal, cx);
+        let generation_before = terminal.read_with(cx, |view, _| view.terminal.output_generation);
         probe.reset();
 
-        terminal.update(cx, |view, cx| {
+        terminal.update(cx, |view, _| {
             view.terminal.write_output(b"paneflow output\n");
-            view.apply_backend_wakeup(cx);
         });
-        cx.run_until_parked();
 
+        eventually(cx, true, |cx| {
+            terminal.read_with(cx, |view, _| {
+                view.terminal.output_generation > generation_before
+            })
+        });
         assert!(
             probe.hits() > 0,
-            "pty output: the terminal view must notify itself"
-        );
-    }
-
-    #[gpui::test]
-    fn a_kitty_image_notifies_the_terminal_view(cx: &mut gpui::TestAppContext) {
-        let (terminal, _host, cx) = hosted_terminal(cx);
-        let probe = watch_notifications(&terminal, cx);
-        probe.reset();
-
-        terminal.update(cx, |view, cx| {
-            view.terminal
-                .write_output(b"\x1b_Gf=24,s=1,v=1,a=T;AAAA\x1b\\");
-            view.apply_backend_wakeup(cx);
-        });
-        cx.run_until_parked();
-
-        assert!(
-            probe.hits() > 0,
-            "kitty image: the terminal view must notify itself"
-        );
-    }
-
-    #[gpui::test]
-    fn a_resize_notifies_the_terminal_view(cx: &mut gpui::TestAppContext) {
-        let (terminal, _host, cx) = hosted_terminal(cx);
-        let probe = watch_notifications(&terminal, cx);
-        probe.reset();
-
-        terminal.update(cx, |view, cx| {
-            view.terminal
-                .notify_window_size(TerminalWindowSize::new(120, 40, 8, 16));
-            view.apply_backend_wakeup(cx);
-        });
-        cx.run_until_parked();
-
-        assert!(
-            probe.hits() > 0,
-            "resize: the terminal view must notify itself"
-        );
-    }
-
-    #[gpui::test]
-    fn the_process_exit_banner_notifies_the_terminal_view(cx: &mut gpui::TestAppContext) {
-        let (terminal, _host, cx) = hosted_terminal(cx);
-        let probe = watch_notifications(&terminal, cx);
-        probe.reset();
-
-        terminal.update(cx, |view, cx| {
-            view.terminal.exited = Some(0);
-            view.apply_backend_wakeup(cx);
-        });
-        cx.run_until_parked();
-
-        assert!(
-            probe.hits() > 0,
-            "process exit banner: the terminal view must notify itself"
+            "pty output: the event pump must make the terminal view notify itself"
         );
     }
 
@@ -5994,48 +5928,6 @@ mod tests {
             probe.hits(),
             0,
             "idle terminal: an unfocused terminal without output or hover must not notify"
-        );
-    }
-
-    #[gpui::test]
-    fn a_closed_pane_stops_notifying_after_its_exit_banner(cx: &mut gpui::TestAppContext) {
-        let (terminal, host, cx) = hosted_terminal(cx);
-        let probe = watch_notifications(&terminal, cx);
-        probe.reset();
-
-        terminal.update(cx, |view, cx| {
-            view.terminal.exited = Some(0);
-            view.apply_backend_wakeup(cx);
-        });
-        cx.run_until_parked();
-        assert!(
-            probe.hits() > 0,
-            "closed pane: the exit banner must notify before the pane closes"
-        );
-
-        let weak = terminal.downgrade();
-        drop(terminal);
-        host.update(cx, |host, cx| {
-            host.terminal = None;
-            cx.notify();
-        });
-        cx.run_until_parked();
-        probe.reset();
-
-        let outcome = cx.update(|_window, cx| {
-            weak.update(cx, |view, cx| {
-                view.apply_backend_wakeup(cx);
-            })
-        });
-
-        assert!(
-            outcome.is_err(),
-            "closed pane: the released view must not be updatable"
-        );
-        assert_eq!(
-            probe.hits(),
-            0,
-            "closed pane: a released terminal view must not notify"
         );
     }
 

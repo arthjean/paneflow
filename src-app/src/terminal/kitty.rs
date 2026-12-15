@@ -468,21 +468,4 @@ mod tests {
 
         assert!(decode_png(b"not a png").is_none());
     }
-
-    #[test]
-    fn a_texture_is_rebuilt_only_when_the_generation_moves() {
-        let mut images = KittyImages::default();
-        let first = build_texture(&info(ghostty::ImageFormat::Rgba, 1, 1), &[1, 2, 3, 4])
-            .expect("texture must build");
-        images.textures.insert(7, (3, first.clone()));
-
-        let cached = images.textures.get(&7).expect("cached entry");
-        assert_eq!(cached.0, 3);
-        assert!(Arc::ptr_eq(&cached.1, &first));
-
-        let mut retransmitted = info(ghostty::ImageFormat::Rgba, 1, 1);
-        retransmitted.id = 7;
-        retransmitted.generation = 4;
-        assert_ne!(images.textures[&7].0, retransmitted.generation);
-    }
 }

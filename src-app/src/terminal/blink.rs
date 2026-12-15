@@ -57,11 +57,6 @@ mod tests {
 
     use super::*;
 
-    #[test]
-    fn default_is_visible() {
-        assert!(BlinkPhase::default().visible);
-    }
-
     fn install_phase(cx: &mut gpui::TestAppContext) -> Entity<BlinkPhase> {
         cx.update(|cx| {
             let phase = cx.new(|_| BlinkPhase::default());

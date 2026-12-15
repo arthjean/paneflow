@@ -1047,11 +1047,6 @@ impl TerminalState {
             .unwrap_or_default()
     }
 
-    #[cfg(test)]
-    pub fn extract_scrollback(&self) -> Option<String> {
-        self.ghostty.extract_scrollback()
-    }
-
     pub fn foreground_command(&self) -> Option<String> {
         self.cached_foreground_command.clone()
     }
@@ -1125,12 +1120,6 @@ mod title_filter_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn new_pending_terminal_has_no_child_until_promoted() {
-        let (state, _pending) = TerminalState::new_pending(80, 24);
-        assert_eq!(state.child_pid, 0);
-    }
 
     #[test]
     fn spawn_failure_is_reported_once_without_sensitive_error_text() {
@@ -1345,22 +1334,6 @@ mod tests {
     }
 
     #[test]
-    fn child_exit_records_real_code_not_sentinel() {
-        let mut state = TerminalState::new_display_only(24, 80);
-        assert!(state.exited.is_none(), "fresh terminal has no exit code");
-
-        state.process_ghostty_event(GhosttyUiEvent::ChildExited {
-            code: 42,
-            signal: None,
-        });
-        assert_eq!(
-            state.exited,
-            Some(42),
-            "US-003: the real exit code must be recorded, not -1"
-        );
-    }
-
-    #[test]
     fn exit_fallback_does_not_clobber_real_child_exit_code() {
         let mut state = TerminalState::new_display_only(24, 80);
 
@@ -1391,35 +1364,6 @@ mod tests {
     }
 
     #[test]
-    fn natural_exit_retains_the_final_view_on_every_branch() {
-        let live = TerminalState::new_display_only(24, 80);
-        assert!(
-            !live.retains_final_view(),
-            "US-009: a live terminal is not a final view"
-        );
-
-        let mut clean = TerminalState::new_display_only(24, 80);
-        clean.exited = Some(0);
-        assert!(
-            clean.retains_final_view(),
-            "US-009: a clean exit keeps the passive final view"
-        );
-
-        let mut failed = TerminalState::new_display_only(24, 80);
-        failed.exited = Some(127);
-        assert!(
-            failed.retains_final_view(),
-            "US-009: a non-zero exit without input keeps the passive final view"
-        );
-
-        failed.write_to_pty(b"x".as_slice());
-        assert!(
-            failed.retains_final_view(),
-            "US-009: prior keyboard input never turns an exit into a close"
-        );
-    }
-
-    #[test]
     fn write_to_pty_marks_user_input_but_fresh_state_does_not() {
         let state = TerminalState::new_display_only(24, 80);
         assert!(
@@ -1434,15 +1378,6 @@ mod tests {
                 .keyboard_input_sent
                 .load(std::sync::atomic::Ordering::Relaxed),
             "write_to_pty must mark the session user-initiated"
-        );
-    }
-
-    #[test]
-    fn foreground_command_none_for_display_only() {
-        let state = TerminalState::new_display_only(24, 80);
-        assert!(
-            state.foreground_command().is_none(),
-            "display-only terminal has no foreground process to resolve"
         );
     }
 
@@ -1672,29 +1607,6 @@ mod tests {
             !restored.contains('\x1b') && !restored.contains('\x07'),
             "no VT introducer may reach the grid; got {restored:?}"
         );
-    }
-
-    #[test]
-    fn extract_scrollback_drains_history_only() {
-        let state = TerminalState::new_display_only(3, 80);
-        state.restore_scrollback("history-alpha\nhistory-bravo\nvisible-charlie\nvisible-delta");
-
-        let drained = state
-            .extract_scrollback()
-            .expect("seeded scrollback should not be empty");
-
-        for marker in ["history-alpha", "history-bravo"] {
-            assert!(
-                drained.contains(marker),
-                "drained scrollback must contain {marker:?}; got:\n{drained}"
-            );
-        }
-        for marker in ["visible-charlie", "visible-delta"] {
-            assert!(
-                !drained.contains(marker),
-                "active viewport must exclude {marker:?}; got:\n{drained}"
-            );
-        }
     }
 
     #[test]

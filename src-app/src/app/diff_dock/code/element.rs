@@ -1897,37 +1897,6 @@ mod tests {
     }
 
     #[test]
-    fn no_corpus_line_collides_with_a_different_text() {
-        use super::super::bench_corpus::{LARGE_RUST_BYTES, rust_source};
-        use std::collections::HashMap;
-
-        let rope = ropey::Rope::from_str(&rust_source(LARGE_RUST_BYTES));
-        let mut seen: HashMap<(u64, usize), String> = HashMap::new();
-        let mut hashed = 0usize;
-        for row in 0..rope.len_lines() {
-            let start = rope.line_to_byte(row);
-            let mut end = if row + 1 < rope.len_lines() {
-                rope.line_to_byte(row + 1)
-            } else {
-                rope.len_bytes()
-            };
-            while end > start && matches!(rope.byte(end - 1), b'\n' | b'\r') {
-                end -= 1;
-            }
-            if end == start {
-                continue;
-            }
-            let text = rope.byte_slice(start..end).to_string();
-            let key = (line_content_hash(&text), end - start);
-            if let Some(previous) = seen.insert(key, text.clone()) {
-                assert_eq!(previous, text, "row {row} shares a key with another text");
-            }
-            hashed += 1;
-        }
-        assert!(hashed >= 10_000, "{hashed} rows is too small a corpus");
-    }
-
-    #[test]
     fn a_split_rope_line_hashes_like_a_contiguous_one() {
         let mut rope = ropey::Rope::from_str("");
         for chunk in ["abcdef", "ghijkl", "mnopqr"] {

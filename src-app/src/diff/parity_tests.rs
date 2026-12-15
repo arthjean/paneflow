@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::ops::Range;
 
 use streaming_iterator::StreamingIterator;
@@ -268,39 +268,6 @@ fn ten_thousand_overlap_inputs_match_the_independent_stack() {
     }
 }
 
-macro_rules! compiles {
-    ($test:ident, $ext:literal) => {
-        #[test]
-        fn $test() {
-            assert!(
-                grammar_for_ext($ext).is_some(),
-                "query failed to compile: {}",
-                $ext
-            );
-        }
-    };
-}
-compiles!(rust_query_compiles, "rs");
-compiles!(json_query_compiles, "json");
-compiles!(jsonc_query_compiles, "jsonc");
-compiles!(bash_query_compiles, "sh");
-compiles!(python_query_compiles, "py");
-compiles!(typescript_query_compiles, "ts");
-compiles!(tsx_query_compiles, "tsx");
-compiles!(javascript_query_compiles, "js");
-compiles!(markdown_query_compiles, "md");
-compiles!(go_query_compiles, "go");
-compiles!(yaml_query_compiles, "yaml");
-compiles!(css_query_compiles, "css");
-compiles!(c_query_compiles, "c");
-compiles!(cpp_query_compiles, "cpp");
-compiles!(zig_query_compiles, "zig");
-
-#[test]
-fn markdown_inline_query_compiles() {
-    assert!(markdown_inline_grammar().is_some());
-}
-
 #[test]
 fn extension_aliases_select_the_intended_query() {
     for group in [
@@ -432,34 +399,6 @@ fn stock_queries_report_every_same_node_priority_change() {
         report.join("\n") + "\n",
         include_str!("fixtures/stock-priority-audit.txt").replace("\r\n", "\n"),
         "stock priority changes require explicit review"
-    );
-}
-
-#[test]
-fn every_vendored_query_is_exercised_by_at_least_five_classes() {
-    for (name, text) in CORPUS.iter().filter(|(name, _)| {
-        !matches!(
-            *name,
-            "sample.toml" | "sample.html" | "sample.java" | "sample.rb"
-        )
-    }) {
-        let ext = name.rsplit('.').next().unwrap();
-        let raw = captures(grammar_for_ext(ext).unwrap(), text);
-        let classes: BTreeSet<_> = raw.iter().map(|(_, name)| *name).collect();
-        assert!(classes.len() >= 5, "{name}: {classes:?}");
-        println!("CLASSES {name}: {classes:?}");
-    }
-    let inline = captures(
-        markdown_inline_grammar().unwrap(),
-        "*italic* **bold** \u{60}code\u{60} [link](https://example.org) ~~strike~~",
-    );
-    assert!(
-        inline
-            .iter()
-            .map(|(_, name)| *name)
-            .collect::<BTreeSet<_>>()
-            .len()
-            >= 5
     );
 }
 

@@ -473,15 +473,25 @@ mod tests {
 
     #[gpui::test]
     fn workspace_roots_are_published_once_per_change(cx: &mut gpui::TestAppContext) {
+        let publications = std::rc::Rc::new(std::cell::Cell::new(0usize));
+        let counter = publications.clone();
+        let _observer = cx.update(|cx| {
+            cx.observe_global::<WorkspaceRoots>(move |_| counter.set(counter.get() + 1))
+        });
+        let first = || [(1, PathBuf::from("/w")), (2, PathBuf::new())].into_iter();
+
+        cx.update(|cx| sync_workspace_roots(first(), cx));
         cx.update(|cx| {
-            sync_workspace_roots(
-                [(1, PathBuf::from("/w")), (2, PathBuf::new())].into_iter(),
-                cx,
-            );
             assert_eq!(workspace_root(1, cx), Some(PathBuf::from("/w")));
             assert_eq!(workspace_root(2, cx), None);
-            sync_workspace_roots([(1, PathBuf::from("/v"))].into_iter(), cx);
-            assert_eq!(workspace_root(1, cx), Some(PathBuf::from("/v")));
         });
+        assert_eq!(publications.get(), 1);
+
+        cx.update(|cx| sync_workspace_roots(first(), cx));
+        assert_eq!(publications.get(), 1, "unchanged roots publish nothing");
+
+        cx.update(|cx| sync_workspace_roots([(1, PathBuf::from("/v"))].into_iter(), cx));
+        cx.update(|cx| assert_eq!(workspace_root(1, cx), Some(PathBuf::from("/v"))));
+        assert_eq!(publications.get(), 2);
     }
 }

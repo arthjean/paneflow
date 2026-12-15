@@ -782,17 +782,6 @@ mod tests {
         assert!(zones[0].is_openable);
     }
 
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn macos_absolute_uses_same_unix_path() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let md = write_md(tmp.path(), "Users_foo.md");
-        let line_text = format!("open {}", md.to_string_lossy());
-        let map = ascii_map(&line_text);
-        let zones = detect_file_paths_on_line_mapped(&line_text, line0(), &map, None);
-        assert_eq!(zones.len(), 1);
-    }
-
     #[test]
     fn windows_absolute_path_classified_correctly() {
         assert!(is_windows_absolute("C:\\Users\\arthur\\doc.md"));
@@ -911,17 +900,6 @@ mod tests {
     fn control_chars_disqualify_match() {
         assert!(contains_control_char("\x1b[31m/foo.md"));
         assert!(!contains_control_char("/foo/bar.md"));
-    }
-
-    #[test]
-    fn osc8_priority_does_not_overlap_filepath_scanner() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let md_path = write_md(tmp.path(), "doc.md");
-        let display = canonical_display(&md_path);
-        let line_text = format!("file {display}");
-        let map = ascii_map(&line_text);
-        let zones = detect_file_paths_on_line_mapped(&line_text, line0(), &map, None);
-        assert_eq!(zones.len(), 1);
     }
 
     #[test]

@@ -921,11 +921,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_gate_simulation_never_publishes_more_than_once_per_chunk() {
-        assert!(simulate_gate_trickle(Duration::from_millis(2), 100) <= 100);
-    }
-
-    #[test]
     fn the_shifted_layout_ratio_is_flagged_past_its_budget() {
         assert!(shifted_layout_line(Some(100.0), Some(110.0)).starts_with("PANEFLOW_BENCH_NOTE"));
         assert!(

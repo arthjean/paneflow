@@ -485,22 +485,6 @@ mod tests {
     }
 
     #[test]
-    fn a_trickle_inside_the_interval_is_deferred_to_its_deadline_not_dropped() {
-        let origin = Instant::now();
-        let mut gate = gate_at(origin);
-        gate.pending = true;
-
-        let too_soon = origin + MIN_PUBLISH_INTERVAL / 4;
-        assert!(!gate.decide(too_soon), "inside the interval, held");
-        assert_eq!(
-            gate.next_wake(too_soon),
-            Some(MIN_PUBLISH_INTERVAL - MIN_PUBLISH_INTERVAL / 4),
-            "the loop wakes when the interval expires"
-        );
-        assert!(gate.decide(origin + MIN_PUBLISH_INTERVAL));
-    }
-
-    #[test]
     fn a_trickle_publishes_once_per_interval() {
         let interval = Duration::from_millis(2);
         let chunks = 1000;

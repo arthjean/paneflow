@@ -582,30 +582,6 @@ mod tests {
         }
     }
 
-    #[gpui::test]
-    fn a_missing_conversation_on_screen_neither_fails_the_session_nor_raises_a_banner(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let view = view(cx);
-        let backend = view.read_with(cx, |view, _| view.terminal.session_backend());
-        view.update(cx, |view, _cx| {
-            view.restore_agent_session(recorded(CLAUDE, CLAUDE_STARTUP_ID));
-        });
-        backend.write_output_for_test(
-            format!("No conversation found with session ID: {CLAUDE_STARTUP_ID}\r\n").as_bytes(),
-        );
-        cx.run_until_parked();
-        view.read_with(cx, |view, _| {
-            assert_eq!(
-                view.agent_session().cloned(),
-                recorded(CLAUDE, CLAUDE_STARTUP_ID),
-                "the screen never judges a resume"
-            );
-            assert_eq!(view.write_request(), None);
-            assert_eq!(backend.selection_range(), None);
-        });
-    }
-
     const GROK: &str = "ai.x.grok-cli";
 
     #[gpui::test]

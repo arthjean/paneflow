@@ -136,21 +136,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_record_takes_the_pane_on_a_restart(cx: &mut gpui::TestAppContext) {
-        let view = cx.update(|cx| cx.new(|cx| TerminalView::display_only_for_test(1, cx)));
-        view.update(cx, |view, cx| {
-            view.plan_program_resume(true, &lost(candidate(&["pi", "--session", "abc_1"])), cx);
-            let request = view
-                .resume_request_for(SessionIntent::Restart {
-                    expected: Some(SessionGeneration::FIRST),
-                })
-                .expect("the restart resumes the record");
-            assert_eq!(request.record, Some(RecordId::from(3)));
-            assert_eq!(view.resume_request_for(SessionIntent::Reattach), None);
-        });
-    }
-
-    #[gpui::test]
     fn any_record_goes_to_the_host_and_the_pane_paints_no_resume_banner(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -174,6 +159,7 @@ mod tests {
                 .and_then(|request| request.record),
                 Some(RecordId::from(3))
             );
+            assert_eq!(view.resume_request_for(SessionIntent::Reattach), None);
         });
         cx.simulate_resize(size(px(480.), px(400.)));
         cx.run_until_parked();

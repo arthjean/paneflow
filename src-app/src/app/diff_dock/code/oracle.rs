@@ -425,17 +425,41 @@ fn every_role_resolves_to_its_own_color() {
 
 #[test]
 fn the_oracle_pairs_every_grammar_of_the_corpus_through_the_editor_lookup() {
+    let expected = [
+        ("sample.rs", "rust"),
+        ("sample.json", "json"),
+        ("sample.sh", "shell"),
+        ("sample.py", "python"),
+        ("sample.ts", "typescript"),
+        ("sample.tsx", "tsx"),
+        ("sample.toml", "toml"),
+        ("sample.md", "markdown"),
+        ("sample.go", "golang"),
+        ("sample.yaml", "yaml"),
+        ("sample.css", "css"),
+        ("sample.html", "html"),
+        ("sample.c", "c"),
+        ("sample.cpp", "cpp"),
+        ("sample.java", "java"),
+        ("sample.rb", "ruby"),
+        ("sample.jsonc", "json"),
+        ("sample.js", "javascript"),
+        ("sample.zig", "zig"),
+    ];
+    assert_eq!(expected.len(), PAIRED_LANGUAGES);
     let pairs = paired_samples();
-    assert_eq!(pairs.len(), PAIRED_LANGUAGES);
-    for pair in &pairs {
-        let doc = pair.document();
-        assert_eq!(
-            language_for_path(doc.path()).map(|language| language.name()),
-            Some(pair.lexer),
-            "{}",
-            pair.sample
-        );
-        assert!(grammar_for_ext(doc.ext()).is_some(), "{}", pair.sample);
+    assert_eq!(
+        pairs.iter().map(|pair| pair.sample).collect::<Vec<_>>(),
+        expected
+            .iter()
+            .map(|(sample, _)| *sample)
+            .collect::<Vec<_>>()
+    );
+    for (pair, (sample, language)) in pairs.iter().zip(expected) {
+        let lexer = paneflow_highlights::language_for_key(language)
+            .unwrap_or_else(|| panic!("{language} names a lexer language"));
+        assert_eq!(pair.lexer, lexer.name(), "{sample}");
+        assert!(grammar_for_ext(pair.document().ext()).is_some(), "{sample}");
     }
 }
 

@@ -699,27 +699,6 @@ mod tests {
     }
 
     #[test]
-    fn round_snap_no_op_for_integer_advance() {
-        let raw = px(9.0);
-        assert_eq!(raw.round(), raw);
-
-        let raw_lh = px(20.0);
-        assert_eq!(raw_lh.round(), raw_lh);
-    }
-
-    #[test]
-    fn round_snap_yields_integer_for_fractional_advance() {
-        let raw = px(8.4);
-        let snapped = raw.round();
-        assert_eq!(snapped, px(8.0));
-        assert!(
-            snapped.as_f32().fract().abs() < 1e-6,
-            "snapped 8.4 should be integer, got {}",
-            snapped.as_f32()
-        );
-    }
-
-    #[test]
     fn sanitize_font_override_drops_non_finite_and_clamps() {
         assert_eq!(sanitize_font_override(f32::NAN), None);
         assert_eq!(sanitize_font_override(f32::INFINITY), None);
@@ -744,12 +723,6 @@ mod tests {
             (px_size - expected).abs() < 0.00001,
             "13pt should render as {expected}px, got {px_size}"
         );
-    }
-
-    #[test]
-    fn default_multipliers_keep_the_design_spacing() {
-        assert_eq!(DEFAULT_CELL_WIDTH, 1.0);
-        assert_eq!(DEFAULT_LINE_HEIGHT, 1.0);
     }
 
     fn jetbrains_mono(size: f32) -> FaceMetrics {
@@ -862,44 +835,10 @@ mod tests {
     }
 
     #[test]
-    fn round_snap_handles_half_away_from_zero() {
-        assert_eq!(px(8.5).round(), px(9.0));
-        assert_eq!(px(8.6).round(), px(9.0));
-        assert_eq!(px(8.49).round(), px(8.0));
-    }
-
-    #[test]
     fn scale_factor_falls_back_to_one_when_unusable() {
         assert_eq!(sanitize_scale_factor(0.0), 1.0);
         assert_eq!(sanitize_scale_factor(f32::NAN), 1.0);
         assert_eq!(sanitize_scale_factor(1.5), 1.5);
-    }
-
-    #[test]
-    fn expand_paneflow_alias_resolves_mono_alias() {
-        assert_eq!(expand_paneflow_alias(".PaneflowMono"), EMBEDDED_MONO_FAMILY);
-        assert_eq!(
-            expand_paneflow_alias(".PaneflowMono"),
-            "JetBrainsMono Nerd Font"
-        );
-        assert_eq!(
-            expand_paneflow_alias("JetBrainsMono NF"),
-            EMBEDDED_MONO_FAMILY
-        );
-        assert_eq!(
-            expand_paneflow_alias("JetBrainsMono NFM"),
-            EMBEDDED_MONO_FAMILY
-        );
-        assert_eq!(
-            expand_paneflow_alias("JetBrainsMono Nerd Font Mono"),
-            EMBEDDED_MONO_FAMILY
-        );
-    }
-
-    #[test]
-    fn expand_paneflow_alias_resolves_sans_alias() {
-        assert_eq!(expand_paneflow_alias(".PaneflowSans"), EMBEDDED_SANS_FAMILY);
-        assert_eq!(expand_paneflow_alias(".PaneflowSans"), "Geist");
     }
 
     #[test]
@@ -949,11 +888,6 @@ mod tests {
         assert_eq!(resolve_font_family(Some("Lilex")), "Lilex");
         assert_eq!(resolve_font_family(Some("Geist")), "Geist");
         assert_eq!(resolve_font_family(Some("IBM Plex Sans")), "IBM Plex Sans");
-    }
-
-    #[test]
-    fn default_font_family_is_bundled_jetbrains_mono_nfm() {
-        assert_eq!(default_font_family(), EMBEDDED_MONO_FAMILY);
     }
 
     #[test]

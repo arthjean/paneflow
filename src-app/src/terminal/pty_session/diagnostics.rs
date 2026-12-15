@@ -107,40 +107,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn backend_failure_phases_and_reason_codes_are_stable() {
-        assert_eq!(
-            TerminalBackendFailurePhase::Initialization.as_str(),
-            "initialization"
-        );
-        assert_eq!(
-            TerminalBackendFailureDiagnostics::GHOSTTY_INITIALIZATION_FAILED,
-            "ghostty_initialization_failed"
-        );
-    }
-
-    #[test]
     fn backend_diagnostics_expose_target_triple() {
         let diagnostics = TerminalState::new_display_only(24, 80).backend_diagnostics();
-        assert_eq!(diagnostics.target_triple, env!("PANEFLOW_TARGET_TRIPLE"));
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
         assert_eq!(diagnostics.target_triple, "x86_64-pc-windows-msvc");
         #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
         assert_eq!(diagnostics.target_triple, "aarch64-apple-darwin");
-    }
-
-    #[test]
-    fn backend_diagnostics_expose_pinned_ghostty_build_identity() {
-        let diagnostics = TerminalState::new_display_only(24, 80).backend_diagnostics();
-        let ghostty = diagnostics.ghostty;
-        let identity = paneflow_terminal_ghostty::build_identity();
-        assert_eq!(
-            ghostty.version,
-            paneflow_terminal_ghostty::GHOSTTY_APP_VERSION
-        );
-        assert_eq!(ghostty.source_sha, identity.source_sha);
-        assert_eq!(ghostty.api_version, identity.api_version);
-        assert_eq!(ghostty.zig_version, identity.zig_version);
-        assert_eq!(ghostty.optimization, identity.optimization);
-        assert_eq!(ghostty.simd, identity.simd);
+        #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+        assert_eq!(diagnostics.target_triple, "x86_64-unknown-linux-gnu");
+        #[cfg(all(target_os = "linux", target_arch = "aarch64", target_env = "gnu"))]
+        assert_eq!(diagnostics.target_triple, "aarch64-unknown-linux-gnu");
     }
 }

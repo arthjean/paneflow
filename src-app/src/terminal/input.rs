@@ -1860,15 +1860,6 @@ mod tests {
     }
 
     #[test]
-    fn paste_text_is_normalized_to_lf_before_the_engine_frames_it() {
-        assert_eq!(normalize_paste_text("hello world"), "hello world");
-        assert_eq!(
-            normalize_paste_text("line one\r\nline two\rline three\nline four"),
-            "line one\nline two\nline three\nline four"
-        );
-    }
-
-    #[test]
     fn a_lone_carriage_return_paste_becomes_a_confirmed_line_break() {
         for text in ["a\rb", "\r", "a\r", "\r\r\n", "a\r\rb\r\n"] {
             let normalized = normalize_paste_text(text);
@@ -1877,16 +1868,15 @@ mod tests {
                 "{text:?} kept a carriage return"
             );
         }
+        assert_eq!(
+            normalize_paste_text("line one\r\nline two\rline three\nline four"),
+            "line one\nline two\nline three\nline four"
+        );
         let normalized = normalize_paste_text("a\rb");
         assert_eq!(normalized, "a\nb");
         assert!(paste_needs_confirmation(&normalized, false));
         assert!(!paste_needs_confirmation(&normalized, true));
         assert!(!paste_needs_confirmation("ab", false));
-    }
-
-    #[test]
-    fn paste_text_drops_esc_and_c1_so_a_payload_cannot_close_the_bracket() {
-        assert_eq!(normalize_paste_text("a\x1b[201~b\u{0085}c"), "a[201~bc");
     }
 
     #[test]

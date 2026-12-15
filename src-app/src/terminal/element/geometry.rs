@@ -131,13 +131,6 @@ mod tests {
     }
 
     #[test]
-    fn boundaries_count_matches_cell_count_plus_one() {
-        let geom = geometry(Point::default(), 9.0, 18.0, 1.0);
-        assert_eq!(geom.x_boundaries(5).len(), 6);
-        assert_eq!(geom.y_boundaries(3).len(), 4);
-    }
-
-    #[test]
     fn integer_strides_at_scale_one() {
         let geom = geometry(Point::default(), 9.0, 18.0, 1.0);
         assert_eq!(

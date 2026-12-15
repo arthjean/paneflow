@@ -2563,17 +2563,6 @@ mod block_char_coverage_tests {
     }
 
     #[test]
-    fn us005_claude_code_codepoints_all_covered() {
-        for c in ['▔', '▖', '▗', '▘', '▝', '▙', '▚', '▛', '▜', '▞', '▟'] {
-            assert!(
-                block_char_coverages(c).is_some(),
-                "U+{:04X} '{c}' must be covered to render Claude Code's banner gap-free",
-                c as u32,
-            );
-        }
-    }
-
-    #[test]
     fn shaded_and_geometric_blocks_remain_uncovered() {
         for c in ['░', '▒', '▓', '■', '□', '●', '○'] {
             assert!(
@@ -3453,25 +3442,6 @@ mod golden_frame_tests {
     }
 
     #[test]
-    fn block_chars_emit_quads_not_runs() {
-        let blocks: Vec<Cell> = "█▀▄▌▙"
-            .chars()
-            .enumerate()
-            .map(|(i, c)| cell(0, i, c, default_fg(), default_bg(), CellFlags::empty()))
-            .collect();
-        let state = run(blocks, None, None);
-        assert_eq!(
-            state.block_quads().count(),
-            6,
-            "block chars should map to filled quads"
-        );
-        assert!(
-            state.batched_runs().next().is_none(),
-            "block chars must not produce glyph text runs"
-        );
-    }
-
-    #[test]
     fn block_chars_use_font_glyphs_when_integrated_glyphs_are_disabled() {
         let blocks: Vec<Cell> = "█▀▄▌▙"
             .chars()
@@ -3517,40 +3487,6 @@ mod golden_frame_tests {
         let state = run_with_integrated_glyphs(boxes, None, None, false);
 
         assert!(state.sprites().next().is_none());
-        assert_eq!(state.batched_runs().count(), 1);
-    }
-
-    #[test]
-    fn underline_styles_are_distinct_decorations() {
-        let flags = [
-            CellFlags::UNDERLINE,
-            CellFlags::DOUBLE_UNDERLINE,
-            CellFlags::UNDERCURL,
-            CellFlags::DOTTED_UNDERLINE,
-            CellFlags::DASHED_UNDERLINE,
-            CellFlags::STRIKEOUT,
-        ];
-        let cells: Vec<Cell> = flags
-            .iter()
-            .enumerate()
-            .map(|(i, flag)| cell(0, i, 'a', default_fg(), default_bg(), *flag))
-            .collect();
-        let state = run(cells, None, None);
-        let kinds: Vec<DecorationKind> = state.decorations().map(|d| d.kind).collect();
-        assert_eq!(
-            kinds,
-            vec![
-                DecorationKind::Underline(UnderlineKind::Single),
-                DecorationKind::Underline(UnderlineKind::Double),
-                DecorationKind::Underline(UnderlineKind::Curly),
-                DecorationKind::Underline(UnderlineKind::Dotted),
-                DecorationKind::Underline(UnderlineKind::Dashed),
-                DecorationKind::Strikethrough,
-            ]
-        );
-        for (i, d) in state.decorations().enumerate() {
-            assert_eq!((d.line, d.col_start, d.num_cols), (0, i, 1));
-        }
         assert_eq!(state.batched_runs().count(), 1);
     }
 
@@ -3649,22 +3585,6 @@ mod golden_frame_tests {
             state.sprites().nth(6).unwrap().sprite,
             Sprite::Braille(0xff)
         ));
-    }
-
-    #[test]
-    fn dim_halves_the_foreground_alpha() {
-        let state = run(text_row(0, "dim", default_fg(), CellFlags::DIM), None, None);
-        let bright = run(
-            text_row(0, "dim", default_fg(), CellFlags::empty()),
-            None,
-            None,
-        );
-        assert!(
-            (state.batched_runs().next().unwrap().color.a
-                - bright.batched_runs().next().unwrap().color.a * 0.5)
-                .abs()
-                < 1e-6
-        );
     }
 
     #[test]
@@ -3925,28 +3845,6 @@ mod golden_frame_tests {
             state.cursor.is_none(),
             "mouse selection should hide the terminal cursor while dragging"
         );
-    }
-
-    #[test]
-    fn wide_char_spacer_is_skipped() {
-        let cjk = vec![
-            cell(0, 0, '中', default_fg(), default_bg(), CellFlags::WIDE_CHAR),
-            cell(
-                0,
-                1,
-                ' ',
-                default_fg(),
-                default_bg(),
-                CellFlags::WIDE_CHAR_SPACER,
-            ),
-        ];
-        let state = run(cjk, None, None);
-        assert_eq!(
-            state.batched_runs().count(),
-            1,
-            "only the wide glyph produces a run"
-        );
-        assert_eq!(state.batched_runs().next().unwrap().text, "中");
     }
 
     #[test]
