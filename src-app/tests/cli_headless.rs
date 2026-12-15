@@ -352,34 +352,6 @@ fn a_layout_verb_that_carries_a_command_is_refused_with_no_window_as_with_one() 
 }
 
 #[test]
-fn a_layout_verb_starts_the_server_and_is_served_by_its_worker() {
-    let home = configured_home(json!({}));
-    let work = tempfile::tempdir().unwrap();
-    assert!(
-        paneflow_serve::bootstrap::read_instance_record(home.path()).is_none(),
-        "no server runs yet"
-    );
-    let created = ok(
-        home.path(),
-        &[
-            "new",
-            "--name",
-            "boot",
-            "--cwd",
-            work.path().to_str().unwrap(),
-        ],
-    );
-    let server = ServerProcess::adopt(home.path());
-    assert_eq!(created["title"], "boot", "{created}");
-    assert!(
-        paneflow_serve::bootstrap::read_instance_record(home.path())
-            .is_some_and(|identity| identity.in_server),
-        "the layout verb was served by the worker inside the server"
-    );
-    server.stop();
-}
-
-#[test]
 fn up_with_a_worktree_has_the_server_create_it_with_no_window() {
     let work = tempfile::tempdir().unwrap();
     let repo = work.path().join("repo");

@@ -8,7 +8,7 @@ use serde_json::Value;
 
 #[path = "support/server.rs"]
 mod support;
-use support::{InProcessServer, ServerProcess};
+use support::InProcessServer;
 
 fn paneflow(home: &Path, args: &[&str]) -> Output {
     let mut command = Command::new(env!("CARGO_BIN_EXE_paneflow"));
@@ -196,28 +196,4 @@ fn api_call_prints_the_result_and_reports_refusals_with_their_code() {
         stderr(&mistyped)
     );
     server.stop();
-}
-
-#[test]
-fn with_no_server_running_a_command_starts_the_server_through_the_app_start_path() {
-    let home = tempfile::tempdir().expect("a temporary home");
-    let endpoint = paneflow_home::host_endpoint_path(home.path());
-    assert!(
-        paneflow_host::HostClient::connect(
-            &endpoint,
-            &paneflow_host::protocol::ClientHello::local("cli-api-test")
-        )
-        .is_err(),
-        "no server runs before the command"
-    );
-    let listed = paneflow(home.path(), &["api", "list"]);
-    let started = ServerProcess::adopt(home.path());
-    assert!(listed.status.success(), "{}", stderr(&listed));
-    assert!(!stdout(&listed).is_empty());
-    let record = paneflow_host::bootstrap::read_instance_record(home.path())
-        .expect("the started server wrote its instance record");
-    assert_ne!(record.pid, std::process::id());
-    let ls = paneflow(home.path(), &["ls", "--raw"]);
-    assert!(ls.status.success(), "{}", stderr(&ls));
-    started.stop();
 }

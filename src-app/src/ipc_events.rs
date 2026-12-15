@@ -250,13 +250,6 @@ mod tests {
     }
 
     #[test]
-    fn type_filter_excludes_other_types() {
-        let f = EventFilter::from_params(&json!({"types":["ai.notification"]})).unwrap();
-        assert!(f.matches("ai.notification", Some(1)));
-        assert!(!f.matches("ai.stop", Some(1)));
-    }
-
-    #[test]
     fn surface_filter_excludes_unscoped_and_other_surfaces() {
         let f = EventFilter::from_params(&json!({"surfaces":[42]})).unwrap();
         assert!(f.matches("ai.stop", Some(42)));

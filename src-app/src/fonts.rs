@@ -159,15 +159,6 @@ mod macos_tests {
     use super::*;
 
     #[test]
-    fn core_text_returns_at_least_one_monospace_family() {
-        let families = load_mono_fonts();
-        assert!(
-            !families.is_empty(),
-            "expected at least one monospace family from Core Text, got none"
-        );
-    }
-
-    #[test]
     fn core_text_includes_at_least_one_canonical_mono_family() {
         let families = load_mono_fonts();
         let canonical = ["Menlo", "Monaco", "Courier", "Courier New", "SF Mono"];

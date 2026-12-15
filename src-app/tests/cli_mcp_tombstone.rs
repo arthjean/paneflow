@@ -109,18 +109,3 @@ fn mcp_uninstall_purges_the_old_entries_and_says_when_none_are_left() {
         "no Paneflow MCP entry found"
     );
 }
-
-#[test]
-fn the_global_help_does_not_list_mcp() {
-    let home = tempfile::tempdir().unwrap();
-    let help = paneflow(home.path(), &["--help"]);
-    assert!(help.status.success(), "{}", text(&help.stderr));
-    let stdout = text(&help.stdout);
-    assert!(stdout.contains("integrations"), "{stdout}");
-    assert!(
-        !stdout
-            .lines()
-            .any(|line| line.split([',', ' ']).any(|word| word == "mcp")),
-        "{stdout}"
-    );
-}

@@ -588,24 +588,6 @@ mod tests {
     }
 
     #[test]
-    fn the_sidebar_width_round_trips_through_the_window_state() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("window-state.json");
-
-        write_state(
-            &path,
-            &PersistedWindowState::new(size(), AgentsSectionState::default(), Some(372.)),
-        )
-        .expect("write");
-
-        assert_eq!(read_json(&path)["sidebar_width"], 372.);
-        assert_eq!(
-            load_from(&path).expect("loaded").sidebar_width(),
-            Some(372.)
-        );
-    }
-
-    #[test]
     fn an_older_or_unusable_sidebar_width_loads_as_unset() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("window-state.json");

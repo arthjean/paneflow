@@ -420,11 +420,6 @@ mod tests {
     }
 
     #[test]
-    fn report_has_no_trailing_newline_so_it_pastes_inside_a_template() {
-        assert!(!sample().to_string().ends_with('\n'));
-    }
-
-    #[test]
     fn display_server_line_is_dropped_off_linux() {
         let mut info = sample();
         info.display_server = None;

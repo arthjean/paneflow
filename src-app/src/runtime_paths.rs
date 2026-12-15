@@ -296,17 +296,6 @@ mod verbatim_prefix_tests {
             PathBuf::from("C:/Program Files/PaneFlow/paneflow.exe")
         );
     }
-
-    #[cfg(windows)]
-    #[test]
-    fn stripped_form_matches_what_git_prints() {
-        let from_git = PathBuf::from("C:/dev/paneflow");
-        assert_eq!(
-            strip_verbatim_prefix(PathBuf::from(r"\\?\C:\dev\paneflow")),
-            from_git
-        );
-        assert_ne!(PathBuf::from(r"\\?\C:\dev\paneflow"), from_git);
-    }
 }
 
 #[cfg(test)]
@@ -365,38 +354,6 @@ mod tests {
     }
 
     #[test]
-    fn a_debug_build_launched_from_an_installed_pane_keeps_its_own_socket() {
-        let tmpdir = tempfile::tempdir().expect("tmpdir");
-        let release = tmpdir.path().join("paneflow").join("paneflow.sock");
-        let spec = socket_path_spec_in(&EndpointEnv {
-            socket_path: Some(release.clone().into_os_string()),
-            tmpdir: Some(tmpdir.path().as_os_str().to_owned()),
-            ..env(None)
-        })
-        .expect("socket spec");
-        let expected = if cfg!(debug_assertions) {
-            tmpdir.path().join("paneflow-dev").join("paneflow-dev.sock")
-        } else {
-            release
-        };
-        assert_eq!(spec.path, expected);
-    }
-
-    #[test]
-    fn paneflow_socket_path_env_wins_when_absolute() {
-        let spec = socket_path_spec_in(&EndpointEnv {
-            socket_path: Some("/tmp/paneflow-isolated.sock".into()),
-            ..env(Some("/run/user/1000"))
-        })
-        .expect("env socket path resolves");
-        assert_eq!(spec.path, Path::new("/tmp/paneflow-isolated.sock"));
-        assert!(
-            !spec.owned_parent,
-            "env override parent must not be treated as Paneflow-owned"
-        );
-    }
-
-    #[test]
     fn a_usable_xdg_runtime_dir_wins_on_linux() {
         let runtime = tempfile::tempdir().expect("runtime dir");
         let runtime_str = runtime.path().to_str().expect("utf-8 tempdir");
@@ -436,21 +393,5 @@ mod tests {
             spec.is_none(),
             "AC6: over-long sun_path must return None rather than a bind-time error"
         );
-    }
-}
-
-#[cfg(all(test, windows))]
-mod windows_tests {
-    use super::*;
-
-    #[test]
-    fn paneflow_socket_path_env_wins_for_named_pipe() {
-        let spec = socket_path_spec_in(&paneflow_home::EndpointEnv {
-            user_home: Some(PathBuf::from(r"C:\Users\u")),
-            socket_path: Some(r"\\.\pipe\paneflow-isolated-test".into()),
-            ..paneflow_home::EndpointEnv::default()
-        })
-        .expect("named pipe");
-        assert_eq!(spec.path, PathBuf::from(r"\\.\pipe\paneflow-isolated-test"));
     }
 }

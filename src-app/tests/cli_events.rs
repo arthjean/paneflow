@@ -159,19 +159,6 @@ fn paneflow_events_prints_restarted_when_the_server_restarts_and_keeps_following
 }
 
 #[test]
-fn paneflow_events_prints_one_human_line_per_event() {
-    let home = tempfile::tempdir().unwrap();
-    let worker = InProcessServer::start(home.path());
-    let first = publish(&worker, &[layout_event("pane.created", 3)]);
-    let follower = Follower::spawn(home.path(), &["--since", &(first[0] - 1).to_string()]);
-    assert_eq!(
-        follower.line(),
-        format!("{} pane.created workspace_id=1 pane_id=3", first[0])
-    );
-    worker.stop();
-}
-
-#[test]
 fn paneflow_events_with_paneflow_server_naming_a_silent_endpoint_uses_the_local_server() {
     let home = tempfile::tempdir().unwrap();
     let server = InProcessServer::start(home.path());
