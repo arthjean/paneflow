@@ -35,7 +35,7 @@ A red, skipped, or unverified row is an open row. Keep the run going until the c
 
 Keep the run's state in `tasks/release/vX.Y.Z/` (local, gitignored): `state.md` is a checklist of the steps below plus the facts as they land (previous tag, release commit SHA, run IDs and URLs, asset count, site commit, deployment URL); `notes.md` is the release notes. Tick each item as its criterion holds. The ledger survives context compaction and a second session: on start, if `state.md` exists, resume from the first unticked item after re-verifying the last ticked one against live state.
 
-Commands live in [the runbook](../../../docs/release/runbook.md), Steps 1 to 6. `AGENTS.md` owns the gates and their exact flags. When the runbook and a live workflow disagree, trust the workflow, and name the discrepancy in the report.
+Commands live in [the runbook](references/runbook.md), Steps 1 to 6. `AGENTS.md` owns the gates and their exact flags. When the runbook and a live workflow disagree, trust the workflow, and name the discrepancy in the report.
 
 ## Steps
 

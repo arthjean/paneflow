@@ -23,6 +23,6 @@ else
         exit 1
     fi
     echo "::warning title=macOS signing skipped::Signing secrets unavailable on ${GITHUB_REF}: building unsigned dry-run artifacts"
-    echo "::warning title=macOS signing skipped::One or more APPLE_* secrets are missing - emitting an UNSIGNED .app. See docs/release/macos-signing.md."
+    echo "::warning title=macOS signing skipped::One or more APPLE_* secrets are missing - emitting an UNSIGNED .app. See .claude/skills/release/references/macos-signing.md."
     echo "signing_available=false" >> "$GITHUB_OUTPUT"
 fi

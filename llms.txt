@@ -32,9 +32,9 @@
 
 ## Release And Trust
 
-- [Linux signing](docs/release/linux-signing.md)
-- [macOS signing](docs/release/macos-signing.md)
-- [Windows signing](docs/release/windows-signing.md)
+- [Linux signing](.claude/skills/release/references/linux-signing.md)
+- [macOS signing](.claude/skills/release/references/macos-signing.md)
+- [Windows signing](.claude/skills/release/references/windows-signing.md)
 
 ## Agent Safety Notes
 

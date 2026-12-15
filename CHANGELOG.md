@@ -1586,7 +1586,7 @@ below is what 0.15.0 was meant to ship.
   Java classes and methods by their specific roles, and Ruby parameters
   and possible implicit method calls by their later query patterns; HTML
   has no priority changes on the corpus. The
-  [audit notes](src-app/src/diff/fixtures/README.md) explain these decisions.
+  [audit notes](.agents/skills/maintainer/references/syntax-priority.md) explain these decisions.
 - Vendored queries have a pinned source manifest, hashes and cross-platform
   sync checks. C++ uses Zed's grammar revision, including module syntax;
   JavaScript keeps the existing TSX parser. Markdown fenced-code injections

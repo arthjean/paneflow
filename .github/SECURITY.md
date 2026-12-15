@@ -41,4 +41,4 @@ Areas most relevant to Paneflow's threat model:
   privileged surface (for example OS notifications).
 
 Verifying release artifact signatures is documented per platform in
-[`docs/release/`](../docs/release).
+[the signing references](../.claude/skills/release/references/).

@@ -13,7 +13,7 @@ tag="$1"
 if output="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" --jq '"\(.draft) \(.immutable) \(.html_url)"' 2>&1)"; then
   read -r draft immutable url <<<"$output"
   if [ "$draft" != "true" ]; then
-    echo "::error::Release $tag is already published ($url, immutable: $immutable). A re-run never replaces published assets: cut a patch version instead (docs/release/runbook.md)."
+    echo "::error::Release $tag is already published ($url, immutable: $immutable). A re-run never replaces published assets: cut a patch version instead (.claude/skills/release/references/runbook.md)."
     exit 1
   fi
   echo "release $tag exists as a draft; this run replaces its assets before publishing"

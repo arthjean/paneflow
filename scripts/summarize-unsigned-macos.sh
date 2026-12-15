@@ -21,5 +21,5 @@ GITHUB_STEP_SUMMARY="${GITHUB_STEP_SUMMARY:-/dev/stdout}"
     echo "\`APPLE_DEVELOPER_CERT_PASSWORD\`, \`APPLE_ID\`,"
     echo "\`APPLE_APP_SPECIFIC_PASSWORD\`, \`APPLE_TEAM_ID\`."
     echo
-    echo "Onboarding runbook: \`docs/release/macos-signing.md\`."
+    echo "Onboarding runbook: \`.claude/skills/release/references/macos-signing.md\`."
 } >> "$GITHUB_STEP_SUMMARY"

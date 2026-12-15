@@ -19,6 +19,6 @@ if [ -n "${AZURE_TENANT_ID:+set}" ] \
     echo "signing_available=true" >> "$GITHUB_OUTPUT"
 else
     echo "::warning title=Windows signing skipped::Signing secrets unavailable on ${GITHUB_REF}: building unsigned dry-run artifacts"
-    echo "::warning title=Windows MSI packaging skipped::One or more AZURE_* secrets are missing - skipping Preflight WiX / Install cargo-wix / Produce MSI / Sign / Verify / Stage. Build/test/clippy still run for cross-platform validation. See docs/release/windows-signing.md to enable."
+    echo "::warning title=Windows MSI packaging skipped::One or more AZURE_* secrets are missing - skipping Preflight WiX / Install cargo-wix / Produce MSI / Sign / Verify / Stage. Build/test/clippy still run for cross-platform validation. See .claude/skills/release/references/windows-signing.md to enable."
     echo "signing_available=false" >> "$GITHUB_OUTPUT"
 fi
