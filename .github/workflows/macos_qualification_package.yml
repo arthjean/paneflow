@@ -83,8 +83,8 @@ jobs:
 
       - name: Build the candidate release binaries and the harness
         run: |
-          cargo test --release --locked --target "$TARGET" -p paneflow-host --test persistent_baseline --no-run --message-format=json >"$RUNNER_TEMP/harness-build.json"
-          cargo build --release --locked --target "$TARGET" -p paneflow-app -p paneflow-host
+          cargo test --release --locked --target "$TARGET" -p paneflow-server --test persistent_baseline --no-run --message-format=json >"$RUNNER_TEMP/harness-build.json"
+          cargo build --release --locked --target "$TARGET" -p paneflow-app -p paneflow-server
           harness=$(jq -r 'select(.reason == "compiler-artifact" and .target.name == "persistent_baseline" and .executable != null) | .executable' "$RUNNER_TEMP/harness-build.json" | tail -n 1)
           test -x "$harness"
           echo "HARNESS=$harness" >>"$GITHUB_ENV"
@@ -117,13 +117,17 @@ jobs:
           CARGO_PROFILE_RELEASE_STRIP: none
           CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO: packed
         run: |
-          CARGO_TARGET_DIR="$RUNNER_TEMP/target-profiling-candidate" cargo build --release --locked --target "$TARGET" -p paneflow-host
+          CARGO_TARGET_DIR="$RUNNER_TEMP/target-profiling-candidate" cargo build --release --locked --target "$TARGET" -p paneflow-server
           if [ "$PROFILE_RESTORE" = "true" ]; then
             CARGO_TARGET_DIR="$RUNNER_TEMP/target-profiling-candidate" cargo build --release --locked --target "$TARGET" -p paneflow-app
           fi
           git worktree add --detach "$RUNNER_TEMP/baseline-src" "$BASELINE"
           (cd "$RUNNER_TEMP/baseline-src" && bash scripts/fetch-libghostty.sh --target "$TARGET")
-          (cd "$RUNNER_TEMP/baseline-src" && CARGO_TARGET_DIR="$RUNNER_TEMP/target-profiling-baseline" cargo build --release --locked --target "$TARGET" -p paneflow-host)
+          baseline_host_package=paneflow-host
+          if [ -f "$RUNNER_TEMP/baseline-src/crates/paneflow-server/Cargo.toml" ]; then
+            baseline_host_package=paneflow-server
+          fi
+          (cd "$RUNNER_TEMP/baseline-src" && CARGO_TARGET_DIR="$RUNNER_TEMP/target-profiling-baseline" cargo build --release --locked --target "$TARGET" -p "$baseline_host_package")
           for side in candidate baseline; do
             out="$RUNNER_TEMP/target-profiling-$side/$TARGET/release"
             mkdir -p "$PACKAGE/profiling/$side"
