@@ -17,21 +17,30 @@ commit the regenerated outputs under `assets/icons/`, `assets/PaneFlow.icns`,
 | `paneflow-icon-1024-simplified.png` | no | Portable artwork for sizes <= 128, used wherever the portable master is: the runtime icon is its 128 px render. |
 | `paneflow-icon-template-1024.png` | no | macOS menubar Template image. Pure black silhouette on alpha, no chrome, no fill. AppKit applies the system tint at runtime. |
 
-## The mouse icon
+## The Apricot mark and the mouse icon
 
-Every platform installs the same mark: a mouse head with a small left ear, a
-large right ear and a hollow eye, in soft 3D, painted with one concentric
-gradient lit peach at the top right of the large ear and cooling through
-coral, pink and lavender to periwinkle at the snout (the "Lavande pêche"
-palette, taken from the sky of the paneflow.dev hero). It is a raster
-illustration with no vector source. Its 1254 px original was cropped to the
-mark, its alpha raised so the body is fully opaque (the render left it at
-253), and centered on a transparent square.
+The app shows the Apricot mark: two panes joined by one flowing stroke,
+painted with a mesh gradient lit orange at the top right and cooling through
+coral, pink and lavender to sky blue at the bottom left. It is a raster
+illustration with no vector source. Its 1254 px original on white was
+scaled so the mark spans 1020 px, cut from the white by a threshold mask
+eroded inside the anti-aliased edge and feathered by 1.4 px, and centered on
+a transparent square. It is the portable master, so it reaches the runtime
+icon (`paneflow.png`: the README header, the welcome screen, the system
+information dialog and Windows notifications), and the two title bar
+glyphs below are rendered from it.
+
+The installed icons still carry the previous mark until each platform gets
+its own Apricot master: a mouse head with a small left ear, a large right
+ear and a hollow eye, in soft 3D, painted with one concentric gradient lit
+peach at the top right of the large ear and cooling through coral, pink and
+lavender to periwinkle at the snout (the "Lavande pêche" palette, taken from
+the sky of the paneflow.dev hero).
 
 | Master | Content |
 |---|---|
-| `paneflow-icon-1024.png` | The mark full-bleed (1020 px of 1024). The script insets it to 83.33% for the runtime icon. |
-| `paneflow-icon-linux-1024.png` | The same file. The script applies the 87.5% keyline: GNOME draws free-form app icons, so the mark carries no plate. |
+| `paneflow-icon-1024.png` | The Apricot mark full-bleed (1020 px of 1024). The script insets it to 83.33% for the runtime icon. With the three platform masters present, it reaches nothing else. |
+| `paneflow-icon-linux-1024.png` | The mouse full-bleed (1020 px of 1024). The script applies the 87.5% keyline: GNOME draws free-form app icons, so the mark carries no plate. |
 | `paneflow-icon-windows-1024.png` | The mark spanning 87% of a transparent canvas, emitted with no inset. A Windows app icon carries no plate. |
 | `paneflow-icon-macos-1024.png` | The mark at 74% on an opaque white tile that fades to `#f3eefc` at the bottom. macOS draws every app icon on a plate, and the ICNS cuts the tile with its rounded mask. |
 
@@ -39,12 +48,14 @@ No master has a simplified twin: the mark has no fine detail, and its eye
 still reads at 16 px.
 
 The About dialog draws the mark from
-`src-app/assets/icons/paneflow-app-icon-large.svg`, a 256 px render inset to
-80% for its 80 px box, wrapped as a base64 `<image>` that resvg decodes. The
-title bar does not: its 16 px glyph, `src-app/assets/icons/paneflow-app-icon.svg`,
-is the tileless glass mark `paneflow-windows-glass-mesh-graphite-prism.svg`
-from the private `pf-icons-library` repository, copied as is, on every
-platform.
+`src-app/assets/icons/paneflow-app-icon-large.svg`, a 256 px render of the
+portable master inset to 80% for its 80 px box, wrapped as a base64
+`<image>` that resvg decodes. The title bar's 16 px glyph,
+`src-app/assets/icons/paneflow-app-icon.svg`, wraps a 96 px render of the
+same master with no inset, so the mark fills its glyph square at up to 6x
+display scale. Both are the ImageMagick resize of `scripts/build-icons.sh`
+(Lanczos, then centered on a transparent square); `build-icons.sh` does not
+write them, so render them again whenever the portable master changes.
 
 ## Glass vector sources
 
