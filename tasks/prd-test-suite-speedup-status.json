@@ -17,10 +17,10 @@
     {
       "id": "EP-002",
       "title": "Tests and code that prove nothing are gone",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "stories_total": 12,
-      "stories_done": 0
+      "stories_done": 12
     },
     {
       "id": "EP-003",
@@ -134,145 +134,145 @@
       "id": "US-007",
       "title": "host, server and API crates: duplicate tests",
       "epic": "EP-002",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-15",
+      "completed_at": "2026-12-15",
+      "reviewed_at": "2026-12-15"
     },
     {
       "id": "US-008",
       "title": "host, server and API crates: vacuous tests and dead code",
       "epic": "EP-002",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-15",
+      "completed_at": "2026-12-15",
+      "reviewed_at": "2026-12-15"
     },
     {
       "id": "US-009",
       "title": "infrastructure and agent crates: vacuous tests",
       "epic": "EP-002",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-15",
+      "completed_at": "2026-12-15",
+      "reviewed_at": "2026-12-15"
     },
     {
       "id": "US-010",
       "title": "infrastructure and agent crates: duplicate tests, first half",
       "epic": "EP-002",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-15",
+      "completed_at": "2026-12-15",
+      "reviewed_at": "2026-12-15"
     },
     {
       "id": "US-011",
       "title": "infrastructure and agent crates: duplicate tests, second half",
       "epic": "EP-002",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [
         "US-010"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-15",
+      "completed_at": "2026-12-15",
+      "reviewed_at": "2026-12-15"
     },
     {
       "id": "US-012",
       "title": "infrastructure and engine crates: dead code and test-only copies",
       "epic": "EP-002",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-15",
+      "completed_at": "2026-12-15",
+      "reviewed_at": "2026-12-15"
     },
     {
       "id": "US-013",
       "title": "terminal, diff and editor modules of src-app",
       "epic": "EP-002",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-15",
+      "completed_at": "2026-12-15",
+      "reviewed_at": "2026-12-15"
     },
     {
       "id": "US-014",
       "title": "app and UI modules of src-app: vacuous tests and dead code",
       "epic": "EP-002",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-15",
+      "completed_at": "2026-12-15",
+      "reviewed_at": "2026-12-15"
     },
     {
       "id": "US-015",
       "title": "app and UI modules of src-app: duplicates and test-only copies",
       "epic": "EP-002",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [
         "US-013"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-15",
+      "completed_at": "2026-12-15",
+      "reviewed_at": "2026-12-15"
     },
     {
       "id": "US-016",
       "title": "CLI, update, IPC and the rest of src-app: vacuous tests and dead code",
       "epic": "EP-002",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [
         "US-002",
         "US-003",
         "US-009"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-15",
+      "completed_at": "2026-12-15",
+      "reviewed_at": "2026-12-15"
     },
     {
       "id": "US-017",
       "title": "CLI, update, IPC and the rest of src-app: duplicate tests, first half",
       "epic": "EP-002",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [
         "US-011"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-15",
+      "completed_at": "2026-12-15",
+      "reviewed_at": "2026-12-15"
     },
     {
       "id": "US-018",
       "title": "CLI, update, IPC and the rest of src-app: duplicate tests, second half",
       "epic": "EP-002",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [
         "US-017"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-15",
+      "completed_at": "2026-12-15",
+      "reviewed_at": "2026-12-15"
     },
     {
       "id": "US-019",

@@ -10,6 +10,10 @@
 | 1.2 | 2026-12-15 | Arthur Jean | EP-001 review on Windows (uncommitted tree on `49c1e92a`). US-001, US-002 and US-003 are `DONE`; US-004, US-005 and US-006 stay `IN_REVIEW`, each on its one criterion only CI on a pushed commit proves (the macOS qualification dispatch, the `Performance gates` run, the `perf-ab.yml` dispatch with an empty base). Entry points checked: `paneflow flow run` reaches `flow_cmd::run` through `cli::dispatch` with `server::Server`, whose `try_call` maps `unreachable` and `disconnected` to `Unreachable` and every other refusal to `Failed`; the sidebar scan reaches `vibe_sessions::read_sessions_for_cwd_with_omitted` through `agent_sessions.rs:401`. Red runs reproduced by the reviewer: with the old prefix parse put back in `request_refusal`, the split and send tests fail (`instance unreachable: the layout op split was refused: pane_limit (refused)`); without `listing.rejected` in the Vibe count, the note test fails (`left: None`). Gates: `cargo fmt --check`, workspace clippy, `check-source-hygiene.sh`, `check-test-wallclock.sh`, `check-workflows.sh` and zizmor pass; nextest passes the 48 flow, sidebar and Vibe tests of `paneflow-app` and the 57 non-ignored tests of `paneflow-server --test persistent_baseline`; `cargo test -p paneflow-host --test persistent_baseline --no-run` fails with "no test target named `persistent_baseline`". Outside this epic: `release-linux.yml`, `release-macos.yml`, `release-windows.yml`, `run_tests.yml` (macOS smoke build) and `libghostty-linux.yml` still build `-p paneflow-host`, which declares no binary since `e5613f9a`, while the bundle scripts expect `target/.../paneflow-host` from `paneflow-server`. |
 | 1.3 | 2026-12-15 | Arthur Jean | Arthur's decision: no criterion of this PRD is proven by CI while the client/server rework of `tasks/prd-rex-client-server.md` is in progress, because CI does not reflect the real state of the code until it ends. EP-001 is `DONE` on local proof: US-004's dispatch criterion is dropped, US-005's gates run after the fix and US-006's "base is measured" are reworded to their local proof (see each criterion). What the pushed commit `e28d11e1` showed anyway: perf-ab run 49558764290 built the `v0.20.0` base from `paneflow-host`, then its active scenario stopped with `the detached host starts: ExitedEarly` (exit 2), because the head harness starts the host with `--maintain-integrations` (`paneflow-host/src/bootstrap.rs`, added by `e5613f9a`), which a host older than that commit refuses; an A/B against any base before `e5613f9a` cannot measure until the harness starts an older host without it. Its instruction-count regression is in the editor benchmarks (`editor::open_300kb_highlighted` +305 %), outside this epic. run_tests 49558737984 failed `ipc_endpoint_fallback::a_root_owned_xdg_runtime_dir_keeps_ipc_reachable_from_an_external_terminal` on both Linux legs and the `paneflow-ai-hook` size cap (387,008 B against 384,000 B), both already failing identically on `49c1e92a` (run 49553988372). |
 | 1.4 | 2026-12-15 | Arthur Jean | Following 1.3, every CI-based proof of EP-002 to EP-007 becomes a local measurement (Arthur's choice): the Goals compare a full local run on the Windows host and in WSL against a local baseline taken before EP-002, since the CI numbers of run 49131109087 are not comparable with a local machine; the Definitions of Done of EP-003, EP-004 and EP-005 and the criteria of US-019, US-028/029, US-030, US-032, US-040 and US-051 name local runs (see the Constraint "No proof on CI"). EP-002's removed-test seconds come from `durations.tsv`. US-052's nightly workflow stays a deliverable as written; only its proof is local. |
+| 1.5 | 2026-12-15 | Arthur Jean | EP-002 implemented in the working tree, uncommitted. **Local baseline** (Goal row 1), at `c32177ab` before the epic's first change, `cargo nextest run --workspace --locked --profile ci -j 4` below normal priority: Windows host 7,053 tests run, 1,578.4 s summed, longest 98.1 s (`git_command_tests::agent_commits_never_hit_index_lock_while_probes_run`), 25 tests over 10 s and 11 over 20 s, one failure that predates the epic (`ui_primitives::view_cache::tests::production_code_caches_views_only_through_view_cache` names `redraw_guard.rs:111`); WSL Linux (clean clone) 7,371 tests run, 1,793.6 s summed, of which 620 s are two `paneflow-launch::resume_handoff` tests killed at the 310 s timeout, longest otherwise 62.3 s (`data_streams::a_ticket_and_a_token_past_sixty_seconds_are_unknown`), 17 over 10 s and 11 over 20 s, 7 failing tests that predate the epic (`resume_handoff` x2, `program_resume` x2, `an_elevated_host_gives_a_pane_no_token_unless_accept_elevated_is_set`, `ipc_endpoint_fallback::a_root_owned_xdg_runtime_dir_keeps_ipc_reachable_from_an_external_terminal`, and `validates_the_reviewed_macos_bundle_as_one_unit`, which needs the macOS archive the clone lacks). `cargo nextest list --workspace` in WSL: 7,365 tests at `042d16d6`, 7,371 at `c32177ab`. **Rows**, per story as applied / kept / stale, with the removed tests' seconds in `durations.tsv` (Linux, Windows): US-007 DUPLICATE 28/0/0, 24 tests removed, 37.4 s, 8.8 s. US-008 VACUOUS 10/1/0 (HS010 kept: the host dispatch is a `match` with no list to derive from and an undescribed method skips authorization, so the hand list is the only guard; HS001 counted applied by US-005), DEAD-CODE 4/0/0, TEST-ONLY-COPY 1/0/0, 11 tests, 0.8 s, 0.8 s; HS003 to HS005 make the helper-subprocess tests `#[ignore]` and spawn them with `--ignored`; HS006 adds the work counter `core_snapshot_fetches` to the worker so the push test asserts that no full snapshot is fetched. US-009 VACUOUS 25/1/0 (IC006 kept: a `cfg(unix)` backlog test whose behavior differs between Linux and macOS, not runnable on the Windows host), 18 tests, 0.2 s, 0.6 s; IC011 moves the platform check into the injected detection so the test bites on Windows; IC014 now asserts no `.{name}.{pid}.{seq}.tmp` file remains and fails when the rename is replaced by a copy. US-010 DUPLICATE 22/0/0 (IC044 applied with US-008's files; IC028 rewritten as an end-to-end loud-stderr run), 24 tests, 3.8 s, 39.4 s. US-011 DUPLICATE 22/0/0, 28 tests, 0.6 s, 2.1 s; IC069 makes OpenCode timestamps reuse `agent_sessions::unix_millis_to_iso8601`, so they keep their milliseconds. US-012 DEAD-CODE 7/0/0, TEST-ONLY-COPY 2/1/0 (IC080 kept: routing the 13 word-oracle fixtures through `compare_and_split` changes what each checks and needs a per-fixture review), 23 tests, 0.1 s, 0.3 s; D10 applied. US-013 VACUOUS 13/0/0, DUPLICATE 15/0/0, TEST-ONLY-COPY outside the PTY runtime table 1 applied (TD-050), TD-048 and TD-049 left to EP-005, 58 tests, 5.7 s, 9.0 s; TD-050 keeps `GhosttySession::extract_scrollback`, still called by three `attached_runtime.rs` tests, and the empty-terminal case moves to `display_terminal.rs`. US-014 VACUOUS 24/2/0 (AU-008 kept: it drives the shipped `resolved_event_surface_id`; AU-015 kept: its order assertion is the only check of the full group order its name states), DEAD-CODE 1/0/0, 14 tests, 0.2 s, 0.5 s; `ThemePalette::from_theme` removed, its 54 test callers use `with_generation`. US-015 DUPLICATE 30/1/0 (AU-029 and AU-032 moved into `paneflow-ipc-client`; AU-040 kept: the only test that removes a file then relists its folder; AU-056 and AU-057 applied by US-013), TEST-ONLY-COPY 6/0/0, 45 tests, 1.3 s, 2.3 s; AU-062 adds three layout pins in `app/layout_pins/settings_writes.rs` that drive the shipped settings writers. US-016 VACUOUS 29/1/0 (CR-04 kept: `reject_legacy_error` runs in every control command and these four tests are its only proof; CR-02 and CR-03 counted applied by US-002, CR-16 to CR-26 and CR-31 applied by US-009 on the same tests), DEAD-CODE applied by US-003, TEST-ONLY-COPY 3/0/0, 23 tests, 0.3 s, 0.6 s. US-017 DUPLICATE 22/0/0, 42 tests, 0.4 s, 1.0 s. US-018 DUPLICATE 22/0/0 (CR-57 and CR-59 to CR-68 applied by US-010 and US-011, CR-58 by US-008; inside CR-75 `cli_do.rs::with_no_server_running_a_script_method_starts_the_server_and_returns_its_result` stays, the only proof that a script starts the server), 15 tests, 1.2 s, 0.4 s. No row was stale. In all, 325 tests removed. **Pub items found with only test callers, recorded and kept** (US-012): `IdSource::is_leased`, `IdSource::await_lease`, `IdSource::release_lease` (`paneflow-layout/src/ids.rs`). |
+| 1.6 | 2026-12-15 | Arthur Jean | EP-002 validation, at `IN_REVIEW`. Beyond the rows: AGENTS.md loses its `cargo test -p paneflow-app --test flex_nchild` line (the file is gone, CR-79); `src-app/tests/mcp_bridge_is_gone.rs` drops `crates/paneflow-serve/src/integrations.rs` from its allowlist (HS008 removed its only bridge line) and lowers the `build_support.rs` budget from 6 to 3; `display_terminal.rs` asserts that an empty terminal extracts no scrollback, the case TD-050's removed test held. The two sidebar pins `pin_rounded_panes_rise_into_the_title_row_beside_the_window_controls_card` and `pin_dock_tabs_wear_their_surface_badge` now set reduce motion themselves: at `c32177ab` the first fails when run alone (3 of 3 in WSL) and passed in the pin runner only because `create_close`'s reduce-motion pin leaves `reduce_motion: true` in the shared pin home's config, so they never measured a pane in motion (`pane_motion.rs` animates on `Instant::now()`); US-015's new `settings_writes` pins rewrite and remove that config and exposed it. After the fix both pass alone and in the runner on Windows and in WSL (3 of 3). **Runs after the epic** (same command as the baseline): Windows 6,775 tests, 1,452.2 s summed (baseline 1,578.4 s), longest 98.3 s, 23 over 10 s; it failed the MCP guard and the pin runner, both fixed above and rerun green, and the `view_cache` guard that predates the epic. WSL (clean clone of `c32177ab` plus the epic's diff) 7,069 tests, 1,668.9 s summed (baseline 1,793.6 s); clippy `--workspace --all-targets -D warnings` clean; failures: the 7 that predate the epic and the pin runner, fixed above. `cargo nextest list --workspace` in WSL counts 7,069 tests, 296 fewer than the 7,365 at `042d16d6`. Windows clippy `--workspace --all-targets -D warnings`, `cargo fmt --check`, `check-source-hygiene.sh`, `check-test-wallclock.sh`, `check-workflows.sh` and zizmor pass. Not proven: the red run of the `settings_writes` pin on an unwritable config (a second mutation in the same build masked it); macOS-only edits (`update/macos/dmg.rs`, `fonts.rs`, `paneflow-peer/src/macos.rs`) are reviewed by reading only. |
+| 1.7 | 2026-12-15 | Arthur Jean | EP-002 review on Windows (uncommitted tree on `c32177ab`), in a fresh session. US-008, US-012, US-013, US-015, US-016 and US-018 are `DONE`. US-007, US-009, US-010, US-011, US-014 and US-017 stay `IN_REVIEW` on one criterion each, the commit that lists every removed test: nothing is committed, and the drafts in the local `tasks/test-audit/ep002/` hold the lists. No blocking finding, no production change by the review. Checked: every covering test the zone notes cite exists in the tree, and none of the 325 removed names survives except homonyms in other modules and the `dmg.rs` `copy_and_swap_*` tests, which now run on macOS only against the shipped `cp` (so they count as removed on Linux and Windows); the authorization removals (HS032, HS035, HS036) are covered by `decision_table.rs` (pane, external and unverified rows of the six methods) and by `control_lane.rs`, which drives the same table through `ControlLane::call`; the rule-named tests of the Constraints and the tests AGENTS.md names still exist; the production edits change no shipped behavior except IC069 (OpenCode timestamps now carry milliseconds, which the sidebar's string sort and `format_relative_time` accept) and the `core_snapshot_fetches` key added to `worker.status` (not in `WORKER_COUNTERS`, so no perf gate reads it). Red run reproduced by the reviewer: with `Allocator::allocate` no longer marking an overdraft, `leases::a_leased_source_walks_its_blocks_in_order_and_reports_an_overdraft` fails; restored, the 84 `paneflow-layout` tests pass. One independent read-only reviewer found no regression. Not applied, minor: `installed_binary_reads_never_scan_on_the_caller_thread_once_warm` catches a scan through `refresh_installed_binaries` (it moves `checked_at`) but not an ad hoc `which` on the caller thread; the HS006 counter assertion cannot tell a removed increment from a push. Still not proven: the red run of the unwritable `settings_writes` pin (Changelog 1.6). Gates after the last change: `cargo fmt --check`, `check-source-hygiene.sh`, `check-test-wallclock.sh` and Windows clippy `--workspace --all-targets -D warnings` pass; the full Windows run (`cargo nextest run --workspace --locked --profile ci -j 4`, below normal priority) runs 6,775 tests, 6,774 pass, the one failure is the `view_cache` guard that fails at `c32177ab` too. Linux rests on the WSL run of 1.6 (no code changed since but the pin fix, rerun there); `cargo nextest list --workspace` in WSL counts 7,069 tests against 7,365 at `042d16d6` (296 fewer). |
+| 1.8 | 2026-12-15 | Arthur Jean | EP-002 committed on `c32177ab`, one commit per story: US-007 `355a4f7a`, US-008 `cade37aa`, US-009 `9cf9918a`, US-010 `26a6901c`, US-011 `488b5e2d`, US-012 `7f17a9b7`, US-013 `37c286df`, US-014 `c83e569d`, US-015 `2794c34f`, US-016 `42384502`, US-017 `d9759012`, US-018 `a5b8f6ea`. Each message lists every test the commit removes, by path and name, with its covering test for the duplicate stories and its rewrite for the rewritten ones; a script checked each list against the tests that commit's own diff removes, and every cited test name against the tree. Every one of the 12 commits passes `cargo clippy --workspace --all-targets --locked -- -D warnings` on Windows, so each builds on its own. The tree of the last commit is byte-identical to the tree reviewed in 1.7, so the 1.7 gates and the full Windows nextest run certify it. US-007, US-009, US-010, US-011, US-014 and US-017 tick their commit criterion and move to `DONE`; EP-002 is `DONE`. |
 
 ## Problem Statement
 
@@ -213,10 +217,10 @@ Shared rules, restated as criteria in each story: a test leaves only when its ro
 **Dependencies:** None
 
 **Acceptance Criteria:**
-- [ ] Given the 28 DUPLICATE rows of `worklist-host-serve.md`, when the story is done, then at least 24 are applied and each kept row is recorded with its reason
-- [ ] Given a DUPLICATE row whose covering test, on reading, does not assert the duplicated behavior, when found, then the row is kept and recorded
-- [ ] Given `HS039`, a row marked uncertain for host-protocol-only methods, when handled, then the shape check stays for those methods
-- [ ] Given the commit, when read, then it lists every removed test by path and name
+- [x] Given the 28 DUPLICATE rows of `worklist-host-serve.md`, when the story is done, then at least 24 are applied and each kept row is recorded with its reason
+- [x] Given a DUPLICATE row whose covering test, on reading, does not assert the duplicated behavior, when found, then the row is kept and recorded
+- [x] Given `HS039`, a row marked uncertain for host-protocol-only methods, when handled, then the shape check stays for those methods
+- [x] Given the commit, when read, then it lists every removed test by path and name (commit `355a4f7a`)
 
 #### US-008: host, server and API crates: vacuous tests and dead code
 **Description:** As a maintainer, I want the vacuous host tests gone or made to assert their contract, and the serve `Controller`, `Model::view`, `Model::complete_spawn` and `IdSource::grant` removed, so that no host test is empty and no production code exists only for its tests.
@@ -225,14 +229,14 @@ Shared rules, restated as criteria in each story: a test leaves only when its ro
 **Dependencies:** None
 
 **Acceptance Criteria:**
-- [ ] Given `crates/paneflow-serve/src/controller.rs`, when the story is done, then `Controller`, `EventStream`, `FollowSession`, `EventFrame`, `FollowFrame`, `ControllerError`, `row_fingerprint`, `ROW_FIELDS`, `ROW_ACTIVITY_FIELDS`, `CLIENT_NAME`, `EventOpen` and their tests are gone, `tests/controller_conformance.rs` is removed, and the re-export at `paneflow-serve/src/lib.rs:49` names `Bootstrap` only (D8)
-- [ ] Given `Bootstrap` and `EventRequest`, when the story is done, then they stay and `src-app/src/cli/sessions_cmd.rs` and `cli/events_cmd.rs` build unchanged
-- [ ] Given the forbidden-call list of `src-app/src/control_link.rs:622-625`, when the story is done, then its `Controller::connect(` and `EventStream::open(` entries are gone and its `HostClient::connect(` and `HostControl::connect(` entries stay
-- [ ] Given `paneflow events` pointed at a silent endpoint and a server that restarts (`src-app/tests/cli_events.rs:123`, `:175`) and `cli_controller.rs:129`, when the story is done, then those tests pass unchanged
-- [ ] Given `Model::view` (`paneflow-layout/src/lib.rs:171`), `Model::complete_spawn` (`:353`) and `IdSource::grant`, when removed with their tests, then `cargo build --workspace --all-targets` finds no caller
-- [ ] Given `CAPABILITY_SESSION_RUNTIME_RESUME`, when the story is done, then it stays, since `cli/sessions_cmd.rs:5` uses it
-- [ ] Given the TEST-ONLY-COPY row of `worklist-host-serve.md`, when the story is done, then it is applied or recorded
-- [ ] Given the 11 VACUOUS rows HS001 to HS011, when the story is done, then at least 9 are applied, each kept row is recorded, and a rewritten test fails when the code under it is broken on purpose in a scratch copy
+- [x] Given `crates/paneflow-serve/src/controller.rs`, when the story is done, then `Controller`, `EventStream`, `FollowSession`, `EventFrame`, `FollowFrame`, `ControllerError`, `row_fingerprint`, `ROW_FIELDS`, `ROW_ACTIVITY_FIELDS`, `CLIENT_NAME`, `EventOpen` and their tests are gone, `tests/controller_conformance.rs` is removed, and the re-export at `paneflow-serve/src/lib.rs:49` names `Bootstrap` only (D8)
+- [x] Given `Bootstrap` and `EventRequest`, when the story is done, then they stay and `src-app/src/cli/sessions_cmd.rs` and `cli/events_cmd.rs` build unchanged
+- [x] Given the forbidden-call list of `src-app/src/control_link.rs:622-625`, when the story is done, then its `Controller::connect(` and `EventStream::open(` entries are gone and its `HostClient::connect(` and `HostControl::connect(` entries stay
+- [x] Given `paneflow events` pointed at a silent endpoint and a server that restarts (`src-app/tests/cli_events.rs:123`, `:175`) and `cli_controller.rs:129`, when the story is done, then those tests pass unchanged
+- [x] Given `Model::view` (`paneflow-layout/src/lib.rs:171`), `Model::complete_spawn` (`:353`) and `IdSource::grant`, when removed with their tests, then `cargo build --workspace --all-targets` finds no caller
+- [x] Given `CAPABILITY_SESSION_RUNTIME_RESUME`, when the story is done, then it stays, since `cli/sessions_cmd.rs:5` uses it
+- [x] Given the TEST-ONLY-COPY row of `worklist-host-serve.md`, when the story is done, then it is applied or recorded
+- [x] Given the 11 VACUOUS rows HS001 to HS011, when the story is done, then at least 9 are applied, each kept row is recorded, and a rewritten test fails when the code under it is broken on purpose in a scratch copy
 
 #### US-009: infrastructure and agent crates: vacuous tests
 **Description:** As a maintainer, I want the vacuous tests of the other workspace crates gone or made to assert their contract so that each test can fail.
@@ -241,9 +245,9 @@ Shared rules, restated as criteria in each story: a test leaves only when its ro
 **Dependencies:** None
 
 **Acceptance Criteria:**
-- [ ] Given the 26 VACUOUS rows of `worklist-infra-crates.md`, when the story is done, then at least 22 are applied and each kept row is recorded with its reason
-- [ ] Given a VACUOUS test whose name states a contract no other test covers, when handled, then it is rewritten to assert that contract and fails when the code under it is broken on purpose in a scratch copy
-- [ ] Given the commit, when read, then it lists every removed and rewritten test
+- [x] Given the 26 VACUOUS rows of `worklist-infra-crates.md`, when the story is done, then at least 22 are applied and each kept row is recorded with its reason
+- [x] Given a VACUOUS test whose name states a contract no other test covers, when handled, then it is rewritten to assert that contract and fails when the code under it is broken on purpose in a scratch copy
+- [x] Given the commit, when read, then it lists every removed and rewritten test (commit `9cf9918a`)
 
 #### US-010: infrastructure and agent crates: duplicate tests, first half
 **Description:** As a maintainer, I want the first half of the duplicate tests of the other workspace crates gone so that each behavior is proven once.
@@ -252,9 +256,9 @@ Shared rules, restated as criteria in each story: a test leaves only when its ro
 **Dependencies:** None
 
 **Acceptance Criteria:**
-- [ ] Given the 22 DUPLICATE rows IC027 to IC048, when the story is done, then at least 18 are applied and each kept row is recorded with its reason
-- [ ] Given a covering test that does not assert the duplicated behavior on reading, when found, then the row is kept
-- [ ] Given the commit, when read, then it lists every removed test and its covering test
+- [x] Given the 22 DUPLICATE rows IC027 to IC048, when the story is done, then at least 18 are applied and each kept row is recorded with its reason
+- [x] Given a covering test that does not assert the duplicated behavior on reading, when found, then the row is kept
+- [x] Given the commit, when read, then it lists every removed test and its covering test (commit `26a6901c`)
 
 #### US-011: infrastructure and agent crates: duplicate tests, second half
 **Description:** As a maintainer, I want the second half of the duplicate tests of the other workspace crates gone so that each behavior is proven once.
@@ -263,9 +267,9 @@ Shared rules, restated as criteria in each story: a test leaves only when its ro
 **Dependencies:** Blocked by US-010
 
 **Acceptance Criteria:**
-- [ ] Given the 22 DUPLICATE rows IC049 to IC070, when the story is done, then at least 18 are applied and each kept row is recorded with its reason
-- [ ] Given a covering test that does not assert the duplicated behavior on reading, when found, then the row is kept
-- [ ] Given the commit, when read, then it lists every removed test and its covering test
+- [x] Given the 22 DUPLICATE rows IC049 to IC070, when the story is done, then at least 18 are applied and each kept row is recorded with its reason
+- [x] Given a covering test that does not assert the duplicated behavior on reading, when found, then the row is kept
+- [x] Given the commit, when read, then it lists every removed test and its covering test (commit `488b5e2d`)
 
 #### US-012: infrastructure and engine crates: dead code and test-only copies
 **Description:** As a maintainer, I want the production items only tests call, and the test-only copies tested in place of shipped paths, removed so that tests exercise what ships.
@@ -274,11 +278,11 @@ Shared rules, restated as criteria in each story: a test leaves only when its ro
 **Dependencies:** None
 
 **Acceptance Criteria:**
-- [ ] Given `accepts_source`, `reduce_lifecycle_event`, `jsonrpc_error_message` and `listed_sessions_only` (paneflow-ipc-client), `is_unsupported` (paneflow-lsp) and `upsert_entry` (`paneflow-agent-config/src/jsonc.rs:31`), when removed with their tests, then the workspace builds with no caller left
-- [ ] Given the by-character comparison of paneflow-textdiff (`by_char.rs`, `lib.rs:90`, `oracle/chars.rs`), when removed, then `compare_punctuation`, the only shipped entry, keeps its tests
-- [ ] Given the 3 TEST-ONLY-COPY rows of `worklist-infra-crates.md` (IC078 to IC080), when the story is done, then each is applied or recorded
-- [ ] Given `upstream_fixes.rs:708` and `:721`, when the story is done, then each runs its scenario once and keeps its name (D10)
-- [ ] Given a pub item whose only caller is a test, found beyond the listed ones, when met, then it is recorded in this Changelog, not removed silently
+- [x] Given `accepts_source`, `reduce_lifecycle_event`, `jsonrpc_error_message` and `listed_sessions_only` (paneflow-ipc-client), `is_unsupported` (paneflow-lsp) and `upsert_entry` (`paneflow-agent-config/src/jsonc.rs:31`), when removed with their tests, then the workspace builds with no caller left
+- [x] Given the by-character comparison of paneflow-textdiff (`by_char.rs`, `lib.rs:90`, `oracle/chars.rs`), when removed, then `compare_punctuation`, the only shipped entry, keeps its tests
+- [x] Given the 3 TEST-ONLY-COPY rows of `worklist-infra-crates.md` (IC078 to IC080), when the story is done, then each is applied or recorded
+- [x] Given `upstream_fixes.rs:708` and `:721`, when the story is done, then each runs its scenario once and keeps its name (D10)
+- [x] Given a pub item whose only caller is a test, found beyond the listed ones, when met, then it is recorded in this Changelog, not removed silently
 
 #### US-013: terminal, diff and editor modules of src-app
 **Description:** As a maintainer, I want the vacuous, duplicate and test-only-copy tests of the terminal and editor modules gone so that the src-app unit suite proves shipped behavior.
@@ -287,11 +291,11 @@ Shared rules, restated as criteria in each story: a test leaves only when its ro
 **Dependencies:** None
 
 **Acceptance Criteria:**
-- [ ] Given the 13 VACUOUS and 15 DUPLICATE rows of `worklist-terminal-diff.md`, when the story is done, then at least 24 are applied and each kept row is recorded with its reason
-- [ ] Given the TEST-ONLY-COPY rows of `worklist-terminal-diff.md` that do not appear in its "PTY runtime dependents" table, when the story is done, then each is applied or recorded
-- [ ] Given `oracle.rs:427`, which compares `language_for_path(sample)` with itself, when handled, then it asserts the language against an independent expected value
-- [ ] Given the 16 `compiles!` tests of `parity_tests.rs`, when removed, then `query_guard.rs:85` still compiles every query
-- [ ] Given a row from the "PTY runtime dependents" table, when met, then it is left to EP-005
+- [x] Given the 13 VACUOUS and 15 DUPLICATE rows of `worklist-terminal-diff.md`, when the story is done, then at least 24 are applied and each kept row is recorded with its reason
+- [x] Given the TEST-ONLY-COPY rows of `worklist-terminal-diff.md` that do not appear in its "PTY runtime dependents" table, when the story is done, then each is applied or recorded
+- [x] Given `oracle.rs:427`, which compares `language_for_path(sample)` with itself, when handled, then it asserts the language against an independent expected value
+- [x] Given the 16 `compiles!` tests of `parity_tests.rs`, when removed, then `query_guard.rs:85` still compiles every query
+- [x] Given a row from the "PTY runtime dependents" table, when met, then it is left to EP-005
 
 #### US-014: app and UI modules of src-app: vacuous tests and dead code
 **Description:** As a maintainer, I want the vacuous app and UI tests gone or made to assert their contract so that each remaining test can fail.
@@ -300,10 +304,10 @@ Shared rules, restated as criteria in each story: a test leaves only when its ro
 **Dependencies:** None
 
 **Acceptance Criteria:**
-- [ ] Given the 26 VACUOUS rows and the DEAD-CODE row of `worklist-app-ui.md`, when the story is done, then at least 22 are applied and each kept row is recorded with its reason
-- [ ] Given `usage/page.rs:1281`, whose 16 ms budget only runs in release, when handled, then the duration assertion leaves (R7.2) and the test keeps its outcome assertion
-- [ ] Given `ThemePalette::from_theme` (`theme/palette.rs:29`), when every caller is confirmed to sit in a test module, then it is removed and its callers use the shipped palette path; otherwise it is recorded as kept
-- [ ] Given the commit, when read, then it lists every removed and rewritten test
+- [x] Given the 26 VACUOUS rows and the DEAD-CODE row of `worklist-app-ui.md`, when the story is done, then at least 22 are applied and each kept row is recorded with its reason
+- [x] Given `usage/page.rs:1281`, whose 16 ms budget only runs in release, when handled, then the duration assertion leaves (R7.2) and the test keeps its outcome assertion
+- [x] Given `ThemePalette::from_theme` (`theme/palette.rs:29`), when every caller is confirmed to sit in a test module, then it is removed and its callers use the shipped palette path; otherwise it is recorded as kept
+- [x] Given the commit, when read, then it lists every removed and rewritten test (commit `c83e569d`)
 
 #### US-015: app and UI modules of src-app: duplicates and test-only copies
 **Description:** As a maintainer, I want duplicate app tests gone and the test-only copies of pane and workspace mutations replaced by the shipped functions so that UI tests exercise what ships.
@@ -312,9 +316,9 @@ Shared rules, restated as criteria in each story: a test leaves only when its ro
 **Dependencies:** Blocked by US-013
 
 **Acceptance Criteria:**
-- [ ] Given the 31 DUPLICATE rows of `worklist-app-ui.md`, when the story is done, then at least 26 are applied and each kept row is recorded with its reason
-- [ ] Given the `#[cfg(test)]` copies `push_surface` and `remove_surface_at` (`pane.rs:1336`, `:1416`), `open_tab`, `close_tab` and `reorder_tab` (`workspace/mod.rs:302-339`) and `min_main_axis_px` (`layout/tree.rs:142`), when removed, then their behaviors are asserted on `project_surfaces`, `project_tabs` and `docked_min_main_axis_px`
-- [ ] Given one of those shipped functions broken on purpose in a scratch copy, when the rewritten tests run, then at least one fails
+- [x] Given the 31 DUPLICATE rows of `worklist-app-ui.md`, when the story is done, then at least 26 are applied and each kept row is recorded with its reason
+- [x] Given the `#[cfg(test)]` copies `push_surface` and `remove_surface_at` (`pane.rs:1336`, `:1416`), `open_tab`, `close_tab` and `reorder_tab` (`workspace/mod.rs:302-339`) and `min_main_axis_px` (`layout/tree.rs:142`), when removed, then their behaviors are asserted on `project_surfaces`, `project_tabs` and `docked_min_main_axis_px`
+- [x] Given one of those shipped functions broken on purpose in a scratch copy, when the rewritten tests run, then at least one fails
 
 #### US-016: CLI, update, IPC and the rest of src-app: vacuous tests and dead code
 **Description:** As a maintainer, I want the vacuous CLI, update and integration tests gone or made to assert their contract so that src-app's integration binaries run only tests that can fail.
@@ -323,10 +327,10 @@ Shared rules, restated as criteria in each story: a test leaves only when its ro
 **Dependencies:** Blocked by US-002, US-003, US-009
 
 **Acceptance Criteria:**
-- [ ] Given the 30 VACUOUS, 1 DEAD-CODE and 3 TEST-ONLY-COPY rows of `worklist-cli-rest.md`, CR-76 excepted (applied by US-003), when the story is done, then at least 28 are applied and each kept row is recorded with its reason
-- [ ] Given `config_writer.rs:880`, which filters on `".tmp."` while temporary files are named `.{name}.{pid}.{seq}.tmp` (`write.rs:130`), when handled, then it asserts no file of the real pattern remains and fails when the cleanup is removed
-- [ ] Given `self_update_flow.rs:752`, a tautology, when handled, then it asserts a value the code under test produces, or leaves
-- [ ] Given CR-01's two engine tests, when met, then they stay as US-002 left them
+- [x] Given the 30 VACUOUS, 1 DEAD-CODE and 3 TEST-ONLY-COPY rows of `worklist-cli-rest.md`, CR-76 excepted (applied by US-003), when the story is done, then at least 28 are applied and each kept row is recorded with its reason
+- [x] Given `config_writer.rs:880`, which filters on `".tmp."` while temporary files are named `.{name}.{pid}.{seq}.tmp` (`write.rs:130`), when handled, then it asserts no file of the real pattern remains and fails when the cleanup is removed
+- [x] Given `self_update_flow.rs:752`, a tautology, when handled, then it asserts a value the code under test produces, or leaves
+- [x] Given CR-01's two engine tests, when met, then they stay as US-002 left them
 
 #### US-017: CLI, update, IPC and the rest of src-app: duplicate tests, first half
 **Description:** As a maintainer, I want the first half of the duplicate CLI and integration tests gone so that each behavior is proven once.
@@ -335,9 +339,9 @@ Shared rules, restated as criteria in each story: a test leaves only when its ro
 **Dependencies:** Blocked by US-011
 
 **Acceptance Criteria:**
-- [ ] Given the 22 DUPLICATE rows CR-32 to CR-53, when the story is done, then at least 18 are applied and each kept row is recorded with its reason
-- [ ] Given a covering test that does not assert the duplicated behavior on reading, when found, then the row is kept
-- [ ] Given the commit, when read, then it lists every removed test and its covering test
+- [x] Given the 22 DUPLICATE rows CR-32 to CR-53, when the story is done, then at least 18 are applied and each kept row is recorded with its reason
+- [x] Given a covering test that does not assert the duplicated behavior on reading, when found, then the row is kept
+- [x] Given the commit, when read, then it lists every removed test and its covering test (commit `d9759012`)
 
 #### US-018: CLI, update, IPC and the rest of src-app: duplicate tests, second half
 **Description:** As a maintainer, I want the second half of the duplicate CLI and integration tests gone so that each behavior is proven once.
@@ -346,9 +350,9 @@ Shared rules, restated as criteria in each story: a test leaves only when its ro
 **Dependencies:** Blocked by US-017
 
 **Acceptance Criteria:**
-- [ ] Given the 22 DUPLICATE rows CR-54 to CR-75, when the story is done, then at least 18 are applied and each kept row is recorded with its reason
-- [ ] Given `tests/flex_nchild.rs`, which tests a hand copy of `layout/render.rs:325`, when removed, then the flex behavior stays asserted by the render tests
-- [ ] Given a covering test that does not assert the duplicated behavior on reading, when found, then the row is kept
+- [x] Given the 22 DUPLICATE rows CR-54 to CR-75, when the story is done, then at least 18 are applied and each kept row is recorded with its reason
+- [x] Given `tests/flex_nchild.rs`, which tests a hand copy of `layout/render.rs:325`, when removed, then the flex behavior stays asserted by the render tests
+- [x] Given a covering test that does not assert the duplicated behavior on reading, when found, then the row is kept
 
 ---
 
