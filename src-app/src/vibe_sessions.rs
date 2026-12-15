@@ -14,7 +14,7 @@ const CURRENT_FILE: &str = "CURRENT";
 const META_FILE: &str = "meta.json";
 const LISTING_SUMMARY_FILE: &str = "listing-summary.json";
 const SUBAGENT_KIND: &str = "subagent";
-const MAX_WALK_ENTRIES: usize = 10_000;
+pub(crate) const MAX_WALK_ENTRIES: usize = 10_000;
 const MAX_SESSION_FILE_BYTES: u64 = 1024 * 1024;
 const SESSION_LABEL_CHARS: usize = 120;
 
@@ -31,7 +31,7 @@ pub(crate) fn read_sessions_for_cwd_with_omitted(
     )
 }
 
-fn read_sessions_under(
+pub(crate) fn read_sessions_under(
     agent: SessionAgent,
     vibe_home_env: Option<OsString>,
     home: Option<PathBuf>,
@@ -43,10 +43,11 @@ fn read_sessions_under(
     };
     let store = unified_store(&vibe_home, home.as_deref(), cwd);
     let listing = read_store(agent, &store, cwd, max_entries);
-    crate::agent_sessions::collect_recent_sessions(
+    let (sessions, omitted) = crate::agent_sessions::collect_recent_sessions(
         listing.sessions,
         crate::agent_sessions::SIDEBAR_SESSION_RETAINED_PER_SOURCE,
-    )
+    );
+    (sessions, omitted.saturating_add(listing.rejected))
 }
 
 fn vibe_home_from(vibe_home_env: Option<OsString>, home: Option<PathBuf>) -> Option<PathBuf> {

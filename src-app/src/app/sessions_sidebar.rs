@@ -441,7 +441,7 @@ impl PaneFlowApp {
                         .child(label),
                 );
             }
-            if omitted > 0 {
+            if let Some(note) = hidden_sessions_note(omitted) {
                 group = group.child(
                     div()
                         .mx(px(14.))
@@ -449,7 +449,7 @@ impl PaneFlowApp {
                         .py(px(4.))
                         .text_size(px(10.))
                         .text_color(ui.text_muted_color.opacity(0.8))
-                        .child(older_sessions_hidden_label(omitted)),
+                        .child(note),
                 );
             }
         }
@@ -901,6 +901,10 @@ fn visible_window(len: usize, show_all: bool, cap: usize) -> (usize, usize) {
     }
 }
 
+fn hidden_sessions_note(omitted: usize) -> Option<SharedString> {
+    (omitted > 0).then(|| older_sessions_hidden_label(omitted))
+}
+
 fn older_sessions_hidden_label(omitted: usize) -> SharedString {
     if omitted == 1 {
         SharedString::from("1 older session hidden")
@@ -1151,6 +1155,63 @@ mod tests {
     fn older_sessions_hidden_label_pluralizes() {
         assert_eq!(older_sessions_hidden_label(1), "1 older session hidden");
         assert_eq!(older_sessions_hidden_label(2), "2 older sessions hidden");
+    }
+
+    fn vibe_store_with_one_session(rejected_folder: bool) -> (tempfile::TempDir, String) {
+        let vibe_home = tempfile::TempDir::new().unwrap();
+        let workspace = vibe_home
+            .path()
+            .join("workspace")
+            .to_string_lossy()
+            .into_owned();
+        let store = vibe_home
+            .path()
+            .join("logs")
+            .join("session")
+            .join("unified");
+        let valid = store.join("valid");
+        std::fs::create_dir_all(&valid).unwrap();
+        let meta = serde_json::json!({
+            "session_id": "5e6f7a8b-0000-4000-8000-000000000001",
+            "environment": { "working_directory": workspace },
+            "start_time": "2026-11-10T10:00:00.000000+00:00",
+        });
+        std::fs::write(valid.join("meta.json"), meta.to_string()).unwrap();
+        std::fs::write(valid.join("CURRENT"), "{}").unwrap();
+        if rejected_folder {
+            let broken = store.join("broken");
+            std::fs::create_dir_all(&broken).unwrap();
+            std::fs::write(broken.join("meta.json"), "{ not json").unwrap();
+            std::fs::write(broken.join("CURRENT"), "{}").unwrap();
+        }
+        (vibe_home, workspace)
+    }
+
+    fn vibe_section_note(vibe_home: &tempfile::TempDir, workspace: &str) -> Option<SharedString> {
+        let (sessions, omitted) = crate::vibe_sessions::read_sessions_under(
+            crate::agent_sessions::session_agent_of(crate::agent_launcher::TerminalAgent::Vibe),
+            Some(vibe_home.path().as_os_str().to_owned()),
+            None,
+            workspace,
+            crate::vibe_sessions::MAX_WALK_ENTRIES,
+        );
+        assert_eq!(sessions.len(), 1);
+        hidden_sessions_note(omitted)
+    }
+
+    #[test]
+    fn a_rejected_vibe_session_folder_is_counted_in_the_hidden_sessions_note() {
+        let (vibe_home, workspace) = vibe_store_with_one_session(true);
+        assert_eq!(
+            vibe_section_note(&vibe_home, &workspace).as_deref(),
+            Some("1 older session hidden")
+        );
+    }
+
+    #[test]
+    fn a_vibe_store_with_nothing_left_out_shows_no_hidden_sessions_note() {
+        let (vibe_home, workspace) = vibe_store_with_one_session(false);
+        assert_eq!(vibe_section_note(&vibe_home, &workspace), None);
     }
 
     #[test]
