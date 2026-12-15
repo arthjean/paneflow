@@ -1,3 +1,0 @@
-name = "up-badcwd"
-[[panes]]
-cwd = "/Users/m1/pfq-cli-up/does-not-exist"

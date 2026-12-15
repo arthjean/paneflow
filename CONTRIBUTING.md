@@ -205,7 +205,7 @@ needs, and a maintainer makes it:
 ## Releases
 
 The maintainer cuts every release by bumping the version and pushing a tag,
-as [the release runbook](docs/release/runbook.md) describes. Do not edit
+as [the release runbook](.claude/skills/release/references/runbook.md) describes. Do not edit
 `CHANGELOG.md` or the version in `Cargo.toml`.
 
 ## License

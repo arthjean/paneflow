@@ -358,10 +358,12 @@ changes.
 | Topic | File |
 |---|---|
 | Visual thesis, color roles, geometry, motion, component contracts, UI delivery gate | [DESIGN.md](DESIGN.md) |
-| Release mechanics: bump, tag, chain, stream verification | [docs/release/runbook.md](docs/release/runbook.md) |
-| Per-platform signing runbooks | [docs/release/linux-signing.md](docs/release/linux-signing.md), [docs/release/macos-signing.md](docs/release/macos-signing.md), [docs/release/windows-signing.md](docs/release/windows-signing.md) |
-| libghostty engine build and qualification per platform | [docs/release/libghostty-linux.md](docs/release/libghostty-linux.md), [docs/release/macos-libghostty.md](docs/release/macos-libghostty.md), [docs/release/windows-libghostty.md](docs/release/windows-libghostty.md) |
-| Rust toolchain pin | [docs/release/rustfmt.md](docs/release/rustfmt.md) |
+| Release mechanics: bump, tag, chain, stream verification | [.claude/skills/release/references/runbook.md](.claude/skills/release/references/runbook.md) |
+| Per-platform signing runbooks | [.claude/skills/release/references/linux-signing.md](.claude/skills/release/references/linux-signing.md), [.claude/skills/release/references/macos-signing.md](.claude/skills/release/references/macos-signing.md), [.claude/skills/release/references/windows-signing.md](.claude/skills/release/references/windows-signing.md) |
+| libghostty engine build and qualification per platform | [.agents/skills/maintainer/references/libghostty-linux.md](.agents/skills/maintainer/references/libghostty-linux.md), [.agents/skills/maintainer/references/libghostty-macos.md](.agents/skills/maintainer/references/libghostty-macos.md), [.agents/skills/maintainer/references/libghostty-windows.md](.agents/skills/maintainer/references/libghostty-windows.md) |
+| Rust toolchain pin | [.agents/skills/maintainer/references/rust-toolchain.md](.agents/skills/maintainer/references/rust-toolchain.md) |
+| ConPTY, agent runtimes, icons, golden and contrast fixtures, syntax priorities, text diff, layout gesture checks | [.agents/skills/maintainer/SKILL.md](.agents/skills/maintainer/SKILL.md) |
+| Persistent-path qualification and the rented Mac | [.claude/skills/release/references/persistent-qualification.md](.claude/skills/release/references/persistent-qualification.md), [.claude/skills/release/references/macos-rental.md](.claude/skills/release/references/macos-rental.md) |
 | Public user docs, written by hand in the private site repository | [paneflow.dev/docs](https://paneflow.dev/docs) |
 
 Everything per-user lives under one directory (R1.5), `~/.paneflow`
@@ -1187,7 +1189,7 @@ benchmarks/persistent.sh --quick        # smoke protocol: 5 s streams, 200 echo 
 benchmarks/persistent.sh --worker-replacement <paneflow-exe> # W04 build replacement with that worker binary
 benchmarks/persistent.sh --prior <result.json>  # rerun that keeps the earlier failures in the record
 benchmarks/persistent.sh --seed-failure # proves a failed decision exits nonzero and retains the artifact
-benchmarks/persistent.sh --prebuilt <dir> # runs a packaged harness and binaries without Cargo (see docs/release/persistent-qualification.md)
+benchmarks/persistent.sh --prebuilt <dir> # runs a packaged harness and binaries without Cargo (see .claude/skills/release/references/persistent-qualification.md)
 ```
 
 #### Active agents scenario
@@ -1370,7 +1372,7 @@ path; the non-ignored test
 `a_seeded_failure_fails_the_run_and_retains_its_artifact` proves it on every
 CI target. The workload inputs, thresholds, and the platform evidence they
 feed are frozen in
-[docs/release/persistent-qualification.md](docs/release/persistent-qualification.md).
+[.claude/skills/release/references/persistent-qualification.md](.claude/skills/release/references/persistent-qualification.md).
 
 ### Work counters (Compteurs de travail)
 
@@ -1535,7 +1537,7 @@ lavapipe ICD, as the headless spike does.
 
 CI runners have no reliable GPU, so frame time, GPU load and the real cost of
 a release on a desktop are measured by hand on Arthur's machines, before a
-minor version that changes rendering (`docs/release/runbook.md`, Step 2).
+minor version that changes rendering (`.claude/skills/release/references/runbook.md`, Step 2).
 A run compares the build against the previous minor version in the states the
 change can move, usually `idle-4-panes` and `agent-thinking`: about five
 minutes. The protocol measures one running Paneflow, whatever its

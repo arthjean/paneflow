@@ -24,5 +24,5 @@ GITHUB_STEP_SUMMARY="${GITHUB_STEP_SUMMARY:-/dev/stdout}"
     echo
     echo "Once populated, the MSI chain re-activates automatically"
     echo "with no other workflow change. Onboarding runbook:"
-    echo "\`docs/release/windows-signing.md\`."
+    echo "\`.claude/skills/release/references/windows-signing.md\`."
 } >> "$GITHUB_STEP_SUMMARY"
