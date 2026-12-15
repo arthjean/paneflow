@@ -113,10 +113,10 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo nextest run --workspace --locked --profile ci
 ```
 
-`cargo test --workspace --locked` runs the same suite if you do not have
-`cargo-nextest`. Some changes need more: a dependency change needs
-`cargo deny check`, a workflow change needs `scripts/check-workflows.sh`, and
-the sandbox has its own suites. The
+Install nextest with `cargo install cargo-nextest --locked`: it is the only
+full-suite command, and the one CI runs. Some changes need more: a dependency
+change needs `cargo deny check`, a workflow change needs
+`scripts/check-workflows.sh`, and the sandbox has its own suites. The
 [gates section of AGENTS.md](AGENTS.md#gates-you-must-not-skip) lists each one
 and when it applies.
 

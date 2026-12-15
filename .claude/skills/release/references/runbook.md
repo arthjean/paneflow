@@ -187,15 +187,15 @@ Then gate, commit, and push:
 ```bash
 cargo fmt --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo test --workspace --locked
+cargo nextest run --workspace --locked --profile ci
 git add Cargo.toml Cargo.lock debian/changelog CHANGELOG.md \
   assets/io.github.arthurdev44.paneflow.metainfo.xml
 git commit -m "chore: bump version to v$VERSION"
 git push origin main
 ```
 
-Read the test output, not just the exit code: `cargo test` exits 0 on an
-ignored test.
+Read the test output, not just the exit code: nextest exits 0 on a skipped
+test.
 
 ## Step 2 - Tag and push
 

@@ -19,7 +19,7 @@ Run from the repository root. The toolchain is pinned in `rust-toolchain.toml`
 ```bash
 cargo fmt --check                                   # mandatory before commit and push
 cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo nextest run --workspace --locked --profile ci  # the CI runner; cargo test --workspace --locked runs the same suite
+cargo nextest run --workspace --locked --profile ci  # the CI runner and the only full-suite command
 cargo deny check advisories licenses sources        # only when dependencies change
 bash scripts/check-workflows.sh                     # when .github/** changes: every action pinned to a commit SHA (checked through gh when it is authenticated), no shell xtrace, cache saved from main only and pruned by each job that keeps one, a timeout on every job, no retired or floating runner image, every cited script present and checked out before its call, release.yml at 400 lines or fewer with secrets mapped by name
 uvx zizmor@1.32.0 --config .github/zizmor.yml --min-severity high .github   # when .github/** changes: the Workflow audit job; set GH_TOKEN for the online audits
@@ -29,6 +29,13 @@ bash scripts/check-source-hygiene.sh                # before every commit: no co
 bash scripts/sandbox-matrix.sh                      # when crates/paneflow-host/src/sandbox/** changes: the sandbox tests on each distribution's own kernel, in throwaway KVM machines (Linux host with /dev/kvm and podman; about 10 minutes)
 bash scripts/sandbox-matrix.sh --suite identity     # when crates/paneflow-peer/** or crates/paneflow-host/src/peer.rs changes: the caller identity tests on Ubuntu 22.04 (5.15, the SO_PEERCRED fallback) and 24.04 (6.8, SO_PEERPIDFD), plain and with /proc hidepid=2
 ```
+
+nextest runs each test in its own process, while `cargo test` runs the test
+binaries one after another and shares process globals between the tests of a
+binary: a full `cargo test` run waits on each binary in turn, and the tests
+that read process-global state can fail under it. Install nextest with
+`cargo install cargo-nextest --locked`. A targeted run such as
+`cargo test -p paneflow-config` stays valid.
 
 **`cargo fmt --check` before every `git commit` and every `git push` that
 touches Rust code.** If it reports a diff, run `cargo fmt`, re-stage, then
