@@ -270,7 +270,7 @@ fn rows_outside_the_window_are_never_built() {
     .into();
     let mut model = TreeModel::new(root.clone(), Vec::new());
     let git = crate::app::files_git::GitStatuses::default();
-    let (before, _) = crate::bench_harness::allocation_counters();
+    let before = crate::bench_harness::allocated_bytes_on_this_thread();
     model.apply(vec![DirChange::Listing {
         dir: root.clone(),
         nodes: listing,
@@ -282,7 +282,7 @@ fn rows_outside_the_window_are_never_built() {
         .into_iter()
         .map(|row| super::super::projection::FileRow::from_ref(row, &git))
         .collect();
-    let (after, _) = crate::bench_harness::allocation_counters();
+    let after = crate::bench_harness::allocated_bytes_on_this_thread();
     assert_eq!(window.len(), 40);
     assert_eq!(window[0].label.as_ref(), "file_150000.rs");
     assert!(

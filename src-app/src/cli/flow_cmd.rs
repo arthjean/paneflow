@@ -64,11 +64,28 @@ pub fn run(
     json_out: bool,
     scope_all: bool,
 ) -> Result<i32, CliError> {
+    run_with_config(
+        client,
+        file,
+        dry_run,
+        json_out,
+        scope_all,
+        paneflow_config::loader::load_config(),
+    )
+}
+
+pub(crate) fn run_with_config(
+    client: &impl IpcTransport,
+    file: &str,
+    dry_run: bool,
+    json_out: bool,
+    scope_all: bool,
+    config: paneflow_config::schema::PaneFlowConfig,
+) -> Result<i32, CliError> {
     let src = std::fs::read_to_string(file)
         .map_err(|e| CliError::runtime(format!("cannot read '{file}': {e}")))?;
     let plan = flow_spec::load(&src).map_err(CliError::runtime)?;
 
-    let config = paneflow_config::loader::load_config();
     crate::workspace::worktree::set_worktrees_root(config.worktrees.dir_path());
     let runs = prepare_runs(&plan, &config, up_cmd::port_is_free)?;
 
@@ -1027,6 +1044,13 @@ fn last_lines(text: &str, n: usize) -> String {
 
 #[cfg(test)]
 mod tests {
+    fn scoped_config() -> paneflow_config::schema::PaneFlowConfig {
+        let mut config = paneflow_config::schema::PaneFlowConfig::default();
+        config.worktrees.dir =
+            crate::workspace::worktree::worktrees_root().map(|root| root.display().to_string());
+        config
+    }
+
     use super::*;
     use std::cell::RefCell;
 
@@ -1284,7 +1308,15 @@ mod tests {
         )
         .unwrap();
         let fake = FakeInstance::new(false);
-        let err = run(&fake, file.to_str().unwrap(), true, false, false).expect_err("refused");
+        let err = run_with_config(
+            &fake,
+            file.to_str().unwrap(),
+            true,
+            false,
+            false,
+            scoped_config(),
+        )
+        .expect_err("refused");
         assert!(
             err.message.contains("ipc.scripting") && !err.message.contains("PANEFLOW_IPC_"),
             "got: {}",
@@ -1305,7 +1337,15 @@ mod tests {
         )
         .unwrap();
         let fake = FakeInstance::new(false);
-        let err = run(&fake, file.to_str().unwrap(), false, false, false).expect_err("refused");
+        let err = run_with_config(
+            &fake,
+            file.to_str().unwrap(),
+            false,
+            false,
+            false,
+            scoped_config(),
+        )
+        .expect_err("refused");
         assert!(
             err.message.contains("ipc.orchestration") && !err.message.contains("PANEFLOW_IPC_"),
             "got: {}",
@@ -1326,7 +1366,15 @@ mod tests {
         )
         .unwrap();
         let fake = FakeInstance::new(true);
-        let code = run(&fake, file.to_str().unwrap(), true, false, false).expect("ok");
+        let code = run_with_config(
+            &fake,
+            file.to_str().unwrap(),
+            true,
+            false,
+            false,
+            scoped_config(),
+        )
+        .expect("ok");
         assert_eq!(code, EXIT_OK);
         assert!(fake.calls.borrow().is_empty(), "no IPC at all (no submit)");
     }
@@ -1365,7 +1413,15 @@ mod tests {
         .unwrap();
         let fake = FakeInstance::new(true);
         fake.push_reads(1, &["building...", "tests passed", "tests passed"]);
-        let code = run(&fake, file.to_str().unwrap(), false, true, false).expect("ok");
+        let code = run_with_config(
+            &fake,
+            file.to_str().unwrap(),
+            false,
+            true,
+            false,
+            scoped_config(),
+        )
+        .expect("ok");
         assert_eq!(code, EXIT_OK);
         let calls = fake.calls.borrow();
         let sent: Vec<&Value> = calls
@@ -1394,7 +1450,15 @@ mod tests {
         .unwrap();
         let fake = FakeInstance::new(true);
         fake.push_reads(1, &["nope"]);
-        let code = run(&fake, file.to_str().unwrap(), false, true, false).expect("report");
+        let code = run_with_config(
+            &fake,
+            file.to_str().unwrap(),
+            false,
+            true,
+            false,
+            scoped_config(),
+        )
+        .expect("report");
         assert_eq!(code, EXIT_TIMEOUT);
         assert!(
             fake.calls
@@ -1412,7 +1476,15 @@ mod tests {
     }
 
     fn run_flow(fake: &FakeInstance, file: &std::path::Path) -> i32 {
-        run(fake, file.to_str().unwrap(), false, true, false).expect("report")
+        run_with_config(
+            fake,
+            file.to_str().unwrap(),
+            false,
+            true,
+            false,
+            scoped_config(),
+        )
+        .expect("report")
     }
 
     #[test]
@@ -1540,8 +1612,15 @@ mod tests {
         );
         let fake = FakeInstance::new(true);
         fake.lose_connection_on("surface.split");
-        let error = run(&fake, split_flow.to_str().unwrap(), false, true, false)
-            .expect_err("a lost connection aborts the run");
+        let error = run_with_config(
+            &fake,
+            split_flow.to_str().unwrap(),
+            false,
+            true,
+            false,
+            scoped_config(),
+        )
+        .expect_err("a lost connection aborts the run");
         assert!(
             error.message.starts_with("instance unreachable: "),
             "{}",

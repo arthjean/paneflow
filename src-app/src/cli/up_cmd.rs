@@ -13,6 +13,20 @@ pub(super) const DEFAULT_PORT_BASE: u16 = 3000;
 const PORT_STRIDE: u16 = 10;
 
 pub fn up(client: &impl IpcTransport, file: &str, dry_run: bool) -> Result<i32, CliError> {
+    up_with_config(
+        client,
+        file,
+        dry_run,
+        paneflow_config::loader::load_config(),
+    )
+}
+
+pub(crate) fn up_with_config(
+    client: &impl IpcTransport,
+    file: &str,
+    dry_run: bool,
+    config: PaneFlowConfig,
+) -> Result<i32, CliError> {
     let src = std::fs::read_to_string(file)
         .map_err(|e| CliError::runtime(format!("cannot read '{file}': {e}")))?;
     let spec = workspace_spec::load(&src).map_err(CliError::runtime)?;
@@ -28,7 +42,6 @@ pub fn up(client: &impl IpcTransport, file: &str, dry_run: bool) -> Result<i32, 
     let port_base = spec.port_base.unwrap_or(DEFAULT_PORT_BASE);
     let offsets = allocate_port_offsets(&port_refs, port_base, port_is_free)?;
 
-    let config = paneflow_config::loader::load_config();
     check_space(&config, spec.space.as_deref())?;
     worktree::set_worktrees_root(config.worktrees.dir_path());
     let mut panes = Vec::with_capacity(spec.panes.len());
@@ -370,6 +383,13 @@ fn resolve_agent(name: &str) -> Option<TerminalAgent> {
 
 #[cfg(test)]
 mod tests {
+    fn scoped_config() -> PaneFlowConfig {
+        let mut config = PaneFlowConfig::default();
+        config.worktrees.dir =
+            crate::workspace::worktree::worktrees_root().map(|root| root.display().to_string());
+        config
+    }
+
     use super::*;
 
     #[test]
@@ -555,7 +575,13 @@ mod tests {
         let fake = RecordingTransport(std::cell::RefCell::new(Vec::new()));
 
         assert_eq!(
-            up(&fake, file.to_str().expect("utf-8 path"), false).expect("ok"),
+            up_with_config(
+                &fake,
+                file.to_str().expect("utf-8 path"),
+                false,
+                scoped_config()
+            )
+            .expect("ok"),
             EXIT_OK
         );
 
@@ -592,8 +618,13 @@ mod tests {
         let fake = RecordingTransport(std::cell::RefCell::new(Vec::new()));
 
         for dry_run in [true, false] {
-            let err = up(&fake, file.to_str().expect("utf-8 path"), dry_run)
-                .expect_err("a cwd that does not exist is refused");
+            let err = up_with_config(
+                &fake,
+                file.to_str().expect("utf-8 path"),
+                dry_run,
+                scoped_config(),
+            )
+            .expect_err("a cwd that does not exist is refused");
             assert_eq!(err.code, crate::cli::EXIT_RUNTIME);
             assert!(
                 err.message
@@ -616,7 +647,13 @@ mod tests {
         std::fs::write(&file, "[[panes]]\ncwd = \"~\"\n").expect("write spec");
         let fake = RecordingTransport(std::cell::RefCell::new(Vec::new()));
 
-        up(&fake, file.to_str().expect("utf-8 path"), false).expect("ok");
+        up_with_config(
+            &fake,
+            file.to_str().expect("utf-8 path"),
+            false,
+            scoped_config(),
+        )
+        .expect("ok");
 
         let calls = fake.0.borrow();
         let (_, params) = calls.last().expect("workspace.up was called");
@@ -649,7 +686,13 @@ mod tests {
         )
         .expect("write spec");
         let fake = RecordingTransport(std::cell::RefCell::new(Vec::new()));
-        let err = up(&fake, file.to_str().expect("utf-8 path"), false).expect_err("refused");
+        let err = up_with_config(
+            &fake,
+            file.to_str().expect("utf-8 path"),
+            false,
+            scoped_config(),
+        )
+        .expect_err("refused");
         assert_eq!(err.message, "unknown space: no-such-space-7f3a9c");
         assert!(fake.0.borrow().is_empty());
     }

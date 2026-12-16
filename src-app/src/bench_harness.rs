@@ -11,8 +11,21 @@ static ALLOCATED_BYTES: AtomicU64 = AtomicU64::new(0);
 static ALLOCATION_CALLS: AtomicU64 = AtomicU64::new(0);
 static LIVE_BYTES: AtomicI64 = AtomicI64::new(0);
 
+thread_local! {
+    static THREAD_ALLOCATED_BYTES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+fn count_on_this_thread(bytes: u64) {
+    let _ = THREAD_ALLOCATED_BYTES.try_with(|allocated| allocated.set(allocated.get() + bytes));
+}
+
+pub(crate) fn allocated_bytes_on_this_thread() -> u64 {
+    THREAD_ALLOCATED_BYTES.with(std::cell::Cell::get)
+}
+
 unsafe impl GlobalAlloc for CountingAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        count_on_this_thread(layout.size() as u64);
         ALLOCATED_BYTES.fetch_add(layout.size() as u64, Ordering::Relaxed);
         ALLOCATION_CALLS.fetch_add(1, Ordering::Relaxed);
         LIVE_BYTES.fetch_add(layout.size() as i64, Ordering::Relaxed);
@@ -20,6 +33,7 @@ unsafe impl GlobalAlloc for CountingAllocator {
     }
 
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        count_on_this_thread(layout.size() as u64);
         ALLOCATED_BYTES.fetch_add(layout.size() as u64, Ordering::Relaxed);
         ALLOCATION_CALLS.fetch_add(1, Ordering::Relaxed);
         LIVE_BYTES.fetch_add(layout.size() as i64, Ordering::Relaxed);
@@ -32,6 +46,7 @@ unsafe impl GlobalAlloc for CountingAllocator {
     }
 
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        count_on_this_thread(new_size.saturating_sub(layout.size()) as u64);
         ALLOCATED_BYTES.fetch_add(
             new_size.saturating_sub(layout.size()) as u64,
             Ordering::Relaxed,
@@ -924,6 +939,9 @@ mod tests {
             if iteration == 1 {
                 std::thread::sleep(Duration::from_millis(2));
             }
+            if iteration == 60 {
+                std::thread::sleep(Duration::from_millis(6));
+            }
         });
         let metrics = [
             timed,
@@ -937,7 +955,7 @@ mod tests {
         let samples = exported["timed"]["samples"].as_array().unwrap();
         assert_eq!(samples.len(), 60);
         assert!(samples[0].as_f64().unwrap() >= 2_000_000.0);
-        assert!(samples[59].as_f64().unwrap() < 2_000_000.0);
+        assert!(samples[59].as_f64().unwrap() >= 6_000_000.0);
     }
 
     #[test]

@@ -47,24 +47,19 @@ mod tests {
     #[test]
     fn the_refresh_resolves_helpers_in_the_home_it_was_given_not_the_process_home() {
         let given = tempfile::tempdir().unwrap();
-        let process_home = tempfile::tempdir().unwrap();
-        let helper = helper_path(process_home.path(), HOOK_HELPER);
-        std::fs::create_dir_all(helper.parent().unwrap()).unwrap();
-        std::fs::write(&helper, b"helper").unwrap();
-        let previous = std::env::var_os(paneflow_home::HOME_ENV);
-        unsafe { std::env::set_var(paneflow_home::HOME_ENV, process_home.path()) };
+        let other_home = tempfile::tempdir().unwrap();
+        let elsewhere = helper_path(other_home.path(), HOOK_HELPER);
+        std::fs::create_dir_all(elsewhere.parent().unwrap()).unwrap();
+        std::fs::write(&elsewhere, b"helper").unwrap();
         let unstaged = resolve_binaries(given.path());
         let helper = helper_path(given.path(), HOOK_HELPER);
         std::fs::create_dir_all(helper.parent().unwrap()).unwrap();
         std::fs::write(&helper, b"helper").unwrap();
         let staged = resolve_binaries(given.path());
-        match previous {
-            Some(value) => unsafe { std::env::set_var(paneflow_home::HOME_ENV, value) },
-            None => unsafe { std::env::remove_var(paneflow_home::HOME_ENV) },
-        }
-        assert!(
-            unstaged.is_err(),
-            "the process home's helpers never stand in for the given home's"
+        assert_eq!(
+            unstaged.err(),
+            Some(helper.clone()),
+            "only the given home's helper path is looked up, never another home's"
         );
         let staged = staged.expect("the given home's helpers");
         assert!(staged.hook_binary.starts_with(given.path()));

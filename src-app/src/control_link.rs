@@ -440,11 +440,17 @@ mod tests {
         })
         .expect("prompts answer");
 
-        assert_eq!(opened_links(), vec![endpoint.clone()]);
+        let links_to_this_server = || {
+            opened_links()
+                .iter()
+                .filter(|opened| *opened == endpoint)
+                .count()
+        };
+        assert_eq!(links_to_this_server(), 1);
         let again = crate::terminal::host_link::connect(endpoint).expect("a second request");
         drop(again);
         assert_eq!(
-            opened_links().len(),
+            links_to_this_server(),
             1,
             "every request shares the one control link"
         );

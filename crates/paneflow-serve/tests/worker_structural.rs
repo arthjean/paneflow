@@ -253,11 +253,8 @@ fn a_surface_name_of_a_restored_layout_names_the_pane_it_opens() {
 
 #[test]
 fn a_structural_method_that_carries_a_command_needs_orchestration_with_no_window() {
-    if std::env::var_os("PANEFLOW_IPC_ORCHESTRATION").is_some()
-        || std::env::var_os("PANEFLOW_IPC_SCRIPTING").is_some()
-    {
-        return;
-    }
+    let opened_by_the_environment = std::env::var_os("PANEFLOW_IPC_ORCHESTRATION").is_some()
+        || std::env::var_os("PANEFLOW_IPC_SCRIPTING").is_some();
     let home = tempfile::tempdir().unwrap();
     let worker = common::open_starting_terminals(home.path());
     let mut cli = Client::connect(home.path());
@@ -273,15 +270,25 @@ fn a_structural_method_that_carries_a_command_needs_orchestration_with_no_window
             json!({"layout": {"type": "pane", "surfaces": [{"type": "terminal", "command": "make"}]}}),
         ),
     ] {
-        let refused = cli.call(method, params).expect_err("gated");
-        assert_eq!(refused["code"], -32601, "{method}: {refused}");
-        assert!(
-            refused["message"]
-                .as_str()
-                .unwrap()
-                .contains("PANEFLOW_IPC_ORCHESTRATION=1"),
-            "{refused}"
-        );
+        match cli.call(method, params) {
+            Err(refused) if refused["code"] == -32601 => {
+                assert!(
+                    !opened_by_the_environment,
+                    "{method} was refused although the environment opens orchestration: {refused}"
+                );
+                assert!(
+                    refused["message"]
+                        .as_str()
+                        .unwrap()
+                        .contains("PANEFLOW_IPC_ORCHESTRATION=1"),
+                    "{refused}"
+                );
+            }
+            other => assert!(
+                opened_by_the_environment,
+                "{method} passed the orchestration gate with no switch set: {other:?}"
+            ),
+        }
     }
     worker.stop();
 }
@@ -325,12 +332,11 @@ fn a_split_with_an_unknown_surface_or_a_missing_cwd_is_refused_like_the_window_d
 #[cfg(unix)]
 #[test]
 fn a_command_of_workspace_up_is_typed_into_its_terminal_once_the_shell_settles() {
-    unsafe { std::env::set_var("PANEFLOW_IPC_ORCHESTRATION", "1") };
     let home = tempfile::tempdir().unwrap();
     let cwd = tempfile::tempdir().unwrap();
     std::fs::write(
         home.path().join("paneflow.json"),
-        serde_json::to_vec(&json!({"default_shell": "/bin/sh", "shell_integration": false}))
+        serde_json::to_vec(&json!({"default_shell": "/bin/sh", "shell_integration": false, "ipc": {"orchestration": true}}))
             .unwrap(),
     )
     .unwrap();
@@ -389,11 +395,10 @@ fn a_command_of_workspace_up_is_typed_into_its_terminal_once_the_shell_settles()
 #[cfg(unix)]
 #[test]
 fn a_command_of_a_layout_is_typed_into_its_terminal_by_create_and_restore_layout() {
-    unsafe { std::env::set_var("PANEFLOW_IPC_ORCHESTRATION", "1") };
     let home = tempfile::tempdir().unwrap();
     std::fs::write(
         home.path().join("paneflow.json"),
-        serde_json::to_vec(&json!({"default_shell": "/bin/sh", "shell_integration": false}))
+        serde_json::to_vec(&json!({"default_shell": "/bin/sh", "shell_integration": false, "ipc": {"orchestration": true}}))
             .unwrap(),
     )
     .unwrap();
