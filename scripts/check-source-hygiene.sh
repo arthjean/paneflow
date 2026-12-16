@@ -52,6 +52,7 @@ prose_files = {
 }
 prose_prefixes = (".agents/skills/", ".claude/skills/", "skills/")
 prd_file = re.compile(r"^tasks/prd-[^/]+\.md$")
+task_file = re.compile(r"^tasks/[^/]+/(?:brief|tasks)\.md$")
 raw_string_start = re.compile(r"(?:b|c)?r(#*)\"")
 char_literal = re.compile(r"'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F_]{1,6}\}|['\"\\nrt0])|[^'\\\n])'")
 test_cfg = re.compile(r"#\[\s*cfg\s*\([^\]]*\btest\b")
@@ -396,7 +397,7 @@ def check_prose(relative):
     name = relative.rsplit("/", 1)[-1]
     if not (relative.lower().endswith(prose_suffixes) or name.lower().startswith("readme") or relative.startswith("docs/")):
         return
-    if relative in prose_files or relative.startswith(prose_prefixes) or prd_file.match(relative):
+    if relative in prose_files or relative.startswith(prose_prefixes) or prd_file.match(relative) or task_file.match(relative):
         return
     report(relative, 1, "a documentation file outside the prose files RULES.md R6.4 allows")
 
