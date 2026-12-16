@@ -1988,10 +1988,15 @@ mod tests {
     }
 
     fn start() -> (tempfile::TempDir, Arc<SessionHost>, ServerHandle) {
+        start_with(crate::HostTimings::default())
+    }
+
+    fn start_with(
+        timings: crate::HostTimings,
+    ) -> (tempfile::TempDir, Arc<SessionHost>, ServerHandle) {
         let home = tempfile::tempdir().unwrap();
         let endpoint = test_endpoint(home.path());
-        let host =
-            SessionHost::open(home.path(), &endpoint, crate::HostTimings::default()).unwrap();
+        let host = SessionHost::open(home.path(), &endpoint, timings).unwrap();
         let server = ServerHandle::spawn(Arc::clone(&host), endpoint).unwrap();
         (home, host, server)
     }
@@ -2291,6 +2296,7 @@ mod tests {
             MAX_STREAMING_CONNECTIONS
         );
         stop.store(true, Ordering::Release);
+        host.stop(&session, None).unwrap();
         for follower in followers {
             follower.join().unwrap().unwrap();
         }
@@ -2299,7 +2305,6 @@ mod tests {
             assert!(Instant::now() < drained, "every streaming slot is released");
             std::thread::sleep(Duration::from_millis(20));
         }
-        host.stop(&session, None).unwrap();
         server.stop().unwrap();
     }
 
@@ -2702,7 +2707,11 @@ mod tests {
 
     #[test]
     fn a_follower_resumes_after_the_checkpoint_survives_idle_keepalives_and_sees_the_exit() {
-        let (_home, _host, server) = start();
+        let timings = crate::HostTimings {
+            follow_keepalive: Duration::from_millis(200),
+            ..crate::HostTimings::DEFAULT
+        };
+        let (_home, _host, server) = start_with(timings);
         let hello = ClientHello::local("paneflow-host-test");
         let mut control = HostClient::connect(server.endpoint(), &hello).unwrap();
         let created = control
@@ -2752,6 +2761,7 @@ mod tests {
         let endpoint = server.endpoint().to_path_buf();
         let follower_session = session.clone();
         let follower_hello = hello.clone();
+        let (echoed, after_echoed) = mpsc::channel();
         let follower = std::thread::spawn(move || {
             let mut client = HostClient::connect(&endpoint, &follower_hello).unwrap();
             let mut streamed = Vec::new();
@@ -2765,6 +2775,9 @@ mod tests {
                     |offset, bytes| {
                         offsets.push(offset);
                         streamed.extend_from_slice(bytes);
+                        if String::from_utf8_lossy(&streamed).contains("FOLLOW_AFTER") {
+                            let _ = echoed.send(());
+                        }
                         true
                     },
                     || true,
@@ -2773,13 +2786,13 @@ mod tests {
             (end, streamed, offsets)
         });
 
-        std::thread::sleep(
-            crate::HostTimings::DEFAULT.follow_keepalive + Duration::from_millis(500),
-        );
+        std::thread::sleep(timings.follow_keepalive * 3);
         control
             .input(&session, generation, b"echo FOLLOW_AFTER\r\n")
             .unwrap();
-        std::thread::sleep(Duration::from_millis(500));
+        after_echoed
+            .recv_timeout(Duration::from_secs(15))
+            .expect("the follower streams the echo typed after the idle keepalives");
         let stopped = control.stop(&session, Some(generation)).unwrap();
         assert!(!stopped.live);
 
@@ -3317,14 +3330,29 @@ mod tests {
 
     #[test]
     fn an_exit_without_output_ends_the_follower_and_leaves_an_empty_completed_text() {
-        let (_home, host, server) = start();
+        let (home, host, server) = start_with(crate::HostTimings {
+            follow_keepalive: Duration::from_millis(200),
+            ..crate::HostTimings::DEFAULT
+        });
         let hello = ClientHello::local("paneflow-host-test");
         let mut control = HostClient::connect(server.endpoint(), &hello).unwrap();
         let follower_client = HostClient::connect(server.endpoint(), &hello).unwrap();
         #[cfg(windows)]
         let (shell, args) = ("cmd.exe", vec!["/Q", "/D", "/C", "pause >nul"]);
         #[cfg(unix)]
-        let (shell, args) = ("/bin/sh", vec!["-c", "stty -echo; read -r line"]);
+        let echo_off = home.path().join("echo-off");
+        #[cfg(unix)]
+        let echo_off_arg = echo_off.display().to_string();
+        #[cfg(unix)]
+        let (shell, args) = (
+            "/bin/sh",
+            vec![
+                "-c",
+                "stty -echo; : > \"$1\"; read -r line",
+                "sh",
+                echo_off_arg.as_str(),
+            ],
+        );
         let created = control
             .create(
                 &serde_json::from_value(json!({
@@ -3351,6 +3379,11 @@ mod tests {
         follower_attached
             .recv_timeout(Duration::from_secs(15))
             .expect("the follower streams from offset 0 while the child still waits for its line");
+        #[cfg(unix)]
+        assert!(
+            wait_until(Duration::from_secs(15), || echo_off.exists()),
+            "the child turns echo off before it waits for its line"
+        );
         let pressing = Instant::now() + Duration::from_secs(15);
         while Instant::now() < pressing && host.inspect(&session).is_ok_and(|s| s.live) {
             let _ = control.input(&session, generation, &shell_line("exit", "exit"));
@@ -3383,6 +3416,7 @@ mod tests {
         assert_eq!(final_text["text"], "");
         assert_eq!(final_text["complete"], true);
         server.stop().unwrap();
+        drop(home);
     }
 
     #[test]
@@ -3539,7 +3573,10 @@ mod tests {
 
     #[test]
     fn a_held_open_descendant_bounds_the_final_drain_and_marks_the_output_incomplete() {
-        let (_home, host, server) = start();
+        let (_home, host, server) = start_with(crate::HostTimings {
+            final_drain_budget: Duration::from_millis(200),
+            ..crate::HostTimings::DEFAULT
+        });
         let hello = ClientHello::local("paneflow-host-test");
         let mut control = HostClient::connect(server.endpoint(), &hello).unwrap();
         let (session, generation) = create_shell(&mut control);
@@ -3563,10 +3600,9 @@ mod tests {
             .input(
                 &session,
                 generation,
-                &shell_line("start /b ping -n 8 127.0.0.1 >nul", "sleep 7 &"),
+                &shell_line("start /b ping -n 3 127.0.0.1 >nul", "sleep 2 &"),
             )
             .unwrap();
-        std::thread::sleep(Duration::from_millis(500));
         let exit_sent_at = Instant::now();
         control
             .input(&session, generation, &shell_line("exit", "exit"))
@@ -3582,7 +3618,7 @@ mod tests {
         );
         let drained_after = exit_sent_at.elapsed();
         assert!(
-            drained_after < Duration::from_secs(6),
+            drained_after < Duration::from_millis(1500),
             "the drain budget, not the descendant, decides when the record completes: {drained_after:?}"
         );
         let final_text = control
@@ -3740,8 +3776,11 @@ mod tests {
         server.stop().unwrap();
     }
 
-    fn idle_control_connection_delivers_the_first_key_exactly_once(idle: Duration) {
-        let (_home, host, server) = start();
+    fn idle_control_connection_delivers_the_first_key_exactly_once(
+        idle: Duration,
+        timings: crate::HostTimings,
+    ) {
+        let (_home, host, server) = start_with(timings);
         let hello = ClientHello::local("paneflow-host-test");
         let mut control = HostClient::connect(server.endpoint(), &hello).unwrap();
         let (session, generation) = create_shell(&mut control);
@@ -3934,11 +3973,20 @@ mod tests {
 
     #[test]
     fn a_control_connection_idle_for_over_a_minute_still_delivers_the_first_key_once() {
-        let idle = std::env::var("PANEFLOW_TEST_IDLE_SECS")
+        let soak = std::env::var("PANEFLOW_TEST_IDLE_SECS")
             .ok()
-            .and_then(|value| value.parse::<u64>().ok())
-            .unwrap_or(61);
-        idle_control_connection_delivers_the_first_key_exactly_once(Duration::from_secs(idle));
+            .and_then(|value| value.parse::<u64>().ok());
+        let (idle, timings) = match soak {
+            Some(seconds) => (Duration::from_secs(seconds), crate::HostTimings::DEFAULT),
+            None => (
+                Duration::from_secs(3),
+                crate::HostTimings {
+                    control_idle_slice: Duration::from_millis(500),
+                    ..crate::HostTimings::DEFAULT
+                },
+            ),
+        };
+        idle_control_connection_delivers_the_first_key_exactly_once(idle, timings);
     }
 
     #[test]

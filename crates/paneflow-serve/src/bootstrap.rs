@@ -6,7 +6,8 @@ use paneflow_host::bootstrap::{
     read_json_record,
 };
 use paneflow_ipc_client::host_control::{
-    ControlProbeError, HostControl, REQUEST_DEADLINE, SHORTEST_PROBE, answer_windows,
+    ControlProbeError, FIRST_ANSWER_WINDOW, HostControl, REQUEST_DEADLINE, SHORTEST_PROBE,
+    answer_windows,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -32,7 +33,20 @@ pub fn probe(home: &Path, endpoint: &Path) -> Probe {
 }
 
 pub fn probe_within(home: &Path, endpoint: &Path, deadline: Instant) -> Probe {
-    let mut windows = answer_windows(deadline.saturating_duration_since(Instant::now())).peekable();
+    probe_within_windows(home, endpoint, deadline, FIRST_ANSWER_WINDOW)
+}
+
+fn probe_within_windows(
+    home: &Path,
+    endpoint: &Path,
+    deadline: Instant,
+    first_window: Duration,
+) -> Probe {
+    let mut windows = answer_windows(
+        first_window,
+        deadline.saturating_duration_since(Instant::now()),
+    )
+    .peekable();
     loop {
         let window = windows.next().unwrap_or(SHORTEST_PROBE);
         match HostControl::probe_open(endpoint, CLIENT_NAME, window) {
@@ -44,8 +58,11 @@ pub fn probe_within(home: &Path, endpoint: &Path, deadline: Instant) -> Probe {
                 deadline,
             ) {
                 RefusedConnect::RetryNow => {
-                    windows = answer_windows(deadline.saturating_duration_since(Instant::now()))
-                        .peekable();
+                    windows = answer_windows(
+                        first_window,
+                        deadline.saturating_duration_since(Instant::now()),
+                    )
+                    .peekable();
                 }
                 RefusedConnect::QueueFull(message) => return Probe::Busy(message),
                 RefusedConnect::Absent => return Probe::Unreachable(error.to_string()),
@@ -433,7 +450,12 @@ mod tests {
             let _ = released.recv();
             drop(held);
         });
-        let outcome = probe(home.path(), &worker.endpoint);
+        let outcome = probe_within_windows(
+            home.path(),
+            &worker.endpoint,
+            Instant::now() + PROBE_PATIENCE,
+            Duration::from_millis(100),
+        );
         let _ = release.send(());
         holder.join().unwrap();
         assert!(matches!(outcome, Probe::Unreachable(_)), "{outcome:?}");

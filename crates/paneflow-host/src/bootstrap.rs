@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 use std::time::{Duration, Instant};
 
-use paneflow_ipc_client::host_control::{SHORTEST_PROBE, answer_windows};
+use paneflow_ipc_client::host_control::{FIRST_ANSWER_WINDOW, SHORTEST_PROBE, answer_windows};
 use serde::{Deserialize, Serialize};
 
 use crate::client::{HostClient, HostClientError};
@@ -121,7 +121,21 @@ pub fn probe(home: &Path, endpoint: &Path, hello: &ClientHello) -> Probe {
 }
 
 pub fn probe_within(home: &Path, endpoint: &Path, hello: &ClientHello, deadline: Instant) -> Probe {
-    let mut windows = answer_windows(deadline.saturating_duration_since(Instant::now())).peekable();
+    probe_within_windows(home, endpoint, hello, deadline, FIRST_ANSWER_WINDOW)
+}
+
+fn probe_within_windows(
+    home: &Path,
+    endpoint: &Path,
+    hello: &ClientHello,
+    deadline: Instant,
+    first_window: Duration,
+) -> Probe {
+    let mut windows = answer_windows(
+        first_window,
+        deadline.saturating_duration_since(Instant::now()),
+    )
+    .peekable();
     loop {
         let window = windows.next().unwrap_or(SHORTEST_PROBE);
         match HostClient::connect_within(endpoint, hello, window) {
@@ -143,9 +157,11 @@ pub fn probe_within(home: &Path, endpoint: &Path, hello: &ClientHello, deadline:
                     deadline,
                 ) {
                     RefusedConnect::RetryNow => {
-                        windows =
-                            answer_windows(deadline.saturating_duration_since(Instant::now()))
-                                .peekable();
+                        windows = answer_windows(
+                            first_window,
+                            deadline.saturating_duration_since(Instant::now()),
+                        )
+                        .peekable();
                     }
                     RefusedConnect::QueueFull(message) => return Probe::Busy(message),
                     RefusedConnect::Absent => {
@@ -900,14 +916,16 @@ mod tests {
         let holder = std::thread::spawn(move || {
             let (held, _) = listener.accept().unwrap();
             std::fs::remove_file(&gone).unwrap();
-            drop(listener);
             let _ = released.recv();
+            drop(listener);
             drop(held);
         });
-        let outcome = probe(
+        let outcome = probe_within_windows(
             home.path(),
             &endpoint,
             &ClientHello::local("unanswered-probe"),
+            Instant::now() + PROBE_PATIENCE,
+            Duration::from_millis(100),
         );
         let _ = release.send(());
         holder.join().unwrap();
@@ -1117,7 +1135,7 @@ mod tests {
     #[test]
     fn a_second_owner_lock_on_the_same_home_is_refused_while_the_first_lives() {
         let home = tempfile::tempdir().unwrap();
-        let wait = crate::HostTimings::DEFAULT.owner_lock_wait;
+        let wait = Duration::from_millis(25);
         let first = OwnerLock::acquire(home.path(), wait).unwrap();
         let expected = paneflow_home::host_dir_in(home.path()).join(OWNER_LOCK_FILE_NAME);
         assert!(matches!(

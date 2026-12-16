@@ -2617,9 +2617,15 @@ mod tests {
         let notices = Arc::new(Mutex::new(Vec::new()));
         let sink = Arc::clone(&notices);
         let observer: RuntimeObserver = Arc::new(move |notice| sink.lock().unwrap().push(notice));
+        let spec = SpawnSpec {
+            timings: crate::timings::HostTimings {
+                tail_release_grace: Duration::from_millis(100),
+                ..crate::timings::HostTimings::DEFAULT
+            },
+            ..echo_shell_spec(80, 24)
+        };
         let runtime =
-            SessionRuntime::spawn(echo_shell_spec(80, 24), SessionGeneration::FIRST, observer)
-                .expect("shell spawns");
+            SessionRuntime::spawn(spec, SessionGeneration::FIRST, observer).expect("shell spawns");
         assert!(runtime.is_live());
         assert!(runtime.process().pid != 0);
 

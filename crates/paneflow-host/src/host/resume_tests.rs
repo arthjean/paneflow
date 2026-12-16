@@ -39,9 +39,20 @@ fn shell_request() -> CreateSession {
 }
 
 fn open_host(home: &Path) -> Arc<SessionHost> {
-    let host = SessionHost::open(home, &home.join("host.sock"), HostTimings::default()).unwrap();
+    open_host_with(home, HostTimings::default())
+}
+
+fn open_host_with(home: &Path, timings: HostTimings) -> Arc<SessionHost> {
+    let host = SessionHost::open(home, &home.join("host.sock"), timings).unwrap();
     host.elevated.store(false, Ordering::Release);
     host
+}
+
+fn short_exit_grace() -> HostTimings {
+    HostTimings {
+        resume_exit_grace: Duration::from_millis(200),
+        ..HostTimings::DEFAULT
+    }
 }
 
 fn handles(host: &SessionHost, session: &SessionId) -> (Arc<Mutex<SessionManifest>>, Durability) {
@@ -331,7 +342,8 @@ fn two_metadata_changes_that_are_not_records_become_one_write() {
 #[test]
 fn an_owner_gone_before_its_watch_is_marked_exited_and_removed_after_the_grace() {
     let home = tempfile::tempdir().unwrap();
-    let host = open_host(home.path());
+    let timings = short_exit_grace();
+    let host = open_host_with(home.path(), timings);
     let session = host.create(shell_request()).unwrap().manifest.session;
     let owner = dead_process();
     inject(
@@ -341,16 +353,32 @@ fn an_owner_gone_before_its_watch_is_marked_exited_and_removed_after_the_grace()
         admission(owner.started_at),
     );
     let (manifest, durability) = handles(&host, &session);
+    let (owner_write_tx, owner_write_rx) = std::sync::mpsc::channel();
+    let written = Arc::clone(&manifest);
+    host.set_barrier(Arc::new(move |point| {
+        if point == Barrier::ManifestPersist
+            && std::thread::current().name() == Some("paneflow-host-resume-owner")
+        {
+            let _ = owner_write_tx.send(
+                written
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .program_resume
+                    .records()
+                    .to_vec(),
+            );
+        }
+    }));
     host.watch_resume_owner(&session, &manifest, &durability, owner);
-    assert!(wait_until(|| records(&host, &session)
-        .first()
-        .is_none_or(|record| record.exited_at_ms.is_some())));
-    let exited_at = records(&host, &session)
-        .first()
-        .and_then(|record| record.exited_at_ms)
+    let mark = owner_write_rx.recv_timeout(OUTCOME_DEADLINE).unwrap();
+    assert_eq!(mark.len(), 1);
+    let exited_at = mark[0]
+        .exited_at_ms
         .expect("the record is marked before it is removed");
+    let removal = owner_write_rx.recv_timeout(OUTCOME_DEADLINE).unwrap();
+    assert!(removal.is_empty());
     assert!(wait_until(|| records(&host, &session).is_empty()));
-    let grace_ms = u64::try_from(HostTimings::DEFAULT.resume_exit_grace.as_millis()).unwrap();
+    let grace_ms = u64::try_from(timings.resume_exit_grace.as_millis()).unwrap();
     assert!(now_ms() >= exited_at + grace_ms);
     assert!(wait_until(|| host.watched_resume_owners() == 0));
     host.stop(&session, None).unwrap();
@@ -360,7 +388,7 @@ fn an_owner_gone_before_its_watch_is_marked_exited_and_removed_after_the_grace()
 #[test]
 fn a_host_that_dies_inside_the_exit_grace_leaves_the_record_on_disk() {
     let home = tempfile::tempdir().unwrap();
-    let host = open_host(home.path());
+    let host = open_host_with(home.path(), short_exit_grace());
     let session = host.create(shell_request()).unwrap().manifest.session;
     let (mut child, owner) = sleeper();
     let token = PaneToken::generate().unwrap();
@@ -374,12 +402,35 @@ fn a_host_that_dies_inside_the_exit_grace_leaves_the_record_on_disk() {
         .program_resume
         .is_empty()));
     assert_eq!(host.watched_resume_owners(), 1);
+    let (manifest, _) = handles(&host, &session);
+    let (owner_write_tx, owner_write_rx) = std::sync::mpsc::channel();
+    let dying = Arc::downgrade(&host);
+    host.set_barrier(Arc::new(move |point| {
+        if point != Barrier::ManifestPersist
+            || std::thread::current().name() != Some("paneflow-host-resume-owner")
+        {
+            return;
+        }
+        let about_to_write = manifest
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .program_resume
+            .records()
+            .to_vec();
+        if about_to_write.is_empty()
+            && let Some(host) = dying.upgrade()
+        {
+            host.persistence.stop_writer();
+        }
+        let _ = owner_write_tx.send(about_to_write);
+    }));
     child.kill().unwrap();
     child.wait().unwrap();
-    assert!(wait_until(|| records(&host, &session)
-        .first()
-        .is_some_and(|record| record.exited_at_ms.is_some())));
-    host.persistence.stop_writer();
+    let mark = owner_write_rx.recv_timeout(OUTCOME_DEADLINE).unwrap();
+    assert_eq!(mark.len(), 1);
+    assert!(mark[0].exited_at_ms.is_some());
+    let removal = owner_write_rx.recv_timeout(OUTCOME_DEADLINE).unwrap();
+    assert!(removal.is_empty());
     assert!(wait_until(|| records(&host, &session).is_empty()));
     let next_host_reads = on_disk(&host, &session);
     assert_eq!(next_host_reads.program_resume.records().len(), 1);

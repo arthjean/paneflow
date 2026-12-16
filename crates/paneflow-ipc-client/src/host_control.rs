@@ -125,10 +125,10 @@ pub enum ControlConnectError {
 pub const FIRST_ANSWER_WINDOW: Duration = Duration::from_secs(1);
 pub const SHORTEST_PROBE: Duration = Duration::from_millis(100);
 
-pub fn answer_windows(patience: Duration) -> impl Iterator<Item = Duration> {
+pub fn answer_windows(first: Duration, patience: Duration) -> impl Iterator<Item = Duration> {
     let patience = patience.max(SHORTEST_PROBE);
     let mut granted = Duration::ZERO;
-    let mut next = FIRST_ANSWER_WINDOW;
+    let mut next = first.max(SHORTEST_PROBE);
     std::iter::from_fn(move || {
         let left = patience.saturating_sub(granted);
         if left.is_zero() {
@@ -527,7 +527,7 @@ mod tests {
 
     #[test]
     fn answer_windows_start_at_one_second_double_and_spend_exactly_the_patience() {
-        let windows = |patience| answer_windows(patience).collect::<Vec<_>>();
+        let windows = |patience| answer_windows(FIRST_ANSWER_WINDOW, patience).collect::<Vec<_>>();
         assert_eq!(
             windows(REQUEST_DEADLINE),
             [1, 2, 4, 3].map(Duration::from_secs),
@@ -545,6 +545,19 @@ mod tests {
             windows(Duration::ZERO),
             [SHORTEST_PROBE],
             "an exhausted caller still looks once"
+        );
+    }
+
+    #[test]
+    fn a_shorter_first_window_doubles_from_itself_and_never_drops_below_the_shortest_probe() {
+        let windows = |first, patience| answer_windows(first, patience).collect::<Vec<_>>();
+        assert_eq!(
+            windows(Duration::from_millis(100), Duration::from_secs(1)),
+            [100, 200, 400, 300].map(Duration::from_millis)
+        );
+        assert_eq!(
+            windows(Duration::ZERO, Duration::from_millis(300)),
+            [SHORTEST_PROBE, Duration::from_millis(200)]
         );
     }
 

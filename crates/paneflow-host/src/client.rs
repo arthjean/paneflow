@@ -790,12 +790,17 @@ mod tests {
             Stream::connect(endpoint.as_path().to_fs_name::<GenericFilePath>().unwrap()).unwrap();
         let accepted = listener.accept().unwrap();
         drop(listener);
+        let handshake_deadline = std::time::Duration::from_millis(250);
         let started = std::time::Instant::now();
-        let error = match HostClient::connect(&endpoint, &ClientHello::control("bounded-probe")) {
+        let error = match HostClient::connect_within(
+            &endpoint,
+            &ClientHello::control("bounded-probe"),
+            handshake_deadline,
+        ) {
             Ok(_) => panic!("an endpoint with no acceptor cannot handshake"),
             Err(error) => error,
         };
-        assert!(started.elapsed() < REQUEST_DEADLINE + std::time::Duration::from_secs(2));
+        assert!(started.elapsed() < handshake_deadline + std::time::Duration::from_secs(2));
         assert!(!error.is_endpoint_absent());
         assert!(
             matches!(error, HostClientError::Unreachable { source, .. } if source.kind() == io::ErrorKind::TimedOut)

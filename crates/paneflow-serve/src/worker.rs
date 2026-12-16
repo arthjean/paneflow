@@ -126,11 +126,25 @@ pub(crate) fn open_with_build_id(
     build_id: String,
     launching: Launching,
 ) -> Result<RunningWorker, WorkerError> {
+    open_with_owner_wait(
+        home,
+        build_id,
+        launching,
+        paneflow_host::HostTimings::DEFAULT.owner_lock_wait,
+    )
+}
+
+fn open_with_owner_wait(
+    home: &Path,
+    build_id: String,
+    launching: Launching,
+    owner_lock_wait: Duration,
+) -> Result<RunningWorker, WorkerError> {
     std::fs::create_dir_all(paneflow_home::serve_dir_in(home))
         .map_err(|error| WorkerError::Storage(error.to_string()))?;
     let owner = OwnerLock::acquire_at(
         &paneflow_home::serve_owner_lock_path_in(home),
-        paneflow_host::HostTimings::DEFAULT.owner_lock_wait,
+        owner_lock_wait,
     )
     .map_err(|error| match error {
         OwnerLockError::Held(path) => WorkerError::AlreadyRunning(path.display().to_string()),
@@ -867,7 +881,12 @@ mod tests {
         let expected = paneflow_home::serve_owner_lock_path_in(home.path());
         assert!(expected.ends_with("owner.lock"));
         assert!(matches!(
-            open_with_build_id(home.path(), "test-build".to_string(), Launching::default()),
+            open_with_owner_wait(
+                home.path(),
+                "test-build".to_string(),
+                Launching::default(),
+                Duration::ZERO,
+            ),
             Err(WorkerError::AlreadyRunning(path)) if path == expected.display().to_string()
         ));
         first.stop();

@@ -24,7 +24,11 @@ impl Bench {
         let host = SessionHost::open(
             home.path(),
             &endpoint,
-            paneflow_host::HostTimings::default(),
+            paneflow_host::HostTimings {
+                viewport_scan_interval: Duration::from_millis(50),
+                facts_refresh: Duration::from_millis(50),
+                ..paneflow_host::HostTimings::DEFAULT
+            },
         )
         .unwrap();
         Self { home, tools, host }
