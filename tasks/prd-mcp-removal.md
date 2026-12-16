@@ -1,6 +1,8 @@
 [PRD]
 # PRD: Remove the MCP Bridge, Keep the CLI and Lua
 
+> **Frozen on 2026-12-16.** Every epic but the checks of EP-007 is done and recorded here. Those checks moved to [`platform-validation/tasks.md`](platform-validation/tasks.md), with the other PRDs' remaining proofs; this file stays as the reference for the design and its evidence.
+
 ## Changelog
 
 | Version | Date | Author | Summary |
@@ -9,6 +11,7 @@
 | 1.1 | 2026-12-06 | Arthur Jean | EP-008 run on the Mac (macOS 27.2.1, arm64) against `f4ad8236`. US-026 implemented: four of its criteria reworded in place. The upgrade ran with `HOME` pointed at a scratch home holding copies of the real `~/.claude.json` and `~/.claude/settings.json`, so the live Claude Code config was never rewritten. The shim copies live under `~/.paneflow/cache/bin/<version>/`, not `~/.paneflow/bin`. The qualification run froze and validated its manifest but went red later, at its rehearsal, on an unrelated harness failure. In the isolated home Claude Code was not logged in, so the hook was proven by a prompt that fails rather than one that runs. |
 | 1.2 | 2026-12-06 | Arthur Jean | EP-008 certified, US-026 DONE. The review re-observed the evidence on the Mac: the dmg of dry-run 47646987704 (SHA-256 `400782b1…27ee`) holds the same app (CDHash `6f27bd0f…`) that `spctl` accepts as `Notarized Developer ID` with a stapled ticket; both scratch homes still match their criteria; Claude Code relaunched in a fresh pane drove `agent.state_changed` from `idle` to `busy` to `attention` again. The rehearsal failure of the qualification run predates this PRD: run 42836227705 at `3fa01727` (2026-11-10) failed at the same `workloads.rs:809` line. `run_tests` is green at `f4ad8236` (run 47644501999). |
 | 1.3 | 2026-12-08 | Arthur Jean | The architecture document was deleted on 2026-12-08. US-017's two criteria on it are dropped beside them. |
+| 1.4 | 2026-12-16 | Arthur Jean | Frozen. The remaining checks of EP-007 are superseded by `tasks/platform-validation/brief.md` and its `tasks.md`, which group every PRD's remaining proofs by machine. The status file is removed. |
 
 ## Problem Statement
 

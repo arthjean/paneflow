@@ -1,11 +1,14 @@
 [PRD]
 # PRD: Move Paneflow to GPUI at Zed `c016f436`
 
+> **Frozen on 2026-12-16.** Every epic but the checks of EP-004 is done and recorded here. Those checks moved to [`platform-validation/tasks.md`](platform-validation/tasks.md), with the other PRDs' remaining proofs; this file stays as the reference for the design and its evidence.
+
 ## Changelog
 
 | Version | Date | Author | Summary |
 |---------|------|--------|---------|
 | 1.0 | 2026-11-24 | Arthur Jean | Initial PRD, from the 2026-11-24 exploration of the move from `703b5ac3` to `c016f436` (four parallel code reviews, each claim re-verified in both repositories) and a throwaway migration that built, linted and passed the whole Linux x86_64 suite. The Rust 1.100.0 toolchain move is a prerequisite done separately. Linux is validated first (EP-002), every macOS-only proof is gathered in EP-003, and every Windows-only proof in the final epic, EP-004, after macOS. 4 epics, 19 stories. |
+| 1.1 | 2026-12-16 | Arthur Jean | Frozen. The remaining checks of EP-004 are superseded by `tasks/platform-validation/brief.md` and its `tasks.md`, which group every PRD's remaining proofs by machine. The status file is removed. |
 
 ## Problem Statement
 

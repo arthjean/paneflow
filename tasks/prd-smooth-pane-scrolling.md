@@ -1,6 +1,8 @@
 [PRD]
 # PRD: Smooth Pane Scrolling
 
+> **Frozen on 2026-12-16.** Every epic but the checks of EP-009 is done and recorded here. Those checks moved to [`platform-validation/tasks.md`](platform-validation/tasks.md), with the other PRDs' remaining proofs; this file stays as the reference for the design and its evidence.
+
 Status: READY. Created 2026-12-03. Owner: Arthur Jean.
 
 ## Problem Statement
@@ -1039,6 +1041,8 @@ US-008 left EP-001 on 2026-12-03 so the harness could go to review without waiti
 - `.github/workflows/**`: no CI change is needed; gates run through `benchmarks/gates.sh`.
 - `app_reads_the_wheel` and the mouse-report and arrow encoding in `src-app/src/terminal/input.rs`: the translation for programs that read the wheel must stay identical.
 ## Changelog
+
+- 2026-12-16 (frozen): The remaining checks of EP-009 are superseded by `tasks/platform-validation/brief.md` and its `tasks.md`, which group every PRD's remaining proofs by machine. The status file is removed.
 
 - 2026-12-09 (scrollbar fix): the terminal scrollbar stepped during a glide while the content moved smoothly.
   - The track was anchored to the grid origin after the glide shift, so it moved with the content by up to one row and snapped back when a row was crossed.
