@@ -331,7 +331,7 @@ mod tests {
 
     fn drain(subscription: &Subscription) -> Vec<u64> {
         let mut seqs = Vec::new();
-        while let Delivery::Event(logged) = subscription.next(Duration::from_millis(1)) {
+        while let Delivery::Event(logged) = subscription.next(Duration::ZERO) {
             seqs.push(logged.seq);
         }
         seqs

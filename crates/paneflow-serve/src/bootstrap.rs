@@ -284,7 +284,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let _worker = SilentWorker::bind(home.path());
         assert!(
-            !stop_worker(home.path(), Duration::from_secs(2)),
+            !stop_worker(home.path(), Duration::from_millis(300)),
             "a worker that accepts connections but never answers was reported stopped"
         );
     }
@@ -341,7 +341,7 @@ mod tests {
         let outcome = probe_within(
             home.path(),
             &stalled.endpoint,
-            Instant::now() + Duration::from_secs(1),
+            Instant::now() + Duration::from_millis(200),
         );
         drop(queued);
         match outcome {
@@ -413,7 +413,7 @@ mod tests {
         let outcome = probe_within(
             home.path(),
             &worker.endpoint,
-            Instant::now() + Duration::from_secs(1),
+            Instant::now() + Duration::from_millis(200),
         );
         assert!(matches!(outcome, Probe::Faulted(_)), "{outcome:?}");
     }

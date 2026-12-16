@@ -526,9 +526,9 @@ mod tests {
     #[test]
     fn a_setup_past_its_timeout_is_killed_and_reports_its_last_stderr_lines() {
         let tmp = tempfile::tempdir().expect("tempdir");
-        let reason = run_setup(HANGING_SETUP, tmp.path(), Duration::from_secs(3))
+        let reason = run_setup(HANGING_SETUP, tmp.path(), Duration::from_secs(1))
             .expect_err("a hanging setup must be killed");
-        assert!(reason.contains("3s timeout"), "got: {reason}");
+        assert!(reason.contains("1s timeout"), "got: {reason}");
         let (_, tail) = reason
             .split_once("last stderr lines:\n")
             .unwrap_or_else(|| panic!("no stderr tail in: {reason}"));

@@ -624,10 +624,10 @@ fn an_active_scenario_whose_session_dies_fails_with_its_name_and_publishes_no_av
     );
     let dying = active::ActivePlan {
         streams: 1,
-        stream_args: &["delayed-exit", "300", "0"],
+        stream_args: &["delayed-exit", "100", "0"],
         flood_args: None,
         settle: Duration::ZERO,
-        window: Duration::from_secs(2),
+        window: Duration::from_millis(1_800),
         cpu_slices: 1,
     };
     let failure = active::run_active_scenario(&mut client, &ledger, &dying, &processes)

@@ -978,7 +978,7 @@ mod tests {
             &fake.program,
             config.path(),
             None,
-            Duration::from_millis(1_500),
+            Duration::from_millis(200),
             CLAUDE_RECORDED_AT,
         );
         assert!(

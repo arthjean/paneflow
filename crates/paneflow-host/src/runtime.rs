@@ -2802,7 +2802,7 @@ mod tests {
         let mut spec = echo_shell_spec(80, 24);
         spec.args = vec![
             "-c".into(),
-            "sleep 1; sleep 30 & echo descendant-born; sleep 2; kill $!; wait; sleep 1".into(),
+            "sleep 0.1; sleep 30 & echo descendant-born; sleep 2; kill $!; wait; sleep 1".into(),
         ];
         let runtime = SessionRuntime::spawn(spec, SessionGeneration::FIRST, Arc::new(|_| {}))
             .expect("shell spawns");
@@ -3717,7 +3717,7 @@ mod tests {
         spec.args = vec![
             "/D".to_string(),
             "/C".to_string(),
-            "ping -n 3 127.0.0.1 >NUL".to_string(),
+            "ping -n 2 127.0.0.1 >NUL".to_string(),
         ];
         let runtime = SessionRuntime::spawn(spec, SessionGeneration::FIRST, Arc::new(|_| {}))
             .expect("the pane spawns");

@@ -568,11 +568,15 @@ mod tests {
 
     #[test]
     fn poll_flush_drops_batch_on_unroutable_host() {
-        let client = active_client();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let host = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || drop(listener.accept().unwrap()));
+        let client = active_client_at(&host);
         for _ in 0..BATCH_MAX {
             client.capture(TelemetryEvent::telemetry_reenabled());
         }
         client.poll_flush();
+        server.join().unwrap();
         let state = client.lock_state();
         let RuntimeState::Active(queue) = &*state else {
             panic!("expected active queue");

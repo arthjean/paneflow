@@ -232,17 +232,17 @@ mod tests {
     use super::*;
     use std::sync::mpsc;
 
-    fn short_lived_child() -> std::process::Child {
+    fn killable_owner() -> std::process::Child {
         #[cfg(windows)]
         let mut command = {
-            let mut command = std::process::Command::new("cmd");
-            command.args(["/C", "ping -n 2 127.0.0.1 >NUL"]);
+            let mut command = std::process::Command::new("ping");
+            command.args(["-n", "30", "127.0.0.1"]);
             command
         };
         #[cfg(unix)]
         let mut command = {
             let mut command = std::process::Command::new("sleep");
-            command.arg("1");
+            command.arg("30");
             command
         };
         command
@@ -255,7 +255,7 @@ mod tests {
 
     #[test]
     fn the_watch_returns_once_the_owner_exits_and_not_before() {
-        let mut child = short_lived_child();
+        let mut child = killable_owner();
         let watch = OwnerWatch::arm(child.id());
         assert!(watch.exit.is_some(), "the platform notifies process exit");
         let (sender, receiver) = mpsc::channel();
@@ -267,6 +267,7 @@ mod tests {
             receiver.recv_timeout(Duration::from_millis(200)).is_err(),
             "the watch is still waiting on a live owner"
         );
+        child.kill().unwrap();
         child.wait().unwrap();
         assert!(
             receiver.recv_timeout(Duration::from_secs(30)).is_ok(),
@@ -276,8 +277,9 @@ mod tests {
 
     #[test]
     fn a_watch_on_an_owner_already_gone_returns() {
-        let mut child = short_lived_child();
+        let mut child = killable_owner();
         let pid = child.id();
+        child.kill().unwrap();
         child.wait().unwrap();
         let watch = OwnerWatch::arm(pid);
         let (sender, receiver) = mpsc::channel();

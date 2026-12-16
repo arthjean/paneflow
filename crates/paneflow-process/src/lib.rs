@@ -1746,7 +1746,7 @@ mod tests {
         let result = run_with_timeout_feeding_stdin_keeping_stdout_head(
             sleep_command(),
             vec![b'x'; 4 * 1024 * 1024],
-            Duration::from_millis(500),
+            Duration::from_millis(100),
             1024,
         );
         assert!(matches!(result, Err(ProcError::Timeout)), "{result:?}");
@@ -1925,16 +1925,64 @@ mod tests {
     }
 
     #[cfg(windows)]
-    fn task_list_image(pid: u32) -> Option<String> {
-        let output = Command::new("tasklist")
-            .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
-            .output()
-            .unwrap();
-        String::from_utf8_lossy(&output.stdout)
-            .lines()
-            .find(|line| line.contains(&format!(",\"{pid}\",")))
-            .and_then(|line| line.split(',').next())
-            .map(|image| image.trim_matches('"').to_ascii_lowercase())
+    struct WatchedProcess {
+        pid: u32,
+        image: String,
+        handle: windows_sys::Win32::Foundation::HANDLE,
+    }
+
+    #[cfg(windows)]
+    impl WatchedProcess {
+        fn open(pid: u32) -> Option<Self> {
+            use windows_sys::Win32::System::Threading::{
+                OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
+                PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+            };
+            let handle = unsafe {
+                OpenProcess(
+                    PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+                    0,
+                    pid,
+                )
+            };
+            if handle.is_null() {
+                return None;
+            }
+            let mut path = [0_u16; 1024];
+            let mut length = u32::try_from(path.len()).unwrap();
+            let named = unsafe {
+                QueryFullProcessImageNameW(
+                    handle,
+                    PROCESS_NAME_WIN32,
+                    path.as_mut_ptr(),
+                    &raw mut length,
+                )
+            };
+            let image = if named == 0 {
+                String::new()
+            } else {
+                let path = String::from_utf16_lossy(&path[..length as usize]);
+                path.rsplit('\\')
+                    .next()
+                    .unwrap_or_default()
+                    .to_ascii_lowercase()
+            };
+            Some(Self { pid, image, handle })
+        }
+
+        fn exits_within(&self, timeout: Duration) -> bool {
+            use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+            use windows_sys::Win32::System::Threading::WaitForSingleObject;
+            let millis = u32::try_from(timeout.as_millis()).unwrap();
+            unsafe { WaitForSingleObject(self.handle, millis) == WAIT_OBJECT_0 }
+        }
+    }
+
+    #[cfg(windows)]
+    impl Drop for WatchedProcess {
+        fn drop(&mut self) {
+            unsafe { windows_sys::Win32::Foundation::CloseHandle(self.handle) };
+        }
     }
 
     #[cfg(windows)]
@@ -1992,38 +2040,33 @@ mod tests {
         );
 
         let deadline = Instant::now() + Duration::from_secs(120);
-        let mut tree = job_process_ids(job);
-        while !tree
-            .iter()
-            .any(|pid| task_list_image(*pid).as_deref() == Some("ping.exe"))
-        {
-            assert!(
-                Instant::now() < deadline,
-                "the descendant never joined the job: {tree:?}"
-            );
-            thread::sleep(Duration::from_millis(100));
-            tree = job_process_ids(job);
-        }
-
-        let tree: Vec<(u32, String)> = tree
-            .into_iter()
-            .filter_map(|pid| task_list_image(pid).map(|image| (pid, image)))
-            .collect();
-        drop(session);
-        let deadline = Instant::now() + Duration::from_secs(120);
-        loop {
-            let alive: Vec<&(u32, String)> = tree
-                .iter()
-                .filter(|(pid, image)| task_list_image(*pid).as_ref() == Some(image))
+        let tree = loop {
+            let tree: Vec<WatchedProcess> = job_process_ids(job)
+                .into_iter()
+                .filter_map(WatchedProcess::open)
                 .collect();
-            if alive.is_empty() {
-                break;
+            if tree.iter().any(|process| process.image == "ping.exe") {
+                break tree;
             }
             assert!(
                 Instant::now() < deadline,
-                "still in the task list after the drop: {alive:?}"
+                "the descendant never joined the job: {:?}",
+                tree.iter()
+                    .map(|process| (process.pid, process.image.as_str()))
+                    .collect::<Vec<_>>()
             );
-            thread::sleep(Duration::from_millis(100));
-        }
+            thread::sleep(Duration::from_millis(10));
+        };
+
+        drop(session);
+        let outlived: Vec<(u32, &str)> = tree
+            .iter()
+            .filter(|process| !process.exits_within(Duration::from_secs(120)))
+            .map(|process| (process.pid, process.image.as_str()))
+            .collect();
+        assert!(
+            outlived.is_empty(),
+            "still running two minutes after the drop: {outlived:?}"
+        );
     }
 }

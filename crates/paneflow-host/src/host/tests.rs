@@ -3476,7 +3476,7 @@ fn a_session_that_completes_before_its_launch_commits_is_still_released() {
     let host = SessionHost::open(home.path(), Path::new("early-completion")).unwrap();
     host.set_barrier(Arc::new(|point| {
         if point == Barrier::LaunchCommit {
-            std::thread::sleep(Duration::from_secs(2));
+            std::thread::sleep(Duration::from_millis(500));
         }
     }));
     let mut request = shell_request(80, 24);

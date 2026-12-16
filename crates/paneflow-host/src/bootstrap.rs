@@ -940,7 +940,7 @@ mod tests {
             home.path(),
             &endpoint,
             &ClientHello::local("full-queue-probe"),
-            Instant::now() + Duration::from_secs(1),
+            Instant::now() + Duration::from_millis(150),
         );
         drop(queued);
         drop(listener);

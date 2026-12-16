@@ -19,7 +19,7 @@ const PATIENCE: Duration = Duration::from_secs(30);
 const INIT_LUA: &str = "paneflow.action{ name = 'deploy', title = 'Deploy', agents = true,\n\
    run = function(ctx) return { origin = ctx.origin } end }\n\
  paneflow.action{ name = 'secret', title = 'Secret', run = function() return 'hidden' end }\n\
- paneflow.action{ name = 'slow', title = 'Slow', agents = true, run = function() paneflow.sleep(1) return 'slept' end }\n\
+ paneflow.action{ name = 'slow', title = 'Slow', agents = true, run = function() paneflow.sleep(0.3) return 'slept' end }\n\
  paneflow.action{ name = 'confirm', title = 'Confirm', agents = true, run = function()\n\
    local answer, reason = paneflow.ui.input{ title = 'Type yes' }\n\
    return answer or reason end }\n";
@@ -59,7 +59,7 @@ fn act_as_caller(home: &Path) {
     let confirm = pane::worker_call(
         &mut control,
         "action.invoke",
-        json!({"name": "confirm", "wait_ms": 1_000, "ctx": {"origin": "cli"}}),
+        json!({"name": "confirm", "wait_ms": 100, "ctx": {"origin": "cli"}}),
     );
     pane::report("confirm", &confirm);
 }

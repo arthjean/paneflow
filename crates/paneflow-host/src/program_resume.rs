@@ -821,7 +821,7 @@ mod tests {
     #[test]
     fn a_live_owner_is_watched_through_the_kernel_and_reported_when_it_exits() {
         let mut child = std::process::Command::new("sleep")
-            .arg("1")
+            .arg("30")
             .spawn()
             .unwrap();
         let owner = ProcessStamp {
@@ -831,6 +831,7 @@ mod tests {
         let exit = OwnerExit::arm(owner);
         assert!(exit.is_watched());
         let waiter = std::thread::spawn(move || exit.wait());
+        child.kill().unwrap();
         child.wait().unwrap();
         assert_eq!(waiter.join().unwrap(), ExitObservation::Notified);
     }

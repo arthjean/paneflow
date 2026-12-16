@@ -325,7 +325,7 @@ fn h01_root_exit_and_pty_hangup_do_not_prove_descendant_exit() {
     })
     .unwrap();
     let mut command = CommandBuilder::new(fixture_executable());
-    command.args(["descendants-orphan", "1", "600"]);
+    command.args(["descendants-orphan", "1", "100"]);
     command.cwd(std::env::temp_dir());
     let mut child = pair.slave.spawn_command(command).unwrap();
     drop(pair.slave);
@@ -481,7 +481,7 @@ fn descendants_remain_recoverable_after_the_parent_exits() {
     let host = DetachedHost::start("orphan-recovery");
     let mut client = host.client();
     let tree = client
-        .create(&fixture_request(&["descendants-orphan", "2", "1200"]))
+        .create(&fixture_request(&["descendants-orphan", "2", "200"]))
         .unwrap();
     let pids = wait_for_descendant_pids(&mut client, &tree.manifest.session);
     assert_eq!(pids.len(), 2);
