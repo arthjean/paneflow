@@ -322,6 +322,9 @@ mod tests {
                     "PANEFLOW_SANDBOX_REQUIRED=1 and the sandbox did not start: {reason}"
                 );
                 assert!(reason.contains("bwrap"), "{reason}");
+                eprintln!(
+                    "skipped the pane principal check: bwrap could not start the sandbox here; PANEFLOW_SANDBOX_REQUIRED=1 makes this a failure"
+                );
             }
             Err(other) => panic!("unexpected launch error: {other}"),
         }

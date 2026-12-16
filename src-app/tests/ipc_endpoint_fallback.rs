@@ -20,6 +20,9 @@ fn directory_is_writable(path: &Path) -> bool {
 #[test]
 fn a_root_owned_xdg_runtime_dir_keeps_ipc_reachable_from_an_external_terminal() {
     if directory_is_writable(Path::new(ROOT_OWNED_RUNTIME_DIR)) {
+        eprintln!(
+            "skipped: {ROOT_OWNED_RUNTIME_DIR} is writable here, so it cannot stand for a root-owned runtime directory"
+        );
         return;
     }
     let user_home = tempfile::tempdir().expect("user home");

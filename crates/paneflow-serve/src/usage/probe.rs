@@ -1278,6 +1278,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "needs the signed-in claude and codex CLIs: PANEFLOW_REAL_CLAUDE=1 PANEFLOW_REAL_CODEX=1 cargo test -p paneflow-serve the_installed_binaries_answer_the_probe -- --ignored"]
     fn the_installed_binaries_answer_the_probe_for_the_default_accounts() {
         let Some(home) = paneflow_agent_config::home_dir() else {
             return;
@@ -1287,6 +1288,7 @@ mod tests {
             (UsageAgent::Codex, "PANEFLOW_REAL_CODEX"),
         ] {
             if std::env::var(gate).as_deref() != Ok("1") {
+                eprintln!("skipped {agent:?}: {gate}=1 is not set");
                 continue;
             }
             let paneflow_home = tempfile::tempdir().unwrap();

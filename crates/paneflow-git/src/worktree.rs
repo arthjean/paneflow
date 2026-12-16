@@ -2302,6 +2302,9 @@ mod tests {
         let meta = std::fs::symlink_metadata(&checked).unwrap();
         std::fs::remove_file(&checked).unwrap();
         if !make_symlink(&secret, &checked, false) {
+            eprintln!(
+                "skipped: this account may not create symlinks (Windows needs Developer Mode or an elevated shell)"
+            );
             return;
         }
         let dst = tmp.path().join("copied.env");
@@ -2328,6 +2331,9 @@ mod tests {
                 true,
             )
         {
+            eprintln!(
+                "skipped: this account may not create symlinks (Windows needs Developer Mode or an elevated shell)"
+            );
             return;
         }
         std::fs::write(src.join(".worktreeinclude"), ".env\nconfig/\n").unwrap();
@@ -2367,6 +2373,9 @@ mod tests {
         if !make_symlink(&tmp.path().join("victim.env"), &dst.join(".env"), false)
             || !make_symlink(&victim_dir, &dst.join("config"), true)
         {
+            eprintln!(
+                "skipped: this account may not create symlinks (Windows needs Developer Mode or an elevated shell)"
+            );
             return;
         }
         std::fs::write(src.join(".worktreeinclude"), ".env\nconfig/dev.toml\n").unwrap();
@@ -2392,6 +2401,9 @@ mod tests {
         std::fs::create_dir_all(&dst).unwrap();
         std::fs::write(src.join("cache").join("data"), "d").unwrap();
         if !make_symlink(&src.join("cache"), &src.join("cache").join("again"), true) {
+            eprintln!(
+                "skipped: this account may not create symlinks (Windows needs Developer Mode or an elevated shell)"
+            );
             return;
         }
         std::fs::write(src.join(".worktreeinclude"), "cache/\n").unwrap();
@@ -2457,6 +2469,7 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o000)).unwrap();
             if std::fs::File::open(&blocked).is_ok() {
+                eprintln!("skipped: this account can read a file with mode 000, as root can");
                 return;
             }
         }

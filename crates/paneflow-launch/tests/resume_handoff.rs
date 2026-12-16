@@ -141,6 +141,7 @@ fn bash_runs_the_launcher_once_at_its_first_prompt_after_bashrc_without_exposing
 #[test]
 fn zsh_runs_the_launcher_once_at_its_first_prompt_after_zshrc_without_exposing_the_variable() {
     let Some(zsh) = shell_on_this_machine("zsh") else {
+        eprintln!("skipped: zsh is not on PATH");
         return;
     };
     let home = Home::new();
@@ -165,6 +166,7 @@ fn zsh_runs_the_launcher_once_at_its_first_prompt_after_zshrc_without_exposing_t
 #[test]
 fn without_a_handoff_the_first_prompt_runs_nothing_new() {
     let Some(bash) = shell_on_this_machine("bash") else {
+        eprintln!("skipped: bash is not on PATH");
         return;
     };
     let home = Home::new();

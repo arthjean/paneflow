@@ -131,6 +131,9 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         if crate::window_chrome::system_reduces_transparency() {
+            eprintln!(
+                "skipped: the system setting Reduce Transparency is on, so no window gets a blur"
+            );
             return;
         }
         let (_, cx) = cx.add_window_view(|_, _| Probe);

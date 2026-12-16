@@ -248,6 +248,9 @@ mod tests {
         #[cfg(windows)]
         let linked = std::os::windows::fs::symlink_dir(&outside, &escape).is_ok();
         if !linked {
+            eprintln!(
+                "skipped: this account may not create a directory symlink (Windows needs Developer Mode or an elevated shell)"
+            );
             return;
         }
         let tab = Tab::restored(None, None, Some(worktree.clone()));

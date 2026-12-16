@@ -596,6 +596,7 @@ fn zsh_delivers_the_same_exact_argv_as_bash() {
 #[test]
 fn fish_delivers_the_same_exact_argv_after_a_config_that_never_sees_the_handoff() {
     let Some(fish) = installed("fish") else {
+        eprintln!("skipped: fish is not on PATH");
         return;
     };
     let mut bench = Bench::new();
