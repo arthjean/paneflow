@@ -1,7 +1,7 @@
-use std::time::Duration;
-
 use paneflow_ipc_client::{IpcCallError, IpcTransport};
 use serde_json::{Value, json};
+
+use super::poll_profile::PollProfile;
 
 pub(super) const READ_WINDOW_LINES: u64 = 500;
 
@@ -23,11 +23,6 @@ pub(super) enum SurfaceRead {
 pub(super) fn is_surface_gone_error(message: &str) -> bool {
     let lower = message.to_ascii_lowercase();
     lower.contains("not found") || lower.contains("-32602")
-}
-
-pub(super) fn transient_backoff(attempt: u32) -> Duration {
-    Duration::from_millis(250u64.saturating_mul(4u64.saturating_pow(attempt)))
-        .min(Duration::from_secs(2))
 }
 
 fn read_surface_once(
@@ -58,6 +53,7 @@ pub(super) fn read_surface(
     client: &impl IpcTransport,
     surface_id: u64,
     lines: u64,
+    poll: &PollProfile,
 ) -> Result<SurfaceRead, IpcCallError> {
     let mut attempt = 0;
     loop {
@@ -66,7 +62,7 @@ pub(super) fn read_surface(
                 if attempt == TRANSIENT_RETRIES {
                     return Ok(SurfaceRead::Skipped);
                 }
-                std::thread::sleep(transient_backoff(attempt));
+                std::thread::sleep(poll.transient_backoff(attempt));
                 attempt += 1;
             }
             outcome => return outcome,
@@ -78,10 +74,11 @@ pub(super) fn read_baseline(
     client: &impl IpcTransport,
     surface_id: u64,
     lines: u64,
+    poll: &PollProfile,
 ) -> Result<Option<ReadSnapshot>, String> {
     let mut attempt = 0;
     loop {
-        match read_surface(client, surface_id, lines) {
+        match read_surface(client, surface_id, lines, poll) {
             Ok(SurfaceRead::Snapshot(snapshot)) => return Ok(Some(snapshot)),
             Ok(SurfaceRead::Gone) => return Ok(None),
             Ok(SurfaceRead::Skipped) => {
@@ -98,7 +95,7 @@ pub(super) fn read_baseline(
                 ));
             }
             Err(_) => {
-                std::thread::sleep(transient_backoff(attempt));
+                std::thread::sleep(poll.transient_backoff(attempt));
                 attempt += 1;
             }
         }
@@ -183,15 +180,5 @@ mod tests {
             "build 2\nDONE",
             "a window that scrolled past the baseline head still aligns in order"
         );
-    }
-
-    #[test]
-    fn transient_backoff_spans_250_ms_to_2_s() {
-        let delays: Vec<Duration> = (0..TRANSIENT_RETRIES).map(transient_backoff).collect();
-        assert_eq!(
-            delays,
-            [250, 1000, 2000].map(Duration::from_millis).to_vec()
-        );
-        assert_eq!(transient_backoff(9), Duration::from_secs(2));
     }
 }

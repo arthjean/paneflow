@@ -9,15 +9,13 @@ use regex::Regex;
 use serde_json::{Value, json};
 
 use super::flow_spec::{self, FlowPlan, OnFailure, Unit, UnitAction};
+use super::poll_profile::PollProfile;
 use super::surface_read::{
     READ_WINDOW_LINES, ReadSnapshot, SurfaceRead, read_baseline, read_surface, text_after_baseline,
 };
 use super::up_cmd::{self, WorktreePlan};
 use super::{CliError, EXIT_OK, EXIT_RUNTIME, EXIT_TIMEOUT};
 
-const TICK: Duration = Duration::from_millis(500);
-const SETTLE_FLOOR: Duration = Duration::from_millis(1800);
-const SETTLE_MAX: Duration = Duration::from_millis(8000);
 const SETTLE_WINDOW_LINES: u64 = 50;
 const MAX_SEND_LEN: usize = 64 * 1024;
 
@@ -63,6 +61,7 @@ pub fn run(
     dry_run: bool,
     json_out: bool,
     scope_all: bool,
+    poll: PollProfile,
 ) -> Result<i32, CliError> {
     run_with_config(
         client,
@@ -71,6 +70,7 @@ pub fn run(
         json_out,
         scope_all,
         paneflow_config::loader::load_config(),
+        poll,
     )
 }
 
@@ -81,6 +81,7 @@ pub(crate) fn run_with_config(
     json_out: bool,
     scope_all: bool,
     config: paneflow_config::schema::PaneFlowConfig,
+    poll: PollProfile,
 ) -> Result<i32, CliError> {
     let src = std::fs::read_to_string(file)
         .map_err(|e| CliError::runtime(format!("cannot read '{file}': {e}")))?;
@@ -117,6 +118,7 @@ pub(crate) fn run_with_config(
         scope_all,
         created: HashSet::new(),
         shown: HashSet::new(),
+        poll,
     }
     .execute()
 }
@@ -339,6 +341,7 @@ struct Engine<'c, T: IpcTransport> {
     scope_all: bool,
     created: HashSet<u64>,
     shown: HashSet<u64>,
+    poll: PollProfile,
 }
 
 impl<T: IpcTransport> Engine<'_, T> {
@@ -370,7 +373,7 @@ impl<T: IpcTransport> Engine<'_, T> {
             if self.runs.iter().all(|r| r.state.is_terminal()) {
                 break None;
             }
-            std::thread::sleep(TICK);
+            std::thread::sleep(self.poll.flow_tick);
         };
 
         self.report(aborted)
@@ -468,7 +471,9 @@ impl<T: IpcTransport> Engine<'_, T> {
                     .unit
                     .ready
                     .as_ref()
-                    .map_or(SETTLE_MAX, |(_, timeout)| Duration::from_secs(*timeout)),
+                    .map_or(self.poll.flow_settle_max, |(_, timeout)| {
+                        self.poll.flow_timeout(*timeout)
+                    }),
             }
         } else {
             self.barrier_or_ready(i, None)
@@ -479,7 +484,7 @@ impl<T: IpcTransport> Engine<'_, T> {
     fn barrier_or_ready(&self, i: usize, baseline: Option<ReadSnapshot>) -> State {
         match &self.runs[i].unit.ready {
             Some((pattern, timeout)) => State::Polling {
-                deadline: Instant::now() + Duration::from_secs(*timeout),
+                deadline: Instant::now() + self.poll.flow_timeout(*timeout),
                 re: Regex::new(pattern).expect("ready.pattern validated at parse"),
                 baseline,
             },
@@ -585,7 +590,7 @@ impl<T: IpcTransport> Engine<'_, T> {
                         continue;
                     }
                     let elapsed = since.elapsed();
-                    let mut fire = elapsed >= SETTLE_MAX;
+                    let mut fire = elapsed >= self.poll.flow_settle_max;
                     if !fire {
                         match self.read_window(sid, SETTLE_WINDOW_LINES)? {
                             SurfaceRead::Gone => {
@@ -600,7 +605,12 @@ impl<T: IpcTransport> Engine<'_, T> {
                                 } else {
                                     stable = 0;
                                 }
-                                fire = settle_fire(elapsed, stable, SETTLE_FLOOR, SETTLE_MAX);
+                                fire = settle_fire(
+                                    elapsed,
+                                    stable,
+                                    self.poll.flow_settle_floor,
+                                    self.poll.flow_settle_max,
+                                );
                                 if !fire {
                                     self.runs[i].state = State::Settling {
                                         last_generation: output_generation,
@@ -640,7 +650,7 @@ impl<T: IpcTransport> Engine<'_, T> {
             }
         };
         let sid = self.runs[i].surface_id.expect("feeding has a surface");
-        let baseline = match read_baseline(self.client, sid, READ_WINDOW_LINES)? {
+        let baseline = match read_baseline(self.client, sid, READ_WINDOW_LINES, &self.poll)? {
             Some(snapshot) => Some(snapshot),
             None => {
                 self.fail(i, "pane closed before the text could be fed", false);
@@ -668,13 +678,15 @@ impl<T: IpcTransport> Engine<'_, T> {
                         self.client,
                         sid,
                         before_submit.as_ref(),
+                        self.poll.submit_start_timeout,
+                        self.poll.submit_start_poll,
                     );
                     if start.started == Some(false) {
                         self.fail(
                             i,
                             &format!(
                                 "submit was written to agent pane {sid}, but no turn start was confirmed within {}ms ({})",
-                                super::send_cmd::SUBMIT_START_TIMEOUT.as_millis(),
+                                self.poll.submit_start_timeout.as_millis(),
                                 start.reason
                             ),
                             false,
@@ -888,7 +900,7 @@ impl<T: IpcTransport> Engine<'_, T> {
     }
 
     fn read_window(&mut self, sid: u64, lines: u64) -> Result<SurfaceRead, String> {
-        let read = read_surface(self.client, sid, lines)
+        let read = read_surface(self.client, sid, lines, &self.poll)
             .map_err(|e| format!("instance unreachable: {e}"))?;
         if matches!(read, SurfaceRead::Snapshot(_)) {
             self.shown.insert(sid);
@@ -1056,24 +1068,29 @@ mod tests {
 
     #[test]
     fn settle_fire_bails_at_max_and_fires_when_stable_past_floor() {
+        let PollProfile {
+            flow_settle_floor: settle_floor,
+            flow_settle_max: settle_max,
+            ..
+        } = PollProfile::default();
         assert!(
-            !settle_fire(Duration::from_millis(7999), 0, SETTLE_FLOOR, SETTLE_MAX),
+            !settle_fire(Duration::from_millis(7999), 0, settle_floor, settle_max),
             "below max with no stability keeps waiting"
         );
         assert!(
-            settle_fire(SETTLE_MAX, 0, SETTLE_FLOOR, SETTLE_MAX),
+            settle_fire(settle_max, 0, settle_floor, settle_max),
             "bailout fires at the max even if the output never settled"
         );
         assert!(
-            !settle_fire(Duration::from_millis(1799), 9, SETTLE_FLOOR, SETTLE_MAX),
+            !settle_fire(Duration::from_millis(1799), 9, settle_floor, settle_max),
             "stable but below the floor keeps waiting"
         );
         assert!(
-            !settle_fire(Duration::from_millis(2000), 1, SETTLE_FLOOR, SETTLE_MAX),
+            !settle_fire(Duration::from_millis(2000), 1, settle_floor, settle_max),
             "past the floor but only one stable read keeps waiting"
         );
         assert!(
-            settle_fire(SETTLE_FLOOR, 2, SETTLE_FLOOR, SETTLE_MAX),
+            settle_fire(settle_floor, 2, settle_floor, settle_max),
             "two stable reads past the floor settles"
         );
     }
@@ -1178,6 +1195,7 @@ mod tests {
             scope_all: false,
             created: HashSet::new(),
             shown: HashSet::new(),
+            poll: PollProfile::short(),
         };
         assert_eq!(
             engine
@@ -1315,6 +1333,7 @@ mod tests {
             false,
             false,
             scoped_config(),
+            PollProfile::short(),
         )
         .expect_err("refused");
         assert!(
@@ -1344,6 +1363,7 @@ mod tests {
             false,
             false,
             scoped_config(),
+            PollProfile::short(),
         )
         .expect_err("refused");
         assert!(
@@ -1373,6 +1393,7 @@ mod tests {
             false,
             false,
             scoped_config(),
+            PollProfile::short(),
         )
         .expect("ok");
         assert_eq!(code, EXIT_OK);
@@ -1420,6 +1441,7 @@ mod tests {
             true,
             false,
             scoped_config(),
+            PollProfile::short(),
         )
         .expect("ok");
         assert_eq!(code, EXIT_OK);
@@ -1457,6 +1479,7 @@ mod tests {
             true,
             false,
             scoped_config(),
+            PollProfile::short(),
         )
         .expect("report");
         assert_eq!(code, EXIT_TIMEOUT);
@@ -1483,6 +1506,7 @@ mod tests {
             true,
             false,
             scoped_config(),
+            PollProfile::short(),
         )
         .expect("report")
     }
@@ -1517,6 +1541,7 @@ mod tests {
             scope_all: false,
             created: HashSet::new(),
             shown: HashSet::new(),
+            poll: PollProfile::short(),
         };
         engine.bootstrap_wave0().expect("the root spawns");
         engine.progress().expect("the root settles");
@@ -1573,6 +1598,7 @@ mod tests {
             scope_all: false,
             created: HashSet::new(),
             shown: HashSet::new(),
+            poll: PollProfile::short(),
         };
         engine.bootstrap_wave0().expect("impl spawns");
         engine.progress().expect("impl reaches its pattern");
@@ -1619,6 +1645,7 @@ mod tests {
             true,
             false,
             scoped_config(),
+            PollProfile::short(),
         )
         .expect_err("a lost connection aborts the run");
         assert!(
@@ -1651,6 +1678,7 @@ mod tests {
             scope_all: false,
             created: HashSet::new(),
             shown: HashSet::new(),
+            poll: PollProfile::short(),
         };
         engine.bootstrap_wave0().expect("impl spawns");
         engine.progress().expect("impl reaches its pattern");

@@ -142,20 +142,48 @@ impl Instance {
             .expect("the paneflow CLI runs")
     }
 
+    fn status(&self, target: &str) -> (Value, String) {
+        let output = self.run(&["status", target, "--json"], None);
+        (
+            serde_json::from_slice(&output.stdout).unwrap_or(Value::Null),
+            stderr(&output),
+        )
+    }
+
     fn await_state(&self, target: &str, state: &str) -> Value {
         let deadline = Instant::now() + STATE_WAIT;
         loop {
-            let output = self.run(&["status", target, "--json"], None);
-            let status: Value = serde_json::from_slice(&output.stdout).unwrap_or(Value::Null);
+            let (status, errors) = self.status(target);
             if status["state"] == state && status["activity_source"] == "declared" {
                 return status;
             }
             assert!(
                 Instant::now() < deadline,
-                "{target} never declared {state}: {status} {}",
-                String::from_utf8_lossy(&output.stderr)
+                "{target} never declared {state}: {status} {errors}"
             );
             std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    fn worker_sweeps(&self) -> u64 {
+        self.server
+            .as_ref()
+            .expect("the server runs")
+            .worker()
+            .worker()
+            .sweeps
+            .get()
+    }
+
+    fn await_a_whole_sweep_from_now(&self) {
+        let second_sweep_from_now = self.worker_sweeps() + 2;
+        let deadline = Instant::now() + STATE_WAIT;
+        while self.worker_sweeps() < second_sweep_from_now {
+            assert!(
+                Instant::now() < deadline,
+                "the worker never swept its sessions"
+            );
+            std::thread::sleep(Duration::from_millis(50));
         }
     }
 
@@ -259,12 +287,17 @@ fn a_submit_reports_a_start_only_after_a_state_transition() {
     let (session, generation) = instance.create("agent-turn", None);
     instance.hook(&session, generation, "ai.prompt_submit", "UserPromptSubmit");
     instance.declare(&session, generation, "done");
-    instance.await_state("agent-turn", "finished");
+    let settled = instance.await_state("agent-turn", "finished");
+    assert!(settled["state_seq"].is_u64(), "{settled}");
 
-    let echo_only = instance.run(
-        &["send", "1", "echo pf-echo-only", "--submit", "--force"],
-        None,
-    );
+    let echo_only = instance
+        .cli(
+            &["send", "1", "echo pf-echo-only", "--submit", "--force"],
+            None,
+        )
+        .env("PANEFLOW_TEST_SUBMIT_START_TIMEOUT_MS", "200")
+        .output()
+        .expect("the paneflow CLI runs");
     assert_eq!(echo_only.status.code(), Some(1), "{}", stderr(&echo_only));
     let unconfirmed = reply(&echo_only);
     assert_eq!(unconfirmed["delivered"], true);
@@ -275,6 +308,10 @@ fn a_submit_reports_a_start_only_after_a_state_transition() {
         instance.shows(&session, "pf-echo-only"),
         "the echo moved the output, not the state"
     );
+    instance.await_a_whole_sweep_from_now();
+    let (swept, errors) = instance.status("agent-turn");
+    assert_eq!(swept["state"], settled["state"], "{swept} {errors}");
+    assert_eq!(swept["state_seq"], settled["state_seq"], "{swept} {errors}");
 
     let child = instance
         .cli(&["send", "1", "pf-real-turn", "--submit", "--force"], None)

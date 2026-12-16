@@ -407,7 +407,7 @@ fn ask_shows_the_question_from_the_agent_and_prints_the_answer() {
     let lingering = instance.agent_pane(
         "lingering-pane",
         &workspace,
-        "paneflow ask 'Anyone there?'\necho \"rc_default=$?\"",
+        "PANEFLOW_TEST_ASK_WAIT_MS=500 paneflow ask 'Anyone there?'\necho \"rc_default=$?\"",
     );
     let body = "paneflow ask 'Deploy now?' --option yes --option no --timeout 60s\necho \"rc_pick=$?\"\n\
                 sleep 1.2\n\

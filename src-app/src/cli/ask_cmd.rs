@@ -4,10 +4,10 @@ use clap::Args;
 use paneflow_api::methods::prompt::{DEFAULT_TIMEOUT_SECS, MAX_TIMEOUT_SECS, MAX_WAIT_MS};
 use serde_json::{Map, Value, json};
 
+use super::poll_profile::PollProfile;
 use super::sliced_wait::{Budget, Clock, SystemClock};
 use super::{CliError, EXIT_OK, EXIT_RUNTIME, EXIT_TIMEOUT};
 
-pub(super) const DEFAULT_ASK_WAIT: Duration = Duration::from_secs(20);
 pub(super) const ASKER_LABEL: &str = "paneflow ask";
 pub(super) const NO_WINDOW: &str = "no Paneflow window can show the question";
 
@@ -160,6 +160,7 @@ pub(super) fn ask(
     clock: &dyn Clock,
     args: &AskArgs,
     place: (Option<u64>, Option<u64>),
+    poll: &PollProfile,
 ) -> Result<Printed, CliError> {
     check(args)?;
     let limit = args
@@ -167,7 +168,7 @@ pub(super) fn ask(
         .as_deref()
         .map(super::do_cmd::parse_duration)
         .transpose()?
-        .unwrap_or(DEFAULT_ASK_WAIT);
+        .unwrap_or(poll.ask_wait);
     let budget = Budget::new(clock, Some(limit), MAX_WAIT_MS);
     let (mut outcome, mut id) = match (args.resume, args.question.as_deref()) {
         (Some(id), _) => (
@@ -213,7 +214,7 @@ pub(super) fn ask(
     printed(&outcome)
 }
 
-pub(super) fn run(args: &AskArgs) -> Result<i32, CliError> {
+pub(super) fn run(args: &AskArgs, poll: &PollProfile) -> Result<i32, CliError> {
     check(args)?;
     let owners = super::router::Owners::from_environment()?;
     let clock = SystemClock::start();
@@ -225,6 +226,7 @@ pub(super) fn run(args: &AskArgs) -> Result<i32, CliError> {
             env_id("PANEFLOW_SURFACE_ID"),
             env_id("PANEFLOW_WORKSPACE_ID"),
         ),
+        poll,
     )?;
     for line in &printed.stdout {
         println!("{line}");
@@ -280,6 +282,7 @@ mod tests {
             &clock,
             &args(Some("Deploy now?"), &["yes", "no"], Some("60s")),
             (None, None),
+            &PollProfile::default(),
         )
         .unwrap();
         assert_eq!(
@@ -321,6 +324,7 @@ mod tests {
             &clock,
             &args(Some("Branch name?"), &[], None),
             (None, None),
+            &PollProfile::default(),
         )
         .unwrap();
         assert_eq!(
@@ -351,6 +355,7 @@ mod tests {
             &clock,
             &resumed,
             (None, None),
+            &PollProfile::default(),
         )
         .unwrap();
         assert_eq!(printed.stdout, ["yes"]);
@@ -375,6 +380,7 @@ mod tests {
             &FakeClock::default(),
             &asked,
             (None, None),
+            &PollProfile::default(),
         )
         .unwrap_err();
         assert!(!called);
@@ -422,7 +428,14 @@ mod tests {
         assert_eq!(params["timeout"], 1801);
         assert_eq!(params["origin"]["surface_id"], 3);
         assert_eq!(
-            request_params("q", &[], false, DEFAULT_ASK_WAIT, 0, (None, None))["timeout"],
+            request_params(
+                "q",
+                &[],
+                false,
+                PollProfile::default().ask_wait,
+                0,
+                (None, None)
+            )["timeout"],
             DEFAULT_TIMEOUT_SECS
         );
     }

@@ -1,12 +1,11 @@
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use paneflow_ipc_client::IpcTransport;
 use serde::Deserialize;
 use serde_json::json;
 
 use super::CliError;
-
-const DRAW_POLL: Duration = Duration::from_millis(100);
+use super::poll_profile::PollProfile;
 
 #[derive(Debug, Deserialize)]
 pub struct Surface {
@@ -131,9 +130,10 @@ pub fn resolve_target_once_drawn(
     client: &impl IpcTransport,
     target: &str,
     deadline: Instant,
+    poll: &PollProfile,
 ) -> Result<Option<u64>, CliError> {
     let selector = parse_selector(target)?;
-    match surfaces_once_drawn(client, &selector, deadline)? {
+    match surfaces_once_drawn(client, &selector, deadline, poll)? {
         Some(listing) => resolve(selector, &listing).map(Some),
         None => Ok(None),
     }
@@ -143,9 +143,10 @@ pub fn resolve_all_once_drawn(
     client: &impl IpcTransport,
     target: &str,
     deadline: Instant,
+    poll: &PollProfile,
 ) -> Result<Option<Vec<u64>>, CliError> {
     let selector = parse_selector(target)?;
-    let Some(listing) = surfaces_once_drawn(client, &selector, deadline)? else {
+    let Some(listing) = surfaces_once_drawn(client, &selector, deadline, poll)? else {
         return Ok(None);
     };
     every_match(&selector, &listing, target).map(Some)
@@ -194,6 +195,7 @@ fn surfaces_once_drawn(
     client: &impl IpcTransport,
     selector: &Selector<'_>,
     deadline: Instant,
+    poll: &PollProfile,
 ) -> Result<Option<Listing>, CliError> {
     loop {
         let surfaces = fetch_surfaces(client, Reach::All)?;
@@ -210,7 +212,7 @@ fn surfaces_once_drawn(
         if Instant::now() >= deadline {
             return Ok(None);
         }
-        std::thread::sleep(DRAW_POLL);
+        std::thread::sleep(poll.draw_poll);
     }
 }
 
@@ -349,6 +351,7 @@ fn pick_unique(matches: &[&Surface], target: &str) -> Result<u64, Option<CliErro
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     fn surface(id: u64, name: &str, cmd: &str, cwd: &str) -> Surface {
         Surface {
@@ -576,16 +579,17 @@ mod tests {
     fn a_wait_on_a_drawn_pane_of_another_workspace_resolves_at_once_and_an_undrawn_one_waits() {
         let window = ScopedWindow { drawn: vec![4, 9] };
         let soon = Instant::now() + Duration::from_secs(30);
+        let poll = PollProfile::default();
         assert_eq!(
-            resolve_target_once_drawn(&window, "foreign", soon).unwrap(),
+            resolve_target_once_drawn(&window, "foreign", soon, &poll).unwrap(),
             Some(9)
         );
         assert_eq!(
-            resolve_all_once_drawn(&window, "9", soon).unwrap(),
+            resolve_all_once_drawn(&window, "9", soon, &poll).unwrap(),
             Some(vec![9])
         );
         assert_eq!(
-            resolve_target_once_drawn(&window, "pending", Instant::now()).unwrap(),
+            resolve_target_once_drawn(&window, "pending", Instant::now(), &poll).unwrap(),
             None
         );
     }

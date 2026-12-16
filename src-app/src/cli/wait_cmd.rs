@@ -6,6 +6,7 @@ use paneflow_ipc_client::IpcTransport;
 use regex::Regex;
 use serde_json::{Value, json};
 
+use super::poll_profile::PollProfile;
 use super::selector::{resolve_all_once_drawn, resolve_target_once_drawn};
 use super::send_cmd::status_of;
 use super::surface_read::{
@@ -13,12 +14,6 @@ use super::surface_read::{
 };
 use super::worker_state::{ATTENTION, BLOCKED, IDLE, reduced_state, reports_turns};
 use super::{CliError, EXIT_OK, EXIT_TIMEOUT};
-
-const POLL_INTERVAL_MS: u64 = 500;
-const TURN_POLL: Duration = Duration::from_millis(250);
-const DEFAULT_TIMEOUT_SECS: u64 = 300;
-const DEFAULT_IDLE_FOR_MS: u64 = 1000;
-const IDLE_SLICE_CAP_MS: u64 = 100;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum MatchMode {
@@ -38,26 +33,28 @@ pub fn wait(
     client: &impl IpcTransport,
     target: &str,
     pattern: &str,
-    timeout_secs: Option<u64>,
+    timeout: Option<Duration>,
     mode: MatchMode,
+    poll: &PollProfile,
 ) -> Result<i32, CliError> {
     let re = Regex::new(pattern)
         .map_err(|e| CliError::runtime(format!("invalid regex '{pattern}': {e}")))?;
 
-    let timeout = Duration::from_secs(timeout_secs.unwrap_or(DEFAULT_TIMEOUT_SECS));
+    let timeout = timeout.unwrap_or(poll.wait_timeout);
     let deadline = Instant::now() + timeout;
     let resolved = match mode {
         MatchMode::Single => {
-            resolve_target_once_drawn(client, target, deadline)?.map(|id| vec![id])
+            resolve_target_once_drawn(client, target, deadline, poll)?.map(|id| vec![id])
         }
-        MatchMode::Any | MatchMode::All => resolve_all_once_drawn(client, target, deadline)?,
+        MatchMode::Any | MatchMode::All => resolve_all_once_drawn(client, target, deadline, poll)?,
     };
     let Some(ids) = resolved else {
         return Ok(never_drawn(target, timeout));
     };
     let mut baselines: HashMap<u64, Option<ReadSnapshot>> = HashMap::with_capacity(ids.len());
     for &id in &ids {
-        let baseline = read_baseline(client, id, READ_WINDOW_LINES).map_err(CliError::runtime)?;
+        let baseline =
+            read_baseline(client, id, READ_WINDOW_LINES, poll).map_err(CliError::runtime)?;
         baselines.insert(id, baseline);
     }
 
@@ -70,8 +67,13 @@ pub fn wait(
             if mode == MatchMode::All && all_matches.contains_key(&id) {
                 continue;
             }
-            match read_matches_since(client, id, &re, baselines.get(&id).and_then(|b| b.as_ref()))?
-            {
+            match read_matches_since(
+                client,
+                id,
+                &re,
+                baselines.get(&id).and_then(|b| b.as_ref()),
+                poll,
+            )? {
                 PaneState::Matched(lines) => {
                     alive += 1;
                     matched_now.insert(id, lines.clone());
@@ -133,7 +135,7 @@ pub fn wait(
             );
             return Ok(EXIT_TIMEOUT);
         }
-        sleep(Duration::from_millis(POLL_INTERVAL_MS));
+        sleep(poll.wait_poll);
     }
 }
 
@@ -152,8 +154,12 @@ fn is_done(mode: MatchMode, matched: usize, total: usize) -> bool {
     }
 }
 
-fn read_snapshot(client: &impl IpcTransport, id: u64) -> Result<SurfaceRead, CliError> {
-    read_surface(client, id, READ_WINDOW_LINES)
+fn read_snapshot(
+    client: &impl IpcTransport,
+    id: u64,
+    poll: &PollProfile,
+) -> Result<SurfaceRead, CliError> {
+    read_surface(client, id, READ_WINDOW_LINES, poll)
         .map_err(|error| CliError::runtime(error.to_string()))
 }
 
@@ -162,8 +168,9 @@ fn read_matches_since(
     id: u64,
     re: &Regex,
     baseline: Option<&ReadSnapshot>,
+    poll: &PollProfile,
 ) -> Result<PaneState, CliError> {
-    let current = match read_snapshot(client, id)? {
+    let current = match read_snapshot(client, id, poll)? {
         SurfaceRead::Snapshot(current) => current,
         SurfaceRead::Gone => return Ok(PaneState::Gone),
         SurfaceRead::Skipped => return Ok(PaneState::Skipped),
@@ -192,9 +199,10 @@ fn pane_matches_since(
     id: u64,
     re: &Regex,
     baseline: Option<&ReadSnapshot>,
+    poll: &PollProfile,
 ) -> bool {
     matches!(
-        read_matches_since(client, id, re, baseline),
+        read_matches_since(client, id, re, baseline, poll),
         Ok(PaneState::Matched(_))
     )
 }
@@ -213,9 +221,10 @@ fn wait_turn_end(
     status: Value,
     deadline: Instant,
     re: Option<&Regex>,
+    poll: &PollProfile,
 ) -> Result<i32, CliError> {
     let baseline = match re {
-        Some(_) => read_baseline(client, id, READ_WINDOW_LINES).map_err(CliError::runtime)?,
+        Some(_) => read_baseline(client, id, READ_WINDOW_LINES, poll).map_err(CliError::runtime)?,
         None => None,
     };
     let mut current = status;
@@ -232,7 +241,7 @@ fn wait_turn_end(
             return Ok(EXIT_OK);
         }
         if let Some(re) = re
-            && pane_matches_since(client, id, re, baseline.as_ref())
+            && pane_matches_since(client, id, re, baseline.as_ref(), poll)
         {
             super::print_json(
                 &json!({ "surface_id": id, "idle": false, "matched": true, "state": state }),
@@ -243,10 +252,10 @@ fn wait_turn_end(
             eprintln!("paneflow: timeout waiting for the agent in surface {id} to end its turn");
             return Ok(EXIT_TIMEOUT);
         }
-        sleep(TURN_POLL);
+        sleep(poll.turn_poll);
         match status_of(client, id) {
             Some(status) => current = status,
-            None if matches!(read_snapshot(client, id)?, SurfaceRead::Gone) => {
+            None if matches!(read_snapshot(client, id, poll)?, SurfaceRead::Gone) => {
                 return Err(CliError::runtime("target pane closed before it went idle"));
             }
             None => {}
@@ -257,9 +266,10 @@ fn wait_turn_end(
 pub fn wait_idle(
     client: &impl IpcTransport,
     target: &str,
-    for_ms: Option<u64>,
-    timeout_secs: Option<u64>,
+    idle_for: Option<Duration>,
+    timeout: Option<Duration>,
     pattern: Option<&str>,
+    poll: &PollProfile,
 ) -> Result<i32, CliError> {
     let re: Option<Regex> = match pattern {
         Some(p) => Some(
@@ -267,18 +277,17 @@ pub fn wait_idle(
         ),
         None => None,
     };
-    let window_ms = for_ms.unwrap_or(DEFAULT_IDLE_FOR_MS);
-    let for_window = Duration::from_millis(window_ms);
-    let timeout = Duration::from_secs(timeout_secs.unwrap_or(DEFAULT_TIMEOUT_SECS));
+    let for_window = idle_for.unwrap_or(poll.idle_for);
+    let timeout = timeout.unwrap_or(poll.wait_timeout);
     let deadline = Instant::now() + timeout;
-    let Some(id) = resolve_target_once_drawn(client, target, deadline)? else {
+    let Some(id) = resolve_target_once_drawn(client, target, deadline, poll)? else {
         return Ok(never_drawn(target, timeout));
     };
 
     if let Some(status) = status_of(client, id).filter(follows_turns) {
-        return wait_turn_end(client, id, status, deadline, re.as_ref());
+        return wait_turn_end(client, id, status, deadline, re.as_ref(), poll);
     }
-    let baseline = read_baseline(client, id, READ_WINDOW_LINES).map_err(CliError::runtime)?;
+    let baseline = read_baseline(client, id, READ_WINDOW_LINES, poll).map_err(CliError::runtime)?;
     if baseline.is_none() {
         return Err(CliError::runtime(
             "target pane closed before idle wait started",
@@ -292,6 +301,7 @@ pub fn wait_idle(
         timeout,
         re.as_ref(),
         baseline.as_ref(),
+        poll,
     )
 }
 
@@ -302,10 +312,11 @@ fn wait_idle_poll(
     timeout: Duration,
     re: Option<&Regex>,
     baseline: Option<&ReadSnapshot>,
+    poll: &PollProfile,
 ) -> Result<i32, CliError> {
     let deadline = Instant::now() + timeout;
     let mut last_snapshot =
-        match read_baseline(client, id, READ_WINDOW_LINES).map_err(CliError::runtime)? {
+        match read_baseline(client, id, READ_WINDOW_LINES, poll).map_err(CliError::runtime)? {
             Some(s) => s,
             None => {
                 return Err(CliError::runtime(
@@ -315,9 +326,9 @@ fn wait_idle_poll(
         };
     let mut since_change = Instant::now();
     loop {
-        sleep(Duration::from_millis(IDLE_SLICE_CAP_MS));
+        sleep(poll.idle_slice);
         let past_deadline = Instant::now() >= deadline;
-        let current = match read_snapshot(client, id)? {
+        let current = match read_snapshot(client, id, poll)? {
             SurfaceRead::Snapshot(current) => current,
             SurfaceRead::Gone => {
                 return Err(CliError::runtime("target pane closed before it went idle"));
@@ -332,7 +343,7 @@ fn wait_idle_poll(
             last_snapshot = current;
             since_change = Instant::now();
             if let Some(re) = re
-                && pane_matches_since(client, id, re, baseline)
+                && pane_matches_since(client, id, re, baseline, poll)
             {
                 super::print_json(&json!({ "surface_id": id, "idle": false, "matched": true }))?;
                 return Ok(EXIT_OK);
@@ -356,6 +367,14 @@ fn wait_idle_poll(
 mod tests {
     use super::*;
     use paneflow_ipc_client::IpcCallError;
+
+    fn secs(seconds: u64) -> Option<Duration> {
+        Some(Duration::from_secs(seconds))
+    }
+
+    fn millis(millis: u64) -> Option<Duration> {
+        Some(Duration::from_millis(millis))
+    }
 
     #[test]
     fn is_done_single_and_any_need_one_match() {
@@ -423,8 +442,15 @@ mod tests {
             statuses: std::cell::RefCell::new(statuses),
             status_calls: std::cell::Cell::new(0),
         };
-        let code =
-            wait_idle(&agent, "1", Some(5), Some(30), None).expect("the turn end ends the wait");
+        let code = wait_idle(
+            &agent,
+            "1",
+            millis(5),
+            secs(30),
+            None,
+            &PollProfile::short(),
+        )
+        .expect("the turn end ends the wait");
         assert_eq!(code, EXIT_OK);
         assert_eq!(
             agent.status_calls.get(),
@@ -440,7 +466,7 @@ mod tests {
             status_calls: std::cell::Cell::new(0),
         };
         assert_eq!(
-            wait_idle(&agent, "1", None, Some(5), None).expect("settled"),
+            wait_idle(&agent, "1", None, secs(5), None, &PollProfile::default()).expect("settled"),
             EXIT_OK
         );
         assert_eq!(agent.status_calls.get(), 1);
@@ -453,7 +479,7 @@ mod tests {
             status_calls: std::cell::Cell::new(0),
         };
         assert_eq!(
-            wait_idle(&shell, "1", Some(5), Some(5), None)
+            wait_idle(&shell, "1", millis(5), secs(5), None, &PollProfile::short())
                 .expect("a shell settles once its output stops moving"),
             EXIT_OK
         );
@@ -466,15 +492,30 @@ mod tests {
             status_calls: std::cell::Cell::new(0),
         };
         assert_eq!(
-            wait_idle(&quiet_runtime, "1", Some(5), Some(5), None)
-                .expect("a runtime without turn signals settles on its output"),
+            wait_idle(
+                &quiet_runtime,
+                "1",
+                millis(5),
+                secs(5),
+                None,
+                &PollProfile::short()
+            )
+            .expect("a runtime without turn signals settles on its output"),
             EXIT_OK
         );
     }
 
     #[test]
     fn invalid_regex_fails_before_any_ipc_call() {
-        let err = wait(&NeverCalled, "x", "(unclosed", None, MatchMode::Single).unwrap_err();
+        let err = wait(
+            &NeverCalled,
+            "x",
+            "(unclosed",
+            None,
+            MatchMode::Single,
+            &PollProfile::default(),
+        )
+        .unwrap_err();
         assert!(
             err.message.contains("invalid regex"),
             "got: {}",
@@ -525,21 +566,45 @@ mod tests {
             Some("compiling...\n"),
             Some("compiling...\nBuild DONE in 3s\n"),
         ]);
-        let code = wait(&fake, "1", "DONE", Some(5), MatchMode::Single).expect("ok");
+        let code = wait(
+            &fake,
+            "1",
+            "DONE",
+            secs(5),
+            MatchMode::Single,
+            &PollProfile::default(),
+        )
+        .expect("ok");
         assert_eq!(code, EXIT_OK);
     }
 
     #[test]
     fn wait_times_out_with_dedicated_code() {
         let fake = FakeWait::new(vec![Some("still working\n")]);
-        let code = wait(&fake, "1", "DONE", Some(0), MatchMode::Single).expect("ok");
+        let code = wait(
+            &fake,
+            "1",
+            "DONE",
+            secs(0),
+            MatchMode::Single,
+            &PollProfile::default(),
+        )
+        .expect("ok");
         assert_eq!(code, EXIT_TIMEOUT);
     }
 
     #[test]
     fn wait_fails_fast_when_target_pane_gone() {
         let fake = FakeWait::new(vec![None]);
-        let err = wait(&fake, "1", "DONE", Some(30), MatchMode::Single).unwrap_err();
+        let err = wait(
+            &fake,
+            "1",
+            "DONE",
+            secs(30),
+            MatchMode::Single,
+            &PollProfile::default(),
+        )
+        .unwrap_err();
         assert!(err.message.contains("closed"), "got: {}", err.message);
     }
 
@@ -589,7 +654,15 @@ mod tests {
     #[test]
     fn wait_all_persists_matches_across_polls() {
         let fake = MultiWait::new();
-        let code = wait(&fake, "cmdline:agent", "DONE", Some(2), MatchMode::All).expect("ok");
+        let code = wait(
+            &fake,
+            "cmdline:agent",
+            "DONE",
+            secs(2),
+            MatchMode::All,
+            &PollProfile::short(),
+        )
+        .expect("ok");
         assert_eq!(code, EXIT_OK);
     }
 
@@ -606,11 +679,20 @@ mod tests {
     #[test]
     fn read_snapshot_only_treats_not_found_as_gone() {
         assert!(matches!(
-            read_snapshot(&ReadError("server error -32602: surface not found"), 1).expect("ok"),
+            read_snapshot(
+                &ReadError("server error -32602: surface not found"),
+                1,
+                &PollProfile::default()
+            )
+            .expect("ok"),
             SurfaceRead::Gone
         ));
-        let err =
-            read_snapshot(&ReadError("server error -32003: runtime unavailable"), 1).unwrap_err();
+        let err = read_snapshot(
+            &ReadError("server error -32003: runtime unavailable"),
+            1,
+            &PollProfile::default(),
+        )
+        .unwrap_err();
         assert!(
             err.message.contains("runtime unavailable"),
             "got: {}",
@@ -671,7 +753,15 @@ mod tests {
             busy(),
             Ok("working\nDONE\n"),
         ]);
-        let code = wait(&fake, "1", "DONE", Some(30), MatchMode::Single).expect("ok");
+        let code = wait(
+            &fake,
+            "1",
+            "DONE",
+            secs(30),
+            MatchMode::Single,
+            &PollProfile::short(),
+        )
+        .expect("ok");
         assert_eq!(code, EXIT_OK, "a busy stretch does not end the wait");
         assert_eq!(
             fake.reads.get(),
@@ -685,7 +775,15 @@ mod tests {
         let fake = Scripted::new(vec![Err(IpcCallError::Failed(
             "paneflow error -32003: the terminal runtime is unavailable".to_string(),
         ))]);
-        let err = wait(&fake, "1", "DONE", Some(30), MatchMode::Single).unwrap_err();
+        let err = wait(
+            &fake,
+            "1",
+            "DONE",
+            secs(30),
+            MatchMode::Single,
+            &PollProfile::short(),
+        )
+        .unwrap_err();
         assert!(err.message.contains("baseline"), "got: {}", err.message);
         assert_eq!(fake.reads.get(), 4);
     }
@@ -695,7 +793,15 @@ mod tests {
         let fake = Scripted::new(vec![Err(IpcCallError::Unreachable(
             "paneflow IPC unreachable at x".to_string(),
         ))]);
-        let err = wait(&fake, "1", "DONE", Some(30), MatchMode::Single).unwrap_err();
+        let err = wait(
+            &fake,
+            "1",
+            "DONE",
+            secs(30),
+            MatchMode::Single,
+            &PollProfile::default(),
+        )
+        .unwrap_err();
         assert!(
             err.message.contains("IPC unreachable"),
             "got: {}",
@@ -714,6 +820,7 @@ mod tests {
             Duration::from_secs(5),
             None,
             None,
+            &PollProfile::short(),
         )
         .unwrap_err();
         assert!(err.message.contains("closed"), "got: {}", err.message);
@@ -810,14 +917,21 @@ mod tests {
     fn a_wait_on_a_pane_the_window_has_not_drawn_yet_waits_for_it() {
         let fake = NotDrawnYet::new(2, "");
         let target = fake.surface_id.to_string();
-        let code = wait_idle(&fake, &target, None, Some(30), None)
+        let code = wait_idle(&fake, &target, None, secs(30), None, &PollProfile::short())
             .expect("a pane the layout holds is waited for");
         assert_eq!(code, EXIT_OK);
         assert_eq!(fake.lists.get(), 3, "the target resolved once it was drawn");
 
         let fake = NotDrawnYet::new(2, "DONE\n");
-        let code = wait(&fake, "reviewer", "DONE", Some(30), MatchMode::Single)
-            .expect("a named pane the layout holds is waited for");
+        let code = wait(
+            &fake,
+            "reviewer",
+            "DONE",
+            secs(30),
+            MatchMode::Single,
+            &PollProfile::short(),
+        )
+        .expect("a named pane the layout holds is waited for");
         assert_eq!(code, EXIT_OK);
     }
 
@@ -825,12 +939,27 @@ mod tests {
     fn a_pane_that_is_never_drawn_times_out_and_an_unknown_target_fails_at_once() {
         let fake = NotDrawnYet::new(u32::MAX, "");
         let target = fake.surface_id.to_string();
-        let code = wait(&fake, &target, "DONE", Some(1), MatchMode::Single)
-            .expect("a timeout is an exit code");
+        let code = wait(
+            &fake,
+            &target,
+            "DONE",
+            millis(20),
+            MatchMode::Single,
+            &PollProfile::short(),
+        )
+        .expect("a timeout is an exit code");
         assert_eq!(code, EXIT_TIMEOUT);
 
         let fake = NotDrawnYet::new(u32::MAX, "");
-        let err = wait(&fake, "nobody", "DONE", Some(30), MatchMode::Single).unwrap_err();
+        let err = wait(
+            &fake,
+            "nobody",
+            "DONE",
+            secs(30),
+            MatchMode::Single,
+            &PollProfile::short(),
+        )
+        .unwrap_err();
         assert!(err.message.contains("no pane matches"), "{}", err.message);
         assert_eq!(
             fake.lists.get(),

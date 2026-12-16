@@ -2,13 +2,14 @@ use paneflow_ipc_client::IpcTransport;
 use paneflow_ipc_client::host_control::session_id_from;
 use serde_json::{Value, json};
 use std::path::PathBuf;
+use std::time::Duration;
 
+use super::poll_profile::PollProfile;
 use super::selector::{Reach, resolve_all, resolve_target_in};
 use super::worker_state::{agent_runtime, with_host_foreground};
 use super::{CliError, EXIT_OK, EXIT_RUNTIME};
 use paneflow_agent_config::delivery::{DeliveryRefusal, TurnStart};
 
-pub(super) use paneflow_agent_config::delivery::SUBMIT_START_TIMEOUT;
 const CALLER_SESSION_ENV: &str = "PANEFLOW_SESSION_ID";
 const SEND_DISABLED: &str = "send is disabled on the running Paneflow instance";
 
@@ -19,13 +20,29 @@ fn write_gate_closed(verb_disabled: &str, what: &str) -> CliError {
     ))
 }
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy)]
 pub struct SendOptions {
     pub broadcast: bool,
     pub submit: bool,
     pub paste: bool,
     pub force: bool,
     pub scope_all: bool,
+    pub submit_start_timeout: Duration,
+    pub submit_start_poll: Duration,
+}
+
+impl SendOptions {
+    pub fn polled_by(poll: &PollProfile) -> Self {
+        Self {
+            broadcast: false,
+            submit: false,
+            paste: false,
+            force: false,
+            scope_all: false,
+            submit_start_timeout: poll.submit_start_timeout,
+            submit_start_poll: poll.submit_start_poll,
+        }
+    }
 }
 
 pub fn send(
@@ -58,7 +75,7 @@ pub fn send(
     if start_unconfirmed(&result) {
         eprintln!(
             "paneflow: the prompt was delivered to pane {surface_id}, but no turn start was confirmed within {}ms ({})",
-            SUBMIT_START_TIMEOUT.as_millis(),
+            options.submit_start_timeout.as_millis(),
             result["reason"].as_str().unwrap_or_default()
         );
         return Ok(EXIT_RUNTIME);
@@ -167,7 +184,14 @@ fn send_to(
         Ok(result) => {
             let mut result = super::reject_legacy_error(result)?;
             if should_wait_for_submit_start(&result) {
-                confirm_turn_start(client, surface_id, before.as_ref()).annotate(&mut result);
+                confirm_turn_start(
+                    client,
+                    surface_id,
+                    before.as_ref(),
+                    options.submit_start_timeout,
+                    options.submit_start_poll,
+                )
+                .annotate(&mut result);
             }
             Ok(result)
         }
@@ -193,12 +217,14 @@ pub(super) fn confirm_turn_start(
     client: &impl IpcTransport,
     surface_id: u64,
     before: Option<&Value>,
+    timeout: Duration,
+    poll: Duration,
 ) -> TurnStart {
     paneflow_agent_config::delivery::confirm_turn_start(
         || status_of(client, surface_id),
         before,
-        SUBMIT_START_TIMEOUT,
-        paneflow_agent_config::delivery::SUBMIT_START_POLL,
+        timeout,
+        poll,
     )
 }
 
@@ -340,7 +366,16 @@ mod tests {
             broadcast,
             submit,
             paste,
-            ..SendOptions::default()
+            ..SendOptions::polled_by(&PollProfile::default())
+        }
+    }
+
+    fn short_opts(broadcast: bool, submit: bool, paste: bool) -> SendOptions {
+        SendOptions {
+            broadcast,
+            submit,
+            paste,
+            ..SendOptions::polled_by(&PollProfile::short())
         }
     }
 
@@ -502,7 +537,7 @@ mod tests {
             vec![agent_reply()],
             vec![agent_status("finished", 4), echoed],
         );
-        let result = send_to(&fake, 12, "hi", opts(false, true, false)).expect("delivered");
+        let result = send_to(&fake, 12, "hi", short_opts(false, true, false)).expect("delivered");
         assert_eq!(result["delivered"], true);
         assert_eq!(result["started"], false);
         assert_eq!(result["reason"], "no_state_transition");
@@ -515,8 +550,14 @@ mod tests {
             vec![agent_reply()],
             vec![agent_status("finished", 4)],
         );
-        let code = send(&fake, "shard-api", "hi", opts(false, true, false), None)
-            .expect("the delivery is reported, not raised");
+        let code = send(
+            &fake,
+            "shard-api",
+            "hi",
+            short_opts(false, true, false),
+            None,
+        )
+        .expect("the delivery is reported, not raised");
         assert_eq!(code, EXIT_RUNTIME);
     }
 

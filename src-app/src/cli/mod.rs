@@ -12,6 +12,7 @@ mod flow_spec;
 mod grants_cmd;
 mod headless;
 mod host_cmd;
+mod poll_profile;
 mod read_cmds;
 mod resume_cmd;
 pub(crate) mod router;
@@ -672,7 +673,7 @@ pub fn run() -> i32 {
     }
 
     if let Commands::Ask(args) = command {
-        return match ask_cmd::run(&args) {
+        return match ask_cmd::run(&args, &poll_profile::PollProfile::for_this_build()) {
             Ok(code) => code,
             Err(e) => {
                 eprintln!("paneflow: {}", e.message);
@@ -881,6 +882,7 @@ fn dispatch(command: Commands, client: &server::Server) -> Result<i32, CliError>
                 paste,
                 force,
                 scope_all: scope == "all",
+                ..send_cmd::SendOptions::polled_by(&poll_profile::PollProfile::for_this_build())
             },
             report_file.as_deref(),
         ),
@@ -895,7 +897,14 @@ fn dispatch(command: Commands, client: &server::Server) -> Result<i32, CliError>
             dry_run,
             json,
             scope,
-        }) => flow_cmd::run(client, &file, dry_run, json, scope == "all"),
+        }) => flow_cmd::run(
+            client,
+            &file,
+            dry_run,
+            json,
+            scope == "all",
+            poll_profile::PollProfile::for_this_build(),
+        ),
         Commands::Up { file, dry_run } => up_cmd::up(client, &file, dry_run),
         Commands::Wait {
             selector,
@@ -906,8 +915,17 @@ fn dispatch(command: Commands, client: &server::Server) -> Result<i32, CliError>
             any,
             all,
         } => {
+            let poll = poll_profile::PollProfile::for_this_build();
+            let timeout = timeout.map(std::time::Duration::from_secs);
             if idle {
-                wait_cmd::wait_idle(client, &selector, for_ms, timeout, pattern.as_deref())
+                wait_cmd::wait_idle(
+                    client,
+                    &selector,
+                    for_ms.map(std::time::Duration::from_millis),
+                    timeout,
+                    pattern.as_deref(),
+                    &poll,
+                )
             } else {
                 let Some(pattern) = pattern else {
                     return Err(CliError::runtime(
@@ -921,7 +939,7 @@ fn dispatch(command: Commands, client: &server::Server) -> Result<i32, CliError>
                 } else {
                     wait_cmd::MatchMode::Single
                 };
-                wait_cmd::wait(client, &selector, &pattern, timeout, mode)
+                wait_cmd::wait(client, &selector, &pattern, timeout, mode, &poll)
             }
         }
         Commands::Watch {
@@ -931,7 +949,7 @@ fn dispatch(command: Commands, client: &server::Server) -> Result<i32, CliError>
         } => watch_cmd::watch(client, surface.as_deref(), &types, events_only),
         Commands::Api(command) => api_cmd::run(command),
         Commands::Write(args) => write_cmd::run(&args),
-        Commands::Ask(args) => ask_cmd::run(&args),
+        Commands::Ask(args) => ask_cmd::run(&args, &poll_profile::PollProfile::for_this_build()),
         Commands::Do(args) => Ok(do_cmd::run(args)),
         Commands::Actions { json } => config_cmd::actions(json),
         Commands::Config(command) => config_cmd::run(command),
