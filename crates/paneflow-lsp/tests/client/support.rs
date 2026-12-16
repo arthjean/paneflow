@@ -3,7 +3,9 @@ use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use paneflow_lsp::{ClientEvent, LanguageClient, OpenDocument, ServerKey, ServerSpec, ServerState};
+use paneflow_lsp::{
+    ClientEvent, LanguageClient, OpenDocument, ServerKey, ServerSpec, ServerState, StopGraces,
+};
 use ropey::Rope;
 use serde_json::Value;
 
@@ -20,6 +22,10 @@ pub struct Fixture {
 }
 
 pub fn fixture() -> Fixture {
+    fixture_with(StopGraces::default())
+}
+
+pub fn fixture_with(graces: StopGraces) -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let root = paneflow_lsp::trust::canonical_root(dir.path())
         .unwrap()
@@ -28,9 +34,12 @@ pub fn fixture() -> Fixture {
     let log = dir.path().join("fake.log");
     let (sender, events) = mpsc::channel();
     let sender = Mutex::new(sender);
-    let client = LanguageClient::start(Arc::new(move |event| {
-        let _ = sender.lock().unwrap().send(event);
-    }))
+    let client = LanguageClient::start_with(
+        Arc::new(move |event| {
+            let _ = sender.lock().unwrap().send(event);
+        }),
+        graces,
+    )
     .unwrap();
     Fixture {
         _dir: dir,

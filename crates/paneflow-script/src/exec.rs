@@ -109,7 +109,7 @@ fn stop_later(shared: &Rc<Shared>, process: Rc<Proc>) {
         };
         let grace = task_shared
             .executor
-            .sleep_until(task_shared.executor.now() + TERM_GRACE);
+            .sleep_until(task_shared.executor.now() + task_shared.term_grace);
         if !race(exited, grace).await {
             process.tree.kill();
         }
@@ -148,7 +148,7 @@ impl Processes {
         }
     }
 
-    pub fn stop_all(&self) {
+    pub fn stop_all(&self, grace: Duration) {
         let all: Vec<Rc<Proc>> = self
             .by_scope
             .borrow_mut()
@@ -156,7 +156,7 @@ impl Processes {
             .flat_map(|(_, processes)| processes)
             .chain(self.stopping.borrow_mut().drain(..))
             .collect();
-        let deadline = Instant::now() + TERM_GRACE;
+        let deadline = Instant::now() + grace;
         let running: Vec<Rc<Proc>> = all
             .into_iter()
             .filter(|process| !process.detached && !process.exited())
@@ -703,11 +703,11 @@ async fn terminate(shared: &Rc<Shared>, process: &Rc<Proc>) {
     };
     let grace = shared
         .executor
-        .sleep_until(shared.executor.now() + TERM_GRACE);
+        .sleep_until(shared.executor.now() + shared.term_grace);
     if !race(exited, grace).await {
         process.tree.kill();
     }
-    let _ = settle(shared, process, Some(TERM_GRACE)).await;
+    let _ = settle(shared, process, Some(shared.term_grace)).await;
 }
 
 async fn run_to_end(shared: &Rc<Shared>, process: &Rc<Proc>, timeout: Option<Duration>) {

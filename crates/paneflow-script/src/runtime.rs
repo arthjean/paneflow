@@ -145,6 +145,7 @@ pub struct Options {
     pub config_root: Option<PathBuf>,
     pub serving: bool,
     pub script_name: Option<String>,
+    pub term_grace: Duration,
 }
 
 impl Options {
@@ -164,6 +165,7 @@ impl Options {
             config_root: None,
             serving: false,
             script_name: None,
+            term_grace: crate::exec::TERM_GRACE,
         }
     }
 }
@@ -209,6 +211,7 @@ pub(crate) struct Shared {
     pub deadline: Option<Duration>,
     pub expires_at: std::cell::Cell<Option<Duration>>,
     pub fail_fast: bool,
+    pub term_grace: Duration,
     pub origin: String,
     pub scope: RefCell<EventScope>,
     pub context: RefCell<PaneContext>,
@@ -342,6 +345,7 @@ impl Runtime {
             deadline: options.deadline,
             expires_at: std::cell::Cell::new(None),
             fail_fast: options.fail_fast,
+            term_grace: options.term_grace,
             origin: options.origin.clone(),
             scope: RefCell::new(EventScope::All),
             context: RefCell::new(PaneContext::default()),
@@ -545,7 +549,7 @@ impl Runtime {
 
     pub(crate) fn shutdown(&self) {
         self.shared.events.stop_feed();
-        self.shared.processes.stop_all();
+        self.shared.processes.stop_all(self.shared.term_grace);
         self.shared.executor.cancel_all();
     }
 }

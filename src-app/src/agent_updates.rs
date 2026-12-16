@@ -236,13 +236,22 @@ pub(crate) fn inspect_executable(
     executable: Option<PathBuf>,
     label: &str,
 ) -> AgentInspection {
+    inspect_executable_within(update, executable, label, LATEST_CLI_TIMEOUT)
+}
+
+fn inspect_executable_within(
+    update: RuntimeUpdate,
+    executable: Option<PathBuf>,
+    label: &str,
+    latest_cli_timeout: Duration,
+) -> AgentInspection {
     let Some(executable) = executable else {
         return AgentInspection {
             min_version: update.min_version,
             ..AgentInspection::default()
         };
     };
-    let latest = latest_version(update, &executable);
+    let latest = latest_version(update, &executable, latest_cli_timeout);
     let real = std::fs::canonicalize(&executable).unwrap_or_else(|_| executable.clone());
     let plans = UpdateMethod::ALL
         .into_iter()
@@ -656,7 +665,11 @@ fn quote_for_display(token: &str) -> String {
     }
 }
 
-fn latest_version(update: RuntimeUpdate, executable: &Path) -> Option<String> {
+fn latest_version(
+    update: RuntimeUpdate,
+    executable: &Path,
+    cli_timeout: Duration,
+) -> Option<String> {
     if let Some(package) = update.npm_package {
         return npm_latest_version(package);
     }
@@ -664,22 +677,31 @@ fn latest_version(update: RuntimeUpdate, executable: &Path) -> Option<String> {
         return pypi_latest_version(PYPI_SIMPLE_INDEX, package);
     }
     let (argv, pointer) = update.latest_argv.zip(update.latest_json_pointer)?;
-    cli_latest_version(executable, argv.get(1..).unwrap_or_default(), pointer)
+    cli_latest_version(
+        executable,
+        argv.get(1..).unwrap_or_default(),
+        pointer,
+        cli_timeout,
+    )
 }
 
-fn cli_latest_version(executable: &Path, args: &[&str], pointer: &str) -> Option<String> {
+fn cli_latest_version(
+    executable: &Path,
+    args: &[&str],
+    pointer: &str,
+    timeout: Duration,
+) -> Option<String> {
     let mut command = std::process::Command::new(executable);
     command.args(args);
-    let output =
-        paneflow_process::run_with_timeout(command, LATEST_CLI_TIMEOUT, LATEST_CLI_STDOUT_CAP)
-            .map_err(|error| {
-                tracing::debug!(
-                    target: "paneflow_app::agent_updates",
-                    executable = %executable.display(),
-                    "latest version command failed: {error}"
-                )
-            })
-            .ok()?;
+    let output = paneflow_process::run_with_timeout(command, timeout, LATEST_CLI_STDOUT_CAP)
+        .map_err(|error| {
+            tracing::debug!(
+                target: "paneflow_app::agent_updates",
+                executable = %executable.display(),
+                "latest version command failed: {error}"
+            )
+        })
+        .ok()?;
     if !output.status.success() {
         tracing::debug!(
             target: "paneflow_app::agent_updates",
@@ -1030,11 +1052,25 @@ pub(crate) mod tests {
     fn a_latest_version_command_that_never_exits_is_stopped() {
         let temp = tempfile::TempDir::new().unwrap();
         let grok = fake_grok(temp.path(), FakeUpdateCheck::Hangs);
-        assert_eq!(inspect_fake(&grok).latest, None);
-        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        let inspection = inspect_executable_within(
+            grok_update(),
+            Some(grok),
+            "Grok",
+            Duration::from_millis(200),
+        );
+        assert_eq!(inspection.latest, None);
+        let returned_at = std::time::Instant::now();
+        let deadline = returned_at + Duration::from_secs(30);
+        let a_survivor_has_written_its_marker_by = returned_at + Duration::from_secs(2);
         loop {
-            if fake_process_is_gone(temp.path()) {
-                break;
+            match fake_marker(temp.path()) {
+                FakeMarker::Released => break,
+                FakeMarker::Unwritten
+                    if std::time::Instant::now() >= a_survivor_has_written_its_marker_by =>
+                {
+                    break;
+                }
+                FakeMarker::Unwritten | FakeMarker::HeldByARunningFake => {}
             }
             assert!(
                 std::time::Instant::now() < deadline,
@@ -1044,20 +1080,38 @@ pub(crate) mod tests {
         }
     }
 
-    fn fake_process_is_gone(dir: &Path) -> bool {
+    enum FakeMarker {
+        Unwritten,
+        HeldByARunningFake,
+        Released,
+    }
+
+    fn fake_marker(dir: &Path) -> FakeMarker {
         if cfg!(windows) {
             let held = dir.join("held.txt");
-            held.exists() && std::fs::remove_file(&held).is_ok()
+            if !held.exists() {
+                FakeMarker::Unwritten
+            } else if std::fs::remove_file(&held).is_ok() {
+                FakeMarker::Released
+            } else {
+                FakeMarker::HeldByARunningFake
+            }
         } else {
-            let Ok(pid) = std::fs::read_to_string(dir.join("pid.txt")) else {
-                return false;
-            };
-            !std::process::Command::new("kill")
+            let pid = std::fs::read_to_string(dir.join("pid.txt")).unwrap_or_default();
+            if pid.trim().is_empty() {
+                return FakeMarker::Unwritten;
+            }
+            let running = std::process::Command::new("kill")
                 .args(["-0", pid.trim()])
                 .stderr(std::process::Stdio::null())
                 .status()
                 .unwrap()
-                .success()
+                .success();
+            if running {
+                FakeMarker::HeldByARunningFake
+            } else {
+                FakeMarker::Released
+            }
         }
     }
 

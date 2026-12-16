@@ -3,14 +3,21 @@
 mod support;
 
 use std::sync::Arc;
+use std::time::Duration;
 
-use paneflow_script::SystemClock;
-use support::{FakeBackend, Harness, harness_with, returned};
+use paneflow_script::{Options, SystemClock};
+use support::{CaptureSink, FakeBackend, Harness, harness_with, returned};
 
 fn real_time() -> Harness {
     harness_with(FakeBackend::new(), |options| {
         options.clock = Arc::new(SystemClock::new());
     })
+}
+
+#[test]
+fn a_script_gives_a_stopped_command_two_seconds_before_killing_it() {
+    let options = Options::new(Arc::new(CaptureSink::default()));
+    assert_eq!(options.term_grace, Duration::from_secs(2));
 }
 
 #[test]
@@ -196,7 +203,10 @@ mod unix {
 
     #[test]
     fn a_command_that_ignores_the_termination_signal_is_killed_when_the_script_stops() {
-        let harness = real_time();
+        let harness = harness_with(FakeBackend::new(), |options| {
+            options.clock = Arc::new(SystemClock::new());
+            options.term_grace = Duration::from_millis(100);
+        });
         let recorded = harness.recorder();
         let outcome = harness.run(
             "local stubborn = paneflow.exec.start({ 'sh', '-c', 'trap \"\" TERM; echo ready; while :; do sleep 0.2; done' }, \

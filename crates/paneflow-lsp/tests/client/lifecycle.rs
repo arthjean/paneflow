@@ -2,10 +2,10 @@ use std::time::Duration;
 
 use paneflow_lsp::client::directory_uri;
 use paneflow_lsp::protocol::PositionEncoding;
-use paneflow_lsp::{ClientEvent, ServerKey, ServerState};
+use paneflow_lsp::{ClientEvent, ServerKey, ServerState, StopGraces};
 use serde_json::json;
 
-use crate::support::{count, fixture, messages, method_order, spawns};
+use crate::support::{count, fixture, fixture_with, messages, method_order, spawns};
 
 pub fn initialize_carries_the_root_and_the_capabilities_then_initialized_precedes_documents() {
     let f = fixture();
@@ -101,7 +101,10 @@ pub fn closing_the_last_document_sends_shutdown_then_exit() {
 }
 
 pub fn a_server_still_alive_after_exit_is_killed() {
-    let f = fixture();
+    let f = fixture_with(StopGraces {
+        exit: Duration::from_secs(1),
+        ..StopGraces::default()
+    });
     let key = f.key("fake");
     let document = f.client.open_document(
         key.clone(),

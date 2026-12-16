@@ -812,12 +812,21 @@ const DETACHED_REAP_INTERVAL: Duration = Duration::from_millis(500);
 static DETACHED_REAPER: OnceLock<Option<mpsc::Sender<Child>>> = OnceLock::new();
 
 pub fn spawn_detached(command: &mut Command) -> io::Result<()> {
+    spawn_detached_into(
+        DETACHED_REAPER
+            .get_or_init(|| start_detached_reaper(DETACHED_REAP_INTERVAL))
+            .as_ref(),
+        command,
+    )
+}
+
+fn spawn_detached_into(
+    reaper: Option<&mpsc::Sender<Child>>,
+    command: &mut Command,
+) -> io::Result<()> {
     SPAWNS.fetch_add(1, Ordering::Relaxed);
     let child = command.spawn()?;
-    hand_to_reaper(
-        DETACHED_REAPER.get_or_init(start_detached_reaper).as_ref(),
-        child,
-    );
+    hand_to_reaper(reaper, child);
     Ok(())
 }
 
@@ -856,16 +865,16 @@ fn wait_on_own_thread(mut child: Child) {
     }
 }
 
-fn start_detached_reaper() -> Option<mpsc::Sender<Child>> {
+fn start_detached_reaper(interval: Duration) -> Option<mpsc::Sender<Child>> {
     let (sender, receiver) = mpsc::channel::<Child>();
     thread::Builder::new()
         .name("paneflow-detached-reaper".to_owned())
-        .spawn(move || reap_detached_children(&receiver))
+        .spawn(move || reap_detached_children(&receiver, interval))
         .ok()
         .map(|_| sender)
 }
 
-fn reap_detached_children(receiver: &Receiver<Child>) {
+fn reap_detached_children(receiver: &Receiver<Child>, interval: Duration) {
     let mut pending: Vec<Child> = Vec::new();
     let mut connected = true;
     while connected || !pending.is_empty() {
@@ -875,7 +884,7 @@ fn reap_detached_children(receiver: &Receiver<Child>) {
                 Err(_) => return,
             }
         } else {
-            match receiver.recv_timeout(DETACHED_REAP_INTERVAL) {
+            match receiver.recv_timeout(interval) {
                 Ok(child) => pending.push(child),
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => connected = false,
@@ -1647,8 +1656,10 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn spawn_detached_reaps_short_lived_children() {
+        let reaper = start_detached_reaper(Duration::from_millis(20));
         for _ in 0..4 {
-            spawn_detached(&mut Command::new("true")).expect("`true` must be spawnable");
+            spawn_detached_into(reaper.as_ref(), &mut Command::new("true"))
+                .expect("`true` must be spawnable");
         }
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {

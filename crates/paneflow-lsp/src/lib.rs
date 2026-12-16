@@ -9,5 +9,5 @@ pub mod trust;
 
 pub use client::{
     ClientEvent, ClientEventSink, DocumentId, LanguageClient, OpenDocument, ServerKey, ServerSpec,
-    ServerState, TextChange,
+    ServerState, StopGraces, TextChange,
 };

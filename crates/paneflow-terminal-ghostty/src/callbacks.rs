@@ -669,7 +669,8 @@ mod tests {
         }
         assert!(state.drain().is_empty());
 
-        std::thread::sleep(BELL_INTERVAL);
+        let last_bell_at = state.last_bell_at.get().expect("the first bell was recorded");
+        state.last_bell_at.set(last_bell_at.checked_sub(BELL_INTERVAL));
         state.push(BackendEvent::Bell);
         assert_eq!(state.drain(), [BackendEvent::Bell]);
     }

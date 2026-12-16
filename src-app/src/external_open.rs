@@ -1,6 +1,16 @@
 use std::process::{Command, ExitStatus, Stdio};
+use std::time::Duration;
 
-pub(crate) async fn run_workspace_command(mut command: Command) -> std::io::Result<ExitStatus> {
+pub(crate) const WORKSPACE_EXIT_POLL: Duration = Duration::from_millis(500);
+
+pub(crate) async fn run_workspace_command(command: Command) -> std::io::Result<ExitStatus> {
+    run_workspace_command_polling(command, WORKSPACE_EXIT_POLL).await
+}
+
+pub(crate) async fn run_workspace_command_polling(
+    mut command: Command,
+    exit_poll: Duration,
+) -> std::io::Result<ExitStatus> {
     let description = format!(
         "binary={:?} cwd={:?} args={:?}",
         command.get_program(),
@@ -43,7 +53,7 @@ pub(crate) async fn run_workspace_command(mut command: Command) -> std::io::Resu
                 );
                 return Ok(status);
             }
-            Ok(None) => smol::Timer::after(std::time::Duration::from_millis(500)).await,
+            Ok(None) => smol::Timer::after(exit_poll).await,
             Err(error) => {
                 log::warn!("workspace process wait failed: {description} error={error}");
                 return Err(error);
@@ -155,6 +165,8 @@ mod open_tests {
 mod tests {
     use super::*;
 
+    const TEST_EXIT_POLL: Duration = Duration::from_millis(20);
+
     #[test]
     fn workspace_native_launcher_escapes_app_job() {
         launch_in_app_job("native");
@@ -220,7 +232,8 @@ mod tests {
                         "--ignored",
                     ])
                     .current_dir(cwd);
-                let status = smol::block_on(run_workspace_command(command)).unwrap();
+                let status =
+                    smol::block_on(run_workspace_command_polling(command, TEST_EXIT_POLL)).unwrap();
                 assert!(status.success(), "workspace child failed: {status}");
             }
             other => panic!("unknown launch kind: {other}"),
@@ -271,7 +284,8 @@ mod tests {
         std::fs::write(&launcher, "@echo off\r\necho %~1> arg.txt\r\nexit /b 7\r\n").unwrap();
         let mut command = Command::new(launcher);
         command.current_dir(cwd).arg(".");
-        let status = smol::block_on(run_workspace_command(command)).unwrap();
+        let status =
+            smol::block_on(run_workspace_command_polling(command, TEST_EXIT_POLL)).unwrap();
         assert_eq!(status.code(), Some(7));
         assert_eq!(
             std::fs::read_to_string(cwd.join("arg.txt")).unwrap().trim(),
@@ -288,9 +302,10 @@ mod tests {
             "@echo off\r\ncopy /y \"%~1\\folder-marker\" \"%~dp0received\" >nul\r\n",
         )
         .unwrap();
-        smol::block_on(crate::app::workspace_ops::open_workspace_folder(
+        smol::block_on(crate::app::workspace_ops::open_workspace_folder_polling(
             launcher.to_str().unwrap(),
             folder,
+            TEST_EXIT_POLL,
         ))
         .unwrap();
         assert_eq!(

@@ -872,9 +872,17 @@ pub(crate) async fn open_workspace_folder(
     command: &str,
     path: &std::path::Path,
 ) -> std::io::Result<()> {
+    open_workspace_folder_polling(command, path, crate::external_open::WORKSPACE_EXIT_POLL).await
+}
+
+pub(crate) async fn open_workspace_folder_polling(
+    command: &str,
+    path: &std::path::Path,
+    exit_poll: std::time::Duration,
+) -> std::io::Result<()> {
     let mut cmd = std::process::Command::new(command);
     cmd.arg(path);
-    let status = crate::external_open::run_workspace_command(cmd).await?;
+    let status = crate::external_open::run_workspace_command_polling(cmd, exit_poll).await?;
     #[cfg(not(target_os = "windows"))]
     if !status.success() {
         return Err(std::io::Error::other(format!(

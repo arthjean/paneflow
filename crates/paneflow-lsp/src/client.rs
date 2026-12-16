@@ -30,6 +30,21 @@ pub const SHUTDOWN_REPLY_GRACE: Duration = Duration::from_secs(5);
 const CRASH_STDERR_LINES: usize = 8;
 const CRASH_STDERR_DRAIN: Duration = Duration::from_millis(500);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StopGraces {
+    pub shutdown_reply: Duration,
+    pub exit: Duration,
+}
+
+impl Default for StopGraces {
+    fn default() -> Self {
+        Self {
+            shutdown_reply: SHUTDOWN_REPLY_GRACE,
+            exit: EXIT_GRACE,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ServerKey {
     pub server_id: String,
@@ -116,6 +131,10 @@ pub struct LanguageClient {
 
 impl LanguageClient {
     pub fn start(events: ClientEventSink) -> io::Result<Self> {
+        Self::start_with(events, StopGraces::default())
+    }
+
+    pub fn start_with(events: ClientEventSink, graces: StopGraces) -> io::Result<Self> {
         let (commands, inbox) = mpsc::channel();
         let shared = Arc::new(Shared {
             states: Mutex::new(BTreeMap::new()),
@@ -130,6 +149,7 @@ impl LanguageClient {
             documents: HashMap::new(),
             next_ticket: 0,
             quitting: false,
+            graces,
         };
         thread::Builder::new()
             .name("paneflow-lsp-client".to_string())
@@ -321,6 +341,7 @@ struct Manager {
     documents: HashMap<DocumentId, Document>,
     next_ticket: u64,
     quitting: bool,
+    graces: StopGraces,
 }
 
 impl Manager {
@@ -799,10 +820,11 @@ impl Manager {
         if let Some(running) = running {
             let events = self.events.clone();
             let stop_key = key.clone();
+            let graces = self.graces;
             let spawned = thread::Builder::new()
                 .name("paneflow-lsp-stop".to_string())
                 .spawn(move || {
-                    let killed = stop(running, SHUTDOWN_REPLY_GRACE, EXIT_GRACE);
+                    let killed = stop(running, graces.shutdown_reply, graces.exit);
                     events(ClientEvent::Stopped {
                         key: stop_key,
                         killed,
@@ -1213,5 +1235,16 @@ mod tests {
         assert!(file_uri(&file).unwrap().ends_with("a%20b.rs"));
         assert!(directory_uri(&dir).unwrap().ends_with('/'));
         assert!(file_uri(Path::new("relative.rs")).is_none());
+    }
+
+    #[test]
+    fn a_closed_server_gets_five_seconds_to_answer_shutdown_and_five_to_exit() {
+        assert_eq!(
+            StopGraces::default(),
+            StopGraces {
+                shutdown_reply: Duration::from_secs(5),
+                exit: Duration::from_secs(5),
+            }
+        );
     }
 }

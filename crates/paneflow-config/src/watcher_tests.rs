@@ -16,6 +16,11 @@ fn write_invalid_config(path: &PathBuf) {
     fs::write(path, "this is not valid json {{{").unwrap();
 }
 
+const SHORT_DEBOUNCE: Debounce = Debounce {
+    quiet: Duration::from_millis(25),
+    max: Duration::from_millis(100),
+};
+
 fn wait_for<F: FnMut() -> bool>(mut condition: F, timeout: Duration) -> bool {
     let start = Instant::now();
     while start.elapsed() < timeout {
@@ -25,6 +30,17 @@ fn wait_for<F: FnMut() -> bool>(mut condition: F, timeout: Duration) -> bool {
         thread::sleep(Duration::from_millis(50));
     }
     condition()
+}
+
+#[test]
+fn a_reload_waits_for_300_ms_of_quiet_and_never_more_than_a_second() {
+    assert_eq!(
+        Debounce::default(),
+        Debounce {
+            quiet: Duration::from_millis(300),
+            max: Duration::from_secs(1),
+        }
+    );
 }
 
 #[test]
@@ -170,7 +186,7 @@ fn test_running_watcher_drop_releases_callback() {
     write_valid_config(&path);
     let callback: Arc<dyn Fn(PaneFlowConfig) + Send + Sync> = Arc::new(|_| {});
 
-    let watcher = ConfigWatcher::new_with_path(path, Arc::clone(&callback));
+    let watcher = ConfigWatcher::new_with_path(path, Arc::clone(&callback), SHORT_DEBOUNCE);
     let running = watcher.start().expect("watcher should start");
     assert!(Arc::strong_count(&callback) > 1);
     drop(running);
@@ -262,7 +278,7 @@ fn test_watcher_detects_file_change() {
     let cb: Arc<dyn Fn(PaneFlowConfig) + Send + Sync> =
         Arc::new(move |cfg| received_clone.lock().unwrap().push(cfg));
 
-    let watcher = ConfigWatcher::new_with_path(path.clone(), cb);
+    let watcher = ConfigWatcher::new_with_path(path.clone(), cb, SHORT_DEBOUNCE);
     let _running = watcher.start().expect("watcher should start");
 
     thread::sleep(Duration::from_millis(100));
@@ -292,7 +308,7 @@ fn test_watcher_survives_file_deletion_and_recreation() {
     let cb: Arc<dyn Fn(PaneFlowConfig) + Send + Sync> =
         Arc::new(move |cfg| received_clone.lock().unwrap().push(cfg));
 
-    let watcher = ConfigWatcher::new_with_path(path.clone(), cb);
+    let watcher = ConfigWatcher::new_with_path(path.clone(), cb, SHORT_DEBOUNCE);
     let _running = watcher.start().expect("watcher should start");
 
     thread::sleep(Duration::from_millis(100));
@@ -324,7 +340,11 @@ fn test_debounce_coalesces_rapid_writes() {
     let cb: Arc<dyn Fn(PaneFlowConfig) + Send + Sync> =
         Arc::new(move |_| *call_count_clone.lock().unwrap() += 1);
 
-    let watcher = ConfigWatcher::new_with_path(path.clone(), cb);
+    let debounce = Debounce {
+        quiet: Duration::from_millis(100),
+        max: Duration::from_millis(400),
+    };
+    let watcher = ConfigWatcher::new_with_path(path.clone(), cb, debounce);
     let _running = watcher.start().expect("watcher should start");
 
     thread::sleep(Duration::from_millis(100));
@@ -333,7 +353,7 @@ fn test_debounce_coalesces_rapid_writes() {
         let shell = format!("/bin/shell{i}");
         let json = format!(r#"{{"default_shell": "{shell}", "commands": []}}"#);
         fs::write(&path, json).unwrap();
-        thread::sleep(Duration::from_millis(50));
+        thread::sleep(Duration::from_millis(10));
     }
 
     let call_count_poll = Arc::clone(&call_count);
@@ -343,7 +363,7 @@ fn test_debounce_coalesces_rapid_writes() {
     );
     assert!(fired, "at least one reload should have occurred");
 
-    thread::sleep(Duration::from_secs(1));
+    thread::sleep(debounce.quiet * 2);
 
     let count = *call_count.lock().unwrap();
     assert!(
@@ -364,7 +384,7 @@ fn start_recording(path: &Path) -> (RunningConfigWatcher, Arc<Mutex<Vec<PaneFlow
     let received_clone = Arc::clone(&received);
     let cb: Arc<dyn Fn(PaneFlowConfig) + Send + Sync> =
         Arc::new(move |cfg| received_clone.lock().unwrap().push(cfg));
-    let running = ConfigWatcher::new_with_path(path.to_path_buf(), cb)
+    let running = ConfigWatcher::new_with_path(path.to_path_buf(), cb, SHORT_DEBOUNCE)
         .start()
         .expect("watcher should start");
     thread::sleep(Duration::from_millis(100));
