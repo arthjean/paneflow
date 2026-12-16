@@ -3690,7 +3690,7 @@ mod tests {
         assert!(runtime.exit().is_none());
         assert!(wait_until(Duration::from_secs(5), || runtime.retired()));
         assert!(
-            !wait_until(Duration::from_secs(1), || !process.is_provably_live()),
+            !wait_until(Duration::from_millis(200), || !process.is_provably_live()),
             "the child survives the runtime panic under a recovery owner"
         );
         assert!(matches!(

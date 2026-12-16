@@ -261,9 +261,10 @@ fn a_worker_nobody_attached_to_or_changed_never_writes_the_session_file() {
     let worker = paneflow_serve::open(home.path()).unwrap();
     let mut client = Client::connect(&endpoint(home.path()));
     client.ok("layout.view", json!({}));
-    std::thread::sleep(Duration::from_millis(600));
+    std::thread::sleep(paneflow_serve::layout_authority::SAVE_DEBOUNCE * 2);
     let status = client.ok("worker.status", json!({}));
     assert_eq!(status["layout"]["writes"], 0);
+    assert_eq!(status["layout"]["pending_write"], false);
     worker.stop();
     assert_eq!(
         std::fs::read(home.path().join("session.json")).unwrap(),

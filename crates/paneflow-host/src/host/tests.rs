@@ -143,14 +143,24 @@ fn a_process_named_fx_becomes_an_agent_only_once_it_reports_app_fx() {
         .into_bytes(),
     )
     .unwrap();
-    let started = Instant::now();
-    while started.elapsed() < Duration::from_secs(3) {
-        assert!(
-            !observed_fx(&host),
-            "an fx process titled like the agent reports no app and must not become an agent row"
-        );
-        std::thread::sleep(Duration::from_millis(100));
-    }
+    let fx_in_the_foreground = |host: &SessionHost| {
+        host.inspect(&session).is_ok_and(|summary| {
+            summary
+                .manifest
+                .facts
+                .foreground
+                .as_ref()
+                .is_some_and(|process| process.argv0.as_deref() == Some("fx"))
+        })
+    };
+    assert!(
+        wait_until(Duration::from_secs(15), || fx_in_the_foreground(&host)),
+        "a scan records the fx process as the pane's foreground"
+    );
+    assert!(
+        !observed_fx(&host),
+        "an fx process titled like the agent reports no app and must not become an agent row"
+    );
 
     host.input(
         &session,
@@ -2985,7 +2995,12 @@ fn a_foreground_agent_process_is_observed_without_any_hook_and_a_stale_hook_is_n
         host.text(&session)
             .is_ok_and(|text| text.text.contains("SHELL_MARKER"))
     }));
-    std::thread::sleep(crate::viewport_scan::VIEWPORT_SCAN_INTERVAL * 3);
+    let scans = || host.work_counters()["viewport_scans"].as_u64().unwrap();
+    let three_scans_later = scans() + 3;
+    assert!(
+        wait_until(Duration::from_secs(15), || scans() >= three_scans_later),
+        "the viewport scan never ran three times"
+    );
     assert_eq!(
         observed(&host),
         None,

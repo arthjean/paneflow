@@ -11,6 +11,7 @@ pub const PROCESS_IDENTITY_KEY: &str = "process_identity";
 pub const HOST_COUNTERS: &[&str] = &[
     "process_listings",
     "foreground_observations",
+    "viewport_scans",
     "agent_bus_session_broadcasts",
     "agent_bus_session_removed_broadcasts",
     "agent_bus_event_broadcasts",
@@ -20,7 +21,12 @@ pub const HOST_COUNTERS: &[&str] = &[
     "session_output_requests",
 ];
 
-pub const WORKER_COUNTERS: &[&str] = &["snapshot_broadcasts", "projection_broadcasts", "sweeps"];
+pub const WORKER_COUNTERS: &[&str] = &[
+    "snapshot_broadcasts",
+    "projection_broadcasts",
+    "sweeps",
+    "usage_probes",
+];
 
 pub const DESKTOP_COUNTERS: &[&str] = &[
     "root_renders",

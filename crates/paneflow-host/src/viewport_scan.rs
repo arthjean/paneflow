@@ -283,6 +283,7 @@ fn scan_loop(host: Weak<SessionHost>) {
             return;
         };
         scan_once(&host, &mut trackers);
+        host.count_viewport_scan();
     }
 }
 

@@ -331,7 +331,7 @@ fn a_terminal_title_or_agent_state_change_raises_no_revision() {
     let server = start_server(home.path());
     let (link, _received) = open_link(&server, "app");
     let command = format!(
-        "{} emit --after=1500 \"0;pf-view-title\" \"7501;state=working\"",
+        "{} emit --after=500 \"0;pf-view-title\" \"7501;state=working\"",
         fixture()
     );
     let workspace = create_workspace(&link, "titled", Some(command));
@@ -365,7 +365,7 @@ fn a_terminal_title_or_agent_state_change_raises_no_revision() {
         );
         std::thread::sleep(Duration::from_millis(50));
     }
-    std::thread::sleep(Duration::from_millis(500));
+    std::thread::sleep(Duration::from_millis(200));
     assert_eq!(revision(&link, workspace), before);
     link.close();
 }

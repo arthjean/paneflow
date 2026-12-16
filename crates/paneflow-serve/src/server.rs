@@ -41,6 +41,7 @@ pub struct Worker {
     pub bus: AgentBus,
     pub sweeps: Counter,
     pub core_snapshot_fetches: Counter,
+    pub usage_probes: Counter,
     pub shutdown: Arc<AtomicBool>,
     pub(crate) shutdown_gate: Mutex<()>,
     pub(crate) shutdown_requested: Condvar,
@@ -389,6 +390,7 @@ impl Worker {
     }
 
     fn spawn_probe(self: &Arc<Self>, agent: UsageAgent, dir: PathBuf) {
+        self.usage_probes.increment();
         let worker = Arc::clone(self);
         let spawned = std::thread::Builder::new()
             .name("paneflow-usage-probe".to_string())
@@ -605,6 +607,7 @@ impl Worker {
             ("projection_broadcasts", broadcasts.event.get()),
             ("sweeps", self.sweeps.get()),
             ("core_snapshot_fetches", self.core_snapshot_fetches.get()),
+            ("usage_probes", self.usage_probes.get()),
         ] {
             counters.insert(name.to_string(), json!(value));
         }

@@ -250,6 +250,7 @@ pub struct SessionHost {
     agent_snapshots: crate::work_counters::Counter,
     attach_requests: crate::work_counters::Counter,
     output_requests: crate::work_counters::Counter,
+    viewport_scans: crate::work_counters::Counter,
     write_approvals: crate::agent_write::WriteApprovals,
     helper_dir: Option<PathBuf>,
     fenced_reads: bool,
@@ -425,6 +426,7 @@ impl SessionHost {
             agent_snapshots: crate::work_counters::Counter::new(),
             attach_requests: crate::work_counters::Counter::new(),
             output_requests: crate::work_counters::Counter::new(),
+            viewport_scans: crate::work_counters::Counter::new(),
             write_approvals: crate::agent_write::WriteApprovals::default(),
             helper_dir,
             fenced_reads,
@@ -1037,6 +1039,10 @@ impl SessionHost {
         self.output_requests.increment();
     }
 
+    pub(crate) fn count_viewport_scan(&self) {
+        self.viewport_scans.increment();
+    }
+
     pub fn work_counters(&self) -> Value {
         use crate::work_counters::{
             FOREGROUND_OBSERVATIONS, OWN_PROCESS_CONNECTIONS, PROCESS_LISTINGS, counters_value,
@@ -1046,6 +1052,7 @@ impl SessionHost {
         for (name, value) in [
             ("process_listings", PROCESS_LISTINGS.get()),
             ("foreground_observations", FOREGROUND_OBSERVATIONS.get()),
+            ("viewport_scans", self.viewport_scans.get()),
             ("agent_bus_session_broadcasts", broadcasts.session.get()),
             (
                 "agent_bus_session_removed_broadcasts",

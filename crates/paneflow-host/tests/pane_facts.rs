@@ -353,7 +353,20 @@ fn a_pane_whose_facts_do_not_change_is_not_published_again() {
         before = now;
     }
 
-    std::thread::sleep(Duration::from_millis(1_500));
+    let scans = |bench: &Bench| {
+        bench.host.work_counters()["viewport_scans"]
+            .as_u64()
+            .unwrap()
+    };
+    let three_scans_later = scans(&bench) + 3;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while scans(&bench) < three_scans_later {
+        assert!(
+            Instant::now() < deadline,
+            "the viewport scan never ran three times"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
 
     assert_eq!(
         settled(&bench),
@@ -564,14 +577,20 @@ fn a_program_running_a_child_keeps_the_foreground_its_title_and_its_working_reco
         title_owner.pid, owner,
         "the program, not its child, owns the title"
     );
-    std::thread::sleep(Duration::from_millis(2_500));
-    let facts = bench.facts(&session);
+    bench.type_line(&session, "7501;state=idle:id=scanned");
+    let facts = bench.wait_facts(&session, "a scan after the child started", |facts| {
+        facts
+            .program_records
+            .iter()
+            .any(|record| record.id == "scanned")
+            .then(|| facts.clone())
+    });
     assert_eq!(
         facts.foreground.as_ref().map(|process| process.pid),
         Some(owner),
         "the program stays the foreground while its child runs"
     );
-    assert_eq!(record_ids(&facts.program_records), ["job"]);
+    assert_eq!(record_ids(&facts.program_records), ["job", "scanned"]);
     bench.type_line(&session, "exit");
     bench.stop(&session);
 }
@@ -645,9 +664,15 @@ fn a_typed_key_leaves_a_done_record_done_and_a_full_reset_removes_every_record()
 
     bench.host.input(&session, None, b"x".to_vec()).unwrap();
     bench.type_line(&session, "");
-    std::thread::sleep(Duration::from_millis(1_200));
-    let kept = bench.facts(&session).program_records;
-    assert_eq!(record_ids(&kept), ["a", "b", "c", "d", "e"]);
+    bench.type_line(&session, "7501;state=idle:id=z");
+    let kept = bench.wait_facts(&session, "a scan after the typed key", |facts| {
+        facts
+            .program_records
+            .iter()
+            .any(|record| record.id == "z")
+            .then(|| facts.program_records.clone())
+    });
+    assert_eq!(record_ids(&kept), ["a", "b", "c", "d", "e", "z"]);
     assert_eq!(kept[3].state, "done");
 
     bench.type_line(&session, "ris");

@@ -265,8 +265,18 @@ fn opening_the_bubble_probes_each_requested_account_through_its_real_binary_once
             .any(|line| line.trim_start_matches('\u{feff}') == "app-server")
     );
 
+    let probes_started = |control: &mut HostControl| {
+        control.request("worker.status", json!({})).unwrap()["counters"]["usage_probes"]
+            .as_u64()
+            .unwrap()
+    };
+    assert_eq!(probes_started(&mut control), 2);
     control.request(METHOD_USAGE_REFRESH, params).unwrap();
-    std::thread::sleep(Duration::from_millis(1_500));
+    assert_eq!(
+        probes_started(&mut control),
+        2,
+        "a refresh within the floor starts no probe"
+    );
     assert_eq!(recorded(&bin, "claude", "calls").lines().count(), 1);
     assert_eq!(recorded(&bin, "codex", "calls").lines().count(), 1);
     let private = canonical_account_dir(&paneflow_home::usage_dir_in(home.path()).join("probe"));

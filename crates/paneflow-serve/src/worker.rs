@@ -178,6 +178,7 @@ pub(crate) fn open_with_build_id(
         bus: Default::default(),
         sweeps: Default::default(),
         core_snapshot_fetches: Default::default(),
+        usage_probes: Default::default(),
         shutdown: Arc::new(AtomicBool::new(false)),
         shutdown_gate: Mutex::new(()),
         shutdown_requested: Default::default(),

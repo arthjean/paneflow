@@ -345,10 +345,10 @@ fn a_granted_pane_writes_in_its_workspace_only_and_not_after_the_grant_expires()
         &json!([
             input("before", &neighbour),
             {"label": "request", "method": "grant.request",
-             "params": {"rights": ["write"], "scope": "workspace", "duration_secs": 3}},
+             "params": {"rights": ["write"], "scope": "workspace", "duration_secs": 1}},
             input("own", &neighbour),
             input("other", &stranger),
-            {"sleep_ms": 3500},
+            {"sleep_ms": 1100},
             input("expired", &neighbour)
         ]),
     );
@@ -371,7 +371,7 @@ fn a_granted_pane_writes_in_its_workspace_only_and_not_after_the_grant_expires()
     let title = shown[0]["spec"]["title"].as_str().unwrap();
     assert!(title.contains("write"), "{title}");
     assert!(title.contains("in its own workspace"), "{title}");
-    assert!(title.contains("for 3 s"), "{title}");
+    assert!(title.contains("for 1 s"), "{title}");
     assert!(title.contains("in pane"), "{title}");
 }
 

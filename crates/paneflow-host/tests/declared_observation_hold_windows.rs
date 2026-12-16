@@ -9,8 +9,8 @@ use paneflow_host::{ClientHello, CreateSession, HostClient, SessionId, SessionSu
 
 const OUTCOME_DEADLINE: Duration = Duration::from_secs(60);
 const VIBE_RUNTIME: &str = "ai.mistral.vibe";
-const HOLD_WINDOW: Duration = Duration::from_secs(3);
-const LISTING_REFRESH: Duration = Duration::from_millis(1_500);
+const LISTINGS_AFTER_THE_KILL: u64 = 2;
+const LISTINGS_HELD: u64 = 3;
 
 fn built(stem: &str) -> PathBuf {
     let path = Path::new(env!("CARGO_BIN_EXE_paneflow-host"))
@@ -128,6 +128,23 @@ impl Bench {
         })
     }
 
+    fn process_listings(&self) -> u64 {
+        let status = self
+            .client()
+            .call("host.status", serde_json::json!({}))
+            .unwrap();
+        status["counters"]["process_listings"]
+            .as_u64()
+            .unwrap_or_else(|| panic!("host.status reports no process_listings: {status}"))
+    }
+
+    fn listings_after(&self, what: &str, from: u64, count: u64) -> u64 {
+        wait_for(what, || {
+            let now = self.process_listings();
+            (now >= from + count).then_some(now)
+        })
+    }
+
     fn type_line(&self, session: &SessionId, line: &str) {
         let generation = self.summary(session).manifest.generation;
         self.client()
@@ -205,23 +222,36 @@ fn a_declaring_agent_the_walk_loses_keeps_its_identity_until_it_exits() {
         declared_state(summary) == Some("done")
     });
 
+    let before_the_kill = bench.process_listings();
     kill(parent_of(agent));
-    std::thread::sleep(LISTING_REFRESH);
+    bench.listings_after(
+        "fresh process listings without the killed parent",
+        before_the_kill,
+        LISTINGS_AFTER_THE_KILL,
+    );
     bench.type_line(&session, "working");
     bench.summary_until(
         &session,
         "the working report after the walk lost vibe-rs",
         |summary| declared_state(summary) == Some("working"),
     );
-    let deadline = Instant::now() + HOLD_WINDOW;
-    while Instant::now() < deadline {
+    let held_from = bench.process_listings();
+    let deadline = Instant::now() + OUTCOME_DEADLINE;
+    loop {
+        assert!(
+            Instant::now() < deadline,
+            "the host never listed the processes again"
+        );
         let summary = bench.summary(&session);
         assert_eq!(
             observed(&summary),
             Some((VIBE_RUNTIME.to_owned(), agent)),
             "the live, declaring vibe-rs lost its identity once the walk no longer reached it"
         );
-        std::thread::sleep(Duration::from_millis(100));
+        if bench.process_listings() >= held_from + LISTINGS_HELD {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
     }
 
     kill(agent);
