@@ -19,7 +19,7 @@ const PATIENCE: Duration = Duration::from_secs(90);
 const INIT_LUA: &str = "paneflow.action{ name = 'quick', title = 'Quick', agents = true,\n\
    run = function() return { done = true } end }\n\
  paneflow.action{ name = 'slow', title = 'Slow', agents = true,\n\
-   run = function() paneflow.sleep(3) return 'slept' end }\n\
+   run = function() paneflow.sleep(2.1) return 'slept' end }\n\
  paneflow.action{ name = 'secret', title = 'Secret', run = function() return 'hidden' end }\n";
 
 struct Instance {
@@ -526,7 +526,7 @@ fn do_wait_hands_back_a_run_id_and_resume_prints_the_result() {
     let body = "for _ in $(seq 1 200); do paneflow actions 2>/dev/null | grep -q quick && break; sleep 0.1; done\n\
                 paneflow do quick --wait 10s\necho \"rc_quick=$?\"\n\
                 sleep 1.2\n\
-                out=$(paneflow do slow --wait 1s); rc=$?\necho \"left:$out rc_running=$rc\"\n\
+                out=$(paneflow do slow --wait 100ms); rc=$?\necho \"left:$out rc_running=$rc\"\n\
                 paneflow do --resume \"${out#running }\"\necho \"rc_resume=$?\"\n\
                 sleep 1.2\n\
                 paneflow do slow --wait 60s\necho \"rc_long=$?\"\n\

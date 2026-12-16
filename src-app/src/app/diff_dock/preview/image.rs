@@ -172,9 +172,13 @@ fn svg_fontdb() -> Arc<resvg::usvg::fontdb::Database> {
 }
 
 pub(crate) fn svg_options() -> resvg::usvg::Options<'static> {
+    svg_options_with(svg_fontdb())
+}
+
+fn svg_options_with(fontdb: Arc<resvg::usvg::fontdb::Database>) -> resvg::usvg::Options<'static> {
     let mut options = resvg::usvg::Options {
         resources_dir: None,
-        fontdb: svg_fontdb(),
+        fontdb,
         ..Default::default()
     };
     options.image_href_resolver.resolve_string = Box::new(|_, _| None);
@@ -216,9 +220,17 @@ fn svg_source_within(data: &[u8], size: u64, limit: u64) -> Result<Cow<'_, [u8]>
 }
 
 pub(crate) fn rasterize_svg(data: &[u8], size: u64) -> Result<DecodedImage, ImageFailure> {
+    rasterize_svg_with(data, size, &svg_options())
+}
+
+fn rasterize_svg_with(
+    data: &[u8],
+    size: u64,
+    options: &resvg::usvg::Options<'_>,
+) -> Result<DecodedImage, ImageFailure> {
     let source = svg_source(data, size)?;
-    let tree = resvg::usvg::Tree::from_data(&source, &svg_options())
-        .map_err(|_| ImageFailure::Unreadable)?;
+    let tree =
+        resvg::usvg::Tree::from_data(&source, options).map_err(|_| ImageFailure::Unreadable)?;
     let intrinsic = tree.size();
     let (width, height) = (
         intrinsic.width().ceil().max(1.0),
@@ -832,7 +844,9 @@ pub(crate) mod tests {
              <image width='20' height='10' xlink:href='{}'/></svg>",
             secret.display()
         );
-        let decoded = rasterize_svg(svg.as_bytes(), svg.len() as u64).expect("svg");
+        let without_fonts = svg_options_with(Arc::new(resvg::usvg::fontdb::Database::new()));
+        let decoded =
+            rasterize_svg_with(svg.as_bytes(), svg.len() as u64, &without_fonts).expect("svg");
         assert_eq!((decoded.width, decoded.height), (20, 10));
         let frame = decoded.image.as_bytes(0).expect("frame");
         assert!(
@@ -840,10 +854,11 @@ pub(crate) mod tests {
             "the referenced file was not drawn"
         );
 
-        let drawn = rasterize_svg(
+        let drawn = rasterize_svg_with(
             b"<svg xmlns='http://www.w3.org/2000/svg' width='4' height='4'>\
               <rect width='4' height='4' fill='#ff0000'/></svg>",
             1,
+            &without_fonts,
         )
         .expect("svg");
         let frame = drawn.image.as_bytes(0).expect("frame");

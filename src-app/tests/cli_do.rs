@@ -567,11 +567,11 @@ fn limit_flags_and_fail_fast_are_read_from_the_command_line() {
 
     let spin =
         "local ok, message = pcall(function() while true do end end) return tostring(message)";
-    let output = run(home.path(), &["--deadline", "0.2", "-e", spin]);
+    let output = run(home.path(), &["--deadline", "0.05", "-e", spin]);
     assert!(output.status.success(), "{}", stderr(&output));
     assert!(stdout(&output).contains("timeout"), "{}", stdout(&output));
 
-    let failing = "paneflow.after(0, function() error('tick failed') end) paneflow.after(0.3, function() print('survived') end)";
+    let failing = "paneflow.after(0, function() error('tick failed') end) paneflow.after(0.05, function() print('survived') end)";
     let output = run(home.path(), &["-e", failing]);
     assert!(output.status.success(), "{}", stderr(&output));
     assert!(

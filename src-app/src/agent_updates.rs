@@ -1236,13 +1236,9 @@ pub(crate) mod tests {
         assert_eq!(pypi_latest_version(&index, "mistral-vibe"), None);
         request.join().unwrap();
 
-        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = closed.local_addr().unwrap();
-        drop(closed);
-        assert_eq!(
-            pypi_latest_version(&format!("http://{address}/simple"), "mistral-vibe"),
-            None
-        );
+        let (dropped, request) = serve_once(Vec::new());
+        assert_eq!(pypi_latest_version(&dropped, "mistral-vibe"), None);
+        request.join().unwrap();
 
         let state = AgentUpdateState {
             inspection: Some(AgentInspection {

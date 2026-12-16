@@ -2921,12 +2921,16 @@ mod tests {
     ) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         loop {
+            let seen = crate::terminal::ghostty_session::wakeups_for_test();
             let value = read(cx);
             if value == expected || std::time::Instant::now() >= deadline {
                 assert_eq!(value, expected);
                 return;
             }
-            std::thread::sleep(std::time::Duration::from_millis(5));
+            crate::terminal::ghostty_session::wait_for_wakeup_after_for_test(
+                seen,
+                std::time::Duration::from_millis(5),
+            );
             cx.run_until_parked();
         }
     }

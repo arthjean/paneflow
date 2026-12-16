@@ -2092,28 +2092,36 @@ mod dispatch_tests {
 
     #[test]
     fn a_request_racing_its_deadline_either_runs_or_times_out_never_both() {
+        type Race = (
+            Arc<RequestState>,
+            mpsc::Sender<serde_json::Value>,
+            mpsc::Sender<bool>,
+        );
+        let (races, raced) = mpsc::channel::<Race>();
+        let gpui = std::thread::spawn(move || {
+            for (gpui_state, tx, ran) in raced {
+                std::thread::sleep(Duration::from_micros(200));
+                let started = gpui_state.try_start();
+                if started {
+                    tx.send(json!({"mutated": true})).unwrap();
+                }
+                ran.send(started).unwrap();
+            }
+        });
         for _ in 0..200 {
             let (tx, rx) = mpsc::channel::<serde_json::Value>();
             let state = Arc::new(RequestState::default());
-            let gpui_state = Arc::clone(&state);
-            let gpui = std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(1));
-                if gpui_state.try_start() {
-                    tx.send(json!({"mutated": true})).unwrap();
-                    true
-                } else {
-                    false
-                }
-            });
+            let (ran_tx, ran_rx) = mpsc::channel();
+            races.send((Arc::clone(&state), tx, ran_tx)).unwrap();
 
             let resp = await_or_cancel(
                 &rx,
                 &state,
-                Duration::from_millis(1),
+                Duration::from_micros(200),
                 STARTED_REPLY,
                 json!(1),
             );
-            let ran = gpui.join().unwrap();
+            let ran = ran_rx.recv().unwrap();
 
             if ran {
                 assert_eq!(
@@ -2124,6 +2132,8 @@ mod dispatch_tests {
                 assert_eq!(resp["error"]["code"], -32002);
             }
         }
+        drop(races);
+        gpui.join().unwrap();
     }
 
     #[test]

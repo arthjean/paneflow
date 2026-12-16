@@ -16,7 +16,7 @@ const BASH: &str = "/bin/bash";
 const REPORTER: &str = "#!/bin/sh\n\
 printf '%s %s\\n' \"$$\" \"$OSC7577_TOKEN\" > \"$1/owner.tmp\"\n\
 mv \"$1/owner.tmp\" \"$1/owner\"\n\
-while [ ! -f \"$1/sequence\" ]; do sleep 0.05; done\n\
+while [ ! -f \"$1/sequence\" ]; do sleep 0.01; done\n\
 cat \"$1/sequence\"\n\
 while :; do sleep 1; done\n";
 const DUMPER: &str = "#!/bin/sh\n\
@@ -38,7 +38,7 @@ fn wait_for<T>(what: &str, mut probe: impl FnMut() -> Option<T>) -> T {
             return value;
         }
         assert!(Instant::now() < deadline, "{what} never happened");
-        std::thread::sleep(Duration::from_millis(50));
+        std::thread::sleep(Duration::from_millis(5));
     }
 }
 

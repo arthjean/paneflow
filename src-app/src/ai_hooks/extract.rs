@@ -628,7 +628,9 @@ mod tests {
             "the resume reporter an agent hook runs sits beside the hook helper"
         );
         assert!(!hook.to_string_lossy().contains(VERSION));
-        let cache = extract_binaries_in_home(home.path()).unwrap();
+        let cache = paneflow_home::cache_dir_in(home.path())
+            .join("bin")
+            .join(VERSION);
         assert_ne!(hook.parent(), Some(cache.as_path()));
     }
 

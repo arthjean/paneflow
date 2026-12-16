@@ -122,22 +122,31 @@ impl Pair {
     }
 }
 
+fn paired(sample: &'static str, text: &'static str) -> Option<Pair> {
+    let ext = Path::new(sample).extension()?.to_str()?;
+    grammar_for_ext(ext)?;
+    let lexer = language_for_path(Path::new(sample))
+        .unwrap_or_else(|| panic!("{sample} has a grammar but no lexer language"));
+    Some(Pair {
+        ext,
+        sample,
+        lexer: lexer.name(),
+        text,
+    })
+}
+
 pub(crate) fn paired_samples() -> Vec<Pair> {
     CORPUS
         .iter()
-        .filter_map(|(sample, text)| {
-            let ext = Path::new(sample).extension()?.to_str()?;
-            grammar_for_ext(ext)?;
-            let lexer = language_for_path(Path::new(sample))
-                .unwrap_or_else(|| panic!("{sample} has a grammar but no lexer language"));
-            Some(Pair {
-                ext,
-                sample,
-                lexer: lexer.name(),
-                text,
-            })
-        })
+        .filter_map(|(sample, text)| paired(sample, text))
         .collect()
+}
+
+fn paired_sample(ext: &str) -> Option<Pair> {
+    CORPUS
+        .iter()
+        .filter(|(sample, _)| Path::new(sample).extension().and_then(|e| e.to_str()) == Some(ext))
+        .find_map(|(sample, text)| paired(sample, text))
 }
 
 #[derive(Debug, Default)]
@@ -377,17 +386,11 @@ fn the_swap_report_covers_every_paired_language() {
 
 #[test]
 fn the_swap_measures_layer_1_against_layer_2_and_not_against_itself() {
-    let pair = paired_samples()
-        .into_iter()
-        .find(|pair| pair.ext == "rs")
-        .expect("the Rust sample");
+    let pair = paired_sample("rs").expect("the Rust sample");
     let swap = swap(&pair);
     assert!(swap.changed > 0, "Rust changes some bytes at the swap");
     assert!(swap.changed < swap.colored);
-    let markdown = paired_samples()
-        .into_iter()
-        .find(|pair| pair.ext == "md")
-        .expect("the Markdown sample");
+    let markdown = paired_sample("md").expect("the Markdown sample");
     let fence = swap_on_rows(&markdown, "fn main() {}");
     assert_eq!(fence, 0, "the fence body stays on layer 1 through the swap");
 }
@@ -473,10 +476,7 @@ fn every_paired_language_meets_its_agreement_floor() {
 
 #[test]
 fn a_language_below_its_floor_fails_with_its_floor_measure_and_worst_roles() {
-    let pair = paired_samples()
-        .into_iter()
-        .find(|pair| pair.ext == "rs")
-        .expect("the Rust sample");
+    let pair = paired_sample("rs").expect("the Rust sample");
     let measured = agreement(&pair);
     assert!(measured.tenths() < 1000, "Rust must disagree somewhere");
     let floors = BTreeMap::from([("rs".to_owned(), 1000)]);
@@ -498,10 +498,7 @@ fn a_language_below_its_floor_fails_with_its_floor_measure_and_worst_roles() {
 
 #[test]
 fn a_paired_language_absent_from_the_floors_file_fails_naming_it() {
-    let pair = paired_samples()
-        .into_iter()
-        .find(|pair| pair.ext == "zig")
-        .expect("the Zig sample");
+    let pair = paired_sample("zig").expect("the Zig sample");
     let measured = agreement(&pair);
     let failures = floor_failures(&[(pair, measured)], &BTreeMap::new());
     assert_eq!(

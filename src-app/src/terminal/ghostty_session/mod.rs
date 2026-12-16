@@ -57,6 +57,8 @@ use super::{marks, pty_session, types};
 pub(super) use convert::{CellMirror, blank_content};
 pub(super) use events::{GhosttyUiEvent, ProgramNotification};
 #[cfg(test)]
+pub(super) use events::{wait_for_wakeup_after_for_test, wakeups_for_test};
+#[cfg(test)]
 pub(super) use publish::simulate_gate_trickle;
 
 #[cfg(not(any(unix, windows)))]

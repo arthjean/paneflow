@@ -163,7 +163,39 @@ impl UiEventState {
     }
 }
 
+#[cfg(test)]
+static WAKEUPS_FOR_TEST: (Mutex<u64>, Condvar) = (Mutex::new(0), Condvar::new());
+
+#[cfg(test)]
+pub(in crate::terminal) fn wakeups_for_test() -> u64 {
+    *WAKEUPS_FOR_TEST
+        .0
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+#[cfg(test)]
+pub(in crate::terminal) fn wait_for_wakeup_after_for_test(seen: u64, timeout: Duration) {
+    let (count, signal) = &WAKEUPS_FOR_TEST;
+    let guard = count
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    drop(
+        signal
+            .wait_timeout_while(guard, timeout, |count| *count <= seen)
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+    );
+}
+
 pub(super) fn queue_wakeup(inner: &SessionInner) {
+    #[cfg(test)]
+    {
+        let (count, signal) = &WAKEUPS_FOR_TEST;
+        *count
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) += 1;
+        signal.notify_all();
+    }
     if !inner.ui_events.wakeup_queued.swap(true, Ordering::AcqRel) {
         let _ = inner
             .events_tx

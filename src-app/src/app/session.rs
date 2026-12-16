@@ -3073,7 +3073,11 @@ mod tests {
         let home = tempfile::tempdir().expect("tempdir");
         let path = paneflow_home::session_path_in(home.path());
         let state = session_with_tabs(1);
-        let worker = paneflow_serve::open(home.path()).expect("a worker holds serve/owner.lock");
+        let lock_path = paneflow_home::serve_owner_lock_path_in(home.path());
+        std::fs::create_dir_all(lock_path.parent().expect("the serve directory"))
+            .expect("serve dir");
+        let worker = std::fs::File::create(&lock_path).expect("serve/owner.lock");
+        worker.lock().expect("a worker holds serve/owner.lock");
         let _ = std::fs::remove_file(&path);
 
         let owned = write_fallback_session(
@@ -3107,7 +3111,7 @@ mod tests {
         );
         assert!(path.exists());
 
-        worker.stop();
+        drop(worker);
         let _ = std::fs::remove_file(&path);
         let free = write_fallback_session(
             &path,

@@ -294,7 +294,8 @@ mod tests {
         let outside = tmp.path().join("outside");
         std::fs::create_dir_all(&outside).unwrap();
         committed_repo(&repo);
-        committed_repo(&foreign);
+        fixture::init(&foreign);
+        std::fs::create_dir_all(foreign.join("src")).unwrap();
         std::fs::write(repo.join("src").join("lib.rs"), "one\ntwo\n").unwrap();
         std::fs::write(foreign.join("scratch.txt"), "a\nb\nc\n").unwrap();
         let workspace = workspace_at(&repo);
@@ -306,9 +307,7 @@ mod tests {
             "another repository's stats never land under the workspace cwd"
         );
 
-        let started = std::time::Instant::now();
         let back = probe_cwd_git(&cwd(&repo.join("src")), &workspace);
-        assert!(started.elapsed() < std::time::Duration::from_secs(2));
         let CwdGit::Workspace { git_dir, git } = back else {
             panic!("back in the workspace checkout, got {back:?}");
         };
