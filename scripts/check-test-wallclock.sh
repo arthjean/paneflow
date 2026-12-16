@@ -41,6 +41,12 @@ percentile_binding = re.compile(r"\blet\s+(?:mut\s+)?\(?\s*([a-z_][a-z0-9_]*(?:\
 assertion_start = re.compile(r"\b(?:debug_)?assert!\s*\(")
 comparison = re.compile(r"(?<![-=<>])(?:<=|>=|<|>)(?![=<>])")
 duration_side = re.compile(r"\bDuration\b|\b[A-Z][A-Z0-9_]{2,}\b")
+as_number = re.compile(r"\.as_(?:secs|millis|micros|nanos)(?:_f32|_f64)?\s*\(\s*\)")
+since_binding = re.compile(r"\b(?:let\s+(?:mut\s+)?)?([a-z_][a-z0-9_]*)\s*(?::[^=]+)?=[^=].*\.(?:saturating_)?duration_since\(")
+best_binding = re.compile(r"\b([a-z_][a-z0-9_]*)\s*=\s*\1\s*\.\s*(?:min|max)\s*\(([^;]*)")
+sorted_vector = re.compile(r"\b([a-z_][a-z0-9_]*)\s*\.\s*sort(?:_unstable)?(?:_by(?:_key)?)?\s*\(")
+indexed_binding = re.compile(r"\blet\s+(?:mut\s+)?([a-z_][a-z0-9_]*)\s*(?::[^=]+)?=\s*&?\s*([a-z_][a-z0-9_]*)\s*\[")
+indexed_percentile = re.compile(r"\b([a-z_][a-z0-9_]*)\s*\[[^\]]*\.len\(\)\s*\*")
 test_path = re.compile(r"(^|/)tests?(/|\.rs$)|_tests?(/|\.rs$)|(^|/)tests_[^/]*\.rs$")
 test_section = re.compile(r"^\s*#\[cfg\((?:all\()?test\b")
 
@@ -79,12 +85,17 @@ def assertion_text(lines, start):
     return "".join(collected)
 
 
-def compares_elapsed(text, names):
-    operands = [r"\.elapsed\(\)", r"\b[a-z_0-9]*elapsed[a-z_0-9]*\b"]
+def compares_elapsed(text, names, sorted_vectors):
+    operands = [r"\.elapsed\(\)", r"\b[a-z_0-9]*(?:elapsed|latenc)[a-z_0-9]*\b", r"\.(?:saturating_)?duration_since\("]
     operands += [r"\b" + re.escape(name) + r"\b" for name in sorted(names)]
     operand = re.compile("|".join(operands))
     for part in re.split(r",(?![^(]*\))", text):
-        if operand.search(part) and comparison.search(part) and duration_side.search(part):
+        if not comparison.search(part):
+            continue
+        indexed = any(match.group(1) in sorted_vectors for match in indexed_percentile.finditer(part))
+        if not (operand.search(part) or indexed):
+            continue
+        if duration_side.search(part) or as_number.search(part):
             return True
     return False
 
@@ -105,6 +116,7 @@ for scan_root in scan_roots:
                 continue
             current = "<module>"
             names = set()
+            sorted_vectors = set()
             for index in range(first, len(lines)):
                 code = strip_strings(lines[index])
                 if code.lstrip().startswith("//"):
@@ -113,10 +125,19 @@ for scan_root in scan_roots:
                 if declared:
                     current = declared.group(1)
                     names = set()
-                for bound in (elapsed_binding.search(code), percentile_binding.search(code)):
+                    sorted_vectors = set()
+                for bound in (elapsed_binding.search(code), percentile_binding.search(code), since_binding.search(code)):
                     if bound:
                         names.update(name.strip() for name in bound.group(1).split(","))
-                if assertion_start.search(code) and compares_elapsed(assertion_text(lines, index), names):
+                best = best_binding.search(code)
+                if best and (re.search(r"elapsed|latenc|duration_since\(", best.group(2)) or any(re.search(r"\b" + re.escape(name) + r"\b", best.group(2)) for name in names)):
+                    names.add(best.group(1))
+                for vector in sorted_vector.finditer(code):
+                    sorted_vectors.add(vector.group(1))
+                indexed = indexed_binding.search(code)
+                if indexed and indexed.group(2) in sorted_vectors:
+                    names.add(indexed.group(1))
+                if assertion_start.search(code) and compares_elapsed(assertion_text(lines, index), names, sorted_vectors):
                     found.setdefault((relative, current), []).append(index + 1)
 
 if mode == "inventory":

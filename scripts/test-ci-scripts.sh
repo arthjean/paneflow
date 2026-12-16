@@ -931,12 +931,93 @@ EOF
   printf '%s' "$dir"
 }
 
+wallclock_repo() {
+  local dir="$WORK/wallclock/$1"
+  mkdir -p "$dir/scripts" "$dir/crates/a/tests"
+  cp "$ROOT/scripts/check-test-wallclock.sh" "$dir/scripts/check-test-wallclock.sh"
+  : > "$dir/scripts/wallclock-allowlist.txt"
+  git -C "$dir" init -q
+  printf '%s' "$dir"
+}
+
+wallclock_case() {
+  local name="$1" body="$2"
+  local dir
+  dir="$(wallclock_repo "$name")"
+  printf '#[test]\nfn %s() {\n%s\n}\n' "$name" "$body" > "$dir/crates/a/tests/t.rs"
+  printf '%s' "$dir"
+}
+
+test_wallclock_cases() {
+  local dir
+
+  dir="$(wallclock_case as_millis "    let started = Instant::now();
+    work();
+    assert!(started.elapsed().as_millis() < 50);")"
+  expect "an as_millis comparison with a number is a budget" 1 "crates/a/tests/t.rs:5: a unit test compares elapsed" env WALLCLOCK_BASE_REF=none bash "$dir/scripts/check-test-wallclock.sh"
+
+  dir="$(wallclock_case as_secs_f64 "    let took = Instant::now();
+    work();
+    let elapsed = took.elapsed();
+    assert!(elapsed.as_secs_f64() <= budget_seconds);")"
+  expect "an as_secs_f64 comparison with a variable is a budget" 1 "crates/a/tests/t.rs:6: a unit test compares elapsed" env WALLCLOCK_BASE_REF=none bash "$dir/scripts/check-test-wallclock.sh"
+
+  dir="$(wallclock_case since "    let gap = released.saturating_duration_since(exited);
+    assert!(gap < Duration::from_millis(250));")"
+  expect "a saturating_duration_since result compared with a Duration is a budget" 1 "crates/a/tests/t.rs:4: a unit test compares elapsed" env WALLCLOCK_BASE_REF=none bash "$dir/scripts/check-test-wallclock.sh"
+
+  dir="$(wallclock_case indexed "    let mut samples = measure();
+    samples.sort();
+    let p95 = samples[samples.len() * 95 / 100 - 1];
+    assert!(p95 < LIMIT, \"p95 {p95:?}\");")"
+  expect "a percentile read by indexing a sorted vector is a budget" 1 "crates/a/tests/t.rs:6: a unit test compares elapsed" env WALLCLOCK_BASE_REF=none bash "$dir/scripts/check-test-wallclock.sh"
+
+  dir="$(wallclock_case indexed_inline "    let mut samples = measure();
+    samples.sort_unstable();
+    assert!(samples[samples.len() * 99 / 100] < Duration::from_millis(1));")"
+  expect "an inline percentile index compared with a Duration is a budget" 1 "crates/a/tests/t.rs:5: a unit test compares elapsed" env WALLCLOCK_BASE_REF=none bash "$dir/scripts/check-test-wallclock.sh"
+
+  dir="$(wallclock_case best_of "    let mut best = TIMEOUT;
+    for _ in 0..3 {
+        let (status, elapsed) = run();
+        best = best.min(elapsed);
+    }
+    assert!(best < Duration::from_millis(50), \"best={best:?}\");")"
+  expect "a best-of-N local variable compared with a Duration is a budget" 1 "crates/a/tests/t.rs:8: a unit test compares elapsed" env WALLCLOCK_BASE_REF=none bash "$dir/scripts/check-test-wallclock.sh"
+
+  dir="$(wallclock_case deadline_secs "    let deadline = Instant::now() + Duration::from_secs(10);
+    while !done() {
+        assert!(Instant::now() < deadline, \"never done within {}\", deadline_secs.as_secs());
+    }")"
+  expect "an outcome deadline is not an as_secs budget" 0 "no new wall-clock assertion in test code \(0 allowlisted" env WALLCLOCK_BASE_REF=none bash "$dir/scripts/check-test-wallclock.sh"
+
+  dir="$(wallclock_case deadline_since "    let deadline = started + Duration::from_secs(30);
+    let ended = wait_for_exit();
+    assert!(ended <= deadline, \"the child outlived its deadline\");")"
+  expect "an instant compared with an outcome deadline is not a duration_since budget" 0 "no new wall-clock assertion in test code \(0 allowlisted" env WALLCLOCK_BASE_REF=none bash "$dir/scripts/check-test-wallclock.sh"
+
+  dir="$(wallclock_case deadline_indexed "    let mut rows = list();
+    rows.sort();
+    let middle = rows[rows.len() / 2];
+    assert_eq!(middle, 4);
+    assert!(Instant::now() < deadline);")"
+  expect "an indexed value of a sorted vector that is no duration is not a percentile budget" 0 "no new wall-clock assertion in test code \(0 allowlisted" env WALLCLOCK_BASE_REF=none bash "$dir/scripts/check-test-wallclock.sh"
+
+  dir="$(wallclock_case deadline_best "    let mut best = 0;
+    for value in values() {
+        best = best.max(value);
+    }
+    assert!(best < LIMIT);
+    assert!(Instant::now() < deadline);")"
+  expect "a running maximum that is no duration is not a best-of budget" 0 "no new wall-clock assertion in test code \(0 allowlisted" env WALLCLOCK_BASE_REF=none bash "$dir/scripts/check-test-wallclock.sh"
+}
+
 source_hygiene_cases() {
   local check="$ROOT/scripts/check-source-hygiene.sh"
   local dir
 
   dir="$(hygiene_repo clean)"
-  expect "strings, char literals, shebangs, directives, pinned versions and allowed prose files pass" 0 "no comment and no item after a test module in 1 Rust, 1 shell, 1 PowerShell and 2 configuration file" env HYGIENE_ROOT="$dir" "$check"
+  expect "strings, char literals, shebangs, directives, pinned versions and allowed prose files pass" 0 "no comment and no item after a test module in 1 Rust, 1 shell, 1 PowerShell and 2 configuration file.*and every source rule holds" env HYGIENE_ROOT="$dir" "$check"
 
   dir="$(hygiene_repo rust-comment)"
   printf 'fn a() {}\n/// documents b\nfn b() {} // trailing\n' > "$dir/src/more.rs"
@@ -1848,6 +1929,7 @@ crate_licenses_cases() {
 check_workflows_cases
 action_pin_cases
 source_hygiene_cases
+test_wallclock_cases
 release_signature_cases
 render_cask_cases
 published_stream_cases

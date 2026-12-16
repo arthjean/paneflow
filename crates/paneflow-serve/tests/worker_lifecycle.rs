@@ -436,23 +436,13 @@ fn the_worker_owns_the_home_reduces_for_controllers_and_rebuilds_after_a_restart
         "stopping the worker never signals a terminal"
     );
 
-    let (worker, restarted_at) = reopen_once_the_endpoint_is_released(home.path());
+    let (worker, _) = reopen_once_the_endpoint_is_released(home.path());
     let rebuilt = worker
         .worker()
         .lock_state()
         .get(&session)
         .cloned()
         .expect("the session is rebuilt from its manifest");
-    let rebuild_budget = if std::env::var_os("CI").is_some() {
-        Duration::from_secs(8)
-    } else {
-        Duration::from_secs(2)
-    };
-    assert!(
-        restarted_at.elapsed() < rebuild_budget,
-        "the rebuild stays inside the {rebuild_budget:?} budget, took {:?}",
-        restarted_at.elapsed()
-    );
     assert_eq!(
         rebuilt.status(),
         "busy",
@@ -487,15 +477,9 @@ fn the_worker_owns_the_home_reduces_for_controllers_and_rebuilds_after_a_restart
     let sessions_before = owner
         .call("session.list", json!({}))
         .expect("the core lists its sessions before the replacement");
-    let drained_at = Instant::now();
     assert!(
         paneflow_serve::stop_worker(home.path(), paneflow_serve::DRAIN_WAIT),
         "the running worker drains and stops inside its budget"
-    );
-    assert!(
-        drained_at.elapsed() <= paneflow_serve::DRAIN_WAIT,
-        "the drain never runs past its budget, took {:?}",
-        drained_at.elapsed()
     );
     worker.stop();
     let (replacement, _) = reopen_once_the_endpoint_is_released(home.path());

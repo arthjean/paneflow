@@ -616,12 +616,10 @@ mod tests {
     }
 
     #[test]
-    fn callback_p99_stays_below_one_millisecond() {
+    fn every_write_pty_callback_queues_its_reply() {
         let state = state();
         let data = b"response";
-        let mut samples = Vec::with_capacity(2_000);
         for _ in 0..2_000 {
-            let start = std::time::Instant::now();
             unsafe {
                 crate::callback_ffi::write_pty(
                     std::ptr::null_mut(),
@@ -630,10 +628,22 @@ mod tests {
                     data.len(),
                 )
             };
-            samples.push(start.elapsed());
         }
-        samples.sort_unstable();
-        assert!(samples[samples.len() * 99 / 100] < std::time::Duration::from_millis(1));
+        let drained = state.drain();
+        assert!(
+            drained
+                .iter()
+                .all(|event| matches!(event, BackendEvent::WritePty(_))),
+            "a write_pty callback queued another event: {drained:?}"
+        );
+        let written: usize = drained
+            .iter()
+            .map(|event| match event {
+                BackendEvent::WritePty(bytes) => bytes.len(),
+                _ => 0,
+            })
+            .sum();
+        assert_eq!(written, 2_000 * data.len());
     }
 
     #[test]
