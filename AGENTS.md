@@ -207,7 +207,7 @@ the two you did.
 - **An `svg()` glyph paints transparent unless it sets its own
   `text_color`.** GPUI's `Svg` reads only its own style, never the parent's
   color, so a glyph that relies on its button's `text_color` disappears.
-  `ui_primitives::tests::every_svg_glyph_sets_its_own_color` fails on one; to
+  `scripts/check-source-hygiene.sh` fails on one; to
   follow a parent's hover, give the parent a `group` and the glyph a
   `group_hover`.
 - **A view that swaps a child out must not ask that child whether to.**

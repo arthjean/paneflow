@@ -390,16 +390,6 @@ mod tests {
     }
 
     #[test]
-    fn the_public_schema_no_longer_offers_tab_auto_naming() {
-        let schema_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../schemas/paneflow.schema.json");
-        let text = std::fs::read_to_string(schema_path).unwrap();
-        assert!(!text.contains("tab_auto_naming"));
-        let schema: serde_json::Value = serde_json::from_str(&text).unwrap();
-        assert!(schema["properties"].get("automation").is_none());
-    }
-
-    #[test]
     fn the_public_schema_accepts_a_boolean_goose_visibility_and_refuses_a_string() {
         let schema_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../schemas/paneflow.schema.json");

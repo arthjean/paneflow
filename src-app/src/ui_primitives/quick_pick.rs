@@ -275,47 +275,4 @@ mod tests {
         assert_eq!(full.keyboard_shortcut(), Some("⌥Z"));
         assert_eq!(full.toggled(), Some(Toggled::False));
     }
-
-    #[test]
-    fn every_quick_pick_list_exposes_its_rows_as_options() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        let mut stack = vec![root.clone()];
-        let mut pickers = Vec::new();
-        while let Some(dir) = stack.pop() {
-            for entry in std::fs::read_dir(&dir).unwrap() {
-                let path = entry.unwrap().path();
-                if path.is_dir() {
-                    stack.push(path);
-                    continue;
-                }
-                if path.extension().and_then(|ext| ext.to_str()) != Some("rs")
-                    || path.ends_with("ui_primitives/quick_pick.rs")
-                {
-                    continue;
-                }
-                let source = std::fs::read_to_string(&path).unwrap();
-                let production = source.split("#[cfg(test)]").next().unwrap_or_default();
-                if production.contains("row_colors(") {
-                    pickers.push((path, production.to_string()));
-                }
-            }
-        }
-        assert!(
-            pickers.len() >= 5,
-            "{} quick pick lists found",
-            pickers.len()
-        );
-        let missing: Vec<String> = pickers
-            .iter()
-            .filter(|(_, source)| {
-                !source.contains("expose_option(")
-                    || !(source.contains("list_box(") || source.contains("Role::ListBox"))
-            })
-            .map(|(path, _)| path.strip_prefix(&root).unwrap().display().to_string())
-            .collect();
-        assert!(
-            missing.is_empty(),
-            "a quick pick row must be a list box option inside a list box, through expose_option and list_box: {missing:?}"
-        );
-    }
 }

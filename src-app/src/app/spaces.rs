@@ -768,47 +768,4 @@ mod tests {
         );
         assert_eq!(display_neighbor(&order, 4), None);
     }
-
-    #[test]
-    fn the_shown_workspace_is_only_reached_through_the_filtered_accessors() {
-        use std::path::{Path, PathBuf};
-
-        let needles = [
-            ["workspaces[self.", "active_idx]"].concat(),
-            ["workspaces.get(self.", "active_idx)"].concat(),
-            ["workspaces.get_mut(self.", "active_idx)"].concat(),
-            ["workspaces.get(app.", "active_idx)"].concat(),
-            ["workspaces.get_mut(app.", "active_idx)"].concat(),
-        ];
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        let mut violations = Vec::new();
-        let mut stack: Vec<PathBuf> = vec![root.clone()];
-        while let Some(dir) = stack.pop() {
-            for entry in std::fs::read_dir(&dir).unwrap() {
-                let path = entry.unwrap().path();
-                if path.is_dir() {
-                    stack.push(path);
-                    continue;
-                }
-                if path.extension().and_then(|e| e.to_str()) != Some("rs") {
-                    continue;
-                }
-                let compact: String = std::fs::read_to_string(&path)
-                    .unwrap()
-                    .chars()
-                    .filter(|c| !c.is_whitespace())
-                    .collect();
-                for needle in &needles {
-                    if compact.contains(needle.as_str()) {
-                        violations.push(format!("{}: {needle}", path.display()));
-                    }
-                }
-            }
-        }
-        assert!(
-            violations.is_empty(),
-            "read the shown workspace through active_workspace() or shown_workspace_idx():\n{}",
-            violations.join("\n")
-        );
-    }
 }

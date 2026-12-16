@@ -432,6 +432,68 @@ jobs:
 EOF
 )"
   expect "a removed script named only in a comment passes" 0 "cites exists \(0 script" "$check" "$file"
+  file="$(workflow contracts/target.yml <<EOF
+on:
+  pull_request_target:
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: $PINNED_CHECKOUT
+EOF
+)"
+  expect "HS061 a pull_request_target trigger is named by file and line" 1 "target\.yml:2: a workflow never triggers on pull_request_target" "$check" "$file"
+
+  file="$(workflow contracts-ok/run_tests.yml < "$ROOT/.github/workflows/run_tests.yml")"
+  expect "HS061 the perf gates job of run_tests.yml holds its contract" 0 "the perf gates and A/B workflow contracts hold \(1 workflow file" "$check" "$file"
+  file="$(sed '/^      - perf_gates\r\{0,1\}$/d' "$ROOT/.github/workflows/run_tests.yml" | workflow contracts-needs/run_tests.yml)"
+  expect "HS061 tests_pass without perf_gates in its needs is named by file and line" 1 "run_tests\.yml:[0-9]+: tests_pass must list perf_gates in its needs" "$check" "$file"
+  file="$(workflow contracts-cache/run_tests.yml <<EOF
+jobs:
+  perf_gates:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: $PINNED_CHECKOUT
+      - uses: ./.github/actions/fetch-libghostty
+      - uses: $PINNED_CACHE
+        with:
+          save-if: \${{ github.ref == 'refs/heads/main' }}
+      - run: benchmarks/gates.sh
+      - uses: $PINNED_CHECKOUT
+        with:
+          retention-days: 14
+  tests_pass:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    needs:
+      - perf_gates
+    steps:
+      - run: test "\${{ needs.perf_gates.result }}" = success
+EOF
+)"
+  expect "HS061 a cache in the perf gates job is named by file and line" 1 "run_tests\.yml:2: the perf_gates job restores a Swatinem/rust-cache" "$check" "$file"
+
+  file="$(workflow contracts-ok/perf-ab.yml < "$ROOT/.github/workflows/perf-ab.yml")"
+  expect "HS062 the A/B workflow holds its contract" 0 "the perf gates and A/B workflow contracts hold \(1 workflow file" "$check" "$file"
+  file="$(sed '/crates\/paneflow-serve\/\*\*/d' "$ROOT/.github/workflows/perf-ab.yml" | workflow contracts-paths/perf-ab.yml)"
+  expect "HS062 a hot path dropped from the A/B triggers is named by file and line" 1 "perf-ab\.yml:1: the A/B workflow must run on pull requests that touch \"crates/paneflow-serve/\*\*\"" "$check" "$file"
+  file="$(sed 's/PERF_AB_BLOCKING: "false"/PERF_AB_BLOCKING: "true"/' "$ROOT/.github/workflows/perf-ab.yml" | workflow contracts-blocking/perf-ab.yml)"
+  expect "HS062 a blocking real-time verdict is named by file and line" 1 "perf-ab\.yml:[0-9]+: the real-time verdict stays in shadow" "$check" "$file"
+
+  file="$(workflow contracts-release/release.yml <<EOF
+cache-mode: none
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: $PINNED_CHECKOUT
+      - run: echo perf-ab-results
+EOF
+)"
+  expect "HS062 a release workflow that names a perf-ab artifact is named by file and line" 1 "release\.yml:8: a release workflow names a perf-ab artifact" "$check" "$file"
 }
 
 fake_gh() {
@@ -919,6 +981,80 @@ source_hygiene_cases() {
   printf '# Crate\n' > "$dir/crates/a/README.md"
   expect "a file under docs/ fails" 1 "docs/guide.md:1: a documentation file outside the prose files RULES.md R6.4 allows" env HYGIENE_ROOT="$dir" "$check"
   expect "a README in a subdirectory fails" 1 "crates/a/README.md:1: a documentation file outside the prose files RULES.md R6.4 allows" env HYGIENE_ROOT="$dir" "$check"
+  dir="$(hygiene_repo app-rules)"
+  mkdir -p "$dir/src-app/src/app/ipc_handler" "$dir/src-app/src/cli" "$dir/src-app/tests" "$dir/crates/paneflow-git/src"
+  printf 'fn shown(&self) {\n    let w = &self.workspaces[ self.active_idx ];\n}\n' > "$dir/src-app/src/shown.rs"
+  printf 'fn f() {\n    self.agent.follow(id);\n    call(METHOD_AGENT_FOLLOW);\n}\n' > "$dir/src-app/src/app/stream.rs"
+  printf 'fn a() {\n    svg().path("x").size(px(4.))\n}\nfn b() {\n    svg().path("y").text_color(c)\n}\n' > "$dir/src-app/src/glyph.rs"
+  printf 'fn a() {\n    div().on_click(go)\n}\n' > "$dir/src-app/src/clicky.rs"
+  printf 'fn a() {\n    div().on_click(go)\n}\n' > "$dir/src-app/src/tests.rs"
+  printf 'fn a() {\n    view.cached(style)\n}\n' > "$dir/src-app/src/cache.rs"
+  printf 'fn a() {\n    row_colors(theme)\n}\n' > "$dir/src-app/src/picker.rs"
+  printf 'fn f() {\n    pane.send_text("x");\n}\n\n#[cfg(test)]\nmod tests {\n    fn g() {\n        pane.send_text("x");\n    }\n}\n' > "$dir/src-app/src/app/declared_status.rs"
+  printf 'fn route(m: &str) {\n    match m {\n            "surface.read" => self.read(),\n            m if m.starts_with("workspace.") => {}\n            _ => {}\n    }\n}\n' > "$dir/src-app/src/app/ipc_handler/mod.rs"
+  printf 'fn capabilities_value() -> Value {\n    json!(["system.ping"])\n}\n' > "$dir/src-app/src/app/ipc_handler/gates.rs"
+  printf 'fn spawn() {\n    let c = std::process::Command::new( "git" );\n}\n' > "$dir/src-app/src/spawn.rs"
+  printf 'fn fixture() {\n    Command::new("git");\n}\n' > "$dir/src-app/tests/fixture.rs"
+  printf 'pub fn git() {\n    Command::new("git");\n}\n' > "$dir/crates/paneflow-git/src/command.rs"
+  printf 'fn link() {\n    let c = HostClient::connect(path);\n}\n' > "$dir/src-app/src/link.rs"
+  printf 'fn link() {\n    let c = HostClient::connect(path);\n}\n' > "$dir/src-app/src/cli/link.rs"
+  printf 'fn close() {\n    client.stop(id);\n}\n' > "$dir/src-app/src/close.rs"
+  expect "AU-079 a shown workspace read by index fails with its line, whatever the spacing" 1 "src-app/src/shown.rs:2: 'workspaces\[self.active_idx\]' reads the shown workspace by index" env HYGIENE_ROOT="$dir" "$check"
+  expect "AU-080 an agent.follow call in the window fails with its line" 1 "src-app/src/app/stream.rs:2: the window never follows the agent stream" env HYGIENE_ROOT="$dir" "$check"
+  expect "AU-080 the follow method constant fails with its line" 1 "src-app/src/app/stream.rs:3: the window never follows the agent stream" env HYGIENE_ROOT="$dir" "$check"
+  expect "AU-081 an svg glyph without its own text_color fails with its line" 1 "src-app/src/glyph.rs:2: an svg\(\) glyph without its own text_color" env HYGIENE_ROOT="$dir" "$check"
+  expect "AU-081 a bare on_click outside the allowlist fails with its line" 1 "src-app/src/clicky.rs:2: 1 click-only handlers, 0 allowed" env HYGIENE_ROOT="$dir" "$check"
+  expect "AU-082 a view cached outside view_cache fails with its line" 1 "src-app/src/cache.rs:2: a view cached outside ui_primitives::view_cache" env HYGIENE_ROOT="$dir" "$check"
+  expect "AU-083 a quick pick list without list box options fails with its line" 1 "src-app/src/picker.rs:2: a quick pick row must be a list box option" env HYGIENE_ROOT="$dir" "$check"
+  expect "AU-084 a PTY write on the declared status path fails with its line" 1 "src-app/src/app/declared_status.rs:2: the declared status path must never write to a PTY: found send_text" env HYGIENE_ROOT="$dir" "$check"
+  expect "AU-085 a match on a method name in the dispatch module fails with its line" 1 "src-app/src/app/ipc_handler/mod.rs:3: the dispatch module compares a method name by hand" env HYGIENE_ROOT="$dir" "$check"
+  expect "AU-085 a prefix comparison on a method name fails with its line" 1 "src-app/src/app/ipc_handler/mod.rs:4: the dispatch module compares a method name by hand" env HYGIENE_ROOT="$dir" "$check"
+  expect "AU-085 a capability listed by hand fails with its line" 1 "src-app/src/app/ipc_handler/gates.rs:2: capabilities_value lists a method by hand" env HYGIENE_ROOT="$dir" "$check"
+  expect "AU-085 capabilities not derived from the registry fail" 1 "src-app/src/app/ipc_handler/gates.rs:1: capabilities_value must derive the method list from registry\(\).capability_names\(\)" env HYGIENE_ROOT="$dir" "$check"
+  expect "CR-86 a production git spawn outside the builder fails with its line" 1 "src-app/src/spawn.rs:2: spawn git through paneflow_git::command::git" env HYGIENE_ROOT="$dir" "$check"
+  expect "CR-86 a test git spawn outside the fixture helper fails with its line" 1 "src-app/tests/fixture.rs:2: spawn test git through paneflow_git::fixture" env HYGIENE_ROOT="$dir" "$check"
+  expect "CR-86 a desktop connection to the server outside its control link fails with its line" 1 "src-app/src/link.rs:2: the desktop reaches the server outside its control link with HostClient::connect\(" env HYGIENE_ROOT="$dir" "$check"
+  expect "TD-069 a session stop outside host_link fails with its line" 1 "src-app/src/close.rs:2: the quit dialog and every close path stop sessions through host_link::stop_session" env HYGIENE_ROOT="$dir" "$check"
+  expect "the app rules flag exactly the violations above, not the builder, the cli, the tests.rs file or the test module" 1 "^17 source hygiene error" env HYGIENE_ROOT="$dir" "$check"
+
+  dir="$(hygiene_repo removed-bridge)"
+  mkdir -p "$dir/src-app/src"
+  printf 'Run Paneflow MCP %s to connect your agent.\n' Install > "$dir/notes.txt"
+  printf 'paneflow mcp %s\n' install > "$dir/tasks/prd-old.md"
+  printf 'a paneflow-%s line\n' mcp mcp > "$dir/src-app/src/launch.rs"
+  expect "CR-87 a file that names the removed bridge fails with its line" 1 "notes.txt:1: 1 line\(s\) name the removed MCP.bridge, 0 allowed" env HYGIENE_ROOT="$dir" "$check"
+  expect "CR-87 an allowlisted file over its budget fails with its line" 1 "src-app/src/launch.rs:2: 2 line\(s\) name the removed MCP.bridge, 1 allowed" env HYGIENE_ROOT="$dir" "$check"
+  expect "CR-87 a PRD under tasks/ may name the removed bridge" 1 "^3 source hygiene error" env HYGIENE_ROOT="$dir" "$check"
+
+  dir="$(hygiene_repo legacy-keys)"
+  mkdir -p "$dir/src-app/src" "$dir/crates/paneflow-config/src/schema"
+  cat > "$dir/crates/paneflow-config/src/schema/config.rs" <<'EOF'
+impl PaneFlowConfig {
+    pub const LEGACY_WINDOW_BACKDROP_KEY: &'static str = "window_backdrop";
+
+    pub const LEGACY_BACKGROUND_STYLE_KEYS: [&'static str; 2] = [
+        Self::LEGACY_WINDOW_BACKDROP_KEY,
+        "linux_chrome_material",
+    ];
+}
+EOF
+  printf 'let a = config.window_backdrop;\nsync_window_backdrop(window);\nwindow_backdrop_requests_blur();\n"linux_chrome_material": 1\n' > "$dir/src-app/src/backdrop.rs"
+  expect "IC105 a legacy background key named as a whole name fails with its line" 1 "src-app/src/backdrop.rs:1: the app reads background_style only; the legacy key window_backdrop is named here" env HYGIENE_ROOT="$dir" "$check"
+  expect "IC105 every key of the constant is scanned" 1 "src-app/src/backdrop.rs:4: the app reads background_style only; the legacy key linux_chrome_material is named here" env HYGIENE_ROOT="$dir" "$check"
+  expect "IC105 a key inside a longer name is not a hit" 1 "^2 source hygiene error" env HYGIENE_ROOT="$dir" "$check"
+
+  dir="$(hygiene_repo config-rules)"
+  mkdir -p "$dir/runtimes/grok/fixtures" "$dir/crates/paneflow-agent-config/src/usage" "$dir/schemas"
+  printf 'captured\n' > "$dir/runtimes/grok/fixtures/resume-failure.txt"
+  printf 'fn path() {\n    home.join(".credentials.json")\n}\n' > "$dir/crates/paneflow-agent-config/src/usage/claude.rs"
+  printf 'const FILE: &str = "auth.json";\nconst FIELDS: [&str; 3] = ["email", "subscription_tier", "access_token"];\n' > "$dir/crates/paneflow-agent-config/src/usage/grok_identity.rs"
+  printf '{\n  "properties": {\n    "tab_auto_naming": {},\n    "automation": {}\n  }\n}\n' > "$dir/schemas/paneflow.schema.json"
+  expect "IC106 a captured resume failure fixture fails" 1 "runtimes/grok/fixtures/resume-failure.txt:1: a runtime keeps no captured resume failure" env HYGIENE_ROOT="$dir" "$check"
+  expect "IC107 a usage module that names a credential store fails with its line" 1 "crates/paneflow-agent-config/src/usage/claude.rs:2: names the credential store \`.credentials.json\` 1 time\(s\), 0 allowed" env HYGIENE_ROOT="$dir" "$check"
+  expect "IC107 the Grok identity reader that names a token fails with its line" 1 "crates/paneflow-agent-config/src/usage/grok_identity.rs:2: the Grok identity reader names the token field access_token" env HYGIENE_ROOT="$dir" "$check"
+  expect "IC107 the Grok identity reader keeps its fields" 1 "crates/paneflow-agent-config/src/usage/grok_identity.rs:1: the Grok identity reader must keep the field \"oidc_issuer\"" env HYGIENE_ROOT="$dir" "$check"
+  expect "IC108 tab auto naming in the public schema fails with its line" 1 "schemas/paneflow.schema.json:3: the public schema no longer offers tab_auto_naming" env HYGIENE_ROOT="$dir" "$check"
+  expect "IC108 an automation section in the public schema fails with its line" 1 "schemas/paneflow.schema.json:4: the public schema no longer offers an automation section" env HYGIENE_ROOT="$dir" "$check"
 }
 
 release_staging_cases() {

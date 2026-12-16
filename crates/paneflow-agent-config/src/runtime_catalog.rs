@@ -1005,21 +1005,4 @@ mod tests {
             assert!(!pattern.is_match(id), "{id}");
         }
     }
-
-    #[test]
-    fn no_runtime_keeps_a_captured_resume_failure() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("..")
-            .join("..")
-            .join("runtimes");
-        for runtime in RUNTIMES {
-            let fixtures = root.join(runtime.slug).join("fixtures");
-            assert!(
-                !fixtures.join("resume-failure.txt").exists(),
-                "{}",
-                runtime.slug
-            );
-            assert!(!fixtures.join("screens").exists(), "{}", runtime.slug);
-        }
-    }
 }

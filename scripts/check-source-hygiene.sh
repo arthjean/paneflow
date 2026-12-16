@@ -21,6 +21,7 @@ if [ -z "$python" ]; then
 fi
 
 exec "$python" - "$ROOT" <<'PY'
+import json
 import os
 import re
 import subprocess
@@ -63,22 +64,34 @@ def report(path, line, message):
     errors.append((path, line, message))
 
 
-def tracked_files():
+def listed_paths():
     listed = subprocess.run(
         ["git", "-C", root, "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
         check=True,
         capture_output=True,
     ).stdout.decode("utf-8", "replace")
     for relative in sorted(set(filter(None, listed.split("\0")))):
-        if relative.startswith(skipped_prefixes) or "/vendor/" in relative or "/node_modules/" in relative:
-            continue
         if os.path.isfile(os.path.join(root, relative)):
             yield relative
 
 
+def is_exempt(relative):
+    return relative.startswith(skipped_prefixes) or "/vendor/" in relative or "/node_modules/" in relative
+
+
+loaded = {"path": None, "raw": b""}
+
+
+def read_bytes(relative):
+    if loaded["path"] != relative:
+        with open(os.path.join(root, relative), "rb") as handle:
+            loaded["raw"] = handle.read()
+        loaded["path"] = relative
+    return loaded["raw"]
+
+
 def read(relative):
-    with open(os.path.join(root, relative), encoding="utf-8", errors="replace", newline=None) as handle:
-        return handle.read()
+    return read_bytes(relative).decode("utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n")
 
 
 def is_ident(char):
@@ -388,9 +401,417 @@ def check_prose(relative):
     report(relative, 1, "a documentation file outside the prose files RULES.md R6.4 allows")
 
 
+app_root = "src-app/src/"
+paneflow_marker = "src-app/src/main.rs"
+git_builder = "crates/paneflow-git/src/command.rs"
+raw_git_spawn = 'Command::new("git")'
+crate_source = re.compile(r"^crates/[^/]+/src/")
+git_fixture_roots = ("src-app/src/", "src-app/tests/", "crates/paneflow-git/src/", "crates/paneflow-git/tests/")
+legacy_keys_source = "crates/paneflow-config/src/schema/config.rs"
+public_schema = "schemas/paneflow.schema.json"
+declared_status = "app/declared_status.rs"
+dispatch_module = "app/ipc_handler/mod.rs"
+gates_module = "app/ipc_handler/gates.rs"
+grok_identity_source = "crates/paneflow-agent-config/src/usage/grok_identity.rs"
+status_line_source = "crates/paneflow-ai-hook/src/status_line.rs"
+usage_directories = ("crates/paneflow-agent-config/src/usage", "crates/paneflow-serve/src/usage", "src-app/src/app/usage")
+resume_failure_fixture = re.compile(r"^runtimes/[^/]+/fixtures/(?:resume-failure\.txt$|screens/)")
+shown_workspace_needles = (
+    "workspaces[self.active_idx]",
+    "workspaces.get(self.active_idx)",
+    "workspaces.get_mut(self.active_idx)",
+    "workspaces.get(app.active_idx)",
+    "workspaces.get_mut(app.active_idx)",
+)
+click_only_handlers = {
+    "ui_primitives.rs": (2, "on_activate registers the click it pairs with an accessibility press, and on_press takes only keyboard clicks there because on_pointer_press already answers the press"),
+    "window_chrome/title_bar.rs": (1, "a double click on the empty title bar zooms the window"),
+    "app/detached_panes/window.rs": (1, "a double click on the detached window's title strip zooms it"),
+    "app/diff_dock/mod.rs": (1, "the diff body hit-tests the pointer against the scrollbar, the revert gutter and the row under it"),
+    "widgets/editor_scrollbar.rs": (1, "the scrollbar track only stops a click from reaching the editor below"),
+    "app/diff_dock/file_chrome.rs": (1, "the breadcrumb chevron anchors its folder menu at the pointer"),
+    "pane.rs": (1, "a click anywhere on the pane header focuses the pane; the header is a drag surface, not a control"),
+}
+pty_writers = (
+    "write_program_injected_text",
+    "send_text",
+    "write_text",
+    "write_program_text",
+    "send_command",
+    "send_keystroke",
+    "write_to_pty",
+    "write_program_input",
+    "write_conversation_resume",
+    "submit",
+    "paste",
+    "input(",
+)
+credential_stores = (".credentials.json", "auth.json", "find-generic-password", "Claude Code-credentials")
+grok_identity_file = "auth.json"
+bridge_name = "MCP" + " bridge"
+bridge_patterns = ("paneflow" + "-mcp", "paneflow mcp" + " install", "mcp" + " bridge", "mcp" + "_config")
+bridge_unbounded = (
+    "CHANGELOG.md",
+    "assets/io.github.arthurdev44.paneflow.metainfo.xml",
+    "tasks/",
+    "docs/release/qualification/",
+)
+bridge_budgets = {
+    "crates/paneflow-agent-integrations/src/legacy_mcp.rs": 13,
+    "crates/paneflow-agent-integrations/src/integrations.rs": 4,
+    "crates/paneflow-agent-integrations/tests/cli_without_bridge.rs": 5,
+    "crates/paneflow-serve/tests/legacy_mcp_upgrade.rs": 4,
+    "src-app/src/ai_hooks/extract.rs": 2,
+    "src-app/src/launch.rs": 1,
+    "src-app/src/settings/tabs/spaces.rs": 1,
+    "crates/paneflow-agent-integrations/src/cli.rs": 1,
+    "src-app/tests/cli_mcp_tombstone.rs": 2,
+    "crates/paneflow-agent-config/build_support.rs": 3,
+}
+rule_sources = (
+    app_root + declared_status,
+    app_root + dispatch_module,
+    app_root + gates_module,
+    git_builder,
+    legacy_keys_source,
+    public_schema,
+    grok_identity_source,
+    status_line_source,
+)
+tally = {"pickers": 0, "spawn_sources": 0, "fixture_sources": 0, "usage_sources": 0, "bridge_files": 0}
+click_handlers = {}
+bridge_counts = {}
+
+
+def line_at(text, index):
+    return text.count("\n", 0, index) + 1
+
+
+def compact_hits(text, needles):
+    compact = "".join(text.split())
+    found = [needle for needle in needles if needle in compact]
+    if not found:
+        return []
+    positions = [index for index, char in enumerate(text) if not char.isspace()]
+    hits = []
+    for needle in found:
+        start = compact.find(needle)
+        while start >= 0:
+            hits.append((line_at(text, positions[start]), needle))
+            start = compact.find(needle, start + 1)
+    return sorted(hits)
+
+
+def substring_positions(text, needle):
+    positions = []
+    start = text.find(needle)
+    while start >= 0:
+        positions.append(start)
+        start = text.find(needle, start + len(needle))
+    return positions
+
+
+def substring_lines(text, needle):
+    return [line_at(text, start) for start in substring_positions(text, needle)]
+
+
+def ascii_ident(char):
+    return bool(char) and char.isascii() and (char.isalnum() or char == "_")
+
+
+def before_test_module(text):
+    return text.split("#[cfg(test)]\nmod tests", 1)[0]
+
+
+def before_first_test_cfg(text):
+    return text.split("#[cfg(test)]", 1)[0]
+
+
+def lines_before_test_block(text):
+    lines = text.split("\n")
+    for index in range(len(lines) - 1):
+        module = lines[index + 1].strip()
+        if lines[index].strip() == "#[cfg(test)]" and module.endswith("{") and "mod" in module.split():
+            return lines[:index]
+    return lines
+
+
+def before_mod_tests(text):
+    start = text.find("#[cfg(test)]")
+    while start >= 0:
+        for line in text[start:].split("\n")[1:]:
+            stripped = line.strip()
+            if stripped and not stripped.startswith("#["):
+                if stripped.startswith("mod tests"):
+                    return text[:start]
+                break
+        start = text.find("#[cfg(test)]", start + 1)
+    return text
+
+
+def before_test_cfg_module(text):
+    start = text.find("#[cfg(")
+    while start >= 0:
+        rest = text[start:]
+        close = rest.find("]")
+        if close >= 0 and "test" in rest[:close] and rest[close + 1:].lstrip().startswith("mod "):
+            return text[:start]
+        start = text.find("#[cfg(", start + 1)
+    return text
+
+
+def svg_chain_end(text, start):
+    depth = 0
+    for offset in range(start, len(text)):
+        char = text[offset]
+        if char in "([{":
+            depth += 1
+        elif char in ")]}":
+            if depth == 0:
+                return offset
+            depth -= 1
+        elif char in ",;" and depth == 0:
+            return offset
+    return len(text)
+
+
+def compares_a_method_name(line):
+    trimmed = line.lstrip()
+    if not trimmed.startswith('"'):
+        return 'starts_with("surface.' in trimmed or 'starts_with("workspace.' in trimmed
+    name, quote, after = trimmed[1:].partition('"')
+    if not quote:
+        return False
+    after = after.lstrip()
+    return "." in name and all("a" <= char <= "z" or char in "._" for char in name) and after.startswith(("=>", "|"))
+
+
+def whole_name_lines(text, key):
+    lines = []
+    for number, line in enumerate(text.split("\n"), 1):
+        start = line.find(key)
+        while start >= 0:
+            end = start + len(key)
+            if not ascii_ident(line[start - 1:start]) and not ascii_ident(line[end:end + 1]):
+                lines.append(number)
+                break
+            start = line.find(key, end)
+    return lines
+
+
+def legacy_background_keys(listed):
+    if legacy_keys_source not in listed:
+        return ()
+    text = read(legacy_keys_source)
+    single = re.search(r"LEGACY_WINDOW_BACKDROP_KEY:\s*&'static\s+str\s*=\s*\"([^\"]*)\"", text)
+    block = re.search(r"LEGACY_BACKGROUND_STYLE_KEYS:[^=]*=\s*\[(.*?)\];", text, re.S)
+    if not single or not block:
+        report(legacy_keys_source, 1, "scripts/check-source-hygiene.sh reads the legacy background keys from LEGACY_WINDOW_BACKDROP_KEY and LEGACY_BACKGROUND_STYLE_KEYS here; keep both constants or update the rule (IC105)")
+        return ()
+    keys = re.findall(r"\"([^\"]*)\"", block.group(1))
+    if "Self::LEGACY_WINDOW_BACKDROP_KEY" in block.group(1):
+        keys.append(single.group(1))
+    return tuple(keys)
+
+
+def check_app_source(relative, text, legacy_keys):
+    rel = relative[len(app_root):]
+    directories, name = rel.split("/")[:-1], rel.split("/")[-1]
+    for number, needle in compact_hits(text, shown_workspace_needles):
+        report(relative, number, f"'{needle}' reads the shown workspace by index; read it through active_workspace() or shown_workspace_idx() (AU-079)")
+    production = before_test_module(text)
+    if not rel.endswith("/tests.rs"):
+        for start in substring_positions(production, "svg()"):
+            before = production[start - 1:start]
+            if before.isalnum() or before == "_":
+                continue
+            if "text_color" not in production[start:svg_chain_end(production, start)]:
+                report(relative, line_at(production, start), "an svg() glyph without its own text_color paints transparent, since GPUI does not inherit the parent's color; set text_color on the glyph, or group_hover to follow a parent (AU-081)")
+        if rel != "ui_primitives/view_cache.rs":
+            for number, line in enumerate(production.split("\n"), 1):
+                if ".cached(" in line:
+                    report(relative, number, "a view cached outside ui_primitives::view_cache drops out of the accessibility tree on every frame that reuses it; cache it through view_cache (AU-082)")
+    if "tests" not in directories and name != "tests.rs":
+        clicks = [number for number, line in enumerate(lines_before_test_block(text), 1) if ".on_click(" in line]
+        if clicks:
+            click_handlers[rel] = (relative, clicks)
+    if rel != "ui_primitives/quick_pick.rs" and not rel.endswith("/ui_primitives/quick_pick.rs"):
+        picker = before_first_test_cfg(text)
+        if "row_colors(" in picker:
+            tally["pickers"] += 1
+            if "expose_option(" not in picker or not ("list_box(" in picker or "Role::ListBox" in picker):
+                report(relative, line_at(picker, picker.find("row_colors(")), "a quick pick row must be a list box option inside a list box; expose each row through expose_option and the list through list_box (AU-083)")
+    if rel == declared_status:
+        production_part = before_first_test_cfg(text)
+        for writer in pty_writers:
+            for number in substring_lines(production_part, writer):
+                report(relative, number, f"the declared status path must never write to a PTY: found {writer}; declared status only updates the window's state (AU-084)")
+    if rel == dispatch_module:
+        for number, line in enumerate(text.split("\n"), 1):
+            if compares_a_method_name(line):
+                report(relative, number, "the dispatch module compares a method name by hand; route the method through the registry declaration instead (AU-085)")
+    if rel == gates_module:
+        check_capabilities(relative, text)
+    if not any(part in ("cli", "layout_pins", "layout_bridge") for part in directories) and not name.endswith("_tests.rs"):
+        production_part = before_test_cfg_module(text)
+        for needle in ("HostClient::connect(", "HostControl::connect("):
+            for number in substring_lines(production_part, needle):
+                report(relative, number, f"the desktop reaches the server outside its control link with {needle}; go through control_link (CR-86)")
+    for key in legacy_keys:
+        for number in whole_name_lines(text, key):
+            report(relative, number, f"the app reads background_style only; the legacy key {key} is named here (IC105)")
+    if rel != "terminal/host_link.rs":
+        for number, line in enumerate(text.split("\n"), 1):
+            if '"session.stop"' in line or "client.stop(" in line:
+                report(relative, number, "the quit dialog and every close path stop sessions through host_link::stop_session; call it instead (TD-069)")
+
+
+def check_capabilities(relative, text):
+    head, found, rest = text.partition("fn capabilities_value")
+    if not found:
+        report(relative, 1, "capabilities_value is not defined here; scripts/check-source-hygiene.sh checks that it lists no method by hand, so update the rule if it moved (AU-085)")
+        return
+    body = rest.split("\n}\n", 1)[0]
+    offset = len(head) + len(found)
+    for needle in ('"system.', '"surface.'):
+        for start in substring_positions(body, needle):
+            report(relative, line_at(text, offset + start), "capabilities_value lists a method by hand; derive it from registry().capability_names() (AU-085)")
+    if "registry().capability_names()" not in body:
+        report(relative, line_at(text, len(head)), "capabilities_value must derive the method list from registry().capability_names() (AU-085)")
+
+
+def check_git_spawns(relative, text):
+    if not relative.endswith(".rs"):
+        return
+    crate = crate_source.match(relative)
+    root = app_root if relative.startswith(app_root) else crate.group(0) if crate else None
+    if root is not None:
+        below = relative[len(root):].split("/")
+        if "tests" not in below[:-1] and "target" not in below[:-1] and not below[-1].endswith("tests.rs"):
+            tally["spawn_sources"] += 1
+            production = before_mod_tests(text)
+            if relative == git_builder:
+                if raw_git_spawn not in production:
+                    report(relative, 1, f"the git builder no longer spawns {raw_git_spawn}; update the rule in scripts/check-source-hygiene.sh to its new spawn (CR-86)")
+            else:
+                for number, _ in compact_hits(production, (raw_git_spawn,)):
+                    report(relative, number, "spawn git through paneflow_git::command::git, not directly (CR-86)")
+    if relative.startswith(git_fixture_roots):
+        tally["fixture_sources"] += 1
+        if relative != git_builder:
+            for number, _ in compact_hits(text, (raw_git_spawn,)):
+                report(relative, number, "spawn test git through paneflow_git::fixture, which isolates it from the user's git config (CR-86)")
+
+
+def check_removed_bridge(relative, raw):
+    if b"\0" in raw[:8000]:
+        return
+    tally["bridge_files"] += 1
+    if any(relative == allowed or (allowed.endswith("/") and relative.startswith(allowed)) for allowed in bridge_unbounded):
+        return
+    text = raw.decode("utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n")
+    hits = [number for number, line in enumerate(text.split("\n"), 1) if any(pattern in line.lower() for pattern in bridge_patterns)]
+    bridge_counts[relative] = len(hits)
+    budget = bridge_budgets.get(relative, 0)
+    if len(hits) > budget:
+        for number in hits:
+            report(relative, number, f"{len(hits)} line(s) name the removed {bridge_name}, {budget} allowed; describe the paneflow CLI instead (CR-87)")
+
+
+def check_usage(relative, text):
+    directory, _, name = relative.rpartition("/")
+    if not ((directory in usage_directories and name.endswith(".rs")) or relative == status_line_source):
+        return
+    tally["usage_sources"] += 1
+    for needle in credential_stores:
+        allowed = 1 if needle == grok_identity_file and relative == grok_identity_source else 0
+        lines = substring_lines(text, needle)
+        if len(lines) != allowed:
+            report(relative, lines[0] if lines else 1, f"names the credential store `{needle}` {len(lines)} time(s), {allowed} allowed; usage reads no credential store (IC107)")
+    if relative == grok_identity_source:
+        for field in ('"email"', '"subscription_tier"', '"oidc_issuer"'):
+            if field not in text:
+                report(relative, 1, f"the Grok identity reader must keep the field {field} (IC107)")
+        for token in ('"key"', "refresh_token", "access_token", "id_token"):
+            for number in substring_lines(text, token):
+                report(relative, number, f"the Grok identity reader names the token field {token}; read the two identity fields only (IC107)")
+
+
+def check_public_schema(relative, text):
+    for number in substring_lines(text, "tab_auto_naming"):
+        report(relative, number, "the public schema no longer offers tab_auto_naming; remove it (IC108)")
+    try:
+        schema = json.loads(text)
+    except ValueError as error:
+        report(relative, 1, f"the public schema is not valid JSON: {error}")
+        return
+    properties = schema.get("properties") if isinstance(schema, dict) else None
+    if isinstance(properties, dict) and "automation" in properties:
+        lines = substring_lines(text, '"automation"')
+        report(relative, lines[0] if lines else 1, "the public schema no longer offers an automation section; remove it (IC108)")
+
+
+def check_source_rules(relative, legacy_keys):
+    if resume_failure_fixture.match(relative):
+        report(relative, 1, "a runtime keeps no captured resume failure or screen capture; delete this fixture (IC106)")
+    in_app = relative.startswith(app_root)
+    if not (in_app or relative.startswith(("crates/", "src-app/tests/")) or relative == public_schema):
+        return
+    text = read(relative)
+    if in_app and relative.startswith(app_root + "app/"):
+        for number, line in enumerate(text.split("\n"), 1):
+            if "METHOD_AGENT" + "_FOLLOW" in line or ("follow(" in line and "agent" + ".follow" in line):
+                report(relative, number, "the window never follows the agent stream; remove this agent.follow call (AU-080)")
+    if in_app and relative.endswith(".rs"):
+        check_app_source(relative, text, legacy_keys)
+    check_git_spawns(relative, text)
+    check_usage(relative, text)
+    if relative == public_schema:
+        check_public_schema(relative, text)
+
+
+def check_rule_totals(listed):
+    for rel, (relative, clicks) in sorted(click_handlers.items()):
+        budget = click_only_handlers.get(rel, (0, ""))[0]
+        if len(clicks) > budget:
+            for number in clicks:
+                report(relative, number, f"{len(clicks)} click-only handlers, {budget} allowed: GPUI answers an accessibility press on a bare on_click with a synthetic mouse click at the control's center, which misses a control scrolled out of view; register the handler with on_activate, or for a pure pointer gesture add it to click_only_handlers in scripts/check-source-hygiene.sh with the reason (the list may only shrink) (AU-081)")
+    if paneflow_marker not in listed:
+        return
+    for rel, (budget, _) in sorted(click_only_handlers.items()):
+        count = len(click_handlers.get(rel, ("", []))[1])
+        if count < budget:
+            report(app_root + rel, 1, f"{count} click-only handlers left; lower its click_only_handlers entry in scripts/check-source-hygiene.sh from {budget} (AU-081)")
+    for relative, budget in sorted(bridge_budgets.items()):
+        if relative not in listed:
+            report(relative, 1, f"allowlisted in scripts/check-source-hygiene.sh for the removed {bridge_name} but absent; remove it from bridge_budgets (CR-87)")
+        elif bridge_counts.get(relative, 0) == 0:
+            report(relative, 1, f"no longer names the removed {bridge_name}; remove it from bridge_budgets in scripts/check-source-hygiene.sh (CR-87)")
+    for relative in rule_sources:
+        if relative not in listed:
+            report(relative, 1, "a source rule of scripts/check-source-hygiene.sh reads this file, which is gone; update the rule to its new location")
+    floors = (
+        ("pickers", 5, app_root + "ui_primitives/quick_pick.rs", "quick pick list(s) found; the AU-083 scan must see at least 5"),
+        ("spawn_sources", 101, git_builder, "production source(s) scanned; the CR-86 git spawn scan must see more than 100"),
+        ("fixture_sources", 101, git_builder, "source(s) scanned; the CR-86 test git fixture scan must see more than 100"),
+        ("usage_sources", 8, grok_identity_source, "usage source(s) scanned; the IC107 scan must see at least 8"),
+        ("bridge_files", 101, "CHANGELOG.md", "text file(s) scanned; the CR-87 scan must see more than 100"),
+    )
+    for key, floor, relative, message in floors:
+        if tally[key] < floor:
+            report(relative, 1, f"{tally[key]} {message}")
+
+
+listed_files = list(listed_paths())
+listed = set(listed_files)
+legacy_keys = legacy_background_keys(listed)
 rust_files = shell_files = powershell_files = config_files = 0
-for relative in tracked_files():
+for relative in listed_files:
+    check_removed_bridge(relative, read_bytes(relative))
+    if is_exempt(relative):
+        continue
     check_prose(relative)
+    check_source_rules(relative, legacy_keys)
     if relative.endswith(".rs"):
         rust_files += 1
         check_rust(relative)
@@ -420,10 +841,11 @@ for relative in tracked_files():
             shell_files += 1
             check_shell(relative, text)
 
+check_rule_totals(listed)
 for path, line, message in errors:
     print(f"::error file={path},line={line}::{path}:{line}: {message}")
 if errors:
     print(f"{len(errors)} source hygiene error(s); vendored code under vendor/ and generated code under native/ are exempt")
     sys.exit(1)
-print(f"no comment and no item after a test module in {rust_files} Rust, {shell_files} shell, {powershell_files} PowerShell and {config_files} configuration file(s), and no documentation outside RULES.md R6.4")
+print(f"no comment and no item after a test module in {rust_files} Rust, {shell_files} shell, {powershell_files} PowerShell and {config_files} configuration file(s), no documentation outside RULES.md R6.4, and every source rule holds")
 PY

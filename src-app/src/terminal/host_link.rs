@@ -1440,45 +1440,6 @@ mod tests {
     }
 
     #[test]
-    fn every_session_stop_goes_through_the_single_host_call_site() {
-        use std::path::{Path, PathBuf};
-
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        let mut violations = Vec::new();
-        let mut stack: Vec<PathBuf> = vec![root.clone()];
-        while let Some(dir) = stack.pop() {
-            for entry in std::fs::read_dir(&dir).unwrap() {
-                let path = entry.unwrap().path();
-                if path.is_dir() {
-                    stack.push(path);
-                    continue;
-                }
-                if path.extension().and_then(|e| e.to_str()) != Some("rs") {
-                    continue;
-                }
-                let rel = path
-                    .strip_prefix(&root)
-                    .unwrap()
-                    .to_string_lossy()
-                    .replace('\\', "/");
-                if rel == "terminal/host_link.rs" {
-                    continue;
-                }
-                let text = std::fs::read_to_string(&path).unwrap();
-                for (i, line) in text.lines().enumerate() {
-                    if line.contains("\"session.stop\"") || line.contains("client.stop(") {
-                        violations.push(format!("{rel}:{}", i + 1));
-                    }
-                }
-            }
-        }
-        assert!(
-            violations.is_empty(),
-            "the quit dialog and every close path stop sessions through host_link::stop_session; found {violations:?}"
-        );
-    }
-
-    #[test]
     fn an_unreadable_record_is_skipped_and_the_rest_of_the_listing_survives() {
         let good = serde_json::json!({
             "session": SessionId::new(),

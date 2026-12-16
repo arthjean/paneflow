@@ -158,45 +158,4 @@ mod tests {
             "a reused view sends no accessibility nodes, so its subtree must render each frame"
         );
     }
-
-    #[test]
-    fn production_code_caches_views_only_through_view_cache() {
-        use std::path::{Path, PathBuf};
-
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        let mut violations = Vec::new();
-        let mut stack: Vec<PathBuf> = vec![root.clone()];
-        while let Some(dir) = stack.pop() {
-            for entry in std::fs::read_dir(&dir).unwrap() {
-                let path = entry.unwrap().path();
-                if path.is_dir() {
-                    stack.push(path);
-                    continue;
-                }
-                let rel = path
-                    .strip_prefix(&root)
-                    .unwrap()
-                    .to_string_lossy()
-                    .replace('\\', "/");
-                if path.extension().and_then(|e| e.to_str()) != Some("rs")
-                    || rel == "ui_primitives/view_cache.rs"
-                    || rel.ends_with("/tests.rs")
-                {
-                    continue;
-                }
-                let text = std::fs::read_to_string(&path).unwrap();
-                let production = text.split("#[cfg(test)]\nmod tests").next().unwrap_or("");
-                for (i, line) in production.lines().enumerate() {
-                    if line.contains(".cached(") {
-                        violations.push(format!("{rel}:{}", i + 1));
-                    }
-                }
-            }
-        }
-        assert!(
-            violations.is_empty(),
-            "a view cached outside ui_primitives::view_cache drops out of the accessibility tree on every frame that reuses it:\n{}",
-            violations.join("\n")
-        );
-    }
 }

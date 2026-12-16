@@ -1738,31 +1738,4 @@ mod tests {
             "an unchanged agent is not probed again"
         );
     }
-
-    #[test]
-    fn the_window_never_follows_the_agent_stream() {
-        let needle = concat!("agent", ".follow");
-        let constant = concat!("METHOD_AGENT", "_FOLLOW");
-        let mut pending = vec![std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/app")];
-        let mut offenders = Vec::new();
-        while let Some(dir) = pending.pop() {
-            for entry in std::fs::read_dir(&dir).expect("the app sources") {
-                let path = entry.expect("a source entry").path();
-                if path.is_dir() {
-                    pending.push(path);
-                    continue;
-                }
-                let text = std::fs::read_to_string(&path).unwrap_or_default();
-                offenders.extend(
-                    text.lines()
-                        .filter(|line| {
-                            line.contains(constant)
-                                || (line.contains("follow(") && line.contains(needle))
-                        })
-                        .map(|line| format!("{}: {}", path.display(), line.trim())),
-                );
-            }
-        }
-        assert!(offenders.is_empty(), "{offenders:#?}");
-    }
 }

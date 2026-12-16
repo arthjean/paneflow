@@ -875,32 +875,4 @@ mod tests {
             }
         );
     }
-
-    #[test]
-    fn the_declared_status_path_never_writes_to_a_pty() {
-        let source = include_str!("declared_status.rs");
-        let production = source
-            .split("#[cfg(test)]")
-            .next()
-            .expect("the module has a production part");
-        for writer in [
-            "write_program_injected_text",
-            "send_text",
-            "write_text",
-            "write_program_text",
-            "send_command",
-            "send_keystroke",
-            "write_to_pty",
-            "write_program_input",
-            "write_conversation_resume",
-            "submit",
-            "paste",
-            "input(",
-        ] {
-            assert!(
-                !production.contains(writer),
-                "the declared status path must never write to a PTY: found {writer}"
-            );
-        }
-    }
 }
