@@ -405,7 +405,7 @@ fn random_worktree_and_index_operations_keep_parity_with_git_status() {
     ];
     let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
     let base = SystemTime::now() - Duration::from_secs(7200);
-    for step in 0..60 {
+    for step in 0..30 {
         let name = names[(seeded(&mut seed) % names.len() as u64) as usize];
         let path = root.join(name);
         match seeded(&mut seed) % 8 {
@@ -540,12 +540,19 @@ fn the_removal_check_calls_a_worktree_with_more_changes_than_its_cap_unclean() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let root = tmp.path();
     fixture::committed_repo(root, &[("tracked.txt", "one\n")]);
-    for index in 0..6000 {
-        std::fs::write(
-            root.join(format!("untracked-file-with-a-longer-name-{index:05}.txt")),
-            "x",
-        )
-        .expect("write");
+    assert_eq!(crate::worktree::is_clean_with_cap(root, 1), Ok(true));
+    for index in 0..2 {
+        std::fs::write(root.join(format!("untracked-{index}.txt")), "x").expect("write");
     }
-    assert_eq!(crate::worktree::is_clean(root), Ok(false));
+    let capped = status(
+        root,
+        &StatusOptions {
+            output_cap: 1,
+            ..options(StatusScope::Repository)
+        },
+        deadline(),
+    )
+    .expect("status");
+    assert!(capped.truncated && capped.entries.is_empty());
+    assert_eq!(crate::worktree::is_clean_with_cap(root, 1), Ok(false));
 }

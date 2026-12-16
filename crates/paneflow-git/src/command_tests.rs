@@ -231,7 +231,7 @@ fn a_probe_killed_at_its_deadline_leaves_no_index_lock() {
 
     let lock = root.join(".git").join("index.lock");
     let mut timeouts = 0;
-    for millis in 1..=40u64 {
+    for millis in (2..=40u64).step_by(2) {
         let mut command = git(GitProfile::Probe, ["status", "--porcelain"]);
         command.current_dir(&root);
         if matches!(

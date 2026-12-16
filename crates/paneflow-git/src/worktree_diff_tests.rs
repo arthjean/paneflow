@@ -226,7 +226,7 @@ fn a_listing_cut_at_its_cap_is_a_truncated_head_whatever_git_exits_with() {
         write(root, name, b"b\n");
         set_mtime(&root.join(name), past);
     }
-    let cap = 4096;
+    let cap = 256;
     let listing = diff_stat_listing(root, "HEAD", Instant::now() + DEADLINE, cap)
         .expect("a listing past its cap is a truncated head, not a failure");
     assert!(listing.truncated);

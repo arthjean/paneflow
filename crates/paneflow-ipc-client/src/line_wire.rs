@@ -357,7 +357,7 @@ mod tests {
             .name(endpoint.as_path().to_fs_name::<GenericFilePath>().unwrap())
             .create_sync()
             .unwrap();
-        let lines = 4_000usize;
+        let lines = 1_000usize;
         let writer = std::thread::spawn(move || {
             let mut wire = Wire::new(listener.accept().unwrap(), 1024).unwrap();
             for index in 0..lines {

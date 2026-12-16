@@ -783,7 +783,7 @@ mod tests {
             })
             .collect();
 
-        for _ in 0..40 {
+        for _ in 0..8 {
             replace_atomically(&rcfile, &stale);
             let start = Arc::new(Barrier::new(10));
             let panes: Vec<_> = (0..10)

@@ -985,11 +985,15 @@ pub fn add_worktree(
 }
 
 pub fn is_clean(worktree_path: &Path) -> Result<bool, String> {
+    is_clean_with_cap(worktree_path, STDOUT_CAP)
+}
+
+pub(crate) fn is_clean_with_cap(worktree_path: &Path, output_cap: u64) -> Result<bool, String> {
     let options = crate::status::StatusOptions {
         untracked: crate::status::UntrackedFiles::All,
         ignore_submodules: Some(crate::submodules::IgnoreSubmodules::None),
         scope: crate::status::StatusScope::Repository,
-        output_cap: STDOUT_CAP,
+        output_cap,
     };
     crate::status::status(
         worktree_path,
