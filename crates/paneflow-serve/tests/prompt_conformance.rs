@@ -8,7 +8,7 @@
 mod pane;
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use paneflow_ipc_client::host_control::HostControl;
 use paneflow_serve::protocol::{ERR_INVALID_PARAMS, WORKER_PROTOCOL_VERSION};
@@ -18,7 +18,7 @@ const CONFORMANCE: &str = include_str!("../../../protocol/prompt-conformance-v1.
 
 const FRAME_WAIT: Duration = Duration::from_secs(15);
 const REPLY_WAIT: Duration = Duration::from_secs(60);
-const DISCONNECT_NOTICED: Duration = Duration::from_secs(5);
+const KEEPALIVE: Duration = Duration::from_millis(100);
 
 fn listed_cases() -> Vec<String> {
     let document: Value = serde_json::from_str(CONFORMANCE).expect("the conformance file parses");
@@ -142,7 +142,14 @@ struct Running {
 
 fn start() -> Running {
     let home = tempfile::tempdir().unwrap();
-    let worker = paneflow_serve::open(home.path()).expect("the worker takes the home");
+    let worker = paneflow_serve::open_with(
+        home.path(),
+        paneflow_serve::Launching {
+            follow_keepalive: KEEPALIVE,
+            ..Default::default()
+        },
+    )
+    .expect("the worker takes the home");
     let endpoint = paneflow_home::serve_endpoint_path(home.path());
     Running {
         _home: home,
@@ -205,14 +212,28 @@ fn case_unsupported(endpoint: &Path) -> &'static str {
     "a_kind_no_follower_shows_is_unsupported"
 }
 
-fn case_follower_leaves(endpoint: &Path) -> &'static str {
+fn case_follower_leaves(running: &Running) -> &'static str {
+    let endpoint = running.endpoint.as_path();
+    let broker = &running
+        .worker
+        .as_ref()
+        .expect("a running worker")
+        .worker()
+        .prompts;
     let mut staying = Follower::open(endpoint, &["input"]);
     let mut leaving = Follower::open(endpoint, &["input"]);
     let asker = ask_later(endpoint, input("Name", 25_000));
     let shown = staying.requested();
     leaving.requested();
     drop(leaving);
-    std::thread::sleep(DISCONNECT_NOTICED);
+    let deadline = Instant::now() + FRAME_WAIT;
+    while broker.followers() != 1 {
+        assert!(
+            Instant::now() < deadline,
+            "the worker never noticed the follower leave"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
     reply(endpoint, &shown["id"], json!("kept")).unwrap();
     assert_eq!(asker.join().unwrap()["answer"], "kept");
     "a_follower_leaving_while_another_stays_keeps_the_prompt_pending"
@@ -481,11 +502,10 @@ fn case_pane_refused_on_an_agent_prompt() -> &'static str {
 fn the_prompt_broker_passes_every_listed_conformance_case() {
     let mut listed = listed_cases();
     listed.sort();
-    let cases: [fn(&Path) -> &'static str; 12] = [
+    let cases: [fn(&Path) -> &'static str; 11] = [
         case_first_reply_wins,
         case_cancel,
         case_unsupported,
-        case_follower_leaves,
         case_late_follower,
         case_no_client,
         case_pending_then_wait,
@@ -502,6 +522,7 @@ fn the_prompt_broker_passes_every_listed_conformance_case() {
             case(&running.endpoint).to_string()
         })
         .collect();
+    ran.push(case_follower_leaves(&start()).to_string());
     ran.push(case_shutdown(start()).to_string());
     ran.push(case_pane_refused_on_an_agent_prompt().to_string());
     ran.sort();

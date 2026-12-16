@@ -22,7 +22,6 @@ use crate::registry::ServeError;
 use crate::server::Worker;
 
 pub const MEMORY_LIMIT: usize = 256 * 1024 * 1024;
-pub const RELOAD_SETTLE: Duration = Duration::from_millis(300);
 pub const ERR_ACTION_FAILED: i64 = -32050;
 pub const ERR_ACTION_TIMEOUT: i64 = -32051;
 const LOAD_POLL: Duration = Duration::from_millis(200);
@@ -72,6 +71,8 @@ pub struct ConfigRuntime {
     stopping: Arc<AtomicBool>,
     watcher: Mutex<Option<JoinHandle<()>>>,
     signals: Mutex<Option<std::sync::mpsc::Sender<Signal>>>,
+    reload_settle: Duration,
+    memory_limit: usize,
 }
 
 enum Started {
@@ -97,7 +98,7 @@ fn now_ms() -> u64 {
 }
 
 impl ConfigRuntime {
-    pub fn new(home: &Path) -> Self {
+    pub fn new(home: &Path, reload_settle: Duration, memory_limit: usize) -> Self {
         let path = paneflow_home::init_lua_path_in(home);
         Self {
             active: Mutex::new(Active {
@@ -114,6 +115,8 @@ impl ConfigRuntime {
             stopping: Arc::new(AtomicBool::new(false)),
             watcher: Mutex::new(None),
             signals: Mutex::new(None),
+            reload_settle,
+            memory_limit,
         }
     }
 
@@ -170,6 +173,7 @@ impl ConfigRuntime {
         let (report_tx, report_rx) = channel::<LoadReport>();
         let path = self.path.clone();
         let home = self.home.clone();
+        let memory_limit = self.memory_limit;
         let backend = Arc::new(crate::script_backend::WorkerBackend::new(worker));
         let spawned = std::thread::Builder::new()
             .name("paneflow-serve-lua".into())
@@ -179,7 +183,7 @@ impl ConfigRuntime {
                 options.lua_dir = Some(paneflow_home::lua_dir_in(&home));
                 options.serving = true;
                 options.origin = "event".to_string();
-                options.memory_limit = Some(MEMORY_LIMIT);
+                options.memory_limit = Some(memory_limit);
                 let runtime = match Runtime::new(backend, options) {
                     Ok(runtime) => runtime,
                     Err(message) => {
@@ -745,13 +749,13 @@ fn watch(
                         .collect();
                     if !touched.is_empty() {
                         changed.extend(touched);
-                        pending = Some(Instant::now() + RELOAD_SETTLE);
+                        pending = Some(Instant::now() + runtime.reload_settle);
                     }
                     if settings_key
                         .as_ref()
                         .is_some_and(|settings| keys.contains(settings))
                     {
-                        settings_pending = Some(Instant::now() + RELOAD_SETTLE);
+                        settings_pending = Some(Instant::now() + runtime.reload_settle);
                     }
                 }
             }

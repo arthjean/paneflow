@@ -59,7 +59,7 @@ impl RunningWorker {
         if self.pump.is_some() {
             return;
         }
-        let link = match CoreLink::follow(&self.worker.core) {
+        let link = match CoreLink::follow(&self.worker.core, self.worker.core_retry) {
             Ok(link) => link,
             Err(error) => {
                 log::warn!("paneflow-serve: cannot follow the core: {error}");
@@ -200,7 +200,11 @@ fn open_with_owner_wait(
         usage: Mutex::new(crate::usage::Usage::open(home, now_ms())),
         probe_slots: crate::usage::probe::ProbeSlots::default(),
         events: crate::event_log::EventLog::new(epoch),
-        config: Arc::new(crate::config_runtime::ConfigRuntime::new(home)),
+        config: Arc::new(crate::config_runtime::ConfigRuntime::new(
+            home,
+            launching.reload_settle,
+            launching.lua_memory_limit,
+        )),
         prompts: crate::prompts::PromptBroker::default(),
         agent_limit: Default::default(),
         action_runs: Default::default(),
@@ -221,6 +225,9 @@ fn open_with_owner_wait(
             home,
         )),
         pane_endpoints: Default::default(),
+        follow_keepalive: crate::server::follow_keepalive(launching.follow_keepalive),
+        usage_import: launching.usage_import,
+        core_retry: launching.core_retry,
     });
     let server = ServerHandle::spawn(Arc::clone(&worker), endpoint.clone()).map_err(|source| {
         WorkerError::Endpoint {
@@ -242,12 +249,32 @@ fn open_with_owner_wait(
     Ok(running)
 }
 
-#[derive(Default)]
 pub struct Launching {
     pub support: crate::launcher::LaunchSupport,
     pub starter: Option<Arc<dyn crate::launcher::SessionStarter>>,
     pub in_server: bool,
     pub core: Option<crate::core::Core>,
+    pub follow_keepalive: Duration,
+    pub reload_settle: Duration,
+    pub lua_memory_limit: usize,
+    pub usage_import: crate::usage::backfill::ImportLimits,
+    pub core_retry: crate::core_link::CoreRetry,
+}
+
+impl Default for Launching {
+    fn default() -> Self {
+        Self {
+            support: crate::launcher::LaunchSupport::default(),
+            starter: None,
+            in_server: false,
+            core: None,
+            follow_keepalive: Duration::from_secs(2),
+            reload_settle: Duration::from_millis(300),
+            lua_memory_limit: crate::config_runtime::MEMORY_LIMIT,
+            usage_import: crate::usage::backfill::ImportLimits::default(),
+            core_retry: crate::core_link::CoreRetry::default(),
+        }
+    }
 }
 
 pub fn open(home: &Path) -> Result<RunningWorker, WorkerError> {
@@ -599,7 +626,7 @@ fn apply_frame(worker: &Arc<Worker>, frame: CoreFrame, following: bool) -> bool 
             log::warn!(
                 "paneflow-serve: the core refused the agent subscription ({reason}); polling its snapshot every {}s until the next attempt in {}s",
                 POLL_FALLBACK.as_secs(),
-                crate::core_link::REFUSED_RETRY.as_secs()
+                worker.core_retry.refused.as_secs()
             );
             return false;
         }
@@ -790,9 +817,58 @@ mod tests {
     }
 
     fn open_with_config(home: &Path, body: &str) -> RunningWorker {
+        open_with_config_and(home, body, Launching::default())
+    }
+
+    fn open_with_config_and(home: &Path, body: &str, launching: Launching) -> RunningWorker {
         std::fs::write(home.join("paneflow.json"), body).expect("the config is written");
-        open_with_build_id(home, "test-build".to_string(), Launching::default())
-            .expect("the worker opens")
+        open_with_build_id(home, "test-build".to_string(), launching).expect("the worker opens")
+    }
+
+    #[test]
+    fn the_shipped_launching_holds_the_timings_and_limits_it_replaced() {
+        let shipped = Launching::default();
+        assert_eq!(shipped.follow_keepalive, Duration::from_secs(2));
+        assert_eq!(shipped.reload_settle, Duration::from_millis(300));
+        assert_eq!(shipped.lua_memory_limit, 256 * 1024 * 1024);
+        assert_eq!(
+            shipped.usage_import,
+            crate::usage::backfill::ImportLimits {
+                max_files: 10_000,
+                max_bytes: 2 * 1024 * 1024 * 1024,
+                pace: Duration::from_millis(1),
+            }
+        );
+        assert_eq!(
+            shipped.core_retry,
+            crate::core_link::CoreRetry {
+                reconnect: Duration::from_millis(250),
+                refused: Duration::from_secs(30),
+            }
+        );
+    }
+
+    #[test]
+    fn a_zero_follow_keepalive_is_raised_to_the_ten_millisecond_floor() {
+        assert_eq!(
+            crate::server::follow_keepalive(Duration::ZERO),
+            Duration::from_millis(10)
+        );
+        assert_eq!(
+            crate::server::follow_keepalive(Duration::from_secs(2)),
+            Duration::from_secs(2)
+        );
+        let home = tempfile::tempdir().expect("a temporary home");
+        let running = open_with_config_and(
+            home.path(),
+            "{}",
+            Launching {
+                follow_keepalive: Duration::ZERO,
+                ..Launching::default()
+            },
+        );
+        assert_eq!(running.worker().follow_keepalive, Duration::from_millis(10));
+        running.stop();
     }
 
     #[test]
@@ -1300,7 +1376,15 @@ mod tests {
     fn a_change_of_agent_prompts_in_paneflow_json_rewrites_the_agent_hooks_once() {
         use std::sync::atomic::Ordering;
         let home = tempfile::tempdir().expect("a temporary home");
-        let running = open_with_config(home.path(), "{}");
+        let settle = Duration::from_millis(50);
+        let running = open_with_config_and(
+            home.path(),
+            "{}",
+            Launching {
+                reload_settle: settle,
+                ..Launching::default()
+            },
+        );
         let worker = running.worker();
         let settled = |count: u64| {
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
@@ -1313,16 +1397,18 @@ mod tests {
             }
         };
         let config = home.path().join("paneflow.json");
-        std::fs::write(&config, r#"{"agent_prompts": "paneflow"}"#).expect("opt in");
+        paneflow_home::write_atomically(&config, br#"{"agent_prompts": "paneflow"}"#)
+            .expect("opt in");
         settled(1);
-        std::fs::write(
+        paneflow_home::write_atomically(
             &config,
-            r#"{"agent_prompts": "paneflow", "theme": "One Dark"}"#,
+            br#"{"agent_prompts": "paneflow", "theme": "One Dark"}"#,
         )
         .expect("an unrelated edit");
-        std::fs::write(&config, r#"{"theme": "One Dark"}"#).expect("back to native");
+        paneflow_home::write_atomically(&config, br#"{"theme": "One Dark"}"#)
+            .expect("back to native");
         settled(2);
-        std::thread::sleep(crate::config_runtime::RELOAD_SETTLE * 4);
+        std::thread::sleep(settle * 4);
         assert_eq!(
             worker.integration_refreshes.load(Ordering::Relaxed),
             2,

@@ -11,9 +11,22 @@ use serde_json::{Value, json};
 
 const CLIENT_NAME: &str = "paneflow-serve";
 const FRAME_QUEUE_SLOTS: usize = 1024;
-const RECONNECT_DELAY: Duration = Duration::from_millis(250);
-pub const REFUSED_RETRY: Duration = Duration::from_secs(30);
 const STREAM_READ_TIMEOUT: Duration = Duration::from_secs(30);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CoreRetry {
+    pub reconnect: Duration,
+    pub refused: Duration,
+}
+
+impl Default for CoreRetry {
+    fn default() -> Self {
+        Self {
+            reconnect: Duration::from_millis(250),
+            refused: Duration::from_secs(30),
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CoreFrame {
@@ -87,20 +100,21 @@ impl CoreWaker {
 }
 
 impl CoreLink {
-    pub fn follow(core: &crate::core::Core) -> std::io::Result<Self> {
+    pub fn follow(core: &crate::core::Core, retry: CoreRetry) -> std::io::Result<Self> {
         match core {
             crate::core::Core::InServer(host) => {
                 let host = Arc::clone(host);
-                Self::spawn(move |tx, reader| follow_in_server(&host, tx, reader))
+                Self::spawn(retry, move |tx, reader| follow_in_server(&host, tx, reader))
             }
             crate::core::Core::Endpoint(endpoint) => {
                 let endpoint = endpoint.clone();
-                Self::spawn(move |tx, _| follow_once(&endpoint, tx))
+                Self::spawn(retry, move |tx, _| follow_once(&endpoint, tx))
             }
         }
     }
 
     fn spawn(
+        retry: CoreRetry,
         mut follow: impl FnMut(&SyncSender<CoreFrame>, &Reader) -> FollowEnd + Send + 'static,
     ) -> std::io::Result<Self> {
         let (tx, frames) = sync_channel(FRAME_QUEUE_SLOTS);
@@ -116,9 +130,9 @@ impl CoreLink {
                     }
                     let (frame, delay) = match follow(&tx, &followed) {
                         FollowEnd::Dropped(reason) => {
-                            (CoreFrame::Disconnected(reason), RECONNECT_DELAY)
+                            (CoreFrame::Disconnected(reason), retry.reconnect)
                         }
-                        FollowEnd::Refused(reason) => (CoreFrame::Refused(reason), REFUSED_RETRY),
+                        FollowEnd::Refused(reason) => (CoreFrame::Refused(reason), retry.refused),
                     };
                     if tx.send(frame).is_err() {
                         return;
@@ -253,10 +267,38 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_refused_subscription_is_reported_and_retried_only_after_the_refusal_delay() {
+    fn a_refused_subscription_is_reported_and_retried_after_the_refusal_delay() {
         let attempts = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let counted = std::sync::Arc::clone(&attempts);
-        let link = CoreLink::spawn(move |_, _| {
+        let retry = CoreRetry {
+            reconnect: Duration::from_secs(3600),
+            refused: Duration::from_millis(10),
+        };
+        let link = CoreLink::spawn(retry, move |_, _| {
+            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            FollowEnd::Refused("unknown method agent.follow".to_string())
+        })
+        .unwrap();
+        for _ in 0..2 {
+            assert_eq!(
+                link.wait(Duration::from_secs(5)),
+                Some(CoreFrame::Refused(
+                    "unknown method agent.follow".to_string()
+                ))
+            );
+        }
+        assert!(attempts.load(std::sync::atomic::Ordering::SeqCst) >= 2);
+    }
+
+    #[test]
+    fn a_refused_subscription_is_not_retried_before_the_refusal_delay() {
+        let attempts = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = std::sync::Arc::clone(&attempts);
+        let retry = CoreRetry {
+            reconnect: Duration::ZERO,
+            refused: Duration::from_secs(3600),
+        };
+        let link = CoreLink::spawn(retry, move |_, _| {
             counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             FollowEnd::Refused("unknown method agent.follow".to_string())
         })
@@ -267,15 +309,26 @@ mod tests {
                 "unknown method agent.follow".to_string()
             ))
         );
-        std::thread::sleep(RECONNECT_DELAY * 4);
+        assert_eq!(link.wait(Duration::from_millis(100)), None);
         assert_eq!(attempts.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn the_shipped_core_retry_reconnects_after_250_ms_and_retries_a_refusal_after_30_s() {
+        assert_eq!(
+            CoreRetry::default(),
+            CoreRetry {
+                reconnect: Duration::from_millis(250),
+                refused: Duration::from_secs(30),
+            }
+        );
     }
 
     #[test]
     fn a_dropped_stream_resubscribes_within_a_second() {
         let attempts = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let counted = std::sync::Arc::clone(&attempts);
-        let link = CoreLink::spawn(move |_, _| {
+        let link = CoreLink::spawn(CoreRetry::default(), move |_, _| {
             counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             FollowEnd::Dropped("the core closed the agent stream".to_string())
         })
@@ -300,7 +353,11 @@ mod tests {
             paneflow_host::HostTimings::default(),
         )
         .unwrap();
-        let link = CoreLink::follow(&crate::core::Core::InServer(Arc::clone(&host))).unwrap();
+        let link = CoreLink::follow(
+            &crate::core::Core::InServer(Arc::clone(&host)),
+            CoreRetry::default(),
+        )
+        .unwrap();
         assert!(matches!(
             link.wait(Duration::from_secs(30)),
             Some(CoreFrame::Snapshot(_))

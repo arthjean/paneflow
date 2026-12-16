@@ -9,6 +9,18 @@ use serde_json::{Value, json};
 mod common;
 
 const PATIENCE: Duration = Duration::from_secs(30);
+const SETTLE: Duration = Duration::from_millis(50);
+
+fn open_settling(home: &Path) -> paneflow_serve::worker::RunningWorker {
+    paneflow_serve::open_with(
+        home,
+        paneflow_serve::Launching {
+            reload_settle: SETTLE,
+            ..Default::default()
+        },
+    )
+    .unwrap()
+}
 
 fn call(home: &Path, method: &str, params: Value) -> Result<Value, String> {
     let endpoint = paneflow_home::serve_endpoint_path(home);
@@ -112,7 +124,8 @@ fn reloaded_events(home: &Path) -> Vec<Value> {
 }
 
 fn write_init(home: &Path, source: &str) {
-    std::fs::write(paneflow_home::init_lua_path_in(home), source).unwrap();
+    paneflow_home::write_atomically(&paneflow_home::init_lua_path_in(home), source.as_bytes())
+        .unwrap();
 }
 
 #[test]
@@ -296,7 +309,7 @@ fn reading_init_lua_never_triggers_a_reload_of_its_own() {
         home.path(),
         "paneflow.action{ name = 'first', title = 'First', run = function() end }",
     );
-    let worker = paneflow_serve::open(home.path()).unwrap();
+    let worker = open_settling(home.path());
     assert_eq!(loaded(home.path())["actions"], 1);
     write_init(
         home.path(),
@@ -304,9 +317,9 @@ fn reading_init_lua_never_triggers_a_reload_of_its_own() {
          paneflow.action{ name = 'second', title = 'Second', run = function() end }",
     );
     status_until(home.path(), |status| status["actions"] == 2);
-    std::thread::sleep(paneflow_serve::config_runtime::RELOAD_SETTLE * 5);
+    std::thread::sleep(SETTLE * 5);
     let _ = std::fs::read(paneflow_home::init_lua_path_in(home.path())).unwrap();
-    std::thread::sleep(paneflow_serve::config_runtime::RELOAD_SETTLE * 5);
+    std::thread::sleep(SETTLE * 5);
     let events = reloaded_events(home.path());
     assert_eq!(events.len(), 2, "one load and one save: {events:?}");
     worker.stop();
@@ -318,12 +331,12 @@ fn a_save_that_leaves_init_lua_unchanged_keeps_the_running_state() {
     let source = "local calls = 0\n\
          paneflow.action{ name = 'bump', title = 'Bump', run = function() calls = calls + 1; return calls end }";
     write_init(home.path(), source);
-    let worker = paneflow_serve::open(home.path()).unwrap();
+    let worker = open_settling(home.path());
     assert_eq!(loaded(home.path())["actions"], 1);
     let bump = || call(home.path(), "action.invoke", json!({"name": "bump"})).unwrap();
     assert_eq!(bump(), json!({"result": 1}));
     write_init(home.path(), source);
-    std::thread::sleep(paneflow_serve::config_runtime::RELOAD_SETTLE * 5);
+    std::thread::sleep(SETTLE * 5);
     assert_eq!(
         bump(),
         json!({"result": 2}),
@@ -485,13 +498,20 @@ fn the_worker_stops_while_init_lua_runs_forever_at_load_or_in_an_action() {
 }
 
 #[test]
-fn the_lua_state_is_capped_at_256_mib() {
+fn the_lua_state_is_capped_at_the_worker_memory_limit() {
     let home = tempfile::tempdir().unwrap();
     write_init(
         home.path(),
         "local held = {}\nfor i = 1, 1e9 do held[i] = string.rep('x', 4096) .. i end",
     );
-    let worker = paneflow_serve::open(home.path()).unwrap();
+    let worker = paneflow_serve::open_with(
+        home.path(),
+        paneflow_serve::Launching {
+            lua_memory_limit: 8 * 1024 * 1024,
+            ..Default::default()
+        },
+    )
+    .unwrap();
     let status = status_until(home.path(), |status| status["ok"] == false);
     let message = status["problems"][0]["message"].as_str().unwrap();
     assert!(message.contains("memory"), "{message}");

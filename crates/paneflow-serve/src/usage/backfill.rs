@@ -10,12 +10,26 @@ use serde::{Deserialize, Serialize};
 use super::ledger::{Calendar, ImportedDays, LedgerAccount};
 use super::tokens::{TokenCursor, TranscriptKind, read_tokens};
 
-pub const MAX_IMPORT_FILES: usize = 10_000;
-pub const MAX_IMPORT_BYTES: u64 = 2 * 1024 * 1024 * 1024;
-pub const IMPORT_PACE: Duration = Duration::from_millis(1);
 const PACED_FILES: u64 = 64;
 const MAX_LISTED_FILES: usize = 200_000;
 const MAX_WALK_DEPTH: usize = 8;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ImportLimits {
+    pub max_files: u64,
+    pub max_bytes: u64,
+    pub pace: Duration,
+}
+
+impl Default for ImportLimits {
+    fn default() -> Self {
+        Self {
+            max_files: 10_000,
+            max_bytes: 2 * 1024 * 1024 * 1024,
+            pace: Duration::from_millis(1),
+        }
+    }
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImportStatus {
@@ -126,6 +140,7 @@ fn walk(dir: &Path, depth: usize, found: &mut impl FnMut(&Path, u64, u64)) {
 
 pub fn run_import(
     files: Vec<ImportFile>,
+    limits: &ImportLimits,
     calendar: &impl Calendar,
     now_ms: u64,
     stop: &AtomicBool,
@@ -136,8 +151,8 @@ pub fn run_import(
     let mut bytes = 0u64;
     let mut cutoff: Option<Date> = None;
     for file in files {
-        let over_bytes = bytes.saturating_add(file.len) > MAX_IMPORT_BYTES;
-        if outcome.files >= MAX_IMPORT_FILES as u64 || over_bytes {
+        let over_bytes = bytes.saturating_add(file.len) > limits.max_bytes;
+        if outcome.files >= limits.max_files || over_bytes {
             cutoff = Some(calendar.day(file.modified_ms));
             break;
         }
@@ -156,7 +171,7 @@ pub fn run_import(
         outcome.files += 1;
         progress(outcome.files);
         if outcome.files.is_multiple_of(PACED_FILES) {
-            std::thread::sleep(IMPORT_PACE);
+            std::thread::sleep(limits.pace);
         }
     }
     if let Some(cutoff) = cutoff {
@@ -341,8 +356,15 @@ mod tests {
             ],
         );
         let files = import_files(&[(UsageAgent::ClaudeCode, claude.clone())]);
-        let outcome = run_import(files, &calendar(), NOW_MS, &AtomicBool::new(false), |_| {})
-            .expect("an uninterrupted import");
+        let outcome = run_import(
+            files,
+            &ImportLimits::default(),
+            &calendar(),
+            NOW_MS,
+            &AtomicBool::new(false),
+            |_| {},
+        )
+        .expect("an uninterrupted import");
         let account = LedgerAccount {
             agent: "claude-code".into(),
             config_dir: canonical_account_dir(&claude).display().to_string(),
@@ -385,8 +407,15 @@ mod tests {
             .collect();
         write(&claude.join("projects/C--a/resumed.jsonl"), &resumed);
         let files = import_files(&[(UsageAgent::ClaudeCode, claude.clone())]);
-        let outcome = run_import(files, &calendar(), NOW_MS, &AtomicBool::new(false), |_| {})
-            .expect("an uninterrupted import");
+        let outcome = run_import(
+            files,
+            &ImportLimits::default(),
+            &calendar(),
+            NOW_MS,
+            &AtomicBool::new(false),
+            |_| {},
+        )
+        .expect("an uninterrupted import");
         let account = LedgerAccount {
             agent: "claude-code".into(),
             config_dir: canonical_account_dir(&claude).display().to_string(),
@@ -416,7 +445,14 @@ mod tests {
         );
         let files = import_files(&[(UsageAgent::ClaudeCode, claude)]);
         assert_eq!(
-            run_import(files, &calendar(), NOW_MS, &AtomicBool::new(true), |_| {}),
+            run_import(
+                files,
+                &ImportLimits::default(),
+                &calendar(),
+                NOW_MS,
+                &AtomicBool::new(true),
+                |_| {}
+            ),
             None
         );
     }
@@ -437,19 +473,25 @@ mod tests {
             ],
         );
         let unread = home.path().join("unread.jsonl");
+        let limits = ImportLimits {
+            max_files: 3,
+            max_bytes: 100,
+            pace: Duration::ZERO,
+        };
         let by_files: Vec<ImportFile> =
             std::iter::once(file(&account, recent.clone(), day(10, 30), 10))
-                .chain((0..MAX_IMPORT_FILES).map(|_| file(&account, unread.clone(), day(10, 2), 1)))
+                .chain((0..limits.max_files).map(|_| file(&account, unread.clone(), day(10, 2), 1)))
                 .collect();
         let outcome = run_import(
             by_files,
+            &limits,
             &calendar(),
             NOW_MS,
             &AtomicBool::new(false),
             |_| {},
         )
         .unwrap();
-        assert_eq!(outcome.files, MAX_IMPORT_FILES as u64);
+        assert_eq!(outcome.files, limits.max_files);
         assert_eq!(
             outcome.limited_days,
             Some(29),
@@ -463,10 +505,11 @@ mod tests {
 
         let by_bytes = vec![
             file(&account, recent.clone(), day(10, 30), 10),
-            file(&account, unread, day(10, 2), MAX_IMPORT_BYTES),
+            file(&account, unread, day(10, 2), limits.max_bytes),
         ];
         let outcome = run_import(
             by_bytes,
+            &limits,
             &calendar(),
             NOW_MS,
             &AtomicBool::new(false),

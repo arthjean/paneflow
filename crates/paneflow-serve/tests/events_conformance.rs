@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 const CONFORMANCE: &str = include_str!("../../../protocol/events-conformance-v1.json");
 
 const FRAME_WAIT: Duration = Duration::from_secs(15);
+const KEEPALIVE: Duration = Duration::from_millis(100);
 
 fn listed_cases() -> Vec<String> {
     let document: Value = serde_json::from_str(CONFORMANCE).expect("the conformance file parses");
@@ -245,7 +246,14 @@ fn the_worker_event_log_passes_every_listed_conformance_case() {
     let mut owner = HostClient::connect(&core_endpoint, &ClientHello::local("events-conformance"))
         .expect("the core accepts a client");
 
-    let worker = paneflow_serve::open(home.path()).expect("the worker takes the home");
+    let worker = paneflow_serve::open_with(
+        home.path(),
+        paneflow_serve::Launching {
+            follow_keepalive: KEEPALIVE,
+            ..Default::default()
+        },
+    )
+    .expect("the worker takes the home");
     let endpoint = paneflow_home::serve_endpoint_path(home.path());
 
     let mut first = follow(&endpoint, json!({}));
@@ -612,7 +620,9 @@ fn case_a_follower_over_eight_mebibytes_behind_is_closed_alone(
             if event["type"] == "layout.resync" {
                 return count;
             }
-            count += 1;
+            if event["data"]["pad"].is_string() {
+                count += 1;
+            }
         }
     });
     let pad = "x".repeat(40 * 1024);

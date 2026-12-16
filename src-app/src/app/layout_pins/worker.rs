@@ -94,6 +94,7 @@ impl Running {
                 starter: Some(Arc::new(starter)),
                 in_server: true,
                 core: Some(paneflow_serve::core::Core::InServer(Arc::clone(&host))),
+                ..Default::default()
             },
         )
         .expect("the worker part of the server");

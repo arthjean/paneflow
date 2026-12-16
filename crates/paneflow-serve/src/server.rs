@@ -30,7 +30,7 @@ use paneflow_peer::{PeerIdentity, PeerRead};
 pub const MAX_CONNECTIONS: usize = 128;
 const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 const ACCEPT_WAKE_RETRY: Duration = Duration::from_millis(10);
-const FOLLOW_KEEPALIVE: Duration = Duration::from_secs(2);
+pub const MIN_FOLLOW_KEEPALIVE: Duration = Duration::from_millis(10);
 const IMPORT_PROGRESS_INTERVAL: Duration = Duration::from_millis(250);
 
 pub struct Worker {
@@ -67,6 +67,13 @@ pub struct Worker {
     pub pane_grants: crate::pane_grants::PaneGrantStore,
     pub grant_profiles: crate::grant_methods::ProfileSource,
     pub pane_endpoints: paneflow_host::pane_endpoint::PaneEndpoints,
+    pub follow_keepalive: Duration,
+    pub usage_import: crate::usage::backfill::ImportLimits,
+    pub core_retry: crate::core_link::CoreRetry,
+}
+
+pub fn follow_keepalive(configured: Duration) -> Duration {
+    configured.max(MIN_FOLLOW_KEEPALIVE)
 }
 
 pub const WINDOW_LAYOUT_CLIENT: &str = "window";
@@ -365,6 +372,7 @@ impl Worker {
         let mut published = Instant::now();
         let outcome = crate::usage::backfill::run_import(
             files,
+            &self.usage_import,
             &crate::usage::ledger::local_calendar(),
             now,
             &self.shutdown,
@@ -1195,7 +1203,9 @@ fn stream_follow(wire: &mut Wire, worker: &Worker, shutdown: &AtomicBool, id: &V
             let _ = wire.write_json(&json!({"type": "end", "reason": "the worker is stopping"}));
             return Flow::Close;
         }
-        let until_keepalive = FOLLOW_KEEPALIVE.saturating_sub(last_frame_at.elapsed());
+        let until_keepalive = worker
+            .follow_keepalive
+            .saturating_sub(last_frame_at.elapsed());
         match subscription.frames.recv_timeout(until_keepalive) {
             Ok(frame) => {
                 if wire.write_json(&frame).is_err() {
@@ -1205,7 +1215,7 @@ fn stream_follow(wire: &mut Wire, worker: &Worker, shutdown: &AtomicBool, id: &V
                 last_frame_at = Instant::now();
             }
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                if last_frame_at.elapsed() >= FOLLOW_KEEPALIVE {
+                if last_frame_at.elapsed() >= worker.follow_keepalive {
                     if wire.write_json(&json!({"type": "keepalive"})).is_err() {
                         worker.bus.unsubscribe(subscription.id);
                         return Flow::Close;
@@ -1293,7 +1303,9 @@ fn stream_events(
         if shutdown.load(Ordering::Acquire) {
             return finish(wire, "the worker is stopping");
         }
-        let until_keepalive = FOLLOW_KEEPALIVE.saturating_sub(last_frame_at.elapsed());
+        let until_keepalive = worker
+            .follow_keepalive
+            .saturating_sub(last_frame_at.elapsed());
         match subscription.next(until_keepalive) {
             Delivery::Event(logged) => {
                 if write_event(wire, &logged.line).is_err() {
@@ -1303,7 +1315,7 @@ fn stream_events(
                 last_frame_at = Instant::now();
             }
             Delivery::Quiet => {
-                if last_frame_at.elapsed() >= FOLLOW_KEEPALIVE {
+                if last_frame_at.elapsed() >= worker.follow_keepalive {
                     if wire.write_json(&json!({"type": "keepalive"})).is_err() {
                         worker.events.unfollow(subscription.id);
                         return Flow::Close;
@@ -1386,7 +1398,9 @@ fn stream_prompts(
             let _ = wire.write_json(&json!({"type": "end", "reason": "the worker is stopping"}));
             return Flow::Close;
         }
-        let until_keepalive = FOLLOW_KEEPALIVE.saturating_sub(last_frame_at.elapsed());
+        let until_keepalive = worker
+            .follow_keepalive
+            .saturating_sub(last_frame_at.elapsed());
         match feed.frames.recv_timeout(until_keepalive) {
             Ok(frame) => {
                 if wire.write_json(&frame).is_err() {
@@ -1396,7 +1410,7 @@ fn stream_prompts(
             }
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
                 worker.prompts.sweep();
-                if last_frame_at.elapsed() >= FOLLOW_KEEPALIVE {
+                if last_frame_at.elapsed() >= worker.follow_keepalive {
                     if wire.write_json(&json!({"type": "keepalive"})).is_err() {
                         return Flow::Close;
                     }

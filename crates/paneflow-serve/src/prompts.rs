@@ -577,6 +577,10 @@ impl PromptBroker {
         self.changed.notify_all();
     }
 
+    pub fn followers(&self) -> usize {
+        self.lock().followers()
+    }
+
     pub fn asker_of(&self, id: u64) -> Option<Option<String>> {
         self.lock().asker_of(id)
     }
