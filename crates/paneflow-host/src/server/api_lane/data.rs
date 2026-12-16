@@ -253,6 +253,14 @@ impl HostData {
         self.book.rekey(token, fresh, &record);
         Ok(self.welcome(&record, count))
     }
+
+    fn open_stream(&self, subprotocol: &str, handshake: Handshake) -> Result<Opening, Reject> {
+        self.book.sweep();
+        match handshake {
+            Handshake::Hello { ticket } => self.hello(&ticket, subprotocol),
+            Handshake::Resume { token, count } => self.resume(&token, count, subprotocol),
+        }
+    }
 }
 
 impl DataProvider for HostData {
@@ -262,11 +270,7 @@ impl DataProvider for HostData {
         subprotocol: &str,
         handshake: Handshake,
     ) -> Result<Opening, Reject> {
-        self.book.sweep();
-        match handshake {
-            Handshake::Hello { ticket } => self.hello(&ticket, subprotocol),
-            Handshake::Resume { token, count } => self.resume(&token, count, subprotocol),
-        }
+        self.open_stream(subprotocol, handshake)
     }
 }
 
@@ -435,6 +439,73 @@ mod tests {
 
     fn session() -> SessionId {
         SessionId::parse("123e4567-e89b-42d3-a456-426614174000").unwrap()
+    }
+
+    fn host_data(host: &Arc<SessionHost>, book: DataBook) -> HostData {
+        HostData {
+            host: Arc::clone(host),
+            book: Arc::new(book),
+            user: LOCAL_USER.to_string(),
+            shutdown: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    #[test]
+    fn the_shipped_ticket_lifetime_and_resume_window_are_sixty_seconds() {
+        let book = DataBook::default();
+        assert_eq!(book.ticket_lifetime(), Duration::from_secs(60));
+        assert_eq!(book.resume_window(), Duration::from_secs(60));
+    }
+
+    #[test]
+    fn a_ticket_and_a_token_past_their_lifetime_are_unknown() {
+        let home = tempfile::tempdir().unwrap();
+        let host = SessionHost::open(
+            home.path(),
+            std::path::Path::new("data-lifetime"),
+            crate::HostTimings::default(),
+        )
+        .unwrap();
+        let shipped = host_data(&host, DataBook::default());
+        let expired = host_data(&host, DataBook::with_lifetime(Duration::ZERO));
+        let ticket = shipped
+            .book
+            .issue(session(), SessionGeneration::FIRST, None, LOCAL_USER);
+        let mut opened = shipped
+            .open_stream(TERMINAL_SUBPROTOCOL, Handshake::Hello { ticket })
+            .expect("a fresh ticket opens a stream");
+        let token = opened.welcome.token;
+        opened.source.disconnected(false);
+        let dropped = lock(&shipped.book.streams)
+            .get(&token)
+            .cloned()
+            .expect("a dropped stream waits for its resume");
+        expired.book.insert(dropped);
+        let stale = expired
+            .book
+            .issue(session(), SessionGeneration::FIRST, None, LOCAL_USER);
+        std::thread::sleep(Duration::from_millis(5));
+        assert_eq!(
+            expired
+                .open_stream(TERMINAL_SUBPROTOCOL, Handshake::Hello { ticket: stale })
+                .err(),
+            Some(Reject::Unknown),
+            "an expired ticket"
+        );
+        assert_eq!(
+            expired
+                .open_stream(TERMINAL_SUBPROTOCOL, Handshake::Resume { token, count: 0 })
+                .err(),
+            Some(Reject::Unknown),
+            "an expired token"
+        );
+        assert!(
+            shipped
+                .open_stream(TERMINAL_SUBPROTOCOL, Handshake::Resume { token, count: 0 })
+                .is_ok(),
+            "the same token resumes within the shipped window"
+        );
+        let _ = host.request_shutdown(true);
     }
 
     #[test]

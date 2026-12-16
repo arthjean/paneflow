@@ -1012,38 +1012,3 @@ fn an_unsupported_subprotocol_closes_after_the_handshake_with_1008() {
     let gone = harness.connect_reply(json!({"session": SessionId::new()}));
     assert_eq!(gone["error"]["code"], "not_found", "{gone}");
 }
-
-#[test]
-fn a_ticket_and_a_token_past_sixty_seconds_are_unknown() {
-    let mut harness = harness();
-    let (session, _) = harness.create(&["idle"]);
-    harness.wait_text(&session, "fixture idle");
-    let stale = harness.ticket(&session);
-    let mut reader = harness.open(&session);
-    reader.attach_replica();
-    let token = reader.stream().welcome.token;
-    let count = reader.stream().received();
-    reader.stream.take().expect("open").drop_without_close();
-    std::thread::sleep(Duration::from_secs(62));
-    assert_eq!(
-        reject_of(DataStream::hello(
-            &harness.endpoint,
-            TERMINAL_SUBPROTOCOL,
-            stale,
-            PATIENCE
-        )),
-        Reject::Unknown,
-        "an expired ticket"
-    );
-    assert_eq!(
-        reject_of(DataStream::resume(
-            &harness.endpoint,
-            TERMINAL_SUBPROTOCOL,
-            token,
-            count,
-            PATIENCE
-        )),
-        Reject::Unknown,
-        "an expired token"
-    );
-}

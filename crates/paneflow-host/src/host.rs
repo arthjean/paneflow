@@ -720,6 +720,14 @@ impl SessionHost {
         )
     }
 
+    #[cfg(test)]
+    pub(crate) fn install_control_shared(
+        &self,
+        shared: Arc<crate::server::api_lane::ControlShared>,
+    ) -> bool {
+        self.control_shared.set(shared).is_ok()
+    }
+
     pub fn worker_lane(&self) -> Option<&Arc<dyn crate::worker_lane::WorkerLane>> {
         self.worker_lane.get()
     }

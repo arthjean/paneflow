@@ -65,10 +65,31 @@ struct Pending {
     answer: SyncSender<Result<Value, String>>,
 }
 
+struct PerformWaits {
+    default_ms: u64,
+    ceiling_ms: u64,
+}
+
+impl Default for PerformWaits {
+    fn default() -> Self {
+        Self {
+            default_ms: PERFORM_DEFAULT_TIMEOUT_MS,
+            ceiling_ms: PERFORM_MAX_TIMEOUT_MS,
+        }
+    }
+}
+
+impl PerformWaits {
+    fn wait(&self, timeout_ms: Option<u64>) -> Duration {
+        Duration::from_millis(timeout_ms.unwrap_or(self.default_ms).min(self.ceiling_ms))
+    }
+}
+
 pub(crate) struct ControlShared {
     hub: Arc<Hub>,
     data: Arc<data::DataBook>,
     performs: Mutex<HashMap<String, Pending>>,
+    perform_waits: PerformWaits,
     next_request: AtomicU64,
     teams: Mutex<crate::tmux_compat::teams::TmuxTeams>,
     follows: Mutex<HashMap<(String, String), Arc<AtomicBool>>>,
@@ -81,10 +102,22 @@ impl ControlShared {
             hub: Hub::new(History::shipped()),
             data: Arc::new(data::DataBook::default()),
             performs: Mutex::new(HashMap::new()),
+            perform_waits: PerformWaits::default(),
             next_request: AtomicU64::new(1),
             teams: Mutex::new(crate::tmux_compat::teams::TmuxTeams::default()),
             follows: Mutex::new(HashMap::new()),
             attachments: Mutex::new(HashMap::new()),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_perform_waits(default_ms: u64, ceiling_ms: u64) -> Self {
+        Self {
+            perform_waits: PerformWaits {
+                default_ms,
+                ceiling_ms,
+            },
+            ..Self::new()
         }
     }
 
@@ -218,12 +251,7 @@ impl ControlShared {
                 format!("no connected client has the id {}", asked.client_id),
             ));
         }
-        let wait = Duration::from_millis(
-            asked
-                .timeout_ms
-                .unwrap_or(PERFORM_DEFAULT_TIMEOUT_MS)
-                .min(PERFORM_MAX_TIMEOUT_MS),
-        );
+        let wait = self.perform_waits.wait(asked.timeout_ms);
         let request = format!(
             "perform-{}",
             self.next_request.fetch_add(1, Ordering::Relaxed)
@@ -1457,6 +1485,84 @@ mod tests {
             }
         }
         assert!(checked >= 2 * 4 * 2, "{checked}");
+        let _ = host.request_shutdown(true);
+    }
+
+    #[test]
+    fn a_perform_waits_ten_seconds_by_default_and_thirty_at_most() {
+        let shipped = ControlShared::new().perform_waits;
+        assert_eq!(shipped.wait(None), Duration::from_secs(10));
+        assert_eq!(shipped.wait(Some(200)), Duration::from_millis(200));
+        assert_eq!(shipped.wait(Some(30_000)), Duration::from_secs(30));
+        assert_eq!(shipped.wait(Some(120_000)), Duration::from_secs(30));
+    }
+
+    #[test]
+    fn a_silent_client_times_out_at_the_lane_default_or_its_ceiling() {
+        let home = tempfile::tempdir().unwrap();
+        let endpoint = test_endpoint(home.path());
+        let host =
+            SessionHost::open(home.path(), &endpoint, crate::HostTimings::default()).unwrap();
+        assert!(host.install_control_shared(Arc::new(ControlShared::with_perform_waits(150, 300))));
+        let server = super::super::ServerHandle::spawn(Arc::clone(&host), endpoint).unwrap();
+        let silent = match paneflow_wire::client::Control::open(
+            server.endpoint(),
+            &paneflow_wire::client::hello(1, 1, None),
+            Duration::from_secs(10),
+        )
+        .unwrap()
+        {
+            paneflow_wire::client::Opened::Welcome(control) => control,
+            _ => panic!("the host endpoint did not welcome the silent client"),
+        };
+        let api = HostApi {
+            shared: host.control_shared(),
+            host: Arc::clone(&host),
+            pane: None,
+            shutdown: Arc::new(AtomicBool::new(false)),
+            aliases: Mutex::new(HashMap::new()),
+        };
+        let window = Caller {
+            principal: Principal::Window,
+            client: "perform-waits".to_string(),
+            peer: None,
+        };
+        let attached_by = std::time::Instant::now() + Duration::from_secs(10);
+        while !api
+            .shared
+            .hub
+            .connected_clients()
+            .iter()
+            .any(|client| client == silent.client_id())
+        {
+            assert!(
+                std::time::Instant::now() < attached_by,
+                "the silent client was never attached to the hub"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        for (timeout_ms, waited) in [(None, "within 150 ms"), (Some(120_000), "within 300 ms")] {
+            let mut payload = serde_json::json!({
+                "client_id": silent.client_id(),
+                "action": "counters",
+            });
+            if let Some(timeout_ms) = timeout_ms {
+                payload["timeout_ms"] = serde_json::json!(timeout_ms);
+            }
+            let refused = api
+                .call(Call {
+                    client_id: "perform-waits",
+                    principal: &window,
+                    method: "client.perform",
+                    payload,
+                    revision: 1,
+                })
+                .expect_err("the silent client never answers");
+            assert_eq!(refused.code, ErrorCode::Timeout, "{refused:?}");
+            assert!(refused.message.contains(waited), "{}", refused.message);
+        }
+        drop(silent);
+        server.stop().unwrap();
         let _ = host.request_shutdown(true);
     }
 }

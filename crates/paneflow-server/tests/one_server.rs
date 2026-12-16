@@ -795,36 +795,21 @@ fn client_perform_reaches_the_named_client_and_returns_its_reply() {
 }
 
 #[test]
-fn a_client_that_never_answers_times_out_at_ten_seconds_by_default_and_thirty_at_most() {
+fn a_client_that_never_answers_times_out_at_the_wait_its_caller_asked() {
     let home = tempfile::tempdir().expect("a home");
     let server = start_server(home.path());
     worker_identity(home.path());
     let silent = control_within(home.path(), PATIENCE);
-    let silent_id = silent.client_id().to_string();
-    let waits: Vec<_> = [None, Some(120_000_u64)]
-        .into_iter()
-        .map(|timeout_ms| {
-            let home = home.path().to_path_buf();
-            let silent_id = silent_id.clone();
-            std::thread::spawn(move || {
-                let mut caller = control_within(&home, Duration::from_secs(90));
-                let mut asked = json!({"client_id": silent_id, "action": "counters"});
-                if let Some(timeout_ms) = timeout_ms {
-                    asked["timeout_ms"] = json!(timeout_ms);
-                }
-                caller.call("client.perform", asked).expect("a reply")
-            })
-        })
-        .collect();
-    let replies: Vec<serde_json::Value> = waits
-        .into_iter()
-        .map(|wait| wait.join().expect("the caller returned"))
-        .collect();
-    for (reply, waited) in replies.iter().zip(["10000 ms", "30000 ms"]) {
-        assert_eq!(reply["error"]["code"], "timeout", "{reply}");
-        let message = reply["error"]["message"].as_str().unwrap_or_default();
-        assert!(message.contains(waited), "{message}");
-    }
+    let mut caller = control_within(home.path(), PATIENCE);
+    let reply = caller
+        .call(
+            "client.perform",
+            json!({"client_id": silent.client_id(), "action": "counters", "timeout_ms": 200}),
+        )
+        .expect("a reply");
+    assert_eq!(reply["error"]["code"], "timeout", "{reply}");
+    let message = reply["error"]["message"].as_str().unwrap_or_default();
+    assert!(message.contains("200 ms"), "{message}");
     drop(silent);
     stop_server(server);
 }
