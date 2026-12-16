@@ -178,7 +178,12 @@ fn crash_twice(scenario: &str) {
     assert!(reopened, "the restarted server gets its documents again");
     f.client
         .open_document(key.clone(), f.spec(scenario, None), f.document("c.rs", "c"));
-    std::thread::sleep(Duration::from_millis(300));
+    let barrier = f.key("barrier");
+    f.client
+        .report_missing(barrier.clone(), "paneflow-barrier".to_string());
+    f.wait_for_state(&barrier, |state| {
+        matches!(state, ServerState::Missing { .. })
+    });
     assert_eq!(spawns(&f.entries()).len(), 2);
     assert!(matches!(
         f.client.state(&key),

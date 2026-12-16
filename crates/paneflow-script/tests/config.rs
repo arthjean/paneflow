@@ -563,7 +563,10 @@ fn the_served_runtime_runs_two_actions_concurrently_on_one_thread() {
             .compile(
                 b"local order = {}\n\
                   paneflow.action{ name = 'slow', title = 'Slow', run = function()\n\
-                    order[#order + 1] = 'slow-start' paneflow.sleep(0.05) order[#order + 1] = 'slow-end'\n\
+                    order[#order + 1] = 'slow-start'\n\
+                    local waited = 0\n\
+                    while order[#order] ~= 'fast' and waited < 3000 do paneflow.sleep(0.01) waited = waited + 1 end\n\
+                    order[#order + 1] = 'slow-end'\n\
                     return order end }\n\
                   paneflow.action{ name = 'fast', title = 'Fast', run = function()\n\
                     order[#order + 1] = 'fast' return 'fast' end }",

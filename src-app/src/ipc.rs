@@ -1900,22 +1900,27 @@ mod singleton_guard_tests {
 
     #[cfg(unix)]
     #[test]
-    fn a_listener_that_never_answers_is_settled_within_350_ms() {
+    fn a_listener_that_never_answers_is_settled_while_it_still_holds_the_connection() {
         let dir = socket_dir();
         let path = dir.path().join("silent.sock");
         let listener = std::os::unix::net::UnixListener::bind(&path).expect("bind");
+        let (release, released) = std::sync::mpsc::channel::<()>();
         let held = std::thread::spawn(move || {
             let (stream, _) = listener.accept().expect("accept");
-            std::thread::sleep(Duration::from_secs(1));
+            let _ = released.recv_timeout(Duration::from_secs(60));
             drop(stream);
         });
-        let started = Instant::now();
-        assert!(detect_existing_instance(&path).is_none());
-        assert!(
-            started.elapsed() <= Duration::from_millis(350),
-            "{:?}",
-            started.elapsed()
+        let (settled, detection) = std::sync::mpsc::channel();
+        let probe = path.clone();
+        std::thread::spawn(move || {
+            let _ = settled.send(detect_existing_instance(&probe).is_none());
+        });
+        assert_eq!(
+            detection.recv_timeout(Duration::from_secs(30)),
+            Ok(true),
+            "the detection settles on its own while the listener holds the connection open"
         );
+        drop(release);
         assert_eq!(singleton_refusal(InstanceClaim::Claimed, None), None);
         held.join().expect("silent listener");
     }

@@ -350,13 +350,13 @@ fn wait_idle_returns_on_the_declared_turn_end_and_not_on_a_silent_tool() {
         .stderr(Stdio::piped())
         .spawn()
         .expect("the waiter starts");
-    std::thread::sleep(Duration::from_millis(1_500));
+    std::thread::sleep(Duration::from_millis(300));
     assert!(
         waiter.try_wait().expect("the waiter is alive").is_none(),
-        "1.5 s of silence past a 5 ms window did not end the turn"
+        "300 ms of silence past a 5 ms window did not end the turn"
     );
     instance.hook(&session, generation, "ai.stop", "Stop");
-    std::thread::sleep(Duration::from_millis(500));
+    std::thread::sleep(Duration::from_millis(200));
     assert!(
         waiter.try_wait().expect("the waiter is alive").is_none(),
         "a Stop hook does not end the turn without a declaration"

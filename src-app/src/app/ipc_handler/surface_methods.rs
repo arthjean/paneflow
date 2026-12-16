@@ -2408,26 +2408,28 @@ mod tests {
         let cx = cx.add_empty_window();
         let terminal = display_terminal(cx);
         write_terminal(&terminal, b"alpha\nbravo needle\ncharlie\n", cx);
-        let stall = Duration::from_millis(800);
-        backend_of(&terminal, cx).stall_runtime_for_test(stall);
+        let held = backend_of(&terminal, cx).hold_runtime_for_test();
 
-        let started = std::time::Instant::now();
         let (read_job, search_job) = cx.update(|_, cx| {
             (
                 surface_read_job(&terminal, 10, 0, false, cx),
                 surface_search_job(&terminal, "needle".to_owned(), 10, false, cx),
             )
         });
-        let prepared_in = started.elapsed();
         assert!(
-            prepared_in < Duration::from_millis(50),
-            "the GPUI-thread part took {prepared_in:?} behind a stalled runtime"
+            held.still_held(),
+            "the GPUI-thread part waited for the held runtime"
         );
 
         let (read_tx, read_rx) = std::sync::mpsc::channel();
         let (search_tx, search_rx) = std::sync::mpsc::channel();
         answer_off_thread(read_job, read_tx).detach();
         answer_off_thread(search_job, search_tx).detach();
+        assert!(
+            read_rx.try_recv().is_err() && search_rx.try_recv().is_err(),
+            "the deferred answers wait for the runtime"
+        );
+        held.release();
         let read = read_rx
             .recv_timeout(Duration::from_secs(5))
             .expect("the deferred read answers once the runtime resumes");
@@ -2435,7 +2437,6 @@ mod tests {
             .recv_timeout(Duration::from_secs(5))
             .expect("the deferred search answers once the runtime resumes");
 
-        assert!(started.elapsed() >= stall / 2);
         assert_eq!(read["text"], "alpha\nbravo needle\ncharlie");
         assert_eq!(read["total_lines"], 3);
         assert_eq!(search["matches"][0]["text"], "bravo needle");
@@ -2540,22 +2541,35 @@ mod tests {
         let terminal = display_terminal(cx);
         write_terminal(&terminal, b"first needle\nsecond needle\n", cx);
         let backend = backend_of(&terminal, cx);
-        backend.stall_runtime_for_test(Duration::from_millis(400));
+        let held = backend.hold_runtime_for_test();
+        let generation = backend.search_generation_for_test();
+        let search_in_turn = |backend: &crate::terminal::TerminalSessionBackend| {
+            let backend = backend.clone();
+            std::thread::spawn(move || {
+                answer_surface_search(
+                    &backend,
+                    &unfenced_search("needle", 10),
+                    Duration::from_secs(30),
+                )
+            })
+        };
+        let wait_for_generation = |wanted: u64| {
+            let deadline = std::time::Instant::now() + Duration::from_secs(30);
+            while backend.search_generation_for_test() < wanted {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "search {wanted} never reached the runtime queue"
+                );
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
 
-        let earlier_backend = backend.clone();
-        let earlier = std::thread::spawn(move || {
-            answer_surface_search(
-                &earlier_backend,
-                &unfenced_search("needle", 10),
-                Duration::from_secs(5),
-            )
-        });
-        std::thread::sleep(Duration::from_millis(100));
-        let later = answer_surface_search(
-            &backend,
-            &unfenced_search("needle", 10),
-            Duration::from_secs(5),
-        );
+        let earlier = search_in_turn(&backend);
+        wait_for_generation(generation + 1);
+        let later = search_in_turn(&backend);
+        wait_for_generation(generation + 2);
+        held.release();
+        let later = later.join().expect("search thread");
         let earlier =
             promote_response(earlier.join().expect("search thread"), serde_json::json!(4));
 

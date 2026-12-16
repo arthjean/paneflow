@@ -227,15 +227,14 @@ fn pin_a_key_bound_action_asks_in_the_window_and_runs_with_the_typed_text(cx: &m
 
     cx.update(|window, cx| app.update(cx, |app, cx| app.open_command_palette(window, cx)));
     let asking = invoke_later(&home, "new_branch", json!({"origin": "api"}));
-    let deadline = Instant::now() + Duration::from_secs(2);
-    while Instant::now() < deadline {
-        pump(&app, cx);
-        assert!(
-            shown(&app, cx).is_none(),
-            "a prompt never replaces the open palette"
-        );
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    pump_until(&app, cx, "the api prompt reaching the window", |app, _| {
+        !app.prompts.pending.is_empty()
+    });
+    pump(&app, cx);
+    assert!(
+        shown(&app, cx).is_none(),
+        "a prompt never replaces the open palette"
+    );
     assert!(cx.update(|_, cx| app.read(cx).command_palette_is_open()));
     cx.update(|window, cx| app.update(cx, |app, cx| app.close_command_palette(window, cx)));
     pump_until(&app, cx, "the prompt after the palette closed", |app, _| {

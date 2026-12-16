@@ -140,10 +140,12 @@ mod unix {
         let harness = real_time();
         let recorded = harness.recorder();
         let value = returned(harness.run(
-            "local h = paneflow.exec.start({ 'cat' }, { stdout = function(chunk) record(chunk) end }) \
+            "local chunks = 0 \
+             local h = paneflow.exec.start({ 'cat' }, { stdout = function(chunk) record(chunk) chunks = chunks + 1 end }) \
              local running = h:running() \
              assert(h:write('one\\n')) \
-             paneflow.sleep(0.2) \
+             local waited = 0 \
+             while chunks == 0 and waited < 3000 do paneflow.sleep(0.01) waited = waited + 1 end \
              assert(h:write('two\\n')) \
              h:close_stdin() \
              local r = h:wait(20) \
@@ -231,12 +233,16 @@ mod unix {
 
     #[test]
     fn a_timer_runs_while_a_command_is_waiting_for_output() {
+        let dir = tempfile::tempdir().unwrap();
+        let fired = dir.path().join("timer-fired");
         let harness = real_time();
         let recorded = harness.recorder();
-        returned(harness.run(
-            "paneflow.after(0.05, function() record('timer') end) \
-             paneflow.exec({ 'sleep', '0.5' }) record('exec') return true",
-        ));
+        returned(harness.run(&format!(
+            "paneflow.after(0.05, function() record('timer') paneflow.exec({{ 'touch', '{fired}' }}) end) \
+             paneflow.exec({{ 'sh', '-c', 'i=0; while [ ! -e \"$1\" ] && [ $i -lt 3000 ]; do sleep 0.01; i=$((i+1)); done', 'sh', '{fired}' }}) \
+             record('exec') return true",
+            fired = fired.display()
+        )));
         assert_eq!(*recorded.borrow(), [json!("timer"), json!("exec")]);
     }
 }

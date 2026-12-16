@@ -3399,11 +3399,9 @@ mod tests {
         let (terminal, cx) = scrolled_history_terminal(cx);
         use_policy(&terminal, cx, paneflow_scroll::Platform::MacOs);
         let start = published(&terminal, cx).display_offset;
-        terminal.read_with(cx, |view, _| {
-            let backend = view.terminal.session_backend();
-            backend.stall_runtime_for_test(std::time::Duration::from_secs(2));
+        let held = terminal.read_with(cx, |view, _| {
+            view.terminal.session_backend().hold_runtime_for_test()
         });
-        std::thread::sleep(std::time::Duration::from_millis(50));
         terminal.read_with(cx, |view, _| {
             let backend = view.terminal.session_backend();
             let mut sent = 0;
@@ -3431,6 +3429,7 @@ mod tests {
             Some(published(&terminal, cx).rows_from_top() - 3),
             "the full queue refused the target"
         );
+        held.release();
         let mut t_us = 2 * FRAME_US;
         eventually(cx, start + 3, |cx| {
             cx.update(|_window, cx| {
@@ -3458,11 +3457,9 @@ mod tests {
         notch_at(&terminal, cx, 0, 3.0);
         let gliding = frame_at(&terminal, cx, FRAME_US).expect("gliding");
         assert_ne!(gliding.rows_from_top.fract(), 0.0);
-        terminal.read_with(cx, |view, _| {
-            let backend = view.terminal.session_backend();
-            backend.stall_runtime_for_test(std::time::Duration::from_secs(2));
+        let held = terminal.read_with(cx, |view, _| {
+            view.terminal.session_backend().hold_runtime_for_test()
         });
-        std::thread::sleep(std::time::Duration::from_millis(50));
         terminal.read_with(cx, |view, _| {
             let backend = view.terminal.session_backend();
             let mut sent = 0;
@@ -3478,6 +3475,7 @@ mod tests {
                 "the refused landing is kept to be sent again"
             );
         });
+        held.release();
         let mut t_us = 2 * FRAME_US;
         eventually(cx, start + 3, |cx| {
             let frame = cx.update(|_window, cx| {
@@ -5071,14 +5069,36 @@ mod tests {
         }
     }
 
-    fn resolve_after_five_seconds(
+    static HOVER_RESOLVER_RELEASED: std::sync::Mutex<bool> = std::sync::Mutex::new(false);
+    static HOVER_RESOLVER_RELEASE: std::sync::Condvar = std::sync::Condvar::new();
+    static HOVER_RESOLVER_RETURNED: std::sync::atomic::AtomicBool =
+        std::sync::atomic::AtomicBool::new(false);
+
+    fn resolve_once_released(
         _line_text: &str,
         line: Line,
         _char_to_column: &[usize],
         _cwd: Option<&std::path::Path>,
     ) -> Vec<HyperlinkZone> {
-        std::thread::sleep(std::time::Duration::from_secs(5));
+        let released = HOVER_RESOLVER_RELEASED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        drop(
+            HOVER_RESOLVER_RELEASE
+                .wait_timeout_while(released, std::time::Duration::from_secs(30), |released| {
+                    !*released
+                })
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        HOVER_RESOLVER_RETURNED.store(true, std::sync::atomic::Ordering::SeqCst);
         vec![code_path_zone(line)]
+    }
+
+    fn release_the_hover_resolver() {
+        *HOVER_RESOLVER_RELEASED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = true;
+        HOVER_RESOLVER_RELEASE.notify_all();
     }
 
     fn resolve_immediately(
@@ -5346,9 +5366,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_hover_path_resolver_blocked_for_five_seconds_never_stalls_a_frame(
-        cx: &mut gpui::TestAppContext,
-    ) {
+    fn a_hover_path_resolver_that_blocks_never_stalls_a_frame(cx: &mut gpui::TestAppContext) {
         let (terminal, _host, cx) = hosted_terminal(cx);
         terminal.update(cx, |view, _cx| {
             view.terminal
@@ -5365,9 +5383,8 @@ mod tests {
         let hovered = Point::new(0, 6);
         let moved = Point::new(1, 6);
 
-        let started = std::time::Instant::now();
         terminal.update(cx, |view, cx| {
-            view.hover_link_resolver = resolve_after_five_seconds;
+            view.hover_link_resolver = resolve_once_released;
             view.link_modifier_held = true;
             view.hovered_cell = Some(hovered);
             view.resolve_links_at_hover(hovered, cx);
@@ -5376,13 +5393,13 @@ mod tests {
             window.draw(cx).clear(cx);
             window.simulate_next_frame(cx);
         });
-        let frame = started.elapsed();
         assert!(
-            frame < std::time::Duration::from_millis(50),
-            "hover and frame took {frame:?} while the resolver was blocked"
+            !HOVER_RESOLVER_RETURNED.load(std::sync::atomic::Ordering::SeqCst),
+            "hover and frame waited for the blocked resolver"
         );
 
         terminal.update(cx, |view, _cx| view.hovered_cell = Some(moved));
+        release_the_hover_resolver();
         cx.run_until_parked();
         assert!(
             terminal.read_with(cx, |view, _| view.ctrl_hovered_link.is_none()),
@@ -6217,6 +6234,17 @@ mod tests {
         false
     }
 
+    fn selects_once_settled(view: &Entity<TerminalView>, cx: &mut gpui::VisualTestContext) -> bool {
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            let _ = view.terminal.session_backend().selection_text();
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            view.terminal.session_backend().has_selection()
+        })
+    }
+
     fn click(cx: &mut gpui::VisualTestContext, point: (f32, f32)) {
         let none = gpui::Modifiers::default();
         cx.simulate_mouse_down(at(point), gpui::MouseButton::Left, none);
@@ -6237,7 +6265,7 @@ mod tests {
         let (left, right, cx) = split_panes(cx);
         click(cx, IN_RIGHT_PANE);
         assert!(
-            !selects_within_two_seconds(&right, cx),
+            !selects_once_settled(&right, cx),
             "a click alone selects nothing"
         );
         drag_within_the_left_pane(cx);
@@ -6246,7 +6274,7 @@ mod tests {
             "the dragged pane selects"
         );
         assert!(
-            !selects_within_two_seconds(&right, cx),
+            !selects_once_settled(&right, cx),
             "the pane clicked earlier must not select during a drag in another pane"
         );
     }
@@ -6259,7 +6287,7 @@ mod tests {
             selects_within_two_seconds(&left, cx),
             "the dragged pane selects"
         );
-        assert!(!selects_within_two_seconds(&right, cx));
+        assert!(!selects_once_settled(&right, cx));
     }
 
     #[gpui::test]
@@ -6272,7 +6300,7 @@ mod tests {
         cx.simulate_mouse_move(at((450.0, -10.0)), gpui::MouseButton::Left, none);
         cx.simulate_mouse_move(at((452.0, -9.0)), gpui::MouseButton::Left, none);
         assert!(
-            !selects_within_two_seconds(&right, cx),
+            !selects_once_settled(&right, cx),
             "a press that started outside the pane must not select in it"
         );
     }
@@ -6291,7 +6319,7 @@ mod tests {
             "the pane that owns the press follows the pointer past its edge"
         );
         cx.simulate_mouse_up(at((600.0, 30.0)), gpui::MouseButton::Left, none);
-        assert!(!selects_within_two_seconds(&right, cx));
+        assert!(!selects_once_settled(&right, cx));
     }
 
     #[gpui::test]
@@ -6313,8 +6341,16 @@ mod tests {
             })
         });
         left.update(cx, |view, _| view.terminal.write_output(b"x"));
+        eventually(cx, true, |cx| {
+            left.read_with(cx, |view, _| {
+                view.terminal
+                    .session_backend()
+                    .line_text_at(Point::new(2, 0))
+                    .is_some_and(|line| line.text.contains('x'))
+            })
+        });
         assert!(
-            !selects_within_two_seconds(&left, cx),
+            !selects_once_settled(&left, cx),
             "the cleared selection must not come back with the next published frame"
         );
     }

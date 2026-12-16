@@ -1245,7 +1245,7 @@ mod tests {
         let mut script = String::from(
             "Start-Process -FilePath powershell.exe -WindowStyle Hidden \
              -ArgumentList @('-NoLogo','-NoProfile','-NonInteractive','-Command',\
-             'Set-Content -LiteralPath $env:PANEFLOW_PROCESS_TEST_STARTED -Value started; \
+             'Set-Content -LiteralPath $env:PANEFLOW_PROCESS_TEST_STARTED -Value $PID; \
              Start-Sleep -Milliseconds ([int]$env:PANEFLOW_PROCESS_TEST_DELAY); \
              Set-Content -LiteralPath \
              $env:PANEFLOW_PROCESS_TEST_MARKER -Value alive') \
@@ -1266,6 +1266,15 @@ mod tests {
             .env("PANEFLOW_PROCESS_TEST_STDOUT", stdout)
             .env("PANEFLOW_PROCESS_TEST_STDERR", stderr);
         command
+    }
+
+    #[cfg(windows)]
+    fn process_is_listed(pid: u32) -> bool {
+        let listed = Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&listed.stdout).contains(&format!("\"{pid}\""))
     }
 
     #[cfg(windows)]
@@ -1402,7 +1411,19 @@ mod tests {
             marker.with_extension("started").exists(),
             "the descendant must start before the timeout exercises Job Object termination"
         );
-        thread::sleep(Duration::from_secs(5));
+        let descendant: u32 = std::fs::read_to_string(marker.with_extension("started"))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while process_is_listed(descendant) {
+            assert!(
+                Instant::now() < deadline,
+                "the descendant {descendant} never ended"
+            );
+            thread::sleep(Duration::from_millis(50));
+        }
         assert!(
             !marker.exists(),
             "a descendant in the timed-out Job Object must not survive to write the marker"

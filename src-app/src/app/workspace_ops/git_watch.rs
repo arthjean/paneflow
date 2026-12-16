@@ -575,18 +575,30 @@ mod tests {
         use notify::Watcher as _;
 
         fn marked_dirs(
+            git_dir: &std::path::Path,
             events: &std::sync::mpsc::Receiver<notify::Result<notify::Event>>,
         ) -> Vec<std::path::PathBuf> {
-            let deadline = Instant::now() + Duration::from_secs(5);
+            static SENTINELS: std::sync::atomic::AtomicUsize =
+                std::sync::atomic::AtomicUsize::new(0);
+            let sentinel = git_dir.join(format!(
+                "paneflow-sentinel-{}",
+                SENTINELS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            ));
+            std::fs::write(&sentinel, b"").expect("write the sentinel");
+            let deadline = Instant::now() + Duration::from_secs(30);
             let mut dirs = Vec::new();
-            while Instant::now() < deadline {
-                match events.recv_timeout(Duration::from_millis(400)) {
+            loop {
+                let left = deadline.saturating_duration_since(Instant::now());
+                match events.recv_timeout(left) {
+                    Ok(Ok(event)) if event.paths.contains(&sentinel) => return dirs,
                     Ok(Ok(event)) => dirs.extend(git_dirs_changed_by(&event)),
                     Ok(Err(error)) => panic!("git watcher error: {error}"),
-                    Err(_) => break,
+                    Err(_) => panic!(
+                        "the sentinel {} never reached the watcher",
+                        sentinel.display()
+                    ),
                 }
             }
-            dirs
         }
 
         let tmp = tempfile::tempdir().expect("tempdir");
@@ -598,7 +610,7 @@ mod tests {
         watcher
             .watch(&git_dir, notify::RecursiveMode::NonRecursive)
             .expect("watch the git dir");
-        marked_dirs(&events);
+        marked_dirs(&git_dir, &events);
 
         std::fs::write(root.join("a.txt"), "2\n").expect("edit the work tree");
         let probed = PaneFlowApp::probe_git_state(vec![root.to_string_lossy().into_owned()]);
@@ -606,15 +618,18 @@ mod tests {
             probed.iter().all(|(_, _, is_repo, _)| *is_repo),
             "{probed:?}"
         );
-        assert_eq!(marked_dirs(&events), Vec::<std::path::PathBuf>::new());
+        assert_eq!(
+            marked_dirs(&git_dir, &events),
+            Vec::<std::path::PathBuf>::new()
+        );
 
         fixture::run(&root, &["add", "a.txt"]);
-        marked_dirs(&events);
+        marked_dirs(&git_dir, &events);
         fixture::run(&root, &["commit", "-q", "--no-verify", "-m", "two"]);
-        assert!(marked_dirs(&events).contains(&git_dir));
+        assert!(marked_dirs(&git_dir, &events).contains(&git_dir));
 
         fixture::run(&root, &["switch", "-q", "-c", "topic"]);
-        assert!(marked_dirs(&events).contains(&git_dir));
+        assert!(marked_dirs(&git_dir, &events).contains(&git_dir));
     }
 
     #[test]
@@ -653,7 +668,7 @@ mod tests {
         let waker = std::task::Waker::from(std::sync::Arc::clone(&counter));
         let mut task = std::task::Context::from_waker(&waker);
         assert!(wait.as_mut().poll(&mut task).is_pending());
-        std::thread::sleep(Duration::from_millis(500));
+        std::thread::sleep(GIT_EVENT_TICK * 2);
         assert_eq!(counter.0.load(std::sync::atomic::Ordering::SeqCst), 0);
         tx.try_send(git_event("/repo/.git/HEAD")).expect("send");
         assert!(counter.0.load(std::sync::atomic::Ordering::SeqCst) >= 1);

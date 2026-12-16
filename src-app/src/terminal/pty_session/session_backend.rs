@@ -287,6 +287,16 @@ impl TerminalSessionBackend {
     }
 
     #[cfg(test)]
+    pub(crate) fn hold_runtime_for_test(&self) -> crate::terminal::ghostty_session::HeldRuntime {
+        self.ghostty.hold_runtime_for_test()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn search_generation_for_test(&self) -> u64 {
+        self.ghostty.search_generation_for_test()
+    }
+
+    #[cfg(test)]
     pub(crate) fn scroll_sends_for_test(&self) -> (usize, usize) {
         self.ghostty.scroll_sends_for_test()
     }

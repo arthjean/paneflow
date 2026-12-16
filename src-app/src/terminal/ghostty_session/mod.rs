@@ -173,6 +173,23 @@ impl std::fmt::Display for GhosttyStartError {
     }
 }
 
+#[cfg(test)]
+pub(crate) struct HeldRuntime {
+    release: std::sync::mpsc::Sender<()>,
+    timed_out: Arc<AtomicBool>,
+}
+
+#[cfg(test)]
+impl HeldRuntime {
+    pub(crate) fn still_held(&self) -> bool {
+        !self.timed_out.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn release(self) {
+        let _ = self.release.send(());
+    }
+}
+
 struct SharedState {
     content: Content,
     modes: Modes,
@@ -1200,6 +1217,30 @@ impl GhosttySession {
             .inner
             .mailbox
             .try_send_control(RuntimeMessage::StallForTest(duration));
+    }
+
+    #[cfg(test)]
+    pub(super) fn hold_runtime_for_test(&self) -> HeldRuntime {
+        let (entered, entered_rx) = sync_channel(1);
+        let (release, release_rx) = std::sync::mpsc::channel();
+        let timed_out = Arc::new(AtomicBool::new(false));
+        self.inner
+            .mailbox
+            .try_send_control(RuntimeMessage::HoldForTest {
+                entered,
+                release: release_rx,
+                timed_out: Arc::clone(&timed_out),
+            })
+            .unwrap_or_else(|_| panic!("the control queue refused the hold"));
+        entered_rx
+            .recv_timeout(Duration::from_secs(30))
+            .unwrap_or_else(|_| panic!("the runtime never reached the hold"));
+        HeldRuntime { release, timed_out }
+    }
+
+    #[cfg(test)]
+    pub(super) fn search_generation_for_test(&self) -> u64 {
+        self.inner.search_generation.load(Ordering::Acquire)
     }
 
     #[cfg(test)]

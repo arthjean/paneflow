@@ -309,17 +309,6 @@ fn pin_a_broken_init_lua_shows_one_toast_with_its_line(cx: &mut TestAppContext) 
     );
 
     call(&home, "config.reload", json!({}));
-    let deadline = Instant::now() + Duration::from_secs(2);
-    while Instant::now() < deadline {
-        cx.update(|_, cx| app.update(cx, |app, cx| app.process_lua_config_frames(cx)));
-        cx.run_until_parked();
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    assert_eq!(
-        count(&app, cx),
-        1,
-        "the same error twice queues no second toast"
-    );
 
     std::fs::write(
         paneflow_home::init_lua_path_in(&home),
@@ -333,6 +322,11 @@ fn pin_a_broken_init_lua_shows_one_toast_with_its_line(cx: &mut TestAppContext) 
             .iter()
             .any(|message| message == "init.lua: 1 warning")
     });
+    assert_eq!(
+        count(&app, cx),
+        1,
+        "the same error twice queues no second toast"
+    );
     worker.stop();
     let _ = std::fs::remove_file(paneflow_home::init_lua_path_in(&home));
 }

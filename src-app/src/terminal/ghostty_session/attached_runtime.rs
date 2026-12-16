@@ -1887,9 +1887,18 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         assert!(titled, "the program title reached the attached pane");
-        std::thread::sleep(Duration::from_millis(200));
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let mut progressed = false;
+        while Instant::now() < deadline && !progressed {
+            progressed = mirror
+                .inner
+                .ui_events
+                .take_progress()
+                .is_some_and(|report| report.state == ghostty::ProgressState::Indeterminate);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(progressed, "the program progress reached the attached pane");
         let _ = mirror.inner.ui_events.take_title();
-        let _ = mirror.inner.ui_events.take_progress();
 
         mirror.reset_terminal();
 
@@ -2211,13 +2220,16 @@ mod tests {
         let (shell, args, show) = (
             "cmd.exe",
             vec!["/Q".to_string(), "/D".to_string()],
-            format!("type \"{}\"\r", fixture.display()),
+            format!("type \"{}\" & set /p _=PF_^DONE\r", fixture.display()),
         );
         #[cfg(unix)]
         let (shell, args, show) = (
             "/bin/sh",
             Vec::<String>::new(),
-            format!("cat '{}'\r", fixture.display()),
+            format!(
+                "cat '{}'; printf 'PF_%s' DONE; read -r _\r",
+                fixture.display()
+            ),
         );
         let created = client
             .create(&CreateSession {
@@ -2274,19 +2286,29 @@ mod tests {
             link.is_some() && bold
         });
         let mut settled = content(&first).cursor.point;
-        let mut stable_since = Instant::now();
-        wait_until("a settled cursor", &mut || {
-            let now = content(&first).cursor.point;
-            if now != settled {
-                settled = now;
-                stable_since = Instant::now();
-            }
-            stable_since.elapsed() >= Duration::from_millis(500)
+        wait_until("the cursor after the sentinel", &mut || {
+            let shown = content(&first);
+            settled = shown.cursor.point;
+            let row: String = shown
+                .cells
+                .iter()
+                .filter(|cell| {
+                    cell.point.line == settled.line && cell.point.column < settled.column
+                })
+                .map(|cell| cell.c)
+                .collect();
+            row.trim_end().ends_with("PF_DONE")
+                && shown
+                    .cells
+                    .iter()
+                    .filter(|cell| {
+                        cell.point.line == settled.line && cell.point.column >= settled.column
+                    })
+                    .all(|cell| cell.c == ' ' || cell.c == '\0')
         });
 
         first.shutdown();
         drop(first);
-        std::thread::sleep(Duration::from_millis(250));
         let held = client
             .inspect(&session)
             .expect("the record survives the close");
@@ -2328,6 +2350,10 @@ mod tests {
                 .map(|process| process.pid),
             pid,
             "the undo reaches the process that was running before the close"
+        );
+        assert!(
+            client.inspect(&session).expect("inspect").live,
+            "the session outlives the closed view"
         );
 
         second.shutdown();

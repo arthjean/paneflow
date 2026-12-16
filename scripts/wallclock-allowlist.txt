@@ -47,7 +47,6 @@ src-app/src/app/diff_dock/code/view/mod.rs returning_focus_makes_the_caret_visib
 src-app/src/app/event_handlers/cwd_tracking.rs a_trip_out_of_the_repository_and_back_restores_the_workspace_state 1
 src-app/src/app/ipc_handler/mod.rs a_closed_request_channel_ends_the_loop_instead_of_spinning 1
 src-app/src/app/ipc_handler/split.rs a_stuck_probe_times_out_instead_of_blocking 1
-src-app/src/app/ipc_handler/surface_methods.rs surface_reads_are_prepared_without_waiting_on_a_stalled_runtime 1
 src-app/src/app/session.rs a_fifo_session_or_pending_save_is_refused_at_once 1
 src-app/src/app/workspace_ops/git_watch.rs a_git_event_burst_refreshes_once_it_goes_quiet 1
 src-app/src/app/write_approvals.rs a_host_snapshot_names_each_request_its_source_and_its_target_pane 1
@@ -55,7 +54,6 @@ src-app/src/diff/git.rs a_tracked_file_replaced_by_a_fifo_reads_as_unreadable_at
 src-app/src/diff/git.rs a_working_file_read_that_hangs_gives_up_at_its_deadline 1
 src-app/src/fs_probe.rs a_path_that_blocks_30_s_is_left_unresolved_within_the_deadline 1
 src-app/src/ipc.rs a_connecting_peer_wakes_the_wait_before_the_timeout 1
-src-app/src/ipc.rs a_listener_that_never_answers_is_settled_within_350_ms 1
 src-app/src/ipc.rs absent_endpoint_is_reported_without_retry_sleeps 1
 src-app/src/ipc.rs an_idle_listener_sleeps_until_the_timeout 1
 src-app/src/ipc.rs an_interrupted_wait_returns_so_the_loop_waits_again 1
@@ -69,7 +67,6 @@ src-app/src/terminal/ghostty_session/pty_runtime.rs shutdown_escalates_to_sigkil
 src-app/src/terminal/ghostty_session/pty_runtime.rs waitid_probe_is_non_blocking_and_leaves_the_exit_status_unconsumed 1
 src-app/src/terminal/host_link.rs a_transient_wait_stays_quiet_for_one_second_then_announces_until_the_sixty_second_budget 1
 src-app/src/terminal/view.rs a_copy_over_the_selection_limit_shows_a_notice_and_keeps_the_selection 1
-src-app/src/terminal/view.rs a_hover_path_resolver_blocked_for_five_seconds_never_stalls_a_frame 1
 src-app/src/update/checker.rs a_request_wakes_the_checker_before_its_timer 1
 src-app/src/update/verified_download_tests.rs a_server_that_stops_sending_fails_at_the_stall_limit 1
 src-app/src/update/verified_download_tests.rs a_slow_transfer_longer_than_the_old_global_timeout_completes 1

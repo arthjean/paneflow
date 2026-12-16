@@ -395,6 +395,19 @@ pub(super) fn handle_terminal_command(
         }
         #[cfg(test)]
         RuntimeMessage::StallForTest(duration) => std::thread::sleep(duration),
+        #[cfg(test)]
+        RuntimeMessage::HoldForTest {
+            entered,
+            release,
+            timed_out,
+        } => {
+            let _ = entered.send(());
+            if let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
+                release.recv_timeout(Duration::from_secs(30))
+            {
+                timed_out.store(true, Ordering::Release);
+            }
+        }
         other => return CommandOutcome::Unhandled(other),
     }
     CommandOutcome::Handled

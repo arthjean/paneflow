@@ -85,6 +85,12 @@ pub(super) enum RuntimeMessage {
     SimulateWorkerCrash,
     #[cfg(test)]
     StallForTest(Duration),
+    #[cfg(test)]
+    HoldForTest {
+        entered: SyncSender<()>,
+        release: std::sync::mpsc::Receiver<()>,
+        timed_out: std::sync::Arc<AtomicBool>,
+    },
     #[cfg(all(test, unix))]
     ChildExited,
     Shutdown,

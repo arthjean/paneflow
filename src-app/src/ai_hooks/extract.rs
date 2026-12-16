@@ -391,16 +391,21 @@ mod tests {
         let entries = synthetic_entries();
         extract_into(&entries, dir.path()).unwrap();
 
+        let long_ago = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
         let mut first_mtimes = Vec::new();
         for entry in &entries {
             let p = dir.path().join(&entry.filename);
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(&p)
+                .unwrap()
+                .set_modified(long_ago)
+                .unwrap();
             first_mtimes.push((
                 p.clone(),
                 std::fs::metadata(&p).unwrap().modified().unwrap(),
             ));
         }
-
-        std::thread::sleep(std::time::Duration::from_millis(50));
 
         extract_into(&entries, dir.path()).unwrap();
 
