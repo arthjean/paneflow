@@ -11,7 +11,10 @@ use paneflow_host::{HostClient, SessionSummary};
 use paneflow_ipc_client::host_control::{HostControl, METHOD_AGENT_FOLLOW, METHOD_AGENT_SNAPSHOT};
 use serde_json::{Value, json};
 
+const FX: &str = "sh.fx.cli";
+const GOOSE: &str = "org.aaif.goose";
 const OPENCODE: &str = "ai.opencode.cli";
+const VIBE: &str = "ai.mistral.vibe";
 
 static PROCESS_HOME: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
@@ -72,7 +75,7 @@ impl Pane {
             .request(METHOD_AGENT_FOLLOW, json!({}))
             .expect("agent.follow");
         let bin = tempfile::tempdir().unwrap();
-        let script = bin.path().join("opencode-status.sh");
+        let script = bin.path().join("agent-status.sh");
         std::fs::write(
             &script,
             concat!(
@@ -142,6 +145,31 @@ impl Pane {
         }
     }
 
+    fn declared_status(&mut self) -> Value {
+        let summary = self.owner.inspect(&self.session).expect("inspect");
+        serde_json::to_value(summary.manifest.declared_status).unwrap()
+    }
+
+    fn wait_for_declared(&mut self, what: &str, mut check: impl FnMut(&Value) -> bool) {
+        let until = Instant::now() + Duration::from_secs(15);
+        loop {
+            let declared = self.declared_status();
+            if check(&declared) {
+                return;
+            }
+            assert!(Instant::now() < until, "{what}: {declared}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    fn assert_no_fx_once_scanned(&mut self, what: &str, previous_fx: &Value) {
+        let row = self.wait_for_row("a scan records the new fx process", |row| {
+            let foreground = &row["facts"]["foreground"];
+            foreground["argv0"] == "fx" && foreground["pid"] != *previous_fx
+        });
+        assert_ne!(row["foreground_runtime_id"], FX, "{what}: {row}");
+    }
+
     fn next_status(&mut self, status: &str) -> Value {
         let until = Instant::now() + Duration::from_secs(15);
         while Instant::now() < until {
@@ -161,17 +189,128 @@ impl Pane {
         panic!("the session never projected {status}");
     }
 
+    fn assert_no_notice_until_retitled(&mut self, what: &str) {
+        let marker = "pf-notice-barrier";
+        self.type_line(&format!("title {marker}"));
+        let until = Instant::now() + Duration::from_secs(15);
+        loop {
+            assert!(Instant::now() < until, "{what}: the retitle never arrived");
+            let line = self
+                .follower
+                .read_stream_line(Duration::from_secs(5))
+                .expect("the follow stream stays readable")
+                .expect("the follow stream stays open");
+            let frame: Value = serde_json::from_str(&line).expect("a JSON frame");
+            if frame["type"] == "event" && frame["session"] == self.session.to_string() {
+                assert!(frame["notify"].is_null(), "{what}: {frame}");
+                if frame["title"] == marker {
+                    return;
+                }
+            }
+        }
+    }
+
+    fn confirmed_idle(&mut self) -> Value {
+        self.start_as("goose");
+        self.type_line("state=idle:app=goose");
+        self.wait_for_row("the idle report confirms goose", is_goose)
+    }
+
     fn stop(mut self) {
         self.owner.stop(&self.session, None).ok();
         unsafe { std::env::remove_var(paneflow_home::HOME_ENV) };
     }
 }
 
+fn is_fx(row: &Value) -> bool {
+    row["foreground_runtime_id"] == FX
+}
+
+fn is_goose(row: &Value) -> bool {
+    row["foreground_runtime_id"] == GOOSE
+}
+
 fn is_opencode(row: &Value) -> bool {
     row["foreground_runtime_id"] == OPENCODE
 }
 
+fn is_vibe(row: &Value) -> bool {
+    row["foreground_runtime_id"] == VIBE
+}
+
 const FIX_THE_PARSER: &str = "Rml4IHRoZSBwYXJzZXI=";
+
+#[test]
+fn an_fx_row_survives_a_retitle_and_the_end_of_its_records() {
+    let mut pane = Pane::open("worker-fx-retitle");
+    pane.start_as("fx");
+    pane.type_line("title fx v0.0.19 | repo");
+    pane.type_line("state=idle:app=fx");
+    pane.wait_for_row("the idle report confirms the runtime", is_fx);
+
+    pane.type_line("title Fix the parser");
+    pane.type_line("state=done:app=fx");
+    pane.wait_for_declared("the done record reaches the host", |declared| {
+        declared["state"] == "done"
+    });
+    let row = pane.wait_for_row("a retitled fx keeps its runtime", is_fx);
+    assert_eq!(row["foreground_runtime_id"], FX, "{row}");
+
+    pane.type_line("title Fix the lexer");
+    let row = pane.wait_for_row("the typed retitle reaches the worker", |row| {
+        row["title"] == "Fix the lexer"
+    });
+    assert_eq!(row["foreground_runtime_id"], FX, "{row}");
+    assert_eq!(
+        pane.declared_status()["state"],
+        "done",
+        "typed input leaves the done record"
+    );
+
+    let previous_fx = pane.row()["facts"]["foreground"]["pid"].clone();
+    pane.type_line("state=working:app=fx");
+    let busy = pane.next_status("busy");
+    assert_eq!(busy["runtime_id"], FX, "{busy}");
+    assert_eq!(busy["activity_source"], "declared", "{busy}");
+
+    pane.type_line("state=clear");
+    pane.type_line("quit");
+    pane.wait_for_row("the exited fx leaves the row", |row| !is_fx(row));
+    pane.type_line("bash -c 'exec -a fx bash -c \"sleep 30; :\"'");
+    pane.assert_no_fx_once_scanned(
+        "a new fx process without title or report is not the agent",
+        &previous_fx,
+    );
+    pane.stop();
+}
+
+#[test]
+fn a_blocked_subagent_raises_attention_and_a_needs_input_notice() {
+    let mut pane = Pane::open("worker-fx-subagent");
+    pane.start_as("fx");
+    pane.type_line("state=working:app=fx");
+    pane.next_status("busy");
+    pane.type_line("state=blocked:kind=permission:id=subagent/a1:msg=UnVuIHRoZSB0ZXN0cz8=");
+    let blocked = pane.next_status("attention");
+    assert_eq!(blocked["notify"]["kind"], "needs_input", "{blocked}");
+    assert_eq!(blocked["runtime_id"], FX, "{blocked}");
+    assert_eq!(blocked["agent"]["state"], "waiting_for_input", "{blocked}");
+    pane.stop();
+}
+
+#[test]
+fn a_goose_error_report_shows_errored_and_one_notice() {
+    let mut pane = Pane::open("worker-goose-error");
+    pane.confirmed_idle();
+    pane.type_line("state=working:app=goose");
+    pane.next_status("busy");
+    pane.type_line("state=error:app=goose");
+    let errored = pane.next_status("errored");
+    assert_eq!(errored["runtime_id"], GOOSE, "{errored}");
+    assert_eq!(errored["notify"]["kind"], "errored", "{errored}");
+    pane.assert_no_notice_until_retitled("one error report raises one notice");
+    pane.stop();
+}
 
 #[test]
 fn an_opencode_turn_goes_busy_then_idle_without_a_finished_notice() {
@@ -196,5 +335,16 @@ fn an_opencode_turn_goes_busy_then_idle_without_a_finished_notice() {
     let idle = pane.next_status("idle");
     assert_eq!(idle["runtime_id"], OPENCODE, "{idle}");
     assert!(idle["notify"].is_null(), "{idle}");
+    pane.stop();
+}
+
+#[test]
+fn a_foreground_vibe_rs_process_is_the_mistral_vibe_runtime() {
+    let mut pane = Pane::open("worker-vibe-foreground");
+    pane.start_as("vibe-rs");
+    pane.type_line("title plain output");
+    let row = pane.wait_for_row("the vibe-rs process names Mistral Vibe", is_vibe);
+    assert!(row["declared_status"].is_null(), "{row}");
+    assert_eq!(row["foreground_runtime_id"], VIBE, "{row}");
     pane.stop();
 }

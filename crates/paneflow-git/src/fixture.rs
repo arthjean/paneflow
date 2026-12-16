@@ -70,16 +70,17 @@ pub fn run(cwd: &Path, args: &[&str]) -> String {
 }
 
 pub fn init(root: &Path) {
-    init_with(root, &[]);
-}
-
-pub fn init_with(root: &Path, extra_args: &[&str]) {
     std::fs::create_dir_all(root)
         .unwrap_or_else(|error| panic!("create {}: {error}", root.display()));
-    let mut args = vec!["init", "-q"];
-    args.extend_from_slice(extra_args);
-    run(root, &args);
-    run(root, &["config", "core.autocrlf", "false"]);
+    run(root, &["init", "-q"]);
+    let config = root.join(".git").join("config");
+    let mut options = std::fs::OpenOptions::new();
+    let mut file = options
+        .append(true)
+        .open(&config)
+        .unwrap_or_else(|error| panic!("open {}: {error}", config.display()));
+    std::io::Write::write_all(&mut file, b"[core]\n\tautocrlf = false\n")
+        .unwrap_or_else(|error| panic!("write {}: {error}", config.display()));
 }
 
 pub fn commit_all(root: &Path, message: &str) {

@@ -121,7 +121,7 @@ impl RunningWorker {
     }
 }
 
-fn open_with_build_id(
+pub(crate) fn open_with_build_id(
     home: &Path,
     build_id: String,
     launching: Launching,

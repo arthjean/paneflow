@@ -310,21 +310,9 @@ fn the_working_directory_scope_matches_git_status_limited_to_dot() {
     assert_eq!(scoped, real_status(&sub, &["--", "."]));
 }
 
-fn add_submodule(root: &Path, name: &str) {
-    let sub = root.join(name);
-    fixture::committed_repo(&sub, &[("inner.txt", "inner\n")]);
-    fixture::run(root, &["add", name]);
-    let gitmodules = root.join(".gitmodules");
-    let mut text = std::fs::read_to_string(&gitmodules).unwrap_or_default();
-    text.push_str(&format!(
-        "[submodule \"{name}\"]\n\tpath = {name}\n\turl = ./{name}\n"
-    ));
-    std::fs::write(&gitmodules, text).expect("write .gitmodules");
-    fixture::run(root, &["add", ".gitmodules"]);
-}
-
 #[test]
-fn submodule_states_and_ignore_settings_match_git_status() {
+fn submodule_states_and_ignore_settings_match_git_status_and_git_diff() {
+    use crate::worktree_diff::tests::{add_submodule, assert_name_status_parity};
     let tmp = tempfile::tempdir().expect("tempdir");
     let root = tmp.path();
     repo(root);
@@ -339,6 +327,19 @@ fn submodule_states_and_ignore_settings_match_git_status() {
     write(&root.join("ignored"), "inner.txt", b"hidden edit\n");
     fixture::run(root, &["config", "submodule.ignored.ignore", "all"]);
     assert_parity(root, "submodules");
+    assert_name_status_parity(root, "HEAD", "git diff: submodules");
+    fixture::run(root, &["config", "submodule.untracked.ignore", "none"]);
+    assert_name_status_parity(
+        root,
+        "HEAD",
+        "git diff: a submodule that counts untracked content",
+    );
+    fixture::run(root, &["config", "--unset", "submodule.untracked.ignore"]);
+    fixture::run(root, &["config", "diff.ignoreSubmodules", "none"]);
+    assert_name_status_parity(root, "HEAD", "git diff: diff.ignoreSubmodules none");
+    fixture::run(root, &["config", "diff.ignoreSubmodules", "dirty"]);
+    assert_name_status_parity(root, "HEAD", "git diff: diff.ignoreSubmodules dirty");
+    fixture::run(root, &["config", "--unset", "diff.ignoreSubmodules"]);
 
     fixture::run(root, &["config", "submodule.untracked.ignore", "untracked"]);
     fixture::run(root, &["config", "submodule.modified.ignore", "dirty"]);

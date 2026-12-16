@@ -269,31 +269,6 @@ fn repo_with_a_filter_driver(tmp: &Path) -> (PathBuf, PathBuf) {
 }
 
 #[test]
-fn a_probe_never_runs_a_repository_filter_driver() {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let (root, marker) = repo_with_a_filter_driver(tmp.path());
-
-    let _ = fixture::output(&root, &["status", "--porcelain"]);
-    assert!(
-        marker.exists(),
-        "an unisolated git status runs the repository filter, so this test can detect it"
-    );
-    std::fs::remove_file(&marker).expect("reset marker");
-
-    run_every_probe(&root);
-
-    assert!(
-        !marker.exists(),
-        "a probe ran a filter driver configured by the repository: {:?}",
-        std::fs::read_to_string(&marker)
-    );
-    assert!(
-        crate::workspace::worktree::is_clean(&root).is_ok(),
-        "a required filter that was neutralized must not fail the probe"
-    );
-}
-
-#[test]
 fn probes_work_in_a_worktree_linked_to_a_bare_repository() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let origin = tmp.path().join("origin");
@@ -320,17 +295,53 @@ fn probes_work_in_a_worktree_linked_to_a_bare_repository() {
 }
 
 #[test]
-fn probes_never_rewrite_the_index_of_stat_dirty_files() {
+fn a_probe_never_runs_repository_code_or_rewrites_the_index_of_stat_dirty_files() {
     let tmp = tempfile::tempdir().expect("tempdir");
-    let root = tmp.path().join("repo");
-    committed_repo(&root);
-    make_tracked_files_stat_dirty(&root, &["tracked.txt".to_string()]);
+    let (root, filter_marker) = repo_with_a_filter_driver(tmp.path());
+    let marker = tmp.path().join("marker");
+    let script = tmp.path().join("hook.sh");
+    write_marker_script(&script, &marker);
+    let script = sh_path(&script);
+    for key in ["core.fsmonitor", "diff.external", "diff.evil.textconv"] {
+        assert!(fixture::git_succeeds(&root, &["config", key, &script]));
+    }
+    std::fs::write(
+        root.join(".git").join("info").join("attributes"),
+        "*.md filter=evil diff=evil\n",
+    )
+    .expect("info attributes");
+    std::fs::write(root.join("notes.md"), "notes\nchanged\n").expect("edit");
+    std::fs::write(root.join("untracked.txt"), "new\n").expect("untracked");
+    let _ = std::fs::remove_file(&marker);
+    let _ = std::fs::remove_file(&filter_marker);
     let before = index_state(&root);
 
     run_every_probe(&root);
 
-    assert!(index_state(&root) == before, "a probe rewrote .git/index");
+    assert!(
+        !marker.exists(),
+        "fsmonitor, textconv and external diff case: a probe ran code configured by the repository: {:?}",
+        std::fs::read_to_string(&marker)
+    );
+    assert!(
+        !filter_marker.exists(),
+        "filter driver case: a probe ran a filter driver configured by the repository: {:?}",
+        std::fs::read_to_string(&filter_marker)
+    );
+    assert!(
+        index_state(&root) == before,
+        "stat-dirty index case: a probe rewrote .git/index"
+    );
+    assert!(
+        crate::workspace::worktree::is_clean(&root).is_ok(),
+        "filter driver case: a required filter that was neutralized must not fail the probe"
+    );
+
     let _ = fixture::output(&root, &["status", "--porcelain"]);
+    assert!(
+        marker.exists() && filter_marker.exists(),
+        "an unisolated git status runs the repository fsmonitor and filter, so this test can detect them"
+    );
     assert!(
         index_state(&root) != before,
         "an unisolated git status refreshes this index, so the test detects a rewrite"

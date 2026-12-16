@@ -102,7 +102,7 @@ impl DiffSyntax {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::theme::default_dark;
 
@@ -165,8 +165,7 @@ mod tests {
         assert_eq!(syn.color_for_capture("text"), None);
     }
 
-    #[test]
-    fn every_vendored_capture_has_an_explicit_palette_role() {
+    pub(crate) fn every_vendored_capture_has_an_explicit_palette_role() {
         let mut palette = default_dark().syntax;
         palette.comment = gpui::hsla(0.0 / 32.0, 0.5, 0.5, 1.0);
         palette.comment_doc = gpui::hsla(1.0 / 32.0, 0.5, 0.5, 1.0);

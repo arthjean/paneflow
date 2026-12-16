@@ -515,15 +515,16 @@ fn serve_the_conformance_fixture(cx: &mut gpui::TestAppContext) {
 
 #[test]
 fn every_app_conformance_case_passes_over_the_real_endpoint() {
-    let cases = cases();
+    let mut cases = cases();
+    cases.extend(registry_validation_cases());
+    cases.extend(debug_scroll_replay_cases());
     let mut failures = run_profile(Gates::Closed, &cases);
     failures.extend(run_profile(Gates::Open, &cases));
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }
 
-#[test]
-fn registry_validation_answers_over_the_real_endpoint() {
-    let cases: Vec<Case> = [
+fn registry_validation_cases() -> Vec<Case> {
+    [
         json!({
             "id": "extra_parameter_is_accepted",
             "method": "surface.read",
@@ -548,17 +549,19 @@ fn registry_validation_answers_over_the_real_endpoint() {
     ]
     .iter()
     .map(|raw| parse_case(raw).unwrap_or_else(|error| panic!("{error}")))
-    .collect();
-    let failures = run_profile(Gates::Closed, &cases);
-    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+    .collect()
+}
+
+#[cfg(not(debug_assertions))]
+fn debug_scroll_replay_cases() -> Vec<Case> {
+    Vec::new()
 }
 
 #[cfg(debug_assertions)]
-#[test]
-fn debug_scroll_replay_is_gated_bounded_and_names_an_unknown_surface() {
+fn debug_scroll_replay_cases() -> Vec<Case> {
     let notch = json!({"t_us": 0, "kind": "lines", "dx": 0.0, "dy": 3.0, "phase": "moved", "source": "wheel"});
     let too_long = json!([notch, {"t_us": 60_000_001u64, "kind": "lines", "dx": 0.0, "dy": 3.0, "phase": "moved", "source": "wheel"}]);
-    let cases: Vec<Case> = [
+    [
         json!({
             "id": "send_text_refusal_for_comparison",
             "method": "surface.send_text",
@@ -588,10 +591,7 @@ fn debug_scroll_replay_is_gated_bounded_and_names_an_unknown_surface() {
     ]
     .iter()
     .map(|raw| parse_case(raw).unwrap_or_else(|error| panic!("{error}")))
-    .collect();
-    let mut failures = run_profile(Gates::Closed, &cases);
-    failures.extend(run_profile(Gates::Open, &cases));
-    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+    .collect()
 }
 
 #[test]

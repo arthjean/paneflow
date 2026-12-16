@@ -90,6 +90,8 @@ mod tab_stops;
 mod telemetry;
 mod terminal;
 #[cfg(test)]
+mod test_cases;
+#[cfg(test)]
 mod test_server;
 #[cfg(test)]
 mod text_wrap_probe;

@@ -1166,6 +1166,15 @@ mod tests {
         assert!(!stats.unavailable);
         assert_eq!(counts(&stats), git_shortstat(root));
         assert_eq!(counts(&stats), (7, 8, 6));
+
+        std::fs::write(root.join("top.txt"), "u1\nu2\n").unwrap();
+        std::fs::write(root.join("sub").join("inner.txt"), "u3\n").unwrap();
+        let with_untracked = GitDiffStats::from_cwd(root.join("sub").to_str().unwrap());
+        assert_eq!(
+            counts(&with_untracked),
+            (9, 11, 6),
+            "a subfolder workspace counts the untracked files of the whole repository"
+        );
     }
 
     #[test]

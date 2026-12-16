@@ -296,7 +296,7 @@ pub(crate) fn resolve_runs<T: Copy>(runs: &mut Vec<(Range<usize>, T)>) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::theme::default_dark;
 
@@ -483,8 +483,7 @@ mod tests {
         assert_eq!(runs[0].0, 1..3);
     }
 
-    #[test]
-    fn malformed_and_empty_inputs_never_panic() {
+    pub(crate) fn malformed_and_empty_inputs_never_panic() {
         let syn = DiffSyntax::from_theme(&default_dark());
         let exts = [
             "go", "yaml", "yml", "css", "html", "c", "cpp", "java", "rb", "md", "zig", "zon",

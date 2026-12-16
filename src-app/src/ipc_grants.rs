@@ -297,41 +297,7 @@ mod tests {
     }
 
     #[test]
-    fn the_window_reads_the_grant_set_after_each_grant_changed_event() {
-        let home = tempfile::tempdir().unwrap();
-        let running = crate::test_server::TestServer::start(home.path());
-        let grants = WindowGrants::start(Some(home.path().to_path_buf()));
-        let worker = running.worker().worker();
-        let (_, change) = worker.pane_grants.create(
-            paneflow_serve::pane_grants::NewGrant {
-                holder: GrantHolder {
-                    session: "s-1".into(),
-                    generation: 1,
-                    workspace: None,
-                },
-                rights: vec![Right::Write],
-                scope: GrantScope::Workspace,
-                expires_at_ms: None,
-                delegated_from: None,
-                origin: GrantOrigin::Prompt,
-            },
-            paneflow_host::manifest::now_ms(),
-        );
-        let revision = change.revision;
-        worker.publish_grant_change(change);
-        let deadline = Instant::now() + Duration::from_secs(60);
-        while grants.mirror.held_revision() < revision {
-            assert!(
-                Instant::now() < deadline,
-                "the window never read revision {revision}"
-            );
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        running.stop();
-    }
-
-    #[test]
-    fn windows_beyond_the_worker_connection_cap_share_one_grant_follower_and_the_server_still_answers()
+    fn windows_beyond_the_worker_connection_cap_share_one_grant_follower_and_read_each_grant_change()
      {
         let home = tempfile::tempdir().unwrap();
         let running = crate::test_server::TestServer::start(home.path());
@@ -354,17 +320,50 @@ mod tests {
         );
         assert!(
             answered["revision"].is_u64(),
-            "the server answers another client: {answered}"
+            "connection cap case: the server answers another client: {answered}"
         );
         let unsynced = windows
             .iter()
             .filter(|window| window.mirror.held_revision() == 0)
             .count();
-        assert_eq!(unsynced, 0, "every window read the grant set");
         assert_eq!(
-            running.worker().worker().events.follower_count(),
+            unsynced, 0,
+            "connection cap case: every window read the grant set"
+        );
+
+        let worker = running.worker().worker();
+        let (_, change) = worker.pane_grants.create(
+            paneflow_serve::pane_grants::NewGrant {
+                holder: GrantHolder {
+                    session: "s-1".into(),
+                    generation: 1,
+                    workspace: None,
+                },
+                rights: vec![Right::Write],
+                scope: GrantScope::Workspace,
+                expires_at_ms: None,
+                delegated_from: None,
+                origin: GrantOrigin::Prompt,
+            },
+            paneflow_host::manifest::now_ms(),
+        );
+        let revision = change.revision;
+        worker.publish_grant_change(change);
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while windows
+            .iter()
+            .any(|window| window.mirror.held_revision() < revision)
+        {
+            assert!(
+                Instant::now() < deadline,
+                "grant changed case: a window never read revision {revision}"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(
+            worker.events.follower_count(),
             1,
-            "one follower serves every window of the process"
+            "connection cap case: one follower serves every window of the process"
         );
         running.stop();
     }

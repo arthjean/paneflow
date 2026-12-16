@@ -453,4 +453,4 @@ fn detect_renames(
 
 #[cfg(test)]
 #[path = "worktree_diff_tests.rs"]
-mod tests;
+pub(crate) mod tests;

@@ -4,7 +4,7 @@ use paneflow_scroll::evaluate::{Variant, evaluate};
 use paneflow_scroll::suite::{FRAME_RATES_HZ, frame_clocks};
 use paneflow_scroll::{
     DeltaKind, Expectation, Family, FrameClock, FrameRecord, Grid, InputRecord, NotchGlide,
-    NotchTuning, Phase, Platform, Replay, Scroller, Source, replay, score, suite,
+    NotchTuning, Phase, Platform, PreciseTuning, Replay, Scroller, Source, replay, score, suite,
 };
 
 const ROW: f64 = 17.0;
@@ -13,6 +13,7 @@ const SETTLE: f64 = 0.5;
 const ROOMY: f64 = 1_000_000.0;
 const SEEDS: u64 = 100;
 const REGRET_MEAN_BY_JITTER: [(f64, f64); 3] = [(0.0, 0.05), (0.25, 0.15), (0.5, 0.25)];
+const STROKE_REGRET_MEAN_MAX: f64 = 0.05;
 
 fn wayland(position: f64) -> Scroller {
     Scroller::new(Grid::rows(ROW, 1.0), Platform::LinuxWayland, position)
@@ -90,18 +91,19 @@ fn a_lone_notch_moves_on_the_first_frame_at_every_rate() {
 }
 
 #[test]
-fn notch_trains_stay_near_the_smoothest_path_at_every_jitter_level_across_seeds() {
+fn notch_trains_and_strokes_stay_near_the_smoothest_path_at_every_jitter_level_across_seeds() {
     let tuning = NotchTuning::default();
     let lag_bound_ms = (tuning.delay_max_us + 1_000_000.0 / 60.0) / 1_000.0;
-    let rows: Vec<_> = evaluate(&Variant::default(), 0..SEEDS)
-        .into_iter()
+    let evaluated = evaluate(&Variant::default(), 0..SEEDS);
+    let rows: Vec<_> = evaluated
+        .iter()
         .filter(|row| row.family == Family::NotchTrain.label())
         .collect();
-    assert_eq!(rows.len(), REGRET_MEAN_BY_JITTER.len());
+    assert_eq!(rows.len(), REGRET_MEAN_BY_JITTER.len(), "notch trains");
     for (jitter, regret_max) in REGRET_MEAN_BY_JITTER {
         let row = rows.iter().find(|row| row.jitter == jitter).unwrap();
-        assert!(row.regret_mean <= regret_max, "{row:?}");
-        assert!(row.lag_p95_worst_ms <= lag_bound_ms, "{row:?}");
+        assert!(row.regret_mean <= regret_max, "notch train {row:?}");
+        assert!(row.lag_p95_worst_ms <= lag_bound_ms, "notch train {row:?}");
         assert_eq!(
             (
                 row.backward_runs,
@@ -110,7 +112,29 @@ fn notch_trains_stay_near_the_smoothest_path_at_every_jitter_level_across_seeds(
                 row.conservation_runs
             ),
             (0, 0, 0, 0),
-            "{row:?}"
+            "notch train {row:?}"
+        );
+    }
+    let strokes: Vec<_> = evaluated
+        .iter()
+        .filter(|row| row.family == Family::Stroke.label())
+        .collect();
+    assert_eq!(strokes.len(), 3, "strokes");
+    for row in strokes {
+        assert!(row.regret_mean <= STROKE_REGRET_MEAN_MAX, "stroke {row:?}");
+        assert!(
+            row.lag_max_ms <= PreciseTuning::default().delay_max_us / 1_000.0,
+            "stroke {row:?}"
+        );
+        assert_eq!(
+            (
+                row.backward_runs,
+                row.off_quantum_runs,
+                row.unrested_runs,
+                row.conservation_runs
+            ),
+            (0, 0, 0, 0),
+            "stroke {row:?}"
         );
     }
 }

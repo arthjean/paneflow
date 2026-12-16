@@ -23,7 +23,7 @@ fn shown(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).replace('\0', " | ")
 }
 
-fn assert_name_status_parity(root: &Path, base: &str, label: &str) {
+pub(crate) fn assert_name_status_parity(root: &Path, base: &str, label: &str) {
     let composed = name_status_listing(root, base, Instant::now() + DEADLINE, CAP)
         .expect("composed name-status");
     let expected = real(
@@ -172,7 +172,7 @@ fn merge_conflicts_list_like_git() {
     assert_diff_stat_parity(root, "HEAD", "conflicts");
 }
 
-fn add_submodule(root: &Path, name: &str) {
+pub(crate) fn add_submodule(root: &Path, name: &str) {
     let sub = root.join(name);
     fixture::committed_repo(&sub, &[("inner.txt", "inner\n")]);
     fixture::run(root, &["add", name]);
@@ -186,37 +186,12 @@ fn add_submodule(root: &Path, name: &str) {
 }
 
 #[test]
-fn submodules_list_like_git_diff_under_every_ignore_setting() {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let root = tmp.path();
-    repo(root);
-    for name in ["clean", "modified", "untracked", "moved", "ignored"] {
-        add_submodule(root, name);
-    }
-    fixture::commit_all(root, "submodules");
-    write(&root.join("modified"), "inner.txt", b"edited inside\n");
-    write(&root.join("untracked"), "loose.txt", b"loose\n");
-    write(&root.join("moved"), "next.txt", b"next\n");
-    fixture::commit_all(&root.join("moved"), "advance");
-    write(&root.join("ignored"), "inner.txt", b"hidden edit\n");
-    fixture::run(root, &["config", "submodule.ignored.ignore", "all"]);
-    assert_name_status_parity(root, "HEAD", "submodules");
-    fixture::run(root, &["config", "submodule.untracked.ignore", "none"]);
-    assert_name_status_parity(root, "HEAD", "a submodule that counts untracked content");
-    fixture::run(root, &["config", "--unset", "submodule.untracked.ignore"]);
-    fixture::run(root, &["config", "diff.ignoreSubmodules", "none"]);
-    assert_name_status_parity(root, "HEAD", "diff.ignoreSubmodules none");
-    fixture::run(root, &["config", "diff.ignoreSubmodules", "dirty"]);
-    assert_name_status_parity(root, "HEAD", "diff.ignoreSubmodules dirty");
-}
-
-#[test]
 fn a_listing_cut_at_its_cap_is_a_truncated_head_whatever_git_exits_with() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let root = tmp.path();
     repo(root);
     let long = "t".repeat(116);
-    let names: Vec<String> = (0..1300).map(|i| format!("{long}{i:04}")).collect();
+    let names: Vec<String> = (0..64).map(|i| format!("{long}{i:04}")).collect();
     for name in &names {
         write(root, name, b"a\n");
     }

@@ -234,7 +234,6 @@ fn assert_oracle(text: &str, ext: &str) {
     }
 }
 
-#[test]
 fn every_grammar_and_the_diff_entry_point_match_the_independent_byte_oracle() {
     for (name, text) in CORPUS {
         assert_oracle(text, name.rsplit('.').next().unwrap());
@@ -279,7 +278,6 @@ fn ten_thousand_overlap_inputs_match_the_independent_stack() {
     }
 }
 
-#[test]
 fn extension_aliases_select_the_intended_query() {
     for group in [
         vec!["jsonc"],
@@ -305,7 +303,6 @@ fn extension_aliases_select_the_intended_query() {
     ));
 }
 
-#[test]
 fn stock_queries_report_every_same_node_priority_change() {
     let syntax = DiffSyntax::from_theme(&default_dark());
     let mut report = Vec::new();
@@ -449,7 +446,6 @@ fn rust_tokens_keep_the_zed_classes_and_neutral_lifetimes() {
     assert_eq!(syntax.color_for_capture("lifetime"), None);
 }
 
-#[test]
 fn token_expectations_cover_every_vendored_language() {
     let cases: &[(&str, &[(&str, &str)])] = &[
         (
@@ -694,4 +690,26 @@ fn zon_manifests_keep_their_token_classes() {
             .any(|(span, class)| *class == "property" && &ZON_SAMPLE[span.clone()] == "name")
     );
     assert_oracle(ZON_SAMPLE, "zon");
+}
+
+#[test]
+fn every_query_compiles_once_for_the_parity_cases() {
+    crate::test_cases::run_cases(&[
+        (
+            "every_grammar_and_the_diff_entry_point_match_the_independent_byte_oracle",
+            every_grammar_and_the_diff_entry_point_match_the_independent_byte_oracle,
+        ),
+        (
+            "extension_aliases_select_the_intended_query",
+            extension_aliases_select_the_intended_query,
+        ),
+        (
+            "stock_queries_report_every_same_node_priority_change",
+            stock_queries_report_every_same_node_priority_change,
+        ),
+        (
+            "token_expectations_cover_every_vendored_language",
+            token_expectations_cover_every_vendored_language,
+        ),
+    ]);
 }

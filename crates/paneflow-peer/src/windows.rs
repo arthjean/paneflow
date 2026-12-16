@@ -944,7 +944,8 @@ mod tests {
     }
 
     #[test]
-    fn a_child_that_left_every_job_is_found_through_its_parents_in_the_pane_of_its_shell() {
+    fn a_child_that_left_every_job_or_joined_its_own_is_found_through_its_parents_and_a_stranger_never_is()
+     {
         let (shell, shell_process) = outside_every_job();
         let shell_started = crate::process_start_time(shell).unwrap();
         let job = Arc::new(job_allowing_breakaway(&shell_process));
@@ -955,41 +956,47 @@ mod tests {
             classify(
                 child,
                 child_started,
-                &[leader(shell, shell_started, Some(job))]
+                &[leader(shell, shell_started, Some(Arc::clone(&job)))]
             ),
-            pane()
+            pane(),
+            "a child that left every job is a process of its shell's pane"
         );
-    }
 
-    #[test]
-    fn a_child_in_a_job_of_its_own_is_found_through_its_parents_and_a_stranger_never_is() {
-        let (shell, shell_process) = outside_every_job();
-        let shell_started = crate::process_start_time(shell).unwrap();
-        let job = Arc::new(job_allowing_breakaway(&shell_process));
-        let (rejobbed, rejobbed_process) = broken_away_child_of(&shell_process);
-        let rejobbed_started = crate::process_start_time(rejobbed).unwrap();
-        let _own_job = job_allowing_breakaway(&rejobbed_process);
-        assert!(in_any_job(rejobbed_process.0.as_raw_handle()).unwrap());
-        assert!(!job.holds(rejobbed_process.0.as_raw_handle()).unwrap());
+        let _own_job = job_allowing_breakaway(&child_process);
+        assert!(in_any_job(child_process.0.as_raw_handle()).unwrap());
+        assert!(!job.holds(child_process.0.as_raw_handle()).unwrap());
         assert_eq!(
             classify(
-                rejobbed,
-                rejobbed_started,
+                child,
+                child_started,
                 &[leader(shell, shell_started, Some(Arc::clone(&job)))]
             ),
             pane(),
             "a program that puts itself in a job of its own, as Bun does, is still a process of its shell's pane"
         );
-        let (stranger, stranger_process) = outside_every_job();
-        let stranger_started = crate::process_start_time(stranger).unwrap();
+
+        let stranger = {
+            use std::os::windows::process::CommandExt;
+            Command::new("ping.exe")
+                .args(["-n", "60", "127.0.0.1"])
+                .creation_flags(CREATE_NO_WINDOW)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .spawn()
+                .unwrap()
+        };
+        let stranger_pid = stranger.id();
+        let stranger_process = Terminated(OwnedHandle::from(stranger));
+        let stranger_started = crate::process_start_time(stranger_pid).unwrap();
         let _stranger_job = job_allowing_breakaway(&stranger_process);
         assert_eq!(
             classify(
-                stranger,
+                stranger_pid,
                 stranger_started,
                 &[leader(shell, shell_started, Some(job))]
             ),
-            Membership::NotInPane
+            Membership::NotInPane,
+            "a stranger in a job of its own is never in the pane"
         );
     }
 }

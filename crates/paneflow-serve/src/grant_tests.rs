@@ -16,7 +16,7 @@ const CLOSED: &str = r#"{"ipc": {"scripting": false, "orchestration": false}}"#;
 
 fn open(home: &Path, config: &str) -> crate::worker::RunningWorker {
     std::fs::write(home.join("paneflow.json"), config).unwrap();
-    crate::open(home).unwrap()
+    crate::worker::open_with_build_id(home, "test-build".to_string(), Default::default()).unwrap()
 }
 
 struct Accepting;

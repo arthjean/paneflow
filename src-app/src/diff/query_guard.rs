@@ -67,7 +67,6 @@ fn shipped_queries() -> Vec<(&'static str, &'static Grammar)> {
     queries
 }
 
-#[test]
 fn the_extension_scan_sees_every_registered_grammar() {
     let extensions = registered_extensions();
     for ext in ["rs", "cjs", "hxx", "rb", "zig", "zon"] {
@@ -81,7 +80,6 @@ fn the_extension_scan_sees_every_registered_grammar() {
     assert_eq!(shipped_queries().len(), 20);
 }
 
-#[test]
 fn no_shipped_query_carries_a_predicate_the_runtime_ignores() {
     let mut found = Vec::new();
     for (name, grammar) in shipped_queries() {
@@ -112,6 +110,28 @@ fn no_shipped_query_carries_a_predicate_the_runtime_ignores() {
         .filter(|entry| !found.contains(entry))
         .collect();
     assert!(stale.is_empty(), "accepted but absent: {stale:?}");
+}
+
+#[test]
+fn every_shipped_query_compiles_once_for_the_query_cases() {
+    crate::test_cases::run_cases(&[
+        (
+            "the_extension_scan_sees_every_registered_grammar",
+            the_extension_scan_sees_every_registered_grammar,
+        ),
+        (
+            "no_shipped_query_carries_a_predicate_the_runtime_ignores",
+            no_shipped_query_carries_a_predicate_the_runtime_ignores,
+        ),
+        (
+            "every_vendored_capture_has_an_explicit_palette_role",
+            super::syntax::tests::every_vendored_capture_has_an_explicit_palette_role,
+        ),
+        (
+            "malformed_and_empty_inputs_never_panic",
+            super::highlighter::tests::malformed_and_empty_inputs_never_panic,
+        ),
+    ]);
 }
 
 #[test]

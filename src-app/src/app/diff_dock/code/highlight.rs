@@ -1265,13 +1265,33 @@ mod tests {
     }
 
     #[test]
+    fn every_grammar_holds_parity_through_edits_deferred_parses_and_layers() {
+        crate::test_cases::run_cases(&[
+            (
+                "parity_matches_the_diff_highlighter_on_every_grammar",
+                parity_matches_the_diff_highlighter_on_every_grammar,
+            ),
+            (
+                "parity_holds_after_an_incremental_edit_on_every_grammar",
+                parity_holds_after_an_incremental_edit_on_every_grammar,
+            ),
+            (
+                "a_deferred_parse_holds_parity_on_every_grammar",
+                a_deferred_parse_holds_parity_on_every_grammar,
+            ),
+            (
+                "a_fresh_layer_2_row_shows_only_layer_2_outside_nested_code",
+                a_fresh_layer_2_row_shows_only_layer_2_outside_nested_code,
+            ),
+        ]);
+    }
+
     fn parity_matches_the_diff_highlighter_on_every_grammar() {
         for (name, text) in corpus() {
             assert_parity(name, text);
         }
     }
 
-    #[test]
     fn parity_holds_after_an_incremental_edit_on_every_grammar() {
         for (name, text) in corpus() {
             let mut d = doc(name, text);
@@ -1687,7 +1707,6 @@ mod tests {
         );
     }
 
-    #[test]
     fn a_deferred_parse_holds_parity_on_every_grammar() {
         for (name, text) in corpus() {
             let mut d = doc(name, text);
@@ -2096,7 +2115,6 @@ mod tests {
         assert!(painted_rows(&h, 0..d.line_count()) > 500);
     }
 
-    #[test]
     fn a_fresh_layer_2_row_shows_only_layer_2_outside_nested_code() {
         let mut nested = 0;
         for (name, text) in corpus() {

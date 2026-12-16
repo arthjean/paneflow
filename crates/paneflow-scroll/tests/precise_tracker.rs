@@ -1,6 +1,5 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use paneflow_scroll::evaluate::{Variant, evaluate};
 use paneflow_scroll::suite::{FRAME_RATES_HZ, STROKE_VELOCITY_PX_S};
 use paneflow_scroll::{
     Expectation, Family, FrameClock, FrameRecord, Grid, InputKind, Phase, Platform, PreciseTracker,
@@ -11,8 +10,6 @@ const ROW: f64 = 17.0;
 const ROOMY: f64 = 1_000_000.0;
 const SETTLE: f64 = 0.5;
 const SETTLE_TAU_US: f64 = 60_000.0;
-const SEEDS: u64 = 100;
-const REGRET_MEAN_MAX: f64 = 0.05;
 
 fn windows() -> Scroller {
     Scroller::new(Grid::rows(ROW, 1.0), Platform::Windows, 0.0)
@@ -62,32 +59,6 @@ fn every_stroke_moves_on_the_first_frame_and_waits_at_most_the_delay_bound() {
             let lag = verdict.lag_max_us.unwrap();
             assert!(lag <= bound_us, "{} at {hz} Hz: lag {lag} us", trace.name);
         }
-    }
-}
-
-#[test]
-fn strokes_stay_near_the_smoothest_path_at_every_jitter_level_across_seeds() {
-    let rows: Vec<_> = evaluate(&Variant::default(), 0..SEEDS)
-        .into_iter()
-        .filter(|row| row.family == Family::Stroke.label())
-        .collect();
-    assert_eq!(rows.len(), 3);
-    for row in rows {
-        assert!(row.regret_mean <= REGRET_MEAN_MAX, "{row:?}");
-        assert!(
-            row.lag_max_ms <= PreciseTuning::default().delay_max_us / 1_000.0,
-            "{row:?}"
-        );
-        assert_eq!(
-            (
-                row.backward_runs,
-                row.off_quantum_runs,
-                row.unrested_runs,
-                row.conservation_runs
-            ),
-            (0, 0, 0, 0),
-            "{row:?}"
-        );
     }
 }
 
