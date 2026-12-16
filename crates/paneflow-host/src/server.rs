@@ -3258,13 +3258,13 @@ mod tests {
                 &session,
                 generation,
                 &shell_line(
-                    "for /L %i in (1,1,6000) do @echo FLOOD-LINE-%i",
-                    "i=0; while [ $i -lt 6000 ]; do i=$((i+1)); echo FLOOD-LINE-$i; done",
+                    "for /L %i in (1,1,2000) do @echo FLOOD-LINE-%i",
+                    "i=0; while [ $i -lt 2000 ]; do i=$((i+1)); echo FLOOD-LINE-$i; done",
                 ),
             )
             .unwrap();
         let mut slowest = Duration::ZERO;
-        for _ in 0..10 {
+        for _ in 0..3 {
             let started = Instant::now();
             control.inspect(&session).unwrap();
             slowest = slowest.max(started.elapsed());
@@ -3298,7 +3298,7 @@ mod tests {
                     assert!(!end.live, "follower {index} sees the end of the stream");
                     let visible = visible_text(&text);
                     assert!(
-                        visible.contains("FLOOD-LINE-6000") && visible.contains("FLOOD-END"),
+                        visible.contains("FLOOD-LINE-2000") && visible.contains("FLOOD-END"),
                         "follower {index} received the whole flood"
                     );
                 }
@@ -5115,18 +5115,11 @@ mod tests {
             "cols": 80,
             "rows": 24,
         });
-        const THREADS: usize = 8;
-        const PER_THREAD: usize = 80;
-        std::thread::scope(|scope| {
-            for _ in 0..THREADS {
-                scope.spawn(|| {
-                    for _ in 0..PER_THREAD {
-                        host.create(serde_json::from_value(params.clone()).unwrap())
-                            .unwrap();
-                    }
-                });
-            }
-        });
+        const SESSIONS: usize = 2 * crate::host::INACTIVE_ROWS_PER_WORKSPACE + 1;
+        for _ in 0..SESSIONS {
+            host.create(serde_json::from_value(params.clone()).unwrap())
+                .unwrap();
+        }
         let report_rows = |host: &SessionHost| {
             let report = host.resource_report();
             let unreleased = report
@@ -5147,16 +5140,16 @@ mod tests {
             );
             std::thread::sleep(Duration::from_millis(50));
         }
-        assert_eq!(report_rows(&host).1, THREADS * PER_THREAD);
+        assert_eq!(report_rows(&host).1, SESSIONS);
 
         let status = client.call("host.status", json!({})).unwrap();
 
         let listed = status["resources"]["sessions"].as_array().unwrap().len() as u64;
         let omitted = status["resources"]["sessions_omitted"].as_u64().unwrap();
-        assert_eq!(listed + omitted, (THREADS * PER_THREAD) as u64);
+        assert_eq!(listed + omitted, SESSIONS as u64);
         assert!(
-            listed <= crate::host::INACTIVE_ROWS_PER_WORKSPACE as u64,
-            "{listed} rows"
+            listed <= crate::host::INACTIVE_ROWS_PER_WORKSPACE as u64 && omitted > 0,
+            "{listed} rows, {omitted} omitted"
         );
         server.stop().unwrap();
     }

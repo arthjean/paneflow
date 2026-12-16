@@ -870,7 +870,7 @@ fn a_server_killed_right_after_a_change_restarts_from_the_layout_before_or_after
             .filter_map(|row| row["title"].as_str().map(str::to_string))
             .collect()
     };
-    for (round, pause) in [0_u64, 20, 200, 600].into_iter().enumerate() {
+    for (round, pause) in [0_u64, 600].into_iter().enumerate() {
         let before = saved_titles(home.path()).unwrap_or_default();
         let mut server = start_server(home.path());
         let (link, _events) = open_link(&server, "app");

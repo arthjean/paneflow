@@ -29,7 +29,7 @@ pub(super) const HOOK_BURST: Scenario = Scenario {
 pub(super) const HOST_STATUS_FANOUT: Scenario = Scenario {
     id: "host_status_fanout",
     description: "host.status over 64 silent sessions whose runtimes stall for 3 s, so every memory read runs into the shared 500 ms deadline",
-    reproduce: "cargo test --profile gates --locked -p paneflow-host --lib host::tests::host_status_bounds_the_memory_reads_of_sixty_four_silent_sessions -- --exact --nocapture",
+    reproduce: "PANEFLOW_GATE_HOST_STATUS_SESSIONS=64 cargo test --profile gates --locked -p paneflow-host --lib host::tests::host_status_bounds_the_memory_reads_of_sixty_four_silent_sessions -- --exact --nocapture",
 };
 
 pub(super) const WORKER_STOP: Scenario = Scenario {

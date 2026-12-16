@@ -635,8 +635,7 @@ fn lines_until_the_first_page_is_pruned() -> usize {
     unreachable!("a zero line scrollback limit never pruned a page")
 }
 
-fn clear_with_the_cursor_on_the_pruned_page(clear: &[u8], at_prompt: bool) {
-    let boundary = lines_until_the_first_page_is_pruned();
+fn clear_with_the_cursor_on_the_pruned_page(clear: &[u8], at_prompt: bool, boundary: usize) {
     let prompt: &[u8] = if at_prompt { b"\x1b]133;A\x1b\\" } else { b"" };
     for lines in boundary.saturating_sub(16)..=boundary + 16 {
         let mut terminal = terminal_with_history(10, 3, 0);
@@ -662,15 +661,17 @@ fn clear_with_the_cursor_on_the_pruned_page(clear: &[u8], at_prompt: bool) {
     }
 }
 
-fn clear_ten_thousand_times(clear: &[u8], at_prompt: bool) {
+fn clear_past_two_page_boundaries(clear: &[u8], at_prompt: bool, boundary: usize) {
     let mut terminal = terminal_with_history(10, 3, 0);
     let prompt: &[u8] = if at_prompt { b"\x1b]133;A\x1b\\" } else { b"" };
-    for iteration in 0..10_000u16 {
-        let color = 16 + iteration % 96;
+    let mut pruned = false;
+    let mut history = 0;
+    for iteration in 0..2 * boundary {
+        let color = 16 + (iteration % 96) as u16;
         feed(&mut terminal, b"\x1b[H");
         feed(
             &mut terminal,
-            cursor_style_and_link(color, iteration % 8).as_bytes(),
+            cursor_style_and_link(color, (iteration % 8) as u16).as_bytes(),
         );
         feed(&mut terminal, clear);
         feed(&mut terminal, prompt);
@@ -684,24 +685,36 @@ fn clear_ten_thousand_times(clear: &[u8], at_prompt: bool) {
         );
         feed(&mut terminal, PLAIN);
         let _ = terminal.drain_events();
+        let now = terminal
+            .snapshot()
+            .map(|content| content.history_size)
+            .unwrap_or_default();
+        pruned |= now < history;
+        history = now;
     }
-    let history = terminal.snapshot().map(|content| content.history_size);
     assert!(
-        history.as_ref().is_ok_and(|rows| *rows > 0),
-        "every clear must scroll the screen into history, got {history:?}"
+        history > 0,
+        "every clear must scroll the screen into history"
+    );
+    assert!(
+        pruned,
+        "{} clears must prune at least one history page",
+        2 * boundary
     );
 }
 
 #[test]
 fn upstream_e257bb45e_a_scroll_clear_prune_keeps_the_cursor_style_and_link() {
-    clear_with_the_cursor_on_the_pruned_page(b"\x1b[22J", false);
-    clear_ten_thousand_times(b"\x1b[22J", false);
+    let boundary = lines_until_the_first_page_is_pruned();
+    clear_with_the_cursor_on_the_pruned_page(b"\x1b[22J", false, boundary);
+    clear_past_two_page_boundaries(b"\x1b[22J", false, boundary);
 }
 
 #[test]
 fn upstream_e257bb45e_an_erase_display_at_a_prompt_prune_keeps_the_cursor_style_and_link() {
-    clear_with_the_cursor_on_the_pruned_page(b"\x1b[2J", true);
-    clear_ten_thousand_times(b"\x1b[2J", true);
+    let boundary = lines_until_the_first_page_is_pruned();
+    clear_with_the_cursor_on_the_pruned_page(b"\x1b[2J", true, boundary);
+    clear_past_two_page_boundaries(b"\x1b[2J", true, boundary);
 }
 
 #[test]

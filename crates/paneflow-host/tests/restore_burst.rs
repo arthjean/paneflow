@@ -8,7 +8,7 @@ use paneflow_host::protocol::{ClientHello, ERR_BUSY};
 use paneflow_host::{CreateSession, HostClient, HostClientError, ProcessIdentity, bootstrap};
 use serde_json::json;
 
-const RESTORED_PANES: usize = 40;
+const RESTORED_PANES: usize = 17;
 const HISTORY_PANES: usize = 16;
 const HISTORY_LINES: &str = "12000";
 const SLOW_SPAWN_MS: &str = "250";

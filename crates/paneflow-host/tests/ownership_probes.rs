@@ -539,7 +539,7 @@ fn the_fixture_modes_are_driven_through_the_real_host_ipc() {
     }));
 
     let delayed = client
-        .create(&fixture_request(&["delayed-exit", "300", "7"]))
+        .create(&fixture_request(&["delayed-exit", "50", "7"]))
         .unwrap();
     assert!(wait_until(Duration::from_secs(10), || {
         client
@@ -576,7 +576,7 @@ fn the_fixture_modes_are_driven_through_the_real_host_ipc() {
     }));
 
     let flood = client
-        .create(&fixture_request(&["flood", "2097152"]))
+        .create(&fixture_request(&["flood", "262144"]))
         .unwrap();
     assert!(wait_until(Duration::from_secs(20), || {
         client

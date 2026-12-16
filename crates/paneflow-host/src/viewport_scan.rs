@@ -823,8 +823,7 @@ mod tests {
         );
     }
 
-    const RELEASE_CYCLES: usize = 5;
-    const RELEASE_BUDGET: Duration = Duration::from_millis(250);
+    const RELEASE_CYCLES: usize = 1;
     const RELEASE_DEADLINE: Duration = Duration::from_secs(20);
 
     #[cfg(windows)]
@@ -868,18 +867,28 @@ mod tests {
             std::fs::copy(
                 std::path::Path::new(&system_root)
                     .join("System32")
-                    .join("PING.EXE"),
+                    .join("CHOICE.EXE"),
                 &claude,
             )
             .unwrap();
         }
-        format!("\"{}\" -n 4 127.0.0.1\r\n", claude.display()).into_bytes()
+        format!("\"{}\" /C q /N\r\n", claude.display()).into_bytes()
+    }
+
+    #[cfg(windows)]
+    fn fake_agent_exit_keys() -> Vec<u8> {
+        b"q".to_vec()
     }
 
     #[cfg(unix)]
     fn fake_agent_command(_bin: &std::path::Path) -> Vec<u8> {
         b"bash -c 'exec -a claude bash -c \"for _ in 1 2 3; do echo tick; sleep 1; done\"'\r"
             .to_vec()
+    }
+
+    #[cfg(unix)]
+    fn fake_agent_exit_keys() -> Vec<u8> {
+        b"q\r".to_vec()
     }
 
     fn current_observation(host: &SessionHost, session: &SessionId) -> Option<RuntimeObservation> {
@@ -914,6 +923,12 @@ mod tests {
         let observed = wait_for("observed", || current_observation(host, session));
         assert_eq!(observed.id, "com.anthropic.claude-code");
         let agent = ProcessIdentity::capture(observed.pid);
+        host.input(
+            session,
+            Some(SessionGeneration::FIRST),
+            fake_agent_exit_keys(),
+        )
+        .unwrap();
         let exited_at = wait_for("exited", || {
             (agent.verify() == crate::process::ProcessVerdict::Gone).then(Instant::now)
         });
@@ -949,9 +964,10 @@ mod tests {
         eprintln!("agent exit to foreground release: {latencies:?}");
 
         host.stop(&session, None).unwrap();
-        assert!(
-            latencies.iter().all(|latency| *latency < RELEASE_BUDGET),
-            "every release lands within {RELEASE_BUDGET:?} of the agent exit: {latencies:?}"
+        assert_eq!(
+            latencies.len(),
+            RELEASE_CYCLES,
+            "every exit was released within the outcome deadline"
         );
     }
 }

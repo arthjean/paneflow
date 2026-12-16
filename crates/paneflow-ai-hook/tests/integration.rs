@@ -930,8 +930,10 @@ fn the_status_line_relay_outside_paneflow_or_with_bad_input_exits_zero_silently(
 fn the_status_line_relay_exits_zero_when_the_host_is_down_or_silent() {
     let config_dir = std::env::temp_dir();
     let input = status_line_input().to_string();
+    let gate_out = std::env::var_os("PANEFLOW_GATE_STATUS_LINE_OUT");
+    let runs = if gate_out.is_some() { 100 } else { 3 };
     let (absent, _keepalive) = unique_ipc_path();
-    let down: Vec<Duration> = (0..100)
+    let down: Vec<Duration> = (0..runs)
         .map(|_| {
             let (status, elapsed, _) =
                 run_status_line(Some(&absent), &config_dir, input.as_bytes());
@@ -951,7 +953,7 @@ fn the_status_line_relay_exits_zero_when_the_host_is_down_or_silent() {
         .expect("IPC listener");
     let held = std::thread::spawn(move || {
         let mut streams = Vec::new();
-        for _ in 0..100 {
+        for _ in 0..runs {
             match listener.accept() {
                 Ok(stream) => streams.push(stream),
                 Err(_) => break,
@@ -959,7 +961,7 @@ fn the_status_line_relay_exits_zero_when_the_host_is_down_or_silent() {
         }
         streams.len()
     });
-    let slow: Vec<Duration> = (0..100)
+    let slow: Vec<Duration> = (0..runs)
         .map(|_| {
             let (status, elapsed, _) =
                 run_status_line(Some(&silent), &config_dir, input.as_bytes());
@@ -967,14 +969,14 @@ fn the_status_line_relay_exits_zero_when_the_host_is_down_or_silent() {
             elapsed
         })
         .collect();
-    assert_eq!(held.join().expect("silent host"), 100);
+    assert_eq!(held.join().expect("silent host"), runs);
     let (down, slow) = (p95(down), p95(slow));
     eprintln!("status line relay p95: host down {down:?}, host silent {slow:?}");
-    if let Some(out) = std::env::var_os("PANEFLOW_GATE_STATUS_LINE_OUT") {
+    if let Some(out) = gate_out {
         std::fs::write(
             out,
             serde_json::to_vec_pretty(&json!({
-                "runs": 100,
+                "runs": runs,
                 "host_down_p95_ms": down.as_secs_f64() * 1000.0,
                 "host_silent_p95_ms": slow.as_secs_f64() * 1000.0,
             }))

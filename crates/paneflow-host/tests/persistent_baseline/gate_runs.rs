@@ -694,18 +694,24 @@ pub(super) fn hook_burst(inputs: &Path, values: &mut Values) -> Value {
     }
 }
 
+const HOST_STATUS_SESSIONS: u64 = 64;
+
 pub(super) fn host_status(inputs: &Path, values: &mut Values) -> Value {
     let name = "host.status.silent_sessions_ms";
     let path = inputs.join("host-status.json");
     match read_json(&path) {
         Ok(document) => {
-            values.insert(
-                name.to_string(),
-                document["elapsed_ms"].as_f64().map_or_else(
+            let measurement = match document["sessions"].as_u64() {
+                Some(HOST_STATUS_SESSIONS) => document["elapsed_ms"].as_f64().map_or_else(
                     || Measurement::Missing(format!("{} carries no elapsed_ms", path.display())),
                     Measurement::Value,
                 ),
-            );
+                sessions => Measurement::Missing(format!(
+                    "{} measured {sessions:?} sessions, the gate needs {HOST_STATUS_SESSIONS}",
+                    path.display()
+                )),
+            };
+            values.insert(name.to_string(), measurement);
             document
         }
         Err(error) => {
@@ -1215,6 +1221,31 @@ mod tests {
             ),
             "{report}"
         );
+    }
+
+    #[test]
+    fn a_host_status_run_over_fewer_sessions_than_the_gate_needs_is_missing() {
+        let inputs = tempfile::tempdir().unwrap();
+        let write = |sessions: u64| {
+            std::fs::write(
+                inputs.path().join("host-status.json"),
+                serde_json::to_vec(&json!({"sessions": sessions, "elapsed_ms": 12.0})).unwrap(),
+            )
+            .unwrap();
+        };
+        write(8);
+        let mut values = Values::new();
+        host_status(inputs.path(), &mut values);
+        assert!(matches!(
+            &values["host.status.silent_sessions_ms"],
+            Measurement::Missing(reason) if reason.contains("the gate needs 64")
+        ));
+        write(HOST_STATUS_SESSIONS);
+        host_status(inputs.path(), &mut values);
+        assert!(matches!(
+            values["host.status.silent_sessions_ms"],
+            Measurement::Value(elapsed) if elapsed == 12.0
+        ));
     }
 
     #[test]

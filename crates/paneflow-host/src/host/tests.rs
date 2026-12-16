@@ -3127,7 +3127,11 @@ fn host_status_lists_sessions_without_a_runtime_and_says_why() {
 fn host_status_bounds_the_memory_reads_of_sixty_four_silent_sessions() {
     let home = tempfile::tempdir().unwrap();
     let host = SessionHost::open(home.path(), Path::new("memory-fanout")).unwrap();
-    let sessions: Vec<SessionId> = (0..64)
+    let count: usize = std::env::var("PANEFLOW_GATE_HOST_STATUS_SESSIONS")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(8);
+    let sessions: Vec<SessionId> = (0..count)
         .map(|_| host.create(shell_request(80, 24)).unwrap().manifest.session)
         .collect();
     let runtimes: Vec<_> = sessions
@@ -3149,7 +3153,7 @@ fn host_status_bounds_the_memory_reads_of_sixty_four_silent_sessions() {
     let started = Instant::now();
     let report = host.resource_report();
     let elapsed = started.elapsed();
-    eprintln!("host.status: 64 silent sessions answered in {elapsed:?}");
+    eprintln!("host.status: {count} silent sessions answered in {elapsed:?}");
     if let Some(out) = std::env::var_os("PANEFLOW_GATE_HOST_STATUS_OUT") {
         std::fs::write(
             out,
@@ -3165,7 +3169,7 @@ fn host_status_bounds_the_memory_reads_of_sixty_four_silent_sessions() {
 
     assert!(
         elapsed < crate::runtime::MEMORY_USAGE_BUDGET + Duration::from_secs(1),
-        "host.status took {elapsed:?} for 64 silent sessions: one shared deadline bounds the memory reads"
+        "host.status took {elapsed:?} for {count} silent sessions: one shared deadline bounds the memory reads"
     );
     for session in &sessions {
         let entry = report

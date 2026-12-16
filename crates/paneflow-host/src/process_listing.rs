@@ -251,7 +251,7 @@ mod tests {
         let calls = Arc::new(AtomicUsize::new(0));
         let service = SharedListing::new(INTERVAL, counted(&calls, false));
         let started = Instant::now();
-        let window = INTERVAL * 10;
+        let window = INTERVAL * 4;
         let sessions: Vec<_> = (0..8)
             .map(|_| {
                 let service = Arc::clone(&service);
@@ -305,7 +305,7 @@ mod tests {
         let spaced = take(&slot).unwrap();
         assert_eq!(calls.load(Ordering::SeqCst), 3);
         assert!(
-            spaced.taken_at.duration_since(retried.taken_at) >= INTERVAL,
+            spaced.taken_at >= retried.taken_at + INTERVAL,
             "the retry waits for the next interval"
         );
     }

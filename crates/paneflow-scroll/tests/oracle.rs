@@ -38,9 +38,15 @@ fn projected_descent(lower: &[f64], upper: &[f64], start: f64, end: f64) -> Vec<
     path[0] = start;
     path[count - 1] = end;
     for _ in 0..200_000 {
+        let mut largest_move: f64 = 0.0;
         for index in 1..count - 1 {
             let wanted = (path[index - 1] + path[index + 1]) / 2.0;
-            path[index] = wanted.clamp(lower[index], upper[index]);
+            let next = wanted.clamp(lower[index], upper[index]);
+            largest_move = largest_move.max((next - path[index]).abs());
+            path[index] = next;
+        }
+        if largest_move < 1e-12 {
+            break;
         }
     }
     path

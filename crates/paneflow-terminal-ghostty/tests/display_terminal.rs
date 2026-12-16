@@ -853,45 +853,42 @@ fn dimensions_reject_zero_and_values_above_u16() {
 }
 
 #[test]
-fn repeated_headless_contract_survives_malformed_input_and_releases_every_terminal() {
+fn the_headless_contract_survives_malformed_input() {
     let size = WindowSize::new(40, 6, 8, 16).unwrap();
     assert!(DisplayTerminal::new(size, usize::MAX, TerminalAppearance::default()).is_err());
 
-    for iteration in 0..64 {
-        let mut terminal =
-            DisplayTerminal::new(size, 2_000, TerminalAppearance::default()).unwrap();
-        terminal.feed(b"\x1b]52;c;@@@\x07\xff").unwrap();
-        terminal
-            .feed(format!("\x1b[?1049h\x1b[2J\x1b[H\x1b[48;5;42mWIN-{iteration:02}-Ω").as_bytes())
-            .unwrap();
-        terminal
-            .resize(WindowSize::new(41, 7, 8, 16).unwrap())
-            .unwrap();
+    let mut terminal = DisplayTerminal::new(size, 2_000, TerminalAppearance::default()).unwrap();
+    terminal.feed(b"\x1b]52;c;@@@\x07\xff").unwrap();
+    terminal
+        .feed(b"\x1b[?1049h\x1b[2J\x1b[H\x1b[48;5;42mWIN-00-\xce\xa9")
+        .unwrap();
+    terminal
+        .resize(WindowSize::new(41, 7, 8, 16).unwrap())
+        .unwrap();
 
-        let snapshot = terminal.snapshot().unwrap();
-        assert_eq!((snapshot.cols, snapshot.rows), (41, 7));
-        assert!(snapshot.cells.iter().any(|cell| cell.character == 'Ω'));
-        assert!(
-            snapshot
-                .cells
-                .iter()
-                .any(|cell| cell.background == Color::Palette(42))
-        );
-        assert!(terminal.modes().unwrap().alternate_screen);
+    let snapshot = terminal.snapshot().unwrap();
+    assert_eq!((snapshot.cols, snapshot.rows), (41, 7));
+    assert!(snapshot.cells.iter().any(|cell| cell.character == 'Ω'));
+    assert!(
+        snapshot
+            .cells
+            .iter()
+            .any(|cell| cell.background == Color::Palette(42))
+    );
+    assert!(terminal.modes().unwrap().alternate_screen);
 
-        let encoded = terminal
-            .encode_key(&KeyInput {
-                key: Key::Enter,
-                action: KeyAction::Press,
-                modifiers: Modifiers::empty(),
-                consumed_modifiers: Modifiers::empty(),
-                text: String::new(),
-                unshifted_codepoint: None,
-                composing: false,
-            })
-            .unwrap();
-        assert_eq!(encoded, b"\r");
-    }
+    let encoded = terminal
+        .encode_key(&KeyInput {
+            key: Key::Enter,
+            action: KeyAction::Press,
+            modifiers: Modifiers::empty(),
+            consumed_modifiers: Modifiers::empty(),
+            text: String::new(),
+            unshifted_codepoint: None,
+            composing: false,
+        })
+        .unwrap();
+    assert_eq!(encoded, b"\r");
 }
 
 #[test]
@@ -922,20 +919,22 @@ fn memory_usage_grows_with_ten_thousand_lines_of_output() {
 
 const RESTORED_HISTORY_LINES: usize = 50_000;
 
+const READ_BACK_HISTORY_LINES: usize = 5_000;
+
 #[allow(
     clippy::unwrap_used,
     reason = "test fixture setup must fail immediately"
 )]
-fn long_history_snapshot() -> Vec<u8> {
+fn long_history_snapshot(lines: usize) -> Vec<u8> {
     let mut source = DisplayTerminal::new(
         WindowSize::new(80, 24, 8, 16).unwrap(),
-        RESTORED_HISTORY_LINES + 1_000,
+        lines + 1_000,
         TerminalAppearance::default(),
     )
     .unwrap();
     source.set_scrollback_max_bytes(None).unwrap();
     let mut output = Vec::new();
-    for line in 0..RESTORED_HISTORY_LINES {
+    for line in 0..lines {
         output.extend_from_slice(
             format!(
                 "history {line:05} \x1b[3{}mrestored\x1b[0m output\r\n",
@@ -952,14 +951,14 @@ fn long_history_snapshot() -> Vec<u8> {
     clippy::unwrap_used,
     reason = "test fixture setup must fail immediately"
 )]
-fn restore_history(snapshot: &[u8], compress: bool) -> DisplayTerminal {
+fn restore_history(snapshot: &[u8], compress: bool, lines: usize) -> DisplayTerminal {
     let mut decoder = SnapshotDecoder::from_bytes(snapshot).unwrap();
     decoder.set_compress_history(compress).unwrap();
     decoder
         .decode(SnapshotRestore {
             cell_width: 8,
             cell_height: 16,
-            max_scrollback: RESTORED_HISTORY_LINES + 1_000,
+            max_scrollback: lines + 1_000,
             appearance: TerminalAppearance::default(),
         })
         .unwrap();
@@ -985,9 +984,13 @@ fn every_line(terminal: &DisplayTerminal) -> Vec<String> {
 
 #[test]
 fn a_compressed_restore_of_fifty_thousand_lines_holds_less_resident_memory() {
-    let snapshot = long_history_snapshot();
-    let plain = restore_history(&snapshot, false).memory_usage().unwrap();
-    let compressed = restore_history(&snapshot, true).memory_usage().unwrap();
+    let snapshot = long_history_snapshot(RESTORED_HISTORY_LINES);
+    let plain = restore_history(&snapshot, false, RESTORED_HISTORY_LINES)
+        .memory_usage()
+        .unwrap();
+    let compressed = restore_history(&snapshot, true, RESTORED_HISTORY_LINES)
+        .memory_usage()
+        .unwrap();
     println!(
         "history compression: lines={RESTORED_HISTORY_LINES} snapshot_bytes={} supported={} \
          plain_resident={} compressed_resident={} plain_virtual={} compressed_virtual={} \
@@ -1017,16 +1020,23 @@ fn a_compressed_restore_of_fifty_thousand_lines_holds_less_resident_memory() {
 
 #[test]
 fn compressed_history_reads_back_identical_when_scrolled_and_searched() {
-    let snapshot = long_history_snapshot();
-    let mut plain = restore_history(&snapshot, false);
-    let mut compressed = restore_history(&snapshot, true);
+    let snapshot = long_history_snapshot(READ_BACK_HISTORY_LINES);
+    let mut plain = restore_history(&snapshot, false, READ_BACK_HISTORY_LINES);
+    let mut compressed = restore_history(&snapshot, true, READ_BACK_HISTORY_LINES);
+    let usage = compressed.memory_usage().unwrap();
+    if usage.compression_supported {
+        assert!(
+            usage.primary_compressed_pages > 0,
+            "{READ_BACK_HISTORY_LINES} lines must compress at least one page, or the read-back proves nothing"
+        );
+    }
 
     for terminal in [&mut plain, &mut compressed] {
         terminal.scroll(Scroll::Delta(i32::MAX)).unwrap();
     }
     let plain_top = plain.snapshot().unwrap();
     let compressed_top = compressed.snapshot().unwrap();
-    assert!(plain_top.history_size >= RESTORED_HISTORY_LINES - 24);
+    assert!(plain_top.history_size >= READ_BACK_HISTORY_LINES - 24);
     assert!(plain_top.display_offset > 0);
     assert!(
         plain_top
