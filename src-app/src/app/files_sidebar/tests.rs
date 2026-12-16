@@ -1069,7 +1069,9 @@ fn a_burst_of_disk_changes_applies_only_the_changed_entries_and_builds_only_the_
     std::fs::create_dir_all(&big).expect("big folder");
     std::fs::create_dir_all(&other).expect("other folder");
     std::fs::File::create(other.join("kept.rs")).expect("kept file");
-    for ix in 0..2_000 {
+    const FILES: usize = 200;
+    const CHURN: usize = FILES / 4;
+    for ix in 0..FILES {
         std::fs::File::create(big.join(format!("file_{ix:04}.rs"))).expect("file");
     }
     let (panel, _, cx) = harness(cx, Snapshot::root_shell(root.clone()));
@@ -1078,7 +1080,7 @@ fn a_burst_of_disk_changes_applies_only_the_changed_entries_and_builds_only_the_
             panel.open(root.clone(), vec![big.clone(), other.clone()], cx)
         })
     });
-    wait_for(cx, &panel, |panel| panel.row_count() == 2 + 2_000 + 1);
+    wait_for(cx, &panel, |panel| panel.row_count() == 2 + FILES + 1);
     cx.update(|window, cx| {
         window.refresh();
         window.draw(cx).clear(cx);
@@ -1086,7 +1088,8 @@ fn a_burst_of_disk_changes_applies_only_the_changed_entries_and_builds_only_the_
     let built = panel.read_with(cx, |panel, _| panel.rows_built.get());
     assert!(
         (1..=64).contains(&built),
-        "one frame of 2,003 rows built {built} rows"
+        "one frame of {} rows built {built} rows",
+        2 + FILES + 1
     );
     let (counted, other_listing) = panel.read_with(cx, |panel, _| {
         (
@@ -1095,21 +1098,25 @@ fn a_burst_of_disk_changes_applies_only_the_changed_entries_and_builds_only_the_
         )
     });
 
-    for ix in (0..2_000).step_by(4) {
+    for ix in (0..FILES).step_by(4) {
         std::fs::remove_file(big.join(format!("file_{ix:04}.rs"))).expect("remove");
     }
-    for ix in 0..500 {
+    for ix in 0..CHURN {
         std::fs::File::create(big.join(format!("new_{ix:04}.rs"))).expect("create");
     }
     wait_for(cx, &panel, |panel| {
-        panel.row_index(&big.join("new_0499.rs")).is_some()
-            && panel.row_index(&big.join("file_1996.rs")).is_none()
-            && panel.row_count() == 2 + 2_000 + 1
+        panel
+            .row_index(&big.join(format!("new_{:04}.rs", CHURN - 1)))
+            .is_some()
+            && panel
+                .row_index(&big.join(format!("file_{:04}.rs", FILES - 4)))
+                .is_none()
+            && panel.row_count() == 2 + FILES + 1
     });
     panel.read_with(cx, |panel, _| {
         assert_eq!(
             panel.model.counted_entries - counted,
-            500,
+            CHURN,
             "only the created entries get a fresh visible count"
         );
         assert_eq!(
@@ -1118,7 +1125,10 @@ fn a_burst_of_disk_changes_applies_only_the_changed_entries_and_builds_only_the_
             "an untouched folder keeps the listing it was given"
         );
         assert_eq!(panel.row_index(&big.join("file_0001.rs")), Some(1));
-        assert_eq!(panel.row_index(&big.join("new_0000.rs")), Some(1 + 1_500));
+        assert_eq!(
+            panel.row_index(&big.join("new_0000.rs")),
+            Some(1 + FILES - CHURN)
+        );
     });
 }
 

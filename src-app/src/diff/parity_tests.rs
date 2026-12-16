@@ -191,18 +191,29 @@ fn assert_oracle(text: &str, ext: &str) {
     }
     raw.retain(|(_, name)| syntax.color_for_capture(name).is_some());
     let rendered = highlight_lines(text, ext, &syntax);
+    let rows: Vec<(usize, usize)> = text
+        .lines()
+        .map(|line| {
+            let start = line.as_ptr() as usize - text.as_ptr() as usize;
+            (start, start + line.len())
+        })
+        .collect();
+    let mut clipped_by_row = vec![Vec::new(); rows.len()];
+    for (span, class) in &raw {
+        let first = rows.partition_point(|(_, end)| *end <= span.start);
+        for (row, (start, end)) in rows.iter().enumerate().skip(first) {
+            if *start >= span.end {
+                break;
+            }
+            let from = span.start.max(*start);
+            let to = span.end.min(*end);
+            if from < to {
+                clipped_by_row[row].push((from - start..to - start, *class));
+            }
+        }
+    }
     for (row, line) in text.lines().enumerate() {
-        let start = line.as_ptr() as usize - text.as_ptr() as usize;
-        let end = start + line.len();
-        let clipped: Vec<_> = raw
-            .iter()
-            .filter_map(|(span, class)| {
-                let from = span.start.max(start);
-                let to = span.end.min(end);
-                (from < to)
-                    .then_some((from.saturating_sub(start)..to.saturating_sub(start), *class))
-            })
-            .collect();
+        let clipped = std::mem::take(&mut clipped_by_row[row]);
         let expected = oracle(&clipped, line.len());
         let mut runs = clipped;
         resolve_runs(&mut runs);

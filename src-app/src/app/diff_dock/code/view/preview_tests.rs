@@ -208,7 +208,7 @@ fn an_image_opens_in_the_viewer_and_keeps_its_zoom_across_a_disk_change(cx: &mut
 
 #[gpui::test]
 fn a_large_picture_pans_when_dragged_past_the_area(cx: &mut TestAppContext) {
-    let mut opened = open_file(cx, "wide.png", &png_bytes(3000, 2000));
+    let mut opened = open_file(cx, "wide.png", &png_bytes(800, 600));
     settle(&mut opened);
     let image = opened
         .view

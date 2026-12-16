@@ -44,13 +44,17 @@ impl MarkdownState {
     }
 
     pub fn record_offset(&mut self, path: &Path, offset_y: f32) {
+        self.record_offset_within(path, offset_y, MAX_MARKDOWN_STATE_ENTRIES);
+    }
+
+    fn record_offset_within(&mut self, path: &Path, offset_y: f32, max: usize) {
         if !offset_y.is_finite() {
             return;
         }
         let key = key_for_path(path);
         self.offsets.insert(key.clone(), offset_y);
         self.touch(&key);
-        self.evict_to(MAX_MARKDOWN_STATE_ENTRIES);
+        self.evict_to(max);
     }
 
     fn touch(&mut self, key: &str) {
@@ -326,15 +330,16 @@ mod tests {
 
     #[test]
     fn recording_past_the_cap_evicts_the_least_recently_used_entry() {
+        const MAX: usize = 4;
         let mut s = MarkdownState::default();
-        for i in 0..MAX_MARKDOWN_STATE_ENTRIES {
-            s.record_offset(Path::new(&format!("/lru/{i}.md")), i as f32);
+        for i in 0..MAX {
+            s.record_offset_within(Path::new(&format!("/lru/{i}.md")), i as f32, MAX);
         }
         let first = key_for_path(Path::new("/lru/0.md"));
         s.touch(&first);
-        s.record_offset(Path::new("/lru/new.md"), 1.0);
+        s.record_offset_within(Path::new("/lru/new.md"), 1.0, MAX);
 
-        assert_eq!(s.offsets.len(), MAX_MARKDOWN_STATE_ENTRIES);
+        assert_eq!(s.offsets.len(), MAX);
         assert_eq!(s.lookup_offset(Path::new("/lru/0.md")), Some(0.0));
         assert_eq!(s.lookup_offset(Path::new("/lru/1.md")), None);
         assert_eq!(s.lookup_offset(Path::new("/lru/new.md")), Some(1.0));

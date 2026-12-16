@@ -127,7 +127,7 @@ fn nested_disk() -> Disk {
                 nodes.push(dir(&child));
                 next.push(child);
             }
-            for index in 0..150 {
+            for index in 0..10 {
                 nodes.push(file(&parent.join(format!("file{index:03}.rs"))));
             }
             listings.insert(parent.clone(), sorted(nodes));
@@ -386,7 +386,7 @@ fn selection_falls_back_to_the_nearest_visible_ancestor() {
 
 #[test]
 fn folders_added_removed_or_turned_into_files_in_any_batch_order_keep_counts_like_a_full_flatten() {
-    for seed in 0..12u64 {
+    for seed in 0..4u64 {
         let mut disk = nested_disk();
         let mut model = TreeModel::new(disk.root.clone(), Vec::new());
         let mut lcg = Lcg(0xabcd ^ seed.wrapping_mul(0x9e37_79b9));

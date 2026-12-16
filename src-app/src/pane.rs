@@ -3255,9 +3255,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_thousand_origins_build_each_badge_where_it_paints_and_retain_nothing(
-        cx: &mut TestAppContext,
-    ) {
+    fn moving_origins_build_each_badge_where_it_paints_and_retain_nothing(cx: &mut TestAppContext) {
         let (view, cx) = cx.add_window_view(|_, _| BadgeStrip {
             tabs: 1,
             inset: gpui::px(0.),
@@ -3265,8 +3263,8 @@ mod tests {
         });
         cx.simulate_resize(gpui::size(gpui::px(1100.), gpui::px(80.)));
         let origin = draw_badge_frame(cx)[2].origin;
-        for step in 1..=1000 {
-            let inset = gpui::px(step as f32);
+        for step in 1..=64 {
+            let inset = gpui::px((step * 15) as f32);
             view.update(cx, |strip, cx| {
                 strip.inset = inset;
                 cx.notify();

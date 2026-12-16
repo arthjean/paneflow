@@ -65,17 +65,21 @@ pub fn parse_with_limit(input: &str) -> Result<Vec<MdNode>, ParseError> {
             limit: MAX_INPUT_BYTES,
         });
     }
-    Ok(parse_inner(input))
+    Ok(parse_inner(input, MAX_AST_NODES))
 }
 
-fn parse_inner(input: &str) -> Vec<MdNode> {
+fn parse_inner(input: &str, max_nodes: usize) -> Vec<MdNode> {
     let mut opts = Options::empty();
     opts.insert(Options::ENABLE_TABLES);
     opts.insert(Options::ENABLE_STRIKETHROUGH);
     opts.insert(Options::ENABLE_FOOTNOTES);
 
     let events = TextMergeStream::new(Parser::new_ext(input, opts));
-    Walker::default().drive(events)
+    Walker {
+        max_nodes,
+        ..Walker::default()
+    }
+    .drive(events)
 }
 
 enum Frame {
@@ -116,12 +120,13 @@ struct Walker {
     image_depth: usize,
     output: Vec<MdNode>,
     node_count: usize,
+    max_nodes: usize,
     truncated: bool,
 }
 
 impl Walker {
     fn reserve_synthetic_node(&mut self) -> bool {
-        if self.node_count >= MAX_AST_NODES {
+        if self.node_count >= self.max_nodes {
             self.truncated = true;
             false
         } else {
@@ -139,7 +144,7 @@ impl Walker {
                 spans: vec![Span {
                     text: format!(
                         "[markdown viewer: document truncated after {} nodes]",
-                        MAX_AST_NODES
+                        self.max_nodes
                     ),
                     style: SpanStyle::default(),
                     link_url: None,
@@ -354,7 +359,7 @@ impl Walker {
             } => {
                 let keep_item = self.reserve_synthetic_node();
                 if keep_item && !inline.is_empty() {
-                    if self.node_count >= MAX_AST_NODES {
+                    if self.node_count >= self.max_nodes {
                         self.truncated = true;
                     } else {
                         self.node_count += 1;
@@ -427,7 +432,7 @@ impl Walker {
     }
 
     fn install(&mut self, node: MdNode) {
-        if self.node_count >= MAX_AST_NODES {
+        if self.node_count >= self.max_nodes {
             self.truncated = true;
             return;
         }
@@ -442,7 +447,7 @@ impl Walker {
             }
             Frame::Item { children, inline } => {
                 if !inline.is_empty() {
-                    if self.node_count >= MAX_AST_NODES {
+                    if self.node_count >= self.max_nodes {
                         self.truncated = true;
                     } else {
                         self.node_count += 1;
@@ -831,11 +836,9 @@ mod tests {
 
     #[test]
     fn ast_node_cap_truncates_pathological_input() {
-        let mut src = String::with_capacity(200_000 * 4);
-        for _ in 0..200_000 {
-            src.push_str("- x\n");
-        }
-        let nodes = parse_with_limit(&src).expect("parse");
+        const MAX_NODES: usize = 100;
+        let src = "- x\n".repeat(2 * MAX_NODES);
+        let nodes = parse_inner(&src, MAX_NODES);
         fn count(nodes: &[MdNode]) -> usize {
             let mut total = 0;
             for n in nodes {
@@ -857,9 +860,9 @@ mod tests {
         }
         let total = count(&nodes);
         assert!(
-            total <= MAX_AST_NODES + 2,
+            total <= MAX_NODES + 2,
             "expected ≤ {} nodes, got {}",
-            MAX_AST_NODES + 2,
+            MAX_NODES + 2,
             total
         );
         let last_text = match nodes.last() {

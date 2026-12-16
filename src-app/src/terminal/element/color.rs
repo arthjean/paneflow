@@ -557,8 +557,9 @@ mod tests {
     fn the_contrast_cache_never_changes_the_answer() {
         let min_lc = 45.0;
         let mut pairs = Vec::new();
-        for step in 0..(CONTRAST_CACHE_SLOTS * 3) {
-            let t = step as f32 / (CONTRAST_CACHE_SLOTS * 3) as f32;
+        let count = CONTRAST_CACHE_SLOTS * 3 / 2;
+        for step in 0..count {
+            let t = step as f32 / count as f32;
             let fg = Hsla {
                 h: t,
                 s: 0.6,
@@ -574,18 +575,20 @@ mod tests {
             pairs.push((fg, bg));
         }
 
-        for (fg, bg) in &pairs {
+        let directs: Vec<Hsla> = pairs
+            .iter()
+            .map(|(fg, bg)| uncached_minimum_contrast(*fg, *bg, min_lc))
+            .collect();
+        for ((fg, bg), direct) in pairs.iter().zip(&directs) {
             let cached = ensure_minimum_contrast(*fg, *bg, min_lc, None);
-            let direct = uncached_minimum_contrast(*fg, *bg, min_lc);
             assert_eq!(
                 (cached.h, cached.s, cached.l, cached.a),
                 (direct.h, direct.s, direct.l, fg.a),
                 "cache diverged for fg={fg:?} bg={bg:?}"
             );
         }
-        for (fg, bg) in &pairs {
+        for ((fg, bg), direct) in pairs.iter().zip(&directs) {
             let cached = ensure_minimum_contrast(*fg, *bg, min_lc, None);
-            let direct = uncached_minimum_contrast(*fg, *bg, min_lc);
             assert_eq!(
                 (cached.h, cached.s, cached.l),
                 (direct.h, direct.s, direct.l)

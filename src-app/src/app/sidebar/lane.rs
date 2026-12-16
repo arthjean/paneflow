@@ -688,7 +688,7 @@ mod tests {
     }
 
     fn run_for(cx: &mut gpui::VisualTestContext, span: Duration) {
-        let step = Duration::from_millis(10);
+        let step = Duration::from_millis(30);
         let mut elapsed = Duration::ZERO;
         while elapsed < span {
             cx.executor().advance_clock(step);

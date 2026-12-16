@@ -44,7 +44,7 @@ fn settle_after(view: &Entity<CodeView>, cx: &mut VisualTestContext, wait: Durat
 
 #[gpui::test]
 fn a_notch_through_apply_wheel_glides_and_rests_on_a_device_pixel(cx: &mut TestAppContext) {
-    let (view, cx) = gliding(cx, "/nonexistent/glide.rs");
+    let (view, cx) = gliding(cx, "/nonexistent/glide.txt");
     cx.simulate_event(notch(-3.0));
     let first = view.read_with(cx, |view, _| view.scroll_offset_y());
     assert!(
@@ -68,7 +68,7 @@ fn a_notch_through_apply_wheel_glides_and_rests_on_a_device_pixel(cx: &mut TestA
 
 #[gpui::test]
 fn a_reveal_during_a_glide_moves_the_view_at_once(cx: &mut TestAppContext) {
-    let (view, cx) = gliding(cx, "/nonexistent/reveal-glide.rs");
+    let (view, cx) = gliding(cx, "/nonexistent/reveal-glide.txt");
     cx.simulate_event(notch(-30.0));
     settle_after(&view, cx, Duration::from_millis(16));
     assert!(view.read_with(cx, |view, _| view.smooth.is_moving()));
@@ -84,7 +84,7 @@ fn a_reveal_during_a_glide_moves_the_view_at_once(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_caret_move_during_a_glide_moves_the_view_at_once(cx: &mut TestAppContext) {
-    let (view, cx) = gliding(cx, "/nonexistent/caret-glide.rs");
+    let (view, cx) = gliding(cx, "/nonexistent/caret-glide.txt");
     cx.simulate_event(notch(-30.0));
     settle_after(&view, cx, Duration::from_millis(16));
     assert!(view.read_with(cx, |view, _| view.smooth.is_moving()));
@@ -103,7 +103,7 @@ fn a_caret_move_during_a_glide_moves_the_view_at_once(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn reduce_motion_makes_the_editor_jump(cx: &mut TestAppContext) {
-    let (view, cx) = gliding(cx, "/nonexistent/reduce.rs");
+    let (view, cx) = gliding(cx, "/nonexistent/reduce.txt");
     view.read_with(cx, |view, _| view.smooth.force_reduce_motion(true));
     cx.simulate_event(notch(-3.0));
     assert_eq!(

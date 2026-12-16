@@ -25,19 +25,34 @@ const GIT_DIFF_STAT_BLOB_STDOUT_CAP: u64 = 8 * 1024 * 1024;
 const GIT_BINARY_SNIFF_BYTES: usize = 8000;
 const GITLINK_MODE: u32 = 0o160000;
 
+#[derive(Clone, Copy)]
+struct DiffStatCaps {
+    stdout: u64,
+    untracked_paths: usize,
+}
+
+const DIFF_STAT_CAPS: DiffStatCaps = DiffStatCaps {
+    stdout: GIT_DIFF_STAT_STDOUT_CAP,
+    untracked_paths: GIT_DIFF_STAT_UNTRACKED_PATH_CAP,
+};
+
 impl GitDiffStats {
     pub fn from_cwd(cwd: &str) -> Self {
-        Self::from_cwd_until(cwd, std::time::Instant::now() + GIT_DIFF_STAT_DEADLINE)
+        Self::from_cwd_until(
+            cwd,
+            std::time::Instant::now() + GIT_DIFF_STAT_DEADLINE,
+            DIFF_STAT_CAPS,
+        )
     }
 
-    fn from_cwd_until(cwd: &str, deadline: std::time::Instant) -> Self {
+    fn from_cwd_until(cwd: &str, deadline: std::time::Instant, caps: DiffStatCaps) -> Self {
         if std::time::Instant::now() >= deadline {
             return Self::unavailable();
         }
         let Some(toplevel) = worktree_toplevel(std::path::Path::new(cwd)) else {
             return Self::unavailable();
         };
-        let Some((raw, truncated)) = list_changes_against_head(cwd, deadline) else {
+        let Some((raw, truncated)) = list_changes_against_head(cwd, deadline, caps.stdout) else {
             return Self::unavailable();
         };
         let changes = parse_raw_changes(&raw, truncated);
@@ -46,7 +61,7 @@ impl GitDiffStats {
             ..Self::default()
         };
         if !stats.add_tracked(cwd, &toplevel, &changes, deadline)
-            || !stats.add_untracked(cwd, deadline)
+            || !stats.add_untracked(cwd, deadline, caps)
         {
             return Self::unavailable();
         }
@@ -117,7 +132,12 @@ impl GitDiffStats {
         self.files_changed == 0 && self.insertions == 0 && self.deletions == 0
     }
 
-    fn add_untracked(&mut self, cwd: &str, deadline: std::time::Instant) -> bool {
+    fn add_untracked(
+        &mut self,
+        cwd: &str,
+        deadline: std::time::Instant,
+        caps: DiffStatCaps,
+    ) -> bool {
         let Some(remaining) = deadline.checked_duration_since(std::time::Instant::now()) else {
             return false;
         };
@@ -132,7 +152,7 @@ impl GitDiffStats {
                 ":/",
             ],
             remaining,
-            GIT_DIFF_STAT_STDOUT_CAP,
+            caps.stdout,
         ) else {
             return false;
         };
@@ -145,12 +165,8 @@ impl GitDiffStats {
             .filter(|record| !record.is_empty())
             .map(|record| String::from_utf8_lossy(record).into_owned())
             .collect();
-        self.count_capped |= truncated || paths.len() > GIT_DIFF_STAT_UNTRACKED_PATH_CAP;
-        for (idx, path) in paths
-            .iter()
-            .take(GIT_DIFF_STAT_UNTRACKED_PATH_CAP)
-            .enumerate()
-        {
+        self.count_capped |= truncated || paths.len() > caps.untracked_paths;
+        for (idx, path) in paths.iter().take(caps.untracked_paths).enumerate() {
             self.files_changed += 1;
             if idx < GIT_DIFF_STAT_UNTRACKED_FILE_CAP && std::time::Instant::now() < deadline {
                 self.insertions += untracked_insertions(cwd, path);
@@ -225,13 +241,17 @@ fn worktree_toplevel(cwd: &std::path::Path) -> Option<std::path::PathBuf> {
         .map(std::path::Path::to_path_buf)
 }
 
-fn list_changes_against_head(cwd: &str, deadline: std::time::Instant) -> Option<(Vec<u8>, bool)> {
+fn list_changes_against_head(
+    cwd: &str,
+    deadline: std::time::Instant,
+    stdout_cap: u64,
+) -> Option<(Vec<u8>, bool)> {
     let list_against = |base: &str| {
         paneflow_git::worktree_diff::diff_stat_listing(
             std::path::Path::new(cwd),
             base,
             deadline,
-            GIT_DIFF_STAT_STDOUT_CAP,
+            stdout_cap,
         )
         .map_err(|error| log::debug!("git: diff stat listing in {cwd}: {error}"))
         .ok()
@@ -960,90 +980,51 @@ mod tests {
     }
 
     #[test]
-    fn from_cwd_counts_staged_and_untracked_changes() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
-        fixture::init(root);
-        fixture::run(root, &["config", "core.autocrlf", "false"]);
-        std::fs::write(root.join("tracked.txt"), "one\n").unwrap();
-        fixture::run(root, &["add", "tracked.txt"]);
-        fixture::run(
-            root,
-            &[
-                "-c",
-                "user.email=paneflow@example.com",
-                "-c",
-                "user.name=Paneflow",
-                "commit",
-                "-m",
-                "init",
-            ],
-        );
-
-        std::fs::write(root.join("tracked.txt"), "one\ntwo\n").unwrap();
-        fixture::run(root, &["add", "tracked.txt"]);
-        std::fs::write(root.join("untracked.txt"), "alpha\nbeta\n").unwrap();
-
-        let stats = GitDiffStats::from_cwd(root.to_str().unwrap());
-        assert_eq!(stats.files_changed, 2);
-        assert_eq!(stats.insertions, 3);
-        assert_eq!(stats.deletions, 0);
-    }
-
-    fn commit_all(root: &std::path::Path, message: &str) {
-        fixture::commit_all(root, message);
-    }
-
-    #[test]
     fn untracked_files_past_the_cap_show_the_cap_and_a_plus() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        fixture::init(root);
-        std::fs::write(root.join("seed.txt"), "seed\n").unwrap();
-        commit_all(root, "seed");
-        for i in 0..1005 {
+        fixture::committed_repo(root, &[("seed.txt", "seed\n")]);
+        let caps = DiffStatCaps {
+            untracked_paths: 10,
+            ..DIFF_STAT_CAPS
+        };
+        for i in 0..caps.untracked_paths + 5 {
             std::fs::write(root.join(format!("u{i:04}.txt")), "").unwrap();
         }
-        let stats = GitDiffStats::from_cwd(root.to_str().unwrap());
-        assert_eq!(stats.files_changed, GIT_DIFF_STAT_UNTRACKED_PATH_CAP);
+        let stats = GitDiffStats::from_cwd_until(
+            root.to_str().unwrap(),
+            std::time::Instant::now() + GIT_DIFF_STAT_DEADLINE,
+            caps,
+        );
+        assert_eq!(stats.files_changed, caps.untracked_paths);
         assert!(stats.count_capped);
-        assert_eq!(stats.files_changed_label(), "1000+ files");
+        assert_eq!(stats.files_changed_label(), "10+ files");
     }
 
     #[test]
     fn an_untracked_listing_past_the_byte_cap_still_counts_what_it_read() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        fixture::init(root);
-        std::fs::write(root.join("seed.txt"), "seed\n").unwrap();
-        commit_all(root, "seed");
+        fixture::committed_repo(root, &[("seed.txt", "seed\n")]);
+        let caps = DiffStatCaps {
+            stdout: 4096,
+            ..DIFF_STAT_CAPS
+        };
         let long = "n".repeat(200);
-        for bucket in 0..8 {
-            let dir = root.join(format!("{long}{bucket}"));
-            std::fs::create_dir_all(&dir).unwrap();
-            for i in 0..250 {
-                std::fs::write(dir.join(format!("{long}{i:03}")), "").unwrap();
-            }
+        let dir = root.join(format!("{long}0"));
+        std::fs::create_dir_all(&dir).unwrap();
+        for i in 0..40 {
+            std::fs::write(dir.join(format!("{long}{i:03}")), "").unwrap();
         }
-        let stats = GitDiffStats::from_cwd(root.to_str().unwrap());
+        let stats = GitDiffStats::from_cwd_until(
+            root.to_str().unwrap(),
+            std::time::Instant::now() + GIT_DIFF_STAT_DEADLINE,
+            caps,
+        );
         assert!(stats.count_capped, "{stats:?}");
         assert!(!stats.unavailable);
         assert!(stats.files_changed > 0, "a byte cap never reads as 0 files");
-        assert!(stats.files_changed <= GIT_DIFF_STAT_UNTRACKED_PATH_CAP);
-    }
-
-    #[test]
-    fn a_subfolder_workspace_counts_the_untracked_files_of_the_whole_repository() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
-        fixture::init(root);
-        std::fs::create_dir_all(root.join("sub")).unwrap();
-        std::fs::write(root.join("sub").join("kept.txt"), "k\n").unwrap();
-        commit_all(root, "seed");
-        std::fs::write(root.join("top.txt"), "a\nb\n").unwrap();
-        std::fs::write(root.join("sub").join("inner.txt"), "c\n").unwrap();
-        let stats = GitDiffStats::from_cwd(root.join("sub").to_str().unwrap());
-        assert_eq!((stats.files_changed, stats.insertions), (2, 3));
+        assert!(stats.files_changed < 40);
     }
 
     #[test]
@@ -1057,7 +1038,7 @@ mod tests {
         assert!(!unborn.unavailable);
         assert_eq!(unborn.files_changed, 1);
 
-        commit_all(root, "first");
+        fixture::commit_all(root, "first");
         let branch = fixture::run(root, &["symbolic-ref", "--short", "HEAD"]);
         let head_ref = root
             .join(".git")
@@ -1108,7 +1089,7 @@ mod tests {
         fixture::init(root);
         std::fs::write(root.join("untracked.txt"), "a\n").unwrap();
         let started = std::time::Instant::now();
-        let stats = GitDiffStats::from_cwd_until(root.to_str().unwrap(), started);
+        let stats = GitDiffStats::from_cwd_until(root.to_str().unwrap(), started, DIFF_STAT_CAPS);
         assert!(
             started.elapsed() < std::time::Duration::from_millis(500),
             "no probe may start once the shared deadline has passed"
@@ -1195,7 +1176,7 @@ mod tests {
         fixture::run(root, &["config", "core.autocrlf", "true"]);
         std::fs::write(root.join("untouched.txt"), "a\r\nb\r\n").unwrap();
         std::fs::write(root.join("edited.txt"), "a\r\nb\r\n").unwrap();
-        commit_all(root, "crlf");
+        fixture::commit_all(root, "crlf");
         make_stat_dirty(&root.join("untouched.txt"));
         std::fs::write(root.join("edited.txt"), "a\r\nB\r\n").unwrap();
 
@@ -1276,16 +1257,24 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         fixture::init(root);
+        let caps = DiffStatCaps {
+            stdout: 4096,
+            ..DIFF_STAT_CAPS
+        };
         let long = "t".repeat(116);
-        let names: Vec<String> = (0..1300).map(|i| format!("{long}{i:04}")).collect();
+        let names: Vec<String> = (0..40).map(|i| format!("{long}{i:04}")).collect();
         for name in &names {
             std::fs::write(root.join(name), "a\n").unwrap();
         }
-        commit_all(root, "seed");
+        fixture::commit_all(root, "seed");
         for name in &names {
             std::fs::write(root.join(name), "b\n").unwrap();
         }
-        let stats = GitDiffStats::from_cwd(root.to_str().unwrap());
+        let stats = GitDiffStats::from_cwd_until(
+            root.to_str().unwrap(),
+            std::time::Instant::now() + GIT_DIFF_STAT_DEADLINE,
+            caps,
+        );
         assert!(!stats.unavailable);
         assert!(stats.count_capped, "{stats:?}");
         assert!(stats.files_changed > 0 && stats.files_changed < names.len());

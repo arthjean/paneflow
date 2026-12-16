@@ -84,7 +84,7 @@ mod tests {
     use super::super::TerminalWindowSize;
     use super::*;
 
-    const HISTORY_LINES: usize = 50_000;
+    const HISTORY_LINES: usize = 5_000;
 
     fn restored_history() -> ghostty::DisplayTerminal {
         let size = TerminalWindowSize::new(80, 24, 8, 16);

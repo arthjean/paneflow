@@ -378,7 +378,19 @@ fn an_invalid_signature_refuses_the_install_and_leaves_no_file() {
     let signer = Signer::new();
     let impostor = Signer::new();
     let payload = payload();
-    let server = slow_asset_server(payload.clone(), impostor.sign(&payload));
+    let signature = impostor.sign(&payload);
+    let server = Server::start(move |_, path| {
+        let bytes = match path {
+            "/asset.tar.gz" => payload.clone(),
+            "/asset.tar.gz.minisig" => signature.clone(),
+            _ => return None,
+        };
+        Some(Reply::Body {
+            bytes,
+            chunks: 1,
+            pause: Duration::ZERO,
+        })
+    });
     let dir = tempfile::tempdir().expect("tempdir");
     let dest = dir.path().join("asset.tar.gz");
     let err = download_verified_asset_with(

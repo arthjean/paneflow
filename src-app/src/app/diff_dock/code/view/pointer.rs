@@ -353,7 +353,7 @@ mod tests {
     fn the_last_row_of_a_huge_file_lands_on_the_viewport_floor(cx: &mut TestAppContext) {
         let line_count = 300_000usize;
         let text = rows_of_code(line_count);
-        let (view, cx) = scrolled(cx, "/nonexistent/huge.rs", &text);
+        let (view, cx) = scrolled(cx, "/nonexistent/huge.txt", &text);
 
         view.update(cx, |view, cx| {
             view.scroll.set_rows(view.scroll.max_rows());

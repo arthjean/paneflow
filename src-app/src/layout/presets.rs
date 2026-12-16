@@ -167,9 +167,10 @@ mod tests {
             "H[V[L,L,L],V[L,L,L],V[L,L]]",
             "H[V[L,L,L],V[L,L,L],V[L,L,L]]",
         ];
+        let pool: Vec<Entity<Pane>> = (0..expected.len()).map(|_| test_pane(cx)).collect();
         for (index, expected) in expected.into_iter().enumerate() {
             let count = index + 1;
-            let panes: Vec<Entity<Pane>> = (0..count).map(|_| test_pane(cx)).collect();
+            let panes: Vec<Entity<Pane>> = pool[..count].to_vec();
             let ids: Vec<_> = panes.iter().map(Entity::entity_id).collect();
             let tree = LayoutTree::tiled(panes).expect("a non-empty grid");
             assert_eq!(shape(&tree), expected, "{count} panes");

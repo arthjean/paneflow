@@ -115,6 +115,16 @@ pub(super) fn build_diff_dock(
     theme_generation: u64,
     options: DiffOptions,
 ) -> Result<DiffDockBuilt, String> {
+    build_diff_dock_within(cwd, theme, theme_generation, options, INLINE_SYNTAX_BYTES)
+}
+
+fn build_diff_dock_within(
+    cwd: &str,
+    theme: crate::theme::ColorPalette,
+    theme_generation: u64,
+    options: DiffOptions,
+    inline_syntax_bytes: usize,
+) -> Result<DiffDockBuilt, String> {
     let options = options.for_cached_rows();
     let (diff, git_stats) = std::thread::scope(|scope| {
         let stats = scope.spawn(|| GitDiffStats::from_cwd(cwd));
@@ -132,7 +142,7 @@ pub(super) fn build_diff_dock(
     let shown_files = rows.anchors_unified.len().max(rows.anchors_split.len());
     let missing_bytes: usize = cached.missing_bytes.iter().take(shown_files).sum();
     let mut syntax_pending = missing_bytes > 0;
-    if syntax_pending && missing_bytes <= INLINE_SYNTAX_BYTES {
+    if syntax_pending && missing_bytes <= inline_syntax_bytes {
         row_caches = highlighted_file_row_caches(&diff.files, shown_files, &syntax).0;
         rows = dock_rows(&diff.files, &row_caches);
         syntax_pending = false;
@@ -217,15 +227,17 @@ mod tests {
     fn a_cold_large_diff_arrives_plain_and_takes_its_colors_on_the_same_rows() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        let before = rust_functions("cold_large_diff", 7_000);
-        assert!(before.len() > INLINE_SYNTAX_BYTES);
+        const INLINE_BYTES: usize = 1024;
+        let before = rust_functions("cold_large_diff", 40);
+        assert!(before.len() > INLINE_BYTES);
         fixture::committed_repo(root, &[("src/big.rs", &before)]);
         let after = before.replacen("-> usize { 3 }", "-> usize { 33 }", 1);
         std::fs::write(root.join("src/big.rs"), after).unwrap();
         let cwd = root.to_string_lossy().into_owned();
         let theme = crate::theme::active_palette();
 
-        let plain = build_diff_dock(&cwd, theme, 0, DiffOptions::default()).unwrap();
+        let plain =
+            build_diff_dock_within(&cwd, theme, 0, DiffOptions::default(), INLINE_BYTES).unwrap();
         assert!(plain.syntax_pending);
         assert_eq!(plain.shown_files, 1);
         assert!(!any_colored(&plain.unified));
@@ -242,7 +254,8 @@ mod tests {
                 .all(|(colored, plain)| colored.kind == plain.kind && colored.text == plain.text)
         );
 
-        let warm = build_diff_dock(&cwd, theme, 0, DiffOptions::default()).unwrap();
+        let warm =
+            build_diff_dock_within(&cwd, theme, 0, DiffOptions::default(), INLINE_BYTES).unwrap();
         assert!(!warm.syntax_pending);
         assert!(any_colored(&warm.unified));
     }

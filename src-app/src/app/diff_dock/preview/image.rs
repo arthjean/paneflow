@@ -188,20 +188,24 @@ fn decode_svg(path: &Path, size: u64) -> Result<DecodedImage, ImageFailure> {
 }
 
 fn svg_source(data: &[u8], size: u64) -> Result<Cow<'_, [u8]>, ImageFailure> {
+    svg_source_within(data, size, IMAGE_MAX_BYTES)
+}
+
+fn svg_source_within(data: &[u8], size: u64, limit: u64) -> Result<Cow<'_, [u8]>, ImageFailure> {
     if !data.starts_with(&GZIP_MAGIC) {
         return Ok(Cow::Borrowed(data));
     }
     let mut inflated = Vec::new();
     flate2::read::GzDecoder::new(data)
-        .take(IMAGE_MAX_BYTES + 1)
+        .take(limit + 1)
         .read_to_end(&mut inflated)
         .map_err(|_| ImageFailure::Unreadable)?;
-    if inflated.len() as u64 > IMAGE_MAX_BYTES {
+    if inflated.len() as u64 > limit {
         return Err(ImageFailure::Refused(NoPreview::new(
             Some(size),
             format!(
                 "This compressed SVG expands past {}, the preview limit.",
-                format_size(IMAGE_MAX_BYTES)
+                format_size(limit)
             ),
         )));
     }
@@ -859,12 +863,14 @@ pub(crate) mod tests {
         let drawn = rasterize_svg(&gzip(svg), 1).expect("compressed svg");
         assert_eq!((drawn.width, drawn.height), (4, 4));
 
-        let bomb = gzip(&vec![b' '; IMAGE_MAX_BYTES as usize + 1]);
-        assert!(bomb.len() < 1024 * 1024, "{} bytes", bomb.len());
-        let Err(ImageFailure::Refused(screen)) = rasterize_svg(&bomb, bomb.len() as u64) else {
+        const LIMIT: u64 = 1024;
+        let bomb = gzip(&vec![b' '; LIMIT as usize + 1]);
+        assert!(svg_source_within(&gzip(&vec![b' '; LIMIT as usize]), 1, LIMIT).is_ok());
+        let Err(ImageFailure::Refused(screen)) = svg_source_within(&bomb, bomb.len() as u64, LIMIT)
+        else {
             panic!("an svg that inflates past the limit is refused");
         };
-        assert!(screen.reason.expect("reason").contains("50 MB"));
+        assert!(screen.reason.expect("reason").contains(&format_size(LIMIT)));
 
         let nested = gzip(&gzip(svg));
         assert_eq!(
