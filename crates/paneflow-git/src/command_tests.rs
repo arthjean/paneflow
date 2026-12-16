@@ -48,6 +48,35 @@ fn both_profiles_strip_the_inherited_repository_env_and_never_prompt() {
     }
 }
 
+fn env_of(command: &Command, key: &str) -> Option<Option<String>> {
+    command
+        .get_envs()
+        .find(|(name, _)| *name == key)
+        .map(|(_, value)| value.map(|v| v.to_string_lossy().into_owned()))
+}
+
+#[test]
+fn every_probe_command_disables_optional_locks_and_a_user_action_keeps_them() {
+    for args in [
+        vec!["status", "--porcelain"],
+        vec!["diff-files", "--raw"],
+        vec!["diff-index", "--cached", "HEAD"],
+        vec!["ls-files", "--others"],
+        vec!["hash-object", "--stdin-paths"],
+    ] {
+        assert_eq!(
+            env_of(&git(GitProfile::Probe, &args), "GIT_OPTIONAL_LOCKS"),
+            Some(Some("0".to_string())),
+            "a probe running {args:?} must never take the index lock"
+        );
+        assert_eq!(
+            env_of(&git(GitProfile::UserAction, &args), "GIT_OPTIONAL_LOCKS"),
+            None,
+            "a user action running {args:?} keeps git's own locking"
+        );
+    }
+}
+
 fn args_of(command: &Command) -> Vec<String> {
     command
         .get_args()

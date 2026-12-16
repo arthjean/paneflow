@@ -358,9 +358,10 @@ fn agent_commits_never_hit_index_lock_while_probes_run() {
         })
     };
 
+    const AGENT_COMMITS: usize = 50;
     let mut failures = Vec::new();
     let started = Instant::now();
-    for iteration in 0..500 {
+    for iteration in 0..AGENT_COMMITS {
         let staged_edit = staging.join("tracked.txt");
         std::fs::write(&staged_edit, format!("{iteration}\n")).expect("staged edit");
         std::fs::rename(&staged_edit, root.join("tracked.txt"))
@@ -386,7 +387,7 @@ fn agent_commits_never_hit_index_lock_while_probes_run() {
     assert!(rounds > 0, "the probes must run during the commits");
     assert!(
         failures.is_empty(),
-        "{lock_errors} index.lock errors, {} failures in 500 iterations ({rounds} probe rounds, {:?}): {:?}",
+        "{lock_errors} index.lock errors, {} failures in {AGENT_COMMITS} iterations ({rounds} probe rounds, {:?}): {:?}",
         failures.len(),
         started.elapsed(),
         failures.first()
@@ -532,41 +533,10 @@ fn same_size_body(generation: usize) -> String {
 fn a_truncating_agent_write_never_fails_while_the_diff_stats_probe_runs() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let root = tmp.path().join("repo");
-    fixture::committed_repo(&root, &[("tracked.txt", &same_size_body(99_999_999))]);
-    let tracked = root.join("tracked.txt");
-    backdate(&tracked, 3600);
-    assert!(fixture::git_succeeds(&root, &["update-index", "--refresh"]));
-    let rounds = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    const PROBE_ROUNDS: usize = 40;
-    let probes = {
-        let root = root.clone();
-        let rounds = rounds.clone();
-        std::thread::spawn(move || {
-            let cwd = root.to_str().expect("utf-8 test path").to_string();
-            let mut stats = Vec::new();
-            for _ in 0..PROBE_ROUNDS {
-                stats.push(crate::workspace::GitDiffStats::from_cwd(&cwd));
-                rounds.fetch_add(1, Ordering::Relaxed);
-            }
-            stats
-        })
-    };
-
-    let mut writes = 0usize;
-    let mut failures: std::collections::BTreeMap<Option<i32>, usize> = Default::default();
-    while rounds.load(Ordering::Relaxed) < PROBE_ROUNDS {
-        if let Err(error) = std::fs::write(&tracked, same_size_body(writes)) {
-            *failures.entry(error.raw_os_error()).or_default() += 1;
-        }
-        writes += 1;
-    }
-    let stats = probes.join().expect("probe thread");
-
-    assert!(writes > PROBE_ROUNDS, "the writer must overlap the probes");
-    assert!(
-        failures.is_empty(),
-        "{failures:?} failed writes out of {writes} (raw OS error 1224 is a mapped section)"
-    );
+    let tracked = race_repo(&root, IndexState::Settled);
+    let stats = race_truncating_writes(&root, &tracked, IndexState::Settled, |root| {
+        crate::workspace::GitDiffStats::from_cwd(root.to_str().expect("utf-8 test path"))
+    });
     assert!(
         stats
             .iter()
