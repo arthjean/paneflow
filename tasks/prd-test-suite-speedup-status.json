@@ -25,10 +25,10 @@
     {
       "id": "EP-003",
       "title": "Mechanical speedups with no production change",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P1",
       "stories_total": 14,
-      "stories_done": 0
+      "stories_done": 14
     },
     {
       "id": "EP-004",
@@ -278,166 +278,166 @@
       "id": "US-019",
       "title": "src-app git race tests run fewer rounds after proving they still catch the race",
       "epic": "EP-003",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P1",
       "blocked_by": [],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-15T19:10:38+01:00",
+      "completed_at": "2026-12-16",
+      "reviewed_at": "2026-12-16"
     },
     {
       "id": "US-020",
       "title": "crate race tests run fewer rounds after proving they still catch the race",
       "epic": "EP-003",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P1",
       "blocked_by": [],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-15T19:38:19+01:00",
+      "completed_at": "2026-12-16",
+      "reviewed_at": "2026-12-16"
     },
     {
       "id": "US-021",
       "title": "crate tests on deterministic input run the smallest input that exercises their path",
       "epic": "EP-003",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P1",
       "blocked_by": [
         "US-012"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-15T19:38:19+01:00",
+      "completed_at": "2026-12-16",
+      "reviewed_at": "2026-12-16"
     },
     {
       "id": "US-022",
       "title": "src-app tests on deterministic input run the smallest input that exercises their path",
       "epic": "EP-003",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P1",
       "blocked_by": [],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-15T19:38:19+01:00",
+      "completed_at": "2026-12-16",
+      "reviewed_at": "2026-12-16"
     },
     {
       "id": "US-023",
       "title": "tests that rebuild one expensive fixture share it",
       "epic": "EP-003",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P1",
       "blocked_by": [
         "US-007",
         "US-011"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-15T19:38:19+01:00",
+      "completed_at": "2026-12-16",
+      "reviewed_at": "2026-12-16"
     },
     {
       "id": "US-024",
       "title": "source-reading guards run once in the hygiene script",
       "epic": "EP-003",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P1",
       "blocked_by": [],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-15T19:38:19+01:00",
+      "completed_at": "2026-12-16",
+      "reviewed_at": "2026-12-16"
     },
     {
       "id": "US-025",
       "title": "the wall-clock checker sees every form of duration budget",
       "epic": "EP-003",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P1",
       "blocked_by": [],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-15T19:38:19+01:00",
+      "completed_at": "2026-12-16",
+      "reviewed_at": "2026-12-16"
     },
     {
       "id": "US-026",
       "title": "fixed waits of the host crates become barriers or counters",
       "epic": "EP-003",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P1",
       "blocked_by": [],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-15T19:38:19+01:00",
+      "completed_at": "2026-12-16",
+      "reviewed_at": "2026-12-16"
     },
     {
       "id": "US-027",
       "title": "fixed waits of the other crates and src-app become barriers or counters",
       "epic": "EP-003",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P1",
       "blocked_by": [
         "US-026"
       ],
       "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "completed_at": "2026-12-16",
+      "reviewed_at": "2026-12-16"
     },
     {
       "id": "US-028",
       "title": "slow crate tests lose their slow children and long test deadlines",
       "epic": "EP-003",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P1",
       "blocked_by": [
         "US-023"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-15T19:38:20+01:00",
+      "completed_at": "2026-12-16",
+      "reviewed_at": "2026-12-16"
     },
     {
       "id": "US-029",
       "title": "slow src-app tests lose their slow children and long test deadlines",
       "epic": "EP-003",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P1",
       "blocked_by": [
         "US-028"
       ],
       "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "completed_at": "2026-12-16",
+      "reviewed_at": "2026-12-16"
     },
     {
       "id": "US-030",
       "title": "tests without their prerequisite say so",
       "epic": "EP-003",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P1",
       "blocked_by": [],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-15T19:38:20+01:00",
+      "completed_at": "2026-12-16",
+      "reviewed_at": "2026-12-16"
     },
     {
       "id": "US-031",
       "title": "tests stop sharing process-global state",
       "epic": "EP-003",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P1",
       "blocked_by": [],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-15T19:38:20+01:00",
+      "completed_at": "2026-12-16",
+      "reviewed_at": "2026-12-16"
     },
     {
       "id": "US-032",
       "title": "the layout pins run as one nextest process per module",
       "epic": "EP-003",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P1",
       "blocked_by": [],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-15T19:38:20+01:00",
+      "completed_at": "2026-12-16",
+      "reviewed_at": "2026-12-16"
     },
     {
       "id": "US-033",
