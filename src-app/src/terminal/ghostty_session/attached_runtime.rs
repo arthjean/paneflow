@@ -1353,7 +1353,12 @@ mod tests {
 
         let home = tempfile::tempdir().expect("host home");
         let endpoint = attached_host_endpoint(home.path());
-        let host = SessionHost::open(home.path(), &endpoint).expect("session host");
+        let host = SessionHost::open(
+            home.path(),
+            &endpoint,
+            paneflow_host::HostTimings::default(),
+        )
+        .expect("session host");
         let server = ServerHandle::spawn(Arc::clone(&host), endpoint.clone()).expect("host server");
         let hello = ClientHello::local("paneflow-desktop-test");
         let mut client = HostClient::connect(&endpoint, &hello).expect("control connection");
@@ -1551,7 +1556,12 @@ mod tests {
 
         let home = tempfile::tempdir().expect("host home");
         let endpoint = attached_host_endpoint(home.path());
-        let host = SessionHost::open(home.path(), &endpoint).expect("session host");
+        let host = SessionHost::open(
+            home.path(),
+            &endpoint,
+            paneflow_host::HostTimings::default(),
+        )
+        .expect("session host");
         let server = ServerHandle::spawn(Arc::clone(&host), endpoint.clone()).expect("host server");
         let mut client =
             HostClient::connect(&endpoint, &ClientHello::local("paneflow-desktop-test"))
@@ -1592,7 +1602,12 @@ mod tests {
 
         let home = tempfile::tempdir().expect("host home");
         let endpoint = attached_host_endpoint(home.path());
-        let host = SessionHost::open(home.path(), &endpoint).expect("session host");
+        let host = SessionHost::open(
+            home.path(),
+            &endpoint,
+            paneflow_host::HostTimings::default(),
+        )
+        .expect("session host");
         let server = ServerHandle::spawn(Arc::clone(&host), endpoint.clone()).expect("host server");
         let hello = ClientHello::local("paneflow-desktop-test");
         let mut client = HostClient::connect(&endpoint, &hello).expect("control connection");
@@ -1644,7 +1659,12 @@ mod tests {
         let _accounting = checkpoint_accounting_lock();
         let home = tempfile::tempdir().expect("host home");
         let endpoint = attached_host_endpoint(home.path());
-        let host = SessionHost::open(home.path(), &endpoint).expect("session host");
+        let host = SessionHost::open(
+            home.path(),
+            &endpoint,
+            paneflow_host::HostTimings::default(),
+        )
+        .expect("session host");
         let server = ServerHandle::spawn(Arc::clone(&host), endpoint.clone()).expect("host server");
         let hello = ClientHello::local("paneflow-desktop-test");
         let mut client = HostClient::connect(&endpoint, &hello).expect("control connection");
@@ -1757,7 +1777,12 @@ mod tests {
         let _accounting = checkpoint_accounting_lock();
         let home = tempfile::tempdir().expect("host home");
         let endpoint = attached_host_endpoint(home.path());
-        let host = SessionHost::open(home.path(), &endpoint).expect("session host");
+        let host = SessionHost::open(
+            home.path(),
+            &endpoint,
+            paneflow_host::HostTimings::default(),
+        )
+        .expect("session host");
         let server = ServerHandle::spawn(Arc::clone(&host), endpoint.clone()).expect("host server");
         let hello = ClientHello::local("paneflow-desktop-test");
         let mut client = HostClient::connect(&endpoint, &hello).expect("control connection");
@@ -1842,7 +1867,12 @@ mod tests {
         let _accounting = checkpoint_accounting_lock();
         let home = tempfile::tempdir().expect("host home");
         let endpoint = attached_host_endpoint(home.path());
-        let host = SessionHost::open(home.path(), &endpoint).expect("session host");
+        let host = SessionHost::open(
+            home.path(),
+            &endpoint,
+            paneflow_host::HostTimings::default(),
+        )
+        .expect("session host");
         let server = ServerHandle::spawn(Arc::clone(&host), endpoint.clone()).expect("host server");
         let hello = ClientHello::local("paneflow-desktop-test");
         let mut client = HostClient::connect(&endpoint, &hello).expect("control connection");
@@ -1934,7 +1964,12 @@ mod tests {
 
         let home = tempfile::tempdir().expect("host home");
         let endpoint = attached_host_endpoint(home.path());
-        let host = SessionHost::open(home.path(), &endpoint).expect("session host");
+        let host = SessionHost::open(
+            home.path(),
+            &endpoint,
+            paneflow_host::HostTimings::default(),
+        )
+        .expect("session host");
         let server = ServerHandle::spawn(Arc::clone(&host), endpoint.clone()).expect("host server");
         let hello = ClientHello::local("paneflow-desktop-test");
         let mut client = HostClient::connect(&endpoint, &hello).expect("control connection");
@@ -2053,7 +2088,12 @@ mod tests {
         let _accounting = checkpoint_accounting_lock();
         let home = tempfile::tempdir().expect("host home");
         let endpoint = attached_host_endpoint(home.path());
-        let host = SessionHost::open(home.path(), &endpoint).expect("session host");
+        let host = SessionHost::open(
+            home.path(),
+            &endpoint,
+            paneflow_host::HostTimings::default(),
+        )
+        .expect("session host");
         let server = ServerHandle::spawn(Arc::clone(&host), endpoint.clone()).expect("host server");
         let hello = ClientHello::local("paneflow-desktop-test");
         let mut client = HostClient::connect(&endpoint, &hello).expect("control connection");
@@ -2212,7 +2252,12 @@ mod tests {
         )
         .expect("styled fixture");
         let endpoint = attached_host_endpoint(home.path());
-        let host = SessionHost::open(home.path(), &endpoint).expect("session host");
+        let host = SessionHost::open(
+            home.path(),
+            &endpoint,
+            paneflow_host::HostTimings::default(),
+        )
+        .expect("session host");
         let server = ServerHandle::spawn(Arc::clone(&host), endpoint.clone()).expect("host server");
         let hello = ClientHello::local("paneflow-desktop-test");
         let mut client = HostClient::connect(&endpoint, &hello).expect("control connection");
@@ -2370,7 +2415,12 @@ mod tests {
 
         let home = tempfile::tempdir().expect("host home");
         let endpoint = attached_host_endpoint(home.path());
-        let host = SessionHost::open(home.path(), &endpoint).expect("session host");
+        let host = SessionHost::open(
+            home.path(),
+            &endpoint,
+            paneflow_host::HostTimings::default(),
+        )
+        .expect("session host");
         let server = ServerHandle::spawn(Arc::clone(&host), endpoint.clone()).expect("host server");
         let hello = ClientHello::local("paneflow-desktop-test");
         let mut client = HostClient::connect(&endpoint, &hello).expect("control connection");
@@ -2458,7 +2508,12 @@ mod tests {
 
         let home = tempfile::tempdir().expect("host home");
         let endpoint = attached_host_endpoint(home.path());
-        let host = SessionHost::open(home.path(), &endpoint).expect("session host");
+        let host = SessionHost::open(
+            home.path(),
+            &endpoint,
+            paneflow_host::HostTimings::default(),
+        )
+        .expect("session host");
         let server = ServerHandle::spawn(Arc::clone(&host), endpoint.clone()).expect("host server");
         let hello = ClientHello::local("paneflow-desktop-test");
         let mut client = HostClient::connect(&endpoint, &hello).expect("control connection");

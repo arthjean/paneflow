@@ -75,7 +75,9 @@ fn start_core(
     Instant,
 ) {
     let endpoint = paneflow_home::host_endpoint_path(home);
-    let core = paneflow_host::SessionHost::open(home, &endpoint).expect("a core opens");
+    let core =
+        paneflow_host::SessionHost::open(home, &endpoint, paneflow_host::HostTimings::default())
+            .expect("a core opens");
     let server = paneflow_host::ServerHandle::spawn(Arc::clone(&core), endpoint)
         .expect("the core serves its endpoint");
     (core, server, Instant::now())

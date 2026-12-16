@@ -40,7 +40,12 @@ impl Host {
         let home = tempfile::tempdir().unwrap();
         std::fs::write(home.path().join("paneflow.json"), ACCEPT_ELEVATED).unwrap();
         let endpoint = home.path().join("host.sock");
-        let host = SessionHost::open(home.path(), &endpoint).unwrap();
+        let host = SessionHost::open(
+            home.path(),
+            &endpoint,
+            paneflow_host::HostTimings::default(),
+        )
+        .unwrap();
         Self { home, host }
     }
 

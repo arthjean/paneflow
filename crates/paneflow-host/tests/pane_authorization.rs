@@ -46,7 +46,12 @@ impl Host {
         )
         .unwrap();
         let endpoint = endpoint_in(home.path());
-        let host = SessionHost::open(home.path(), &endpoint).unwrap();
+        let host = SessionHost::open(
+            home.path(),
+            &endpoint,
+            paneflow_host::HostTimings::default(),
+        )
+        .unwrap();
         let server = ServerHandle::spawn(Arc::clone(&host), endpoint.clone()).unwrap();
         Self {
             home,

@@ -24,7 +24,12 @@ impl Host {
     fn start() -> Self {
         let home = tempfile::tempdir().unwrap();
         let endpoint = home.path().join("host.sock");
-        let host = SessionHost::open(home.path(), &endpoint).unwrap();
+        let host = SessionHost::open(
+            home.path(),
+            &endpoint,
+            paneflow_host::HostTimings::default(),
+        )
+        .unwrap();
         Self { home, host }
     }
 
@@ -458,8 +463,14 @@ fn an_owner_that_exits_on_its_own_loses_its_record_two_seconds_later() {
         .expect("the exit is marked before the record goes");
     host.records_until(&session, <[Record]>::is_empty);
     let removed_at = paneflow_host::manifest::now_ms();
+    let grace_ms = u64::try_from(
+        paneflow_host::HostTimings::DEFAULT
+            .resume_exit_grace
+            .as_millis(),
+    )
+    .unwrap();
     assert!(
-        removed_at >= exited_at + paneflow_program_resume::EXIT_GRACE_MS,
+        removed_at >= exited_at + grace_ms,
         "removed {} ms after the exit",
         removed_at - exited_at
     );
@@ -475,9 +486,9 @@ fn a_forced_shutdown_keeps_the_records_of_the_programs_it_ends() {
         manifest.program_resume.records().len() == 1
     });
     host.host.request_shutdown(true).unwrap();
-    std::thread::sleep(Duration::from_millis(
-        paneflow_program_resume::EXIT_GRACE_MS + 500,
-    ));
+    std::thread::sleep(
+        paneflow_host::HostTimings::DEFAULT.resume_exit_grace + Duration::from_millis(500),
+    );
     let on_disk = host.on_disk(&session);
     assert_eq!(on_disk.program_resume.records().len(), 1);
     assert_eq!(argv(&on_disk.program_resume.records()[0]), ["nvim"]);

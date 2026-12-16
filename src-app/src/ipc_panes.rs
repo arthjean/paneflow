@@ -271,7 +271,12 @@ mod tests {
         std::fs::set_permissions(&helper, std::os::unix::fs::PermissionsExt::from_mode(0o755))
             .unwrap();
         let endpoint = paneflow_home::host_endpoint_path(home.path());
-        let host = paneflow_host::SessionHost::open(home.path(), &endpoint).unwrap();
+        let host = paneflow_host::SessionHost::open(
+            home.path(),
+            &endpoint,
+            paneflow_host::HostTimings::default(),
+        )
+        .unwrap();
         host.use_sandbox_helper(helper);
         let server =
             paneflow_host::ServerHandle::spawn(Arc::clone(&host), endpoint.clone()).unwrap();

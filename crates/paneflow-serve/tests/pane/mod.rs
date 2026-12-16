@@ -133,7 +133,12 @@ impl Instance {
             std::fs::write(paneflow_home::init_lua_path_in(home.path()), source).unwrap();
         }
         let endpoint = paneflow_home::host_endpoint_path(home.path());
-        let host = paneflow_host::SessionHost::open(home.path(), &endpoint).unwrap();
+        let host = paneflow_host::SessionHost::open(
+            home.path(),
+            &endpoint,
+            paneflow_host::HostTimings::default(),
+        )
+        .unwrap();
         let server = paneflow_host::ServerHandle::spawn(Arc::clone(&host), endpoint).unwrap();
         let worker = paneflow_serve::open(home.path()).unwrap();
         Self {

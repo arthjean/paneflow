@@ -16,14 +16,14 @@ use crate::manifest::{
     SessionManifest, now_ms, read_manifest, write_atomically,
 };
 use crate::persistence::{
-    CRITICAL_DEADLINE, ManifestRevision, PersistError, Persistence, QueueReport,
-    SessionPersistence, WriteClass,
+    ManifestRevision, PersistError, Persistence, QueueReport, SessionPersistence, WriteClass,
 };
 use crate::protocol::{HOST_PROTOCOL_VERSION, HostIdentity, InputOrigin, local_engine_identity};
 use crate::runtime::{
     Checkpoint, CompletedRecord, LaunchCancel, LaunchWait, OutputSlice, RuntimeError,
     RuntimeNotice, RuntimeObserver, STARTUP_DEADLINE, SessionRuntime, SpawnSpec, StopReport,
 };
+use crate::timings::HostTimings;
 
 mod resume;
 mod spawn_env;
@@ -39,8 +39,6 @@ pub const DEFAULT_COLS: u16 = 80;
 pub const DEFAULT_ROWS: u16 = 24;
 pub const DEFAULT_SCROLLBACK_LINES: usize = 10_000;
 pub const MAX_PENDING_LAUNCHES: usize = 8;
-pub const LAUNCH_ADMISSION_DEADLINE: Duration = Duration::from_secs(5);
-pub const LAUNCH_RESPONSE_BUDGET: Duration = Duration::from_secs(9);
 pub const PEER_LAUNCH_SETTLE_DEADLINE: Duration = Duration::from_secs(2);
 const MAX_LAUNCH_ARGS: usize = 64;
 const MAX_LAUNCH_ENV_ENTRIES: usize = 256;
@@ -50,10 +48,8 @@ const SANDBOX_SID_OVERRIDE_ENV: &str = "PANEFLOW_TEST_SANDBOX_SID";
 const MAX_PLAN_LIMITS_BYTES: usize = 4096;
 pub const PLAN_LIMITS_FRAME: &str = "plan_limits";
 const LATE_LAUNCH_WAIT: Duration = Duration::from_secs(3600);
-pub const STOP_ACTION_BUDGET: Duration = Duration::from_secs(5);
 pub const MAX_CONCURRENT_CHECKPOINTS: usize = 2;
 pub const CHECKPOINT_STAGING_BUDGET_BYTES: usize = 256 * 1024 * 1024;
-pub const CHECKPOINT_ADMISSION_DEADLINE: Duration = Duration::from_secs(5);
 pub const MAX_TERMINAL_CELLS: u32 = 4_194_304;
 pub const FINAL_TEXT_SETTLE_DEADLINE: Duration = Duration::from_secs(2);
 
@@ -269,6 +265,7 @@ pub struct SessionHost {
     shutting_down: AtomicBool,
     resume_watches: Mutex<std::collections::HashSet<resume::OwnerKey>>,
     shared_folder_records: Mutex<Vec<(SessionId, paneflow_program_resume::Record)>>,
+    timings: HostTimings,
     #[cfg(test)]
     barrier: Mutex<Option<BarrierHook>>,
     #[cfg(test)]
@@ -368,7 +365,11 @@ fn receipt_key(event: &AgentEvent) -> u64 {
 }
 
 impl SessionHost {
-    pub fn open(home: &Path, endpoint: &Path) -> Result<Arc<Self>, HostError> {
+    pub fn open(
+        home: &Path,
+        endpoint: &Path,
+        timings: HostTimings,
+    ) -> Result<Arc<Self>, HostError> {
         std::fs::create_dir_all(paneflow_home::host_sessions_dir_in(home))
             .map_err(|e| HostError::Storage(format!("cannot create the host directory: {e}")))?;
         std::fs::create_dir_all(paneflow_home::host_session_data_root_in(home)).map_err(|e| {
@@ -376,10 +377,11 @@ impl SessionHost {
                 "cannot create the host session data directory: {e}"
             ))
         })?;
-        let owner = OwnerLock::acquire(home).map_err(|error| match error {
-            OwnerLockError::Held(_) => HostError::OwnerBusy(error.to_string()),
-            OwnerLockError::Io(io) => HostError::Storage(io.to_string()),
-        })?;
+        let owner =
+            OwnerLock::acquire(home, timings.owner_lock_wait).map_err(|error| match error {
+                OwnerLockError::Held(_) => HostError::OwnerBusy(error.to_string()),
+                OwnerLockError::Io(io) => HostError::Storage(io.to_string()),
+            })?;
         let identity = HostIdentity {
             name: "paneflow-host".to_string(),
             version: env!("CARGO_PKG_VERSION").to_string(),
@@ -445,6 +447,7 @@ impl SessionHost {
             shutting_down: AtomicBool::new(false),
             resume_watches: Mutex::new(std::collections::HashSet::new()),
             shared_folder_records: Mutex::new(Vec::new()),
+            timings,
             #[cfg(test)]
             barrier: Mutex::new(None),
             #[cfg(test)]
@@ -657,16 +660,18 @@ impl SessionHost {
 
     pub fn retire(&self) {
         let path = paneflow_home::host_instance_record_path_in(&self.home);
-        let removed = self.persistence.run_exclusive(CRITICAL_DEADLINE, move || {
-            match std::fs::remove_file(&path) {
-                Ok(()) => Ok(()),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-                Err(error) => Err(format!(
-                    "cannot remove the instance record {}: {error}",
-                    path.display()
-                )),
-            }
-        });
+        let removed =
+            self.persistence
+                .run_exclusive(self.timings.critical_write_deadline, move || {
+                    match std::fs::remove_file(&path) {
+                        Ok(()) => Ok(()),
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                        Err(error) => Err(format!(
+                            "cannot remove the instance record {}: {error}",
+                            path.display()
+                        )),
+                    }
+                });
         match removed {
             Ok(Ok(())) => {}
             Ok(Err(error)) => log::warn!("paneflow-host: {error}"),
@@ -780,6 +785,10 @@ impl SessionHost {
         &self.home
     }
 
+    pub fn timings(&self) -> HostTimings {
+        self.timings
+    }
+
     pub fn submit_paste_delay(&self) -> std::time::Duration {
         self.submit_paste_delay
     }
@@ -813,7 +822,7 @@ impl SessionHost {
         let json = crate::bootstrap::instance_record_json(&self.identity, self.identity.pid)
             .map_err(|e| HostError::Storage(e.to_string()))?;
         self.persistence
-            .run_exclusive(CRITICAL_DEADLINE, move || {
+            .run_exclusive(self.timings.critical_write_deadline, move || {
                 write_atomically(&path, &json).map_err(|e| e.to_string())
             })?
             .map_err(|e| HostError::Storage(format!("cannot write the instance record: {e}")))
@@ -968,10 +977,11 @@ impl SessionHost {
         seed.lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .removed = true;
-        if let Err(error) = self
-            .persistence
-            .remove_and_wait(session, durability, CRITICAL_DEADLINE)
-        {
+        if let Err(error) = self.persistence.remove_and_wait(
+            session,
+            durability,
+            self.timings.critical_write_deadline,
+        ) {
             log::warn!("paneflow-host: cannot delete the record of {session}: {error}");
         }
     }
@@ -1620,7 +1630,7 @@ impl SessionHost {
         {
             let mut sessions = self.admit_launch(
                 self.lock_sessions(),
-                requested + LAUNCH_ADMISSION_DEADLINE,
+                requested + self.timings.launch_admission_deadline,
                 |sessions| {
                     if sessions.contains_key(&session) {
                         return Err(HostError::SessionExists {
@@ -1734,6 +1744,7 @@ impl SessionHost {
             session: Some(session.clone()),
             sandbox,
             program_resume: None,
+            timings: self.timings,
         };
         let created = self.launch(
             session,
@@ -1741,7 +1752,7 @@ impl SessionHost {
             spec,
             SessionGeneration::FIRST,
             operation,
-            requested + LAUNCH_RESPONSE_BUDGET,
+            requested + self.timings.launch_response_budget,
         );
         if created.is_ok() {
             self.trim_terminated_records();
@@ -1772,7 +1783,8 @@ impl SessionHost {
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
                 return Err(HostError::Busy(format!(
-                    "{pending} launches are still unresolved after waiting {LAUNCH_ADMISSION_DEADLINE:?}; retry when one finishes"
+                    "{pending} launches are still unresolved after waiting {:?}; retry when one finishes",
+                    self.timings.launch_admission_deadline
                 )));
             }
             sessions = self
@@ -1867,7 +1879,7 @@ impl SessionHost {
         let (manifest, spec, durability, written_handoff) = {
             let mut sessions = self.admit_launch(
                 self.lock_sessions(),
-                requested + LAUNCH_ADMISSION_DEADLINE,
+                requested + self.timings.launch_admission_deadline,
                 |sessions| {
                     let record = sessions
                         .get(session)
@@ -2027,6 +2039,7 @@ impl SessionHost {
                 session: Some(guard.session.clone()),
                 program_resume: None,
                 sandbox,
+                timings: self.timings,
             };
             drop(guard);
             record.launch = Some(PendingLaunch {
@@ -2081,7 +2094,7 @@ impl SessionHost {
             spec,
             next,
             operation,
-            requested + LAUNCH_RESPONSE_BUDGET,
+            requested + self.timings.launch_response_budget,
         )
     }
 
@@ -2464,7 +2477,7 @@ impl SessionHost {
         session: &SessionId,
         generation: Option<SessionGeneration>,
     ) -> Result<SessionSummary, HostError> {
-        let deadline = Instant::now() + STOP_ACTION_BUDGET;
+        let deadline = Instant::now() + self.timings.stop_action_budget;
         let operation = self.next_operation();
         let host = self.weak_self().upgrade().ok_or(HostError::ShuttingDown)?;
         let named = session.clone();
@@ -2655,8 +2668,11 @@ impl SessionHost {
         self.close_pane_endpoint(session);
         self.agent_bus
             .broadcast(&json!({"type": "session_removed", "session": session}));
-        self.persistence
-            .remove_and_wait(session, &durability, CRITICAL_DEADLINE)?;
+        self.persistence.remove_and_wait(
+            session,
+            &durability,
+            self.timings.critical_write_deadline,
+        )?;
         Ok(removed)
     }
 
@@ -2701,9 +2717,10 @@ impl SessionHost {
             self.with_live_runtime(session, generation, SessionRuntime::checkpoint_size)?;
         #[cfg(test)]
         let estimate = estimate.max(self.checkpoint_estimate_floor.load(Ordering::Acquire));
-        let mut lease = self
-            .staging
-            .admit(estimate, Instant::now() + CHECKPOINT_ADMISSION_DEADLINE)?;
+        let mut lease = self.staging.admit(
+            estimate,
+            Instant::now() + self.timings.checkpoint_admission_deadline,
+        )?;
         let checkpoint = self.with_live_runtime(session, generation, SessionRuntime::checkpoint)?;
         lease.adjust(checkpoint.snapshot.len());
         Ok(StagedCheckpoint {
@@ -3149,7 +3166,7 @@ impl SessionHost {
     }
 
     pub fn request_shutdown(&self, force: bool) -> Result<ShutdownReport, HostError> {
-        let deadline = Instant::now() + STOP_ACTION_BUDGET;
+        let deadline = Instant::now() + self.timings.stop_action_budget;
         let operation = self.next_operation();
         let host = self.weak_self().upgrade().ok_or(HostError::ShuttingDown)?;
         let (sender, receiver) = std::sync::mpsc::sync_channel(0);
@@ -3322,7 +3339,9 @@ impl SessionHost {
         };
         let record = ManifestRevision::encode(&snapshot, revision, durability, class)?;
         match class {
-            WriteClass::Critical => self.persistence.submit_and_wait(record, CRITICAL_DEADLINE),
+            WriteClass::Critical => self
+                .persistence
+                .submit_and_wait(record, self.timings.critical_write_deadline),
             WriteClass::Metadata | WriteClass::Final => self.persistence.submit(record),
         }
     }

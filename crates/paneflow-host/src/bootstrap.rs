@@ -24,7 +24,6 @@ pub const STARTUP_WAIT: Duration = Duration::from_secs(10);
 pub const RETIRE_WAIT: Duration = Duration::from_secs(10);
 const BOOTSTRAP_LOCK_WAIT: Duration = Duration::from_secs(15);
 const LOCK_RETRY: Duration = Duration::from_millis(25);
-const OWNER_LOCK_WAIT: Duration = Duration::from_millis(500);
 const STARTUP_POLL: Duration = Duration::from_millis(50);
 const FULL_QUEUE_RETRY: Duration = Duration::from_millis(25);
 pub const PROBE_PATIENCE: Duration = crate::protocol::REQUEST_DEADLINE;
@@ -46,14 +45,17 @@ pub struct OwnerLock {
 }
 
 impl OwnerLock {
-    pub fn acquire(home: &Path) -> Result<Self, OwnerLockError> {
-        Self::acquire_at(&paneflow_home::host_dir_in(home).join(OWNER_LOCK_FILE_NAME))
+    pub fn acquire(home: &Path, wait: Duration) -> Result<Self, OwnerLockError> {
+        Self::acquire_at(
+            &paneflow_home::host_dir_in(home).join(OWNER_LOCK_FILE_NAME),
+            wait,
+        )
     }
 
-    pub fn acquire_at(path: &Path) -> Result<Self, OwnerLockError> {
+    pub fn acquire_at(path: &Path, wait: Duration) -> Result<Self, OwnerLockError> {
         let path = path.to_path_buf();
         let file = open_lock_file(&path)?;
-        let deadline = Instant::now() + OWNER_LOCK_WAIT;
+        let deadline = Instant::now() + wait;
         loop {
             match file.try_lock() {
                 Ok(()) => return Ok(Self { _file: file }),
@@ -933,7 +935,8 @@ mod tests {
     fn a_live_host_whose_accept_backlog_is_full_probes_as_busy_rather_than_absent() {
         let home = tempfile::tempdir().unwrap();
         let endpoint = home.path().join("full.sock");
-        let host = crate::SessionHost::open(home.path(), &endpoint).unwrap();
+        let host = crate::SessionHost::open(home.path(), &endpoint, crate::HostTimings::default())
+            .unwrap();
         let listener = std::os::unix::net::UnixListener::bind(&endpoint).unwrap();
         let queued = fill_accept_backlog(&endpoint);
         let outcome = probe_within(
@@ -1011,7 +1014,8 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let package = tempfile::tempdir().unwrap();
         let endpoint = host_endpoint_path(home.path());
-        let host = crate::SessionHost::open(home.path(), &endpoint).unwrap();
+        let host = crate::SessionHost::open(home.path(), &endpoint, crate::HostTimings::default())
+            .unwrap();
         let server =
             crate::ServerHandle::spawn(std::sync::Arc::clone(&host), endpoint.clone()).unwrap();
         let created = host.create(crate::CreateSession::default()).unwrap();
@@ -1089,7 +1093,9 @@ mod tests {
         ));
         #[cfg(unix)]
         let endpoint = home.path().join("retire.sock");
-        let host = crate::host::SessionHost::open(home.path(), &endpoint).unwrap();
+        let host =
+            crate::host::SessionHost::open(home.path(), &endpoint, crate::HostTimings::default())
+                .unwrap();
         let server =
             crate::server::ServerHandle::spawn(std::sync::Arc::clone(&host), endpoint.clone())
                 .unwrap();
@@ -1111,14 +1117,27 @@ mod tests {
     #[test]
     fn a_second_owner_lock_on_the_same_home_is_refused_while_the_first_lives() {
         let home = tempfile::tempdir().unwrap();
-        let first = OwnerLock::acquire(home.path()).unwrap();
+        let wait = crate::HostTimings::DEFAULT.owner_lock_wait;
+        let first = OwnerLock::acquire(home.path(), wait).unwrap();
         let expected = paneflow_home::host_dir_in(home.path()).join(OWNER_LOCK_FILE_NAME);
         assert!(matches!(
-            OwnerLock::acquire(home.path()),
+            OwnerLock::acquire(home.path(), wait),
             Err(OwnerLockError::Held(path)) if path == expected
         ));
         drop(first);
-        OwnerLock::acquire(home.path()).unwrap();
+        OwnerLock::acquire(home.path(), wait).unwrap();
+    }
+
+    #[test]
+    fn a_zero_owner_lock_wait_tries_the_lock_once_and_takes_it_when_free() {
+        let home = tempfile::tempdir().unwrap();
+        let first = OwnerLock::acquire(home.path(), Duration::ZERO).unwrap();
+        assert!(matches!(
+            OwnerLock::acquire(home.path(), Duration::ZERO),
+            Err(OwnerLockError::Held(_))
+        ));
+        drop(first);
+        OwnerLock::acquire(home.path(), Duration::ZERO).unwrap();
     }
 
     #[test]

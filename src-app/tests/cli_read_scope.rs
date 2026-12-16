@@ -35,7 +35,12 @@ impl Instance {
             std::fs::write(home.path().join(name), contents).expect("isolated instance state");
         }
         let endpoint = paneflow_home::host_endpoint_path(home.path());
-        let core = SessionHost::open(home.path(), &endpoint).expect("a core opens");
+        let core = SessionHost::open(
+            home.path(),
+            &endpoint,
+            paneflow_host::HostTimings::default(),
+        )
+        .expect("a core opens");
         let server =
             ServerHandle::spawn(Arc::clone(&core), endpoint.clone()).expect("the core serves");
         let owner = HostClient::connect(&endpoint, &ClientHello::local("cli-read-scope-test"))

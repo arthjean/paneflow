@@ -254,7 +254,12 @@ fn the_worker_stores_publishes_and_reloads_plan_limits_and_counts_turns() {
     }
 
     let endpoint = paneflow_home::host_endpoint_path(home.path());
-    let core = paneflow_host::SessionHost::open(home.path(), &endpoint).expect("a core opens");
+    let core = paneflow_host::SessionHost::open(
+        home.path(),
+        &endpoint,
+        paneflow_host::HostTimings::default(),
+    )
+    .expect("a core opens");
     let core_server = paneflow_host::ServerHandle::spawn(Arc::clone(&core), endpoint.clone())
         .expect("the core serves its endpoint");
     let mut owner = HostClient::connect(&endpoint, &ClientHello::local("worker-usage-test"))

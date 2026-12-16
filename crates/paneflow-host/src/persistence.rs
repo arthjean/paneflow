@@ -14,8 +14,6 @@ pub const QUEUE_BUDGET_BYTES: usize = 8 * 1024 * 1024;
 
 pub const FINAL_RESERVE_BYTES: usize = 16 * 1024;
 
-pub const CRITICAL_DEADLINE: Duration = Duration::from_secs(5);
-
 pub const RETRY_INTERVAL: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -690,6 +688,7 @@ mod tests {
     use paneflow_config::schema::HostInstanceToken;
 
     const METADATA_FLUSH_BOUND: Duration = Duration::from_millis(250);
+    const CRITICAL_DEADLINE: Duration = crate::HostTimings::DEFAULT.critical_write_deadline;
 
     fn sample(session: &SessionId, title: &str) -> SessionManifest {
         SessionManifest {

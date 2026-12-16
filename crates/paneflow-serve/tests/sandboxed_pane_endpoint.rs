@@ -40,7 +40,12 @@ fn the_worker_serves_a_sandboxed_pane_on_its_own_endpoint_while_the_pane_lives()
     .unwrap();
     let tools = tempfile::tempdir().unwrap();
     let core_endpoint = paneflow_home::host_endpoint_path(home.path());
-    let core = paneflow_host::SessionHost::open(home.path(), &core_endpoint).unwrap();
+    let core = paneflow_host::SessionHost::open(
+        home.path(),
+        &core_endpoint,
+        paneflow_host::HostTimings::default(),
+    )
+    .unwrap();
     core.use_sandbox_helper(stand_in_helper(tools.path()));
     let core_server = paneflow_host::ServerHandle::spawn(Arc::clone(&core), core_endpoint).unwrap();
     let worker = paneflow_serve::open(home.path()).unwrap();

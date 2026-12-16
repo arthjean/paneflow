@@ -74,7 +74,12 @@ fn the_worker_sweeps_what_no_surface_holds_and_stops_live_orphans_only_when_aske
     )
     .unwrap();
     let core_endpoint = paneflow_home::host_endpoint_path(home.path());
-    let core = paneflow_host::SessionHost::open(home.path(), &core_endpoint).expect("a host");
+    let core = paneflow_host::SessionHost::open(
+        home.path(),
+        &core_endpoint,
+        paneflow_host::HostTimings::default(),
+    )
+    .expect("a host");
     let core_server = paneflow_host::ServerHandle::spawn(Arc::clone(&core), core_endpoint.clone())
         .expect("the host serves its endpoint");
     let worker = paneflow_serve::open(home.path()).expect("a worker");
@@ -176,7 +181,12 @@ fn a_session_the_worker_started_is_swept_once_a_rewritten_layout_drops_it() {
     )
     .unwrap();
     let core_endpoint = paneflow_home::host_endpoint_path(home.path());
-    let core = paneflow_host::SessionHost::open(home.path(), &core_endpoint).expect("a host");
+    let core = paneflow_host::SessionHost::open(
+        home.path(),
+        &core_endpoint,
+        paneflow_host::HostTimings::default(),
+    )
+    .expect("a host");
     let core_server = paneflow_host::ServerHandle::spawn(Arc::clone(&core), core_endpoint.clone())
         .expect("the host serves its endpoint");
     let worker = paneflow_serve::open(home.path()).expect("a worker");
@@ -265,7 +275,12 @@ fn only_the_sweep_after_a_load_a_reread_or_an_adoption_may_stop_live_sessions() 
     assert!(unlisted.contains("terminal host"), "{unlisted}");
 
     let core_endpoint = paneflow_home::host_endpoint_path(home.path());
-    let core = paneflow_host::SessionHost::open(home.path(), &core_endpoint).expect("a host");
+    let core = paneflow_host::SessionHost::open(
+        home.path(),
+        &core_endpoint,
+        paneflow_host::HostTimings::default(),
+    )
+    .expect("a host");
     let core_server = paneflow_host::ServerHandle::spawn(Arc::clone(&core), core_endpoint.clone())
         .expect("the host serves its endpoint");
     let mut host = HostClient::connect(&core_endpoint, &ClientHello::local("sweep-test")).unwrap();

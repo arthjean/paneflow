@@ -103,7 +103,12 @@ fn every_listed_conformance_case_passes_against_a_real_core() {
 
     let home = tempfile::tempdir().unwrap();
     let endpoint = endpoint_for("conformance");
-    let host = paneflow_host::SessionHost::open(home.path(), &endpoint).expect("a core opens");
+    let host = paneflow_host::SessionHost::open(
+        home.path(),
+        &endpoint,
+        paneflow_host::HostTimings::default(),
+    )
+    .expect("a core opens");
     let server = paneflow_host::ServerHandle::spawn(Arc::clone(&host), endpoint.clone())
         .expect("the core serves its endpoint");
     let hello = ClientHello::local("conformance");
@@ -258,7 +263,12 @@ fn every_listed_conformance_case_passes_against_a_real_core() {
 fn an_incompatible_hello_is_refused_with_the_unchanged_message() {
     let home = tempfile::tempdir().unwrap();
     let endpoint = endpoint_for("incompatible-hello");
-    let host = paneflow_host::SessionHost::open(home.path(), &endpoint).expect("a core opens");
+    let host = paneflow_host::SessionHost::open(
+        home.path(),
+        &endpoint,
+        paneflow_host::HostTimings::default(),
+    )
+    .expect("a core opens");
     let server = paneflow_host::ServerHandle::spawn(Arc::clone(&host), endpoint.clone())
         .expect("the core serves its endpoint");
 

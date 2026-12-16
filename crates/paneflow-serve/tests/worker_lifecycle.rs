@@ -188,7 +188,12 @@ fn the_worker_owns_the_home_reduces_for_controllers_and_rebuilds_after_a_restart
     let _process_home = claim_process_home(home.path());
 
     let endpoint = core_endpoint(home.path());
-    let core = paneflow_host::SessionHost::open(home.path(), &endpoint).expect("a core opens");
+    let core = paneflow_host::SessionHost::open(
+        home.path(),
+        &endpoint,
+        paneflow_host::HostTimings::default(),
+    )
+    .expect("a core opens");
     let core_server = paneflow_host::ServerHandle::spawn(Arc::clone(&core), endpoint.clone())
         .expect("the core serves its endpoint");
 
@@ -611,7 +616,12 @@ fn an_agy_process_drives_the_antigravity_row_from_its_osc_7501_reports() {
     let _process_home = claim_process_home(home.path());
 
     let endpoint = core_endpoint(home.path());
-    let core = paneflow_host::SessionHost::open(home.path(), &endpoint).expect("a core opens");
+    let core = paneflow_host::SessionHost::open(
+        home.path(),
+        &endpoint,
+        paneflow_host::HostTimings::default(),
+    )
+    .expect("a core opens");
     let _core_server = paneflow_host::ServerHandle::spawn(Arc::clone(&core), endpoint.clone())
         .expect("the core serves its endpoint");
     let hello = ClientHello::local("worker-lifecycle-agy");

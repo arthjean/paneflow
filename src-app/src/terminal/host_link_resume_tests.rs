@@ -102,7 +102,12 @@ impl Bench {
     }
 
     fn start(&mut self) {
-        let host = paneflow_host::SessionHost::open(self.home.path(), &self.endpoint).unwrap();
+        let host = paneflow_host::SessionHost::open(
+            self.home.path(),
+            &self.endpoint,
+            paneflow_host::HostTimings::default(),
+        )
+        .unwrap();
         let server =
             paneflow_host::ServerHandle::spawn(Arc::clone(&host), self.endpoint.clone()).unwrap();
         self.host = Some((host, server));

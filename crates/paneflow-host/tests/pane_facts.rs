@@ -21,7 +21,12 @@ impl Bench {
         let home = tempfile::tempdir().unwrap();
         let tools = tempfile::tempdir().unwrap();
         let endpoint = home.path().join("host.sock");
-        let host = SessionHost::open(home.path(), &endpoint).unwrap();
+        let host = SessionHost::open(
+            home.path(),
+            &endpoint,
+            paneflow_host::HostTimings::default(),
+        )
+        .unwrap();
         Self { home, tools, host }
     }
 

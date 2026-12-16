@@ -234,7 +234,12 @@ fn the_worker_event_log_passes_every_listed_conformance_case() {
     let home = tempfile::tempdir().unwrap();
     unsafe { std::env::set_var(paneflow_home::HOME_ENV, home.path()) };
     let core_endpoint = paneflow_home::host_endpoint_path(home.path());
-    let core = paneflow_host::SessionHost::open(home.path(), &core_endpoint).expect("a core opens");
+    let core = paneflow_host::SessionHost::open(
+        home.path(),
+        &core_endpoint,
+        paneflow_host::HostTimings::default(),
+    )
+    .expect("a core opens");
     let core_server = paneflow_host::ServerHandle::spawn(Arc::clone(&core), core_endpoint.clone())
         .expect("the core serves its endpoint");
     let mut owner = HostClient::connect(&core_endpoint, &ClientHello::local("events-conformance"))

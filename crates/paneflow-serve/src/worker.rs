@@ -128,15 +128,14 @@ pub(crate) fn open_with_build_id(
 ) -> Result<RunningWorker, WorkerError> {
     std::fs::create_dir_all(paneflow_home::serve_dir_in(home))
         .map_err(|error| WorkerError::Storage(error.to_string()))?;
-    let owner =
-        OwnerLock::acquire_at(&paneflow_home::serve_owner_lock_path_in(home)).map_err(|error| {
-            match error {
-                OwnerLockError::Held(path) => {
-                    WorkerError::AlreadyRunning(path.display().to_string())
-                }
-                OwnerLockError::Io(io) => WorkerError::Storage(io.to_string()),
-            }
-        })?;
+    let owner = OwnerLock::acquire_at(
+        &paneflow_home::serve_owner_lock_path_in(home),
+        paneflow_host::HostTimings::DEFAULT.owner_lock_wait,
+    )
+    .map_err(|error| match error {
+        OwnerLockError::Held(path) => WorkerError::AlreadyRunning(path.display().to_string()),
+        OwnerLockError::Io(io) => WorkerError::Storage(io.to_string()),
+    })?;
     let endpoint = paneflow_home::serve_endpoint_path(home);
     let identity = WorkerIdentity {
         name: "paneflow-serve".to_string(),

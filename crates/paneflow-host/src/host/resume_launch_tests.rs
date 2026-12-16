@@ -67,7 +67,12 @@ impl Bench {
             std::fs::write(tools.join(tool), b"").unwrap();
         }
         std::fs::write(home.path().join("paneflow.json"), trusting_rules()).unwrap();
-        let host = SessionHost::open(home.path(), &home.path().join("host.sock")).unwrap();
+        let host = SessionHost::open(
+            home.path(),
+            &home.path().join("host.sock"),
+            HostTimings::default(),
+        )
+        .unwrap();
         Self {
             home,
             host,

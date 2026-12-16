@@ -294,7 +294,12 @@ mod tests {
     #[test]
     fn dropping_an_in_server_link_ends_its_follower_and_releases_the_host() {
         let home = tempfile::tempdir().unwrap();
-        let host = SessionHost::open(home.path(), Path::new("core-link-release")).unwrap();
+        let host = SessionHost::open(
+            home.path(),
+            Path::new("core-link-release"),
+            paneflow_host::HostTimings::default(),
+        )
+        .unwrap();
         let link = CoreLink::follow(&crate::core::Core::InServer(Arc::clone(&host))).unwrap();
         assert!(matches!(
             link.wait(Duration::from_secs(30)),

@@ -110,7 +110,12 @@ impl Instance {
         )
         .unwrap();
         let endpoint = host_endpoint(home.path());
-        let host = paneflow_host::SessionHost::open(home.path(), &endpoint).unwrap();
+        let host = paneflow_host::SessionHost::open(
+            home.path(),
+            &endpoint,
+            paneflow_host::HostTimings::default(),
+        )
+        .unwrap();
         let server = paneflow_host::ServerHandle::spawn(Arc::clone(&host), endpoint).unwrap();
         let worker = paneflow_serve::open_with(
             home.path(),
@@ -138,7 +143,12 @@ impl Instance {
         )
         .unwrap();
         let endpoint = host_endpoint(home.path());
-        let host = paneflow_host::SessionHost::open(home.path(), &endpoint).unwrap();
+        let host = paneflow_host::SessionHost::open(
+            home.path(),
+            &endpoint,
+            paneflow_host::HostTimings::default(),
+        )
+        .unwrap();
         let server = paneflow_host::ServerHandle::spawn(Arc::clone(&host), endpoint).unwrap();
         let worker = paneflow_serve::open(home.path()).unwrap();
         Self {

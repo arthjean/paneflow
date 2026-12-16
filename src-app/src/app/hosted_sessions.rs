@@ -450,7 +450,12 @@ mod tests {
         let endpoint = std::path::PathBuf::from(format!(r"\\.\pipe\paneflow-forget-test-{unique}"));
         #[cfg(unix)]
         let endpoint = home.path().join(format!("forget-test-{unique}.sock"));
-        let host = SessionHost::open(home.path(), &endpoint).expect("session host");
+        let host = SessionHost::open(
+            home.path(),
+            &endpoint,
+            paneflow_host::HostTimings::default(),
+        )
+        .expect("session host");
         let server = ServerHandle::spawn(std::sync::Arc::clone(&host), endpoint.clone())
             .expect("host server");
         let hello = ClientHello::local("paneflow-desktop-test");

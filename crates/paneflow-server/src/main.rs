@@ -190,7 +190,11 @@ fn serve(
     cap_malloc_arenas();
     let owner = exit_with.map(paneflow_host::owner_watch::OwnerWatch::arm);
     let endpoint = endpoint.unwrap_or_else(|| paneflow_host::endpoint::host_endpoint_path(home));
-    let host = match paneflow_host::SessionHost::open(home, &endpoint) {
+    let host = match paneflow_host::SessionHost::open(
+        home,
+        &endpoint,
+        paneflow_host::HostTimings::default(),
+    ) {
         Ok(host) => host,
         Err(HostError::OwnerBusy(message)) => {
             eprintln!("paneflow-host: {}", server::busy_home(home, &message));

@@ -40,7 +40,12 @@ fn worker_thread_switches() -> std::collections::BTreeMap<u64, u64> {
 fn an_idle_worker_sleeps_until_a_frame_or_deadline_and_ends_promptly_on_shutdown() {
     let home = tempfile::tempdir().unwrap();
     let core_endpoint = paneflow_home::host_endpoint_path(home.path());
-    let core = paneflow_host::SessionHost::open(home.path(), &core_endpoint).expect("a core opens");
+    let core = paneflow_host::SessionHost::open(
+        home.path(),
+        &core_endpoint,
+        paneflow_host::HostTimings::default(),
+    )
+    .expect("a core opens");
     let core_server = paneflow_host::ServerHandle::spawn(Arc::clone(&core), core_endpoint)
         .expect("the core serves its endpoint");
     let worker = paneflow_serve::open(home.path()).expect("the worker takes the home");

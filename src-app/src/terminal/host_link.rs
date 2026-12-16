@@ -919,7 +919,7 @@ pub(crate) fn stop_sessions_and_shutdown(
     host: Option<PathBuf>,
 ) -> StopAllOutcome {
     use std::time::Instant;
-    let deadline = Instant::now() + paneflow_host::host::STOP_ACTION_BUDGET;
+    let deadline = Instant::now() + paneflow_host::HostTimings::DEFAULT.stop_action_budget;
     let mut last = StopAllOutcome {
         unresolved: targets
             .iter()
@@ -1515,7 +1515,12 @@ mod tests {
         use std::sync::Arc;
         let home = tempfile::tempdir().unwrap();
         let endpoint = paneflow_host::endpoint::host_endpoint_path(home.path());
-        let host = paneflow_host::SessionHost::open(home.path(), &endpoint).unwrap();
+        let host = paneflow_host::SessionHost::open(
+            home.path(),
+            &endpoint,
+            paneflow_host::HostTimings::default(),
+        )
+        .unwrap();
         let failed = SessionId::new();
         assert!(
             host.create(CreateSession {
@@ -1579,7 +1584,12 @@ mod tests {
         use paneflow_host::manifest::{SessionLifecycle, write_manifest};
         let home = tempfile::tempdir().unwrap();
         let endpoint = paneflow_host::endpoint::host_endpoint_path(home.path());
-        let host = paneflow_host::SessionHost::open(home.path(), &endpoint).unwrap();
+        let host = paneflow_host::SessionHost::open(
+            home.path(),
+            &endpoint,
+            paneflow_host::HostTimings::default(),
+        )
+        .unwrap();
         let failed = SessionId::new();
         assert!(
             host.create(CreateSession {
@@ -1610,7 +1620,12 @@ mod tests {
             records.push(manifest.session.clone());
             write_manifest(home.path(), &manifest).unwrap();
         }
-        let host = paneflow_host::SessionHost::open(home.path(), &endpoint).unwrap();
+        let host = paneflow_host::SessionHost::open(
+            home.path(),
+            &endpoint,
+            paneflow_host::HostTimings::default(),
+        )
+        .unwrap();
         let server =
             paneflow_host::ServerHandle::spawn(std::sync::Arc::clone(&host), endpoint.clone())
                 .unwrap();
@@ -1658,7 +1673,12 @@ mod tests {
     fn a_confirmed_stop_everything_removes_the_records_it_stopped() {
         let home = tempfile::tempdir().unwrap();
         let endpoint = paneflow_host::endpoint::host_endpoint_path(home.path());
-        let host = paneflow_host::SessionHost::open(home.path(), &endpoint).unwrap();
+        let host = paneflow_host::SessionHost::open(
+            home.path(),
+            &endpoint,
+            paneflow_host::HostTimings::default(),
+        )
+        .unwrap();
         assert!(
             host.create(CreateSession {
                 session: Some(SessionId::new()),
@@ -1679,7 +1699,12 @@ mod tests {
         assert!(host.list(None).is_empty());
         server.stop().unwrap();
         drop(host);
-        let reopened = paneflow_host::SessionHost::open(home.path(), &endpoint).unwrap();
+        let reopened = paneflow_host::SessionHost::open(
+            home.path(),
+            &endpoint,
+            paneflow_host::HostTimings::default(),
+        )
+        .unwrap();
         assert!(reopened.list(None).is_empty(), "no record survives on disk");
     }
 
@@ -1688,7 +1713,12 @@ mod tests {
         use crate::work_counters::{SESSION_LIST_CALLS, counted_on_this_thread};
         let home = tempfile::tempdir().unwrap();
         let endpoint = paneflow_host::endpoint::host_endpoint_path(home.path());
-        let host = paneflow_host::SessionHost::open(home.path(), &endpoint).unwrap();
+        let host = paneflow_host::SessionHost::open(
+            home.path(),
+            &endpoint,
+            paneflow_host::HostTimings::default(),
+        )
+        .unwrap();
         let server =
             paneflow_host::ServerHandle::spawn(std::sync::Arc::clone(&host), endpoint.clone())
                 .unwrap();
@@ -1730,7 +1760,12 @@ mod tests {
     fn a_replayed_create_attaches_to_the_session_its_first_attempt_already_launched() {
         let home = tempfile::tempdir().unwrap();
         let endpoint = paneflow_host::endpoint::host_endpoint_path(home.path());
-        let host = paneflow_host::SessionHost::open(home.path(), &endpoint).unwrap();
+        let host = paneflow_host::SessionHost::open(
+            home.path(),
+            &endpoint,
+            paneflow_host::HostTimings::default(),
+        )
+        .unwrap();
         let server =
             paneflow_host::ServerHandle::spawn(std::sync::Arc::clone(&host), endpoint.clone())
                 .unwrap();
@@ -1927,7 +1962,12 @@ mod tests {
         use std::sync::Arc;
         let home = tempfile::tempdir().unwrap();
         let endpoint = paneflow_host::endpoint::host_endpoint_path(home.path());
-        let host = paneflow_host::SessionHost::open(home.path(), &endpoint).unwrap();
+        let host = paneflow_host::SessionHost::open(
+            home.path(),
+            &endpoint,
+            paneflow_host::HostTimings::default(),
+        )
+        .unwrap();
         let session = host
             .create(CreateSession {
                 shell: Some(TEST_SHELL.into()),
@@ -2079,7 +2119,12 @@ mod tests {
         let removed = workdir.path().join("removed");
         std::fs::create_dir(&removed).unwrap();
         let endpoint = paneflow_host::endpoint::host_endpoint_path(home.path());
-        let host = paneflow_host::SessionHost::open(home.path(), &endpoint).unwrap();
+        let host = paneflow_host::SessionHost::open(
+            home.path(),
+            &endpoint,
+            paneflow_host::HostTimings::default(),
+        )
+        .unwrap();
         let recorded = host
             .create(CreateSession {
                 shell: Some(TEST_SHELL.into()),
@@ -2125,7 +2170,12 @@ mod tests {
             restored.push(manifest.session.clone());
         }
         std::fs::remove_dir(&removed).unwrap();
-        let host = paneflow_host::SessionHost::open(home.path(), &endpoint).unwrap();
+        let host = paneflow_host::SessionHost::open(
+            home.path(),
+            &endpoint,
+            paneflow_host::HostTimings::default(),
+        )
+        .unwrap();
         let server =
             paneflow_host::ServerHandle::spawn(Arc::clone(&host), endpoint.clone()).unwrap();
         let target = HostEndpoint {
@@ -2244,7 +2294,12 @@ mod tests {
         )
         .unwrap();
         let endpoint = paneflow_home::host_endpoint_path(home.path());
-        let host = paneflow_host::SessionHost::open(home.path(), &endpoint).unwrap();
+        let host = paneflow_host::SessionHost::open(
+            home.path(),
+            &endpoint,
+            paneflow_host::HostTimings::default(),
+        )
+        .unwrap();
         let server =
             paneflow_host::ServerHandle::spawn(Arc::clone(&host), endpoint.clone()).unwrap();
         let worker = paneflow_serve::open(home.path()).expect("a worker");
@@ -2298,7 +2353,12 @@ mod tests {
             "the quit was cut before the window unbound its terminals"
         );
 
-        let host = paneflow_host::SessionHost::open(home.path(), &endpoint).unwrap();
+        let host = paneflow_host::SessionHost::open(
+            home.path(),
+            &endpoint,
+            paneflow_host::HostTimings::default(),
+        )
+        .unwrap();
         assert!(host.list(None).is_empty(), "stop everything left no record");
         let server =
             paneflow_host::ServerHandle::spawn(Arc::clone(&host), endpoint.clone()).unwrap();
@@ -2359,7 +2419,12 @@ mod tests {
 
         let home = tempfile::tempdir().unwrap();
         let endpoint = paneflow_host::endpoint::host_endpoint_path(home.path());
-        let host = paneflow_host::SessionHost::open(home.path(), &endpoint).unwrap();
+        let host = paneflow_host::SessionHost::open(
+            home.path(),
+            &endpoint,
+            paneflow_host::HostTimings::default(),
+        )
+        .unwrap();
         let server =
             paneflow_host::ServerHandle::spawn(std::sync::Arc::clone(&host), endpoint.clone())
                 .unwrap();

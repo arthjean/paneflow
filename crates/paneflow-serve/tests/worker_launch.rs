@@ -625,7 +625,12 @@ fn a_terminal_started_with_no_window_reads_its_own_surface_id() {
     )
     .unwrap();
     let core_endpoint = paneflow_home::host_endpoint_path(home.path());
-    let core = paneflow_host::SessionHost::open(home.path(), &core_endpoint).expect("a host opens");
+    let core = paneflow_host::SessionHost::open(
+        home.path(),
+        &core_endpoint,
+        paneflow_host::HostTimings::default(),
+    )
+    .expect("a host opens");
     let core_server = paneflow_host::ServerHandle::spawn(Arc::clone(&core), core_endpoint.clone())
         .expect("the host serves its endpoint");
     let worker = paneflow_serve::open(home.path()).expect("the worker opens");

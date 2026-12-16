@@ -44,7 +44,12 @@ impl Instance {
         }
         std::fs::write(paneflow_home::init_lua_path_in(home.path()), INIT_LUA).unwrap();
         let endpoint = paneflow_home::host_endpoint_path(home.path());
-        let core = SessionHost::open(home.path(), &endpoint).unwrap();
+        let core = SessionHost::open(
+            home.path(),
+            &endpoint,
+            paneflow_host::HostTimings::default(),
+        )
+        .unwrap();
         let worker = with_worker.then(|| {
             let worker = paneflow_serve::open_with(
                 home.path(),

@@ -5,7 +5,12 @@ use std::time::{Duration, Instant};
 #[test]
 fn shutdown_deadline_is_shared_by_stalled_stops_and_keeps_inspection_responsive() {
     let home = tempfile::tempdir().unwrap();
-    let host = SessionHost::open(home.path(), Path::new("shared-stop-deadline")).unwrap();
+    let host = SessionHost::open(
+        home.path(),
+        Path::new("shared-stop-deadline"),
+        HostTimings::default(),
+    )
+    .unwrap();
     let mut sessions = Vec::new();
     for _ in 0..3 {
         sessions.push(host.create(shell_request(80, 24)).unwrap().manifest.session);
@@ -44,7 +49,7 @@ fn shutdown_deadline_is_shared_by_stalled_stops_and_keeps_inspection_responsive(
         "a pending commit cannot acknowledge shutdown"
     );
     assert!(
-        elapsed < STOP_ACTION_BUDGET + Duration::from_secs(1),
+        elapsed < HostTimings::DEFAULT.stop_action_budget + Duration::from_secs(1),
         "{elapsed:?}"
     );
     assert!(wait_until(Duration::from_secs(3), || !host.is_shutting_down()));
@@ -75,7 +80,7 @@ fn shell_request(cols: u16, rows: u16) -> CreateSession {
 fn a_title_the_shell_sets_keeps_the_name_the_pane_was_created_with() {
     let home = tempfile::tempdir().unwrap();
     let endpoint = home.path().join("host.sock");
-    let host = SessionHost::open(home.path(), &endpoint).unwrap();
+    let host = SessionHost::open(home.path(), &endpoint, HostTimings::default()).unwrap();
     let mut request = shell_request(80, 24);
     request.title = Some("agent-pane".to_string());
     let session = host.create(request).unwrap().manifest.session;
@@ -116,7 +121,7 @@ fn a_title_the_shell_sets_keeps_the_name_the_pane_was_created_with() {
 fn a_process_named_fx_becomes_an_agent_only_once_it_reports_app_fx() {
     let home = tempfile::tempdir().unwrap();
     let endpoint = home.path().join("host.sock");
-    let host = SessionHost::open(home.path(), &endpoint).unwrap();
+    let host = SessionHost::open(home.path(), &endpoint, HostTimings::default()).unwrap();
     let session = host
         .create(shell_request(100, 24))
         .unwrap()
@@ -238,7 +243,8 @@ fn checkpoint_staging_admits_two_captures_and_the_third_waits_for_a_release() {
 #[test]
 fn a_staged_checkpoint_releases_its_admission_when_dropped() {
     let home = tempfile::tempdir().unwrap();
-    let host = SessionHost::open(home.path(), Path::new("staging")).unwrap();
+    let host =
+        SessionHost::open(home.path(), Path::new("staging"), HostTimings::default()).unwrap();
     let session = host.create(shell_request(80, 24)).unwrap().manifest.session;
     let staged = host.checkpoint(&session, None).unwrap();
     let held = host.resource_report().checkpoints;
@@ -282,7 +288,8 @@ fn oversized_terminal_dimensions_are_refused_before_reaching_the_engine() {
         Err(HostError::InvalidRequest(_))
     ));
     let home = tempfile::tempdir().unwrap();
-    let host = SessionHost::open(home.path(), Path::new("dimensions")).unwrap();
+    let host =
+        SessionHost::open(home.path(), Path::new("dimensions"), HostTimings::default()).unwrap();
     let mut request = shell_request(80, 24);
     request.cols = Some(u16::MAX);
     request.rows = Some(u16::MAX);
@@ -492,7 +499,7 @@ fn a_heavy_day_of_agents_still_fits_one_frame() {
 
     let home = tempfile::tempdir().unwrap();
     let endpoint = PathBuf::from("test-endpoint");
-    let host = SessionHost::open(home.path(), &endpoint).unwrap();
+    let host = SessionHost::open(home.path(), &endpoint, HostTimings::default()).unwrap();
     let owner = host.instance().clone();
 
     let mut summaries = Vec::new();
@@ -539,7 +546,7 @@ fn a_session_finished_yesterday_is_forgotten_and_a_fresh_one_is_kept() {
     std::fs::create_dir_all(&stale_data).unwrap();
     std::fs::write(stale_data.join("last-hook-event.json"), b"{}").unwrap();
 
-    let host = SessionHost::open(home.path(), &endpoint).unwrap();
+    let host = SessionHost::open(home.path(), &endpoint, HostTimings::default()).unwrap();
     let listed = host.list(None);
 
     assert!(
@@ -571,7 +578,7 @@ fn a_session_interrupted_before_a_week_away_is_still_there_on_return() {
         finished_manifest(home.path(), &workspace, SessionLifecycle::Lost, now - week);
     let finished = exited_manifest(home.path(), &workspace, now - week);
 
-    let host = SessionHost::open(home.path(), &endpoint).unwrap();
+    let host = SessionHost::open(home.path(), &endpoint, HostTimings::default()).unwrap();
     let listed = host.list(None);
 
     assert!(
@@ -603,7 +610,7 @@ fn a_session_the_machine_rebooted_under_is_kept_for_a_month() {
         now - INTERRUPTED_RECORD_MAX_AGE_MS - 60_000,
     );
 
-    let host = SessionHost::open(home.path(), &endpoint).unwrap();
+    let host = SessionHost::open(home.path(), &endpoint, HostTimings::default()).unwrap();
     let listed = host.list(None);
 
     assert!(
@@ -620,7 +627,7 @@ fn a_session_the_machine_rebooted_under_is_kept_for_a_month() {
 fn a_live_session_is_never_forgotten_however_old_it_is() {
     let home = tempfile::tempdir().unwrap();
     let endpoint = PathBuf::from("test-endpoint");
-    let host = SessionHost::open(home.path(), &endpoint).unwrap();
+    let host = SessionHost::open(home.path(), &endpoint, HostTimings::default()).unwrap();
     let live = host.create(shell_request(80, 24)).unwrap();
     let (manifest, durability) = {
         let sessions = host.lock_sessions();
@@ -647,7 +654,7 @@ fn a_live_session_is_never_forgotten_however_old_it_is() {
 fn a_listing_leaves_the_launch_environment_out_so_many_sessions_still_fit_a_frame() {
     let home = tempfile::tempdir().unwrap();
     let endpoint = PathBuf::from("test-endpoint");
-    let host = SessionHost::open(home.path(), &endpoint).unwrap();
+    let host = SessionHost::open(home.path(), &endpoint, HostTimings::default()).unwrap();
 
     let mut request = shell_request(80, 24);
     request.env = (0..40)
@@ -696,7 +703,12 @@ const QUERY_PROGRAM_STATUS_COMMAND: &[u8] = b"powershell -NoProfile -Command \"[
 #[test]
 fn a_running_windows_session_keeps_a_pane_job_named_after_it_until_it_stops() {
     let home = tempfile::tempdir().unwrap();
-    let host = SessionHost::open(home.path(), Path::new("named-pane-job")).unwrap();
+    let host = SessionHost::open(
+        home.path(),
+        Path::new("named-pane-job"),
+        HostTimings::default(),
+    )
+    .unwrap();
     let created = host.create(shell_request(80, 24)).unwrap();
     let session = created.manifest.session.clone();
     let name = paneflow_peer::pane_job_name(session.as_str());
@@ -730,7 +742,12 @@ fn a_running_windows_session_keeps_a_pane_job_named_after_it_until_it_stops() {
 #[test]
 fn an_answered_support_query_is_published_and_a_new_generation_starts_without_it() {
     let home = tempfile::tempdir().unwrap();
-    let host = SessionHost::open(home.path(), Path::new("program-status-capability")).unwrap();
+    let host = SessionHost::open(
+        home.path(),
+        Path::new("program-status-capability"),
+        HostTimings::default(),
+    )
+    .unwrap();
     let session = host
         .create(shell_request(120, 24))
         .unwrap()
@@ -784,7 +801,7 @@ fn an_answered_support_query_is_published_and_a_new_generation_starts_without_it
 fn the_viewport_scan_publishes_a_declared_status() {
     let home = tempfile::tempdir().unwrap();
     let endpoint = home.path().join("host.sock");
-    let host = SessionHost::open(home.path(), &endpoint).unwrap();
+    let host = SessionHost::open(home.path(), &endpoint, HostTimings::default()).unwrap();
     let created = host.create(shell_request(100, 24)).unwrap();
     let session = created.manifest.session.clone();
     assert!(created.manifest.declared_status.is_none());
@@ -853,7 +870,7 @@ fn the_viewport_scan_publishes_a_declared_status() {
 fn the_host_assigns_durable_ids_persists_manifests_and_stops_owned_processes() {
     let home = tempfile::tempdir().unwrap();
     let endpoint = PathBuf::from("test-endpoint");
-    let host = SessionHost::open(home.path(), &endpoint).unwrap();
+    let host = SessionHost::open(home.path(), &endpoint, HostTimings::default()).unwrap();
     let record = paneflow_home::host_instance_record_path_in(home.path());
     let identity: HostIdentity = serde_json::from_slice(&std::fs::read(&record).unwrap()).unwrap();
     assert_eq!(&identity.host_instance, host.instance());
@@ -961,7 +978,12 @@ fn the_host_assigns_durable_ids_persists_manifests_and_stops_owned_processes() {
 #[test]
 fn agent_ingress_rejects_old_generations_and_persists_the_accepted_seed() {
     let home = tempfile::tempdir().unwrap();
-    let host = SessionHost::open(home.path(), Path::new("agent-ingress")).unwrap();
+    let host = SessionHost::open(
+        home.path(),
+        Path::new("agent-ingress"),
+        HostTimings::default(),
+    )
+    .unwrap();
     let created = host.create(shell_request(80, 24)).unwrap();
     let session = created.manifest.session.clone();
     let accepted = crate::agent::AgentEvent::from_params(&json!({
@@ -1024,7 +1046,12 @@ fn agent_ingress_rejects_old_generations_and_persists_the_accepted_seed() {
 #[test]
 fn forgetting_a_session_takes_its_hook_seed_directory_with_it() {
     let home = tempfile::tempdir().unwrap();
-    let host = SessionHost::open(home.path(), Path::new("agent-seed-cleanup")).unwrap();
+    let host = SessionHost::open(
+        home.path(),
+        Path::new("agent-seed-cleanup"),
+        HostTimings::default(),
+    )
+    .unwrap();
     let created = host.create(shell_request(80, 24)).unwrap();
     let session = created.manifest.session.clone();
     let event = crate::agent::AgentEvent::from_params(&json!({
@@ -1051,7 +1078,12 @@ fn forgetting_a_session_takes_its_hook_seed_directory_with_it() {
 #[test]
 fn a_requested_session_id_is_created_once_and_never_silently_replaced() {
     let home = tempfile::tempdir().unwrap();
-    let host = SessionHost::open(home.path(), Path::new("test-endpoint")).unwrap();
+    let host = SessionHost::open(
+        home.path(),
+        Path::new("test-endpoint"),
+        HostTimings::default(),
+    )
+    .unwrap();
     let referenced = SessionId::new();
     let created = host
         .create(CreateSession {
@@ -1076,7 +1108,8 @@ fn a_requested_session_id_is_created_once_and_never_silently_replaced() {
 fn a_new_host_instance_marks_inherited_running_records_lost_and_never_signals_them() {
     let home = tempfile::tempdir().unwrap();
     let session = {
-        let host = SessionHost::open(home.path(), Path::new("first")).unwrap();
+        let host =
+            SessionHost::open(home.path(), Path::new("first"), HostTimings::default()).unwrap();
         let created = host.create(shell_request(80, 24)).unwrap();
         created.manifest.session
     };
@@ -1084,7 +1117,7 @@ fn a_new_host_instance_marks_inherited_running_records_lost_and_never_signals_th
     let before = read_manifest(&manifest_path).unwrap();
     assert_eq!(before.lifecycle, SessionLifecycle::Running);
 
-    let host = SessionHost::open(home.path(), Path::new("second")).unwrap();
+    let host = SessionHost::open(home.path(), Path::new("second"), HostTimings::default()).unwrap();
     let adopted = host.inspect(&session).unwrap();
     assert!(!adopted.live);
     assert!(!adopted.owned);
@@ -1125,7 +1158,8 @@ fn a_new_host_instance_marks_inherited_running_records_lost_and_never_signals_th
 #[test]
 fn an_explicit_restart_starts_a_new_generation_as_an_ordinary_shell() {
     let home = tempfile::tempdir().unwrap();
-    let host = SessionHost::open(home.path(), Path::new("restart")).unwrap();
+    let host =
+        SessionHost::open(home.path(), Path::new("restart"), HostTimings::default()).unwrap();
     #[cfg_attr(windows, allow(unused_mut))]
     let mut request = shell_request(80, 24);
     #[cfg(unix)]
@@ -1192,10 +1226,11 @@ fn an_explicit_restart_starts_a_new_generation_as_an_ordinary_shell() {
 fn a_record_owned_by_a_previous_host_reconnects_as_host_replaced() {
     let home = tempfile::tempdir().unwrap();
     let session = {
-        let host = SessionHost::open(home.path(), Path::new("first")).unwrap();
+        let host =
+            SessionHost::open(home.path(), Path::new("first"), HostTimings::default()).unwrap();
         host.create(shell_request(80, 24)).unwrap().manifest.session
     };
-    let host = SessionHost::open(home.path(), Path::new("second")).unwrap();
+    let host = SessionHost::open(home.path(), Path::new("second"), HostTimings::default()).unwrap();
     let adopted = host.inspect(&session).unwrap();
     assert!(matches!(
         adopted.reconnection(host.instance()),
@@ -1217,13 +1252,13 @@ fn a_record_owned_by_a_previous_host_reconnects_as_host_replaced() {
 #[test]
 fn two_hosts_cannot_own_one_home_at_the_same_time() {
     let home = tempfile::tempdir().unwrap();
-    let first = SessionHost::open(home.path(), Path::new("first")).unwrap();
+    let first = SessionHost::open(home.path(), Path::new("first"), HostTimings::default()).unwrap();
     assert!(matches!(
-        SessionHost::open(home.path(), Path::new("second")),
+        SessionHost::open(home.path(), Path::new("second"), HostTimings::default()),
         Err(HostError::OwnerBusy(_))
     ));
     drop(first);
-    SessionHost::open(home.path(), Path::new("third")).unwrap();
+    SessionHost::open(home.path(), Path::new("third"), HostTimings::default()).unwrap();
 }
 
 #[test]
@@ -1233,7 +1268,8 @@ fn unsupported_manifests_are_left_in_place() {
     std::fs::create_dir_all(&dir).unwrap();
     let garbage = dir.join(format!("{}.json", SessionId::new()));
     std::fs::write(&garbage, b"{\"schema\": 99}").unwrap();
-    let host = SessionHost::open(home.path(), Path::new("endpoint")).unwrap();
+    let host =
+        SessionHost::open(home.path(), Path::new("endpoint"), HostTimings::default()).unwrap();
     assert!(host.list(None).is_empty());
     assert_eq!(std::fs::read(&garbage).unwrap(), b"{\"schema\": 99}");
 }
@@ -1450,7 +1486,7 @@ fn unverified_record(host: &SessionHost, reason: &str) -> SessionId {
 #[test]
 fn concurrent_restarts_of_one_generation_commit_at_most_one_new_generation() {
     let home = tempfile::tempdir().unwrap();
-    let host = SessionHost::open(home.path(), Path::new("race")).unwrap();
+    let host = SessionHost::open(home.path(), Path::new("race"), HostTimings::default()).unwrap();
     let session = host.create(shell_request(80, 24)).unwrap().manifest.session;
     host.stop(&session, None).unwrap();
     host.set_barrier(Arc::new(|point| {
@@ -1489,7 +1525,8 @@ fn concurrent_restarts_of_one_generation_commit_at_most_one_new_generation() {
 #[test]
 fn a_stop_of_generation_one_never_writes_exited_into_generation_two() {
     let home = tempfile::tempdir().unwrap();
-    let host = SessionHost::open(home.path(), Path::new("stale-stop")).unwrap();
+    let host =
+        SessionHost::open(home.path(), Path::new("stale-stop"), HostTimings::default()).unwrap();
     let session = host.create(shell_request(80, 24)).unwrap().manifest.session;
     let weak = Arc::downgrade(&host);
     let racing = session.clone();
@@ -1524,7 +1561,12 @@ fn a_stop_of_generation_one_never_writes_exited_into_generation_two() {
 #[test]
 fn a_restart_whose_persist_fails_restores_the_prior_record_without_a_stranded_start() {
     let home = tempfile::tempdir().unwrap();
-    let host = SessionHost::open(home.path(), Path::new("persist-failure")).unwrap();
+    let host = SessionHost::open(
+        home.path(),
+        Path::new("persist-failure"),
+        HostTimings::default(),
+    )
+    .unwrap();
     let session = host.create(shell_request(80, 24)).unwrap().manifest.session;
     let prior = host.stop(&session, None).unwrap();
     host.persistence.drain(Duration::from_secs(5)).unwrap();
@@ -1572,7 +1614,12 @@ fn a_restart_whose_persist_fails_restores_the_prior_record_without_a_stranded_st
 #[test]
 fn a_create_whose_persist_times_out_leaves_no_manifest_behind() {
     let home = tempfile::tempdir().unwrap();
-    let host = SessionHost::open(home.path(), Path::new("persist-timeout")).unwrap();
+    let host = SessionHost::open(
+        home.path(),
+        Path::new("persist-timeout"),
+        HostTimings::default(),
+    )
+    .unwrap();
     let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
     host.persistence.spawn_exclusive(move || {
         let _ = release_rx.recv_timeout(Duration::from_secs(30));
@@ -1602,7 +1649,12 @@ fn a_create_whose_persist_times_out_leaves_no_manifest_behind() {
 #[test]
 fn a_restart_whose_persist_times_out_keeps_the_prior_record_on_disk() {
     let home = tempfile::tempdir().unwrap();
-    let host = SessionHost::open(home.path(), Path::new("restart-timeout")).unwrap();
+    let host = SessionHost::open(
+        home.path(),
+        Path::new("restart-timeout"),
+        HostTimings::default(),
+    )
+    .unwrap();
     let session = host.create(shell_request(80, 24)).unwrap().manifest.session;
     let prior = host.stop(&session, None).unwrap();
     host.persistence.drain(Duration::from_secs(5)).unwrap();
@@ -1626,7 +1678,8 @@ fn a_restart_whose_persist_times_out_keeps_the_prior_record_on_disk() {
 #[test]
 fn a_stop_during_the_launch_terminates_the_child_instead_of_publishing_it() {
     let home = tempfile::tempdir().unwrap();
-    let host = SessionHost::open(home.path(), Path::new("late-child")).unwrap();
+    let host =
+        SessionHost::open(home.path(), Path::new("late-child"), HostTimings::default()).unwrap();
     let weak = Arc::downgrade(&host);
     let fired = Arc::new(AtomicUsize::new(0));
     let counter = Arc::clone(&fired);
@@ -1677,7 +1730,12 @@ fn a_stop_during_the_launch_terminates_the_child_instead_of_publishing_it() {
 #[test]
 fn launch_owner_thread_failure_is_reconciled_by_the_existing_scan() {
     let home = tempfile::tempdir().unwrap();
-    let host = SessionHost::open(home.path(), Path::new("launch-owner-failure")).unwrap();
+    let host = SessionHost::open(
+        home.path(),
+        Path::new("launch-owner-failure"),
+        HostTimings::default(),
+    )
+    .unwrap();
     let created = host.create(shell_request(80, 24)).unwrap();
     let session = created.manifest.session.clone();
     host.stop(&session, Some(created.manifest.generation))
@@ -1696,6 +1754,7 @@ fn launch_owner_thread_failure_is_reconciled_by_the_existing_scan() {
         session: None,
         sandbox: None,
         program_resume: None,
+        timings: HostTimings::default(),
     };
     spec.env
         .insert("PANEFLOW_TEST_SPAWN_DELAY_MS".into(), "100".into());
@@ -1803,7 +1862,12 @@ fn pending_launches(host: &SessionHost) -> usize {
 #[test]
 fn a_ninth_create_waits_for_a_launch_slot_and_starts_once_a_launch_fails() {
     let home = tempfile::tempdir().unwrap();
-    let host = SessionHost::open(home.path(), Path::new("admission-wait")).unwrap();
+    let host = SessionHost::open(
+        home.path(),
+        Path::new("admission-wait"),
+        HostTimings::default(),
+    )
+    .unwrap();
     let held = hold_unresolved_launches(&host, MAX_PENDING_LAUNCHES);
     let queued = Arc::clone(&host);
     let started = Instant::now();
@@ -1820,7 +1884,7 @@ fn a_ninth_create_waits_for_a_launch_slot_and_starts_once_a_launch_fails() {
         .unwrap()
         .expect("the queued create starts once a launch slot frees");
     assert!(created.live);
-    assert!(started.elapsed() < LAUNCH_ADMISSION_DEADLINE);
+    assert!(started.elapsed() < HostTimings::DEFAULT.launch_admission_deadline);
     host.stop(&created.manifest.session, None).unwrap();
     host.lock_sessions().clear();
 }
@@ -1828,7 +1892,12 @@ fn a_ninth_create_waits_for_a_launch_slot_and_starts_once_a_launch_fails() {
 #[test]
 fn twelve_concurrent_creates_all_start_and_never_exceed_eight_pending_launches() {
     let home = tempfile::tempdir().unwrap();
-    let host = SessionHost::open(home.path(), Path::new("admission-burst")).unwrap();
+    let host = SessionHost::open(
+        home.path(),
+        Path::new("admission-burst"),
+        HostTimings::default(),
+    )
+    .unwrap();
     host.set_barrier(Arc::new(|point| {
         if point == Barrier::LaunchCommit {
             std::thread::sleep(Duration::from_millis(150));
@@ -1883,7 +1952,12 @@ fn twelve_concurrent_creates_all_start_and_never_exceed_eight_pending_launches()
 #[test]
 fn a_create_queued_behind_eight_stuck_launches_is_refused_at_its_admission_deadline() {
     let home = tempfile::tempdir().unwrap();
-    let host = SessionHost::open(home.path(), Path::new("admission-deadline")).unwrap();
+    let host = SessionHost::open(
+        home.path(),
+        Path::new("admission-deadline"),
+        HostTimings::default(),
+    )
+    .unwrap();
     hold_unresolved_launches(&host, MAX_PENDING_LAUNCHES);
     let id = SessionId::new();
     let started = Instant::now();
@@ -1897,9 +1971,12 @@ fn a_create_queued_behind_eight_stuck_launches_is_refused_at_its_admission_deadl
         "{:?}",
         refused.as_ref().err()
     );
-    assert!(waited >= LAUNCH_ADMISSION_DEADLINE, "{waited:?}");
     assert!(
-        waited < LAUNCH_ADMISSION_DEADLINE + Duration::from_secs(1),
+        waited >= HostTimings::DEFAULT.launch_admission_deadline,
+        "{waited:?}"
+    );
+    assert!(
+        waited < HostTimings::DEFAULT.launch_admission_deadline + Duration::from_secs(1),
         "{waited:?}"
     );
     assert!(
@@ -1922,7 +1999,12 @@ fn a_create_queued_behind_eight_stuck_launches_is_refused_at_its_admission_deadl
 #[test]
 fn a_queued_create_returns_shutting_down_as_soon_as_shutdown_begins() {
     let home = tempfile::tempdir().unwrap();
-    let host = SessionHost::open(home.path(), Path::new("admission-shutdown")).unwrap();
+    let host = SessionHost::open(
+        home.path(),
+        Path::new("admission-shutdown"),
+        HostTimings::default(),
+    )
+    .unwrap();
     hold_unresolved_launches(&host, MAX_PENDING_LAUNCHES);
     let queued = Arc::clone(&host);
     let ninth = std::thread::spawn(move || {
@@ -1938,7 +2020,10 @@ fn a_queued_create_returns_shutting_down_as_soon_as_shutdown_begins() {
         "{:?}",
         result.as_ref().err()
     );
-    assert!(waited < LAUNCH_ADMISSION_DEADLINE, "{waited:?}");
+    assert!(
+        waited < HostTimings::DEFAULT.launch_admission_deadline,
+        "{waited:?}"
+    );
     assert_eq!(pending_launches(&host), MAX_PENDING_LAUNCHES);
     host.lock_sessions().clear();
 }
@@ -1946,7 +2031,12 @@ fn a_queued_create_returns_shutting_down_as_soon_as_shutdown_begins() {
 #[test]
 fn a_restart_waits_in_the_same_admission_queue_as_create() {
     let home = tempfile::tempdir().unwrap();
-    let host = SessionHost::open(home.path(), Path::new("admission-restart")).unwrap();
+    let host = SessionHost::open(
+        home.path(),
+        Path::new("admission-restart"),
+        HostTimings::default(),
+    )
+    .unwrap();
     let created = host.create(shell_request(80, 24)).unwrap();
     let session = created.manifest.session.clone();
     host.stop(&session, Some(created.manifest.generation))
@@ -1978,7 +2068,12 @@ fn a_restart_waits_in_the_same_admission_queue_as_create() {
 #[test]
 fn a_queued_create_whose_id_appears_meanwhile_returns_session_exists_without_launching() {
     let home = tempfile::tempdir().unwrap();
-    let host = SessionHost::open(home.path(), Path::new("admission-exists")).unwrap();
+    let host = SessionHost::open(
+        home.path(),
+        Path::new("admission-exists"),
+        HostTimings::default(),
+    )
+    .unwrap();
     let held = hold_unresolved_launches(&host, MAX_PENDING_LAUNCHES);
     let id = SessionId::new();
     let queued = Arc::clone(&host);
@@ -2017,7 +2112,12 @@ fn a_queued_create_whose_id_appears_meanwhile_returns_session_exists_without_lau
 #[test]
 fn a_create_admitted_after_waiting_still_answers_within_the_response_budget() {
     let home = tempfile::tempdir().unwrap();
-    let host = SessionHost::open(home.path(), Path::new("admission-budget")).unwrap();
+    let host = SessionHost::open(
+        home.path(),
+        Path::new("admission-budget"),
+        HostTimings::default(),
+    )
+    .unwrap();
     let held = hold_unresolved_launches(&host, MAX_PENDING_LAUNCHES);
     let releasing = Arc::clone(&host);
     let (fake, operation) = held[0].clone();
@@ -2044,7 +2144,7 @@ fn a_create_admitted_after_waiting_still_answers_within_the_response_budget() {
     );
     assert!(elapsed >= Duration::from_secs(4), "{elapsed:?}");
     assert!(
-        elapsed <= LAUNCH_RESPONSE_BUDGET + Duration::from_millis(300),
+        elapsed <= HostTimings::DEFAULT.launch_response_budget + Duration::from_millis(300),
         "{elapsed:?}"
     );
     assert!(elapsed < crate::protocol::REQUEST_DEADLINE, "{elapsed:?}");
@@ -2059,7 +2159,7 @@ fn a_create_admitted_after_waiting_still_answers_within_the_response_budget() {
 #[test]
 fn a_panicked_runtime_keeps_ownership_until_a_stop_confirms_the_exit() {
     let home = tempfile::tempdir().unwrap();
-    let host = SessionHost::open(home.path(), Path::new("panic")).unwrap();
+    let host = SessionHost::open(home.path(), Path::new("panic"), HostTimings::default()).unwrap();
     let created = host.create(shell_request(80, 24)).unwrap();
     let session = created.manifest.session.clone();
     let process = created.manifest.process.unwrap();
@@ -2105,7 +2205,8 @@ fn a_panicked_runtime_keeps_ownership_until_a_stop_confirms_the_exit() {
 #[test]
 fn a_child_that_exits_just_after_its_stop_deadline_lets_the_host_shut_down() {
     let home = tempfile::tempdir().unwrap();
-    let host = SessionHost::open(home.path(), Path::new("late-exit")).unwrap();
+    let host =
+        SessionHost::open(home.path(), Path::new("late-exit"), HostTimings::default()).unwrap();
     let mut request = shell_request(80, 24);
     if cfg!(unix) {
         request.args = vec!["-c".to_string(), "exec sleep 600".to_string()];
@@ -2158,7 +2259,12 @@ fn a_child_that_exits_just_after_its_stop_deadline_lets_the_host_shut_down() {
 #[test]
 fn an_unverified_session_whose_process_is_gone_no_longer_blocks_the_shutdown() {
     let home = tempfile::tempdir().unwrap();
-    let host = SessionHost::open(home.path(), Path::new("stale-unverified")).unwrap();
+    let host = SessionHost::open(
+        home.path(),
+        Path::new("stale-unverified"),
+        HostTimings::default(),
+    )
+    .unwrap();
     let session = host.create(shell_request(80, 24)).unwrap().manifest.session;
     let stopped = host.stop(&session, None).unwrap();
     assert!(matches!(
@@ -2194,7 +2300,12 @@ fn an_unverified_session_whose_process_is_gone_no_longer_blocks_the_shutdown() {
 #[test]
 fn a_descendant_left_running_by_an_exited_shell_is_stopped_at_quit() {
     let home = tempfile::tempdir().unwrap();
-    let host = SessionHost::open(home.path(), Path::new("orphaned-descendant")).unwrap();
+    let host = SessionHost::open(
+        home.path(),
+        Path::new("orphaned-descendant"),
+        HostTimings::default(),
+    )
+    .unwrap();
     let mut request = shell_request(80, 24);
     request.args = vec![
         "/D".to_string(),
@@ -2230,7 +2341,8 @@ fn a_descendant_left_running_by_an_exited_shell_is_stopped_at_quit() {
 #[test]
 fn a_forced_shutdown_with_unresolved_ownership_keeps_the_host_serving() {
     let home = tempfile::tempdir().unwrap();
-    let host = SessionHost::open(home.path(), Path::new("shutdown")).unwrap();
+    let host =
+        SessionHost::open(home.path(), Path::new("shutdown"), HostTimings::default()).unwrap();
     let session = unverified_record(&host, "the wait handle was lost");
     let refused = host.request_shutdown(true);
     assert!(
@@ -2258,7 +2370,12 @@ fn a_forced_shutdown_with_unresolved_ownership_keeps_the_host_serving() {
 #[test]
 fn a_scan_waiting_to_persist_cannot_overwrite_a_restarted_generation() {
     let home = tempfile::tempdir().unwrap();
-    let host = SessionHost::open(home.path(), Path::new("scan-restart")).unwrap();
+    let host = SessionHost::open(
+        home.path(),
+        Path::new("scan-restart"),
+        HostTimings::default(),
+    )
+    .unwrap();
     let session = host.create(shell_request(80, 24)).unwrap().manifest.session;
     let target = host
         .live_scan_targets()
@@ -2291,7 +2408,12 @@ fn a_scan_waiting_to_persist_cannot_overwrite_a_restarted_generation() {
 #[test]
 fn a_scan_waiting_to_persist_cannot_recreate_a_removed_record() {
     let home = tempfile::tempdir().unwrap();
-    let host = SessionHost::open(home.path(), Path::new("scan-remove")).unwrap();
+    let host = SessionHost::open(
+        home.path(),
+        Path::new("scan-remove"),
+        HostTimings::default(),
+    )
+    .unwrap();
     let session = host.create(shell_request(80, 24)).unwrap().manifest.session;
     let target = host
         .live_scan_targets()
@@ -2323,7 +2445,12 @@ fn a_scan_waiting_to_persist_cannot_recreate_a_removed_record() {
 #[test]
 fn shutdown_keeps_unsaved_final_state_owned_until_retry_succeeds() {
     let home = tempfile::tempdir().unwrap();
-    let host = SessionHost::open(home.path(), Path::new("shutdown-durability")).unwrap();
+    let host = SessionHost::open(
+        home.path(),
+        Path::new("shutdown-durability"),
+        HostTimings::default(),
+    )
+    .unwrap();
     let session = host.create(shell_request(80, 24)).unwrap().manifest.session;
     let path = crate::manifest::manifest_path(home.path(), &session);
     let blocked = path.clone();
@@ -2369,7 +2496,8 @@ fn shutdown_keeps_unsaved_final_state_owned_until_retry_succeeds() {
 #[test]
 fn a_duplicate_hook_retries_failed_seed_persistence_without_another_notification() {
     let home = tempfile::tempdir().unwrap();
-    let host = SessionHost::open(home.path(), Path::new("seed-retry")).unwrap();
+    let host =
+        SessionHost::open(home.path(), Path::new("seed-retry"), HostTimings::default()).unwrap();
     let session = host.create(shell_request(80, 24)).unwrap().manifest.session;
     let path = host
         .session_data_dir(&session)
@@ -2401,7 +2529,8 @@ fn a_duplicate_hook_retries_failed_seed_persistence_without_another_notification
 #[test]
 fn a_retried_agent_event_after_an_ambiguous_ack_is_acknowledged_but_not_notified_twice() {
     let home = tempfile::tempdir().unwrap();
-    let host = SessionHost::open(home.path(), Path::new("receipts")).unwrap();
+    let host =
+        SessionHost::open(home.path(), Path::new("receipts"), HostTimings::default()).unwrap();
     let session = host.create(shell_request(80, 24)).unwrap().manifest.session;
     let event = crate::agent::AgentEvent::from_params(&json!({
         "session": session,
@@ -2444,7 +2573,12 @@ fn a_retried_agent_event_after_an_ambiguous_ack_is_acknowledged_but_not_notified
 #[test]
 fn parallel_hook_commits_publish_in_revision_order_before_returning_acknowledgements() {
     let home = tempfile::tempdir().unwrap();
-    let host = SessionHost::open(home.path(), Path::new("parallel-hook-order")).unwrap();
+    let host = SessionHost::open(
+        home.path(),
+        Path::new("parallel-hook-order"),
+        HostTimings::default(),
+    )
+    .unwrap();
     let session = host.create(shell_request(80, 24)).unwrap().manifest.session;
     let subscription = host.subscribe_agents();
     let start = Arc::new(std::sync::Barrier::new(3));
@@ -2493,7 +2627,12 @@ fn parallel_hook_commits_publish_in_revision_order_before_returning_acknowledgem
 #[test]
 fn accepted_hook_frames_fit_the_reload_limit_and_oversized_events_never_commit() {
     let home = tempfile::tempdir().unwrap();
-    let host = SessionHost::open(home.path(), Path::new("hook-size-limit")).unwrap();
+    let host = SessionHost::open(
+        home.path(),
+        Path::new("hook-size-limit"),
+        HostTimings::default(),
+    )
+    .unwrap();
     let session = host.create(shell_request(80, 24)).unwrap().manifest.session;
     let mut event = AgentEvent::from_params(&json!({
         "session": session, "runtime_generation": 1,
@@ -2530,7 +2669,12 @@ fn accepted_hook_frames_fit_the_reload_limit_and_oversized_events_never_commit()
 #[test]
 fn a_delayed_seed_write_never_recreates_a_removed_session_directory() {
     let home = tempfile::tempdir().unwrap();
-    let host = SessionHost::open(home.path(), Path::new("seed-barrier")).unwrap();
+    let host = SessionHost::open(
+        home.path(),
+        Path::new("seed-barrier"),
+        HostTimings::default(),
+    )
+    .unwrap();
     let session = host.create(shell_request(80, 24)).unwrap().manifest.session;
     let directory = host.session_data_dir(&session);
     assert!(directory.is_dir());
@@ -2582,7 +2726,7 @@ fn a_restart_gives_a_record_without_a_data_directory_its_directory_back() {
     let home = tempfile::tempdir().unwrap();
     let endpoint = Path::new("restart-data-directory");
     let session = {
-        let host = SessionHost::open(home.path(), endpoint).unwrap();
+        let host = SessionHost::open(home.path(), endpoint, HostTimings::default()).unwrap();
         let session = host.create(shell_request(80, 24)).unwrap().manifest.session;
         host.stop(&session, None).unwrap();
         host.request_shutdown(false).unwrap();
@@ -2591,7 +2735,7 @@ fn a_restart_gives_a_record_without_a_data_directory_its_directory_back() {
     let directory = paneflow_home::host_session_data_dir_in(home.path(), session.as_str());
     std::fs::remove_dir_all(&directory).unwrap();
 
-    let host = SessionHost::open(home.path(), endpoint).unwrap();
+    let host = SessionHost::open(home.path(), endpoint, HostTimings::default()).unwrap();
     let generation = host.restart(&session, None).unwrap().manifest.generation;
     assert!(
         directory.is_dir(),
@@ -2613,7 +2757,12 @@ fn a_restart_gives_a_record_without_a_data_directory_its_directory_back() {
 #[test]
 fn a_data_directory_lost_mid_session_never_holds_the_final_state_or_the_quit() {
     let home = tempfile::tempdir().unwrap();
-    let host = SessionHost::open(home.path(), Path::new("lost-data-directory")).unwrap();
+    let host = SessionHost::open(
+        home.path(),
+        Path::new("lost-data-directory"),
+        HostTimings::default(),
+    )
+    .unwrap();
     let session = host.create(shell_request(80, 24)).unwrap().manifest.session;
     let directory = host.session_data_dir(&session);
     std::fs::remove_dir_all(&directory).unwrap();
@@ -2640,7 +2789,12 @@ fn a_data_directory_lost_mid_session_never_holds_the_final_state_or_the_quit() {
 #[test]
 fn a_shutdown_answers_only_once_the_final_output_of_a_stopped_session_is_saved() {
     let home = tempfile::tempdir().unwrap();
-    let host = SessionHost::open(home.path(), Path::new("shutdown-final-output")).unwrap();
+    let host = SessionHost::open(
+        home.path(),
+        Path::new("shutdown-final-output"),
+        HostTimings::default(),
+    )
+    .unwrap();
     let session = host.create(shell_request(80, 24)).unwrap().manifest.session;
     assert!(
         wait_until(Duration::from_secs(15), || host
@@ -2667,7 +2821,12 @@ fn a_shutdown_answers_only_once_the_final_output_of_a_stopped_session_is_saved()
 #[test]
 fn a_hook_without_a_tool_takes_the_runtime_the_pane_runs() {
     let home = tempfile::tempdir().unwrap();
-    let host = SessionHost::open(home.path(), Path::new("pane-runtime-tool")).unwrap();
+    let host = SessionHost::open(
+        home.path(),
+        Path::new("pane-runtime-tool"),
+        HostTimings::default(),
+    )
+    .unwrap();
     let session = host.create(shell_request(80, 24)).unwrap().manifest.session;
     let untooled = json!({
         "session": session,
@@ -2736,7 +2895,7 @@ struct HookBurst {
 fn run_hook_burst(label: &str) -> HookBurst {
     const HOOKS: usize = 200;
     let home = tempfile::tempdir().unwrap();
-    let host = SessionHost::open(home.path(), Path::new(label)).unwrap();
+    let host = SessionHost::open(home.path(), Path::new(label), HostTimings::default()).unwrap();
     let session = host.create(shell_request(80, 24)).unwrap().manifest.session;
     slow_durability(&host, Duration::from_millis(100));
     let start = Arc::new(std::sync::Barrier::new(HOOKS));
@@ -2857,7 +3016,12 @@ fn a_hook_burst_with_slow_durability_loses_nothing_and_never_queues_behind_the_l
 #[test]
 fn a_hook_reaching_a_stopped_persistence_writer_is_answered_not_durable_at_once() {
     let home = tempfile::tempdir().unwrap();
-    let host = SessionHost::open(home.path(), Path::new("hook-stopped-writer")).unwrap();
+    let host = SessionHost::open(
+        home.path(),
+        Path::new("hook-stopped-writer"),
+        HostTimings::default(),
+    )
+    .unwrap();
     let session = host.create(shell_request(80, 24)).unwrap().manifest.session;
     host.persistence.stop_writer();
     let began = Instant::now();
@@ -2901,7 +3065,12 @@ fn next_frame_where(
 #[test]
 fn manifest_changes_are_pushed_to_agent_followers_as_session_frames() {
     let home = tempfile::tempdir().unwrap();
-    let host = SessionHost::open(home.path(), Path::new("session-frames")).unwrap();
+    let host = SessionHost::open(
+        home.path(),
+        Path::new("session-frames"),
+        HostTimings::default(),
+    )
+    .unwrap();
     let session = host.create(shell_request(80, 24)).unwrap().manifest.session;
     let subscription = host.follow_agents();
 
@@ -2964,7 +3133,12 @@ fn claude_in_foreground_after_echo(bin: &Path, line: &str) -> Vec<u8> {
 #[test]
 fn a_foreground_agent_process_is_observed_without_any_hook_and_a_stale_hook_is_not() {
     let home = tempfile::tempdir().unwrap();
-    let host = SessionHost::open(home.path(), Path::new("foreground-observation")).unwrap();
+    let host = SessionHost::open(
+        home.path(),
+        Path::new("foreground-observation"),
+        HostTimings::default(),
+    )
+    .unwrap();
     let created = host.create(shell_request(100, 24)).unwrap();
     let session = created.manifest.session.clone();
     let observed = |host: &SessionHost| {
@@ -3027,7 +3201,12 @@ fn a_foreground_agent_process_is_observed_without_any_hook_and_a_stale_hook_is_n
 #[test]
 fn new_sessions_follow_the_configured_checksum_reports_and_drop_only_an_invalid_extension() {
     let home = tempfile::tempdir().unwrap();
-    let host = SessionHost::open(home.path(), Path::new("xt-checksum")).unwrap();
+    let host = SessionHost::open(
+        home.path(),
+        Path::new("xt-checksum"),
+        HostTimings::default(),
+    )
+    .unwrap();
     let config = home.path().join("paneflow.json");
     assert_eq!(
         host.current_xt_checksum(),
@@ -3069,7 +3248,7 @@ fn new_sessions_follow_the_configured_checksum_reports_and_drop_only_an_invalid_
 #[test]
 fn a_session_whose_terminal_is_gone_reports_no_memory_and_why() {
     let home = tempfile::tempdir().unwrap();
-    let host = SessionHost::open(home.path(), Path::new("memory")).unwrap();
+    let host = SessionHost::open(home.path(), Path::new("memory"), HostTimings::default()).unwrap();
     let created = host.create(shell_request(80, 24)).unwrap();
     let session = created.manifest.session.clone();
     let entry = |host: &SessionHost| {
@@ -3105,7 +3284,12 @@ fn a_session_whose_terminal_is_gone_reports_no_memory_and_why() {
 #[test]
 fn host_status_lists_sessions_without_a_runtime_and_says_why() {
     let home = tempfile::tempdir().unwrap();
-    let host = SessionHost::open(home.path(), Path::new("memory-absent")).unwrap();
+    let host = SessionHost::open(
+        home.path(),
+        Path::new("memory-absent"),
+        HostTimings::default(),
+    )
+    .unwrap();
     let not_started = unverified_record(&host, "restored without a process");
     let stopped = host.create(shell_request(80, 24)).unwrap().manifest.session;
     host.stop(&stopped, None).unwrap();
@@ -3141,7 +3325,12 @@ fn host_status_lists_sessions_without_a_runtime_and_says_why() {
 #[test]
 fn host_status_bounds_the_memory_reads_of_sixty_four_silent_sessions() {
     let home = tempfile::tempdir().unwrap();
-    let host = SessionHost::open(home.path(), Path::new("memory-fanout")).unwrap();
+    let host = SessionHost::open(
+        home.path(),
+        Path::new("memory-fanout"),
+        HostTimings::default(),
+    )
+    .unwrap();
     let count: usize = std::env::var("PANEFLOW_GATE_HOST_STATUS_SESSIONS")
         .ok()
         .and_then(|value| value.parse().ok())
@@ -3204,7 +3393,7 @@ fn host_status_bounds_the_memory_reads_of_sixty_four_silent_sessions() {
 fn a_program_exit_retires_its_declared_blocker_everywhere_it_is_published() {
     let home = tempfile::tempdir().unwrap();
     let endpoint = Path::new("exit-retires-blocker");
-    let host = SessionHost::open(home.path(), endpoint).unwrap();
+    let host = SessionHost::open(home.path(), endpoint, HostTimings::default()).unwrap();
     let session = host.create(shell_request(80, 24)).unwrap().manifest.session;
     let target = host
         .live_scan_targets()
@@ -3261,7 +3450,7 @@ fn a_program_exit_retires_its_declared_blocker_everywhere_it_is_published() {
     }));
 
     drop(host);
-    let reopened = SessionHost::open(home.path(), endpoint).unwrap();
+    let reopened = SessionHost::open(home.path(), endpoint, HostTimings::default()).unwrap();
     assert_eq!(
         reopened.inspect(&session).unwrap().manifest.declared_status,
         None,
@@ -3274,7 +3463,7 @@ fn a_program_exit_retires_its_declared_blocker_everywhere_it_is_published() {
 fn a_program_without_an_agent_reaches_the_agent_snapshot_with_its_declared_status() {
     let home = tempfile::tempdir().unwrap();
     let endpoint = Path::new("declared-status-without-agent");
-    let host = SessionHost::open(home.path(), endpoint).unwrap();
+    let host = SessionHost::open(home.path(), endpoint, HostTimings::default()).unwrap();
     let session = host.create(shell_request(80, 24)).unwrap().manifest.session;
     let declared_of = |host: &SessionHost| {
         host.agent_snapshot()
@@ -3311,7 +3500,7 @@ fn a_program_without_an_agent_reaches_the_agent_snapshot_with_its_declared_statu
 fn a_manual_reset_retires_the_published_declared_status_without_new_output() {
     let home = tempfile::tempdir().unwrap();
     let endpoint = Path::new("declared-status-reset");
-    let host = SessionHost::open(home.path(), endpoint).unwrap();
+    let host = SessionHost::open(home.path(), endpoint, HostTimings::default()).unwrap();
     let session = host.create(shell_request(80, 24)).unwrap().manifest.session;
     let declared_of = |host: &SessionHost| host.inspect(&session).unwrap().manifest.declared_status;
 
@@ -3341,7 +3530,12 @@ fn a_manual_reset_retires_the_published_declared_status_without_new_output() {
 #[test]
 fn the_final_text_is_served_while_its_cold_write_is_still_queued() {
     let home = tempfile::tempdir().unwrap();
-    let host = SessionHost::open(home.path(), Path::new("final-text-queued")).unwrap();
+    let host = SessionHost::open(
+        home.path(),
+        Path::new("final-text-queued"),
+        HostTimings::default(),
+    )
+    .unwrap();
     let session = host.create(shell_request(80, 24)).unwrap().manifest.session;
     let (marker, exit) = if cfg!(windows) {
         ("echo FINAL_MAR^KER\r\n", "exit\r\n")
@@ -3381,7 +3575,12 @@ fn the_final_text_is_served_while_its_cold_write_is_still_queued() {
 #[test]
 fn every_read_across_a_session_exit_answers_with_its_text() {
     let home = tempfile::tempdir().unwrap();
-    let host = SessionHost::open(home.path(), Path::new("read-across-exit")).unwrap();
+    let host = SessionHost::open(
+        home.path(),
+        Path::new("read-across-exit"),
+        HostTimings::default(),
+    )
+    .unwrap();
     let session = host.create(shell_request(80, 24)).unwrap().manifest.session;
     let (marker, exit) = if cfg!(windows) {
         ("echo EXIT_MAR^KER\r\n", "exit\r\n")
@@ -3430,7 +3629,12 @@ fn children_of_this_process() -> Vec<u32> {
 #[test]
 fn a_pane_leader_read_before_its_launch_commits_is_classified_as_that_pane() {
     let home = tempfile::tempdir().unwrap();
-    let host = SessionHost::open(home.path(), Path::new("peer-launch-race")).unwrap();
+    let host = SessionHost::open(
+        home.path(),
+        Path::new("peer-launch-race"),
+        HostTimings::default(),
+    )
+    .unwrap();
     let (reached, at_commit) = std::sync::mpsc::channel::<()>();
     let (release, released) = std::sync::mpsc::channel::<()>();
     let gate = Arc::new(Mutex::new((reached, released)));
@@ -3473,7 +3677,12 @@ fn a_pane_leader_read_before_its_launch_commits_is_classified_as_that_pane() {
 #[test]
 fn a_session_that_completes_before_its_launch_commits_is_still_released() {
     let home = tempfile::tempdir().unwrap();
-    let host = SessionHost::open(home.path(), Path::new("early-completion")).unwrap();
+    let host = SessionHost::open(
+        home.path(),
+        Path::new("early-completion"),
+        HostTimings::default(),
+    )
+    .unwrap();
     host.set_barrier(Arc::new(|point| {
         if point == Barrier::LaunchCommit {
             std::thread::sleep(Duration::from_millis(500));
@@ -3496,5 +3705,73 @@ fn a_session_that_completes_before_its_launch_commits_is_still_released() {
     assert!(
         released,
         "the runtime of {session}, which completed before its launch committed, is never released"
+    );
+}
+
+#[test]
+fn a_zero_admission_deadline_refuses_a_create_queued_behind_eight_stuck_launches_at_once() {
+    let home = tempfile::tempdir().unwrap();
+    let timings = HostTimings {
+        launch_admission_deadline: Duration::ZERO,
+        ..HostTimings::default()
+    };
+    let host = SessionHost::open(home.path(), Path::new("zero-admission"), timings).unwrap();
+    hold_unresolved_launches(&host, MAX_PENDING_LAUNCHES);
+    let refused = host.create(shell_request(80, 24));
+    assert!(
+        matches!(&refused, Err(HostError::Busy(reason)) if reason.contains("after waiting 0ns")),
+        "{:?}",
+        refused.as_ref().err()
+    );
+    assert_eq!(pending_launches(&host), MAX_PENDING_LAUNCHES);
+    host.lock_sessions().clear();
+}
+
+#[test]
+fn a_zero_response_budget_answers_a_slow_create_as_pending_and_the_launch_still_starts() {
+    let home = tempfile::tempdir().unwrap();
+    let timings = HostTimings {
+        launch_response_budget: Duration::ZERO,
+        ..HostTimings::default()
+    };
+    let host = SessionHost::open(home.path(), Path::new("zero-response"), timings).unwrap();
+    let id = SessionId::new();
+    let mut request = CreateSession {
+        session: Some(id.clone()),
+        ..shell_request(80, 24)
+    };
+    request
+        .env
+        .insert("PANEFLOW_TEST_SPAWN_DELAY_MS".into(), "500".into());
+    let answered = host.create(request);
+    assert!(
+        matches!(&answered, Err(HostError::LaunchPending(session)) if *session == id),
+        "{:?}",
+        answered.as_ref().err()
+    );
+    assert!(wait_until(Duration::from_secs(10), || {
+        host.inspect(&id)
+            .is_ok_and(|summary| !summary.pending_launch && summary.live)
+    }));
+    host.stop(&id, None).unwrap();
+}
+
+#[test]
+fn a_zero_scan_interval_keeps_scanning_at_the_floored_period() {
+    let home = tempfile::tempdir().unwrap();
+    let timings = HostTimings {
+        viewport_scan_interval: Duration::ZERO,
+        ..HostTimings::default()
+    };
+    let host = SessionHost::open(home.path(), Path::new("zero-scan"), timings).unwrap();
+    assert_eq!(
+        host.timings().scan_period(),
+        crate::timings::SHORTEST_PERIOD
+    );
+    let first = host.viewport_scans.get();
+    assert!(
+        wait_until(Duration::from_secs(10), || host.viewport_scans.get()
+            > first + 1),
+        "a host opened with a zero scan interval stopped scanning"
     );
 }

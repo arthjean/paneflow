@@ -79,7 +79,12 @@ impl Running {
 
     fn open_at(home: &Path, client_home: &Path) -> Self {
         let endpoint = paneflow_home::host_endpoint_path(client_home);
-        let host = paneflow_host::SessionHost::open(home, &endpoint).expect("a host");
+        let host = paneflow_host::SessionHost::open(
+            home,
+            &endpoint,
+            paneflow_host::HostTimings::default(),
+        )
+        .expect("a host");
         let starter = RecordingStarter::default();
         let created = starter.0.clone();
         let worker = paneflow_serve::open_with(

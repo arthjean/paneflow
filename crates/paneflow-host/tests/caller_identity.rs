@@ -45,7 +45,12 @@ impl Host {
     fn start() -> Self {
         let home = tempfile::tempdir().unwrap();
         let endpoint = endpoint_in(home.path());
-        let host = SessionHost::open(home.path(), &endpoint).unwrap();
+        let host = SessionHost::open(
+            home.path(),
+            &endpoint,
+            paneflow_host::HostTimings::default(),
+        )
+        .unwrap();
         let server = ServerHandle::spawn(Arc::clone(&host), endpoint.clone()).unwrap();
         Self {
             _home: home,

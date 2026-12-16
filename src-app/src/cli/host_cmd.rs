@@ -233,7 +233,12 @@ mod tests {
     fn status_reports_a_host_with_every_connection_slot_taken_as_busy() {
         let home = tempfile::tempdir().expect("home");
         let endpoint = paneflow_host::endpoint::host_endpoint_path(home.path());
-        let host = paneflow_host::SessionHost::open(home.path(), &endpoint).expect("a host");
+        let host = paneflow_host::SessionHost::open(
+            home.path(),
+            &endpoint,
+            paneflow_host::HostTimings::default(),
+        )
+        .expect("a host");
         let server =
             paneflow_host::ServerHandle::spawn(std::sync::Arc::clone(&host), endpoint.clone())
                 .expect("the host serves its endpoint");

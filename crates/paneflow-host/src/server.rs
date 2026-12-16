@@ -68,8 +68,6 @@ const RETIREMENT_QUIET_WINDOW: Duration = Duration::from_millis(5);
 const RETIREMENT_POLL: Duration = Duration::from_millis(1);
 #[cfg(unix)]
 const RETIREMENT_DRAIN_LIMIT: Duration = Duration::from_millis(250);
-const CONTROL_IDLE_SLICE: Duration = Duration::from_secs(30);
-pub const FOLLOW_KEEPALIVE: Duration = Duration::from_secs(2);
 
 #[cfg(test)]
 static DROP_CONNECTION_AFTER_INPUT: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
@@ -545,7 +543,7 @@ fn handle_connection(
             return;
         }
         let slice = if greeted {
-            CONTROL_IDLE_SLICE
+            host.timings().control_idle_period()
         } else {
             HANDSHAKE_DEADLINE
         };
@@ -1628,6 +1626,7 @@ fn stream_agent_follow(
         host.unsubscribe_agents(subscription.id);
         return Flow::Close;
     }
+    let keepalive = host.timings().keepalive_period();
     let mut last_frame_at = std::time::Instant::now();
     loop {
         if shutdown.load(Ordering::Acquire) {
@@ -1638,7 +1637,7 @@ fn stream_agent_follow(
                 Err(_) => Flow::Close,
             };
         }
-        match subscription.frames.recv_timeout(FOLLOW_KEEPALIVE) {
+        match subscription.frames.recv_timeout(keepalive) {
             Ok(frame) => {
                 if wire.write_json(&frame).is_err() {
                     host.unsubscribe_agents(subscription.id);
@@ -1647,7 +1646,7 @@ fn stream_agent_follow(
                 last_frame_at = std::time::Instant::now();
             }
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                if last_frame_at.elapsed() >= FOLLOW_KEEPALIVE {
+                if last_frame_at.elapsed() >= keepalive {
                     if wire.write_json(&json!({"type": "keepalive"})).is_err() {
                         host.unsubscribe_agents(subscription.id);
                         return Flow::Close;
@@ -1678,6 +1677,7 @@ fn stream_approvals(
         approvals.unwatch(watch.id);
         return Flow::Close;
     }
+    let keepalive = host.timings().keepalive_period();
     let mut last_frame_at = std::time::Instant::now();
     loop {
         if shutdown.load(Ordering::Acquire) {
@@ -1689,7 +1689,7 @@ fn stream_approvals(
         let now = std::time::Instant::now();
         let wait = approvals
             .next_expiry(now)
-            .map_or(FOLLOW_KEEPALIVE, |due| due.min(FOLLOW_KEEPALIVE))
+            .map_or(keepalive, |due| due.min(keepalive))
             .max(Duration::from_millis(10));
         match watch.frames.recv_timeout(wait) {
             Ok(frame) => {
@@ -1701,7 +1701,7 @@ fn stream_approvals(
             }
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
                 approvals.expire(std::time::Instant::now());
-                if last_frame_at.elapsed() >= FOLLOW_KEEPALIVE {
+                if last_frame_at.elapsed() >= keepalive {
                     if wire.write_json(&json!({"type": "keepalive"})).is_err() {
                         approvals.unwatch(watch.id);
                         return Flow::Close;
@@ -1918,7 +1918,7 @@ fn stream_output(
         let Ok(stream) = &stream else {
             continue;
         };
-        let keepalive_at = last_frame_at + FOLLOW_KEEPALIVE;
+        let keepalive_at = last_frame_at + host.timings().keepalive_period();
         match stream.wait_past(offset, keepalive_at) {
             crate::stream::StreamWait::Published | crate::stream::StreamWait::Ended => {}
             crate::stream::StreamWait::Deadline => {
@@ -1990,7 +1990,8 @@ mod tests {
     fn start() -> (tempfile::TempDir, Arc<SessionHost>, ServerHandle) {
         let home = tempfile::tempdir().unwrap();
         let endpoint = test_endpoint(home.path());
-        let host = SessionHost::open(home.path(), &endpoint).unwrap();
+        let host =
+            SessionHost::open(home.path(), &endpoint, crate::HostTimings::default()).unwrap();
         let server = ServerHandle::spawn(Arc::clone(&host), endpoint).unwrap();
         (home, host, server)
     }
@@ -2772,7 +2773,9 @@ mod tests {
             (end, streamed, offsets)
         });
 
-        std::thread::sleep(FOLLOW_KEEPALIVE + Duration::from_millis(500));
+        std::thread::sleep(
+            crate::HostTimings::DEFAULT.follow_keepalive + Duration::from_millis(500),
+        );
         control
             .input(&session, generation, b"echo FOLLOW_AFTER\r\n")
             .unwrap();
@@ -5069,7 +5072,12 @@ mod tests {
     #[test]
     fn peer_classify_answers_only_a_caller_identified_outside_every_pane() {
         let home = tempfile::tempdir().unwrap();
-        let host = SessionHost::open(home.path(), Path::new("classify-callers")).unwrap();
+        let host = SessionHost::open(
+            home.path(),
+            Path::new("classify-callers"),
+            crate::HostTimings::default(),
+        )
+        .unwrap();
         let params = json!({"pid": std::process::id(), "started_at": 0});
         let refused = [
             (

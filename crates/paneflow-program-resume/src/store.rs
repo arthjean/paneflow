@@ -1,5 +1,6 @@
 use std::collections::HashSet;
 use std::fmt;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
@@ -8,7 +9,6 @@ use crate::rules::{Fact, OwnerFacts};
 use crate::verify::{Outcome, ReplayGuard};
 
 pub const MAX_RECORDS: usize = 16;
-pub const EXIT_GRACE_MS: u64 = 2_000;
 const ATTEMPT_ID_HEX_LEN: usize = 32;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -391,21 +391,23 @@ impl RecordStore {
     }
 
     #[must_use]
-    pub fn remove_exited(&mut self, now_ms: u64) -> bool {
+    pub fn remove_exited(&mut self, now_ms: u64, grace: Duration) -> bool {
+        let grace_ms = whole_millis(grace);
         let before = self.records.len();
         self.records.retain(|record| {
             record
                 .exited_at_ms
-                .is_none_or(|exited| now_ms < exited.saturating_add(EXIT_GRACE_MS))
+                .is_none_or(|exited| now_ms < exited.saturating_add(grace_ms))
         });
         self.records.len() != before
     }
 
-    pub fn next_removal_at(&self) -> Option<u64> {
+    pub fn next_removal_at(&self, grace: Duration) -> Option<u64> {
+        let grace_ms = whole_millis(grace);
         self.records
             .iter()
             .filter_map(|record| record.exited_at_ms)
-            .map(|exited| exited.saturating_add(EXIT_GRACE_MS))
+            .map(|exited| exited.saturating_add(grace_ms))
             .min()
     }
 
@@ -686,6 +688,10 @@ impl RecordStore {
     }
 }
 
+fn whole_millis(duration: Duration) -> u64 {
+    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -694,6 +700,7 @@ mod tests {
     use crate::verify::IgnoreReason;
 
     const NOW_MS: u64 = 1_795_543_200_000;
+    const GRACE: Duration = Duration::from_secs(2);
     const NOW_SECS: u64 = NOW_MS / 1000;
 
     fn argv_report(pid: u32, argv: &[&str]) -> Report {
@@ -943,10 +950,10 @@ mod tests {
         assert!(accept(&mut store, argv_report(4242, &["nvim"]), vec![]));
         let exit = NOW_MS + 5_000;
         assert!(store.owner_exited(stamp(4242), exit));
-        assert!(!store.remove_exited(exit + 1_000));
+        assert!(!store.remove_exited(exit + 1_000, GRACE));
         assert_eq!(store.records().len(), 1);
         assert_eq!(store.records()[0].exited_at_ms, Some(exit));
-        assert_eq!(store.next_removal_at(), Some(exit + EXIT_GRACE_MS));
+        assert_eq!(store.next_removal_at(GRACE), Some(exit + 2_000));
     }
 
     #[test]
@@ -955,9 +962,9 @@ mod tests {
         assert!(accept(&mut store, argv_report(4242, &["nvim"]), vec![]));
         let exit = NOW_MS + 5_000;
         assert!(store.owner_exited(stamp(4242), exit));
-        assert!(store.remove_exited(exit + 2_000));
+        assert!(store.remove_exited(exit + 2_000, GRACE));
         assert!(store.is_empty());
-        assert_eq!(store.next_removal_at(), None);
+        assert_eq!(store.next_removal_at(GRACE), None);
     }
 
     #[test]
@@ -969,7 +976,7 @@ mod tests {
             started_at: 1,
         };
         assert!(!store.owner_exited(stranger, NOW_MS));
-        assert_eq!(store.next_removal_at(), None);
+        assert_eq!(store.next_removal_at(GRACE), None);
     }
 
     #[test]
@@ -980,7 +987,7 @@ mod tests {
         let saved = serde_json::to_string(&store).expect("the store serializes");
         let restored: RecordStore = serde_json::from_str(&saved).expect("the store reads back");
         assert_eq!(restored.records()[0].exited_at_ms, None);
-        assert!(!restored.clone().remove_exited(u64::MAX));
+        assert!(!restored.clone().remove_exited(u64::MAX, GRACE));
     }
 
     #[test]
@@ -1770,8 +1777,29 @@ mod tests {
         let mut store = RecordStore::new();
         assert!(detect(&mut store, 4242, &["grok"]));
         assert!(store.owner_exited(stamp(4242), NOW_MS));
-        assert!(!store.remove_exited(NOW_MS + EXIT_GRACE_MS - 1));
-        assert!(store.remove_exited(NOW_MS + EXIT_GRACE_MS));
+        assert!(!store.remove_exited(NOW_MS + 2_000 - 1, GRACE));
+        assert!(store.remove_exited(NOW_MS + 2_000, GRACE));
+        assert!(store.is_empty());
+    }
+
+    #[test]
+    fn a_short_grace_removes_an_exited_record_once_it_has_passed() {
+        let mut store = RecordStore::new();
+        assert!(detect(&mut store, 4242, &["grok"]));
+        assert!(store.owner_exited(stamp(4242), NOW_MS));
+        let grace = Duration::from_millis(200);
+        assert_eq!(store.next_removal_at(grace), Some(NOW_MS + 200));
+        assert!(!store.remove_exited(NOW_MS + 199, grace));
+        assert!(store.remove_exited(NOW_MS + 200, grace));
+    }
+
+    #[test]
+    fn a_zero_grace_removes_an_exited_record_at_its_exit() {
+        let mut store = RecordStore::new();
+        assert!(detect(&mut store, 4242, &["grok"]));
+        assert!(store.owner_exited(stamp(4242), NOW_MS));
+        assert_eq!(store.next_removal_at(Duration::ZERO), Some(NOW_MS));
+        assert!(store.remove_exited(NOW_MS, Duration::ZERO));
         assert!(store.is_empty());
     }
 }

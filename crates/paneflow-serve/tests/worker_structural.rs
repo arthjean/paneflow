@@ -341,7 +341,12 @@ fn a_command_of_workspace_up_is_typed_into_its_terminal_once_the_shell_settles()
     )
     .unwrap();
     let core_endpoint = paneflow_home::host_endpoint_path(home.path());
-    let core = paneflow_host::SessionHost::open(home.path(), &core_endpoint).expect("a host opens");
+    let core = paneflow_host::SessionHost::open(
+        home.path(),
+        &core_endpoint,
+        paneflow_host::HostTimings::default(),
+    )
+    .expect("a host opens");
     let core_server =
         paneflow_host::ServerHandle::spawn(std::sync::Arc::clone(&core), core_endpoint.clone())
             .expect("the host serves its endpoint");
@@ -403,7 +408,12 @@ fn a_command_of_a_layout_is_typed_into_its_terminal_by_create_and_restore_layout
     )
     .unwrap();
     let core_endpoint = paneflow_home::host_endpoint_path(home.path());
-    let core = paneflow_host::SessionHost::open(home.path(), &core_endpoint).expect("a host opens");
+    let core = paneflow_host::SessionHost::open(
+        home.path(),
+        &core_endpoint,
+        paneflow_host::HostTimings::default(),
+    )
+    .expect("a host opens");
     let core_server =
         paneflow_host::ServerHandle::spawn(std::sync::Arc::clone(&core), core_endpoint.clone())
             .expect("the host serves its endpoint");

@@ -2042,8 +2042,12 @@ mod tests {
     #[test]
     fn revisioned_host_snapshots_recover_a_lost_event_and_reject_queued_older_events() {
         let home = tempfile::tempdir().unwrap();
-        let host = paneflow_host::host::SessionHost::open(home.path(), Path::new("hook-recovery"))
-            .unwrap();
+        let host = paneflow_host::host::SessionHost::open(
+            home.path(),
+            Path::new("hook-recovery"),
+            paneflow_host::HostTimings::default(),
+        )
+        .unwrap();
         #[cfg(windows)]
         let (shell, args) = ("cmd.exe", vec!["/Q".to_string(), "/D".to_string()]);
         #[cfg(unix)]

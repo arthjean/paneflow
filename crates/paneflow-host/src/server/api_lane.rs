@@ -1300,7 +1300,12 @@ mod tests {
     #[test]
     fn client_perform_is_authorized_as_the_method_its_action_stands_for() {
         let home = tempfile::tempdir().unwrap();
-        let host = SessionHost::open(home.path(), &test_endpoint(home.path())).unwrap();
+        let host = SessionHost::open(
+            home.path(),
+            &test_endpoint(home.path()),
+            crate::HostTimings::default(),
+        )
+        .unwrap();
         let api = HostApi {
             shared: host.control_shared(),
             host: Arc::clone(&host),
@@ -1339,7 +1344,12 @@ mod tests {
     #[test]
     fn client_perform_refuses_scope_all_to_a_pane_without_orchestration() {
         let home = tempfile::tempdir().unwrap();
-        let host = SessionHost::open(home.path(), &test_endpoint(home.path())).unwrap();
+        let host = SessionHost::open(
+            home.path(),
+            &test_endpoint(home.path()),
+            crate::HostTimings::default(),
+        )
+        .unwrap();
         let api = HostApi {
             shared: host.control_shared(),
             host: Arc::clone(&host),
@@ -1389,7 +1399,12 @@ mod tests {
 
     fn decide_every_case_owned_by(owner: &str) {
         let home = tempfile::tempdir().unwrap();
-        let host = SessionHost::open(home.path(), &test_endpoint(home.path())).unwrap();
+        let host = SessionHost::open(
+            home.path(),
+            &test_endpoint(home.path()),
+            crate::HostTimings::default(),
+        )
+        .unwrap();
         let api = HostApi {
             shared: host.control_shared(),
             host: Arc::clone(&host),

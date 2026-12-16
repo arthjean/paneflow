@@ -15,11 +15,8 @@ use crate::runtime_observer::{
     ForegroundCache, ForegroundCommand, ForegroundRuntime, RuntimeObservation,
 };
 
-pub const VIEWPORT_SCAN_INTERVAL: Duration = Duration::from_millis(500);
-
 const VIEWPORT_SCAN_BUDGET: Duration = Duration::from_millis(250);
 const OBSERVATION_SETTLE: Duration = Duration::from_millis(1_500);
-pub const FACTS_REFRESH: Duration = Duration::from_secs(1);
 pub const FACTS_READS_AFTER_ACTIVITY: u8 = 5;
 
 #[derive(Debug, Default)]
@@ -126,9 +123,9 @@ impl ViewportTracker {
         self.observation_settles_at.is_some_and(|at| now >= at)
     }
 
-    pub fn facts_refresh_due(&self, now: Instant) -> bool {
+    pub fn facts_refresh_due(&self, now: Instant, refresh: Duration) -> bool {
         self.facts_read_at.is_none_or(|read_at| {
-            self.facts_reads_owed > 0 && now.saturating_duration_since(read_at) >= FACTS_REFRESH
+            self.facts_reads_owed > 0 && now.saturating_duration_since(read_at) >= refresh
         })
     }
 
@@ -235,9 +232,10 @@ fn held_unless_disproved(
 
 pub fn spawn(host: &Arc<SessionHost>) {
     let weak = Arc::downgrade(host);
+    let period = host.timings().scan_period();
     let spawned = std::thread::Builder::new()
         .name("paneflow-host-viewport".into())
-        .spawn(move || scan_loop(weak));
+        .spawn(move || scan_loop(weak, period));
     if let Err(error) = spawned {
         log::warn!("paneflow-host: cannot start the viewport scan: {error}");
     }
@@ -262,23 +260,21 @@ pub(crate) fn note_prompt_start() {
     starts.changed.notify_all();
 }
 
-fn wait_for_next_scan(prompts_seen: &mut u64) {
+fn wait_for_next_scan(prompts_seen: &mut u64, period: Duration) {
     let starts = prompt_starts();
     let count = starts.count.lock().unwrap_or_else(PoisonError::into_inner);
     let (count, _) = starts
         .changed
-        .wait_timeout_while(count, VIEWPORT_SCAN_INTERVAL, |count| {
-            *count == *prompts_seen
-        })
+        .wait_timeout_while(count, period, |count| *count == *prompts_seen)
         .unwrap_or_else(PoisonError::into_inner);
     *prompts_seen = *count;
 }
 
-fn scan_loop(host: Weak<SessionHost>) {
+fn scan_loop(host: Weak<SessionHost>, period: Duration) {
     let mut trackers: BTreeMap<TrackerKey, ViewportTracker> = BTreeMap::new();
     let mut prompts_seen = 0;
     loop {
-        wait_for_next_scan(&mut prompts_seen);
+        wait_for_next_scan(&mut prompts_seen, period);
         let Some(host) = host.upgrade() else {
             return;
         };
@@ -325,7 +321,7 @@ fn scan_target(
         !tracker.scan_due(output_end)
             && !tracker.declared_rescan_due(resets)
             && !tracker.observation_settle_due(now)
-            && !tracker.facts_refresh_due(now)
+            && !tracker.facts_refresh_due(now, host.timings().facts_refresh)
     }) {
         return false;
     }
@@ -381,6 +377,8 @@ mod tests {
     use super::*;
 
     use paneflow_terminal_ghostty::ProgramStatusState;
+
+    const FACTS_REFRESH: Duration = crate::HostTimings::DEFAULT.facts_refresh;
 
     fn observe(
         tracker: &mut ViewportTracker,
@@ -545,27 +543,53 @@ mod tests {
         let signals = [Some(1), None, None];
         assert!(!tracker.terminal_signals_changed(signals));
         let mut now = Instant::now();
-        assert!(tracker.facts_refresh_due(now), "a new pane is read at once");
+        assert!(
+            tracker.facts_refresh_due(now, FACTS_REFRESH),
+            "a new pane is read at once"
+        );
         tracker.record_facts_read(now);
         now += FACTS_REFRESH * 10;
         assert!(
-            !tracker.facts_refresh_due(now),
+            !tracker.facts_refresh_due(now, FACTS_REFRESH),
             "a pane without output or input is not read again"
         );
 
         assert!(tracker.terminal_signals_changed([Some(1), None, Some(2)]));
         for read in 0..FACTS_READS_AFTER_ACTIVITY {
-            assert!(tracker.facts_refresh_due(now), "read {read} after a key");
+            assert!(
+                tracker.facts_refresh_due(now, FACTS_REFRESH),
+                "read {read} after a key"
+            );
             tracker.record_facts_read(now);
             assert!(
-                !tracker.facts_refresh_due(now + FACTS_REFRESH / 2),
+                !tracker.facts_refresh_due(now + FACTS_REFRESH / 2, FACTS_REFRESH),
                 "the read after read {read} waits a second"
             );
             now += FACTS_REFRESH;
         }
         assert!(
-            !tracker.facts_refresh_due(now + FACTS_REFRESH * 10),
+            !tracker.facts_refresh_due(now + FACTS_REFRESH * 10, FACTS_REFRESH),
             "reads stop once the pane is idle again"
+        );
+    }
+
+    #[test]
+    fn a_zero_facts_refresh_reads_an_active_pane_at_every_scan_until_its_reads_are_spent() {
+        let mut tracker = ViewportTracker::default();
+        assert!(!tracker.terminal_signals_changed([Some(1), None, None]));
+        let now = Instant::now();
+        tracker.record_facts_read(now);
+        assert!(tracker.terminal_signals_changed([Some(2), None, None]));
+        for read in 0..FACTS_READS_AFTER_ACTIVITY {
+            assert!(
+                tracker.facts_refresh_due(now, Duration::ZERO),
+                "read {read} is due at once"
+            );
+            tracker.record_facts_read(now);
+        }
+        assert!(
+            !tracker.facts_refresh_due(now, Duration::ZERO),
+            "a spent pane is not read again"
         );
     }
 
@@ -945,8 +969,12 @@ mod tests {
     fn an_agent_that_exits_is_released_as_soon_as_the_shell_prompt_returns() {
         let home = tempfile::tempdir().unwrap();
         let bin = tempfile::tempdir().unwrap();
-        let host =
-            SessionHost::open(home.path(), std::path::Path::new("foreground-release")).unwrap();
+        let host = SessionHost::open(
+            home.path(),
+            std::path::Path::new("foreground-release"),
+            crate::HostTimings::default(),
+        )
+        .unwrap();
         let session = host
             .create(prompt_marking_shell())
             .unwrap()

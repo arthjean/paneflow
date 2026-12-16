@@ -172,8 +172,12 @@ mod tests {
     }
 
     fn real_session(home: &Path) -> (paneflow_config::schema::SessionId, Option<String>) {
-        let host =
-            paneflow_host::host::SessionHost::open(home, Path::new("ipc-grants-test")).unwrap();
+        let host = paneflow_host::host::SessionHost::open(
+            home,
+            Path::new("ipc-grants-test"),
+            paneflow_host::HostTimings::default(),
+        )
+        .unwrap();
         #[cfg(windows)]
         let (shell, args) = ("cmd.exe", vec!["/Q".to_string(), "/D".to_string()]);
         #[cfg(unix)]

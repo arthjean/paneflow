@@ -39,7 +39,7 @@ fn shell_request() -> CreateSession {
 }
 
 fn open_host(home: &Path) -> Arc<SessionHost> {
-    let host = SessionHost::open(home, &home.join("host.sock")).unwrap();
+    let host = SessionHost::open(home, &home.join("host.sock"), HostTimings::default()).unwrap();
     host.elevated.store(false, Ordering::Release);
     host
 }
@@ -350,7 +350,8 @@ fn an_owner_gone_before_its_watch_is_marked_exited_and_removed_after_the_grace()
         .and_then(|record| record.exited_at_ms)
         .expect("the record is marked before it is removed");
     assert!(wait_until(|| records(&host, &session).is_empty()));
-    assert!(now_ms() >= exited_at + paneflow_program_resume::EXIT_GRACE_MS);
+    let grace_ms = u64::try_from(HostTimings::DEFAULT.resume_exit_grace.as_millis()).unwrap();
+    assert!(now_ms() >= exited_at + grace_ms);
     assert!(wait_until(|| host.watched_resume_owners() == 0));
     host.stop(&session, None).unwrap();
 }
@@ -474,7 +475,12 @@ fn an_elevated_host_gives_a_pane_no_token_unless_accept_elevated_is_set() {
 #[test]
 fn a_pane_gets_a_token_exactly_when_the_real_process_token_is_not_elevated() {
     let home = tempfile::tempdir().unwrap();
-    let host = SessionHost::open(home.path(), &home.path().join("host.sock")).unwrap();
+    let host = SessionHost::open(
+        home.path(),
+        &home.path().join("host.sock"),
+        HostTimings::default(),
+    )
+    .unwrap();
     let elevated = crate::program_resume::host_is_elevated();
     let session = host.create(shell_request()).unwrap().manifest.session;
     let expected = if elevated { 0 } else { 43 };

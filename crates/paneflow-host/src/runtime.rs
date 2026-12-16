@@ -28,15 +28,11 @@ const QUEUE_RETRY: Duration = Duration::from_millis(5);
 const DESCENDANT_RECONCILE_MIN: Duration = Duration::from_millis(100);
 const DESCENDANT_RECONCILE_MAX: Duration = Duration::from_secs(1);
 pub const BELL_SIGNAL_INTERVAL_MS: u64 = 2_000;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-const ROOT_EXIT_DISCOVERY_DEADLINE: Duration = Duration::from_secs(2);
 const UNATTENDED_STOP_RETRY: Duration = Duration::from_secs(1);
 #[cfg(unix)]
 const FORCE_SIGNAL_AFTER: Duration = Duration::from_millis(100);
 #[cfg(windows)]
 const TREE_TERMINATE_WAIT: Duration = Duration::from_millis(250);
-pub const FINAL_DRAIN_BUDGET: Duration = Duration::from_secs(2);
-const TAIL_RELEASE_GRACE: Duration = Duration::from_secs(1);
 pub const FINAL_TEXT_MAX_BYTES: usize = 512 * 1024;
 pub const STARTUP_DEADLINE: Duration = Duration::from_secs(10);
 pub const STOP_BUDGET: Duration = Duration::from_secs(5);
@@ -71,6 +67,7 @@ pub struct SpawnSpec {
     pub session: Option<paneflow_config::schema::SessionId>,
     pub sandbox: Option<crate::sandbox::SandboxPlan>,
     pub program_resume: Option<crate::program_resume::PaneToken>,
+    pub timings: crate::timings::HostTimings,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -921,6 +918,8 @@ struct Session {
     reconcile_backoff: Duration,
     drain_deadline: Option<Instant>,
     tail_release_at: Option<Instant>,
+    final_drain_budget: Duration,
+    tail_release_grace: Duration,
     stop: Option<PendingStop>,
     unattended: bool,
     waiter_failed: bool,
@@ -1254,6 +1253,8 @@ fn start(
         reconcile_backoff: DESCENDANT_RECONCILE_MIN,
         drain_deadline: None,
         tail_release_at: None,
+        final_drain_budget: spec.timings.final_drain_budget,
+        tail_release_grace: spec.timings.tail_release_grace,
         stop: None,
         unattended: false,
         waiter_failed: false,
@@ -1265,7 +1266,13 @@ fn start(
     let fail_wait = spec.env.contains_key("PANEFLOW_TEST_WAIT_FAILURE");
     #[cfg(not(test))]
     let fail_wait = false;
-    let waited = spawn_child_waiter(child, child_pid, tx.clone(), fail_wait);
+    let waited = spawn_child_waiter(
+        child,
+        child_pid,
+        tx.clone(),
+        fail_wait,
+        spec.timings.root_exit_discovery_deadline,
+    );
     if let Err(reason) = waited {
         session.waiter_failed = true;
         session.mark_unverified(reason);
@@ -1328,6 +1335,7 @@ fn spawn_child_waiter(
     child_pid: u32,
     tx: SyncSender<Message>,
     fail_wait: bool,
+    root_exit_discovery_deadline: Duration,
 ) -> Result<(), String> {
     std::thread::Builder::new()
         .name("paneflow-host-child-waiter".into())
@@ -1343,11 +1351,11 @@ fn spawn_child_waiter(
             if crate::process::await_exit_unreaped(child_pid) {
                 let (ack_tx, ack_rx) = sync_channel::<()>(1);
                 if tx.send(Message::RootExiting(ack_tx)).is_ok() {
-                    let _ = ack_rx.recv_timeout(ROOT_EXIT_DISCOVERY_DEADLINE);
+                    let _ = ack_rx.recv_timeout(root_exit_discovery_deadline);
                 }
             }
             #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-            let _ = child_pid;
+            let _ = (child_pid, root_exit_discovery_deadline);
             let outcome = child
                 .wait()
                 .map(|status| exit_outcome(&status))
@@ -2041,7 +2049,7 @@ impl Session {
         self.listing_check_at = None;
         self.release_master();
         if !self.reader_eof {
-            self.drain_deadline = Some(Instant::now() + FINAL_DRAIN_BUDGET);
+            self.drain_deadline = Some(Instant::now() + self.final_drain_budget);
         }
         if self.descendants_unresolved == 0 {
             self.publish_exit();
@@ -2072,7 +2080,7 @@ impl Session {
         self.shared.stream.finish();
         let final_offset = self.shared.stream.end_offset();
         self.retire_terminal();
-        self.tail_release_at = Some(Instant::now() + TAIL_RELEASE_GRACE);
+        self.tail_release_at = Some(Instant::now() + self.tail_release_grace);
         (self.observer)(RuntimeNotice::Completed(CompletedRecord {
             generation: self.generation,
             exit,
@@ -2551,6 +2559,7 @@ mod tests {
             session: None,
             sandbox: None,
             program_resume: None,
+            timings: crate::timings::HostTimings::default(),
         }
     }
 

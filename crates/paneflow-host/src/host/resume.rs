@@ -1,13 +1,12 @@
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use std::path::PathBuf;
 
 use paneflow_config::schema::{SessionGeneration, SessionId};
 use paneflow_program_resume::rules::{Fact, ParentKind, PathStyle, UntrustedReason, Verdict};
 use paneflow_program_resume::{
-    AttemptFailure, AttemptId, CwdSource, EXIT_GRACE_MS, ProcessStamp, Record, RecordId,
-    RecordSource, SandboxStamp,
+    AttemptFailure, AttemptId, CwdSource, ProcessStamp, Record, RecordId, RecordSource,
+    SandboxStamp,
 };
 use paneflow_resume_handoff::{CwdSource as HandoffSource, Handoff};
 
@@ -22,8 +21,6 @@ use crate::resume_launch::Delivery;
 use crate::runtime_observer::ForegroundCommand;
 
 pub(super) type OwnerKey = (SessionId, ProcessStamp);
-
-const EXIT_GRACE: Duration = Duration::from_millis(EXIT_GRACE_MS);
 
 impl SessionHost {
     pub(super) fn ingest_program_resume(
@@ -298,11 +295,12 @@ impl SessionHost {
                     "paneflow-host: OSC 7577 owner {} ended ({observed:?})",
                     watched.1.pid
                 );
-                let marked = host.upgrade().is_some_and(|host| {
+                let grace = host.upgrade().and_then(|host| {
                     host.mark_resume_owner_exited(&manifest, &durability, watched.1)
+                        .then_some(host.timings.resume_exit_grace)
                 });
-                if marked {
-                    std::thread::sleep(EXIT_GRACE);
+                if let Some(grace) = grace {
+                    std::thread::sleep(grace);
                     if let Some(host) = host.upgrade() {
                         host.remove_exited_resume_records(&manifest, &durability);
                     }
@@ -347,7 +345,9 @@ impl SessionHost {
         }
         let now = now_ms();
         self.commit(manifest, durability, None, WriteClass::Critical, |record| {
-            let _ = record.program_resume.remove_exited(now);
+            let _ = record
+                .program_resume
+                .remove_exited(now, self.timings.resume_exit_grace);
         });
     }
 

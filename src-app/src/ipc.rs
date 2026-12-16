@@ -2387,7 +2387,12 @@ mod counters_tests {
         ));
         let listener = bind_socket(&path).expect("the test socket binds");
         let host_endpoint = paneflow_home::host_endpoint_path(dir.path());
-        let host = paneflow_host::SessionHost::open(dir.path(), &host_endpoint).expect("a host");
+        let host = paneflow_host::SessionHost::open(
+            dir.path(),
+            &host_endpoint,
+            paneflow_host::HostTimings::default(),
+        )
+        .expect("a host");
         let host_server =
             paneflow_host::ServerHandle::spawn(Arc::clone(&host), host_endpoint.clone())
                 .expect("the host serves");
@@ -2459,7 +2464,12 @@ mod counters_tests {
         ));
         let listener = bind_socket(&path).expect("the test socket binds");
         let host_endpoint = paneflow_home::host_endpoint_path(dir.path());
-        let host = paneflow_host::SessionHost::open(dir.path(), &host_endpoint).expect("a host");
+        let host = paneflow_host::SessionHost::open(
+            dir.path(),
+            &host_endpoint,
+            paneflow_host::HostTimings::default(),
+        )
+        .expect("a host");
         let host_server =
             paneflow_host::ServerHandle::spawn(Arc::clone(&host), host_endpoint.clone())
                 .expect("the host serves");
@@ -2662,7 +2672,12 @@ mod caller_identity_tests {
         let config_path = home.path().join("paneflow.json");
         std::fs::write(&config_path, config).expect("the config is written");
         let host_endpoint = home.path().join("host.sock");
-        let host = paneflow_host::SessionHost::open(home.path(), &host_endpoint).expect("a host");
+        let host = paneflow_host::SessionHost::open(
+            home.path(),
+            &host_endpoint,
+            paneflow_host::HostTimings::default(),
+        )
+        .expect("a host");
         let host_server =
             paneflow_host::ServerHandle::spawn(Arc::clone(&host), host_endpoint.clone())
                 .expect("the host serves");
@@ -2787,7 +2802,12 @@ mod caller_identity_tests {
     fn the_window_socket_names_a_pane_caller_by_its_session_and_an_outside_caller_external() {
         let home = tempfile::tempdir().expect("a home");
         let host_endpoint = home.path().join("host.sock");
-        let host = paneflow_host::SessionHost::open(home.path(), &host_endpoint).expect("a host");
+        let host = paneflow_host::SessionHost::open(
+            home.path(),
+            &host_endpoint,
+            paneflow_host::HostTimings::default(),
+        )
+        .expect("a host");
         let host_server =
             paneflow_host::ServerHandle::spawn(Arc::clone(&host), host_endpoint.clone())
                 .expect("the host serves");

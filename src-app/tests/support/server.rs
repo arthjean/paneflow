@@ -19,7 +19,7 @@ impl InProcessServer {
         let endpoint = paneflow_home::host_endpoint_path(home);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         let host = loop {
-            match SessionHost::open(home, &endpoint) {
+            match SessionHost::open(home, &endpoint, paneflow_host::HostTimings::default()) {
                 Ok(host) => break host,
                 Err(error) => {
                     assert!(
