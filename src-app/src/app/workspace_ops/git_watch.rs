@@ -1,11 +1,22 @@
 use super::*;
 use notify::Watcher;
 
-const GIT_EVENT_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(300);
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct GitEventDebounce {
+    quiet: std::time::Duration,
+    cap: std::time::Duration,
+    tick: std::time::Duration,
+}
 
-const GIT_EVENT_DEBOUNCE_CAP: std::time::Duration = std::time::Duration::from_secs(2);
-
-const GIT_EVENT_TICK: std::time::Duration = std::time::Duration::from_millis(200);
+impl Default for GitEventDebounce {
+    fn default() -> Self {
+        Self {
+            quiet: std::time::Duration::from_millis(300),
+            cap: std::time::Duration::from_secs(2),
+            tick: std::time::Duration::from_millis(200),
+        }
+    }
+}
 
 const SHOWN_GIT_POLL: std::time::Duration = std::time::Duration::from_secs(30);
 
@@ -53,12 +64,13 @@ fn workspace_git_cwds(workspace: &crate::workspace::Workspace) -> Vec<String> {
 }
 
 fn git_refresh_due(
+    debounce: GitEventDebounce,
     burst_started: std::time::Instant,
     last_event: std::time::Instant,
     now: std::time::Instant,
 ) -> bool {
-    now.duration_since(last_event) >= GIT_EVENT_DEBOUNCE
-        || now.duration_since(burst_started) >= GIT_EVENT_DEBOUNCE_CAP
+    now.duration_since(last_event) >= debounce.quiet
+        || now.duration_since(burst_started) >= debounce.cap
 }
 
 fn git_dirs_changed_by(event: &notify::Event) -> Vec<std::path::PathBuf> {
@@ -100,6 +112,7 @@ fn collect_git_dirs(
 
 async fn next_git_refresh(
     events: &GitEvents,
+    debounce: GitEventDebounce,
 ) -> Option<std::collections::HashSet<std::path::PathBuf>> {
     let mut dirs = std::collections::HashSet::new();
     let mut burst: Option<(std::time::Instant, std::time::Instant)> = None;
@@ -107,7 +120,7 @@ async fn next_git_refresh(
         let mut changed = match burst {
             None => collect_git_dirs(events.recv().await.ok()?, &mut dirs),
             Some(_) => {
-                smol::Timer::after(GIT_EVENT_TICK).await;
+                smol::Timer::after(debounce.tick).await;
                 false
             }
         };
@@ -119,7 +132,7 @@ async fn next_git_refresh(
             burst = Some((burst.map_or(now, |(started, _)| started), now));
         }
         if let Some((started, last_event)) = burst
-            && git_refresh_due(started, last_event, now)
+            && git_refresh_due(debounce, started, last_event, now)
         {
             return Some(dirs);
         }
@@ -308,7 +321,9 @@ impl PaneFlowApp {
     pub(in crate::app) fn spawn_git_event_refresh(events: GitEvents, cx: &mut Context<Self>) {
         cx.spawn(
             async move |this: gpui::WeakEntity<Self>, cx: &mut gpui::AsyncApp| {
-                while let Some(affected_dirs) = next_git_refresh(&events).await {
+                while let Some(affected_dirs) =
+                    next_git_refresh(&events, GitEventDebounce::default()).await
+                {
                     log::debug!(
                         "git watcher: debounced event fired for {} dir(s)",
                         affected_dirs.len()
@@ -522,15 +537,40 @@ mod tests {
         );
     }
 
+    const SHORT_DEBOUNCE: GitEventDebounce = GitEventDebounce {
+        quiet: Duration::from_millis(15),
+        cap: Duration::from_millis(100),
+        tick: Duration::from_millis(5),
+    };
+
+    #[test]
+    fn the_shipped_git_event_debounce_keeps_its_timings() {
+        assert_eq!(
+            GitEventDebounce::default(),
+            GitEventDebounce {
+                quiet: Duration::from_millis(300),
+                cap: Duration::from_secs(2),
+                tick: Duration::from_millis(200),
+            }
+        );
+    }
+
     #[test]
     fn a_quiet_repository_refreshes_after_the_debounce() {
+        let debounce = GitEventDebounce::default();
         let start = Instant::now();
         assert!(!git_refresh_due(
+            debounce,
             start,
             start,
             start + Duration::from_millis(100)
         ));
-        assert!(git_refresh_due(start, start, start + GIT_EVENT_DEBOUNCE));
+        assert!(git_refresh_due(
+            debounce,
+            start,
+            start,
+            start + debounce.quiet
+        ));
     }
 
     fn event(kind: notify::EventKind, file: &str) -> notify::Event {
@@ -634,11 +674,13 @@ mod tests {
 
     #[test]
     fn an_index_rewritten_nonstop_still_refreshes_within_two_seconds() {
+        let debounce = GitEventDebounce::default();
         let start = Instant::now();
-        let now = start + GIT_EVENT_DEBOUNCE_CAP;
+        let now = start + debounce.cap;
         let last_event = now - Duration::from_millis(10);
-        assert!(git_refresh_due(start, last_event, now));
+        assert!(git_refresh_due(debounce, start, last_event, now));
         assert!(!git_refresh_due(
+            debounce,
             start,
             last_event,
             now - Duration::from_millis(20)
@@ -663,12 +705,12 @@ mod tests {
     #[test]
     fn an_idle_git_event_wait_is_never_woken_until_an_event_arrives() {
         let (tx, events) = smol::channel::unbounded();
-        let mut wait = Box::pin(next_git_refresh(&events));
+        let mut wait = Box::pin(next_git_refresh(&events, SHORT_DEBOUNCE));
         let counter = std::sync::Arc::new(CountingWaker(std::sync::atomic::AtomicUsize::new(0)));
         let waker = std::task::Waker::from(std::sync::Arc::clone(&counter));
         let mut task = std::task::Context::from_waker(&waker);
         assert!(wait.as_mut().poll(&mut task).is_pending());
-        std::thread::sleep(GIT_EVENT_TICK * 2);
+        std::thread::sleep(SHORT_DEBOUNCE.tick * 40);
         assert_eq!(counter.0.load(std::sync::atomic::Ordering::SeqCst), 0);
         tx.try_send(git_event("/repo/.git/HEAD")).expect("send");
         assert!(counter.0.load(std::sync::atomic::Ordering::SeqCst) >= 1);
@@ -681,14 +723,17 @@ mod tests {
         tx.try_send(git_event("/repo/.git/index.lock"))
             .expect("send");
         let started = Instant::now();
-        let dirs = smol::block_on(next_git_refresh(&events)).expect("a refresh");
-        assert!(started.elapsed() >= GIT_EVENT_DEBOUNCE);
+        let dirs = smol::block_on(next_git_refresh(&events, SHORT_DEBOUNCE)).expect("a refresh");
+        assert!(started.elapsed() >= SHORT_DEBOUNCE.quiet);
         assert_eq!(
             dirs,
             std::collections::HashSet::from([std::path::PathBuf::from("/repo/.git")])
         );
         drop(tx);
-        assert_eq!(smol::block_on(next_git_refresh(&events)), None);
+        assert_eq!(
+            smol::block_on(next_git_refresh(&events, SHORT_DEBOUNCE)),
+            None
+        );
     }
 
     #[test]
@@ -696,7 +741,7 @@ mod tests {
         let (tx, events) = smol::channel::unbounded();
         tx.try_send(Err(notify::Error::generic("inotify queue overflow")))
             .expect("send");
-        let mut wait = Box::pin(next_git_refresh(&events));
+        let mut wait = Box::pin(next_git_refresh(&events, SHORT_DEBOUNCE));
         let waker = std::task::Waker::noop();
         let mut task = std::task::Context::from_waker(waker);
         assert!(wait.as_mut().poll(&mut task).is_pending());

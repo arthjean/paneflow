@@ -1334,7 +1334,10 @@ fn show_session_message(title: &str, detail: &str, cx: &mut Context<PaneFlowApp>
 }
 
 fn retry_session_io<T>(operation: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
-    paneflow_config::session_file::retry_session_io(operation)
+    paneflow_config::session_file::retry_session_io(
+        paneflow_config::session_file::SessionIoRetry::default(),
+        operation,
+    )
 }
 
 fn archive_unrestored_session(path: &Path) -> anyhow::Result<Vec<PathBuf>> {
@@ -2612,29 +2615,6 @@ mod tests {
             .expect("stale save")
         );
         assert_eq!(PaneFlowApp::load_session_at(&path).0, Some(newest));
-    }
-
-    #[test]
-    fn transient_session_io_errors_are_retried_with_a_bound() {
-        let mut attempts = 0;
-        let value = retry_session_io(|| {
-            attempts += 1;
-            if attempts < 3 {
-                Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
-            } else {
-                Ok(42)
-            }
-        })
-        .expect("transient error clears");
-        assert_eq!(value, 42);
-        assert_eq!(attempts, 3);
-        attempts = 0;
-        let result = retry_session_io::<()>(|| {
-            attempts += 1;
-            Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
-        });
-        assert!(result.is_err());
-        assert_eq!(attempts, 4);
     }
 
     #[cfg(windows)]

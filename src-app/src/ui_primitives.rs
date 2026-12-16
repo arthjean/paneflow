@@ -1896,6 +1896,8 @@ mod tests {
         );
     }
 
+    const SHORT_HOVER_SPAN: Duration = Duration::from_millis(10);
+
     struct ScrimHarness {
         progress: Rc<Cell<f32>>,
         covered: bool,
@@ -1916,7 +1918,8 @@ mod tests {
                         .id("row-under-a-modal")
                         .w(px(100.))
                         .h(px(30.))
-                        .animated_hover(move |_, delta| progress.set(delta)),
+                        .animated_hover(move |_, delta| progress.set(delta))
+                        .with_motion(SHORT_HOVER_SPAN, ease_out_quint),
                 )
                 .when(self.covered, |root| {
                     root.child(div().id("modal-scrim").absolute().inset_0().occlude())
@@ -1936,7 +1939,7 @@ mod tests {
         cx.update(|window, cx| window.draw(cx).clear(cx));
         cx.simulate_mouse_move(point(px(20.), px(15.)), None, Modifiers::default());
         cx.update(|window, cx| window.draw(cx).clear(cx));
-        thread::sleep(HOVER_ANIMATION_DURATION * 2);
+        thread::sleep(SHORT_HOVER_SPAN * 2);
         cx.update(|window, cx| window.draw(cx).clear(cx));
         assert!(
             progress.get() > 0.99,
@@ -1951,7 +1954,7 @@ mod tests {
         });
         cx.run_until_parked();
         for _ in 0..4 {
-            thread::sleep(HOVER_ANIMATION_DURATION);
+            thread::sleep(SHORT_HOVER_SPAN);
             cx.update(|window, cx| window.simulate_next_frame(cx));
             cx.run_until_parked();
         }

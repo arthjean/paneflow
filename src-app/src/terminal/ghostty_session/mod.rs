@@ -83,7 +83,25 @@ const WHOLE_BUFFER_TIMEOUT: Duration = Duration::from_secs(10);
 const SYNC_OUTPUT_MAX_HOLD: Duration = Duration::from_millis(150);
 pub(crate) const SMOOTH_SCROLL_OVERSCAN: (u16, u16) = (10, 10);
 const RUNTIME_IDLE_TICK: Duration = Duration::from_millis(10);
-const RUNTIME_QUIET_AFTER: Duration = Duration::from_secs(1);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct RuntimeTimings {
+    pub(super) quiet_after: Duration,
+    pub(super) recompression_after: Duration,
+    pub(super) first_reconnect_delay: Duration,
+    pub(super) longest_reconnect_delay: Duration,
+}
+
+impl Default for RuntimeTimings {
+    fn default() -> Self {
+        Self {
+            quiet_after: Duration::from_secs(1),
+            recompression_after: Duration::from_secs(2),
+            first_reconnect_delay: Duration::from_millis(250),
+            longest_reconnect_delay: Duration::from_secs(5),
+        }
+    }
+}
 const DISPLAY_RUNTIME_TICK: Duration = Duration::from_secs(1);
 
 #[cfg(test)]
@@ -154,6 +172,14 @@ const _: () = assert!(MAX_QUEUED_INPUT_BYTES <= NFR_005_MAX_QUEUED_INPUT_BYTES);
 
 pub(super) struct GhosttyRuntimePending {
     mailbox: Arc<RuntimeMailbox>,
+    timings: RuntimeTimings,
+}
+
+impl GhosttyRuntimePending {
+    #[cfg(test)]
+    pub(super) fn with_timings(self, timings: RuntimeTimings) -> Self {
+        Self { timings, ..self }
+    }
 }
 
 #[cfg(test)]
@@ -348,7 +374,14 @@ impl GhosttySession {
                 marks: Arc::new(Mutex::new(Default::default())),
             }),
         };
-        (session, GhosttyRuntimePending { mailbox }, events_rx)
+        (
+            session,
+            GhosttyRuntimePending {
+                mailbox,
+                timings: RuntimeTimings::default(),
+            },
+            events_rx,
+        )
     }
 
     #[cfg(test)]
@@ -362,6 +395,7 @@ impl GhosttySession {
         let startup_state = Arc::new(StartupState::default());
         let inner = self.inner.clone();
         let runtime_mailbox = pending.mailbox.clone();
+        let timings = pending.timings;
         let runtime_startup_state = startup_state.clone();
         if let Err(error) = std::thread::Builder::new()
             .name("paneflow-ghostty-runtime".into())
@@ -374,6 +408,7 @@ impl GhosttySession {
                         runtime_mailbox,
                         params,
                         max_scrollback,
+                        timings,
                         startup_tx,
                         runtime_startup_state,
                     );
@@ -444,6 +479,7 @@ impl GhosttySession {
         let (startup_tx, startup_rx) = sync_channel(1);
         let inner = self.inner.clone();
         let runtime_mailbox = pending.mailbox.clone();
+        let timings = pending.timings;
         if let Err(error) = std::thread::Builder::new()
             .name("paneflow-ghostty-attached".into())
             .spawn(move || {
@@ -455,6 +491,7 @@ impl GhosttySession {
                         attachment,
                         stream,
                         max_scrollback,
+                        timings,
                         startup_tx,
                     );
                 }));
@@ -1460,6 +1497,19 @@ fn current_ghostty_appearance() -> ghostty::TerminalAppearance {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_shipped_runtime_timings_keep_their_idle_and_reconnect_delays() {
+        assert_eq!(
+            super::RuntimeTimings::default(),
+            super::RuntimeTimings {
+                quiet_after: std::time::Duration::from_secs(1),
+                recompression_after: std::time::Duration::from_secs(2),
+                first_reconnect_delay: std::time::Duration::from_millis(250),
+                longest_reconnect_delay: std::time::Duration::from_secs(5),
+            }
+        );
+    }
+
     use super::super::pty_session::{BackendInputResult, TerminalState};
     use super::*;
 

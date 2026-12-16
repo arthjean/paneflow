@@ -343,6 +343,7 @@ pub(super) fn run_runtime(
     mailbox: Arc<RuntimeMailbox>,
     params: SpawnParams,
     max_scrollback: usize,
+    timings: RuntimeTimings,
     startup_tx: SyncSender<StartupReport>,
     startup_state: Arc<StartupState>,
 ) {
@@ -573,7 +574,7 @@ pub(super) fn run_runtime(
                 let winding_down = eof || exit.is_some();
                 #[cfg(target_os = "windows")]
                 let winding_down = shutdown_requested || !lifecycle.is_running();
-                let recent_output = last_output_at.elapsed() < RUNTIME_QUIET_AFTER;
+                let recent_output = last_output_at.elapsed() < timings.quiet_after;
                 let drag_live = lock_gesture(&inner).applied.is_some();
                 let attentive = winding_down || recent_output_pending || recent_output || drag_live;
                 #[cfg(test)]

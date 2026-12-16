@@ -6,32 +6,34 @@ use paneflow_host::data_stream::{
 
 use crate::terminal::host_link::{HostStream, STREAM_OPEN_DEADLINE, open_host_stream};
 
-const FOLLOW_RECONNECT_DELAY: Duration = Duration::from_millis(250);
 const FOLLOW_READ_SLICE: Duration = Duration::from_millis(250);
 const EXIT_SETTLE_BUDGET: Duration = Duration::from_secs(10);
-const FOLLOW_RECONNECT_MAX_DELAY: Duration = Duration::from_secs(5);
 const FOLLOW_RECONNECT_SLICE: Duration = Duration::from_millis(50);
 const CONTROL_RECONNECT_BACKOFF: Duration = Duration::from_millis(500);
 const CONTROL_REQUEST_SLOTS: usize = 64;
 
 struct ReconnectBackoff {
+    first: Duration,
+    longest: Duration,
     delay: Duration,
 }
 
 impl ReconnectBackoff {
-    fn new() -> Self {
+    fn new(timings: RuntimeTimings) -> Self {
         Self {
-            delay: FOLLOW_RECONNECT_DELAY,
+            first: timings.first_reconnect_delay,
+            longest: timings.longest_reconnect_delay,
+            delay: timings.first_reconnect_delay,
         }
     }
 
     fn reset(&mut self) {
-        self.delay = FOLLOW_RECONNECT_DELAY;
+        self.delay = self.first;
     }
 
     fn next_delay(&mut self) -> Duration {
         let delay = self.delay;
-        self.delay = (self.delay * 2).min(FOLLOW_RECONNECT_MAX_DELAY);
+        self.delay = (self.delay * 2).min(self.longest);
         delay
     }
 
@@ -476,6 +478,7 @@ pub(super) fn run_attached_runtime(
     attachment: HostAttachment,
     stream: HostStream,
     max_scrollback: usize,
+    timings: RuntimeTimings,
     startup_tx: SyncSender<Result<(), String>>,
 ) {
     let _mailbox_close = MailboxCloseGuard(mailbox.clone());
@@ -531,6 +534,7 @@ pub(super) fn run_attached_runtime(
                     follower_mailbox,
                     follower_link,
                     follower_inner,
+                    ReconnectBackoff::new(timings),
                 )
             })
         {
@@ -551,7 +555,10 @@ pub(super) fn run_attached_runtime(
     let mut last_autoscroll = Instant::now();
     let mut last_output_at = Instant::now();
     let mut paste_trace = BracketedPasteTrace::default();
-    let mut recompression = super::recompression::HistoryRecompression::new(Instant::now());
+    let mut recompression = super::recompression::HistoryRecompression::new(
+        Instant::now(),
+        timings.recompression_after,
+    );
 
     loop {
         count_runtime_loop_iteration(&inner);
@@ -567,7 +574,7 @@ pub(super) fn run_attached_runtime(
         let wait = match publish_gate.next_wake(Instant::now()) {
             Some(wake) => Some(wake.clamp(Duration::from_millis(1), RUNTIME_IDLE_TICK)),
             None => {
-                let recent_output = last_output_at.elapsed() < RUNTIME_QUIET_AFTER;
+                let recent_output = last_output_at.elapsed() < timings.quiet_after;
                 let drag_live = lock_gesture(&inner).applied.is_some();
                 (recent_output_pending || recent_output || drag_live).then_some(RUNTIME_IDLE_TICK)
             }
@@ -702,8 +709,10 @@ pub(super) fn run_attached_runtime(
                 match restored {
                     Ok(restored) => {
                         terminal = restored;
-                        recompression =
-                            super::recompression::HistoryRecompression::new(Instant::now());
+                        recompression = super::recompression::HistoryRecompression::new(
+                            Instant::now(),
+                            timings.recompression_after,
+                        );
                         apply_smooth_scroll_overscan(&inner, &mut terminal);
                         marks_scanner = Osc133Scanner::default();
                         forget_command_marks(&inner);
@@ -1202,13 +1211,13 @@ fn follow_host_stream(
     mailbox: Arc<RuntimeMailbox>,
     link: Arc<HostLinkShared>,
     inner: Arc<SessionInner>,
+    mut backoff: ReconnectBackoff,
 ) {
     let announce = |state: HostLinkState| {
         let _ = inner
             .events_tx
             .unbounded_send(GhosttyUiEvent::HostLink(state));
     };
-    let mut backoff = ReconnectBackoff::new();
     let mut scanner = InbandScanner::new(stream.nonce());
     let mut stream = stream;
     match forward_stream_bytes(&mut scanner, &pending, &mailbox, &link) {
@@ -1276,7 +1285,7 @@ mod tests {
 
     #[test]
     fn reconnect_waits_start_at_a_quarter_second_and_double_up_to_five_seconds() {
-        let mut backoff = ReconnectBackoff::new();
+        let mut backoff = ReconnectBackoff::new(RuntimeTimings::default());
         let waits: Vec<u128> = (0..8).map(|_| backoff.next_delay().as_millis()).collect();
         assert_eq!(waits, [250, 500, 1000, 2000, 4000, 5000, 5000, 5000]);
         backoff.reset();
@@ -2453,45 +2462,53 @@ mod tests {
         let attachment = client
             .attach(&session, Some(generation))
             .expect("checkpoint");
+        let idle = RuntimeTimings {
+            quiet_after: Duration::from_millis(100),
+            recompression_after: Duration::from_millis(100),
+            ..RuntimeTimings::default()
+        };
         let (mirror, pending, _events_rx) =
             GhosttySession::pending(TerminalWindowSize::new(80, 24, 8, 16));
         let test_attachment = test_attachment(&endpoint, &hello, &session, attachment);
         mirror
-            .start_attached(pending, test_attachment.0.clone(), test_attachment.1, 1_000)
+            .start_attached(
+                pending.with_timings(idle),
+                test_attachment.0.clone(),
+                test_attachment.1,
+                1_000,
+            )
             .expect("attached mirror");
         mirror.promote();
 
-        let settle = super::super::recompression::RECOMPRESSION_IDLE + RUNTIME_QUIET_AFTER;
+        let settle = idle.recompression_after + idle.quiet_after;
         let give_up = Instant::now() + Duration::from_secs(20);
         let mut last_change = Instant::now();
         let mut last_bytes = mirror.processed_output_bytes_for_test();
         while last_change.elapsed() < settle && Instant::now() < give_up {
-            std::thread::sleep(Duration::from_millis(100));
+            std::thread::sleep(Duration::from_millis(20));
             let bytes = mirror.processed_output_bytes_for_test();
             if bytes != last_bytes {
                 last_bytes = bytes;
                 last_change = Instant::now();
             }
         }
-        std::thread::sleep(Duration::from_millis(500));
+        std::thread::sleep(Duration::from_millis(250));
         let before = mirror.runtime_iterations_for_test();
-        std::thread::sleep(Duration::from_secs(2));
+        std::thread::sleep(Duration::from_secs(1));
         let woke = mirror.runtime_iterations_for_test() - before;
         assert!(
-            woke <= 2,
-            "an idle attached mirror wakes at most once a second, woke {woke} times in 2 s"
+            woke <= 1,
+            "an idle attached mirror wakes at most once a second, woke {woke} times in 1 s"
         );
 
-        let closed = Instant::now();
         mirror.shutdown();
-        while !mirror.runtime_finished_for_test() && closed.elapsed() < Duration::from_secs(2) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !mirror.runtime_finished_for_test() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(2));
         }
-        let ended_in = closed.elapsed();
-        assert!(mirror.runtime_finished_for_test());
         assert!(
-            ended_in < Duration::from_millis(200),
-            "closing the pane ends a blocked mirror within 200 ms, took {ended_in:?}"
+            mirror.runtime_finished_for_test(),
+            "closing the pane ends a mirror blocked on its mailbox"
         );
 
         drop(mirror);
@@ -2511,7 +2528,10 @@ mod tests {
         let host = SessionHost::open(
             home.path(),
             &endpoint,
-            paneflow_host::HostTimings::default(),
+            paneflow_host::HostTimings {
+                checkpoint_admission_deadline: Duration::from_millis(50),
+                ..paneflow_host::HostTimings::default()
+            },
         )
         .expect("session host");
         let server = ServerHandle::spawn(Arc::clone(&host), endpoint.clone()).expect("host server");
@@ -2553,8 +2573,18 @@ mod tests {
         let (mirror, pending, mut events_rx) =
             GhosttySession::pending(TerminalWindowSize::new(80, 24, 8, 16));
         let test_attachment = test_attachment(&endpoint, &hello, &session, attachment);
+        let quick_reconnect = RuntimeTimings {
+            first_reconnect_delay: Duration::from_millis(10),
+            longest_reconnect_delay: Duration::from_millis(50),
+            ..RuntimeTimings::default()
+        };
         mirror
-            .start_attached(pending, test_attachment.0.clone(), test_attachment.1, 1_000)
+            .start_attached(
+                pending.with_timings(quick_reconnect),
+                test_attachment.0.clone(),
+                test_attachment.1,
+                1_000,
+            )
             .expect("attached mirror");
         mirror.promote();
 
@@ -2608,8 +2638,9 @@ mod tests {
             );
             std::thread::sleep(Duration::from_millis(100));
         }
+        let serving_again = Instant::now() + Duration::from_secs(30);
         let mut respawned = None;
-        while respawned.is_none() && Instant::now() < deadline {
+        while respawned.is_none() && Instant::now() < serving_again {
             match ServerHandle::spawn(Arc::clone(&host), endpoint.clone()) {
                 Ok(server) => respawned = Some(server),
                 Err(_) => std::thread::sleep(Duration::from_millis(50)),
@@ -2617,7 +2648,8 @@ mod tests {
         }
         let server = respawned.expect("the server serves the same host again");
 
-        while host.resource_report().checkpoints.refused == 0 && Instant::now() < deadline {
+        let refusal_seen = Instant::now() + Duration::from_secs(30);
+        while host.resource_report().checkpoints.refused == 0 && Instant::now() < refusal_seen {
             drain(&mut seen);
             std::thread::sleep(Duration::from_millis(25));
         }

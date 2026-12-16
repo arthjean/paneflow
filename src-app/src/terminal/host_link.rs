@@ -1965,7 +1965,10 @@ mod tests {
         let host = paneflow_host::SessionHost::open(
             home.path(),
             &endpoint,
-            paneflow_host::HostTimings::default(),
+            paneflow_host::HostTimings {
+                checkpoint_admission_deadline: std::time::Duration::from_millis(50),
+                ..paneflow_host::HostTimings::default()
+            },
         )
         .unwrap();
         let session = host
@@ -2211,8 +2214,8 @@ mod tests {
                         smol::block_on(resolve_until_settled(
                             session,
                             async || resolve_at(request.clone(), target.clone()),
-                            async |pause| {
-                                std::thread::sleep(pause.quiet + pause.visible);
+                            async |_| {
+                                std::thread::sleep(std::time::Duration::from_millis(5));
                                 true
                             },
                         ))
@@ -2297,7 +2300,10 @@ mod tests {
         let host = paneflow_host::SessionHost::open(
             home.path(),
             &endpoint,
-            paneflow_host::HostTimings::default(),
+            paneflow_host::HostTimings {
+                follow_keepalive: std::time::Duration::from_millis(50),
+                ..paneflow_host::HostTimings::default()
+            },
         )
         .unwrap();
         let server =

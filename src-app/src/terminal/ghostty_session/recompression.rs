@@ -2,9 +2,8 @@ use std::time::{Duration, Instant};
 
 use paneflow_terminal_ghostty as ghostty;
 
-pub(super) const RECOMPRESSION_IDLE: Duration = Duration::from_secs(2);
-
 pub(super) struct HistoryRecompression {
+    idle_after: Duration,
     activity: Option<u64>,
     quiet_since: Instant,
     settled: bool,
@@ -12,8 +11,9 @@ pub(super) struct HistoryRecompression {
 }
 
 impl HistoryRecompression {
-    pub(super) fn new(now: Instant) -> Self {
+    pub(super) fn new(now: Instant, idle_after: Duration) -> Self {
         Self {
+            idle_after,
             activity: None,
             quiet_since: now,
             settled: false,
@@ -30,7 +30,10 @@ impl HistoryRecompression {
         if self.stopped || self.settled {
             return None;
         }
-        Some(RECOMPRESSION_IDLE.saturating_sub(now.saturating_duration_since(self.quiet_since)))
+        Some(
+            self.idle_after
+                .saturating_sub(now.saturating_duration_since(self.quiet_since)),
+        )
     }
 
     pub(super) fn advance(&mut self, terminal: &mut ghostty::DisplayTerminal, now: Instant) {
@@ -59,7 +62,7 @@ impl HistoryRecompression {
             self.touch(now);
             return;
         }
-        if self.settled || now.saturating_duration_since(self.quiet_since) < RECOMPRESSION_IDLE {
+        if self.settled || now.saturating_duration_since(self.quiet_since) < self.idle_after {
             return;
         }
         match step() {
@@ -85,6 +88,7 @@ mod tests {
     use super::*;
 
     const HISTORY_LINES: usize = 5_000;
+    const RECOMPRESSION_IDLE: Duration = Duration::from_secs(2);
 
     fn restored_history() -> ghostty::DisplayTerminal {
         let size = TerminalWindowSize::new(80, 24, 8, 16);
@@ -134,7 +138,7 @@ mod tests {
     fn a_fully_searched_restored_history_recompresses_once_idle() {
         let mut terminal = restored_history();
         let started = Instant::now();
-        let mut recompression = HistoryRecompression::new(started);
+        let mut recompression = HistoryRecompression::new(started, RECOMPRESSION_IDLE);
         recompression.advance(&mut terminal, started);
         let (supported, after_restore) = resident(&terminal);
 
@@ -173,7 +177,7 @@ mod tests {
     fn an_unsupported_compression_stops_the_idle_step_without_an_error() {
         let started = Instant::now();
         let idle = started + RECOMPRESSION_IDLE;
-        let mut recompression = HistoryRecompression::new(started);
+        let mut recompression = HistoryRecompression::new(started, RECOMPRESSION_IDLE);
         recompression.advance_with(started, Ok(7), || {
             unreachable!("no step before the idle delay")
         });
@@ -195,7 +199,7 @@ mod tests {
     #[test]
     fn new_activity_restarts_the_idle_delay() {
         let started = Instant::now();
-        let mut recompression = HistoryRecompression::new(started);
+        let mut recompression = HistoryRecompression::new(started, RECOMPRESSION_IDLE);
         recompression.advance_with(started, Ok(1), || unreachable!("first observation"));
         let later = started + Duration::from_millis(1_500);
         recompression.advance_with(later, Ok(2), || unreachable!("activity changed"));
