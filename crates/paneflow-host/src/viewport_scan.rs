@@ -328,6 +328,39 @@ fn scan_target(
     let Ok(scan) = target.runtime.viewport_scan(VIEWPORT_SCAN_BUDGET) else {
         return false;
     };
+    publish_scan(
+        host,
+        trackers,
+        target,
+        key,
+        scan,
+        ScanRead {
+            output_end,
+            resets,
+            at: now,
+        },
+    )
+}
+
+struct ScanRead {
+    output_end: u64,
+    resets: u64,
+    at: Instant,
+}
+
+fn publish_scan(
+    host: &Arc<SessionHost>,
+    trackers: &mut BTreeMap<TrackerKey, ViewportTracker>,
+    target: &ScanTarget,
+    key: TrackerKey,
+    scan: ViewportScan,
+    read: ScanRead,
+) -> bool {
+    let ScanRead {
+        output_end,
+        resets,
+        at: now,
+    } = read;
     let tracker = trackers.entry(key).or_default();
     let output_moved = tracker.scan_due(output_end);
     let observation = tracker.observe_foreground(
@@ -353,8 +386,17 @@ fn scan_target(
     if !edges.write_due && !facts_moved {
         return false;
     }
+    let title_sequence = scan.title_sequence;
     host.commit_scan(target, |record| {
-        record.facts = facts;
+        let title_owner = if target.runtime.title_sequence() == title_sequence {
+            facts.title_owner
+        } else {
+            record.facts.title_owner.take()
+        };
+        record.facts = PaneFacts {
+            title_owner,
+            ..facts
+        };
         record.declared_status = edges.declared_status;
         record.program_status_capable = edges.program_status_capable;
         record.program_status_reported = edges.program_status_reported;
@@ -998,5 +1040,89 @@ mod tests {
             RELEASE_CYCLES,
             "every exit was released within the outcome deadline"
         );
+    }
+
+    const PROGRAM_TITLE: &str = "pf-program-title";
+
+    #[cfg(windows)]
+    fn titling_program_command() -> Vec<u8> {
+        format!(
+            "powershell -NoProfile -NonInteractive -Command \"$Host.UI.RawUI.WindowTitle='{PROGRAM_TITLE}'; Start-Sleep -Seconds 600\"\r\n"
+        )
+        .into_bytes()
+    }
+
+    #[cfg(unix)]
+    fn titling_program_command() -> Vec<u8> {
+        format!("sh -c 'printf \"\\033]0;{PROGRAM_TITLE}\\007\"; sleep 600'\r").into_bytes()
+    }
+
+    #[test]
+    fn a_scan_read_before_a_title_never_replaces_the_owner_that_title_published() {
+        let home = tempfile::tempdir().unwrap();
+        let host = SessionHost::open(
+            home.path(),
+            std::path::Path::new("title-owner-race"),
+            crate::HostTimings::default(),
+        )
+        .unwrap();
+        let session = host
+            .create(prompt_marking_shell())
+            .unwrap()
+            .manifest
+            .session;
+        let target = host
+            .live_scan_targets()
+            .into_iter()
+            .find(|target| target.session == session)
+            .unwrap();
+        let read_before_the_title = ScanRead {
+            output_end: target.runtime.stream().end_offset(),
+            resets: target.runtime.resets(),
+            at: Instant::now(),
+        };
+        let scan_before_the_title = target.runtime.viewport_scan(VIEWPORT_SCAN_BUDGET).unwrap();
+
+        host.input(
+            &session,
+            Some(SessionGeneration::FIRST),
+            titling_program_command(),
+        )
+        .unwrap();
+        let published = |host: &SessionHost| {
+            host.agent_snapshot()
+                .into_iter()
+                .find(|entry| entry.session == session)
+                .filter(|entry| {
+                    entry
+                        .title
+                        .as_deref()
+                        .is_some_and(|title| title.ends_with(PROGRAM_TITLE))
+                })
+        };
+        let titled = wait_for("the program's title", || published(&host));
+        let program = titled.facts.title_owner.clone();
+        assert!(program.is_some(), "the title names the program that set it");
+        assert_ne!(
+            program, scan_before_the_title.title_owner,
+            "the scan read before the title names another owner"
+        );
+
+        let mut trackers = BTreeMap::new();
+        publish_scan(
+            &host,
+            &mut trackers,
+            &target,
+            (session.clone(), SessionGeneration::FIRST),
+            scan_before_the_title,
+            read_before_the_title,
+        );
+
+        let entry = published(&host).expect("the title is still the program's");
+        assert_eq!(
+            entry.facts.title_owner, program,
+            "the earlier scan leaves the title with the program that set it"
+        );
+        host.stop(&session, None).unwrap();
     }
 }

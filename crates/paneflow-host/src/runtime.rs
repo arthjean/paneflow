@@ -122,6 +122,7 @@ pub struct ViewportScan {
     pub rows: u16,
     pub title: Option<String>,
     pub title_owner: Option<crate::pane_facts::ProcessRef>,
+    pub title_sequence: u64,
     pub foreground: Option<crate::pane_facts::ProcessRef>,
     pub progress: Option<&'static str>,
     pub program_status: Option<ghostty::ProgramStatusReport>,
@@ -357,6 +358,7 @@ struct Shared {
     bell_at_ms: AtomicU64,
     input_at_ms: AtomicU64,
     resets: AtomicU64,
+    title_sequence: AtomicU64,
     stream: Arc<OutputStream>,
     runtime_id: u64,
     inbox: PtyInbox,
@@ -378,6 +380,7 @@ impl Shared {
             bell_at_ms: AtomicU64::new(0),
             input_at_ms: AtomicU64::new(0),
             resets: AtomicU64::new(0),
+            title_sequence: AtomicU64::new(0),
             stream: OutputStream::new(MAX_OUTPUT_TAIL_BYTES),
             runtime_id: paneflow_wire::data::random_nonce(),
             inbox: PtyInbox::default(),
@@ -620,6 +623,10 @@ impl SessionRuntime {
 
     pub fn resets(&self) -> u64 {
         self.shared.resets.load(Ordering::Acquire)
+    }
+
+    pub fn title_sequence(&self) -> u64 {
+        self.shared.title_sequence.load(Ordering::Acquire)
     }
 
     pub fn is_live(&self) -> bool {
@@ -1586,6 +1593,7 @@ impl Session {
                 ghostty::BackendEvent::Title(title) => {
                     let title = crate::program_status::without_format_characters(&title);
                     let owner = self.read_foreground_owner(crate::pane_facts::OwnerCause::Arrival);
+                    self.shared.title_sequence.fetch_add(1, Ordering::AcqRel);
                     self.title = Some(title.clone());
                     self.title_owner.clone_from(&owner);
                     (self.observer)(RuntimeNotice::Title(title, owner));
@@ -1606,6 +1614,7 @@ impl Session {
                 }
                 ghostty::BackendEvent::Reset => {
                     self.progress = None;
+                    self.shared.title_sequence.fetch_add(1, Ordering::AcqRel);
                     self.title = None;
                     self.title_owner = None;
                     (self.observer)(RuntimeNotice::Title(String::new(), None));
@@ -1850,6 +1859,7 @@ impl Session {
             rows: self.rows,
             title: self.title.clone(),
             title_owner: self.title_owner.clone(),
+            title_sequence: self.shared.title_sequence.load(Ordering::Acquire),
             foreground,
             progress: self.progress.filter(|_| !records.has_reported()),
             program_status: records.published(),

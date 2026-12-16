@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use paneflow_host::manifest::{manifest_path, read_manifest};
-use paneflow_host::pane_facts::{PaneFacts, ProgramRecord};
+use paneflow_host::pane_facts::{PaneFacts, ProcessRef, ProgramRecord};
 use paneflow_host::{CreateSession, SessionGeneration, SessionHost, SessionId, SessionManifest};
 
 const OUTCOME_DEADLINE: Duration = Duration::from_secs(30);
@@ -154,6 +154,31 @@ impl Bench {
         }
     }
 
+    fn wait_title_owner(&self, session: &SessionId, title_end: &str) -> ProcessRef {
+        let deadline = Instant::now() + OUTCOME_DEADLINE;
+        loop {
+            let entry = self
+                .host
+                .agent_snapshot()
+                .into_iter()
+                .find(|entry| &entry.session == session);
+            if let Some(owner) = entry.as_ref().and_then(|entry| {
+                entry
+                    .title
+                    .as_deref()
+                    .filter(|title| title.ends_with(title_end))
+                    .and(entry.facts.title_owner.clone())
+            }) {
+                return owner;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the title ending {title_end:?} never got an owner, last entry {entry:?}"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
     fn wait_records(&self, session: &SessionId, what: &str, ids: &[&str]) -> Vec<ProgramRecord> {
         self.wait_facts(session, what, |facts| {
             (record_ids(&facts.program_records) == ids).then(|| facts.program_records.clone())
@@ -259,13 +284,7 @@ fn a_title_set_fifty_milliseconds_after_a_program_starts_belongs_to_that_program
 
     bench.launch(&session, "claude", &["--after=50", "2;late claude title"]);
 
-    let owner = bench.wait_facts(&session, "the late title", |facts| {
-        facts.title_owner.clone().filter(|_| {
-            bench
-                .title(&session)
-                .is_some_and(|title| title.ends_with("late claude title"))
-        })
-    });
+    let owner = bench.wait_title_owner(&session, "late claude title");
     assert_eq!(
         stem(&owner.name),
         "claude",
@@ -571,13 +590,7 @@ fn a_program_running_a_child_keeps_the_foreground_its_title_and_its_working_reco
     );
     bench.type_line(&session, "2;Claude runs a tool");
 
-    let title_owner = bench.wait_facts(&session, "the title set while a child runs", |facts| {
-        facts.title_owner.clone().filter(|_| {
-            bench
-                .title(&session)
-                .is_some_and(|title| title.ends_with("Claude runs a tool"))
-        })
-    });
+    let title_owner = bench.wait_title_owner(&session, "Claude runs a tool");
     assert_eq!(
         title_owner.pid, owner,
         "the program, not its child, owns the title"
