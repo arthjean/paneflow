@@ -22,14 +22,13 @@ struct Host {
 
 impl Host {
     fn start() -> Self {
+        Self::start_with(paneflow_host::HostTimings::default())
+    }
+
+    fn start_with(timings: paneflow_host::HostTimings) -> Self {
         let home = tempfile::tempdir().unwrap();
         let endpoint = home.path().join("host.sock");
-        let host = SessionHost::open(
-            home.path(),
-            &endpoint,
-            paneflow_host::HostTimings::default(),
-        )
-        .unwrap();
+        let host = SessionHost::open(home.path(), &endpoint, timings).unwrap();
         Self { home, host }
     }
 
@@ -479,16 +478,18 @@ fn an_owner_that_exits_on_its_own_loses_its_record_two_seconds_later() {
 
 #[test]
 fn a_forced_shutdown_keeps_the_records_of_the_programs_it_ends() {
-    let host = Host::start();
+    let timings = paneflow_host::HostTimings {
+        resume_exit_grace: Duration::from_millis(200),
+        ..paneflow_host::HostTimings::default()
+    };
+    let host = Host::start_with(timings);
     let session = host.shell();
     host.run_fixture(&session, &["report:nvim"]);
     host.on_disk_until(&session, |manifest| {
         manifest.program_resume.records().len() == 1
     });
     host.host.request_shutdown(true).unwrap();
-    std::thread::sleep(
-        paneflow_host::HostTimings::DEFAULT.resume_exit_grace + Duration::from_millis(500),
-    );
+    std::thread::sleep(timings.resume_exit_grace + Duration::from_millis(500));
     let on_disk = host.on_disk(&session);
     assert_eq!(on_disk.program_resume.records().len(), 1);
     assert_eq!(argv(&on_disk.program_resume.records()[0]), ["nvim"]);

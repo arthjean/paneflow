@@ -49,6 +49,67 @@ impl HostTimings {
     pub fn scan_period(&self) -> Duration {
         paced(self.viewport_scan_interval)
     }
+
+    #[cfg(debug_assertions)]
+    pub fn from_debug_environment() -> Self {
+        Self::DEFAULT.with_test_overrides(|name| std::env::var(name).ok())
+    }
+
+    #[cfg(not(debug_assertions))]
+    pub fn from_debug_environment() -> Self {
+        Self::DEFAULT
+    }
+
+    #[cfg(debug_assertions)]
+    fn with_test_overrides(mut self, lookup: impl Fn(&str) -> Option<String>) -> Self {
+        for (field, value) in self.named_fields() {
+            let millis = lookup(&format!("PANEFLOW_TEST_{field}_MS"))
+                .and_then(|text| text.trim().parse::<u64>().ok());
+            if let Some(millis) = millis {
+                *value = Duration::from_millis(millis);
+            }
+        }
+        self
+    }
+
+    #[cfg(debug_assertions)]
+    fn named_fields(&mut self) -> [(&'static str, &mut Duration); 14] {
+        let Self {
+            control_idle_slice,
+            follow_keepalive,
+            launch_admission_deadline,
+            launch_response_budget,
+            stop_action_budget,
+            checkpoint_admission_deadline,
+            critical_write_deadline,
+            final_drain_budget,
+            root_exit_discovery_deadline,
+            tail_release_grace,
+            viewport_scan_interval,
+            facts_refresh,
+            owner_lock_wait,
+            resume_exit_grace,
+        } = self;
+        [
+            ("CONTROL_IDLE_SLICE", control_idle_slice),
+            ("FOLLOW_KEEPALIVE", follow_keepalive),
+            ("LAUNCH_ADMISSION_DEADLINE", launch_admission_deadline),
+            ("LAUNCH_RESPONSE_BUDGET", launch_response_budget),
+            ("STOP_ACTION_BUDGET", stop_action_budget),
+            (
+                "CHECKPOINT_ADMISSION_DEADLINE",
+                checkpoint_admission_deadline,
+            ),
+            ("CRITICAL_WRITE_DEADLINE", critical_write_deadline),
+            ("FINAL_DRAIN_BUDGET", final_drain_budget),
+            ("ROOT_EXIT_DISCOVERY_DEADLINE", root_exit_discovery_deadline),
+            ("TAIL_RELEASE_GRACE", tail_release_grace),
+            ("VIEWPORT_SCAN_INTERVAL", viewport_scan_interval),
+            ("FACTS_REFRESH", facts_refresh),
+            ("OWNER_LOCK_WAIT", owner_lock_wait),
+            ("RESUME_EXIT_GRACE", resume_exit_grace),
+        ]
+    }
 }
 
 impl Default for HostTimings {
@@ -130,5 +191,58 @@ mod tests {
             ..all_zero()
         };
         assert_eq!(short.keepalive_period(), Duration::from_millis(50));
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn a_debug_build_takes_a_test_override_in_milliseconds_for_the_named_field_only() {
+        let overridden = HostTimings::DEFAULT.with_test_overrides(|name| match name {
+            "PANEFLOW_TEST_LAUNCH_RESPONSE_BUDGET_MS" => Some("300".into()),
+            "PANEFLOW_TEST_RESUME_EXIT_GRACE_MS" => Some("200".into()),
+            _ => None,
+        });
+        assert_eq!(
+            overridden,
+            HostTimings {
+                launch_response_budget: Duration::from_millis(300),
+                resume_exit_grace: Duration::from_millis(200),
+                ..HostTimings::DEFAULT
+            }
+        );
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn every_field_answers_to_an_override_name_of_its_own() {
+        let mut probe = HostTimings::DEFAULT;
+        let names: Vec<String> = probe
+            .named_fields()
+            .iter()
+            .map(|(field, _)| format!("PANEFLOW_TEST_{field}_MS"))
+            .collect();
+        let mut overridden = HostTimings::DEFAULT.with_test_overrides(|name| {
+            names
+                .iter()
+                .position(|candidate| candidate == name)
+                .map(|index| (index + 1).to_string())
+        });
+        let values: Vec<Duration> = overridden
+            .named_fields()
+            .into_iter()
+            .map(|(_, value)| *value)
+            .collect();
+        let expected: Vec<Duration> = (1..=14).map(Duration::from_millis).collect();
+        assert_eq!(values, expected);
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn a_test_override_that_is_not_a_whole_number_of_milliseconds_keeps_the_default() {
+        for text in ["", "fast", "-5", "1.5", "300ms"] {
+            let overridden = HostTimings::DEFAULT.with_test_overrides(|name| {
+                (name == "PANEFLOW_TEST_LAUNCH_RESPONSE_BUDGET_MS").then(|| text.to_string())
+            });
+            assert_eq!(overridden, HostTimings::DEFAULT, "{text:?}");
+        }
     }
 }

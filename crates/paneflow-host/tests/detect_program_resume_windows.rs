@@ -14,6 +14,8 @@ use paneflow_program_resume::{Record, RecordId, RecordSource};
 const OUTCOME_DEADLINE: Duration = Duration::from_secs(60);
 const GROK_RUNTIME: &str = "ai.x.grok-cli";
 const FIXTURE_NAME: &str = "paneflow-session-fixture";
+const EXIT_GRACE_ENV: &str = "PANEFLOW_TEST_RESUME_EXIT_GRACE_MS";
+const SHORT_EXIT_GRACE: Duration = Duration::from_millis(200);
 
 fn built(stem: &str) -> PathBuf {
     let path = Path::new(env!("CARGO_BIN_EXE_paneflow-host"))
@@ -50,11 +52,20 @@ struct Bench {
     home: PathBuf,
     tools: PathBuf,
     work: PathBuf,
+    exit_grace: Option<Duration>,
     host: Option<std::process::Child>,
 }
 
 impl Bench {
     fn new() -> Self {
+        Self::started(None)
+    }
+
+    fn with_exit_grace(grace: Duration) -> Self {
+        Self::started(Some(grace))
+    }
+
+    fn started(exit_grace: Option<Duration>) -> Self {
         let root = tempfile::tempdir().unwrap();
         let home = root.path().join("home");
         let helpers = home
@@ -82,6 +93,7 @@ impl Bench {
             home,
             tools,
             work,
+            exit_grace,
             host: None,
         };
         bench.start_host();
@@ -94,16 +106,18 @@ impl Bench {
             .append(true)
             .open(self.home.join("host-test.log"))
             .unwrap();
-        let process = std::process::Command::new(env!("CARGO_BIN_EXE_paneflow-host"))
+        let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_paneflow-host"));
+        command
             .arg("--home")
             .arg(&self.home)
             .arg("serve")
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
-            .stderr(log)
-            .spawn()
-            .unwrap();
-        self.host = Some(process);
+            .stderr(log);
+        if let Some(grace) = self.exit_grace {
+            command.env(EXIT_GRACE_ENV, grace.as_millis().to_string());
+        }
+        self.host = Some(command.spawn().unwrap());
     }
 
     fn kill_host(&mut self) {
@@ -276,7 +290,7 @@ fn kill_process(pid: u32) {
 
 #[test]
 fn a_grok_with_listed_flags_is_recorded_as_detected_and_removed_once_it_exits() {
-    let bench = Bench::new();
+    let bench = Bench::with_exit_grace(SHORT_EXIT_GRACE);
     let folder = bench.folder("listed");
     let session = bench.create_cmd(&folder);
     bench.type_line(&session, "grok --model x");

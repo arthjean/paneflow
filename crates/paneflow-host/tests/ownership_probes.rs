@@ -82,6 +82,7 @@ struct DetachedHost {
     endpoint: PathBuf,
     hello: ClientHello,
     process: ProcessIdentity,
+    served: Option<std::process::Child>,
 }
 
 impl DetachedHost {
@@ -106,7 +107,42 @@ impl DetachedHost {
             endpoint,
             hello: ClientHello::local(name),
             process: ProcessIdentity::capture(adoption.identity.pid),
+            served: None,
         }
+    }
+
+    fn serve_with_environment(name: &str, config: &str, environment: &[(&str, String)]) -> Self {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(home.path().join("paneflow.json"), config).unwrap();
+        let endpoint = paneflow_host::endpoint::host_endpoint_path(home.path());
+        let child = std::process::Command::new(host_executable())
+            .arg("--home")
+            .arg(home.path())
+            .arg("serve")
+            .arg("--exit-with")
+            .arg(std::process::id().to_string())
+            .envs(environment.iter().map(|(key, value)| (key, value)))
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("the host executable starts");
+        let host = Self {
+            _home: home,
+            endpoint,
+            hello: ClientHello::local(name),
+            process: ProcessIdentity::capture(child.id()),
+            served: Some(child),
+        };
+        assert!(
+            wait_until(Duration::from_secs(30), || HostClient::connect(
+                &host.endpoint,
+                &host.hello
+            )
+            .is_ok()),
+            "the served host answers"
+        );
+        host
     }
 
     fn client(&self) -> HostClient {
@@ -123,6 +159,16 @@ impl Drop for DetachedHost {
                 }
             }
             let _ = client.call("host.shutdown", json!({"force": true}));
+        }
+        if let Some(mut child) = self.served.take() {
+            let exited = wait_until(Duration::from_secs(10), || {
+                child.try_wait().is_ok_and(|status| status.is_some())
+            });
+            if !exited {
+                terminate_process_tree(self.process.pid);
+                let _ = child.wait();
+            }
+            return;
         }
         if wait_until(Duration::from_secs(10), || !self.process.is_provably_live()) {
             return;
@@ -418,18 +464,69 @@ fn h01_root_exit_and_pty_hangup_do_not_prove_descendant_exit() {
     }
 }
 
+const SPAWN_DELAY_ENV: &str = "PANEFLOW_TEST_SPAWN_DELAY_MS";
+const RESPONSE_BUDGET_ENV: &str = "PANEFLOW_TEST_LAUNCH_RESPONSE_BUDGET_MS";
+const SHORT_RESPONSE_BUDGET: Duration = Duration::from_millis(300);
+const PAST_THE_BUDGET: Duration = Duration::from_millis(200);
+const SLOW_SPAWN: Duration = Duration::from_millis(2500);
+
+fn short_response_budget() -> [(&'static str, String); 1] {
+    [(
+        RESPONSE_BUDGET_ENV,
+        SHORT_RESPONSE_BUDGET.as_millis().to_string(),
+    )]
+}
+
+fn slow_spawn_ms() -> String {
+    SLOW_SPAWN.as_millis().to_string()
+}
+
+#[cfg(debug_assertions)]
 #[test]
-fn h02_a_requester_that_disconnects_mid_create_leaves_the_host_owning_the_child() {
-    let host = DetachedHost::start_with_config("ownership-probe", r#"{"ai_unrestricted": true}"#);
+fn a_debug_host_served_with_a_test_response_budget_answers_a_slower_create_as_pending() {
+    let host = DetachedHost::serve_with_environment(
+        "timing-override",
+        r#"{"ai_unrestricted": true}"#,
+        &short_response_budget(),
+    );
     let session = paneflow_host::SessionId::new();
     let mut client = host.client();
+    let mut request = fixture_request(&["idle"]);
+    request.session = Some(session.clone());
+    request.env.insert(SPAWN_DELAY_ENV.into(), slow_spawn_ms());
+    let answered = client.create(&request);
+    assert!(
+        matches!(
+            &answered,
+            Err(error) if error.code() == Some(paneflow_host::protocol::ERR_LAUNCH_PENDING)
+        ),
+        "a host on the default nine second budget would answer the launch itself: {answered:?}"
+    );
+    assert!(
+        wait_until(Duration::from_secs(20), || client
+            .inspect(&session)
+            .is_ok_and(|summary| summary.live && !summary.pending_launch)),
+        "the pending launch still starts: {:?}",
+        client.inspect(&session)
+    );
+    client.stop(&session, None).unwrap();
+}
+
+#[test]
+fn h02_a_requester_that_disconnects_mid_create_leaves_the_host_owning_the_child() {
+    let host = DetachedHost::serve_with_environment(
+        "ownership-probe",
+        r#"{"ai_unrestricted": true}"#,
+        &short_response_budget(),
+    );
+    let session = paneflow_host::SessionId::new();
+    let mut client = host.client();
+    let requested = Instant::now();
     {
         let mut control = HostControl::connect(&host.endpoint, "ownership-probe").unwrap();
         let mut request = fixture_request(&["idle"]);
         request.session = Some(session.clone());
-        request
-            .env
-            .insert("PANEFLOW_TEST_SPAWN_DELAY_MS".into(), "12000".into());
+        request.env.insert(SPAWN_DELAY_ENV.into(), slow_spawn_ms());
         control
             .write_request("session.create", serde_json::to_value(&request).unwrap())
             .unwrap();
@@ -443,7 +540,10 @@ fn h02_a_requester_that_disconnects_mid_create_leaves_the_host_owning_the_child(
         client.create(&duplicate).is_err(),
         "pending spawn excludes a second launch"
     );
-    std::thread::sleep(Duration::from_secs(10));
+    std::thread::sleep(
+        (requested + SHORT_RESPONSE_BUDGET + PAST_THE_BUDGET)
+            .saturating_duration_since(Instant::now()),
+    );
     assert!(
         client.inspect(&session).unwrap().pending_launch,
         "host startup deadline retains the registered launch after requester loss"

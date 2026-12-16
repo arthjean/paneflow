@@ -1202,13 +1202,8 @@ fn start(
             command.env(WSLENV, kept);
         }
     }
-    #[cfg(debug_assertions)]
-    if let Some(delay) = spec
-        .env
-        .get("PANEFLOW_TEST_SPAWN_DELAY_MS")
-        .and_then(|delay| delay.parse::<u64>().ok())
-    {
-        std::thread::sleep(Duration::from_millis(delay.min(30_000)));
+    if let Some(delay) = test_spawn_delay(&spec.env) {
+        std::thread::sleep(delay);
     }
     let child = pair
         .slave
@@ -2409,6 +2404,18 @@ fn note_bell(rang_at: &AtomicU64, now_ms: u64) -> bool {
 
 fn is_user_input(bytes: &[u8]) -> bool {
     !matches!(bytes, b"\x1b[I" | b"\x1b[O")
+}
+
+#[cfg(debug_assertions)]
+fn test_spawn_delay(env: &BTreeMap<String, String>) -> Option<Duration> {
+    env.get("PANEFLOW_TEST_SPAWN_DELAY_MS")
+        .and_then(|delay| delay.parse::<u64>().ok())
+        .map(|delay| Duration::from_millis(delay.min(30_000)))
+}
+
+#[cfg(not(debug_assertions))]
+fn test_spawn_delay(_env: &BTreeMap<String, String>) -> Option<Duration> {
+    None
 }
 
 #[cfg(test)]

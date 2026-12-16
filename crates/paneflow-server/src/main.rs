@@ -193,7 +193,7 @@ fn serve(
     let host = match paneflow_host::SessionHost::open(
         home,
         &endpoint,
-        paneflow_host::HostTimings::default(),
+        paneflow_host::HostTimings::from_debug_environment(),
     ) {
         Ok(host) => host,
         Err(HostError::OwnerBusy(message)) => {

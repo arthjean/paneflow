@@ -13,6 +13,8 @@ use paneflow_program_resume::{CwdSource, Record};
 
 const OUTCOME_DEADLINE: Duration = Duration::from_secs(30);
 const CONVERSATION: &str = "89169f59-ed6b-4397-b314-c3cea259fb35";
+const EXIT_GRACE_ENV: &str = "PANEFLOW_TEST_RESUME_EXIT_GRACE_MS";
+const SHORT_EXIT_GRACE: Duration = Duration::from_millis(200);
 
 fn built(name: &str) -> PathBuf {
     let path = Path::new(env!("CARGO_BIN_EXE_paneflow-host"))
@@ -49,11 +51,12 @@ struct Bench {
     shims: PathBuf,
     real: PathBuf,
     work: PathBuf,
+    exit_grace: Option<Duration>,
     host: Option<std::process::Child>,
 }
 
 impl Bench {
-    fn new(conversation: &str, stays: bool) -> Self {
+    fn new(conversation: &str, stays: bool, exit_grace: Option<Duration>) -> Self {
         let home = tempfile::tempdir().unwrap();
         let helpers = home
             .path()
@@ -73,7 +76,7 @@ impl Bench {
         std::fs::copy(built("paneflow-ai-hook"), shims.join("paneflow-ai-hook")).unwrap();
         let reporter = built("paneflow-resume");
         let work_text = work.display();
-        let keep_alive = if stays { "sleep 600\n" } else { "sleep 2\n" };
+        let keep_alive = if stays { "sleep 600\n" } else { "read line\n" };
         write_executable(
             &real.join("agy"),
             &format!(
@@ -87,6 +90,7 @@ impl Bench {
             shims,
             real,
             work,
+            exit_grace,
             host: None,
         };
         bench.start_host();
@@ -94,16 +98,18 @@ impl Bench {
     }
 
     fn start_host(&mut self) {
-        let process = std::process::Command::new(env!("CARGO_BIN_EXE_paneflow-host"))
+        let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_paneflow-host"));
+        command
             .arg("--home")
             .arg(self.home.path())
             .arg("serve")
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .unwrap();
-        self.host = Some(process);
+            .stderr(std::process::Stdio::null());
+        if let Some(grace) = self.exit_grace {
+            command.env(EXIT_GRACE_ENV, grace.as_millis().to_string());
+        }
+        self.host = Some(command.spawn().unwrap());
     }
 
     fn kill_host(&mut self) {
@@ -247,7 +253,7 @@ impl Drop for Bench {
 
 #[test]
 fn an_agy_hook_below_the_shim_records_the_exact_conversation_and_a_script_agy_stays_untrusted() {
-    let mut bench = Bench::new(CONVERSATION, true);
+    let mut bench = Bench::new(CONVERSATION, true, None);
     let session = bench.create();
     bench.type_line(&session, "agy");
     let Some(record) = bench.reported(&session) else {
@@ -290,10 +296,12 @@ fn an_agy_hook_below_the_shim_records_the_exact_conversation_and_a_script_agy_st
 
 #[test]
 fn an_agy_that_exits_on_its_own_leaves_no_record_to_resume() {
-    let mut bench = Bench::new(CONVERSATION, false);
+    let mut bench = Bench::new(CONVERSATION, false, Some(SHORT_EXIT_GRACE));
     let session = bench.create();
     bench.type_line(&session, "agy");
-    if let Some(record) = bench.reported(&session) {
+    let reported = bench.reported(&session);
+    bench.type_line(&session, "");
+    if let Some(record) = reported {
         assert_eq!(record.owner.pid, bench.agy_pid());
         wait_for("the record leaving with its owner", || {
             let summary = bench.summary(&session);

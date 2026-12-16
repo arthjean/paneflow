@@ -43,8 +43,6 @@ pub const PEER_LAUNCH_SETTLE_DEADLINE: Duration = Duration::from_secs(2);
 const MAX_LAUNCH_ARGS: usize = 64;
 const MAX_LAUNCH_ENV_ENTRIES: usize = 256;
 const MAX_HOOK_RECEIPTS: usize = 16;
-#[cfg(debug_assertions)]
-const SANDBOX_SID_OVERRIDE_ENV: &str = "PANEFLOW_TEST_SANDBOX_SID";
 const MAX_PLAN_LIMITS_BYTES: usize = 4096;
 pub const PLAN_LIMITS_FRAME: &str = "plan_limits";
 const LATE_LAUNCH_WAIT: Duration = Duration::from_secs(3600);
@@ -1191,8 +1189,7 @@ impl SessionHost {
                 window,
             ),
         );
-        #[cfg(debug_assertions)]
-        if let Some(sid) = user.get(SANDBOX_SID_OVERRIDE_ENV) {
+        if let Some(sid) = test_sandbox_sid(user) {
             plan.pane_sid.clone_from(sid);
         }
         if let Some(helper) = self
@@ -3874,6 +3871,16 @@ fn launch_operations(sessions: &BTreeMap<SessionId, SessionRecord>) -> Vec<Opera
         .values()
         .filter_map(|record| record.launch.as_ref().map(|launch| launch.operation))
         .collect()
+}
+
+#[cfg(debug_assertions)]
+fn test_sandbox_sid(user: &BTreeMap<String, String>) -> Option<&String> {
+    user.get("PANEFLOW_TEST_SANDBOX_SID")
+}
+
+#[cfg(not(debug_assertions))]
+fn test_sandbox_sid(_user: &BTreeMap<String, String>) -> Option<&String> {
+    None
 }
 
 #[cfg(all(test, unix))]
