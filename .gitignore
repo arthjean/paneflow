@@ -40,6 +40,10 @@ LOG_*.text
 /tasks/*
 !/tasks/prd-*.md
 !/tasks/prd-*-status.json
+!/tasks/*/
+/tasks/*/*
+!/tasks/*/brief.md
+!/tasks/*/tasks.md
 
 /logo-concepts/
 

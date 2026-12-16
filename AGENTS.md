@@ -321,8 +321,10 @@ isolated build tree, for instance two benchmark runs in parallel, set
 when the run ends.
 
 `tasks/` holds the tracked PRDs (`tasks/prd-*.md`) and their story status files
-(`tasks/prd-*-status.json`). Everything else under it, including every
-subdirectory, is local, untracked evidence and review scratch space: never
+(`tasks/prd-*-status.json`), and each feature planned as tasks keeps its tracked
+`tasks/<feature>/brief.md` and `tasks/<feature>/tasks.md`. Everything else under
+it, including every other file in those subdirectories, is local, untracked
+evidence and review scratch space: never
 assume another agent can read it, and a tracked document that names such a path
 must state that it is local evidence. When you implement a PRD in a separate
 worktree, Arthur still reads the copy in the main checkout (`C:\dev\paneflow`
