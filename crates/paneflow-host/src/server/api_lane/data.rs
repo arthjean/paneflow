@@ -435,7 +435,33 @@ impl DataProvider for HostData {
                 return Err(Reject::Unknown);
             }
         }
-        self.open_stream(subprotocol, handshake)
+        if !matches!(self.origin, Origin::Local) {
+            return self.open_stream(subprotocol, handshake);
+        }
+        let slot = super::super::streaming_slot(&self.host).ok_or(Reject::Limit)?;
+        let mut opening = self.open_stream(subprotocol, handshake)?;
+        opening.source = Box::new(LocalSource {
+            inner: opening.source,
+            _slot: slot,
+        });
+        Ok(opening)
+    }
+}
+
+struct LocalSource {
+    inner: Box<dyn StreamSource>,
+    _slot: super::super::ConnectionGuard,
+}
+
+impl StreamSource for LocalSource {
+    fn pull(&mut self, buffer: &mut Vec<u8>, max: usize, wait: Duration) -> Pull {
+        self.inner.pull(buffer, max, wait)
+    }
+    fn delivered(&mut self, count: u64) {
+        self.inner.delivered(count);
+    }
+    fn disconnected(&mut self, ended: bool) {
+        self.inner.disconnected(ended);
     }
 }
 
@@ -482,6 +508,11 @@ impl Source {
                     return Err(self.close(CLOSE_SURFACE_CLOSED, SURFACE_CLOSED));
                 }
                 return Err(self.close(CLOSE_UNAVAILABLE, PROVIDER_UNAVAILABLE));
+            }
+            Err(HostError::Runtime(RuntimeError::CheckpointTooLarge { .. })) => {
+                return Err(
+                    self.close(paneflow_wire::data::CLOSE_TOO_LARGE, "checkpoint too large")
+                );
             }
             Err(HostError::Busy(_)) => {
                 return Err(self.close(CLOSE_RECONNECT, RECONNECT_REQUIRED));

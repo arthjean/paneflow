@@ -5,13 +5,14 @@ use std::time::Duration;
 use paneflow_config::schema::{HostInstanceToken, SessionGeneration, SessionId, WorkspaceId};
 use serde_json::{Value, json};
 
+use crate::data_stream::{
+    DataStream, StreamOpenError, TERMINAL_SUBPROTOCOL, TerminalStream, Ticket,
+};
 use crate::host::{CellSize, CreateSession, SessionAppearance, SessionSummary};
 use crate::protocol::{
     self, ClientHello, DATA_CHUNK_RAW_BYTES, HostIdentity, INPUT_ORIGIN_PROGRAM, Incompatibility,
-    InputOrigin, MAX_CHECKPOINT_BYTES, MAX_CONTROL_FRAME_BYTES, REQUEST_DEADLINE, decode_data,
-    encode_data, request,
+    InputOrigin, MAX_CONTROL_FRAME_BYTES, REQUEST_DEADLINE, encode_data, request,
 };
-use crate::runtime::Checkpoint;
 use paneflow_ipc_client::host_control::SHORTEST_PROBE;
 use paneflow_ipc_client::line_wire::{LineRead, Wire};
 use paneflow_wire::client::{Control, Opened};
@@ -19,6 +20,8 @@ use paneflow_wire::link::{LinkError, LinkHello};
 
 #[derive(Debug, thiserror::Error)]
 pub enum HostClientError {
+    #[error("{0}")]
+    Stream(#[from] StreamOpenError),
     #[error("local host unreachable at {endpoint}: {source}")]
     Unreachable { endpoint: String, source: io::Error },
     #[error("local host incompatible: {0}")]
@@ -66,6 +69,10 @@ impl HostClientError {
 
     pub fn is_capacity_refusal(&self) -> bool {
         self.code() == Some(protocol::ERR_BUSY)
+            || matches!(
+                self,
+                Self::Stream(StreamOpenError::Rejected(crate::data_stream::Reject::Limit))
+            )
     }
 
     pub fn is_connection_loss(&self) -> bool {
@@ -77,25 +84,11 @@ impl HostClientError {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Attachment {
-    pub session: SessionId,
-    pub host_instance: HostInstanceToken,
-    pub checkpoint: Checkpoint,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionTextReply {
     pub text: String,
     pub live: bool,
     pub available: bool,
     pub complete: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct OutputEnd {
-    pub next_offset: u64,
-    pub live: bool,
-    pub stopped_by_client: bool,
 }
 
 enum Transport {
@@ -344,10 +337,6 @@ impl HostClient {
         let value = self.read_value_within(deadline)?;
         expect_id(&value, id)?;
         result_or_error(value)
-    }
-
-    fn read_value(&mut self) -> Result<Value, HostClientError> {
-        self.read_value_within(REQUEST_DEADLINE)
     }
 
     fn read_value_within(&mut self, deadline: Duration) -> Result<Value, HostClientError> {
@@ -617,121 +606,23 @@ impl HostClient {
         .map(|_| ())
     }
 
-    pub fn attach(
+    pub fn terminal(
         &mut self,
+        endpoint: &Path,
         session: &SessionId,
-        generation: Option<SessionGeneration>,
-    ) -> Result<Attachment, HostClientError> {
-        let header = self.call(
-            "session.attach",
-            json!({"session": session, "generation": generation}),
+    ) -> Result<TerminalStream, HostClientError> {
+        let reply = self.call(
+            "data.connect",
+            json!({"session":session,"subprotocol":TERMINAL_SUBPROTOCOL}),
         )?;
-        let generation: SessionGeneration = serde_json::from_value(header["generation"].clone())
-            .map_err(|e| HostClientError::Protocol(format!("invalid generation: {e}")))?;
-        let host_instance: HostInstanceToken =
-            serde_json::from_value(header["host_instance"].clone())
-                .map_err(|e| HostClientError::Protocol(format!("invalid host instance: {e}")))?;
-        let expected = header["bytes"]
-            .as_u64()
-            .ok_or_else(|| HostClientError::Protocol("missing checkpoint size".to_string()))?;
-        if expected > MAX_CHECKPOINT_BYTES as u64 {
-            return Err(HostClientError::Protocol(format!(
-                "checkpoint of {expected} bytes exceeds the attachment limit"
-            )));
-        }
-        let cols = header["cols"].as_u64().unwrap_or(0) as u16;
-        let rows = header["rows"].as_u64().unwrap_or(0) as u16;
-        let offset = header["offset"]
-            .as_u64()
-            .ok_or_else(|| HostClientError::Protocol("missing checkpoint offset".to_string()))?;
-        let mut snapshot = Vec::with_capacity(expected as usize);
-        let mut next_index = 0u64;
-        loop {
-            let frame = self.read_value()?;
-            match frame["type"].as_str() {
-                Some("chunk") => {
-                    if frame["index"].as_u64() != Some(next_index) {
-                        return Err(HostClientError::Protocol(
-                            "checkpoint chunks arrived out of order".to_string(),
-                        ));
-                    }
-                    next_index += 1;
-                    let data = frame["data"].as_str().unwrap_or_default();
-                    let bytes = decode_data(data).map_err(HostClientError::Protocol)?;
-                    if snapshot.len() + bytes.len() > expected as usize {
-                        return Err(HostClientError::Protocol(
-                            "checkpoint exceeded its announced size".to_string(),
-                        ));
-                    }
-                    snapshot.extend_from_slice(&bytes);
-                }
-                Some("end") => break,
-                _ => {
-                    return Err(result_or_error(frame).err().unwrap_or_else(|| {
-                        HostClientError::Protocol(
-                            "unexpected frame in checkpoint stream".to_string(),
-                        )
-                    }));
-                }
-            }
-        }
-        if snapshot.len() as u64 != expected {
-            return Err(HostClientError::Protocol(format!(
-                "checkpoint delivered {} of {expected} bytes",
-                snapshot.len()
-            )));
-        }
-        Ok(Attachment {
-            session: session.clone(),
-            host_instance,
-            checkpoint: Checkpoint {
-                generation,
-                offset,
-                cols,
-                rows,
-                snapshot,
-                cell: crate::host::CellSize {
-                    width: 0,
-                    height: 0,
-                },
-                appearance: None,
-                runtime_id: 0,
-            },
-        })
-    }
-
-    pub fn follow_approvals(
-        &mut self,
-        mut on_snapshot: impl FnMut(&Value) -> bool,
-    ) -> Result<(), HostClientError> {
-        let header = self.call(crate::agent_write::METHOD_APPROVAL_FOLLOW, json!({}))?;
-        if !on_snapshot(&header) {
-            return Ok(());
-        }
-        loop {
-            let frame = self.read_value()?;
-            match frame["type"].as_str() {
-                Some("approvals") => {
-                    if !on_snapshot(&frame) {
-                        return Ok(());
-                    }
-                }
-                Some("keepalive") => {}
-                Some("end") => {
-                    return Err(HostClientError::Protocol(
-                        frame["reason"]
-                            .as_str()
-                            .unwrap_or("the host ended the approval stream")
-                            .to_string(),
-                    ));
-                }
-                _ => {
-                    return Err(result_or_error(frame).err().unwrap_or_else(|| {
-                        HostClientError::Protocol("unexpected frame in approval stream".to_string())
-                    }));
-                }
-            }
-        }
+        let ticket = reply["ticket"]
+            .as_str()
+            .and_then(Ticket::decode)
+            .ok_or_else(|| HostClientError::Protocol("data.connect returned no ticket".into()))?;
+        let timeout = Duration::from_secs(30);
+        let stream = DataStream::hello(endpoint, TERMINAL_SUBPROTOCOL, ticket, timeout)
+            .map_err(StreamOpenError::from)?;
+        Ok(TerminalStream::read(stream, timeout)?)
     }
 
     pub fn decide_approval(&mut self, id: u64, allow: bool) -> Result<(), HostClientError> {
@@ -741,66 +632,6 @@ impl HostClient {
             json!({"id": id, "decision": decision}),
         )
         .map(|_| ())
-    }
-
-    pub fn output(
-        &mut self,
-        session: &SessionId,
-        generation: Option<SessionGeneration>,
-        from: u64,
-        follow: bool,
-        mut on_output: impl FnMut(u64, &[u8]) -> bool,
-        mut keep_following: impl FnMut() -> bool,
-    ) -> Result<OutputEnd, HostClientError> {
-        self.call(
-            "session.output",
-            json!({"session": session, "generation": generation, "from": from, "follow": follow}),
-        )?;
-        let mut next_offset = from;
-        loop {
-            let frame = self.read_value()?;
-            match frame["type"].as_str() {
-                Some("output") => {
-                    let offset = frame["offset"].as_u64().ok_or_else(|| {
-                        HostClientError::Protocol("output frame without offset".to_string())
-                    })?;
-                    let data = frame["data"].as_str().unwrap_or_default();
-                    let bytes = decode_data(data).map_err(HostClientError::Protocol)?;
-                    next_offset = offset.saturating_add(bytes.len() as u64);
-                    if !on_output(offset, &bytes) || !keep_following() {
-                        return Ok(OutputEnd {
-                            next_offset,
-                            live: true,
-                            stopped_by_client: true,
-                        });
-                    }
-                }
-                Some("keepalive") => {
-                    if !keep_following() {
-                        return Ok(OutputEnd {
-                            next_offset,
-                            live: true,
-                            stopped_by_client: true,
-                        });
-                    }
-                }
-                Some("end") => {
-                    let next_offset = frame["next_offset"].as_u64().ok_or_else(|| {
-                        HostClientError::Protocol("end frame without next_offset".to_string())
-                    })?;
-                    return Ok(OutputEnd {
-                        next_offset,
-                        live: frame["live"].as_bool().unwrap_or(false),
-                        stopped_by_client: false,
-                    });
-                }
-                _ => {
-                    return Err(result_or_error(frame).err().unwrap_or_else(|| {
-                        HostClientError::Protocol("unexpected frame in output stream".to_string())
-                    }));
-                }
-            }
-        }
     }
 }
 

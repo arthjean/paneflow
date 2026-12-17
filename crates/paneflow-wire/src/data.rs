@@ -41,6 +41,7 @@ pub const CLOSE_STREAM_ENDED: u16 = 1000;
 pub const CLOSE_GOING_AWAY: u16 = 1001;
 pub const CLOSE_PROTOCOL: u16 = 1002;
 pub const CLOSE_UNAVAILABLE: u16 = 1008;
+pub const CLOSE_TOO_LARGE: u16 = 1009;
 pub const CLOSE_FAILED: u16 = 1011;
 pub const CLOSE_RECONNECT: u16 = 1013;
 pub const CLOSE_SURFACE_CLOSED: u16 = 4000;

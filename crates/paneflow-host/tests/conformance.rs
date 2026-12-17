@@ -62,40 +62,6 @@ fn shell_params() -> Value {
     })
 }
 
-fn read_tail(client: &mut HostClient, session: &paneflow_host::SessionId, from: u64) -> Vec<u8> {
-    let mut collected = Vec::new();
-    client
-        .output(
-            session,
-            None,
-            from,
-            false,
-            |_, bytes| {
-                collected.extend_from_slice(bytes);
-                true
-            },
-            || true,
-        )
-        .expect("the output stream ends on its own");
-    collected
-}
-
-fn wait_for_text(
-    client: &mut HostClient,
-    session: &paneflow_host::SessionId,
-    needle: &str,
-) -> bool {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while Instant::now() < deadline {
-        let tail = String::from_utf8_lossy(&read_tail(client, session, 0)).into_owned();
-        if tail.contains(needle) {
-            return true;
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    false
-}
-
 #[test]
 fn every_listed_conformance_case_passes_against_a_real_core() {
     let listed: BTreeSet<String> = case_ids().into_iter().collect();
@@ -113,8 +79,7 @@ fn every_listed_conformance_case_passes_against_a_real_core() {
         .expect("the core serves its endpoint");
     let hello = ClientHello::local("conformance");
 
-    let mut client =
-        HostClient::connect_legacy_line(&endpoint, &hello).expect("a controller connects");
+    let mut client = HostClient::connect(&endpoint, &hello).expect("a controller connects");
     let identity = client.identity().clone();
     assert_eq!(identity.name, "paneflow-host");
     assert_eq!(identity.protocol, HOST_PROTOCOL_VERSION);
@@ -154,7 +119,8 @@ fn every_listed_conformance_case_passes_against_a_real_core() {
     );
     covered.insert("session_list".to_string());
 
-    let before = read_tail(&mut client, &session, 0).len() as u64;
+    let mut output = client.terminal(&endpoint, &session).unwrap().into_output();
+    let before = output.received();
     covered.insert("output_stream".to_string());
 
     client
@@ -164,13 +130,23 @@ fn every_listed_conformance_case_passes_against_a_real_core() {
             b"echo paneflow-conformance-marker\r\n",
         )
         .expect("input reaches the pty");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut bytes = Vec::new();
+    while !String::from_utf8_lossy(&bytes).contains("paneflow-conformance-marker") {
+        assert!(
+            Instant::now() < deadline,
+            "the bytes written come back through the terminal stream"
+        );
+        bytes.extend(
+            output
+                .read(Duration::from_millis(100))
+                .unwrap()
+                .expect("the session stays live"),
+        );
+    }
     assert!(
-        wait_for_text(&mut client, &session, "paneflow-conformance-marker"),
-        "the bytes written come back through the output tail"
-    );
-    assert!(
-        !read_tail(&mut client, &session, before).is_empty(),
-        "the tail advances from the requested offset"
+        output.received() > before,
+        "the stream advances past the snapshot"
     );
     covered.insert("input".to_string());
 
@@ -201,7 +177,8 @@ fn every_listed_conformance_case_passes_against_a_real_core() {
         .expect("an in-generation hook frame is accepted");
     assert_eq!(accepted["accepted"], true);
 
-    let snapshot = client
+    let snapshot = HostClient::in_process(Arc::clone(&host), &hello)
+        .unwrap()
         .call(METHOD_AGENT_SNAPSHOT, json!({}))
         .expect("agent.snapshot");
     let entry = snapshot["sessions"]
@@ -251,6 +228,10 @@ fn every_listed_conformance_case_passes_against_a_real_core() {
         "session.stop",
         json!({"session": session, "generation": generation}),
     );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while output.read(Duration::from_millis(100)).unwrap().is_some() {
+        assert!(Instant::now() < deadline, "the stream reports the exit");
+    }
     drop(client);
     let _ = server.stop();
 

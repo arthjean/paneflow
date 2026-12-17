@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use paneflow_config::schema::SessionId;
-use paneflow_host::protocol::{ClientHello, ERR_BUSY};
+use paneflow_host::protocol::ClientHello;
 use paneflow_host::{CreateSession, HostClient, HostClientError, ProcessIdentity, bootstrap};
 use serde_json::json;
 
@@ -115,7 +115,7 @@ impl BurstHost {
     }
 
     fn stream_client(&self) -> Result<HostClient, HostClientError> {
-        HostClient::connect_legacy_line(&self.endpoint, &self.hello)
+        HostClient::connect(&self.endpoint, &self.hello)
     }
 }
 
@@ -151,8 +151,11 @@ fn restore_like_resolve_at(
         Err(error) => return Err(error),
         Ok(summary) => panic!("{session} is unknown before its restore: {summary:?}"),
     }
-    let created = client.create(&fixture_request(session, args))?;
-    client.attach(session, Some(created.manifest.generation))?;
+    client.create(&fixture_request(session, args))?;
+    client
+        .terminal(&host.endpoint, session)?
+        .stream
+        .close(paneflow_host::data_stream::CLOSE_STREAM_ENDED);
     Ok(())
 }
 
@@ -160,7 +163,7 @@ fn busy_refusals(results: &[Result<(), HostClientError>]) -> Vec<String> {
     results
         .iter()
         .filter_map(|result| result.as_ref().err())
-        .filter(|error| error.code() == Some(ERR_BUSY))
+        .filter(|error| error.is_capacity_refusal())
         .map(ToString::to_string)
         .collect()
 }
@@ -222,7 +225,11 @@ fn a_restore_burst_against_a_real_host_is_never_refused_for_capacity() {
             .map(|session| {
                 scope.spawn(|| {
                     let mut client = host.stream_client()?;
-                    client.attach(session, None).map(|_| ())
+                    client.terminal(&host.endpoint, session).map(|stream| {
+                        stream
+                            .stream
+                            .close(paneflow_host::data_stream::CLOSE_STREAM_ENDED)
+                    })
                 })
             })
             .collect();

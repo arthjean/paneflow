@@ -60,7 +60,7 @@ pub use paneflow_config::schema::{HostInstanceToken, SessionGeneration, SessionI
 pub use bootstrap::{
     BootstrapError, HostLifetime, Probe, ensure_host_running, ensure_host_running_for, probe,
 };
-pub use client::{Attachment, HostClient, HostClientError};
+pub use client::{HostClient, HostClientError};
 pub use host::{
     CellSize, CreateSession, HostError, SessionAppearance, SessionHost, SessionReconnection,
     SessionRow, SessionSummary,

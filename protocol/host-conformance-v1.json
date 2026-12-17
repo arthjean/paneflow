@@ -2,7 +2,7 @@
   "schema": 1,
   "protocol": "paneflow-host",
   "version": 1,
-  "description": "Cases a PTY core must pass to serve protocol version 1. crates/paneflow-host/tests/conformance.rs runs every case against a real core over its real endpoint; a case listed here with no runner is a failure, not a skip.",
+  "description": "Cases a PTY core must pass to serve protocol version 1. crates/paneflow-host/tests/conformance.rs runs every case against a real core through its endpoint and its in-process worker interface. Every listed case needs a runner.",
   "cases": [
     {
       "id": "bootstrap",
@@ -16,12 +16,12 @@
     },
     {
       "id": "output_stream",
-      "summary": "session.output streams the session's output tail from the requested offset and ends with an explicit end frame.",
-      "method": "session.output"
+      "summary": "data.connect opens a terminal stream with a snapshot, subsequent output, and an explicit exit message.",
+      "method": "data.connect"
     },
     {
       "id": "input",
-      "summary": "session.input writes bytes to the session's PTY and the written bytes come back through the output tail.",
+      "summary": "session.input writes bytes to the session's PTY and the written bytes come back through the terminal stream.",
       "method": "session.input"
     },
     {
@@ -31,7 +31,7 @@
     },
     {
       "id": "agent_snapshot",
-      "summary": "agent.snapshot lists every session with its raw last hook record and never with a reduced activity state.",
+      "summary": "The in-process agent.snapshot lists every session with its raw last hook record and never with a reduced activity state.",
       "method": "agent.snapshot"
     },
     {

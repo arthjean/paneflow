@@ -432,8 +432,20 @@ fn door(api: HostApi) -> FrontDoor {
         origin: api.origin.clone(),
         shutdown: Arc::clone(&api.shutdown),
     });
+    let control = ControlLimits::default();
+    let data = paneflow_wire::data::DataLimits::default();
+    #[cfg(test)]
+    let control = ControlLimits {
+        ping_interval: api.host.timings().control_idle_period(),
+        ..control
+    };
+    #[cfg(test)]
+    let data = paneflow_wire::data::DataLimits {
+        ping_interval: api.host.timings().keepalive_period(),
+        ..data
+    };
     let service = Arc::new(api);
-    Api::new(service, hub, ControlLimits::default())
+    Api::new(service, hub, control)
         .front_door(FrontDoorLimits::default())
         .get(
             paneflow_api::help::HELP_PATH,
@@ -454,11 +466,7 @@ fn door(api: HostApi) -> FrontDoor {
         .websocket_any_subprotocol(
             paneflow_wire::data::DATA_PATH,
             Arc::new(move |upgrade| {
-                paneflow_wire::data::serve(
-                    &*provider,
-                    upgrade,
-                    paneflow_wire::data::DataLimits::default(),
-                );
+                paneflow_wire::data::serve(&*provider, upgrade, data);
             }),
         )
 }
@@ -1299,7 +1307,7 @@ impl Service for HostApi {
         };
         Caller {
             principal,
-            _control: None,
+            _control: cfg!(test).then(|| Arc::new(peer.clone())),
             client: name,
             peer: match read {
                 PeerRead::Identified(identity) => Some(identity),
@@ -1641,12 +1649,20 @@ impl Service for HostApi {
                 None => Err(api_error(&envelope)),
             };
         }
-        self.answer_control(
+        let result = self.answer_control(
             call.client_id,
             call.principal,
             permissions,
             (method, &params),
-        )
+        );
+        #[cfg(test)]
+        if method == "session.input"
+            && super::drops_the_connection_after_this_input(&params)
+            && let Some(control) = &call.principal._control
+        {
+            control.break_off();
+        }
+        result
     }
 
     fn client_dropped(&self, client_id: &str) {

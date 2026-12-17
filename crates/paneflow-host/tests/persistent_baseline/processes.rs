@@ -154,7 +154,7 @@ impl Drop for WorkerProcess {
 
 pub(super) struct Follower {
     pub(super) stop: Arc<AtomicBool>,
-    finished: std::sync::mpsc::Receiver<Result<paneflow_host::client::OutputEnd, String>>,
+    finished: std::sync::mpsc::Receiver<Result<(), String>>,
     pub(super) attach_ms: f64,
     pub(super) checkpoint_bytes: usize,
 }
@@ -681,31 +681,20 @@ pub(super) fn fit_desktop_grid(
 impl Follower {
     pub(super) fn attach(endpoint: &Path, session: &SessionId) -> Self {
         let mut client =
-            HostClient::connect_legacy_line(endpoint, &ClientHello::local("persistent-follower"))
-                .unwrap();
+            HostClient::connect(endpoint, &ClientHello::local("persistent-follower")).unwrap();
         let started = Instant::now();
-        let attachment = client.attach(session, None).unwrap();
+        let attachment = client.terminal(endpoint, session).unwrap();
         let attach_ms = started.elapsed().as_secs_f64() * 1000.0;
-        let checkpoint_bytes = attachment.checkpoint.snapshot.len();
+        let checkpoint_bytes = attachment.snapshot.len();
         let stop = Arc::new(AtomicBool::new(false));
         let stopping = Arc::clone(&stop);
         let (sender, finished) = std::sync::mpsc::channel();
         std::thread::Builder::new()
             .name(format!("baseline-follower-{session}"))
             .spawn(move || {
-                let generation = attachment.checkpoint.generation;
-                let offset = attachment.checkpoint.offset;
-                let session = attachment.session.clone();
-                drop(attachment);
-                let result = client
-                    .output(
-                        &session,
-                        Some(generation),
-                        offset,
-                        true,
-                        |_, _| true,
-                        || !stopping.load(Ordering::Acquire),
-                    )
+                let result = attachment
+                    .into_output()
+                    .follow(|_| true, || !stopping.load(Ordering::Acquire))
                     .map_err(|error| error.to_string());
                 let _ = sender.send(result);
             })
@@ -739,23 +728,20 @@ pub(super) fn paused_follower_probe(client: &mut HostClient, endpoint: &Path) ->
         .unwrap();
     let session_id = session.manifest.session;
     let mut follower =
-        HostClient::connect_legacy_line(endpoint, &ClientHello::local("paused-follower")).unwrap();
-    let attachment = follower.attach(&session_id, None).unwrap();
-    let generation = attachment.checkpoint.generation;
-    let offset = attachment.checkpoint.offset;
-    drop(attachment);
+        HostClient::connect(endpoint, &ClientHello::local("paused-follower")).unwrap();
+    let generation = session.manifest.generation;
+    let follower = follower
+        .terminal(endpoint, &session_id)
+        .unwrap()
+        .into_output();
     let (paused_tx, paused_rx) = std::sync::mpsc::channel();
     let (resume_tx, resume_rx) = std::sync::mpsc::channel();
     let (done_tx, done_rx) = std::sync::mpsc::channel();
-    let followed_id = session_id.clone();
+
     std::thread::spawn(move || {
         let mut first = true;
-        let result = follower.output(
-            &followed_id,
-            Some(generation),
-            offset,
-            true,
-            |_, _| {
+        let result = follower.follow(
+            |_| {
                 if first {
                     first = false;
                     paused_tx.send(()).unwrap();
@@ -776,11 +762,13 @@ pub(super) fn paused_follower_probe(client: &mut HostClient, endpoint: &Path) ->
     let control_started = Instant::now();
     assert!(client.inspect(&session_id).unwrap().live);
     let control_ms = control_started.elapsed().as_secs_f64() * 1000.0;
-    let mut stream =
-        HostClient::connect_legacy_line(endpoint, &ClientHello::local("paused-reattach")).unwrap();
+    let mut stream = HostClient::connect(endpoint, &ClientHello::local("paused-reattach")).unwrap();
     let attach_started = Instant::now();
-    stream.attach(&session_id, Some(generation)).unwrap();
+    let reattached = stream.terminal(endpoint, &session_id).unwrap();
     let reattach_ms = attach_started.elapsed().as_secs_f64() * 1000.0;
+    reattached
+        .stream
+        .close(paneflow_host::data_stream::CLOSE_STREAM_ENDED);
     resume_tx.send(()).unwrap();
     let paused_ms = pause_started.elapsed().as_secs_f64() * 1000.0;
     done_rx

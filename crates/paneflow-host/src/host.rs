@@ -236,7 +236,7 @@ pub struct SessionHost {
     identity: HostIdentity,
     persistence: Persistence,
     staging: Arc<CheckpointStaging>,
-    streaming_connections: AtomicUsize,
+    streaming_connections: Arc<AtomicUsize>,
     sessions: Mutex<BTreeMap<SessionId, SessionRecord>>,
     launch_slots: std::sync::Condvar,
     completed_records: std::sync::Condvar,
@@ -418,7 +418,7 @@ impl SessionHost {
             identity,
             persistence,
             staging: Arc::new(CheckpointStaging::default()),
-            streaming_connections: AtomicUsize::new(0),
+            streaming_connections: Arc::default(),
             sessions: Mutex::new(BTreeMap::new()),
             launch_slots: std::sync::Condvar::new(),
             completed_records: std::sync::Condvar::new(),
@@ -539,7 +539,7 @@ impl SessionHost {
         self.next_operation.fetch_add(1, Ordering::Relaxed)
     }
 
-    pub(crate) fn streaming_connections(&self) -> &AtomicUsize {
+    pub(crate) fn streaming_connections(&self) -> &Arc<AtomicUsize> {
         &self.streaming_connections
     }
 

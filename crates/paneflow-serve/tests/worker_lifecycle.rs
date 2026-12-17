@@ -99,40 +99,21 @@ fn next_projected_status(
     panic!("the session never projected {status}");
 }
 
-fn output_text(endpoint: &std::path::Path, session: &paneflow_config::schema::SessionId) -> String {
-    let hello = ClientHello::local("worker-lifecycle-output");
-    let mut client = HostClient::connect_legacy_line(endpoint, &hello)
-        .expect("the core accepts an output reader");
-    let mut bytes = Vec::new();
-    client
-        .output(
-            session,
-            None,
-            0,
-            false,
-            |_, chunk| {
-                bytes.extend_from_slice(chunk);
-                true
-            },
-            || false,
-        )
-        .expect("the output tail is readable");
-    String::from_utf8_lossy(&bytes).into_owned()
-}
-
 fn wait_for_output(
-    endpoint: &std::path::Path,
-    session: &paneflow_config::schema::SessionId,
+    output: &mut paneflow_host::data_stream::TerminalOutput,
     needle: &str,
 ) -> String {
     let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        let text = output_text(endpoint, session);
-        if text.contains(needle) || Instant::now() >= deadline {
-            return text;
-        }
-        std::thread::sleep(Duration::from_millis(20));
+    let mut bytes = Vec::new();
+    while !String::from_utf8_lossy(&bytes).contains(needle) && Instant::now() < deadline {
+        bytes.extend(
+            output
+                .read(Duration::from_millis(100))
+                .unwrap()
+                .expect("the program stays live"),
+        );
     }
+    String::from_utf8_lossy(&bytes).into_owned()
 }
 
 fn reopen_once_the_endpoint_is_released(
@@ -392,6 +373,7 @@ fn the_worker_owns_the_home_reduces_for_controllers_and_rebuilds_after_a_restart
     let reopened = next_projected_status(&mut follower, &session, "busy");
     assert!(reopened["notify"].is_null(), "{reopened}");
 
+    let mut output = owner.terminal(&endpoint, &session).unwrap().into_output();
     let scrollback_marker = "worker-restart-keeps-scrollback";
     owner
         .input(
@@ -400,7 +382,7 @@ fn the_worker_owns_the_home_reduces_for_controllers_and_rebuilds_after_a_restart
             format!("echo {scrollback_marker}\r\n").as_bytes(),
         )
         .expect("the marker reaches the core-owned PTY");
-    let before_restart = wait_for_output(&endpoint, &session, scrollback_marker);
+    let before_restart = wait_for_output(&mut output, scrollback_marker);
     assert!(
         before_restart.contains(scrollback_marker),
         "the marker enters scrollback before the worker restart: {before_restart:?}"
@@ -461,12 +443,12 @@ fn the_worker_owns_the_home_reduces_for_controllers_and_rebuilds_after_a_restart
         child.is_provably_live(),
         "a worker restart leaves every terminal untouched"
     );
-    let after_restart = output_text(&endpoint, &session);
+    let after_restart = owner.text(&session).unwrap().text;
     assert!(
         after_restart.contains(scrollback_marker),
         "the core-owned scrollback survives the worker restart: {after_restart:?}"
     );
-    let completed_command = wait_for_output(&endpoint, &session, in_flight_marker);
+    let completed_command = wait_for_output(&mut output, in_flight_marker);
     assert!(
         completed_command.contains(in_flight_marker),
         "a command already running in the core-owned PTY survives the worker restart: {completed_command:?}"

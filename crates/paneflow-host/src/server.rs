@@ -467,30 +467,11 @@ impl Drop for ConnectionGuard {
     }
 }
 
-struct StreamingGuard<'a>(&'a AtomicUsize);
-
-impl<'a> StreamingGuard<'a> {
-    fn acquire(host: &'a SessionHost) -> Option<Self> {
-        let counter = host.streaming_connections();
-        loop {
-            let current = counter.load(Ordering::Acquire);
-            if current >= MAX_STREAMING_CONNECTIONS {
-                return None;
-            }
-            if counter
-                .compare_exchange(current, current + 1, Ordering::AcqRel, Ordering::Acquire)
-                .is_ok()
-            {
-                return Some(Self(counter));
-            }
-        }
-    }
-}
-
-impl Drop for StreamingGuard<'_> {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::AcqRel);
-    }
+fn streaming_slot(host: &SessionHost) -> Option<ConnectionGuard> {
+    ConnectionGuard::try_acquire(
+        Arc::clone(host.streaming_connections()),
+        MAX_STREAMING_CONNECTIONS,
+    )
 }
 
 fn refuse_streaming(wire: &mut Wire, id: &Value) -> Flow {
@@ -794,10 +775,6 @@ fn handle_connection(
                     Ok(result) => fit_control_frame(&id, result_envelope(&id, result)),
                     Err(envelope) => envelope,
                 };
-                #[cfg(test)]
-                if method == "session.input" && drops_the_connection_after_this_input(&params) {
-                    return;
-                }
                 match wire.write_json(&envelope) {
                     Ok(()) => Flow::Continue,
                     Err(_) => Flow::Close,
@@ -1774,7 +1751,7 @@ fn decide_approval(host: &SessionHost, client: &str, params: &Value) -> Result<V
 }
 
 fn stream_attach(wire: &mut Wire, host: &SessionHost, id: &Value, params: &Value) -> Flow {
-    let Some(_streaming) = StreamingGuard::acquire(host) else {
+    let Some(_streaming) = streaming_slot(host) else {
         return refuse_streaming(wire, id);
     };
     let checkpoint = match param_session(params)
@@ -1861,7 +1838,7 @@ fn stream_output(
             };
         }
     };
-    let Some(_streaming) = StreamingGuard::acquire(host) else {
+    let Some(_streaming) = streaming_slot(host) else {
         return refuse_streaming(wire, id);
     };
     let generation = match generation {
@@ -1981,9 +1958,11 @@ fn stream_output(
 mod tests {
     use super::*;
     use crate::SessionLifecycle;
-    use crate::client::{HostClient, HostClientError, OutputEnd};
+    use crate::client::{HostClient, HostClientError};
+    use crate::data_stream::{
+        CLOSE_STREAM_ENDED, Reject, StreamOpenError, TerminalOutput, resume_terminal,
+    };
     use crate::host::SessionSummary;
-    use crate::protocol::ERR_OUTPUT_EVICTED;
     use crate::protocol::{ERR_HANDSHAKE_REQUIRED, ERR_SESSION_LIVE, MAX_CONTROL_FRAME_BYTES};
     use paneflow_ipc_client::line_wire::WRITE_DEADLINE;
 
@@ -2173,7 +2152,7 @@ mod tests {
 
     #[test]
     fn host_status_reports_named_work_counters_with_the_process_identity() {
-        let (_home, _host, server) = start();
+        let (_home, host, server) = start();
         let hello = ClientHello::local("paneflow-host-test");
         let mut client = HostClient::connect(server.endpoint(), &hello).unwrap();
         let names = crate::work_counters::HOST_COUNTERS;
@@ -2186,7 +2165,7 @@ mod tests {
             before.identity,
             Some(crate::process::ProcessIdentity::capture(std::process::id()))
         );
-        HostClient::connect_legacy_line(server.endpoint(), &hello)
+        HostClient::in_process(host, &hello)
             .unwrap()
             .call(METHOD_AGENT_SNAPSHOT, json!({}))
             .unwrap();
@@ -2265,18 +2244,21 @@ mod tests {
         let first = host.checkpoint(&session, None).unwrap();
         let second = host.checkpoint(&session, None).unwrap();
         let hello = ClientHello::local("oversized-attach");
-        let mut client = HostClient::connect_legacy_line(server.endpoint(), &hello).unwrap();
+        let mut client = HostClient::connect(server.endpoint(), &hello).unwrap();
         for estimate in [
             protocol::MAX_CHECKPOINT_BYTES + 1,
             crate::host::CHECKPOINT_STAGING_BUDGET_BYTES + 1,
         ] {
             host.set_checkpoint_estimate_floor(estimate);
             let started = Instant::now();
-            let refused = client.attach(&session, None);
-            assert_eq!(
-                refused.err().and_then(|error| error.code()),
-                Some(ERR_CHECKPOINT_TOO_LARGE)
-            );
+            let refused = client.terminal(server.endpoint(), &session);
+            assert!(matches!(
+                refused,
+                Err(HostClientError::Stream(StreamOpenError::Closed(Some((
+                    paneflow_wire::data::CLOSE_TOO_LARGE,
+                    _
+                )))))
+            ));
             assert!(
                 started.elapsed() < Duration::from_secs(1),
                 "the refusal precedes the staging admission"
@@ -2285,7 +2267,11 @@ mod tests {
         assert_eq!(host.resource_report().checkpoints.active, 2);
         drop((first, second));
         host.set_checkpoint_estimate_floor(0);
-        assert!(client.attach(&session, None).is_ok());
+        client
+            .terminal(server.endpoint(), &session)
+            .unwrap()
+            .stream
+            .close(CLOSE_STREAM_ENDED);
         host.stop(&session, None).unwrap();
         server.stop().unwrap();
     }
@@ -2328,36 +2314,30 @@ mod tests {
             .create(serde_json::from_value(shell_create_params()).unwrap())
             .unwrap();
         let session = created.manifest.session;
-        let stop = Arc::new(AtomicBool::new(false));
-        let mut followers = Vec::new();
-        for index in 0..MAX_STREAMING_CONNECTIONS {
-            let endpoint = server.endpoint().to_path_buf();
-            let session = session.clone();
-            let stop = Arc::clone(&stop);
-            followers.push(std::thread::spawn(move || {
-                let hello = ClientHello::local(format!("follower-{index}"));
-                let mut client = HostClient::connect_legacy_line(&endpoint, &hello).unwrap();
-                client
-                    .output(
-                        &session,
-                        None,
-                        0,
-                        true,
-                        |_, _| true,
-                        || !stop.load(Ordering::Acquire),
-                    )
-                    .map(|_| ())
-            }));
-        }
-        let registered = Instant::now() + Duration::from_secs(20);
-        while host.streaming_connections().load(Ordering::Acquire) < MAX_STREAMING_CONNECTIONS {
-            assert!(Instant::now() < registered, "every follower registers");
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        let hello = ClientHello::local("control");
-        let mut control = HostClient::connect_legacy_line(server.endpoint(), &hello).unwrap();
-        let refused = control.output(&session, None, 0, true, |_, _| true, || true);
-        assert_eq!(refused.err().and_then(|e| e.code()), Some(ERR_BUSY));
+        let endpoint = server.endpoint().to_owned();
+        let followed = session.clone();
+        let registering = std::thread::spawn(move || {
+            let mut issuer = HostClient::connect(&endpoint, &ClientHello::local("issuer")).unwrap();
+            let followers: Vec<_> = (0..MAX_STREAMING_CONNECTIONS)
+                .map(|_| issuer.terminal(&endpoint, &followed).unwrap().stream)
+                .collect();
+            (issuer, followers)
+        });
+        assert!(
+            wait_until(Duration::from_secs(20), || registering.is_finished()),
+            "every follower registers"
+        );
+        let (_issuer, followers) = registering.join().unwrap();
+        let mut control =
+            HostClient::connect(server.endpoint(), &ClientHello::local("control")).unwrap();
+        assert_eq!(server.active_connections(), MAX_STREAMING_CONNECTIONS + 2);
+        let refused = control.terminal(server.endpoint(), &session);
+        assert!(matches!(
+            refused,
+            Err(HostClientError::Stream(StreamOpenError::Rejected(
+                Reject::Limit
+            )))
+        ));
         let summary = control.inspect(&session).unwrap();
         assert!(summary.live, "control keeps working at the streaming limit");
         let status = control.call("host.status", json!({})).unwrap();
@@ -2365,11 +2345,10 @@ mod tests {
             status["resources"]["connections"]["streaming"],
             MAX_STREAMING_CONNECTIONS
         );
-        stop.store(true, Ordering::Release);
-        host.stop(&session, None).unwrap();
         for follower in followers {
-            follower.join().unwrap().unwrap();
+            follower.close(CLOSE_STREAM_ENDED);
         }
+        host.stop(&session, None).unwrap();
         let drained = Instant::now() + Duration::from_secs(20);
         while host.streaming_connections().load(Ordering::Acquire) != 0 {
             assert!(Instant::now() < drained, "every streaming slot is released");
@@ -2597,14 +2576,9 @@ mod tests {
             .unwrap();
         let session = created.manifest.session;
         let subscription = host.subscribe_agents();
-        let mut first = paneflow_ipc_client::host_control::HostControl::connect(
-            server.endpoint(),
-            "delayed-ack",
-        )
-        .unwrap();
+        let mut first = open_control(server.endpoint());
         let mut second =
-            HostClient::connect_legacy_line(server.endpoint(), &ClientHello::control("next-ack"))
-                .unwrap();
+            HostClient::connect(server.endpoint(), &ClientHello::control("next-ack")).unwrap();
         let params = json!({
             "session": session,
             "runtime_generation": 1,
@@ -2614,7 +2588,7 @@ mod tests {
             "hook_payload": {"hook_event_name": "UserPromptSubmit"},
         });
         first
-            .write_request(METHOD_AGENT_EVENT, params.clone())
+            .send_request(METHOD_AGENT_EVENT, params.clone())
             .unwrap();
         let initial = subscription
             .frames
@@ -2647,7 +2621,7 @@ mod tests {
     fn a_client_handshakes_creates_attaches_streams_and_stops_over_the_endpoint() {
         let (_home, host, server) = start();
         let hello = ClientHello::local("paneflow-host-test");
-        let mut client = HostClient::connect_legacy_line(server.endpoint(), &hello).unwrap();
+        let mut client = HostClient::connect(server.endpoint(), &hello).unwrap();
         assert_eq!(client.identity().host_instance, *host.instance());
         assert_eq!(client.identity().protocol, HOST_PROTOCOL_VERSION);
 
@@ -2667,6 +2641,10 @@ mod tests {
         let listed = client.call("session.list", json!({})).unwrap();
         assert_eq!(listed["sessions"].as_array().unwrap().len(), 1);
 
+        let mut output = client
+            .terminal(server.endpoint(), &session)
+            .unwrap()
+            .into_output();
         client
             .call(
                 "session.input",
@@ -2678,59 +2656,28 @@ mod tests {
             )
             .unwrap();
 
-        let deadline = Instant::now() + Duration::from_secs(15);
-        let mut collected = Vec::new();
-        let mut offset = 0;
-        while Instant::now() < deadline {
-            offset = client
-                .output(
-                    &session,
-                    Some(generation),
-                    offset,
-                    false,
-                    |_, bytes| {
-                        collected.extend_from_slice(bytes);
-                        true
-                    },
-                    || true,
-                )
-                .unwrap()
-                .next_offset;
-            if String::from_utf8_lossy(&collected).contains("HOST_WIRE_MARKER") {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(30));
-        }
+        let before = output.received();
+        let collected = read_until_marker(&mut output, "HOST_WIRE_MARKER", Duration::from_secs(15));
         assert!(
-            String::from_utf8_lossy(&collected).contains("HOST_WIRE_MARKER"),
+            collected.contains("HOST_WIRE_MARKER"),
             "streamed output carries the echoed marker"
         );
-
-        let attachment = client.attach(&session, Some(generation)).unwrap();
-        let checkpoint = &attachment.checkpoint;
-        assert_eq!(attachment.host_instance, *host.instance());
-        assert_eq!(checkpoint.generation, generation);
-        assert!(checkpoint.offset >= offset.saturating_sub(64));
+        assert!(output.received() >= before + collected.len() as u64);
+        let checkpoint = client.terminal(server.endpoint(), &session).unwrap();
+        assert_eq!(client.identity().host_instance, *host.instance());
+        assert_eq!(
+            client.inspect(&session).unwrap().manifest.generation,
+            generation
+        );
         assert!(!checkpoint.snapshot.is_empty());
         assert!(
             paneflow_terminal_ghostty::SnapshotDecoder::from_bytes(&checkpoint.snapshot).is_ok(),
             "the streamed checkpoint is a decodable native snapshot"
         );
-        let resumed = client
-            .output(
-                &session,
-                Some(generation),
-                checkpoint.offset,
-                false,
-                |_, _| true,
-                || true,
-            )
-            .unwrap();
-        assert!(
-            resumed.next_offset >= checkpoint.offset,
-            "offsets continue from the checkpoint"
-        );
-        assert!(resumed.live && !resumed.stopped_by_client);
+        let token = checkpoint.stream.token();
+        let count = checkpoint.stream.received();
+        assert!(count >= checkpoint.snapshot.len() as u64);
+        checkpoint.stream.drop_without_close();
 
         let stale = client.call(
             "session.input",
@@ -2740,18 +2687,14 @@ mod tests {
             stale.err().and_then(|e| e.code()),
             Some(ERR_GENERATION_MISMATCH)
         );
-        let evicted = client.output(
-            &session,
-            Some(generation),
-            u64::MAX / 2,
-            false,
-            |_, _| true,
-            || true,
-        );
-        assert_eq!(
-            evicted.err().and_then(|e| e.code()),
-            Some(ERR_OUTPUT_EVICTED)
-        );
+        let beyond_sent = resume_after_drop(server.endpoint(), token, u64::MAX / 2);
+        assert!(matches!(
+            beyond_sent,
+            Err(StreamOpenError::Rejected(Reject::Malformed))
+        ));
+        let resumed = resume_after_drop(server.endpoint(), token, count).unwrap();
+        assert_eq!(resumed.received(), count);
+        resumed.close(CLOSE_STREAM_ENDED);
         drop(client);
 
         let mut client = HostClient::connect(server.endpoint(), &hello).unwrap();
@@ -2776,6 +2719,24 @@ mod tests {
         server.stop().unwrap();
     }
 
+    fn resume_after_drop(
+        endpoint: &Path,
+        token: crate::data_stream::Token,
+        count: u64,
+    ) -> Result<crate::data_stream::DataStream, StreamOpenError> {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            match resume_terminal(endpoint, token, count, Duration::from_secs(10)) {
+                Err(StreamOpenError::Rejected(Reject::AlreadyConnected))
+                    if Instant::now() < deadline =>
+                {
+                    std::thread::sleep(Duration::from_millis(20))
+                }
+                other => return other,
+            }
+        }
+    }
+
     #[test]
     fn a_follower_resumes_after_the_checkpoint_survives_idle_keepalives_and_sees_the_exit() {
         let timings = crate::HostTimings {
@@ -2784,7 +2745,7 @@ mod tests {
         };
         let (_home, _host, server) = start_with(timings);
         let hello = ClientHello::local("paneflow-host-test");
-        let mut control = HostClient::connect_legacy_line(server.endpoint(), &hello).unwrap();
+        let mut control = HostClient::connect(server.endpoint(), &hello).unwrap();
         let created = control
             .create(&serde_json::from_value(shell_create_params()).unwrap())
             .unwrap();
@@ -2798,11 +2759,12 @@ mod tests {
                 &shell_line("echo FOLLOW_BEF^ORE", "echo FOLLOW_BEF''ORE"),
             )
             .unwrap();
-        let mut before = Vec::new();
+        let mut echoed_before = false;
         let deadline = Instant::now() + Duration::from_secs(15);
         while Instant::now() < deadline {
-            let attachment = control.attach(&session, Some(generation)).unwrap();
-            before = attachment.checkpoint.snapshot.clone();
+            let attachment = control.terminal(server.endpoint(), &session).unwrap();
+            let before = attachment.snapshot;
+            attachment.stream.close(CLOSE_STREAM_ENDED);
             let mut decoder =
                 paneflow_terminal_ghostty::SnapshotDecoder::from_bytes(&before).unwrap();
             let terminal = decoder
@@ -2821,40 +2783,37 @@ mod tests {
                 .map(|cell| cell.character)
                 .collect();
             if text.contains("FOLLOW_BEFORE") {
+                echoed_before = true;
                 break;
             }
             std::thread::sleep(Duration::from_millis(50));
         }
-        assert!(!before.is_empty(), "the checkpoint captured the first echo");
-        let attachment = control.attach(&session, Some(generation)).unwrap();
-        let resume_from = attachment.checkpoint.offset;
-
-        let endpoint = server.endpoint().to_path_buf();
-        let follower_session = session.clone();
-        let follower_hello = hello.clone();
+        assert!(echoed_before, "the checkpoint captured the first echo");
+        let mut attachment = control.terminal(server.endpoint(), &session).unwrap();
+        let count = attachment.stream.received();
+        let token = attachment.stream.token();
+        attachment.stream.drop_without_close();
+        attachment.stream = resume_after_drop(server.endpoint(), token, count).unwrap();
+        let mut output = attachment.into_output();
+        let resume_from = output.received();
         let (echoed, after_echoed) = mpsc::channel();
         let follower = std::thread::spawn(move || {
-            let mut client = HostClient::connect_legacy_line(&endpoint, &follower_hello).unwrap();
             let mut streamed = Vec::new();
             let mut offsets = Vec::new();
-            let end = client
-                .output(
-                    &follower_session,
-                    Some(generation),
-                    resume_from,
-                    true,
-                    |offset, bytes| {
-                        offsets.push(offset);
-                        streamed.extend_from_slice(bytes);
-                        if String::from_utf8_lossy(&streamed).contains("FOLLOW_AFTER") {
-                            let _ = echoed.send(());
-                        }
-                        true
-                    },
-                    || true,
-                )
-                .unwrap();
-            (end, streamed, offsets)
+            loop {
+                let offset = output.received();
+                let Some(bytes) = output.read(Duration::from_millis(250)).unwrap() else {
+                    break;
+                };
+                if output.received() > offset {
+                    offsets.push(offset);
+                }
+                streamed.extend_from_slice(&bytes);
+                if String::from_utf8_lossy(&streamed).contains("FOLLOW_AFTER") {
+                    let _ = echoed.send(());
+                }
+            }
+            (output.received(), streamed, offsets)
         });
 
         std::thread::sleep(timings.follow_keepalive * 3);
@@ -2868,8 +2827,7 @@ mod tests {
         assert!(!stopped.live);
 
         let (end, streamed, offsets) = follower.join().unwrap();
-        assert!(!end.live, "the stream ends once the session exits");
-        assert!(!end.stopped_by_client);
+
         assert_eq!(offsets.first().copied(), Some(resume_from));
         for pair in offsets.windows(2) {
             assert!(pair[0] < pair[1], "offsets are strictly increasing");
@@ -2883,7 +2841,7 @@ mod tests {
             !text.contains("FOLLOW_BEF"),
             "bytes before the checkpoint are never replayed: {text:?}"
         );
-        assert!(end.next_offset >= resume_from + streamed.len() as u64);
+        assert!(end >= resume_from + streamed.len() as u64);
         server.stop().unwrap();
     }
 
@@ -3216,37 +3174,21 @@ mod tests {
         (created.manifest.session, created.manifest.generation)
     }
 
-    fn read_until_marker(
-        client: &mut HostClient,
-        session: &SessionId,
-        generation: SessionGeneration,
-        offset: &mut u64,
-        marker: &str,
-        budget: Duration,
-    ) -> String {
+    fn read_until_marker(output: &mut TerminalOutput, marker: &str, budget: Duration) -> String {
         let mut collected = Vec::new();
         let deadline = Instant::now() + budget;
         while Instant::now() < deadline {
-            *offset = client
-                .output(
-                    session,
-                    Some(generation),
-                    *offset,
-                    false,
-                    |_, bytes| {
-                        collected.extend_from_slice(bytes);
-                        true
-                    },
-                    || true,
-                )
-                .unwrap()
-                .next_offset;
+            let Some(bytes) = output.read(Duration::from_millis(100)).unwrap() else {
+                break;
+            };
+            collected.extend_from_slice(&bytes);
             if visible_text(&String::from_utf8_lossy(&collected)).contains(marker) {
                 break;
             }
-            std::thread::sleep(Duration::from_millis(30));
         }
-        String::from_utf8_lossy(&collected).into_owned()
+        let text = String::from_utf8_lossy(&collected).into_owned();
+        assert!(visible_text(&text).contains(marker), "missing {marker}");
+        text
     }
 
     fn wait_ended(host: &SessionHost, session: &SessionId, budget: Duration) -> SessionSummary {
@@ -3265,37 +3207,23 @@ mod tests {
     }
 
     fn spawn_follower(
-        mut client: HostClient,
-        session: SessionId,
-        generation: SessionGeneration,
-        from: u64,
+        output: TerminalOutput,
         pause_first_frame: Option<Duration>,
-        attached: Option<mpsc::Sender<()>>,
-    ) -> JoinHandle<Result<(OutputEnd, String), HostClientError>> {
+    ) -> JoinHandle<Result<String, StreamOpenError>> {
         std::thread::spawn(move || {
             let mut streamed = Vec::new();
             let mut paused = pause_first_frame;
-            let mut attached = attached;
-            let end = client.output(
-                &session,
-                Some(generation),
-                from,
-                true,
-                |_, bytes| {
+            output.follow(
+                |bytes| {
                     if let Some(pause) = paused.take() {
                         std::thread::sleep(pause);
                     }
                     streamed.extend_from_slice(bytes);
                     true
                 },
-                || {
-                    if let Some(attached) = attached.take() {
-                        let _ = attached.send(());
-                    }
-                    true
-                },
+                || true,
             )?;
-            Ok((end, String::from_utf8_lossy(&streamed).into_owned()))
+            Ok(String::from_utf8_lossy(&streamed).into_owned())
         })
     }
 
@@ -3303,9 +3231,12 @@ mod tests {
     fn an_output_flood_reaches_every_follower_and_a_paused_follower_never_stalls_control() {
         let (_home, _host, server) = start();
         let hello = ClientHello::local("paneflow-host-test");
-        let mut control = HostClient::connect_legacy_line(server.endpoint(), &hello).unwrap();
+        let mut control = HostClient::connect(server.endpoint(), &hello).unwrap();
         let (session, generation) = create_shell(&mut control);
-        let mut offset = 0;
+        let mut output = control
+            .terminal(server.endpoint(), &session)
+            .unwrap()
+            .into_output();
         control
             .input(
                 &session,
@@ -3313,30 +3244,16 @@ mod tests {
                 &shell_line("echo READY-MARK", "echo READY-MARK"),
             )
             .unwrap();
-        read_until_marker(
-            &mut control,
-            &session,
-            generation,
-            &mut offset,
-            "READY-MARK",
-            Duration::from_secs(15),
-        );
-        let from = control
-            .attach(&session, Some(generation))
-            .unwrap()
-            .checkpoint
-            .offset;
-
+        read_until_marker(&mut output, "READY-MARK", Duration::from_secs(15));
         let followers: Vec<_> = [None, None, Some(Duration::from_millis(1500))]
             .into_iter()
             .map(|pause| {
                 spawn_follower(
-                    HostClient::connect_legacy_line(server.endpoint(), &hello).unwrap(),
-                    session.clone(),
-                    generation,
-                    from,
+                    control
+                        .terminal(server.endpoint(), &session)
+                        .unwrap()
+                        .into_output(),
                     pause,
-                    None,
                 )
             })
             .collect();
@@ -3370,30 +3287,21 @@ mod tests {
                 &shell_line("echo FLOOD-END", "echo FLOOD-END"),
             )
             .expect("the control path accepts input after the flood");
-        read_until_marker(
-            &mut control,
-            &session,
-            generation,
-            &mut offset,
-            "FLOOD-END",
-            Duration::from_secs(30),
-        );
+        read_until_marker(&mut output, "FLOOD-END", Duration::from_secs(30));
         let stopped = control.stop(&session, Some(generation)).unwrap();
         assert!(!stopped.live);
 
         for (index, follower) in followers.into_iter().enumerate() {
             match follower.join().unwrap() {
-                Ok((end, text)) => {
-                    assert!(!end.live, "follower {index} sees the end of the stream");
+                Ok(text) => {
                     let visible = visible_text(&text);
                     assert!(
                         visible.contains("FLOOD-LINE-2000") && visible.contains("FLOOD-END"),
                         "follower {index} received the whole flood"
                     );
                 }
-                Err(error) => assert_eq!(
-                    error.code(),
-                    Some(ERR_OUTPUT_EVICTED),
+                Err(error) => assert!(
+                    error.reconnect_required(),
                     "follower {index} is told explicitly when the tail was evicted: {error}"
                 ),
             }
@@ -3409,7 +3317,7 @@ mod tests {
         });
         let hello = ClientHello::local("paneflow-host-test");
         let mut control = HostClient::connect(server.endpoint(), &hello).unwrap();
-        let follower_client = HostClient::connect_legacy_line(server.endpoint(), &hello).unwrap();
+
         #[cfg(windows)]
         let (shell, args) = ("cmd.exe", vec!["/Q", "/D", "/C", "pause >nul"]);
         #[cfg(unix)]
@@ -3440,18 +3348,13 @@ mod tests {
             .unwrap();
         let session = created.manifest.session.clone();
         let generation = created.manifest.generation;
-        let (attached, follower_attached) = mpsc::channel();
         let follower = spawn_follower(
-            follower_client,
-            session.clone(),
-            generation,
-            0,
+            control
+                .terminal(server.endpoint(), &session)
+                .unwrap()
+                .into_output(),
             None,
-            Some(attached),
         );
-        follower_attached
-            .recv_timeout(Duration::from_secs(15))
-            .expect("the follower streams from offset 0 while the child still waits for its line");
         #[cfg(unix)]
         assert!(
             wait_until(Duration::from_secs(15), || echo_off.exists()),
@@ -3467,9 +3370,7 @@ mod tests {
             summary.manifest.lifecycle,
             SessionLifecycle::Exited { code: 0, .. }
         ));
-        let (end, text) = follower.join().unwrap().unwrap();
-        assert!(!end.live);
-        assert!(!end.stopped_by_client);
+        let text = follower.join().unwrap().unwrap();
         assert!(
             visible_text(&text).trim().is_empty(),
             "nothing was fabricated for a silent exit: {text:?}"
@@ -3496,9 +3397,12 @@ mod tests {
     fn a_natural_exit_keeps_a_cold_record_releases_the_runtime_and_removal_drops_the_text() {
         let (home, host, server) = start();
         let hello = ClientHello::local("paneflow-host-test");
-        let mut control = HostClient::connect_legacy_line(server.endpoint(), &hello).unwrap();
+        let mut control = HostClient::connect(server.endpoint(), &hello).unwrap();
         let (session, generation) = create_shell(&mut control);
-        let mut offset = 0;
+        let mut output = control
+            .terminal(server.endpoint(), &session)
+            .unwrap()
+            .into_output();
         control
             .input(
                 &session,
@@ -3506,14 +3410,7 @@ mod tests {
                 &shell_line("echo NATURAL_MA^RKER", "echo NATURAL_MA''RKER"),
             )
             .unwrap();
-        read_until_marker(
-            &mut control,
-            &session,
-            generation,
-            &mut offset,
-            "NATURAL_MARKER",
-            Duration::from_secs(15),
-        );
+        read_until_marker(&mut output, "NATURAL_MARKER", Duration::from_secs(15));
         control
             .input(&session, generation, &shell_line("exit", "exit"))
             .unwrap();
@@ -3561,26 +3458,17 @@ mod tests {
                 .contains("NATURAL_MARKER"),
             "the retained text is the final screen: {final_text}"
         );
-        let refused = control.attach(&session, Some(generation));
-        assert!(
-            refused.is_err(),
+        let refused = control.terminal(server.endpoint(), &session);
+        assert_eq!(
+            refused.err().and_then(|error| error.code()),
+            Some(crate::worker_lane::ERR_NOT_FOUND),
             "opening an ended record never attaches or launches"
         );
-        let ended = control
-            .output(
-                &session,
-                Some(generation),
-                final_output.offset,
-                true,
-                |_, _| true,
-                || true,
-            )
-            .unwrap();
-        assert!(
-            !ended.live,
-            "a follower of a completed record ends immediately"
-        );
-
+        assert!(wait_until(Duration::from_secs(15), || output
+            .read(Duration::from_millis(100))
+            .unwrap()
+            .is_none()));
+        assert!(!control.text(&session).unwrap().live);
         control.remove(&session).unwrap();
         assert!(!cold.exists(), "removal releases the cold text");
         assert!(matches!(
@@ -3594,10 +3482,13 @@ mod tests {
     fn a_stop_racing_a_natural_exit_settles_on_a_single_confirmed_exit() {
         let (_home, host, server) = start();
         let hello = ClientHello::local("paneflow-host-test");
-        let mut control = HostClient::connect_legacy_line(server.endpoint(), &hello).unwrap();
+        let mut control = HostClient::connect(server.endpoint(), &hello).unwrap();
         let mut stopper = HostClient::connect(server.endpoint(), &hello).unwrap();
         let (session, generation) = create_shell(&mut control);
-        let mut offset = 0;
+        let mut output = control
+            .terminal(server.endpoint(), &session)
+            .unwrap()
+            .into_output();
         control
             .input(
                 &session,
@@ -3605,14 +3496,7 @@ mod tests {
                 &shell_line("echo RACE-READY", "echo RACE-READY"),
             )
             .unwrap();
-        read_until_marker(
-            &mut control,
-            &session,
-            generation,
-            &mut offset,
-            "RACE-READY",
-            Duration::from_secs(15),
-        );
+        read_until_marker(&mut output, "RACE-READY", Duration::from_secs(15));
         control
             .input(&session, generation, &shell_line("exit", "exit"))
             .unwrap();
@@ -3651,9 +3535,12 @@ mod tests {
             ..crate::HostTimings::DEFAULT
         });
         let hello = ClientHello::local("paneflow-host-test");
-        let mut control = HostClient::connect_legacy_line(server.endpoint(), &hello).unwrap();
+        let mut control = HostClient::connect(server.endpoint(), &hello).unwrap();
         let (session, generation) = create_shell(&mut control);
-        let mut offset = 0;
+        let mut output = control
+            .terminal(server.endpoint(), &session)
+            .unwrap()
+            .into_output();
         control
             .input(
                 &session,
@@ -3661,14 +3548,7 @@ mod tests {
                 &shell_line("echo HOLD-READY", "echo HOLD-READY"),
             )
             .unwrap();
-        read_until_marker(
-            &mut control,
-            &session,
-            generation,
-            &mut offset,
-            "HOLD-READY",
-            Duration::from_secs(15),
-        );
+        read_until_marker(&mut output, "HOLD-READY", Duration::from_secs(15));
         control
             .input(
                 &session,
@@ -3730,9 +3610,12 @@ mod tests {
     fn a_lost_data_directory_reports_unavailable_text_without_blocking_retirement() {
         let (home, host, server) = start();
         let hello = ClientHello::local("paneflow-host-test");
-        let mut control = HostClient::connect_legacy_line(server.endpoint(), &hello).unwrap();
+        let mut control = HostClient::connect(server.endpoint(), &hello).unwrap();
         let (session, generation) = create_shell(&mut control);
-        let mut offset = 0;
+        let mut output = control
+            .terminal(server.endpoint(), &session)
+            .unwrap()
+            .into_output();
         control
             .input(
                 &session,
@@ -3740,14 +3623,7 @@ mod tests {
                 &shell_line("echo LOST-DIR", "echo LOST-DIR"),
             )
             .unwrap();
-        read_until_marker(
-            &mut control,
-            &session,
-            generation,
-            &mut offset,
-            "LOST-DIR",
-            Duration::from_secs(15),
-        );
+        read_until_marker(&mut output, "LOST-DIR", Duration::from_secs(15));
         let data_dir = paneflow_home::host_session_data_dir_in(home.path(), session.as_str());
         std::fs::remove_dir_all(&data_dir).unwrap();
         control
@@ -3786,11 +3662,14 @@ mod tests {
     fn records_past_their_retention_release_their_cold_text_under_an_injected_clock() {
         let (home, host, server) = start();
         let hello = ClientHello::local("paneflow-host-test");
-        let mut control = HostClient::connect_legacy_line(server.endpoint(), &hello).unwrap();
+        let mut control = HostClient::connect(server.endpoint(), &hello).unwrap();
         let mut sessions = Vec::new();
         for index in 0..3 {
             let (session, generation) = create_shell(&mut control);
-            let mut offset = 0;
+            let mut output = control
+                .terminal(server.endpoint(), &session)
+                .unwrap()
+                .into_output();
             let marker = format!("CHURN-{index}");
             control
                 .input(
@@ -3799,14 +3678,7 @@ mod tests {
                     &shell_line(&format!("echo {marker}"), &format!("echo {marker}")),
                 )
                 .unwrap();
-            read_until_marker(
-                &mut control,
-                &session,
-                generation,
-                &mut offset,
-                &marker,
-                Duration::from_secs(15),
-            );
+            read_until_marker(&mut output, &marker, Duration::from_secs(15));
             control
                 .input(&session, generation, &shell_line("exit", "exit"))
                 .unwrap();
@@ -3855,9 +3727,12 @@ mod tests {
     ) {
         let (_home, host, server) = start_with(timings);
         let hello = ClientHello::local("paneflow-host-test");
-        let mut control = HostClient::connect_legacy_line(server.endpoint(), &hello).unwrap();
+        let mut control = HostClient::connect(server.endpoint(), &hello).unwrap();
         let (session, generation) = create_shell(&mut control);
-        let mut offset = 0;
+        let mut output = control
+            .terminal(server.endpoint(), &session)
+            .unwrap()
+            .into_output();
         control
             .input(
                 &session,
@@ -3865,25 +3740,12 @@ mod tests {
                 &shell_line("echo IDLE-READY", "echo IDLE-READY"),
             )
             .unwrap();
-        read_until_marker(
-            &mut control,
-            &session,
-            generation,
-            &mut offset,
-            "IDLE-READY",
-            Duration::from_secs(15),
-        );
-        let from = control
-            .attach(&session, Some(generation))
-            .unwrap()
-            .checkpoint
-            .offset;
+        read_until_marker(&mut output, "IDLE-READY", Duration::from_secs(15));
         let follower = spawn_follower(
-            HostClient::connect_legacy_line(server.endpoint(), &hello).unwrap(),
-            session.clone(),
-            generation,
-            from,
-            None,
+            control
+                .terminal(server.endpoint(), &session)
+                .unwrap()
+                .into_output(),
             None,
         );
         std::thread::sleep(idle);
@@ -3894,14 +3756,7 @@ mod tests {
                 &shell_line("echo IDLE_RES^ULT", "echo IDLE_RES''ULT"),
             )
             .unwrap();
-        let text = read_until_marker(
-            &mut control,
-            &session,
-            generation,
-            &mut offset,
-            "IDLE_RESULT",
-            Duration::from_secs(15),
-        );
+        let text = read_until_marker(&mut output, "IDLE_RESULT", Duration::from_secs(15));
         assert_eq!(
             visible_text(&text).matches("IDLE_RESULT").count(),
             1,
@@ -3909,11 +3764,7 @@ mod tests {
         );
         let stopped = control.stop(&session, Some(generation)).unwrap();
         assert!(!stopped.live);
-        let (end, streamed) = follower.join().unwrap().unwrap();
-        assert!(
-            !end.live,
-            "the follower outlives the idle period on keepalives"
-        );
+        let streamed = follower.join().unwrap().unwrap();
         assert_eq!(
             visible_text(&streamed).matches("IDLE_RESULT").count(),
             1,
@@ -3927,9 +3778,12 @@ mod tests {
     fn repeated_disconnects_deliver_each_input_once_and_release_every_connection_thread() {
         let (_home, host, server) = start();
         let hello = ClientHello::local("paneflow-host-test");
-        let mut control = HostClient::connect_legacy_line(server.endpoint(), &hello).unwrap();
+        let mut control = HostClient::connect(server.endpoint(), &hello).unwrap();
         let (session, generation) = create_shell(&mut control);
-        let mut offset = 0;
+        let mut output = control
+            .terminal(server.endpoint(), &session)
+            .unwrap()
+            .into_output();
         control
             .input(
                 &session,
@@ -3937,14 +3791,7 @@ mod tests {
                 &shell_line("echo RECONNECT-READY", "echo RECONNECT-READY"),
             )
             .unwrap();
-        read_until_marker(
-            &mut control,
-            &session,
-            generation,
-            &mut offset,
-            "RECONNECT-READY",
-            Duration::from_secs(15),
-        );
+        read_until_marker(&mut output, "RECONNECT-READY", Duration::from_secs(15));
         let baseline = server.active_connections();
         let rounds = 12;
         for round in 0..rounds {
@@ -3961,10 +3808,7 @@ mod tests {
             drop(peer);
         }
         let text = read_until_marker(
-            &mut control,
-            &session,
-            generation,
-            &mut offset,
+            &mut output,
             &format!("RC-{}-MARK", rounds - 1),
             Duration::from_secs(30),
         );
@@ -3992,9 +3836,12 @@ mod tests {
     fn a_connection_lost_before_the_input_ack_reports_unknown_delivery_without_a_resend() {
         let (_home, host, server) = start();
         let hello = ClientHello::local("paneflow-host-test");
-        let mut control = HostClient::connect_legacy_line(server.endpoint(), &hello).unwrap();
+        let mut control = HostClient::connect(server.endpoint(), &hello).unwrap();
         let (session, generation) = create_shell(&mut control);
-        let mut offset = 0;
+        let mut output = control
+            .terminal(server.endpoint(), &session)
+            .unwrap()
+            .into_output();
         control
             .input(
                 &session,
@@ -4002,15 +3849,8 @@ mod tests {
                 &shell_line("echo PASTE-READY", "echo PASTE-READY"),
             )
             .unwrap();
-        read_until_marker(
-            &mut control,
-            &session,
-            generation,
-            &mut offset,
-            "PASTE-READY",
-            Duration::from_secs(15),
-        );
-        let mut pasting = HostClient::connect_legacy_line(server.endpoint(), &hello).unwrap();
+        read_until_marker(&mut output, "PASTE-READY", Duration::from_secs(15));
+        let mut pasting = HostClient::connect(server.endpoint(), &hello).unwrap();
         let paste = shell_line("echo PASTE-DELIV^ERED", "echo PASTE-DELIV''ERED");
         *DROP_CONNECTION_AFTER_INPUT.lock().unwrap() = Some(session.to_string());
         let error = pasting
@@ -4024,14 +3864,7 @@ mod tests {
             DROP_CONNECTION_AFTER_INPUT.lock().unwrap().is_none(),
             "the fault fired exactly once"
         );
-        let text = read_until_marker(
-            &mut control,
-            &session,
-            generation,
-            &mut offset,
-            "PASTE-DELIVERED",
-            Duration::from_secs(15),
-        );
+        let text = read_until_marker(&mut output, "PASTE-DELIVERED", Duration::from_secs(15));
         assert_eq!(
             visible_text(&text).matches("PASTE-DELIVERED").count(),
             1,
@@ -4584,7 +4417,7 @@ mod tests {
     fn a_program_querying_the_background_receives_the_theme_background() {
         let (_home, host, server) = start();
         let hello = ClientHello::local("paneflow-host-test");
-        let mut client = HostClient::connect_legacy_line(server.endpoint(), &hello).unwrap();
+        let mut client = HostClient::connect(server.endpoint(), &hello).unwrap();
         let mut create = shell_create_params();
         create["appearance"] = light_appearance(256);
         let created = client.call("session.create", create).unwrap();
@@ -4592,6 +4425,10 @@ mod tests {
         let generation: SessionGeneration =
             serde_json::from_value(created["generation"].clone()).unwrap();
 
+        let mut output = client
+            .terminal(server.endpoint(), &session)
+            .unwrap()
+            .into_output();
         client
             .input(
                 &session,
@@ -4601,22 +4438,8 @@ mod tests {
             .unwrap();
         let deadline = Instant::now() + Duration::from_secs(15);
         let mut collected = Vec::new();
-        let mut offset = 0;
         while Instant::now() < deadline {
-            offset = client
-                .output(
-                    &session,
-                    Some(generation),
-                    offset,
-                    false,
-                    |_, bytes| {
-                        collected.extend_from_slice(bytes);
-                        true
-                    },
-                    || true,
-                )
-                .unwrap()
-                .next_offset;
+            collected.extend(output.read(Duration::from_millis(100)).unwrap().unwrap());
             let text = String::from_utf8_lossy(&collected);
             if text.contains("rgb:fafa/fbfb/fcfc") && text.contains("[?997;2n") {
                 break;
@@ -5108,6 +4931,30 @@ mod tests {
             pid,
             started_at: Some(1),
         };
+        use paneflow_wire::link::{Link, LinkEvent, LinkHello};
+        let (watcher, events) = Link::open_with_channel(
+            server.endpoint(),
+            LinkHello::new("app", "approval-observer", env!("CARGO_PKG_VERSION")),
+        )
+        .unwrap();
+        let initial = watcher.follow(METHOD_APPROVAL_FOLLOW, json!({})).unwrap();
+        assert_eq!(initial["pending"], json!([]));
+        let next_pending = || {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                if let LinkEvent::Event {
+                    event_type,
+                    mut payload,
+                } = events
+                    .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                    .unwrap()
+                    && event_type == METHOD_APPROVAL_FOLLOW
+                    && payload["type"] == "approvals"
+                {
+                    break payload["pending"].take();
+                }
+            }
+        };
         let (source, target) = (occurrence(10), occurrence(20));
         let now = Instant::now();
         let Admission::Pending { id } =
@@ -5117,25 +4964,24 @@ mod tests {
             panic!("a first write asks the human");
         };
 
-        let mut control = HostClient::connect_legacy_line(
-            server.endpoint(),
-            &ClientHello::control("hostile-agent"),
-        )
-        .unwrap();
-        let allow = json!({"id": id, "decision": "allow"});
-        for method in [METHOD_APPROVAL_DECIDE, METHOD_APPROVAL_FOLLOW] {
-            let refused = control.call(method, allow.clone()).unwrap_err();
-            assert_eq!(refused.code(), Some(ERR_ENGINE_REQUIRED), "{method}");
-        }
         let mut control =
             HostClient::connect(server.endpoint(), &ClientHello::control("hostile-agent")).unwrap();
-        assert_eq!(
-            control
-                .call(METHOD_APPROVAL_DECIDE, allow.clone())
-                .unwrap_err()
-                .code(),
-            Some(paneflow_api::principal::ERR_PRINCIPAL_REFUSED)
-        );
+        assert_eq!(next_pending()[0]["id"], id);
+        let allow = json!({"id": id, "decision": "allow"});
+        for (method, params) in [
+            (METHOD_APPROVAL_DECIDE, allow.clone()),
+            (
+                "client.follow",
+                json!({"method": METHOD_APPROVAL_FOLLOW, "params": {}}),
+            ),
+        ] {
+            let refused = control.call(method, params).unwrap_err();
+            assert_eq!(
+                refused.code(),
+                Some(paneflow_api::principal::ERR_PRINCIPAL_REFUSED),
+                "{method}"
+            );
+        }
         for method in crate::control::CONTROL_METHODS
             .iter()
             .chain(crate::control::CONTROLLER_ONLY_METHODS)
@@ -5158,6 +5004,8 @@ mod tests {
             HostClient::connect(server.endpoint(), &ClientHello::local("paneflow-desktop"))
                 .unwrap();
         window.call(METHOD_APPROVAL_DECIDE, allow).unwrap();
+        assert_eq!(next_pending(), json!([]));
+        watcher.close();
         assert_eq!(
             host.write_approvals()
                 .admit(&source, &target, "conductor", "worker", now),
@@ -5269,7 +5117,12 @@ mod tests {
         let mut window =
             HostClient::connect(server.endpoint(), &ClientHello::local("paneflow-desktop"))
                 .unwrap();
-        let shown = window.call(METHOD_APPROVAL_FOLLOW, json!({})).unwrap();
+        let shown = window
+            .call(
+                "client.follow",
+                json!({"method": METHOD_APPROVAL_FOLLOW, "params": {}}),
+            )
+            .unwrap();
         let request = &shown["pending"][0];
         assert_eq!(request["source_session"], json!(source));
         assert_eq!(request["target_session"], json!(target));

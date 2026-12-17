@@ -483,13 +483,92 @@ pub fn open_terminal(
     timeout: Duration,
 ) -> Result<TerminalStream, StreamOpenError> {
     let ticket = ticket(endpoint, client, session, timeout)?;
-    let mut stream = DataStream::hello(endpoint, TERMINAL_SUBPROTOCOL, ticket, timeout)?;
-    let (snapshot, pending) = read_snapshot(&mut stream, timeout)?;
-    Ok(TerminalStream {
-        stream,
-        snapshot,
-        pending,
-    })
+    let stream = DataStream::hello(endpoint, TERMINAL_SUBPROTOCOL, ticket, timeout)?;
+    TerminalStream::read(stream, timeout)
+}
+
+impl std::error::Error for StreamOpenError {}
+
+impl TerminalStream {
+    pub(crate) fn read(mut stream: DataStream, timeout: Duration) -> Result<Self, StreamOpenError> {
+        let (snapshot, pending) = read_snapshot(&mut stream, timeout)?;
+        Ok(Self {
+            stream,
+            snapshot,
+            pending,
+        })
+    }
+
+    pub fn into_output(self) -> TerminalOutput {
+        TerminalOutput {
+            scanner: InbandScanner::new(self.stream.nonce()),
+            stream: self.stream,
+            pending: self.pending,
+            exited: false,
+        }
+    }
+}
+
+pub struct TerminalOutput {
+    stream: DataStream,
+    scanner: InbandScanner,
+    pending: Vec<u8>,
+    exited: bool,
+}
+
+impl TerminalOutput {
+    pub fn received(&self) -> u64 {
+        self.stream.received() - self.pending.len() as u64
+    }
+
+    pub fn read(&mut self, wait: Duration) -> Result<Option<Vec<u8>>, StreamOpenError> {
+        if self.exited {
+            return Ok(None);
+        }
+        let bytes = if self.pending.is_empty() {
+            match self.stream.read(wait) {
+                StreamRead::Bytes(bytes) => bytes,
+                StreamRead::Idle => return Ok(Some(Vec::new())),
+                StreamRead::Closed(reason) => return Err(StreamOpenError::Closed(reason)),
+                StreamRead::Dropped => return Err(StreamOpenError::Closed(None)),
+            }
+        } else {
+            std::mem::take(&mut self.pending)
+        };
+        let mut output = Vec::new();
+        for piece in self.scanner.feed(&bytes) {
+            match piece {
+                Piece::Bytes(bytes) if output.is_empty() => output = bytes,
+                Piece::Bytes(bytes) => output.extend(bytes),
+                Piece::Message(message) => {
+                    self.exited |=
+                        matches!(parse_message(&message), StreamMessage::ChildExited { .. });
+                }
+            }
+        }
+        Ok(Some(output))
+    }
+
+    pub fn follow(
+        mut self,
+        mut consume: impl FnMut(&[u8]) -> bool,
+        mut active: impl FnMut() -> bool,
+    ) -> Result<(), StreamOpenError> {
+        while active() {
+            let Some(bytes) = self.read(Duration::from_millis(250))? else {
+                break;
+            };
+            if !bytes.is_empty() && !consume(&bytes) {
+                break;
+            }
+        }
+        self.close();
+        Ok(())
+    }
+
+    pub fn close(self) {
+        self.stream.close(CLOSE_STREAM_ENDED);
+    }
 }
 
 pub fn resume_terminal(
