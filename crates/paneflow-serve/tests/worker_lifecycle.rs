@@ -28,18 +28,25 @@ fn shell_params() -> Value {
     })
 }
 
+#[cfg(windows)]
+const STATUS_REPORTER: &str = concat!(
+    "powershell -NoProfile -Command \"while ($line = [Console]::ReadLine()) { ",
+    "if ($line.StartsWith('echo ')) { [Console]::WriteLine($line.Substring(5)) } ",
+    "elseif ($line.StartsWith('delay ')) { Start-Sleep 2; ",
+    "[Console]::WriteLine($line.Substring(6).Replace(' ', '-')) } ",
+    "else { [Console]::Write([char]27 + ']7501;state=' + $line + [char]7) } }\"\r\n"
+);
+
 fn delayed_marker_command(marker: &str) -> String {
     #[cfg(windows)]
-    return format!("ping -n 3 127.0.0.1 >NUL && echo {marker}\r\n");
+    return format!("delay {}\r\n", marker.replace('-', " "));
     #[cfg(unix)]
     return format!("sleep 1 && echo {marker}\n");
 }
 
 fn declare_command(state: &str) -> String {
     #[cfg(windows)]
-    return format!(
-        "start /b powershell -NoProfile -Command \"[Console]::Write([char]27 + ']7501;state={state}' + [char]7); Start-Sleep 120\"\r\n"
-    );
+    return format!("{state}\r\n");
     #[cfg(unix)]
     return format!("printf '\\033]7501;state={state}\\007'\n");
 }
@@ -307,6 +314,10 @@ fn the_worker_owns_the_home_reduces_for_controllers_and_rebuilds_after_a_restart
     assert!(projected["notify"].is_null(), "{projected}");
     assert_eq!(projected["runtime_id"], "com.anthropic.claude-code");
 
+    #[cfg(windows)]
+    owner
+        .input(&session, generation, STATUS_REPORTER.as_bytes())
+        .expect("the status reporter starts in the PTY");
     owner
         .input(&session, generation, declare_command("working").as_bytes())
         .expect("the declaration reaches the core-owned PTY");
@@ -589,21 +600,26 @@ fn start_status_reporting_agy(dir: &std::path::Path) -> String {
     std::fs::copy(
         std::path::Path::new(&system_root)
             .join("System32")
-            .join("PING.EXE"),
+            .join("cmd.exe"),
         &agy,
     )
     .unwrap();
+    let script = dir.join("agy-status.cmd");
+    std::fs::write(
+        &script,
+        "@echo off\r\n:read\r\nset /p state=\r\necho \x1b]7501;state=%state%\x1b\\\r\ngoto read\r\n",
+    )
+    .unwrap();
     format!(
-        "start /b \"\" \"{}\" -n 120 127.0.0.1 >NUL\r\n",
-        agy.display()
+        "\"{}\" /D /Q /C \"{}\"\r\n",
+        agy.display(),
+        script.display()
     )
 }
 
 #[cfg(windows)]
 fn agy_reports(state: &str) -> String {
-    format!(
-        "start /b powershell -NoProfile -Command \"[Console]::Write([char]27 + ']7501;state={state}' + [char]27 + [char]92); Start-Sleep 120\"\r\n"
-    )
+    format!("{state}\r\n")
 }
 
 #[test]
@@ -678,6 +694,7 @@ fn an_agy_process_drives_the_antigravity_row_from_its_osc_7501_reports() {
         .input(&session, generation, agy_reports("done").as_bytes())
         .expect("the done report reaches the PTY");
     let finished = next_projected_status(&mut follower, &session, "idle");
+    assert_eq!(finished["outcome"], "completed", "{finished}");
     assert_eq!(finished["notify"]["kind"], "finished", "{finished}");
     assert_eq!(finished["notify"]["runtime_label"], "Antigravity");
 

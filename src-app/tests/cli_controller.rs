@@ -104,9 +104,22 @@ impl Drop for Follower {
 
 fn shell_params() -> Value {
     #[cfg(windows)]
-    let (shell, args) = ("cmd.exe", vec!["/Q", "/D"]);
+    let (shell, args) = (
+        "powershell.exe",
+        [
+            "-NoProfile",
+            "-Command",
+            "while ($state = [Console]::ReadLine()) { [Console]::Write([char]27 + ']7501;state=' + $state + [char]7) }",
+        ],
+    );
     #[cfg(unix)]
-    let (shell, args) = ("/bin/sh", vec!["-s"]);
+    let (shell, args) = (
+        "/bin/sh",
+        [
+            "-c",
+            r#"while read -r state; do printf '\033]7501;state=%s\007' "$state"; done"#,
+        ],
+    );
     json!({
         "shell": shell,
         "args": args,
@@ -116,13 +129,44 @@ fn shell_params() -> Value {
     })
 }
 
-fn declare_command(state: &str) -> String {
-    #[cfg(windows)]
-    return format!(
-        "start /b powershell -NoProfile -Command \"[Console]::Write([char]27 + ']7501;state={state}' + [char]7); Start-Sleep 120\"\r\n"
-    );
-    #[cfg(unix)]
-    return format!("printf '\\033]7501;state={state}\\007'\n");
+#[test]
+fn server_stop_reports_an_unreadable_layout_and_preserves_it() {
+    const CHILD_HOME: &str = "PANEFLOW_TEST_REFUSED_STOP_HOME";
+    let hello = ClientHello::local("cli-controller-test");
+    if let Some(home) = std::env::var_os(CHILD_HOME) {
+        let home = std::path::Path::new(&home);
+        std::fs::create_dir(home).unwrap();
+        std::fs::write(home.join("session.json"), "{}").unwrap();
+        let server = ServerProcess::start(home);
+        let failure =
+            std::panic::catch_unwind(|| server.stop()).expect_err("the public stop must fail");
+        let message = failure.downcast_ref::<String>().unwrap();
+        assert!(
+            message.contains("cannot replace the unreadable layout"),
+            "{message}"
+        );
+        HostClient::connect(&paneflow_home::host_endpoint_path(home), &hello)
+            .expect("the server still answers after refusing shutdown");
+        return;
+    }
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("server");
+    let status = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "server_stop_reports_an_unreadable_layout_and_preserves_it",
+        ])
+        .env(CHILD_HOME, &home)
+        .status()
+        .unwrap();
+    assert!(status.success(), "{status}");
+    let endpoint = paneflow_home::host_endpoint_path(&home);
+    let deadline = Instant::now() + RESTART_WAIT;
+    while !HostClient::connect(&endpoint, &hello).is_err_and(|error| error.is_endpoint_absent()) {
+        assert!(Instant::now() < deadline, "the server outlived its test");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(std::fs::read(home.join("session.json")).unwrap(), b"{}");
 }
 
 #[test]
@@ -130,12 +174,16 @@ fn the_cli_renders_the_same_session_projection_as_the_app_and_survives_a_server_
     let home = tempfile::tempdir().expect("a temporary home");
     for (name, contents) in [
         ("paneflow.json", "{}"),
-        ("session.json", "{}"),
         ("window-state.json", "{}"),
         ("telemetry_id", "7f03d6ba-1249-4a78-92dc-96f77e8d10a2"),
     ] {
         std::fs::write(home.path().join(name), contents).expect("isolated Controller state");
     }
+    paneflow_config::session_file::write_session_file(
+        &home.path().join("session.json"),
+        &paneflow_serve::layout_authority::export_for_file(&paneflow_layout::Model::default()),
+    )
+    .expect("a valid empty layout");
     let server = ServerProcess::start(home.path());
     let core_endpoint = paneflow_home::host_endpoint_path(home.path());
 
@@ -194,7 +242,7 @@ fn the_cli_renders_the_same_session_projection_as_the_app_and_survives_a_server_
     );
 
     owner
-        .input(&session, generation, declare_command("working").as_bytes())
+        .input(&session, generation, b"working\r")
         .expect("the declaration reaches the core-owned PTY");
     let busy = follower.next_event_with_status("busy", LINE_WAIT);
     assert_eq!(busy["session"], session.to_string());
@@ -217,7 +265,7 @@ fn the_cli_renders_the_same_session_projection_as_the_app_and_survives_a_server_
         )
         .expect("the core accepts the stop hook");
     owner
-        .input(&session, generation, declare_command("done").as_bytes())
+        .input(&session, generation, b"done\r")
         .expect("the completion reaches the core-owned PTY");
     let settled = follower.next_event_with_status("idle", LINE_WAIT);
     assert_eq!(settled["notify"]["kind"], "finished");
