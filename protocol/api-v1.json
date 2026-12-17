@@ -4660,6 +4660,261 @@
       "audience": "anyone",
       "examples": [
         {
+          "params": {},
+          "result": {
+            "hash": "v1",
+            "hosts": [
+              {
+                "endpoints": [
+                  "ssh://studio"
+                ],
+                "id": "host:1",
+                "label": "studio"
+              }
+            ]
+          }
+        }
+      ],
+      "fallback": null,
+      "gate": "none",
+      "gate_note": null,
+      "in_capabilities": false,
+      "name": "hosts.list",
+      "ordered": true,
+      "owner": "host",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "NoParams",
+        "type": "object"
+      },
+      "reply": "inline",
+      "result": {
+        "$defs": {
+          "Host": {
+            "properties": {
+              "endpoints": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "id": {
+                "type": "string"
+              },
+              "label": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "label",
+              "endpoints"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "hash": {
+            "type": "string"
+          },
+          "hosts": {
+            "items": {
+              "$ref": "#/$defs/Host"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "hosts",
+          "hash"
+        ],
+        "title": "HostList",
+        "type": "object"
+      },
+      "scope": "none",
+      "scope_note": null,
+      "stream": false,
+      "summary": "List saved servers and their endpoints in connection order."
+    },
+    {
+      "audience": "not_pane",
+      "examples": [
+        {
+          "params": {
+            "host": {
+              "endpoints": [
+                "ssh://studio"
+              ],
+              "id": "host:1",
+              "label": "studio"
+            }
+          },
+          "result": {
+            "hash": "v1",
+            "host": {
+              "endpoints": [
+                "ssh://studio"
+              ],
+              "id": "host:1",
+              "label": "studio"
+            }
+          }
+        }
+      ],
+      "fallback": null,
+      "gate": "none",
+      "gate_note": null,
+      "in_capabilities": false,
+      "name": "hosts.put",
+      "ordered": true,
+      "owner": "host",
+      "params": {
+        "$defs": {
+          "HostInput": {
+            "properties": {
+              "endpoints": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "label": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "label",
+              "endpoints"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "host": {
+            "$ref": "#/$defs/HostInput"
+          }
+        },
+        "required": [
+          "host"
+        ],
+        "title": "PutParams",
+        "type": "object"
+      },
+      "reply": "inline",
+      "result": {
+        "$defs": {
+          "Host": {
+            "properties": {
+              "endpoints": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "id": {
+                "type": "string"
+              },
+              "label": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "label",
+              "endpoints"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "hash": {
+            "type": "string"
+          },
+          "host": {
+            "$ref": "#/$defs/Host"
+          }
+        },
+        "required": [
+          "host",
+          "hash"
+        ],
+        "title": "Stored",
+        "type": "object"
+      },
+      "scope": "none",
+      "scope_note": null,
+      "stream": false,
+      "summary": "Save a remote server or replace it by ID. Labels must be unique ignoring case, with 1 to 64 characters and no surrounding whitespace. Labels cannot contain ://. Supply at least one SSH or WebSocket address."
+    },
+    {
+      "audience": "not_pane",
+      "examples": [
+        {
+          "params": {
+            "id": "host:1"
+          },
+          "result": {
+            "hash": "v2",
+            "removed": true
+          }
+        }
+      ],
+      "fallback": null,
+      "gate": "none",
+      "gate_note": null,
+      "in_capabilities": false,
+      "name": "hosts.remove",
+      "ordered": true,
+      "owner": "host",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "RemoveParams",
+        "type": "object"
+      },
+      "reply": "inline",
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "hash": {
+            "type": "string"
+          },
+          "removed": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "removed",
+          "hash"
+        ],
+        "title": "Removed",
+        "type": "object"
+      },
+      "scope": "none",
+      "scope_note": null,
+      "stream": false,
+      "summary": "Remove a saved server by ID."
+    },
+    {
+      "audience": "anyone",
+      "examples": [
+        {
           "params": {
             "subprotocol": "paneflow.data.terminal.v1",
             "surface_id": 1

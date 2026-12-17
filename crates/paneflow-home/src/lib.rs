@@ -279,6 +279,10 @@ pub fn serve_instance_record_path_in(home: &Path) -> PathBuf {
     serve_dir_in(home).join(SERVE_INSTANCE_FILE_NAME)
 }
 
+pub fn hosts_path_in(home: &Path) -> PathBuf {
+    home.join("hosts.json")
+}
+
 pub fn serve_grants_path_in(home: &Path) -> PathBuf {
     serve_dir_in(home).join(SERVE_GRANTS_FILE_NAME)
 }

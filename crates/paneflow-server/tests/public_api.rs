@@ -82,6 +82,131 @@ fn control(server: &Server) -> Box<Control> {
     }
 }
 
+#[test]
+fn hosts_survive_restart_and_notify_other_clients_only_on_change() {
+    let home = tempfile::tempdir().unwrap();
+    let server = start_server(home.path());
+    let mut observer = control(&server);
+    let mut writer = control(&server);
+    let endpoints = json!(["ssh://dev@lab:22", "ws://[::1]:8000", "wss://studio"]);
+    let added = writer
+        .call(
+            "hosts.put",
+            json!({"host":{"label":"Studio","endpoints":endpoints}}),
+        )
+        .unwrap();
+    let host = &added["payload"]["host"];
+    assert!(host["id"].as_str().unwrap().starts_with("host:"), "{added}");
+    assert_eq!(host["endpoints"], endpoints);
+    let changed = observer.event().unwrap();
+    assert_eq!(
+        changed["payload"],
+        json!({"type":"hosts_changed","payload":{"hash":added["payload"]["hash"]}})
+    );
+    let same = writer.call("hosts.put", json!({"host":host})).unwrap();
+    assert_eq!(same["payload"], added["payload"]);
+    let second = json!({"id":"host:a","label":"A","endpoints":["ssh://a"]});
+    let next = writer.call("hosts.put", json!({"host":second})).unwrap();
+    assert_ne!(next["payload"]["hash"], added["payload"]["hash"]);
+    assert_eq!(
+        observer.event().unwrap()["payload"]["payload"]["hash"],
+        next["payload"]["hash"]
+    );
+    let mut updated = host.clone();
+    updated["label"] = json!("Desktop");
+    let edit = writer.call("hosts.put", json!({"host":updated})).unwrap();
+    assert_eq!(
+        observer.event().unwrap()["payload"]["payload"]["hash"],
+        edit["payload"]["hash"]
+    );
+    drop((writer, observer, server));
+    let server = start_server(home.path());
+    let mut reader = control(&server);
+    let list = reader.call("hosts.list", json!({})).unwrap();
+    assert_eq!(
+        list["payload"],
+        json!({"hosts":[updated,second],"hash":edit["payload"]["hash"]})
+    );
+    let removed = reader
+        .call("hosts.remove", json!({"id":host["id"]}))
+        .unwrap();
+    assert_eq!(removed["payload"]["removed"], true);
+    assert_eq!(
+        reader.event().unwrap()["payload"]["payload"]["hash"],
+        removed["payload"]["hash"]
+    );
+    drop((reader, server));
+    let server = start_server(home.path());
+    assert_eq!(
+        control(&server).call("hosts.list", json!({})).unwrap()["payload"]["hosts"],
+        json!([second])
+    );
+}
+
+#[test]
+fn hosts_reject_invalid_fields_and_name_the_conflicting_host() {
+    let home = tempfile::tempdir().unwrap();
+    let server = start_server(home.path());
+    let mut writer = control(&server);
+    let mut put = |label: &str, endpoints: Value| {
+        writer
+            .call(
+                "hosts.put",
+                json!({"host":{"label":label,"endpoints":endpoints}}),
+            )
+            .unwrap()
+    };
+    for label in ["", " lab", "lab ", "é".repeat(65).as_str()] {
+        let response = put(label, json!(["ssh://lab"]));
+        assert_eq!(response["error"]["code"], "bad_request", "{response}");
+        assert_eq!(response["error"]["data"]["field"], "host.label");
+    }
+    for addresses in [
+        json!([]),
+        json!(["ssh://lab", "unix:///tmp/sock"]),
+        json!(["npipe://lab"]),
+        json!([r"\\.\pipe\lab"]),
+        json!(["ssh://"]),
+        json!(["ws://lab:65536"]),
+    ] {
+        let response = put("lab", addresses);
+        assert_eq!(response["error"]["code"], "bad_request", "{response}");
+        assert_eq!(response["error"]["data"]["field"], "host.endpoints");
+    }
+    let first = put(&"É".repeat(64), json!(["ssh://lab"]));
+    let conflict = put(&"é".repeat(64), json!(["ssh://other"]));
+    assert_eq!(conflict["error"]["code"], "conflict", "{conflict}");
+    assert_eq!(
+        conflict["error"]["data"]["id"],
+        first["payload"]["host"]["id"]
+    );
+    assert_eq!(
+        writer.call("hosts.list", json!({})).unwrap()["payload"]["hosts"],
+        json!([first["payload"]["host"]])
+    );
+}
+
+#[test]
+fn hosts_match_labels_with_unicode_case_folding() {
+    let home = tempfile::tempdir().unwrap();
+    let server = start_server(home.path());
+    let mut writer = control(&server);
+    let mut put = |label: &str| {
+        writer
+            .call(
+                "hosts.put",
+                json!({"host":{"label":label,"endpoints":["ssh://lab"]}}),
+            )
+            .unwrap()
+    };
+    let pairs = [("Σ", "ς"), ("Straße", "STRASSE")].map(|(label, alias)| (put(label), put(alias)));
+    for (first, duplicate) in &pairs {
+        let id = first["payload"]["host"]["id"].as_str().unwrap();
+        assert_eq!(duplicate["error"]["code"], "conflict", "{pairs:?}");
+        assert_eq!(duplicate["error"]["data"]["id"], id);
+    }
+}
+
 fn get(server: &Server, path: &str) -> paneflow_wire::client::HttpResponse {
     paneflow_wire::client::get(&server.endpoint(), path, Duration::from_secs(10))
         .expect("the GET answers")

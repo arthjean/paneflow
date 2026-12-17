@@ -1,13 +1,13 @@
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::io;
-use std::path::Path;
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use serde_json::{Value, json};
 
+use crate::Endpoint;
 use crate::control::{CALL_PATH, CONTROL_PATH, CONTROL_SUBPROTOCOL};
-use crate::transport::{Duplex, Peer, RecvHalf, SendHalf, is_timeout};
+use crate::transport::{Peer, RecvHalf, SendHalf, is_timeout};
 use crate::ws::{
     FrameReader, FrameWriter, Message, MessageRead, MessageReader, MessageWriter, WsError,
 };
@@ -113,24 +113,26 @@ fn read_response(recv: &mut RecvHalf, deadline: Instant) -> io::Result<Option<Ht
 }
 
 pub fn exchange(
-    endpoint: &Path,
+    endpoint: impl Into<Endpoint>,
     request: &[u8],
     timeout: Duration,
 ) -> io::Result<Option<HttpResponse>> {
-    let duplex = Duplex::connect(endpoint, timeout)?;
+    let duplex = endpoint.into().connect(timeout)?;
     let (mut recv, mut send) = duplex.split();
     send.send_all(request, timeout)?;
     read_response(&mut recv, Instant::now() + timeout)
 }
 
 pub fn post_json(
-    endpoint: &Path,
+    endpoint: impl Into<Endpoint>,
     path: &str,
     body: &[u8],
     timeout: Duration,
 ) -> io::Result<HttpResponse> {
+    let endpoint = endpoint.into();
+    let authority = endpoint.authority();
     let mut request = format!(
-        "POST {path} HTTP/1.1\r\nHost: paneflow\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+        "POST {path} HTTP/1.1\r\nHost: {authority}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
         body.len()
     )
     .into_bytes();
@@ -139,13 +141,23 @@ pub fn post_json(
         .ok_or_else(|| invalid("the server closed the connection without an answer"))
 }
 
-pub fn get(endpoint: &Path, path: &str, timeout: Duration) -> io::Result<HttpResponse> {
-    let request = format!("GET {path} HTTP/1.1\r\nHost: paneflow\r\n\r\n");
+pub fn get(
+    endpoint: impl Into<Endpoint>,
+    path: &str,
+    timeout: Duration,
+) -> io::Result<HttpResponse> {
+    let endpoint = endpoint.into();
+    let authority = endpoint.authority();
+    let request = format!("GET {path} HTTP/1.1\r\nHost: {authority}\r\n\r\n");
     exchange(endpoint, request.as_bytes(), timeout)?
         .ok_or_else(|| invalid("the server closed the connection without an answer"))
 }
 
-pub fn call_once(endpoint: &Path, body: &Value, timeout: Duration) -> io::Result<HttpResponse> {
+pub fn call_once(
+    endpoint: impl Into<Endpoint>,
+    body: &Value,
+    timeout: Duration,
+) -> io::Result<HttpResponse> {
     post_json(endpoint, CALL_PATH, body.to_string().as_bytes(), timeout)
 }
 
@@ -153,6 +165,8 @@ pub struct Socket {
     reader: MessageReader,
     writer: MessageWriter,
     peer: Peer,
+    track_requests: bool,
+    pending: HashMap<String, Option<Value>>,
 }
 
 pub enum Upgraded {
@@ -169,26 +183,19 @@ fn websocket_key() -> String {
 }
 
 pub fn upgrade(
-    endpoint: &Path,
+    endpoint: impl Into<Endpoint>,
     path: &str,
     subprotocol: &str,
     timeout: Duration,
 ) -> io::Result<Upgraded> {
-    let duplex = Duplex::connect(endpoint, timeout)?;
-    upgrade_on(duplex, path, subprotocol, timeout)
-}
-
-pub fn upgrade_on(
-    duplex: Duplex,
-    path: &str,
-    subprotocol: &str,
-    timeout: Duration,
-) -> io::Result<Upgraded> {
+    let endpoint = endpoint.into();
+    let authority = endpoint.authority();
+    let duplex = endpoint.connect(timeout)?;
     let peer = duplex.peer();
     let (mut recv, mut send): (RecvHalf, SendHalf) = duplex.split();
     let key = websocket_key();
     let request = format!(
-        "GET {path} HTTP/1.1\r\nHost: paneflow\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Protocol: {subprotocol}\r\n\r\n"
+        "GET {path} HTTP/1.1\r\nHost: {authority}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Protocol: {subprotocol}\r\n\r\n"
     );
     send.send_all(request.as_bytes(), timeout)?;
     let deadline = Instant::now() + timeout;
@@ -223,6 +230,8 @@ pub fn upgrade_on(
     }
     recv.unread(rest);
     Ok(Upgraded::Open(Socket {
+        track_requests: false,
+        pending: HashMap::new(),
         reader: MessageReader::new(FrameReader::new(recv, false)),
         writer: MessageWriter::new(FrameWriter::new(send, true)),
         peer,
@@ -251,6 +260,26 @@ impl Socket {
     }
 
     pub fn send_json(&mut self, value: &Value, timeout: Duration) -> io::Result<()> {
+        if self.track_requests
+            && value["type"] == "request"
+            && let Some(id) = value["id"].as_str()
+        {
+            if self.pending.get(id).is_some_and(Option::is_some) {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    "response not yet consumed",
+                ));
+            }
+            if self.pending.len() >= MAX_PENDING_REQUESTS && !self.pending.contains_key(id) {
+                return Err(io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    "too many pending requests",
+                ));
+            }
+            self.writer.text(&value.to_string(), timeout)?;
+            self.pending.entry(id.to_owned()).or_default();
+            return Ok(());
+        }
         self.writer.text(&value.to_string(), timeout)
     }
 
@@ -259,6 +288,19 @@ impl Socket {
     }
 
     pub fn receive(&mut self, timeout: Duration, answer_pings: bool) -> Received {
+        let message = self.read_incoming(timeout, answer_pings);
+        if self.track_requests
+            && let Received::Json(value) = &message
+            && value["type"] == "response"
+            && let Some(id) = value["id"].as_str()
+            && matches!(self.pending.get(id), Some(None))
+        {
+            self.pending.remove(id);
+        }
+        message
+    }
+
+    fn read_incoming(&mut self, timeout: Duration, answer_pings: bool) -> Received {
         let deadline = Instant::now() + timeout;
         loop {
             match self.reader.read(usize::MAX / 2, deadline) {
@@ -294,11 +336,12 @@ impl Socket {
     }
 }
 
+const MAX_PENDING_REQUESTS: usize = 64;
+
 pub struct Control {
     socket: Socket,
     pub welcome: Value,
     events: VecDeque<Value>,
-    next_id: u64,
     timeout: Duration,
 }
 
@@ -328,7 +371,11 @@ pub fn hello(revision: u32, min_revision: u32, token: Option<&str>) -> Value {
 }
 
 impl Control {
-    pub fn open(endpoint: &Path, hello: &Value, timeout: Duration) -> io::Result<Opened> {
+    pub fn open(
+        endpoint: impl Into<Endpoint>,
+        hello: &Value,
+        timeout: Duration,
+    ) -> io::Result<Opened> {
         let socket = match upgrade(endpoint, CONTROL_PATH, CONTROL_SUBPROTOCOL, timeout)? {
             Upgraded::Open(socket) => socket,
             Upgraded::Refused(response) => return Ok(Opened::Refused(response)),
@@ -340,11 +387,11 @@ impl Control {
         socket.send_json(hello, timeout)?;
         Ok(match socket.receive(timeout, true) {
             Received::Json(welcome) if welcome["type"] == "welcome" => {
+                socket.track_requests = true;
                 Opened::Welcome(Box::new(Self {
                     socket,
                     welcome,
                     events: VecDeque::new(),
-                    next_id: 1,
                     timeout,
                 }))
             }
@@ -370,13 +417,19 @@ impl Control {
         &mut self.socket
     }
 
-    pub fn into_socket(self) -> Socket {
+    pub fn into_socket(mut self) -> Socket {
+        self.socket.track_requests = false;
+        self.socket.pending.clear();
         self.socket
     }
 
     pub fn send_request(&mut self, method: &str, payload: Value) -> io::Result<String> {
-        let id = format!("r{}", self.next_id);
-        self.next_id += 1;
+        let id = loop {
+            let id = format!("r{}", uuid::Uuid::new_v4().simple());
+            if !self.socket.pending.contains_key(&id) {
+                break id;
+            }
+        };
         self.send_request_with_id(&id, method, payload)?;
         Ok(id)
     }
@@ -398,12 +451,52 @@ impl Control {
     }
 
     pub fn response(&mut self, id: &str) -> io::Result<Value> {
+        let Some(slot) = self.socket.pending.get_mut(id) else {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "no pending request",
+            ));
+        };
+        let response = match slot.take() {
+            Some(response) => response,
+            None => self.wait_for(Some(id))?,
+        };
+        self.socket.pending.remove(id);
+        Ok(response)
+    }
+
+    pub fn call(&mut self, method: &str, payload: Value) -> io::Result<Value> {
+        let id = self.send_request(method, payload)?;
+        let result = self.wait_for(Some(&id));
+        self.socket.pending.remove(&id);
+        result
+    }
+
+    pub fn event(&mut self) -> io::Result<Value> {
+        if let Some(event) = self.events.pop_front() {
+            return Ok(event);
+        }
+        self.wait_for(None)
+    }
+
+    fn wait_for(&mut self, response_id: Option<&str>) -> io::Result<Value> {
         loop {
-            match self.next_message() {
-                Received::Json(message) if message["type"] == "response" && message["id"] == id => {
-                    return Ok(message);
+            match self.socket.read_incoming(self.timeout, true) {
+                Received::Json(message) if message["type"] == "response" => {
+                    let Some(id) = message["id"].as_str() else {
+                        continue;
+                    };
+                    if response_id == Some(id) {
+                        return Ok(message);
+                    }
+                    if let Some(slot) = self.socket.pending.get_mut(id) {
+                        slot.get_or_insert(message);
+                    }
                 }
                 Received::Json(message) if message["type"] == "event" => {
+                    if response_id.is_none() {
+                        return Ok(message);
+                    }
                     self.events.push_back(message);
                 }
                 Received::Json(_) => {}
@@ -422,40 +515,11 @@ impl Control {
                 Received::Idle => {
                     return Err(io::Error::new(
                         io::ErrorKind::TimedOut,
-                        format!("no response to {id}"),
+                        match response_id {
+                            Some(id) => format!("no response to {id}"),
+                            None => "no event arrived".to_owned(),
+                        },
                     ));
-                }
-            }
-        }
-    }
-
-    pub fn call(&mut self, method: &str, payload: Value) -> io::Result<Value> {
-        let id = self.send_request(method, payload)?;
-        self.response(&id)
-    }
-
-    pub fn event(&mut self) -> io::Result<Value> {
-        if let Some(event) = self.events.pop_front() {
-            return Ok(event);
-        }
-        loop {
-            match self.next_message() {
-                Received::Json(message) if message["type"] == "event" => return Ok(message),
-                Received::Json(_) => {}
-                Received::Closed(reason) => {
-                    return Err(io::Error::new(
-                        io::ErrorKind::ConnectionAborted,
-                        format!("the server closed the connection: {reason:?}"),
-                    ));
-                }
-                Received::Dropped => {
-                    return Err(io::Error::new(
-                        io::ErrorKind::ConnectionAborted,
-                        "the server dropped the connection",
-                    ));
-                }
-                Received::Idle => {
-                    return Err(io::Error::new(io::ErrorKind::TimedOut, "no event arrived"));
                 }
             }
         }

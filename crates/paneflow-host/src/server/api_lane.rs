@@ -1,5 +1,6 @@
 mod attach;
 mod data;
+mod hosts;
 mod tmux;
 
 use std::collections::HashMap;
@@ -87,6 +88,7 @@ impl PerformWaits {
 
 pub(crate) struct ControlShared {
     started: Instant,
+    hosts: Mutex<()>,
     hub: Arc<Hub>,
     data: Arc<data::DataBook>,
     performs: Mutex<HashMap<String, Pending>>,
@@ -102,6 +104,7 @@ impl ControlShared {
         Self {
             hub: Hub::new(History::shipped()),
             started: Instant::now(),
+            hosts: Mutex::new(()),
             data: Arc::new(data::DataBook::default()),
             performs: Mutex::new(HashMap::new()),
             perform_waits: PerformWaits::default(),
@@ -417,14 +420,22 @@ fn door(api: HostApi) -> FrontDoor {
         )
 }
 
+fn remote_peer() -> PeerRead {
+    PeerRead::Unverified {
+        reason: "remote stream has no local process identity".into(),
+    }
+}
+
 #[cfg(windows)]
 fn read_peer(peer: &Peer) -> PeerRead {
-    paneflow_peer::read_pipe_peer(peer.pipe_handle())
+    peer.pipe_handle()
+        .map_or_else(remote_peer, paneflow_peer::read_pipe_peer)
 }
 
 #[cfg(unix)]
 fn read_peer(peer: &Peer) -> PeerRead {
-    paneflow_peer::read_unix_peer(peer.socket_fd())
+    peer.socket_fd()
+        .map_or_else(remote_peer, paneflow_peer::read_unix_peer)
 }
 
 fn performed_method(action: &str) -> Option<&'static str> {
@@ -1150,6 +1161,9 @@ impl Service for HostApi {
                         .unwrap_or(u64::MAX),
                 }
             ));
+        }
+        if matches!(method, "hosts.list" | "hosts.put" | "hosts.remove") {
+            return self.shared.hosts(host.home(), method, params);
         }
         if method == METHOD_CLIENT_FOLLOW {
             return self.follow(&call, params);
