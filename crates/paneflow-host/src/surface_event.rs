@@ -12,7 +12,11 @@ pub(crate) enum Event {
         require_bracketed: bool,
     },
     Focus(ghostty::FocusEvent),
-    Pointer(ghostty::MouseInput, Option<(f32, f32, WheelUnit)>),
+    Pointer {
+        input: ghostty::MouseInput,
+        wheel: Option<(f32, f32, WheelUnit)>,
+        grid: Option<(u16, u16, CellSize)>,
+    },
 }
 
 fn pointer(x: f32, y: f32, mods: &str) -> Result<ghostty::MouseInput, &'static str> {
@@ -86,7 +90,11 @@ impl TryFrom<SurfaceEvent> for Event {
                     MouseButton::None => None,
                 };
                 input.any_button_pressed = input.button.is_some() && action != MouseAction::Release;
-                Self::Pointer(input, None)
+                Self::Pointer {
+                    input,
+                    wheel: None,
+                    grid: None,
+                }
             }
             SurfaceEvent::Wheel {
                 delta_x,
@@ -99,7 +107,11 @@ impl TryFrom<SurfaceEvent> for Event {
                 if !delta_x.is_finite() || !delta_y.is_finite() {
                     return Err("invalid wheel delta");
                 }
-                Self::Pointer(pointer(x_px, y_px, &mods)?, Some((delta_x, delta_y, unit)))
+                Self::Pointer {
+                    input: pointer(x_px, y_px, &mods)?,
+                    wheel: Some((delta_x, delta_y, unit)),
+                    grid: None,
+                }
             }
         })
     }
@@ -126,11 +138,23 @@ impl Event {
             }
             .into_bytes()),
             Self::Focus(event) => terminal.encode_focus(event),
-            Self::Pointer(mut input, wheel) => {
+            Self::Pointer {
+                mut input,
+                wheel,
+                grid,
+            } => {
+                let (cols, rows, cell) = grid.unwrap_or((cols, rows, cell));
+                let mut encode = |input| {
+                    terminal.encode_mouse_with_cell_size(
+                        input,
+                        cell.width.into(),
+                        cell.height.into(),
+                    )
+                };
                 input.screen_width = u32::from(cols) * u32::from(cell.width);
                 input.screen_height = u32::from(rows) * u32::from(cell.height);
                 let Some((dx, dy, unit)) = wheel else {
-                    return terminal.encode_mouse(input);
+                    return encode(input);
                 };
                 let mut bytes = Vec::new();
                 for (delta, size, positive, negative) in [
@@ -155,7 +179,7 @@ impl Event {
                         WheelUnit::Pixels => delta / f32::from(size),
                     };
                     input.button = Some(if delta > 0.0 { positive } else { negative });
-                    let report = terminal.encode_mouse(input)?;
+                    let report = encode(input)?;
                     bytes.extend(
                         report.repeat(
                             lines
