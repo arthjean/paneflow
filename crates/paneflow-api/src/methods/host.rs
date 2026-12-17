@@ -4,6 +4,32 @@ use serde::{Deserialize, Serialize};
 use super::{NO_FALLBACK, WriteScope};
 use crate::descriptor::{Audience, Gate, Owner, Reply, ScopeRule};
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ServerStatusResult {
+    pub pid: u32,
+    pub version: String,
+    pub build_id: String,
+    pub api_revision: u32,
+    pub api_min_revision: u32,
+    pub endpoint: String,
+    pub uptime_ms: u64,
+}
+
+method! {
+    ServerStatus {
+        name: "server.status",
+        summary: "Report the running server's identity, supported API revisions, endpoint, and uptime.",
+        owner: Owner::Host,
+        fallback: NO_FALLBACK,
+        gate: Gate::Open,
+        audience: Audience::Anyone,
+        reply: Reply::Ready,
+        params: super::NoParams,
+        result: ServerStatusResult,
+        examples: [({} => {"pid": 4242, "version": "0.19.0", "build_id": "abc123", "api_revision": 1, "api_min_revision": 1, "endpoint": "paneflow.sock", "uptime_ms": 60000})],
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct PaneWriteParams {
     #[schemars(description = "The calling pane's session (PANEFLOW_SESSION_ID)")]

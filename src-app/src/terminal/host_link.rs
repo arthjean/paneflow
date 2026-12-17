@@ -112,7 +112,7 @@ pub(crate) fn connect_or_start(target: &HostEndpoint) -> Result<HostClient, Host
                     source,
                 })
             })?;
-            paneflow_host::ensure_host_running(&target.home, &controller, CLIENT_NAME)?;
+            crate::host_bootstrap::ensure(&target.home, &controller, CLIENT_NAME)?;
             Ok(connect(&target.endpoint)?)
         }
         Err(error) => Err(error.into()),
@@ -824,7 +824,8 @@ pub(crate) fn shutdown_host(endpoint: &Path) -> Result<(), HostClientError> {
 pub(crate) fn stop_incompatible_host() -> Result<(), String> {
     let target = host_endpoint().ok_or_else(|| HostLinkError::NoHome.to_string())?;
     let controller = std::env::current_exe().map_err(|error| error.to_string())?;
-    paneflow_host::bootstrap::stop_for_replacement(&controller, &target.home, &target.endpoint)
+    crate::host_bootstrap::prepare(&controller, &target.home).map_err(|error| error.to_string())?;
+    paneflow_host::bootstrap::stop_incompatible_host(&target.home, &target.endpoint)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

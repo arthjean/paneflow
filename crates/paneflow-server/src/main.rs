@@ -205,6 +205,7 @@ fn serve(
             return EXIT_RUNTIME;
         }
     };
+    let _copy = paneflow_serve::server_copy::retain_running_copy(home);
     let shutdown = Arc::new(AtomicBool::new(false));
     if let Some(owner) = owner
         && let Err(error) =

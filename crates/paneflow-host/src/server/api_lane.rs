@@ -91,6 +91,7 @@ impl PerformWaits {
 }
 
 pub(crate) struct ControlShared {
+    started: Instant,
     hub: Arc<Hub>,
     data: Arc<data::DataBook>,
     performs: Mutex<HashMap<String, Pending>>,
@@ -105,6 +106,7 @@ impl ControlShared {
     pub(crate) fn new() -> Self {
         Self {
             hub: Hub::new(History::shipped()),
+            started: Instant::now(),
             data: Arc::new(data::DataBook::default()),
             performs: Mutex::new(HashMap::new()),
             perform_waits: PerformWaits::default(),
@@ -1180,6 +1182,25 @@ impl Service for HostApi {
         let mut params = std::mem::take(&mut call.payload);
         let permissions = authorize_request(host, principal, &id, method, &mut params)
             .map_err(|envelope| api_error(&envelope))?;
+        if method == "server.status" {
+            let identity = host.identity();
+            let history = History::shipped();
+            return Ok(serde_json::json!(
+                paneflow_api::methods::host::ServerStatusResult {
+                    pid: identity.pid,
+                    version: identity.version.clone(),
+                    build_id: host
+                        .worker_lane()
+                        .map_or(identity.build_id.as_str(), |lane| lane.server_build_id())
+                        .to_owned(),
+                    api_revision: history.newest(),
+                    api_min_revision: history.min(),
+                    endpoint: identity.endpoint.clone(),
+                    uptime_ms: u64::try_from(self.shared.started.elapsed().as_millis())
+                        .unwrap_or(u64::MAX),
+                }
+            ));
+        }
         if method == METHOD_CLIENT_FOLLOW {
             return self.follow(&call, params);
         }

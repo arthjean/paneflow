@@ -156,6 +156,14 @@ pub const HOST_SESSION_DATA_DIR_NAME: &str = "session-data";
 
 pub const HOST_INSTANCE_FILE_NAME: &str = "instance.json";
 
+pub fn server_dir_in(home: &Path) -> PathBuf {
+    home.join("server")
+}
+
+pub fn server_build_dir_in(home: &Path, version: &str, build_id: &str) -> PathBuf {
+    server_dir_in(home).join(format!("{version}-{build_id}"))
+}
+
 pub fn host_dir_in(home: &Path) -> PathBuf {
     home.join(HOST_DIR_NAME)
 }

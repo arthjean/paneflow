@@ -212,7 +212,7 @@ fn open_with_owner_wait(
         layout,
         principals: Mutex::new(Default::default()),
         outside_callers: Mutex::new(Default::default()),
-        genuine_callers: paneflow_host::genuine::GenuineCallers::of_this_installation(),
+        genuine_callers: paneflow_host::genuine::GenuineCallers::for_home(home),
         agent_callers: Mutex::new(Default::default()),
         policy: paneflow_host::policy::PolicySource::for_home(home),
         acting: Default::default(),
