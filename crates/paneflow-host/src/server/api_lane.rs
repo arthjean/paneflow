@@ -733,6 +733,66 @@ impl HostApi {
         })
     }
 
+    fn client_key(&self, principal: &Principal, payload: Value) -> Result<Value, ApiError> {
+        let host = &*self.host;
+        let mut scope = serde_json::json!({});
+        let permissions =
+            authorize_request(host, principal, &Value::Null, "client.key", &mut scope)
+                .map_err(|error| api_error(&error))?;
+        if !permissions.scripting {
+            return Err(
+                ApiError::new(ErrorCode::Refused, "client.key requires scripting access")
+                    .with_data(Some(
+                        serde_json::json!({"reason": paneflow_api::authorize::REASON_GATE_CLOSED}),
+                    )),
+            );
+        }
+        let params: paneflow_api::methods::host::ClientKeyParams = serde_json::from_value(payload)
+            .map_err(|error| ApiError::new(ErrorCode::BadRequest, error.to_string()))?;
+        let missing = || {
+            ApiError::new(
+                ErrorCode::NotFound,
+                format!(
+                    "no terminal surface {} in workspace {}",
+                    params.surface_id, params.workspace_id
+                ),
+            )
+        };
+        let lane = host.worker_lane().ok_or_else(missing)?;
+        let session = lane
+            .surface_session(params.workspace_id, params.surface_id)
+            .ok_or_else(missing)?;
+        crate::control::authorize_write_scope(host, &scope, permissions, &session)
+            .map_err(|error| api_error(&super::control_error_to_envelope(&Value::Null, error)))?;
+        let input = crate::client_key::from_wire(params.key)
+            .map_err(|error| ApiError::new(ErrorCode::BadRequest, error))?;
+        let generation = host.current_generation(&session).ok_or_else(missing)?;
+        if let Some(chord) = crate::client_key::Chord::from_input(&input)
+            && lane.key_binding(chord).is_some()
+        {
+            return Ok(serde_json::json!({"handled": true}));
+        }
+        let failed = |error| {
+            api_error(&error_to_envelope(
+                &Value::Null,
+                super::DispatchError::Host(error),
+            ))
+        };
+        let bytes = host
+            .encode_key(&session, Some(generation), input)
+            .map_err(failed)?;
+        if !bytes.is_empty() {
+            let origin = if *principal == Principal::Window {
+                crate::protocol::InputOrigin::Typed
+            } else {
+                crate::protocol::InputOrigin::Program
+            };
+            host.input_from(&session, Some(generation), bytes, origin)
+                .map_err(failed)?;
+        }
+        Ok(serde_json::json!({"handled": true}))
+    }
+
     fn data_connect(
         &self,
         client_id: &str,
@@ -1123,6 +1183,9 @@ impl Service for HostApi {
                 Some(result) => Ok(result.clone()),
                 None => Err(api_error(&envelope)),
             };
+        }
+        if method == "client.key" {
+            return self.client_key(principal, call.payload);
         }
         if method == METHOD_DATA_CONNECT {
             return self.data_connect(call.client_id, principal, call.payload);

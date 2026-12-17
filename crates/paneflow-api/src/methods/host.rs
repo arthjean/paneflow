@@ -231,6 +231,38 @@ pub struct Unfollowed {
     pub followed: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ClientKeyParams {
+    pub workspace_id: u64,
+    pub surface_id: u64,
+    pub key: crate::client_key::ClientKey,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct KeyResult {
+    pub handled: bool,
+}
+
+method! {
+    ClientKey {
+        name: "client.key",
+        summary: "Match a shortcut or encode the key using the terminal modes of a workspace surface.",
+        owner: Owner::Host,
+        fallback: NO_FALLBACK,
+        gate: Gate::Scripting {
+            refusal: "client.key disabled; set PANEFLOW_IPC_SCRIPTING=1 to enable",
+        },
+        audience: Audience::Anyone,
+        scope: ScopeRule::Workspace,
+        reply: Reply::Ready,
+        ordered: true,
+        params: ClientKeyParams,
+        result: KeyResult,
+        examples: [({"workspace_id": 1, "surface_id": 3, "key": {"key": "arrow_up", "mods": "", "consumed_mods": "", "text": "", "unshifted_codepoint": 0, "composing": false, "action": "press"}} => {"handled": true})],
+    }
+}
+
 method! {
     ClientFollow {
         name: "client.follow",
