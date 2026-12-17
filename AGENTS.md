@@ -320,17 +320,14 @@ isolated build tree, for instance two benchmark runs in parallel, set
 `CARGO_TARGET_DIR` to a scratch directory outside the repository and delete it
 when the run ends.
 
-`tasks/` holds the tracked PRDs (`tasks/prd-*.md`) and their story status files
-(`tasks/prd-*-status.json`), and each feature planned as tasks keeps its tracked
-`tasks/<feature>/brief.md` and `tasks/<feature>/tasks.md`. Everything else under
-it, including every other file in those subdirectories, is local, untracked
-evidence and review scratch space: never
-assume another agent can read it, and a tracked document that names such a path
-must state that it is local evidence. When you implement a PRD in a separate
-worktree, Arthur still reads the copy in the main checkout (`C:\dev\paneflow`
-on Windows, `~/dev/paneflow` on Linux): copy every status change and every
-ticked acceptance criterion back to both files there, a review verdict
-included, before you report the work done.
+`tasks/` is local to each machine and Git ignores it: the frozen PRDs, each
+feature's `brief.md`, `tasks.md` and `state.json`, and the evidence and review
+scratch space beside them. Never assume another agent or machine can read it,
+and never commit a file from it; a task's measurements and decisions go into
+the message of its commit. When you work in a separate worktree, Arthur still
+reads the plan in the main checkout (`C:\dev\paneflow` on Windows,
+`~/dev/paneflow` on Linux): record every status change there before you report
+the work done.
 
 ## No comments and no documentation
 

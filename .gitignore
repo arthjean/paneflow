@@ -37,13 +37,7 @@ LOG_*.text
 /CMUX_PULL_REPORT.md
 /zed-terminal-architecture.md
 
-/tasks/*
-!/tasks/prd-*.md
-!/tasks/prd-*-status.json
-!/tasks/*/
-/tasks/*/*
-!/tasks/*/brief.md
-!/tasks/*/tasks.md
+/tasks/
 
 /logo-concepts/
 

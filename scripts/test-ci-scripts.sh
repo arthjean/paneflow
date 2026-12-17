@@ -925,10 +925,10 @@ jobs:
           TEXT
 EOF
   printf '# Project\n' > "$dir/README.md"
-  printf '# PRD\n' > "$dir/tasks/prd-example.md"
+  printf '/tasks/\n' > "$dir/.gitignore"
   mkdir -p "$dir/tasks/example"
   printf '# Brief\n' > "$dir/tasks/example/brief.md"
-  printf '# Tasks\n' > "$dir/tasks/example/tasks.md"
+  printf '# Notes\n' > "$dir/tasks/example/notes.md"
   printf '// upstream text\nfn kept() {}\n' > "$dir/vendor/upstream/lib.rs"
   git -C "$dir" init -q
   printf '%s' "$dir"
@@ -1020,7 +1020,7 @@ source_hygiene_cases() {
   local dir
 
   dir="$(hygiene_repo clean)"
-  expect "strings, char literals, shebangs, directives, pinned versions and allowed prose files pass" 0 "no comment and no item after a test module in 1 Rust, 1 shell, 1 PowerShell and 2 configuration file.*and every source rule holds" env HYGIENE_ROOT="$dir" "$check"
+  expect "strings, char literals, shebangs, directives, pinned versions and allowed prose files pass" 0 "no comment and no item after a test module in 1 Rust, 1 shell, 1 PowerShell and 3 configuration file.*and every source rule holds" env HYGIENE_ROOT="$dir" "$check"
 
   dir="$(hygiene_repo rust-comment)"
   printf 'fn a() {}\n/// documents b\nfn b() {} // trailing\n' > "$dir/src/more.rs"
@@ -1063,10 +1063,8 @@ source_hygiene_cases() {
   mkdir -p "$dir/docs" "$dir/crates/a"
   printf '# Guide\n' > "$dir/docs/guide.md"
   printf '# Crate\n' > "$dir/crates/a/README.md"
-  printf '# Notes\n' > "$dir/tasks/example/notes.md"
   expect "a file under docs/ fails" 1 "docs/guide.md:1: a documentation file outside the prose files RULES.md R6.4 allows" env HYGIENE_ROOT="$dir" "$check"
   expect "a README in a subdirectory fails" 1 "crates/a/README.md:1: a documentation file outside the prose files RULES.md R6.4 allows" env HYGIENE_ROOT="$dir" "$check"
-  expect "a task folder file other than the brief and the task list fails" 1 "tasks/example/notes.md:1: a documentation file outside the prose files RULES.md R6.4 allows" env HYGIENE_ROOT="$dir" "$check"
   dir="$(hygiene_repo app-rules)"
   mkdir -p "$dir/src-app/src/app/ipc_handler" "$dir/src-app/src/cli" "$dir/src-app/tests" "$dir/crates/paneflow-git/src"
   printf 'fn shown(&self) {\n    let w = &self.workspaces[ self.active_idx ];\n}\n' > "$dir/src-app/src/shown.rs"
@@ -1110,7 +1108,7 @@ source_hygiene_cases() {
   printf 'a paneflow-%s line\n' mcp mcp > "$dir/src-app/src/launch.rs"
   expect "CR-87 a file that names the removed bridge fails with its line" 1 "notes.txt:1: 1 line\(s\) name the removed MCP.bridge, 0 allowed" env HYGIENE_ROOT="$dir" "$check"
   expect "CR-87 an allowlisted file over its budget fails with its line" 1 "src-app/src/launch.rs:2: 2 line\(s\) name the removed MCP.bridge, 1 allowed" env HYGIENE_ROOT="$dir" "$check"
-  expect "CR-87 a PRD under tasks/ may name the removed bridge" 1 "^3 source hygiene error" env HYGIENE_ROOT="$dir" "$check"
+  expect "CR-87 an ignored plan under tasks/ is not scanned" 1 "^3 source hygiene error" env HYGIENE_ROOT="$dir" "$check"
 
   dir="$(hygiene_repo legacy-keys)"
   mkdir -p "$dir/src-app/src" "$dir/crates/paneflow-config/src/schema"
