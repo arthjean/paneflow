@@ -1,13 +1,13 @@
 use std::collections::VecDeque;
 use std::io;
-use std::path::Path;
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use serde_json::{Value, json};
 
+use crate::Endpoint;
 use crate::control::{CALL_PATH, CONTROL_PATH, CONTROL_SUBPROTOCOL};
-use crate::transport::{Duplex, Peer, RecvHalf, SendHalf, is_timeout};
+use crate::transport::{Peer, RecvHalf, SendHalf, is_timeout};
 use crate::ws::{
     FrameReader, FrameWriter, Message, MessageRead, MessageReader, MessageWriter, WsError,
 };
@@ -113,24 +113,26 @@ fn read_response(recv: &mut RecvHalf, deadline: Instant) -> io::Result<Option<Ht
 }
 
 pub fn exchange(
-    endpoint: &Path,
+    endpoint: impl Into<Endpoint>,
     request: &[u8],
     timeout: Duration,
 ) -> io::Result<Option<HttpResponse>> {
-    let duplex = Duplex::connect(endpoint, timeout)?;
+    let duplex = endpoint.into().connect(timeout)?;
     let (mut recv, mut send) = duplex.split();
     send.send_all(request, timeout)?;
     read_response(&mut recv, Instant::now() + timeout)
 }
 
 pub fn post_json(
-    endpoint: &Path,
+    endpoint: impl Into<Endpoint>,
     path: &str,
     body: &[u8],
     timeout: Duration,
 ) -> io::Result<HttpResponse> {
+    let endpoint = endpoint.into();
+    let authority = endpoint.authority();
     let mut request = format!(
-        "POST {path} HTTP/1.1\r\nHost: paneflow\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+        "POST {path} HTTP/1.1\r\nHost: {authority}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
         body.len()
     )
     .into_bytes();
@@ -139,13 +141,23 @@ pub fn post_json(
         .ok_or_else(|| invalid("the server closed the connection without an answer"))
 }
 
-pub fn get(endpoint: &Path, path: &str, timeout: Duration) -> io::Result<HttpResponse> {
-    let request = format!("GET {path} HTTP/1.1\r\nHost: paneflow\r\n\r\n");
+pub fn get(
+    endpoint: impl Into<Endpoint>,
+    path: &str,
+    timeout: Duration,
+) -> io::Result<HttpResponse> {
+    let endpoint = endpoint.into();
+    let authority = endpoint.authority();
+    let request = format!("GET {path} HTTP/1.1\r\nHost: {authority}\r\n\r\n");
     exchange(endpoint, request.as_bytes(), timeout)?
         .ok_or_else(|| invalid("the server closed the connection without an answer"))
 }
 
-pub fn call_once(endpoint: &Path, body: &Value, timeout: Duration) -> io::Result<HttpResponse> {
+pub fn call_once(
+    endpoint: impl Into<Endpoint>,
+    body: &Value,
+    timeout: Duration,
+) -> io::Result<HttpResponse> {
     post_json(endpoint, CALL_PATH, body.to_string().as_bytes(), timeout)
 }
 
@@ -169,26 +181,19 @@ fn websocket_key() -> String {
 }
 
 pub fn upgrade(
-    endpoint: &Path,
+    endpoint: impl Into<Endpoint>,
     path: &str,
     subprotocol: &str,
     timeout: Duration,
 ) -> io::Result<Upgraded> {
-    let duplex = Duplex::connect(endpoint, timeout)?;
-    upgrade_on(duplex, path, subprotocol, timeout)
-}
-
-pub fn upgrade_on(
-    duplex: Duplex,
-    path: &str,
-    subprotocol: &str,
-    timeout: Duration,
-) -> io::Result<Upgraded> {
+    let endpoint = endpoint.into();
+    let authority = endpoint.authority();
+    let duplex = endpoint.connect(timeout)?;
     let peer = duplex.peer();
     let (mut recv, mut send): (RecvHalf, SendHalf) = duplex.split();
     let key = websocket_key();
     let request = format!(
-        "GET {path} HTTP/1.1\r\nHost: paneflow\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Protocol: {subprotocol}\r\n\r\n"
+        "GET {path} HTTP/1.1\r\nHost: {authority}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Protocol: {subprotocol}\r\n\r\n"
     );
     send.send_all(request.as_bytes(), timeout)?;
     let deadline = Instant::now() + timeout;
@@ -328,7 +333,11 @@ pub fn hello(revision: u32, min_revision: u32, token: Option<&str>) -> Value {
 }
 
 impl Control {
-    pub fn open(endpoint: &Path, hello: &Value, timeout: Duration) -> io::Result<Opened> {
+    pub fn open(
+        endpoint: impl Into<Endpoint>,
+        hello: &Value,
+        timeout: Duration,
+    ) -> io::Result<Opened> {
         let socket = match upgrade(endpoint, CONTROL_PATH, CONTROL_SUBPROTOCOL, timeout)? {
             Upgraded::Open(socket) => socket,
             Upgraded::Refused(response) => return Ok(Opened::Refused(response)),

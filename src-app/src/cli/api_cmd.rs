@@ -56,13 +56,13 @@ pub(crate) fn help_document() -> Result<Value, CliError> {
 }
 
 fn help_document_of(server: &super::server::Server) -> Result<Value, CliError> {
-    let endpoint = server.endpoint().to_path_buf();
+    let endpoint = server.endpoint();
     let response =
-        paneflow_wire::client::get(&endpoint, paneflow_api::help::HELP_PATH, HELP_DEADLINE)
+        paneflow_wire::client::get(endpoint, paneflow_api::help::HELP_PATH, HELP_DEADLINE)
             .map_err(|error| {
                 CliError::runtime(format!(
                     "the Paneflow server on {} did not serve {}: {error}",
-                    endpoint.display(),
+                    endpoint,
                     paneflow_api::help::HELP_PATH
                 ))
             })?;
