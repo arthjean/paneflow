@@ -664,6 +664,50 @@ paneflow.grant.request = function(params) end
 ---@return integer? code
 paneflow.grant.revoke = function(params) end
 
+---@class paneflow.hosts
+paneflow.hosts = {}
+
+---@class paneflow.hosts.list.params
+
+---@class paneflow.hosts.list.result
+---@field hash string
+---@field hosts table[]
+
+---List saved servers and their endpoints in connection order.
+---@param params paneflow.hosts.list.params?
+---@return paneflow.hosts.list.result? result
+---@return string? message
+---@return integer? code
+paneflow.hosts.list = function(params) end
+
+---@class paneflow.hosts.put.params
+---@field host table
+
+---@class paneflow.hosts.put.result
+---@field hash string
+---@field host table
+
+---Save a remote server or replace it by ID. Labels must be unique ignoring case, with 1 to 64 characters and no surrounding whitespace. Labels cannot contain ://. Supply at least one SSH or WebSocket address.
+---@param params paneflow.hosts.put.params
+---@return paneflow.hosts.put.result? result
+---@return string? message
+---@return integer? code
+paneflow.hosts.put = function(params) end
+
+---@class paneflow.hosts.remove.params
+---@field id string
+
+---@class paneflow.hosts.remove.result
+---@field hash string
+---@field removed boolean
+
+---Remove a saved server by ID.
+---@param params paneflow.hosts.remove.params
+---@return paneflow.hosts.remove.result? result
+---@return string? message
+---@return integer? code
+paneflow.hosts.remove = function(params) end
+
 ---@class paneflow.keymap
 paneflow.keymap = {}
 

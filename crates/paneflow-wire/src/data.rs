@@ -1,5 +1,4 @@
 use std::io;
-use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -7,6 +6,7 @@ use std::time::{Duration, Instant};
 use base64::Engine as _;
 use serde_json::Value;
 
+use crate::Endpoint;
 use crate::client::{HttpResponse, Socket, Upgraded, upgrade};
 use crate::http::Upgrade;
 use crate::transport::Peer;
@@ -592,7 +592,7 @@ pub struct DataStream {
 
 impl DataStream {
     pub fn hello(
-        endpoint: &Path,
+        endpoint: impl Into<Endpoint>,
         subprotocol: &str,
         ticket: Ticket,
         timeout: Duration,
@@ -607,7 +607,7 @@ impl DataStream {
     }
 
     pub fn resume(
-        endpoint: &Path,
+        endpoint: impl Into<Endpoint>,
         subprotocol: &str,
         token: Token,
         count: u64,
@@ -623,7 +623,7 @@ impl DataStream {
     }
 
     pub fn open_raw(
-        endpoint: &Path,
+        endpoint: impl Into<Endpoint>,
         subprotocol: &str,
         handshake: &[u8],
         timeout: Duration,
@@ -643,7 +643,7 @@ impl DataStream {
     }
 
     fn open(
-        endpoint: &Path,
+        endpoint: impl Into<Endpoint>,
         subprotocol: &str,
         handshake: Handshake,
         received: u64,

@@ -278,35 +278,30 @@ fn refusal(endpoint: &Path, error: LinkError) -> HostClientError {
 }
 
 fn answer_event(link: &Link, event: LinkEvent) {
+    let Some(endpoint) = link.endpoint().local_path() else {
+        return;
+    };
     let (event_type, payload) = match event {
         LinkEvent::Event {
             event_type,
             payload,
         } => (event_type, payload),
         LinkEvent::Followed { method, header } => {
-            forward(
-                link.endpoint(),
-                Some(&method),
-                StreamFrame::Restarted(header),
-            );
+            forward(endpoint, Some(&method), StreamFrame::Restarted(header));
             return;
         }
         LinkEvent::Connected { resumed: true, .. } => {
-            forward(link.endpoint(), None, StreamFrame::Resumed);
+            forward(endpoint, None, StreamFrame::Resumed);
             return;
         }
         LinkEvent::Connected { .. } => return,
         LinkEvent::Disconnected => {
-            forward(link.endpoint(), None, StreamFrame::Disconnected);
+            forward(endpoint, None, StreamFrame::Disconnected);
             return;
         }
     };
     if event_type != PERFORM_EVENT {
-        forward(
-            link.endpoint(),
-            Some(&event_type),
-            StreamFrame::Frame(payload),
-        );
+        forward(endpoint, Some(&event_type), StreamFrame::Frame(payload));
         return;
     }
     let link = link.clone();

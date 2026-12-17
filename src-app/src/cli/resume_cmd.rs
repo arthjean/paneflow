@@ -60,6 +60,19 @@ fn records(home: &Path, session: Option<&str>, as_json: bool) -> Result<i32, Cli
 }
 
 fn records_report(home: &Path, session: Option<&str>) -> Result<Value, CliError> {
+    if paneflow_home::paneflow_home().as_deref() != Some(home)
+        || super::server::running_server().is_none()
+    {
+        probe_home(home)?;
+    }
+    let params = match session {
+        Some(session) => json!({"session": session}),
+        None => json!({}),
+    };
+    super::server::call("session.resume_records", params)
+}
+
+fn probe_home(home: &Path) -> Result<(), CliError> {
     let endpoint = paneflow_host::endpoint::host_endpoint_path(home);
     let hello = ClientHello::local(CLIENT_NAME);
     match paneflow_host::probe(home, &endpoint, &hello) {
@@ -77,11 +90,7 @@ fn records_report(home: &Path, session: Option<&str>) -> Result<Value, CliError>
             )));
         }
     }
-    let params = match session {
-        Some(session) => json!({"session": session}),
-        None => json!({}),
-    };
-    super::server::call("session.resume_records", params)
+    Ok(())
 }
 
 fn words(value: &Value) -> Option<String> {
