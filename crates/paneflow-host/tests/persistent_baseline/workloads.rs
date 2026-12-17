@@ -273,32 +273,18 @@ pub fn fixture(mode: &[&str]) -> CreateSession {
 }
 
 fn wait_for_marker(endpoint: &Path, session: &SessionId, marker: &str, deadline: Duration) {
-    let mut client =
-        HostClient::connect_legacy_line(endpoint, &ClientHello::local("fixture-marker")).unwrap();
+    let mut client = HostClient::connect(endpoint, &ClientHello::local("fixture-marker")).unwrap();
     let until = Instant::now() + deadline;
-    let mut offset = 0u64;
-    let mut collected = Vec::new();
     loop {
-        if let Ok(end) = client.output(
-            session,
-            None,
-            offset,
-            false,
-            |_, bytes| {
-                collected.extend_from_slice(bytes);
-                true
-            },
-            || true,
-        ) {
-            offset = end.next_offset;
-        }
-        if String::from_utf8_lossy(&collected).contains(marker) {
+        if client
+            .text(session)
+            .is_ok_and(|reply| reply.text.contains(marker))
+        {
             return;
         }
         assert!(
             Instant::now() < until,
-            "marker {marker} did not appear within {deadline:?} ({} bytes read)",
-            collected.len()
+            "marker {marker} did not appear within {deadline:?}"
         );
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -314,13 +300,15 @@ fn fnv1a64(bytes: &[u8]) -> u64 {
 }
 
 fn timed_attach(endpoint: &Path, session: &SessionId) -> (f64, usize, u64) {
-    let mut client =
-        HostClient::connect_legacy_line(endpoint, &ClientHello::local("w02-attach")).unwrap();
+    let mut client = HostClient::connect(endpoint, &ClientHello::local("w02-attach")).unwrap();
     let started = Instant::now();
-    let attachment = client.attach(session, None).unwrap();
+    let attachment = client.terminal(endpoint, session).unwrap();
     let elapsed = started.elapsed().as_secs_f64() * 1000.0;
-    let bytes = attachment.checkpoint.snapshot.len();
-    let hash = fnv1a64(&attachment.checkpoint.snapshot);
+    let bytes = attachment.snapshot.len();
+    let hash = fnv1a64(&attachment.snapshot);
+    attachment
+        .stream
+        .close(paneflow_host::data_stream::CLOSE_STREAM_ENDED);
     (elapsed, bytes, hash)
 }
 
@@ -460,29 +448,21 @@ impl EchoProbe {
         let session = created.manifest.session;
         ledger.record(client, &session);
         wait_for_marker(endpoint, &session, "fixture echo", Duration::from_secs(30));
-        let mut follower =
-            HostClient::connect_legacy_line(endpoint, &ClientHello::local("w03-echo")).unwrap();
-        let attachment = follower.attach(&session, None).unwrap();
-        let generation = attachment.checkpoint.generation;
-        let offset = attachment.checkpoint.offset;
-        drop(attachment);
+        let mut follower = HostClient::connect(endpoint, &ClientHello::local("w03-echo")).unwrap();
+        let generation = created.manifest.generation;
+        let follower = follower.terminal(endpoint, &session).unwrap().into_output();
         let received = Arc::new(Mutex::new(Vec::new()));
         let sink = Arc::clone(&received);
         let stop = Arc::new(AtomicBool::new(false));
         let stopping = Arc::clone(&stop);
         let (tx, finished) = std::sync::mpsc::channel();
-        let followed = session.clone();
         std::thread::Builder::new()
             .name("baseline-follower-echo".into())
             .spawn(move || {
                 let mut pending = Vec::new();
                 let result = follower
-                    .output(
-                        &followed,
-                        Some(generation),
-                        offset,
-                        true,
-                        |_, data| {
+                    .follow(
+                        |data| {
                             let now = Instant::now();
                             pending.extend_from_slice(data);
                             while let Some(start) = pending.windows(7).position(|w| w == b"PFECHO-")
@@ -503,7 +483,6 @@ impl EchoProbe {
                         },
                         || !stopping.load(Ordering::Acquire),
                     )
-                    .map(|_| ())
                     .map_err(|e| e.to_string());
                 let _ = tx.send(result);
             })
@@ -588,33 +567,24 @@ struct StreamFollower {
 impl StreamFollower {
     fn start(endpoint: &Path, session: &SessionId) -> Self {
         let mut follower =
-            HostClient::connect_legacy_line(endpoint, &ClientHello::local("w03-stream")).unwrap();
-        let attachment = follower.attach(session, None).unwrap();
-        let generation = attachment.checkpoint.generation;
-        let offset = attachment.checkpoint.offset;
-        drop(attachment);
+            HostClient::connect(endpoint, &ClientHello::local("w03-stream")).unwrap();
+        let follower = follower.terminal(endpoint, session).unwrap().into_output();
         let bytes = Arc::new(Mutex::new(0u64));
         let counter = Arc::clone(&bytes);
         let stop = Arc::new(AtomicBool::new(false));
         let stopping = Arc::clone(&stop);
         let (tx, finished) = std::sync::mpsc::channel();
-        let followed = session.clone();
         std::thread::Builder::new()
             .name("baseline-follower-stream".into())
             .spawn(move || {
                 let result = follower
-                    .output(
-                        &followed,
-                        Some(generation),
-                        offset,
-                        true,
-                        |_, data| {
+                    .follow(
+                        |data| {
                             *counter.lock().unwrap() += data.len() as u64;
                             true
                         },
                         || !stopping.load(Ordering::Acquire),
                     )
-                    .map(|_| ())
                     .map_err(|e| e.to_string());
                 let _ = tx.send(result);
             })
@@ -639,22 +609,29 @@ impl StreamFollower {
     }
 }
 
-pub fn workload_throughput(
+fn single_flood(
     client: &mut HostClient,
     endpoint: &Path,
     ledger: &FixtureLedger,
-    protocol: &Protocol,
-    baseline_throughput: Option<f64>,
-    decisions: &mut Vec<Decision>,
-) -> Value {
-    let flood_bytes = W03_SINGLE_FLOOD_BYTES.to_string();
+    size: u64,
+) -> (f64, u64) {
+    let flood_bytes = size.to_string();
     let single = client
-        .create(&fixture(&["flood", &flood_bytes]))
+        .create(&fixture(&["flood", &flood_bytes, "--wait"]))
         .expect("flood fixture");
     let single_id = single.manifest.session.clone();
     ledger.record(client, &single_id);
+    wait_for_marker(
+        endpoint,
+        &single_id,
+        "fixture flood ready",
+        Duration::from_secs(30),
+    );
     let follower = StreamFollower::start(endpoint, &single_id);
     let started = Instant::now();
+    client
+        .input(&single_id, single.manifest.generation, b"go\r")
+        .unwrap();
     let deadline = Instant::now() + Duration::from_secs(120);
     loop {
         let summary = client.inspect(&single_id).unwrap();
@@ -664,9 +641,48 @@ pub fn workload_throughput(
         assert!(Instant::now() < deadline, "single flood watchdog");
         std::thread::sleep(Duration::from_millis(50));
     }
+    follower
+        .finished
+        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        .expect("single flood drain watchdog")
+        .expect("the reader sees the program exit");
     let single_elapsed = started.elapsed().as_secs_f64();
     let single_received = follower.received();
-    let _ = follower.finish();
+    assert!(
+        single_received >= size,
+        "received {single_received} of {size} bytes"
+    );
+    (single_elapsed, single_received)
+}
+
+#[test]
+fn the_single_flood_counts_the_whole_program_output() {
+    let home = tempfile::tempdir().unwrap();
+    let endpoint = paneflow_home::host_endpoint_path(home.path());
+    let host = paneflow_host::SessionHost::open(
+        home.path(),
+        &endpoint,
+        paneflow_host::HostTimings::default(),
+    )
+    .unwrap();
+    let server = paneflow_host::ServerHandle::spawn(host, endpoint.clone()).unwrap();
+    let mut client = HostClient::connect(&endpoint, &ClientHello::local("w03-counter")).unwrap();
+    let size = 1024 * 1024;
+    let (_, received) = single_flood(&mut client, &endpoint, &FixtureLedger::new(), size);
+    assert!(received >= size, "received {received} of {size} bytes");
+    server.stop().unwrap();
+}
+
+pub fn workload_throughput(
+    client: &mut HostClient,
+    endpoint: &Path,
+    ledger: &FixtureLedger,
+    protocol: &Protocol,
+    baseline_throughput: Option<f64>,
+    decisions: &mut Vec<Decision>,
+) -> Value {
+    let (single_elapsed, single_received) =
+        single_flood(client, endpoint, ledger, W03_SINGLE_FLOOD_BYTES);
     let single_mib_per_s = (single_received as f64 / (1024.0 * 1024.0)) / single_elapsed;
 
     let echo = EchoProbe::start(client, endpoint, ledger);
@@ -787,9 +803,12 @@ pub fn workload_churn(
         }
         for session in &sessions {
             let mut follower =
-                HostClient::connect_legacy_line(endpoint, &ClientHello::local("w05-attach"))
-                    .unwrap();
-            let _ = follower.attach(session, None);
+                HostClient::connect(endpoint, &ClientHello::local("w05-attach")).unwrap();
+            if let Ok(terminal) = follower.terminal(endpoint, session) {
+                terminal
+                    .stream
+                    .close(paneflow_host::data_stream::CLOSE_STREAM_ENDED);
+            }
         }
         let exit_deadline = Instant::now() + Duration::from_secs(120);
         let exited_at;

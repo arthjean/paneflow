@@ -242,11 +242,32 @@ fn skipped_by_environment() -> bool {
 
 fn approvals(owner_endpoint: &Path) -> Receiver<Value> {
     let (frames, received) = channel();
-    let mut watcher =
-        HostClient::connect_legacy_line(owner_endpoint, &ClientHello::local("cli-relay-window"))
-            .unwrap();
+    use paneflow_wire::link::{Link, LinkEvent, LinkHello};
+    let (watcher, events) = Link::open_with_channel(
+        owner_endpoint,
+        LinkHello::new("app", "cli-relay-window", env!("CARGO_PKG_VERSION")),
+    )
+    .unwrap();
+    let method = paneflow_host::agent_write::METHOD_APPROVAL_FOLLOW;
+    frames
+        .send(watcher.follow(method, json!({})).unwrap())
+        .unwrap();
     std::thread::spawn(move || {
-        let _ = watcher.follow_approvals(|frame| frames.send(frame.clone()).is_ok());
+        while let Ok(event) = events.recv() {
+            match event {
+                LinkEvent::Event {
+                    event_type,
+                    payload,
+                } if event_type == method => {
+                    if payload["type"] == "end" || frames.send(payload).is_err() {
+                        break;
+                    }
+                }
+                LinkEvent::Disconnected => break,
+                _ => {}
+            }
+        }
+        watcher.close();
     });
     received
 }

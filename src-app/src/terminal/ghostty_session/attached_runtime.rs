@@ -1374,20 +1374,35 @@ mod tests {
     fn test_attachment(
         endpoint: &std::path::Path,
         hello: &paneflow_host::ClientHello,
-        session: &paneflow_config::schema::SessionId,
-        attachment: paneflow_host::Attachment,
+        created: &paneflow_host::SessionSummary,
     ) -> (HostAttachment, HostStream) {
+        let session = &created.manifest.session;
         let stream = open_host_stream(endpoint, session).expect("the data stream opens");
         (
             HostAttachment {
                 endpoint: endpoint.to_path_buf(),
                 hello: hello.clone(),
                 session: session.clone(),
-                generation: attachment.checkpoint.generation,
-                host_instance: attachment.host_instance,
+                generation: created.manifest.generation,
+                host_instance: created.manifest.host_instance.clone(),
             },
             stream,
         )
+    }
+
+    fn read_through(mut output: data_stream::TerminalOutput, marker: &str) -> Vec<u8> {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let mut bytes = Vec::new();
+        while Instant::now() < deadline && !String::from_utf8_lossy(&bytes).contains(marker) {
+            bytes.extend(
+                output
+                    .read(Duration::from_millis(100))
+                    .unwrap()
+                    .expect("the program stays live"),
+            );
+        }
+        output.close();
+        bytes
     }
 
     fn attached_host_endpoint(home: &std::path::Path) -> std::path::PathBuf {
@@ -1428,8 +1443,7 @@ mod tests {
         .expect("session host");
         let server = ServerHandle::spawn(Arc::clone(&host), endpoint.clone()).expect("host server");
         let hello = ClientHello::local("paneflow-desktop-test");
-        let mut client =
-            HostClient::connect_legacy_line(&endpoint, &hello).expect("control connection");
+        let mut client = HostClient::connect(&endpoint, &hello).expect("control connection");
 
         #[cfg(windows)]
         let (shell, args, before_command) = (
@@ -1464,51 +1478,22 @@ mod tests {
         let session = created.manifest.session.clone();
         let generation = created.manifest.generation;
 
+        let output = client.terminal(&endpoint, &session).unwrap().into_output();
         client
             .input(&session, generation, before_command.as_bytes())
             .expect("input before the checkpoint");
-        let mut drained = Vec::new();
-        let mut offset = 0u64;
-        let deadline = Instant::now() + Duration::from_secs(30);
-        while Instant::now() < deadline {
-            offset = client
-                .output(
-                    &session,
-                    Some(generation),
-                    offset,
-                    false,
-                    |_, bytes| {
-                        drained.extend_from_slice(bytes);
-                        true
-                    },
-                    || true,
-                )
-                .expect("drain the host tail")
-                .next_offset;
-            if String::from_utf8_lossy(&drained).contains("MIRROR_BEFORE") {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(25));
-        }
+        let drained = read_through(output, "MIRROR_BEFORE");
         assert!(
             String::from_utf8_lossy(&drained).contains("MIRROR_BEFORE"),
             "the host consumed the first command before the checkpoint"
         );
 
-        let attachment = client
-            .attach(&session, Some(generation))
-            .expect("checkpoint");
-        assert_eq!(attachment.host_instance, *host.instance());
-        assert!(
-            attachment.checkpoint.offset >= offset,
-            "the checkpoint offset covers every byte already consumed"
-        );
-
+        assert_eq!(client.identity().host_instance, *host.instance());
+        let later = client.terminal(&endpoint, &session).unwrap().into_output();
         let size = TerminalWindowSize::new(80, 24, 8, 16);
         let (mirror, pending, mut events_rx) = GhosttySession::pending(size);
-        let checkpoint_bytes = attachment.checkpoint.snapshot.len();
-        let checkpoint_offset = attachment.checkpoint.offset;
-        let test_attachment = test_attachment(&endpoint, &hello, &session, attachment);
+        let test_attachment = test_attachment(&endpoint, &hello, &created);
+        let checkpoint_bytes = test_attachment.1.snapshot.as_slice().len();
         assert_eq!(
             crate::terminal::host_link::retained_checkpoint_bytes(),
             checkpoint_bytes,
@@ -1547,29 +1532,7 @@ mod tests {
             mirrored.contains("MIRROR_AFTER"),
             "input reaches the host and its output streams back: {mirrored:?}"
         );
-        let mut streamed = Vec::new();
-        let mut streamed_offset = checkpoint_offset;
-        let deadline = Instant::now() + Duration::from_secs(30);
-        while Instant::now() < deadline {
-            streamed_offset = client
-                .output(
-                    &session,
-                    Some(generation),
-                    streamed_offset,
-                    false,
-                    |_, bytes| {
-                        streamed.extend_from_slice(bytes);
-                        true
-                    },
-                    || true,
-                )
-                .expect("drain what the host streams past the checkpoint")
-                .next_offset;
-            if String::from_utf8_lossy(&streamed).contains("MIRROR_AFTER") {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(25));
-        }
+        let streamed = read_through(later, "MIRROR_AFTER");
         let streamed = String::from_utf8_lossy(&streamed).into_owned();
         assert!(
             streamed.contains("MIRROR_AFTER"),
@@ -1779,8 +1742,7 @@ paneflow.bind('z','spin')
         .expect("session host");
         let server = ServerHandle::spawn(Arc::clone(&host), endpoint.clone()).expect("host server");
         let hello = ClientHello::local("paneflow-desktop-test");
-        let mut client =
-            HostClient::connect_legacy_line(&endpoint, &hello).expect("control connection");
+        let mut client = HostClient::connect(&endpoint, &hello).expect("control connection");
         #[cfg(windows)]
         let (shell, args) = ("cmd.exe", vec!["/Q".to_string(), "/D".to_string()]);
         #[cfg(unix)]
@@ -1794,10 +1756,8 @@ paneflow.bind('z','spin')
             })
             .expect("hosted session");
         let session = created.manifest.session.clone();
-        let attachment = client
-            .attach(&session, Some(created.manifest.generation))
-            .expect("checkpoint");
-        let (host_attachment, _payload) = test_attachment(&endpoint, &hello, &session, attachment);
+
+        let (host_attachment, _payload) = test_attachment(&endpoint, &hello, &created);
         let (mirror, _pending, mut events_rx) =
             GhosttySession::pending(TerminalWindowSize::new(80, 24, 8, 16));
         let link = HostLinkShared::default();
@@ -1837,8 +1797,7 @@ paneflow.bind('z','spin')
         .expect("session host");
         let server = ServerHandle::spawn(Arc::clone(&host), endpoint.clone()).expect("host server");
         let hello = ClientHello::local("paneflow-desktop-test");
-        let mut client =
-            HostClient::connect_legacy_line(&endpoint, &hello).expect("control connection");
+        let mut client = HostClient::connect(&endpoint, &hello).expect("control connection");
         #[cfg(windows)]
         let (shell, args, flood, after) = (
             "cmd.exe",
@@ -1865,12 +1824,10 @@ paneflow.bind('z','spin')
             .expect("hosted session");
         let session = created.manifest.session.clone();
         let generation = created.manifest.generation;
-        let attachment = client
-            .attach(&session, Some(generation))
-            .expect("checkpoint");
+
         let (mirror, pending, _events_rx) =
             GhosttySession::pending(TerminalWindowSize::new(80, 24, 8, 16));
-        let (host_attachment, payload) = test_attachment(&endpoint, &hello, &session, attachment);
+        let (host_attachment, payload) = test_attachment(&endpoint, &hello, &created);
         mirror
             .start_attached(pending, host_attachment, payload, 1_000)
             .expect("attached mirror");
@@ -1914,11 +1871,9 @@ paneflow.bind('z','spin')
             mirrored(&mirror).contains("AFTER_CLEAR")
         });
 
-        let reattached = client.attach(&session, Some(generation)).expect("reattach");
         let (second, second_pending, _second_events) =
             GhosttySession::pending(TerminalWindowSize::new(80, 24, 8, 16));
-        let (second_attachment, second_payload) =
-            test_attachment(&endpoint, &hello, &session, reattached);
+        let (second_attachment, second_payload) = test_attachment(&endpoint, &hello, &created);
         second
             .start_attached(second_pending, second_attachment, second_payload, 1_000)
             .expect("second mirror");
@@ -1957,7 +1912,7 @@ paneflow.bind('z','spin')
         .unwrap();
         let server = ServerHandle::spawn(Arc::clone(&host), endpoint.clone()).unwrap();
         let greeting = ClientHello::local("paneflow-desktop-test");
-        let mut client = HostClient::connect_legacy_line(&endpoint, &greeting).unwrap();
+        let mut client = HostClient::connect(&endpoint, &greeting).unwrap();
         #[cfg(windows)]
         let shell = "cmd.exe";
         #[cfg(unix)]
@@ -1971,7 +1926,7 @@ paneflow.bind('z','spin')
                 ..CreateSession::default()
             })
             .unwrap();
-        let session = created.manifest.session;
+        let session = created.manifest.session.clone();
         let Opened::Welcome(mut owner) =
             Control::open(&endpoint, &hello(1, 1, None), Duration::from_secs(10)).unwrap()
         else {
@@ -1994,9 +1949,8 @@ paneflow.bind('z','spin')
             .unwrap();
         assert_eq!(taken["payload"]["owner"], owner.client_id());
         let size = TerminalWindowSize::new(95, 29, 9, 17);
-        let mut attach = || {
-            let attachment = client.attach(&session, None).unwrap();
-            let (target, stream) = test_attachment(&endpoint, &greeting, &session, attachment);
+        let attach = || {
+            let (target, stream) = test_attachment(&endpoint, &greeting, &created);
             let (mirror, pending, events) = GhosttySession::pending(size);
             mirror
                 .start_attached(pending, target, stream, 1000)
@@ -2056,8 +2010,7 @@ paneflow.bind('z','spin')
         .expect("session host");
         let server = ServerHandle::spawn(Arc::clone(&host), endpoint.clone()).expect("host server");
         let hello = ClientHello::local("paneflow-desktop-test");
-        let mut client =
-            HostClient::connect_legacy_line(&endpoint, &hello).expect("control connection");
+        let mut client = HostClient::connect(&endpoint, &hello).expect("control connection");
 
         #[cfg(windows)]
         let (shell, args, command) = (
@@ -2086,13 +2039,10 @@ paneflow.bind('z','spin')
             })
             .expect("a session created by an app without theme reports");
         let session = created.manifest.session.clone();
-        let attachment = client
-            .attach(&session, Some(created.manifest.generation))
-            .expect("checkpoint");
 
         let (mirror, pending, mut events_rx) =
             GhosttySession::pending(TerminalWindowSize::new(80, 24, 8, 16));
-        let (host_attachment, payload) = test_attachment(&endpoint, &hello, &session, attachment);
+        let (host_attachment, payload) = test_attachment(&endpoint, &hello, &created);
         mirror
             .start_attached(pending, host_attachment, payload, 1_000)
             .expect("attached mirror");
@@ -2147,8 +2097,7 @@ paneflow.bind('z','spin')
         .expect("session host");
         let server = ServerHandle::spawn(Arc::clone(&host), endpoint.clone()).expect("host server");
         let hello = ClientHello::local("paneflow-desktop-test");
-        let mut client =
-            HostClient::connect_legacy_line(&endpoint, &hello).expect("control connection");
+        let mut client = HostClient::connect(&endpoint, &hello).expect("control connection");
         let created = client
             .create(&CreateSession {
                 session: None,
@@ -2168,12 +2117,10 @@ paneflow.bind('z','spin')
             })
             .expect("session");
         let session = created.manifest.session.clone();
-        let attachment = client
-            .attach(&session, Some(created.manifest.generation))
-            .expect("checkpoint");
+
         let (mirror, pending, _events_rx) =
             GhosttySession::pending(TerminalWindowSize::new(80, 24, 8, 16));
-        let (host_attachment, payload) = test_attachment(&endpoint, &hello, &session, attachment);
+        let (host_attachment, payload) = test_attachment(&endpoint, &hello, &created);
         mirror
             .start_attached(pending, host_attachment, payload, 1_000)
             .expect("attached mirror");
@@ -2245,8 +2192,7 @@ paneflow.bind('z','spin')
         .expect("session host");
         let server = ServerHandle::spawn(Arc::clone(&host), endpoint.clone()).expect("host server");
         let hello = ClientHello::local("paneflow-desktop-test");
-        let mut client =
-            HostClient::connect_legacy_line(&endpoint, &hello).expect("control connection");
+        let mut client = HostClient::connect(&endpoint, &hello).expect("control connection");
 
         #[cfg(windows)]
         let (shell, args) = ("cmd.exe", vec!["/Q".to_string(), "/D".to_string()]);
@@ -2278,40 +2224,16 @@ paneflow.bind('z','spin')
         #[cfg(unix)]
         let command =
             b"i=1; while [ $i -le 60 ]; do echo SCROLL_LINE_$i; i=$((i+1)); done\r\n".as_slice();
+        let output = client.terminal(&endpoint, &session).unwrap().into_output();
         client
             .input(&session, generation, command)
             .expect("scrollback filler");
-        let mut drained = Vec::new();
-        let mut offset = 0u64;
-        let deadline = Instant::now() + Duration::from_secs(30);
-        while Instant::now() < deadline {
-            offset = client
-                .output(
-                    &session,
-                    Some(generation),
-                    offset,
-                    false,
-                    |_, bytes| {
-                        drained.extend_from_slice(bytes);
-                        true
-                    },
-                    || true,
-                )
-                .expect("drain the host tail")
-                .next_offset;
-            if String::from_utf8_lossy(&drained).contains("SCROLL_LINE_60") {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(25));
-        }
+        let drained = read_through(output, "SCROLL_LINE_60");
         assert!(String::from_utf8_lossy(&drained).contains("SCROLL_LINE_60"));
 
-        let attachment = client
-            .attach(&session, Some(generation))
-            .expect("checkpoint");
         let (mirror, pending, _events_rx) =
             GhosttySession::pending(TerminalWindowSize::new(80, 24, 8, 16));
-        let test_attachment = test_attachment(&endpoint, &hello, &session, attachment);
+        let test_attachment = test_attachment(&endpoint, &hello, &created);
         mirror
             .start_attached(
                 pending,
@@ -2370,8 +2292,7 @@ paneflow.bind('z','spin')
         .expect("session host");
         let server = ServerHandle::spawn(Arc::clone(&host), endpoint.clone()).expect("host server");
         let hello = ClientHello::local("paneflow-desktop-test");
-        let mut client =
-            HostClient::connect_legacy_line(&endpoint, &hello).expect("control connection");
+        let mut client = HostClient::connect(&endpoint, &hello).expect("control connection");
 
         #[cfg(windows)]
         let (shell, args, fill) = (
@@ -2405,32 +2326,11 @@ paneflow.bind('z','spin')
             .expect("hosted session");
         let session = created.manifest.session.clone();
         let generation = created.manifest.generation;
+        let output = client.terminal(&endpoint, &session).unwrap().into_output();
         client
             .input(&session, generation, fill.as_bytes())
             .expect("fill the scrollback");
-        let mut drained = Vec::new();
-        let mut offset = 0;
-        let deadline = Instant::now() + Duration::from_secs(30);
-        while Instant::now() < deadline {
-            offset = client
-                .output(
-                    &session,
-                    Some(generation),
-                    offset,
-                    false,
-                    |_, bytes| {
-                        drained.extend_from_slice(bytes);
-                        true
-                    },
-                    || true,
-                )
-                .expect("drain the host tail")
-                .next_offset;
-            if String::from_utf8_lossy(&drained).contains("FILL-LINE-300") {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(25));
-        }
+        let drained = read_through(output, "FILL-LINE-300");
         assert!(
             String::from_utf8_lossy(&drained).contains("FILL-LINE-300"),
             "the scrollback is filled before the attach cycles start"
@@ -2438,17 +2338,13 @@ paneflow.bind('z','spin')
         assert_eq!(crate::terminal::host_link::retained_checkpoint_bytes(), 0);
 
         for cycle in 0..5 {
-            let attachment = client
-                .attach(&session, Some(generation))
-                .expect("checkpoint");
-            assert!(
-                !attachment.checkpoint.snapshot.is_empty(),
-                "cycle {cycle}: the filled scrollback produces a checkpoint"
-            );
             let (mirror, pending, _events_rx) =
                 GhosttySession::pending(TerminalWindowSize::new(80, 24, 8, 16));
-            let (host_attachment, payload) =
-                test_attachment(&endpoint, &hello, &session, attachment);
+            let (host_attachment, payload) = test_attachment(&endpoint, &hello, &created);
+            assert!(
+                !payload.snapshot.as_slice().is_empty(),
+                "cycle {cycle}: the filled scrollback produces a checkpoint"
+            );
             mirror
                 .start_attached(pending, host_attachment, payload, 1_000)
                 .expect("attached mirror");
@@ -2472,10 +2368,7 @@ paneflow.bind('z','spin')
             "US-008: five attach/detach cycles leave no serialized checkpoint resident"
         );
 
-        let attachment = client
-            .attach(&session, Some(generation))
-            .expect("checkpoint");
-        let (host_attachment, genuine) = test_attachment(&endpoint, &hello, &session, attachment);
+        let (host_attachment, genuine) = test_attachment(&endpoint, &hello, &created);
         let HostStream {
             snapshot: genuine_snapshot,
             stream: genuine_stream,
@@ -2535,8 +2428,7 @@ paneflow.bind('z','spin')
         .expect("session host");
         let server = ServerHandle::spawn(Arc::clone(&host), endpoint.clone()).expect("host server");
         let hello = ClientHello::local("paneflow-desktop-test");
-        let mut client =
-            HostClient::connect_legacy_line(&endpoint, &hello).expect("control connection");
+        let mut client = HostClient::connect(&endpoint, &hello).expect("control connection");
         #[cfg(windows)]
         let (shell, args, show) = (
             "cmd.exe",
@@ -2591,12 +2483,8 @@ paneflow.bind('z','spin')
             (link, bold)
         };
 
-        let attachment = client
-            .attach(&session, Some(generation))
-            .expect("checkpoint");
         let (first, first_pending, _first_events) = GhosttySession::pending(size);
-        let (first_attachment, first_payload) =
-            test_attachment(&endpoint, &hello, &session, attachment);
+        let (first_attachment, first_payload) = test_attachment(&endpoint, &hello, &created);
         first
             .start_attached(first_pending, first_attachment, first_payload, 1_000)
             .expect("first mirror");
@@ -2635,10 +2523,8 @@ paneflow.bind('z','spin')
             .expect("the record survives the close");
         assert!(held.live && held.owned, "{held:?}");
 
-        let reattached = client.attach(&session, Some(generation)).expect("reattach");
         let (second, second_pending, mut second_events) = GhosttySession::pending(size);
-        let (second_attachment, second_payload) =
-            test_attachment(&endpoint, &hello, &session, reattached);
+        let (second_attachment, second_payload) = test_attachment(&endpoint, &hello, &created);
         second
             .start_attached(second_pending, second_attachment, second_payload, 1_000)
             .expect("second mirror");
@@ -2699,8 +2585,7 @@ paneflow.bind('z','spin')
         .expect("session host");
         let server = ServerHandle::spawn(Arc::clone(&host), endpoint.clone()).expect("host server");
         let hello = ClientHello::local("paneflow-desktop-test");
-        let mut client =
-            HostClient::connect_legacy_line(&endpoint, &hello).expect("control connection");
+        let mut client = HostClient::connect(&endpoint, &hello).expect("control connection");
 
         #[cfg(windows)]
         let (shell, args) = ("cmd.exe", vec!["/Q".to_string(), "/D".to_string()]);
@@ -2727,9 +2612,6 @@ paneflow.bind('z','spin')
         let session = created.manifest.session.clone();
         let generation = created.manifest.generation;
 
-        let attachment = client
-            .attach(&session, Some(generation))
-            .expect("checkpoint");
         let idle = RuntimeTimings {
             quiet_after: Duration::from_millis(100),
             recompression_after: Duration::from_millis(100),
@@ -2737,7 +2619,7 @@ paneflow.bind('z','spin')
         };
         let (mirror, pending, _events_rx) =
             GhosttySession::pending(TerminalWindowSize::new(80, 24, 8, 16));
-        let test_attachment = test_attachment(&endpoint, &hello, &session, attachment);
+        let test_attachment = test_attachment(&endpoint, &hello, &created);
         mirror
             .start_attached(
                 pending.with_timings(idle),
@@ -2804,8 +2686,7 @@ paneflow.bind('z','spin')
         .expect("session host");
         let server = ServerHandle::spawn(Arc::clone(&host), endpoint.clone()).expect("host server");
         let hello = ClientHello::local("paneflow-desktop-test");
-        let mut client =
-            HostClient::connect_legacy_line(&endpoint, &hello).expect("control connection");
+        let mut client = HostClient::connect(&endpoint, &hello).expect("control connection");
 
         #[cfg(windows)]
         let (shell, args, wake) = (
@@ -2835,13 +2716,11 @@ paneflow.bind('z','spin')
             .expect("hosted session");
         let session = created.manifest.session.clone();
         let generation = created.manifest.generation;
-        let attachment = client
-            .attach(&session, Some(generation))
-            .expect("checkpoint");
+
         drop(client);
         let (mirror, pending, mut events_rx) =
             GhosttySession::pending(TerminalWindowSize::new(80, 24, 8, 16));
-        let test_attachment = test_attachment(&endpoint, &hello, &session, attachment);
+        let test_attachment = test_attachment(&endpoint, &hello, &created);
         let quick_reconnect = RuntimeTimings {
             first_reconnect_delay: Duration::from_millis(10),
             longest_reconnect_delay: Duration::from_millis(50),

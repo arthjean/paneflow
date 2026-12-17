@@ -186,13 +186,15 @@ impl Harness {
     }
 
     fn server_screen(&mut self, session: &SessionId) -> Screen {
-        let attachment =
-            HostClient::connect_legacy_line(&self.endpoint, &ClientHello::local("data-checkpoint"))
-                .unwrap()
-                .attach(session, None)
-                .expect("the server checkpoint");
+        let attachment = self
+            .client
+            .terminal(&self.endpoint, session)
+            .expect("a fresh server checkpoint");
+        attachment
+            .stream
+            .close(paneflow_wire::data::CLOSE_STREAM_ENDED);
         let mut terminal = restore_snapshot(
-            &attachment.checkpoint.snapshot,
+            &attachment.snapshot,
             CELL,
             10_000,
             ghostty::TerminalAppearance::default(),
@@ -540,6 +542,7 @@ fn a_program_that_learns_its_own_stream_nonce_cannot_forge_a_message_into_anothe
     app.attach_replica();
     let mut learned = harness.open(&session);
     let nonce = learned.stream().nonce();
+    learned.attach_replica();
     let mut bytes = paneflow_wire::data::inband(
         nonce,
         &json!({"type": "resize", "cols": 300, "rows": 100, "cell_width_px": 8, "cell_height_px": 16}),
@@ -563,26 +566,22 @@ fn a_program_that_learns_its_own_stream_nonce_cannot_forge_a_message_into_anothe
     assert_ne!(nonce, app.stream().nonce(), "each stream has its own nonce");
 
     let app_marker = format!("\x1b_paneflow1;{};", app.stream().nonce());
-    let mut legacy = Vec::new();
-    HostClient::connect_legacy_line(&harness.endpoint, &ClientHello::local("data-output"))
-        .unwrap()
-        .output(
-            &session,
-            Some(generation),
-            0,
-            false,
-            |_, chunk| {
-                legacy.extend_from_slice(chunk);
-                true
-            },
-            || true,
-        )
-        .expect("session.output");
+    let deadline = Instant::now() + PATIENCE;
+    let mut observed = Vec::new();
+    while !String::from_utf8_lossy(&observed).contains("fixture replay done") {
+        assert!(
+            Instant::now() < deadline && learned.closed.is_none(),
+            "the second stream sees the replay"
+        );
+        if let Some(bytes) = learned.next(Duration::from_millis(100)) {
+            observed.extend(bytes);
+        }
+    }
     assert!(
-        !legacy
+        !observed
             .windows(app_marker.len())
             .any(|window| window == app_marker.as_bytes()),
-        "session.output disclosed the app stream's nonce"
+        "a second stream disclosed the app stream's nonce"
     );
     drop(learned.stream.take());
 }

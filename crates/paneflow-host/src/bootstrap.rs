@@ -1313,11 +1313,16 @@ mod tests {
         for build in ["0.0.0-old", "999.0.0-new", env!("CARGO_PKG_VERSION")] {
             let mut hello = ClientHello::local("compatibility-live");
             hello.build = Some(build.into());
-            let mut client = HostClient::connect_legacy_line(&endpoint, &hello).unwrap();
-            let attached = client
-                .attach(session, Some(created.manifest.generation))
-                .unwrap();
-            assert_eq!(attached.host_instance, host.identity().host_instance);
+            let mut client = HostClient::connect(&endpoint, &hello).unwrap();
+            let attached = client.terminal(&endpoint, session).unwrap();
+            assert!(!attached.snapshot.is_empty());
+            attached
+                .stream
+                .close(crate::data_stream::CLOSE_STREAM_ENDED);
+            assert_eq!(
+                client.identity().host_instance,
+                host.identity().host_instance
+            );
             assert_eq!(client.inspect(session).unwrap().manifest.process, identity);
         }
         for protocol_mismatch in [true, false] {
