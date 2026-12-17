@@ -236,7 +236,18 @@ pub struct Unfollowed {
 pub struct ClientKeyParams {
     pub workspace_id: u64,
     pub surface_id: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attachment: Option<SurfaceAttachment>,
     pub key: crate::client_key::ClientKey,
+    #[serde(default)]
+    pub option_as_meta: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SurfaceAttachment {
+    pub session: String,
+    pub generation: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]

@@ -2914,6 +2914,18 @@ impl SessionHost {
         }
     }
 
+    pub(crate) fn encode_client_key(
+        &self,
+        session: &SessionId,
+        generation: Option<SessionGeneration>,
+        input: paneflow_terminal_ghostty::KeyInput,
+        option_as_meta: bool,
+    ) -> Result<Vec<u8>, HostError> {
+        self.with_live_runtime(session, generation, |runtime| {
+            runtime.encode_client_key(input, option_as_meta)
+        })
+    }
+
     pub fn encode_key(
         &self,
         session: &SessionId,

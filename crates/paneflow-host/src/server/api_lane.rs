@@ -767,6 +767,11 @@ impl HostApi {
         let input = crate::client_key::from_wire(params.key)
             .map_err(|error| ApiError::new(ErrorCode::BadRequest, error))?;
         let generation = host.current_generation(&session).ok_or_else(missing)?;
+        if params.attachment.is_some_and(|attachment| {
+            attachment.session != session.as_str() || attachment.generation != generation.get()
+        }) {
+            return Err(missing());
+        }
         let failed = |error| {
             api_error(&error_to_envelope(
                 &Value::Null,
@@ -774,7 +779,7 @@ impl HostApi {
             ))
         };
         let bytes = host
-            .encode_key(&session, Some(generation), input)
+            .encode_client_key(&session, Some(generation), input, params.option_as_meta)
             .map_err(failed)?;
         if !bytes.is_empty() {
             let origin = if *principal == Principal::Window {

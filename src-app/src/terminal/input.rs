@@ -1,4 +1,3 @@
-use std::borrow::Cow;
 use std::path::PathBuf;
 
 use gpui::{
@@ -10,7 +9,6 @@ use paneflow_host::InputOrigin;
 use paneflow_terminal_ghostty as ghostty;
 
 use crate::app::diff_dock::code::spawn_blocking_then;
-use crate::keys::TerminalKeySequence;
 use crate::terminal::types::{
     HyperlinkSource, HyperlinkZone, Modes, Point, SelectionGeometry, SelectionKind, ShellQuoting,
     terminal_metric_to_u16,
@@ -112,17 +110,22 @@ pub(super) fn selection_too_large_notice(limit: usize) -> String {
     )
 }
 
-fn key_escape_sequence(
+fn direct_key(
     keystroke: &gpui::Keystroke,
-    mode: &Modes,
     option_as_meta: bool,
     prefer_character_input: bool,
-) -> Option<TerminalKeySequence> {
-    let sequence = crate::keys::terminal_key_sequence(keystroke, mode, option_as_meta)?;
-    if prefer_character_input && matches!(&sequence, TerminalKeySequence::Protocol(_)) {
+    action: ghostty::KeyAction,
+) -> Option<ghostty::KeyInput> {
+    if !crate::keys::is_shift_enter(keystroke, option_as_meta) && prefer_character_input {
         return None;
     }
-    Some(sequence)
+    let input = ghostty_key_input(keystroke, action)?;
+    if matches!(input.key, ghostty::Key::Character(_))
+        && !(keystroke.modifiers.control || (keystroke.modifiers.alt && option_as_meta))
+    {
+        return None;
+    }
+    Some(input)
 }
 
 fn platform_would_also_deliver_text(keystroke: &gpui::Keystroke) -> bool {
@@ -405,20 +408,18 @@ impl TerminalView {
             }
         }
 
-        let mode = self.terminal.session_backend().modes();
-
         self.ghostty_pending_text_key = None;
-
-        if let Some(mapped_sequence) = key_escape_sequence(
+        let action = if event.is_held {
+            ghostty::KeyAction::Repeat
+        } else {
+            ghostty::KeyAction::Press
+        };
+        if let Some(input) = direct_key(
             keystroke,
-            &mode,
             self.option_as_meta,
             event.prefer_character_input,
+            action,
         ) {
-            let (seq, encode_with_backend) = match mapped_sequence {
-                TerminalKeySequence::Protocol(seq) => (seq, true),
-                TerminalKeySequence::Literal(seq) => (seq, false),
-            };
             {
                 let moving = self.stop_scroll_motion();
                 let backend = self.terminal.session_backend();
@@ -430,53 +431,20 @@ impl TerminalView {
                     cx.notify();
                 }
             }
-            let backend_key = if encode_with_backend {
-                ghostty_key_input(
-                    keystroke,
-                    if event.is_held {
-                        ghostty::KeyAction::Repeat
-                    } else {
-                        ghostty::KeyAction::Press
-                    },
-                )
-            } else {
-                None
-            };
-            match backend_key {
-                Some(input) => {
-                    let mut release = input.clone();
-                    release.action = ghostty::KeyAction::Release;
-                    release.text.clear();
-                    release.composing = false;
-                    if self.terminal.write_ghostty_key(input) == BackendInputResult::Accepted {
-                        self.ghostty_pressed_keys
-                            .insert(ghostty_release_id(keystroke), release);
-                    }
-                }
-                None => match seq {
-                    Cow::Borrowed(s) => {
-                        self.terminal.write_to_pty(Cow::Borrowed(s.as_bytes()));
-                    }
-                    Cow::Owned(s) => {
-                        self.terminal.write_to_pty(s.into_bytes());
-                    }
-                },
+            let mut release = input.clone();
+            release.action = ghostty::KeyAction::Release;
+            release.text.clear();
+            release.composing = false;
+            if self.write_client_key(input) == BackendInputResult::Accepted {
+                self.ghostty_pressed_keys
+                    .insert(ghostty_release_id(keystroke), release);
             }
             if platform_would_also_deliver_text(keystroke) {
                 cx.stop_propagation();
             }
-        } else {
-            if ghostty_key(&keystroke.key, keystroke.key_char.as_deref()).is_some() {
-                self.ghostty_pending_text_key = Some((
-                    keystroke.clone(),
-                    if event.is_held {
-                        ghostty::KeyAction::Repeat
-                    } else {
-                        ghostty::KeyAction::Press
-                    },
-                    event.prefer_character_input,
-                ));
-            }
+        } else if ghostty_key(&keystroke.key, keystroke.key_char.as_deref()).is_some() {
+            self.ghostty_pending_text_key =
+                Some((keystroke.clone(), action, event.prefer_character_input));
         }
 
         #[cfg(debug_assertions)]
@@ -503,7 +471,7 @@ impl TerminalView {
         }
         let release_id = ghostty_release_id(&event.keystroke);
         if let Some(input) = self.ghostty_pressed_keys.remove(&release_id)
-            && self.terminal.write_ghostty_key(input) == BackendInputResult::Rejected
+            && self.write_client_key(input) == BackendInputResult::Rejected
         {
             log::warn!(
                 target: "paneflow::terminal::ghostty",
@@ -515,7 +483,7 @@ impl TerminalView {
     pub(super) fn release_ghostty_pressed_keys(&mut self) {
         self.ghostty_pending_text_key = None;
         for (_, input) in std::mem::take(&mut self.ghostty_pressed_keys) {
-            if self.terminal.write_ghostty_key(input) == BackendInputResult::Rejected {
+            if self.write_client_key(input) == BackendInputResult::Rejected {
                 log::warn!(
                     target: "paneflow::terminal::ghostty",
                     "Ghostty rejected a key release during focus loss"
@@ -1762,6 +1730,7 @@ impl TerminalView {
 #[cfg(test)]
 mod tests {
     mod client_key;
+    use paneflow_terminal_ghostty as ghostty;
 
     use super::{
         engine_pointer, normalize_paste_text, paste_needs_confirmation, paths_to_pty_text,
@@ -1771,8 +1740,6 @@ mod tests {
 
     #[test]
     fn a_click_centered_on_column_80_with_fractional_cells_reports_column_80() {
-        use paneflow_terminal_ghostty as ghostty;
-
         let measured = (8.5_f32, 17.0_f32);
         let mut terminal = ghostty::DisplayTerminal::new(
             ghostty::WindowSize::new(
@@ -1840,25 +1807,17 @@ mod tests {
             "without the character-input signal, Ctrl+Q maps to DC1"
         );
         assert!(
-            super::key_escape_sequence(&keystroke, &Modes::empty(), false, true).is_none(),
+            super::direct_key(&keystroke, false, true, ghostty::KeyAction::Press).is_none(),
             "AltGr character input must wait for the text commit"
         );
     }
 
     #[test]
-    fn character_preference_keeps_literal_shift_enter_routing() {
-        let keystroke = gpui::Keystroke::parse("shift-enter").unwrap();
-        let Some(crate::keys::TerminalKeySequence::Literal(sequence)) =
-            super::key_escape_sequence(&keystroke, &Modes::empty(), false, true)
-        else {
-            panic!("Shift+Enter must bypass backend key encoding");
-        };
-        let expected = if cfg!(target_os = "windows") {
-            "\x1b\r"
-        } else {
-            "\n"
-        };
-        assert_eq!(sequence.as_ref(), expected);
+    fn character_preference_sends_shift_enter_to_the_server() {
+        let key = gpui::Keystroke::parse("shift-enter").unwrap();
+        let input = super::direct_key(&key, false, true, ghostty::KeyAction::Press).unwrap();
+        assert_eq!(input.key, ghostty::Key::Enter);
+        assert!(input.modifiers.contains(ghostty::Modifiers::SHIFT));
     }
 
     #[test]

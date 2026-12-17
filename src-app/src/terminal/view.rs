@@ -794,6 +794,8 @@ impl TerminalView {
             return;
         };
         self.launch.surface_id = surface_id;
+        self.terminal
+            .retarget_pending_events(self.launch.workspace_id, surface_id);
         crate::layout_ids::claim(surface_id);
         let Some(pending) = deferred.pending else {
             #[cfg(test)]
@@ -988,6 +990,8 @@ impl TerminalView {
 
     pub(crate) fn move_to_workspace(&mut self, workspace_id: u64) {
         self.launch.workspace_id = workspace_id;
+        self.terminal
+            .retarget_pending_events(workspace_id, self.launch.surface_id);
     }
 
     pub(crate) fn launch_env(&self) -> Option<std::collections::HashMap<String, String>> {
@@ -1150,6 +1154,18 @@ impl TerminalView {
         cx.notify();
     }
 
+    pub(super) fn write_client_key(
+        &self,
+        input: paneflow_terminal_ghostty::KeyInput,
+    ) -> super::pty_session::BackendInputResult {
+        self.terminal.write_ghostty_key(
+            self.launch.workspace_id,
+            self.launch.surface_id,
+            input,
+            self.option_as_meta,
+        )
+    }
+
     pub fn commit_text(&mut self, text: &str, cx: &mut Context<Self>) {
         if self.settle_smooth_scroll() {
             cx.notify();
@@ -1188,7 +1204,7 @@ impl TerminalView {
             let mut release = input.clone();
             release.action = paneflow_terminal_ghostty::KeyAction::Release;
             release.text.clear();
-            let result = self.terminal.write_ghostty_key(input);
+            let result = self.write_client_key(input);
             if result == super::pty_session::BackendInputResult::Accepted
                 && let Some(release_id) = release_id
             {
@@ -2711,6 +2727,23 @@ mod tests {
                 assert_eq!(view.option_as_meta, option_as_meta);
             });
         }
+    }
+
+    #[gpui::test]
+    fn ime_preedit_stays_local_until_a_single_text_commit(cx: &mut gpui::TestAppContext) {
+        let (terminal, _host, cx) = hosted_terminal(cx);
+        terminal.update(cx, |view, cx| {
+            view.set_marked_text("に".into(), cx);
+            assert!(view.marked_text_range().is_some());
+            assert!(view.terminal.queued_key_input_for_test().is_empty());
+            view.commit_text("日本語", cx);
+            assert!(view.marked_text_range().is_none());
+            let keys = view.terminal.queued_key_input_for_test();
+            assert_eq!(keys.len(), 1);
+            assert_eq!(keys[0].text, "日本語");
+            assert_eq!(keys[0].key, paneflow_terminal_ghostty::Key::Unidentified);
+            assert!(!keys[0].composing);
+        });
     }
 
     fn option_key(key: &str, shift: bool, composed: &str) -> gpui::Keystroke {

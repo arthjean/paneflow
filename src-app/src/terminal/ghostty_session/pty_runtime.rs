@@ -664,17 +664,9 @@ pub(super) fn run_runtime(
                 write_input_bytes(&inner, &mut writer, &bytes, &mut runtime_failed);
                 notify_command_capacity(&inner);
             }
-            Ok(Some(RuntimeMessage::KeyInput(input))) => {
-                release_queued_input_bytes(
-                    &inner,
-                    std::mem::size_of::<ghostty::KeyInput>().saturating_add(input.text.len()),
-                );
-                match terminal.encode_key(&input) {
-                    Ok(bytes) => {
-                        write_input_bytes(&inner, &mut writer, &bytes, &mut runtime_failed)
-                    }
-                    Err(error) => reject_input(&inner, "key", error),
-                }
+            Ok(Some(RuntimeMessage::KeyInput(params))) => {
+                release_queued_input_bytes(&inner, key_input_bytes(&params));
+                reject_input(&inner, "key", "no server attachment");
                 notify_command_capacity(&inner);
             }
             Ok(Some(RuntimeMessage::MouseInput { input, repeat })) => {

@@ -426,7 +426,9 @@ paneflow.client.dispatch_action = function(params) end
 paneflow.client.follow = function(params) end
 
 ---@class paneflow.client.key.params
+---@field attachment? table
 ---@field key table
+---@field option_as_meta? boolean
 ---@field surface_id integer
 ---@field workspace_id integer
 

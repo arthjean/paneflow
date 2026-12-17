@@ -8,7 +8,16 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
+use paneflow_api::methods::host::ClientKeyParams;
 use paneflow_terminal_ghostty as ghostty;
+
+pub(super) fn key_input_bytes(params: &ClientKeyParams) -> usize {
+    std::mem::size_of::<ClientKeyParams>()
+        .saturating_add(params.key.text.len())
+        .saturating_add(params.key.mods.len())
+        .saturating_add(params.key.consumed_mods.len())
+        .saturating_add(params.key.key.len())
+}
 
 use crate::terminal::palette::ghostty_rgb;
 use parking_lot::RwLock;
@@ -555,8 +564,8 @@ impl GhosttySession {
         })
     }
 
-    pub(super) fn write_key(&self, input: ghostty::KeyInput) -> GhosttyInputSendResult {
-        self.enqueue_input(RuntimeMessage::KeyInput(input))
+    pub(super) fn write_key(&self, input: ClientKeyParams) -> GhosttyInputSendResult {
+        self.enqueue_input(RuntimeMessage::KeyInput(Box::new(input)))
     }
 
     pub(super) fn write_mouse(
@@ -1633,7 +1642,7 @@ mod tests {
             composing: false,
         };
         assert_eq!(
-            state.write_ghostty_key(key.clone()),
+            state.write_ghostty_key(21, 22, key.clone(), true),
             BackendInputResult::Accepted
         );
         let saturated = runtime_pending.mailbox.drain();
@@ -1647,7 +1656,7 @@ mod tests {
         state.process_backend_wakeup();
         assert!(matches!(
             runtime_pending.mailbox.try_recv(),
-            Ok(RuntimeMessage::KeyInput(retried)) if retried == key
+            Ok(RuntimeMessage::KeyInput(retried)) if retried.workspace_id == 21 && retried.surface_id == 22 && retried.option_as_meta && paneflow_host::client_key::from_wire(retried.key.clone()).unwrap() == key
         ));
     }
 

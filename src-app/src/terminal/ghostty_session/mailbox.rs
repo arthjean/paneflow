@@ -5,7 +5,7 @@ pub(super) enum RuntimeMessage {
     Eof,
     Input(Vec<u8>),
     ProgramInput(Vec<u8>),
-    KeyInput(ghostty::KeyInput),
+    KeyInput(Box<ClientKeyParams>),
     MouseInput {
         input: ghostty::MouseInput,
         repeat: usize,
@@ -100,9 +100,7 @@ impl RuntimeMessage {
     pub(super) fn queued_input_bytes(&self) -> Option<usize> {
         match self {
             Self::Input(bytes) | Self::ProgramInput(bytes) => Some(bytes.len()),
-            Self::KeyInput(input) => {
-                Some(std::mem::size_of::<ghostty::KeyInput>().saturating_add(input.text.len()))
-            }
+            Self::KeyInput(input) => Some(key_input_bytes(input)),
             Self::MouseInput { repeat, .. } => {
                 Some(std::mem::size_of::<ghostty::MouseInput>().saturating_add(*repeat))
             }

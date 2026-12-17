@@ -4625,13 +4625,45 @@
               "release"
             ],
             "type": "string"
+          },
+          "SurfaceAttachment": {
+            "additionalProperties": false,
+            "properties": {
+              "generation": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "session": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "session",
+              "generation"
+            ],
+            "type": "object"
           }
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "additionalProperties": false,
         "properties": {
+          "attachment": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/SurfaceAttachment"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "key": {
             "$ref": "#/$defs/ClientKey"
+          },
+          "option_as_meta": {
+            "default": false,
+            "type": "boolean"
           },
           "surface_id": {
             "format": "uint64",

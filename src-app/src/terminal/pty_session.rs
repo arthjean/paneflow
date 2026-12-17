@@ -61,7 +61,7 @@ fn resolved_scrollback_lines(profile: TerminalSurfaceProfile) -> usize {
 #[derive(Clone)]
 enum PendingTerminalInput {
     Raw(Cow<'static, [u8]>, InputOrigin),
-    Key(paneflow_terminal_ghostty::KeyInput),
+    Key(paneflow_api::methods::host::ClientKeyParams),
     Mouse {
         input: paneflow_terminal_ghostty::MouseInput,
         repeat: usize,
@@ -79,8 +79,7 @@ impl PendingTerminalInput {
     fn queued_bytes(&self) -> usize {
         match self {
             Self::Raw(bytes, _) => bytes.len(),
-            Self::Key(input) => std::mem::size_of::<paneflow_terminal_ghostty::KeyInput>()
-                .saturating_add(input.text.len()),
+            Self::Key(input) => super::ghostty_session::key_input_bytes(input),
             Self::Mouse { repeat, .. } => {
                 std::mem::size_of::<paneflow_terminal_ghostty::MouseInput>().saturating_add(*repeat)
             }
@@ -94,7 +93,12 @@ impl PendingTerminalInput {
             Self::Raw(..) | Self::Paste { .. } => {
                 MAX_PENDING_INPUT_BYTES - INPUT_CONTROL_RESERVE_BYTES
             }
-            Self::Key(input) if input.action == paneflow_terminal_ghostty::KeyAction::Release => {
+            Self::Key(input)
+                if matches!(
+                    input.key.action,
+                    paneflow_api::client_key::KeyAction::Release
+                ) =>
+            {
                 MAX_PENDING_INPUT_BYTES
             }
             Self::Mouse { input, .. }
@@ -848,7 +852,9 @@ impl TerminalState {
                 queued
                     .iter()
                     .filter_map(|input| match input {
-                        PendingTerminalInput::Key(key) => Some(key.clone()),
+                        PendingTerminalInput::Key(key) => {
+                            Some(paneflow_host::client_key::from_wire(key.key.clone()).unwrap())
+                        }
                         _ => None,
                     })
                     .collect()
@@ -961,9 +967,37 @@ impl TerminalState {
 
     pub(super) fn write_ghostty_key(
         &self,
+        workspace_id: u64,
+        surface_id: u64,
         input: paneflow_terminal_ghostty::KeyInput,
+        option_as_meta: bool,
     ) -> BackendInputResult {
-        self.dispatch_ghostty_input(PendingTerminalInput::Key(input), true)
+        let Ok(key) = paneflow_host::client_key::to_wire(&input) else {
+            return BackendInputResult::Rejected;
+        };
+        self.dispatch_ghostty_input(
+            PendingTerminalInput::Key(paneflow_api::methods::host::ClientKeyParams {
+                workspace_id,
+                surface_id,
+                attachment: None,
+                key,
+                option_as_meta,
+            }),
+            true,
+        )
+    }
+
+    pub(super) fn retarget_pending_events(&mut self, workspace_id: u64, surface_id: u64) {
+        let pending = self
+            .pending_input
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for input in pending {
+            if let PendingTerminalInput::Key(params) = input {
+                params.workspace_id = workspace_id;
+                params.surface_id = surface_id;
+            }
+        }
     }
 
     pub(super) fn write_ghostty_mouse(
@@ -1216,11 +1250,17 @@ mod tests {
     #[test]
     fn control_releases_fit_after_general_input_saturates() {
         let general_limit = MAX_PENDING_INPUT_BYTES - INPUT_CONTROL_RESERVE_BYTES;
-        let press =
-            PendingTerminalInput::Key(test_key_input(paneflow_terminal_ghostty::KeyAction::Press));
-        let key_release = PendingTerminalInput::Key(test_key_input(
-            paneflow_terminal_ghostty::KeyAction::Release,
-        ));
+        let key = |action| {
+            PendingTerminalInput::Key(paneflow_api::methods::host::ClientKeyParams {
+                workspace_id: 1,
+                surface_id: 2,
+                attachment: None,
+                key: paneflow_host::client_key::to_wire(&test_key_input(action)).unwrap(),
+                option_as_meta: false,
+            })
+        };
+        let press = key(paneflow_terminal_ghostty::KeyAction::Press);
+        let key_release = key(paneflow_terminal_ghostty::KeyAction::Release);
         let mouse_release = PendingTerminalInput::Mouse {
             input: test_mouse_input(paneflow_terminal_ghostty::MouseAction::Release),
             repeat: 1,
@@ -1235,10 +1275,15 @@ mod tests {
 
     #[test]
     fn structured_input_is_queued_in_order_before_promotion() {
-        let (state, _pending) = TerminalState::new_pending(80, 24);
+        let (mut state, _pending) = TerminalState::new_pending(80, 24);
 
         assert_eq!(
-            state.write_ghostty_key(test_key_input(paneflow_terminal_ghostty::KeyAction::Press)),
+            state.write_ghostty_key(
+                1,
+                2,
+                test_key_input(paneflow_terminal_ghostty::KeyAction::Press),
+                false
+            ),
             BackendInputResult::Accepted
         );
         assert_eq!(
@@ -1261,9 +1306,12 @@ mod tests {
             BackendInputResult::Accepted
         );
 
+        state.retarget_pending_events(11, 12);
         let queued = state.pending_input.lock().expect("pending_input lock");
         assert_eq!(queued.len(), 4);
-        assert!(matches!(queued[0], PendingTerminalInput::Key(_)));
+        assert!(
+            matches!(&queued[0], PendingTerminalInput::Key(params) if params.workspace_id==11 && params.surface_id==12)
+        );
         assert!(matches!(queued[1], PendingTerminalInput::Mouse { .. }));
         assert!(matches!(queued[2], PendingTerminalInput::Focus(_)));
         assert!(matches!(

@@ -1157,6 +1157,30 @@ fn client_key_reaches_a_new_surface_and_cannot_write_after_close() {
     assert_eq!(call(&link, "client.key", key("key_q", "q")), handled);
     assert_eq!(call(&link, "client.key", key("enter", "")), handled);
     let session = surface_session(&link, workspace, surface);
+    let generation = session_row(&link, &session).unwrap()["generation"]
+        .as_u64()
+        .unwrap();
+    let attached = |code: &str, text: &str, id: &str, generation: u64| {
+        let mut params = key(code, text);
+        params["attachment"] = json!({"session":id,"generation":generation});
+        params
+    };
+    let other = surface_session(&link, workspace, first_surface(&view(&link, workspace)));
+    assert_ne!(other, session);
+    let stale = [
+        attached("key_z", "z", &other, generation),
+        attached("key_z", "z", &session, generation + 1),
+    ]
+    .map(|params| link.call("client.key", params, PATIENCE));
+    assert_eq!(
+        call(
+            &link,
+            "client.key",
+            attached("key_v", "vvv", &session, generation)
+        ),
+        handled
+    );
+    assert_eq!(call(&link, "client.key", key("enter", "")), handled);
     let wait_for = |marker: &str| {
         let deadline = Instant::now() + PATIENCE;
         loop {
@@ -1170,6 +1194,11 @@ fn client_key_reaches_a_new_surface_and_cannot_write_after_close() {
         }
     };
     wait_for("q");
+    let output = wait_for("vvv");
+    assert!(!output.contains('z'), "{output}");
+    for result in stale {
+        assert_eq!(result.unwrap_err().code, "not_found");
+    }
     let mut wrong = key("key_z", "z");
     wrong["workspace_id"] = json!(workspace + 1);
     assert_eq!(refusal(&link, "client.key", wrong).code, "not_found");

@@ -50,6 +50,7 @@ impl ReconnectBackoff {
 }
 
 enum ControlRequest {
+    Key(ClientKeyParams),
     Input(Vec<u8>, InputOrigin),
     BindRuntime(Option<&'static str>),
     Resize {
@@ -87,6 +88,9 @@ impl ControlLink {
                     match request {
                         ControlRequest::Input(bytes, origin) => {
                             control.send_input(&inner, &link, &bytes, origin);
+                        }
+                        ControlRequest::Key(params) => {
+                            control.send_key(&inner, &link, params);
                         }
                         ControlRequest::BindRuntime(runtime_id) => {
                             control.bind_runtime(&link, runtime_id);
@@ -139,10 +143,11 @@ impl ControlLink {
         if bytes.is_empty() {
             return;
         }
-        match self
-            .tx
-            .try_send(ControlRequest::Input(bytes.to_vec(), origin))
-        {
+        self.enqueue_input(inner, ControlRequest::Input(bytes.to_vec(), origin));
+    }
+
+    fn enqueue_input(&self, inner: &SessionInner, request: ControlRequest) {
+        match self.tx.try_send(request) {
             Ok(()) => {}
             Err(TrySendError::Full(_)) => reject_input(
                 inner,
@@ -333,6 +338,28 @@ impl HostControl {
     fn release(&mut self) {
         self.gone = true;
         self.client = None;
+    }
+
+    fn send_key(
+        &mut self,
+        inner: &SessionInner,
+        link: &HostLinkShared,
+        mut params: ClientKeyParams,
+    ) {
+        params.attachment = Some(paneflow_api::methods::host::SurfaceAttachment {
+            session: self.attachment.session.to_string(),
+            generation: self.attachment.generation.get(),
+        });
+        let Some(client) = self.client(link) else {
+            reject_input(inner, "key", "the session is not attached; input discarded");
+            return;
+        };
+        if let Err(error) = client.call("client.key", serde_json::json!(params)) {
+            if error.is_connection_loss() {
+                self.note_failure(&error);
+            }
+            reject_input(inner, "key", format!("{error}; input not resent"));
+        }
     }
 
     fn send_input(
@@ -747,15 +774,9 @@ pub(super) fn run_attached_runtime(
                 control.send_input_from(&inner, &bytes, InputOrigin::Program);
                 notify_command_capacity(&inner);
             }
-            Ok(Some(RuntimeMessage::KeyInput(input))) => {
-                release_queued_input_bytes(
-                    &inner,
-                    std::mem::size_of::<ghostty::KeyInput>().saturating_add(input.text.len()),
-                );
-                match terminal.encode_key(&input) {
-                    Ok(bytes) => control.send_input(&inner, &bytes),
-                    Err(error) => reject_input(&inner, "key", error),
-                }
+            Ok(Some(RuntimeMessage::KeyInput(params))) => {
+                release_queued_input_bytes(&inner, key_input_bytes(&params));
+                control.enqueue_input(&inner, ControlRequest::Key(*params));
                 notify_command_capacity(&inner);
             }
             Ok(Some(RuntimeMessage::MouseInput { input, repeat })) => {
