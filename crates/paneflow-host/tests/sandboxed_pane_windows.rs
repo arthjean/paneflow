@@ -1,6 +1,9 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #![cfg(windows)]
 
+#[path = "../../test_support/child.rs"]
+mod child;
+
 use std::collections::BTreeMap;
 use std::os::windows::ffi::OsStrExt as _;
 use std::os::windows::io::{FromRawHandle as _, OwnedHandle};
@@ -381,7 +384,7 @@ impl Fixture {
             shell: Some(probe_shell()),
             args: vec![
                 "--exact".into(),
-                "probe_inside_the_windows_sandbox".into(),
+                child::name(probe_inside_the_windows_sandbox).into(),
                 "--ignored".into(),
                 "--nocapture".into(),
             ],

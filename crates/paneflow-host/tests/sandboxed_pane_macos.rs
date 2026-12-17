@@ -1,6 +1,9 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #![cfg(target_os = "macos")]
 
+#[path = "../../test_support/child.rs"]
+mod child;
+
 use std::collections::BTreeMap;
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -274,7 +277,7 @@ impl Fixture {
             shell: Some(probe_shell()),
             args: vec![
                 "--exact".into(),
-                "probe_inside_the_macos_sandbox".into(),
+                child::name(probe_inside_the_macos_sandbox).into(),
                 "--ignored".into(),
                 "--nocapture".into(),
             ],
@@ -430,7 +433,7 @@ fn a_pane_whose_seatbelt_profile_is_refused_fails_its_launch_with_the_error() {
         .arg(std::env::current_exe().unwrap())
         .args([
             "--exact",
-            "probe_a_host_that_runs_under_seatbelt",
+            child::name(probe_a_host_that_runs_under_seatbelt),
             "--ignored",
             "--nocapture",
         ])

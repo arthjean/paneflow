@@ -5,6 +5,9 @@
     clippy::unwrap_in_result
 )]
 
+#[path = "../../test_support/child.rs"]
+mod child;
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -52,6 +55,7 @@ fn endpoint_of(home: &Path, server: &str) -> PathBuf {
 #[ignore = "helper subprocess"]
 fn grant_pane_client() {
     if std::env::var_os(IDLE_ENV).is_some() {
+        println!("grant-client {}", json!({"label": "idle"}));
         std::thread::sleep(Duration::from_secs(600));
         return;
     }
@@ -179,7 +183,7 @@ impl Instance {
             workspace: Some(workspace.clone()),
             shell: Some(std::env::current_exe().unwrap().display().to_string()),
             args: [
-                "grant_pane_client",
+                child::name(grant_pane_client),
                 "--exact",
                 "--ignored",
                 "--nocapture",
@@ -200,7 +204,9 @@ impl Instance {
     }
 
     fn idle(&self, workspace: &WorkspaceId) -> SessionId {
-        self.create(workspace, vec![(IDLE_ENV, "1".to_string())])
+        let session = self.create(workspace, vec![(IDLE_ENV, "1".to_string())]);
+        self.wait_reported(&session, "idle");
+        session
     }
 
     fn run(&self, workspace: &WorkspaceId, steps: &Value) -> Vec<Value> {

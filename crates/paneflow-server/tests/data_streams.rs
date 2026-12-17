@@ -1,5 +1,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+#[path = "../../test_support/child.rs"]
+mod child;
+
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -910,9 +913,14 @@ fn pane_data_connect(
 ) -> Value {
     let request = CreateSession {
         shell: Some(std::env::current_exe().unwrap().display().to_string()),
-        args: ["data_pane_client", "--exact", "--ignored", "--nocapture"]
-            .map(str::to_string)
-            .to_vec(),
+        args: [
+            child::name(data_pane_client),
+            "--exact",
+            "--ignored",
+            "--nocapture",
+        ]
+        .map(str::to_string)
+        .to_vec(),
         env: [
             (
                 PANE_ENDPOINT_ENV.to_string(),

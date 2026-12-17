@@ -7,6 +7,9 @@
 
 mod common;
 
+#[path = "../../test_support/child.rs"]
+mod child;
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -167,7 +170,7 @@ impl Instance {
             workspace: Some(WorkspaceId::new()),
             shell: Some(std::env::current_exe().unwrap().display().to_string()),
             args: [
-                "pane_client",
+                child::name(pane_client),
                 "--exact",
                 "--ignored",
                 "--nocapture",

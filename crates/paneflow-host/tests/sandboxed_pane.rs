@@ -1,6 +1,9 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #![cfg(target_os = "linux")]
 
+#[path = "../../test_support/child.rs"]
+mod child;
+
 use std::collections::BTreeMap;
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::os::linux::net::SocketAddrExt as _;
@@ -185,7 +188,7 @@ fn run_probe(fixture: &Fixture, unix_scope: bool) -> Option<(String, Value)> {
         shell: Some(std::env::current_exe().unwrap().display().to_string()),
         args: vec![
             "--exact".into(),
-            "probe_inside_the_sandbox".into(),
+            child::name(probe_inside_the_sandbox).into(),
             "--ignored".into(),
             "--nocapture".into(),
         ],

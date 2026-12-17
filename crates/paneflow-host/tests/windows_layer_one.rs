@@ -1,6 +1,9 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #![cfg(windows)]
 
+#[path = "../../test_support/child.rs"]
+mod child;
+
 use std::collections::{BTreeMap, HashMap};
 use std::os::windows::ffi::OsStrExt as _;
 use std::os::windows::io::{AsRawHandle as _, BorrowedHandle, FromRawHandle as _, OwnedHandle};
@@ -418,7 +421,7 @@ fn a_pipe_client_cannot_forge_its_pid_through_the_pipe_controls_and_an_inherited
     let mut child = Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
-            "child_writes_on_an_inherited_pipe_handle",
+            child::name(child_writes_on_an_inherited_pipe_handle),
             "--ignored",
             "--nocapture",
         ])

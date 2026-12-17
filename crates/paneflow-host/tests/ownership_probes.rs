@@ -1,5 +1,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+#[path = "../../test_support/child.rs"]
+mod child;
+
 use std::io::Read;
 use std::path::PathBuf;
 use std::sync::mpsc;
@@ -275,7 +278,7 @@ fn a_test_process_killed_without_unwinding_takes_its_host_and_sessions_down() {
     let out = scratch.path().join("processes.json");
     let status = std::process::Command::new(std::env::current_exe().unwrap())
         .args([
-            "timed_out_owner_probe",
+            child::name(timed_out_owner_probe),
             "--exact",
             "--ignored",
             "--test-threads=1",

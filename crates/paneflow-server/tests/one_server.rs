@@ -1,5 +1,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+#[path = "../../test_support/child.rs"]
+mod child;
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -450,9 +453,14 @@ fn a_caller_in_a_pane_is_the_pane_principal_on_api_control_even_when_it_claims_t
         HostClient::connect(&endpoint, &ClientHello::local("one-server-test")).expect("host hello");
     let request = paneflow_host::CreateSession {
         shell: Some(std::env::current_exe().unwrap().display().to_string()),
-        args: ["control_pane_client", "--exact", "--ignored", "--nocapture"]
-            .map(str::to_string)
-            .to_vec(),
+        args: [
+            child::name(control_pane_client),
+            "--exact",
+            "--ignored",
+            "--nocapture",
+        ]
+        .map(str::to_string)
+        .to_vec(),
         env: [(PANE_CLIENT_ENV.to_string(), endpoint.display().to_string())]
             .into_iter()
             .collect(),
@@ -495,9 +503,14 @@ fn pane_answer(
 ) -> serde_json::Value {
     let request = paneflow_host::CreateSession {
         shell: Some(std::env::current_exe().unwrap().display().to_string()),
-        args: ["control_pane_client", "--exact", "--ignored", "--nocapture"]
-            .map(str::to_string)
-            .to_vec(),
+        args: [
+            child::name(control_pane_client),
+            "--exact",
+            "--ignored",
+            "--nocapture",
+        ]
+        .map(str::to_string)
+        .to_vec(),
         env: [
             (PANE_CLIENT_ENV.to_string(), endpoint.display().to_string()),
             (PANE_METHOD_ENV.to_string(), method.to_string()),
@@ -998,8 +1011,9 @@ fn with_no_window_open_a_team_pane_drives_tmux_through_the_server() {
         ["choose-tree"],
     ]);
     let client = format!(
-        "{} tmux_team_pane_client --exact --ignored --nocapture",
-        std::env::current_exe().unwrap().display()
+        "{} {} --exact --ignored --nocapture",
+        std::env::current_exe().unwrap().display(),
+        child::name(tmux_team_pane_client)
     );
     let split = lane
         .call(

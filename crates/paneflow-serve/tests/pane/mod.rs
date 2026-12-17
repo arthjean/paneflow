@@ -3,6 +3,9 @@
     reason = "each test binary uses the part of the pane harness it needs"
 )]
 
+#[path = "../../../test_support/child.rs"]
+pub mod child;
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -157,11 +160,16 @@ impl Instance {
         std::fs::write(self.home.path().join(RELEASE_FILE), b"").unwrap();
     }
 
-    pub fn run_in_pane(&self, test: &str, mode: &str) -> Vec<Value> {
+    pub fn run_in_pane(&self, test: impl FnOnce(), mode: &str) -> Vec<Value> {
         self.run_program_in_pane(&std::env::current_exe().unwrap(), test, mode)
     }
 
-    pub fn run_program_in_pane(&self, program: &Path, test: &str, mode: &str) -> Vec<Value> {
+    pub fn run_program_in_pane(
+        &self,
+        program: &Path,
+        test: impl FnOnce(),
+        mode: &str,
+    ) -> Vec<Value> {
         let mut env = BTreeMap::new();
         env.insert(MODE_ENV.to_string(), mode.to_string());
         env.insert(HOME_ENV.to_string(), self.home.path().display().to_string());
@@ -169,7 +177,7 @@ impl Instance {
             workspace: Some(WorkspaceId::new()),
             shell: Some(program.display().to_string()),
             args: [
-                test,
+                child::name(test),
                 "--exact",
                 "--ignored",
                 "--nocapture",

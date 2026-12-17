@@ -1,7 +1,7 @@
 #![cfg(windows)]
 
-const TEST_NAME: &str =
-    "conpty_restores_the_cursor_before_forwarding_the_end_of_synchronized_output";
+#[path = "../../test_support/child.rs"]
+mod child;
 
 #[test]
 fn conpty_restores_the_cursor_before_forwarding_the_end_of_synchronized_output()
@@ -41,7 +41,7 @@ fn conpty_restores_the_cursor_before_forwarding_the_end_of_synchronized_output()
     })?;
     let mut command = CommandBuilder::new(std::env::current_exe()?);
     command.args([
-        TEST_NAME,
+        child::name(conpty_restores_the_cursor_before_forwarding_the_end_of_synchronized_output),
         "--exact",
         "--nocapture",
         "--quiet",

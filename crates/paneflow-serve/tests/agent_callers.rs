@@ -13,7 +13,6 @@ use std::time::{Duration, Instant};
 use paneflow_ipc_client::host_control::HostControl;
 use serde_json::{Value, json};
 
-const PANE_TEST: &str = "pane_client";
 const PATIENCE: Duration = Duration::from_secs(30);
 
 const INIT_LUA: &str = "paneflow.action{ name = 'deploy', title = 'Deploy', agents = true,\n\
@@ -67,9 +66,10 @@ fn act_as_caller(home: &Path) {
 fn run_as_agent(home: &Path, mode: &str) {
     let dir = tempfile::tempdir().unwrap();
     let agent = agent_named_copy(dir.path());
+    let done = dir.path().join("done");
     let status = std::process::Command::new(&agent)
         .args([
-            PANE_TEST,
+            pane::child::name(pane_client),
             "--exact",
             "--ignored",
             "--nocapture",
@@ -77,9 +77,11 @@ fn run_as_agent(home: &Path, mode: &str) {
         ])
         .env(pane::MODE_ENV, mode)
         .env(pane::HOME_ENV, home)
+        .env("PANEFLOW_TEST_AGENT_DONE", &done)
         .status()
         .unwrap();
     assert!(status.success(), "the agent-named child failed: {status}");
+    assert!(done.is_file(), "the agent-named child did not run {mode}");
 }
 
 fn wait_on_own_run(home: &Path) {
@@ -121,13 +123,14 @@ fn pane_client() {
     };
     match mode.as_str() {
         "through-agent" => run_as_agent(&home, "caller"),
-        "caller" => {
-            act_as_caller(&home);
-            return;
-        }
         "own-runs" => run_as_agent(&home, "agent-runs"),
-        "agent-runs" => {
-            wait_on_own_run(&home);
+        "caller" | "agent-runs" => {
+            if mode == "caller" {
+                act_as_caller(&home);
+            } else {
+                wait_on_own_run(&home);
+            }
+            std::fs::write(std::env::var_os("PANEFLOW_TEST_AGENT_DONE").unwrap(), b"").unwrap();
             return;
         }
         mode if mode.starts_with("wait:") => {
@@ -222,7 +225,7 @@ fn instance() -> pane::Instance {
 fn a_process_whose_parent_is_an_agent_acts_as_that_agent_without_any_hook() {
     let instance = instance();
     let mut follower = window(instance.home());
-    let lines = instance.run_in_pane(PANE_TEST, "through-agent");
+    let lines = instance.run_in_pane(pane_client, "through-agent");
     let secret = pane::labelled(&lines, "secret");
     assert!(
         secret["error"]["message"]
@@ -255,7 +258,7 @@ fn a_process_whose_parent_is_an_agent_acts_as_that_agent_without_any_hook() {
 fn a_command_the_user_types_in_the_pane_shell_runs_every_action_as_before() {
     let instance = instance();
     let mut follower = window(instance.home());
-    let lines = instance.run_in_pane(PANE_TEST, "typed");
+    let lines = instance.run_in_pane(pane_client, "typed");
     assert_eq!(
         pane::labelled(&lines, "secret")["ok"]["result"],
         "hidden",
@@ -276,7 +279,7 @@ fn a_command_the_user_types_in_the_pane_shell_runs_every_action_as_before() {
 fn only_the_agent_that_started_a_run_or_asked_a_prompt_reads_its_outcome() {
     let instance = instance();
     let mut follower = window(instance.home());
-    let lines = instance.run_in_pane(PANE_TEST, "own-runs");
+    let lines = instance.run_in_pane(pane_client, "own-runs");
     let started = pane::labelled(&lines, "started");
     assert_eq!(started["ok"]["status"], "running", "{started}");
     assert_eq!(
@@ -320,7 +323,7 @@ fn only_the_agent_that_started_a_run_or_asked_a_prompt_reads_its_outcome() {
             .starts_with("no action run"),
         "a caller with no pane session is not the asker: {outside}"
     );
-    let lines = instance.run_in_pane(PANE_TEST, &format!("wait:{left}:{asked}"));
+    let lines = instance.run_in_pane(pane_client, &format!("wait:{left}:{asked}"));
     let run = pane::labelled(&lines, "run");
     assert!(
         run["error"]["message"]

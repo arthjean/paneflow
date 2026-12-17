@@ -436,8 +436,6 @@ fn case_reply_without_its_token(endpoint: &Path) -> &'static str {
     "a_reply_to_an_agent_prompt_without_its_token_is_refused_and_it_stays_pending"
 }
 
-const PANE_TEST: &str = "pane_client";
-
 #[test]
 #[ignore = "helper subprocess"]
 fn pane_client() {
@@ -473,7 +471,7 @@ fn case_pane_refused_on_an_agent_prompt() -> &'static str {
     let asker = ask_later(&endpoint, agent_prompt("a1", 25_000));
     let shown = window.requested();
     let token = shown["token"].as_str().unwrap();
-    let lines = instance.run_in_pane(PANE_TEST, &format!("reply:{}:{token}", shown["id"]));
+    let lines = instance.run_in_pane(pane_client, &format!("reply:{}:{token}", shown["id"]));
     let follow = pane::labelled(&lines, "follow");
     assert_eq!(
         follow["ok"]["pending"], 0,
