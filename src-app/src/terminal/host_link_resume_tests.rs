@@ -395,7 +395,7 @@ fn a_pane_following_its_host_when_the_host_dies_ends_with_its_record_to_resume()
     });
     let generation = client.inspect(&session).unwrap().manifest.generation;
     let attachment = HostAttachment {
-        endpoint: bench.endpoint.clone(),
+        route: HostRoute::Local(bench.endpoint.clone()),
         hello,
         session: session.clone(),
         generation,

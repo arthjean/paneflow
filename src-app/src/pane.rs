@@ -1534,6 +1534,7 @@ impl Pane {
         cx.subscribe(terminal, |_, _, event: &TerminalEvent, cx| match event {
             TerminalEvent::ChildExited
             | TerminalEvent::TitleChanged
+            | TerminalEvent::RemoteSessionMissing
             | TerminalEvent::HostLinkResolved => {
                 cx.notify();
             }

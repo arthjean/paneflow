@@ -82,6 +82,105 @@ enum AttachOutcome {
 }
 
 impl TerminalView {
+    pub(super) fn remote_missing(&self) -> bool {
+        self.terminal.remote
+            && matches!(&self.terminal.host_link, HostLinkState::Ended(end) if end.kind == host_link::HostLinkEndKind::Missing)
+    }
+
+    pub(crate) fn attach_remote(
+        workspace_id: u64,
+        surface_id: u64,
+        session: paneflow_config::schema::SessionId,
+        link: paneflow_wire::link::Link,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let profile = TerminalSurfaceProfile::Normal;
+        let launch = HostedLaunch {
+            workspace_id,
+            surface_id,
+            profile,
+            cwd: None,
+            initial_size: None,
+            user_env: None,
+            confine_to: None,
+            fallback_to: None,
+            space_env: None,
+        };
+        let (mut terminal, pending) = TerminalState::new_pending_with_shell_quoting(
+            80,
+            24,
+            crate::terminal::types::ShellQuoting::Posix,
+        );
+        terminal.remote = true;
+        terminal.session_id = session.clone();
+        let ghostty = terminal.ghostty_session();
+        let mut view = Self::from_terminal_state(launch, terminal, cx);
+        view.session_intent = SessionIntent::Reattach;
+        view.needs_initial_clear
+            .store(false, std::sync::atomic::Ordering::Relaxed);
+        let max_scrollback = crate::config_snapshot::current(cx)
+            .terminal
+            .clone()
+            .unwrap_or_default()
+            .resolved_scrollback_lines_for_profile(profile);
+        let task = cx.background_executor().spawn(async move {
+            match host_link::resolve_remote(link, session) {
+                Ok(ResolveOutcome::Attached(hosted, stream)) => match ghostty.start_attached(
+                    pending.ghostty,
+                    hosted.attachment.clone(),
+                    stream,
+                    max_scrollback,
+                ) {
+                    Ok(()) => AttachOutcome::Attached(hosted),
+                    Err(error) => AttachOutcome::MirrorFailed(error),
+                },
+                result => {
+                    let _ = ghostty.start_display(pending.ghostty, max_scrollback);
+                    match result {
+                        Ok(ResolveOutcome::Ended(end, text)) => AttachOutcome::Ended(end, text),
+                        Err(error) => AttachOutcome::Unavailable(format!(
+                            "Could not attach to the remote terminal: {error}"
+                        )),
+                        _ => unreachable!(),
+                    }
+                }
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            let outcome = task.await;
+            let _ = this.update(cx, |view, cx| {
+                match outcome {
+                    AttachOutcome::Attached(hosted) => {
+                        view.terminal.promote_hosted(*hosted);
+                        if let Some(size) = view.recorded_window_size() {
+                            view.terminal.notify_window_size(size);
+                        }
+                    }
+                    AttachOutcome::Ended(end, text) => {
+                        if let Some(text) = text
+                            && text.available
+                        {
+                            view.terminal.write_output(text.text.as_bytes());
+                        }
+                        view.terminal.mark_host_link(HostLinkState::Ended(end));
+                        if view.remote_missing() {
+                            cx.emit(TerminalEvent::RemoteSessionMissing);
+                        }
+                    }
+                    AttachOutcome::Unavailable(message) => view
+                        .terminal
+                        .mark_host_link(HostLinkState::Unavailable(message)),
+                    AttachOutcome::MirrorFailed(_) => view.terminal.mark_host_link(
+                        HostLinkState::Unavailable("Could not restore the remote terminal.".into()),
+                    ),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        view
+    }
+
     pub(super) fn begin_hosted_attach(
         &mut self,
         intent: SessionIntent,
@@ -326,6 +425,9 @@ impl TerminalView {
         &mut self,
         cx: &mut Context<Self>,
     ) -> Option<(SessionIntent, bool)> {
+        if self.terminal.remote {
+            return None;
+        }
         let observed = self
             .terminal
             .hosted
@@ -359,6 +461,9 @@ impl TerminalView {
     }
 
     pub(crate) fn relaunch_in(&mut self, cwd: std::path::PathBuf, cx: &mut Context<Self>) {
+        if self.terminal.remote {
+            return;
+        }
         self.launch.cwd = Some(cwd);
         self.launch.confine_to = None;
         self.launch.fallback_to = None;
@@ -379,6 +484,9 @@ impl TerminalView {
         fresh_identity: bool,
         cx: &mut Context<Self>,
     ) {
+        if self.terminal.remote {
+            return;
+        }
         let surface_id = self.launch.surface_id;
         let (params, shell_notice) = self
             .launch
@@ -416,6 +524,15 @@ impl TerminalView {
     ) -> Option<gpui::AnyElement> {
         let (text, action, secondary) = match &self.terminal.host_link {
             HostLinkState::Attaching | HostLinkState::Attached => return None,
+            HostLinkState::Reconnecting if self.terminal.remote => {
+                ("Reconnecting".into(), None, None)
+            }
+            HostLinkState::Ended(_) if self.terminal.remote => {
+                ("Remote session ended".into(), None, None)
+            }
+            HostLinkState::Unavailable(message) if self.terminal.remote => {
+                (message.clone(), None, None)
+            }
             HostLinkState::Reconnecting => {
                 ("Reconnecting to the local host".to_string(), None, None)
             }
@@ -491,6 +608,202 @@ impl TerminalView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn remote_terminals_keep_colliding_surfaces_on_their_own_links(cx: &mut gpui::TestAppContext) {
+        use paneflow_wire::link::{Link, LinkHello};
+        use paneflow_wire::transport::{RecvHalf, RemoteStream, SendHalf};
+        use serde_json::json;
+        use std::time::{Duration, Instant};
+        use std::{
+            io,
+            sync::atomic::{AtomicUsize, Ordering},
+        };
+
+        struct Tunnel {
+            peer: paneflow_wire::Peer,
+            reader: Mutex<RecvHalf>,
+            writer: Mutex<SendHalf>,
+        }
+
+        impl RemoteStream for Tunnel {
+            fn recv(&self, buffer: &mut [u8], timeout: Duration) -> io::Result<usize> {
+                self.reader
+                    .lock()
+                    .unwrap()
+                    .recv(buffer, Instant::now() + timeout)
+            }
+
+            fn send_all(&self, payload: &[u8], timeout: Duration) -> io::Result<()> {
+                self.writer.lock().unwrap().send_all(payload, timeout)
+            }
+
+            fn break_off(&self) {
+                self.peer.break_off();
+            }
+        }
+
+        struct Remote {
+            _server: crate::test_server::TestServer,
+            _home: tempfile::TempDir,
+            link: Link,
+            ids: (u64, u64),
+            session: paneflow_config::schema::SessionId,
+            opens: Arc<AtomicUsize>,
+        }
+        cx.executor().allow_parking();
+        let wait = Duration::from_secs(30);
+        let start = || {
+            let home = tempfile::tempdir().unwrap();
+            let shell = if cfg!(windows) { "cmd.exe" } else { "/bin/sh" };
+            std::fs::write(home.path().join("paneflow.json"), json!({"default_shell": shell, "shell_integration": false, "ipc":{"orchestration":true,"scripting":true}}).to_string()).unwrap();
+            let server = crate::test_server::TestServer::start(home.path());
+            let path = server.endpoint.clone();
+            let opens = Arc::new(AtomicUsize::new(0));
+            let count = opens.clone();
+            let endpoint = paneflow_wire::Endpoint::remote("lab", move |timeout| {
+                let duplex = paneflow_wire::Duplex::connect(&path, timeout)?;
+                count.fetch_add(1, Ordering::Relaxed);
+                let peer = duplex.peer();
+                let (reader, writer) = duplex.split();
+                Ok(Tunnel {
+                    peer,
+                    reader: Mutex::new(reader),
+                    writer: Mutex::new(writer),
+                })
+            })
+            .unwrap();
+            let link = Link::open(
+                endpoint,
+                LinkHello::new("app", host_link::CLIENT_NAME, env!("CARGO_PKG_VERSION")),
+                |_, _| {},
+            )
+            .unwrap();
+            let call = |method, params| link.call(method, params, wait).unwrap();
+            call("workspace.attach_all", json!({}));
+            call(
+                "workspace.create",
+                json!({"name":"remote","cwd":home.path()}),
+            );
+            let workspace = call("workspace.list", json!({}))["workspaces"][0]["workspace_id"]
+                .as_u64()
+                .unwrap();
+            let deadline = Instant::now() + wait;
+            let surface = loop {
+                let view = call("workspace.view", json!({"workspace_id":workspace}));
+                let surface = &view["tabs"][0]["panes"][0]["surfaces"][0];
+                if surface["session"].is_string() {
+                    break surface.clone();
+                }
+                assert!(Instant::now() < deadline, "{view}");
+                std::thread::sleep(Duration::from_millis(25));
+            };
+            let session: paneflow_config::schema::SessionId =
+                serde_json::from_value(surface["session"].clone()).unwrap();
+            let ids = (workspace, surface["surface_id"].as_u64().unwrap());
+            Remote {
+                _server: server,
+                _home: home,
+                link,
+                ids,
+                session,
+                opens,
+            }
+        };
+        let a = start();
+        let b = start();
+        assert_eq!(a.ids, b.ids);
+        let (workspace, surface) = a.ids;
+        let views = [&a, &b].map(|server| {
+            cx.new(|cx| {
+                TerminalView::attach_existing(
+                    workspace,
+                    None,
+                    server.session.clone(),
+                    Some((surface, server.link.clone())),
+                    cx,
+                )
+            })
+        });
+        let deadline = Instant::now() + wait;
+        loop {
+            cx.run_until_parked();
+            let states = views
+                .each_ref()
+                .map(|view| view.read_with(cx, |v, _| v.terminal.host_link.clone()));
+            if states.iter().all(|s| *s == HostLinkState::Attached) {
+                break;
+            }
+            assert!(Instant::now() < deadline, "{states:?}");
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        let labels = ["PF_FIRST", "PF_SECOND"];
+        for (view, label) in views.iter().zip(labels) {
+            view.update(cx, |v, cx| {
+                assert!(v.terminal.hosted_stop_target().is_none());
+                assert!(v.terminal.current_cwd.is_none());
+                v.commit_text(&format!("echo {label}"), cx);
+                v.write_text("\r").unwrap();
+            });
+        }
+        let deadline = Instant::now() + wait;
+        loop {
+            cx.run_until_parked();
+            let texts = views.each_ref().map(|view| {
+                view.read_with(cx, |v, _| {
+                    v.terminal
+                        .session_backend()
+                        .select_all_text()
+                        .unwrap_or_default()
+                })
+            });
+            if texts
+                .iter()
+                .zip(labels)
+                .all(|(text, label)| text.lines().any(|line| line.trim() == label))
+            {
+                assert!(!texts[0].contains(labels[1]) && !texts[1].contains(labels[0]));
+                break;
+            }
+            assert!(Instant::now() < deadline, "{texts:?}");
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        let missing = cx.new(|cx| {
+            TerminalView::attach_existing(
+                workspace,
+                None,
+                b.session.clone(),
+                Some((surface, a.link.clone())),
+                cx,
+            )
+        });
+        let notified = std::rc::Rc::new(std::cell::Cell::new(false));
+        let seen = notified.clone();
+        let _subscription = cx.update(|cx| {
+            cx.subscribe(&missing, move |_, event: &TerminalEvent, _| {
+                if matches!(event, TerminalEvent::RemoteSessionMissing) {
+                    seen.set(true);
+                }
+            })
+        });
+        cx.run_until_parked();
+        assert!(notified.get());
+        missing.update(cx, |v, cx| {
+            v.resume_hosted_session(cx);
+            assert!(v.remote_missing());
+        });
+        drop((missing, views));
+        cx.run_until_parked();
+        for server in [&a, &b] {
+            assert_eq!(
+                server.opens.load(Ordering::Relaxed),
+                2,
+                "one control and one data stream"
+            );
+        }
+        a.link.close();
+        b.link.close();
+    }
 
     #[test]
     fn a_ghostty_start_error_reports_the_initialization_phase_and_os_error() {

@@ -4,7 +4,7 @@ use paneflow_host::data_stream::{
     self, CLOSE_STREAM_ENDED as CLOSE_STREAM_DONE, DataStream, InbandScanner, Piece, StreamRead,
 };
 
-use crate::terminal::host_link::{HostStream, STREAM_OPEN_DEADLINE, open_host_stream};
+use crate::terminal::host_link::{HostStream, STREAM_OPEN_DEADLINE};
 
 const FOLLOW_READ_SLICE: Duration = Duration::from_millis(250);
 const EXIT_SETTLE_BUDGET: Duration = Duration::from_secs(10);
@@ -96,9 +96,17 @@ impl ControlLink {
                             "cell":{"width":size.cell_width.max(1),"height":size.cell_height.max(1)}
                         }
                     })) {
+                    control.note_input_failure(&error);
                     log::warn!("Could not request ownership of {session}: {error}");
                 }
-                while let Ok(request) = rx.recv() {
+                loop {
+                    if control.gone && matches!(control.attachment.route, crate::terminal::host_link::HostRoute::Remote(_)) {
+                        let _ = inner.events_tx.unbounded_send(GhosttyUiEvent::HostLink(
+                            HostLinkState::Ended(HostLinkEnd::missing()),
+                        ));
+                        break;
+                    }
+                    let Ok(request) = rx.recv() else { break; };
                     match request {
                         ControlRequest::Input(bytes, origin) => {
                             control.send_input(&inner, &link, &bytes, origin);
@@ -139,7 +147,10 @@ impl ControlLink {
                                 HOST_STATE_NOT_RESET,
                             );
                         }
-                        ControlRequest::Release => control.release(),
+                        ControlRequest::Release => {
+                            control.release();
+                            break;
+                        }
                     }
                 }
             });
@@ -329,7 +340,7 @@ impl HostControl {
             {
                 return None;
             }
-            match crate::control_link::client(&self.attachment.endpoint, &self.attachment.hello) {
+            match self.attachment.route.client(&self.attachment.hello) {
                 Ok(client) => self.client = Some(client),
                 Err(error) => {
                     log::debug!(
@@ -344,8 +355,22 @@ impl HostControl {
         self.client.as_mut()
     }
 
+    fn remote_missing(&self, error: &HostClientError) -> bool {
+        matches!(
+            self.attachment.route,
+            crate::terminal::host_link::HostRoute::Remote(_)
+        ) && (error.is_session_gone()
+            || error.code() == Some(paneflow_host::worker_lane::ERR_NOT_FOUND))
+    }
+
+    fn note_input_failure(&mut self, error: &HostClientError) {
+        if error.is_connection_loss() || self.remote_missing(error) {
+            self.note_failure(error);
+        }
+    }
+
     fn note_failure(&mut self, error: &HostClientError) {
-        if error.is_session_gone() {
+        if error.is_session_gone() || self.remote_missing(error) {
             self.gone = true;
         }
         self.client = None;
@@ -376,9 +401,7 @@ impl HostControl {
             return;
         };
         if let Err(error) = client.call("client.key", serde_json::json!(params)) {
-            if error.is_connection_loss() {
-                self.note_failure(&error);
-            }
+            self.note_input_failure(&error);
             reject_input(inner, "key", format!("{error}; input not resent"));
         }
     }
@@ -416,9 +439,7 @@ impl HostControl {
             }
             Ok(_) => {}
             Err(error) => {
-                if error.is_connection_loss() {
-                    self.note_failure(&error);
-                }
+                self.note_input_failure(&error);
                 reject_input(inner, "surface", format!("{error}; input not resent"));
             }
         }
@@ -1076,7 +1097,15 @@ fn end_from_host(client: &mut HostClient, attachment: &HostAttachment) -> Option
                     .with_resume_candidate(candidate),
             }
         }
-        Err(error) if error.code() == Some(paneflow_host::protocol::ERR_SESSION_NOT_FOUND) => {
+        Err(error)
+            if matches!(
+                error.code(),
+                Some(
+                    paneflow_host::protocol::ERR_SESSION_NOT_FOUND
+                        | paneflow_host::worker_lane::ERR_NOT_FOUND
+                )
+            ) =>
+        {
             HostLinkEnd::missing()
         }
         Err(error) if error.is_connection_loss() => return None,
@@ -1145,8 +1174,7 @@ fn settled_end(attachment: &HostAttachment, link: &HostLinkShared) -> Option<Hos
         if link.stopped() {
             return None;
         }
-        if let Ok(mut client) = crate::control_link::client(&attachment.endpoint, &attachment.hello)
-        {
+        if let Ok(mut client) = attachment.route.client(&attachment.hello) {
             let still_live = client.inspect(&attachment.session).is_ok_and(|summary| {
                 summary.live && summary.manifest.generation == attachment.generation
             });
@@ -1182,14 +1210,15 @@ fn reopen_host_stream(
             return None;
         }
         if let Some((token, count, scanner)) = resume.take() {
-            match data_stream::resume_terminal(
-                &attachment.endpoint,
+            match DataStream::resume(
+                attachment.route.endpoint(),
+                data_stream::TERMINAL_SUBPROTOCOL,
                 token,
                 count,
                 STREAM_OPEN_DEADLINE,
             ) {
                 Ok(stream) => return Some((stream, scanner)),
-                Err(data_stream::StreamOpenError::Rejected(_)) => {}
+                Err(paneflow_wire::data::OpenError::Rejected(..)) => {}
                 Err(_) => {
                     resume = Some((token, count, scanner));
                     if !backoff.wait(link) {
@@ -1199,8 +1228,7 @@ fn reopen_host_stream(
             }
             continue;
         }
-        let mut client = match crate::control_link::client(&attachment.endpoint, &attachment.hello)
-        {
+        let mut client = match attachment.route.client(&attachment.hello) {
             Ok(client) => client,
             Err(HostClientError::Incompatible(message)) => {
                 finish_host_link(link, mailbox, HostLinkEnd::incompatible(message));
@@ -1228,7 +1256,7 @@ fn reopen_host_stream(
             continue;
         }
         drop(client);
-        match open_host_stream(&attachment.endpoint, &attachment.session) {
+        match attachment.route.open_stream(&attachment.session) {
             Ok(opened) => {
                 if !send_control_until(
                     mailbox,
@@ -1248,6 +1276,10 @@ fn reopen_host_stream(
                     }
                     Forwarded::SinkClosed => return None,
                 }
+            }
+            Err(data_stream::StreamOpenError::SessionGone(_)) => {
+                finish_host_link(link, mailbox, HostLinkEnd::missing());
+                return None;
             }
             Err(error) if error.surface_closed() => {
                 finish_after_close(attachment, link, mailbox);
@@ -1377,10 +1409,11 @@ mod tests {
         session: &paneflow_config::schema::SessionId,
         attachment: paneflow_host::Attachment,
     ) -> (HostAttachment, HostStream) {
-        let stream = open_host_stream(endpoint, session).expect("the data stream opens");
+        let stream = crate::terminal::host_link::open_host_stream(endpoint, session)
+            .expect("the data stream opens");
         (
             HostAttachment {
-                endpoint: endpoint.to_path_buf(),
+                route: crate::terminal::host_link::HostRoute::Local(endpoint.to_path_buf()),
                 hello: hello.clone(),
                 session: session.clone(),
                 generation: attachment.checkpoint.generation,
@@ -1710,9 +1743,10 @@ paneflow.bind('z','spin')
         let mut client = crate::control_link::client(&server.endpoint, &hello).unwrap();
         let session = serde_json::from_value(surface["session"].clone()).unwrap();
         let generation = client.inspect(&session).unwrap().manifest.generation;
-        let _stream = open_host_stream(&server.endpoint, &session).unwrap();
+        let _stream =
+            crate::terminal::host_link::open_host_stream(&server.endpoint, &session).unwrap();
         let mut control = HostControl::new(&HostAttachment {
-            endpoint: server.endpoint.clone(),
+            route: crate::terminal::host_link::HostRoute::Local(server.endpoint.clone()),
             hello,
             session: session.clone(),
             generation,

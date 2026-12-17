@@ -486,6 +486,7 @@ impl PaneFlowApp {
                 self.purge_sessions_for_surface(terminal.read(cx).surface_id(), cx);
                 self.close_surface_of_finished_program(&terminal, cx);
             }
+            terminal::TerminalEvent::RemoteSessionMissing => cx.notify(),
             terminal::TerminalEvent::HostLinkResolved => {
                 self.note_host_link_resolved(&terminal, cx);
                 self.refresh_owned_sessions(cx);
