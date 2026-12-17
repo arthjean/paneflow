@@ -3,14 +3,74 @@
 use std::path::Path;
 use std::process::Command;
 
+fn isolated_home() -> tempfile::TempDir {
+    #[cfg(windows)]
+    {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            let mut limits = win32job::ExtendedLimitInfo::default();
+            limits.limit_kill_on_job_close().limit_breakaway_ok();
+            let job = win32job::Job::create_with_limit_info(&limits).unwrap();
+            job.assign_current_process().unwrap();
+            std::mem::forget(job);
+        });
+    }
+    tempfile::tempdir().expect("a home")
+}
+
 fn paneflow(home: &Path, args: &[&str]) -> std::process::Output {
     Command::new(env!("CARGO_BIN_EXE_paneflow"))
         .args(args)
         .env(paneflow_home::HOME_ENV, home)
+        .env_remove(paneflow_home::SERVER_ENV)
         .env_remove("PANEFLOW_SOCKET_PATH")
         .env_remove("PANEFLOW_SURFACE_ID")
         .output()
         .expect("the paneflow CLI runs")
+}
+
+#[test]
+fn server_commands_require_confirmation_before_replacing_or_stopping_the_local_server() {
+    let temp = isolated_home();
+    let home = temp.path();
+    let _stops = StopsTheServer(home);
+    let run = |args: &[&str]| {
+        let output = paneflow(home, args);
+        assert!(
+            output.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    let instance = || {
+        paneflow_host::bootstrap::read_instance_record(home)
+            .unwrap()
+            .host_instance
+    };
+    run(&["ls"]);
+    let first = instance();
+    let other = isolated_home();
+    let url = paneflow_home::server_url(&paneflow_home::host_endpoint_path(other.path()));
+    for action in ["stop", "restart"] {
+        let mismatch = Command::new(env!("CARGO_BIN_EXE_paneflow"))
+            .args(["server", action, "--yes"])
+            .env(paneflow_home::HOME_ENV, home)
+            .env(paneflow_home::SERVER_ENV, &url)
+            .output()
+            .unwrap();
+        assert!(!mismatch.status.success());
+        assert!(String::from_utf8_lossy(&mismatch.stderr).contains("PANEFLOW_HOME"));
+        let refused = paneflow(home, &["server", action]);
+        assert!(!refused.status.success());
+        assert!(String::from_utf8_lossy(&refused.stderr).contains("--yes"));
+        run(&["server", "status"]);
+        assert_eq!(instance(), first);
+    }
+    run(&["server", "restart", "--yes"]);
+    run(&["server", "status"]);
+    assert_ne!(instance(), first);
+    run(&["server", "stop", "--yes"]);
+    assert!(!paneflow(home, &["server", "status"]).status.success());
 }
 
 struct StopsTheServer<'a>(&'a Path);
@@ -23,7 +83,7 @@ impl Drop for StopsTheServer<'_> {
 
 #[test]
 fn the_app_starts_one_server_then_adopts_its_worker_endpoint_without_starting_a_process() {
-    let home = tempfile::tempdir().expect("a home");
+    let home = isolated_home();
     let controller = Path::new(env!("CARGO_BIN_EXE_paneflow"));
     let _stops = StopsTheServer(home.path());
 
@@ -50,7 +110,7 @@ fn the_app_starts_one_server_then_adopts_its_worker_endpoint_without_starting_a_
 
 #[test]
 fn serve_run_refuses_to_start_a_worker_beside_a_server_and_names_its_pid() {
-    let home = tempfile::tempdir().expect("a home");
+    let home = isolated_home();
     let controller = Path::new(env!("CARGO_BIN_EXE_paneflow"));
     let _stops = StopsTheServer(home.path());
     let adoption = paneflow_serve::ensure_worker_running(home.path(), controller)

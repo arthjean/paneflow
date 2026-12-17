@@ -200,6 +200,16 @@ struct Cli {
 enum ServerCommand {
     #[command(about = "Print the running server's identity and uptime as JSON")]
     Status,
+    #[command(about = "Stop the local server and end all running programs")]
+    Stop(Confirmation),
+    #[command(about = "Restart the local server and resume programs that report Program Resume")]
+    Restart(Confirmation),
+}
+
+#[derive(clap::Args, Debug)]
+struct Confirmation {
+    #[arg(long, help = "End all running programs without prompting")]
+    yes: bool,
 }
 
 #[derive(Subcommand, Debug)]
@@ -515,7 +525,7 @@ enum Commands {
         about = "Start, inspect or stop the per-home worker that owns agent activity and serves Controllers"
     )]
     Serve(serve_cmd::ServeCommand),
-    #[command(subcommand, about = "Inspect the running Paneflow server")]
+    #[command(subcommand, about = "Inspect, stop, or restart the Paneflow server")]
     Server(ServerCommand),
     #[command(
         about = "Read the worker's session projection as a Controller: a bootstrap carrying its advertised capabilities, then one frame per reduced transition"
@@ -782,20 +792,12 @@ pub fn run() -> i32 {
         };
     }
 
-    let connection = match command {
-        Commands::Server(ServerCommand::Status) => server::running_server()
-            .ok_or_else(|| CliError::runtime("no running Paneflow server is reachable")),
-        _ => server::server(),
-    };
-    let client = match connection {
-        Ok(client) => client,
-        Err(e) => {
-            eprintln!("paneflow: {}", e.message);
-            return e.code;
-        }
+    let result = match command {
+        Commands::Server(command) => server::run(command),
+        command => server::server().and_then(|client| dispatch(command, client)),
     };
 
-    match dispatch(command, client) {
+    match result {
         Ok(code) => code,
         Err(e) => {
             eprintln!("paneflow: {}", e.message);
@@ -971,10 +973,7 @@ fn dispatch(command: Commands, client: &server::Server) -> Result<i32, CliError>
         Commands::Host(command) => host_cmd::run(command),
         Commands::Resume(command) => resume_cmd::run(command),
         Commands::Serve(command) => serve_cmd::run(command),
-        Commands::Server(ServerCommand::Status) => {
-            print_json(&client.call("server.status", serde_json::json!({}))?)?;
-            Ok(EXIT_OK)
-        }
+        Commands::Server(command) => server::run(command),
         Commands::Sessions {
             command,
             follow,

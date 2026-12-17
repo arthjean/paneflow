@@ -1,3 +1,4 @@
+use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Mutex, OnceLock, PoisonError};
@@ -10,8 +11,72 @@ use paneflow_wire::link::{
 use serde_json::{Value, json};
 
 use super::{
-    CLIENT_NAME, CliError, EXIT_RUNTIME, EXIT_TARGET, EXIT_TIMEOUT, headless, worker_state,
+    CLIENT_NAME, CliError, EXIT_OK, EXIT_RUNTIME, EXIT_TARGET, EXIT_TIMEOUT, ServerCommand,
+    headless, worker_state,
 };
+
+fn confirm(action: &str, mut input: impl BufRead, mut output: impl Write) -> io::Result<bool> {
+    write!(
+        output,
+        "{action} the server ends everything running in your workspaces. Only programs that report Program Resume come back when the server restarts. Continue? [y/N] "
+    )?;
+    output.flush()?;
+    let mut answer = String::new();
+    input.read_line(&mut answer)?;
+    Ok(matches!(
+        answer.trim().to_ascii_lowercase().as_str(),
+        "y" | "yes"
+    ))
+}
+
+pub(super) fn run(command: ServerCommand) -> Result<i32, CliError> {
+    let (action, confirmation) = match command {
+        ServerCommand::Status => {
+            let client = running_server()
+                .ok_or_else(|| CliError::runtime("no running Paneflow server is reachable"))?;
+            super::print_json(&client.call("server.status", json!({}))?)?;
+            return Ok(EXIT_OK);
+        }
+        ServerCommand::Stop(ref confirmation) => ("Stopping", confirmation),
+        ServerCommand::Restart(ref confirmation) => ("Restarting", confirmation),
+    };
+    let home = paneflow_home::paneflow_home().ok_or_else(|| {
+        CliError::runtime("cannot resolve the Paneflow state home; set PANEFLOW_HOME")
+    })?;
+    let endpoint = paneflow_home::host_endpoint_path(&home);
+    if local_endpoint()? != endpoint
+        || (std::env::var_os(paneflow_home::SERVER_ENV).is_some()
+            && named_server().as_ref() != Some(&endpoint))
+    {
+        return Err(CliError::runtime(
+            "this command only controls the local server for PANEFLOW_HOME",
+        ));
+    }
+    if !confirmation.yes {
+        if !io::stdin().is_terminal() || !io::stderr().is_terminal() {
+            return Err(CliError::runtime(
+                "confirmation requires a terminal or --yes",
+            ));
+        }
+        if !confirm(action, io::stdin().lock(), io::stderr().lock())
+            .map_err(|error| CliError::runtime(format!("cannot confirm: {error}")))?
+        {
+            return Err(CliError::runtime("canceled"));
+        }
+    }
+    if matches!(command, ServerCommand::Restart(_)) {
+        let controller = std::env::current_exe()
+            .map_err(|error| CliError::runtime(format!("cannot locate paneflow: {error}")))?;
+        paneflow_host::bootstrap::restart_host_with(&home, CLIENT_NAME, || {
+            crate::host_bootstrap::prepare(&controller, &home)
+        })
+        .map_err(|error| CliError::runtime(error.to_string()))?;
+    } else {
+        paneflow_host::bootstrap::stop_incompatible_host(&home, &endpoint)
+            .map_err(CliError::runtime)?;
+    }
+    Ok(EXIT_OK)
+}
 
 const CLIENT_KIND: &str = "cli";
 const CALL_DEADLINE: Duration = Duration::from_secs(30);
@@ -287,6 +352,18 @@ impl IpcTransport for Server {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_explicit_confirmation_accepts_the_warning() {
+        for answer in ["", "\n", "n\n", "no\nyes\n", "maybe\n", "Y\n", "yes\r\n"] {
+            let mut output = Vec::new();
+            let accepted = confirm("Stopping", answer.as_bytes(), &mut output).unwrap();
+            assert_eq!(accepted, matches!(answer, "Y\n" | "yes\r\n"));
+            let prompt = String::from_utf8_lossy(&output);
+            assert!(prompt.contains("ends everything"));
+            assert!(prompt.contains("Only programs that report Program Resume"));
+        }
+    }
 
     #[test]
     fn paneflow_server_naming_the_installed_app_is_ignored_even_when_overrides_are_allowed() {
