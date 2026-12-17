@@ -99,14 +99,14 @@ run_step status-line env PANEFLOW_GATE_STATUS_LINE_OUT="$out/status-line.json" \
   the_status_line_relay_exits_zero_when_the_host_is_down_or_silent \
   -- --exact --nocapture
 
-echo "== worker"
-if ! PANEFLOW_BENCH_OUT="$out/worker.json" \
-  cargo test --profile gates --locked -p paneflow-app --test worker_round_trip \
-  worker_round_trip_benchmark -- --ignored --exact --nocapture --test-threads=1 \
-  >"$out/worker.log" 2>&1; then
-  echo "::warning::the worker suite recorded no result; it gates nothing. See $out/worker.log"
+echo "== server round trips"
+if ! PANEFLOW_BENCH_OUT="$out/server-round-trip.json" \
+  cargo test --profile gates --locked -p paneflow-server --test workspace_view \
+  round_trip::server_round_trip_benchmark -- --ignored --exact --nocapture --test-threads=1 \
+  >"$out/server-round-trip.log" 2>&1 || [ ! -s "$out/server-round-trip.json" ]; then
+  echo "::warning::the server round-trip suite recorded no result; it gates nothing. See $out/server-round-trip.log"
 fi
-tail -n 3 "$out/worker.log"
+tail -n 3 "$out/server-round-trip.log"
 
 app_exe=$(cargo build --profile gates --locked -p paneflow-app -p paneflow-server --message-format=json-render-diagnostics \
   | { grep -o '"executable":"[^"]*/paneflow"' || true; } | tail -n 1 | sed 's/^"executable":"//; s/"$//')

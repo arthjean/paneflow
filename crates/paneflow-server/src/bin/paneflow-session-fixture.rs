@@ -2,7 +2,7 @@ use std::io::{Read, Write};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::Duration;
 
-const USAGE: &str = "paneflow-session-fixture <idle|declare|emit [--after=<ms>] <osc>...|echo|flood <bytes> [--wait]|replay <file>|query|stream <bytes-per-second> <seconds>|history <lines>|delayed-exit <ms> <code>|blocked-stdin|descendants <count> <parent-ms>|descendants-orphan <count> <parent-ms>|split-sequences|whoami <host|worker|window> <endpoint> [engine|desktop|control|worker]|call <host|worker|window> <endpoint> <engine|desktop|control|worker> <method> <params>|setsid-whoami <args>|orphan-whoami <args>|escape-whoami <args>|outlive-host <socket>|resume-report <step>...|argv-dump <arg>...|--resume <arg>...|--session <arg>...|session <arg>...>";
+const USAGE: &str = "paneflow-session-fixture <idle|declare|emit [--after=<ms>] <osc>...|echo|echo-enter|pointer-reports|input-reports|flood <bytes> [--wait]|replay <file>|query|stream <bytes-per-second> <seconds>|history <lines>|delayed-exit <ms> <code>|blocked-stdin|descendants <count> <parent-ms>|descendants-orphan <count> <parent-ms>|split-sequences|whoami <host|worker|window> <endpoint> [engine|desktop|control|worker]|call <host|worker|window> <endpoint> <engine|desktop|control|worker> <method> <params>|setsid-whoami <args>|orphan-whoami <args>|escape-whoami <args>|outlive-host <socket>|resume-report <step>...|argv-dump <arg>...|--resume <arg>...|--session <arg>...|session <arg>...>";
 
 const HOOK_REPORTER_ENV: &str = "PANEFLOW_FIXTURE_HOOK_REPORTER";
 const HOOK_SESSION_ENV: &str = "PANEFLOW_FIXTURE_HOOK_SESSION";
@@ -34,6 +34,7 @@ fn main() -> ExitCode {
         "declare" => declare(),
         "emit" => emit_sequences(&args[1..]),
         "echo" => echo(),
+        "echo-enter" => echo_enter(),
         "pointer-reports" => pointer_reports(),
         #[cfg(unix)]
         "input-reports" => input_reports(),
@@ -329,6 +330,17 @@ fn expect_reports(reports: [(&str, &[u8]); 2]) -> Result<(), u8> {
         announce(mode)?;
     }
     idle()
+}
+
+fn echo_enter() -> Result<(), u8> {
+    silence_terminal_echo();
+    announce("READY-ENTER!")?;
+    for (index, line) in std::io::stdin().lines().enumerate() {
+        if line.map_err(|_| 3)?.is_empty() {
+            announce(&format!("ENTER-{index}!"))?;
+        }
+    }
+    Ok(())
 }
 
 fn echo() -> Result<(), u8> {
