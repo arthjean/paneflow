@@ -26,6 +26,7 @@ pub mod maintenance;
 pub mod manifest;
 pub mod owner_facts;
 pub mod owner_watch;
+pub mod pairing;
 pub mod pane_endpoint;
 pub mod pane_facts;
 pub mod pane_grants;

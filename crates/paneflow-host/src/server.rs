@@ -40,7 +40,9 @@ use paneflow_peer::{Membership, PeerRead};
 use paneflow_wire::Opening;
 
 pub(crate) mod api_lane;
+pub use api_lane::{RemoteAccess, remote_front_door};
 pub(crate) mod in_process;
+mod tcp;
 
 const METHOD_WHOAMI: &str =
     <paneflow_api::methods::system::WhoAmI as paneflow_api::Method>::SPEC.name;
@@ -187,13 +189,29 @@ pub fn serve(
 ) -> io::Result<()> {
     let listener = bind_owner_only(endpoint, "paneflow-host")?;
     ready()?;
-    accept_loop(
+    let shared = host.control_shared();
+    if let Err(error) = shared
+        .pairing
+        .configure(host.home(), Some((Arc::downgrade(&host), shutdown.clone())))
+        && error.code != paneflow_wire::ErrorCode::NotSupported
+    {
+        log::warn!("Could not start server.pairing.listen");
+    }
+    let tcp = tcp::start(&host, &shutdown);
+    let result = accept_loop(
         listener,
         endpoint,
         host,
-        shutdown,
+        shutdown.clone(),
         Arc::new(AtomicUsize::new(0)),
-    )
+    );
+    shutdown.store(true, Ordering::Release);
+    shared.pairing.stop();
+    for (_, handle) in tcp {
+        handle.thread().unpark();
+        let _ = handle.join();
+    }
+    result
 }
 
 #[cfg(windows)]
@@ -4605,7 +4623,7 @@ mod tests {
         }
     }
 
-    fn shell_in(workspace: &WorkspaceId) -> Value {
+    pub(super) fn shell_in(workspace: &WorkspaceId) -> Value {
         let mut params = shell_create_params();
         params["workspace"] = json!(workspace);
         params

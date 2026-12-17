@@ -1,8 +1,12 @@
+mod access;
 mod attach;
 mod data;
 mod hosts;
 mod ownership;
 mod tmux;
+
+use access::Origin;
+pub use access::RemoteAccess;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -75,6 +79,7 @@ pub(super) struct Caller {
     principal: Principal,
     client: String,
     peer: Option<paneflow_peer::PeerIdentity>,
+    _control: Option<Arc<Peer>>,
 }
 
 struct Pending {
@@ -104,6 +109,8 @@ impl PerformWaits {
 
 pub(crate) struct ControlShared {
     owners: Mutex<ownership::Owners>,
+    started: Instant,
+    pub(super) pairing: crate::pairing::Service,
     hosts: Mutex<()>,
     hub: Arc<Hub>,
     data: Arc<data::DataBook>,
@@ -124,6 +131,8 @@ impl ControlShared {
         Self {
             owners: Mutex::default(),
             hub: Hub::new(History::shipped()),
+            started: Instant::now(),
+            pairing: Default::default(),
             hosts: Mutex::new(()),
             data: Arc::new(data::DataBook::default()),
             performs: Mutex::new(HashMap::new()),
@@ -376,7 +385,7 @@ impl ControlShared {
 pub(super) struct HostApi {
     host: Arc<SessionHost>,
     shared: Arc<ControlShared>,
-    pane: Option<Principal>,
+    origin: Origin,
     shutdown: Arc<AtomicBool>,
     aliases: Mutex<HashMap<String, Arc<Mutex<ConnectionAliases>>>>,
 }
@@ -385,7 +394,7 @@ pub(super) fn front_door(host: Arc<SessionHost>, shutdown: Arc<AtomicBool>) -> F
     door(HostApi {
         shared: host.control_shared(),
         host,
-        pane: None,
+        origin: Origin::Local,
         shutdown,
         aliases: Mutex::new(HashMap::new()),
     })
@@ -395,8 +404,22 @@ pub(super) fn pane_front_door(host: Arc<SessionHost>, pane: Principal) -> FrontD
     door(HostApi {
         shared: host.control_shared(),
         host,
-        pane: Some(pane),
+        origin: Origin::Pane(pane),
         shutdown: Arc::new(AtomicBool::new(false)),
+        aliases: Mutex::new(HashMap::new()),
+    })
+}
+
+pub fn remote_front_door(
+    host: Arc<SessionHost>,
+    shutdown: Arc<AtomicBool>,
+    access: RemoteAccess,
+) -> FrontDoor {
+    door(HostApi {
+        shared: host.control_shared(),
+        host,
+        origin: Origin::Remote(access),
+        shutdown,
         aliases: Mutex::new(HashMap::new()),
     })
 }
@@ -406,7 +429,7 @@ fn door(api: HostApi) -> FrontDoor {
     let provider = Arc::new(data::HostData {
         host: Arc::clone(&api.host),
         book: Arc::clone(&api.shared.data),
-        user: data::LOCAL_USER.to_string(),
+        origin: api.origin.clone(),
         shutdown: Arc::clone(&api.shutdown),
     });
     let service = Arc::new(api);
@@ -968,7 +991,8 @@ impl HostApi {
                 session,
                 generation,
                 subprotocol,
-                data::LOCAL_USER,
+                &self.origin,
+                params.get("scope_session").and_then(Value::as_str),
                 (principal, client_id),
             )
             .ok_or_else(|| ApiError::new(ErrorCode::Refused, "too many unused data tickets"))?;
@@ -1254,18 +1278,28 @@ impl Service for HostApi {
         let name = client
             .and_then(|client| client.name.clone())
             .unwrap_or_else(|| ONE_SHOT_CLIENT.to_string());
-        let claim = if client.and_then(|client| client.kind.as_deref()) == Some(APP_KIND) {
+        let app = client.and_then(|client| client.kind.as_deref()) == Some(APP_KIND);
+        if let Origin::Remote(access) = &self.origin {
+            return Caller {
+                principal: access.principal(app),
+                client: name,
+                peer: None,
+                _control: Some(access.register(peer)),
+            };
+        }
+        let claim = if app {
             crate::peer::WINDOW_CLIENT_PREFIX
         } else {
             CONTROL_CLAIM
         };
         let read = read_peer(peer);
-        let principal = match &self.pane {
-            Some(pane) => pane.clone(),
-            None => classify_read(&self.host, &read, &ClientHello::control(claim), started),
+        let principal = match &self.origin {
+            Origin::Pane(pane) => pane.clone(),
+            _ => classify_read(&self.host, &read, &ClientHello::control(claim), started),
         };
         Caller {
             principal,
+            _control: None,
             client: name,
             peer: match read {
                 PeerRead::Identified(identity) => Some(identity),
@@ -1275,6 +1309,13 @@ impl Service for HostApi {
     }
 
     fn caller_key(&self, caller: &Caller) -> String {
+        if let Origin::Remote(access) = &self.origin {
+            return format!(
+                "{}:{}",
+                access.control_key(),
+                caller.principal.whoami_value()
+            );
+        }
         caller.principal.whoami_value().to_string()
     }
 
@@ -1286,6 +1327,9 @@ impl Service for HostApi {
     }
 
     fn call(&self, mut call: Call<'_, Caller>) -> Result<Value, ApiError> {
+        if !self.origin.active() {
+            return Err(ApiError::new(ErrorCode::Refused, "access revoked"));
+        }
         let host = &*self.host;
         let principal = &call.principal.principal;
         let method = call.method;
@@ -1383,6 +1427,58 @@ impl Service for HostApi {
                 );
             }
             return Ok(serde_json::json!({"sent": count != 0}));
+        }
+        let local_owner = matches!(self.origin, Origin::Local) && principal.is_outside_every_pane();
+        if method.starts_with("server.pairing.") {
+            if !local_owner {
+                return Err(ApiError::new(ErrorCode::Refused, "Local control required."));
+            }
+            if method != "server.pairing.open" {
+                if !matches!(
+                    method,
+                    "server.pairing.confirm" | "server.pairing.reject" | "server.pairing.remove"
+                ) {
+                    return Err(ApiError::new(
+                        ErrorCode::MethodNotFound,
+                        "Unknown pairing method.",
+                    ));
+                }
+                let asked = serde_json::from_value::<paneflow_api::methods::host::DeviceId>(params)
+                    .map_err(|_| ApiError::new(ErrorCode::BadRequest, "Expected a device ID."))?;
+                self.shared
+                    .pairing
+                    .decide(host.home(), method, &asked.device_id)?;
+                return Ok(serde_json::json!(asked));
+            }
+            let asked: paneflow_api::methods::host::PairingOpenParams =
+                serde_json::from_value(params)
+                    .map_err(|_| ApiError::new(ErrorCode::BadRequest, "Expected a server name."))?;
+            let link = self.shared.pairing.open(
+                host.home(),
+                &asked.name,
+                Some((Arc::downgrade(&self.host), self.shutdown.clone())),
+            )?;
+            return Ok(serde_json::json!({"link":link}));
+        }
+        if method == "server.status" {
+            let identity = host.identity();
+            let history = History::shipped();
+            return Ok(serde_json::json!(
+                paneflow_api::methods::host::ServerStatusResult {
+                    pairing: local_owner.then(|| self.shared.pairing.pending()).flatten(),
+                    pid: identity.pid,
+                    version: identity.version.clone(),
+                    build_id: host
+                        .worker_lane()
+                        .map_or(identity.build_id.as_str(), |lane| lane.server_build_id())
+                        .to_owned(),
+                    api_revision: history.newest(),
+                    api_min_revision: history.min(),
+                    endpoint: identity.endpoint.clone(),
+                    uptime_ms: u64::try_from(self.shared.started.elapsed().as_millis())
+                        .unwrap_or(u64::MAX),
+                }
+            ));
         }
         if matches!(method, "hosts.list" | "hosts.put" | "hosts.remove") {
             return self.shared.hosts(host.home(), method, params);
@@ -1607,7 +1703,7 @@ mod tests {
         let api = HostApi {
             shared: host.control_shared(),
             host: Arc::clone(&host),
-            pane: None,
+            origin: Origin::Local,
             shutdown: Arc::new(AtomicBool::new(false)),
             aliases: Mutex::new(HashMap::new()),
         };
@@ -1615,6 +1711,7 @@ mod tests {
             principal: table_principal("pane").expect("a pane principal"),
             client: "perform-test".to_string(),
             peer: None,
+            _control: None,
         };
         let perform = |action: &str| {
             api.call(Call {
@@ -1651,7 +1748,7 @@ mod tests {
         let api = HostApi {
             shared: host.control_shared(),
             host: Arc::clone(&host),
-            pane: None,
+            origin: Origin::Local,
             shutdown: Arc::new(AtomicBool::new(false)),
             aliases: Mutex::new(HashMap::new()),
         };
@@ -1659,6 +1756,7 @@ mod tests {
             principal: table_principal("pane").expect("a pane principal"),
             client: "perform-scope".to_string(),
             peer: None,
+            _control: None,
         };
         let replay_everywhere = || {
             api.call(Call {
@@ -1706,7 +1804,7 @@ mod tests {
         let api = HostApi {
             shared: host.control_shared(),
             host: Arc::clone(&host),
-            pane: None,
+            origin: Origin::Local,
             shutdown: Arc::new(AtomicBool::new(false)),
             aliases: Mutex::new(HashMap::new()),
         };
@@ -1730,6 +1828,7 @@ mod tests {
                     principal: table_principal(kind).expect("a known principal"),
                     client: "decision-table".to_string(),
                     peer: None,
+                    _control: None,
                 };
                 let answer = api.call(Call {
                     client_id: "decision-table",
@@ -1788,7 +1887,7 @@ mod tests {
         let api = HostApi {
             shared: host.control_shared(),
             host: Arc::clone(&host),
-            pane: None,
+            origin: Origin::Local,
             shutdown: Arc::new(AtomicBool::new(false)),
             aliases: Mutex::new(HashMap::new()),
         };
@@ -1796,6 +1895,7 @@ mod tests {
             principal: Principal::Window,
             client: "perform-waits".to_string(),
             peer: None,
+            _control: None,
         };
         let attached_by = std::time::Instant::now() + Duration::from_secs(10);
         while !api

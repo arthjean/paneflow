@@ -173,6 +173,21 @@ pub fn publish(home: &Path, executable: &Path, helpers: &Path) -> Result<PathBuf
     Ok(target.join(HOST_EXECUTABLE_FILE_NAME))
 }
 
+pub(crate) fn running_build_id(home: &Path) -> Option<String> {
+    let exe = std::env::current_exe().ok()?.canonicalize().ok()?;
+    let active = exe.parent()?;
+    let id = active
+        .file_name()?
+        .to_str()?
+        .strip_prefix(concat!(env!("CARGO_PKG_VERSION"), "-"))?;
+    if id.len() != 64 || !id.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let copy =
+        paneflow_home::server_build_dir_in(home, VERSION, id).join(HOST_EXECUTABLE_FILE_NAME);
+    (copy.canonicalize().ok()? == exe).then(|| id.to_owned())
+}
+
 pub fn retain_running_copy(home: &Path) -> Option<fs::File> {
     let exe = std::env::current_exe().ok()?.canonicalize().ok()?;
     let active = exe.parent()?;

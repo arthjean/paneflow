@@ -147,6 +147,15 @@ fn remote(address: &str) -> Result<Endpoint, String> {
     if !remote_endpoint(address) {
         return Err("invalid remote server address".into());
     }
+    if let Some(authority) = address.strip_prefix("ws://")
+        && let Ok(socket) = authority.parse::<std::net::SocketAddr>()
+        && socket.ip().is_loopback()
+    {
+        return Endpoint::websocket(&socket.to_string(), socket).map_err(|error| error.to_string());
+    }
+    if let Some(authority) = address.strip_prefix("ws://") {
+        return paneflow_wire::tailnet::endpoint(authority).map_err(|error| error.to_string());
+    }
     Err("remote transport unavailable in this build".into())
 }
 
@@ -412,6 +421,21 @@ impl IpcTransport for Server {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn loopback_websocket_requires_a_literal_local_socket() {
+        for authority in ["127.0.0.1:8080", "[::1]:8080"] {
+            let endpoint = remote(&format!("ws://{authority}")).unwrap();
+            assert_eq!(endpoint.to_string(), authority);
+            assert!(endpoint.local_path().is_none());
+        }
+        assert!(remote("ws://127.0.0.1").is_err());
+        assert_eq!(
+            remote("ws://Lab.tail.ts.net:8080").unwrap().to_string(),
+            "lab.tail.ts.net:8080"
+        );
+        assert!(remote("tcp://127.0.0.1:8080").is_err());
+    }
 
     #[test]
     fn saved_addresses_stop_at_the_first_available_transport() {

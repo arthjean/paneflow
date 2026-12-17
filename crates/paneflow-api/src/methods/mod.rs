@@ -290,6 +290,11 @@ pub fn host_declarations() -> Vec<Descriptor> {
         Descriptor::of::<surface::Event>(),
         Descriptor::of::<session::SurfaceOwn>(),
         Descriptor::of::<session::TerminalResize>(),
+        Descriptor::of::<host::PairingConfirm>(),
+        Descriptor::of::<host::PairingReject>(),
+        Descriptor::of::<host::PairingRemove>(),
+        Descriptor::of::<host::PairingOpen>(),
+        Descriptor::of::<host::ServerStatus>(),
     ]
 }
 

@@ -4,6 +4,116 @@ use serde::{Deserialize, Serialize};
 use super::{NO_FALLBACK, WriteScope};
 use crate::descriptor::{Audience, Gate, Owner, Reply, ScopeRule};
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ServerStatusResult {
+    pub pid: u32,
+    pub version: String,
+    pub build_id: String,
+    pub api_revision: u32,
+    pub api_min_revision: u32,
+    pub endpoint: String,
+    pub uptime_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pairing: Option<PairingRequest>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PairingRequest {
+    pub device_id: String,
+    pub name: String,
+    pub code: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PairingOpenParams {
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PairingOpenResult {
+    pub link: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DeviceId {
+    pub device_id: String,
+}
+
+method! {
+    PairingConfirm {
+        name: "server.pairing.confirm",
+        summary: "Approve the waiting device and close the pairing link.",
+        owner: Owner::Host,
+        fallback: NO_FALLBACK,
+        gate: Gate::Open,
+        audience: Audience::NotPane,
+        reply: Reply::Ready,
+        params: DeviceId,
+        result: DeviceId,
+        examples: [({"device_id":"ed25519:0000000000000000000000000000000000000000000000000000000000000000"} => {"device_id":"ed25519:0000000000000000000000000000000000000000000000000000000000000000"})],
+    }
+}
+
+method! {
+    PairingReject {
+        name: "server.pairing.reject",
+        summary: "Reject the waiting device and close the pairing link.",
+        owner: Owner::Host,
+        fallback: NO_FALLBACK,
+        gate: Gate::Open,
+        audience: Audience::NotPane,
+        reply: Reply::Ready,
+        params: DeviceId,
+        result: DeviceId,
+        examples: [({"device_id":"ed25519:0000000000000000000000000000000000000000000000000000000000000000"} => {"device_id":"ed25519:0000000000000000000000000000000000000000000000000000000000000000"})],
+    }
+}
+
+method! {
+    PairingRemove {
+        name: "server.pairing.remove",
+        summary: "Revoke a paired device and disconnect its sessions.",
+        owner: Owner::Host,
+        fallback: NO_FALLBACK,
+        gate: Gate::Open,
+        audience: Audience::NotPane,
+        reply: Reply::Ready,
+        params: DeviceId,
+        result: DeviceId,
+        examples: [({"device_id":"ed25519:0000000000000000000000000000000000000000000000000000000000000000"} => {"device_id":"ed25519:0000000000000000000000000000000000000000000000000000000000000000"})],
+    }
+}
+
+method! {
+    PairingOpen {
+        name: "server.pairing.open",
+        summary: "Replace the local server's five-minute pairing link and discard any pending request.",
+        owner: Owner::Host,
+        fallback: NO_FALLBACK,
+        gate: Gate::Open,
+        audience: Audience::NotPane,
+        reply: Reply::Ready,
+        params: PairingOpenParams,
+        result: PairingOpenResult,
+        examples: [({"name":"Studio"} => {"link":"paneflow://pair?a=localhost:443&k=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&n=Studio&t=AAAAAAAAAAAAAAAAAAAAAA"})],
+    }
+}
+
+method! {
+    ServerStatus {
+        name: "server.status",
+        summary: "Report the running server's identity, supported API revisions, endpoint, and uptime.",
+        owner: Owner::Host,
+        fallback: NO_FALLBACK,
+        gate: Gate::Open,
+        audience: Audience::Anyone,
+        reply: Reply::Ready,
+        params: super::NoParams,
+        result: ServerStatusResult,
+        examples: [({} => {"pid": 4242, "version": "0.19.0", "build_id": "abc123", "api_revision": 1, "api_min_revision": 1, "endpoint": "paneflow.sock", "uptime_ms": 60000})],
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct PaneWriteParams {
     #[schemars(description = "The calling pane's session (PANEFLOW_SESSION_ID)")]

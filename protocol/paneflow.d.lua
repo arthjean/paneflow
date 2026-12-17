@@ -1017,6 +1017,83 @@ paneflow.prompt.request = function(params) end
 ---@return integer? code
 paneflow.prompt.wait = function(params) end
 
+---@class paneflow.server
+paneflow.server = {}
+
+---@class paneflow.server.pairing
+paneflow.server.pairing = {}
+
+---@class paneflow.server.pairing.confirm.params
+---@field device_id string
+
+---@class paneflow.server.pairing.confirm.result
+---@field device_id string
+
+---Approve the waiting device and close the pairing link.
+---@param params paneflow.server.pairing.confirm.params
+---@return paneflow.server.pairing.confirm.result? result
+---@return string? message
+---@return integer? code
+paneflow.server.pairing.confirm = function(params) end
+
+---@class paneflow.server.pairing.open.params
+---@field name string
+
+---@class paneflow.server.pairing.open.result
+---@field link string
+
+---Replace the local server's five-minute pairing link and discard any pending request.
+---@param params paneflow.server.pairing.open.params
+---@return paneflow.server.pairing.open.result? result
+---@return string? message
+---@return integer? code
+paneflow.server.pairing.open = function(params) end
+
+---@class paneflow.server.pairing.reject.params
+---@field device_id string
+
+---@class paneflow.server.pairing.reject.result
+---@field device_id string
+
+---Reject the waiting device and close the pairing link.
+---@param params paneflow.server.pairing.reject.params
+---@return paneflow.server.pairing.reject.result? result
+---@return string? message
+---@return integer? code
+paneflow.server.pairing.reject = function(params) end
+
+---@class paneflow.server.pairing.remove.params
+---@field device_id string
+
+---@class paneflow.server.pairing.remove.result
+---@field device_id string
+
+---Revoke a paired device and disconnect its sessions.
+---@param params paneflow.server.pairing.remove.params
+---@return paneflow.server.pairing.remove.result? result
+---@return string? message
+---@return integer? code
+paneflow.server.pairing.remove = function(params) end
+
+---@class paneflow.server.status.params
+
+---@class paneflow.server.status.result
+---@field api_min_revision integer
+---@field api_revision integer
+---@field build_id string
+---@field endpoint string
+---@field pairing? table
+---@field pid integer
+---@field uptime_ms integer
+---@field version string
+
+---Report the running server's identity, supported API revisions, endpoint, and uptime.
+---@param params paneflow.server.status.params?
+---@return paneflow.server.status.result? result
+---@return string? message
+---@return integer? code
+paneflow.server.status = function(params) end
+
 ---@class paneflow.surface
 paneflow.surface = {}
 

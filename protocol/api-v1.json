@@ -5717,6 +5717,320 @@
       "summary": "Resize a terminal owned by this client. Use workspace_id and surface_id, a session, or a surface.list alias."
     },
     {
+      "audience": "not_pane",
+      "examples": [
+        {
+          "params": {
+            "device_id": "ed25519:0000000000000000000000000000000000000000000000000000000000000000"
+          },
+          "result": {
+            "device_id": "ed25519:0000000000000000000000000000000000000000000000000000000000000000"
+          }
+        }
+      ],
+      "fallback": null,
+      "gate": "none",
+      "gate_note": null,
+      "in_capabilities": false,
+      "name": "server.pairing.confirm",
+      "ordered": false,
+      "owner": "host",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "device_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "device_id"
+        ],
+        "title": "DeviceId",
+        "type": "object"
+      },
+      "reply": "ready",
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "device_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "device_id"
+        ],
+        "title": "DeviceId",
+        "type": "object"
+      },
+      "scope": "none",
+      "scope_note": null,
+      "stream": false,
+      "summary": "Approve the waiting device and close the pairing link."
+    },
+    {
+      "audience": "not_pane",
+      "examples": [
+        {
+          "params": {
+            "device_id": "ed25519:0000000000000000000000000000000000000000000000000000000000000000"
+          },
+          "result": {
+            "device_id": "ed25519:0000000000000000000000000000000000000000000000000000000000000000"
+          }
+        }
+      ],
+      "fallback": null,
+      "gate": "none",
+      "gate_note": null,
+      "in_capabilities": false,
+      "name": "server.pairing.reject",
+      "ordered": false,
+      "owner": "host",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "device_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "device_id"
+        ],
+        "title": "DeviceId",
+        "type": "object"
+      },
+      "reply": "ready",
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "device_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "device_id"
+        ],
+        "title": "DeviceId",
+        "type": "object"
+      },
+      "scope": "none",
+      "scope_note": null,
+      "stream": false,
+      "summary": "Reject the waiting device and close the pairing link."
+    },
+    {
+      "audience": "not_pane",
+      "examples": [
+        {
+          "params": {
+            "device_id": "ed25519:0000000000000000000000000000000000000000000000000000000000000000"
+          },
+          "result": {
+            "device_id": "ed25519:0000000000000000000000000000000000000000000000000000000000000000"
+          }
+        }
+      ],
+      "fallback": null,
+      "gate": "none",
+      "gate_note": null,
+      "in_capabilities": false,
+      "name": "server.pairing.remove",
+      "ordered": false,
+      "owner": "host",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "device_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "device_id"
+        ],
+        "title": "DeviceId",
+        "type": "object"
+      },
+      "reply": "ready",
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "device_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "device_id"
+        ],
+        "title": "DeviceId",
+        "type": "object"
+      },
+      "scope": "none",
+      "scope_note": null,
+      "stream": false,
+      "summary": "Revoke a paired device and disconnect its sessions."
+    },
+    {
+      "audience": "not_pane",
+      "examples": [
+        {
+          "params": {
+            "name": "Studio"
+          },
+          "result": {
+            "link": "paneflow://pair?a=localhost:443&k=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&n=Studio&t=AAAAAAAAAAAAAAAAAAAAAA"
+          }
+        }
+      ],
+      "fallback": null,
+      "gate": "none",
+      "gate_note": null,
+      "in_capabilities": false,
+      "name": "server.pairing.open",
+      "ordered": false,
+      "owner": "host",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "PairingOpenParams",
+        "type": "object"
+      },
+      "reply": "ready",
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "link": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "link"
+        ],
+        "title": "PairingOpenResult",
+        "type": "object"
+      },
+      "scope": "none",
+      "scope_note": null,
+      "stream": false,
+      "summary": "Replace the local server's five-minute pairing link and discard any pending request."
+    },
+    {
+      "audience": "anyone",
+      "examples": [
+        {
+          "params": {},
+          "result": {
+            "api_min_revision": 1,
+            "api_revision": 1,
+            "build_id": "abc123",
+            "endpoint": "paneflow.sock",
+            "pid": 4242,
+            "uptime_ms": 60000,
+            "version": "0.19.0"
+          }
+        }
+      ],
+      "fallback": null,
+      "gate": "none",
+      "gate_note": null,
+      "in_capabilities": false,
+      "name": "server.status",
+      "ordered": false,
+      "owner": "host",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "NoParams",
+        "type": "object"
+      },
+      "reply": "ready",
+      "result": {
+        "$defs": {
+          "PairingRequest": {
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "device_id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "device_id",
+              "name",
+              "code"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "api_min_revision": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "api_revision": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "build_id": {
+            "type": "string"
+          },
+          "endpoint": {
+            "type": "string"
+          },
+          "pairing": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/PairingRequest"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "pid": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "uptime_ms": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "pid",
+          "version",
+          "build_id",
+          "api_revision",
+          "api_min_revision",
+          "endpoint",
+          "uptime_ms"
+        ],
+        "title": "ServerStatusResult",
+        "type": "object"
+      },
+      "scope": "none",
+      "scope_note": null,
+      "stream": false,
+      "summary": "Report the running server's identity, supported API revisions, endpoint, and uptime."
+    },
+    {
       "audience": "anyone",
       "examples": [
         {

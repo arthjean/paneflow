@@ -67,6 +67,8 @@ pub trait WorkerLane: Send + Sync {
         surface: u64,
     ) -> Option<paneflow_config::schema::SessionId>;
 
+    fn server_build_id(&self) -> &str;
+
     fn follow(
         &self,
         caller: &LaneCaller<'_>,
