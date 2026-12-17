@@ -43,6 +43,9 @@ impl PaneFlowApp {
     }
 
     pub(crate) fn main_window_title(&self, cx: &gpui::App) -> String {
+        if let Some(title) = self.remote_hosts.title() {
+            return title;
+        }
         self.shown_workspace_idx()
             .and_then(|idx| self.workspaces.get(idx))
             .map_or_else(

@@ -209,6 +209,7 @@ impl PaneFlowApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.remote_hosts.local();
         if self
             .workspaces
             .get(ws_idx)

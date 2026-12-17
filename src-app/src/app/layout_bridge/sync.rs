@@ -537,7 +537,7 @@ impl PaneFlowApp {
                 }
                 self.host_agents_disconnected("the server link dropped", cx);
             }
-            Incoming::RemoteError(_) => unreachable!(),
+            Incoming::RemoteAction { .. } | Incoming::RemoteError(_) => unreachable!(),
             Incoming::HostsChanged => {
                 self.layout.sync.push(Request::Hosts);
             }
