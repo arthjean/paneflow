@@ -878,7 +878,7 @@ fn a_stalled_client_costs_the_program_nothing_and_is_closed_with_1013() {
         "the server answered the query once: {text}"
     );
 
-    let (flood, flood_generation) = harness.create(&["flood", "33554432", "--wait"]);
+    let (flood, flood_generation) = harness.create(&["flood", "33554432", "--wait", "--batched"]);
     harness.wait_text(&flood, "fixture flood ready");
     let mut stalled_flood = harness.open(&flood);
     stalled_flood.attach_replica();
