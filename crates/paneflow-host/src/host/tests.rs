@@ -2354,6 +2354,25 @@ fn a_descendant_left_running_by_an_exited_shell_is_stopped_at_quit() {
 }
 
 #[test]
+fn forced_shutdown_succeeds_when_a_workspace_removes_a_session_after_the_snapshot() {
+    let home = tempfile::tempdir().unwrap();
+    let host =
+        SessionHost::open(home.path(), Path::new("shutdown"), HostTimings::default()).unwrap();
+    let session = host.create(shell_request(80, 24)).unwrap().manifest.session;
+    let weak = Arc::downgrade(&host);
+    host.set_barrier(Arc::new(move |point| {
+        if point == Barrier::ShutdownSnapshot {
+            let host = weak.upgrade().unwrap();
+            host.stop(&session, None).unwrap();
+            host.remove(&session).unwrap();
+        }
+    }));
+    let report = host.request_shutdown(true).unwrap();
+    assert!(report.unresolved.is_empty());
+    assert!(host.list(None).is_empty());
+}
+
+#[test]
 fn a_forced_shutdown_with_unresolved_ownership_keeps_the_host_serving() {
     let home = tempfile::tempdir().unwrap();
     let host =

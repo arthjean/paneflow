@@ -27,11 +27,9 @@ impl Server {
         let Some(mut child) = self.child.take() else {
             return;
         };
-        if let Ok(mut client) =
+        let shutdown =
             HostClient::connect(&self.endpoint(), &ClientHello::local("workspace-view-test"))
-        {
-            let _ = client.call("host.shutdown", json!({"force": true}));
-        }
+                .and_then(|mut client| client.call("host.shutdown", json!({"force": true})));
         let deadline = Instant::now() + PATIENCE;
         while Instant::now() < deadline {
             if matches!(child.try_wait(), Ok(Some(_))) {
@@ -41,6 +39,9 @@ impl Server {
         }
         let _ = child.kill();
         let _ = child.wait();
+        if !std::thread::panicking() {
+            panic!("server still running after {PATIENCE:?}, shutdown result: {shutdown:?}");
+        }
     }
 }
 

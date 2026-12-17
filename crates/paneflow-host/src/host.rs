@@ -224,6 +224,7 @@ pub(crate) enum Barrier {
     RestartPersist,
     LaunchCommit,
     StopCommit,
+    ShutdownSnapshot,
     ManifestPersist,
 }
 
@@ -3219,6 +3220,8 @@ impl SessionHost {
             owned
         };
         self.launch_slots.notify_all();
+        #[cfg(test)]
+        self.barrier(Barrier::ShutdownSnapshot);
         let mut ended = Vec::new();
         let mut unresolved = Vec::new();
         let (sender, receiver) = std::sync::mpsc::channel();
@@ -3263,6 +3266,7 @@ impl SessionHost {
                     });
                 }
                 Ok(stopped) => ended.push(stopped),
+                Err(HostError::SessionNotFound(missing)) if missing == session => {}
                 Err(error) => unresolved.push(UnresolvedSession {
                     session,
                     reason: error.to_string(),
