@@ -278,6 +278,7 @@ pub fn host_declarations() -> Vec<Descriptor> {
         Descriptor::of::<host::PeerClassify>(),
         Descriptor::of::<host::ClientPerform>(),
         Descriptor::of::<host::ClientReply>(),
+        Descriptor::of::<host::ClientKey>(),
         Descriptor::of::<host::ClientFollow>(),
         Descriptor::of::<host::ClientUnfollow>(),
         Descriptor::of::<host::DataConnect>(),

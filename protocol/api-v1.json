@@ -4554,6 +4554,128 @@
       "examples": [
         {
           "params": {
+            "key": {
+              "action": "press",
+              "composing": false,
+              "consumed_mods": "",
+              "key": "arrow_up",
+              "mods": "",
+              "text": "",
+              "unshifted_codepoint": 0
+            },
+            "surface_id": 3,
+            "workspace_id": 1
+          },
+          "result": {
+            "handled": true
+          }
+        }
+      ],
+      "fallback": null,
+      "gate": "scripting",
+      "gate_note": "Refused with -32601 unless ipc.scripting or ai_unrestricted is true in paneflow.json, or a write grant covers the calling pane.",
+      "in_capabilities": false,
+      "name": "client.key",
+      "ordered": true,
+      "owner": "host",
+      "params": {
+        "$defs": {
+          "ClientKey": {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "$ref": "#/$defs/KeyAction"
+              },
+              "composing": {
+                "type": "boolean"
+              },
+              "consumed_mods": {
+                "type": "string"
+              },
+              "key": {
+                "type": "string"
+              },
+              "mods": {
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              },
+              "unshifted_codepoint": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "key",
+              "mods",
+              "consumed_mods",
+              "text",
+              "unshifted_codepoint",
+              "composing",
+              "action"
+            ],
+            "type": "object"
+          },
+          "KeyAction": {
+            "enum": [
+              "press",
+              "repeat",
+              "release"
+            ],
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "key": {
+            "$ref": "#/$defs/ClientKey"
+          },
+          "surface_id": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "workspace_id": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "workspace_id",
+          "surface_id",
+          "key"
+        ],
+        "title": "ClientKeyParams",
+        "type": "object"
+      },
+      "reply": "ready",
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "handled": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "handled"
+        ],
+        "title": "KeyResult",
+        "type": "object"
+      },
+      "scope": "workspace",
+      "scope_note": "A caller in a pane reaches only sessions of its own workspace unless orchestration is open for it.",
+      "stream": false,
+      "summary": "Encode a raw key using the terminal modes of a workspace surface."
+    },
+    {
+      "audience": "anyone",
+      "examples": [
+        {
+          "params": {
             "method": "events.follow",
             "params": {
               "types": [

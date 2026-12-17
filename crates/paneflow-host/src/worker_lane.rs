@@ -35,6 +35,12 @@ pub struct TeamSplit<'a> {
 pub type FrameSink = Box<dyn FnMut(Value) -> bool + Send>;
 
 pub trait WorkerLane: Send + Sync {
+    fn surface_session(
+        &self,
+        workspace: u64,
+        surface: u64,
+    ) -> Option<paneflow_config::schema::SessionId>;
+
     fn follow(
         &self,
         caller: &LaneCaller<'_>,

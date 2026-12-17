@@ -143,6 +143,10 @@ client.reply host window allowed:instance allowed:instance allowed:instance none
 client.reply host pane allowed:instance allowed:instance allowed:instance none
 client.reply host external allowed:instance allowed:instance allowed:instance none
 client.reply host unverified refused:unverified_caller refused:unverified_caller refused:unverified_caller none
+client.key host window allowed:claimed allowed:claimed allowed:instance workspace
+client.key host pane refused:gate_closed allowed:instance refused:gate_closed workspace
+client.key host external refused:gate_closed allowed:claimed refused:gate_closed workspace
+client.key host unverified refused:unverified_caller refused:unverified_caller refused:unverified_caller workspace
 client.follow host window allowed:instance allowed:instance allowed:instance none
 client.follow host pane allowed:instance allowed:instance allowed:instance none
 client.follow host external allowed:instance allowed:instance allowed:instance none

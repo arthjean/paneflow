@@ -1130,3 +1130,63 @@ fn layout_apply_refuses_a_surface_that_is_neither_a_terminal_nor_a_document_with
     assert_eq!(entry["session"], Value::Null, "{shown}");
     link.close();
 }
+
+#[test]
+fn client_key_reaches_a_new_surface_and_cannot_write_after_close() {
+    let home = configured_home();
+    let server = start_server(home.path());
+    let (link, _events) = open_link(&server, "app");
+    let described = call(&link, "system.describe", json!({"method":"client.key"}));
+    assert_eq!(described["ordered"], true, "{described}");
+    let workspace = create_workspace(&link, "keys", Some(format!("{} idle", fixture())));
+    let anchor = first_pane(&view(&link, workspace));
+    let (pane, surface) = split_running(
+        &link,
+        anchor,
+        PLACEHOLDER + 10,
+        format!("{} echo", fixture()),
+    );
+    let key = |code: &str, text: &str| {
+        json!({
+            "workspace_id": workspace, "surface_id": surface,
+            "key": {"key":code,"mods":"","consumed_mods":"","text":text,"unshifted_codepoint":0,"composing":false,"action":"press"}
+        })
+    };
+    let handled = json!({"handled":true});
+    assert_eq!(call(&link, "client.key", key("key_q", "q")), handled);
+    assert_eq!(call(&link, "client.key", key("enter", "")), handled);
+    let session = surface_session(&link, workspace, surface);
+    let wait_for = |marker: &str| {
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            let frame = call(&link, "session.text", json!({"session":session,"from":0}));
+            let text = frame["text"].as_str().unwrap();
+            if text.contains(marker) {
+                return text.to_string();
+            }
+            assert!(Instant::now() < deadline, "missing {marker}: {frame}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    wait_for("q");
+    let mut wrong = key("key_z", "z");
+    wrong["workspace_id"] = json!(workspace + 1);
+    assert_eq!(refusal(&link, "client.key", wrong).code, "not_found");
+    call(
+        &link,
+        "layout.apply",
+        json!({"ops":[{"op":"close_pane","pane":pane,"keep_undo":true}]}),
+    );
+    assert_eq!(
+        refusal(&link, "client.key", key("key_z", "z")).code,
+        "not_found"
+    );
+    call(
+        &link,
+        "session.input",
+        json!({"session":session,"data":"ZG9uZQ0="}),
+    );
+    let text = wait_for("done");
+    assert!(!text.contains('z'), "{text}");
+    link.close();
+}
