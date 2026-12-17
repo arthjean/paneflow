@@ -84,6 +84,26 @@ method! {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PairedDevices {
+    pub devices: std::collections::BTreeMap<String, String>,
+}
+
+method! {
+    PairingList {
+        name: "server.pairing.list",
+        summary: "List paired devices by public key and name on the local server.",
+        owner: Owner::Host,
+        fallback: NO_FALLBACK,
+        gate: Gate::Open,
+        audience: Audience::NotPane,
+        reply: Reply::Ready,
+        params: super::NoParams,
+        result: PairedDevices,
+        examples: [({} => {"devices":{}})],
+    }
+}
+
 method! {
     PairingOpen {
         name: "server.pairing.open",

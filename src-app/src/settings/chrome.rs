@@ -75,6 +75,12 @@ const NAV_GROUPS: &[NavGroup] = &[
                 ],
             },
             NavItem {
+                section: SettingsSection::Devices,
+                label: "Devices",
+                icon: "icons/palette/computer.svg",
+                keywords: &["pair", "server", "qr code", "link", "remove"],
+            },
+            NavItem {
                 section: SettingsSection::Appearance,
                 label: "Appearance",
                 icon: "icons/settings/paint-board.svg",
@@ -231,6 +237,7 @@ pub(crate) fn section_title(section: SettingsSection) -> &'static str {
         SettingsSection::Terminal => "Terminal",
         SettingsSection::Editor => "Editor",
         SettingsSection::Agents => "Agents",
+        SettingsSection::Devices => "Devices",
         SettingsSection::Usage => "Usage",
         SettingsSection::Workspaces => "Workspaces",
         SettingsSection::Spaces => "Spaces",
@@ -609,6 +616,7 @@ impl PaneFlowApp {
             SettingsSection::Terminal => self.render_terminal_content(cx).into_any_element(),
             SettingsSection::Editor => self.render_editor_content(cx).into_any_element(),
             SettingsSection::Agents => self.render_agents_content(cx),
+            SettingsSection::Devices => self.render_devices(cx),
             SettingsSection::Usage => self.render_usage_content(window, cx),
             SettingsSection::Workspaces => self.render_workspaces_content(cx).into_any_element(),
             SettingsSection::Spaces => self.render_spaces_content(cx).into_any_element(),
@@ -747,6 +755,9 @@ impl PaneFlowApp {
             self.refresh_integration_status(cx);
             self.refresh_usage_inventory(true, cx);
             self.check_agent_accounts(cx);
+        }
+        if section == SettingsSection::Devices {
+            self.open_devices(cx);
         }
         if section == SettingsSection::Usage {
             self.open_usage_page(cx);

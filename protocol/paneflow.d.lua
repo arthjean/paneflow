@@ -986,6 +986,18 @@ paneflow.server.pairing = {}
 ---@return integer? code
 paneflow.server.pairing.confirm = function(params) end
 
+---@class paneflow.server.pairing.list.params
+
+---@class paneflow.server.pairing.list.result
+---@field devices table<string, string>
+
+---List paired devices by public key and name on the local server.
+---@param params paneflow.server.pairing.list.params?
+---@return paneflow.server.pairing.list.result? result
+---@return string? message
+---@return integer? code
+paneflow.server.pairing.list = function(params) end
+
 ---@class paneflow.server.pairing.open.params
 ---@field name string
 

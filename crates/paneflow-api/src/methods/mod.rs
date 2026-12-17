@@ -288,6 +288,7 @@ pub fn host_declarations() -> Vec<Descriptor> {
         Descriptor::of::<host::PairingConfirm>(),
         Descriptor::of::<host::PairingReject>(),
         Descriptor::of::<host::PairingRemove>(),
+        Descriptor::of::<host::PairingList>(),
         Descriptor::of::<host::PairingOpen>(),
         Descriptor::of::<host::ServerStatus>(),
     ]

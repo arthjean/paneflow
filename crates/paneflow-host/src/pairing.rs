@@ -202,6 +202,14 @@ impl Service {
         Ok(())
     }
 
+    pub(crate) fn devices(
+        home: &Path,
+    ) -> Result<paneflow_api::methods::host::PairedDevices, ApiError> {
+        Ok(paneflow_api::methods::host::PairedDevices {
+            devices: Registry::devices(home)?,
+        })
+    }
+
     pub(crate) fn pending(&self) -> Option<PairingRequest> {
         let slot = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let state = slot

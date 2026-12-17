@@ -1440,7 +1440,7 @@ fn pairing_survives_restart_and_removal_cuts_off_live_and_resumed_control() {
     assert!(local.call("server.status", json!({})).unwrap()["payload"]["pairing"].is_object());
     let status = remote.call("server.status", json!({})).unwrap();
     assert!(status["payload"]["pid"].is_number() && status["payload"].get("pairing").is_none());
-    for verb in ["open", "confirm", "reject", "remove"] {
+    for verb in ["open", "confirm", "reject", "remove", "list"] {
         let body = json!({"api_revision":1,"method":format!("server.pairing.{verb}"),"payload":id});
         assert_eq!(
             call_once(endpoint.clone(), &body, PATIENCE).unwrap().status,

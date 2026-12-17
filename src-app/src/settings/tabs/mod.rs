@@ -1,5 +1,6 @@
 pub mod agents;
 pub mod appearance;
+pub mod devices;
 pub mod editor;
 pub mod general;
 pub mod shortcuts;
