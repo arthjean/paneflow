@@ -1,6 +1,70 @@
 use paneflow_api::client_key::{ClientKey, KeyAction as Action};
 use paneflow_terminal_ghostty::{Key, KeyAction, KeyInput, Modifiers};
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Chord(Key, Modifiers);
+
+impl Chord {
+    pub fn parse(raw: &str) -> Option<Self> {
+        let lower = raw.to_ascii_lowercase();
+        let mut rest = lower.as_str();
+        let mut mods = Modifiers::empty();
+        while rest.len() > 1
+            && let Some((part, tail)) = rest.split_once(['-', '+'])
+        {
+            let flag = match part {
+                "ctrl" | "control" => Modifiers::CONTROL,
+                "alt" | "option" => Modifiers::ALT,
+                "shift" => Modifiers::SHIFT,
+                "cmd" | "super" | "win" => Modifiers::SUPER,
+                "secondary" if cfg!(target_os = "macos") => Modifiers::SUPER,
+                "secondary" => Modifiers::CONTROL,
+                _ => return None,
+            };
+            if mods.contains(flag) {
+                return None;
+            }
+            mods = mods | flag;
+            rest = tail;
+        }
+        let key = match rest {
+            "up" => Key::Up,
+            "down" => Key::Down,
+            "left" => Key::Left,
+            "right" => Key::Right,
+            "pageup" => Key::PageUp,
+            "pagedown" => Key::PageDown,
+            "unidentified" => return None,
+            _ if rest.len() == 1 && rest.as_bytes()[0].is_ascii_graphic() => {
+                let c = rest.chars().next()?;
+                if let Some(i) = r#"~!@#$%^&*()_+{}|:"<>?"#.find(c) {
+                    mods = mods | Modifiers::SHIFT;
+                    Key::Character(char::from(br#"`1234567890-=[]\;',./"#[i]))
+                } else {
+                    Key::Character(c)
+                }
+            }
+            _ => parse_code(rest).ok()?,
+        };
+        Some(Self(key, mods))
+    }
+
+    pub fn from_input(input: &KeyInput) -> Option<Self> {
+        if input.composing || input.action == KeyAction::Release {
+            return None;
+        }
+        let mods = input.modifiers.without(
+            Modifiers::CAPS_LOCK
+                | Modifiers::NUM_LOCK
+                | Modifiers::SHIFT_SIDE
+                | Modifiers::CONTROL_SIDE
+                | Modifiers::ALT_SIDE
+                | Modifiers::SUPER_SIDE,
+        );
+        Some(Self(input.key, mods))
+    }
+}
+
 const MODIFIERS: &[(&str, Modifiers)] = &[
     ("shift", Modifiers::SHIFT),
     ("ctrl", Modifiers::CONTROL),

@@ -219,6 +219,10 @@ action.wait worker window allowed:instance allowed:instance allowed:instance non
 action.wait worker pane allowed:instance allowed:instance allowed:instance none
 action.wait worker external allowed:instance allowed:instance allowed:instance none
 action.wait worker unverified refused:unverified_caller refused:unverified_caller refused:unverified_caller none
+client.keymap worker window allowed:instance allowed:instance allowed:instance none
+client.keymap worker pane allowed:instance allowed:instance allowed:instance none
+client.keymap worker external allowed:instance allowed:instance allowed:instance none
+client.keymap worker unverified refused:unverified_caller refused:unverified_caller refused:unverified_caller none
 keymap.list worker window allowed:instance allowed:instance allowed:instance none
 keymap.list worker pane allowed:instance allowed:instance allowed:instance none
 keymap.list worker external allowed:instance allowed:instance allowed:instance none

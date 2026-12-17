@@ -1131,9 +1131,84 @@ fn layout_apply_refuses_a_surface_that_is_neither_a_terminal_nor_a_document_with
     link.close();
 }
 
+fn set_shortcuts(home: &Path, shortcuts: Value) {
+    let path = home.join("paneflow.json");
+    let mut config: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    config["shortcuts"] = shortcuts;
+    std::fs::write(path, serde_json::to_vec(&config).unwrap()).unwrap();
+}
+
+#[test]
+fn client_keymap_resolves_sources_and_reports_invalid_entries_on_reload() {
+    let home = configured_home();
+    let server = start_server(home.path());
+    let (link, events) = open_link(&server, "app");
+    let (other, _) = open_link(&server, "app");
+    call(&link, "workspace.attach_all", json!({}));
+    let list = || call(&other, "client.keymap", json!({}));
+    let defaults = list();
+    let bindings = defaults["bindings"].as_array().unwrap();
+    use paneflow_api::default_bindings::{DEFAULTS, PLATFORM_DEFAULTS};
+    assert_eq!(bindings.len(), DEFAULTS.len() + PLATFORM_DEFAULTS.len());
+    for d in DEFAULTS.iter().chain(PLATFORM_DEFAULTS) {
+        assert!(bindings.iter().any(|b| b["key"] == d.key
+            && b["action"] == d.action_name
+            && b["source"] == "default"));
+    }
+    std::fs::write(
+        home.path().join("init.lua"),
+        "paneflow.bind('shift+secondary+d','quit')",
+    )
+    .unwrap();
+    call(&link, "config.reload", json!({}));
+    let lua = list();
+    assert!(
+        lua["bindings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|b| b["key"] == "shift+secondary+d"
+                && b["action"] == "quit"
+                && b["source"].as_str().unwrap().ends_with("init.lua:1"))
+    );
+    let key = if cfg!(target_os = "macos") {
+        "cmd-shift-d"
+    } else {
+        "ctrl-shift-d"
+    };
+    set_shortcuts(
+        home.path(),
+        json!({(key):"new_workspace","secondary-shift-e":"none","oops-":"quit"}),
+    );
+    let error = next_event(&events, |kind, _| kind == "config_error");
+    assert_eq!(error["data"]["key"], "oops-");
+    let changed = next_event(&events, |kind, _| kind == "keymap_changed");
+    let settings = list();
+    assert_eq!(changed["data"]["revision"], settings["revision"]);
+    assert!(settings["revision"].as_u64().unwrap() > lua["revision"].as_u64().unwrap());
+    assert_eq!(settings, call(&link, "client.keymap", json!({})));
+    let rows = settings["bindings"].as_array().unwrap();
+    assert!(rows.iter().any(|b| b["key"] == key
+        && b["action"] == "new_workspace"
+        && b["source"] == "paneflow.json"));
+    assert!(!rows.iter().any(|b| matches!(
+        b["key"].as_str(),
+        Some(
+            "secondary-shift-d"
+                | "secondary-shift-e"
+                | "shift+secondary+d"
+                | "secondary-shift-n"
+                | "oops-"
+        )
+    )));
+    link.close();
+    other.close();
+}
+
 #[test]
 fn client_key_reaches_a_new_surface_and_cannot_write_after_close() {
     let home = configured_home();
+    set_shortcuts(home.path(), json!({"x":"open_settings"}));
     let server = start_server(home.path());
     let (link, _events) = open_link(&server, "app");
     let described = call(&link, "system.describe", json!({"method":"client.key"}));
@@ -1153,6 +1228,7 @@ fn client_key_reaches_a_new_surface_and_cannot_write_after_close() {
         })
     };
     let handled = json!({"handled":true});
+    assert_eq!(call(&link, "client.key", key("key_x", "x")), handled);
     assert_eq!(call(&link, "client.key", key("key_q", "q")), handled);
     assert_eq!(call(&link, "client.key", key("enter", "")), handled);
     let session = surface_session(&link, workspace, surface);
@@ -1168,7 +1244,7 @@ fn client_key_reaches_a_new_surface_and_cannot_write_after_close() {
             std::thread::sleep(Duration::from_millis(50));
         }
     };
-    wait_for("q");
+    assert!(!wait_for("q").contains("xq"));
     let mut wrong = key("key_z", "z");
     wrong["workspace_id"] = json!(workspace + 1);
     assert_eq!(refusal(&link, "client.key", wrong).code, "not_found");

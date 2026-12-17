@@ -141,6 +141,13 @@ impl ControlLane {
 }
 
 impl WorkerLane for ControlLane {
+    fn key_binding(
+        &self,
+        chord: paneflow_host::client_key::Chord,
+    ) -> Option<paneflow_api::methods::config::KeyBindingRow> {
+        self.worker.upgrade()?.config.key_binding(chord)
+    }
+
     fn surface_session(
         &self,
         workspace: u64,

@@ -433,12 +433,25 @@ paneflow.client.follow = function(params) end
 ---@class paneflow.client.key.result
 ---@field handled boolean
 
----Encode a raw key using the terminal modes of a workspace surface.
+---Match a shortcut or encode the key using the terminal modes of a workspace surface.
 ---@param params paneflow.client.key.params
 ---@return paneflow.client.key.result? result
 ---@return string? message
 ---@return integer? code
 paneflow.client.key = function(params) end
+
+---@class paneflow.client.keymap.params
+
+---@class paneflow.client.keymap.result
+---@field bindings table[]
+---@field revision integer
+
+---List the active shortcuts after applying init.lua and paneflow.json.
+---@param params paneflow.client.keymap.params?
+---@return paneflow.client.keymap.result? result
+---@return string? message
+---@return integer? code
+paneflow.client.keymap = function(params) end
 
 ---@class paneflow.client.list_actions.params
 
