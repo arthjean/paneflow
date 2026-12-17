@@ -258,7 +258,7 @@ pub struct KeyResult {
 method! {
     ClientKey {
         name: "client.key",
-        summary: "Encode a raw key using the terminal modes of a workspace surface.",
+        summary: "Match a shortcut or encode the key using the terminal modes of a workspace surface.",
         owner: Owner::Host,
         fallback: NO_FALLBACK,
         gate: Gate::Scripting {

@@ -743,6 +743,18 @@ mod tests {
     }
 
     #[test]
+    fn server_knows_the_context_of_every_builtin_action() {
+        for meta in ACTIONS {
+            assert_eq!(
+                paneflow_api::default_bindings::context_for(meta.name),
+                Some(context_for_action(meta.name)),
+                "{}",
+                meta.name
+            );
+        }
+    }
+
+    #[test]
     fn registry_has_unique_action_names() {
         let mut seen = std::collections::HashSet::new();
         for meta in ACTIONS {

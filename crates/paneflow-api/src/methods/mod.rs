@@ -334,6 +334,7 @@ pub fn worker_declarations() -> Vec<Descriptor> {
         Descriptor::of::<config::ListActions>(),
         Descriptor::of::<config::InvokeAction>(),
         Descriptor::of::<config::WaitAction>(),
+        Descriptor::of::<config::GetClientKeymap>(),
         Descriptor::of::<config::ListKeymap>(),
         Descriptor::of::<prompt::Request>(),
         Descriptor::of::<prompt::Wait>(),

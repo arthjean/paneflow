@@ -2,6 +2,7 @@
 
 pub mod authorize;
 pub mod client_key;
+pub mod default_bindings;
 pub mod descriptor;
 pub mod grants;
 pub mod help;

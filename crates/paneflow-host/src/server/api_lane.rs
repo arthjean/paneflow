@@ -758,9 +758,9 @@ impl HostApi {
                 ),
             )
         };
-        let session = host
-            .worker_lane()
-            .and_then(|lane| lane.surface_session(params.workspace_id, params.surface_id))
+        let lane = host.worker_lane().ok_or_else(missing)?;
+        let session = lane
+            .surface_session(params.workspace_id, params.surface_id)
             .ok_or_else(missing)?;
         crate::control::authorize_write_scope(host, &scope, permissions, &session)
             .map_err(|error| api_error(&super::control_error_to_envelope(&Value::Null, error)))?;
@@ -771,6 +771,11 @@ impl HostApi {
             attachment.session != session.as_str() || attachment.generation != generation.get()
         }) {
             return Err(missing());
+        }
+        if let Some(chord) = crate::client_key::Chord::from_input(&input)
+            && lane.key_binding(chord).is_some()
+        {
+            return Ok(serde_json::json!({"handled": true}));
         }
         let failed = |error| {
             api_error(&error_to_envelope(
