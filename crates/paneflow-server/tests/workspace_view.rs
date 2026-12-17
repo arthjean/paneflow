@@ -1068,6 +1068,77 @@ fn shown_sessions(link: &Link, workspace: u64) -> Vec<String> {
         .collect()
 }
 
+#[test]
+fn surface_event_from_non_owner_uses_its_own_grid_without_resizing() {
+    let home = configured_home();
+    let server = start_server(home.path());
+    let (owner, _events) = open_link(&server, "app");
+    let (link, _other_events) = open_link(&server, "app");
+    let workspace = create_workspace(
+        &owner,
+        "reports",
+        Some(format!("{} pointer-reports", fixture())),
+    );
+    let surface = first_surface(&view(&owner, workspace));
+    let session = surface_session(&owner, workspace, surface);
+    for client in [&owner, &link] {
+        call(
+            client,
+            "workspace.attach",
+            json!({"workspace_id":workspace}),
+        );
+    }
+    let claim = |client, cols, rows, width, height| {
+        call(
+            client,
+            "surface.own",
+            json!({"session":session,"mode":"request",
+            "preferred_size":{"cols":cols,"rows":rows,"cell":{"width":width,"height":height}}}),
+        )
+    };
+    let first = claim(&owner, 120, 40, 1, 1);
+    assert_eq!(claim(&link, 74, 32, 10, 23)["owner"], first["owner"]);
+    wait_for_input_marker(&link, &session, "pointer ready");
+    let generation = session_row(&link, &session).unwrap()["generation"]
+        .as_u64()
+        .unwrap();
+    let send = |kind: &str, payload: Value| {
+        let mut params = json!({"workspace_id":workspace,"surface_id":surface,
+            "attachment":{"session":session,"generation":generation+1},"event":{"type":kind,"payload":payload}});
+        assert_eq!(
+            refusal(&link, "surface.event", params.clone()).code,
+            "not_found"
+        );
+        params["attachment"]["generation"] = json!(generation);
+        call(&link, "surface.event", params);
+    };
+    for marker in ["pixel ready", "pointer received"] {
+        for action in ["press", "release"] {
+            send(
+                "mouse",
+                json!({"action":action,"button":"left","x_px":518,"y_px":382,"mods":""}),
+            );
+        }
+        send(
+            "wheel",
+            json!({"delta_x":0,"delta_y":23,"unit":"pixels","x_px":518,"y_px":382,"mods":""}),
+        );
+        wait_for_input_marker(&link, &session, marker);
+    }
+    let row = call(&link, "session.inspect", json!({"session":session}));
+    assert_eq!(row["launch"]["cols"], 120);
+    assert_eq!(row["launch"]["rows"], 40);
+    assert_eq!(
+        refusal(
+            &link,
+            "terminal.resize",
+            json!({"session":session,"cols":74,"rows":32})
+        )
+        .code,
+        "refused"
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn surface_event_writes_reports_to_the_program_in_order_as_modes_change() {

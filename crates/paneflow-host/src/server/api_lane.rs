@@ -1241,7 +1241,7 @@ impl Service for HostApi {
             }
             let asked: paneflow_api::methods::surface::EventParams = serde_json::from_value(params)
                 .map_err(|error| ApiError::new(ErrorCode::BadRequest, error.to_string()))?;
-            let event = crate::surface_event::Event::try_from(asked.event)
+            let mut event = crate::surface_event::Event::try_from(asked.event)
                 .map_err(|error| ApiError::new(ErrorCode::BadRequest, error))?;
             let missing = || {
                 ApiError::new(
@@ -1265,6 +1265,9 @@ impl Service for HostApi {
             };
             let generation =
                 input_generation(host, &session, asked.attachment).ok_or_else(missing)?;
+            if let crate::surface_event::Event::Pointer { grid, .. } = &mut event {
+                *grid = self.pointer_grid(call.client_id, &session, generation);
+            }
             let count = host
                 .surface_event(&session, generation, event, origin)
                 .map_err(|error| match error {
