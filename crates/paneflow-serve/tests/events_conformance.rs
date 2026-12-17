@@ -497,6 +497,24 @@ fn case_header_then_consecutive_seq_to_two_followers(
     "header_then_consecutive_seq_to_two_followers".to_string()
 }
 
+const SHELL_SELF_REPORTS: [&str; 4] = [
+    "agent.projection",
+    "terminal.title_changed",
+    "terminal.foreground_changed",
+    "terminal.cwd_changed",
+];
+
+fn reported_by_the_shell_bound_to(log: &Log, surface: u64, event: &Value) -> bool {
+    let bound = log
+        .layout
+        .session_bindings()
+        .into_iter()
+        .find_map(|(session, (_, bound_surface))| (bound_surface == surface).then_some(session));
+    SHELL_SELF_REPORTS.contains(&event["type"].as_str().unwrap_or_default())
+        && event["surface_id"].as_u64() == Some(surface)
+        && bound.is_some_and(|session| event["session"] == session.as_str())
+}
+
 fn case_since_replays_exactly_the_missed_events(
     log: &Log,
     endpoint: &Path,
@@ -510,15 +528,22 @@ fn case_since_replays_exactly_the_missed_events(
     resumed.until_seq(last);
     let missed: Vec<u64> = seen.iter().copied().filter(|seq| *seq > since).collect();
     assert_eq!(resumed.seqs(), missed, "no gap and no duplicate");
-    let live = publish(log, json!([{"type": "surface.renamed", "surface_id": 4}])).unwrap();
+    let surface = 4;
+    let live = publish(
+        log,
+        json!([{"type": "surface.renamed", "surface_id": surface}]),
+    )
+    .unwrap();
     let renamed = loop {
         let event = resumed.next_event();
         if event["type"] == "surface.renamed" {
             break event;
         }
         assert!(
-            event["type"] == "workspace_view_changed" || event["type"] == "usage.changed",
-            "only a view change of a session bound meanwhile or a usage import may come first: {event}"
+            event["type"] == "workspace_view_changed"
+                || event["type"] == "usage.changed"
+                || reported_by_the_shell_bound_to(log, surface, &event),
+            "only a view change of a session bound meanwhile, a usage import, or a report of the shell bound to surface {surface} may come first: {event}"
         );
     };
     assert_eq!(renamed["seq"].as_u64(), Some(live[0]));
