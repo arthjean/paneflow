@@ -88,7 +88,11 @@ fn key_echo(link: &Link, workspace: u64, count: usize) -> Value {
         );
         std::thread::sleep(Duration::from_millis(20));
     }
-    let mut terminal = open_terminal(link.endpoint(), "key-echo", &session, PATIENCE)
+    let endpoint = link
+        .endpoint()
+        .local_path()
+        .expect("key echo requires a local test server");
+    let mut terminal = open_terminal(endpoint, "key-echo", &session, PATIENCE)
         .expect("client.key needs a terminal stream");
     let mut scanner = InbandScanner::new(terminal.stream.nonce());
     scanner.feed(&terminal.pending);
