@@ -11,7 +11,6 @@ use std::time::{Duration, Instant};
 use paneflow_config::schema::{SessionId, WorkspaceId};
 use paneflow_host::protocol::ClientHello;
 use paneflow_host::{CreateSession, HostClient, ServerHandle, SessionHost};
-use paneflow_ipc_client::host_control::HostControl;
 use serde_json::{Value, json};
 
 const PATIENCE: Duration = Duration::from_secs(90);
@@ -163,25 +162,28 @@ impl Instance {
         )
     }
 
-    fn window(&self) -> HostControl {
-        let mut follower =
-            HostControl::connect(&paneflow_home::serve_endpoint_path(self.home()), "window")
-                .unwrap();
-        let header = follower
-            .request("prompt.follow", json!({"kinds": ["input", "pick"]}))
-            .unwrap();
+    fn window(&self) -> Receiver<Value> {
+        let frames = follow(
+            &paneflow_home::host_endpoint_path(self.home()),
+            "prompt.follow",
+            json!({"kinds": ["input", "pick"]}),
+        );
+        let header = frames.recv_timeout(PATIENCE).unwrap();
         assert_eq!(header["type"], "following");
-        follower
+        frames
     }
 
     fn reply(&self, shown: &Value, answer: Value) {
-        HostControl::connect(&paneflow_home::serve_endpoint_path(self.home()), "reply")
-            .unwrap()
-            .request(
-                "prompt.reply",
-                json!({"id": shown["id"], "token": shown["token"], "answer": answer}),
-            )
-            .unwrap();
+        HostClient::connect(
+            &paneflow_home::host_endpoint_path(self.home()),
+            &ClientHello::local("reply"),
+        )
+        .unwrap()
+        .call(
+            "prompt.reply",
+            json!({"id": shown["id"], "token": shown["token"], "answer": answer}),
+        )
+        .unwrap();
     }
 
     fn stop(mut self) {
@@ -195,12 +197,13 @@ impl Instance {
     }
 }
 
-fn next_requested(follower: &mut HostControl, title: &str) -> Value {
+fn next_requested(follower: &Receiver<Value>, title: &str) -> Value {
     let deadline = Instant::now() + PATIENCE;
     loop {
         assert!(Instant::now() < deadline, "{title} was never asked");
-        let line = follower.read_stream_line(PATIENCE).unwrap().unwrap();
-        let frame: Value = serde_json::from_str(&line).unwrap();
+        let frame = follower
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .unwrap();
         if frame["type"] == "requested" && frame["spec"]["title"] == title {
             return frame;
         }
@@ -240,7 +243,7 @@ fn skipped_by_environment() -> bool {
         || std::env::var_os("PANEFLOW_IPC_ORCHESTRATION").is_some()
 }
 
-fn approvals(owner_endpoint: &Path) -> Receiver<Value> {
+fn follow(owner_endpoint: &Path, method: &'static str, params: Value) -> Receiver<Value> {
     let (frames, received) = channel();
     use paneflow_wire::link::{Link, LinkEvent, LinkHello};
     let (watcher, events) = Link::open_with_channel(
@@ -248,9 +251,8 @@ fn approvals(owner_endpoint: &Path) -> Receiver<Value> {
         LinkHello::new("app", "cli-relay-window", env!("CARGO_PKG_VERSION")),
     )
     .unwrap();
-    let method = paneflow_host::agent_write::METHOD_APPROVAL_FOLLOW;
     frames
-        .send(watcher.follow(method, json!({})).unwrap())
+        .send(watcher.follow(method, params).unwrap())
         .unwrap();
     std::thread::spawn(move || {
         while let Ok(event) = events.recv() {
@@ -324,7 +326,11 @@ fn write_relays_through_the_pair_approval_and_reports_every_refusal() {
     assert!(text.contains("no_window"), "{text}");
     assert_eq!(code(&text, "rc_lonely"), Some(1), "{text}");
 
-    let frames = approvals(&paneflow_home::host_endpoint_path(instance.home()));
+    let frames = follow(
+        &paneflow_home::host_endpoint_path(instance.home()),
+        paneflow_host::agent_write::METHOD_APPROVAL_FOLLOW,
+        json!({}),
+    );
     let body = format!(
         "paneflow write target-pane 'hello from the writer'\necho \"rc_pending=$?\"\n\
          {wait}\n\
@@ -423,7 +429,7 @@ fn ask_shows_the_question_from_the_agent_and_prints_the_answer() {
         return;
     }
     let mut instance = Instance::open(true);
-    let mut window = instance.window();
+    let window = instance.window();
     let workspace = WorkspaceId::new();
 
     let lingering = instance.agent_pane(
@@ -440,7 +446,7 @@ fn ask_shows_the_question_from_the_agent_and_prints_the_answer() {
                 echo asker-done";
     let asker = instance.agent_pane("asker-pane", &workspace, body);
 
-    let pick = next_requested(&mut window, "Deploy now?");
+    let pick = next_requested(&window, "Deploy now?");
     assert_eq!(pick["spec"]["kind"], "pick");
     assert_eq!(pick["spec"]["items"], json!(["yes", "no"]));
     assert_eq!(pick["origin"]["kind"], "agent", "{pick}");
@@ -451,14 +457,14 @@ fn ask_shows_the_question_from_the_agent_and_prints_the_answer() {
     assert_eq!(code(&text, "rc_pick"), Some(0), "{text}");
     assert!(text.lines().any(|line| line == "yes"), "{text}");
 
-    let input = next_requested(&mut window, "Branch name?");
+    let input = next_requested(&window, "Branch name?");
     assert_eq!(input["spec"]["kind"], "input");
     instance.reply(&input, json!("feature/relay"));
     let text = instance.until(&asker, "rc_input=");
     assert_eq!(code(&text, "rc_input"), Some(0), "{text}");
     assert!(text.lines().any(|line| line == "feature/relay"), "{text}");
 
-    let later = next_requested(&mut window, "Later?");
+    let later = next_requested(&window, "Later?");
     let text = instance.until(&asker, "rc_pending=");
     assert_eq!(code(&text, "rc_pending"), Some(4), "{text}");
     assert!(

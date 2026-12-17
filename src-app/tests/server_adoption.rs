@@ -3,6 +3,10 @@
 use std::path::Path;
 use std::process::Command;
 
+#[path = "support/server.rs"]
+mod support;
+use support::ServerProcess;
+
 fn isolated_home() -> tempfile::TempDir {
     #[cfg(windows)]
     {
@@ -57,13 +61,17 @@ fn serve_stop_reports_absence_only_when_the_worker_lock_is_free() {
         assert_eq!(report["state"], state, "{report}");
     };
 
-    let worker = paneflow_serve::open(home).expect("a standalone worker");
+    let owner = paneflow_host::bootstrap::OwnerLock::acquire_at(
+        &paneflow_home::serve_owner_lock_path_in(home),
+        std::time::Duration::ZERO,
+    )
+    .expect("the worker lock is free");
     stop(false, "worker lock held");
     assert!(paneflow_serve::layout_authority::owner_lock_held(home).unwrap());
-    worker.stop();
+    drop(owner);
     stop(true, "not running");
 
-    let _stops = StopsTheServer(home);
+    let _stops = ServerProcess::adopt(home);
     assert!(paneflow(home, &["ls"]).status.success());
     stop(false, "in server");
     assert!(paneflow(home, &["server", "status"]).status.success());
@@ -73,7 +81,7 @@ fn serve_stop_reports_absence_only_when_the_worker_lock_is_free() {
 fn server_commands_require_confirmation_before_replacing_or_stopping_the_local_server() {
     let temp = isolated_home();
     let home = temp.path();
-    let _stops = StopsTheServer(home);
+    let server = ServerProcess::adopt(home);
     let run = |args: &[&str]| {
         let output = paneflow(home, args);
         assert!(
@@ -90,7 +98,7 @@ fn server_commands_require_confirmation_before_replacing_or_stopping_the_local_s
     run(&["ls"]);
     let first = instance();
     let other = isolated_home();
-    let _stop_other = StopsTheServer(other.path());
+    let _stop_other = ServerProcess::adopt(other.path());
     assert!(paneflow(other.path(), &["ls"]).status.success());
     let other_instance = paneflow_host::bootstrap::read_instance_record(other.path())
         .unwrap()
@@ -130,23 +138,15 @@ fn server_commands_require_confirmation_before_replacing_or_stopping_the_local_s
     run(&["server", "restart", "--yes"]);
     run(&["server", "status"]);
     assert_ne!(instance(), first);
-    run(&["server", "stop", "--yes"]);
+    server.stop();
     assert!(!paneflow(home, &["server", "status"]).status.success());
 }
 
-struct StopsTheServer<'a>(&'a Path);
-
-impl Drop for StopsTheServer<'_> {
-    fn drop(&mut self) {
-        let _ = paneflow(self.0, &["server", "stop", "--yes"]);
-    }
-}
-
 #[test]
-fn the_app_starts_one_server_then_adopts_its_worker_endpoint_without_starting_a_process() {
+fn the_app_starts_one_server_then_adopts_its_public_endpoint_without_starting_a_process() {
     let home = isolated_home();
     let controller = Path::new(env!("CARGO_BIN_EXE_paneflow"));
-    let _stops = StopsTheServer(home.path());
+    let _stops = ServerProcess::adopt(home.path());
 
     let first = paneflow_serve::ensure_worker_running(home.path(), controller)
         .expect("the app starts the server");
@@ -165,6 +165,8 @@ fn the_app_starts_one_server_then_adopts_its_worker_endpoint_without_starting_a_
         !second.started,
         "a running server is adopted, never started again"
     );
+    assert_eq!(first.identity.endpoint, server.endpoint);
+    assert_eq!(second.identity.endpoint, server.endpoint);
     assert_eq!(second.identity.pid, server.pid);
     assert_eq!(second.replaced, None);
 }
@@ -173,7 +175,7 @@ fn the_app_starts_one_server_then_adopts_its_worker_endpoint_without_starting_a_
 fn serve_run_refuses_to_start_a_worker_beside_a_server_and_names_its_pid() {
     let home = isolated_home();
     let controller = Path::new(env!("CARGO_BIN_EXE_paneflow"));
-    let _stops = StopsTheServer(home.path());
+    let _stops = ServerProcess::adopt(home.path());
     let adoption = paneflow_serve::ensure_worker_running(home.path(), controller)
         .expect("the app starts the server");
 

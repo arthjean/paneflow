@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{Context, TestAppContext};
-use paneflow_ipc_client::host_control::HostControl;
+use paneflow_host::{HostClient, protocol::ClientHello};
 use paneflow_layout::{Node, Op, Snapshot};
 use serde_json::{Value, json};
 
@@ -135,20 +135,14 @@ impl Drop for Running {
     }
 }
 
-fn control(home: &Path) -> HostControl {
-    let mut control = HostControl::connect(
-        &paneflow_home::serve_endpoint_path(home),
-        "layout-pin-server",
-    )
-    .expect("the server answers");
-    control.set_max_frame(paneflow_serve::layout_authority::MAX_LAYOUT_FRAME_BYTES);
-    control
-}
-
 fn call(home: &Path, method: &str, params: Value) -> Value {
-    control(home)
-        .request(method, params)
-        .unwrap_or_else(|error| panic!("{method} failed: {error:?}"))
+    HostClient::connect(
+        &paneflow_home::host_endpoint_path(home),
+        &ClientHello::control("layout-pin-server"),
+    )
+    .expect("the server answers")
+    .call(method, params)
+    .unwrap_or_else(|error| panic!("{method} failed: {error:?}"))
 }
 
 fn server_view(home: &Path) -> Snapshot {
@@ -692,13 +686,7 @@ fn pin_a_workspace_the_server_no_longer_holds_leaves_the_window(cx: &mut TestApp
             .expect("beta")
     });
     rig.act(|app, _, cx| {
-        let closed = paneflow_ipc_client::host_control::HostControl::connect(
-            &paneflow_home::serve_endpoint_path(&home),
-            "layout-pin-server",
-        )
-        .expect("the server answers")
-        .request("workspace.close", json!({"index": beta}));
-        assert!(closed.is_ok(), "{closed:?}");
+        call(&home, "workspace.close", json!({"index": beta}));
         app.select_workspace_through_model(beta, cx);
     });
     pump(&mut rig, "beta leaving the window", |app| {
@@ -1109,15 +1097,11 @@ fn pin_only_the_server_writes_the_session_file_even_from_another_home(cx: &mut T
     let (home, mut rig) = mount(cx);
     let elsewhere = tempfile::tempdir().expect("the server's own home");
     let server = Running::open_at(elsewhere.path(), &home);
-    call(
-        elsewhere.path(),
-        "workspace.create",
-        json!({"name": "alpha"}),
-    );
+    call(&home, "workspace.create", json!({"name": "alpha"}));
     attach(&mut rig);
     rig.focus("a");
     split(&mut rig);
-    assert_converged(&mut rig, elsewhere.path());
+    assert_converged(&mut rig, &home);
     rig.act(|app, _, cx| app.save_session(cx));
     let deadline = Instant::now() + PATIENCE;
     while written_panes(&paneflow_home::session_path_in(elsewhere.path())) != Some(2) {

@@ -2376,7 +2376,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_quit_cut_between_the_stops_and_the_unbind_restores_a_fresh_shell_per_pane() {
-        use paneflow_ipc_client::host_control::HostControl;
+        use paneflow_host::{HostClient, protocol::ClientHello};
         use std::sync::Arc;
         let home = tempfile::tempdir().unwrap();
         std::fs::write(
@@ -2397,27 +2397,32 @@ mod tests {
             },
         )
         .unwrap();
-        let server =
-            paneflow_host::ServerHandle::spawn(Arc::clone(&host), endpoint.clone()).unwrap();
-        let worker = paneflow_serve::open(home.path()).expect("a worker");
-        let mut control = HostControl::connect(
-            &paneflow_home::serve_endpoint_path(home.path()),
-            "quit-cut-test",
+        let worker = paneflow_serve::open_with(
+            home.path(),
+            paneflow_serve::Launching {
+                in_server: true,
+                core: Some(paneflow_serve::core::Core::InServer(Arc::clone(&host))),
+                ..Default::default()
+            },
         )
         .unwrap();
+        host.share_grants(worker.grant_source());
+        host.serve_worker_lane(worker.control_lane());
+        let server =
+            paneflow_host::ServerHandle::spawn(Arc::clone(&host), endpoint.clone()).unwrap();
+        let mut control =
+            HostClient::connect(&endpoint, &ClientHello::control("quit-cut-test")).unwrap();
         let cwd = tempfile::tempdir().unwrap();
         control
-            .request(
+            .call(
                 "workspace.up",
                 serde_json::json!({"panes": [{"cwd": cwd.path()}, {"cwd": cwd.path()}]}),
             )
             .expect("the worker starts two terminals");
-        let bound = |control: &mut HostControl| -> Vec<SessionId> {
-            let view = control
-                .request("layout.view", serde_json::json!({}))
-                .unwrap();
-            let state: paneflow_layout::State =
-                serde_json::from_value(view["view"]["state"].clone()).unwrap();
+        let view = control.call("layout.view", serde_json::json!({})).unwrap();
+        let state: paneflow_layout::State =
+            serde_json::from_value(view["view"]["state"].clone()).unwrap();
+        let bound = |state: &paneflow_layout::State| -> Vec<SessionId> {
             state
                 .workspaces
                 .iter()
@@ -2428,13 +2433,15 @@ mod tests {
                 .filter_map(|surface| surface.definition.session.clone())
                 .collect()
         };
-        let sessions = bound(&mut control);
+        let sessions = bound(&state);
+        drop(control);
         assert_eq!(sessions.len(), 2);
 
         let outcome = stop_sessions_and_shutdown(Vec::new(), Some(endpoint.clone()));
         assert!(outcome.confirmed(), "{}", outcome.detail());
         assert_eq!(outcome.stopped, 2);
         server.stop().unwrap();
+        worker.stop();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
         while Arc::strong_count(&host) > 1 {
             assert!(
@@ -2444,8 +2451,13 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         drop(host);
+        let saved = paneflow_serve::layout_authority::read_session_file(
+            &paneflow_home::session_path_in(home.path()),
+        )
+        .unwrap()
+        .expect("the server saved its layout");
         assert_eq!(
-            bound(&mut control),
+            bound(paneflow_layout::load(&saved).model.state()),
             sessions,
             "the quit was cut before the window unbound its terminals"
         );
@@ -2499,7 +2511,6 @@ mod tests {
         for summary in host.list(None) {
             host.stop(&summary.manifest.session, None).unwrap();
         }
-        worker.stop();
         server.stop().unwrap();
     }
 
