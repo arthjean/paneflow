@@ -479,11 +479,12 @@ impl Entry {
         label: &str,
     ) -> Result<serde_json::Value, paneflow_wire::link::LinkError> {
         if local.endpoint().local_path().is_none() {
-            return Err(paneflow_wire::link::LinkError {
-                code: "refused".into(),
-                message: "Register paired servers on the local server.".into(),
-                data: None,
-            });
+            return Err(paneflow_wire::link::LinkError::of_response(
+                &serde_json::json!({
+                    "code": "refused",
+                    "message": "Register paired servers on the local server."
+                }),
+            ));
         }
         local.call(
             "hosts.put",
