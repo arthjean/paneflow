@@ -85,40 +85,33 @@ fn cpu_ms(before: Option<u64>, after: Option<u64>) -> Measurement {
     }
 }
 
-const HOST_IDLE_NAMES: [&str; 5] = [
-    "host.idle.process_listings",
-    "host.idle.agent_bus_session_broadcasts",
-    "worker.idle.snapshot_broadcasts",
-    "host.idle.cpu_ms",
-    "worker.idle.cpu_ms",
+const SERVER_IDLE_NAMES: [&str; 4] = [
+    "server.idle.process_listings",
+    "server.idle.agent_bus_session_broadcasts",
+    "server.idle.snapshot_broadcasts",
+    "server.idle.cpu_ms",
 ];
 
-pub(super) fn host_worker_idle(
+pub(super) fn server_idle(
     client: &mut HostClient,
     ledger: &FixtureLedger,
     host_pid: u32,
-    worker: Option<&WorkerProcess>,
     values: &mut Values,
 ) -> Value {
     let sessions = match open(client, ledger, &["idle"], GATE_SESSIONS) {
         Ok(sessions) => sessions,
         Err(reason) => {
-            record_all(values, &HOST_IDLE_NAMES, &reason);
+            record_all(values, &SERVER_IDLE_NAMES, &reason);
             return json!({"failed": reason});
         }
     };
     std::thread::sleep(SETTLE);
-    let worker_pid = worker.map(|worker| worker.pid);
-    let host_before = active::host_counters(client);
-    let worker_before = worker.map(active::worker_counters);
+    let host_before = active::server_counters(Path::new(&client.identity().endpoint), host_pid);
     let host_cpu_before = process_cpu_ns(host_pid);
-    let worker_cpu_before = worker_pid.and_then(process_cpu_ns);
     let started = Instant::now();
     std::thread::sleep(GATE_WINDOW);
     let host_cpu_after = process_cpu_ns(host_pid);
-    let worker_cpu_after = worker_pid.and_then(process_cpu_ns);
-    let host_after = active::host_counters(client);
-    let worker_after = worker.map(active::worker_counters);
+    let host_after = active::server_counters(Path::new(&client.identity().endpoint), host_pid);
     let window = started.elapsed();
     let dead = dead_sessions(client, &sessions);
     stop(client, &sessions);
@@ -127,63 +120,46 @@ pub(super) fn host_worker_idle(
             "idle fixture session {} died during the window",
             dead.join(", ")
         );
-        record_all(values, &HOST_IDLE_NAMES, &reason);
+        record_all(values, &SERVER_IDLE_NAMES, &reason);
         return json!({"failed": reason});
     }
     let host_window = active::window_json(&host_before, &host_after);
-    let worker_window = match (&worker_before, &worker_after) {
-        (Some(before), Some(after)) => active::window_json(before, after),
-        _ => {
-            json!({"pending": "PANEFLOW_BENCH_CONTROLLER was not supplied; the worker is unmeasured"})
-        }
-    };
     values.insert(
-        "host.idle.process_listings".to_string(),
+        "server.idle.process_listings".to_string(),
         counter(&host_window, "process_listings"),
     );
     values.insert(
-        "host.idle.agent_bus_session_broadcasts".to_string(),
+        "server.idle.agent_bus_session_broadcasts".to_string(),
         counter(&host_window, "agent_bus_session_broadcasts"),
     );
     values.insert(
-        "worker.idle.snapshot_broadcasts".to_string(),
-        counter(&worker_window, "snapshot_broadcasts"),
+        "server.idle.snapshot_broadcasts".to_string(),
+        counter(&host_window, "snapshot_broadcasts"),
     );
     values.insert(
-        "host.idle.cpu_ms".to_string(),
+        "server.idle.cpu_ms".to_string(),
         cpu_ms(host_cpu_before, host_cpu_after),
-    );
-    values.insert(
-        "worker.idle.cpu_ms".to_string(),
-        match worker_pid {
-            Some(_) => cpu_ms(worker_cpu_before, worker_cpu_after),
-            None => Measurement::Missing(
-                "PANEFLOW_BENCH_CONTROLLER was not supplied; the worker is unmeasured".to_string(),
-            ),
-        },
     );
     json!({
         "sessions": GATE_SESSIONS,
         "fixture": "idle",
         "settle_s": SETTLE.as_secs_f64(),
         "window_s": window.as_secs_f64(),
-        "host": {"work_counters": host_window, "cpu_ns": [host_cpu_before, host_cpu_after]},
-        "worker": {"work_counters": worker_window, "cpu_ns": [worker_cpu_before, worker_cpu_after]},
+        "server": {"work_counters": host_window, "cpu_ns": [host_cpu_before, host_cpu_after]},
     })
 }
 
-const HOST_ACTIVE_NAMES: [&str; 4] = [
-    "host.active.process_listings_per_s",
-    "host.active.foreground_observations_per_session",
-    "host.active.agent_bus_session_broadcasts_per_s_per_session",
-    "host.active.resident_mib",
+const SERVER_ACTIVE_NAMES: [&str; 4] = [
+    "server.active.process_listings_per_s",
+    "server.active.foreground_observations_per_session",
+    "server.active.agent_bus_session_broadcasts_per_s_per_session",
+    "server.active.resident_mib",
 ];
 
-pub(super) fn host_worker_active(
+pub(super) fn server_active(
     client: &mut HostClient,
     ledger: &FixtureLedger,
     host_pid: u32,
-    worker: Option<&WorkerProcess>,
     values: &mut Values,
 ) -> Value {
     let plan = active::ActivePlan {
@@ -196,39 +172,38 @@ pub(super) fn host_worker_active(
     };
     let processes = active::ActiveProcesses {
         host_pid,
-        worker,
         desktop_home: None,
         echo: None,
     };
     let scenario = match active::run_active_scenario(client, ledger, &plan, &processes) {
         Ok(scenario) => scenario,
         Err(reason) => {
-            record_all(values, &HOST_ACTIVE_NAMES, &reason);
+            record_all(values, &SERVER_ACTIVE_NAMES, &reason);
             return json!({"failed": reason});
         }
     };
     let window_s = scenario["window_s"].as_f64().unwrap_or(f64::NAN);
     let sessions = GATE_SESSIONS as f64;
-    let host = &scenario["host"]["work_counters"];
+    let host = &scenario["server"]["work_counters"];
     values.insert(
-        "host.active.process_listings_per_s".to_string(),
+        "server.active.process_listings_per_s".to_string(),
         per(counter(host, "process_listings"), window_s),
     );
     values.insert(
-        "host.active.foreground_observations_per_session".to_string(),
+        "server.active.foreground_observations_per_session".to_string(),
         per(counter(host, "foreground_observations"), sessions),
     );
     values.insert(
-        "host.active.agent_bus_session_broadcasts_per_s_per_session".to_string(),
+        "server.active.agent_bus_session_broadcasts_per_s_per_session".to_string(),
         per(
             counter(host, "agent_bus_session_broadcasts"),
             window_s * sessions,
         ),
     );
     values.insert(
-        "host.active.resident_mib".to_string(),
-        scenario["host"]["resident_bytes"].as_f64().map_or_else(
-            || Measurement::Missing("the host resident memory was not readable".to_string()),
+        "server.active.resident_mib".to_string(),
+        scenario["server"]["resident_bytes"].as_f64().map_or_else(
+            || Measurement::Missing("the server resident memory was not readable".to_string()),
             |bytes| Measurement::Value(bytes / MIB),
         ),
     );

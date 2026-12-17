@@ -144,6 +144,10 @@ impl ControlLane {
 }
 
 impl WorkerLane for ControlLane {
+    fn work_counters(&self) -> Option<Value> {
+        self.worker.upgrade().map(|worker| worker.work_counters())
+    }
+
     fn server_build_id(&self) -> &str {
         &self.build_id
     }

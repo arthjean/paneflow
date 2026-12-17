@@ -13,12 +13,13 @@ pub struct ServerStatusResult {
     pub api_min_revision: u32,
     pub endpoint: String,
     pub uptime_ms: u64,
+    pub counters: serde_json::Value,
 }
 
 method! {
     ServerStatus {
         name: "server.status",
-        summary: "Report the running server's identity, supported API revisions, endpoint, and uptime.",
+        summary: "Report the running server's identity, supported API revisions, endpoint, uptime, and work counters.",
         owner: Owner::Host,
         fallback: NO_FALLBACK,
         gate: Gate::Open,
@@ -26,7 +27,7 @@ method! {
         reply: Reply::Ready,
         params: super::NoParams,
         result: ServerStatusResult,
-        examples: [({} => {"pid": 4242, "version": "0.19.0", "build_id": "abc123", "api_revision": 1, "api_min_revision": 1, "endpoint": "paneflow.sock", "uptime_ms": 60000})],
+        examples: [({} => {"pid": 4242, "version": "0.19.0", "build_id": "abc123", "api_revision": 1, "api_min_revision": 1, "endpoint": "paneflow.sock", "uptime_ms": 60000, "counters": {"process_listings": 0, "snapshot_broadcasts": 0}})],
     }
 }
 

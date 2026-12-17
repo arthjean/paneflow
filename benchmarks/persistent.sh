@@ -20,7 +20,7 @@ while [ $# -gt 0 ]; do
     --endurance) shift; endurance="${1:-}" ;;
     --idle-minutes) shift; idle_minutes="${1:-}" ;;
     --set-baseline) mode="set-baseline" ;;
-    --active) active=true; worker=true ;;
+    --active) active=true ;;
     --with-worker) worker=true ;;
     --with-desktop) worker=true; desktop=true ;;
     --no-followers) no_followers=true ;;

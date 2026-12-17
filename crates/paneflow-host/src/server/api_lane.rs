@@ -1133,10 +1133,18 @@ impl Service for HostApi {
         let permissions = authorize_request(host, principal, &id, method, &mut params)
             .map_err(|envelope| api_error(&envelope))?;
         if method == "server.status" {
+            let mut counters = host.work_counters();
+            if let (Value::Object(all), Some(Value::Object(worker))) = (
+                &mut counters,
+                host.worker_lane().and_then(|lane| lane.work_counters()),
+            ) {
+                all.extend(worker);
+            }
             let identity = host.identity();
             let history = History::shipped();
             return Ok(serde_json::json!(
                 paneflow_api::methods::host::ServerStatusResult {
+                    counters,
                     pid: identity.pid,
                     version: identity.version.clone(),
                     build_id: host

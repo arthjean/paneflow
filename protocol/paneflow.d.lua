@@ -932,12 +932,13 @@ paneflow.server = {}
 ---@field api_min_revision integer
 ---@field api_revision integer
 ---@field build_id string
+---@field counters any
 ---@field endpoint string
 ---@field pid integer
 ---@field uptime_ms integer
 ---@field version string
 
----Report the running server's identity, supported API revisions, endpoint, and uptime.
+---Report the running server's identity, supported API revisions, endpoint, uptime, and work counters.
 ---@param params paneflow.server.status.params?
 ---@return paneflow.server.status.result? result
 ---@return string? message
