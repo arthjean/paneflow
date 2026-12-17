@@ -5,10 +5,12 @@
     clippy::unwrap_in_result
 )]
 
+mod support;
+
 use std::path::Path;
 use std::time::Duration;
 
-use paneflow_ipc_client::host_control::HostControl;
+use crate::support::Client as HostControl;
 use serde_json::{Value, json};
 
 mod common;
@@ -23,7 +25,7 @@ impl Client {
     fn connect(home: &Path) -> Self {
         Self {
             control: HostControl::connect(
-                &paneflow_home::serve_endpoint_path(home),
+                &paneflow_home::host_endpoint_path(home),
                 "worker-structural-test",
             )
             .expect("connects"),
@@ -31,25 +33,7 @@ impl Client {
     }
 
     fn call(&mut self, method: &str, params: Value) -> Result<Value, Value> {
-        let id = self
-            .control
-            .write_request(method, params)
-            .expect("the request is written");
-        loop {
-            let line = self
-                .control
-                .read_stream_line(REPLY_WAIT)
-                .expect("the worker answers")
-                .expect("the connection stays open");
-            let envelope: Value = serde_json::from_str(&line).expect("a JSON frame");
-            if envelope["id"].as_u64() != Some(id) {
-                continue;
-            }
-            if envelope["error"].is_object() {
-                return Err(envelope["error"].clone());
-            }
-            return Ok(envelope["result"].clone());
-        }
+        self.control.call(method, params, REPLY_WAIT)
     }
 
     fn ok(&mut self, method: &str, params: Value) -> Value {
@@ -271,7 +255,7 @@ fn a_structural_method_that_carries_a_command_needs_orchestration_with_no_window
         ),
     ] {
         match cli.call(method, params) {
-            Err(refused) if refused["code"] == -32601 => {
+            Err(refused) if refused["code"] == "method_not_found" => {
                 assert!(
                     !opened_by_the_environment,
                     "{method} was refused although the environment opens orchestration: {refused}"
@@ -350,7 +334,7 @@ fn a_command_of_workspace_up_is_typed_into_its_terminal_once_the_shell_settles()
     let core_server =
         paneflow_host::ServerHandle::spawn(std::sync::Arc::clone(&core), core_endpoint.clone())
             .expect("the host serves its endpoint");
-    let worker = paneflow_serve::open(home.path()).expect("the worker opens");
+    let worker = support::install(&core, Default::default()).expect("the worker opens");
     let mut cli = Client::connect(home.path());
 
     let opened = cli.ok(
@@ -417,7 +401,7 @@ fn a_command_of_a_layout_is_typed_into_its_terminal_by_create_and_restore_layout
     let core_server =
         paneflow_host::ServerHandle::spawn(std::sync::Arc::clone(&core), core_endpoint.clone())
             .expect("the host serves its endpoint");
-    let worker = paneflow_serve::open(home.path()).expect("the worker opens");
+    let worker = support::install(&core, Default::default()).expect("the worker opens");
     let mut cli = Client::connect(home.path());
 
     cli.ok(

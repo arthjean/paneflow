@@ -5,13 +5,15 @@
     clippy::unwrap_in_result
 )]
 
+mod support;
+
 mod pane;
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use paneflow_ipc_client::host_control::HostControl;
-use paneflow_serve::protocol::{ERR_INVALID_PARAMS, WORKER_PROTOCOL_VERSION};
+use crate::support::Client as HostControl;
+use paneflow_serve::protocol::WORKER_PROTOCOL_VERSION;
 use serde_json::{Value, json};
 
 const CONFORMANCE: &str = include_str!("../../../protocol/prompt-conformance-v1.json");
@@ -35,10 +37,10 @@ fn listed_cases() -> Vec<String> {
         .collect()
 }
 
-fn request(endpoint: &Path, method: &str, params: Value) -> Result<Value, String> {
+fn request(endpoint: &Path, method: &str, params: Value) -> Result<Value, Value> {
     HostControl::connect(endpoint, "prompt-conformance")
         .expect("connects")
-        .request_with_deadline(method, params, REPLY_WAIT)
+        .call(method, params, REPLY_WAIT)
 }
 
 fn ask(endpoint: &Path, params: Value) -> Value {
@@ -54,15 +56,6 @@ fn input(title: &str, wait_ms: u64) -> Value {
     json!({"kind": "input", "title": title, "wait_ms": wait_ms})
 }
 
-fn error_code(error: &str) -> i64 {
-    error
-        .split("paneflow error ")
-        .nth(1)
-        .and_then(|rest| rest.split(':').next())
-        .and_then(|code| code.trim().parse().ok())
-        .unwrap_or_else(|| panic!("no error code in {error}"))
-}
-
 struct Follower {
     control: HostControl,
     header: Value,
@@ -71,38 +64,19 @@ struct Follower {
 impl Follower {
     fn open(endpoint: &Path, kinds: &[&str]) -> Self {
         let mut control = HostControl::connect(endpoint, "prompt-follower").expect("connects");
-        let id = control
-            .write_request("prompt.follow", json!({"kinds": kinds}))
-            .expect("the follow request is written");
-        loop {
-            let line = control
-                .read_stream_line(FRAME_WAIT)
-                .expect("the worker answers")
-                .expect("the stream stays open");
-            let envelope: Value = serde_json::from_str(&line).expect("a JSON frame");
-            if envelope["id"].as_u64() != Some(id) {
-                continue;
-            }
-            assert!(
-                envelope["error"].is_null(),
-                "prompt.follow refused: {envelope}"
-            );
-            assert_eq!(envelope["result"]["type"], "following");
-            return Self {
-                control,
-                header: envelope["result"].clone(),
-            };
-        }
+        let header = control
+            .call("prompt.follow", json!({"kinds":kinds}), FRAME_WAIT)
+            .expect("prompt.follow");
+        assert_eq!(header["type"], "following");
+        Self { control, header }
     }
 
     fn frame(&mut self) -> Value {
         loop {
-            let line = self
+            let frame = self
                 .control
-                .read_stream_line(FRAME_WAIT)
-                .expect("a frame arrives")
-                .expect("the stream stays open");
-            let frame: Value = serde_json::from_str(&line).expect("a JSON frame");
+                .frame(FRAME_WAIT)
+                .expect("a follow event arrives");
             if frame["type"] != "keepalive" {
                 return frame;
             }
@@ -122,7 +96,7 @@ impl Follower {
     }
 }
 
-fn reply(endpoint: &Path, id: &Value, answer: Value) -> Result<Value, String> {
+fn reply(endpoint: &Path, id: &Value, answer: Value) -> Result<Value, Value> {
     request(
         endpoint,
         "prompt.reply",
@@ -136,13 +110,13 @@ fn cancel(endpoint: &Path, id: &Value) {
 
 struct Running {
     _home: tempfile::TempDir,
-    worker: Option<paneflow_serve::worker::RunningWorker>,
+    worker: Option<support::Server>,
     endpoint: PathBuf,
 }
 
 fn start() -> Running {
     let home = tempfile::tempdir().unwrap();
-    let worker = paneflow_serve::open_with(
+    let worker = support::open_with(
         home.path(),
         paneflow_serve::Launching {
             follow_keepalive: KEEPALIVE,
@@ -150,7 +124,7 @@ fn start() -> Running {
         },
     )
     .expect("the worker takes the home");
-    let endpoint = paneflow_home::serve_endpoint_path(home.path());
+    let endpoint = paneflow_home::host_endpoint_path(home.path());
     Running {
         _home: home,
         worker: Some(worker),
@@ -166,7 +140,8 @@ impl Drop for Running {
     }
 }
 
-fn case_first_reply_wins(endpoint: &Path) -> &'static str {
+fn case_first_reply_wins(running: &Running) -> &'static str {
+    let endpoint = &running.endpoint;
     let mut first = Follower::open(endpoint, &["input"]);
     let mut second = Follower::open(endpoint, &["input", "pick"]);
     let asker = ask_later(endpoint, input("Branch", 25_000));
@@ -183,8 +158,15 @@ fn case_first_reply_wins(endpoint: &Path) -> &'static str {
     assert_eq!(ended["reason"], "answered");
     assert_eq!(first.ended()["reason"], "answered");
     let late = reply(endpoint, &shown["id"], json!("too late")).unwrap_err();
-    assert_eq!(error_code(&late), -32060, "{late}");
-    assert!(late.contains("not_pending"), "{late}");
+    assert_not_pending(&late);
+    let lane = support::LaneClient::historical(running.worker.as_ref().unwrap());
+    let refused = lane
+        .call(
+            "prompt.reply",
+            json!({"id":shown["id"], "answer":"too late"}),
+        )
+        .unwrap_err();
+    assert_eq!(refused["code"], -32060);
     "first_reply_wins_and_the_other_follower_receives_ended"
 }
 
@@ -310,8 +292,11 @@ fn case_malformed(endpoint: &Path) -> &'static str {
         ),
     ] {
         let error = request(endpoint, "prompt.request", params).unwrap_err();
-        assert_eq!(error_code(&error), ERR_INVALID_PARAMS, "{error}");
-        assert!(error.contains(field), "{error} names {field}");
+        assert_eq!(error["code"], "bad_request", "{error}");
+        assert!(
+            error["message"].as_str().unwrap().contains(field),
+            "{error} names {field}"
+        );
     }
     "a_malformed_request_is_refused_naming_the_field"
 }
@@ -350,12 +335,12 @@ fn case_timeout(endpoint: &Path) -> &'static str {
     "an_unanswered_prompt_times_out_for_the_asker_and_the_followers"
 }
 
-fn case_shutdown(mut running: Running) -> &'static str {
+fn case_shutdown(running: Running) -> &'static str {
     let endpoint = running.endpoint.clone();
     let mut follower = Follower::open(&endpoint, &["input"]);
     let asker = ask_later(&endpoint, input("Before the stop", 25_000));
     follower.requested();
-    running.worker.take().unwrap().stop();
+    running.worker.as_ref().unwrap().worker().request_shutdown();
     let outcome = asker.join().unwrap();
     assert_eq!(outcome["status"], "failed", "{outcome}");
     assert!(
@@ -393,7 +378,7 @@ fn agent_prompt(session: &str, wait_ms: u64) -> Value {
     json!({"kind": "input", "title": "Allow rm -rf build?", "wait_ms": wait_ms, "origin": {"kind": "agent", "agent": "claude", "session": session}})
 }
 
-fn reply_with(endpoint: &Path, id: &Value, token: Option<&str>) -> Result<Value, String> {
+fn reply_with(endpoint: &Path, id: &Value, token: Option<&str>) -> Result<Value, Value> {
     let mut params = json!({"id": id, "answer": "yes"});
     if let Some(token) = token {
         params["token"] = json!(token);
@@ -401,9 +386,12 @@ fn reply_with(endpoint: &Path, id: &Value, token: Option<&str>) -> Result<Value,
     request(endpoint, "prompt.reply", params)
 }
 
-fn assert_not_pending(error: &str) {
-    assert_eq!(error_code(error), -32060, "{error}");
-    assert!(error.contains("not_pending"), "{error}");
+fn assert_not_pending(error: &Value) {
+    assert_eq!(error["code"], "internal", "{error}");
+    assert!(
+        error["message"].as_str().unwrap().contains("not_pending"),
+        "{error}"
+    );
 }
 
 fn case_reply_without_its_token(endpoint: &Path) -> &'static str {
@@ -418,9 +406,10 @@ fn case_reply_without_its_token(endpoint: &Path) -> &'static str {
     assert_not_pending(&reply_with(endpoint, &shown["id"], Some(&forged)).unwrap_err());
     let unknown = reply_with(endpoint, &json!(999), None).unwrap_err();
     assert_eq!(
-        unknown.replace("999", "ID"),
+        unknown.to_string().replace("999", "ID"),
         reply_with(endpoint, &shown["id"], None)
             .unwrap_err()
+            .to_string()
             .replace(&shown["id"].to_string(), "ID"),
         "the refusal reads as an unknown id"
     );
@@ -442,7 +431,7 @@ fn pane_client() {
     let Some((mode, home)) = pane::pane_mode() else {
         return;
     };
-    let endpoint = paneflow_home::serve_endpoint_path(&home);
+    let endpoint = paneflow_home::host_endpoint_path(&home);
     let mut control = pane::connect(&home, "pane-client");
     match mode.split(':').collect::<Vec<_>>().as_slice() {
         ["reply", id, token] => {
@@ -453,7 +442,7 @@ fn pane_client() {
             );
             pane::report("follow", &follow);
             let id: u64 = id.parse().unwrap();
-            let replied = reply_with(&endpoint, &json!(id), Some(token)).map_err(Value::String);
+            let replied = reply_with(&endpoint, &json!(id), Some(token));
             pane::report("reply", &replied);
         }
         _ => panic!("unknown pane client mode {mode}"),
@@ -466,7 +455,7 @@ fn case_pane_refused_on_an_agent_prompt() -> &'static str {
         &json!({"shell_integration": false, "ipc": {"scripting": false, "orchestration": false}}),
         None,
     );
-    let endpoint = paneflow_home::serve_endpoint_path(instance.home());
+    let endpoint = paneflow_home::host_endpoint_path(instance.home());
     let mut window = Follower::open(&endpoint, &["input"]);
     let asker = ask_later(&endpoint, agent_prompt("a1", 25_000));
     let shown = window.requested();
@@ -478,7 +467,7 @@ fn case_pane_refused_on_an_agent_prompt() -> &'static str {
         "a pane follower is given no agent prompt and no token: {follow}"
     );
     let reply = pane::labelled(&lines, "reply");
-    assert_not_pending(reply["error"].as_str().unwrap_or_default());
+    assert_not_pending(&reply["error"]);
     let still = request(
         &endpoint,
         "prompt.wait",
@@ -500,8 +489,7 @@ fn case_pane_refused_on_an_agent_prompt() -> &'static str {
 fn the_prompt_broker_passes_every_listed_conformance_case() {
     let mut listed = listed_cases();
     listed.sort();
-    let cases: [fn(&Path) -> &'static str; 11] = [
-        case_first_reply_wins,
+    let cases: [fn(&Path) -> &'static str; 10] = [
         case_cancel,
         case_unsupported,
         case_late_follower,
@@ -520,6 +508,7 @@ fn the_prompt_broker_passes_every_listed_conformance_case() {
             case(&running.endpoint).to_string()
         })
         .collect();
+    ran.push(case_first_reply_wins(&start()).to_string());
     ran.push(case_follower_leaves(&start()).to_string());
     ran.push(case_shutdown(start()).to_string());
     ran.push(case_pane_refused_on_an_agent_prompt().to_string());

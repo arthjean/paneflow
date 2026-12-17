@@ -37,6 +37,7 @@ thiserror.workspace = true
 which.workspace = true
 
 [dev-dependencies]
+paneflow-wire.workspace = true
 paneflow-git = { workspace = true, features = ["test-support"] }
 
 [target.'cfg(windows)'.dev-dependencies]

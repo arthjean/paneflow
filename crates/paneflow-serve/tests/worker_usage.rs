@@ -1,12 +1,15 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+mod support;
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::support::Client as HostControl;
 use paneflow_host::protocol::{ClientHello, METHOD_AGENT_EVENT};
 use paneflow_host::{HostClient, SessionSummary};
-use paneflow_ipc_client::host_control::{HostControl, METHOD_AGENT_FOLLOW};
+use paneflow_ipc_client::host_control::METHOD_AGENT_FOLLOW;
 use paneflow_serve::protocol::{METHOD_USAGE_IMPORT, METHOD_USAGE_REFRESH, METHOD_USAGE_SNAPSHOT};
 use serde_json::{Value, json};
 
@@ -43,10 +46,10 @@ fn canonical(path: &Path) -> String {
 fn wait_for_usage(follower: &mut HostControl, accept: impl Fn(&Value) -> bool) -> Value {
     let deadline = Instant::now() + Duration::from_secs(30);
     while Instant::now() < deadline {
-        let Ok(Some(line)) = follower.read_stream_line(Duration::from_secs(2)) else {
+        let Ok(frame) = follower.frame(Duration::from_secs(2)) else {
             continue;
         };
-        let frame: Value = serde_json::from_str(&line).unwrap();
+
         if frame["type"] == "usage" && accept(&frame["usage"]) {
             return frame["usage"].clone();
         }
@@ -107,11 +110,7 @@ fn day_tokens(snapshot: &Value, agent: &str, dir: &str) -> (u64, u64) {
         })
 }
 
-fn wait_for_session_status(
-    worker: &paneflow_serve::worker::RunningWorker,
-    session: &Value,
-    status: &str,
-) {
+fn wait_for_session_status(worker: &support::Server, session: &Value, status: &str) {
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         let frame = worker.worker().snapshot_frame();
@@ -159,22 +158,6 @@ fn write_claude_transcript(config_dir: &Path) -> PathBuf {
     let text: String = lines.iter().map(|line| format!("{line}\n")).collect();
     std::fs::write(&path, text).unwrap();
     path
-}
-
-fn reopen(home: &Path) -> paneflow_serve::worker::RunningWorker {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        match paneflow_serve::open(home) {
-            Ok(worker) => return worker,
-            Err(paneflow_serve::WorkerError::Endpoint { source, .. })
-                if source.kind() == std::io::ErrorKind::PermissionDenied
-                    && Instant::now() < deadline =>
-            {
-                std::thread::sleep(Duration::from_millis(50));
-            }
-            Err(error) => panic!("the worker takes the home again: {error:?}"),
-        }
-    }
 }
 
 fn write_rollout(codex_home: &Path) -> PathBuf {
@@ -276,13 +259,13 @@ fn the_worker_stores_publishes_and_reloads_plan_limits_and_counts_turns() {
         json!({"CODEX_HOME": codex_work.display().to_string()}),
     );
 
-    let worker = paneflow_serve::open(home.path()).expect("the worker takes the home");
+    let worker = support::install(&core, Default::default()).expect("the worker takes the home");
     let connected_by = Instant::now() + Duration::from_secs(10);
     while worker.worker().snapshot_frame()["core_connected"] != true {
         assert!(Instant::now() < connected_by, "the worker follows the core");
         std::thread::sleep(Duration::from_millis(20));
     }
-    let worker_endpoint = paneflow_home::serve_endpoint_path(home.path());
+    let worker_endpoint = paneflow_home::host_endpoint_path(home.path());
     let mut follower = HostControl::connect(&worker_endpoint, "worker-usage-follower").unwrap();
     let header = follower.request(METHOD_AGENT_FOLLOW, json!({})).unwrap();
     assert!(header["usage"]["plans"].is_array(), "{header}");
@@ -468,7 +451,16 @@ fn the_worker_stores_publishes_and_reloads_plan_limits_and_counts_turns() {
     drop(follower);
     drop(control);
     worker.stop();
-    let restarted = reopen(home.path());
+    let restarted = paneflow_serve::open_with(
+        home.path(),
+        paneflow_serve::Launching {
+            listen: false,
+            in_server: true,
+            core: Some(paneflow_serve::core::Core::InServer(Arc::clone(&core))),
+            ..Default::default()
+        },
+    )
+    .unwrap();
     let usage = restarted.worker().snapshot_frame()["usage"].clone();
     assert_eq!(
         plan(&usage, "claude-code", &claude_dir).unwrap()["state"],
@@ -563,8 +555,8 @@ fn import_past_activity_books_the_past_days_of_each_account_once() {
     )
     .unwrap();
 
-    let worker = paneflow_serve::open(home.path()).expect("the worker takes the home");
-    let endpoint = paneflow_home::serve_endpoint_path(home.path());
+    let worker = support::open(home.path()).expect("the worker takes the home");
+    let endpoint = paneflow_home::host_endpoint_path(home.path());
     let mut control = HostControl::connect(&endpoint, "worker-usage-import").unwrap();
     let params = json!({
         "accounts": [
@@ -594,7 +586,7 @@ fn import_past_activity_books_the_past_days_of_each_account_once() {
 
     drop(control);
     worker.stop();
-    let restarted = reopen(home.path());
+    let restarted = support::open(home.path()).unwrap();
     let usage = restarted.worker().lock_usage().snapshot();
     assert_eq!(usage["import"]["files"], 2, "the import record persists");
     assert!(

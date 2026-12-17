@@ -1,12 +1,15 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+mod support;
+
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::support::Client as HostControl;
 use paneflow_host::protocol::{ClientHello, METHOD_AGENT_EVENT};
 use paneflow_host::{HostClient, SessionSummary};
-use paneflow_ipc_client::host_control::{HostControl, METHOD_AGENT_FOLLOW, METHOD_AGENT_SNAPSHOT};
+use paneflow_ipc_client::host_control::{METHOD_AGENT_FOLLOW, METHOD_AGENT_SNAPSHOT};
 use paneflow_serve::protocol::METHOD_WORKER_STATUS;
 use serde_json::{Value, json};
 
@@ -52,10 +55,12 @@ fn declare_command(state: &str) -> String {
 }
 
 fn controller(endpoint: &std::path::Path) -> HostControl {
-    let control =
+    let mut control =
         HostControl::connect(endpoint, "worker-lifecycle-test").expect("a Controller connects");
     assert!(
-        control.identity()["pid"].as_u64().is_some(),
+        control.request("worker.hello", json!({})).unwrap()["pid"]
+            .as_u64()
+            .is_some(),
         "the worker answers its identity"
     );
     control
@@ -64,11 +69,9 @@ fn controller(endpoint: &std::path::Path) -> HostControl {
 fn next_projected_event(follower: &mut HostControl) -> Value {
     let deadline = Instant::now() + Duration::from_secs(10);
     while Instant::now() < deadline {
-        let line = follower
-            .read_stream_line(Duration::from_secs(5))
-            .expect("the follow stream stays readable")
-            .expect("the follow stream stays open");
-        let frame: Value = serde_json::from_str(&line).expect("a JSON frame");
+        let frame = follower
+            .frame(Duration::from_secs(5))
+            .expect("a follow event arrives");
         if frame["type"] == "event" {
             return frame;
         }
@@ -123,23 +126,17 @@ fn wait_for_output(
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
-fn reopen_once_the_endpoint_is_released(
-    home: &std::path::Path,
-) -> (paneflow_serve::worker::RunningWorker, Instant) {
-    let released_by = Instant::now() + Duration::from_secs(10);
-    loop {
-        let attempt = Instant::now();
-        match paneflow_serve::open(home) {
-            Ok(worker) => return (worker, attempt),
-            Err(paneflow_serve::WorkerError::Endpoint { source, .. })
-                if source.kind() == std::io::ErrorKind::PermissionDenied
-                    && Instant::now() < released_by =>
-            {
-                std::thread::sleep(Duration::from_millis(50));
-            }
-            Err(error) => panic!("the worker takes the home again: {error:?}"),
-        }
-    }
+fn reopen(core: &Arc<paneflow_host::SessionHost>) -> support::Server {
+    let worker = paneflow_serve::open_with(
+        core.home(),
+        paneflow_serve::Launching {
+            listen: false,
+            core: Some(paneflow_serve::core::Core::InServer(Arc::clone(core))),
+            ..Default::default()
+        },
+    )
+    .expect("the replacement takes the home");
+    support::Server::running(worker)
 }
 
 fn stable_session_identities(list: &Value) -> Vec<Value> {
@@ -198,12 +195,18 @@ fn the_worker_owns_the_home_reduces_for_controllers_and_rebuilds_after_a_restart
     let child = created.manifest.process.expect("a child process identity");
     assert!(child.is_provably_live());
 
-    let worker = paneflow_serve::open(home.path()).expect("the worker takes the home");
-    let worker_endpoint = paneflow_home::serve_endpoint_path(home.path());
+    let worker = support::install(&core, Default::default()).expect("the worker takes the home");
+    let worker_endpoint = paneflow_home::host_endpoint_path(home.path());
 
     assert!(
         matches!(
-            paneflow_serve::open(home.path()),
+            paneflow_serve::open_with(
+                home.path(),
+                paneflow_serve::Launching {
+                    listen: false,
+                    ..Default::default()
+                }
+            ),
             Err(paneflow_serve::WorkerError::AlreadyRunning(_))
         ),
         "a second worker on the same home is refused by the owner lock"
@@ -421,10 +424,30 @@ fn the_worker_owns_the_home_reduces_for_controllers_and_rebuilds_after_a_restart
     assert_eq!(reduced["activity"]["state"], "thinking");
     assert_eq!(reduced["status"], "busy");
     assert!(
-        control.request("session.list", json!({})).is_err(),
+        support::LaneClient::historical(&worker)
+            .call("session.list", json!({}))
+            .is_err(),
         "the worker answers only its own projection and never forwards to the core"
     );
 
+    assert_eq!(
+        control.request("session.list", json!({})).unwrap()["sessions"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    let refused = control
+        .call("worker.shutdown", json!({}), paneflow_serve::DRAIN_WAIT)
+        .unwrap_err();
+    assert_eq!(
+        refused["message"],
+        paneflow_serve::server::in_server_refusal(std::process::id())
+    );
+    assert_eq!(
+        control.request("worker.status", json!({})).unwrap()["pid"],
+        std::process::id()
+    );
     drop(control);
     drop(follower);
     worker.stop();
@@ -434,7 +457,7 @@ fn the_worker_owns_the_home_reduces_for_controllers_and_rebuilds_after_a_restart
         "stopping the worker never signals a terminal"
     );
 
-    let (worker, _) = reopen_once_the_endpoint_is_released(home.path());
+    let worker = reopen(&core);
     let rebuilt = worker
         .worker()
         .lock_state()
@@ -465,36 +488,33 @@ fn the_worker_owns_the_home_reduces_for_controllers_and_rebuilds_after_a_restart
         "a command already running in the core-owned PTY survives the worker restart: {completed_command:?}"
     );
 
-    let mut control = controller(&worker_endpoint);
+    let control = support::LaneClient::historical(&worker);
     let after = control
         .request(METHOD_WORKER_STATUS, json!({}))
         .expect("worker.status after the restart");
     assert_eq!(after["session_count"], 2);
-    drop(control);
 
     let sessions_before = owner
         .call("session.list", json!({}))
         .expect("the core lists its sessions before the replacement");
+
     let deadline = Instant::now() + paneflow_serve::DRAIN_WAIT;
-    controller(&worker_endpoint)
-        .request_with_deadline("worker.shutdown", json!({}), paneflow_serve::DRAIN_WAIT)
-        .expect("the worker drains");
-    while !matches!(
-        HostControl::probe_open(
-            &worker_endpoint,
-            "worker-lifecycle-test",
-            paneflow_ipc_client::host_control::SHORTEST_PROBE
-        ),
-        Err(paneflow_ipc_client::host_control::ControlProbeError::Absent(_))
-    ) {
-        assert!(
-            Instant::now() < deadline,
-            "the running worker drains and stops inside its budget"
-        );
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    worker.stop();
-    let (replacement, _) = reopen_once_the_endpoint_is_released(home.path());
+    let weak = Arc::downgrade(worker.worker());
+    let (done, stopped) = std::sync::mpsc::channel();
+    let drain = std::thread::spawn(move || {
+        assert_eq!(control.ok("worker.shutdown", json!({}))["stopping"], true);
+        worker.worker().wait_for_shutdown();
+        worker.stop();
+        assert!(control.call("worker.status", json!({})).is_err());
+        done.send(()).unwrap();
+    });
+    stopped
+        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        .expect("the running worker drains and stops inside its budget");
+    drain.join().unwrap();
+    assert!(weak.upgrade().is_none(), "the worker has been released");
+    let replacement = reopen(&core);
+
     let sessions_after = owner
         .call("session.list", json!({}))
         .expect("the core lists its sessions after the replacement");
@@ -647,8 +667,8 @@ fn an_agy_process_drives_the_antigravity_row_from_its_osc_7501_reports() {
     let session = created.manifest.session.clone();
     let generation = created.manifest.generation;
 
-    let _worker = paneflow_serve::open(home.path()).expect("the worker takes the home");
-    let worker_endpoint = paneflow_home::serve_endpoint_path(home.path());
+    let _worker = support::install(&core, Default::default()).expect("the worker takes the home");
+    let worker_endpoint = paneflow_home::host_endpoint_path(home.path());
     let mut follower = controller(&worker_endpoint);
     follower
         .request(METHOD_AGENT_FOLLOW, json!({}))

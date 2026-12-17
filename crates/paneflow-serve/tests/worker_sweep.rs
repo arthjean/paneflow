@@ -1,21 +1,23 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #![cfg(unix)]
 
+mod support;
+
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::support::Client as HostControl;
 use paneflow_config::schema::SessionId;
 use paneflow_host::protocol::ClientHello;
 use paneflow_host::{CreateSession, HostClient};
-use paneflow_ipc_client::host_control::HostControl;
 use serde_json::{Value, json};
 
 const SETTLE: Duration = Duration::from_secs(30);
 
 fn connect(home: &Path) -> HostControl {
     HostControl::connect(
-        &paneflow_home::serve_endpoint_path(home),
+        &paneflow_home::host_endpoint_path(home),
         "worker-sweep-test",
     )
     .expect("the worker answers")
@@ -82,7 +84,7 @@ fn the_worker_sweeps_what_no_surface_holds_and_stops_live_orphans_only_when_aske
     .expect("a host");
     let core_server = paneflow_host::ServerHandle::spawn(Arc::clone(&core), core_endpoint.clone())
         .expect("the host serves its endpoint");
-    let worker = paneflow_serve::open(home.path()).expect("a worker");
+    let worker = support::install(&core, Default::default()).expect("a worker");
     let mut host = HostClient::connect(&core_endpoint, &ClientHello::local("sweep-test")).unwrap();
 
     let mut cli = connect(home.path());
@@ -189,7 +191,7 @@ fn a_session_the_worker_started_is_swept_once_a_rewritten_layout_drops_it() {
     .expect("a host");
     let core_server = paneflow_host::ServerHandle::spawn(Arc::clone(&core), core_endpoint.clone())
         .expect("the host serves its endpoint");
-    let worker = paneflow_serve::open(home.path()).expect("a worker");
+    let worker = support::install(&core, Default::default()).expect("a worker");
     let mut host = HostClient::connect(&core_endpoint, &ClientHello::local("sweep-test")).unwrap();
     let session_file = paneflow_home::session_path_in(home.path());
     let saved_with = |session: &SessionId| {
@@ -264,8 +266,17 @@ fn only_the_sweep_after_a_load_a_reread_or_an_adoption_may_stop_live_sessions() 
             .unwrap(),
     )
     .unwrap();
-    let worker = paneflow_serve::open(home.path()).expect("a worker");
-    let mut window = connect(home.path());
+    let worker = support::Server::running(
+        paneflow_serve::open_with(
+            home.path(),
+            paneflow_serve::Launching {
+                listen: false,
+                ..Default::default()
+            },
+        )
+        .unwrap(),
+    );
+    let window = support::LaneClient::window(&worker);
     window
         .request("layout.attach", json!({"client": "window"}))
         .unwrap();
@@ -338,7 +349,7 @@ fn only_the_sweep_after_a_load_a_reread_or_an_adoption_may_stop_live_sessions() 
     std::thread::sleep(Duration::from_millis(20));
     std::fs::write(&session_file, format!("{text}\n")).unwrap();
     drop(window);
-    let mut window = connect(home.path());
+    let window = support::LaneClient::window(&worker);
     window
         .request("layout.attach", json!({"client": "window"}))
         .unwrap();

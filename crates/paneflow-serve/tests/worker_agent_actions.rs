@@ -1,9 +1,11 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+mod support;
+
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use paneflow_ipc_client::host_control::HostControl;
+use crate::support::Client as HostControl;
 use serde_json::{Value, json};
 
 mod common;
@@ -20,15 +22,15 @@ const INIT_LUA: &str = "paneflow.action{ name = 'deploy', title = 'Deploy', agen
 
 fn call(home: &Path, method: &str, params: Value) -> Result<Value, String> {
     HostControl::connect(
-        &paneflow_home::serve_endpoint_path(home),
+        &paneflow_home::host_endpoint_path(home),
         "agent-actions-test",
     )?
     .request_with_deadline(method, params, Duration::from_secs(60))
 }
 
-fn open(home: &Path) -> paneflow_serve::worker::RunningWorker {
+fn open(home: &Path) -> support::Server {
     std::fs::write(paneflow_home::init_lua_path_in(home), INIT_LUA).unwrap();
-    let worker = paneflow_serve::open(home).unwrap();
+    let worker = support::open(home).unwrap();
     let deadline = Instant::now() + PATIENCE;
     loop {
         let status = call(home, "config.status", json!({})).unwrap();
@@ -270,7 +272,7 @@ fn a_question_from_an_action_an_agent_runs_names_the_agent_and_the_action() {
     let home = tempfile::tempdir().unwrap();
     let worker = open(home.path());
     let mut follower =
-        HostControl::connect(&paneflow_home::serve_endpoint_path(home.path()), "window").unwrap();
+        HostControl::connect(&paneflow_home::host_endpoint_path(home.path()), "window").unwrap();
     let header = follower
         .request("prompt.follow", json!({"kinds": ["input", "pick"]}))
         .unwrap();
@@ -284,8 +286,7 @@ fn a_question_from_an_action_an_agent_runs_names_the_agent_and_the_action() {
         })
     };
     let shown = loop {
-        let line = follower.read_stream_line(PATIENCE).unwrap().unwrap();
-        let frame: Value = serde_json::from_str(&line).unwrap();
+        let frame = follower.frame(PATIENCE).expect("a follow event arrives");
         if frame["type"] == "requested" {
             break frame;
         }

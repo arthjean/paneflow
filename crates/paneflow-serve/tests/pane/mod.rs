@@ -6,15 +6,16 @@
 #[path = "../../../test_support/child.rs"]
 pub mod child;
 
+use crate::support;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::support::Client as HostControl;
 use paneflow_config::schema::WorkspaceId;
 use paneflow_host::protocol::ClientHello;
 use paneflow_host::{CreateSession, HostClient};
-use paneflow_ipc_client::host_control::HostControl;
 use serde_json::{Value, json};
 
 pub const MODE_ENV: &str = "PANEFLOW_TEST_PANE_CLIENT";
@@ -25,27 +26,11 @@ const RUN_WAIT: Duration = Duration::from_secs(90);
 const RELEASE_FILE: &str = "pane-client.release";
 
 pub fn worker_call(control: &mut HostControl, method: &str, params: Value) -> Result<Value, Value> {
-    let id = control
-        .write_request(method, params)
-        .expect("the request is written");
-    loop {
-        let line = control
-            .read_stream_line(REPLY_WAIT)
-            .expect("the worker answers")
-            .expect("the connection stays open");
-        let envelope: Value = serde_json::from_str(&line).expect("a JSON frame");
-        if envelope["id"].as_u64() != Some(id) {
-            continue;
-        }
-        if envelope["error"].is_object() {
-            return Err(envelope["error"].clone());
-        }
-        return Ok(envelope["result"].clone());
-    }
+    control.call(method, params, REPLY_WAIT)
 }
 
 pub fn connect(home: &Path, client: &str) -> HostControl {
-    HostControl::connect(&paneflow_home::serve_endpoint_path(home), client).expect("connects")
+    HostControl::connect(&paneflow_home::host_endpoint_path(home), client).expect("connects")
 }
 
 pub fn report(label: &str, answer: &Result<Value, Value>) {
@@ -121,7 +106,7 @@ pub struct Instance {
     home: tempfile::TempDir,
     host: Arc<paneflow_host::SessionHost>,
     server: Option<paneflow_host::ServerHandle>,
-    worker: Option<paneflow_serve::worker::RunningWorker>,
+    worker: Option<support::Server>,
 }
 
 impl Instance {
@@ -143,7 +128,7 @@ impl Instance {
         )
         .unwrap();
         let server = paneflow_host::ServerHandle::spawn(Arc::clone(&host), endpoint).unwrap();
-        let worker = paneflow_serve::open(home.path()).unwrap();
+        let worker = support::install(&host, Default::default()).unwrap();
         Self {
             home,
             host,

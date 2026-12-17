@@ -1,9 +1,11 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+mod support;
+
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use paneflow_ipc_client::host_control::HostControl;
+use crate::support::Client as HostControl;
 use serde_json::{Value, json};
 
 mod common;
@@ -11,8 +13,8 @@ mod common;
 const PATIENCE: Duration = Duration::from_secs(30);
 const SETTLE: Duration = Duration::from_millis(50);
 
-fn open_settling(home: &Path) -> paneflow_serve::worker::RunningWorker {
-    paneflow_serve::open_with(
+fn open_settling(home: &Path) -> support::Server {
+    support::open_with(
         home,
         paneflow_serve::Launching {
             reload_settle: SETTLE,
@@ -23,7 +25,7 @@ fn open_settling(home: &Path) -> paneflow_serve::worker::RunningWorker {
 }
 
 fn call(home: &Path, method: &str, params: Value) -> Result<Value, String> {
-    let endpoint = paneflow_home::serve_endpoint_path(home);
+    let endpoint = paneflow_home::host_endpoint_path(home);
     HostControl::connect(&endpoint, "worker-config-test")?.request_with_deadline(
         method,
         params,
@@ -32,10 +34,7 @@ fn call(home: &Path, method: &str, params: Value) -> Result<Value, String> {
 }
 
 fn create_workspace(control: &mut HostControl, title: &str) -> Value {
-    let lease = control
-        .request("layout.lease_ids", json!({}))
-        .expect("a lease is granted");
-    let start = lease["start"].as_u64().unwrap();
+    let start = paneflow_serve::layout_authority::PLACEHOLDER_FLOOR;
     let surface = paneflow_layout::NewSurface {
         id: paneflow_layout::SurfaceId(start + 3),
         definition: paneflow_config::schema::SurfaceDefinition {
@@ -67,16 +66,13 @@ fn create_workspace(control: &mut HostControl, title: &str) -> Value {
         select: true,
     };
     control
-        .request(
-            "layout.apply",
-            json!({"op": serde_json::to_value(&op).unwrap(), "ids_from": start + 4}),
-        )
+        .request("layout.apply", json!({"ops": [op]}))
         .expect("the worker applies the op")
 }
 
 fn control(home: &Path) -> HostControl {
     HostControl::connect(
-        &paneflow_home::serve_endpoint_path(home),
+        &paneflow_home::host_endpoint_path(home),
         "worker-config-events",
     )
     .expect("the worker answers")
@@ -104,7 +100,7 @@ fn loaded(home: &Path) -> Value {
 }
 
 fn reloaded_events(home: &Path) -> Vec<Value> {
-    let endpoint = paneflow_home::serve_endpoint_path(home);
+    let endpoint = paneflow_home::host_endpoint_path(home);
     let mut follower = HostControl::connect(&endpoint, "worker-config-events").unwrap();
     let header = follower
         .request(
@@ -114,8 +110,7 @@ fn reloaded_events(home: &Path) -> Vec<Value> {
         .expect("events.follow");
     assert_eq!(header["type"], "following");
     let mut events = Vec::new();
-    while let Ok(Some(line)) = follower.read_stream_line(Duration::from_millis(300)) {
-        let frame: Value = serde_json::from_str(&line).unwrap();
+    while let Ok(frame) = follower.frame(Duration::from_millis(300)) {
         if frame["type"] == "config.reloaded" {
             events.push(frame);
         }
@@ -131,7 +126,7 @@ fn write_init(home: &Path, source: &str) {
 #[test]
 fn with_no_init_lua_nothing_loads_and_no_event_is_appended() {
     let home = tempfile::tempdir().unwrap();
-    let worker = paneflow_serve::open(home.path()).unwrap();
+    let worker = support::open(home.path()).unwrap();
     let status = call(home.path(), "config.status", json!({})).unwrap();
     assert_eq!(status["found"], false);
     assert_eq!(status["ok"], true);
@@ -160,7 +155,7 @@ fn init_lua_actions_and_bindings_are_served_and_run_with_their_arguments() {
          paneflow.bind('ctrl-alt-d', 'dev_layout', { file = 'app.log' })\n\
          paneflow.unbind('ctrl-shift-w')",
     );
-    let worker = paneflow_serve::open(home.path()).unwrap();
+    let worker = support::open(home.path()).unwrap();
     let status = loaded(home.path());
     assert_eq!(status["ok"], true, "{status}");
     assert_eq!(status["found"], true);
@@ -190,7 +185,10 @@ fn init_lua_actions_and_bindings_are_served_and_run_with_their_arguments() {
     )
     .unwrap_err();
     assert!(
-        refused.contains("no argument named \"bogus\"; the action takes file"),
+        serde_json::from_str::<Value>(&refused).unwrap()["message"]
+            .as_str()
+            .unwrap()
+            .contains("no argument named \"bogus\"; the action takes file"),
         "{refused}"
     );
     let failed = call(home.path(), "action.invoke", json!({"name": "broken"})).unwrap_err();
@@ -204,7 +202,7 @@ fn init_lua_actions_and_bindings_are_served_and_run_with_their_arguments() {
 fn an_init_lua_that_raises_leaves_the_worker_serving_and_reports_the_line() {
     let home = tempfile::tempdir().unwrap();
     write_init(home.path(), "local x = 1\nerror('bad config')\n");
-    let worker = paneflow_serve::open(home.path()).unwrap();
+    let worker = support::open(home.path()).unwrap();
     let status = status_until(home.path(), |status| status["ok"] == false);
     assert_eq!(status["problems"][0]["file"], "init.lua");
     assert_eq!(status["problems"][0]["line"], 2);
@@ -219,7 +217,7 @@ fn an_init_lua_that_raises_leaves_the_worker_serving_and_reports_the_line() {
 fn a_syntax_error_is_reported_with_its_file_and_line() {
     let home = tempfile::tempdir().unwrap();
     write_init(home.path(), "paneflow.action{\n name = 'x' title = 'y' }\n");
-    let worker = paneflow_serve::open(home.path()).unwrap();
+    let worker = support::open(home.path()).unwrap();
     let status = status_until(home.path(), |status| status["ok"] == false);
     assert_eq!(status["problems"][0]["file"], "init.lua");
     assert_eq!(status["problems"][0]["line"], 2);
@@ -233,7 +231,7 @@ fn a_save_reloads_a_broken_edit_keeps_the_previous_configuration_and_a_delete_cl
         home.path(),
         "paneflow.action{ name = 'first', title = 'First', run = function() return 1 end }",
     );
-    let worker = paneflow_serve::open(home.path()).unwrap();
+    let worker = support::open(home.path()).unwrap();
     assert_eq!(loaded(home.path())["actions"], 1);
     write_init(
         home.path(),
@@ -277,7 +275,7 @@ fn config_reload_forces_a_load_and_a_required_file_is_watched() {
     )
     .unwrap();
     write_init(home.path(), "require('extra')");
-    let worker = paneflow_serve::open(home.path()).unwrap();
+    let worker = support::open(home.path()).unwrap();
     assert_eq!(loaded(home.path())["actions"], 1);
     let forced = call(home.path(), "config.reload", json!({})).unwrap();
     assert_eq!(forced["ok"], true);
@@ -364,7 +362,7 @@ fn a_file_first_required_by_a_load_that_failed_reloads_when_it_is_fixed() {
         home.path(),
         "paneflow.action{ name = 'first', title = 'First', run = function() end }",
     );
-    let worker = paneflow_serve::open(home.path()).unwrap();
+    let worker = support::open(home.path()).unwrap();
     assert_eq!(loaded(home.path())["actions"], 1);
     std::fs::write(&extra, "local broken = = 1").unwrap();
     write_init(home.path(), "require('extra')");
@@ -455,7 +453,7 @@ fn a_reload_cancels_the_previous_timers_and_handlers() {
         home.path(),
         "paneflow.every(0.02, function() end)\npaneflow.on('pane.created', function() end)",
     );
-    let worker = paneflow_serve::open(home.path()).unwrap();
+    let worker = support::open(home.path()).unwrap();
     assert_eq!(loaded(home.path())["timers"], 1);
     write_init(
         home.path(),
@@ -474,9 +472,9 @@ fn the_worker_stops_while_init_lua_runs_forever_at_load_or_in_an_action() {
         home.path(),
         "paneflow.action{ name = 'spin', title = 'Spin', run = function() while true do end end }",
     );
-    let worker = paneflow_serve::open(home.path()).unwrap();
+    let worker = support::open(home.path()).unwrap();
     loaded(home.path());
-    let endpoint = paneflow_home::serve_endpoint_path(home.path());
+    let endpoint = paneflow_home::host_endpoint_path(home.path());
     let caller = std::thread::spawn(move || {
         HostControl::connect(&endpoint, "spin")
             .unwrap()
@@ -492,7 +490,7 @@ fn the_worker_stops_while_init_lua_runs_forever_at_load_or_in_an_action() {
 
     let home = tempfile::tempdir().unwrap();
     write_init(home.path(), "while true do end");
-    let worker = paneflow_serve::open(home.path()).unwrap();
+    let worker = support::open(home.path()).unwrap();
     assert!(call(home.path(), "worker.status", json!({})).is_ok());
     worker.stop();
 }
@@ -504,7 +502,7 @@ fn the_lua_state_is_capped_at_the_worker_memory_limit() {
         home.path(),
         "local held = {}\nfor i = 1, 1e9 do held[i] = string.rep('x', 4096) .. i end",
     );
-    let worker = paneflow_serve::open_with(
+    let worker = support::open_with(
         home.path(),
         paneflow_serve::Launching {
             lua_memory_limit: 8 * 1024 * 1024,
@@ -519,7 +517,7 @@ fn the_lua_state_is_capped_at_the_worker_memory_limit() {
 }
 
 fn follow_prompts(home: &Path) -> HostControl {
-    let endpoint = paneflow_home::serve_endpoint_path(home);
+    let endpoint = paneflow_home::host_endpoint_path(home);
     let mut follower = HostControl::connect(&endpoint, "worker-config-prompts").unwrap();
     let header = follower
         .request("prompt.follow", json!({"kinds": ["input", "pick"]}))
@@ -530,11 +528,7 @@ fn follow_prompts(home: &Path) -> HostControl {
 
 fn next_prompt(follower: &mut HostControl) -> Value {
     loop {
-        let line = follower
-            .read_stream_line(PATIENCE)
-            .expect("a prompt frame")
-            .expect("the stream stays open");
-        let frame: Value = serde_json::from_str(&line).unwrap();
+        let frame = follower.frame(PATIENCE).expect("a follow event arrives");
         if frame["type"] == "requested" {
             return frame;
         }
@@ -551,7 +545,7 @@ fn an_action_asks_through_the_worker_and_types_with_the_answer_of_the_first_clie
            if not name then return reason end\n\
            return 'git switch -c ' .. name end }",
     );
-    let _worker = paneflow_serve::open(home.path()).unwrap();
+    let _worker = support::open(home.path()).unwrap();
     loaded(home.path());
     let invoke = json!({"name": "new_branch", "ctx": {"origin": "key", "surface_id": 4, "client_id": "window"}});
     assert_eq!(
@@ -657,7 +651,7 @@ fn a_window_grant_rides_on_the_envelope_of_its_runs_writes_and_nowhere_else() {
            return { sent = sent ~= nil, message = message } end }",
     );
     let window = FakeWindow::listen(home.path());
-    let _worker = paneflow_serve::open(home.path()).unwrap();
+    let _worker = support::open(home.path()).unwrap();
     loaded(home.path());
     let writes = |window: &FakeWindow| {
         window

@@ -5,6 +5,8 @@
     clippy::unwrap_in_result
 )]
 
+mod support;
+
 mod common;
 
 #[path = "../../test_support/child.rs"]
@@ -14,10 +16,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::support::Client as HostControl;
 use paneflow_config::schema::{SessionId, WorkspaceId};
 use paneflow_host::protocol::ClientHello;
 use paneflow_host::{CreateSession, HostClient};
-use paneflow_ipc_client::host_control::HostControl;
 use serde_json::{Value, json};
 
 const MODE_ENV: &str = "PANEFLOW_TEST_PANE_CLIENT";
@@ -25,27 +27,11 @@ const HOME_ENV: &str = "PANEFLOW_TEST_PANE_HOME";
 const REPLY_WAIT: Duration = Duration::from_secs(30);
 
 fn worker_call(control: &mut HostControl, method: &str, params: Value) -> Result<Value, Value> {
-    let id = control
-        .write_request(method, params)
-        .expect("the request is written");
-    loop {
-        let line = control
-            .read_stream_line(REPLY_WAIT)
-            .expect("the worker answers")
-            .expect("the connection stays open");
-        let envelope: Value = serde_json::from_str(&line).expect("a JSON frame");
-        if envelope["id"].as_u64() != Some(id) {
-            continue;
-        }
-        if envelope["error"].is_object() {
-            return Err(envelope["error"].clone());
-        }
-        return Ok(envelope["result"].clone());
-    }
+    control.call(method, params, REPLY_WAIT)
 }
 
 fn connect(home: &Path, client: &str) -> HostControl {
-    HostControl::connect(&paneflow_home::serve_endpoint_path(home), client).expect("connects")
+    HostControl::connect(&paneflow_home::host_endpoint_path(home), client).expect("connects")
 }
 
 fn report(label: &str, answer: &Result<Value, Value>) {
@@ -91,13 +77,12 @@ fn pane_client() {
             report("launch", &launch);
         }
         Some(("apply", target)) => {
-            let lease = worker_call(&mut control, "layout.lease_ids", json!({})).unwrap();
-            let start = lease["start"].as_u64().unwrap();
+            let start = paneflow_serve::layout_authority::PLACEHOLDER_FLOOR;
             let target: u64 = target.parse().unwrap();
             let answer = worker_call(
                 &mut control,
                 "layout.apply",
-                json!({"op": split_op(target, start, start + 1), "ids_from": start + 2}),
+                json!({"ops": [split_op(target, start, start + 1)]}),
             );
             report("apply", &answer);
         }
@@ -119,7 +104,7 @@ struct Instance {
     home: tempfile::TempDir,
     host: Arc<paneflow_host::SessionHost>,
     server: Option<paneflow_host::ServerHandle>,
-    worker: Option<paneflow_serve::worker::RunningWorker>,
+    worker: Option<support::Server>,
 }
 
 impl Instance {
@@ -145,7 +130,7 @@ impl Instance {
         )
         .unwrap();
         let server = paneflow_host::ServerHandle::spawn(Arc::clone(&host), endpoint).unwrap();
-        let worker = common::open_starting_terminals(home.path());
+        let worker = support::install(&host, common::accepting()).unwrap();
         Self {
             home,
             host,
@@ -279,7 +264,7 @@ fn a_pane_whose_op_spawns_a_command_is_refused_and_the_layout_is_unchanged() {
     let before = instance.view();
     let lines = instance.run_in_pane(&format!("apply:{}", first_pane(&before)));
     let apply = labelled(&lines, "apply");
-    assert_eq!(apply["error"]["code"], -32601, "{apply}");
+    assert_eq!(apply["error"]["code"], "method_not_found", "{apply}");
     assert!(
         apply["error"]["message"]
             .as_str()

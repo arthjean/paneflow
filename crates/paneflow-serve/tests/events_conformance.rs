@@ -5,13 +5,15 @@
     clippy::unwrap_in_result
 )]
 
+mod support;
+
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::support::Client as HostControl;
 use paneflow_host::protocol::{ClientHello, METHOD_AGENT_EVENT};
 use paneflow_host::{HostClient, SessionSummary};
-use paneflow_ipc_client::host_control::HostControl;
 use paneflow_serve::protocol::{ERR_EVICTED, METHOD_EVENTS_FOLLOW, WORKER_PROTOCOL_VERSION};
 use serde_json::{Value, json};
 
@@ -43,27 +45,12 @@ struct Follower {
 
 fn open_follow(endpoint: &Path, params: Value) -> Result<Follower, Value> {
     let mut control = HostControl::connect(endpoint, "events-conformance").expect("connects");
-    let id = control
-        .write_request(METHOD_EVENTS_FOLLOW, params)
-        .expect("the follow request is written");
-    loop {
-        let line = control
-            .read_stream_line(FRAME_WAIT)
-            .expect("the worker answers")
-            .expect("the stream stays open");
-        let envelope: Value = serde_json::from_str(&line).expect("a JSON frame");
-        if envelope["id"].as_u64() != Some(id) {
-            continue;
-        }
-        if envelope["error"].is_object() {
-            return Err(envelope["error"].clone());
-        }
-        return Ok(Follower {
-            control,
-            header: envelope["result"].clone(),
-            seen: Vec::new(),
-        });
-    }
+    let header = control.call(METHOD_EVENTS_FOLLOW, params, FRAME_WAIT)?;
+    Ok(Follower {
+        control,
+        header,
+        seen: Vec::new(),
+    })
 }
 
 fn follow(endpoint: &Path, params: Value) -> Follower {
@@ -72,8 +59,7 @@ fn follow(endpoint: &Path, params: Value) -> Follower {
 
 impl Follower {
     fn frame(&mut self) -> Option<Value> {
-        let line = self.control.read_stream_line(FRAME_WAIT).ok()??;
-        Some(serde_json::from_str(&line).expect("a JSON frame"))
+        self.control.frame(FRAME_WAIT).ok()
     }
 
     fn next_event_before(&mut self, deadline: Instant) -> Option<Value> {
@@ -129,10 +115,7 @@ fn publish(log: &Log, events: Value) -> Result<Vec<u64>, String> {
 }
 
 fn create_workspace(control: &mut HostControl, title: &str) -> Value {
-    let lease = control
-        .request("layout.lease_ids", json!({}))
-        .expect("a lease is granted");
-    let start = lease["start"].as_u64().unwrap();
+    let start = paneflow_serve::layout_authority::PLACEHOLDER_FLOOR;
     let surface = paneflow_layout::NewSurface {
         id: paneflow_layout::SurfaceId(start + 3),
         definition: paneflow_config::schema::SurfaceDefinition {
@@ -164,10 +147,7 @@ fn create_workspace(control: &mut HostControl, title: &str) -> Value {
         select: true,
     };
     control
-        .request(
-            "layout.apply",
-            json!({"op": serde_json::to_value(&op).unwrap(), "ids_from": start + 4}),
-        )
+        .request("layout.apply", json!({"ops": [op]}))
         .expect("the worker applies the op")
 }
 
@@ -246,15 +226,15 @@ fn the_worker_event_log_passes_every_listed_conformance_case() {
     let mut owner = HostClient::connect(&core_endpoint, &ClientHello::local("events-conformance"))
         .expect("the core accepts a client");
 
-    let worker = paneflow_serve::open_with(
-        home.path(),
+    let worker = support::install(
+        &core,
         paneflow_serve::Launching {
             follow_keepalive: KEEPALIVE,
             ..Default::default()
         },
     )
     .expect("the worker takes the home");
-    let endpoint = paneflow_home::serve_endpoint_path(home.path());
+    let endpoint = paneflow_home::host_endpoint_path(home.path());
 
     let mut first = follow(&endpoint, json!({}));
     let mut second = follow(&endpoint, json!({}));
@@ -288,12 +268,19 @@ fn the_worker_event_log_passes_every_listed_conformance_case() {
         &log, &endpoint, &epoch, &first,
     ));
     ran.push(case_filters_keep_the_log_seq(&log, &endpoint));
-    ran.push(case_keepalive_when_quiet(&endpoint));
+    ran.push(case_keepalive_when_quiet(&worker));
+    let quiet_home = tempfile::tempdir().unwrap();
+    let quiet = support::open(quiet_home.path()).unwrap();
+    let isolated = paneflow_home::host_endpoint_path(quiet_home.path());
+    let epoch = follow(&isolated, json!({})).header["epoch"]
+        .as_str()
+        .unwrap()
+        .to_string();
     ran.push(case_evicted_when_since_left_the_ring_or_the_epoch_differs(
-        &log, &endpoint, &epoch,
+        &quiet, &isolated, &epoch,
     ));
     ran.push(case_a_follower_over_eight_mebibytes_behind_is_closed_alone(
-        &log, &endpoint,
+        &quiet, &isolated,
     ));
     drop(log);
 
@@ -351,20 +338,14 @@ fn case_layout_events_appended_by_the_worker(endpoint: &Path, first: &mut Follow
     assert_eq!(pane["workspace_id"], workspace);
     assert!(pane["pane_id"].as_u64().is_some());
 
-    let id = control
-        .write_request(
+    let refused = control
+        .call(
             "layout.apply",
             json!({"op": {"op": "rename_surface", "surface": 987_654_321u64, "name": "x"}}),
+            FRAME_WAIT,
         )
-        .unwrap();
-    let refused = loop {
-        let line = control.read_stream_line(FRAME_WAIT).unwrap().unwrap();
-        let envelope: Value = serde_json::from_str(&line).unwrap();
-        if envelope["id"].as_u64() == Some(id) {
-            break envelope;
-        }
-    };
-    assert!(refused["error"].is_object(), "{refused}");
+        .expect_err("unknown surface");
+    assert!(refused.is_object(), "{refused}");
     let renamed = control
         .request(
             "layout.apply",
@@ -575,18 +556,22 @@ fn case_filters_keep_the_log_seq(log: &Log, endpoint: &Path) -> String {
     "filters_keep_the_log_seq".to_string()
 }
 
-fn case_keepalive_when_quiet(endpoint: &Path) -> String {
-    let mut quiet = follow(endpoint, json!({"types": ["nothing.*"]}));
-    let frame = quiet.frame().expect("the stream stays open");
+fn case_keepalive_when_quiet(server: &support::Server) -> String {
+    let (_, frames) =
+        support::lane_frames(server, METHOD_EVENTS_FOLLOW, json!({"types":["nothing.*"]}));
+    let frame = frames
+        .recv_timeout(FRAME_WAIT)
+        .expect("the stream stays open");
     assert_eq!(frame, json!({"type": "keepalive"}));
     "keepalive_when_quiet".to_string()
 }
 
 fn case_evicted_when_since_left_the_ring_or_the_epoch_differs(
-    log: &Log,
+    server: &support::Server,
     endpoint: &Path,
     epoch: &str,
 ) -> String {
+    let log = server.worker();
     let batch: Vec<Value> = (0..256)
         .map(|index| json!({"type": "layout.changed", "tab_id": index}))
         .collect();
@@ -601,25 +586,33 @@ fn case_evicted_when_since_left_the_ring_or_the_epoch_differs(
         last > 1024 + 1,
         "seq keeps increasing past the ring: {last}"
     );
-    let refused = open_follow(endpoint, json!({"since": 1, "epoch": epoch}))
-        .err()
-        .expect("seq 1 left the ring");
-    assert_eq!(refused["code"], ERR_EVICTED, "{refused}");
-    assert_eq!(refused["data"]["reason"], "evicted");
-    assert_eq!(refused["data"]["seq"].as_u64(), Some(last));
-    assert_eq!(refused["data"]["epoch"], epoch);
-
-    let foreign = open_follow(endpoint, json!({"since": last, "epoch": "another-start"}))
-        .err()
-        .expect("another worker start's epoch is refused");
-    assert_eq!(foreign["code"], ERR_EVICTED);
-    assert_eq!(foreign["data"]["epoch"], epoch);
-
-    let foreign_from_now = open_follow(endpoint, json!({"epoch": "another-start"}))
-        .err()
-        .expect("another worker start's epoch is refused with no since too");
-    assert_eq!(foreign_from_now["code"], ERR_EVICTED);
-    assert_eq!(foreign_from_now["data"]["seq"].as_u64(), Some(last));
+    for params in [
+        json!({"since":1, "epoch":epoch}),
+        json!({"since":last,"epoch":"another-start"}),
+        json!({"epoch":"another-start"}),
+    ] {
+        let refused = open_follow(endpoint, params.clone())
+            .err()
+            .expect("an expired cursor is refused");
+        assert_eq!(refused["code"], "internal", "{refused}");
+        assert_eq!(refused["data"]["reason"], "evicted");
+        assert_eq!(refused["data"]["seq"].as_u64(), Some(last));
+        assert_eq!(refused["data"]["epoch"], epoch);
+        let lane_error = server
+            .lane()
+            .follow(
+                &paneflow_host::worker_lane::LaneCaller {
+                    client_id: "expired-cursor",
+                    principal: &paneflow_api::Principal::External,
+                    peer: None,
+                },
+                METHOD_EVENTS_FOLLOW,
+                params,
+                Box::new(|_| false),
+            )
+            .unwrap_err();
+        assert_eq!(lane_error.code, ERR_EVICTED);
+    }
 
     let mut oldest = follow(endpoint, json!({"since": last - 1024, "epoch": epoch}));
     oldest.until_seq(last);
@@ -632,10 +625,11 @@ fn case_evicted_when_since_left_the_ring_or_the_epoch_differs(
 }
 
 fn case_a_follower_over_eight_mebibytes_behind_is_closed_alone(
-    log: &Log,
+    server: &support::Server,
     endpoint: &Path,
 ) -> String {
-    let mut stalled = follow(endpoint, json!({}));
+    let log = server.worker();
+    let (_, stalled) = support::lane_frames(server, METHOD_EVENTS_FOLLOW, json!({}));
     let reading = follow(endpoint, json!({}));
     let reader = std::thread::spawn(move || {
         let mut reading = reading;
@@ -666,20 +660,21 @@ fn case_a_follower_over_eight_mebibytes_behind_is_closed_alone(
         "a follower that keeps reading receives every event"
     );
     let mut received = 0usize;
-    let ended = loop {
-        match stalled.frame() {
-            Some(frame) if frame.get("seq").is_some() => received += 1,
-            Some(frame) if frame["type"] == "end" => break Some(frame),
-            Some(_) => {}
-            None => break None,
+    let end = loop {
+        let frame = stalled
+            .recv_timeout(FRAME_WAIT)
+            .expect("a stalled follower receives an end frame");
+        if frame["type"] == "end" {
+            break frame;
+        }
+        if frame.get("seq").is_some() {
+            received += 1;
         }
     };
     assert!(
         received < total,
         "the stalled follower was closed before the end of the burst: {received} of {total}"
     );
-    if let Some(end) = ended {
-        assert!(end["reason"].as_str().unwrap().contains("8 MiB"), "{end}");
-    }
+    assert!(end["reason"].as_str().unwrap().contains("8 MiB"), "{end}");
     "a_follower_over_eight_mebibytes_behind_is_closed_alone".to_string()
 }

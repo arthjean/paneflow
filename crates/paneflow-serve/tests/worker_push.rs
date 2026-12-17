@@ -95,7 +95,14 @@ fn host_manifest_changes_reach_the_worker_projection_by_push_and_survive_a_host_
         serde_json::from_value(owner.call("session.create", shell_params()).unwrap()).unwrap();
     let session = created.manifest.session.clone();
 
-    let worker = paneflow_serve::open(home.path()).expect("the worker takes the home");
+    let worker = paneflow_serve::open_with(
+        home.path(),
+        paneflow_serve::Launching {
+            listen: false,
+            ..Default::default()
+        },
+    )
+    .expect("the worker takes the home");
     assert!(
         wait_for(Duration::from_secs(5), || {
             projected_workspace(worker.worker(), &session) == Value::Null

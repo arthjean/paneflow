@@ -5,15 +5,17 @@
     clippy::unwrap_in_result
 )]
 
+mod support;
+
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use paneflow_api::methods::layout::{ERR_LAYOUT_REFUSED, LEASE_SIZE};
+use crate::support::Client as HostControl;
+use paneflow_api::methods::layout::LEASE_SIZE;
 use paneflow_config::schema::{
     LayoutNode, SESSION_SCHEMA_VERSION, SessionState, SurfaceDefinition, TabLayoutIds, TabSession,
     WorkspaceSession,
 };
-use paneflow_ipc_client::host_control::HostControl;
 use serde_json::{Value, json};
 
 mod common;
@@ -35,25 +37,7 @@ impl Client {
     }
 
     fn call(&mut self, method: &str, params: Value) -> Result<Value, Value> {
-        let id = self
-            .control
-            .write_request(method, params)
-            .expect("the request is written");
-        loop {
-            let line = self
-                .control
-                .read_stream_line(REPLY_WAIT)
-                .expect("the worker answers")
-                .expect("the connection stays open");
-            let envelope: Value = serde_json::from_str(&line).expect("a JSON frame");
-            if envelope["id"].as_u64() != Some(id) {
-                continue;
-            }
-            if envelope["error"].is_object() {
-                return Err(envelope["error"].clone());
-            }
-            return Ok(envelope["result"].clone());
-        }
+        self.control.call(method, params, REPLY_WAIT)
     }
 
     fn ok(&mut self, method: &str, params: Value) -> Value {
@@ -131,7 +115,7 @@ fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
 }
 
 fn endpoint(home: &Path) -> PathBuf {
-    paneflow_home::serve_endpoint_path(home)
+    paneflow_home::host_endpoint_path(home)
 }
 
 fn rename_op(surface: u64, name: &str) -> Value {
@@ -188,7 +172,7 @@ fn collect_names(node: &Value, names: &mut Vec<String>) {
 fn the_worker_loads_the_session_file_and_serves_its_view_and_revision() {
     let home = tempfile::tempdir().unwrap();
     write_session(home.path(), &session_file("alpha", 7));
-    let worker = paneflow_serve::open(home.path()).unwrap();
+    let worker = support::open(home.path()).unwrap();
     let mut client = Client::connect(&endpoint(home.path()));
     let view = client.ok("layout.view", json!({}));
     assert_eq!(view["revision"], 7);
@@ -204,7 +188,7 @@ fn the_worker_loads_the_session_file_and_serves_its_view_and_revision() {
 fn an_attached_client_is_recorded_until_its_connection_closes() {
     let home = tempfile::tempdir().unwrap();
     write_session(home.path(), &session_file("alpha", 3));
-    let worker = paneflow_serve::open(home.path()).unwrap();
+    let worker = support::open(home.path()).unwrap();
     let endpoint = endpoint(home.path());
     let mut window = Client::connect(&endpoint);
     let attached = window.ok("layout.attach", json!({"client": "window"}));
@@ -226,7 +210,7 @@ fn an_attached_client_is_recorded_until_its_connection_closes() {
 fn an_applied_op_returns_its_revision_and_events_and_a_refusal_is_typed() {
     let home = tempfile::tempdir().unwrap();
     write_session(home.path(), &session_file("alpha", 3));
-    let worker = paneflow_serve::open(home.path()).unwrap();
+    let worker = support::open(home.path()).unwrap();
     let mut client = Client::connect(&endpoint(home.path()));
     let applied = client.ok("layout.apply", json!({"op": rename_op(13, "build")}));
     assert_eq!(applied["revision"], 4);
@@ -240,15 +224,12 @@ fn an_applied_op_returns_its_revision_and_events_and_a_refusal_is_typed() {
     let refused = client
         .call("layout.apply", json!({"op": rename_op(999, "x")}))
         .expect_err("an unknown surface is refused");
-    assert_eq!(refused["code"], ERR_LAYOUT_REFUSED);
+    assert_eq!(refused["code"], "not_found");
     assert_eq!(refused["data"]["reason"], "not_found");
     let malformed = client
         .call("layout.apply", json!({"op": {"op": "no_such_op"}}))
         .expect_err("an unknown op is refused");
-    assert_eq!(
-        malformed["code"],
-        paneflow_serve::protocol::ERR_INVALID_PARAMS
-    );
+    assert_eq!(malformed["code"], "bad_request");
     assert_eq!(client.ok("layout.view", json!({}))["revision"], 4);
     worker.stop();
 }
@@ -258,7 +239,7 @@ fn a_worker_nobody_attached_to_or_changed_never_writes_the_session_file() {
     let home = tempfile::tempdir().unwrap();
     let original = serde_json::to_vec_pretty(&session_file("alpha", 3)).unwrap();
     std::fs::write(home.path().join("session.json"), &original).unwrap();
-    let worker = paneflow_serve::open(home.path()).unwrap();
+    let worker = support::open(home.path()).unwrap();
     let mut client = Client::connect(&endpoint(home.path()));
     client.ok("layout.view", json!({}));
     std::thread::sleep(paneflow_serve::layout_authority::SAVE_DEBOUNCE * 2);
@@ -276,7 +257,7 @@ fn a_worker_nobody_attached_to_or_changed_never_writes_the_session_file() {
 fn an_accepted_op_reaches_the_file_after_the_debounce_and_a_clean_stop_flushes_the_last_one() {
     let home = tempfile::tempdir().unwrap();
     write_session(home.path(), &session_file("alpha", 3));
-    let worker = paneflow_serve::open(home.path()).unwrap();
+    let worker = support::open(home.path()).unwrap();
     let mut client = Client::connect(&endpoint(home.path()));
     client.ok("layout.apply", json!({"op": rename_op(13, "first")}));
     wait_for("the debounced write", || {
@@ -294,7 +275,7 @@ fn an_accepted_op_reaches_the_file_after_the_debounce_and_a_clean_stop_flushes_t
     let saved = read_session(home.path()).expect("the file reads back");
     assert_eq!(saved.layout_revision, Some(5));
     assert!(format!("{:?}", saved.workspaces[0].tabs[0].layout).contains("last"));
-    let restarted = paneflow_serve::open(home.path()).unwrap();
+    let restarted = support::open(home.path()).unwrap();
     let mut client = Client::connect(&endpoint(home.path()));
     assert_eq!(client.ok("layout.view", json!({}))["revision"], 5);
     restarted.stop();
@@ -305,9 +286,9 @@ fn an_accepted_op_reaches_the_file_after_the_debounce_and_a_clean_stop_flushes_t
 fn a_failed_write_keeps_the_model_in_memory_and_reports_the_failure() {
     use std::os::unix::fs::PermissionsExt;
     let home = tempfile::tempdir().unwrap();
-    let worker = paneflow_serve::open(home.path()).unwrap();
+    let worker = support::open(home.path()).unwrap();
     std::fs::set_permissions(home.path(), std::fs::Permissions::from_mode(0o500)).unwrap();
-    let mut client = Client::connect(&endpoint(home.path()));
+    let client = support::LaneClient::historical(&worker);
     let attached = client.ok("layout.attach", json!({"client": "window"}));
     assert_eq!(attached["view"]["state"]["workspaces"], json!([]));
     let mut model = paneflow_layout::Model::new();
@@ -363,8 +344,8 @@ fn a_failed_write_keeps_the_model_in_memory_and_reports_the_failure() {
 fn an_unreadable_session_file_starts_an_empty_model_and_is_kept_aside_before_the_first_write() {
     let home = tempfile::tempdir().unwrap();
     std::fs::write(home.path().join("session.json"), b"{ not json").unwrap();
-    let worker = paneflow_serve::open(home.path()).unwrap();
-    let mut client = Client::connect(&endpoint(home.path()));
+    let worker = support::open(home.path()).unwrap();
+    let client = support::LaneClient::historical(&worker);
     let view = client.ok("layout.view", json!({}));
     assert_eq!(view["view"]["state"]["workspaces"], json!([]));
     assert_eq!(
@@ -389,8 +370,8 @@ fn an_unreadable_session_file_starts_an_empty_model_and_is_kept_aside_before_the
     worker.stop();
 
     let missing = tempfile::tempdir().unwrap();
-    let worker = paneflow_serve::open(missing.path()).unwrap();
-    let mut client = Client::connect(&endpoint(missing.path()));
+    let worker = support::open(missing.path()).unwrap();
+    let client = support::LaneClient::historical(&worker);
     assert_eq!(
         client.ok("layout.view", json!({}))["view"]["state"]["workspaces"],
         json!([])
@@ -405,7 +386,7 @@ fn a_window_listening_on_the_home_endpoint_owns_no_layout_and_never_blocks_a_cli
     use interprocess::local_socket::{GenericFilePath, ListenerOptions, prelude::*};
     let home = tempfile::tempdir().unwrap();
     write_session(home.path(), &session_file("alpha", 3));
-    let worker = paneflow_serve::open(home.path()).unwrap();
+    let worker = support::open(home.path()).unwrap();
     let window_socket = paneflow_home::ipc_endpoint_path(home.path());
     if let Some(parent) = window_socket.parent() {
         std::fs::create_dir_all(parent).unwrap();
@@ -419,7 +400,7 @@ fn a_window_listening_on_the_home_endpoint_owns_no_layout_and_never_blocks_a_cli
         )
         .create_sync()
         .expect("a window listens on the home's IPC endpoint");
-    let mut client = Client::connect(&endpoint(home.path()));
+    let client = support::LaneClient::historical(&worker);
     client.ok("layout.apply", json!({"op": rename_op(13, "cli")}));
     let lease = client.ok("layout.lease_ids", json!({}));
     assert!(lease["end"].as_u64() > lease["start"].as_u64(), "{lease}");
@@ -434,8 +415,7 @@ fn a_lease_is_a_contiguous_block_and_only_its_unused_ids_create_elements() {
     let home = tempfile::tempdir().unwrap();
     write_session(home.path(), &session_file("alpha", 3));
     let worker = open_starting_terminals(home.path());
-    let endpoint = endpoint(home.path());
-    let mut client = Client::connect(&endpoint);
+    let client = support::LaneClient::historical(&worker);
     let first = client.ok("layout.lease_ids", json!({}));
     let start = first["start"].as_u64().unwrap();
     assert_eq!(first["end"].as_u64().unwrap() - start, LEASE_SIZE);
@@ -449,7 +429,7 @@ fn a_lease_is_a_contiguous_block_and_only_its_unused_ids_create_elements() {
         .expect_err("ids outside the lease are refused");
     assert_eq!(outside["data"]["reason"], "invalid");
 
-    let mut other = Client::connect(&endpoint);
+    let other = support::LaneClient::historical(&worker);
     let foreign = other
         .call(
             "layout.apply",
@@ -489,7 +469,7 @@ fn a_lease_is_a_contiguous_block_and_only_its_unused_ids_create_elements() {
     let next = persisted.next_layout_id.unwrap();
     assert!(next >= second["end"].as_u64().unwrap(), "{next}");
     let restarted = open_starting_terminals(home.path());
-    let mut client = Client::connect(&paneflow_home::serve_endpoint_path(home.path()));
+    let client = support::LaneClient::historical(&restarted);
     let after = client.ok("layout.lease_ids", json!({}));
     assert!(
         after["start"].as_u64().unwrap() >= next + LEASE_SIZE,
@@ -502,9 +482,8 @@ fn a_lease_is_a_contiguous_block_and_only_its_unused_ids_create_elements() {
 fn adopt_takes_the_client_model_unless_the_worker_moved_past_the_acknowledged_revision() {
     let home = tempfile::tempdir().unwrap();
     write_session(home.path(), &session_file("alpha", 3));
-    let worker = paneflow_serve::open(home.path()).unwrap();
-    let endpoint = endpoint(home.path());
-    let mut window = Client::connect(&endpoint);
+    let worker = support::open(home.path()).unwrap();
+    let window = support::LaneClient::window(&worker);
     let attached = window.ok("layout.attach", json!({"client": "window"}));
     let mut snapshot: paneflow_layout::Snapshot =
         serde_json::from_value(attached["view"].clone()).unwrap();
@@ -517,7 +496,7 @@ fn adopt_takes_the_client_model_unless_the_worker_moved_past_the_acknowledged_re
     let revision = adopted["revision"].as_u64().unwrap();
     assert!(revision > 3);
 
-    let mut cli = Client::connect(&endpoint);
+    let cli = support::LaneClient::historical(&worker);
     cli.ok("layout.apply", json!({"op": rename_op(13, "moved")}));
     snapshot.state.workspaces[0].title = "stale".into();
     let refused = window.ok(
@@ -536,8 +515,8 @@ fn adopt_takes_the_client_model_unless_the_worker_moved_past_the_acknowledged_re
 fn a_session_file_rewritten_behind_the_worker_is_read_again_before_a_window_attaches() {
     let home = tempfile::tempdir().unwrap();
     write_session(home.path(), &session_file("alpha", 3));
-    let worker = paneflow_serve::open(home.path()).unwrap();
-    let mut client = Client::connect(&endpoint(home.path()));
+    let worker = support::open(home.path()).unwrap();
+    let client = support::LaneClient::historical(&worker);
     client.ok("layout.apply", json!({"op": rename_op(13, "moved")}));
     client.ok("layout.apply", json!({"op": rename_op(13, "again")}));
     assert_eq!(client.ok("layout.view", json!({}))["revision"], 5);
@@ -548,7 +527,7 @@ fn a_session_file_rewritten_behind_the_worker_is_read_again_before_a_window_atta
     std::thread::sleep(std::time::Duration::from_millis(20));
     write_session(home.path(), &session_file("rewritten", 1));
 
-    let mut window = Client::connect(&endpoint(home.path()));
+    let window = support::LaneClient::window(&worker);
     let attached = window.ok("layout.attach", json!({"client": "window"}));
 
     assert_eq!(attached["revision"], 1);
@@ -566,8 +545,8 @@ fn a_session_file_rewritten_behind_the_worker_is_read_again_before_a_window_atta
 fn a_session_file_rewritten_behind_an_unattached_worker_is_read_again_before_an_op_or_a_lease() {
     let home = tempfile::tempdir().unwrap();
     write_session(home.path(), &session_file("alpha", 3));
-    let worker = paneflow_serve::open(home.path()).unwrap();
-    let mut client = Client::connect(&endpoint(home.path()));
+    let worker = support::open(home.path()).unwrap();
+    let client = support::LaneClient::historical(&worker);
     assert_eq!(
         client.ok("layout.view", json!({}))["view"]["state"]["workspaces"][0]["title"],
         "alpha"
@@ -603,7 +582,7 @@ fn a_model_a_window_handed_over_is_not_replaced_by_the_file_after_an_earlier_ref
     use interprocess::local_socket::{GenericFilePath, ListenerOptions, prelude::*};
     let home = tempfile::tempdir().unwrap();
     write_session(home.path(), &session_file("alpha", 3));
-    let worker = paneflow_serve::open(home.path()).unwrap();
+    let worker = support::open(home.path()).unwrap();
     let window_socket = paneflow_home::ipc_endpoint_path(home.path());
     if let Some(parent) = window_socket.parent() {
         std::fs::create_dir_all(parent).unwrap();
@@ -617,10 +596,10 @@ fn a_model_a_window_handed_over_is_not_replaced_by_the_file_after_an_earlier_ref
         )
         .create_sync()
         .expect("a window listens before it attaches");
-    let mut cli = Client::connect(&endpoint(home.path()));
+    let cli = support::LaneClient::historical(&worker);
     cli.ok("layout.apply", json!({"op": rename_op(13, "cli")}));
 
-    let mut window = Client::connect(&endpoint(home.path()));
+    let window = support::LaneClient::window(&worker);
     let attached = window.ok("layout.attach", json!({"client": "window"}));
     let mut view = attached["view"].clone();
     view["state"]["workspaces"][0]["title"] = json!("handed-over");
@@ -668,7 +647,7 @@ fn the_worker_keeps_only_the_tab_names_a_human_gave_when_it_reads_an_older_sessi
         }],
     });
     std::fs::write(home.path().join("session.json"), session.to_string()).unwrap();
-    let worker = paneflow_serve::open(home.path()).unwrap();
+    let worker = support::open(home.path()).unwrap();
     let mut client = Client::connect(&endpoint(home.path()));
     let view = client.ok("layout.view", json!({}));
     let names: Vec<Option<String>> = view["view"]["state"]["workspaces"][0]["tabs"]

@@ -4942,6 +4942,7 @@ dependencies = [
  "paneflow-peer",
  "paneflow-process",
  "paneflow-script",
+ "paneflow-wire",
  "serde",
  "serde_json",
  "sha2 0.10.9",

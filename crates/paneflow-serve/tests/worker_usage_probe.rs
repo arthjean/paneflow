@@ -1,10 +1,13 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+mod support;
+
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use crate::support::Client as HostControl;
 use paneflow_agent_config::usage::accounts::{UsageAgent, canonical_account_dir};
-use paneflow_ipc_client::host_control::{HostControl, METHOD_AGENT_FOLLOW};
+use paneflow_ipc_client::host_control::METHOD_AGENT_FOLLOW;
 use paneflow_serve::protocol::METHOD_USAGE_REFRESH;
 use paneflow_serve::usage::probe::refresh_params;
 use serde_json::{Value, json};
@@ -102,10 +105,10 @@ fn plan<'a>(usage: &'a Value, agent: &str, dir: &str) -> Option<&'a Value> {
 fn wait_for_usage(follower: &mut HostControl, accept: impl Fn(&Value) -> bool) -> Value {
     let deadline = Instant::now() + Duration::from_secs(60);
     while Instant::now() < deadline {
-        let Ok(Some(line)) = follower.read_stream_line(Duration::from_secs(2)) else {
+        let Ok(frame) = follower.frame(Duration::from_secs(2)) else {
             continue;
         };
-        let frame: Value = serde_json::from_str(&line).unwrap();
+
         if frame["type"] == "usage" && accept(&frame["usage"]) {
             return frame["usage"].clone();
         }
@@ -183,8 +186,8 @@ fn opening_the_bubble_probes_each_requested_account_through_its_real_binary_once
         std::env::set_var("PATH", searched);
     }
 
-    let worker = paneflow_serve::open(home.path()).expect("the worker takes the home");
-    let endpoint = paneflow_home::serve_endpoint_path(home.path());
+    let worker = support::open(home.path()).expect("the worker takes the home");
+    let endpoint = paneflow_home::host_endpoint_path(home.path());
     let mut follower = HostControl::connect(&endpoint, "worker-usage-probe-follower").unwrap();
     follower.request(METHOD_AGENT_FOLLOW, json!({})).unwrap();
     let mut control = HostControl::connect(&endpoint, "worker-usage-probe-control").unwrap();

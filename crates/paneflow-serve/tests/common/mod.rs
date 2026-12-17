@@ -1,3 +1,5 @@
+#![allow(dead_code, reason = "each suite uses a different terminal starter")]
+use crate::support;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -47,11 +49,8 @@ impl SessionLink for AcceptingLink {
     }
 }
 
-fn open_with_starter(
-    home: &Path,
-    starter: Arc<dyn SessionStarter>,
-) -> paneflow_serve::worker::RunningWorker {
-    paneflow_serve::open_with(
+fn open_with_starter(home: &Path, starter: Arc<dyn SessionStarter>) -> support::Server {
+    support::open_with(
         home,
         paneflow_serve::Launching {
             support: LaunchSupport::default(),
@@ -62,11 +61,17 @@ fn open_with_starter(
     .expect("the worker opens")
 }
 
-pub fn open_starting_terminals(home: &Path) -> paneflow_serve::worker::RunningWorker {
+pub fn accepting() -> paneflow_serve::Launching {
+    paneflow_serve::Launching {
+        starter: Some(Arc::new(AcceptingStarter)),
+        ..Default::default()
+    }
+}
+pub fn open_starting_terminals(home: &Path) -> support::Server {
     open_with_starter(home, Arc::new(AcceptingStarter))
 }
 
 #[allow(dead_code, reason = "only the worktree tests need a host that refuses")]
-pub fn open_refusing_terminals(home: &Path) -> paneflow_serve::worker::RunningWorker {
+pub fn open_refusing_terminals(home: &Path) -> support::Server {
     open_with_starter(home, Arc::new(RefusingStarter))
 }
