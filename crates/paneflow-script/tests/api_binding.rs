@@ -27,10 +27,13 @@ fn every_discovered_method_becomes_a_function_under_its_namespace() {
         .collect();
     let source = format!(
         "local missing = {{}} for _, name in ipairs({{ {} }}) do \
-           local ns, leaf = name:match('^([^.]+)%.(.+)$') \
-           if type(paneflow[ns]) ~= 'table' or type(paneflow[ns][leaf]) ~= 'function' then missing[#missing + 1] = name end \
+           local binding = paneflow \
+           for part in name:gmatch('[^.]+') do \
+             binding = type(binding) == 'table' and binding[part] \
+           end \
+           if type(binding) ~= 'function' then missing[#missing + 1] = name end \
          end \
-         return {{ missing = #missing, first = missing[1], called = paneflow.future.thing{{ n = 2 }} }}",
+         return {{ missing = #missing, names = table.concat(missing, ', '), called = paneflow.future.thing{{ n = 2 }} }}",
         names
             .iter()
             .map(|name| format!("'{name}'"))
@@ -40,6 +43,17 @@ fn every_discovered_method_becomes_a_function_under_its_namespace() {
     let value = returned(harness.run(&source));
     assert_eq!(value["missing"], 0, "{value}");
     assert_eq!(value["called"]["method"], "future.thing");
+}
+
+#[test]
+fn nested_binding_forwards_the_full_method_name_and_params() {
+    let harness = harness(FakeBackend::new());
+    let value = returned(harness.run("return paneflow.server.pairing.open{ name = 'Studio' }"));
+    assert_eq!(value["method"], "server.pairing.open");
+    assert_eq!(
+        harness.backend.calls(),
+        [("server.pairing.open".to_string(), json!({"name": "Studio"}))]
+    );
 }
 
 #[test]
