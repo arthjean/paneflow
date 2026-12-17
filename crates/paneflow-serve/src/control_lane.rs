@@ -1,7 +1,11 @@
+mod builtin;
+
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
-use paneflow_host::worker_lane::{FrameSink, LaneCaller, LaneError, TeamSplit, WorkerLane};
+use paneflow_host::worker_lane::{
+    BindingOutcome, FrameSink, LaneCaller, LaneError, TeamSplit, WorkerLane,
+};
 use serde_json::Value;
 
 use crate::layout_authority::ConnectionId;
@@ -147,7 +151,7 @@ impl WorkerLane for ControlLane {
         workspace: u64,
         surface: u64,
         chord: paneflow_host::client_key::Chord,
-    ) -> Result<bool, LaneError> {
+    ) -> Result<BindingOutcome, LaneError> {
         use paneflow_api::methods::config::{
             BindingTarget, CONFIG_ERROR, InvokeContext, InvokeParams, RunStatus,
         };
@@ -156,10 +160,10 @@ impl WorkerLane for ControlLane {
 
         let worker = self.worker()?;
         let Some((revision, binding)) = worker.config.key_binding(chord) else {
-            return Ok(false);
+            return Ok(BindingOutcome::Unbound);
         };
         if binding.target == BindingTarget::Builtin {
-            return Ok(true);
+            return builtin::dispatch(&worker, caller.principal, workspace, surface, binding);
         }
         let connection = self.connection_of(&worker, caller);
         let params = InvokeParams {
@@ -185,7 +189,7 @@ impl WorkerLane for ControlLane {
                 message: "agent action rate limit reached".into(),
                 data: Some(json!({"reason":"rate_limited"})),
             }),
-            Ok(_) => Ok(true),
+            Ok(_) => Ok(BindingOutcome::Handled),
             Err(error) => {
                 let (file, line) = paneflow_script::config::split_location(&binding.source);
                 worker.events.append(
@@ -348,6 +352,45 @@ mod tests {
             Some(reason) if AUTHORIZATION_REASONS.contains(&reason) => format!("refused:{reason}"),
             _ => "allowed".to_string(),
         }
+    }
+
+    #[test]
+    fn builtins_keep_the_callers_authority_and_return_window_actions_to_the_host() {
+        use paneflow_host::client_key::Chord;
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(
+            home.path().join("paneflow.json"),
+            r#"{"shortcuts":{"x":"split_horizontally","y":"open_settings"}}"#,
+        )
+        .unwrap();
+        let running = crate::open(home.path()).unwrap();
+        let worker = running.worker();
+        let lane = ControlLane::new(worker);
+        let before = worker.layout.revision();
+        let caller = LaneCaller {
+            client_id: "unverified",
+            principal: &table_principal("unverified"),
+            peer: None,
+        };
+        let refused = lane
+            .handle_binding(&caller, 1, 1, Chord::parse("x").unwrap())
+            .unwrap_err();
+        assert_eq!(refused.data.unwrap()["reason"], "unverified_caller");
+        assert_eq!(worker.layout.revision(), before);
+        let caller = LaneCaller {
+            client_id: "window",
+            principal: &Principal::Window,
+            peer: None,
+        };
+        assert_eq!(
+            lane.handle_binding(&caller, 1, 1, Chord::parse("y").unwrap())
+                .unwrap(),
+            BindingOutcome::Client {
+                action: "open_settings".into(),
+                args: None
+            }
+        );
+        running.stop();
     }
 
     #[test]

@@ -34,6 +34,17 @@ pub struct TeamSplit<'a> {
 
 pub type FrameSink = Box<dyn FnMut(Value) -> bool + Send>;
 
+#[derive(Debug, PartialEq)]
+pub enum BindingOutcome {
+    Unbound,
+    Handled,
+    Session(&'static str),
+    Client {
+        action: String,
+        args: Option<serde_json::Map<String, Value>>,
+    },
+}
+
 pub trait WorkerLane: Send + Sync {
     fn handle_binding(
         &self,
@@ -41,7 +52,7 @@ pub trait WorkerLane: Send + Sync {
         workspace: u64,
         surface: u64,
         chord: crate::client_key::Chord,
-    ) -> Result<bool, LaneError>;
+    ) -> Result<BindingOutcome, LaneError>;
 
     fn surface_session(
         &self,
