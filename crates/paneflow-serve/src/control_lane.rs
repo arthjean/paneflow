@@ -8,6 +8,7 @@ use crate::layout_authority::ConnectionId;
 use crate::server::Worker;
 
 pub struct ControlLane {
+    build_id: String,
     worker: Weak<Worker>,
     clients: Mutex<HashMap<String, ConnectionId>>,
 }
@@ -15,6 +16,8 @@ pub struct ControlLane {
 impl ControlLane {
     pub fn new(worker: &Arc<Worker>) -> Self {
         Self {
+            build_id: crate::server_copy::running_build_id(&worker.home)
+                .unwrap_or_else(|| worker.identity.build_id.clone()),
             worker: Arc::downgrade(worker),
             clients: Mutex::new(HashMap::new()),
         }
@@ -141,6 +144,10 @@ impl ControlLane {
 }
 
 impl WorkerLane for ControlLane {
+    fn server_build_id(&self) -> &str {
+        &self.build_id
+    }
+
     fn follow(
         &self,
         caller: &LaneCaller<'_>,

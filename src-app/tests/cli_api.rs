@@ -43,6 +43,27 @@ fn help(server: &InProcessServer) -> Value {
 }
 
 #[test]
+fn server_status_reads_the_running_process_without_starting_one() {
+    let home = tempfile::tempdir().unwrap();
+    let missing = paneflow(home.path(), &["server", "status"]);
+    assert_eq!(missing.status.code(), Some(1), "{}", stderr(&missing));
+    assert!(stderr(&missing).contains("no running Paneflow server"));
+    let server = InProcessServer::start(home.path());
+    let read = |args: &[&str]| {
+        let output = paneflow(home.path(), args);
+        assert!(output.status.success(), "{}", stderr(&output));
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    let mut api = read(&["api", "call", "server.status"]);
+    let mut cli = read(&["server", "status"]);
+    assert_eq!(cli["pid"], std::process::id());
+    assert_eq!(cli["build_id"], server.worker().worker().identity.build_id);
+    assert!(cli["uptime_ms"].take().as_u64().unwrap() >= api["uptime_ms"].take().as_u64().unwrap());
+    assert_eq!(cli, api);
+    server.stop();
+}
+
+#[test]
 fn api_list_prints_every_method_the_server_describes_with_its_description_and_no_owner() {
     let home = tempfile::tempdir().expect("a temporary home");
     let server = InProcessServer::start(home.path());

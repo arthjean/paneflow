@@ -923,6 +923,27 @@ paneflow.prompt.request = function(params) end
 ---@return integer? code
 paneflow.prompt.wait = function(params) end
 
+---@class paneflow.server
+paneflow.server = {}
+
+---@class paneflow.server.status.params
+
+---@class paneflow.server.status.result
+---@field api_min_revision integer
+---@field api_revision integer
+---@field build_id string
+---@field endpoint string
+---@field pid integer
+---@field uptime_ms integer
+---@field version string
+
+---Report the running server's identity, supported API revisions, endpoint, and uptime.
+---@param params paneflow.server.status.params?
+---@return paneflow.server.status.result? result
+---@return string? message
+---@return integer? code
+paneflow.server.status = function(params) end
+
 ---@class paneflow.surface
 paneflow.surface = {}
 
