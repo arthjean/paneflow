@@ -929,6 +929,7 @@ struct Session {
     expired_for_foreground: Option<u32>,
     progress: Option<&'static str>,
     resume_origin: Option<crate::program_resume::PaneOrigin>,
+    resume_token: Option<crate::program_resume::PaneToken>,
     resume_unavailable: Option<String>,
     pty_wired: bool,
     reader_eof: bool,
@@ -1259,6 +1260,7 @@ fn start(
         expired_for_foreground: None,
         progress: None,
         resume_origin,
+        resume_token: spec.program_resume,
         resume_unavailable,
         pty_wired: false,
         reader_eof: false,
@@ -1611,7 +1613,12 @@ impl Session {
                     }
                 }
                 ghostty::BackendEvent::Title(title) => {
-                    let title = crate::program_status::without_format_characters(&title);
+                    let mut title = crate::program_status::without_format_characters(&title);
+                    if let Some(token) = &self.resume_token
+                        && title.contains(token.expose())
+                    {
+                        title = title.replace(token.expose(), "[redacted]");
+                    }
                     let owner = self.read_foreground_owner(crate::pane_facts::OwnerCause::Arrival);
                     self.shared.title_sequence.fetch_add(1, Ordering::AcqRel);
                     self.title = Some(title.clone());
