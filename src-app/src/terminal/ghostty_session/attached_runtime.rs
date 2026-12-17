@@ -1659,6 +1659,107 @@ mod tests {
     }
 
     #[test]
+    fn lua_failures_keep_the_next_key_on_the_attached_terminal() {
+        use serde_json::json;
+
+        let home = tempfile::tempdir().unwrap();
+        let shell = if cfg!(windows) { "cmd.exe" } else { "/bin/sh" };
+        std::fs::write(
+            home.path().join("paneflow.json"),
+            json!({
+                "default_shell": shell,
+                "shell_integration": false,
+                "ipc": {"orchestration": true, "scripting": true}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            home.path().join("init.lua"),
+            r#"
+paneflow.action{ name = 'broken', title = 'Broken', run = function() error('broken key') end }
+paneflow.action{ name = 'spin', title = 'Spin', run = function() while true do end end }
+paneflow.bind('y','broken')
+paneflow.bind('z','spin')
+"#,
+        )
+        .unwrap();
+        let server = crate::test_server::TestServer::start(home.path());
+        let wire = crate::control_link::link(&server.endpoint).unwrap();
+        let wait = Duration::from_secs(30);
+        let call = |method, params| wire.call(method, params, wait).unwrap();
+        call("workspace.attach_all", json!({}));
+        call("workspace.create", json!({"name":"keys","cwd":home.path()}));
+        let workspace = call("workspace.list", json!({}))["workspaces"][0]["workspace_id"].clone();
+        let deadline = Instant::now() + wait;
+        let surface = loop {
+            let view = call("workspace.view", json!({"workspace_id":workspace}));
+            let surface = &view["tabs"][0]["panes"][0]["surfaces"][0];
+            if surface["session"].is_string() {
+                break surface.clone();
+            }
+            assert!(Instant::now() < deadline, "{view}");
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        let hello = paneflow_host::ClientHello::local("paneflow-desktop-test");
+        let mut client = crate::control_link::client(&server.endpoint, &hello).unwrap();
+        let session = serde_json::from_value(surface["session"].clone()).unwrap();
+        let generation = client.inspect(&session).unwrap().manifest.generation;
+        let _stream = open_host_stream(&server.endpoint, &session).unwrap();
+        let mut control = HostControl::new(&HostAttachment {
+            endpoint: server.endpoint.clone(),
+            hello,
+            session: session.clone(),
+            generation,
+            host_instance: client.identity().host_instance.clone(),
+        });
+        let (mirror, _pending, mut events) =
+            GhosttySession::pending(TerminalWindowSize::new(80, 24, 8, 16));
+        let link = HostLinkShared::default();
+        link.attached.store(true, Ordering::Release);
+        let key = |letter: &str| {
+            serde_json::from_value(json!({
+                "workspace_id":workspace,"surface_id":surface["surface_id"],
+                "key":{"key":format!("key_{letter}"),"mods":"","consumed_mods":"","text":letter,
+                       "unshifted_codepoint":0,"composing":false,"action":"press"}
+            }))
+            .unwrap()
+        };
+        let id = wire.client_id();
+        client.input(&session, generation, b"echo PF").unwrap();
+        for (bound, reason, free) in [("y", "broken key", "a"), ("z", "5 s", "b")] {
+            control.send_key(&mirror.inner, &link, key(bound));
+            control.send_key(&mirror.inner, &link, key(free));
+            let event = events.try_recv().unwrap();
+            assert!(
+                matches!(&event, GhosttyUiEvent::InputRejected(message) if message.contains(reason)),
+                "{event:?}"
+            );
+            assert!(events.try_recv().is_err(), "lost {free} after {bound}");
+        }
+        client.input(&session, generation, b"END\r").unwrap();
+        let deadline = Instant::now() + wait;
+        loop {
+            let text = client.text(&session).unwrap().text;
+            if text.lines().any(|line| line.trim() == "PFabEND") {
+                break;
+            }
+            assert!(Instant::now() < deadline, "{text}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!(wire.client_id(), id);
+        assert!(control.last_failure.is_none());
+        wire.close();
+        control.send_key(&mirror.inner, &link, key("q"));
+        let event = events.try_recv().unwrap();
+        assert!(
+            matches!(&event, GhosttyUiEvent::InputRejected(message) if message.contains("input not resent")),
+            "{event:?}"
+        );
+        assert!(control.client.is_none());
+    }
+
+    #[test]
     fn an_older_host_without_clear_or_reset_yields_a_notice_and_no_program_input() {
         use paneflow_host::server::ServerHandle;
         use paneflow_host::{ClientHello, CreateSession, HostClient, SessionHost};

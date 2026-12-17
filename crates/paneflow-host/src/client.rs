@@ -737,7 +737,7 @@ fn control_error(endpoint: &Path, error: paneflow_wire::link::LinkError) -> Host
         return HostClientError::Rpc {
             code: legacy_code(&error),
             message: error.message,
-            data: error.data,
+            data: error.data.map(|data| *data),
         };
     }
     let kind = match error.code.as_str() {
