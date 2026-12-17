@@ -76,10 +76,11 @@ impl TestServer {
         while Arc::strong_count(&self.host) > 1 && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(20));
         }
-        if Arc::strong_count(&self.host) > 1 {
-            log::warn!(
-                "a test server still shares its host {} times after it stopped",
-                Arc::strong_count(&self.host) - 1
+        if !std::thread::panicking() {
+            assert_eq!(
+                Arc::strong_count(&self.host),
+                1,
+                "a test server still shares its host after it stopped"
             );
         }
     }
@@ -98,9 +99,7 @@ pub(crate) fn call(endpoint: &Path, method: &str, params: Value, patience: Durat
         |_, _| {},
     )
     .unwrap_or_else(|error| panic!("the server answers: {error}"));
-    let answered = link
-        .call(method, params, patience)
-        .unwrap_or_else(|error| panic!("{method}: {error}"));
+    let answered = link.call(method, params, patience);
     link.close();
-    answered
+    answered.unwrap_or_else(|error| panic!("{method}: {error}"))
 }

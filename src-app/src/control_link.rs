@@ -512,19 +512,12 @@ mod tests {
     fn client_perform_counters_answers_what_system_counters_answers() {
         let server = Server::start();
         let app = link(&server.endpoint).expect("the app's control link");
-        let asker = Link::open(
+        let performed = crate::test_server::call(
             &server.endpoint,
-            LinkHello::new("cli", "perform-test", "test"),
-            |_, _| {},
-        )
-        .expect("another client connects");
-        let performed = asker
-            .call(
-                "client.perform",
-                json!({"client_id": app.client_id(), "action": "counters"}),
-                WAIT,
-            )
-            .expect("the app answers client.perform");
+            "client.perform",
+            json!({"client_id": app.client_id(), "action": "counters"}),
+            WAIT,
+        );
         let local = crate::work_counters::counters();
         let names = |value: &Value| {
             let mut names: Vec<String> = value
